@@ -296,7 +296,7 @@ impl ChartSet {
         }
     }
 
-    /// Chart names, for messages.
+    /// True if no coverage polygon was given at all.
     pub fn is_empty(&self) -> bool {
         self.covered.f.as_ref().is_none_or(Vec::is_empty)
     }

@@ -354,3 +354,30 @@ fn chart_file_errors_name_the_feature() {
     .unwrap_err();
     assert!(e.contains("reef"), "{e}");
 }
+
+#[test]
+fn a_chart_flush_against_another_keeps_the_edge_of_the_covered_area() {
+    // A coarse chart covers lon 0 to 10; a finer one lon 0 to 5 shares its
+    // west, south and north edges. The covered area still ends at lon 0.
+    // A leg 100 m inside lon 0 with 1000 m clearance reaches uncovered ground.
+    let flush = charts(vec![
+        coverage("coarse", 1, 0.0, 59.0, 10.0, 61.0),
+        coverage("fine", 3, 0.0, 59.0, 5.0, 61.0),
+    ]);
+    let alone = charts(vec![coverage("coarse", 1, 0.0, 59.0, 10.0, 61.0)]);
+    let leg = seg((60.0, 0.0018), (60.5, 0.0018));
+    for (name, c) in [("coarse alone", &alone), ("flush", &flush)] {
+        let r = c.check_segment(&leg, opts(0.0, 1000.0)).unwrap();
+        assert_eq!(r.class, Unknown, "{name}");
+        assert!(r.base_map_only, "{name}");
+    }
+    // And the mask agrees: that cell must not be `open`.
+    let area = dhruva_plugin_testkit::chart_query::MaskArea {
+        south_deg: 60.0,
+        west_deg: 0.0,
+        north_deg: 60.1,
+        east_deg: 0.1,
+    };
+    let g = flush.safety_mask(area, 0.1, opts(0.0, 1000.0)).unwrap();
+    assert_eq!(g.cells[0] & 3, 2, "check, not open");
+}

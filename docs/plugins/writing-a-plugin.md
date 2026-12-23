@@ -297,7 +297,9 @@ on the install screen, but a rise in them alone does not ask again today.)
 It uses the real plugin host (the same Wasmtime, memory cap and deadlines as
 the app) and puts fakes where the engine would be. Like the SDK it is not
 part of the root Cargo workspace: add it to your own `[dev-dependencies]`
-by path or from the repository. Licence `Apache-2.0 OR MIT`. Build your
+by path or from the repository. Licence `Apache-2.0 OR MIT`. (Inside the Dhruva repository its `Cargo.lock`
+must name the same Wasmtime version as the root `Cargo.lock`; the licence
+script checks it.) Build your
 plugin first (`cargo build --release --target wasm32-wasip2`).
 
 ```rust
@@ -361,6 +363,10 @@ fn draws_three_rings() {
   chart that covers it, a base-map berth of at least 2 nm, `unknown` never
   `clear`, and a safety mask that is never more optimistic than the checks.
   Only safe-side errors: it may call `land` a few metres early, never late.
+  Its distances use a flat local map, which stays accurate below about 80°
+  of latitude; nearer a pole they are still never too large, but may call a
+  place near early. Charts that touch must share their exact corner
+  coordinates.
   The module notes of `chart::` list the file format in full.
 - **Files.** `.picked_file(path)` is what the picker hands the plugin (else
   it is cancelled); `.data_dir(path)` is its data folder.

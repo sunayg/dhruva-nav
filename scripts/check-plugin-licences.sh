@@ -38,6 +38,12 @@ for r in "${standalone[@]}"; do
 done
 
 status=0
+# The kit's own lock file must name the same Wasmtime as the root one.
+wt() { awk '/^name = "wasmtime"$/ {getline; print; exit}' "$1"; }
+if [ "$(wt Cargo.lock)" != "$(wt crates/dhruva-plugin-testkit/Cargo.lock)" ]; then
+  echo "FAIL: Wasmtime differs: root $(wt Cargo.lock), testkit $(wt crates/dhruva-plugin-testkit/Cargo.lock)" >&2
+  status=1
+fi
 for r in "${roots[@]}" "${standalone[@]}"; do
   echo "== cargo deny check licenses: $r"
   cargo deny --manifest-path "crates/$r/Cargo.toml" --config deny.toml check licenses || status=1

@@ -331,7 +331,7 @@ impl Member {
         ids.dedup();
         let edges_of: Vec<Vec<Seg>> = ids.iter().map(|&i| arena[i].edges()).collect();
         let mut out = Vec::new();
-        for (pos, &x) in ids.iter().enumerate() {
+        for pos in 0..ids.len() {
             let others: Vec<Seg> = edges_of
                 .iter()
                 .enumerate()
@@ -347,12 +347,22 @@ impl Member {
                     if !self.closure_has(arena, lon, lat) {
                         continue;
                     }
-                    // Not the seam between two members of one union.
-                    let seam = groups
-                        .iter()
-                        .filter(|g| g.contains(&x))
-                        .any(|g| g.iter().any(|&y| y != x && arena[y].in_closure(lon, lat)));
-                    if !seam {
+                    // Keep a piece only where the set is on one side of it and
+                    // not the other. A seam between two members of one union
+                    // has the set on both sides, so it goes; an edge where two
+                    // members lie on the same side (charts flush against each
+                    // other) is still the set's boundary.
+                    let (dx, dy) = (piece.b[0] - piece.a[0], piece.b[1] - piece.a[1]);
+                    let len = dx.hypot(dy);
+                    if len <= 0.0 {
+                        out.push(piece);
+                        continue;
+                    }
+                    let off = (len * 0.01).clamp(1e-12, 1e-7);
+                    let (nx, ny) = (-dy / len * off, dx / len * off);
+                    let one = self.contains(arena, lon + nx, lat + ny);
+                    let other = self.contains(arena, lon - nx, lat - ny);
+                    if one != other {
                         out.push(piece);
                     }
                 }

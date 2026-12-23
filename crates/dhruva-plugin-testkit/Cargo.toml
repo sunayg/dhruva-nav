@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
+# Keep `Cargo.lock` here in step with the root `Cargo.lock`: the Wasmtime
+# version must be the same (`scripts/check-plugin-licences.sh` checks it).
 [package]
 name = "dhruva-plugin-testkit"
 version = "0.1.0"

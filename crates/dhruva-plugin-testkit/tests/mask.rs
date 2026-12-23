@@ -285,6 +285,22 @@ fn random_scene(seed: u64) -> Scene {
         features.push(coverage(&name, 1 + r.below(3) as i64, cw, cs, ce, cn));
         rects.push((name, cw, cs, ce, cn));
     }
+    // Charts that meet exactly: flush against an edge, side by side, on the
+    // same ground, or touching at a corner. Cuts the chart edges shared by
+    // several charts of one union.
+    let (_, w, s_, e, n) = rects[0].clone();
+    let extra = match r.below(5) {
+        0 => None,
+        1 => Some((w, s_, (w + e) / 2.0, n)),
+        2 => Some((e, s_, e + 0.3, n)),
+        3 => Some((w, s_, e, n)),
+        _ => Some((e, n, e + 0.3, n + 0.3)),
+    };
+    if let Some((cw, cs, ce, cn)) = extra {
+        let name = "chart-flush".to_string();
+        features.push(coverage(&name, 1 + r.below(3) as i64, cw, cs, ce, cn));
+        rects.push((name, cw, cs, ce, cn));
+    }
     for (name, cw, cs, ce, cn) in &rects {
         for _ in 0..r.below(4) {
             // Land: islets smaller than a cell, and big ones.
@@ -377,6 +393,14 @@ fn mask_open_cells_never_check_land_or_shallow() {
                 let (w, e) = (wrap_lon(west), wrap_lon(west + sc.cell_deg));
                 segs.push(seg((n, w), (s, e)));
                 segs.push(seg((s, w), (n, e)));
+                // Along the four sides of the cell, and its corners alone.
+                segs.push(seg((n, w), (n, e)));
+                segs.push(seg((s, w), (s, e)));
+                segs.push(seg((n, w), (s, w)));
+                segs.push(seg((n, e), (s, e)));
+                for corner in [(n, w), (n, e), (s, w), (s, e)] {
+                    segs.push(seg(corner, corner));
+                }
                 let results = charts.check_segments(&segs, o).unwrap();
                 for (sg, res) in segs.iter().zip(&results) {
                     checks += 1;
