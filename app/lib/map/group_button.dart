@@ -109,3 +109,6 @@ class GroupButton extends StatelessWidget {
 
 /// What the chart sheet pops for "All charts" (a group id is never empty).
 const allChartsChoice = '';
+
+/// The chart sheet's "Get charts" button popped it: open Get charts.
+const getChartsChoice = 'get-charts';

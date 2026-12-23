@@ -182,6 +182,9 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.sideChartMin,
     required this.sideChartFloor,
     required this.instrumentFloor,
+    required this.packOutline,
+    required this.packOutlineSelected,
+    required this.mapPreviewHeight,
   });
 
   static const comfortable = DhruvaSizes._(
@@ -247,6 +250,9 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     sideChartMin: 280,
     sideChartFloor: 160,
     instrumentFloor: 80,
+    packOutline: 2,
+    packOutlineSelected: 4,
+    mapPreviewHeight: 280,
   );
 
   static const compact = DhruvaSizes._(
@@ -312,6 +318,9 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     sideChartMin: 240,
     sideChartFloor: 128,
     instrumentFloor: 72,
+    packOutline: 1.5,
+    packOutlineSelected: 3,
+    mapPreviewHeight: 220,
   );
 
   static DhruvaSizes forDensity(UiDensity d) => switch (d) {
@@ -471,6 +480,13 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// numbers, whole, with no cue over it) when the safety strips want more room than the screen has.
   /// The strips come first: the instruments then scroll in what is left.
   final double instrumentFloor;
+
+  /// Get charts: the line width of a pack's outline on the map, and of the
+  /// selected one; the map's height above the list (it never takes more
+  /// than about half the screen).
+  final double packOutline;
+  final double packOutlineSelected;
+  final double mapPreviewHeight;
 
   /// A dialog button's minimum size.
   Size get dialogButton => Size(buttonMinWidth, button);

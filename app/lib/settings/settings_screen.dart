@@ -8,6 +8,9 @@ import 'package:material_ui/material_ui.dart';
 
 import '../anchor/anchor_sheet.dart' show boatGpsQuestion;
 import '../anchor/anchor_watch.dart';
+import '../downloads/downloads_controller.dart';
+import '../downloads/get_charts_screen.dart';
+import '../downloads/network_state.dart';
 import '../engine/engine_api.dart';
 import '../theme.dart';
 import '../tides/tide_prefs.dart';
@@ -70,6 +73,8 @@ class SettingsScreen extends StatefulWidget {
     this.platform,
     this.tidePrefs,
     this.chartImport,
+    this.downloads,
+    this.network,
   });
 
   final EngineApi api;
@@ -97,6 +102,11 @@ class SettingsScreen extends StatefulWidget {
 
   /// The app's one chart import (Android); null elsewhere.
   final ChartImportController? chartImport;
+
+  /// Get charts: the downloads and the network. No "Get charts" button
+  /// without [downloads].
+  final DownloadsController? downloads;
+  final NetworkState? network;
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -665,6 +675,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   List<Widget> _folders(ThemeData theme) {
     return [
+      if (widget.downloads != null) ...[
+        Align(alignment: Alignment.centerLeft, child: _getChartsButton()),
+        const SizedBox(height: 8),
+      ],
       if (_dirs.isEmpty)
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 8),
@@ -800,6 +814,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
   static bool _noAccess(ChartErrorDto e) =>
       e.message.startsWith('No access to');
 
+  /// The "Get charts" button, first among the ways to add charts.
+  Widget _getChartsButton() => _smallButton(
+    key: const Key('getChartsButton'),
+    label: 'Get charts',
+    filled: true,
+    onPressed: () => openGetCharts(
+      context,
+      api: _api,
+      downloads: widget.downloads!,
+      network: widget.network ?? const DefaultNetworkState(),
+      mode: widget.mode,
+      centre: widget.mapCentre(),
+    ),
+  );
+
   Widget _smallButton({
     required Key key,
     required String label,
@@ -865,6 +894,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         spacing: 8,
         runSpacing: 8,
         children: [
+          if (widget.downloads != null) _getChartsButton(),
           _smallButton(
             key: const Key('importFolderButton'),
             label: 'Import a folder',

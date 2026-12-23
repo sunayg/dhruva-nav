@@ -13,6 +13,8 @@ import 'anchor/alarm_screen.dart';
 import 'alarm/alarm_hub.dart';
 import 'anchor/alarm_service.dart';
 import 'anchor/anchor_watch.dart';
+import 'downloads/downloads_controller.dart';
+import 'downloads/network_state.dart';
 import 'engine/engine_api.dart';
 import 'gpx/gpx_actions.dart';
 import 'map/chart_screen.dart';
@@ -49,6 +51,8 @@ class DhruvaApp extends StatefulWidget {
     this.gpxFiles,
     this.openedGpx,
     this.chartImport,
+    this.downloads,
+    this.networkState,
   });
 
   /// The files GPX needs (picker, cache); the real ones when null.
@@ -61,6 +65,13 @@ class DhruvaApp extends StatefulWidget {
   /// The one chart import (Android), made once above the routes so it
   /// goes on when its screen is left.
   final ChartImportController? chartImport;
+
+  /// The chart downloads shown in Get charts; the app makes its own when
+  /// null. Nothing is asked of the engine until Get charts is opened.
+  final DownloadsController? downloads;
+
+  /// Whether the network is metered; reports unmetered when null.
+  final NetworkState? networkState;
 
   /// The Size choice and instrument-strip fold saved last time.
   final UiSize initialSize;
@@ -121,6 +132,9 @@ class _DhruvaAppState extends State<DhruvaApp> {
   /// anywhere, even with a text field focused.
   late final MobWatch _mob;
 
+  late final DownloadsController _downloads =
+      widget.downloads ?? DownloadsController(api: widget.api);
+
   @override
   void initState() {
     super.initState();
@@ -147,6 +161,7 @@ class _DhruvaAppState extends State<DhruvaApp> {
     _sizeNotifier.dispose();
     _bearingsNotifier.dispose();
     _foldedNotifier.dispose();
+    if (widget.downloads == null) _downloads.dispose();
     super.dispose();
   }
 
@@ -350,6 +365,8 @@ class _DhruvaAppState extends State<DhruvaApp> {
         gpxFiles: widget.gpxFiles,
         openedGpx: widget.openedGpx,
         chartImport: widget.chartImport,
+        downloads: _downloads,
+        network: widget.networkState ?? const DefaultNetworkState(),
       ),
     ),
   );

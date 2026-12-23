@@ -19,7 +19,9 @@ import 'group_button.dart';
 /// folder. Pops with the chosen group's id, [allChartsChoice], or null.
 /// Chart and folder switches and folder names are saved. [centre],
 /// [bounds] and [zoom] are the map view when it opened; "Charts here" is
-/// read for that view only.
+/// read for that view only. With [getCharts], "All charts" says "No charts
+/// here" with a "Get charts" button when no chart covers the view; it pops
+/// [getChartsChoice].
 Future<String?> showChartSheet(
   BuildContext context, {
   required EngineApi api,
@@ -28,6 +30,7 @@ Future<String?> showChartSheet(
   required LatLngBounds bounds,
   required int zoom,
   required TidePrefsController tidePrefs,
+  bool getCharts = false,
 }) {
   return showDhruvaSheet<String>(
     bodyScrolls: true,
@@ -43,6 +46,7 @@ Future<String?> showChartSheet(
       bounds: bounds,
       zoom: zoom,
       tidePrefs: tidePrefs,
+      getCharts: getCharts,
     ),
   );
 }
@@ -55,8 +59,10 @@ class _ChartSheet extends StatefulWidget {
     required this.bounds,
     required this.zoom,
     required this.tidePrefs,
+    required this.getCharts,
   });
 
+  final bool getCharts;
   final EngineApi api;
   final String? active;
   final LatLng centre;
@@ -332,6 +338,23 @@ class _ChartSheetState extends State<_ChartSheet> {
         title: Text(name, style: grey == null ? null : TextStyle(color: grey)),
         subtitle: here
             ? null
+            : id == null && widget.getCharts
+            // Nothing at all covers this view: offer to get charts.
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('No charts here', style: TextStyle(color: grey)),
+                  TextButton(
+                    key: const Key('getCharts_all'),
+                    style: TextButton.styleFrom(
+                      minimumSize: Size(sizes.tapFloor, sizes.tapFloor),
+                      padding: EdgeInsets.symmetric(horizontal: sizes.gapSmall),
+                    ),
+                    onPressed: () => Navigator.of(context).pop(getChartsChoice),
+                    child: const Text('Get charts'),
+                  ),
+                ],
+              )
             : Text('No charts here', style: TextStyle(color: grey)),
         trailing: current
             ? Icon(Icons.check, key: Key('groupCurrent_$key'))

@@ -12,6 +12,9 @@ import 'package:material_ui/material_ui.dart';
 import '../anchor/alarm_service.dart' show alarmLimitation;
 import '../anchor/anchor_sheet.dart';
 import '../anchor/anchor_watch.dart';
+import '../downloads/downloads_controller.dart';
+import '../downloads/get_charts_screen.dart';
+import '../downloads/network_state.dart';
 import '../engine/engine_api.dart';
 import '../engine/ids.dart';
 import '../gpx/gpx_actions.dart';
@@ -79,6 +82,8 @@ class ChartScreen extends StatefulWidget {
     this.gpxFiles,
     this.openedGpx,
     this.chartImport,
+    this.downloads,
+    this.network,
   });
 
   /// Where the chart opens when there is no fix: the place it was last
@@ -97,6 +102,11 @@ class ChartScreen extends StatefulWidget {
 
   /// The app's one chart import (Android); handed to the settings screen.
   final ChartImportController? chartImport;
+
+  /// Get charts: the downloads and the network. Without them Settings and
+  /// the chart sheet offer no "Get charts".
+  final DownloadsController? downloads;
+  final NetworkState? network;
 
   final EngineApi api;
 
@@ -365,9 +375,14 @@ class _ChartScreenState extends State<ChartScreen> {
       bounds: bounds,
       zoom: zoom,
       tidePrefs: _tidePrefs,
+      getCharts: widget.downloads != null,
     );
     if (mounted) setState(_readGroups);
     if (!mounted) return;
+    if (choice == getChartsChoice) {
+      _openGetCharts(centre);
+      return;
+    }
     if (choice == null) {
       // Switches may have changed in the sheet: say if that emptied the
       // map, but not that there was never a chart here.
@@ -1330,6 +1345,21 @@ class _ChartScreenState extends State<ChartScreen> {
     );
   }
 
+  void _openGetCharts(LatLng centre) {
+    final downloads = widget.downloads;
+    if (downloads == null) return;
+    unawaited(
+      openGetCharts(
+        context,
+        api: widget.api,
+        downloads: downloads,
+        network: widget.network ?? const DefaultNetworkState(),
+        mode: widget.modeListenable,
+        centre: centre,
+      ),
+    );
+  }
+
   void _openSettings() {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
@@ -1344,6 +1374,8 @@ class _ChartScreenState extends State<ChartScreen> {
           onBearingsChanged: widget.onSetBearings,
           tidePrefs: _tidePrefs,
           chartImport: widget.chartImport,
+          downloads: widget.downloads,
+          network: widget.network,
           mapCentre: () => _mapReady ? _map.camera.center : _startCentre,
         ),
       ),
