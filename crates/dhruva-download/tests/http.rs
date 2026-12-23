@@ -188,11 +188,10 @@ fn range_416_restarts() {
     let c = Client::for_tests();
     s.drop_after_bytes(5000);
     let _ = c.download(&mut j, &part, &stop, &mut |_, _| {});
-    // The file shrank, and If-Range matches its new validator (a server
-    // that does not tie its ETag to the content): the server answers 416.
+    // No validators saved, so no If-Range: the server answers 416.
+    j.etag = None;
+    j.last_modified = None;
     s.replace_file("/a.bin", data(100));
-    let now = c.head(&s.url("/a.bin")).unwrap();
-    j.etag = now.etag;
     let e = c
         .download(&mut j, &part, &stop, &mut |_, _| {})
         .unwrap_err();
@@ -341,7 +340,7 @@ fn weak_etag_is_not_sent_in_if_range() {
 }
 
 #[test]
-fn no_strong_validator_starts_again() {
+fn weak_etag_alone_starts_again() {
     let d = data(1 << 20);
     let s = Server::start(vec![("/a.bin", d.clone())]);
     let dir = tempfile::tempdir().unwrap();

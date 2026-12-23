@@ -257,25 +257,25 @@ impl Client {
         }
 
         // If-Range needs a strong validator: a weak ETag (`W/"..."`) never
-        // matches there, so Last-Modified is used instead. With neither,
-        // a resume could join two different files: start again.
-        let validator = job
-            .etag
-            .as_ref()
-            .filter(|t| !t.starts_with("W/"))
-            .or(job.last_modified.as_ref())
-            .cloned();
-        if job.done_bytes > 0 && validator.is_none() {
+        // matches there, so Last-Modified is used instead. With a weak
+        // ETag and nothing else, a resume would always be refused: start
+        // again at once. With no validator at all, Range alone is sent and
+        // the Content-Range total is the only check (as before).
+        let strong_etag = job.etag.as_ref().filter(|t| !t.starts_with("W/"));
+        let validator = strong_etag.or(job.last_modified.as_ref()).cloned();
+        let weak_only = job.etag.is_some() && validator.is_none();
+        if job.done_bytes > 0 && weak_only {
             job.done_bytes = 0;
             file.set_len(0)?;
             file.seek(SeekFrom::Start(0))?;
         }
         let resuming = job.done_bytes > 0;
         let mut req = self.agent.get(&job.url);
-        if let (true, Some(v)) = (resuming, validator) {
-            req = req
-                .header("Range", format!("bytes={}-", job.done_bytes))
-                .header("If-Range", v);
+        if resuming {
+            req = req.header("Range", format!("bytes={}-", job.done_bytes));
+            if let Some(v) = validator {
+                req = req.header("If-Range", v);
+            }
         }
         let resp = req.call().map_err(|e| map_err(&job.url, e))?;
         let status = resp.status().as_u16();
