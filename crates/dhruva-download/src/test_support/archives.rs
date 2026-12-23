@@ -115,3 +115,103 @@ pub fn random_bytes(seed: u64, n: usize) -> Vec<u8> {
     out.truncate(n);
     out
 }
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut c = !0u32;
+    for b in data {
+        c ^= *b as u32;
+        for _ in 0..8 {
+            c = (c >> 1) ^ (0xEDB8_8320 & (c & 1).wrapping_neg());
+        }
+    }
+    !c
+}
+
+/// A 7z archive with one file whose single coder has the given method id
+/// and the given properties, and a plain (not compressed) header. The packed
+/// bytes are not valid data for that method: only for header checks.
+pub fn seven_z_coder(
+    method_id: &[u8],
+    props: &[u8],
+    name: &str,
+    packed: &[u8],
+    unpacked: u8,
+) -> Vec<u8> {
+    assert!(method_id.len() < 16 && packed.len() < 0x80 && unpacked < 0x80);
+    let mut h = vec![0x01, 0x04]; // Header, MainStreamsInfo
+    h.extend([0x06, 0x00, 0x01, 0x09, packed.len() as u8, 0x00]); // PackInfo
+    h.extend([0x07, 0x0B, 0x01, 0x00, 0x01]); // UnpackInfo, one folder, one coder
+    let has_props = if props.is_empty() { 0 } else { 0x20 };
+    h.push(method_id.len() as u8 | has_props); // simple coder
+    h.extend(method_id);
+    if !props.is_empty() {
+        h.push(props.len() as u8);
+        h.extend(props);
+    }
+    h.extend([0x0C, unpacked, 0x00]); // unpack size, end of UnpackInfo
+    h.extend([0x08, 0x00]); // SubStreamsInfo (one stream per folder), end
+    h.push(0x00); // end of StreamsInfo
+    let utf16: Vec<u8> = name
+        .encode_utf16()
+        .chain([0])
+        .flat_map(|c| c.to_le_bytes())
+        .collect();
+    h.extend([0x05, 0x01, 0x11, (utf16.len() + 1) as u8, 0x00]); // FilesInfo, Names
+    h.extend(utf16);
+    h.extend([0x00, 0x00]); // end of FilesInfo, end of Header
+    let mut next = Vec::new();
+    next.extend((packed.len() as u64).to_le_bytes());
+    next.extend((h.len() as u64).to_le_bytes());
+    next.extend(crc32(&h).to_le_bytes());
+    let mut out = vec![b'7', b'z', 0xBC, 0xAF, 0x27, 0x1C, 0, 4];
+    out.extend(crc32(&next).to_le_bytes());
+    out.extend(next);
+    out.extend(packed);
+    out.extend(h);
+    out
+}
+
+/// A zip archive with one stored entry whose central directory record
+/// says it uses compression method `method` (12 is bzip2).
+pub fn zip_method(name: &str, data: &[u8], method: u16) -> Vec<u8> {
+    let mut bytes = zip(&[(name, data)]);
+    let at = bytes
+        .windows(4)
+        .position(|w| w == [0x50, 0x4b, 0x01, 0x02])
+        .expect("central directory record");
+    bytes[at + 10..at + 12].copy_from_slice(&method.to_le_bytes());
+    bytes
+}
+
+/// Only an end-of-central-directory record, claiming `entries` entries
+/// and a directory of `dir_bytes` bytes. With `zip64`, a zip64 end record
+/// and locator come first and carry the real numbers.
+pub fn zip_forged_eocd(entries: u64, dir_bytes: u64, zip64: bool) -> Vec<u8> {
+    let mut out = Vec::new();
+    if zip64 {
+        let mut rec = vec![0x50, 0x4b, 0x06, 0x06];
+        rec.extend(44u64.to_le_bytes());
+        rec.extend([45, 0, 45, 0]);
+        rec.extend([0u8; 8]); // disk numbers
+        rec.extend(entries.to_le_bytes());
+        rec.extend(entries.to_le_bytes());
+        rec.extend(dir_bytes.to_le_bytes());
+        rec.extend(0u64.to_le_bytes()); // directory offset
+        out.extend(&rec);
+        out.extend([0x50, 0x4b, 0x06, 0x07, 0, 0, 0, 0]);
+        out.extend(0u64.to_le_bytes()); // zip64 end record at 0
+        out.extend(1u32.to_le_bytes());
+    }
+    out.extend([0x50, 0x4b, 0x05, 0x06, 0, 0, 0, 0]);
+    let (n, d): (u16, u32) = if zip64 {
+        (0xFFFF, 0xFFFF_FFFF)
+    } else {
+        (entries as u16, dir_bytes as u32)
+    };
+    out.extend(n.to_le_bytes());
+    out.extend(n.to_le_bytes());
+    out.extend(d.to_le_bytes());
+    out.extend(0u32.to_le_bytes()); // directory offset
+    out.extend(0u16.to_le_bytes()); // comment length
+    out
+}

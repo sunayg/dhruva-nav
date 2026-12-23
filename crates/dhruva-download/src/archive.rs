@@ -5,8 +5,8 @@
 
 use crate::sources::{ArchiveKind, Source};
 use dhruva_core::names::{part_ok, rel_ok};
-use sevenz_rust2::{Archive, Error as SevenError, Password};
-use std::io::{ErrorKind, Read, Seek};
+use sevenz_rust2::{Archive, EncoderMethod, Error as SevenError, Password};
+use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 const MIB: u64 = 1024 * 1024;
@@ -76,6 +76,13 @@ struct Entry {
     reparse: bool,
 }
 
+/// What a header says: its entries, and the unpacked total its block
+/// table declares (7z only; 0 for zip).
+struct Header {
+    entries: Vec<Entry>,
+    blocks_unpacked_bytes: u64,
+}
+
 /// Read the header of an archive and check names, links, counts and sizes.
 /// `keep` patterns decide `kept_*`; an empty list keeps nothing.
 pub fn inspect<R: Read + Seek>(
@@ -85,14 +92,14 @@ pub fn inspect<R: Read + Seek>(
     keep: &[String],
     limits: &Limits,
 ) -> Result<Inspection, ArchiveError> {
-    let entries = match kind {
+    let header = match kind {
         ArchiveKind::SevenZ => read_7z(r, limits)?,
         ArchiveKind::Zip => read_zip(r, limits)?,
         ArchiveKind::None => {
             return Err(ArchiveError::Damaged("not an archive".to_string()));
         }
     };
-    check(entries, archive_bytes, keep, limits)
+    check(header, archive_bytes, keep, limits)
 }
 
 /// Run a reader call; a panic inside it becomes `Damaged`.
@@ -164,7 +171,36 @@ fn dict_bytes(method_id: &[u8], props: &[u8]) -> Result<Option<u64>, ArchiveErro
     }
 }
 
-fn read_7z<R: Read + Seek>(mut r: R, limits: &Limits) -> Result<Vec<Entry>, ArchiveError> {
+/// 7z methods that Dhruva unpacks: copy, LZMA, LZMA2, delta and the BCJ
+/// branch filters (not BCJ2, which needs four streams).
+const ALLOWED_7Z: &[&[u8]] = &[
+    EncoderMethod::ID_COPY,
+    EncoderMethod::ID_LZMA,
+    EncoderMethod::ID_LZMA2,
+    EncoderMethod::ID_DELTA,
+    EncoderMethod::ID_BCJ_X86,
+    EncoderMethod::ID_BCJ_ARM,
+    EncoderMethod::ID_BCJ_ARM64,
+    EncoderMethod::ID_BCJ_ARM_THUMB,
+    EncoderMethod::ID_BCJ_PPC,
+    EncoderMethod::ID_BCJ_SPARC,
+    EncoderMethod::ID_BCJ_IA64,
+    EncoderMethod::ID_BCJ_RISCV,
+];
+
+/// Refuse a 7z method that is not in the list, naming it.
+fn check_7z_method(id: &[u8]) -> Result<(), ArchiveError> {
+    if ALLOWED_7Z.contains(&id) {
+        return Ok(());
+    }
+    let hex: String = id.iter().map(|b| format!("{b:02X}")).collect();
+    Err(ArchiveError::Codec(match EncoderMethod::by_id(id) {
+        Some(m) => format!("{} (method {hex})", m.name()),
+        None => format!("method {hex}"),
+    }))
+}
+
+fn read_7z<R: Read + Seek>(mut r: R, limits: &Limits) -> Result<Header, ArchiveError> {
     guarded("7z", || {
         let kib = usize::try_from(limits.max_dict_bytes / 1024).unwrap_or(usize::MAX);
         let a =
@@ -172,11 +208,14 @@ fn read_7z<R: Read + Seek>(mut r: R, limits: &Limits) -> Result<Vec<Entry>, Arch
         if a.files.len() as u64 > limits.max_entries {
             return Err(ArchiveError::TooManyEntries(a.files.len() as u64));
         }
+        let mut blocks_total: u64 = 0;
         for block in &a.blocks {
+            blocks_total = blocks_total.saturating_add(block.get_unpack_size());
             for c in &block.coders {
-                if c.encoder_method_id() == [0x06, 0xF1, 0x07, 0x01] {
+                if c.encoder_method_id() == EncoderMethod::ID_AES256_SHA256 {
                     return Err(ArchiveError::Codec("password protected".to_string()));
                 }
+                check_7z_method(c.encoder_method_id())?;
                 if let Some(d) = dict_bytes(c.encoder_method_id(), c.properties())?
                     && d > limits.max_dict_bytes
                 {
@@ -204,13 +243,78 @@ fn read_7z<R: Read + Seek>(mut r: R, limits: &Limits) -> Result<Vec<Entry>, Arch
                 reparse: has_attrs && attrs & 0x400 != 0,
             });
         }
-        Ok(out)
+        Ok(Header {
+            entries: out,
+            blocks_unpacked_bytes: blocks_total,
+        })
     })
 }
 
-fn read_zip<R: Read + Seek>(r: R, limits: &Limits) -> Result<Vec<Entry>, ArchiveError> {
+fn u16_at(b: &[u8], at: usize) -> u64 {
+    u16::from_le_bytes([b[at], b[at + 1]]) as u64
+}
+fn u32_at(b: &[u8], at: usize) -> u64 {
+    u32::from_le_bytes(b[at..at + 4].try_into().unwrap()) as u64
+}
+fn u64_at(b: &[u8], at: usize) -> u64 {
+    u64::from_le_bytes(b[at..at + 8].try_into().unwrap())
+}
+
+/// Read the end-of-central-directory record (and the zip64 one if there
+/// is one) and refuse a hostile count or directory size *before* the zip
+/// crate walks the directory. A directory larger than `max_dict_bytes`
+/// is reported as `Damaged`.
+fn zip_precheck<R: Read + Seek>(r: &mut R, limits: &Limits) -> Result<(), ArchiveError> {
+    const EOCD: usize = 22;
+    let len = r.seek(SeekFrom::End(0)).map_err(from_io)?;
+    let tail_len = len.min(EOCD as u64 + 65_535);
+    let tail_at = len - tail_len;
+    let mut tail = vec![0u8; tail_len as usize];
+    r.seek(SeekFrom::Start(tail_at)).map_err(from_io)?;
+    r.read_exact(&mut tail).map_err(from_io)?;
+    let not_zip = || ArchiveError::Damaged("zip end record not found".to_string());
+    let pos = (0..=tail.len().checked_sub(EOCD).ok_or_else(not_zip)?)
+        .rev()
+        .find(|&i| {
+            tail[i..i + 4] == [0x50, 0x4b, 0x05, 0x06]
+                && i + EOCD + u16_at(&tail, i + 20) as usize <= tail.len()
+        })
+        .ok_or_else(not_zip)?;
+    let mut count = u16_at(&tail, pos + 10);
+    let mut dir_bytes = u32_at(&tail, pos + 12);
+    if (count == 0xFFFF || dir_bytes == 0xFFFF_FFFF) && pos >= 20 {
+        let loc = pos - 20;
+        if tail[loc..loc + 4] == [0x50, 0x4b, 0x06, 0x07] {
+            let at = u64_at(&tail, loc + 8);
+            let mut rec = [0u8; 56];
+            r.seek(SeekFrom::Start(at)).map_err(from_io)?;
+            r.read_exact(&mut rec).map_err(from_io)?;
+            if rec[..4] != [0x50, 0x4b, 0x06, 0x06] {
+                return Err(ArchiveError::Damaged("bad zip64 end record".to_string()));
+            }
+            count = u64_at(&rec, 32);
+            dir_bytes = u64_at(&rec, 40);
+        }
+    }
+    if count > limits.max_entries {
+        return Err(ArchiveError::TooManyEntries(count));
+    }
+    if dir_bytes > limits.max_dict_bytes || dir_bytes > len {
+        return Err(ArchiveError::Damaged(
+            "the zip file list is too large".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn read_zip<R: Read + Seek>(mut r: R, limits: &Limits) -> Result<Header, ArchiveError> {
     guarded("zip", || {
-        let a = zip::ZipArchive::new(r).map_err(from_zip)?;
+        zip_precheck(&mut r, limits)?;
+        // The directory is where the end record says: no scan for another.
+        let config = zip::read::Config {
+            archive_offset: zip::read::ArchiveOffset::Known(0),
+        };
+        let a = zip::ZipArchive::with_config(config, r).map_err(from_zip)?;
         if a.len() as u64 > limits.max_entries {
             return Err(ArchiveError::TooManyEntries(a.len() as u64));
         }
@@ -222,6 +326,15 @@ fn read_zip<R: Read + Seek>(r: R, limits: &Limits) -> Result<Vec<Entry>, Archive
             if f.encrypted() {
                 return Err(ArchiveError::Codec("password protected".to_string()));
             }
+            if !matches!(
+                f.compression(),
+                zip::CompressionMethod::Stored | zip::CompressionMethod::Deflated
+            ) {
+                return Err(ArchiveError::Codec(format!(
+                    "zip method {:?}",
+                    f.compression()
+                )));
+            }
             let name = f.name().map_err(from_zip)?.into_owned();
             out.push(Entry {
                 is_dir: f.is_dir(),
@@ -231,7 +344,10 @@ fn read_zip<R: Read + Seek>(r: R, limits: &Limits) -> Result<Vec<Entry>, Archive
                 name,
             });
         }
-        Ok(out)
+        Ok(Header {
+            entries: out,
+            blocks_unpacked_bytes: 0,
+        })
     })
 }
 
@@ -242,10 +358,23 @@ fn special(mode: u32) -> bool {
 }
 
 fn check(
+    header: Header,
+    archive_bytes: u64,
+    keep: &[String],
+    limits: &Limits,
+) -> Result<Inspection, ArchiveError> {
+    let blocks_total = header.blocks_unpacked_bytes;
+    let mut i = check_entries(header.entries, archive_bytes, keep, limits, blocks_total)?;
+    i.unpacked_bytes = i.unpacked_bytes.max(blocks_total);
+    Ok(i)
+}
+
+fn check_entries(
     entries: Vec<Entry>,
     archive_bytes: u64,
     keep: &[String],
     limits: &Limits,
+    blocks_total: u64,
 ) -> Result<Inspection, ArchiveError> {
     let count = entries.len() as u64;
     if count > limits.max_entries {
@@ -276,9 +405,11 @@ fn check(
             unpacked_bytes: u64::MAX,
         });
     }
-    if total > limit {
+    // The block table and the entry list should agree; trust the larger.
+    let larger = total.max(blocks_total);
+    if larger > limit {
         return Err(ArchiveError::TooBig {
-            unpacked_bytes: total,
+            unpacked_bytes: larger,
         });
     }
 
@@ -437,7 +568,11 @@ mod tests {
             max_ratio: 10,
             max_dict_bytes: 64 * MIB,
         };
-        let r = check(vec![e(u64::MAX), e(2)], u64::MAX, &[], &l);
+        let h = Header {
+            entries: vec![e(u64::MAX), e(2)],
+            blocks_unpacked_bytes: 0,
+        };
+        let r = check(h, u64::MAX, &[], &l);
         assert!(matches!(r, Err(ArchiveError::TooBig { .. })));
     }
 }

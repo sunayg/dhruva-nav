@@ -287,9 +287,17 @@ fn random_bytes_never_panic() {
     // test also checks the panic hook was never reached.
     let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let h = hits.clone();
+    struct Restore(std::sync::Arc<dyn Fn(&std::panic::PanicHookInfo) + Send + Sync>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let old = self.0.clone();
+            std::panic::set_hook(Box::new(move |i| old(i)));
+        }
+    }
     let me = std::thread::current().id();
     let old: std::sync::Arc<dyn Fn(&std::panic::PanicHookInfo) + Send + Sync> =
         std::sync::Arc::from(std::panic::take_hook());
+    let _restore = Restore(old.clone());
     let o = old.clone();
     std::panic::set_hook(Box::new(move |info| {
         // Only panics on this test's own thread count; other tests run
@@ -424,4 +432,111 @@ fn remote_fetch_error_becomes_io_error() {
     )
     .unwrap_err();
     assert!(matches!(e, ArchiveError::Io(_)), "{e:?}");
+}
+
+#[test]
+fn seven_z_codecs_checked() {
+    // Allowed: copy, LZMA, LZMA2, delta, BCJ filters.
+    let lzma = [0x5d, 0, 0, 0, 1];
+    let allowed: [(&[u8], &[u8]); 6] = [
+        (&[0x00], &[]),
+        (&[3, 1, 1], &lzma),
+        (&[0x21], &[24]),
+        (&[0x03], &[0]),
+        (&[3, 3, 5, 1], &[]),
+        (&[0x0A], &[]),
+    ];
+    for (id, props) in allowed {
+        let bytes = seven_z_coder(id, props, "a.kap", b"xyz", 3);
+        let i = run(ArchiveKind::SevenZ, &bytes, &keep_kap())
+            .unwrap_or_else(|e| panic!("{id:?}: {e:?}"));
+        assert_eq!(i.kept_entries, 1);
+    }
+    // Refused: bzip2, PPMd, deflate, zstd, AES, BCJ2, and an unknown id.
+    for id in [
+        &[4, 2, 2][..],
+        &[3, 4, 1],
+        &[4, 1, 8],
+        &[4, 0xF7, 0x11, 1],
+        &[6, 0xF1, 7, 1],
+        &[3, 3, 1, 0x1B],
+        &[0x7F],
+    ] {
+        let bytes = seven_z_coder(id, &[], "a.kap", b"xyz", 3);
+        let e = run(ArchiveKind::SevenZ, &bytes, &keep_kap()).unwrap_err();
+        assert!(matches!(e, ArchiveError::Codec(_)), "{id:?}: {e:?}");
+    }
+    let e = run(
+        ArchiveKind::SevenZ,
+        &seven_z_coder(&[4, 2, 2], &[], "a.kap", b"xyz", 3),
+        &keep_kap(),
+    )
+    .unwrap_err();
+    assert!(e.to_string().contains("BZIP2"), "{e}");
+}
+
+#[test]
+fn zip_codecs_checked() {
+    let e = run(
+        ArchiveKind::Zip,
+        &zip_method("a.kap", b"xyz", 12),
+        &keep_kap(),
+    )
+    .unwrap_err();
+    assert!(matches!(e, ArchiveError::Codec(_)), "{e:?}");
+    for m in [0u16, 8] {
+        let i = run(
+            ArchiveKind::Zip,
+            &zip_method("a.kap", b"xyz", m),
+            &keep_kap(),
+        )
+        .unwrap();
+        assert_eq!(i.kept_entries, 1);
+    }
+}
+
+#[test]
+fn zip_forged_entry_count_refused_before_the_directory_is_read() {
+    // Zip64 record claims 100,001 entries; there is no directory at all.
+    let bytes = zip_forged_eocd(100_001, 4_600_046, true);
+    let e = run(ArchiveKind::Zip, &bytes, &keep_kap()).unwrap_err();
+    assert!(matches!(e, ArchiveError::TooManyEntries(100_001)), "{e:?}");
+    // Plain record, lowered limit.
+    let small = Limits {
+        max_entries: 10,
+        ..limits()
+    };
+    let bytes = zip_forged_eocd(11, 506, false);
+    let e = inspect(
+        ArchiveKind::Zip,
+        Cursor::new(bytes.clone()),
+        bytes.len() as u64,
+        &keep_kap(),
+        &small,
+    )
+    .unwrap_err();
+    assert!(matches!(e, ArchiveError::TooManyEntries(11)), "{e:?}");
+    // A directory bigger than the limit (here 64 MiB + 1) is refused.
+    let bytes = zip_forged_eocd(5, (64 << 20) + 1, true);
+    let e = run(ArchiveKind::Zip, &bytes, &keep_kap()).unwrap_err();
+    assert!(matches!(e, ArchiveError::Damaged(_)), "{e:?}");
+}
+
+#[test]
+fn remote_zip_inspect_reads_only_the_end() {
+    let kap = random_bytes(43, 5_000_000);
+    let bytes = zip(&[("OSM-x-1/a.kap", &kap), ("OSM-x-1/info.txt", b"hello")]);
+    let server = Server::start(vec![("/osm.zip", bytes.clone())]);
+    let client = Client::for_tests();
+    let url = server.url("/osm.zip");
+    let remote = client.head(&url).unwrap();
+    let r = RangeReader::new(&client, &url, remote.length);
+    let i = inspect(ArchiveKind::Zip, r, remote.length, &keep_kap(), &limits()).unwrap();
+    assert_eq!(i.kept_entries, 2);
+    assert_eq!(i.kept_bytes, 5_000_005);
+    assert!(
+        server.bytes_served() < 1_000_000,
+        "{}",
+        server.bytes_served()
+    );
 }
