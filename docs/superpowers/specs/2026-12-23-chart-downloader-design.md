@@ -3,8 +3,16 @@
 # Chart downloader: design
 
 Status: draft for approval, 2026-12-23. Issue #36, milestone Release 0.
-Decisions marked **(ask)** wait for the user; the text shows the default
-this design proposes.
+
+## Decisions (user, 2026-12-23)
+
+1. **Update checks only on tap** ("Check for updates"). Nothing checks on
+   its own, not even when "Get charts" opens.
+2. **Source list from this repo's main branch over HTTPS, not signed**,
+   with a bundled copy.
+3. **Release 0 presets:** OpenSeaMap as KAP 7z bundles *and* as MBTiles
+   files, NOAA ENC state and district zips, and a finer world base map.
+4. **Android background:** open (Q1 below).
 
 Sources were read on 2026-12-23. Where a line is our own reading and not
 the source's words, it says "our reading".
@@ -28,7 +36,7 @@ This design allows it, for this feature only, under these rules:
 2. **Only a person starts it.** Every request follows a tap: Refresh the
    list, open a region's Download screen (one size check), Download,
    Resume, Check for updates. Nothing runs at app start, on a timer or in
-   the background on its own. **(ask: see Q2 on update checks.)**
+   the background on its own (decision 1).
 3. **Nothing safe depends on it.** Alarms, the anchor watch, MOB, route
    following and chart drawing never call `dhruva-download` and never wait
    for it. With no network, or with the download crate failing, they work
@@ -64,7 +72,7 @@ The list is one JSON file, `data/chart-sources.json` in this repo.
   main branch over HTTPS. Dhruva keeps it in its data folder and uses it
   only if `schema` is one it knows and `list_version` is higher than the
   copy it has. A list that fails to parse is ignored and named in the
-  Refresh result; the old list stays. **(ask: Q3 on host and signing.)**
+  Refresh result; the old list stays (decision 2).
 - **What a list can do.** It names files to fetch and how to unpack them.
   It never names code to run. Every URL must be `https://`. A downloaded
   file only ever becomes chart files in the Charts folder.
@@ -113,9 +121,10 @@ new pack. The app never runs this script.
 
 | Source | Format | Archive | Labels | Release 0 |
 |---|---|---|---|---|
-| OpenSeaMap KAP bundles | KAP | 7z | Not official · Planning only · CC BY-SA 2.0 / ODbL | Yes, first |
-| NOAA ENC (US waters) | S-57 | zip | Official (NOAA) · Public domain | **(ask: Q4)** |
-| GSHHG coastlines (finer world base map) | shapefile | zip | Not official · LGPL | **(ask: Q4)** |
+| OpenSeaMap KAP bundles | KAP | 7z | Not official · Planning only · CC BY-SA 2.0 / ODbL | Yes |
+| OpenSeaMap MBTiles | MBTiles | none | same as above | Yes |
+| NOAA ENC (US waters) | S-57 | zip | Official (NOAA) · Public domain | Yes |
+| Finer world base map (GSHHG or Natural Earth 10m) | shapefile | zip | Not official · LGPL or public domain | Yes |
 | Open Waters Seamap | vector PMTiles | none | Not official · Planning only · CC BY 4.0 / ODbL | No: needs a PMTiles reader |
 
 **OpenSeaMap KAP bundles.** 25 region bundles at
@@ -140,7 +149,17 @@ server and two bundles (2026-12-23):
   keeps only the newer one.
 - The same server has an `mbtiles/` folder with the same regions as
   single `.mbtiles` files, about 2.2 × the 7z size (Baltic: 1.83 GB
-  against 815 MB). Dhruva reads MBTiles too. **(ask: Q4.)**
+  against 815 MB). Dhruva reads MBTiles too.
+
+**One region, two forms.** The list has both forms of each OpenSeaMap
+region; the app shows one row per region and the Download screen offers
+the choice: "Smaller download" (KAP, 815 MB, 1.6 GB after unpacking) or
+"Single file" (MBTiles, 1.8 GB, nothing to unpack). Smaller download is
+preselected. An MBTiles file needs no archive step: after the download it
+is opened read-only with SQLite, its `metadata` and one tile are read, and
+it is committed with the same rename. A region keeps one form in its
+folder: downloading the other form replaces the first, after a confirm,
+with the same swap as an update, so the two never draw over each other.
 
 **NOAA ENC.** NOAA offers pre-made zips per state (for example 50 MB for
 California), per Coast Guard district (42–196 MB) and per region, each with
@@ -328,7 +347,7 @@ list and honours the phone's trust store.
   the one in the pack's `.dhruva-import` record. OpenSeaMap's edition date
   is in the bundle's folder name and is shown.
 - **When Dhruva checks.** Only when the user taps "Check for updates" in
-  Get charts. **(ask: Q2.)** One HEAD per downloaded pack, nothing more.
+  Get charts (decision 1). One HEAD per downloaded pack, nothing more.
 - **Mobile data.** An update never downloads over a metered network. On
   mobile data the Update button reads "Update on Wi-Fi" and is off. A
   first download over mobile data is allowed after a warning that names
@@ -511,14 +530,8 @@ Wi-Fi off mid-update; fill the disk during unpack.
 ## Questions for the user
 
 - **Q1. Android background:** foreground service with Rust download
-  (proposed), or Android's DownloadManager?
-- **Q2. Update checks:** only when the user taps "Check for updates"
-  (proposed), or also once when "Get charts" opens?
-- **Q3. Source list:** fetched from this repo's main branch over HTTPS
-  with no signature (proposed), or signed with a project key?
-- **Q4. Release 0 presets:** OpenSeaMap KAP only (proposed), or also NOAA
-  state/district zips, the finer base map, and/or OpenSeaMap's MBTiles
-  files instead of the 7z bundles?
+  (proposed), or Android's DownloadManager? See "Android: surviving the
+  background" for both.
 
 ## Not in this design
 
