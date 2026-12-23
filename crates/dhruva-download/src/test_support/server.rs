@@ -16,6 +16,7 @@ use std::time::Duration;
 struct File {
     bytes: Vec<u8>,
     etag: String,
+    last_modified: String,
 }
 
 #[derive(Default)]
@@ -23,6 +24,7 @@ struct State {
     files: HashMap<String, File>,
     status: HashMap<String, u16>,
     drop_after: Option<u64>,
+    bad_range: Vec<String>,
     version: u64,
 }
 
@@ -43,8 +45,15 @@ impl Server {
         let mut state = State::default();
         for (path, bytes) in files {
             state.version += 1;
-            let etag = format!("\"v{}\"", state.version);
-            state.files.insert(path.to_string(), File { bytes, etag });
+            let (etag, last_modified) = validators(state.version);
+            state.files.insert(
+                path.to_string(),
+                File {
+                    bytes,
+                    etag,
+                    last_modified,
+                },
+            );
         }
         let state = Arc::new(Mutex::new(state));
         let served = Arc::new(AtomicU64::new(0));
@@ -85,12 +94,19 @@ impl Server {
         self.state.lock().unwrap().drop_after = Some(n);
     }
 
-    /// Replace a file's content. It gets a new ETag.
+    /// Replace a file's content. It gets a new ETag and Last-Modified.
     pub fn replace_file(&self, path: &str, bytes: Vec<u8>) {
         let mut s = self.state.lock().unwrap();
         s.version += 1;
-        let etag = format!("\"v{}\"", s.version);
-        s.files.insert(path.to_string(), File { bytes, etag });
+        let (etag, last_modified) = validators(s.version);
+        s.files.insert(
+            path.to_string(),
+            File {
+                bytes,
+                etag,
+                last_modified,
+            },
+        );
     }
 
     /// Answer every request for `path` with this status and no body.
@@ -100,6 +116,12 @@ impl Server {
             .unwrap()
             .status
             .insert(path.to_string(), code);
+    }
+
+    /// Answer ranged GETs for `path` with a `Content-Range` that starts
+    /// one byte later than asked (a faulty server or proxy).
+    pub fn bad_content_range(&self, path: &str) {
+        self.state.lock().unwrap().bad_range.push(path.to_string());
     }
 
     /// Body bytes sent so far, across all requests.
@@ -126,6 +148,17 @@ impl Drop for Server {
     }
 }
 
+fn validators(version: u64) -> (String, String) {
+    (
+        format!("\"v{version}\""),
+        format!(
+            "Wed, 01 Jan 2025 00:{:02}:{:02} GMT",
+            version / 60 % 60,
+            version % 60
+        ),
+    )
+}
+
 fn handle(conn: TcpStream, state: &Mutex<State>, served: &AtomicU64) -> std::io::Result<()> {
     conn.set_read_timeout(Some(Duration::from_secs(5)))?;
     let mut reader = BufReader::new(conn.try_clone()?);
@@ -148,19 +181,20 @@ fn handle(conn: TcpStream, state: &Mutex<State>, served: &AtomicU64) -> std::io:
         }
     }
 
-    let (forced, file, drop_after) = {
+    let (forced, file, drop_after, bad_range) = {
         let mut s = state.lock().unwrap();
         let forced = s.status.get(&path).copied();
         let file = s
             .files
             .get(&path)
-            .map(|f| (f.bytes.clone(), f.etag.clone()));
+            .map(|f| (f.bytes.clone(), f.etag.clone(), f.last_modified.clone()));
+        let bad_range = s.bad_range.contains(&path);
         let drop_after = if method == "GET" && forced.is_none() && file.is_some() {
             s.drop_after.take()
         } else {
             None
         };
-        (forced, file, drop_after)
+        (forced, file, drop_after, bad_range)
     };
 
     if let Some(code) = forced {
@@ -170,7 +204,7 @@ fn handle(conn: TcpStream, state: &Mutex<State>, served: &AtomicU64) -> std::io:
         )?;
         return Ok(());
     }
-    let Some((bytes, etag)) = file else {
+    let Some((bytes, etag, last_modified)) = file else {
         write!(
             out,
             "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -179,7 +213,7 @@ fn handle(conn: TcpStream, state: &Mutex<State>, served: &AtomicU64) -> std::io:
     };
     let total = bytes.len() as u64;
     let common = format!(
-        "ETag: {etag}\r\nLast-Modified: Wed, 01 Jan 2025 00:00:00 GMT\r\n\
+        "ETag: {etag}\r\nLast-Modified: {last_modified}\r\n\
          Accept-Ranges: bytes\r\nConnection: close\r\n"
     );
     if method == "HEAD" {
@@ -192,7 +226,7 @@ fn handle(conn: TcpStream, state: &Mutex<State>, served: &AtomicU64) -> std::io:
 
     let if_range_ok = match headers.get("if-range") {
         None => true,
-        Some(v) => v == &etag || v == "Wed, 01 Jan 2025 00:00:00 GMT",
+        Some(v) => v == &etag || v == &last_modified,
     };
     let range = headers
         .get("range")
@@ -202,13 +236,14 @@ fn handle(conn: TcpStream, state: &Mutex<State>, served: &AtomicU64) -> std::io:
     let start = range.and_then(|(a, _)| a.parse::<u64>().ok());
     let end = range
         .and_then(|(_, b)| b.parse::<u64>().ok())
-        .map_or(total - 1, |e| e.min(total.saturating_sub(1)));
+        .map_or(total.saturating_sub(1), |e| e.min(total.saturating_sub(1)));
     let body: &[u8] = match start {
         Some(s) if s < total => {
+            let shown = if bad_range { s + 1 } else { s };
             write!(
                 out,
                 "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\n\
-                 Content-Range: bytes {s}-{end}/{total}\r\n{common}\r\n",
+                 Content-Range: bytes {shown}-{end}/{total}\r\n{common}\r\n",
                 end - s + 1
             )?;
             &bytes[s as usize..=end as usize]

@@ -15,12 +15,9 @@ rustls.workspace = true
 
 [features]
 # Local HTTP test server, for this crate's tests and other crates' tests.
-# Run tests with: cargo test -p dhruva-download --features test-server
+# The crate's own tests enable it through the self dev-dependency below.
 test-server = []
 
-[[test]]
-name = "http"
-required-features = ["test-server"]
-
 [dev-dependencies]
+dhruva-download = { path = ".", features = ["test-server"] }
 tempfile.workspace = true

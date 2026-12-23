@@ -49,6 +49,10 @@ pub enum NetError {
     Stopped,
     #[error("File error: {0}")]
     Io(#[from] std::io::Error),
+    #[error("The server did not answer the way we asked: {0}")]
+    BadRange(String),
+    #[error("Could not make a secure connection to {0}.")]
+    Secure(String),
     #[error("Only https:// addresses are allowed: {0}")]
     NotHttps(String),
 }
@@ -77,8 +81,9 @@ impl Client {
     }
 
     fn build(allow_local_http: bool) -> Client {
-        // ring has no post-quantum groups, hence the deprecation note; ring is
-        // chosen on purpose (no aws-lc, no C toolchain on Android).
+        // ring has no post-quantum groups, hence the deprecation note. ring
+        // is chosen on purpose so that neither OpenSSL nor aws-lc is built
+        // (ring still compiles some C and assembler through cc).
         #[allow(deprecated)]
         let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
         let tls = ureq::tls::TlsConfig::builder()
@@ -108,8 +113,11 @@ impl Client {
         let lower = url.to_ascii_lowercase();
         let ok = lower.starts_with("https://")
             || (self.allow_local_http
-                && (lower.starts_with("http://127.0.0.1")
-                    || lower.starts_with("http://localhost")));
+                && ["http://127.0.0.1", "http://localhost"].iter().any(|p| {
+                    lower
+                        .strip_prefix(p)
+                        .is_some_and(|rest| rest.starts_with(':') || rest.starts_with('/'))
+                }));
         if ok {
             Ok(())
         } else {
@@ -120,7 +128,7 @@ impl Client {
     /// Size and validators of the file at `url`.
     pub fn head(&self, url: &str) -> Result<Remote, NetError> {
         self.check_url(url)?;
-        let resp = self.agent.head(url).call().map_err(map_err)?;
+        let resp = self.agent.head(url).call().map_err(|e| map_err(url, e))?;
         check_status(url, resp.status().as_u16(), &[200])?;
         let length = header(&resp, "content-length")
             .and_then(|v| v.parse::<u64>().ok())
@@ -143,21 +151,33 @@ impl Client {
             .get(url)
             .header("Range", format!("bytes={}-{}", start, start + len - 1))
             .call()
-            .map_err(map_err)?;
-        check_status(url, resp.status().as_u16(), &[206])?;
+            .map_err(|e| map_err(url, e))?;
+        let status = resp.status().as_u16();
+        if status == 200 {
+            return Err(NetError::BadRange(
+                "it sent the whole file instead of a part".into(),
+            ));
+        }
+        check_status(url, status, &[206])?;
         let mut out = Vec::new();
         resp.into_body()
             .into_reader()
             .take(len)
             .read_to_end(&mut out)
             .map_err(|_| NetError::NoInternet)?;
+        if out.len() as u64 != len {
+            return Err(NetError::BadRange(format!(
+                "asked for {len} bytes, got {}",
+                out.len()
+            )));
+        }
         Ok(out)
     }
 
     /// A small text file, at most `max_bytes` long.
     pub fn get_text(&self, url: &str, max_bytes: u64) -> Result<String, NetError> {
         self.check_url(url)?;
-        let resp = self.agent.get(url).call().map_err(map_err)?;
+        let resp = self.agent.get(url).call().map_err(|e| map_err(url, e))?;
         check_status(url, resp.status().as_u16(), &[200])?;
         let mut out = Vec::new();
         resp.into_body()
@@ -215,16 +235,22 @@ impl Client {
                 req = req.header("If-Range", v.as_str());
             }
         }
-        let resp = req.call().map_err(map_err)?;
+        let resp = req.call().map_err(|e| map_err(&job.url, e))?;
         let status = resp.status().as_u16();
         match status {
-            206 if resuming => {}
+            206 if resuming => {
+                let ok = parse_content_range(header(&resp, "content-range").as_deref())
+                    .is_some_and(|(start, total)| {
+                        start == job.done_bytes && (job.length == 0 || total == job.length)
+                    });
+                if !ok {
+                    return restart(&mut file, job);
+                }
+            }
+            416 if resuming => return restart(&mut file, job),
             200 if resuming => {
                 // The server ignored Range or If-Range failed: new file.
-                file.set_len(0)?;
-                file.sync_all()?;
-                job.done_bytes = 0;
-                return Err(NetError::Changed);
+                return restart(&mut file, job);
             }
             200 => {
                 job.etag = header(&resp, "etag");
@@ -270,6 +296,22 @@ impl Client {
     }
 }
 
+/// Empty the part file and the count: the server file is not the one we had.
+fn restart(file: &mut std::fs::File, job: &mut JobRecord) -> Result<(), NetError> {
+    file.set_len(0)?;
+    file.sync_all()?;
+    job.done_bytes = 0;
+    Err(NetError::Changed)
+}
+
+/// `bytes <start>-<end>/<total>` gives (start, total).
+fn parse_content_range(v: Option<&str>) -> Option<(u64, u64)> {
+    let rest = v?.trim().strip_prefix("bytes ")?;
+    let (range, total) = rest.split_once('/')?;
+    let (start, _end) = range.split_once('-')?;
+    Some((start.trim().parse().ok()?, total.trim().parse().ok()?))
+}
+
 fn header<B>(resp: &ureq::http::Response<B>, name: &str) -> Option<String> {
     resp.headers()
         .get(name)
@@ -306,10 +348,18 @@ fn check_status(url: &str, status: u16, ok: &[u16]) -> Result<(), NetError> {
     }
 }
 
-fn map_err(e: ureq::Error) -> NetError {
+fn map_err(url: &str, e: ureq::Error) -> NetError {
     use ureq::Error as E;
     match e {
         E::RequireHttpsOnly(url) => NetError::NotHttps(url),
+        E::Tls(_)
+        | E::Pem(_)
+        | E::Rustls(_)
+        | E::TlsRequired
+        | E::BadUri(_)
+        | E::Http(_)
+        | E::TooManyRedirects
+        | E::RedirectFailed => NetError::Secure(host_of(url)),
         E::Io(_)
         | E::Timeout(_)
         | E::HostNotFound

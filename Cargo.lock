@@ -489,6 +489,7 @@ name = "dhruva-download"
 version = "0.1.0"
 dependencies = [
  "dhruva-core",
+ "dhruva-download",
  "rustls",
  "serde",
  "serde_json",

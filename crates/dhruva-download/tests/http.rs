@@ -156,3 +156,96 @@ fn fetch_range_and_get_text() {
     assert_eq!(c.get_text(&s.url("/t.txt"), 100).unwrap(), "hello");
     assert!(c.get_text(&s.url("/a.bin"), 100).is_err());
 }
+
+#[test]
+fn wrong_content_range_restarts() {
+    let d = data(1 << 20);
+    let s = Server::start(vec![("/a.bin", d.clone())]);
+    let dir = tempfile::tempdir().unwrap();
+    let part = dir.path().join("a.part");
+    let mut j = job(s.url("/a.bin"), d.len() as u64);
+    let stop = AtomicBool::new(false);
+    let c = Client::for_tests();
+    s.drop_after_bytes(1000);
+    let _ = c.download(&mut j, &part, &stop, &mut |_, _| {});
+    s.bad_content_range("/a.bin");
+    let e = c
+        .download(&mut j, &part, &stop, &mut |_, _| {})
+        .unwrap_err();
+    assert!(matches!(e, NetError::Changed), "{e:?}");
+    assert_eq!(j.done_bytes, 0);
+    assert_eq!(std::fs::metadata(&part).unwrap().len(), 0);
+}
+
+#[test]
+fn range_416_restarts() {
+    let d = data(1 << 20);
+    let s = Server::start(vec![("/a.bin", d.clone())]);
+    let dir = tempfile::tempdir().unwrap();
+    let part = dir.path().join("a.part");
+    let mut j = job(s.url("/a.bin"), d.len() as u64);
+    let stop = AtomicBool::new(false);
+    let c = Client::for_tests();
+    s.drop_after_bytes(5000);
+    let _ = c.download(&mut j, &part, &stop, &mut |_, _| {});
+    // No validators saved, so no If-Range: the server answers 416.
+    j.etag = None;
+    j.last_modified = None;
+    s.replace_file("/a.bin", data(100));
+    let e = c
+        .download(&mut j, &part, &stop, &mut |_, _| {})
+        .unwrap_err();
+    assert!(matches!(e, NetError::Changed), "{e:?}");
+    assert_eq!(j.done_bytes, 0);
+    assert_eq!(std::fs::metadata(&part).unwrap().len(), 0);
+}
+
+#[test]
+fn fetch_range_must_be_exact() {
+    let s = Server::start(vec![("/a.bin", data(100))]);
+    let c = Client::for_tests();
+    // Past the end of the file: the server cannot give 50 bytes.
+    let e = c.fetch_range(&s.url("/a.bin"), 80, 50).unwrap_err();
+    assert!(matches!(e, NetError::BadRange(_)), "{e:?}");
+    let e = c.fetch_range(&s.url("/a.bin"), 200, 10).unwrap_err();
+    assert!(matches!(e, NetError::Server { status: 416, .. }), "{e:?}");
+}
+
+#[test]
+fn local_http_check_is_strict() {
+    let c = Client::for_tests();
+    for u in ["http://127.0.0.1.evil.com/x", "http://localhost.evil.com/x"] {
+        assert!(
+            matches!(c.head(u).unwrap_err(), NetError::NotHttps(_)),
+            "{u}"
+        );
+    }
+}
+
+#[test]
+fn replace_file_changes_last_modified() {
+    let s = Server::start(vec![("/a.bin", data(10))]);
+    let c = Client::for_tests();
+    let a = c.head(&s.url("/a.bin")).unwrap();
+    s.replace_file("/a.bin", data(10));
+    let b = c.head(&s.url("/a.bin")).unwrap();
+    assert_ne!(a.etag, b.etag);
+    assert_ne!(a.last_modified, b.last_modified);
+}
+
+#[test]
+fn empty_file_range_does_not_panic() {
+    let s = Server::start(vec![("/e.bin", Vec::new())]);
+    let c = Client::for_tests();
+    assert_eq!(c.head(&s.url("/e.bin")).unwrap().length, 0);
+    assert!(c.fetch_range(&s.url("/e.bin"), 0, 5).is_err());
+}
+
+#[test]
+fn bad_uri_is_not_a_file_error() {
+    let e = Client::for_tests().head("https://").unwrap_err();
+    assert!(
+        matches!(e, NetError::Secure(_) | NetError::NotHttps(_)),
+        "{e:?}"
+    );
+}
