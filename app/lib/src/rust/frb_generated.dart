@@ -6109,7 +6109,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
     return SourceEntryDto(
       relPath: dco_decode_String(arr[0]),
-      size: dco_decode_u_64(arr[1]),
+      size: dco_decode_i_64(arr[1]),
       modifiedMs: dco_decode_i_64(arr[2]),
     );
   }
@@ -8167,7 +8167,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   SourceEntryDto sse_decode_source_entry_dto(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_relPath = sse_decode_String(deserializer);
-    var var_size = sse_decode_u_64(deserializer);
+    var var_size = sse_decode_i_64(deserializer);
     var var_modifiedMs = sse_decode_i_64(deserializer);
     return SourceEntryDto(
       relPath: var_relPath,
@@ -10095,7 +10095,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_String(self.relPath, serializer);
-    sse_encode_u_64(self.size, serializer);
+    sse_encode_i_64(self.size, serializer);
     sse_encode_i_64(self.modifiedMs, serializer);
   }
 

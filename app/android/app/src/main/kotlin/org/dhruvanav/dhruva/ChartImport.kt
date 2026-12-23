@@ -185,21 +185,28 @@ class ChartImport(
         pool.execute {
             val out = ArrayList<Map<String, Any?>>()
             for (u in uris) {
+                val last = u.lastPathSegment?.substringAfterLast('/') ?: u.toString()
                 try {
+                    var found = false
                     resolver.query(u, DOC_COLUMNS, null, null, null)?.use { c ->
                         if (c.moveToFirst()) {
+                            found = true
                             out.add(
                                 mapOf(
                                     "uri" to u.toString(),
-                                    "name" to c.getString(1),
+                                    "name" to (c.getString(1) ?: last),
                                     "size" to (if (c.isNull(3)) -1L else c.getLong(3)),
                                     "modifiedMs" to (if (c.isNull(4)) 0L else c.getLong(4)),
                                 ),
                             )
                         }
                     }
+                    if (!found) {
+                        reply { result.error("pick_failed", "$last: the provider gave no details", null) }
+                        return@execute
+                    }
                 } catch (e: Exception) {
-                    reply { result.error("pick_failed", "${u.lastPathSegment}: ${e.message}", null) }
+                    reply { result.error("pick_failed", "$last: ${e.message}", null) }
                     return@execute
                 }
             }
@@ -222,7 +229,9 @@ class ChartImport(
                 walk(tree, rootId, "", 0, HashSet(), out)
                 reply { result.success(out) }
             } catch (e: Exception) {
-                reply { result.error("list_failed", "$uriStr: ${e.message}", null) }
+                val folder = Uri.parse(uriStr).lastPathSegment?.substringAfterLast(':')
+                    ?.ifEmpty { null } ?: "the folder"
+                reply { result.error("list_failed", "$folder: ${e.message}", null) }
             }
         }
     }
@@ -239,8 +248,11 @@ class ChartImport(
         val children = ArrayList<Array<Any?>>()
         queryChildren(tree, folderId, prefix) { children.add(it) }
         for (c in children) {
-            val id = c[0] as String
-            val name = c[1] as String
+            val id = c[0] as? String
+            val name = c[1] as? String
+            if (id == null || name == null) {
+                throw IllegalStateException("${prefix.ifEmpty { "the folder" }}: a file has no id")
+            }
             val rel = if (prefix.isEmpty()) name else "$prefix/$name"
             if (c[2] == DocumentsContract.Document.MIME_TYPE_DIR) {
                 walk(tree, id, rel, depth + 1, seen, out)
@@ -266,22 +278,24 @@ class ChartImport(
     ) {
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(tree, folderId)
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(LOADING_TIMEOUT_S)
+        val here = where.ifEmpty { "the folder" }
         while (true) {
-            val latch = CountDownLatch(1)
-            val observer = object : ContentObserver(main) {
-                override fun onChange(selfChange: Boolean) = latch.countDown()
-            }
-            resolver.registerContentObserver(childrenUri, false, observer)
-            try {
-                val rows = ArrayList<Array<Any?>>()
-                var loading = false
-                val cursor = resolver.query(childrenUri, DOC_COLUMNS, null, null, null)
-                    ?: throw IllegalStateException("${where.ifEmpty { "the folder" }}: the provider gave no list")
-                cursor.use { c ->
-                    loading = c.extras?.getBoolean(DocumentsContract.EXTRA_LOADING, false) == true
+            val rows = ArrayList<Array<Any?>>()
+            val cursor = resolver.query(childrenUri, DOC_COLUMNS, null, null, null)
+                ?: throw IllegalStateException("$here: the provider gave no list")
+            // The cursor must stay open while we wait: it is what the
+            // provider notifies when it has finished loading.
+            cursor.use { c ->
+                val latch = CountDownLatch(1)
+                val observer = object : ContentObserver(main) {
+                    override fun onChange(selfChange: Boolean) = latch.countDown()
+                }
+                c.registerContentObserver(observer)
+                try {
+                    val loading = c.extras?.getBoolean(DocumentsContract.EXTRA_LOADING, false) == true
                     while (c.moveToNext()) {
                         val name = c.getString(1)
-                            ?: throw IllegalStateException("${where.ifEmpty { "the folder" }}: a file has no name")
+                            ?: throw IllegalStateException("$here: a file has no name")
                         rows.add(
                             arrayOf(
                                 c.getString(0), name, c.getString(2),
@@ -290,17 +304,17 @@ class ChartImport(
                             ),
                         )
                     }
+                    if (!loading) {
+                        rows.forEach(each)
+                        return
+                    }
+                    val left = deadline - System.nanoTime()
+                    if (left <= 0 || !latch.await(left, TimeUnit.NANOSECONDS)) {
+                        throw IllegalStateException("$here: the provider is still loading")
+                    }
+                } finally {
+                    c.unregisterContentObserver(observer)
                 }
-                if (!loading) {
-                    rows.forEach(each)
-                    return
-                }
-                val left = deadline - System.nanoTime()
-                if (left <= 0 || !latch.await(left, TimeUnit.NANOSECONDS)) {
-                    throw IllegalStateException("${where.ifEmpty { "the folder" }}: the provider is still loading")
-                }
-            } finally {
-                resolver.unregisterContentObserver(observer)
             }
         }
     }

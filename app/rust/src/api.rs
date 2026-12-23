@@ -1642,30 +1642,42 @@ pub fn new_chart_group_id() -> String {
 // Chart import (issue #81).
 
 /// One file the picker found, below the picked folder.
+///
+/// `size` is signed because a provider may not know it (Kotlin sends -1).
+/// A plan with any `size < 0` is refused whole, before anything starts,
+/// as `ImportBadFile` with the message `Size unknown: ` and the entry's `rel_path`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceEntryDto {
     /// `/`-separated path below the picked folder.
     pub rel_path: String,
-    pub size: u64,
+    pub size: i64,
     /// Modification time, ms since the Unix epoch.
     pub modified_ms: i64,
 }
 
-impl From<SourceEntryDto> for SourceEntry {
-    fn from(e: SourceEntryDto) -> Self {
-        SourceEntry {
-            rel_path: e.rel_path,
-            size: e.size,
-            modified_ms: e.modified_ms,
-        }
-    }
+/// Convert picker entries, refusing the lot if any size is unknown.
+fn source_entries(entries: Vec<SourceEntryDto>) -> Result<Vec<SourceEntry>, BridgeError> {
+    entries
+        .into_iter()
+        .map(|e| {
+            let size = u64::try_from(e.size).map_err(|_| BridgeError {
+                kind: BridgeErrorKind::ImportBadFile,
+                message: format!("Size unknown: {}", e.rel_path),
+            })?;
+            Ok(SourceEntry {
+                rel_path: e.rel_path,
+                size,
+                modified_ms: e.modified_ms,
+            })
+        })
+        .collect()
 }
 
 impl From<SourceEntry> for SourceEntryDto {
     fn from(e: SourceEntry) -> Self {
         SourceEntryDto {
             rel_path: e.rel_path,
-            size: e.size,
+            size: i64::try_from(e.size).unwrap_or(i64::MAX),
             modified_ms: e.modified_ms,
         }
     }
@@ -2382,7 +2394,7 @@ impl DhruvaEngine {
         source: String,
         entries: Vec<SourceEntryDto>,
     ) -> Result<ImportPlanDto, BridgeError> {
-        let entries = entries.into_iter().map(Into::into).collect();
+        let entries = source_entries(entries)?;
         Ok(self
             .engine
             .import_plan(&PathBuf::from(root), &name, &source, entries)?
@@ -2398,7 +2410,7 @@ impl DhruvaEngine {
         source: String,
         entries: Vec<SourceEntryDto>,
     ) -> Result<ImportPlanDto, BridgeError> {
-        let entries = entries.into_iter().map(Into::into).collect();
+        let entries = source_entries(entries)?;
         Ok(self
             .engine
             .import_update_plan(&PathBuf::from(root), &folder, &source, entries)?
@@ -2411,7 +2423,7 @@ impl DhruvaEngine {
         root: String,
         entries: Vec<SourceEntryDto>,
     ) -> Result<ImportPlanDto, BridgeError> {
-        let entries = entries.into_iter().map(Into::into).collect();
+        let entries = source_entries(entries)?;
         Ok(self
             .engine
             .import_files_plan(&PathBuf::from(root), entries)?
@@ -2430,8 +2442,13 @@ impl DhruvaEngine {
         #[cfg(unix)]
         {
             use std::os::fd::FromRawFd;
-            // SAFETY: the caller hands over a valid, open descriptor that
-            // nothing else owns (see above), so `File` may close it.
+            if fd < 0 {
+                return Err(invalid(format!("bad file descriptor {fd}")));
+            }
+            // SAFETY: only -1 and the like are checked here. The bridge
+            // relies on Dart passing just the value `openFd` returned: a
+            // valid, open descriptor that nothing else owns, so `File` may
+            // close it.
             let file = unsafe { std::fs::File::from_raw_fd(fd) };
             Ok(self.engine.import_file(&id, index as usize, file)?)
         }
@@ -3982,7 +3999,7 @@ mod tests {
             "content://tree/1".into(),
             vec![SourceEntryDto {
                 rel_path: "a.kap".into(),
-                size,
+                size: i64::try_from(size).unwrap(),
                 modified_ms: 1,
             }],
         )
@@ -4055,5 +4072,36 @@ mod tests {
         assert_eq!(d.skipped, 2);
         p.fits = true;
         assert_eq!(ImportPlanDto::from(p).needs_bytes, 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn import_file_refuses_a_negative_fd() {
+        let (e, dir) = import_engine();
+        let plan = one_file_plan(&e, &dir, 5);
+        let err = e.import_file(plan.id, 0, -1).unwrap_err();
+        assert_eq!(err.kind, BridgeErrorKind::InvalidInput);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_plan_with_an_unknown_size_is_refused_whole() {
+        let (e, dir) = import_engine();
+        let entry = |p: &str, size: i64| SourceEntryDto {
+            rel_path: p.into(),
+            size,
+            modified_ms: 1,
+        };
+        let err = e
+            .import_plan(
+                dir.path().join("Charts").display().to_string(),
+                "Set".into(),
+                "content://tree/1".into(),
+                vec![entry("a.kap", 5), entry("sub/b.kap", -1)],
+            )
+            .unwrap_err();
+        assert_eq!(err.kind, BridgeErrorKind::ImportBadFile);
+        assert_eq!(err.message, "Size unknown: sub/b.kap");
+        assert!(e.library_sets().is_empty());
     }
 }

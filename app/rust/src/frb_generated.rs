@@ -7585,7 +7585,7 @@ impl SseDecode for crate::api::SourceEntryDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_relPath = <String>::sse_decode(deserializer);
-        let mut var_size = <u64>::sse_decode(deserializer);
+        let mut var_size = <i64>::sse_decode(deserializer);
         let mut var_modifiedMs = <i64>::sse_decode(deserializer);
         return crate::api::SourceEntryDto {
             rel_path: var_relPath,
@@ -11003,7 +11003,7 @@ impl SseEncode for crate::api::SourceEntryDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <String>::sse_encode(self.rel_path, serializer);
-        <u64>::sse_encode(self.size, serializer);
+        <i64>::sse_encode(self.size, serializer);
         <i64>::sse_encode(self.modified_ms, serializer);
     }
 }
