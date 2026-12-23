@@ -1336,7 +1336,10 @@ mod groups {
             assert_eq!(centre_pixel(&e), GREEN);
             e.set_active_chart_group(Some(&id)).unwrap();
         }
-        // A file whose open blocks keeps the first scan from ending.
+        // A file whose open blocks keeps the first scan from ending. No
+        // saved chart list, so only the base map can show before the scan
+        // (`tests/chart_list.rs` covers starting from the list).
+        let _ = std::fs::remove_file(f.dir.path().join("data/charts.list"));
         let fifo = f.charts.join("slow.kap");
         assert!(
             std::process::Command::new("mkfifo")
@@ -1358,10 +1361,13 @@ mod groups {
             }
         };
         // Before the scan ends: the group is there, named by its folder.
-        assert!(e.charts().is_empty());
+        // At most the base map shows yet.
+        assert!(e.charts().iter().all(|c| c.kind == ChartKind::Basemap));
         assert_eq!(e.active_chart_group().as_deref(), Some(id.as_str()));
         let events = e.subscribe();
         release_fifo(&fifo);
+        assert!(e.wait_for_first_chart_scan(std::time::Duration::from_secs(5)));
+        // The scan's install said so (the base map may have said so first).
         let ev = recv_event(&events, std::time::Duration::from_secs(5)).unwrap();
         assert_eq!(ev, EngineEvent::ChartsChanged);
         assert_eq!(e.active_chart_group().as_deref(), Some(id.as_str()));
