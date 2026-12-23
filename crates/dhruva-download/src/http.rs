@@ -1,0 +1,321 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The only HTTP client in Dhruva: HEAD, ranged reads, and a resumable
+//! download that uses `Range` with `If-Range`.
+//!
+//! Nothing here runs by itself. A caller starts every request after a
+//! person tapped something.
+
+use serde::{Deserialize, Serialize};
+use std::fs::OpenOptions;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+const CHUNK_BYTES: usize = 64 * 1024;
+const PROGRESS_EVERY: Duration = Duration::from_millis(250);
+
+/// A download job as saved between runs.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct JobRecord {
+    pub source_id: String,
+    pub pack_id: String,
+    pub url: String,
+    pub length: u64,
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+    pub done_bytes: u64,
+    pub unpacked_bytes: u64,
+    pub update_of: Option<String>,
+}
+
+/// What a HEAD request told us.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Remote {
+    pub length: u64,
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum NetError {
+    #[error("No internet connection.")]
+    NoInternet,
+    #[error("{host} answered with error {status}.")]
+    Server { host: String, status: u16 },
+    #[error("This pack changed on the server. Starting again.")]
+    Changed,
+    #[error("Stopped.")]
+    Stopped,
+    #[error("File error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("Only https:// addresses are allowed: {0}")]
+    NotHttps(String),
+}
+
+pub struct Client {
+    agent: ureq::Agent,
+    allow_local_http: bool,
+}
+
+impl Default for Client {
+    fn default() -> Self {
+        Client::new()
+    }
+}
+
+impl Client {
+    /// Client for real use: https only.
+    pub fn new() -> Client {
+        Client::build(false)
+    }
+
+    /// Like `new`, but also allows `http://127.0.0.1` and `http://localhost`.
+    #[doc(hidden)]
+    pub fn for_tests() -> Client {
+        Client::build(true)
+    }
+
+    fn build(allow_local_http: bool) -> Client {
+        // ring has no post-quantum groups, hence the deprecation note; ring is
+        // chosen on purpose (no aws-lc, no C toolchain on Android).
+        #[allow(deprecated)]
+        let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+        let tls = ureq::tls::TlsConfig::builder()
+            .provider(ureq::tls::TlsProvider::Rustls)
+            .unversioned_rustls_crypto_provider(provider)
+            .build();
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .user_agent(format!(
+                "Dhruva/{} (+https://github.com/sunayg/dhruva-nav)",
+                env!("CARGO_PKG_VERSION")
+            ))
+            .http_status_as_error(false)
+            .https_only(!allow_local_http)
+            .tls_config(tls)
+            .timeout_resolve(Some(Duration::from_secs(15)))
+            .timeout_connect(Some(Duration::from_secs(15)))
+            .timeout_per_read(Some(Duration::from_secs(60)))
+            .build()
+            .into();
+        Client {
+            agent,
+            allow_local_http,
+        }
+    }
+
+    fn check_url(&self, url: &str) -> Result<(), NetError> {
+        let lower = url.to_ascii_lowercase();
+        let ok = lower.starts_with("https://")
+            || (self.allow_local_http
+                && (lower.starts_with("http://127.0.0.1")
+                    || lower.starts_with("http://localhost")));
+        if ok {
+            Ok(())
+        } else {
+            Err(NetError::NotHttps(url.to_string()))
+        }
+    }
+
+    /// Size and validators of the file at `url`.
+    pub fn head(&self, url: &str) -> Result<Remote, NetError> {
+        self.check_url(url)?;
+        let resp = self.agent.head(url).call().map_err(map_err)?;
+        check_status(url, resp.status().as_u16(), &[200])?;
+        let length = header(&resp, "content-length")
+            .and_then(|v| v.parse::<u64>().ok())
+            .ok_or_else(|| invalid("The server did not say how big the file is."))?;
+        Ok(Remote {
+            length,
+            etag: header(&resp, "etag"),
+            last_modified: header(&resp, "last-modified"),
+        })
+    }
+
+    /// `len` bytes starting at `start`.
+    pub fn fetch_range(&self, url: &str, start: u64, len: u64) -> Result<Vec<u8>, NetError> {
+        self.check_url(url)?;
+        if len == 0 {
+            return Ok(Vec::new());
+        }
+        let resp = self
+            .agent
+            .get(url)
+            .header("Range", format!("bytes={}-{}", start, start + len - 1))
+            .call()
+            .map_err(map_err)?;
+        check_status(url, resp.status().as_u16(), &[206])?;
+        let mut out = Vec::new();
+        resp.into_body()
+            .into_reader()
+            .take(len)
+            .read_to_end(&mut out)
+            .map_err(|_| NetError::NoInternet)?;
+        Ok(out)
+    }
+
+    /// A small text file, at most `max_bytes` long.
+    pub fn get_text(&self, url: &str, max_bytes: u64) -> Result<String, NetError> {
+        self.check_url(url)?;
+        let resp = self.agent.get(url).call().map_err(map_err)?;
+        check_status(url, resp.status().as_u16(), &[200])?;
+        let mut out = Vec::new();
+        resp.into_body()
+            .into_reader()
+            .take(max_bytes + 1)
+            .read_to_end(&mut out)
+            .map_err(|_| NetError::NoInternet)?;
+        if out.len() as u64 > max_bytes {
+            return Err(invalid("The answer is bigger than allowed."));
+        }
+        String::from_utf8(out).map_err(|_| invalid("The answer is not text."))
+    }
+
+    /// Download `job.url` into `part`, continuing from `job.done_bytes`.
+    ///
+    /// `progress(done, total)` runs after the first chunk, then at most
+    /// every 250 ms, and once at the end; the part file is synced each
+    /// time. `stop` is checked for every 64 KiB. After `Stopped` or
+    /// `NoInternet` the part file and `done_bytes` are kept for a resume.
+    /// `Changed` means the server file was replaced: the part is emptied
+    /// and `done_bytes` is 0.
+    pub fn download(
+        &self,
+        job: &mut JobRecord,
+        part: &Path,
+        stop: &AtomicBool,
+        progress: &mut dyn FnMut(u64, u64),
+    ) -> Result<(), NetError> {
+        self.check_url(&job.url)?;
+        let mut file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(part)?;
+        // The part file must match the record: cut extra bytes, and start
+        // again if the file is shorter than the record says.
+        let on_disk = file.metadata()?.len();
+        if on_disk < job.done_bytes {
+            job.done_bytes = 0;
+        }
+        file.set_len(job.done_bytes)?;
+        file.seek(SeekFrom::Start(job.done_bytes))?;
+        if job.length > 0 && job.done_bytes >= job.length {
+            file.sync_all()?;
+            progress(job.done_bytes, job.length);
+            return Ok(());
+        }
+
+        let resuming = job.done_bytes > 0;
+        let mut req = self.agent.get(&job.url);
+        if resuming {
+            req = req.header("Range", format!("bytes={}-", job.done_bytes));
+            if let Some(v) = job.etag.as_ref().or(job.last_modified.as_ref()) {
+                req = req.header("If-Range", v.as_str());
+            }
+        }
+        let resp = req.call().map_err(map_err)?;
+        let status = resp.status().as_u16();
+        match status {
+            206 if resuming => {}
+            200 if resuming => {
+                // The server ignored Range or If-Range failed: new file.
+                file.set_len(0)?;
+                file.sync_all()?;
+                job.done_bytes = 0;
+                return Err(NetError::Changed);
+            }
+            200 => {
+                job.etag = header(&resp, "etag");
+                job.last_modified = header(&resp, "last-modified");
+                if let Some(len) = header(&resp, "content-length").and_then(|v| v.parse().ok()) {
+                    job.length = len;
+                }
+            }
+            other => return Err(server_error(&job.url, other)),
+        }
+
+        let mut reader = resp.into_body().into_reader();
+        let mut buf = vec![0u8; CHUNK_BYTES];
+        let mut last_progress: Option<Instant> = None;
+        loop {
+            if stop.load(Ordering::SeqCst) {
+                file.sync_all()?;
+                return Err(NetError::Stopped);
+            }
+            let n = match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(_) => {
+                    file.sync_all()?;
+                    return Err(NetError::NoInternet);
+                }
+            };
+            file.write_all(&buf[..n])?;
+            job.done_bytes += n as u64;
+            if last_progress.is_none_or(|t| t.elapsed() >= PROGRESS_EVERY) {
+                file.sync_all()?;
+                progress(job.done_bytes, job.length);
+                last_progress = Some(Instant::now());
+            }
+        }
+        file.sync_all()?;
+        if job.length > 0 && job.done_bytes < job.length {
+            // Closed early without an error: treat as a lost connection.
+            return Err(NetError::NoInternet);
+        }
+        progress(job.done_bytes, job.length);
+        Ok(())
+    }
+}
+
+fn header<B>(resp: &ureq::http::Response<B>, name: &str) -> Option<String> {
+    resp.headers()
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.to_string())
+}
+
+fn invalid(msg: &str) -> NetError {
+    NetError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, msg))
+}
+
+fn host_of(url: &str) -> String {
+    url.split("://")
+        .nth(1)
+        .unwrap_or(url)
+        .split('/')
+        .next()
+        .unwrap_or("")
+        .to_string()
+}
+
+fn server_error(url: &str, status: u16) -> NetError {
+    NetError::Server {
+        host: host_of(url),
+        status,
+    }
+}
+
+fn check_status(url: &str, status: u16, ok: &[u16]) -> Result<(), NetError> {
+    if ok.contains(&status) {
+        Ok(())
+    } else {
+        Err(server_error(url, status))
+    }
+}
+
+fn map_err(e: ureq::Error) -> NetError {
+    use ureq::Error as E;
+    match e {
+        E::RequireHttpsOnly(url) => NetError::NotHttps(url),
+        E::Io(_)
+        | E::Timeout(_)
+        | E::HostNotFound
+        | E::ConnectionFailed
+        | E::BodyStalled
+        | E::Protocol(_) => NetError::NoInternet,
+        other => NetError::Io(std::io::Error::other(other.to_string())),
+    }
+}

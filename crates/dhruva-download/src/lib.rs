@@ -2,4 +2,7 @@
 //! Chart downloader: the source list, and (in later tasks) the HTTP client
 //! and archive readers. This is the only crate that may talk to the network.
 
+pub mod http;
 pub mod sources;
+#[cfg(feature = "test-server")]
+pub mod test_support;

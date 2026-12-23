@@ -10,6 +10,17 @@ dhruva-core = { path = "../dhruva-core" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+ureq.workspace = true
+rustls.workspace = true
+
+[features]
+# Local HTTP test server, for this crate's tests and other crates' tests.
+# Run tests with: cargo test -p dhruva-download --features test-server
+test-server = []
+
+[[test]]
+name = "http"
+required-features = ["test-server"]
 
 [dev-dependencies]
 tempfile.workspace = true
