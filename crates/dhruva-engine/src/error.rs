@@ -53,6 +53,10 @@ pub enum EngineError {
     /// the pack and the file.
     #[error("{0}")]
     BadArchive(String),
+    /// A download cannot do this now (the pack is already in Downloads,
+    /// or it is being moved into place). The text says why.
+    #[error("{0}")]
+    Busy(String),
 }
 
 impl From<rusqlite::Error> for EngineError {

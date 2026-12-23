@@ -13,6 +13,7 @@
 use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
@@ -52,6 +53,12 @@ const MAX_DONE_JOBS: usize = 20;
 const MAX_LIST_BYTES: u64 = 4 * 1024 * 1024;
 /// The text of the last event of a cancelled job.
 const CANCELLED: &str = "Cancelled";
+/// A second Download of a pack that is queued, running or paused.
+const ALREADY_LISTED: &str = "This pack is already in Downloads.";
+/// Cancel or pause after the move into the Charts folder began.
+const INSTALLING: &str = "Already installing";
+/// The end of a job whose step panicked.
+const INTERNAL_ERROR: &str = "Internal error";
 
 /// What a pack needs, from one HEAD (and, for an archive, its header).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -164,6 +171,8 @@ struct Job {
     /// When the last progress event went out.
     last_progress: Option<Instant>,
     saved_bytes: u64,
+    /// The commit is moving the pack into place: too late to cancel.
+    installing: bool,
 }
 
 impl Job {
@@ -223,6 +232,16 @@ impl State {
     fn job(&mut self, id: &str) -> Option<&mut Job> {
         self.jobs.iter_mut().find(|j| j.id == id)
     }
+
+    /// A job for this pack is queued, running or paused.
+    fn listed(&self, source_id: &str, pack_id: &str) -> bool {
+        self.jobs.iter().any(|j| {
+            j.file
+                .as_ref()
+                .is_some_and(|f| f.record.source_id == source_id && f.record.pack_id == pack_id)
+                && !matches!(j.phase(), JobPhase::Done | JobPhase::Failed(_))
+        })
+    }
 }
 
 /// The download side of the engine. Lock order: `state` is a leaf, apart
@@ -238,6 +257,8 @@ pub(crate) struct Downloads {
     /// "Refresh list" fetches from.
     sources_override: Mutex<Option<SourceList>>,
     list_url: Mutex<String>,
+    /// Test hook: the next job's run panics.
+    panic_next: AtomicBool,
 }
 
 impl Downloads {
@@ -269,6 +290,7 @@ impl Downloads {
             data_dir: data_dir.to_path_buf(),
             sources_override: Mutex::new(None),
             list_url: Mutex::new(sources::REMOTE_URL.to_string()),
+            panic_next: AtomicBool::new(false),
         }
     }
 
@@ -378,12 +400,19 @@ impl Downloads {
     }
 
     /// Change the job's saved file (not its phase) under the lock.
-    fn update(&self, id: &str, f: impl FnOnce(&mut JobFile)) -> Option<(PathBuf, JobFile)> {
+    /// Every write of `job.json` happens under this lock, so two writers
+    /// never meet in the temp file, and a cancel never races a write.
+    fn update(&self, id: &str, f: impl FnOnce(&mut JobFile)) {
         let mut st = lock(&self.state);
-        let j = st.job(id)?;
-        let file = j.file.as_mut()?;
+        let Some(j) = st.job(id) else { return };
+        let Some(file) = j.file.as_mut() else { return };
         f(file);
-        Some((j.dir.clone(), file.clone()))
+        let _ = save(&j.dir, file);
+    }
+
+    /// The job's file as it is now.
+    fn snapshot(&self, id: &str) -> Option<JobFile> {
+        lock(&self.state).job(id).and_then(|j| j.file.clone())
     }
 }
 
@@ -511,18 +540,25 @@ fn recover(lib: &Path) -> Vec<Job> {
             continue;
         }
         let dir = ent.path();
-        let file = fs::read(dir.join(JOB_FILE))
-            .ok()
-            .and_then(|b| serde_json::from_slice::<JobFile>(&b).ok())
-            .map(|mut f| {
-                // A failure stays a failure. Anything else waits for the
-                // user's tap. A job stopped while committing goes back to
-                // paused too: its staging folder is removed at start.
-                if !matches!(f.phase, JobPhase::Failed(_)) {
-                    f.phase = JobPhase::Paused(PauseWhy::Restarted);
-                }
-                f
-            });
+        let read = |name: &str| {
+            fs::read(dir.join(name))
+                .ok()
+                .and_then(|b| serde_json::from_slice::<JobFile>(&b).ok())
+        };
+        // A temp file is a save that did not finish its rename. Whole (it
+        // is synced before the rename) it is the newer record; used only
+        // when `job.json` cannot be read. Either way it goes.
+        let file = read(JOB_FILE).or_else(|| read(JOB_TMP));
+        let _ = fs::remove_file(dir.join(JOB_TMP));
+        let file = file.map(|mut f| {
+            // A failure stays a failure. Anything else waits for the
+            // user's tap. A job stopped while committing goes back to
+            // paused too: its staging folder is removed at start.
+            if !matches!(f.phase, JobPhase::Failed(_)) {
+                f.phase = JobPhase::Paused(PauseWhy::Restarted);
+            }
+            f
+        });
         let saved_bytes = file.as_ref().map_or(0, |f| f.record.done_bytes);
         jobs.push(Job {
             id: id.to_string(),
@@ -534,6 +570,7 @@ fn recover(lib: &Path) -> Vec<Job> {
             stop_for: None,
             last_progress: None,
             saved_bytes,
+            installing: false,
         });
     }
     jobs
@@ -619,6 +656,15 @@ impl Engine {
         *lock(&self.inner.downloads.list_url) = url.to_string();
     }
 
+    /// Test hook: the next download job to run panics inside its run.
+    #[doc(hidden)]
+    pub fn panic_next_download_for_tests(&self) {
+        self.inner
+            .downloads
+            .panic_next
+            .store(true, Ordering::SeqCst);
+    }
+
     /// The Charts folder downloads go into: the first library folder.
     fn download_lib(&self) -> Result<PathBuf> {
         self.inner
@@ -682,19 +728,13 @@ impl Engine {
     /// Check the pack and queue its download; returns the job id at once
     /// (the transfer runs on the download thread). Refused with `NoRoom`
     /// when it does not fit. A pack already in the list, not finished,
-    /// gives that job's id. `metered` is for updates (a later stage).
+    /// is refused with `Busy`. `metered` is for updates (a later stage).
     pub fn download_pack(&self, source_id: &str, pack_id: &str, metered: bool) -> Result<String> {
         let _ = metered;
         {
             let st = lock(&self.inner.downloads.state);
-            let open = st.jobs.iter().find(|j| {
-                j.file
-                    .as_ref()
-                    .is_some_and(|f| f.record.source_id == source_id && f.record.pack_id == pack_id)
-                    && !matches!(j.phase(), JobPhase::Done | JobPhase::Failed(_))
-            });
-            if let Some(j) = open {
-                return Ok(j.id.clone());
+            if st.listed(source_id, pack_id) {
+                return Err(EngineError::Busy(ALREADY_LISTED.into()));
             }
         }
         let (check, remote, src, pack) = self.check_pack_full(source_id, pack_id)?;
@@ -739,6 +779,12 @@ impl Engine {
         let d = &self.inner.downloads;
         {
             let mut st = lock(&d.state);
+            // Two taps may have raced past the first check.
+            if st.listed(source_id, pack_id) {
+                drop(st);
+                remove_dir(&dir);
+                return Err(EngineError::Busy(ALREADY_LISTED.into()));
+            }
             st.jobs.push(Job {
                 id: id.clone(),
                 lib,
@@ -749,6 +795,7 @@ impl Engine {
                 stop_for: None,
                 last_progress: None,
                 saved_bytes: 0,
+                installing: false,
             });
             st.queue.push_back(id.clone());
             d.emit_now(&self.inner, &mut st, &id);
@@ -761,10 +808,13 @@ impl Engine {
     /// soon after (its part file is kept). Pausing a paused job is fine.
     pub fn pause_download(&self, job_id: &str) -> Result<()> {
         let d = &self.inner.downloads;
-        let saved = {
+        {
             let mut st = lock(&d.state);
             let running = st.running.as_deref() == Some(job_id);
             let j = st.job(job_id).ok_or(EngineError::NotFound)?;
+            if running && j.installing {
+                return Err(EngineError::Busy(INSTALLING.into()));
+            }
             if running {
                 j.stop_for = Some(StopFor::Pause);
                 j.stop.store(true, Ordering::SeqCst);
@@ -785,12 +835,10 @@ impl Engine {
                 return Err(EngineError::InvalidInput("this download cannot run".into()));
             };
             f.phase = JobPhase::Paused(PauseWhy::User);
-            let saved = (j.dir.clone(), f.clone());
+            let _ = save(&j.dir, f);
             st.queue.retain(|q| q != job_id);
             d.emit_now(&self.inner, &mut st, job_id);
-            saved
-        };
-        let _ = save(&saved.0, &saved.1);
+        }
         Ok(())
     }
 
@@ -800,7 +848,7 @@ impl Engine {
     pub fn resume_download(&self, job_id: &str, metered: bool) -> Result<()> {
         let _ = metered;
         let d = &self.inner.downloads;
-        let saved = {
+        {
             let mut st = lock(&d.state);
             if st.running.as_deref() == Some(job_id) {
                 return Ok(());
@@ -819,25 +867,27 @@ impl Engine {
                 }
             }
             f.phase = JobPhase::Queued;
-            let saved = (j.dir.clone(), f.clone());
+            let _ = save(&j.dir, f);
             st.queue.push_back(job_id.to_string());
             d.emit_now(&self.inner, &mut st, job_id);
-            saved
-        };
-        let _ = save(&saved.0, &saved.1);
+        }
         self.start_worker();
         Ok(())
     }
 
     /// Delete a job: its folder, its staging folder and its part file.
     /// Nothing from the pack is catalogued. A running job stops soon after
-    /// and its last event is `Failed("Cancelled")`.
+    /// and its last event is `Failed("Cancelled")`. Once the pack is being
+    /// moved into place it is too late: `Busy("Already installing")`.
     pub fn cancel_download(&self, job_id: &str) -> Result<()> {
         let d = &self.inner.downloads;
         let gone = {
             let mut st = lock(&d.state);
             if st.running.as_deref() == Some(job_id) {
                 if let Some(j) = st.job(job_id) {
+                    if j.installing {
+                        return Err(EngineError::Busy(INSTALLING.into()));
+                    }
                     j.stop_for = Some(StopFor::Cancel);
                     j.stop.store(true, Ordering::SeqCst);
                 }
@@ -962,7 +1012,15 @@ fn worker(d: Arc<Downloads>, weak: Weak<Inner>) {
             }
         };
         let Some(inner) = weak.upgrade() else { return };
-        run_job(&d, &inner, &id);
+        let ran = catch_unwind(AssertUnwindSafe(|| run_job(&d, &inner, &id)));
+        if ran.is_err() {
+            // A bug must not stop the queue: the job fails, the next runs.
+            let staging = lock(&d.state).job(&id).map(|j| j.staging());
+            if let Some(p) = staging {
+                remove_dir(&p);
+            }
+            d.set_phase(&inner, &id, JobPhase::Failed(INTERNAL_ERROR.into()));
+        }
         drop(inner);
         let mut st = lock(&d.state);
         if st.running.as_deref() == Some(id.as_str()) {
@@ -996,6 +1054,9 @@ struct Run {
 }
 
 fn run_job(d: &Downloads, inner: &Inner, id: &str) {
+    if d.panic_next.swap(false, Ordering::SeqCst) {
+        panic!("test hook: a download job panics");
+    }
     let run = {
         let mut st = lock(&d.state);
         let Some(j) = st.job(id) else { return };
@@ -1049,9 +1110,7 @@ fn stopped(d: &Downloads, inner: &Inner, id: &str, run: &Run) {
         }
         None => {
             // Shutdown: the saved file says where it got to.
-            if let Some((dir, f)) = d.update(id, |_| {}) {
-                let _ = save(&dir, &f);
-            }
+            d.update(id, |_| {});
         }
     }
 }
@@ -1077,12 +1136,10 @@ fn pause(d: &Downloads, inner: &Inner, id: &str, why: PauseWhy) -> std::result::
 /// Delete the archive and forget its bytes: the next run downloads again.
 fn drop_archive(d: &Downloads, id: &str, run: &Run) {
     let _ = fs::remove_file(run.dir.join(PART_FILE));
-    if let Some((dir, f)) = d.update(id, |f| {
+    d.update(id, |f| {
         f.record.done_bytes = 0;
         f.needs_check = true;
-    }) {
-        let _ = save(&dir, &f);
-    }
+    });
 }
 
 fn step_download(
@@ -1115,12 +1172,10 @@ fn step_download(
         record.unpacked_bytes = unpacked;
         record.done_bytes = 0;
         let r = record.clone();
-        if let Some((dir, f)) = d.update(id, |f| {
+        d.update(id, |f| {
             f.record = r;
             f.needs_check = false;
-        }) {
-            let _ = save(&dir, &f);
-        }
+        });
         if need_bytes(remote.length, unpacked, f.source.archive) > free {
             return pause(d, inner, id, PauseWhy::NoRoom);
         }
@@ -1128,7 +1183,7 @@ fn step_download(
 
     let part = run.dir.join(PART_FILE);
     let mut progress = |done: u64, total: u64| {
-        let (emit, saved) = {
+        let emit = {
             let mut st = lock(&d.state);
             let Some(j) = st.job(id) else { return };
             let Some(f) = j.file.as_mut() else { return };
@@ -1138,9 +1193,8 @@ fn step_download(
             }
             // `download` synced the part file just before this call, so the
             // record never claims bytes that are not on disk.
-            let saved = (done >= j.saved_bytes.saturating_add(SAVE_EVERY_BYTES))
-                .then(|| (j.dir.clone(), f.clone()));
-            if saved.is_some() {
+            if done >= j.saved_bytes.saturating_add(SAVE_EVERY_BYTES) {
+                let _ = save(&j.dir, f);
                 j.saved_bytes = done;
             }
             let emit = j
@@ -1149,13 +1203,10 @@ fn step_download(
             if emit {
                 j.last_progress = Some(Instant::now());
             }
-            (emit.then(|| j.view()), saved)
+            emit.then(|| j.view())
         };
         if let Some(v) = emit {
             inner.emit(EngineEvent::Download(v));
-        }
-        if let Some((dir, f)) = saved {
-            let _ = save(&dir, &f);
         }
     };
     let res = d
@@ -1163,9 +1214,7 @@ fn step_download(
         .download(&mut record, &part, &run.stop, &mut progress);
     // Whatever happened, the record `download` left is the truth.
     let r = record.clone();
-    if let Some((dir, f)) = d.update(id, |f| f.record = r) {
-        let _ = save(&dir, &f);
-    }
+    d.update(id, |f| f.record = r);
     if let Some(j) = lock(&d.state).job(id) {
         j.saved_bytes = record.done_bytes;
     }
@@ -1174,9 +1223,7 @@ fn step_download(
         Err(NetError::Stopped) => Err(Stop::Stopped),
         Err(NetError::NoInternet) => pause(d, inner, id, PauseWhy::NoInternet),
         Err(NetError::Changed) => {
-            if let Some((dir, f)) = d.update(id, |f| f.needs_check = true) {
-                let _ = save(&dir, &f);
-            }
+            d.update(id, |f| f.needs_check = true);
             pause(d, inner, id, PauseWhy::Changed)
         }
         Err(NetError::Io(e)) if is_full(&e) => pause(d, inner, id, PauseWhy::NoRoom),
@@ -1285,7 +1332,7 @@ enum Commit {
 
 fn step_commit(d: &Downloads, inner: &Inner, id: &str, run: &Run) -> std::result::Result<(), Stop> {
     d.set_phase(inner, id, JobPhase::Committing);
-    let Some((_, f)) = d.update(id, |_| {}) else {
+    let Some(f) = d.snapshot(id) else {
         return Err(Stop::Ended);
     };
     let single = (f.source.archive == ArchiveKind::None).then(|| {
@@ -1324,10 +1371,27 @@ fn step_commit(d: &Downloads, inner: &Inner, id: &str, run: &Run) -> std::result
     inner.wait_first_scan();
     let dest = run.lib.join(&f.dest_name);
     let started = Instant::now();
+    let installing = |on: bool| {
+        if let Some(j) = lock(&d.state).job(id) {
+            j.installing = on;
+        }
+    };
     loop {
-        if run.stop.load(Ordering::SeqCst) {
-            remove_dir(&run.staging);
-            return Err(Stop::Stopped);
+        {
+            // Checked and marked in one step: a cancel either comes first
+            // and stops the job, or comes after and is refused.
+            let mut st = lock(&d.state);
+            let stop = run.stop.load(Ordering::SeqCst);
+            if let Some(j) = st.job(id)
+                && !stop
+            {
+                j.installing = true;
+            }
+            drop(st);
+            if stop {
+                remove_dir(&run.staging);
+                return Err(Stop::Stopped);
+            }
         }
         let res = inner.with_library_locked(|import_open| {
             if import_open {
@@ -1352,6 +1416,9 @@ fn step_commit(d: &Downloads, inner: &Inner, id: &str, run: &Run) -> std::result
             let _ = File::open(&run.lib).and_then(|d| d.sync_all());
             Commit::Done
         });
+        if !matches!(res, Commit::Done) {
+            installing(false);
+        }
         match res {
             Commit::Done => break,
             Commit::Exists => return fail_here("Already downloaded".into()),

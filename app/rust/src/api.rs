@@ -89,6 +89,7 @@ impl From<EngineError> for BridgeError {
             EngineError::NoInternet | EngineError::Server(_) => BridgeErrorKind::InvalidInput,
             EngineError::NoRoom { .. } => BridgeErrorKind::ImportNoRoom,
             EngineError::BadArchive(_) => BridgeErrorKind::BadFile,
+            EngineError::Busy(_) => BridgeErrorKind::ImportBusy,
         };
         BridgeError {
             kind,

@@ -902,3 +902,174 @@ fn refresh_saves_newer_list() {
         Err(EngineError::NoInternet)
     ));
 }
+
+/// Two KAP packs, a 7z and a zip, on one server.
+fn two_packs(f: &Fx) -> (Server, SourceList) {
+    let (b1, _) = kap_bundle(f.dir.path(), ArchiveKind::SevenZ);
+    let (b2, _) = kap_bundle(f.dir.path(), ArchiveKind::Zip);
+    let s = Server::start(vec![("/one.7z", b1), ("/two.zip", b2)]);
+    let l = list(vec![
+        source(
+            "osm-kap",
+            Format::Kap,
+            ArchiveKind::SevenZ,
+            &["*.kap", "info.txt"],
+            vec![pack("one", "One", s.url("/one.7z"))],
+        ),
+        source(
+            "zips",
+            Format::Kap,
+            ArchiveKind::Zip,
+            &["*.kap"],
+            vec![pack("two", "Two", s.url("/two.zip"))],
+        ),
+    ]);
+    (s, l)
+}
+
+/// Every job folder holds a readable `job.json` and no temp file.
+fn assert_records_whole(f: &Fx) {
+    for ent in fs::read_dir(&f.lib).unwrap().flatten() {
+        let name = ent.file_name().to_string_lossy().into_owned();
+        if !name.starts_with(".download-") {
+            continue;
+        }
+        let dir = ent.path();
+        let v: serde_json::Value = serde_json::from_slice(&fs::read(dir.join("job.json")).unwrap())
+            .unwrap_or_else(|e| panic!("{name}/job.json: {e}"));
+        assert!(v["phase"].is_object() || v["phase"].is_string(), "{v}");
+        assert!(!dir.join("job.json.tmp").exists(), "{name}");
+    }
+}
+
+#[test]
+fn pause_resume_storm_keeps_records() {
+    let f = fx();
+    let (s, l, _, _) = kap_fixture(&f);
+    let e = f.open(&l);
+    let rx = e.subscribe();
+    s.hold_plain_get_after(3000);
+    let id = e.download_pack("osm-kap", "baltic-kap", false).unwrap();
+    wait_job(&rx, &mut Vec::new(), &id, "progress", |j| j.done_bytes > 0);
+    std::thread::scope(|sc| {
+        for t in 0..4 {
+            let (e, id) = (&e, &id);
+            sc.spawn(move || {
+                for i in 0..100 {
+                    if (i + t) % 2 == 0 {
+                        let _ = e.pause_download(id);
+                    } else {
+                        let _ = e.resume_download(id, false);
+                    }
+                }
+            });
+        }
+        s.release();
+    });
+    let _ = e.pause_download(&id);
+    drop(e);
+    assert_records_whole(&f);
+    let e = f.open(&l);
+    for j in e.downloads() {
+        assert!(
+            !matches!(&j.phase, JobPhase::Failed(m) if m.contains("cannot be read")),
+            "{j:?}"
+        );
+    }
+    assert_records_whole(&f);
+}
+
+#[test]
+fn stray_temp_record_is_ignored_and_removed() {
+    let f = fx();
+    let (s, l, _, _) = kap_fixture(&f);
+    let id = {
+        let e = f.open(&l);
+        let rx = e.subscribe();
+        s.cut_plain_get_after(2000);
+        let id = e.download_pack("osm-kap", "baltic-kap", false).unwrap();
+        wait_job(&rx, &mut Vec::new(), &id, "Paused", |j| {
+            matches!(j.phase, JobPhase::Paused(_))
+        });
+        id
+    };
+    let dir = f.lib.join(format!(".download-{id}"));
+    fs::write(dir.join("job.json.tmp"), b"{\"half\":").unwrap();
+    let e = f.open(&l);
+    let j = job(&e, &id);
+    assert_eq!(j.phase, JobPhase::Paused(PauseWhy::Restarted));
+    assert_eq!(j.done_bytes, 2000);
+    assert!(!dir.join("job.json.tmp").exists());
+}
+
+#[test]
+fn panicking_job_fails_and_queue_moves_on() {
+    let f = fx();
+    let (_s, l) = two_packs(&f);
+    let e = f.open(&l);
+    let rx = e.subscribe();
+    let mut seen = Vec::new();
+    e.panic_next_download_for_tests();
+    let one = e.download_pack("osm-kap", "one", false).unwrap();
+    let two = e.download_pack("zips", "two", false).unwrap();
+    let j = wait_job(&rx, &mut seen, &one, "Failed", |j| {
+        matches!(j.phase, JobPhase::Failed(_) | JobPhase::Done)
+    });
+    assert_eq!(j.phase, JobPhase::Failed("Internal error".into()));
+    wait_job(&rx, &mut seen, &two, "Done", is_done);
+    // The failed one can run again.
+    e.resume_download(&one, false).unwrap();
+    wait_job(&rx, &mut seen, &one, "Done", is_done);
+}
+
+#[test]
+fn second_download_of_a_listed_pack_is_busy() {
+    let f = fx();
+    let (s, l, _, _) = kap_fixture(&f);
+    let e = f.open(&l);
+    let rx = e.subscribe();
+    s.hold_plain_get_after(3000);
+    let id = e.download_pack("osm-kap", "baltic-kap", false).unwrap();
+    wait_job(&rx, &mut Vec::new(), &id, "progress", |j| j.done_bytes > 0);
+    assert!(matches!(
+        e.download_pack("osm-kap", "baltic-kap", false),
+        Err(EngineError::Busy(_))
+    ));
+    s.release();
+    wait_job(&rx, &mut Vec::new(), &id, "Done", is_done);
+    assert_eq!(e.downloads().len(), 1);
+}
+
+#[test]
+fn drop_mid_transfer_then_resume() {
+    let f = fx();
+    let (s, l, len, _) = kap_fixture(&f);
+    let e = f.open(&l);
+    let rx = e.subscribe();
+    s.hold_plain_get_after(3000);
+    let id = e.download_pack("osm-kap", "baltic-kap", false).unwrap();
+    wait_job(&rx, &mut Vec::new(), &id, "progress", |j| j.done_bytes > 0);
+    // The worker is stuck in a read: closing waits a moment, then lets it go.
+    drop(e);
+    s.release();
+    // It stops at its next read, saves the job and lets the engine go:
+    // then the event channel closes.
+    loop {
+        match rx.recv_timeout(WAIT) {
+            Ok(_) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(e) => panic!("the engine was never let go: {e}"),
+        }
+    }
+    let e = f.open(&l);
+    let j = job(&e, &id);
+    assert_eq!(j.phase, JobPhase::Paused(PauseWhy::Restarted));
+    assert!(j.done_bytes >= 3000 && j.done_bytes <= len, "{j:?}");
+    let rx = e.subscribe();
+    e.resume_download(&id, false).unwrap();
+    wait_job(&rx, &mut Vec::new(), &id, "Done", is_done);
+    assert_eq!(
+        charts_under(&e, &f.lib.join("OpenSeaMap Baltic"), ChartKind::Bsb),
+        2
+    );
+}
