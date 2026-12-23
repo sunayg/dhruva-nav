@@ -1198,35 +1198,37 @@ fn the_load_carries_the_quota_and_the_folders_bytes_are_counted() {
         r.ask(&h, A, write_op("ok.bin", &vec![0; 1000])),
         Ok(Reply::Done)
     );
-    // A write is at most one part (1 MiB): fill with parts until it no longer fits.
+    // A write is at most one part (1 MiB). The room left for fill.bin's data:
+    // 8 MiB less old.bin (3000 B + 4 KiB), ok.bin (1000 B + 4 KiB) and
+    // fill.bin's own 4 KiB = 8,372,320 B: seven whole parts and 1,032,288 B.
+    // The odd 7,096 B only come out right if old.bin is counted.
     let part = vec![0u8; MAX_FILE_PART_BYTES];
-    let mut refused = None;
-    for i in 0..9u64 {
-        let got = r.ask(
+    let fill = |offset: u64, data: Vec<u8>| {
+        r.ask(
             &h,
             A,
             Request::Storage(StorageOp::Write {
                 name: "fill.bin".into(),
-                offset: i * part.len() as u64,
-                data: part.clone(),
+                offset,
+                data,
             }),
-        );
-        if got.is_err() {
-            refused = Some((i, got));
-            break;
-        }
-    }
-    let Some((i, got)) = refused else {
-        panic!("the quota never stopped the writes")
+        )
     };
+    for i in 0..7u64 {
+        assert_eq!(fill(i * part.len() as u64, part.clone()), Ok(Reply::Done));
+    }
+    let seven = 7 * part.len() as u64;
+    let left = 1_032_288usize;
     assert_eq!(
-        got,
-        Err(HostError::Unavailable("no room".into())),
-        "over the quota is 'no room'"
+        fill(seven, vec![0; left]),
+        Ok(Reply::Done),
+        "exactly what is left"
     );
-    // 8 MiB less 3000 B + 4 KiB (old.bin) and 1000 B + 4 KiB (ok.bin) and 4 KiB
-    // (fill.bin): seven whole parts fit, the eighth does not.
-    assert_eq!(i, 7);
+    assert_eq!(
+        fill(seven + left as u64, vec![0]),
+        Err(HostError::Unavailable("no room".into())),
+        "one byte more is 'no room'"
+    );
 }
 
 #[test]

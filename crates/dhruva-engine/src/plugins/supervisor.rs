@@ -1230,9 +1230,11 @@ impl Sup {
     }
 
     /// A plugin whose folder was measured over its limit is stopped (not
-    /// struck) and stays stopped until it is turned on again. What it writes
-    /// goes straight to the disk, so this is the only brake: the scan, and
-    /// the free-space check below.
+    /// struck) and stays stopped until it is turned on again. Its storage
+    /// writes are admitted against the quota one by one (`Folder`), so this
+    /// is the brake for what gets onto the disk another way (a download's
+    /// leftovers, a count that drifted): the scan, and the free-space check
+    /// below.
     fn check_storage(&mut self) {
         let over: Vec<String> = self
             .plugs
@@ -2050,7 +2052,7 @@ impl Sup {
         drop(g);
         let mut q = lock(&self.shared.quota_cells);
         for (id, p) in &self.plugs {
-            q.entry(id.clone()).or_insert_with(|| p.quota.clone());
+            q.insert(id.clone(), p.quota.clone());
         }
     }
 

@@ -2521,6 +2521,23 @@ fn an_over_quota_write_is_no_room_to_the_real_guest_and_writes_nothing_more() {
         .len();
     assert!(len > 0 && len + 4096 <= quota, "{len}");
     assert!(fill.contains(&format!("written={len}")), "{fill} vs {len}");
+    // What the guest saw afterwards: the file's size, and a small write that
+    // no longer fits (the count is at the quota's edge).
+    let size = lines.iter().find(|l| l.starts_with("size")).unwrap();
+    assert_eq!(size, &format!("size Ok(Some({len}))"));
+    let small = lines.iter().find(|l| l.starts_with("small")).unwrap();
+    let room_left = quota - (len + 4096);
+    if room_left > 4096 {
+        assert_eq!(small, "small ok");
+    } else {
+        assert!(small.contains("no room"), "{small}");
+    }
+    wait_until("the file workers are idle", || e.plugin_file_pool_idle());
+    let on_disk = dhruva_engine::plugins::services::scan_folder(&plugin_data(&dir), 1000, 8).bytes;
+    wait_until("the quota count is published", || {
+        e.plugin_quota_stored(A).is_some()
+    });
+    assert_eq!(e.plugin_quota_stored(A), Some(on_disk));
 }
 
 #[test]
