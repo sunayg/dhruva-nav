@@ -971,13 +971,15 @@ fn open_does_not_wait_for_the_chart_scan() {
     // The anchor watch is back before any chart is read.
     assert!(e.anchor_config().is_some());
     assert_ne!(e.anchor_state(), AnchorState::Disarmed);
-    assert!(e.charts().is_empty());
+    // At most the built-in base map, shown before the scan.
+    assert!(e.charts().iter().all(|c| c.kind == ChartKind::Basemap));
+    assert!(!e.wait_for_first_chart_scan(std::time::Duration::from_millis(50)));
     assert_eq!(e.chart_dirs(), vec![charts.clone()]);
 
     let events = e.subscribe();
     release_fifo(&fifo);
-    let ev = recv_event(&events, std::time::Duration::from_secs(5)).unwrap();
-    assert_eq!(ev, EngineEvent::ChartsChanged);
+    assert!(e.wait_for_first_chart_scan(std::time::Duration::from_secs(5)));
+    assert!(events.try_iter().any(|ev| ev == EngineEvent::ChartsChanged));
     let errors = e.chart_errors();
     assert!(errors.iter().any(|(p, _)| p == &fifo), "{errors:?}");
 }
@@ -1001,7 +1003,8 @@ fn set_chart_dirs_during_the_first_scan_wins() {
     let e = Engine::open(cfg).unwrap();
     let other = dir.path().join("other");
     std::fs::create_dir_all(&other).unwrap();
-    assert!(e.set_chart_dirs(vec![other.clone()]).is_empty());
+    let errs = e.set_chart_dirs(vec![other.clone()]);
+    assert!(errs.is_empty(), "{errs:?}");
     release_fifo(&fifo);
     assert!(e.wait_for_first_chart_scan(std::time::Duration::from_secs(10)));
     // The stale first scan (with its broken slow.kap) was dropped.
