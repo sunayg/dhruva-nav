@@ -284,7 +284,8 @@ does not depend on `org.dhruva.weather` by name.
 - Missing cells are estimated as the classic plugin does; the panel says
   which cells were estimated.
 - The user opens a polar or boat file with `files.pick-file`; it is
-  copied into the plugin's folder and kept. Several boats can be kept;
+  copied into the plugin's own storage (`dhruva:plugin/storage`; plugins
+  have no folder and no `std::fs`) and kept. Several boats can be kept;
   one is chosen per run.
 - A **polar view** in the panel (a line chart: boat speed against TWA, one
   series per wind speed) lets the user see the file was read right.
