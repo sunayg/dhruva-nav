@@ -29,6 +29,7 @@ pub use drafts::{Draft, DraftData, DraftKind, DraftSource, DraftSummary};
 pub use engine::{
     CellSummary, ChartHere, ChartHereState, ChartObject, Clock, Cm93AreaInfo, Engine, EngineConfig,
     EngineEvent, GroupNotice, MobClearReport, ObjectAttribute, ObjectsAt, S52Symbol, ViewArea,
+    ViewCoverage,
 };
 #[doc(hidden)]
 pub use engine::{InstallPause, OpenHooks, TickStage};

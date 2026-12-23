@@ -111,7 +111,7 @@ const MAX_BUCKETS_PER_FEATURE: usize = 64;
 const QUEUE_MAX: usize = 32;
 const WORKERS: usize = 2;
 
-/// One plugin layer as the Overlays row and the painter see it.
+/// One plugin layer as its row under Layers and the painter see it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PluginLayerInfo {
     pub plugin: String,

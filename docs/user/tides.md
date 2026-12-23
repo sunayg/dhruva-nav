@@ -8,7 +8,7 @@ pressure change the real water. Predictions, not for primary navigation.
 
 ## On the chart
 
-Tap the chart group button and turn on **Tides** under **Overlays**.
+Tap the chart group button and turn on **Tides** under **Layers**.
 Stations appear on the chart:
 
 - a **tide** station is a small bar filled to the current level, with an

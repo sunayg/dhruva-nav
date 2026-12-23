@@ -41,6 +41,26 @@ pub fn is_auto(id: &str) -> bool {
 /// A folder with no chart under it gives nothing. Base maps do not count.
 /// Order: each folder, then its subfolders by name, following `dirs`.
 pub fn auto_groups(dirs: &[PathBuf], charts: &[&ChartInfo]) -> Vec<ChartGroup> {
+    let folders = chart_folders(dirs, charts);
+    let names = unique_names(&folders);
+    folders
+        .into_iter()
+        .zip(names)
+        .map(|(folder, name)| ChartGroup {
+            id: auto_group_id(&folder),
+            name,
+            elements: vec![GroupElement {
+                path: folder,
+                excluded: Vec::new(),
+            }],
+        })
+        .collect()
+}
+
+/// The folders [`auto_groups`] makes a group of, in its order: each folder
+/// of `dirs` with a chart under it, then its subfolders with charts (when
+/// there are at most ten). Base maps do not count.
+pub fn chart_folders(dirs: &[PathBuf], charts: &[&ChartInfo]) -> Vec<PathBuf> {
     let mut folders: Vec<PathBuf> = Vec::new();
     let mut seen: HashSet<PathBuf> = HashSet::new();
     let mut push = |p: PathBuf, folders: &mut Vec<PathBuf>| {
@@ -85,20 +105,7 @@ pub fn auto_groups(dirs: &[PathBuf], charts: &[&ChartInfo]) -> Vec<ChartGroup> {
             }
         }
     }
-
-    let names = unique_names(&folders);
     folders
-        .into_iter()
-        .zip(names)
-        .map(|(folder, name)| ChartGroup {
-            id: auto_group_id(&folder),
-            name,
-            elements: vec![GroupElement {
-                path: folder,
-                excluded: Vec::new(),
-            }],
-        })
-        .collect()
 }
 
 /// Last path part of each folder; where names clash, parent parts are

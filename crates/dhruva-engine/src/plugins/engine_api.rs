@@ -360,7 +360,7 @@ impl Engine {
             .unwrap_or_default()
     }
 
-    /// Every plugin layer: what the Overlays rows show. A plugin stopped by
+    /// Every plugin layer: what the rows under Layers show. A plugin stopped by
     /// a fault keeps its layers, marked `stopped`; one turned off has none.
     pub fn plugin_layers(&self) -> Vec<PluginLayerInfo> {
         self.plugin_layers_at(None)
@@ -518,7 +518,7 @@ impl Engine {
             .collect()
     }
 
-    /// The Overlays row of a plugin layer: on or off, and how opaque (0.1
+    /// The row of a plugin layer under Layers: on or off, and how opaque (0.1
     /// to 1.0). Kept by the engine, over restarts.
     pub fn set_plugin_layer(
         &self,

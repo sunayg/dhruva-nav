@@ -8,6 +8,7 @@ import 'dart:io' show File, Platform;
 
 import 'package:flutter/foundation.dart';
 
+import 'cancel_at_once.dart';
 import '../src/rust/api.dart';
 import '../src/rust/api.dart' as rust;
 
@@ -123,10 +124,18 @@ abstract class EngineApi {
   /// Why the active auto group was dropped; returned once.
   GroupNoticeDto? takeGroupNotice();
 
-  /// Switches a chart on or off until the app closes; lat/lon is the map
-  /// centre.
-  void setChartOn(String path, bool on, double lat, double lon);
-  void switchAllBackOn();
+  /// Switches a chart on or off, saved; lat/lon is the map centre. The
+  /// last chart on at the centre cannot go off (invalidInput).
+  Future<void> setChartOn(String path, bool on, double lat, double lon);
+
+  /// Switches every chart in [folder] on or off, saved, as [setChartOn].
+  Future<void> setFolderOn(String folder, bool on, double lat, double lon);
+
+  /// Names a chart folder, saved; a blank name goes back to its own. The
+  /// name is used in the sheet, the messages and its automatic group.
+  Future<void> renameChartFolder(String folder, String name);
+
+  /// Whether any chart is switched off (the group button's mark).
   bool anyChartSwitched();
   List<ChartHereDto> chartsHere(
     double lat,
@@ -153,6 +162,10 @@ abstract class EngineApi {
   /// Whether a visible chart of the group (all charts for null) covers the
   /// point; an unknown id covers nothing.
   Future<bool> groupCovers(String? id, double lat, double lon);
+
+  /// Why the map may show no chart at the point, at tile zoom [z], in the
+  /// active group.
+  Future<ViewCoverageDto> viewCoverage(double lat, double lon, int z);
 
   /// A fresh id for a new chart group (made in Rust: no uuid package).
   String newChartGroupId();
@@ -419,7 +432,7 @@ abstract class EngineApi {
   /// Tell the plugin system which colour mode is shown.
   void pluginSetColourMode(ColourModeDto mode);
 
-  /// The Overlays row of a plugin layer; [opacity] is 0.1 to 1.
+  /// The row of a plugin layer under Layers; [opacity] is 0.1 to 1.
   Future<void> setPluginLayer(
     String plugin,
     String layer,
@@ -493,10 +506,15 @@ class BridgeEngineApi extends EngineApi {
   /// If the engine cannot start forwarding events (a BridgeError, or a
   /// Rust panic), the stream ends at once: the anchor watch treats that as
   /// unmonitored and sounds.
+  ///
+  /// A cancel finishes at once ([cancelAtOnce]): the bridge's own stream
+  /// would wait for the engine's next event, which may never come.
   @override
   Stream<EngineEventDto> events() {
     try {
-      return _engine.events();
+      // Called now, not on listen: the engine subscription is made here
+      // and buffers until listened to.
+      return cancelAtOnce(_engine.events());
     } catch (e) {
       debugPrint('Dhruva: no engine events: $e');
       return const Stream.empty();
@@ -617,10 +635,14 @@ class BridgeEngineApi extends EngineApi {
   @override
   GroupNoticeDto? takeGroupNotice() => _engine.takeGroupNotice();
   @override
-  void setChartOn(String path, bool on, double lat, double lon) =>
+  Future<void> setChartOn(String path, bool on, double lat, double lon) =>
       _engine.setChartOn(path: path, on_: on, lat: lat, lon: lon);
   @override
-  void switchAllBackOn() => _engine.switchAllBackOn();
+  Future<void> setFolderOn(String folder, bool on, double lat, double lon) =>
+      _engine.setFolderOn(folder: folder, on_: on, lat: lat, lon: lon);
+  @override
+  Future<void> renameChartFolder(String folder, String name) =>
+      _engine.renameChartFolder(folder: folder, name: name);
   @override
   bool anyChartSwitched() => _engine.anyChartSwitched();
   @override
@@ -673,6 +695,9 @@ class BridgeEngineApi extends EngineApi {
   @override
   Future<bool> groupCovers(String? id, double lat, double lon) =>
       _engine.groupCovers(id: id, lat: lat, lon: lon);
+  @override
+  Future<ViewCoverageDto> viewCoverage(double lat, double lon, int z) =>
+      _engine.viewCoverage(lat: lat, lon: lon, z: z);
   @override
   String newChartGroupId() => rust.newChartGroupId();
 

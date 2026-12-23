@@ -59,7 +59,8 @@ or `All charts`). One sheet holds every choice:
   folder under `From chart folders`. On a computer, keys 0–9 pick them:
   0 is all charts, 1–9 the groups in order. A group with nothing at the
   map's spot says `No charts here`.
-- **Overlays.** The **Tides** switch (see [Tides and currents](tides.md)).
+- **Layers.** The **Tides** switch (see [Tides and currents](tides.md)),
+  and a switch for each layer an installed plugin draws.
 - **Charts here.** The charts of the current group at the map's centre
   and in view, most detailed first, each with a switch.
   Switch one off to look under it, for example at a satellite tile pack

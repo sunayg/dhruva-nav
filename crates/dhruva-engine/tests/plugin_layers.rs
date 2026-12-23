@@ -1296,7 +1296,7 @@ fn timed_layer_shows_only_features_at_chart_time() {
     assert_eq!(world_labels(&r, None), ["later"]);
     r.clock.advance(60 * 60);
     assert_eq!(world_labels(&r, None), Vec::<String>::new());
-    // The Overlays row says the layer is time-based and which set shows.
+    // The row under Layers says the layer is time-based and which set shows.
     let (a, b) = (
         r.engine.plugin_layers_at(Some(now)),
         r.engine.plugin_layers_at(Some(now + 90 * 60_000)),

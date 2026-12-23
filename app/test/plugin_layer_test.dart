@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// The plugin chart layer and its Overlays rows: order in the tree, tiles
+// The plugin chart layer and its rows under Layers: order in the tree, tiles
 // asked per layer, "busy" retried and never kept as empty, colour mode and
 // the foreground told to the engine.
 
@@ -363,79 +363,88 @@ void main() {
     });
   });
 
-  group('Overlays rows', () {
+  group('Layers rows', () {
     Future<void> openSheet(WidgetTester tester) async {
       await tester.tap(find.byKey(const Key('groupButton')));
       await tester.pumpAndSettle();
     }
 
-    eachVariant('overlays row toggles layer and shows opacity', (
-      tester,
-      v,
-    ) async {
-      api.pluginLayerList = [layerInfo(on: false)];
-      tester.view.physicalSize = const Size(800, 1400);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.reset);
-      await tester.pumpWidget(
-        DhruvaApp(
-          api: api,
-          initialSize: v.density == UiDensity.compact
-              ? UiSize.compact
-              : UiSize.comfortable,
-          initialMode: v.mode,
-        ),
-      );
-      await tester.pump(const Duration(milliseconds: 100));
-      await openSheet(tester);
-      final row = find.byKey(const Key('pluginLayer_${ringsId}_ring'));
-      expect(row, findsOneWidget);
-      expect(find.text('Range rings'), findsWidgets);
-      // Off: no opacity slider.
-      expect(
-        find.byKey(const Key('pluginLayerOpacity_${ringsId}_ring')),
-        findsNothing,
-      );
-      await tester.tap(row);
-      await tester.pumpAndSettle();
-      expect(api.pluginLayerList.single.on_, isTrue);
-      expect(
-        find.byKey(const Key('pluginLayerOpacity_${ringsId}_ring')),
-        findsOneWidget,
-      );
-      // The slider runs 10% to 100%; letting go saves.
-      final slider = tester.widget<Slider>(
-        find.descendant(
-          of: find.byKey(const Key('pluginLayerOpacity_${ringsId}_ring')),
-          matching: find.byType(Slider),
-        ),
-      );
-      expect(slider.min, 0.1);
-      expect(slider.max, 1.0);
-      await tester.drag(
-        find.descendant(
-          of: find.byKey(const Key('pluginLayerOpacity_${ringsId}_ring')),
-          matching: find.byType(Slider),
-        ),
-        const Offset(-400, 0),
-      );
-      await tester.pumpAndSettle();
-      expect(api.pluginLayerList.single.opacity, closeTo(0.1, 0.001));
-      // The row is one tap target, and the slider sits in a row of its own
-      // as tall as every sheet row.
-      final rowRect = tester.getRect(
-        find.ancestor(of: row, matching: find.byType(InkWell)).first,
-      );
-      expect(rowRect.height, greaterThanOrEqualTo(v.floor));
-      expect(
-        tester
-            .getSize(
-              find.byKey(const Key('pluginLayerOpacity_${ringsId}_ring')),
-            )
-            .height,
-        greaterThanOrEqualTo(v.floor),
-      );
-    });
+    eachVariant(
+      'a plugin layer row sits under Layers, toggles and shows opacity',
+      (tester, v) async {
+        api.pluginLayerList = [layerInfo(on: false)];
+        tester.view.physicalSize = const Size(800, 1400);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        await tester.pumpWidget(
+          DhruvaApp(
+            api: api,
+            initialSize: v.density == UiDensity.compact
+                ? UiSize.compact
+                : UiSize.comfortable,
+            initialMode: v.mode,
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+        await openSheet(tester);
+        final row = find.byKey(const Key('pluginLayer_${ringsId}_ring'));
+        expect(row, findsOneWidget);
+        expect(find.text('Range rings'), findsWidgets);
+        // The row sits under Layers, with tides, above Charts here; there is
+        // no heading of its own.
+        final rowTop = tester.getTopLeft(row).dy;
+        expect(rowTop, greaterThan(tester.getTopLeft(find.text('Layers')).dy));
+        expect(
+          rowTop,
+          lessThan(tester.getTopLeft(find.text('Charts here')).dy),
+        );
+        expect(find.text('Overlays'), findsNothing);
+        // Off: no opacity slider.
+        expect(
+          find.byKey(const Key('pluginLayerOpacity_${ringsId}_ring')),
+          findsNothing,
+        );
+        await tester.tap(row);
+        await tester.pumpAndSettle();
+        expect(api.pluginLayerList.single.on_, isTrue);
+        expect(
+          find.byKey(const Key('pluginLayerOpacity_${ringsId}_ring')),
+          findsOneWidget,
+        );
+        // The slider runs 10% to 100%; letting go saves.
+        final slider = tester.widget<Slider>(
+          find.descendant(
+            of: find.byKey(const Key('pluginLayerOpacity_${ringsId}_ring')),
+            matching: find.byType(Slider),
+          ),
+        );
+        expect(slider.min, 0.1);
+        expect(slider.max, 1.0);
+        await tester.drag(
+          find.descendant(
+            of: find.byKey(const Key('pluginLayerOpacity_${ringsId}_ring')),
+            matching: find.byType(Slider),
+          ),
+          const Offset(-400, 0),
+        );
+        await tester.pumpAndSettle();
+        expect(api.pluginLayerList.single.opacity, closeTo(0.1, 0.001));
+        // The row is one tap target, and the slider sits in a row of its own
+        // as tall as every sheet row.
+        final rowRect = tester.getRect(
+          find.ancestor(of: row, matching: find.byType(InkWell)).first,
+        );
+        expect(rowRect.height, greaterThanOrEqualTo(v.floor));
+        expect(
+          tester
+              .getSize(
+                find.byKey(const Key('pluginLayerOpacity_${ringsId}_ring')),
+              )
+              .height,
+          greaterThanOrEqualTo(v.floor),
+        );
+      },
+    );
 
     testWidgets('stopped layer row says (stopped)', (tester) async {
       api.pluginLayerList = [layerInfo(stopped: true)];
