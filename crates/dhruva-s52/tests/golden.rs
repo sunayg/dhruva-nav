@@ -4,6 +4,8 @@
 //! 8, 12 and 16, kept in `tests/golden/`. They were written before the CM93
 //! changes and must not change with them: S-57-only drawing is unchanged.
 //! `DHRUVA_WRITE_GOLDEN=1` writes them; do that only for a deliberate change.
+//! Rewritten for #87: area fills now reach 64 units past the tile (ruling
+//! R47).
 
 #[path = "../../dhruva-s57/tests/support/s57_writer.rs"]
 mod s57_writer;

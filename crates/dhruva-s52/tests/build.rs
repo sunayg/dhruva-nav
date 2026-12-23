@@ -373,10 +373,20 @@ fn triangle_area_in_tile(list: &DrawList, colour: u16) -> f64 {
 #[test]
 fn area_fill_reaches_past_the_tile_edge() {
     let w = written(CellSpec::default());
-    let t = tile_at(ll(40.02, -73.98), 14);
+    let t = tile_at(ll(40.02, -73.975), 15);
     let tb = tile_bounds(t);
-    // The tile lies inside the DEPARE square and clear of its hole.
-    assert!(tb.west > -74.0 && tb.east < -73.96 && tb.south > 40.0 && tb.north < 40.04);
+    // The tile and its margin lie inside the DEPARE square, south of its
+    // hole (both from the s57_writer fixture).
+    let (south, west, north, east) = (SQUARE[0].0, SQUARE[0].1, SQUARE[2].0, SQUARE[2].1);
+    let hole_south = HOLE[0].0;
+    let pad = (tb.east - tb.west) * 0.1;
+    assert!(
+        tb.west - pad > west
+            && tb.east + pad < east
+            && tb.south - pad > south
+            && tb.north + pad < north.min(hole_south),
+        "tile {t:?} {tb:?} is not clear inside the square"
+    );
     let list = build_draw_list(&[&w.cell], &request(t), lib());
     let depvs = colour("DEPVS");
     let half = FILL_MARGIN / 2.0;
@@ -2880,8 +2890,17 @@ fn area_across_180_fills_only_near_180() {
         tiles.dedup();
         for t in tiles {
             let list = build_draw_list(&[&cell], &request(t), lib());
-            let got = triangle_area(&list, depvs);
+            // Fills reach a margin past the tile (#87); the painter cuts
+            // them at its edge, so only the part inside counts.
+            let got = triangle_area_in_tile(&list, depvs);
             let want = across_box_in_tile(t);
+            for item in &list.items {
+                if let DrawItem::Triangles { vertices, .. } = item {
+                    let ok = -FILL_MARGIN..=TILE_UNITS + FILL_MARGIN;
+                    assert!(vertices.iter().all(|v| ok.contains(&f64::from(v[0]))
+                        && ok.contains(&f64::from(v[1]))));
+                }
+            }
             assert!(want > 0.0, "z{z} {t:?}: test box misses the tile");
             assert!(
                 (got - want).abs() / want < 0.01,
