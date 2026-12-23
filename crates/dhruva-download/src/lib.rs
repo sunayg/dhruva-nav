@@ -4,6 +4,7 @@
 
 pub mod archive;
 pub mod http;
+pub mod mbtiles_check;
 pub mod range_reader;
 pub mod sources;
 #[cfg(feature = "test-server")]

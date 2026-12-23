@@ -5,9 +5,13 @@
 
 use crate::sources::{ArchiveKind, Source};
 use dhruva_core::names::{part_ok, rel_ok};
-use sevenz_rust2::{Archive, EncoderMethod, Error as SevenError, Password};
-use std::io::{ErrorKind, Read, Seek, SeekFrom};
+use sevenz_rust2::{Archive, ArchiveReader, EncoderMethod, Error as SevenError, Password};
+use std::collections::{HashMap, HashSet};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 const MIB: u64 = 1024 * 1024;
 
@@ -63,6 +67,10 @@ pub enum ArchiveError {
     Codec(String),
     #[error("Could not read the archive: {0}")]
     Io(#[from] std::io::Error),
+    #[error("Unpacking was stopped.")]
+    Stopped,
+    #[error("There is not enough room: {need_bytes} more bytes are needed.")]
+    NoRoom { need_bytes: u64 },
 }
 
 /// One header entry, whatever the archive kind.
@@ -92,14 +100,20 @@ pub fn inspect<R: Read + Seek>(
     keep: &[String],
     limits: &Limits,
 ) -> Result<Inspection, ArchiveError> {
-    let header = match kind {
-        ArchiveKind::SevenZ => read_7z(r, limits)?,
-        ArchiveKind::Zip => read_zip(r, limits)?,
-        ArchiveKind::None => {
-            return Err(ArchiveError::Damaged("not an archive".to_string()));
-        }
-    };
-    check(header, archive_bytes, keep, limits)
+    let header = read_header(kind, r, limits)?;
+    check_ref(&header, archive_bytes, keep, limits)
+}
+
+fn read_header<R: Read + Seek>(
+    kind: ArchiveKind,
+    r: R,
+    limits: &Limits,
+) -> Result<Header, ArchiveError> {
+    match kind {
+        ArchiveKind::SevenZ => read_7z(r, limits),
+        ArchiveKind::Zip => read_zip(r, limits),
+        ArchiveKind::None => Err(ArchiveError::Damaged("not an archive".to_string())),
+    }
 }
 
 /// Run a reader call; a panic inside it becomes `Damaged`.
@@ -357,20 +371,30 @@ fn special(mode: u32) -> bool {
     !matches!(mode & 0o170000, 0 | 0o100000 | 0o040000)
 }
 
+#[cfg(test)]
 fn check(
     header: Header,
     archive_bytes: u64,
     keep: &[String],
     limits: &Limits,
 ) -> Result<Inspection, ArchiveError> {
+    check_ref(&header, archive_bytes, keep, limits)
+}
+
+fn check_ref(
+    header: &Header,
+    archive_bytes: u64,
+    keep: &[String],
+    limits: &Limits,
+) -> Result<Inspection, ArchiveError> {
     let blocks_total = header.blocks_unpacked_bytes;
-    let mut i = check_entries(header.entries, archive_bytes, keep, limits, blocks_total)?;
+    let mut i = check_entries(&header.entries, archive_bytes, keep, limits, blocks_total)?;
     i.unpacked_bytes = i.unpacked_bytes.max(blocks_total);
     Ok(i)
 }
 
 fn check_entries(
-    entries: Vec<Entry>,
+    entries: &[Entry],
     archive_bytes: u64,
     keep: &[String],
     limits: &Limits,
@@ -382,9 +406,7 @@ fn check_entries(
     }
     let mut total: u64 = 0;
     let mut overflow = false;
-    // (name without a trailing "/", entry)
-    let mut named: Vec<(&str, &Entry)> = Vec::with_capacity(entries.len());
-    for e in &entries {
+    for e in entries {
         if e.reparse || e.mode.is_some_and(special) {
             return Err(ArchiveError::Link(e.name.clone()));
         }
@@ -397,7 +419,6 @@ fn check_entries(
             Some(t) => total = t,
             None => overflow = true,
         }
-        named.push((n, e));
     }
     let limit = (limits.max_ratio as u64).saturating_mul(archive_bytes);
     if overflow {
@@ -413,6 +434,41 @@ fn check_entries(
         });
     }
 
+    let p = plan(entries, keep, &[])?;
+    Ok(Inspection {
+        entries: count,
+        kept_entries: p.items.len() as u64,
+        unpacked_bytes: total,
+        kept_bytes: p.items.iter().map(|it| entries[it.idx].size).sum(),
+        top_folder: p.top,
+    })
+}
+
+/// One file that will be written.
+struct Planned {
+    /// Index into the header's entries.
+    idx: usize,
+    /// Where it goes, below the sink's root.
+    out: String,
+}
+
+/// What `inspect` and `unpack` both decide: which entries are written,
+/// and under which names. Names must already have passed the name rules.
+struct Plan {
+    top: Option<String>,
+    items: Vec<Planned>,
+}
+
+fn plan(
+    entries: &[Entry],
+    keep: &[String],
+    rename: &[(String, String)],
+) -> Result<Plan, ArchiveError> {
+    // (name without a trailing "/", entry)
+    let named: Vec<(&str, &Entry)> = entries
+        .iter()
+        .map(|e| (e.name.strip_suffix('/').unwrap_or(&e.name), e))
+        .collect();
     // One top folder: every name starts with the same part, and that part
     // is a folder (the entry itself is one, or something lies below it).
     let top = named
@@ -426,9 +482,8 @@ fn check_entries(
         });
     let drop = top.map_or(0, |t| t.len() + 1);
 
-    let mut kept_entries = 0;
-    let mut kept_bytes = 0;
-    for (n, e) in &named {
+    let mut items = Vec::new();
+    for (idx, (n, e)) in named.iter().enumerate() {
         if e.is_dir || n.len() < drop {
             continue;
         }
@@ -438,17 +493,53 @@ fn check_entries(
             continue;
         }
         if keep_matches(keep, rel) {
-            kept_entries += 1;
-            kept_bytes += e.size;
+            items.push(Planned {
+                idx,
+                out: renamed(rel, rename)?,
+            });
         }
     }
-    Ok(Inspection {
-        entries: count,
-        kept_entries,
-        unpacked_bytes: total,
-        kept_bytes,
-        top_folder: top.map(str::to_string),
+
+    // Two files for one path, or a file that is a folder of another.
+    let mut files: HashSet<&str> = HashSet::new();
+    let mut folders: HashSet<&str> = HashSet::new();
+    for it in &items {
+        if !files.insert(&it.out) {
+            return Err(ArchiveError::BadName(it.out.clone()));
+        }
+        for (i, _) in it.out.match_indices('/') {
+            folders.insert(&it.out[..i]);
+        }
+    }
+    if let Some(it) = items.iter().find(|it| folders.contains(it.out.as_str())) {
+        return Err(ArchiveError::BadName(it.out.clone()));
+    }
+    Ok(Plan {
+        top: top.map(str::to_string),
+        items,
     })
+}
+
+/// Apply `rename`: a kept path whose stem (the path without its final
+/// extension) is a key is written as `<value><extension>`.
+fn renamed(rel: &str, rename: &[(String, String)]) -> Result<String, ArchiveError> {
+    let name_at = rel.rfind('/').map_or(0, |i| i + 1);
+    let dot = rel[name_at..]
+        .rfind('.')
+        .filter(|&d| d > 0)
+        .map_or(rel.len(), |d| name_at + d);
+    let (stem, ext) = rel.split_at(dot);
+    match rename.iter().find(|(k, _)| k == stem) {
+        Some((_, v)) => {
+            let out = format!("{v}{ext}");
+            if part_ok(v) && part_ok(&out) {
+                Ok(out)
+            } else {
+                Err(ArchiveError::BadName(out))
+            }
+        }
+        None => Ok(rel.to_string()),
+    }
 }
 
 /// Does `rel` (a path below the top folder) match one of the `keep`
@@ -535,6 +626,320 @@ fn glob(p: &[char], s: &[char]) -> bool {
             },
         }
     }
+}
+
+// ---- Unpacking ----
+
+/// What `unpack` wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unpacked {
+    pub files: u64,
+    pub bytes: u64,
+    /// Files in the archive that were not written.
+    pub skipped: u64,
+}
+
+/// Where unpacked files go. `rel` is a `/` path below the sink's root.
+pub trait FileSink {
+    fn create(&mut self, rel: &str) -> io::Result<Box<dyn Write>>;
+}
+
+/// Writes files below `root`, making folders as needed. It refuses a path
+/// that goes through a symbolic link, and a file that already exists
+/// (`InvalidInput`).
+pub struct DirSink {
+    pub root: PathBuf,
+}
+
+fn unsafe_target() -> io::Error {
+    io::Error::new(ErrorKind::InvalidInput, "unsafe target path")
+}
+
+impl FileSink for DirSink {
+    fn create(&mut self, rel: &str) -> io::Result<Box<dyn Write>> {
+        if !rel_ok(rel) {
+            return Err(unsafe_target());
+        }
+        let mut path = self.root.clone();
+        let mut parts = rel.split('/').peekable();
+        while let Some(part) = parts.next() {
+            path.push(part);
+            let last = parts.peek().is_none();
+            match std::fs::symlink_metadata(&path) {
+                Ok(m) if last || m.file_type().is_symlink() || !m.is_dir() => {
+                    // The target exists, or a folder is a link or a file.
+                    return Err(unsafe_target());
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == ErrorKind::NotFound => {
+                    if !last {
+                        std::fs::create_dir(&path)?;
+                    }
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        let f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        Ok(Box::new(f))
+    }
+}
+
+const CHUNK: u64 = MIB;
+const PROGRESS_EVERY: Duration = Duration::from_millis(250);
+
+fn is_full(e: &io::Error) -> bool {
+    e.kind() == ErrorKind::StorageFull || e.raw_os_error() == Some(28)
+}
+
+/// A read failure while decoding an entry.
+fn read_err(e: io::Error, entry: &str) -> ArchiveError {
+    if e.kind() == ErrorKind::UnexpectedEof {
+        ArchiveError::Truncated
+    } else if e.raw_os_error().is_some() && e.kind() != ErrorKind::InvalidData {
+        ArchiveError::Io(e)
+    } else {
+        // Bad checksum, bad compressed data: the archive is damaged.
+        ArchiveError::Damaged(entry.to_string())
+    }
+}
+
+/// Shared state of one unpack: the sink, the stop flag, progress, counts.
+struct Writer<'a> {
+    sink: &'a mut dyn FileSink,
+    stop: &'a AtomicBool,
+    progress: &'a mut dyn FnMut(u64, u64),
+    total: u64,
+    written: u64,
+    files: u64,
+    last_report: Instant,
+}
+
+impl Writer<'_> {
+    fn check_stop(&self) -> Result<(), ArchiveError> {
+        if self.stop.load(Ordering::Relaxed) {
+            Err(ArchiveError::Stopped)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn tick(&mut self) {
+        if self.last_report.elapsed() >= PROGRESS_EVERY {
+            (self.progress)(self.written, self.total);
+            self.last_report = Instant::now();
+        }
+    }
+
+    fn sink_err(&self, e: io::Error) -> ArchiveError {
+        if is_full(&e) {
+            ArchiveError::NoRoom {
+                need_bytes: self.total.saturating_sub(self.written),
+            }
+        } else {
+            ArchiveError::Io(e)
+        }
+    }
+
+    /// Copy one entry to the sink. Fails if the entry holds more than
+    /// `declared` bytes, or fewer.
+    fn write_entry(
+        &mut self,
+        out: &str,
+        entry: &str,
+        declared: u64,
+        src: &mut dyn Read,
+    ) -> Result<(), ArchiveError> {
+        self.check_stop()?;
+        let mut f = self.sink.create(out).map_err(|e| {
+            if e.kind() == ErrorKind::InvalidInput {
+                ArchiveError::BadName(out.to_string())
+            } else {
+                self.sink_err(e)
+            }
+        })?;
+        let mut left = declared;
+        let mut buf = vec![0u8; CHUNK.min(declared.saturating_add(1)) as usize];
+        loop {
+            self.check_stop()?;
+            // One byte more than is left: a longer entry shows up.
+            let want = (buf.len() as u64).min(left.saturating_add(1)) as usize;
+            let n = src.read(&mut buf[..want]).map_err(|e| read_err(e, entry))?;
+            if n == 0 {
+                break;
+            }
+            if n as u64 > left {
+                return Err(ArchiveError::Damaged(entry.to_string()));
+            }
+            f.write_all(&buf[..n]).map_err(|e| self.sink_err(e))?;
+            left -= n as u64;
+            self.written += n as u64;
+            self.tick();
+        }
+        if left > 0 {
+            return Err(ArchiveError::Truncated);
+        }
+        f.flush().map_err(|e| self.sink_err(e))?;
+        self.files += 1;
+        Ok(())
+    }
+
+    /// Read an entry that is not kept and throw it away (a solid 7z block
+    /// must be decoded in order).
+    fn discard(&mut self, entry: &str, src: &mut dyn Read) -> Result<(), ArchiveError> {
+        let mut buf = vec![0u8; CHUNK as usize];
+        loop {
+            self.check_stop()?;
+            if src.read(&mut buf).map_err(|e| read_err(e, entry))? == 0 {
+                return Ok(());
+            }
+        }
+    }
+}
+
+/// Unpack the kept files of an archive into `sink`. The header is checked
+/// exactly as `inspect` does; each kept file is cut off at its declared
+/// size, and the crate's checksums must pass. On an error, files already
+/// written stay: the caller removes the whole staging folder.
+///
+/// `progress` gets `(bytes_written, bytes_to_write)` at most every 250 ms
+/// and once at the end.
+#[allow(clippy::too_many_arguments)]
+pub fn unpack<R: Read + Seek>(
+    kind: ArchiveKind,
+    r: R,
+    archive_bytes: u64,
+    keep: &[String],
+    rename: &[(String, String)],
+    limits: &Limits,
+    sink: &mut dyn FileSink,
+    stop: &AtomicBool,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<Unpacked, ArchiveError> {
+    let run = || {
+        unpack_inner(
+            kind,
+            r,
+            archive_bytes,
+            keep,
+            rename,
+            limits,
+            sink,
+            stop,
+            progress,
+        )
+    };
+    match catch_unwind(AssertUnwindSafe(run)) {
+        Ok(r) => r,
+        Err(_) => Err(ArchiveError::Damaged(
+            "the archive is not valid".to_string(),
+        )),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn unpack_inner<R: Read + Seek>(
+    kind: ArchiveKind,
+    mut r: R,
+    archive_bytes: u64,
+    keep: &[String],
+    rename: &[(String, String)],
+    limits: &Limits,
+    sink: &mut dyn FileSink,
+    stop: &AtomicBool,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<Unpacked, ArchiveError> {
+    let header = read_header(kind, &mut r, limits)?;
+    let inspection = check_ref(&header, archive_bytes, keep, limits)?;
+    let p = plan(&header.entries, keep, rename)?;
+    let file_count = header.entries.iter().filter(|e| !e.is_dir).count() as u64;
+    r.seek(SeekFrom::Start(0)).map_err(from_io)?;
+    let mut w = Writer {
+        sink,
+        stop,
+        progress,
+        total: inspection.kept_bytes,
+        written: 0,
+        files: 0,
+        last_report: Instant::now(),
+    };
+    match kind {
+        ArchiveKind::SevenZ => unpack_7z(r, &header, &p, limits, &mut w)?,
+        ArchiveKind::Zip => unpack_zip(r, &header, &p, &mut w)?,
+        ArchiveKind::None => return Err(ArchiveError::Damaged("not an archive".to_string())),
+    }
+    (w.progress)(w.written, w.total);
+    Ok(Unpacked {
+        files: w.files,
+        bytes: w.written,
+        skipped: file_count.saturating_sub(w.files),
+    })
+}
+
+fn unpack_7z<R: Read + Seek>(
+    r: R,
+    header: &Header,
+    p: &Plan,
+    limits: &Limits,
+    w: &mut Writer,
+) -> Result<(), ArchiveError> {
+    let kib = usize::try_from(limits.max_dict_bytes / 1024).unwrap_or(usize::MAX);
+    let mut ar =
+        ArchiveReader::new_with_memory_limit(r, Password::empty(), kib).map_err(from_7z)?;
+    let wanted: HashMap<&str, (&str, u64)> = p
+        .items
+        .iter()
+        .map(|it| {
+            let e = &header.entries[it.idx];
+            (e.name.as_str(), (it.out.as_str(), e.size))
+        })
+        .collect();
+    let mut failure: Option<ArchiveError> = None;
+    let mut current = String::from("the archive");
+    let res = ar.for_each_entries(|entry, reader| {
+        if entry.is_directory || entry.is_anti_item {
+            return Ok(true);
+        }
+        current.clone_from(&entry.name);
+        let done = match wanted.get(entry.name.as_str()) {
+            Some(&(out, size)) => w.write_entry(out, &entry.name, size, reader),
+            None => w.discard(&entry.name, reader),
+        };
+        match done {
+            Ok(()) => Ok(true),
+            Err(e) => {
+                failure = Some(e);
+                Err(SevenError::Other("unpack failed".into()))
+            }
+        }
+    });
+    match res {
+        Ok(()) => Ok(()),
+        Err(e) => Err(failure.unwrap_or_else(|| match e {
+            SevenError::Io(e, _) => read_err(e, &current),
+            other => from_7z(other),
+        })),
+    }
+}
+
+fn unpack_zip<R: Read + Seek>(
+    r: R,
+    header: &Header,
+    p: &Plan,
+    w: &mut Writer,
+) -> Result<(), ArchiveError> {
+    let config = zip::read::Config {
+        archive_offset: zip::read::ArchiveOffset::Known(0),
+    };
+    let mut a = zip::ZipArchive::with_config(config, r).map_err(from_zip)?;
+    for it in &p.items {
+        let e = &header.entries[it.idx];
+        let mut f = a.by_index(it.idx).map_err(from_zip)?;
+        w.write_entry(&it.out, &e.name, e.size, &mut f)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
