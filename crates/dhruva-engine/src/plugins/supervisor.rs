@@ -3253,7 +3253,10 @@ impl Sup {
             crate::drafts::build(d, drafts.now()).map_err(HostError::InvalidInput)?;
         let draft = drafts
             .add(source, self.plugin_name(id), data, note)
-            .map_err(|_| too_many_drafts())?;
+            .map_err(|e| match e {
+                crate::drafts::AddError::TooMany => too_many_drafts(),
+                crate::drafts::AddError::TooMuch => too_much_in_drafts(),
+            })?;
         self.emit(PluginEvent::DraftsChanged);
         Ok(Reply::Proposed {
             draft: draft.id.to_string(),
@@ -3700,6 +3703,13 @@ fn reader_loop(
         conn_gen,
         reason,
     });
+}
+
+fn too_much_in_drafts() -> HostError {
+    HostError::InvalidInput(format!(
+        "too much waiting in drafts ({} MiB at most); wait for a person to answer",
+        crate::drafts::MAX_BYTES_PER_SOURCE >> 20
+    ))
 }
 
 fn too_many_drafts() -> HostError {

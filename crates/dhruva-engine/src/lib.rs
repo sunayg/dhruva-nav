@@ -25,7 +25,7 @@ pub use anchor::{AnchorConfig, AnchorState, AnchorWatch};
 pub use data_slot::DataStoreError;
 pub use dhruva_s57::Prim;
 pub use dhruva_tides::{Prediction, StationInfo, StationState};
-pub use drafts::{Draft, DraftData, DraftSource};
+pub use drafts::{Draft, DraftData, DraftKind, DraftSource, DraftSummary};
 pub use engine::{
     CellSummary, ChartHere, ChartHereState, ChartObject, Clock, Cm93AreaInfo, Engine, EngineConfig,
     EngineEvent, GroupNotice, MobClearReport, ObjectAttribute, ObjectsAt, S52Symbol, ViewArea,

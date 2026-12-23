@@ -14,7 +14,8 @@
 //!   adds is the `note`, plain text of at most 300 characters, shown quoted.
 //! - Ids are the engine's. A plugin cannot choose the id of a route, a mark
 //!   or a track, so approving can never overwrite one that exists.
-//! - At most 20 drafts per source, 24 hours each, kept in memory only.
+//! - At most 20 drafts per source, 24 hours each, kept in memory only, and
+//!   at most 4 MiB of them (estimated) per source: see [`MAX_BYTES_PER_SOURCE`].
 //!
 //! The queue has its own small lock. It is never held together with the
 //! engine's `core` lock, and a plugin's proposal never takes `core`.
@@ -39,6 +40,16 @@ use crate::plugins::services::strip_text;
 
 /// Most drafts waiting from one source.
 pub const MAX_PER_SOURCE: usize = 20;
+/// Most memory the drafts of one source may hold, estimated (see
+/// [`estimated_bytes`]). One proposal arrives in one request of under 2 MiB,
+/// but the engine expands each point into a `Waypoint` of some 140 bytes plus
+/// its strings. The longest proposal there can be is 10,000 points: about
+/// 1.5 MB with no text and about 3.1 MB with a 40-character name and a
+/// 120-character note on every point (a unit test holds that to the budget).
+/// 4 MiB lets any one proposal in, and a few small ones beside it; more would
+/// let one plugin hold a large share of the memory of the process that keeps
+/// the anchor alarm.
+pub const MAX_BYTES_PER_SOURCE: usize = 4 << 20;
 /// How long a draft waits.
 pub const LIFETIME_MS: i64 = 24 * 3600 * 1000;
 /// Longest note, in characters.
@@ -89,6 +100,73 @@ pub struct Draft {
     pub created_ms: i64,
     /// Covers the data, summary, note and source name.
     pub hash: [u8; 32],
+}
+
+/// What a draft holds in memory, estimated: its points as they are stored
+/// (the struct and its strings) and its text. An estimate, not an
+/// allocator count; it is the same each time, so a budget built on it is
+/// exact in its own terms.
+pub fn estimated_bytes(data: &DraftData, note: Option<&str>, summary: &str) -> usize {
+    let text = |s: &Option<String>| s.as_ref().map_or(0, String::len);
+    let waypoint =
+        |w: &Waypoint| size_of::<Waypoint>() + w.name.len() + text(&w.sym) + text(&w.note);
+    let body = match data {
+        DraftData::NewRoute(r) => {
+            size_of::<Route>() + r.name.len() + r.points.iter().map(waypoint).sum::<usize>()
+        }
+        DraftData::NewMarks(m) => m.iter().map(waypoint).sum(),
+        DraftData::NewTrack(t) => {
+            size_of::<Track>() + t.name.len() + t.points.len() * size_of::<TrackPoint>()
+        }
+    };
+    size_of::<Draft>() + body + note.map_or(0, str::len) + summary.len()
+}
+
+/// What a draft is, without its data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DraftKind {
+    Route,
+    Marks,
+    Track,
+}
+
+/// A draft as the app lists it: everything but its points, which are many
+/// (up to 10,000) and are asked for one draft at a time ([`Engine::draft`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DraftSummary {
+    pub id: Uuid,
+    pub source: DraftSource,
+    pub source_name: String,
+    pub kind: DraftKind,
+    /// The route's or track's name; none for marks.
+    pub name: Option<String>,
+    pub point_count: usize,
+    pub summary: String,
+    pub note: Option<String>,
+    pub created_ms: i64,
+    pub hash: [u8; 32],
+}
+
+impl From<&Draft> for DraftSummary {
+    fn from(d: &Draft) -> Self {
+        let (kind, name, point_count) = match &d.data {
+            DraftData::NewRoute(r) => (DraftKind::Route, Some(r.name.clone()), r.points.len()),
+            DraftData::NewMarks(m) => (DraftKind::Marks, None, m.len()),
+            DraftData::NewTrack(t) => (DraftKind::Track, Some(t.name.clone()), t.points.len()),
+        };
+        DraftSummary {
+            id: d.id,
+            source: d.source.clone(),
+            source_name: d.source_name.clone(),
+            kind,
+            name,
+            point_count,
+            summary: d.summary.clone(),
+            note: d.note.clone(),
+            created_ms: d.created_ms,
+            hash: d.hash,
+        }
+    }
 }
 
 // ------------------------------------------------------------ building
@@ -466,11 +544,15 @@ impl Draft {
 pub enum AddError {
     /// The source already has 20 waiting.
     TooMany,
+    /// The source's drafts would hold more than [`MAX_BYTES_PER_SOURCE`].
+    TooMuch,
 }
 
 struct Item {
     seq: u64,
     draft: Draft,
+    /// [`estimated_bytes`] of the draft, made once.
+    bytes: usize,
 }
 
 #[derive(Default)]
@@ -482,6 +564,7 @@ struct Inner {
 /// A draft taken out to be applied; `restore` puts it back if that fails.
 pub(crate) struct Taken {
     seq: u64,
+    bytes: usize,
     pub draft: Draft,
 }
 
@@ -516,10 +599,19 @@ impl Drafts {
     ) -> std::result::Result<Draft, AddError> {
         let created_ms = self.now().timestamp_millis();
         let summary = summarise(&data);
+        let bytes = estimated_bytes(&data, note.as_deref(), &summary);
         let hash = hash_of(&source, &source_name, &data, &note, &summary);
         let mut g = lock(&self.m);
-        if g.items.iter().filter(|i| i.draft.source == source).count() >= MAX_PER_SOURCE {
+        let (count, held) = g
+            .items
+            .iter()
+            .filter(|i| i.draft.source == source)
+            .fold((0, 0usize), |(n, b), i| (n + 1, b.saturating_add(i.bytes)));
+        if count >= MAX_PER_SOURCE {
             return Err(AddError::TooMany);
+        }
+        if held.saturating_add(bytes) > MAX_BYTES_PER_SOURCE {
+            return Err(AddError::TooMuch);
         }
         let draft = Draft {
             id: Uuid::new_v4(),
@@ -536,6 +628,7 @@ impl Drafts {
         g.items.push(Item {
             seq,
             draft: draft.clone(),
+            bytes,
         });
         Ok(draft)
     }
@@ -574,6 +667,21 @@ impl Drafts {
         g.items.iter().rev().map(|i| i.draft.clone()).collect()
     }
 
+    /// Every draft as a summary, newest first. Copies no points.
+    pub fn summaries(&self) -> Vec<DraftSummary> {
+        let g = lock(&self.m);
+        g.items.iter().rev().map(|i| (&i.draft).into()).collect()
+    }
+
+    /// One draft, with its points.
+    pub fn get(&self, id: Uuid) -> Option<Draft> {
+        let g = lock(&self.m);
+        g.items
+            .iter()
+            .find(|i| i.draft.id == id)
+            .map(|i| i.draft.clone())
+    }
+
     /// Take a draft out to apply it. The hash must be the one the person
     /// saw, and the draft must still hash to it.
     pub(crate) fn take(&self, id: Uuid, hash: [u8; 32]) -> Result<Taken> {
@@ -590,6 +698,7 @@ impl Drafts {
         let item = g.items.remove(at);
         Ok(Taken {
             seq: item.seq,
+            bytes: item.bytes,
             draft: item.draft,
         })
     }
@@ -603,6 +712,7 @@ impl Drafts {
             Item {
                 seq: t.seq,
                 draft: t.draft,
+                bytes: t.bytes,
             },
         );
     }
@@ -630,6 +740,19 @@ impl Engine {
     pub fn drafts(&self) -> Vec<Draft> {
         self.settle_expired_drafts();
         self.drafts_queue().list()
+    }
+
+    /// The drafts waiting for a yes as summaries (no points), newest first.
+    /// This is what the app reads when drafts change: cheap, whatever the
+    /// drafts hold.
+    pub fn draft_summaries(&self) -> Vec<DraftSummary> {
+        self.settle_expired_drafts();
+        self.drafts_queue().summaries()
+    }
+
+    /// One waiting draft with its points, or `None` if it is gone.
+    pub fn draft(&self, id: Uuid) -> Option<Draft> {
+        self.drafts_queue().get(id)
     }
 
     /// Apply a draft, exactly as the person's tap would: `save_route`,

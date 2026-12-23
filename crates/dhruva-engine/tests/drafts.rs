@@ -216,8 +216,9 @@ impl Rig {
 
     /// Propose and return the draft the engine made.
     fn made(&self, h: &FakeHost, plugin: &str, data: ProposedData, note: Option<&str>) -> Draft {
-        let Ok(Reply::Proposed { draft }) = self.propose(h, plugin, data, note) else {
-            panic!("proposal refused")
+        let answer = self.propose(h, plugin, data, note);
+        let Ok(Reply::Proposed { draft }) = answer else {
+            panic!("proposal refused: {answer:?}")
         };
         let id: Uuid = draft.parse().expect("the draft id is a uuid");
         self.engine
@@ -719,6 +720,112 @@ fn twenty_first_draft_refused() {
     let first = r.engine.drafts().last().cloned().unwrap();
     r.engine.dismiss_draft(first.id).unwrap();
     r.made(&h, A, marks(&["now fits"]), None);
+}
+
+#[test]
+fn the_longest_proposal_there_can_be_fits_the_budget_alone() {
+    // 10,000 points, each with a 40-character name and a 120-character note:
+    // as much text as one request can carry. The estimate must put it under
+    // the budget, or a legal proposal could never be queued.
+    use dhruva_engine::drafts::{MAX_BYTES_PER_SOURCE, estimated_bytes};
+    use dhruva_engine::model::{Route, Waypoint};
+    let points = (0..dhruva_engine::drafts::MAX_POINTS)
+        .map(|i| Waypoint {
+            id: Uuid::new_v4(),
+            name: "n".repeat(40),
+            pos: CoreLatLon {
+                lat: i as f64 * 0.001,
+                lon: 0.0,
+            },
+            sym: None,
+            note: Some("t".repeat(120)),
+            created: None,
+            eta: None,
+        })
+        .collect();
+    let data = DraftData::NewRoute(Route {
+        id: Uuid::new_v4(),
+        name: "n".repeat(40),
+        points,
+    });
+    let bytes = estimated_bytes(&data, Some(&"t".repeat(300)), "a summary");
+    assert!(bytes < MAX_BYTES_PER_SOURCE, "{bytes}");
+    assert!(bytes > 2 << 20, "the estimate counts the text: {bytes}");
+}
+
+#[test]
+fn drafts_have_a_byte_budget_per_source() {
+    let r = Rig::new(vec![plug(A, PROPOSE), plug(B, PROPOSE)]);
+    let h = r.up(&[A, B]);
+    // The longest route a plugin may send is one draft, and it fits.
+    let big = || {
+        ProposedData::NewRoute(RouteData {
+            name: "Round the world".into(),
+            points: (0..dhruva_engine::drafts::MAX_POINTS)
+                .map(|i| ll((i % 1_600) as f64 * 0.05, -1.0 + (i / 1_600) as f64))
+                .collect(),
+        })
+    };
+    let one = r.made(&h, A, big(), None);
+    let DraftData::NewRoute(rt) = &one.data else {
+        panic!("a route")
+    };
+    assert_eq!(rt.points.len(), 10_000);
+    // More of them queue until the source's budget is spent (a few), then the
+    // next is refused, in plain words, with no strike and nothing queued.
+    let mut queued = 1;
+    let why = loop {
+        match r.propose(&h, A, big(), None) {
+            Ok(Reply::Proposed { .. }) => queued += 1,
+            Err(HostError::InvalidInput(why)) => break why,
+            other => panic!("{other:?}"),
+        }
+        assert!(queued < 10, "the budget never ran out");
+    };
+    assert!(queued >= 2, "room for more than one: {queued}");
+    assert!(why.contains("too much"), "{why}");
+    assert_eq!(r.engine.drafts().len(), queued);
+    assert_eq!(r.strikes(A), 0, "a refusal is not a strike");
+    assert_eq!(r.state(A), Some(PluginState::Running));
+    // The budget is bytes: a mark is a few hundred of them, and still fits.
+    r.made(&h, A, marks(&["small"]), None);
+    // The budget is per source.
+    r.made(&h, B, big(), None);
+    // Room again after a dismissal.
+    r.engine.dismiss_draft(one.id).unwrap();
+    r.made(&h, A, big(), None);
+}
+
+#[test]
+fn draft_summaries_carry_no_points_and_one_draft_gives_them_when_asked() {
+    use dhruva_engine::DraftKind;
+    let r = Rig::new(vec![plug(A, PROPOSE)]);
+    let h = r.up(&[A]);
+    let route_d = r.made(&h, A, route("Passage", 5), Some("fair wind"));
+    let marks_d = r.made(&h, A, marks(&["a", "b"]), None);
+    let track_d = r.made(&h, A, track("Out", 7), None);
+    let list = r.engine.draft_summaries();
+    // Newest first, like `drafts()`, with the same words and hash, and the
+    // number of points but not the points (the type has no field for them).
+    let ids: Vec<_> = list.iter().map(|d| d.id).collect();
+    assert_eq!(ids, [track_d.id, marks_d.id, route_d.id]);
+    let s = &list[2];
+    assert_eq!(s.kind, DraftKind::Route);
+    assert_eq!(s.name.as_deref(), Some("Passage"));
+    assert_eq!(s.point_count, 5);
+    assert_eq!(s.summary, route_d.summary);
+    assert_eq!(s.note.as_deref(), Some("fair wind"));
+    assert_eq!(s.hash, route_d.hash);
+    assert_eq!(s.source, route_d.source);
+    assert_eq!((list[1].kind, list[1].point_count), (DraftKind::Marks, 2));
+    assert_eq!(list[1].name, None);
+    assert_eq!((list[0].kind, list[0].point_count), (DraftKind::Track, 7));
+    // One draft, with its points, only on request.
+    assert_eq!(r.engine.draft(route_d.id), Some(route_d.clone()));
+    assert_eq!(r.engine.draft(Uuid::new_v4()), None);
+    r.engine.dismiss_draft(route_d.id).unwrap();
+    assert_eq!(r.engine.draft(route_d.id), None);
+    assert_eq!(r.engine.draft_summaries().len(), 2);
 }
 
 #[test]
