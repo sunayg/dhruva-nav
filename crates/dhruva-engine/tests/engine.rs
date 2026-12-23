@@ -18,7 +18,7 @@ use dhruva_charts::ChartKind;
 use dhruva_core::{Bounds, ColourMode, LatLon};
 use dhruva_engine::{
     AnchorConfig, AnchorState, ChartHereState, Engine, EngineConfig, EngineError, EngineEvent,
-    FixSource, PositionFix, SimConfig, ViewArea, ViewCoverage,
+    FixSource, OpenHooks, PositionFix, SimConfig, ViewArea, ViewCoverage,
 };
 use tempfile::TempDir;
 
@@ -1324,9 +1324,14 @@ mod groups {
         assert!(e.list_chart_groups().unwrap().is_empty());
     }
 
-    #[test]
-    fn auto_group_active_survives_restart_and_is_named_before_scan() {
-        let f = fixture();
+    /// Saves auto group A as active, then reopens with the first scan held
+    /// at the `before_chart_scan` hook (after the saved chart list, if
+    /// any, is shown). Returns the engine, the sender that lets the scan
+    /// go on, and A's id.
+    fn reopen_held_with_auto_group(
+        f: &Fixture,
+        keep_list: bool,
+    ) -> (Engine, std::sync::mpsc::Sender<()>, String) {
         let id = auto_id(&f.a);
         {
             let e = open_fx(&f);
@@ -1336,42 +1341,76 @@ mod groups {
             assert_eq!(centre_pixel(&e), GREEN);
             e.set_active_chart_group(Some(&id)).unwrap();
         }
-        // A file whose open blocks keeps the first scan from ending. No
-        // saved chart list, so only the base map can show before the scan
-        // (`tests/chart_list.rs` covers starting from the list).
-        let _ = std::fs::remove_file(f.dir.path().join("data/charts.list"));
-        let fifo = f.charts.join("slow.kap");
-        assert!(
-            std::process::Command::new("mkfifo")
-                .arg(&fifo)
-                .status()
-                .unwrap()
-                .success()
-        );
-        let cfg = config(f.dir.path(), &f.clock);
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(Engine::open(cfg));
-        });
-        let e = match rx.recv_timeout(std::time::Duration::from_secs(5)) {
-            Ok(e) => e.unwrap(),
-            Err(_) => {
-                release_fifo(&fifo);
-                panic!("Engine::open waited for the chart scan");
-            }
+        let list = f.dir.path().join("data/charts.list");
+        assert!(list.exists(), "the scans saved a chart list");
+        if !keep_list {
+            std::fs::remove_file(&list).unwrap();
+        }
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let wait = Mutex::new(wait);
+        let (shown_tx, shown) = std::sync::mpsc::channel::<()>();
+        let shown_tx = Mutex::new(shown_tx);
+        let hooks = OpenHooks {
+            before_chart_scan: Some(Arc::new(move || {
+                let _ = shown_tx.lock().unwrap().send(());
+                let _ = wait.lock().unwrap().recv();
+            })),
+            ..OpenHooks::default()
         };
-        // Before the scan ends: the group is there, named by its folder.
-        // At most the base map shows yet.
-        assert!(e.charts().iter().all(|c| c.kind == ChartKind::Basemap));
+        let e = Engine::open_with_hooks(config(f.dir.path(), &f.clock), hooks).unwrap();
+        shown
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the first scan reached its start");
+        (e, go, id)
+    }
+
+    /// After the scan: A is still active, and draws.
+    fn after_scan_a_is_active(e: &Engine, go: std::sync::mpsc::Sender<()>, id: &str) {
+        drop(go);
+        assert!(e.wait_for_first_chart_scan(std::time::Duration::from_secs(10)));
+        assert_eq!(e.active_chart_group().as_deref(), Some(id));
+        assert_eq!(centre_pixel(e), RED);
+    }
+
+    fn user_charts(e: &Engine) -> Vec<PathBuf> {
+        let mut v: Vec<PathBuf> = e
+            .charts()
+            .into_iter()
+            .filter(|c| c.kind != ChartKind::Basemap)
+            .map(|c| c.path)
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn auto_group_active_survives_restart_and_is_named_before_scan() {
+        let f = fixture();
+        let (e, go, id) = reopen_held_with_auto_group(&f, true);
+        // Before the scan: the charts come from the saved list, and the
+        // group is active and listed under its folder's name.
+        assert_eq!(user_charts(&e).len(), 2, "{:?}", user_charts(&e));
         assert_eq!(e.active_chart_group().as_deref(), Some(id.as_str()));
-        let events = e.subscribe();
-        release_fifo(&fifo);
-        assert!(e.wait_for_first_chart_scan(std::time::Duration::from_secs(5)));
-        // The scan's install said so (the base map may have said so first).
-        let ev = recv_event(&events, std::time::Duration::from_secs(5)).unwrap();
-        assert_eq!(ev, EngineEvent::ChartsChanged);
+        let listed = e.list_auto_chart_groups();
+        let a = listed.iter().find(|g| g.id == id).expect("A is listed");
+        assert_eq!(a.name, "a");
+        assert_eq!(centre_pixel(&e), RED, "A draws from the list");
+        after_scan_a_is_active(&e, go, &id);
+    }
+
+    #[test]
+    fn auto_group_active_survives_restart_without_a_chart_list() {
+        let f = fixture();
+        let (e, go, id) = reopen_held_with_auto_group(&f, false);
+        // No list: only the base map before the scan, and the restored
+        // group is still active and named.
+        assert!(user_charts(&e).is_empty(), "{:?}", user_charts(&e));
         assert_eq!(e.active_chart_group().as_deref(), Some(id.as_str()));
-        assert_eq!(centre_pixel(&e), RED);
+        let listed = e.list_auto_chart_groups();
+        assert_eq!(listed.len(), 1, "only the restored group");
+        assert_eq!(listed[0].id, id);
+        assert_eq!(listed[0].name, "a");
+        after_scan_a_is_active(&e, go, &id);
     }
 
     /// Opens with the saved active auto group `id`, the first scan held up
