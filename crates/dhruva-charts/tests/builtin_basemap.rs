@@ -124,3 +124,26 @@ fn a_base_map_the_user_adds_replaces_it() {
     ));
     assert_eq!(names(&cat, LAND_TILE), ["User base map"]);
 }
+
+#[test]
+fn opens_at_the_same_time_all_succeed() {
+    // The start shows the base map while a scan may open it too.
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().join("builtin");
+    let threads: Vec<_> = (0..8)
+        .map(|_| {
+            let dir = dir.clone();
+            std::thread::spawn(move || builtin_basemap::open(&dir).map(|_| ()))
+        })
+        .collect();
+    for t in threads {
+        t.join().unwrap().unwrap();
+    }
+    let left: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name())
+        .filter(|n| !n.to_string_lossy().starts_with("basemap_"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}

@@ -9,6 +9,9 @@
 use crate::basemap_gshhs::GshhsBasemap;
 use crate::basemap_shp::ShapeBasemap;
 use crate::bsb::BsbChart;
+use crate::chart_list::{
+    FileStamp, LIST_MAX_ENTRIES, ListFile, ListedChart, OpenFailures, Opener, Record, file_stamps,
+};
 use crate::cm93::Cm93Set;
 use crate::enc::{EncChart, PREPARED_CACHE_BYTES, PreparedCache};
 use crate::error::{ChartError, catch_panic};
@@ -18,10 +21,11 @@ use crate::source::{ChartInfo, ChartKind, ChartSource};
 use dhruva_cm93::Dictionary;
 use dhruva_core::{TileId, tile_bounds};
 use dhruva_s57::UpdateIssueKind;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 /// Folders nested deeper than this are not entered (guards symlink loops).
 const MAX_DEPTH: usize = 32;
@@ -46,6 +50,16 @@ struct Entry {
 #[derive(Default)]
 pub struct Catalog {
     entries: Vec<Entry>,
+    /// Charts from the saved list that failed to open when drawn.
+    failures: Arc<OpenFailures>,
+}
+
+/// A catalog made from the saved chart list (see
+/// [`Catalog::from_saved_list`]), with the errors of the scan that saved
+/// it.
+pub struct SavedCatalog {
+    pub catalog: Catalog,
+    pub errors: Vec<(PathBuf, String)>,
 }
 
 /// How [`Catalog::scan_with_options`] handles ENC cells.
@@ -57,6 +71,16 @@ pub struct ScanOptions {
     /// Most bytes of prepared cells held in memory at once, shared by all
     /// cells of the scan (see [`PreparedCache`]).
     pub cell_cache_bytes: usize,
+    /// The saved chart list: read so that charts whose files have not
+    /// changed are not opened again, and written after the scan. `None`:
+    /// no list, every chart is opened.
+    pub list_file: Option<PathBuf>,
+    /// Most charts the list holds; a scan with more saves none.
+    pub list_max_entries: usize,
+    /// Ignore the saved list and open every chart again, then save a new
+    /// list: the forced rebuild, for files changed without a new size or
+    /// time.
+    pub rebuild_list: bool,
 }
 
 impl ScanOptions {
@@ -66,6 +90,9 @@ impl ScanOptions {
         ScanOptions {
             prepared_dir,
             cell_cache_bytes: PREPARED_CACHE_BYTES,
+            list_file: None,
+            list_max_entries: LIST_MAX_ENTRIES,
+            rebuild_list: false,
         }
     }
 }
@@ -87,6 +114,12 @@ pub struct ScanReport {
     /// as the path the scan was given. A bad file in a folder that could
     /// be read is not here.
     pub unreadable: Vec<PathBuf>,
+    /// Charts the scan opened (or tried to): those not in the saved list
+    /// or whose files changed since, and every CM93 set and base map.
+    pub opened: usize,
+    /// The scan found exactly what the saved list held for the same
+    /// folders: a catalog from that list shows the same charts.
+    pub same_as_list: bool,
 }
 
 fn has_file(dir: &Path, name: &str) -> bool {
@@ -121,13 +154,174 @@ impl Catalog {
 
     /// [`Catalog::scan`] with ENC cells prepared in `opts.prepared_dir` and
     /// at most `opts.cell_cache_bytes` of them held in memory.
+    ///
+    /// With `opts.list_file`, a chart file whose size and time (and, for an
+    /// ENC cell, those of its update files) are as the saved list says is
+    /// not opened: it comes from the list and opens when first drawn. The
+    /// list is then saved for the next scan; a list that cannot be read is
+    /// as no list, and one that cannot be written only costs the next
+    /// start its speed.
     pub fn scan_with_options(dirs: &[PathBuf], opts: &ScanOptions) -> ScanReport {
         let cache = PreparedCache::new(opts.prepared_dir.clone(), opts.cell_cache_bytes);
-        Self::scan_with_cache(dirs, cache)
+        match &opts.list_file {
+            Some(list) => Self::scan_with_list(dirs, cache, list, opts),
+            None => Self::scan_with_cache(dirs, cache),
+        }
     }
 
     fn scan_with_cache(dirs: &[PathBuf], cache: Arc<PreparedCache>) -> ScanReport {
-        Self::scan_with(dirs, &move |p: &Path| Catalog::open_file(p, &cache))
+        let opened = Arc::new(AtomicUsize::new(0));
+        let count = opened.clone();
+        let mut report = Self::scan_with(dirs, &move |p: &Path| {
+            let r = Catalog::open_file(p, &cache)?;
+            count.fetch_add(1, Ordering::Relaxed);
+            Some(r)
+        });
+        report.opened = opened.load(Ordering::Relaxed);
+        report
+    }
+
+    /// The scan of [`Catalog::scan_with_options`] with the list in `list`.
+    fn scan_with_list(
+        dirs: &[PathBuf],
+        cache: Arc<PreparedCache>,
+        list: &Path,
+        opts: &ScanOptions,
+    ) -> ScanReport {
+        let max_entries = opts.list_max_entries;
+        let saved = if opts.rebuild_list {
+            None
+        } else {
+            ListFile::read(list)
+        };
+        let records: Arc<HashMap<PathBuf, Arc<Record>>> = Arc::new(
+            saved
+                .iter()
+                .flat_map(|l| l.records.iter())
+                .filter(|r| r.opener == Opener::File)
+                .map(|r| (r.path.clone(), Arc::new(r.clone())))
+                .collect(),
+        );
+        let failures = Arc::new(OpenFailures::default());
+        type Seen = HashMap<PathBuf, Vec<(String, FileStamp)>>;
+        let seen: Arc<Mutex<Seen>> = Arc::default();
+        let opened = Arc::new(AtomicUsize::new(0));
+        let open = {
+            let (seen, opened, failures) = (seen.clone(), opened.clone(), failures.clone());
+            move |p: &Path| -> Option<Result<Arc<dyn ChartSource>, ChartError>> {
+                let stamps = if is_chart_file(p) {
+                    fs::metadata(p).ok().and_then(|m| file_stamps(p, &m))
+                } else {
+                    None
+                };
+                if let Some(st) = &stamps
+                    && let Some(rec) = records.get(p)
+                    && rec.same_files(st)
+                {
+                    let c = ListedChart::new(rec.clone(), cache.clone(), failures.clone());
+                    return Some(Ok(Arc::new(c) as Arc<dyn ChartSource>));
+                }
+                let r = Catalog::open_file(p, &cache)?;
+                opened.fetch_add(1, Ordering::Relaxed);
+                if let (Ok(_), Some(st)) = (&r, stamps) {
+                    seen.lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(p.to_path_buf(), st);
+                }
+                Some(r)
+            }
+        };
+        let mut report = Self::scan_with(dirs, &open);
+        report.catalog.failures = failures;
+        report.opened = opened.load(Ordering::Relaxed);
+
+        let seen = std::mem::take(&mut *seen.lock().unwrap_or_else(|e| e.into_inner()));
+        let new_records: Vec<Record> = report
+            .catalog
+            .entries
+            .iter()
+            .filter(|e| !e.builtin)
+            .map(|e| match e.source.listed() {
+                Some(r) => (**r).clone(),
+                None => {
+                    let path = &e.source.info().path;
+                    let opener = match e.source.info().kind {
+                        ChartKind::Basemap if e.shapefile_basemap => Opener::ShapeBasemap,
+                        ChartKind::Basemap => Opener::GshhsBasemap,
+                        _ => Opener::File,
+                    };
+                    let stamps = seen.get(path).cloned().unwrap_or_default();
+                    let issues = issue_errors(path, e.source.as_ref());
+                    Record::of(e.source.as_ref(), opener, stamps, &issues)
+                }
+            })
+            .collect();
+        let errors = ListFile::errors_of(&report.errors);
+        report.same_as_list = saved.as_ref().is_some_and(|l| {
+            l.dirs == dirs
+                && l.errors == errors
+                && l.records.len() == new_records.len()
+                && l.records
+                    .iter()
+                    .zip(&new_records)
+                    .all(|(a, b)| a.same_chart(b))
+        });
+        if new_records.len() > max_entries {
+            // Too many to list: the next start scans as with no list.
+            let _ = fs::remove_file(list);
+        } else if !report.same_as_list {
+            let file = ListFile {
+                dirs: dirs.to_vec(),
+                records: new_records,
+                errors,
+            };
+            if let Err(e) = file.write(list) {
+                eprintln!("dhruva: chart list not saved ({}): {e}", list.display());
+            }
+        }
+        report
+    }
+
+    /// The catalog of the chart list saved by the last scan of `dirs`
+    /// (with `opts.list_file`), without opening any chart: each opens
+    /// when it is first drawn. `None` when there is no usable list for
+    /// these folders (none, damaged, or made for other folders).
+    pub fn from_saved_list(dirs: &[PathBuf], opts: &ScanOptions) -> Option<SavedCatalog> {
+        let list = ListFile::read(opts.list_file.as_deref()?)?;
+        if list.dirs != dirs {
+            return None;
+        }
+        let cache = PreparedCache::new(opts.prepared_dir.clone(), opts.cell_cache_bytes);
+        let failures = Arc::new(OpenFailures::default());
+        let entries = list
+            .records
+            .into_iter()
+            .map(|r| {
+                let shapefile_basemap = r.opener == Opener::ShapeBasemap;
+                let c = ListedChart::new(Arc::new(r), cache.clone(), failures.clone());
+                Entry {
+                    source: Arc::new(c),
+                    shapefile_basemap,
+                    builtin: false,
+                }
+            })
+            .collect();
+        Some(SavedCatalog {
+            catalog: Catalog { entries, failures },
+            errors: list.errors,
+        })
+    }
+
+    /// Whether a chart from the saved list has failed to open since the
+    /// last [`Catalog::take_open_failures`]. Cheap.
+    pub fn has_open_failures(&self) -> bool {
+        self.failures.any()
+    }
+
+    /// Charts from the saved list that failed to open when drawn, each
+    /// once, with why (the message names the file). They draw nothing.
+    pub fn take_open_failures(&self) -> Vec<(PathBuf, String)> {
+        self.failures.take()
     }
 
     /// Open one file as a chart by its extension, or a folder as a CM93
@@ -194,6 +388,8 @@ impl Catalog {
             errors,
             complete,
             unreadable,
+            opened: 0,
+            same_as_list: false,
         }
     }
 
@@ -432,18 +628,40 @@ fn walk(dir: &Path, depth: usize, cat: &mut Catalog, w: &mut Walk) {
 /// `path`) that could not be applied, was ignored or cancels the cell,
 /// named by the update file.
 fn update_issues(path: &Path, source: &dyn ChartSource, errors: &mut Vec<(PathBuf, ChartError)>) {
-    let Some(enc) = source.as_vector() else {
-        return;
-    };
-    for issue in &enc.meta().update_issues {
-        let text = format!("{}: {}", issue.file, issue.message);
-        let error = match issue.kind {
-            UpdateIssueKind::Stale => ChartError::Corrupt(text),
-            UpdateIssueKind::Ignored => ChartError::UpdateIgnored(text),
-            UpdateIssueKind::Cancelled => ChartError::Cancelled(text),
-        };
-        errors.push((path.with_file_name(&issue.file), error));
+    errors.extend(issue_errors(path, source));
+}
+
+/// The entries [`update_issues`] makes. A chart from the saved list gives
+/// those the list kept (it is not opened for them).
+fn issue_errors(path: &Path, source: &dyn ChartSource) -> Vec<(PathBuf, ChartError)> {
+    if let Some(rec) = source.listed() {
+        return rec.issues();
     }
+    let Some(enc) = source.as_vector() else {
+        return Vec::new();
+    };
+    enc.meta()
+        .update_issues
+        .iter()
+        .map(|issue| {
+            let text = format!("{}: {}", issue.file, issue.message);
+            let error = match issue.kind {
+                UpdateIssueKind::Stale => ChartError::Corrupt(text),
+                UpdateIssueKind::Ignored => ChartError::UpdateIgnored(text),
+                UpdateIssueKind::Cancelled => ChartError::Cancelled(text),
+            };
+            (path.with_file_name(&issue.file), error)
+        })
+        .collect()
+}
+
+/// A file a scan may open as a chart (by its extension, any case).
+fn is_chart_file(p: &Path) -> bool {
+    p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        ["kap", "mbtiles", "000"]
+            .iter()
+            .any(|x| e.eq_ignore_ascii_case(x))
+    })
 }
 
 /// Most eight-digit folders, and most entries in each, that

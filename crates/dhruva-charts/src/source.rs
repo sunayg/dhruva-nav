@@ -10,7 +10,7 @@ use std::path::PathBuf;
 /// (2^4 x 2^4 = 256 tiles into one), so are not drawn coarser than that.
 pub const MAX_ZOOM_GAP: u8 = 4;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ChartKind {
     Bsb,
     MbTiles,
@@ -80,6 +80,18 @@ pub trait ChartSource: Send + Sync {
 
     /// The CM93 set behind this source, if it is one.
     fn as_cm93(&self) -> Option<&Cm93Set> {
+        None
+    }
+
+    /// Why the chart could not be opened, for a chart from the saved list
+    /// that failed when it was first drawn. `None` otherwise.
+    fn open_error(&self) -> Option<String> {
+        None
+    }
+
+    /// The saved-list record behind a chart from the list.
+    #[doc(hidden)]
+    fn listed(&self) -> Option<&std::sync::Arc<crate::chart_list::Record>> {
         None
     }
 

@@ -91,9 +91,14 @@
 //!   nothing.
 //! * The first chart scan runs on its own thread, started after the anchor
 //!   watch is restored and the tick thread runs, so a slow or huge chart
-//!   folder never delays the watch. Until it ends the chart set is empty;
-//!   it then sends `ChartsChanged`. A `set_chart_dirs` meanwhile wins: the
-//!   first scan's result is dropped if the chart set changed under it.
+//!   folder never delays the watch. Before it walks the folders it shows
+//!   the saved chart list (`charts.list`, issue #89) and the built-in base
+//!   map and sends `ChartsChanged`: no chart is opened until it is drawn.
+//!   The scan then opens only new or changed files; if it finds just what
+//!   the list held, the charts shown stay, else its result is installed
+//!   and it sends `ChartsChanged` again. A `set_chart_dirs` meanwhile
+//!   wins: the first scan's result is dropped if the chart set changed
+//!   under it. No alarm, route or MOB logic reads the charts.
 //! * After a scan is installed, prepared ENC cells (`.dpc`) no chart uses
 //!   are deleted, with only `rescan` held (so no other scan is preparing
 //!   cells meanwhile), and only if every chart folder could be read. The
@@ -289,6 +294,9 @@ const DB_FILE: &str = "dhruva.sqlite";
 /// Folder in the data folder for prepared ENC cells (`.dpc`): only a cache,
 /// kept across restarts so a cell is not parsed again.
 const PREPARED_DIR: &str = "prepared";
+/// The saved chart list (issue #89): what the last scan found, so a start
+/// shows the charts before the folders are checked again.
+const CHART_LIST_FILE: &str = "charts.list";
 /// Highest zoom a tile is drawn at (as the raster renderer).
 const MAX_ZOOM: u8 = 22;
 const KEY_CHART_DIRS: &str = "chart_dirs";
@@ -464,6 +472,9 @@ pub struct OpenHooks {
     /// The data-open thread cannot use the safety file (as if it were
     /// locked just for that thread): it cannot tell the safety state is new.
     pub data_thread_blind_to_safety: bool,
+    /// Called on the first scan's thread after the saved chart list and
+    /// the base map are shown, before the chart folders are checked.
+    pub before_chart_scan: Option<InstallPause>,
 }
 
 impl std::fmt::Debug for OpenHooks {
@@ -900,6 +911,21 @@ impl Charts {
         true
     }
 
+    /// Record that the chart at `path`, from the saved chart list, could
+    /// not be opened when drawn: listed in the chart errors and left out
+    /// of the quilt. True when it is new.
+    fn chart_failed(&mut self, path: &Path, why: String) -> bool {
+        if !self.failed_cells.insert(path.to_path_buf()) {
+            return false;
+        }
+        self.errors.push((
+            path.to_path_buf(),
+            format!("chart could not be opened: {why}"),
+        ));
+        self.rebuild();
+        true
+    }
+
     /// Record the cells that could not be loaded for work done at chart
     /// generation `generation` (see [`Charts::cell_failed`]). Only against
     /// the chart set it was done with: a rescan or a settings change since
@@ -1000,6 +1026,27 @@ impl Charts {
         }
         if let Some(pause) = pause {
             pause();
+        }
+        self.rebuild();
+    }
+
+    /// Show `catalog` (the saved chart list and the built-in base map)
+    /// before the first scan ends. As `install`, but the scan is not done:
+    /// `scanned` stays false, so the first scan still installs, and no
+    /// group is settled.
+    fn install_early(&mut self, catalog: Arc<Catalog>, errors: Vec<(PathBuf, String)>) {
+        self.catalog = catalog;
+        self.errors = errors;
+        self.failed_cells.clear();
+        self.cm93_bad.clear();
+        self.rebuild_auto();
+        if let Some(g) = self
+            .group
+            .as_ref()
+            .filter(|g| auto_group_ids::is_auto(&g.id))
+            .and_then(|g| self.auto.iter().find(|a| a.id == g.id))
+        {
+            self.group = Some(g.clone());
         }
         self.rebuild();
     }
@@ -1269,6 +1316,8 @@ struct Inner {
     safety_up_cv: Condvar,
     /// Test hook: the data-open thread cannot use the safety file.
     data_thread_blind: bool,
+    /// Test hook: `OpenHooks::before_chart_scan`.
+    before_chart_scan: Option<InstallPause>,
     /// The magnetic model in use. Never held together with `core`.
     model: RwLock<ModelState>,
     /// Where the user's `WMM.COF` lives.
@@ -1424,6 +1473,9 @@ struct Scanned {
     complete: bool,
     /// Folders that could not be read (see `ScanReport::unreadable`).
     unreadable: Vec<PathBuf>,
+    /// The scan found what the saved list held (see
+    /// `ScanReport::same_as_list`).
+    same_as_list: bool,
 }
 
 /// Scan `dirs`, ENC cells prepared in `options.prepared_dir` (kept across
@@ -1446,6 +1498,7 @@ fn scan(dirs: &[PathBuf], options: &ScanOptions, builtin_dir: &Path) -> Scanned 
         errors,
         complete: report.complete,
         unreadable: report.unreadable,
+        same_as_list: report.same_as_list,
     }
 }
 
@@ -1523,7 +1576,13 @@ fn load_vector_cells(renderer: &TileRenderer, tile: TileId) -> Loaded {
             }
             continue;
         }
-        let Some(enc) = s.as_vector() else { continue };
+        let Some(enc) = s.as_vector() else {
+            // A chart from the saved list that could not be opened.
+            if let Some(why) = s.open_error() {
+                failed.push((s.info().path.clone(), why));
+            }
+            continue;
+        };
         let path = s.info().path.clone();
         match enc.prepared() {
             Ok(cell) => cells.push((path, cell)),
@@ -1851,6 +1910,7 @@ impl Engine {
             db_path,
             scan_options: ScanOptions {
                 cell_cache_bytes: cfg.prepared_cache_bytes.unwrap_or(PREPARED_CACHE_BYTES),
+                list_file: Some(cfg.data_dir.join(CHART_LIST_FILE)),
                 ..ScanOptions::new(cfg.data_dir.join(PREPARED_DIR))
             },
             builtin_dir: cfg.data_dir.join(BUILTIN_BASEMAP_DIR),
@@ -1921,6 +1981,7 @@ impl Engine {
             safety_up: Mutex::new(!safety_waiting),
             safety_up_cv: Condvar::new(),
             data_thread_blind: hooks.data_thread_blind_to_safety,
+            before_chart_scan: hooks.before_chart_scan.clone(),
             model: RwLock::new(model),
             model_path,
             charts: Mutex::new(Charts {
@@ -2239,11 +2300,13 @@ impl Engine {
 
     /// PNG bytes of one 256 px Web-Mercator tile.
     pub fn render_tile(&self, z: u8, x: u32, y: u32, mode: ColourMode) -> Result<Vec<u8>> {
-        let renderer = lock(&self.inner.charts).renderer.clone();
-        renderer
+        let (renderer, catalog) = self.inner.renderer_and_catalog();
+        let png = renderer
             .render_png(TileId { z, x, y }, mode)
             .map(|png| png.as_ref().clone())
-            .map_err(|e| EngineError::Chart(e.to_string()))
+            .map_err(|e| EngineError::Chart(e.to_string()));
+        self.inner.note_open_failures(&catalog);
+        png
     }
 
     /// PNG bytes of the overlay packs (`type=overlay`) for one tile, on a
@@ -2256,11 +2319,13 @@ impl Engine {
         y: u32,
         mode: ColourMode,
     ) -> Result<Option<Vec<u8>>> {
-        let renderer = lock(&self.inner.charts).renderer.clone();
-        renderer
+        let (renderer, catalog) = self.inner.renderer_and_catalog();
+        let png = renderer
             .render_overlay_png(TileId { z, x, y }, mode)
             .map(|o| o.map(|png| png.as_ref().clone()))
-            .map_err(|e| EngineError::Chart(e.to_string()))
+            .map_err(|e| EngineError::Chart(e.to_string()));
+        self.inner.note_open_failures(&catalog);
+        png
     }
 
     /// Whether any overlay pack is selected (the app then asks for overlay
@@ -2713,7 +2778,17 @@ impl Engine {
     /// that failed. A failure to save the setting is returned in the list too
     /// (against the database path).
     pub fn set_chart_dirs(&self, dirs: Vec<PathBuf>) -> Vec<(PathBuf, String)> {
-        self.inner.set_chart_dirs(dirs, true)
+        self.inner.set_chart_dirs(dirs, true, false)
+    }
+
+    /// Open every chart in the chart folders again and save a new chart
+    /// list, as OpenCPN's forced chart database rebuild does; prepared ENC
+    /// cells are made again too. The check at each start trusts a chart
+    /// file whose size and time are unchanged; this is for the rare file
+    /// changed without either. Returns every file or folder that failed.
+    pub fn rebuild_chart_list(&self) -> Vec<(PathBuf, String)> {
+        let dirs = lock(&self.inner.charts).dirs.clone();
+        self.inner.set_chart_dirs(dirs, false, true)
     }
 
     pub fn charts(&self) -> Vec<ChartInfo> {
@@ -2736,9 +2811,9 @@ impl Engine {
     /// Automatic groups, one per chart folder (empty while the switch is
     /// off). They change with each scan.
     ///
-    /// Before the first scan ends the list is empty; if an automatic
-    /// group was restored as active, that one is listed, so the app can
-    /// name it.
+    /// Before the first scan ends the list holds the groups of the saved
+    /// chart list, or with no list is empty; then, if an automatic group
+    /// was restored as active, that one is listed, so the app can name it.
     pub fn list_auto_chart_groups(&self) -> Vec<ChartGroup> {
         let c = lock(&self.inner.charts);
         if c.auto.is_empty()
@@ -4529,9 +4604,19 @@ impl Drop for Engine {
 /// The chart scan started by `open`. Holds no engine reference while
 /// scanning, so dropping the engine is not delayed by it.
 fn first_scan(weak: Weak<Inner>, dirs: Vec<PathBuf>, options: ScanOptions, builtin_dir: PathBuf) {
-    let scanned = scan(&dirs, &options, &builtin_dir);
+    let early = show_saved_list(&weak, &dirs, &options, &builtin_dir);
+    let mut scanned = scan(&dirs, &options, &builtin_dir);
     let Some(inner) = weak.upgrade() else { return };
-    inner.apply_cm93_offsets(&scanned.catalog);
+    // Nothing changed since the list was saved, errors included: the
+    // charts shown are the charts, and stay (with their open files and
+    // drawn tiles).
+    let kept = early
+        .filter(|(_, errors)| scanned.same_as_list && *errors == scanned.errors)
+        .map(|(catalog, _)| catalog);
+    match &kept {
+        Some(catalog) => scanned.catalog = catalog.clone(),
+        None => inner.apply_cm93_offsets(&scanned.catalog),
+    }
     let pause = lock(&inner.install_pause).clone();
     let fresh = {
         // The install holds `charts` only (see `set_chart_dirs`).
@@ -4540,7 +4625,10 @@ fn first_scan(weak: Weak<Inner>, dirs: Vec<PathBuf>, options: ScanOptions, built
         // generation bumps (settings) do not count: the renderer is built
         // here, from the settings as they are now.
         let fresh = !c.scanned;
-        if fresh {
+        if fresh && kept.is_some() && Arc::ptr_eq(&c.catalog, &scanned.catalog) {
+            // Its errors are the list's; cells that failed since stay.
+            c.scanned = true;
+        } else if fresh {
             c.install(scanned.catalog.clone(), scanned.errors, pause.as_deref());
         }
         fresh
@@ -4572,6 +4660,53 @@ fn first_scan(weak: Weak<Inner>, dirs: Vec<PathBuf>, options: ScanOptions, built
     }
     lock(&inner.charts).first_scan_done = true;
     inner.first_scan.notify_all();
+}
+
+/// What `show_saved_list` showed: the catalog and its errors.
+type Shown = (Arc<Catalog>, Vec<(PathBuf, String)>);
+
+/// Before the first scan: show the charts of the saved chart list (none is
+/// opened until drawn) and the built-in base map, so the screen is never
+/// blank and the first chart shows as soon as its own file is read. Only
+/// while no scan has been installed. Sets no `scanned`, settles no group
+/// and prunes nothing: the scan that follows does all of that. Returns the
+/// catalog shown and the errors listed with it, if it came from the list.
+fn show_saved_list(
+    weak: &Weak<Inner>,
+    dirs: &[PathBuf],
+    options: &ScanOptions,
+    builtin_dir: &Path,
+) -> Option<Shown> {
+    let saved = Catalog::from_saved_list(dirs, options);
+    let from_list = saved.is_some();
+    let (mut catalog, mut errors) = match saved {
+        Some(s) => (s.catalog, s.errors),
+        None => (Catalog::default(), Vec::new()),
+    };
+    match builtin_basemap::open(builtin_dir) {
+        Ok(b) => catalog.add_builtin(Arc::new(b)),
+        Err(e) => errors.push((builtin_dir.to_path_buf(), e.to_string())),
+    }
+    let catalog = Arc::new(catalog);
+    let inner = weak.upgrade()?;
+    inner.apply_cm93_offsets(&catalog);
+    let shown = {
+        let mut c = lock(&inner.charts);
+        let shown = !c.scanned;
+        if shown {
+            c.install_early(catalog.clone(), errors.clone());
+        }
+        shown
+    };
+    if shown {
+        inner.emit(EngineEvent::ChartsChanged);
+    }
+    let pause = inner.before_chart_scan.clone();
+    drop(inner);
+    if let Some(p) = pause {
+        p();
+    }
+    (shown && from_list).then_some((catalog, errors))
 }
 
 /// Tracks filled per lock of `aux`: small, so list calls never wait behind
@@ -5160,7 +5295,7 @@ impl Inner {
                 .name("dhruva-rescan".into())
                 .spawn(move || {
                     if let Some(inner) = weak.upgrade() {
-                        inner.set_chart_dirs(dirs, false);
+                        inner.set_chart_dirs(dirs, false, false);
                     }
                 });
         }
@@ -5710,7 +5845,13 @@ fn tick_loop(weak: Weak<Inner>, stop: Receiver<()>) {
 impl Inner {
     /// `Engine::set_chart_dirs`. With `save` off the folders are not saved
     /// (they came from the saved setting).
-    fn set_chart_dirs(&self, dirs: Vec<PathBuf>, save: bool) -> Vec<(PathBuf, String)> {
+    /// `rebuild`: ignore the saved chart list and open every chart.
+    fn set_chart_dirs(
+        &self,
+        dirs: Vec<PathBuf>,
+        save: bool,
+        rebuild: bool,
+    ) -> Vec<(PathBuf, String)> {
         let _rescan = lock(&self.rescan);
         let mut errors = Vec::new();
         let saved = if save {
@@ -5730,7 +5871,20 @@ impl Inner {
                 format!("could not save chart folders: {e}"),
             ));
         }
-        let scanned = scan(&dirs, &self.scan_options, &self.builtin_dir);
+        let rebuilt;
+        let options = if rebuild {
+            // Prepared cells trust size and time as the list does: make
+            // them again too. `rescan` is held, so no scan is writing them.
+            prune_prepared(&self.scan_options.prepared_dir, &[]);
+            rebuilt = ScanOptions {
+                rebuild_list: true,
+                ..self.scan_options.clone()
+            };
+            &rebuilt
+        } else {
+            &self.scan_options
+        };
+        let scanned = scan(&dirs, options, &self.builtin_dir);
         errors.extend(scanned.errors.iter().cloned());
         self.apply_cm93_offsets(&scanned.catalog);
         let pause = lock(&self.install_pause).clone();
@@ -6263,6 +6417,32 @@ impl Inner {
                 let offsets = Self::read_cm93_offsets(&mut lock_data(&self.data), set.set_id());
                 set.set_offsets(offsets);
             }
+        }
+    }
+
+    /// The renderer and the catalog it draws, taken together.
+    fn renderer_and_catalog(&self) -> (Arc<TileRenderer>, Arc<Catalog>) {
+        let c = lock(&self.charts);
+        (c.renderer.clone(), c.catalog.clone())
+    }
+
+    /// Report the charts of `catalog` (from the saved list) that failed to
+    /// open while drawing, if it is still the chart set: named in the chart
+    /// errors and left out (`ChartsChanged` is sent).
+    fn note_open_failures(&self, catalog: &Arc<Catalog>) {
+        if !catalog.has_open_failures() {
+            return;
+        }
+        let failed = catalog.take_open_failures();
+        let new = {
+            let mut c = lock(&self.charts);
+            Arc::ptr_eq(&c.catalog, catalog)
+                && failed
+                    .into_iter()
+                    .fold(false, |new, (path, why)| c.chart_failed(&path, why) | new)
+        };
+        if new {
+            self.emit(EngineEvent::ChartsChanged);
         }
     }
 

@@ -88,6 +88,14 @@ class FakeEngineApi extends EngineApi {
     return chartErrorList;
   }
 
+  /// How many times the chart list was rebuilt.
+  int rebuildChartListCalls = 0;
+  @override
+  Future<List<ChartErrorDto>> rebuildChartList() async {
+    rebuildChartListCalls++;
+    return chartErrorList;
+  }
+
   @override
   List<ChartInfoDto> charts() => chartList;
   @override
