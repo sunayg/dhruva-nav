@@ -88,7 +88,8 @@ class ChartImportResult {
 /// with one decimal ("1.4 GB").
 String formatBytes(num bytes) {
   const gb = 1e9, mb = 1e6;
-  if (bytes >= gb) return '${(bytes / gb).toStringAsFixed(1)} GB';
+  // 999.5 MB would round to "1000 MB".
+  if (bytes >= gb - mb / 2) return '${(bytes / gb).toStringAsFixed(1)} GB';
   if (bytes > 0 && bytes < mb) return '<1 MB';
   return '${(bytes / mb).round()} MB';
 }
@@ -315,10 +316,12 @@ class ChartImportController extends ChangeNotifier {
   Future<void> _run(ImportPlanDto plan) async {
     _progress = api.events().listen(_onEvent);
     final failed = <String>[];
+    String? current;
     try {
       for (var i = 0; i < plan.files.length; i++) {
         if (_cancelRequested) break;
         final entry = plan.files[i];
+        current = entry.relPath;
         _currentFile = entry.relPath;
         notifyListeners();
         final int fd;
@@ -341,6 +344,7 @@ class ChartImportController extends ChangeNotifier {
         }
       }
       if (_cancelRequested) throw _Stop.cancelled();
+      current = null;
       _committing = true;
       _currentFile = '';
       notifyListeners();
@@ -383,6 +387,7 @@ class ChartImportController extends ChangeNotifier {
           await _finish(ChartImportState.failed);
       }
     } catch (e) {
+      if (current != null && !failed.contains(current)) failed.add(current);
       await _abort(plan.id);
       _result = ChartImportResult(failedFiles: failed, message: _words(e));
       await _finish(ChartImportState.failed);

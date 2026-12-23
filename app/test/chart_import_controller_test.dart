@@ -185,6 +185,15 @@ void main() {
     expect(api.importCalls, contains('importAbort'));
   });
 
+  test('a non-bridge error from importFile still names the file', () async {
+    api.onImportFile = (id, i, fd) async => throw StateError('boom');
+    await c.prepare(const ImportFolder());
+    await c.begin();
+    expect(c.state, ChartImportState.failed);
+    expect(c.result!.failedFiles, ['a.kap']);
+    expect(api.importCalls.last, 'importAbort');
+  });
+
   test('a commit error is a failure', () async {
     api.commitError = const BridgeError(
       kind: BridgeErrorKind.importFailed,
@@ -303,6 +312,8 @@ void main() {
     expect(formatBytes(500), '<1 MB');
     expect(formatBytes(412345678), '412 MB');
     expect(formatBytes(999000000), '999 MB');
+    expect(formatBytes(999499999), '999 MB');
+    expect(formatBytes(999500000), '1.0 GB');
     expect(formatBytes(1400000000), '1.4 GB');
     expect(formatBytes(12000000000), '12.0 GB');
   });

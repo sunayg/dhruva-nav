@@ -74,7 +74,7 @@ void main() {
 
   final variants = [
     for (final d in UiDensity.values)
-      for (final m in [ColourModeDto.day, ColourModeDto.night]) (d, m),
+      for (final m in ColourModeDto.values) (d, m),
   ];
 
   Future<void> pumpHome(
@@ -128,6 +128,9 @@ void main() {
     m,
     (_) => ChartImportProgressScreen(api: api, controller: controller),
   );
+
+  Future<void> pumpProgressLater(WidgetTester tester) =>
+      pumpProgress(tester, UiDensity.comfortable, ColourModeDto.day);
 
   /// Text that is white or near white (never in Night).
   void expectNoWhiteText(WidgetTester tester) {
@@ -275,6 +278,87 @@ void main() {
       });
     });
   }
+
+  /// Copy runs out of room: screen C shows the check for the new plan.
+  Future<void> noRoomOnScreenC(WidgetTester tester, ImportPlanDto next) async {
+    await controller.prepare(const ImportFolder());
+    await pumpProgressLater(tester);
+    api.importFileErrors[0] = const BridgeError(
+      kind: BridgeErrorKind.importNoRoom,
+      message: 'not enough free space',
+    );
+    api.nextPlan = next;
+    unawaited(controller.begin());
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('no room mid-copy shows Needs X more on the check', (
+    tester,
+  ) async {
+    await noRoomOnScreenC(
+      tester,
+      _plan(free: 1 * _gb, fits: false, needs: 600 * 1000 * 1000),
+    );
+    expect(controller.state, ChartImportState.checking);
+    expect(find.byType(ChartImportProgressScreen), findsOneWidget);
+    expect(find.text('Needs 600 MB more'), findsOneWidget);
+    expect(find.text('Free space now'), findsOneWidget);
+    expect(
+      tester
+          .widget<FilledButton>(find.byKey(const Key('importButton')))
+          .onPressed,
+      isNull,
+    );
+    expect(find.text('Not enough free space any more.'), findsNothing);
+  });
+
+  testWidgets('no room, but the new plan fits: Import is enabled', (
+    tester,
+  ) async {
+    await noRoomOnScreenC(tester, _plan());
+    expect(find.text('Import'), findsOneWidget);
+    expect(
+      tester
+          .widget<FilledButton>(find.byKey(const Key('importButton')))
+          .onPressed,
+      isNotNull,
+    );
+  });
+
+  testWidgets('Back from the no-room check clears the controller', (
+    tester,
+  ) async {
+    await noRoomOnScreenC(
+      tester,
+      _plan(free: 1 * _gb, fits: false, needs: 600 * 1000 * 1000),
+    );
+    await tester.tap(find.byKey(const Key('backButton')));
+    await tester.pumpAndSettle();
+    expect(controller.state, ChartImportState.idle);
+    expect(api.importCalls.last, 'importAbort');
+    api.importFileErrors.clear();
+    api.nextPlan = _plan();
+    expect(
+      await controller.prepare(const ImportFolder()),
+      ChartImportPrepare.ready,
+    );
+  });
+
+  testWidgets('a check left by Back is not thrown away by another screen', (
+    tester,
+  ) async {
+    await controller.prepare(const ImportFolder());
+    await pumpHome(
+      tester,
+      UiDensity.comfortable,
+      ColourModeDto.day,
+      (_) => ChartImportProgressScreen(api: api, controller: controller),
+    );
+    await tester.tap(find.byKey(const Key('backButton')));
+    await tester.pumpAndSettle();
+    expect(controller.state, ChartImportState.checking);
+    expect(controller.plan, isNotNull);
+  });
 
   testWidgets('done shows count and size', (tester) async {
     await controller.prepare(const ImportFolder());

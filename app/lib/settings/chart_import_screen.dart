@@ -38,6 +38,9 @@ class ChartImportCheckScreen extends StatefulWidget {
 class _ChartImportCheckScreenState extends State<ChartImportCheckScreen> {
   ChartImportController get _c => widget.controller;
 
+  /// This screen's own `prepare` made the plan that waits in the check.
+  bool _ownsPlan = false;
+
   @override
   void initState() {
     super.initState();
@@ -62,7 +65,7 @@ class _ChartImportCheckScreenState extends State<ChartImportCheckScreen> {
         );
       case ChartImportPrepare.ready:
       case ChartImportPrepare.failed:
-        break;
+        _ownsPlan = true;
     }
   }
 
@@ -70,7 +73,9 @@ class _ChartImportCheckScreenState extends State<ChartImportCheckScreen> {
   void dispose() {
     // Left without importing: throw the plan, or the error, away. After
     // this frame, so no listener rebuilds while the tree is locked.
+    final own = _ownsPlan;
     scheduleMicrotask(() {
+      if (!own) return;
       if (_c.state == ChartImportState.checking) {
         unawaited(_c.discard());
       } else if (_c.state == ChartImportState.failed && _c.plan == null) {
@@ -103,7 +108,6 @@ class _ChartImportCheckScreenState extends State<ChartImportCheckScreen> {
   );
 
   Widget _body(BuildContext context) {
-    final sizes = DhruvaSizes.of(context);
     final text = Theme.of(context).textTheme;
     final plan = _c.plan;
     if (plan == null) {
@@ -118,6 +122,28 @@ class _ChartImportCheckScreenState extends State<ChartImportCheckScreen> {
       }
       return const Center(child: CircularProgressIndicator());
     }
+    return _CheckBody(controller: _c, plan: plan, onStart: _start);
+  }
+}
+
+/// What an import will do, with the Import button. Used by screen B and by
+/// screen C when the copy ran out of room and went back to the check.
+class _CheckBody extends StatelessWidget {
+  const _CheckBody({
+    required this.controller,
+    required this.plan,
+    required this.onStart,
+  });
+
+  final ChartImportController controller;
+  final ImportPlanDto plan;
+  final VoidCallback onStart;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = controller;
+    final sizes = DhruvaSizes.of(context);
+    final text = Theme.of(context).textTheme;
     final size = plan.bytes.toInt();
     final free = plan.freeBytes.toInt();
     final n = plan.files.length;
@@ -126,8 +152,8 @@ class _ChartImportCheckScreenState extends State<ChartImportCheckScreen> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           _Row(
-            label: _c.sourceName == null ? 'From' : 'Folder',
-            value: _c.sourceName ?? 'Picked files',
+            label: c.sourceName == null ? 'From' : 'Folder',
+            value: c.sourceName ?? 'Picked files',
             valueKey: const Key('importSource'),
           ),
           _Row(
@@ -163,7 +189,7 @@ class _ChartImportCheckScreenState extends State<ChartImportCheckScreen> {
               minimumSize: Size(sizes.buttonMinWidth, sizes.bigButton),
               textStyle: text.titleLarge,
             ),
-            onPressed: plan.fits && n > 0 ? _start : null,
+            onPressed: plan.fits && n > 0 ? onStart : null,
             child: Text(
               plan.fits
                   ? 'Import'
@@ -196,12 +222,32 @@ class ChartImportProgressScreen extends StatefulWidget {
 class _ChartImportProgressScreenState extends State<ChartImportProgressScreen> {
   ChartImportController get _c => widget.controller;
 
+  /// This screen saw the copy run, so a check that follows is its own.
+  bool _sawCopying = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _sawCopying = _c.state == ChartImportState.copying;
+    _c.addListener(_watch);
+  }
+
+  void _watch() {
+    if (_c.state == ChartImportState.copying) _sawCopying = true;
+  }
+
   @override
   void dispose() {
+    _c.removeListener(_watch);
+    final back = _sawCopying;
     // A result that has been looked at is cleared; a running import is
-    // left alone.
+    // left alone; a check the copy went back to is thrown away.
     scheduleMicrotask(() {
-      if (!_c.busy) _c.dismiss();
+      if (_c.state == ChartImportState.checking) {
+        if (back) unawaited(_c.discard());
+      } else if (!_c.busy) {
+        _c.dismiss();
+      }
     });
     super.dispose();
   }
@@ -240,30 +286,13 @@ class _ChartImportProgressScreenState extends State<ChartImportProgressScreen> {
       case ChartImportState.idle:
         return const SizedBox.shrink();
       case ChartImportState.checking:
-        // The copy ran out of room and went back to the check.
-        return _Padded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(
-                'Not enough free space any more.',
-                key: const Key('importNoRoom'),
-                style: text.headlineSmall,
-              ),
-              SizedBox(height: sizes.gap),
-              const Text(_nothingAdded),
-              SizedBox(height: sizes.sectionGap),
-              FilledButton(
-                key: const Key('importDoneButton'),
-                style: big(),
-                onPressed: () {
-                  unawaited(_c.discard());
-                  Navigator.of(context).maybePop();
-                },
-                child: const Text('Close'),
-              ),
-            ],
-          ),
+        // The copy ran out of room and went back to the check: show it.
+        final plan = _c.plan;
+        if (plan == null) return const SizedBox.shrink();
+        return _CheckBody(
+          controller: _c,
+          plan: plan,
+          onStart: () => unawaited(_c.begin()),
         );
       case ChartImportState.copying:
         final left = _c.timeLeft;
