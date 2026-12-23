@@ -4,6 +4,8 @@
 // mobile data and no internet. Compact and Comfortable, Day, Dusk and
 // Night, and as Linux.
 
+import 'dart:async';
+
 import 'package:dhruva/downloads/download_screen.dart';
 import 'package:dhruva/downloads/downloads_controller.dart';
 import 'package:dhruva/engine/engine_api.dart';
@@ -102,6 +104,41 @@ void main() {
     expect(find.byKey(const Key('checking')), findsNothing);
     expect(find.textContaining('boom'), findsOneWidget);
     expect(enabled(tester, 'downloadButton'), isFalse);
+    expect(find.byKey(const Key('tryAgainButton')), findsOneWidget);
+  });
+
+  testWidgets('one_server_call_at_a_time', (tester) async {
+    // The engine says Busy to a second call: the screen's own calls wait
+    // for each other, and Download and Try again are off meanwhile.
+    final hold = Completer<void>();
+    api.checkPackHold = hold.future;
+    await pump(tester);
+    await tester.tap(find.byKey(const Key('form1')));
+    await tester.pump();
+    expect(checks(), ['checkPack osm-kap baltic-kap']);
+    expect(enabled(tester, 'downloadButton'), isFalse);
+    api.checkPackHold = null;
+    hold.complete();
+    await tester.pump();
+    await tester.pump();
+    await tester.pump();
+    expect(checks(), [
+      'checkPack osm-kap baltic-kap',
+      'checkPack osm-mbtiles baltic-mbtiles',
+    ]);
+    expect(enabled(tester, 'downloadButton'), isTrue);
+  });
+
+  testWidgets('busy_is_shown_as_it_is', (tester) async {
+    api.downloadErrors['checkPack'] = const BridgeError(
+      kind: BridgeErrorKind.busy,
+      message: 'Another check with the server is still running.',
+    );
+    await pump(tester);
+    expect(
+      find.textContaining('Another check with the server is still running.'),
+      findsOneWidget,
+    );
     expect(find.byKey(const Key('tryAgainButton')), findsOneWidget);
   });
 

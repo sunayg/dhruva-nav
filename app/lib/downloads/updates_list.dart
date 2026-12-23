@@ -58,7 +58,14 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
   List<SourceDto> _sources = const [];
   List<InstalledPackDto> _installed = const [];
   List<PackUpdateDto>? _found;
+
+  /// The progress shows (Cancel hides it).
   bool _checking = false;
+
+  /// A server call of this screen is running, cancelled or not: the
+  /// engine takes one at a time, so Check and Update wait until it ends.
+  bool _inFlight = false;
+  bool _updating = false;
 
   /// Raised by each check and by Cancel: an answer of an older check is
   /// dropped.
@@ -122,10 +129,13 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
     final gen = ++_generation;
     setState(() {
       _checking = true;
+      _inFlight = true;
       _error = null;
     });
     try {
-      final found = await widget.api.checkUpdates();
+      final found = await widget.api.checkUpdates().whenComplete(() {
+        if (mounted) setState(() => _inFlight = false);
+      });
       if (!mounted || gen != _generation) return;
       widget.controller.noteUpdates(found);
       setState(() {
@@ -141,13 +151,18 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
     }
   }
 
+  /// Drops the answer and hides the progress. The engine's call runs on
+  /// to its end; Check comes back then.
   void _cancelCheck() => setState(() {
     _generation++;
     _checking = false;
   });
 
   Future<void> _update(InstalledPackDto p) async {
-    setState(() => _error = null);
+    setState(() {
+      _error = null;
+      _updating = true;
+    });
     try {
       // Asked as metered when the network is (or may be): the engine then
       // refuses an update, which is its rule, not this screen's.
@@ -159,8 +174,12 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
       if (mounted) setState(() => _started.add('${p.sourceId}/${p.packId}'));
     } on BridgeError catch (e) {
       if (mounted) setState(() => _error = errorText(e));
+    } finally {
+      if (mounted) setState(() => _updating = false);
     }
   }
+
+  bool get _netIdle => !_inFlight && !_updating;
 
   String _nameOf(InstalledPackDto p) {
     final found = findPack(_sources, p.sourceId, p.packId);
@@ -185,7 +204,7 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
               context,
               key: const Key('checkUpdatesButton'),
               label: 'Check for updates',
-              onPressed: _checking || _installed.isEmpty ? null : _check,
+              onPressed: !_netIdle || _installed.isEmpty ? null : _check,
             ),
             if (_checking)
               downloadButton(
@@ -292,7 +311,7 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
         label: _metered == true || _unknown == true
             ? 'Update on Wi-Fi'
             : 'Update · $size',
-        onPressed: _metered == false && _unknown == false
+        onPressed: _metered == false && _unknown == false && _netIdle
             ? () => _update(p)
             : null,
       );

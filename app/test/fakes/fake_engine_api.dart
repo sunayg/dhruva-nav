@@ -206,9 +206,14 @@ class FakeEngineApi extends EngineApi {
     return refreshResult;
   }
 
+  /// When set, [checkPack] waits for it before it answers.
+  Future<void>? checkPackHold;
+
   @override
   Future<PackCheckDto> checkPack(String sourceId, String packId) async {
     await _download('checkPack $sourceId $packId', 'checkPack');
+    final hold = checkPackHold;
+    if (hold != null) await hold;
     return nextCheck;
   }
 

@@ -61,7 +61,28 @@ class _DownloadScreenState extends State<DownloadScreen> {
   String? _error;
   StreamSubscription<bool>? _netSub;
 
+  /// The engine runs one server call a person started at a time and says
+  /// Busy to a second: this screen's calls (size checks, Download) wait
+  /// for each other, and the buttons that start one are off meanwhile.
+  Future<void> _netTail = Future<void>.value();
+  int _netCalls = 0;
+
   ChartForm get _chosen => widget.region.forms[_form];
+
+  /// Run [call] after this screen's earlier server calls have ended.
+  Future<T> _serial<T>(Future<T> Function() call) async {
+    final before = _netTail;
+    final done = Completer<void>();
+    _netTail = done.future;
+    setState(() => _netCalls++);
+    try {
+      await before;
+      return await call();
+    } finally {
+      done.complete();
+      if (mounted) setState(() => _netCalls--);
+    }
+  }
 
   @override
   void initState() {
@@ -90,7 +111,9 @@ class _DownloadScreenState extends State<DownloadScreen> {
     final f = widget.region.forms[i];
     setState(() => _checks[i] = _Check.loading());
     try {
-      final dto = await widget.api.checkPack(f.source.id, f.pack.id);
+      final dto = await _serial(
+        () => widget.api.checkPack(f.source.id, f.pack.id),
+      );
       if (mounted) setState(() => _checks[i] = _Check.ok(dto));
     } catch (e) {
       // Whatever went wrong, say so: "Checking" must not hang.
@@ -122,11 +145,14 @@ class _DownloadScreenState extends State<DownloadScreen> {
       // network is not metered. It is told now, so a late first reading
       // cannot let the job run on mobile data.
       if (wait) await widget.controller.api.setMetered(true);
-      final id = await widget.controller.start(
-        _chosen.source.id,
-        _chosen.pack.id,
-        metered: metered,
-        service: !wait,
+      final chosen = _chosen;
+      final id = await _serial(
+        () => widget.controller.start(
+          chosen.source.id,
+          chosen.pack.id,
+          metered: metered,
+          service: !wait,
+        ),
       );
       if (mounted) Navigator.of(context).pop(id);
     } on BridgeError catch (e) {
@@ -155,7 +181,8 @@ class _DownloadScreenState extends State<DownloadScreen> {
         ? BigInt.zero
         : dto.needBytes - dto.freeBytes;
     final noRoom = dto != null && !dto.fits;
-    final canStart = dto != null && dto.fits && !_starting;
+    final idle = _netCalls == 0;
+    final canStart = dto != null && dto.fits && !_starting && idle;
     Widget pad(Widget w) => Padding(
       padding: EdgeInsets.symmetric(horizontal: sizes.pagePad),
       child: w,
@@ -365,7 +392,7 @@ class _DownloadScreenState extends State<DownloadScreen> {
                       key: const Key('tryAgainButton'),
                       label: 'Try again',
                       filled: false,
-                      onPressed: () => _check(_form, again: true),
+                      onPressed: idle ? () => _check(_form, again: true) : null,
                     ),
                 ],
               ),

@@ -696,10 +696,19 @@ void main() {
         await tester.tap(find.byKey(const Key('cancelCheckButton')));
         await settle(tester);
         expect(find.byKey(const Key('checkingUpdates')), findsNothing);
+        // The engine's call runs on: Check waits for it (a second call
+        // would only be refused as busy).
+        final check = find.byKey(const Key('checkUpdatesButton'));
+        expect(tester.widget<FilledButton>(check).onPressed, isNull);
         api.releaseCheckUpdates();
         await settle(tester);
-        // The late answer is dropped.
+        // The late answer is dropped, and Check is back.
         expect(find.byKey(const Key('update_baltic-kap')), findsNothing);
+        expect(tester.widget<FilledButton>(check).onPressed, isNotNull);
+        expect(
+          api.downloadCalls.where((c) => c == 'checkUpdates'),
+          hasLength(1),
+        );
       });
 
       if (mode == ColourModeDto.night) {
