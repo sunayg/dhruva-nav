@@ -59,8 +59,10 @@ When you use it, Dhruva contacts these servers:
 - `charts.noaa.gov`: NOAA chart files.
 - `www.soest.hawaii.edu`: the GSHHG world base map.
 
-A newer source list can name other servers. Dhruva only contacts servers
-named in its source list, and only over HTTPS.
+A newer source list can name other servers. Dhruva only starts a request
+to a server named in its source list, and only over HTTPS. If one of
+these servers redirects a request, Dhruva follows the redirect to the
+new address, which may be another server, but only over HTTPS.
 
 Like any download, these servers can see your device's IP address, the
 file you asked for, and the app name and version (the `User-Agent`
@@ -70,28 +72,35 @@ policies.
 
 ## Android permissions
 
-- **Location (precise and approximate).** The boat's position from the
-  device GPS. Used only on the device.
-- **Foreground service, and foreground service of type location.**
-  Keeps GPS running with the screen off while a man overboard (MOB)
-  alarm is active, so the alarm and the way back stay right.
-- **Notifications.** Shows the MOB alarm and its Stop button, and the
-  notice that a foreground service is running.
-- **Keep the device awake (wake lock).** Keeps the alarm running with
-  the screen off.
-- **Run at start-up (receive boot completed).** If the phone restarts
-  during an active MOB, Dhruva tells you and asks you to tap to resume
-  the watch.
-- **Change audio settings.** Raises the alarm volume to full while the
-  alarm sounds.
-- **Internet, and foreground service of type data sync.** For the chart
-  downloader only, as above. The data sync service lets a download carry
-  on with the screen off, and shows a notification while it runs.
-- **Network state.** To tell Wi-Fi from mobile data, so updates wait for
-  Wi-Fi.
+These are all the permissions Dhruva declares on Android.
 
-Dhruva does not ask for background location, "All files access",
-contacts, camera, microphone, photos or SMS.
+- **Precise location** (`ACCESS_FINE_LOCATION`): the boat's position from
+  the device GPS, used only on the device. Asked when the app starts, if
+  not yet given.
+- **Approximate location** (`ACCESS_COARSE_LOCATION`): asked together with
+  precise location; Android lets you give only this one.
+- **Foreground service** (`FOREGROUND_SERVICE`): lets a running job carry
+  on with the screen off. Granted at install; never asked.
+- **Location foreground service** (`FOREGROUND_SERVICE_LOCATION`): keeps
+  GPS running with the screen off while a man overboard (MOB) watch is
+  active. Granted at install; it works only after location is allowed.
+- **Notifications** (`POST_NOTIFICATIONS`): the MOB alarm with its Stop
+  button, and the notice shown while a foreground service runs. Asked on
+  Android 13 and later when a MOB watch starts, if not yet given.
+- **Keep awake** (`WAKE_LOCK`): keeps the alarm running with the screen
+  off. Granted at install; never asked.
+- **Run at start-up** (`RECEIVE_BOOT_COMPLETED`): if the phone restarts
+  during an active MOB, Dhruva sounds and asks you to tap to resume the
+  watch. Granted at install; never asked.
+- **Change audio settings** (`MODIFY_AUDIO_SETTINGS`): raises the alarm
+  volume to full while the alarm sounds. Granted at install; never asked.
+- **Internet** (`INTERNET`): the chart downloader only, as above. Granted
+  at install; never asked.
+- **Network state** (`ACCESS_NETWORK_STATE`): tells Wi-Fi from mobile
+  data, so updates wait for Wi-Fi. Granted at install; never asked.
+- **Data sync foreground service** (`FOREGROUND_SERVICE_DATA_SYNC`): lets
+  a chart download carry on with the screen off, with a notification
+  while it runs. Granted at install; never asked.
 
 ## Children
 
