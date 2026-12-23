@@ -1428,7 +1428,10 @@ fn package_signed_with_project_key_installs() {
     let Signature::Signed { key } = o.signature else {
         panic!("the package is not signed")
     };
-    assert!(ProjectKeys::shipped().is_active(&key), "not the project key");
+    assert!(
+        ProjectKeys::shipped().is_active(&key),
+        "not the project key"
+    );
     r.engine.plugin_install(o.token, false, false).unwrap();
     r.engine.plugins_barrier();
     assert_eq!(r.state(&id), Some(PluginState::Off));
