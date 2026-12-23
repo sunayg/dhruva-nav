@@ -473,6 +473,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "dhruva-download"
+version = "0.1.0"
+dependencies = [
+ "dhruva-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "dhruva-engine"
 version = "0.1.0"
 dependencies = [

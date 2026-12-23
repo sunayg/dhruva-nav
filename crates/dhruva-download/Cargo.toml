@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "dhruva-download"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dhruva-core = { path = "../dhruva-core" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
