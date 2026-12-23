@@ -574,15 +574,17 @@ fn mbtiles_good_and_junk() {
         )
         .unwrap();
     }
-    check_mbtiles(&good).unwrap();
+    check_mbtiles(&good, &AtomicBool::new(false)).unwrap();
 
     let junk = dir.path().join("junk.mbtiles");
     std::fs::write(&junk, random_bytes(1, 5000)).unwrap();
-    assert!(matches!(check_mbtiles(&junk), Err(ArchiveError::Damaged(n)) if n == "junk.mbtiles"));
+    assert!(
+        matches!(check_mbtiles(&junk, &AtomicBool::new(false)), Err(ArchiveError::Damaged(n)) if n == "junk.mbtiles")
+    );
 
     let missing = dir.path().join("missing.mbtiles");
     assert!(matches!(
-        check_mbtiles(&missing),
+        check_mbtiles(&missing, &AtomicBool::new(false)),
         Err(ArchiveError::Damaged(_))
     ));
     assert!(!missing.exists(), "a check must not create the file");
@@ -597,7 +599,7 @@ fn mbtiles_good_and_junk() {
         .unwrap();
     }
     assert!(matches!(
-        check_mbtiles(&empty),
+        check_mbtiles(&empty, &AtomicBool::new(false)),
         Err(ArchiveError::Damaged(_))
     ));
 
@@ -611,7 +613,75 @@ fn mbtiles_good_and_junk() {
         .unwrap();
     }
     assert!(matches!(
-        check_mbtiles(&no_meta),
+        check_mbtiles(&no_meta, &AtomicBool::new(false)),
         Err(ArchiveError::Damaged(_))
     ));
+}
+
+#[test]
+fn mbtiles_check_can_be_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("endless.mbtiles");
+    {
+        let c = rusqlite::Connection::open(&path).unwrap();
+        c.execute_batch(
+            "CREATE TABLE metadata (name TEXT, value TEXT);
+             CREATE VIEW tiles AS WITH RECURSIVE c(x) AS
+               (SELECT 1 UNION ALL SELECT x + 1 FROM c)
+               SELECT 1 AS zoom_level, 0 AS tile_column, 0 AS tile_row, x AS tile_data
+               FROM c WHERE x < 0;",
+        )
+        .unwrap();
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopper = {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            stop.store(true, Ordering::SeqCst);
+        })
+    };
+    let r = check_mbtiles(&path, &stop);
+    stopper.join().unwrap();
+    assert!(matches!(r, Err(ArchiveError::Stopped)), "{r:?}");
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut c = !0u32;
+    for b in data {
+        c ^= *b as u32;
+        for _ in 0..8 {
+            c = (c >> 1) ^ (0xEDB8_8320 & (c & 1).wrapping_neg());
+        }
+    }
+    !c
+}
+
+#[test]
+fn truncated_7z_body_with_intact_header_fails() {
+    let data = random_bytes(13, 3000);
+    let whole = seven_z(&[("a.kap", &data[..])]);
+    // Packed data starts at 32; cut 1000 bytes out of its middle.
+    let mut cut = whole.clone();
+    cut.drain(32 + 500..32 + 1500);
+    for fix_start_header in [false, true] {
+        let mut bytes = cut.clone();
+        if fix_start_header {
+            // Point the start header at the (moved) end header again.
+            let off = u64::from_le_bytes(bytes[12..20].try_into().unwrap()) - 1000;
+            bytes[12..20].copy_from_slice(&off.to_le_bytes());
+            let crc = crc32(&bytes[12..32]);
+            bytes[8..12].copy_from_slice(&crc.to_le_bytes());
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut sink = DirSink {
+            root: dir.path().to_path_buf(),
+        };
+        let r = run(ArchiveKind::SevenZ, &bytes, &s(&["*.kap"]), &[], &mut sink);
+        assert!(
+            matches!(r, Err(ArchiveError::Truncated | ArchiveError::Damaged(_))),
+            "fixed={fix_start_header}: {r:?}"
+        );
+        assert_no_complete(dir.path(), &data);
+    }
 }

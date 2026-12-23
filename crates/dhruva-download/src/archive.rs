@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Look inside a 7z or zip archive before (or without) unpacking it:
-//! read only the header, and check every limit. Nothing here decompresses
-//! file data.
+//! Look inside a 7z or zip archive (`inspect`: header only, every limit
+//! checked, no file data decompressed) and unpack its kept files into a
+//! sink (`unpack`, which runs the same checks first).
 
 use crate::sources::{ArchiveKind, Source};
 use dhruva_core::names::{part_ok, rel_ok};
@@ -369,16 +369,6 @@ fn read_zip<R: Read + Seek>(mut r: R, limits: &Limits) -> Result<Header, Archive
 /// folder (or none at all).
 fn special(mode: u32) -> bool {
     !matches!(mode & 0o170000, 0 | 0o100000 | 0o040000)
-}
-
-#[cfg(test)]
-fn check(
-    header: Header,
-    archive_bytes: u64,
-    keep: &[String],
-    limits: &Limits,
-) -> Result<Inspection, ArchiveError> {
-    check_ref(&header, archive_bytes, keep, limits)
 }
 
 fn check_ref(
@@ -754,6 +744,8 @@ impl Writer<'_> {
     ) -> Result<(), ArchiveError> {
         self.check_stop()?;
         let mut f = self.sink.create(out).map_err(|e| {
+            // Any InvalidInput (DirSink's own refusal, but also an OS EINVAL
+            // on FAT-like storage) becomes BadName: it fails safe.
             if e.kind() == ErrorKind::InvalidInput {
                 ArchiveError::BadName(out.to_string())
             } else {
@@ -977,7 +969,7 @@ mod tests {
             entries: vec![e(u64::MAX), e(2)],
             blocks_unpacked_bytes: 0,
         };
-        let r = check(h, u64::MAX, &[], &l);
+        let r = check_ref(&h, u64::MAX, &[], &l);
         assert!(matches!(r, Err(ArchiveError::TooBig { .. })));
     }
 }
