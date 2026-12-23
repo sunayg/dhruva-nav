@@ -524,6 +524,7 @@ dependencies = [
  "dhruva-charts",
  "dhruva-cm93",
  "dhruva-core",
+ "dhruva-download",
  "dhruva-gpx",
  "dhruva-s52",
  "dhruva-s57",

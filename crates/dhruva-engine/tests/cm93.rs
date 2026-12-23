@@ -149,6 +149,8 @@ fn config(f: &Fx) -> EngineConfig {
         no_tides: true,
         storage_limited: false,
         library_dirs: vec![],
+        free_bytes_for_tests: None,
+        download_http_for_tests: false,
     }
 }
 

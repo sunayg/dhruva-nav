@@ -1,0 +1,1390 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Chart download jobs: size check, a queue run by one worker thread,
+//! pause, resume, cancel, unpack into staging and the commit into the
+//! Charts folder.
+//!
+//! Every network call here starts from a person's tap (a method below);
+//! nothing runs at start or on a timer. A job lives in
+//! `<lib>/.download-<id>/` (`job.json` and `pack.part`), unpacks into
+//! `<lib>/.importing-<id>/` (#81's staging, removed at start) and ends as
+//! `<lib>/<dest_name>/` with one rename. Alarms, route following and chart
+//! drawing never call or wait on any of this.
+
+use std::collections::VecDeque;
+use std::fs::{self, File};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use dhruva_core::names::{DOWNLOAD_PREFIX, STAGING_PREFIX, is_work_dir, part_ok};
+use dhruva_download::archive::{self, ArchiveError, DirSink, FileSink, Limits};
+use dhruva_download::http::{Client, JobRecord, NetError, Remote};
+use dhruva_download::mbtiles_check::check_mbtiles;
+use dhruva_download::range_reader::RangeReader;
+use dhruva_download::sources::{self, ArchiveKind, ListError, Pack, Source, SourceList};
+use serde::{Deserialize, Serialize};
+
+use crate::engine::{Engine, EngineEvent, Inner, lock};
+use crate::error::EngineError;
+use crate::import::{self, Record, margin_bytes};
+
+type Result<T> = std::result::Result<T, EngineError>;
+
+const JOB_FILE: &str = "job.json";
+const JOB_TMP: &str = "job.json.tmp";
+const PART_FILE: &str = "pack.part";
+/// At most one progress event per job in this time.
+const PROGRESS_EVERY: Duration = Duration::from_millis(250);
+/// `job.json` is saved after this many more bytes.
+const SAVE_EVERY_BYTES: u64 = 8 * 1024 * 1024;
+/// How long a commit waits for an open folder import to end ...
+const IMPORT_WAIT: Duration = Duration::from_secs(10 * 60);
+/// ... trying again this often.
+const IMPORT_RETRY: Duration = Duration::from_secs(1);
+/// How long closing the engine waits for the download thread.
+const SHUTDOWN_WAIT: Duration = Duration::from_secs(3);
+/// Finished jobs kept in the list (the oldest go first).
+const MAX_DONE_JOBS: usize = 20;
+/// Largest source list "Refresh list" accepts.
+const MAX_LIST_BYTES: u64 = 4 * 1024 * 1024;
+/// The text of the last event of a cancelled job.
+const CANCELLED: &str = "Cancelled";
+
+/// What a pack needs, from one HEAD (and, for an archive, its header).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackCheck {
+    /// Download size.
+    pub length: u64,
+    /// Size of the kept files after unpacking (an MBTiles file: its length).
+    pub unpacked_bytes: u64,
+    /// Free bytes on the Charts folder's volume.
+    pub free_bytes: u64,
+    /// Bytes left to download + kept unpacked bytes + #81's margin. An
+    /// MBTiles file is moved, not copied: bytes left + margin.
+    pub need_bytes: u64,
+    pub fits: bool,
+    /// The folder the pack goes into, below the Charts folder.
+    pub dest_name: String,
+    /// `dest_name` when that folder exists already.
+    pub replaces: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum JobPhase {
+    Queued,
+    Downloading,
+    Unpacking,
+    Committing,
+    Paused(PauseWhy),
+    Done,
+    /// The text says why, in plain words.
+    Failed(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PauseWhy {
+    /// The user tapped Pause.
+    User,
+    /// The connection was lost.
+    NoInternet,
+    /// The network became metered.
+    Metered,
+    /// The file changed on the server; Resume starts again from zero.
+    Changed,
+    /// The app was restarted; a job never resumes on its own.
+    Restarted,
+    TimedOut,
+    /// Not enough free space; the archive is kept and Resume unpacks it.
+    NoRoom,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DownloadJob {
+    pub id: String,
+    pub source_id: String,
+    pub pack_id: String,
+    /// The pack's folder name, e.g. "OpenSeaMap Baltic".
+    pub name: String,
+    pub phase: JobPhase,
+    pub done_bytes: u64,
+    pub total_bytes: u64,
+}
+
+/// A pack folder in the Charts folder that a download made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstalledPack {
+    pub folder: PathBuf,
+    pub source_id: String,
+    pub pack_id: String,
+    pub edition: Option<String>,
+    pub attribution: Option<String>,
+    pub licence: String,
+}
+
+/// `job.json`: the HTTP record plus what the job needs to finish without
+/// the source list (the source and pack as they were at Download).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct JobFile {
+    #[serde(flatten)]
+    record: JobRecord,
+    phase: JobPhase,
+    dest_name: String,
+    created_ms: i64,
+    /// The next run starts with a new size check (the file changed).
+    #[serde(default)]
+    needs_check: bool,
+    /// The source with no packs.
+    source: Source,
+    pack: Pack,
+}
+
+/// Why the running job was asked to stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StopFor {
+    Pause,
+    Cancel,
+}
+
+struct Job {
+    id: String,
+    /// The library folder it downloads into.
+    lib: PathBuf,
+    /// `<lib>/.download-<id>`.
+    dir: PathBuf,
+    /// `None` when `job.json` could not be read: the job can only be
+    /// discarded.
+    file: Option<JobFile>,
+    /// Shown while `file` is `None`.
+    phase: JobPhase,
+    stop: Arc<AtomicBool>,
+    stop_for: Option<StopFor>,
+    /// When the last progress event went out.
+    last_progress: Option<Instant>,
+    saved_bytes: u64,
+}
+
+impl Job {
+    fn view(&self) -> DownloadJob {
+        match &self.file {
+            Some(f) => DownloadJob {
+                id: self.id.clone(),
+                source_id: f.record.source_id.clone(),
+                pack_id: f.record.pack_id.clone(),
+                name: f.dest_name.clone(),
+                phase: f.phase.clone(),
+                done_bytes: f.record.done_bytes,
+                total_bytes: f.record.length,
+            },
+            None => DownloadJob {
+                id: self.id.clone(),
+                source_id: String::new(),
+                pack_id: String::new(),
+                name: self
+                    .dir
+                    .file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
+                phase: self.phase.clone(),
+                done_bytes: 0,
+                total_bytes: 0,
+            },
+        }
+    }
+
+    fn phase(&self) -> &JobPhase {
+        self.file.as_ref().map_or(&self.phase, |f| &f.phase)
+    }
+
+    fn staging(&self) -> PathBuf {
+        self.lib.join(format!("{STAGING_PREFIX}{}", self.id))
+    }
+
+    fn created_ms(&self) -> i64 {
+        self.file.as_ref().map_or(i64::MAX, |f| f.created_ms)
+    }
+}
+
+#[derive(Default)]
+struct State {
+    /// In the order they were made.
+    jobs: Vec<Job>,
+    queue: VecDeque<String>,
+    /// The job the worker owns. Only the worker changes its folders.
+    running: Option<String>,
+    shutdown: bool,
+    worker: Option<JoinHandle<()>>,
+    /// The worker has returned.
+    worker_done: bool,
+}
+
+impl State {
+    fn job(&mut self, id: &str) -> Option<&mut Job> {
+        self.jobs.iter_mut().find(|j| j.id == id)
+    }
+}
+
+/// The download side of the engine. Lock order: `state` is a leaf, apart
+/// from events sent while it is held (the subscriber list is a leaf too).
+pub(crate) struct Downloads {
+    state: Mutex<State>,
+    /// Wakes the worker: a new job, a stop, the shutdown.
+    cv: Condvar,
+    client: Client,
+    free: fn(&Path) -> io::Result<u64>,
+    data_dir: PathBuf,
+    /// Test hooks: a source list in place of the saved one, and where
+    /// "Refresh list" fetches from.
+    sources_override: Mutex<Option<SourceList>>,
+    list_url: Mutex<String>,
+}
+
+impl Downloads {
+    /// Read the paused jobs in the library folders. Runs in `open`, before
+    /// the first scan: one `read_dir` per folder and one small file per job.
+    pub(crate) fn open(
+        libs: &[PathBuf],
+        data_dir: &Path,
+        free: fn(&Path) -> io::Result<u64>,
+        local_http: bool,
+    ) -> Downloads {
+        let mut jobs = Vec::new();
+        for lib in libs {
+            jobs.extend(recover(lib));
+        }
+        jobs.sort_by_key(Job::created_ms);
+        Downloads {
+            state: Mutex::new(State {
+                jobs,
+                ..State::default()
+            }),
+            cv: Condvar::new(),
+            client: if local_http {
+                Client::for_tests()
+            } else {
+                Client::new()
+            },
+            free,
+            data_dir: data_dir.to_path_buf(),
+            sources_override: Mutex::new(None),
+            list_url: Mutex::new(sources::REMOTE_URL.to_string()),
+        }
+    }
+
+    /// Stop the running job (it stays as it is on disk: paused at the next
+    /// start) and wait a moment for the worker to end. A worker stuck in a
+    /// network read is let go: it stops at its next read, saves the job
+    /// and ends by itself.
+    pub(crate) fn shutdown(&self) {
+        let mut st = lock(&self.state);
+        st.shutdown = true;
+        if let Some(id) = st.running.clone()
+            && let Some(j) = st.job(&id)
+        {
+            j.stop.store(true, Ordering::SeqCst);
+        }
+        self.cv.notify_all();
+        let Some(worker) = st.worker.take() else {
+            return;
+        };
+        let (st, _) = self
+            .cv
+            .wait_timeout_while(st, SHUTDOWN_WAIT, |st| !st.worker_done)
+            .unwrap_or_else(|e| e.into_inner());
+        let done = st.worker_done;
+        drop(st);
+        if done {
+            let _ = worker.join();
+        }
+    }
+
+    fn sources(&self) -> SourceList {
+        lock(&self.sources_override)
+            .clone()
+            .unwrap_or_else(|| sources::load(&self.data_dir))
+    }
+
+    /// HEAD the pack, and read an archive's header through range requests.
+    /// Returns what the server said and the kept unpacked bytes.
+    fn check_remote(&self, src: &Source, pack: &Pack) -> Result<(Remote, u64)> {
+        let remote = self.client.head(&pack.url).map_err(net_error)?;
+        if src.archive == ArchiveKind::None {
+            let len = remote.length;
+            return Ok((remote, len));
+        }
+        let mut r = KeepNetError {
+            inner: RangeReader::new(&self.client, &pack.url, remote.length),
+            net: None,
+        };
+        let limits = Limits::for_source(src);
+        match archive::inspect(src.archive, &mut r, remote.length, &src.keep, &limits) {
+            Ok(i) => Ok((remote, i.kept_bytes)),
+            Err(e) => Err(r
+                .net
+                .take()
+                .unwrap_or_else(|| EngineError::BadArchive(format!("{}: {e}", pack.name)))),
+        }
+    }
+
+    fn free_bytes(&self, lib: &Path) -> Result<u64> {
+        (self.free)(lib).map_err(|source| {
+            EngineError::Import(import::ImportError::Folder {
+                what: "free space".to_owned(),
+                source,
+            })
+        })
+    }
+
+    /// Send the job's state now (a phase change).
+    fn emit_now(&self, inner: &Inner, st: &mut State, id: &str) {
+        if let Some(j) = st.job(id) {
+            inner.emit(EngineEvent::Download(j.view()));
+        }
+    }
+
+    /// Set a job's phase, save `job.json` and send the change. The file is
+    /// saved under the lock: once a job has ended, a cancel may delete its
+    /// folder at once, and no late write must land in it.
+    fn set_phase(&self, inner: &Inner, id: &str, phase: JobPhase) {
+        self.set_phase_if(inner, id, phase, false);
+    }
+
+    /// `set_phase`; with `unless_stopped`, nothing changes and the answer
+    /// is false when the user asked the job to pause or be cancelled (the
+    /// ask wins over how the step ended, a lost connection for example).
+    fn set_phase_if(&self, inner: &Inner, id: &str, phase: JobPhase, unless_stopped: bool) -> bool {
+        let mut st = lock(&self.state);
+        let Some(j) = st.job(id) else { return true };
+        if unless_stopped && j.stop_for.is_some() {
+            return false;
+        }
+        let Some(f) = j.file.as_mut() else {
+            return true;
+        };
+        let last = matches!(
+            phase,
+            JobPhase::Paused(_) | JobPhase::Failed(_) | JobPhase::Done
+        );
+        f.phase = phase;
+        let _ = save(&j.dir, f);
+        // The worker is done with a job that ended: from now on a cancel
+        // or resume acts on it at once.
+        if last && st.running.as_deref() == Some(id) {
+            st.running = None;
+        }
+        self.emit_now(inner, &mut st, id);
+        true
+    }
+
+    /// Change the job's saved file (not its phase) under the lock.
+    fn update(&self, id: &str, f: impl FnOnce(&mut JobFile)) -> Option<(PathBuf, JobFile)> {
+        let mut st = lock(&self.state);
+        let j = st.job(id)?;
+        let file = j.file.as_mut()?;
+        f(file);
+        Some((j.dir.clone(), file.clone()))
+    }
+}
+
+/// Keeps the first network error of a `RangeReader`, so a lost connection
+/// during a header read is not reported as a bad archive.
+struct KeepNetError<'a> {
+    inner: RangeReader<'a>,
+    net: Option<EngineError>,
+}
+
+impl KeepNetError<'_> {
+    fn keep(&mut self, e: io::Error) -> io::Error {
+        if self.net.is_none()
+            && let Some(n) = e.get_ref().and_then(|i| i.downcast_ref::<NetError>())
+        {
+            self.net = Some(match n {
+                NetError::NoInternet => EngineError::NoInternet,
+                other => EngineError::Server(other.to_string()),
+            });
+        }
+        e
+    }
+}
+
+impl Read for KeepNetError<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.inner.read(buf).map_err(|e| self.keep(e))
+    }
+}
+
+impl Seek for KeepNetError<'_> {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.inner.seek(to).map_err(|e| self.keep(e))
+    }
+}
+
+fn net_error(e: NetError) -> EngineError {
+    match e {
+        NetError::NoInternet => EngineError::NoInternet,
+        other => EngineError::Server(other.to_string()),
+    }
+}
+
+fn is_full(e: &io::Error) -> bool {
+    matches!(e.kind(), ErrorKind::StorageFull | ErrorKind::QuotaExceeded)
+}
+
+/// Free bytes needed: bytes left to download, the kept unpacked bytes
+/// (none for a file that is moved, not unpacked) and #81's margin.
+fn need_bytes(left: u64, unpacked: u64, kind: ArchiveKind) -> u64 {
+    let copy = if kind == ArchiveKind::None {
+        0
+    } else {
+        unpacked
+    };
+    left.saturating_add(copy)
+        .saturating_add(margin_bytes(unpacked))
+}
+
+/// The pack's folder: "<publisher> <pack name>", e.g. "OpenSeaMap Baltic".
+/// The KAP and MBTiles forms of a region share it. Characters that some
+/// file systems refuse become spaces.
+fn folder_name(src: &Source, pack: &Pack) -> Result<String> {
+    let raw = format!("{} {}", src.publisher, pack.name);
+    let cleaned: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_control() || "<>:\"/\\|?*".contains(c) {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    let mut name = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    while name.ends_with('.') {
+        name.pop();
+    }
+    let name: String = name.chars().take(100).collect();
+    let name = name.trim_end().to_string();
+    if part_ok(&name) && !name.starts_with('.') {
+        Ok(name)
+    } else {
+        Err(EngineError::InvalidInput(format!(
+            "no folder name for {}",
+            pack.id
+        )))
+    }
+}
+
+/// Write `job.json` through a temp file, then sync the job folder.
+fn save(dir: &Path, f: &JobFile) -> io::Result<()> {
+    let json = serde_json::to_vec_pretty(f).map_err(io::Error::other)?;
+    let tmp = dir.join(JOB_TMP);
+    let mut out = File::create(&tmp)?;
+    out.write_all(&json)?;
+    out.sync_all()?;
+    fs::rename(&tmp, dir.join(JOB_FILE))?;
+    File::open(dir)?.sync_all()
+}
+
+/// Remove a folder we made (staging or a job folder). Never fails loudly.
+fn remove_dir(p: &Path) {
+    let ok = p
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.starts_with(STAGING_PREFIX) || n.starts_with(DOWNLOAD_PREFIX));
+    if ok {
+        let _ = fs::remove_dir_all(p);
+    }
+}
+
+/// The jobs in one library folder, as paused jobs.
+fn recover(lib: &Path) -> Vec<Job> {
+    let Ok(rd) = fs::read_dir(lib) else {
+        return Vec::new();
+    };
+    let mut jobs = Vec::new();
+    for ent in rd.flatten() {
+        let name = ent.file_name();
+        let Some(id) = name.to_str().and_then(|n| n.strip_prefix(DOWNLOAD_PREFIX)) else {
+            continue;
+        };
+        if !ent.file_type().is_ok_and(|t| t.is_dir()) || !part_ok(id) {
+            continue;
+        }
+        let dir = ent.path();
+        let file = fs::read(dir.join(JOB_FILE))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<JobFile>(&b).ok())
+            .map(|mut f| {
+                // A failure stays a failure. Anything else waits for the
+                // user's tap. A job stopped while committing goes back to
+                // paused too: its staging folder is removed at start.
+                if !matches!(f.phase, JobPhase::Failed(_)) {
+                    f.phase = JobPhase::Paused(PauseWhy::Restarted);
+                }
+                f
+            });
+        let saved_bytes = file.as_ref().map_or(0, |f| f.record.done_bytes);
+        jobs.push(Job {
+            id: id.to_string(),
+            lib: lib.to_path_buf(),
+            dir,
+            file,
+            phase: JobPhase::Failed("This download's record cannot be read.".into()),
+            stop: Arc::new(AtomicBool::new(false)),
+            stop_for: None,
+            last_progress: None,
+            saved_bytes,
+        });
+    }
+    jobs
+}
+
+/// A sink that refuses to write more than `budget` bytes in all: the free
+/// space less the margin. Over it, a write fails as a full disk would.
+struct BudgetSink {
+    dir: DirSink,
+    left: Arc<Mutex<u64>>,
+}
+
+struct BudgetWriter {
+    out: Box<dyn Write>,
+    left: Arc<Mutex<u64>>,
+}
+
+impl FileSink for BudgetSink {
+    fn create(&mut self, rel: &str) -> io::Result<Box<dyn Write>> {
+        Ok(Box::new(BudgetWriter {
+            out: self.dir.create(rel)?,
+            left: self.left.clone(),
+        }))
+    }
+}
+
+impl Write for BudgetWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        {
+            let mut left = lock(&self.left);
+            if (buf.len() as u64) > *left {
+                return Err(io::Error::from(ErrorKind::StorageFull));
+            }
+            *left -= buf.len() as u64;
+        }
+        self.out.write_all(buf)?;
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.out.flush()
+    }
+}
+
+/// How one step of a job ended, when it did not go on.
+enum Stop {
+    /// The phase is set; nothing more to do.
+    Ended,
+    /// The stop flag was seen.
+    Stopped,
+}
+
+impl Engine {
+    /// The chart sources: a newer list saved by "Refresh list", else the
+    /// one built in. No network.
+    pub fn chart_sources(&self) -> SourceList {
+        self.inner.downloads.sources()
+    }
+
+    /// Fetch the newest source list (network; a person tapped "Refresh
+    /// list"). `true` when it was newer and is now used. A broken list is
+    /// `BadFile` and the old list stays.
+    pub fn refresh_chart_sources(&self) -> Result<bool> {
+        let d = &self.inner.downloads;
+        let url = lock(&d.list_url).clone();
+        let text = d.client.get_text(&url, MAX_LIST_BYTES).map_err(net_error)?;
+        sources::accept_newer(&d.data_dir, &text).map_err(|e| match e {
+            ListError::Invalid(m) => {
+                EngineError::BadFile(format!("Could not read the new list: {m}"))
+            }
+            ListError::Io(e) => EngineError::BadFile(format!("Could not save the new list: {e}")),
+        })
+    }
+
+    /// Test hook: use this source list (`None`: the saved or built-in one).
+    #[doc(hidden)]
+    pub fn set_chart_sources_for_tests(&self, list: Option<SourceList>) {
+        *lock(&self.inner.downloads.sources_override) = list;
+    }
+
+    /// Test hook: where "Refresh list" fetches from.
+    #[doc(hidden)]
+    pub fn set_chart_sources_url_for_tests(&self, url: &str) {
+        *lock(&self.inner.downloads.list_url) = url.to_string();
+    }
+
+    /// The Charts folder downloads go into: the first library folder.
+    fn download_lib(&self) -> Result<PathBuf> {
+        self.inner
+            .library_dirs
+            .first()
+            .cloned()
+            .ok_or_else(|| EngineError::InvalidInput("there is no Charts folder".into()))
+    }
+
+    fn find_pack(&self, source_id: &str, pack_id: &str) -> Result<(Source, Pack)> {
+        let list = self.inner.downloads.sources();
+        let mut src = list
+            .sources
+            .into_iter()
+            .find(|s| s.id == source_id)
+            .ok_or(EngineError::NotFound)?;
+        let pack = src
+            .packs
+            .iter()
+            .find(|p| p.id == pack_id)
+            .cloned()
+            .ok_or(EngineError::NotFound)?;
+        src.packs.clear();
+        Ok((src, pack))
+    }
+
+    /// The size check before a download (network: one HEAD, and for an
+    /// archive a few range requests for its header). A header that breaks
+    /// a limit is `BadArchive`, before any byte of the pack is downloaded.
+    pub fn check_pack(&self, source_id: &str, pack_id: &str) -> Result<PackCheck> {
+        self.check_pack_full(source_id, pack_id).map(|c| c.0)
+    }
+
+    fn check_pack_full(
+        &self,
+        source_id: &str,
+        pack_id: &str,
+    ) -> Result<(PackCheck, Remote, Source, Pack)> {
+        let lib = self.download_lib()?;
+        let (src, pack) = self.find_pack(source_id, pack_id)?;
+        let dest_name = folder_name(&src, &pack)?;
+        let d = &self.inner.downloads;
+        let (remote, unpacked_bytes) = d.check_remote(&src, &pack)?;
+        let free_bytes = d.free_bytes(&lib)?;
+        let need = need_bytes(remote.length, unpacked_bytes, src.archive);
+        let replaces = fs::symlink_metadata(lib.join(&dest_name))
+            .is_ok()
+            .then(|| dest_name.clone());
+        let check = PackCheck {
+            length: remote.length,
+            unpacked_bytes,
+            free_bytes,
+            need_bytes: need,
+            fits: need <= free_bytes,
+            dest_name,
+            replaces,
+        };
+        Ok((check, remote, src, pack))
+    }
+
+    /// Check the pack and queue its download; returns the job id at once
+    /// (the transfer runs on the download thread). Refused with `NoRoom`
+    /// when it does not fit. A pack already in the list, not finished,
+    /// gives that job's id. `metered` is for updates (a later stage).
+    pub fn download_pack(&self, source_id: &str, pack_id: &str, metered: bool) -> Result<String> {
+        let _ = metered;
+        {
+            let st = lock(&self.inner.downloads.state);
+            let open = st.jobs.iter().find(|j| {
+                j.file
+                    .as_ref()
+                    .is_some_and(|f| f.record.source_id == source_id && f.record.pack_id == pack_id)
+                    && !matches!(j.phase(), JobPhase::Done | JobPhase::Failed(_))
+            });
+            if let Some(j) = open {
+                return Ok(j.id.clone());
+            }
+        }
+        let (check, remote, src, pack) = self.check_pack_full(source_id, pack_id)?;
+        if !check.fits {
+            return Err(EngineError::NoRoom {
+                need_bytes: check.need_bytes,
+                free_bytes: check.free_bytes,
+            });
+        }
+        let lib = self.download_lib()?;
+        let id = uuid::Uuid::new_v4().to_string();
+        let dir = lib.join(format!("{DOWNLOAD_PREFIX}{id}"));
+        let file = JobFile {
+            record: JobRecord {
+                source_id: source_id.to_string(),
+                pack_id: pack_id.to_string(),
+                url: pack.url.clone(),
+                length: remote.length,
+                etag: remote.etag,
+                last_modified: remote.last_modified,
+                done_bytes: 0,
+                unpacked_bytes: check.unpacked_bytes,
+                update_of: None,
+            },
+            phase: JobPhase::Queued,
+            dest_name: check.dest_name,
+            created_ms: import::now_ms(),
+            needs_check: false,
+            source: src,
+            pack,
+        };
+        let made = fs::create_dir_all(&lib)
+            .and_then(|_| fs::create_dir(&dir))
+            .and_then(|_| save(&dir, &file));
+        if let Err(source) = made {
+            remove_dir(&dir);
+            return Err(EngineError::Import(import::ImportError::Folder {
+                what: dir.display().to_string(),
+                source,
+            }));
+        }
+        let d = &self.inner.downloads;
+        {
+            let mut st = lock(&d.state);
+            st.jobs.push(Job {
+                id: id.clone(),
+                lib,
+                dir,
+                file: Some(file),
+                phase: JobPhase::Queued,
+                stop: Arc::new(AtomicBool::new(false)),
+                stop_for: None,
+                last_progress: None,
+                saved_bytes: 0,
+            });
+            st.queue.push_back(id.clone());
+            d.emit_now(&self.inner, &mut st, &id);
+        }
+        self.start_worker();
+        Ok(id)
+    }
+
+    /// Pause a job. A queued job leaves the queue; a running one stops
+    /// soon after (its part file is kept). Pausing a paused job is fine.
+    pub fn pause_download(&self, job_id: &str) -> Result<()> {
+        let d = &self.inner.downloads;
+        let saved = {
+            let mut st = lock(&d.state);
+            let running = st.running.as_deref() == Some(job_id);
+            let j = st.job(job_id).ok_or(EngineError::NotFound)?;
+            if running {
+                j.stop_for = Some(StopFor::Pause);
+                j.stop.store(true, Ordering::SeqCst);
+                drop(st);
+                d.cv.notify_all();
+                return Ok(());
+            }
+            match j.phase() {
+                JobPhase::Paused(_) => return Ok(()),
+                JobPhase::Queued => {}
+                _ => {
+                    return Err(EngineError::InvalidInput(
+                        "this download is not running".into(),
+                    ));
+                }
+            }
+            let Some(f) = j.file.as_mut() else {
+                return Err(EngineError::InvalidInput("this download cannot run".into()));
+            };
+            f.phase = JobPhase::Paused(PauseWhy::User);
+            let saved = (j.dir.clone(), f.clone());
+            st.queue.retain(|q| q != job_id);
+            d.emit_now(&self.inner, &mut st, job_id);
+            saved
+        };
+        let _ = save(&saved.0, &saved.1);
+        Ok(())
+    }
+
+    /// Queue a paused or failed job again. A job paused for room unpacks
+    /// its kept archive without downloading again. `metered` is for
+    /// updates (a later stage).
+    pub fn resume_download(&self, job_id: &str, metered: bool) -> Result<()> {
+        let _ = metered;
+        let d = &self.inner.downloads;
+        let saved = {
+            let mut st = lock(&d.state);
+            if st.running.as_deref() == Some(job_id) {
+                return Ok(());
+            }
+            let j = st.job(job_id).ok_or(EngineError::NotFound)?;
+            let Some(f) = j.file.as_mut() else {
+                return Err(EngineError::InvalidInput("this download cannot run".into()));
+            };
+            match f.phase {
+                JobPhase::Queued => return Ok(()),
+                JobPhase::Paused(_) | JobPhase::Failed(_) => {}
+                _ => {
+                    return Err(EngineError::InvalidInput(
+                        "this download has finished".into(),
+                    ));
+                }
+            }
+            f.phase = JobPhase::Queued;
+            let saved = (j.dir.clone(), f.clone());
+            st.queue.push_back(job_id.to_string());
+            d.emit_now(&self.inner, &mut st, job_id);
+            saved
+        };
+        let _ = save(&saved.0, &saved.1);
+        self.start_worker();
+        Ok(())
+    }
+
+    /// Delete a job: its folder, its staging folder and its part file.
+    /// Nothing from the pack is catalogued. A running job stops soon after
+    /// and its last event is `Failed("Cancelled")`.
+    pub fn cancel_download(&self, job_id: &str) -> Result<()> {
+        let d = &self.inner.downloads;
+        let gone = {
+            let mut st = lock(&d.state);
+            if st.running.as_deref() == Some(job_id) {
+                if let Some(j) = st.job(job_id) {
+                    j.stop_for = Some(StopFor::Cancel);
+                    j.stop.store(true, Ordering::SeqCst);
+                }
+                drop(st);
+                d.cv.notify_all();
+                return Ok(());
+            }
+            let i = st
+                .jobs
+                .iter()
+                .position(|j| j.id == job_id)
+                .ok_or(EngineError::NotFound)?;
+            st.queue.retain(|q| q != job_id);
+            st.jobs.remove(i)
+        };
+        // Not the worker's job: no one else touches these folders.
+        remove_dir(&gone.staging());
+        remove_dir(&gone.dir);
+        let mut view = gone.view();
+        view.phase = JobPhase::Failed(CANCELLED.into());
+        self.inner.emit(EngineEvent::Download(view));
+        Ok(())
+    }
+
+    /// Every job: queued, running, paused, failed, and recently finished.
+    pub fn downloads(&self) -> Vec<DownloadJob> {
+        lock(&self.inner.downloads.state)
+            .jobs
+            .iter()
+            .map(Job::view)
+            .collect()
+    }
+
+    /// Pack folders a download made, from their records.
+    pub fn installed_packs(&self) -> Vec<InstalledPack> {
+        let mut out = Vec::new();
+        for lib in &self.inner.library_dirs {
+            let Ok(rd) = fs::read_dir(lib) else { continue };
+            for ent in rd.flatten() {
+                let name = ent.file_name();
+                if name.to_str().is_none_or(is_work_dir)
+                    || !ent.file_type().is_ok_and(|t| t.is_dir())
+                {
+                    continue;
+                }
+                let folder = ent.path();
+                let Some(rec) = import::read_record(&folder) else {
+                    continue;
+                };
+                let Some((source_id, pack_id)) = rec
+                    .source
+                    .strip_prefix("download:")
+                    .and_then(|s| s.split_once('/'))
+                else {
+                    continue;
+                };
+                out.push(InstalledPack {
+                    source_id: source_id.to_string(),
+                    pack_id: pack_id.to_string(),
+                    folder,
+                    edition: rec.edition,
+                    attribution: rec.attribution,
+                    licence: rec.licence.unwrap_or_default(),
+                });
+            }
+        }
+        out.sort_by(|a, b| a.folder.cmp(&b.folder));
+        out
+    }
+
+    /// Start the download thread if it is not running.
+    fn start_worker(&self) {
+        let d = &self.inner.downloads;
+        let mut st = lock(&d.state);
+        if st.worker.is_some() || st.shutdown {
+            d.cv.notify_all();
+            return;
+        }
+        let downloads = d.clone();
+        let weak = Arc::downgrade(&self.inner);
+        match std::thread::Builder::new()
+            .name("dhruva-download".into())
+            .spawn(move || worker(downloads, weak))
+        {
+            Ok(h) => st.worker = Some(h),
+            Err(e) => eprintln!("dhruva: cannot start the download thread: {e}"),
+        }
+    }
+}
+
+/// The download thread: runs queued jobs one at a time, in order.
+fn worker(d: Arc<Downloads>, weak: Weak<Inner>) {
+    /// Tells `shutdown` the thread has ended, however it ends.
+    struct Done<'a>(&'a Downloads);
+    impl Drop for Done<'_> {
+        fn drop(&mut self) {
+            lock(&self.0.state).worker_done = true;
+            self.0.cv.notify_all();
+        }
+    }
+    let _done = Done(&d);
+    loop {
+        let id = {
+            let mut st = lock(&d.state);
+            loop {
+                if st.shutdown {
+                    return;
+                }
+                if let Some(id) = st.queue.pop_front() {
+                    let ok = st.job(&id).is_some_and(|j| {
+                        j.stop.store(false, Ordering::SeqCst);
+                        j.stop_for = None;
+                        *j.phase() == JobPhase::Queued
+                    });
+                    if ok {
+                        st.running = Some(id.clone());
+                        break id;
+                    }
+                    continue;
+                }
+                st = d.cv.wait(st).unwrap_or_else(|e| e.into_inner());
+            }
+        };
+        let Some(inner) = weak.upgrade() else { return };
+        run_job(&d, &inner, &id);
+        drop(inner);
+        let mut st = lock(&d.state);
+        if st.running.as_deref() == Some(id.as_str()) {
+            st.running = None;
+        }
+        // Keep the list bounded: drop the oldest finished jobs.
+        let done = st
+            .jobs
+            .iter()
+            .filter(|j| *j.phase() == JobPhase::Done)
+            .count();
+        let mut extra = done.saturating_sub(MAX_DONE_JOBS);
+        st.jobs.retain(|j| {
+            if extra > 0 && *j.phase() == JobPhase::Done {
+                extra -= 1;
+                false
+            } else {
+                true
+            }
+        });
+    }
+}
+
+/// What the worker needs of a job, read once under the lock.
+struct Run {
+    lib: PathBuf,
+    dir: PathBuf,
+    staging: PathBuf,
+    stop: Arc<AtomicBool>,
+    file: JobFile,
+}
+
+fn run_job(d: &Downloads, inner: &Inner, id: &str) {
+    let run = {
+        let mut st = lock(&d.state);
+        let Some(j) = st.job(id) else { return };
+        let Some(file) = j.file.clone() else { return };
+        Run {
+            lib: j.lib.clone(),
+            dir: j.dir.clone(),
+            staging: j.staging(),
+            stop: j.stop.clone(),
+            file,
+        }
+    };
+    d.set_phase(inner, id, JobPhase::Downloading);
+    let steps = [step_download, step_unpack, step_commit];
+    for step in steps {
+        if run.stop.load(Ordering::SeqCst) {
+            stopped(d, inner, id, &run);
+            return;
+        }
+        match step(d, inner, id, &run) {
+            Ok(()) => {}
+            Err(Stop::Ended) => return,
+            Err(Stop::Stopped) => {
+                stopped(d, inner, id, &run);
+                return;
+            }
+        }
+    }
+}
+
+/// The job saw its stop flag: pause it, delete it, or (at shutdown) leave
+/// it as it is on disk.
+fn stopped(d: &Downloads, inner: &Inner, id: &str, run: &Run) {
+    remove_dir(&run.staging);
+    let why = lock(&d.state).job(id).and_then(|j| j.stop_for);
+    match why {
+        Some(StopFor::Pause) => d.set_phase(inner, id, JobPhase::Paused(PauseWhy::User)),
+        Some(StopFor::Cancel) => {
+            remove_dir(&run.dir);
+            let gone = {
+                let mut st = lock(&d.state);
+                st.running = None;
+                let i = st.jobs.iter().position(|j| j.id == id);
+                i.map(|i| st.jobs.remove(i))
+            };
+            if let Some(g) = gone {
+                let mut view = g.view();
+                view.phase = JobPhase::Failed(CANCELLED.into());
+                inner.emit(EngineEvent::Download(view));
+            }
+        }
+        None => {
+            // Shutdown: the saved file says where it got to.
+            if let Some((dir, f)) = d.update(id, |_| {}) {
+                let _ = save(&dir, &f);
+            }
+        }
+    }
+}
+
+/// End the job with this phase, unless the user asked it to pause or be
+/// cancelled meanwhile: then that happens instead.
+fn end(d: &Downloads, inner: &Inner, id: &str, phase: JobPhase) -> std::result::Result<(), Stop> {
+    if d.set_phase_if(inner, id, phase, true) {
+        Err(Stop::Ended)
+    } else {
+        Err(Stop::Stopped)
+    }
+}
+
+fn fail(d: &Downloads, inner: &Inner, id: &str, why: String) -> std::result::Result<(), Stop> {
+    end(d, inner, id, JobPhase::Failed(why))
+}
+
+fn pause(d: &Downloads, inner: &Inner, id: &str, why: PauseWhy) -> std::result::Result<(), Stop> {
+    end(d, inner, id, JobPhase::Paused(why))
+}
+
+/// Delete the archive and forget its bytes: the next run downloads again.
+fn drop_archive(d: &Downloads, id: &str, run: &Run) {
+    let _ = fs::remove_file(run.dir.join(PART_FILE));
+    if let Some((dir, f)) = d.update(id, |f| {
+        f.record.done_bytes = 0;
+        f.needs_check = true;
+    }) {
+        let _ = save(&dir, &f);
+    }
+}
+
+fn step_download(
+    d: &Downloads,
+    inner: &Inner,
+    id: &str,
+    run: &Run,
+) -> std::result::Result<(), Stop> {
+    let now = lock(&d.state)
+        .job(id)
+        .and_then(|j| j.file.as_ref().map(|f| (f.record.clone(), f.needs_check)));
+    let Some((mut record, needs_check)) = now else {
+        return Err(Stop::Ended);
+    };
+    if needs_check {
+        // The file changed on the server: a new size check first.
+        let f = &run.file;
+        let (remote, unpacked) = match d.check_remote(&f.source, &f.pack) {
+            Ok(r) => r,
+            Err(EngineError::NoInternet) => return pause(d, inner, id, PauseWhy::NoInternet),
+            Err(e) => return fail(d, inner, id, e.to_string()),
+        };
+        let free = match d.free_bytes(&run.lib) {
+            Ok(f) => f,
+            Err(e) => return fail(d, inner, id, e.to_string()),
+        };
+        record.length = remote.length;
+        record.etag = remote.etag;
+        record.last_modified = remote.last_modified;
+        record.unpacked_bytes = unpacked;
+        record.done_bytes = 0;
+        let r = record.clone();
+        if let Some((dir, f)) = d.update(id, |f| {
+            f.record = r;
+            f.needs_check = false;
+        }) {
+            let _ = save(&dir, &f);
+        }
+        if need_bytes(remote.length, unpacked, f.source.archive) > free {
+            return pause(d, inner, id, PauseWhy::NoRoom);
+        }
+    }
+
+    let part = run.dir.join(PART_FILE);
+    let mut progress = |done: u64, total: u64| {
+        let (emit, saved) = {
+            let mut st = lock(&d.state);
+            let Some(j) = st.job(id) else { return };
+            let Some(f) = j.file.as_mut() else { return };
+            f.record.done_bytes = done;
+            if total > 0 {
+                f.record.length = total;
+            }
+            // `download` synced the part file just before this call, so the
+            // record never claims bytes that are not on disk.
+            let saved = (done >= j.saved_bytes.saturating_add(SAVE_EVERY_BYTES))
+                .then(|| (j.dir.clone(), f.clone()));
+            if saved.is_some() {
+                j.saved_bytes = done;
+            }
+            let emit = j
+                .last_progress
+                .is_none_or(|t| t.elapsed() >= PROGRESS_EVERY);
+            if emit {
+                j.last_progress = Some(Instant::now());
+            }
+            (emit.then(|| j.view()), saved)
+        };
+        if let Some(v) = emit {
+            inner.emit(EngineEvent::Download(v));
+        }
+        if let Some((dir, f)) = saved {
+            let _ = save(&dir, &f);
+        }
+    };
+    let res = d
+        .client
+        .download(&mut record, &part, &run.stop, &mut progress);
+    // Whatever happened, the record `download` left is the truth.
+    let r = record.clone();
+    if let Some((dir, f)) = d.update(id, |f| f.record = r) {
+        let _ = save(&dir, &f);
+    }
+    if let Some(j) = lock(&d.state).job(id) {
+        j.saved_bytes = record.done_bytes;
+    }
+    match res {
+        Ok(()) => Ok(()),
+        Err(NetError::Stopped) => Err(Stop::Stopped),
+        Err(NetError::NoInternet) => pause(d, inner, id, PauseWhy::NoInternet),
+        Err(NetError::Changed) => {
+            if let Some((dir, f)) = d.update(id, |f| f.needs_check = true) {
+                let _ = save(&dir, &f);
+            }
+            pause(d, inner, id, PauseWhy::Changed)
+        }
+        Err(NetError::Io(e)) if is_full(&e) => pause(d, inner, id, PauseWhy::NoRoom),
+        Err(NetError::Io(e)) => fail(d, inner, id, format!("Could not save the download: {e}")),
+        Err(e) => fail(d, inner, id, e.to_string()),
+    }
+}
+
+fn step_unpack(d: &Downloads, inner: &Inner, id: &str, run: &Run) -> std::result::Result<(), Stop> {
+    d.set_phase(inner, id, JobPhase::Unpacking);
+    // The first scan deletes the staging folders found at open, this
+    // job's among them: let it end before making ours.
+    inner.wait_first_scan();
+    let f = &run.file;
+    let part = run.dir.join(PART_FILE);
+    if f.source.archive == ArchiveKind::None {
+        // A single file (MBTiles): check it; the commit moves it.
+        return match check_mbtiles(&part, &run.stop) {
+            Ok(()) => Ok(()),
+            Err(ArchiveError::Stopped) => Err(Stop::Stopped),
+            Err(e) => {
+                drop_archive(d, id, run);
+                fail(d, inner, id, damaged_text(&e))
+            }
+        };
+    }
+    remove_dir(&run.staging);
+    if let Err(e) = fs::create_dir(&run.staging) {
+        return fail(d, inner, id, format!("Could not unpack: {e}"));
+    }
+    // From the state: a new size check may have changed them.
+    let (length, kept) = lock(&d.state)
+        .job(id)
+        .and_then(|j| {
+            j.file
+                .as_ref()
+                .map(|f| (f.record.length, f.record.unpacked_bytes))
+        })
+        .unwrap_or((f.record.length, f.record.unpacked_bytes));
+    let budget = match d.free_bytes(&run.lib) {
+        Ok(free) => free.saturating_sub(margin_bytes(kept)),
+        Err(e) => {
+            remove_dir(&run.staging);
+            return fail(d, inner, id, e.to_string());
+        }
+    };
+    let res = File::open(&part)
+        .map_err(ArchiveError::Io)
+        .and_then(|file| {
+            let mut sink = BudgetSink {
+                dir: DirSink {
+                    root: run.staging.clone(),
+                },
+                left: Arc::new(Mutex::new(budget)),
+            };
+            archive::unpack(
+                f.source.archive,
+                io::BufReader::new(file),
+                length,
+                &f.source.keep,
+                &f.source.rename,
+                &Limits::for_source(&f.source),
+                &mut sink,
+                &run.stop,
+                &mut |_, _| {},
+            )
+        });
+    match res {
+        Ok(_) => Ok(()),
+        Err(e) => {
+            remove_dir(&run.staging);
+            match e {
+                ArchiveError::Stopped => Err(Stop::Stopped),
+                ArchiveError::NoRoom { .. } => pause(d, inner, id, PauseWhy::NoRoom),
+                ArchiveError::Io(e) if is_full(&e) => pause(d, inner, id, PauseWhy::NoRoom),
+                // The archive may be fine: keep it for a retry.
+                ArchiveError::Io(e) => fail(d, inner, id, format!("Could not unpack: {e}")),
+                e @ (ArchiveError::Damaged(_) | ArchiveError::Truncated) => {
+                    drop_archive(d, id, run);
+                    fail(d, inner, id, damaged_text(&e))
+                }
+                e => {
+                    drop_archive(d, id, run);
+                    fail(d, inner, id, format!("Bad archive: {e}"))
+                }
+            }
+        }
+    }
+}
+
+fn damaged_text(e: &ArchiveError) -> String {
+    match e {
+        ArchiveError::Damaged(what) => format!("Download damaged: {what}"),
+        ArchiveError::Truncated => "Download damaged: the archive is cut short.".to_string(),
+        other => format!("Download damaged: {other}"),
+    }
+}
+
+/// How one try at the commit ended.
+enum Commit {
+    Done,
+    ImportOpen,
+    Exists,
+    Error(io::Error),
+}
+
+fn step_commit(d: &Downloads, inner: &Inner, id: &str, run: &Run) -> std::result::Result<(), Stop> {
+    d.set_phase(inner, id, JobPhase::Committing);
+    let Some((_, f)) = d.update(id, |_| {}) else {
+        return Err(Stop::Ended);
+    };
+    let single = (f.source.archive == ArchiveKind::None).then(|| {
+        (
+            run.dir.join(PART_FILE),
+            run.staging.join(format!("{}.mbtiles", f.pack.id)),
+        )
+    });
+    let fail_here = |why: String| {
+        remove_dir(&run.staging);
+        fail(d, inner, id, why)
+    };
+    if single.is_some() {
+        remove_dir(&run.staging);
+        if let Err(e) = fs::create_dir(&run.staging) {
+            return fail_here(format!("Could not move the charts into place: {e}"));
+        }
+    }
+    let rec = Record {
+        source: format!("download:{}/{}", f.record.source_id, f.record.pack_id),
+        imported_ms: import::now_ms(),
+        etag: f.record.etag.clone(),
+        last_modified: f.record.last_modified.clone(),
+        length: Some(f.record.length),
+        edition: f.pack.edition.clone(),
+        attribution: f.source.attribution.clone(),
+        licence: Some(f.source.licence.clone()),
+    };
+    // Unpack does not sync: make every file durable before the rename.
+    if let Err(e) =
+        import::write_record(&run.staging, &rec).and_then(|_| import::sync_tree(&run.staging))
+    {
+        return fail_here(format!("Could not move the charts into place: {e}"));
+    }
+    // The first scan does not hold `rescan`; a commit must not race it.
+    inner.wait_first_scan();
+    let dest = run.lib.join(&f.dest_name);
+    let started = Instant::now();
+    loop {
+        if run.stop.load(Ordering::SeqCst) {
+            remove_dir(&run.staging);
+            return Err(Stop::Stopped);
+        }
+        let res = inner.with_library_locked(|import_open| {
+            if import_open {
+                return Commit::ImportOpen;
+            }
+            if fs::symlink_metadata(&dest).is_ok() {
+                return Commit::Exists;
+            }
+            if let Some((from, to)) = &single {
+                if let Err(e) = fs::rename(from, to) {
+                    return Commit::Error(e);
+                }
+                let _ = File::open(&run.staging).and_then(|d| d.sync_all());
+            }
+            if let Err(e) = fs::rename(&run.staging, &dest) {
+                if let Some((from, to)) = &single {
+                    let _ = fs::rename(to, from);
+                }
+                return Commit::Error(e);
+            }
+            // Best effort: the rename is done; this makes it durable.
+            let _ = File::open(&run.lib).and_then(|d| d.sync_all());
+            Commit::Done
+        });
+        match res {
+            Commit::Done => break,
+            Commit::Exists => return fail_here("Already downloaded".into()),
+            Commit::Error(e) => {
+                return fail_here(format!("Could not move the charts into place: {e}"));
+            }
+            Commit::ImportOpen => {
+                if started.elapsed() >= IMPORT_WAIT {
+                    return fail_here("A chart import is running".into());
+                }
+                let st = lock(&d.state);
+                let st =
+                    d.cv.wait_timeout_while(st, IMPORT_RETRY, |st| {
+                        !st.shutdown && !run.stop.load(Ordering::SeqCst)
+                    })
+                    .map(|(g, _)| g)
+                    .unwrap_or_else(|e| e.into_inner().0);
+                drop(st);
+            }
+        }
+    }
+    // The pack is in place: the job folder and the archive go.
+    remove_dir(&run.dir);
+    inner.rescan_library();
+    {
+        let mut st = lock(&d.state);
+        if let Some(j) = st.job(id)
+            && let Some(f) = j.file.as_mut()
+        {
+            f.phase = JobPhase::Done;
+        }
+        st.running = None;
+        d.emit_now(inner, &mut st, id);
+    }
+    Err(Stop::Ended)
+}

@@ -10,6 +10,10 @@ use std::path::Path;
 
 pub const SCHEMA: u32 = 1;
 pub const SAVED_NAME: &str = "chart-sources.json";
+/// Where "Refresh list" fetches the newest list: the same file on the
+/// repo's main branch.
+pub const REMOTE_URL: &str =
+    "https://raw.githubusercontent.com/sunayg/dhruva-nav/main/data/chart-sources.json";
 const BUNDLED: &str = include_str!("../../../data/chart-sources.json");
 
 #[derive(Debug, thiserror::Error)]

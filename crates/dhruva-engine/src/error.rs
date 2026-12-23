@@ -38,6 +38,21 @@ pub enum EngineError {
     /// An import is open already (one at a time).
     #[error("An import is already running")]
     ImportBusy,
+    /// A chart download could not reach the internet.
+    #[error("No internet connection.")]
+    NoInternet,
+    /// A chart server answered with an error or not as asked. The text is
+    /// meant to be shown to the user as it is.
+    #[error("{0}")]
+    Server(String),
+    /// A chart download does not fit in the free space of the Charts
+    /// folder's volume.
+    #[error("Not enough free space: {need_bytes} bytes needed, {free_bytes} free.")]
+    NoRoom { need_bytes: u64, free_bytes: u64 },
+    /// A downloaded archive is unsafe or cannot be unpacked; the text names
+    /// the pack and the file.
+    #[error("{0}")]
+    BadArchive(String),
 }
 
 impl From<rusqlite::Error> for EngineError {

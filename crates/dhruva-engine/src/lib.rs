@@ -3,6 +3,7 @@
 pub mod anchor;
 mod checkpoint;
 mod data_slot;
+pub mod downloads;
 pub mod engine;
 pub mod error;
 pub mod follow;
@@ -22,8 +23,10 @@ pub mod variation;
 
 pub use anchor::{AnchorConfig, AnchorState, AnchorWatch};
 pub use data_slot::DataStoreError;
+pub use dhruva_download::sources::SourceList;
 pub use dhruva_s57::Prim;
 pub use dhruva_tides::{Prediction, StationInfo, StationState};
+pub use downloads::{DownloadJob, InstalledPack, JobPhase, PackCheck, PauseWhy};
 pub use engine::{
     CellSummary, ChartHere, ChartHereState, ChartObject, Clock, Cm93AreaInfo, Engine, EngineConfig,
     EngineEvent, GroupNotice, MobClearReport, ObjectAttribute, ObjectsAt, S52Symbol, ViewArea,

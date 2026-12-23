@@ -84,6 +84,11 @@ impl From<EngineError> for BridgeError {
                 }
             },
             EngineError::ImportBusy => BridgeErrorKind::ImportBusy,
+            // The download kinds come with the download bridge; until then
+            // the closest kind, with the engine's message.
+            EngineError::NoInternet | EngineError::Server(_) => BridgeErrorKind::InvalidInput,
+            EngineError::NoRoom { .. } => BridgeErrorKind::ImportNoRoom,
+            EngineError::BadArchive(_) => BridgeErrorKind::BadFile,
         };
         BridgeError {
             kind,
@@ -1297,6 +1302,9 @@ pub enum EngineEventKind {
     /// The main data file became unusable, or usable again. `data_store`
     /// is the reason, or `None` when it is fine.
     DataStore,
+    /// A chart download job changed. Its payload is added with the
+    /// download bridge DTOs.
+    Download,
 }
 
 /// Why the main data file (marks, routes, tracks) cannot be used.
@@ -1400,6 +1408,7 @@ impl From<EngineEvent> for EngineEventDto {
                 d.data_store = e.map(Into::into);
             }
             EngineEvent::TidesChanged => d.kind = EngineEventKind::TidesChanged,
+            EngineEvent::Download(_) => d.kind = EngineEventKind::Download,
         }
         d
     }

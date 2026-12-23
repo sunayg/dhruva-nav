@@ -27,6 +27,8 @@ fn config(dir: &Path) -> EngineConfig {
         no_tides: false,
         storage_limited: false,
         library_dirs: vec![],
+        free_bytes_for_tests: None,
+        download_http_for_tests: false,
     }
 }
 

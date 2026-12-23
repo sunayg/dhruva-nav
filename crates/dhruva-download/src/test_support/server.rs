@@ -3,13 +3,14 @@
 //!
 //! Serves HEAD and GET, `Range`, `If-Range` and `ETag`. Every response
 //! closes the connection. Knobs: [`Server::drop_after_bytes`],
+//! [`Server::cut_plain_get_after`], [`Server::hold_plain_get_after`],
 //! [`Server::replace_file`], [`Server::status`].
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -24,6 +25,11 @@ struct State {
     files: HashMap<String, File>,
     status: HashMap<String, u16>,
     drop_after: Option<u64>,
+    /// Like `drop_after`, for the next GET without a `Range` header only.
+    cut_plain_after: Option<u64>,
+    /// The next GET without a `Range` header stops after this many bytes
+    /// until [`Server::release`].
+    hold_plain_after: Option<u64>,
     bad_range: Vec<String>,
     version: u64,
 }
@@ -33,6 +39,8 @@ pub struct Server {
     state: Arc<Mutex<State>>,
     served: Arc<AtomicU64>,
     stop: Arc<AtomicBool>,
+    /// True once a held response may go on.
+    gate: Arc<(Mutex<bool>, Condvar)>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -58,15 +66,18 @@ impl Server {
         let state = Arc::new(Mutex::new(state));
         let served = Arc::new(AtomicU64::new(0));
         let stop = Arc::new(AtomicBool::new(false));
+        let gate = Arc::new((Mutex::new(true), Condvar::new()));
         let thread = {
-            let (state, served, stop) = (state.clone(), served.clone(), stop.clone());
+            let (state, served, stop, gate) =
+                (state.clone(), served.clone(), stop.clone(), gate.clone());
             std::thread::spawn(move || {
                 while !stop.load(Ordering::SeqCst) {
                     match listener.accept() {
                         Ok((conn, _)) => {
-                            let (state, served) = (state.clone(), served.clone());
+                            let (state, served, gate) =
+                                (state.clone(), served.clone(), gate.clone());
                             std::thread::spawn(move || {
-                                let _ = handle(conn, &state, &served);
+                                let _ = handle(conn, &state, &served, &gate);
                             });
                         }
                         Err(_) => std::thread::sleep(Duration::from_millis(5)),
@@ -79,6 +90,7 @@ impl Server {
             state,
             served,
             stop,
+            gate,
             thread: Some(thread),
         }
     }
@@ -92,6 +104,26 @@ impl Server {
     /// is cut. One-shot: later responses are normal.
     pub fn drop_after_bytes(&self, n: u64) {
         self.state.lock().unwrap().drop_after = Some(n);
+    }
+
+    /// The next GET without a `Range` header (a download from the start,
+    /// not a header read) sends `n` body bytes and then the connection is
+    /// cut. One-shot.
+    pub fn cut_plain_get_after(&self, n: u64) {
+        self.state.lock().unwrap().cut_plain_after = Some(n);
+    }
+
+    /// The next GET without a `Range` header sends `n` body bytes, then
+    /// waits until [`Server::release`] before it sends the rest. One-shot.
+    pub fn hold_plain_get_after(&self, n: u64) {
+        *self.gate.0.lock().unwrap() = false;
+        self.state.lock().unwrap().hold_plain_after = Some(n);
+    }
+
+    /// Let a held response go on.
+    pub fn release(&self) {
+        *self.gate.0.lock().unwrap() = true;
+        self.gate.1.notify_all();
     }
 
     /// Replace a file's content. It gets a new ETag and Last-Modified.
@@ -135,6 +167,7 @@ impl Server {
     }
 
     fn shutdown(&mut self) {
+        self.release();
         self.stop.store(true, Ordering::SeqCst);
         if let Some(t) = self.thread.take() {
             let _ = t.join();
@@ -159,7 +192,12 @@ fn validators(version: u64) -> (String, String) {
     )
 }
 
-fn handle(conn: TcpStream, state: &Mutex<State>, served: &AtomicU64) -> std::io::Result<()> {
+fn handle(
+    conn: TcpStream,
+    state: &Mutex<State>,
+    served: &AtomicU64,
+    gate: &(Mutex<bool>, Condvar),
+) -> std::io::Result<()> {
     conn.set_read_timeout(Some(Duration::from_secs(5)))?;
     let mut reader = BufReader::new(conn.try_clone()?);
     let mut out = conn;
@@ -181,7 +219,7 @@ fn handle(conn: TcpStream, state: &Mutex<State>, served: &AtomicU64) -> std::io:
         }
     }
 
-    let (forced, file, drop_after, bad_range) = {
+    let (forced, file, drop_after, hold_after, bad_range) = {
         let mut s = state.lock().unwrap();
         let forced = s.status.get(&path).copied();
         let file = s
@@ -189,12 +227,18 @@ fn handle(conn: TcpStream, state: &Mutex<State>, served: &AtomicU64) -> std::io:
             .get(&path)
             .map(|f| (f.bytes.clone(), f.etag.clone(), f.last_modified.clone()));
         let bad_range = s.bad_range.contains(&path);
-        let drop_after = if method == "GET" && forced.is_none() && file.is_some() {
-            s.drop_after.take()
+        let get = method == "GET" && forced.is_none() && file.is_some();
+        let plain = get && !headers.contains_key("range");
+        let mut drop_after = if get { s.drop_after.take() } else { None };
+        if plain && drop_after.is_none() {
+            drop_after = s.cut_plain_after.take();
+        }
+        let hold_after = if plain {
+            s.hold_plain_after.take()
         } else {
             None
         };
-        (forced, file, drop_after, bad_range)
+        (forced, file, drop_after, hold_after, bad_range)
     };
 
     if let Some(code) = forced {
@@ -265,11 +309,21 @@ fn handle(conn: TcpStream, state: &Mutex<State>, served: &AtomicU64) -> std::io:
         }
     };
     let limit = drop_after.map_or(body.len(), |n| (n as usize).min(body.len()));
-    for chunk in body[..limit].chunks(16 * 1024) {
-        out.write_all(chunk)?;
-        served.fetch_add(chunk.len() as u64, Ordering::SeqCst);
+    let held = hold_after.map_or(limit, |n| (n as usize).min(limit));
+    let mut send = |part: &[u8]| -> std::io::Result<()> {
+        for chunk in part.chunks(16 * 1024) {
+            out.write_all(chunk)?;
+            served.fetch_add(chunk.len() as u64, Ordering::SeqCst);
+        }
+        out.flush()
+    };
+    send(&body[..held])?;
+    if hold_after.is_some() {
+        let (open, cv) = gate;
+        let g = open.lock().unwrap();
+        drop(cv.wait_while(g, |open| !*open).unwrap());
     }
-    out.flush()?;
+    send(&body[held..limit])?;
     if drop_after.is_some() {
         let _ = out.shutdown(Shutdown::Both);
     }

@@ -91,10 +91,33 @@ pub struct ImportPlan {
     pub update: bool,
 }
 
-#[derive(Serialize, Deserialize)]
-struct Record {
-    source: String,
-    imported_ms: i64,
+/// The record (`.dhruva-import`) in an imported or downloaded folder. The
+/// fields after `imported_ms` are written by a download only; a folder
+/// import leaves them out.
+#[derive(Serialize, Deserialize, Default, Clone, Debug)]
+pub(crate) struct Record {
+    pub(crate) source: String,
+    pub(crate) imported_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) etag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) last_modified: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) length: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) edition: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) attribution: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) licence: Option<String>,
+}
+
+/// Write `rec` as the record of `dir` and sync it to disk.
+pub(crate) fn write_record(dir: &Path, rec: &Record) -> io::Result<()> {
+    let json = serde_json::to_vec(rec).map_err(io::Error::other)?;
+    let mut f = File::create(dir.join(RECORD_NAME))?;
+    f.write_all(&json)?;
+    f.sync_all()
 }
 
 /// Free space to keep after an import: the larger of 5% of `bytes` and
@@ -141,7 +164,7 @@ fn rel_ok(rel: &str) -> bool {
 }
 
 /// Make the data and the folder entries below `dir` durable.
-fn sync_tree(dir: &Path) -> io::Result<()> {
+pub(crate) fn sync_tree(dir: &Path) -> io::Result<()> {
     for ent in fs::read_dir(dir)? {
         let ent = ent?;
         if ent.file_type()?.is_dir() {
@@ -158,7 +181,7 @@ fn ms_of(t: SystemTime) -> i64 {
     }
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     ms_of(SystemTime::now())
 }
 
@@ -170,7 +193,7 @@ pub fn read_source(dir: &Path) -> Option<String> {
     read_record(dir).map(|r| r.source).filter(|s| !s.is_empty())
 }
 
-fn read_record(dir: &Path) -> Option<Record> {
+pub(crate) fn read_record(dir: &Path) -> Option<Record> {
     serde_json::from_slice(&fs::read(dir.join(RECORD_NAME)).ok()?).ok()
 }
 
@@ -441,6 +464,7 @@ pub fn commit(plan: &ImportPlan) -> Result<PathBuf, ImportError> {
     let rec = Record {
         source: plan.source.clone(),
         imported_ms: now_ms(),
+        ..Record::default()
     };
     let json = serde_json::to_vec(&rec).map_err(|e| ImportError::Folder {
         what: RECORD_NAME.to_owned(),
@@ -529,6 +553,7 @@ fn commit_update_limited(plan: &ImportPlan, limit: usize) -> Result<PathBuf, Imp
         let rec = Record {
             source: plan.source.clone(),
             imported_ms: now_ms(),
+            ..Record::default()
         };
         let json = serde_json::to_vec(&rec).map_err(|e| ImportError::Folder {
             what: RECORD_NAME.to_owned(),

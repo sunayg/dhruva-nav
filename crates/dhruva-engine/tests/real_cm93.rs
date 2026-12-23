@@ -45,6 +45,8 @@ fn open(root: &Path) -> (TempDir, Engine) {
         no_tides: true,
         storage_limited: false,
         library_dirs: vec![],
+        free_bytes_for_tests: None,
+        download_http_for_tests: false,
     })
     .unwrap();
     assert!(e.wait_for_first_chart_scan(Duration::from_secs(600)));
