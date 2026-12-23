@@ -106,6 +106,18 @@ without them the alarm can't show on the lock screen, and the Anchor page
 says so. If Dhruva itself stops working for about 30 seconds, an
 `ANCHOR WATCH STOPPED` alarm notification tells you to open Dhruva.
 
+If full-screen alarms are off for Dhruva, the Anchor page says so and
+offers **Turn on full-screen alarm**. The alarm still sounds at full
+volume and shows a notification with a **Stop** button; it just won't
+fill the lock screen.
+
+**On a phone or tablet, keep Dhruva open and plugged in.** Android may
+close Dhruva, for example to save battery. If it does, Dhruva sounds an
+`ANCHOR WATCH STOPPED` alarm within seconds: tap **Tap to resume anchor
+watch** to reopen Dhruva, and the watch carries on. The same alarm
+sounds after the device restarts (once you unlock it) or after Dhruva is
+updated. **For an all-night watch, use a fixed, always-on device.**
+
 **Linux.** There is no background service. The Anchor page says: "On this
 computer the alarm only sounds while Dhruva stays open. Do not close it or
 let the computer sleep." Check that your computer's sound is on and loud
@@ -113,8 +125,10 @@ enough.
 
 ## After a restart
 
-An armed anchor watch survives closing Dhruva, a crash or a reboot: it
-starts watching again with the same anchor and radius. If the saved
+An armed anchor watch survives closing Dhruva, a crash or a reboot: when
+Dhruva opens again it watches the same anchor and radius. On Android it
+does not reopen by itself: it alarms and asks you to reopen it (see
+[With the screen off](#with-the-screen-off)). If the saved
 watch can't be read, a strip says:
 
 > Anchor alarm could not be restored — re-arm it

@@ -8,6 +8,10 @@
 #   scripts/alarm_device_test.sh run [MODEL] [API] # default: akita (Pixel 8a), 35
 #   scripts/alarm_device_test.sh all [MODEL] [API]
 #
+# APP_APK=path runs another app build, e.g. one broken on purpose to show
+# the test fails when the watch is not restored; results then go to
+# <model>-<api>-<apk name>/.
+#
 # Needs what scripts/tablet_perf.sh needs (flutter, cargo-ndk, the Android
 # SDK, gcloud with Test Lab). The app is a debug build (the test ends its
 # process with run-as) on the simulator (Test Lab phones have no GPS fix).
@@ -33,12 +37,14 @@ build() {
 
 run() {
   local model="${1:-akita}" version="${2:-35}"
+  local apk="${APP_APK:-$out/app-debug.apk}"
   local dir="$out/$model-$version"
+  [ -z "${APP_APK:-}" ] || dir="$dir-$(basename "$apk" .apk)"
   mkdir -p "$dir"
   local log="$dir/gcloud.log"
   gcloud firebase test android run \
     --type instrumentation \
-    --app "$out/app-debug.apk" \
+    --app "$apk" \
     --test "$out/devicetest.apk" \
     --device "model=$model,version=$version,locale=en,orientation=portrait" \
     --timeout 10m \

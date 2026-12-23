@@ -81,6 +81,19 @@ class AnchorRestartTest {
         }
     }
 
+    /** The watches the app says are on, from its guard file. */
+    private fun guardKinds(): List<String> =
+        Regex("<string>([^<]*)</string>").findAll(
+            shell("run-as $PKG cat shared_prefs/dhruva_watch_guard.xml"),
+        ).map { it.groupValues[1] }.toList()
+
+    private fun restored(): Boolean = "anchor" in guardKinds() && warningShown() == null &&
+        (serviceForeground() || anchorAlarmShown())
+
+    /** The anchor alarm's own notification (id 4101) is up. */
+    private fun anchorAlarmShown(): Boolean = shell("dumpsys notification --noredact").lines()
+        .any { it.contains("pkg=$PKG") && it.contains("id=4101") }
+
     /** A Flutter widget by its label (content description) or text. */
     private fun find(label: String, timeoutMs: Long = 30_000): UiObject2? {
         val p = Pattern.compile(".*" + Pattern.quote(label) + ".*", Pattern.DOTALL)
@@ -253,14 +266,22 @@ class AnchorRestartTest {
         assertTrue("silent after a kill: no alarm within 45 s", alarmAt != null && alarmAt <= 45)
 
         // "Tap to resume": open the app as the alarm's tap does. Restored
-        // means the app's own start of the service went through: only that
-        // clears the alarm (a service Android restarted runs no engine).
+        // means the engine still has the watch (the app writes it to the
+        // guard), the resume alarm is gone, and the watch runs: the app's
+        // own service, or the anchor alarm already sounding. A running
+        // service alone is not enough: the one Android restarted after the
+        // kill stays up even if the app forgot the watch.
         note("resume: ${shell("am start -W -f $TAP_FLAGS -n $PKG/.MainActivity").trim().replace('\n', ' ')}")
         val backIn = within(45_000) {
             dismissSystemDialogs()
-            serviceForeground() && warningShown() == null
+            restored()
         }
-        note("restored: service foreground and alarm cleared after ${backIn}s")
+        note(
+            "restored: after ${backIn}s; guard=${guardKinds()}, service foreground=${serviceForeground()}, " +
+                "anchor alarm sounding=${anchorAlarmShown()} (the simulator boat moved on while " +
+                "the app was gone, so a restored watch may be dragging)",
+        )
+        note("services:\n${shell("dumpsys activity services $PKG").lines().filter { it.contains("ServiceRecord") || it.contains("isForeground") }.joinToString("\n")}")
         if (backIn == null) {
             val dump = ByteArrayOutputStream()
             device.dumpWindowHierarchy(dump)
@@ -287,9 +308,9 @@ class AnchorRestartTest {
         note("resume: ${shell("am start -W -f $TAP_FLAGS -n $PKG/.MainActivity").trim().replace('\n', ' ')}")
         val backAgain = within(45_000) {
             dismissSystemDialogs()
-            serviceForeground() && warningShown() == null
+            restored()
         }
-        note("restored after the update: service foreground and alarm cleared after ${backAgain}s")
+        note("restored after the update: after ${backAgain}s; guard=${guardKinds()}, service foreground=${serviceForeground()}, anchor alarm sounding=${anchorAlarmShown()}")
         assertTrue("the armed watch did not restore after the update", backAgain != null)
         note("logcat at the end:\n${logcat()}")
     }
