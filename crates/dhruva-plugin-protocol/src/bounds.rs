@@ -95,6 +95,11 @@ pub const MAX_WANTS: usize = 16;
 pub const MAX_EXTENSIONS: usize = 32;
 /// Settings schema and settings JSON, in bytes (§6.6: 64 KiB).
 pub const MAX_SETTINGS_BYTES: usize = 64 * 1024;
+/// Longest storage file name the wire decodes, in bytes. The rule (spec
+/// §10.3) is 255; the decoder is looser, and the engine says no to a name
+/// over the rule. A name that cannot even decode would cost the plugin its
+/// host.
+pub const MAX_STORAGE_NAME_WIRE: usize = 1024;
 /// Plugin id, in bytes (plan: ≤ 128).
 pub const MAX_PLUGIN_ID_BYTES: usize = 128;
 /// Notice title, in chars (plan Task 11: 80).

@@ -11,7 +11,6 @@
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, VecDeque};
-use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -20,23 +19,25 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use dhruva_plugin_protocol::{
-    Call, CallId, CallOutput, ColourModeKind, Event, EventKind, FaultKind, FdIndex, FixData,
-    FollowState, FollowStatus, FrameError, FromHost, HostError, LatLon, Level, Limits,
-    MAX_FRAME_BYTES, Offers, PROTOCOL_VERSION, Permission, PluginId, Reply, ReqId, Request,
-    ReservedService, ToHost, read_frame_no_fds_measured, write_frame, write_frame_with_fds,
+    Call, CallId, CallOutput, ColourModeKind, Event, EventKind, FaultKind, FixData, FollowState,
+    FollowStatus, FrameError, FromHost, HostError, LatLon, Level, Limits, MAX_FILE_PART_BYTES,
+    MAX_FRAME_BYTES, MAX_HOST_MSG_COST, Offers, PROTOCOL_VERSION, Permission, PluginId, Reply,
+    ReqId, Request, ReservedService, StorageOp, StoredFile, ToHost, read_frame_no_fds_measured,
+    write_frame,
 };
 
 use sha2::{Digest as _, Sha256};
 
 use super::code::PackageCode;
 use super::launcher::{ExitReason, HostConn, HostLauncher};
-use super::net;
+use super::net::{self, PoolLimits};
 use super::outbox::Outbox;
 use super::perms;
 use super::services::{
     self, LogGate, NavPub, NavSource, NavView, QuotaCell, SCAN_EVERY, SCAN_MAX_DEPTH,
     SCAN_MAX_ENTRIES,
 };
+use super::storage::{self, Folder, MAX_PICKED_OPEN};
 use super::validate::{self, MAX_TEXT_CHARS};
 use super::{
     Emitter, HOST_NOT_FOUND_TEXT, HostKind, InstalledPlugin, JIT_OFF_TEXT, NoticeView, PluginCode,
@@ -56,7 +57,7 @@ pub(crate) const INBOX_HOST_CAP: usize = 512;
 /// at once, with the host told it sent a bad message. The cost kept for the
 /// message in the queues is its body plus the charged bytes. Big layers come
 /// in numbered parts of this size or less (plan Task 14).
-pub(crate) const MSG_COST_MAX: usize = 4 << 20;
+pub(crate) const MSG_COST_MAX: usize = MAX_HOST_MSG_COST;
 /// Most bytes of decoded messages waiting from hosts, both hosts together.
 /// A message's cost leaves the count only after the supervisor has finished
 /// with it (at its next `next`), not when it is taken out.
@@ -72,6 +73,19 @@ pub(crate) const MSG_COST_MAX: usize = 4 << 20;
 /// the main buffers, not every byte.
 pub(crate) const INBOX_HOST_BYTES: usize = 16 << 20;
 
+/// The file workers (see the module doc of `plugins`): two threads, one task
+/// of a plugin at a time (so a stuck disk holds one worker, for one plugin,
+/// and the other plugins' files go on), and a short queue for each plugin.
+/// Each queued write holds up to one part (1 MiB) of its plugin's data, so
+/// the queues are short: 8 for one plugin and 24 in all is at most 24 MiB.
+const FILE_POOL: PoolLimits = PoolLimits {
+    per_plugin_running: 1,
+    global_running: 2,
+    per_plugin_waiting: 8,
+    global_waiting: 24,
+    thread_name: "dhruva-plugin-files",
+};
+
 /// Most control commands waiting.
 pub(crate) const INBOX_CTL_CAP: usize = 256;
 
@@ -81,6 +95,9 @@ const MEMORY_EVERY: Duration = Duration::from_secs(5);
 /// Unknown memory readings in a row (host pid known) that restart the host.
 const MEMORY_UNKNOWN_LIMIT: u32 = 3;
 const LOAD_TIMEOUT: Duration = Duration::from_secs(180);
+/// A data folder that has not opened after this long (the disk does not
+/// answer) stops its plugin, with the reason.
+const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
 const STRIKE_WINDOW: Duration = Duration::from_secs(600);
 const STRIKES_TO_TURN_OFF: usize = 3;
 const UNCLEAR_TO_TURN_ALL_OFF: usize = 5;
@@ -148,11 +165,12 @@ pub(crate) enum Cmd {
     },
     /// The store changed (a permission was revoked).
     Sync,
-    /// A person picked a file for a pending `PickFile` (a handle, already
-    /// opened read-only), cancelled (`None`), or it could not be opened.
+    /// A person picked a file for a pending `PickFile` (already opened
+    /// read-only, with its name), cancelled (`None`), or it could not be
+    /// opened.
     Picked {
         req: u64,
-        result: Result<Option<OwnedFd>, HostError>,
+        result: Result<Option<super::files::Picked>, HostError>,
     },
     /// Stop a plugin's job: a message of its own to the host.
     CancelJob {
@@ -391,8 +409,21 @@ struct Plug {
     follow_sent: FollowState,
     /// Log lines in the current second.
     log: LogGate,
-    /// What the last scan of the data folder said.
+    /// What the last scan of the data folder said, and the one count the
+    /// storage service and the downloads share.
     quota: Arc<QuotaCell>,
+    /// The data folder, open for this run (opened on the file pool before
+    /// `Load` is sent; gone when the run ends).
+    folder: Option<Arc<Folder>>,
+    /// The folder is being opened on the file pool for this run.
+    opening: Option<Arc<OpenSlot>>,
+    /// When (supervisor time) the opening began: a disk that does not
+    /// answer in [`OPEN_TIMEOUT`] stops the plugin with a reason.
+    open_since: Option<Duration>,
+    /// The files the person picked for this run, by the number the plugin
+    /// has (at most [`MAX_PICKED_OPEN`]). Closed when the run ends: the
+    /// plugin is unloaded or stopped, or its host dies.
+    picked: BTreeMap<u64, Arc<std::fs::File>>,
     last_scan: Option<Duration>,
     /// An update came while the old version was loading: wait for its
     /// answer, throw it away, then load the new one. (One load at a time
@@ -415,6 +446,13 @@ struct Plug {
     cancel_job: Cell<Option<u64>>,
     /// When a refusal of this plugin's request data was last logged.
     refusal_logged: Option<Duration>,
+}
+
+/// Where a folder opened on the file pool leaves its result for the
+/// supervisor, which looks at it on its next pass.
+#[derive(Default)]
+struct OpenSlot {
+    result: Mutex<Option<Result<Folder, HostError>>>,
 }
 
 /// Why a plugin is kept stopped until the cause is gone.
@@ -446,6 +484,10 @@ impl Plug {
             follow_sent: FollowState::Off,
             log: LogGate::default(),
             quota: Arc::new(QuotaCell::default()),
+            folder: None,
+            opening: None,
+            open_since: None,
+            picked: BTreeMap::new(),
             last_scan: None,
             reload_pending: false,
             wasm_sha: None,
@@ -520,6 +562,13 @@ impl Plug {
         self.follow_sent = FollowState::Off;
         self.last_scan = None;
         self.reload_pending = false;
+        // What the run held on the disk goes with it. (A file task still
+        // running keeps its own reference until it ends; its answer is not
+        // sent, the epoch has moved on.)
+        self.folder = None;
+        self.opening = None;
+        self.open_since = None;
+        self.picked.clear();
         self.epoch.fetch_add(1, Ordering::SeqCst);
         if let Some(j) = self.job.take() {
             self.cancel_job.set(Some(j));
@@ -631,6 +680,8 @@ struct Sup {
     /// File pickers the app was asked to show, by the number the app got.
     picks: BTreeMap<u64, Pick>,
     next_pick: u64,
+    /// The next number a picked file gets (all plugins; never reused).
+    next_picked: u64,
     /// The free space was read last at this time.
     last_disk: Option<Duration>,
     /// The disk is nearly full: plugins stay stopped.
@@ -726,6 +777,8 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
     let net_knobs = net::Knobs::default();
     #[cfg(feature = "test-hooks")]
     let project_keys = hooks.project_keys;
+    #[cfg(feature = "test-hooks")]
+    let storage_hook = hooks.storage_hook;
     let mut status = PluginsStatus::default();
     let mut store = None;
     match &launcher {
@@ -769,6 +822,10 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
         drafts,
         ui: Mutex::new(BTreeMap::new()),
         fetches: Arc::new(net::FetchPool::default()),
+        file_pool: Arc::new(net::FetchPool::with_limits(FILE_POOL)),
+        picked_open: Mutex::new(BTreeMap::new()),
+        #[cfg(feature = "test-hooks")]
+        storage_hook,
         disk_low: AtomicBool::new(false),
         net_knobs,
         #[cfg(feature = "test-hooks")]
@@ -946,6 +1003,7 @@ impl Sup {
             scans,
             picks: BTreeMap::new(),
             next_pick: 1,
+            next_picked: 1,
             last_disk: None,
             disk_low: false,
         };
@@ -1057,6 +1115,11 @@ impl Sup {
                 {
                     due(t + SCAN_EVERY);
                 }
+                if p.opening.is_some()
+                    && let Some(t) = p.open_since
+                {
+                    due(t + OPEN_TIMEOUT);
+                }
             }
         }
         if let Some(t) = self.last_disk
@@ -1088,6 +1151,8 @@ impl Sup {
         for k in KINDS {
             self.maybe_launch(k, now);
         }
+        self.folders_ready(now);
+        self.publish_all_picked();
         self.dispatch_snapshot();
         self.scan_due(now);
         self.check_storage();
@@ -1349,35 +1414,10 @@ impl Sup {
         self.emit(PluginEvent::StateChanged { id: id.to_string() });
     }
 
-    /// Open the plugin's data folder (made if it is not there). A link in
-    /// its place is refused: the folder is the plugin's whole file system.
-    /// A plugin with a quota of 0 gets no folder at all (and none is made).
-    fn open_data_dir(&self, id: &str) -> std::io::Result<Option<OwnedFd>> {
-        let Some(files) = &self.shared.files else {
-            return Ok(None);
-        };
-        if self.plugs.get(id).is_none_or(|p| p.info.storage_bytes == 0) {
-            return Ok(None);
-        }
-        let dir = files.folder(id)?.join("data");
-        std::fs::create_dir_all(&dir)?;
-        let md = std::fs::symlink_metadata(&dir)?;
-        if !md.is_dir() {
-            return Err(std::io::Error::other("the data folder is not a folder"));
-        }
-        Ok(Some(OwnedFd::from(std::fs::File::open(&dir)?)))
-    }
-
+    /// Where the plugin's data folder is (made when it is opened).
     fn data_dir_path(&self, id: &str) -> Option<std::path::PathBuf> {
         let files = self.shared.files.as_ref()?;
         Some(files.folder(id).ok()?.join("data"))
-    }
-
-    fn send_fds(&self, kind: HostKind, msg: ToHost, fds: Vec<OwnedFd>) -> bool {
-        match &self.slots[si(kind)].conn {
-            Some(c) if !self.slots[si(kind)].closing => c.outbox.push_with_fds(msg, fds).is_ok(),
-            _ => false,
-        }
     }
 
     fn send(&self, kind: HostKind, msg: ToHost) -> bool {
@@ -1680,14 +1720,8 @@ impl Sup {
             std::thread::Builder::new()
                 .name("dhruva-plugin-write".into())
                 .spawn(move || {
-                    while let Some((m, fds)) = outbox.pop_with_fds() {
-                        let sent = if fds.is_empty() {
-                            write_frame(&mut write, &m)
-                        } else {
-                            let borrowed: Vec<_> = fds.iter().map(|f| f.as_fd()).collect();
-                            write_frame_with_fds(&write, &m, &borrowed)
-                        };
-                        match sent {
+                    while let Some(m) = outbox.pop() {
+                        match write_frame(&mut write, &m) {
                             Ok(()) => {}
                             // Refused before anything was written.
                             Err(FrameError::TooLarge(n)) => {
@@ -1755,6 +1789,14 @@ impl Sup {
             return;
         }
         let kind = p.kind();
+        // The plugin's data folder is open before the plugin runs, and so
+        // before any storage call or download of its can be admitted. It is
+        // opened on the file pool (never here: a stuck disk must not hold
+        // the supervisor); this runs again when the folder is ready.
+        if p.folder.is_none() {
+            self.open_folder(id);
+            return;
+        }
         let wasm = match self.code.wasm(id) {
             Ok(w) if w.len() < MAX_FRAME_BYTES as usize - (1 << 20) => w,
             Ok(_) => {
@@ -1785,31 +1827,7 @@ impl Sup {
             .filter(|c| wasm.len() + c.len() < MAX_FRAME_BYTES as usize - (1 << 20));
         let first_run = compiled.is_none();
         let settings_json = self.store.settings(id).unwrap_or_else(|| "{}".to_string());
-        let data_fd = match self.open_data_dir(id) {
-            Ok(fd) => fd,
-            Err(e) => {
-                eprintln!("dhruva: plugin {id}: cannot open its data folder: {e}");
-                self.set_state(
-                    id,
-                    PluginState::Stopped {
-                        reason: "The plugin's data folder could not be opened".into(),
-                    },
-                );
-                return;
-            }
-        };
         let p = &self.plugs[id];
-        // What the folder holds now: the host counts from here and refuses
-        // each write that would pass the quota. A scan that cannot finish
-        // counts the folder as full (fail safe).
-        let quota = p.info.storage_bytes;
-        let used = match (&data_fd, self.data_dir_path(id)) {
-            (Some(_), Some(dir)) => {
-                let scan = services::scan_folder(&dir, SCAN_MAX_ENTRIES, SCAN_MAX_DEPTH);
-                if scan.complete { scan.bytes } else { quota }
-            }
-            _ => 0,
-        };
         let msg = ToHost::Load {
             plugin: PluginId(id.to_string()),
             wasm,
@@ -1818,26 +1836,211 @@ impl Sup {
                 memory_bytes: p.info.memory_bytes,
                 init_ms: if first_run { 10_000 } else { 5_000 },
                 quick_ms: 2_000,
-                storage_bytes: quota,
-                storage_used_bytes: used,
+                storage_bytes: p.info.storage_bytes,
             },
             first_run,
             settings_json,
             permissions: p.perms(),
-            data_dir: data_fd.as_ref().map(|_| FdIndex(0)),
         };
-        let fds: Vec<OwnedFd> = data_fd.into_iter().collect();
-        if !self.send_fds(kind, msg, fds) {
+        if !self.send(kind, msg) {
             eprintln!("dhruva: plugin {id}: the host queue is full; load not sent");
             return;
         }
         if let Some(p) = self.plugs.get_mut(id) {
+            // A new run starts: what the last one held goes, except the
+            // folder just opened for this one.
+            let folder = p.folder.take();
             p.reset_runtime();
+            p.folder = folder;
             p.cancel_job.set(None);
             p.load_sent_at = Some(now);
             p.wasm_sha = Some(wasm_sha);
         }
+        self.publish_picked(id);
         self.set_state(id, PluginState::Starting);
+    }
+
+    /// Open the plugin's data folder for the run that is starting, on the
+    /// file pool: the `.part` files a crash left are removed, the folder is
+    /// counted into the plugin's quota, and `pass` sends `Load` when it is
+    /// ready (`folders_ready`). A plugin with a quota of 0 has no folder to
+    /// open and no disk is touched for it.
+    fn open_folder(&mut self, id: &str) {
+        let Some(p) = self.plugs.get(id) else {
+            return;
+        };
+        let limit = p.info.storage_bytes;
+        let cell = p.quota.clone();
+        if limit == 0 || self.shared.files.is_none() {
+            // Nothing to open: every storage call is refused (quota 0), or
+            // there is no place to keep files.
+            let folder = Folder::open(std::path::Path::new(""), cell, 0).map(Arc::new);
+            if let Some(p) = self.plugs.get_mut(id) {
+                p.folder = folder.ok();
+            }
+            let now = self.now();
+            self.send_load(id, now);
+            return;
+        }
+        if p.opening.is_some() {
+            // Already on its way for this run.
+            return;
+        }
+        let Some(dir) = self.data_dir_path(id) else {
+            self.set_state(
+                id,
+                PluginState::Stopped {
+                    reason: "The plugin's data folder could not be opened".into(),
+                },
+            );
+            return;
+        };
+        // The downloads of an earlier run that are still ending own their
+        // `.part` files.
+        let running = self.shared.fetches.parts_of(id);
+        let slot = Arc::new(OpenSlot::default());
+        let (epoch, want) = (p.epoch.clone(), p.epoch.load(Ordering::SeqCst));
+        let shared = self.shared.clone();
+        let (plugin, slot2) = (id.to_string(), slot.clone());
+        let submitted = self.shared.file_pool.submit(
+            id,
+            Box::new(move || {
+                if epoch.load(Ordering::SeqCst) != want {
+                    return;
+                }
+                file_hook(&shared, &plugin, "open");
+                let r = catch_unwind(AssertUnwindSafe(|| {
+                    Folder::open_sweeping(&dir, cell, limit, &running)
+                }))
+                .unwrap_or_else(|_| {
+                    Err(HostError::Failed("the folder could not be opened".into()))
+                });
+                *lock(&slot2.result) = Some(r);
+                shared.inbox.wake();
+            }),
+        );
+        match submitted {
+            Ok(()) => {
+                let now = self.now();
+                if let Some(p) = self.plugs.get_mut(id) {
+                    p.opening = Some(slot);
+                    p.open_since = Some(now);
+                }
+                self.set_state(id, PluginState::Starting);
+            }
+            Err(e) => {
+                eprintln!("dhruva: plugin {id}: cannot open its data folder: {e:?}");
+                self.set_state(
+                    id,
+                    PluginState::Stopped {
+                        reason: "The plugin's data folder could not be opened".into(),
+                    },
+                );
+            }
+        }
+    }
+
+    /// A folder opened on the file pool is ready (or could not be): the
+    /// plugin loads, or is stopped with the reason. One that is still not
+    /// open after [`OPEN_TIMEOUT`] stops its plugin too (what the pool does
+    /// later with that run is dropped: the run's epoch moves on).
+    fn folders_ready(&mut self, now: Duration) {
+        let slow: Vec<String> = self
+            .plugs
+            .iter()
+            .filter(|(_, p)| {
+                p.opening.is_some()
+                    && p.open_since
+                        .is_some_and(|t| now.saturating_sub(t) >= OPEN_TIMEOUT)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in slow {
+            eprintln!(
+                "dhruva: plugin {id}: its data folder did not open (the disk is not answering)"
+            );
+            if let Some(p) = self.plugs.get_mut(&id) {
+                // Whatever the pool does with it later is of the old run.
+                let wanted = p.state == PluginState::Starting;
+                p.reset_runtime();
+                if wanted {
+                    self.set_state(
+                        &id,
+                        PluginState::Stopped {
+                            reason:
+                                "The plugin's data folder did not open: the disk is not answering"
+                                    .into(),
+                        },
+                    );
+                }
+            }
+        }
+        let ready: Vec<(String, Result<Folder, HostError>)> = self
+            .plugs
+            .iter()
+            .filter_map(|(id, p)| {
+                let r = lock(&p.opening.as_ref()?.result).take()?;
+                Some((id.clone(), r))
+            })
+            .collect();
+        for (id, r) in ready {
+            let Some(p) = self.plugs.get_mut(&id) else {
+                continue;
+            };
+            p.opening = None;
+            p.open_since = None;
+            let kind = p.kind();
+            let waiting = p.state == PluginState::Starting
+                && p.load_sent_at.is_none()
+                && p.wanted()
+                && self.slots[si(kind)].hello
+                && !self.slots[si(kind)].closing;
+            match r {
+                Ok(f) => {
+                    p.folder = Some(Arc::new(f));
+                    if waiting {
+                        self.send_load(&id, now);
+                    }
+                }
+                Err(e) => {
+                    let dir = self.data_dir_path(&id);
+                    eprintln!(
+                        "dhruva: plugin {id}: cannot open its data folder {}: {e:?}",
+                        dir.map(|d| d.display().to_string()).unwrap_or_default()
+                    );
+                    if waiting {
+                        self.set_state(
+                            &id,
+                            PluginState::Stopped {
+                                reason: "The plugin's data folder could not be opened".into(),
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The counts for every plugin (a run that ended took its files with it).
+    fn publish_all_picked(&self) {
+        let mut g = lock(&self.shared.picked_open);
+        g.clear();
+        for (id, p) in &self.plugs {
+            if !p.picked.is_empty() {
+                g.insert(id.clone(), p.picked.len());
+            }
+        }
+    }
+
+    /// Tell the tests how many picked files the plugin has open.
+    fn publish_picked(&self, id: &str) {
+        let n = self.plugs.get(id).map_or(0, |p| p.picked.len());
+        let mut g = lock(&self.shared.picked_open);
+        if n == 0 {
+            g.remove(id);
+        } else {
+            g.insert(id.to_string(), n);
+        }
     }
 
     // ------------------------------------------------------------ host input
@@ -2892,8 +3095,27 @@ impl Sup {
             .map(|p| p.held_bytes)
             .sum();
         let Some(p) = self.plugs.get_mut(id) else {
+            // A request about a plugin we do not know: a file call is
+            // refused (the host is waiting), the rest are late messages.
+            if matches!(request, Request::Storage(_) | Request::PickedRead { .. }) {
+                self.send(
+                    kind,
+                    ToHost::Reply {
+                        req,
+                        result: Err(HostError::NotAllowed),
+                    },
+                );
+            }
             return;
         };
+        // The plugin let go of a picked file: no answer, whatever the state
+        // and the rate (a closed file must never stay open because a plugin
+        // was busy).
+        if let Request::PickedClose { pick } = &request {
+            p.picked.remove(pick);
+            self.publish_picked(id);
+            return;
+        }
         match p.state {
             // `init` waits for the answers to what it asks, so during load
             // everything is answered at once. What needs the offers (layers
@@ -2954,8 +3176,19 @@ impl Sup {
                 );
             }
             PluginState::Running => self.answer(kind, id, req, request, now),
-            // Stopped, off, or waiting for a host: a late message.
-            _ => {}
+            // Stopped, off, or waiting for a host: a late message. A file
+            // call is refused, not left waiting.
+            _ => {
+                if matches!(request, Request::Storage(_) | Request::PickedRead { .. }) {
+                    self.send(
+                        kind,
+                        ToHost::Reply {
+                            req,
+                            result: Err(HostError::NotAllowed),
+                        },
+                    );
+                }
+            }
         }
     }
 
@@ -3007,6 +3240,19 @@ impl Sup {
             && matches!(request, Request::Fetch(_) | Request::PickFile { .. })
         {
             return self.serve_io(kind, id, req, request, now);
+        }
+        // The plugin's own files and the files a person picked for it: the
+        // file pool does the work and answers into the host's outbox.
+        if let Some(req) = req
+            && matches!(request, Request::Storage(_) | Request::PickedRead { .. })
+        {
+            let queued = self
+                .rate_ok(id, now)
+                .and_then(|()| self.queue_files(kind, id, req, request));
+            return match queued {
+                Ok(()) => Served::Queued,
+                Err(e) => Served::Now(Err(e)),
+            };
         }
         // The stage 5 services: the permission is checked as for any request,
         // then the answer is "not built yet". No strike either way.
@@ -3411,6 +3657,13 @@ impl Sup {
         extensions: Vec<String>,
     ) -> Result<(), HostError> {
         let p = self.plugs.get(id).ok_or(HostError::NotAllowed)?;
+        // Refused before the picker is shown: a person should not choose a
+        // file the plugin cannot take.
+        if p.picked.len() >= MAX_PICKED_OPEN {
+            return Err(HostError::Unavailable(format!(
+                "too many picked files are open (at most {MAX_PICKED_OPEN}): drop one first"
+            )));
+        }
         let (epoch, want) = (p.epoch.clone(), p.epoch.load(Ordering::SeqCst));
         // One picker at a time for a plugin; one left from an earlier run
         // does not count.
@@ -3441,7 +3694,9 @@ impl Sup {
     }
 
     /// The person chose (or cancelled), or the app could not open the file.
-    fn on_picked(&mut self, n: u64, result: Result<Option<OwnedFd>, HostError>) {
+    /// The engine keeps the file open and tells the plugin its number, name
+    /// and size.
+    fn on_picked(&mut self, n: u64, result: Result<Option<super::files::Picked>, HostError>) {
         // An answer for a picker nobody asked for is ignored.
         let Some(k) = self.picks.remove(&n) else {
             return;
@@ -3460,21 +3715,111 @@ impl Sup {
             Err(e) => Err(e),
             Ok(()) => result,
         };
-        let Some(conn) = self.slots[si(k.kind)].conn.as_ref() else {
-            return;
+        let reply = match result {
+            Ok(Some(picked)) => {
+                let file = std::fs::File::from(picked.file);
+                let p = self.plugs.get_mut(&k.plugin).expect("looked up above");
+                if p.picked.len() >= MAX_PICKED_OPEN {
+                    Err(HostError::Unavailable(format!(
+                        "too many picked files are open (at most {MAX_PICKED_OPEN})"
+                    )))
+                } else {
+                    let size_bytes = file.metadata().map_or(0, |m| m.len());
+                    let pick = self.next_picked;
+                    self.next_picked += 1;
+                    p.picked.insert(pick, Arc::new(file));
+                    Ok(Reply::Picked {
+                        pick,
+                        name: picked.name,
+                        size_bytes,
+                    })
+                }
+            }
+            Ok(None) => Ok(Reply::Cancelled),
+            Err(e) => Err(e),
         };
-        let (reply, fds) = match result {
-            Ok(Some(fd)) => (Ok(Reply::File(FdIndex(0))), vec![fd]),
-            Ok(None) => (Ok(Reply::Cancelled), vec![]),
-            Err(e) => (Err(e), vec![]),
-        };
-        let _ = conn.outbox.push_with_fds(
+        self.publish_picked(&k.plugin);
+        let _ = self.send(
+            k.kind,
             ToHost::Reply {
                 req: k.req,
                 result: reply,
             },
-            fds,
         );
+    }
+
+    /// A plugin's own file call, or a read of a picked file: handed to the
+    /// file pool, which answers into the host's outbox. Refused here when it
+    /// cannot be served at all.
+    fn queue_files(
+        &mut self,
+        kind: HostKind,
+        id: &str,
+        req: ReqId,
+        request: Request,
+    ) -> Result<(), HostError> {
+        let p = self.plugs.get(id).ok_or(HostError::NotAllowed)?;
+        let outbox = self.slots[si(kind)]
+            .conn
+            .as_ref()
+            .map(|c| c.outbox.clone())
+            .ok_or_else(|| HostError::Unavailable("not available".into()))?;
+        let (what, work): (&'static str, FileWork) = match request {
+            Request::PickedRead { pick, offset, len } => {
+                let file = p
+                    .picked
+                    .get(&pick)
+                    .cloned()
+                    .ok_or_else(|| HostError::InvalidInput("no such picked file".into()))?;
+                (
+                    "picked-read",
+                    Box::new(move || read_picked(&file, offset, len)),
+                )
+            }
+            Request::Storage(op) => {
+                // No storage at all with a quota of 0.
+                if p.info.storage_bytes == 0 {
+                    return Err(HostError::NotAllowed);
+                }
+                let folder = p.folder.clone().ok_or_else(|| {
+                    HostError::Unavailable("the plugin's storage is not open".into())
+                })?;
+                for name in storage_names(&op) {
+                    storage::check_name(name).map_err(|m| HostError::InvalidInput(m.into()))?;
+                }
+                let what = storage_op_name(&op);
+                let shared = self.shared.clone();
+                (what, Box::new(move || run_storage(&folder, op, &shared)))
+            }
+            _ => return Err(HostError::Failed("not handled here".into())),
+        };
+        let (epoch, want) = (p.epoch.clone(), p.epoch.load(Ordering::SeqCst));
+        let shared = self.shared.clone();
+        let plugin = id.to_string();
+        self.shared.file_pool.submit(
+            id,
+            Box::new(move || {
+                // An earlier run's call that had not started never does.
+                if epoch.load(Ordering::SeqCst) != want {
+                    return;
+                }
+                file_hook(&shared, &plugin, what);
+                let result = catch_unwind(AssertUnwindSafe(work))
+                    .unwrap_or_else(|_| Err(HostError::Failed("the file call failed".into())));
+                // A plugin that was stopped, reloaded or removed meanwhile is
+                // not answered: the answer would reach what runs under its
+                // name now (or nothing).
+                if epoch.load(Ordering::SeqCst) != want {
+                    return;
+                }
+                if outbox.push(ToHost::Reply { req, result }).is_err() {
+                    let _ = outbox.push(ToHost::Reply {
+                        req,
+                        result: Err(HostError::Busy),
+                    });
+                }
+            }),
+        )
     }
 
     fn panel_offered(&self, id: &str, panel: &str) -> Result<(), HostError> {
@@ -3627,6 +3972,115 @@ fn add_nav_job(lines: &mut Vec<(String, VecDeque<NavJob>)>, job: NavJob) {
         Some((_, q)) => q.push_back(job),
         None => lines.push((job.plugin.clone(), VecDeque::from([job]))),
     }
+}
+
+/// What a file task computes; it runs on a file worker.
+type FileWork = Box<dyn FnOnce() -> Result<Reply, HostError> + Send>;
+
+/// The test hook of the file workers (nothing in a build without it).
+fn file_hook(shared: &Shared, plugin: &str, what: &str) {
+    #[cfg(feature = "test-hooks")]
+    if let Some(h) = &shared.storage_hook {
+        h(plugin, what);
+    }
+    #[cfg(not(feature = "test-hooks"))]
+    let _ = (shared, plugin, what);
+}
+
+fn storage_op_name(op: &StorageOp) -> &'static str {
+    match op {
+        StorageOp::Read { .. } => "read",
+        StorageOp::Write { .. } => "write",
+        StorageOp::SetSize { .. } => "set-size",
+        StorageOp::Size { .. } => "size",
+        StorageOp::List => "list",
+        StorageOp::Remove { .. } => "remove",
+        StorageOp::Rename { .. } => "rename",
+    }
+}
+
+/// The names a storage call carries.
+fn storage_names(op: &StorageOp) -> Vec<&str> {
+    match op {
+        StorageOp::Read { name, .. }
+        | StorageOp::Write { name, .. }
+        | StorageOp::SetSize { name, .. }
+        | StorageOp::Size { name }
+        | StorageOp::Remove { name } => vec![name],
+        StorageOp::Rename { from, to } => vec![from, to],
+        StorageOp::List => vec![],
+    }
+}
+
+/// "No room": a write that would pass the quota and a full disk look the
+/// same to a plugin (it can do nothing about which).
+fn no_room() -> HostError {
+    HostError::Unavailable("no room".into())
+}
+
+/// One storage call on the plugin's folder. Writes and growth are refused
+/// while the disk is nearly full (the supervisor looks at the free space
+/// once a second; this is the check in between).
+fn run_storage(f: &Folder, op: StorageOp, shared: &Shared) -> Result<Reply, HostError> {
+    let low = || shared.disk_low.load(Ordering::SeqCst);
+    let room = |r: Result<(), HostError>| {
+        r.map_err(|e| match e {
+            HostError::TooLarge => no_room(),
+            HostError::Unavailable(t) if t.starts_with("no room") => no_room(),
+            e => e,
+        })
+    };
+    match op {
+        StorageOp::Read { name, offset, len } => f
+            .read(&name, offset, len.min(MAX_FILE_PART_BYTES as u32))
+            .map(Reply::Bytes),
+        StorageOp::Write { name, offset, data } => {
+            if low() {
+                return Err(no_room());
+            }
+            room(f.write(&name, offset, &data)).map(|()| Reply::Done)
+        }
+        StorageOp::SetSize { name, size_bytes } => {
+            // A cut gives room back: it is allowed on a full disk.
+            if low() && f.size(&name).is_none_or(|now| size_bytes > now) {
+                return Err(no_room());
+            }
+            room(f.set_size(&name, size_bytes)).map(|()| Reply::Done)
+        }
+        StorageOp::Size { name } => Ok(Reply::Size(f.size(&name))),
+        StorageOp::List => Ok(Reply::Stored(
+            f.list()
+                .into_iter()
+                .map(|(name, size_bytes)| StoredFile { name, size_bytes })
+                .collect(),
+        )),
+        StorageOp::Remove { name } => f.remove(&name).map(|()| Reply::Done),
+        StorageOp::Rename { from, to } => room(f.rename(&from, &to)).map(|()| Reply::Done),
+    }
+}
+
+/// Up to one part of a picked file from `offset` (fewer at the end).
+fn read_picked(file: &std::fs::File, offset: u64, len: u32) -> Result<Reply, HostError> {
+    use std::os::unix::fs::FileExt;
+    let size = file
+        .metadata()
+        .map_err(|e| HostError::Failed(format!("cannot read the file: {e}")))?
+        .len();
+    let want = u64::from(len)
+        .min(MAX_FILE_PART_BYTES as u64)
+        .min(size.saturating_sub(offset));
+    let mut buf = vec![0u8; usize::try_from(want).unwrap_or(0)];
+    let mut got = 0;
+    while got < buf.len() {
+        match file.read_at(&mut buf[got..], offset + got as u64) {
+            Ok(0) => break,
+            Ok(n) => got += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(HostError::Failed(format!("cannot read the file: {e}"))),
+        }
+    }
+    buf.truncate(got);
+    Ok(Reply::Bytes(buf))
 }
 
 /// Measures data folders, one at a time.

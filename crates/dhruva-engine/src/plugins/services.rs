@@ -675,8 +675,11 @@ struct Hold {
     stored: Option<u64>,
     /// Bytes held back for writes and downloads in flight.
     reserved: u64,
-    /// A `storage::Folder` keeps `stored` right (it is not measured again).
-    folder_open: bool,
+    /// How many `storage::Folder`s are open on this count. One keeps `stored`
+    /// right (it is not measured again). An old run's can still be alive
+    /// (held by a stuck job) when the next run opens its own: counted, so
+    /// the old one closing never switches off the new one's.
+    folders: u32,
     /// Bumped by every change of `stored` or `reserved`: a measuring that
     /// ran while it moved is old.
     version: u64,
@@ -752,7 +755,7 @@ impl QuotaCell {
         for try_no in 0..3 {
             let seen = {
                 let h = self.hold();
-                if !attach && (h.folder_open || (h.reserved > 0 && h.stored.is_some())) {
+                if !attach && (h.folders > 0 || (h.reserved > 0 && h.stored.is_some())) {
                     return Ok(());
                 }
                 h.version
@@ -760,7 +763,7 @@ impl QuotaCell {
             let n = measure();
             self.fire_mid_scan();
             let mut h = self.hold();
-            if !attach && (h.folder_open || h.reserved > 0) {
+            if !attach && (h.folders > 0 || h.reserved > 0) {
                 // Theirs is the count.
                 return Ok(());
             }
@@ -775,7 +778,9 @@ impl QuotaCell {
                     n.max(h.stored.unwrap_or(0))
                 };
                 h.stored = Some(n);
-                h.folder_open |= attach;
+                if attach {
+                    h.folders += 1;
+                }
                 h.version += 1;
                 return Ok(());
             }
@@ -791,10 +796,11 @@ impl QuotaCell {
         let _ = self.count_with(true, || Some(measure().unwrap_or(u64::MAX / 2)));
     }
 
-    /// The `Folder` is gone: the count is measured again when needed.
+    /// A `Folder` is gone: once none is left open the count is measured
+    /// again when needed.
     pub fn folder_closed(&self) {
         let mut h = self.hold();
-        h.folder_open = false;
+        h.folders = h.folders.saturating_sub(1);
     }
 
     /// Makes sure the files are counted before a download is admitted. With

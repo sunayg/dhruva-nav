@@ -6,14 +6,10 @@
 use crate::caps;
 use crate::store::{Answer, PickedFile, PluginState};
 use dhruva_plugin_protocol::{self as p, FromHost};
-use std::os::fd::{AsRawFd, OwnedFd};
-use std::os::unix::fs::FileExt;
 use std::time::Duration;
 use wasmtime::StoreContextMut;
 use wasmtime::component::{HasSelf, Linker, Resource};
-use wasmtime_wasi::filesystem::WasiFilesystemView;
 use wasmtime_wasi::p2::DynPollable;
-use wasmtime_wasi::p2::bindings::sync::filesystem::types as fst;
 use wasmtime_wasi_io::bindings::wasi::io::poll::HostPollable;
 
 pub mod bindings {
@@ -42,7 +38,7 @@ pub mod unstable_bindings {
 }
 
 use bindings::dhruva::plugin::{
-    drafts, files, jobs, layers, log, nav, net, notices, route_drafts, routes, settings,
+    drafts, files, jobs, layers, log, nav, net, notices, route_drafts, routes, settings, storage,
     timed_layers, types as w, ui,
 };
 
@@ -52,8 +48,8 @@ pub const API_VERSION: &str = "0.1.0";
 /// How often a worker waiting for the engine looks at its deadline.
 const WAIT_POLL: Duration = Duration::from_millis(50);
 
-/// The linker for every plugin: WASI 0.2 without network, env, args or
-/// stdin, and the Dhruva interfaces.
+/// The linker for every plugin: WASI 0.2 without network, env, args, stdin
+/// or any folder, and the Dhruva interfaces.
 ///
 /// `unstable` (only with the `testkit` feature) also links the reserved
 /// `fields` and `chart-query` interfaces, answered by the test kit's fakes.
@@ -63,8 +59,10 @@ pub fn build_linker(
 ) -> wasmtime::Result<Linker<PluginState>> {
     let mut linker = Linker::new(engine);
     // WASI 0.2, with what a plugin may not do switched off in its context
-    // (`WasiCtx`: no sockets or name lookup, no env, args or stdin; see
-    // `runtime.rs`). A connect attempt gets "permission denied".
+    // (`WasiCtx`: no sockets or name lookup, no env, args or stdin, and no
+    // preopened folder, so `std::fs` finds nothing; see `runtime.rs`). A
+    // connect attempt gets "permission denied". The plugin's files go through
+    // the `storage` interface.
     wasmtime_wasi::p2::add_to_linker_sync(&mut linker)?;
     // WASI's own `poll` and `block` wait inside host code, where neither the
     // epoch deadline nor an unload can reach them. Ours wait in slices and
@@ -91,34 +89,6 @@ pub fn build_linker(
             Ok(())
         },
     )?;
-    // A pipe or a socket in the data folder would block a read inside the
-    // host, where no epoch tick reaches. Opens look at the type first, and
-    // again on what was opened, and refuse all but files and folders.
-    let mut fs = linker.instance("wasi:filesystem/types@0.2.12")?;
-    fs.func_wrap(
-        "[method]descriptor.open-at",
-        |mut cx: StoreContextMut<'_, PluginState>,
-         (fd, path_flags, path, oflags, flags): (
-            Resource<fst::Descriptor>,
-            fst::PathFlags,
-            String,
-            fst::OpenFlags,
-            fst::DescriptorFlags,
-        )|
-         -> wasmtime::Result<(Result<Resource<fst::Descriptor>, fst::ErrorCode>,)> {
-            Ok((open_regular(
-                cx.data_mut(),
-                fd,
-                path_flags,
-                path,
-                oflags,
-                flags,
-            )?,))
-        },
-    )?;
-    // Every call that can add bytes or entries to the data folder is counted
-    // against the plugin's quota, and refused before it lands.
-    crate::quota::install(&mut fs)?;
     linker.allow_shadowing(false);
     bindings::Plugin::add_to_linker::<PluginState, HasSelf<PluginState>>(&mut linker, |s| s)?;
     #[cfg(feature = "testkit")]
@@ -134,67 +104,6 @@ pub fn build_linker(
     #[cfg(not(feature = "testkit"))]
     let _ = unstable;
     Ok(linker)
-}
-
-/// What a plugin may open: files and folders. (A link only when it is not
-/// followed; the open then refuses it by itself.)
-fn may_open(t: fst::DescriptorType) -> bool {
-    use fst::DescriptorType as T;
-    matches!(t, T::RegularFile | T::Directory | T::SymbolicLink)
-}
-
-fn is_file_or_folder(t: fst::DescriptorType) -> bool {
-    use fst::DescriptorType as T;
-    matches!(t, T::RegularFile | T::Directory)
-}
-
-/// `open-at`, refusing anything that is not a file or a folder with the
-/// normal "access" error (not a trap). The type is looked at before the
-/// open (this stops the open of a pipe from blocking) and again on the
-/// opened descriptor (a pipe swapped in between is closed again; the open
-/// itself would still block, which the watchdog ends).
-fn open_regular(
-    state: &mut PluginState,
-    fd: Resource<fst::Descriptor>,
-    path_flags: fst::PathFlags,
-    path: String,
-    oflags: fst::OpenFlags,
-    flags: fst::DescriptorFlags,
-) -> wasmtime::Result<Result<Resource<fst::Descriptor>, fst::ErrorCode>> {
-    let creates = oflags.contains(fst::OpenFlags::CREATE);
-    let truncates = oflags.contains(fst::OpenFlags::TRUNCATE);
-    let mut view = WasiFilesystemView::filesystem(state);
-    let dir = || Resource::<fst::Descriptor>::new_borrow(fd.rep());
-    // A missing file or any other error here is the real open's to report
-    // (or to fix, by creating the file).
-    let existing = fst::HostDescriptor::stat_at(&mut view, dir(), path_flags, path.clone()).ok();
-    if existing.as_ref().is_some_and(|st| !may_open(st.type_)) {
-        return Ok(Err(fst::ErrorCode::Access));
-    }
-    // A new name costs room, and is refused before anything is made.
-    if !crate::quota::open_check(state, creates, &existing) {
-        return Ok(Err(fst::ErrorCode::InsufficientSpace));
-    }
-    let mut view = WasiFilesystemView::filesystem(state);
-    let opened =
-        match fst::HostDescriptor::open_at(&mut view, dir(), path_flags, path, oflags, flags) {
-            Ok(d) => d,
-            Err(e) => return Ok(Err(fst::Host::convert_error_code(&mut view, e)?)),
-        };
-    let ty = fst::HostDescriptor::get_type(
-        &mut view,
-        Resource::<fst::Descriptor>::new_borrow(opened.rep()),
-    );
-    if ty.is_ok_and(is_file_or_folder) {
-        // The open made the file or emptied it: count it.
-        crate::quota::open_done(state, creates, truncates, &existing);
-        crate::quota::opened(state, &Resource::new_borrow(opened.rep()))?;
-        Ok(Ok(opened))
-    } else {
-        let mut view = WasiFilesystemView::filesystem(state);
-        fst::HostDescriptor::drop(&mut view, opened)?;
-        Ok(Err(fst::ErrorCode::Access))
-    }
 }
 
 /// How often a waiting plugin looks at its pollables, and at its deadline.
@@ -258,10 +167,7 @@ impl PluginState {
     /// Send a request to the engine and wait for its reply. The outer error
     /// is a trap (deadline, cancel grace, unload or shutdown); the inner is a
     /// refusal the plugin can see.
-    fn ask(
-        &mut self,
-        mut req: p::Request,
-    ) -> wasmtime::Result<Result<(p::Reply, Option<OwnedFd>), p::HostError>> {
+    fn ask(&mut self, mut req: p::Request) -> wasmtime::Result<Result<p::Reply, p::HostError>> {
         if let Err(e) = caps::check_request(&mut req) {
             return Ok(Err(e));
         }
@@ -290,7 +196,7 @@ impl PluginState {
             let was_frozen = last.elapsed() >= crate::store::FROZEN_GAP + WAIT_POLL;
             last = std::time::Instant::now();
             match rx.recv_timeout(WAIT_POLL) {
-                Ok(Answer { result, file }) => return Ok(result.map(|r| (r, file))),
+                Ok(Answer { result }) => return Ok(result),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                     // After a freeze the ticker credits the lost time first.
                     if !was_frozen && let Err(e) = self.check_alive() {
@@ -307,22 +213,18 @@ impl PluginState {
         }
     }
 
-    /// `ask`, then `f` on the reply (and file handle); `f` gives `None` for
-    /// a reply of the wrong kind.
-    fn ask_with<T>(
-        &mut self,
-        req: p::Request,
-        f: impl FnOnce(p::Reply, Option<OwnedFd>) -> Option<T>,
-    ) -> Hosted<T> {
+    /// `ask`, then `f` on the reply; `f` gives `None` for a reply of the
+    /// wrong kind.
+    fn ask_with<T>(&mut self, req: p::Request, f: impl FnOnce(p::Reply) -> Option<T>) -> Hosted<T> {
         Ok(match self.ask(req)? {
             Err(e) => Err(e.into()),
-            Ok((reply, file)) => f(reply, file).ok_or_else(mismatch),
+            Ok(reply) => f(reply).ok_or_else(mismatch),
         })
     }
 
     /// For requests whose answer is "done".
     fn ask_done(&mut self, req: p::Request) -> Hosted<()> {
-        self.ask_with(req, |r, _| matches!(r, p::Reply::Done).then_some(()))
+        self.ask_with(req, |r| matches!(r, p::Reply::Done).then_some(()))
     }
 }
 
@@ -349,14 +251,14 @@ impl settings::Host for PluginState {
 
 impl nav::Host for PluginState {
     fn latest_fix(&mut self) -> Hosted<Option<w::FixData>> {
-        self.ask_with(p::Request::ReadFix, |r, _| match r {
+        self.ask_with(p::Request::ReadFix, |r| match r {
             p::Reply::Fix(f) => Some(f.map(Into::into)),
             _ => None,
         })
     }
 
     fn magnetic_variation(&mut self, at: w::LatLon) -> Hosted<f64> {
-        self.ask_with(p::Request::ReadVariation(at.into()), |r, _| match r {
+        self.ask_with(p::Request::ReadVariation(at.into()), |r| match r {
             p::Reply::Variation { deg_east } => Some(deg_east),
             _ => None,
         })
@@ -365,14 +267,14 @@ impl nav::Host for PluginState {
 
 impl routes::Host for PluginState {
     fn list_routes(&mut self) -> Hosted<Vec<w::RouteSummary>> {
-        self.ask_with(p::Request::ReadRoutes, |r, _| match r {
+        self.ask_with(p::Request::ReadRoutes, |r| match r {
             p::Reply::Routes(v) => Some(v.into_iter().map(Into::into).collect()),
             _ => None,
         })
     }
 
     fn read_route(&mut self, id: String) -> Hosted<Option<w::RouteData>> {
-        self.ask_with(p::Request::ReadRoute(id), |r, _| match r {
+        self.ask_with(p::Request::ReadRoute(id), |r| match r {
             p::Reply::Route(v) => Some(v.map(Into::into)),
             _ => None,
         })
@@ -386,21 +288,21 @@ impl routes::Host for PluginState {
             east_deg: area.east_deg,
             max,
         };
-        self.ask_with(req, |r, _| match r {
+        self.ask_with(req, |r| match r {
             p::Reply::Marks(v) => Some(v.into_iter().map(Into::into).collect()),
             _ => None,
         })
     }
 
     fn read_mark(&mut self, id: String) -> Hosted<Option<w::MarkData>> {
-        self.ask_with(p::Request::ReadMark(id), |r, _| match r {
+        self.ask_with(p::Request::ReadMark(id), |r| match r {
             p::Reply::Mark(v) => Some(v.map(Into::into)),
             _ => None,
         })
     }
 
     fn list_tracks(&mut self, page: u32, page_size: u16) -> Hosted<w::TrackPage> {
-        self.ask_with(p::Request::ReadTracks { page, page_size }, |r, _| match r {
+        self.ask_with(p::Request::ReadTracks { page, page_size }, |r| match r {
             p::Reply::Tracks { items, total } => Some(w::TrackPage {
                 items: items.into_iter().map(Into::into).collect(),
                 total,
@@ -422,14 +324,14 @@ impl routes::Host for PluginState {
             to_utc_ms,
             max_points,
         };
-        self.ask_with(req, |r, _| match r {
+        self.ask_with(req, |r| match r {
             p::Reply::Track(t) => Some(t.into()),
             _ => None,
         })
     }
 
     fn read_active(&mut self, max_points: u32) -> Hosted<w::ActiveState> {
-        self.ask_with(p::Request::ReadActive { max_points }, |r, _| match r {
+        self.ask_with(p::Request::ReadActive { max_points }, |r| match r {
             p::Reply::Active {
                 route,
                 points,
@@ -535,7 +437,7 @@ impl notices::Host for PluginState {
 
 impl drafts::Host for PluginState {
     fn propose(&mut self, proposal: w::DraftProposal) -> Hosted<String> {
-        self.ask_with(p::Request::Propose(proposal.into()), |r, _| match r {
+        self.ask_with(p::Request::Propose(proposal.into()), |r| match r {
             p::Reply::Proposed { draft } => Some(draft),
             _ => None,
         })
@@ -555,7 +457,7 @@ impl route_drafts::Host for PluginState {
         });
         self.ask_with(
             p::Request::Propose(p::DraftProposal { data, note }),
-            |r, _| match r {
+            |r| match r {
                 p::Reply::Proposed { draft } => Some(draft),
                 _ => None,
             },
@@ -565,7 +467,7 @@ impl route_drafts::Host for PluginState {
 
 impl net::Host for PluginState {
     fn fetch(&mut self, req: w::FetchRequest) -> Hosted<w::FetchResponse> {
-        self.ask_with(p::Request::Fetch(req.into()), |r, _| match r {
+        self.ask_with(p::Request::Fetch(req.into()), |r| match r {
             p::Reply::Fetched {
                 status,
                 headers,
@@ -602,40 +504,26 @@ impl files::Host for PluginState {
         title: String,
         extensions: Vec<String>,
     ) -> Hosted<Option<Resource<PickedFile>>> {
-        let (reply, file) = match self.ask(p::Request::PickFile { title, extensions })? {
+        let reply = match self.ask(p::Request::PickFile { title, extensions })? {
             Ok(a) => a,
             Err(e) => return Ok(Err(e.into())),
         };
         match reply {
             p::Reply::Cancelled => Ok(Ok(None)),
-            p::Reply::File(_) => {
-                let Some(fd) = file else {
-                    return Ok(Err(w::HostError::Failed(
-                        "the engine sent no file handle".into(),
-                    )));
-                };
-                let picked = picked_from_fd(fd);
-                let res = self.table.push(picked)?;
+            p::Reply::Picked {
+                pick,
+                name,
+                size_bytes,
+            } => {
+                let res = self.table.push(PickedFile {
+                    pick,
+                    name,
+                    size_bytes,
+                })?;
                 Ok(Ok(Some(res)))
             }
             _ => Ok(Err(mismatch())),
         }
-    }
-}
-
-/// The file the user picked: its name (from the handle's path, if the system
-/// shows it) and size.
-fn picked_from_fd(fd: OwnedFd) -> PickedFile {
-    let name = std::fs::read_link(format!("/proc/self/fd/{}", fd.as_raw_fd()))
-        .ok()
-        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-        .unwrap_or_else(|| "file".to_string());
-    let file = std::fs::File::from(fd);
-    let size_bytes = file.metadata().map(|m| m.len()).unwrap_or(0);
-    PickedFile {
-        name,
-        file,
-        size_bytes,
     }
 }
 
@@ -649,33 +537,82 @@ impl files::HostPickedFile for PluginState {
     }
 
     fn read(&mut self, this: Resource<PickedFile>, offset: u64, len: u64) -> Hosted<Vec<u8>> {
-        let f = self.table.get(&this)?;
-        // A read returns what is there, so a long ask is cut to the cap and
-        // the plugin reads on from where it stopped.
-        let want = len
-            .min(caps::MAX_FILE_READ_BYTES)
-            .min(f.size_bytes.saturating_sub(offset));
-        let mut buf = vec![0u8; usize::try_from(want).unwrap_or(0)];
-        let mut got = 0;
-        while got < buf.len() {
-            match f.file.read_at(&mut buf[got..], offset + got as u64) {
-                Ok(0) => break,
-                Ok(n) => got += n,
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(e) => {
-                    return Ok(Err(w::HostError::Failed(format!(
-                        "cannot read the file: {e}"
-                    ))));
-                }
-            }
-        }
-        buf.truncate(got);
-        Ok(Ok(buf))
+        let pick = self.table.get(&this)?.pick;
+        // A read returns what is there, at most one part, so a long ask is
+        // cut and the plugin reads on from where it stopped.
+        let len = u32::try_from(len.min(p::MAX_FILE_PART_BYTES as u64)).unwrap_or(u32::MAX);
+        self.ask_with(p::Request::PickedRead { pick, offset, len }, |r| match r {
+            p::Reply::Bytes(b) if b.len() <= p::MAX_FILE_PART_BYTES => Some(b),
+            _ => None,
+        })
     }
 
     fn drop(&mut self, this: Resource<PickedFile>) -> wasmtime::Result<()> {
-        self.table.delete(this)?;
+        let f = self.table.delete(this)?;
+        // The engine holds the open file: tell it to let go. No answer is
+        // asked for (request number 0 is never one the host waits on), and
+        // the send ends if the call must end. A drop that is not heard
+        // changes nothing the plugin sees: the engine lets go of every
+        // picked file when the plugin stops.
+        let _ = self.host.out.send_while(
+            FromHost::Request {
+                plugin: self.shared.id.clone(),
+                req: p::ReqId(0),
+                request: p::Request::PickedClose { pick: f.pick },
+            },
+            || self.check_alive(),
+        );
         Ok(())
+    }
+}
+
+impl storage::Host for PluginState {
+    fn read(&mut self, name: String, offset: u64, len: u32) -> Hosted<Vec<u8>> {
+        let op = p::StorageOp::Read { name, offset, len };
+        self.ask_with(p::Request::Storage(op), |r| match r {
+            p::Reply::Bytes(b) if b.len() <= p::MAX_FILE_PART_BYTES => Some(b),
+            _ => None,
+        })
+    }
+
+    fn write(&mut self, name: String, offset: u64, data: Vec<u8>) -> Hosted<()> {
+        let op = p::StorageOp::Write { name, offset, data };
+        self.ask_done(p::Request::Storage(op))
+    }
+
+    fn set_size(&mut self, name: String, size_bytes: u64) -> Hosted<()> {
+        let op = p::StorageOp::SetSize { name, size_bytes };
+        self.ask_done(p::Request::Storage(op))
+    }
+
+    fn size(&mut self, name: String) -> Hosted<Option<u64>> {
+        let op = p::StorageOp::Size { name };
+        self.ask_with(p::Request::Storage(op), |r| match r {
+            p::Reply::Size(n) => Some(n),
+            _ => None,
+        })
+    }
+
+    fn list(&mut self) -> Hosted<Vec<storage::StoredFile>> {
+        self.ask_with(p::Request::Storage(p::StorageOp::List), |r| match r {
+            p::Reply::Stored(v) => Some(
+                v.into_iter()
+                    .map(|f| storage::StoredFile {
+                        name: f.name,
+                        size_bytes: f.size_bytes,
+                    })
+                    .collect(),
+            ),
+            _ => None,
+        })
+    }
+
+    fn remove(&mut self, name: String) -> Hosted<()> {
+        self.ask_done(p::Request::Storage(p::StorageOp::Remove { name }))
+    }
+
+    fn rename(&mut self, from: String, to: String) -> Hosted<()> {
+        self.ask_done(p::Request::Storage(p::StorageOp::Rename { from, to }))
     }
 }
 

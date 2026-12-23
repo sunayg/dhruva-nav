@@ -3,10 +3,9 @@
 //! The queue between the supervisor and a host's writer thread.
 
 use std::collections::VecDeque;
-use std::os::fd::OwnedFd;
 use std::sync::{Condvar, Mutex};
 
-use dhruva_plugin_protocol::{Call, Event, FdIndex, Reply, ToHost};
+use dhruva_plugin_protocol::{Call, Event, Reply, ToHost};
 
 use super::lock;
 
@@ -18,24 +17,6 @@ pub const OUTBOX_BYTES: usize = 128 * 1024 * 1024;
 /// The queue is full and nothing in it can be dropped (or it is closed).
 #[derive(Debug, PartialEq, Eq)]
 pub struct Busy;
-
-/// Every file handle a message refers to (by [`FdIndex`]) is among the
-/// `fds` that go with it. The protocol does not check this: a message that
-/// names handle 3 of 1 would make the host fail or, worse, take a handle
-/// that belongs to another message. The engine checks it on its send path;
-/// no message from a host can carry a handle (host frames are read with
-/// none allowed).
-pub fn fd_indices_ok(m: &ToHost, fds: usize) -> bool {
-    let ok = |i: &FdIndex| usize::from(i.0) < fds;
-    match m {
-        ToHost::Load { data_dir, .. } => data_dir.as_ref().is_none_or(ok),
-        ToHost::Reply {
-            result: Ok(Reply::File(i)),
-            ..
-        } => ok(i),
-        _ => true,
-    }
-}
 
 /// Which messages replace an older one for the same plugin.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,6 +52,11 @@ fn reply_size(r: &Reply) -> usize {
     const POINT: usize = 16;
     match r {
         Reply::Fetched { body, headers, .. } => body.len() + headers.len() * 64,
+        // Up to a whole part of a file: this is what the pool's answers
+        // weigh while they wait for the writer.
+        Reply::Bytes(b) => b.len(),
+        Reply::Stored(v) => v.iter().map(|f| 48 + f.name.len()).sum(),
+        Reply::Picked { name, .. } => name.len(),
         Reply::Routes(v) => v.iter().map(|x| 64 + x.id.len() + x.name.len()).sum(),
         Reply::Route(Some(r)) => r.name.len() + r.points.len() * POINT,
         Reply::Marks(v) => v.iter().map(|x| 64 + x.id.len() + x.name.len()).sum(),
@@ -100,7 +86,7 @@ fn size(m: &ToHost) -> usize {
 
 #[derive(Default)]
 struct State {
-    q: VecDeque<(ToHost, usize, Vec<OwnedFd>)>,
+    q: VecDeque<(ToHost, usize)>,
     bytes: usize,
     closed: bool,
 }
@@ -129,16 +115,6 @@ impl Outbox {
     /// queue is full the oldest such call is dropped to make room, and if
     /// there is none the message is refused.
     pub fn push(&self, msg: ToHost) -> Result<(), Busy> {
-        self.push_with_fds(msg, Vec::new())
-    }
-
-    /// Like [`push`](Self::push), with file handles that go out in the same
-    /// frame. Refused (and the handles closed) if the message names a
-    /// handle that is not in `fds`.
-    pub fn push_with_fds(&self, msg: ToHost, fds: Vec<OwnedFd>) -> Result<(), Busy> {
-        if !fd_indices_ok(&msg, fds.len()) {
-            return Err(Busy);
-        }
         let sz = size(&msg);
         let mut s = lock(&self.s);
         if s.closed {
@@ -146,14 +122,14 @@ impl Outbox {
         }
         let k = key(&msg);
         if let Some(k) = &k
-            && let Some(slot) = s.q.iter().position(|(m, _, _)| key(m).as_ref() == Some(k))
+            && let Some(slot) = s.q.iter().position(|(m, _)| key(m).as_ref() == Some(k))
         {
             // The new one goes to the back, in the order it was made.
             if let Some(old) = s.q.remove(slot) {
                 s.bytes -= old.1;
             }
             s.bytes += sz;
-            s.q.push_back((msg, sz, fds));
+            s.q.push_back((msg, sz));
             self.cv.notify_one();
             return Ok(());
         }
@@ -161,35 +137,29 @@ impl Outbox {
             s.q.len() >= OUTBOX_MESSAGES || (!s.q.is_empty() && s.bytes + sz > OUTBOX_BYTES)
         };
         while full(&s) {
-            let Some(i) = s.q.iter().position(|(m, _, _)| key(m).is_some()) else {
+            let Some(i) = s.q.iter().position(|(m, _)| key(m).is_some()) else {
                 return Err(Busy);
             };
-            if let Some((_, old, _)) = s.q.remove(i) {
+            if let Some((_, old)) = s.q.remove(i) {
                 s.bytes -= old;
             }
         }
         s.bytes += sz;
-        s.q.push_back((msg, sz, fds));
+        s.q.push_back((msg, sz));
         self.cv.notify_one();
         Ok(())
     }
 
     /// Wait for the next message. `None` once closed.
-    #[cfg(test)]
     pub fn pop(&self) -> Option<ToHost> {
-        self.pop_with_fds().map(|(m, _)| m)
-    }
-
-    /// Wait for the next message and the handles that go with it.
-    pub fn pop_with_fds(&self) -> Option<(ToHost, Vec<OwnedFd>)> {
         let mut s = lock(&self.s);
         loop {
             if s.closed {
                 return None;
             }
-            if let Some((m, sz, fds)) = s.q.pop_front() {
+            if let Some((m, sz)) = s.q.pop_front() {
                 s.bytes -= sz;
-                return Some((m, fds));
+                return Some(m);
             }
             s = self.cv.wait(s).unwrap_or_else(|e| e.into_inner());
         }
@@ -248,40 +218,14 @@ mod tests {
     }
 
     #[test]
-    fn an_fd_index_past_the_attached_handles_is_refused() {
-        use dhruva_plugin_protocol::{FdIndex, HostError, Reply, ReqId};
-        let load = |i: Option<u8>| ToHost::Load {
-            plugin: PluginId("org.a".into()),
-            wasm: vec![],
-            compiled: None,
-            limits: Limits {
-                memory_bytes: 1,
-                init_ms: 1,
-                quick_ms: 1,
-                storage_bytes: 0,
-                storage_used_bytes: 0,
-            },
-            first_run: false,
-            settings_json: "{}".into(),
-            permissions: vec![],
-            data_dir: i.map(FdIndex),
-        };
-        assert!(fd_indices_ok(&load(None), 0));
-        assert!(fd_indices_ok(&load(Some(0)), 1));
-        assert!(!fd_indices_ok(&load(Some(0)), 0));
-        assert!(!fd_indices_ok(&load(Some(1)), 1));
-        assert!(!fd_indices_ok(&load(Some(255)), 4));
-        let file = |i: u8| ToHost::Reply {
+    fn a_part_of_a_file_weighs_what_it_holds() {
+        use dhruva_plugin_protocol::{MAX_FILE_PART_BYTES, ReqId};
+        let reply = |r| ToHost::Reply {
             req: ReqId(1),
-            result: Ok(Reply::File(FdIndex(i))),
+            result: Ok(r),
         };
-        assert!(fd_indices_ok(&file(0), 1));
-        assert!(!fd_indices_ok(&file(1), 1));
-        let err = ToHost::Reply {
-            req: ReqId(1),
-            result: Err(HostError::Busy),
-        };
-        assert!(fd_indices_ok(&err, 0));
+        assert!(size(&reply(Reply::Bytes(vec![0; MAX_FILE_PART_BYTES]))) > MAX_FILE_PART_BYTES);
+        assert!(size(&reply(Reply::Done)) < 100);
     }
 
     #[test]
@@ -365,12 +309,10 @@ mod tests {
                 init_ms: 1,
                 quick_ms: 1,
                 storage_bytes: 0,
-                storage_used_bytes: 0,
             },
             first_run: false,
             settings_json: String::new(),
             permissions: vec![],
-            data_dir: None,
         };
         o.push(load(100 << 20)).unwrap();
         assert_eq!(o.push(load(100 << 20)), Err(Busy));

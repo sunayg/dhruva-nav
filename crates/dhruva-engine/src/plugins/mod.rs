@@ -25,6 +25,13 @@
 //!   ([`services::NavPub`]: the active route and the variation setting,
 //!   written where `core` changes them). It never takes `core`. The
 //!   supervisor only hands it a job (a bounded queue; full means "busy").
+//! - **files** (`dhruva-plugin-files`): two workers that do every plugin's
+//!   file work: opening a data folder, a storage read or write, a read of a
+//!   picked file. At most one task of a plugin runs at a time and each plugin
+//!   has a short bounded queue, so a stuck disk holds one worker for one
+//!   plugin, never the pool and never the supervisor. The answer goes
+//!   straight into the host's outbox. The host holds no file handle at all
+//!   (spec §10.3).
 //! - **scan** (`dhruva-plugin-scan`): measures plugin data folders every 5 s
 //!   (bounded by entries and depth; a limit hit counts as over quota).
 //! - per host connection: a **reader** (`dhruva-plugin-read`; reads frames,
@@ -268,7 +275,17 @@ pub struct PluginHooks {
     /// feature.
     #[cfg(feature = "test-hooks")]
     pub project_keys: Option<package::ProjectKeys>,
+    /// Called on the file pool's worker thread before each file task
+    /// (plugin id, task name: `open`, `read`, `write`, `set-size`, `size`,
+    /// `list`, `remove`, `rename`, `picked-read`). A test blocks in it to make
+    /// the disk slow. Compiled only with the `test-hooks` feature.
+    #[cfg(feature = "test-hooks")]
+    pub storage_hook: Option<StorageHook>,
 }
+
+/// See [`PluginHooks::storage_hook`].
+#[cfg(feature = "test-hooks")]
+pub type StorageHook = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
 /// Tells the engine's subscribers about a plugin event.
 pub type Emitter = Arc<dyn Fn(PluginEvent) + Send + Sync>;
@@ -384,6 +401,15 @@ pub(crate) struct Shared {
     pub ui: Mutex<BTreeMap<String, VecDeque<UiCall>>>,
     /// The network broker's workers.
     pub fetches: Arc<net::FetchPool>,
+    /// The file workers: every plugin's storage and picked-file work, and
+    /// the opening of data folders (never on the supervisor's thread).
+    pub file_pool: Arc<net::FetchPool>,
+    /// How many picked files each plugin has open (the supervisor keeps
+    /// them; this is its count, for the tests).
+    pub picked_open: Mutex<BTreeMap<String, usize>>,
+    /// Test hook: see [`PluginHooks::storage_hook`].
+    #[cfg(feature = "test-hooks")]
+    pub storage_hook: Option<StorageHook>,
     /// The disk is nearly full (set by the supervisor, read by downloads).
     pub disk_low: AtomicBool,
     /// What tests changed about the broker (all defaults in a build
@@ -432,6 +458,7 @@ impl PluginManager {
     pub fn shutdown(&self) {
         self.shared.closed.store(true, Ordering::SeqCst);
         self.shared.fetches.close();
+        self.shared.file_pool.close();
         self.shared.inbox.close();
         if let Some(l) = &self.launcher {
             l.kill(HostKind::Gpl);
@@ -513,7 +540,7 @@ impl PluginManager {
     pub(crate) fn file_picked(
         &self,
         req: u64,
-        result: Result<Option<std::os::fd::OwnedFd>, dhruva_plugin_protocol::HostError>,
+        result: Result<Option<files::Picked>, dhruva_plugin_protocol::HostError>,
     ) -> bool {
         self.shared
             .inbox
@@ -527,6 +554,24 @@ impl PluginManager {
             plugin: id.to_string(),
             job,
         })
+    }
+
+    /// Picked files the plugin has open in the engine. Test hook.
+    #[doc(hidden)]
+    pub fn picked_open(&self, id: &str) -> usize {
+        lock(&self.shared.picked_open).get(id).copied().unwrap_or(0)
+    }
+
+    /// Nothing runs or waits on the file workers. Test hook.
+    #[doc(hidden)]
+    pub fn file_pool_idle(&self) -> bool {
+        self.shared.file_pool.idle()
+    }
+
+    /// File tasks of a plugin that run and wait. Test hook.
+    #[doc(hidden)]
+    pub fn file_counts(&self, id: &str) -> (usize, usize) {
+        self.shared.file_pool.counts(id)
     }
 
     /// Requests of a plugin the broker runs and holds back. Test hook.

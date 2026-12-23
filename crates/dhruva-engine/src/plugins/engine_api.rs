@@ -248,7 +248,11 @@ impl Engine {
         self.plugin_picked(req, files::check_picked(fd).map(Some));
     }
 
-    fn plugin_picked(&self, req: u64, result: std::result::Result<Option<OwnedFd>, HostError>) {
+    fn plugin_picked(
+        &self,
+        req: u64,
+        result: std::result::Result<Option<files::Picked>, HostError>,
+    ) {
         if let Some(m) = self.plugin_manager()
             && !m.file_picked(req, result)
         {
@@ -287,6 +291,24 @@ impl Engine {
     #[doc(hidden)]
     pub fn plugin_fetch_counts(&self, id: &str) -> (usize, usize) {
         self.plugin_manager().map_or((0, 0), |m| m.fetch_counts(id))
+    }
+
+    /// Picked files a plugin has open in the engine. Test hook.
+    #[doc(hidden)]
+    pub fn plugin_picked_open(&self, id: &str) -> usize {
+        self.plugin_manager().map_or(0, |m| m.picked_open(id))
+    }
+
+    /// Nothing runs or waits on the file workers. Test hook.
+    #[doc(hidden)]
+    pub fn plugin_file_pool_idle(&self) -> bool {
+        self.plugin_manager().is_none_or(|m| m.file_pool_idle())
+    }
+
+    /// File tasks of a plugin that run and wait. Test hook.
+    #[doc(hidden)]
+    pub fn plugin_file_counts(&self, id: &str) -> (usize, usize) {
+        self.plugin_manager().map_or((0, 0), |m| m.file_counts(id))
     }
 
     /// Start a job of a plugin: the engine has no way of its own before

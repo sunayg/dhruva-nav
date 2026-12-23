@@ -36,6 +36,23 @@
 //! let _ = PluginHooks { net: None, ..Default::default() };
 //! ```
 //!
+//! No file-worker hook field, and no type for it (the positive twin names the
+//! plugin hooks the same way and leaves the field out):
+//!
+//! ```compile_fail
+//! use dhruva_engine::plugins::PluginHooks;
+//! let _ = PluginHooks { storage_hook: None, ..Default::default() };
+//! ```
+//!
+//! ```compile_fail
+//! use dhruva_engine::plugins::StorageHook;
+//! ```
+//!
+//! ```
+//! use dhruva_engine::plugins::PluginHooks;
+//! let _ = PluginHooks { ..Default::default() };
+//! ```
+//!
 //! The network module is there (positive control), and its test type is not:
 //!
 //! ```

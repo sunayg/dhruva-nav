@@ -983,12 +983,41 @@ struct PoolState {
     names: BTreeSet<(String, String)>,
 }
 
+/// How many tasks a [`FetchPool`] runs and holds.
+#[derive(Debug, Clone, Copy)]
+pub struct PoolLimits {
+    /// Tasks of one plugin that run at once.
+    pub per_plugin_running: usize,
+    /// Tasks that run at once, all plugins together (the worker threads).
+    pub global_running: usize,
+    /// Tasks of one plugin that wait; more are told "busy".
+    pub per_plugin_waiting: usize,
+    /// Tasks that wait, all plugins together.
+    pub global_waiting: usize,
+    /// Name of the worker threads.
+    pub thread_name: &'static str,
+}
+
+impl Default for PoolLimits {
+    fn default() -> Self {
+        PoolLimits {
+            per_plugin_running: PER_PLUGIN_RUNNING,
+            global_running: GLOBAL_RUNNING,
+            per_plugin_waiting: PER_PLUGIN_WAITING,
+            global_waiting: GLOBAL_WAITING,
+            thread_name: "dhruva-plugin-net",
+        }
+    }
+}
+
 /// The broker's workers: at most [`PER_PLUGIN_RUNNING`] requests of a plugin
 /// and [`GLOBAL_RUNNING`] in all run at once; the others wait their turn,
-/// plugins in turn. Nothing here ever blocks the caller.
+/// plugins in turn. Nothing here ever blocks the caller. The engine's file
+/// pool is another one of these with its own [`PoolLimits`].
 pub struct FetchPool {
     st: Mutex<PoolState>,
     cv: Condvar,
+    lim: PoolLimits,
 }
 
 /// A name being downloaded to; free again when dropped.
@@ -1005,14 +1034,19 @@ impl Drop for NameClaim {
 
 impl Default for FetchPool {
     fn default() -> Self {
-        FetchPool {
-            st: Mutex::new(PoolState::default()),
-            cv: Condvar::new(),
-        }
+        FetchPool::with_limits(PoolLimits::default())
     }
 }
 
 impl FetchPool {
+    pub fn with_limits(lim: PoolLimits) -> FetchPool {
+        FetchPool {
+            st: Mutex::new(PoolState::default()),
+            cv: Condvar::new(),
+            lim,
+        }
+    }
+
     /// Queue a task for `plugin`. `Busy` if too many of its tasks wait (or
     /// too many wait in all) or the pool is closed. Never waits.
     pub fn submit(self: &Arc<Self>, plugin: &str, task: Task) -> Result<(), HostError> {
@@ -1021,7 +1055,7 @@ impl FetchPool {
             return Err(HostError::Unavailable("plugins are stopping".into()));
         }
         let mine = st.waiting.get(plugin).map_or(0, VecDeque::len);
-        if mine >= PER_PLUGIN_WAITING || st.waiting_total >= GLOBAL_WAITING {
+        if mine >= self.lim.per_plugin_waiting || st.waiting_total >= self.lim.global_waiting {
             return Err(HostError::Busy);
         }
         st.waiting
@@ -1038,9 +1072,7 @@ impl FetchPool {
                 }
                 st.running_total = st.running_total.saturating_sub(1);
             }
-            return Err(HostError::Unavailable(
-                "cannot start a network worker".into(),
-            ));
+            return Err(HostError::Unavailable("cannot start a worker".into()));
         }
         Ok(())
     }
@@ -1049,7 +1081,7 @@ impl FetchPool {
     /// turn (the plugin that ran least recently first).
     fn dispatch(self: &Arc<Self>, st: &mut PoolState) {
         loop {
-            if st.running_total >= GLOBAL_RUNNING {
+            if st.running_total >= self.lim.global_running {
                 break;
             }
             // The plugin with the fewest running that has one waiting.
@@ -1057,7 +1089,8 @@ impl FetchPool {
                 .waiting
                 .iter()
                 .filter(|(p, q)| {
-                    !q.is_empty() && st.running.get(*p).copied().unwrap_or(0) < PER_PLUGIN_RUNNING
+                    !q.is_empty()
+                        && st.running.get(*p).copied().unwrap_or(0) < self.lim.per_plugin_running
                 })
                 .min_by_key(|(p, _)| st.running.get(*p).copied().unwrap_or(0))
                 .map(|(p, _)| p.clone());
@@ -1076,10 +1109,10 @@ impl FetchPool {
         if st.ready.is_empty() {
             return;
         }
-        if st.ready.len() > st.idle && st.threads < GLOBAL_RUNNING {
+        if st.ready.len() > st.idle && st.threads < self.lim.global_running {
             let pool = self.clone();
             let spawned = std::thread::Builder::new()
-                .name("dhruva-plugin-net".into())
+                .name(self.lim.thread_name.into())
                 .spawn(move || pool.worker());
             if spawned.is_ok() {
                 st.threads += 1;
@@ -1113,6 +1146,12 @@ impl FetchPool {
             st = self.cv.wait(st).unwrap_or_else(|e| e.into_inner());
             st.idle -= 1;
         }
+    }
+
+    /// Nothing runs and nothing waits.
+    pub fn idle(&self) -> bool {
+        let st = lock(&self.st);
+        st.running_total == 0 && st.waiting_total == 0
     }
 
     /// (running, waiting) requests of a plugin.

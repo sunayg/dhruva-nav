@@ -1141,24 +1141,36 @@ fn route_events_go_only_to_plugins_that_may_read_routes() {
 
 // ---------------------------------------------------------------- storage
 
-#[test]
-fn the_data_folder_is_handed_over_as_a_handle() {
-    let r = Rig::new(vec![plug(A, &[])]);
-    let h = r.host();
-    let Some(ToHost::Load { data_dir, .. }) = h.wait_for(WAIT, is_load) else {
-        panic!()
-    };
-    assert_eq!(data_dir, Some(FdIndex(0)));
-    let folder = r.data().join("plugins").join(A).join("data");
-    assert!(folder.is_dir(), "{folder:?}");
-    let fds = std::mem::take(&mut *h.ctl().fds.lock().unwrap());
-    assert_eq!(fds.len(), 1, "the handle arrived with the Load frame");
-    let f = std::fs::File::from(fds.into_iter().next().unwrap());
-    assert!(f.metadata().unwrap().is_dir());
+fn write_op(name: &str, data: &[u8]) -> Request {
+    Request::Storage(StorageOp::Write {
+        name: name.into(),
+        offset: 0,
+        data: data.to_vec(),
+    })
+}
+
+fn read_op(name: &str, len: u32) -> Request {
+    Request::Storage(StorageOp::Read {
+        name: name.into(),
+        offset: 0,
+        len,
+    })
 }
 
 #[test]
-fn the_load_carries_the_quota_and_what_the_folder_holds() {
+fn the_data_folder_is_open_before_load_and_no_handle_is_sent() {
+    let r = Rig::new(vec![plug(A, &[])]);
+    let h = r.host();
+    let Some(ToHost::Load { limits, .. }) = h.wait_for(WAIT, is_load) else {
+        panic!()
+    };
+    assert_eq!(limits.storage_bytes, 64 << 20);
+    let folder = r.data().join("plugins").join(A).join("data");
+    assert!(folder.is_dir(), "{folder:?}: made before the plugin runs");
+}
+
+#[test]
+fn the_load_carries_the_quota_and_the_folders_bytes_are_counted() {
     let mut p = plug(A, &[]);
     p.storage_bytes = 8 * 1024 * 1024;
     let r = Rig::prepared(vec![p], |data| {
@@ -1171,26 +1183,150 @@ fn the_load_carries_the_quota_and_what_the_folder_holds() {
         panic!()
     };
     assert_eq!(limits.storage_bytes, 8 * 1024 * 1024);
-    // Bytes and 4 KiB per file: the rule the host counts by.
-    assert_eq!(limits.storage_used_bytes, 3000 + 4096);
+    // What the folder holds counts (bytes and 4 KiB per file): a write that
+    // takes the count past the quota is refused, one under it is not.
+    let h = {
+        h.send(&FromHost::Loaded {
+            plugin: PluginId(A.into()),
+            offers: offers_with(vec![], None),
+            compiled: None,
+        });
+        r.wait_state(A, |s| *s == PluginState::Running);
+        h
+    };
+    let room = 8 * 1024 * 1024 - (3000 + 4096) - 4096;
+    assert_eq!(
+        r.ask(&h, A, write_op("ok.bin", &vec![0; 1000])),
+        Ok(Reply::Done)
+    );
+    assert_eq!(
+        r.ask(&h, A, write_op("too.bin", &vec![0; room])),
+        Err(HostError::Unavailable("no room".into())),
+        "over the quota is 'no room'"
+    );
 }
 
 #[test]
-fn a_plugin_with_a_quota_of_zero_gets_no_folder() {
+fn a_plugin_with_a_quota_of_zero_gets_no_folder_and_no_storage() {
     let mut p = plug(A, &[]);
     p.storage_bytes = 0;
     let r = Rig::new(vec![p]);
-    let h = r.host();
-    let Some(ToHost::Load {
-        data_dir, limits, ..
-    }) = h.wait_for(WAIT, is_load)
-    else {
-        panic!()
-    };
-    assert_eq!(data_dir, None, "no folder handle");
-    assert_eq!(limits.storage_bytes, 0);
+    let h = r.up(&[A]);
     let folder = r.data().join("plugins").join(A).join("data");
     assert!(!folder.exists(), "no folder is made: {folder:?}");
+    assert_eq!(
+        r.ask(&h, A, write_op("a.bin", b"x")),
+        Err(HostError::NotAllowed)
+    );
+    assert_eq!(
+        r.ask(&h, A, Request::Storage(StorageOp::List)),
+        Err(HostError::NotAllowed)
+    );
+    assert!(!folder.exists(), "still none: {folder:?}");
+}
+
+#[test]
+fn storage_goes_through_the_engine_by_name() {
+    let r = Rig::new(vec![plug(A, &[])]);
+    let h = r.up(&[A]);
+    assert_eq!(r.ask(&h, A, write_op("a.bin", b"hello")), Ok(Reply::Done));
+    let folder = r.data().join("plugins").join(A).join("data");
+    assert_eq!(std::fs::read(folder.join("a.bin")).unwrap(), b"hello");
+    assert_eq!(
+        r.ask(&h, A, read_op("a.bin", 100)),
+        Ok(Reply::Bytes(b"hello".to_vec()))
+    );
+    assert_eq!(
+        r.ask(
+            &h,
+            A,
+            Request::Storage(StorageOp::Size {
+                name: "a.bin".into()
+            })
+        ),
+        Ok(Reply::Size(Some(5)))
+    );
+    let Ok(Reply::Stored(list)) = r.ask(&h, A, Request::Storage(StorageOp::List)) else {
+        panic!()
+    };
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].name, "a.bin");
+    assert_eq!(
+        r.ask(
+            &h,
+            A,
+            Request::Storage(StorageOp::Rename {
+                from: "a.bin".into(),
+                to: "b.bin".into()
+            })
+        ),
+        Ok(Reply::Done)
+    );
+    assert_eq!(
+        r.ask(
+            &h,
+            A,
+            Request::Storage(StorageOp::Remove {
+                name: "b.bin".into()
+            })
+        ),
+        Ok(Reply::Done)
+    );
+    assert!(!folder.join("b.bin").exists());
+}
+
+#[test]
+fn names_that_could_leave_the_folder_are_refused_and_nothing_is_made() {
+    let r = Rig::new(vec![plug(A, &[])]);
+    let h = r.up(&[A]);
+    let folder = r.data().join("plugins").join(A).join("data");
+    let outside = r.data().join("plugins").join(A).join("escaped.bin");
+    for bad in [
+        "../escaped.bin",
+        "/etc/x",
+        "a/../../escaped.bin",
+        "",
+        ".",
+        "..",
+        "a\0b",
+    ] {
+        let name = bad.replace("\\0", "\0");
+        let got = r.ask(&h, A, write_op(&name, b"x"));
+        assert!(
+            matches!(got, Err(HostError::InvalidInput(_))),
+            "{bad:?} gave {got:?}"
+        );
+    }
+    assert!(!outside.exists());
+    // A link in the folder is never followed.
+    std::os::unix::fs::symlink("/etc/hostname", folder.join("link.bin")).unwrap();
+    let got = r.ask(&h, A, read_op("link.bin", 10));
+    assert!(got.is_err(), "{got:?}");
+}
+
+#[test]
+fn a_nearly_full_disk_stops_the_plugin_and_storage_writes_nothing_more() {
+    let r = Rig::new(vec![plug(A, &[])]);
+    let free = Arc::new(std::sync::atomic::AtomicU64::new(10_000 * MIB));
+    {
+        let f = free.clone();
+        r.engine.plugin_set_free_space(Arc::new(move || {
+            f.load(std::sync::atomic::Ordering::SeqCst)
+        }));
+    }
+    let h = r.up(&[A]);
+    assert_eq!(r.ask(&h, A, write_op("a.bin", b"x")), Ok(Reply::Done));
+    // The disk runs low: the supervisor halts every plugin; a storage call
+    // that still arrives is refused and writes nothing.
+    free.store(100 * MIB, std::sync::atomic::Ordering::SeqCst);
+    wait_until("stopped for the disk", || {
+        r.advance_alive(&h, 1);
+        matches!(r.state(A), Some(PluginState::Stopped { .. }))
+    });
+    let got = r.ask(&h, A, write_op("late.bin", b"x"));
+    assert!(got.is_err(), "{got:?}");
+    let folder = r.data().join("plugins").join(A).join("data");
+    assert!(!folder.join("late.bin").exists());
 }
 
 #[test]
@@ -1224,8 +1360,8 @@ fn a_plugin_over_its_storage_is_stopped() {
     p.storage_bytes = 1000;
     let r = Rig::new(vec![p]);
     let h = r.up(&[A]);
-    // The plugin writes straight into its folder through the handle it was
-    // given: nothing the engine does is in the way.
+    // The folder is on the disk: something writes into it behind the engine's
+    // back, and the scan still finds it.
     let folder = r.data().join("plugins").join(A).join("data");
     std::fs::write(folder.join("big.bin"), vec![7u8; 4096]).unwrap();
     wait_until("stopped for its storage", || {

@@ -967,6 +967,7 @@ dependencies = [
  "dhruva-plugin-protocol",
  "libc",
  "postcard",
+ "rustix",
  "serde_json",
  "tempfile",
  "wasmtime",

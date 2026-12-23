@@ -7,7 +7,6 @@ mod common;
 use common::*;
 use dhruva_plugin_host::HostExit;
 use dhruva_plugin_protocol::*;
-use std::os::fd::AsFd;
 use std::time::{Duration, Instant};
 
 const S: fn(u64) -> Duration = Duration::from_secs;
@@ -86,10 +85,8 @@ fn range_rings_loads_and_offers() {
 #[test]
 fn compiled_bytes_reload_without_compiling() {
     let mut h = Harness::start();
-    let (first, took_first) = h.load_spec(
-        LoadSpec::new("org.test.rings", plugin_wasm("range-rings")),
-        None,
-    );
+    let (first, took_first) =
+        h.load_spec(LoadSpec::new("org.test.rings", plugin_wasm("range-rings")));
     let compiled = first.expect("first load").1.expect("compiled bytes");
     // No wasm is sent: only the compiled bytes can make it load, so a host
     // that compiled would fail here (and the transfer of the source is not
@@ -101,7 +98,7 @@ fn compiled_bytes_reload_without_compiling() {
         h.unload("org.test.rings");
         let mut spec = LoadSpec::new("org.test.rings", Vec::new());
         spec.compiled = Some(compiled.clone());
-        let (r, took) = h.load_spec(spec, None);
+        let (r, took) = h.load_spec(spec);
         let (_, again) = r.expect("reload");
         assert!(
             again.is_none(),
@@ -121,7 +118,7 @@ fn bad_compiled_bytes_fall_back_to_compiling() {
     let mut h = Harness::start();
     let mut spec = LoadSpec::new("org.test.rings", plugin_wasm("range-rings"));
     spec.compiled = Some(vec![1, 2, 3, 4, 5]);
-    let (r, _) = h.load_spec(spec, None);
+    let (r, _) = h.load_spec(spec);
     let (_, compiled) = r.expect("loads anyway");
     assert!(
         compiled.is_some(),
@@ -133,19 +130,9 @@ fn bad_compiled_bytes_fall_back_to_compiling() {
 fn garbage_wasm_is_load_failed_and_host_lives() {
     let mut h = Harness::start();
     let spec = LoadSpec::new("org.test.junk", b"not a component".to_vec());
-    let (r, _) = h.load_spec(spec, None);
+    let (r, _) = h.load_spec(spec);
     assert!(r.is_err());
     h.ping_pong(1, S(2)).expect("host still answers");
-}
-
-#[test]
-fn data_dir_handle_is_accepted() {
-    let dir = tempfile::tempdir().unwrap();
-    let f = std::fs::File::open(dir.path()).unwrap();
-    let mut h = Harness::start();
-    let spec = LoadSpec::new("org.test.rings", plugin_wasm("range-rings"));
-    let (r, _) = h.load_spec(spec, Some(f.as_fd()));
-    r.expect("loads with a data folder");
 }
 
 // ---------------------------------------------------------------- calls and data
@@ -264,7 +251,7 @@ fn notice_flood_all_arrive_and_are_answered() {
     let mut h = Harness::start();
     let mut spec = LoadSpec::new("org.test.flood", plugin_wasm("notice-flood"));
     spec.permissions = vec![Permission::Notices];
-    let (r, _) = h.load_spec(spec, None);
+    let (r, _) = h.load_spec(spec);
     r.expect("loads");
     let n = h
         .requests()
@@ -282,10 +269,7 @@ fn notice_flood_all_arrive_and_are_answered() {
 /// bytes and time only the deadline and unload paths.
 fn precompiled(name: &str) -> Vec<u8> {
     let mut h = Harness::start();
-    let (r, _) = h.load_spec(
-        LoadSpec::new("org.test.precompile", plugin_wasm(name)),
-        None,
-    );
+    let (r, _) = h.load_spec(LoadSpec::new("org.test.precompile", plugin_wasm(name)));
     r.expect("loads")
         .1
         .expect("the host returns the compiled bytes")
@@ -306,7 +290,7 @@ fn reply_wait_is_bounded_by_the_deadline() {
     spec.limits.init_ms = 1500;
     spec.compiled = Some(precompiled("range-rings"));
     let start = Instant::now();
-    let (r, _) = h.load_spec(spec, None);
+    let (r, _) = h.load_spec(spec);
     assert!(r.is_err(), "init cannot finish without answers");
     // The deadline is 1.5 s; the bound is that plus a wide margin. The margin is for a loaded machine; the point is
     // that the wait ends by the deadline and does not hang on the engine.
@@ -693,7 +677,7 @@ fn time_the_process_was_frozen_does_not_count() {
     );
     let mut spec = LoadSpec::new("org.test.spin", plugin_wasm("spin-quick"));
     spec.limits.quick_ms = 1000;
-    h.load_spec(spec, None).0.expect("loads");
+    h.load_spec(spec).0.expect("loads");
     let start = Instant::now();
     h.call(1, "org.test.spin", event_paused());
     std::thread::sleep(Duration::from_millis(300));
@@ -711,10 +695,7 @@ fn time_the_process_was_frozen_does_not_count() {
 fn memory_cap_traps_the_plugin_only() {
     let mut h = Harness::start();
     // memory-hog uses its init, so the failure is a failed load.
-    let (r, _) = h.load_spec(
-        LoadSpec::new("org.test.hog", plugin_wasm("memory-hog")),
-        None,
-    );
+    let (r, _) = h.load_spec(LoadSpec::new("org.test.hog", plugin_wasm("memory-hog")));
     let text = r.expect_err("memory-hog cannot load under 128 MiB");
     assert!(!text.is_empty());
     let faults: Vec<_> = h
@@ -755,7 +736,7 @@ fn per_plugin_memory_cap_holds_on_android_config() {
     // The manifest asked for 1 GiB; memory-hog tries 2 GiB.
     let mut spec = LoadSpec::new("org.test.hog", plugin_wasm("memory-hog"));
     spec.limits.memory_bytes = 1 << 30;
-    let (r, _) = h.load_spec(spec, None);
+    let (r, _) = h.load_spec(spec);
     let text = r.expect_err("memory-hog cannot load under 512 MiB");
     assert!(text.contains("limit 512 MiB"), "{text}");
     let faults: Vec<_> = h
@@ -771,7 +752,7 @@ fn per_plugin_memory_cap_holds_on_android_config() {
     // A smaller ask is still honoured: the lesser of the two holds.
     let mut spec = LoadSpec::new("org.test.hog2", plugin_wasm("memory-hog"));
     spec.limits.memory_bytes = 64 << 20;
-    let (r, _) = h.load_spec(spec, None);
+    let (r, _) = h.load_spec(spec);
     let text = r.expect_err("memory-hog cannot load under 64 MiB");
     assert!(text.contains("limit 64 MiB"), "{text}");
     h.ping_pong(1, S(2)).expect("host still answers");
@@ -792,10 +773,7 @@ fn stack_overflow_is_a_fault() {
 #[test]
 fn trap_in_init_is_load_failed() {
     let mut h = Harness::start();
-    let (r, _) = h.load_spec(
-        LoadSpec::new("org.test.trap", plugin_wasm("trap-init")),
-        None,
-    );
+    let (r, _) = h.load_spec(LoadSpec::new("org.test.trap", plugin_wasm("trap-init")));
     let text = r.expect_err("init traps");
     assert!(!text.is_empty());
     h.ping_pong(1, S(2)).expect("host still answers");
@@ -948,7 +926,7 @@ fn unload_while_sleeping_frees_the_slot() {
     let mut again = LoadSpec::new("org.test.sleep", plugin_wasm("range-rings"));
     again.compiled = Some(compiled);
     let start = Instant::now();
-    let (r, _) = h.load_spec(again, None);
+    let (r, _) = h.load_spec(again);
     r.expect("loads again");
     // The sleeper sleeps 60 s and its call deadline is 2 s; the load must not
     // wait for either. The margin is for a loaded machine.
@@ -1009,90 +987,38 @@ fn text_of(r: Result<CallOutput, String>) -> String {
     }
 }
 
+/// The host holds no folder for a plugin: the WASI file system is linked
+/// (the guest's `std` imports it) but has no root, so every path fails with
+/// an error, never a trap, and never reaches the host's own files.
 #[test]
-fn file_open_is_refused_without_a_data_folder() {
+fn std_fs_finds_no_folder() {
     let mut h = Harness::start();
     h.load("org.test.fs", "fs-open").expect("loads");
-    for (n, path) in [(1, "/x"), (2, "/etc/passwd"), (3, "/proc/self/environ")] {
-        h.call(n, "org.test.fs", open_path(path));
-        let t = text_of(h.wait_done(n, S(10)).expect("done"));
-        assert!(t.starts_with("error"), "{path}: {t}");
-    }
-}
-
-#[test]
-fn data_folder_is_the_whole_file_system() {
-    // `outer` holds the data folder and, beside it, a file that must stay out
-    // of reach, with known content.
-    let outer = tempfile::tempdir().unwrap();
-    let secret = outer.path().join("secret.txt");
-    std::fs::write(&secret, b"top secret").unwrap();
-    let data = outer.path().join("data");
-    std::fs::create_dir(&data).unwrap();
-    std::fs::write(data.join("x"), b"hello").unwrap();
-    std::os::unix::fs::symlink(&secret, data.join("abs")).unwrap();
-    std::os::unix::fs::symlink("../secret.txt", data.join("rel")).unwrap();
-    std::os::unix::fs::symlink("..", data.join("up")).unwrap();
-    let f = std::fs::File::open(&data).unwrap();
-    let mut h = Harness::start();
-    let spec = LoadSpec::new("org.test.fs", plugin_wasm("fs-open"));
-    let (r, _) = h.load_spec(spec, Some(f.as_fd()));
-    r.expect("loads");
-    h.call(1, "org.test.fs", open_path("/x"));
-    assert_eq!(text_of(h.wait_done(1, S(10)).expect("done")), "read 5");
-    // A link that stays inside the folder is followed.
-    std::os::unix::fs::symlink("x", data.join("inside")).unwrap();
-    h.call(2, "org.test.fs", open_path("/inside"));
-    assert_eq!(text_of(h.wait_done(2, S(10)).expect("done")), "read 5");
-    // It cannot leave the folder: not by a path, and not by a link to a real
-    // file outside (absolute, relative, or through a link to the parent).
     for (n, path) in [
-        (3, "/../etc/passwd"),
-        (4, "/etc/passwd"),
-        (5, "/abs"),
-        (6, "/rel"),
-        (7, "/up/secret.txt"),
+        (1, "/x"),
+        (2, "/etc/passwd"),
+        (3, "/proc/self/environ"),
+        (4, "/"),
+        (5, "x"),
+        (6, "/../etc/passwd"),
     ] {
         h.call(n, "org.test.fs", open_path(path));
         let t = text_of(h.wait_done(n, S(10)).expect("done"));
         assert!(t.starts_with("error"), "{path}: {t}");
     }
+    assert!(!h.seen_faults(), "a refusal is an error, not a fault");
 }
 
-/// A pipe or a socket in the data folder is refused at the open, at once: a
-/// read of a pipe nobody writes to would block inside the host.
+/// A frame with a file handle attached is a broken frame: the host closes the
+/// handle and ends (the engine never sends one).
 #[test]
-fn fifo_and_socket_in_the_data_folder_are_refused() {
-    use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt;
-    let dir = tempfile::tempdir().unwrap();
-    let fifo = dir.path().join("pipe");
-    let c = CString::new(fifo.as_os_str().as_bytes()).unwrap();
-    // SAFETY: a valid NUL-terminated path.
-    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
-    let _listener = std::os::unix::net::UnixListener::bind(dir.path().join("sock")).unwrap();
-    std::fs::write(dir.path().join("plain"), b"hello").unwrap();
-    let f = std::fs::File::open(dir.path()).unwrap();
+fn a_frame_with_a_file_handle_ends_the_host() {
+    use std::os::fd::AsFd;
+    let f = std::fs::File::open("/dev/null").unwrap();
     let mut h = Harness::start();
-    let spec = LoadSpec::new("org.test.fs", plugin_wasm("fs-open"));
-    let (r, _) = h.load_spec(spec, Some(f.as_fd()));
-    r.expect("loads");
-    for (n, path) in [(1, "/pipe"), (2, "/sock")] {
-        let start = Instant::now();
-        h.call(n, "org.test.fs", open_path(path));
-        let t = text_of(h.wait_done(n, S(5)).expect("answered, not hung"));
-        assert!(t.starts_with("error"), "{path}: {t}");
-        assert!(start.elapsed() < S(2), "{path} took {:?}", start.elapsed());
-    }
-    // A plain file in the same folder still opens.
-    h.call(3, "org.test.fs", open_path("/plain"));
-    assert_eq!(text_of(h.wait_done(3, S(5)).expect("done")), "read 5");
-    assert!(
-        !h.seen
-            .iter()
-            .any(|(_, m)| matches!(m, FromHost::Fault { .. })),
-        "a refusal is an error, not a fault"
-    );
+    h.send_with_a_handle(&ToHost::Ping { n: 1 }, f.as_fd());
+    let r = h.finish(S(10)).expect("the host ended");
+    assert_eq!(r, Err(HostExit::Protocol));
 }
 
 // ---------------------------------------------------------------- blocked in host code
@@ -1243,7 +1169,6 @@ fn unload_during_a_long_compile_is_not_a_stuck_worker() {
             first_run: false,
             settings_json: "{}".into(),
             permissions: vec![],
-            data_dir: None,
         });
     }
     std::thread::sleep(Duration::from_millis(150));
@@ -1266,20 +1191,17 @@ fn unload_during_a_long_compile_is_not_a_stuck_worker() {
 #[test]
 fn five_stuck_calls_end_run_with_stuck() {
     let (mut h, armed, release) = blocking_host(Duration::from_millis(300));
-    let first = h.load_spec(
-        {
-            let mut s = LoadSpec::new("org.test.s0", plugin_wasm("host-block"));
-            s.limits = short_limits();
-            s
-        },
-        None,
-    );
+    let first = h.load_spec({
+        let mut s = LoadSpec::new("org.test.s0", plugin_wasm("host-block"));
+        s.limits = short_limits();
+        s
+    });
     let compiled = first.0.expect("loads").1.expect("compiled");
     for i in 1..5 {
         let mut s = LoadSpec::new(&format!("org.test.s{i}"), Vec::new());
         s.compiled = Some(compiled.clone());
         s.limits = short_limits();
-        h.load_spec(s, None).0.expect("loads");
+        h.load_spec(s).0.expect("loads");
     }
     arm(&armed);
     for i in 0..5 {
@@ -1401,236 +1323,357 @@ fn closed_socket_with_a_stuck_writer_ends_run_with_ok() {
     assert!(r.is_ok(), "{r:?}");
 }
 
-// ---------------------------------------------------------------- hard storage quota
+// ---------------------------------------------------------------- storage and picked files
 
-/// A scratch folder on the disk (`/tmp` is RAM here). Needs
-/// `~/.cache/dhruva-scratch/plugins`.
-fn scratch() -> tempfile::TempDir {
-    let base = std::path::PathBuf::from(std::env::var("HOME").unwrap())
-        .join(".cache/dhruva-scratch/plugins");
-    std::fs::create_dir_all(&base).unwrap();
-    tempfile::Builder::new().tempdir_in(base).unwrap()
-}
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 
-/// What is really in a data folder: bytes (each file once, whatever its
-/// names) and the number of names.
-fn folder_stats(dir: &std::path::Path) -> (u64, u64) {
-    use std::os::unix::fs::MetadataExt;
-    let mut seen = std::collections::HashSet::new();
-    let (mut bytes, mut names) = (0u64, 0u64);
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(d) = stack.pop() {
-        for e in std::fs::read_dir(&d).unwrap().flatten() {
-            names += 1;
-            let md = std::fs::symlink_metadata(e.path()).unwrap();
-            if md.is_dir() {
-                stack.push(e.path());
-            } else if md.is_file() && seen.insert((md.dev(), md.ino())) {
-                bytes += md.len();
+type Files = Arc<Mutex<BTreeMap<String, Vec<u8>>>>;
+
+/// An engine that keeps the plugin's files in memory, and one picked file
+/// (`pick` 7, `picked`), and answers the way the real one does.
+fn fake_storage(files: Files, picked: Vec<u8>) -> Responder {
+    Box::new(move |req| {
+        let mut m = files.lock().unwrap();
+        Some(match req {
+            Request::Storage(op) => match op {
+                StorageOp::Write { name, offset, data } => {
+                    let f = m.entry(name.clone()).or_default();
+                    let end = *offset as usize + data.len();
+                    if f.len() < end {
+                        f.resize(end, 0);
+                    }
+                    f[*offset as usize..end].copy_from_slice(data);
+                    Ok(Reply::Done)
+                }
+                StorageOp::Read { name, offset, len } => match m.get(name) {
+                    Some(f) => {
+                        let from = (*offset as usize).min(f.len());
+                        let to = (from + *len as usize).min(f.len());
+                        Ok(Reply::Bytes(f[from..to].to_vec()))
+                    }
+                    None => Err(HostError::InvalidInput("no such file".into())),
+                },
+                StorageOp::SetSize { name, size_bytes } => match m.get_mut(name) {
+                    Some(f) => {
+                        f.resize(*size_bytes as usize, 0);
+                        Ok(Reply::Done)
+                    }
+                    None => Err(HostError::InvalidInput("no such file".into())),
+                },
+                StorageOp::Size { name } => Ok(Reply::Size(m.get(name).map(|f| f.len() as u64))),
+                StorageOp::List => Ok(Reply::Stored(
+                    m.iter()
+                        .map(|(n, f)| StoredFile {
+                            name: n.clone(),
+                            size_bytes: f.len() as u64,
+                        })
+                        .collect(),
+                )),
+                StorageOp::Remove { name } => match m.remove(name) {
+                    Some(_) => Ok(Reply::Done),
+                    None => Err(HostError::InvalidInput("no such file".into())),
+                },
+                StorageOp::Rename { from, to } => match m.remove(from) {
+                    Some(f) => {
+                        m.insert(to.clone(), f);
+                        Ok(Reply::Done)
+                    }
+                    None => Err(HostError::InvalidInput("no such file".into())),
+                },
+            },
+            Request::PickFile { .. } => Ok(Reply::Picked {
+                pick: 7,
+                name: "chart.kap".into(),
+                size_bytes: picked.len() as u64,
+            }),
+            Request::PickedRead {
+                pick: 7,
+                offset,
+                len,
+            } => {
+                let from = (*offset as usize).min(picked.len());
+                let to = (from + *len as usize).min(picked.len());
+                Ok(Reply::Bytes(picked[from..to].to_vec()))
             }
+            // No answer to a close.
+            Request::PickedClose { .. } => return None,
+            Request::Log(_) => Ok(Reply::Done),
+            _ => Ok(Reply::Done),
+        })
+    })
+}
+
+fn storage_host(files: Files, picked: Vec<u8>) -> Harness {
+    Harness::start_with(
+        dhruva_plugin_host::HostConfig {
+            workers: 3,
+            ..Default::default()
+        },
+        fake_storage(files, picked),
+    )
+}
+
+fn op(name: &str, args: Vec<(&str, Value)>) -> Call {
+    let mut a: Vec<(String, Value)> = vec![("op".into(), Value::Text(name.into()))];
+    a.extend(args.into_iter().map(|(k, v)| (k.to_string(), v)));
+    Call::Command {
+        name: "go".into(),
+        args: a,
+    }
+}
+
+fn t(s: &str) -> Value {
+    Value::Text(s.into())
+}
+
+fn run_op(h: &mut Harness, n: u64, c: Call) -> String {
+    h.call(n, "org.test.st", c);
+    text_of(h.wait_done(n, S(20)).expect("done"))
+}
+
+#[test]
+fn storage_calls_go_to_the_engine_by_name_and_answers_come_back() {
+    let files: Files = Arc::default();
+    let mut h = storage_host(files.clone(), vec![]);
+    h.load("org.test.st", "storage-ops").expect("loads");
+    let w = |h: &mut Harness, n, name: &str, data: &str, off: i64| {
+        run_op(
+            h,
+            n,
+            op(
+                "write",
+                vec![
+                    ("name", t(name)),
+                    ("data", t(data)),
+                    ("offset", Value::Int(off)),
+                ],
+            ),
+        )
+    };
+    assert_eq!(w(&mut h, 1, "tiles/a.txt", "hello", 0), "ok");
+    assert_eq!(w(&mut h, 2, "tiles/a.txt", " world", 5), "ok");
+    let read = op(
+        "read",
+        vec![("name", t("tiles/a.txt")), ("len", Value::Int(64))],
+    );
+    assert_eq!(run_op(&mut h, 3, read), "11:hello world");
+    let size = op("size", vec![("name", t("tiles/a.txt"))]);
+    assert_eq!(run_op(&mut h, 4, size), "size=11");
+    let none = op("size", vec![("name", t("nope"))]);
+    assert_eq!(run_op(&mut h, 5, none), "none");
+    assert_eq!(run_op(&mut h, 6, op("list", vec![])), "tiles/a.txt:11");
+    let set = op(
+        "set-size",
+        vec![("name", t("tiles/a.txt")), ("cap", Value::Int(5))],
+    );
+    assert_eq!(run_op(&mut h, 7, set), "ok");
+    let rename = op(
+        "rename",
+        vec![("name", t("tiles/a.txt")), ("to", t("b.txt"))],
+    );
+    assert_eq!(run_op(&mut h, 8, rename), "ok");
+    assert_eq!(run_op(&mut h, 9, op("list", vec![])), "b.txt:5");
+    let rm = op("remove", vec![("name", t("b.txt"))]);
+    assert_eq!(run_op(&mut h, 10, rm), "ok");
+    assert!(files.lock().unwrap().is_empty());
+    // The calls were requests by name, in the order made.
+    let storage: Vec<_> = h
+        .requests()
+        .into_iter()
+        .filter_map(|r| match r {
+            Request::Storage(op) => Some(op.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        storage[0],
+        StorageOp::Write {
+            name: "tiles/a.txt".into(),
+            offset: 0,
+            data: b"hello".to_vec()
         }
-    }
-    (bytes, names)
+    );
+    assert_eq!(
+        storage[7],
+        StorageOp::Rename {
+            from: "tiles/a.txt".into(),
+            to: "b.txt".into()
+        }
+    );
+    assert!(!h.seen_faults());
 }
 
-const QUOTA: u64 = 4 * MIB;
-const ENTRY: u64 = 4096;
-
-/// Run `quota-fill` in `mode` in a folder that already holds `pre` bytes.
-/// `cap` is the plugin's own stop (four times the quota unless given), so a
-/// host without a quota does not fill the disk. Returns the plugin's answer
-/// and the folder's bytes and names after.
-fn fill(quota: u64, pre: u64, mode: &str, cap: u64, chunk: i64) -> (String, u64, u64) {
-    let dir = scratch();
-    if pre > 0 {
-        std::fs::write(dir.path().join("pre"), vec![1u8; pre as usize]).unwrap();
-    }
-    let f = std::fs::File::open(dir.path()).unwrap();
-    let mut h = Harness::start();
-    let mut spec = LoadSpec::new("org.test.quota", plugin_wasm("quota-fill"));
-    spec.limits.storage_bytes = quota;
-    spec.limits.storage_used_bytes = pre;
-    let (r, _) = h.load_spec(spec, Some(f.as_fd()));
-    r.expect("loads");
-    h.call(
-        1,
-        "org.test.quota",
-        Call::Command {
-            name: "go".into(),
-            args: vec![
-                ("mode".into(), Value::Text(mode.into())),
-                ("cap".into(), Value::Int(cap as i64)),
-                ("chunk".into(), Value::Int(chunk)),
-            ],
+#[test]
+fn an_engine_refusal_reaches_the_plugin_as_an_error_not_a_fault() {
+    let mut h = Harness::start_with(
+        dhruva_plugin_host::HostConfig {
+            workers: 3,
+            ..Default::default()
         },
+        Box::new(|req| match req {
+            Request::Storage(_) => Some(Err(HostError::Unavailable("no room".into()))),
+            _ => Some(Ok(Reply::Done)),
+        }),
     );
-    let out = text_of(h.wait_done(1, S(20)).expect("done"));
-    let (bytes, names) = folder_stats(dir.path());
-    (out, bytes, names)
+    h.load("org.test.st", "storage-ops").expect("loads");
+    let w = op("write", vec![("name", t("a")), ("data", t("x"))]);
+    assert_eq!(
+        run_op(&mut h, 1, w),
+        "err HostError::Unavailable(\"no room\")",
+        "the refusal comes whole"
+    );
+    assert!(!h.seen_faults());
 }
 
-/// The number after `key=` in the plugin's answer.
-fn field(out: &str, key: &str) -> u64 {
-    out.split_whitespace()
-        .find_map(|w| w.strip_prefix(&format!("{key}=")))
-        .and_then(|v| v.parse().ok())
-        .unwrap_or_else(|| panic!("no {key} in {out:?}"))
-}
-
-/// A writer that goes by `mode` stops at the quota: what is on the disk
-/// never passes it, and what was accepted is all that is there.
-fn stops_at_quota(mode: &str, chunk: i64) {
-    let (out, bytes, _) = fill(QUOTA, 0, mode, 4 * QUOTA, chunk);
+#[test]
+fn a_read_is_cut_to_one_part_and_a_write_over_one_part_is_refused_here() {
+    let files: Files = Arc::default();
+    files
+        .lock()
+        .unwrap()
+        .insert("big".into(), vec![9u8; 3 * MAX_FILE_PART_BYTES]);
+    let mut h = storage_host(files, vec![]);
+    h.load("org.test.st", "storage-ops").expect("loads");
+    // Four MiB asked for: one MiB asked of the engine, one MiB came back.
+    let read = op(
+        "read",
+        vec![("name", t("big")), ("len", Value::Int(4 << 20))],
+    );
+    let got = run_op(&mut h, 1, read);
     assert!(
-        out.contains("err=insufficient-space"),
-        "{mode}: refused with insufficient-space: {out}"
+        got.starts_with(&format!("{MAX_FILE_PART_BYTES}:")),
+        "{}",
+        &got[..20]
     );
-    // The file entry itself costs 4 KiB; the rest is the file. Overshoot 0.
+    let asked: Vec<u32> = h
+        .requests()
+        .into_iter()
+        .filter_map(|r| match r {
+            Request::Storage(StorageOp::Read { len, .. }) => Some(*len),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asked, vec![MAX_FILE_PART_BYTES as u32]);
+    // A write of one byte over a part never leaves the host.
+    let big = "x".repeat(MAX_FILE_PART_BYTES + 1);
+    let w = op("write", vec![("name", t("a")), ("data", Value::Text(big))]);
+    let got = run_op(&mut h, 2, w);
+    assert!(got.starts_with("err HostError::InvalidInput"), "{got}");
+    // A long name neither.
+    let w = op(
+        "write",
+        vec![("name", t(&"n".repeat(300))), ("data", t("x"))],
+    );
+    let got = run_op(&mut h, 3, w);
+    assert!(got.starts_with("err HostError::InvalidInput"), "{got}");
     assert!(
-        bytes <= QUOTA,
-        "{mode}: {bytes} bytes on disk, quota {QUOTA}"
+        !h.requests()
+            .iter()
+            .any(|r| matches!(r, Request::Storage(StorageOp::Write { .. }))),
+        "nothing was sent"
     );
-    assert!(
-        bytes + ENTRY + ENTRY > QUOTA,
-        "{mode}: stopped far short of the quota ({bytes} of {QUOTA}): {out}"
-    );
-    assert_eq!(field(&out, "bytes"), bytes, "{mode}: {out}");
+    assert!(!h.seen_faults());
 }
 
+/// A file of 5 MiB + 3 bytes is read through in parts and arrives whole.
 #[test]
-fn write_in_big_chunks_stops_at_the_quota() {
-    stops_at_quota("write", 1_000_000);
-}
-
-#[test]
-fn write_in_small_chunks_stops_at_the_quota() {
-    stops_at_quota("write", 512);
-}
-
-#[test]
-fn blocking_stream_write_stops_at_the_quota() {
-    stops_at_quota("blocking", 4096);
-}
-
-#[test]
-fn checked_stream_write_stops_at_the_quota() {
-    stops_at_quota("checked", 5000);
-}
-
-#[test]
-fn stream_zeroes_stop_at_the_quota() {
-    stops_at_quota("zeroes", 4096);
-}
-
-#[test]
-fn append_stream_stops_at_the_quota() {
-    stops_at_quota("append", 4096);
-}
-
-#[test]
-fn set_size_cannot_grow_past_the_quota() {
-    let (out, bytes, _) = fill(QUOTA, 0, "setsize", 1 << 40, 1);
-    assert!(out.contains("err=insufficient-space"), "{out}");
-    assert_eq!(bytes, 0, "{out}");
-    // A size that fits is fine.
-    let (out, bytes, _) = fill(QUOTA, 0, "setsize", QUOTA / 2, 1);
-    assert!(out.contains("err=none"), "{out}");
-    assert_eq!(bytes, QUOTA / 2);
-}
-
-#[test]
-fn the_engines_starting_usage_counts() {
-    let pre = MIB;
-    let (out, bytes, _) = fill(QUOTA, pre, "write", 4 * QUOTA, 100_000);
-    assert!(out.contains("err=insufficient-space"), "{out}");
-    assert!(bytes <= QUOTA, "{bytes} on disk with {pre} already there");
-    assert!(bytes + 2 * ENTRY > QUOTA, "{bytes}");
-}
-
-/// Entries cost 4 KiB each, so a loop that makes empty files, folders or
-/// links ends at the quota too.
-fn entries_stop(mode: &str) {
-    let (out, _, names) = fill(QUOTA, 0, mode, 100_000, 1);
-    assert!(out.contains("err=insufficient-space"), "{mode}: {out}");
-    assert!(names * ENTRY <= QUOTA, "{mode}: {names} names");
-    assert!(names + 2 >= QUOTA / ENTRY, "{mode}: only {names} names");
-}
-
-#[test]
-fn creating_files_in_a_loop_is_stopped() {
-    entries_stop("files");
-}
-
-#[test]
-fn creating_folders_in_a_loop_is_stopped() {
-    entries_stop("dirs");
-}
-
-#[test]
-fn creating_hard_links_in_a_loop_is_stopped() {
-    entries_stop("links");
-}
-
-#[test]
-fn creating_symlinks_in_a_loop_is_stopped() {
-    entries_stop("symlinks");
-}
-
-#[test]
-fn a_hard_link_keeps_the_bytes_counted() {
-    // Write, link, unlink the first name, again and again: every round must
-    // still be charged.
-    let (out, bytes, _) = fill(QUOTA, 0, "link-cycle", 4 * QUOTA, 100_000);
-    assert!(bytes <= QUOTA, "{bytes} bytes: {out}");
-}
-
-#[test]
-fn an_unlinked_file_still_open_keeps_the_bytes_counted() {
-    // The bytes of an unlinked file are on the disk until it is closed. The
-    // plugin holds each one open; the folder shows nothing.
-    let (out, _, _) = fill(QUOTA, 0, "unlink-open", 4 * QUOTA, 100_000);
-    assert!(field(&out, "bytes") <= QUOTA, "{out}");
-}
-
-#[test]
-fn overwrite_costs_nothing_and_unlink_truncate_and_shrink_give_bytes_back() {
-    let (out, bytes, _) = fill(QUOTA, 0, "reuse", 4 * QUOTA, 1_000_000);
-    let r1 = field(&out, "r1");
-    assert!(r1 + ENTRY <= QUOTA && r1 + 2 * ENTRY > QUOTA, "{out}");
-    assert!(out.contains("e1=insufficient-space"), "{out}");
-    // Overwriting inside the file: all of it, no error.
-    assert_eq!(field(&out, "r2"), r1, "{out}");
-    assert!(out.contains("e2=none"), "{out}");
-    assert!(out.contains("unlinked=true"), "{out}");
-    // Each way of giving space back lets the same amount in again.
-    for k in ["r3", "r4", "r5"] {
-        assert_eq!(field(&out, k), r1, "{k}: {out}");
+fn a_file_is_read_through_in_parts_inside_the_memory_cap() {
+    let data: Vec<u8> = (0..5 * MAX_FILE_PART_BYTES + 3)
+        .map(|i| (i % 251) as u8)
+        .collect();
+    let files: Files = Arc::default();
+    files.lock().unwrap().insert("big.bin".into(), data.clone());
+    let mut h = storage_host(files, vec![]);
+    // A cap far under the file: it cannot hold the whole of it.
+    let mut spec = LoadSpec::new("org.test.st", plugin_wasm("storage-ops"));
+    spec.limits.memory_bytes = 16 * MIB;
+    h.load_spec(spec).0.expect("loads");
+    let got = run_op(&mut h, 1, op("read-all", vec![("name", t("big.bin"))]));
+    let mut sum = 0xcbf2_9ce4_8422_2325u64;
+    for b in &data {
+        sum ^= u64::from(*b);
+        sum = sum.wrapping_mul(0x100_0000_01b3);
     }
-    assert!(bytes <= QUOTA, "{bytes}");
+    assert_eq!(got, format!("total={} sum={sum:016x}", data.len()));
+}
+
+/// The engine does not answer: the plugin's call ends at its deadline, as it
+/// does for any engine call.
+#[test]
+fn a_storage_call_the_engine_never_answers_ends_at_the_call_deadline() {
+    let mut h = Harness::start_with(
+        dhruva_plugin_host::HostConfig {
+            workers: 3,
+            ..Default::default()
+        },
+        Box::new(|req| match req {
+            Request::Storage(_) => None,
+            _ => Some(Ok(Reply::Done)),
+        }),
+    );
+    let mut spec = LoadSpec::new("org.test.st", plugin_wasm("storage-ops"));
+    spec.limits = short_limits();
+    h.load_spec(spec).0.expect("loads");
+    h.call(1, "org.test.st", op("size", vec![("name", t("a"))]));
+    let (kind, _, _) = h.wait_fault("org.test.st", S(20)).expect("a fault");
+    assert_eq!(kind, FaultKind::Deadline);
+    let done = h.wait_done(1, S(20)).expect("done");
+    assert!(done.is_err(), "{done:?}");
+    h.ping_pong(1, S(5)).expect("the host still answers");
 }
 
 #[test]
-fn a_plugin_with_a_quota_of_zero_has_no_file_system() {
-    let dir = scratch();
-    let f = std::fs::File::open(dir.path()).unwrap();
-    let mut h = Harness::start();
-    let mut spec = LoadSpec::new("org.test.quota", plugin_wasm("quota-fill"));
-    spec.limits.storage_bytes = 0;
-    // The handle comes anyway, as from an engine that did not look at it.
-    let (r, _) = h.load_spec(spec, Some(f.as_fd()));
-    r.expect("loads");
-    h.call(
-        1,
-        "org.test.quota",
-        Call::Command {
-            name: "go".into(),
-            args: vec![
-                ("mode".into(), Value::Text("write".into())),
-                ("cap".into(), Value::Int(1 << 20)),
-                ("chunk".into(), Value::Int(4096)),
-            ],
-        },
+fn a_picked_file_is_read_by_number_and_closed_by_number() {
+    let picked: Vec<u8> = (0..3 * MAX_FILE_PART_BYTES + 5)
+        .map(|i| (i % 253) as u8)
+        .collect();
+    let mut h = storage_host(Arc::default(), picked.clone());
+    h.load("org.test.st", "storage-ops").expect("loads");
+    let got = run_op(&mut h, 1, op("pick", vec![]));
+    let mut sum = 0xcbf2_9ce4_8422_2325u64;
+    for b in &picked {
+        sum ^= u64::from(*b);
+        sum = sum.wrapping_mul(0x100_0000_01b3);
+    }
+    assert_eq!(
+        got,
+        format!(
+            "name=chart.kap size={} total={} sum={sum:016x}",
+            picked.len(),
+            picked.len()
+        )
     );
-    assert_eq!(text_of(h.wait_done(1, S(10)).expect("done")), "no-folder");
-    assert_eq!(folder_stats(dir.path()), (0, 0), "nothing was written");
+    // Every read asked for at most a part, whatever the plugin asked.
+    let lens: Vec<u32> = h
+        .requests()
+        .into_iter()
+        .filter_map(|r| match r {
+            Request::PickedRead { pick: 7, len, .. } => Some(*len),
+            _ => None,
+        })
+        .collect();
+    assert!(lens.len() >= 4 && lens.iter().all(|l| *l as usize <= MAX_FILE_PART_BYTES));
+    assert_eq!(run_op(&mut h, 2, op("picks", vec![])), "picks=1");
+    // Dropping the handle tells the engine, by number, with no request id a
+    // reply could be waiting on.
+    assert_eq!(run_op(&mut h, 3, op("pick-drop", vec![])), "ok");
+    let close: Vec<ReqId> = h
+        .seen
+        .iter()
+        .filter_map(|(_, m)| match m {
+            FromHost::Request {
+                req,
+                request: Request::PickedClose { pick: 7 },
+                ..
+            } => Some(*req),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        close,
+        vec![ReqId(0)],
+        "told once, with no request id to answer"
+    );
+    assert!(!h.seen_faults());
 }

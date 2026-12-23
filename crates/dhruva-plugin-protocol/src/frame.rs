@@ -1,26 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
-//! Length-prefixed `postcard` frames, with optional file handles.
+//! Length-prefixed `postcard` frames.
 //!
 //! A frame is a `u32` little-endian length, then that many bytes of
 //! `postcard`. The length is checked against [`MAX_FRAME_BYTES`] before any
-//! allocation. File handles travel in `SCM_RIGHTS` ancillary data attached to
-//! the first byte of the frame; a message refers to them by [`FdIndex`].
-//! Every received handle is an [`OwnedFd`], so one the message does not use
-//! is closed when dropped.
+//! allocation. No file handle ever travels in a frame: the plugin host holds
+//! none but its socket (spec §10.3). A reader that sees handles attached
+//! closes them and fails the frame ([`FrameError::UnexpectedFds`]).
 
 use crate::bounds::{BudgetGuard, decode_budget};
 use crate::msg::UiNode;
-use crate::{MAX_FDS_PER_FRAME, MAX_FRAME_BYTES, MAX_PANEL_DEPTH};
+use crate::{MAX_FRAME_BYTES, MAX_PANEL_DEPTH};
 use rustix::io::Errno;
-use rustix::net::{
-    RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags, SendAncillaryBuffer,
-    SendAncillaryMessage, SendFlags, recvmsg, send, sendmsg,
-};
+use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags, recvmsg};
 use serde::{Serialize, de::DeserializeOwned};
 use std::fmt;
-use std::io::{self, IoSlice, IoSliceMut, Read, Write};
+use std::io::{self, IoSliceMut, Read, Write};
 use std::mem::MaybeUninit;
-use std::os::fd::{BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 
 #[derive(Debug)]
@@ -31,9 +26,7 @@ pub enum FrameError {
     /// The stream ended inside a frame.
     Truncated,
     Decode(String),
-    /// More than [`MAX_FDS_PER_FRAME`] handles (to send, or arrived).
-    TooManyFds(usize),
-    /// Handles arrived where none are allowed.
+    /// Handles arrived. None are allowed: they were closed.
     UnexpectedFds,
 }
 
@@ -44,7 +37,6 @@ impl fmt::Display for FrameError {
             FrameError::TooLarge(n) => write!(f, "frame of {n} bytes is over the cap"),
             FrameError::Truncated => write!(f, "stream ended inside a frame"),
             FrameError::Decode(t) => write!(f, "cannot decode frame: {t}"),
-            FrameError::TooManyFds(n) => write!(f, "{n} file handles in one frame"),
             FrameError::UnexpectedFds => write!(f, "unexpected file handles"),
         }
     }
@@ -160,65 +152,24 @@ pub fn read_frame<R: Read, M: DeserializeOwned>(r: &mut R) -> Result<M, FrameErr
     decode(&read_body(r, len)?)
 }
 
-/// Send `m` and the handles `fds` (at most [`MAX_FDS_PER_FRAME`]) in one
-/// frame. The handles ride on the first `sendmsg`; the message refers to
-/// them by index into `fds`.
-pub fn write_frame_with_fds<M: Serialize>(
-    s: &UnixStream,
-    m: &M,
-    fds: &[BorrowedFd],
-) -> Result<(), FrameError> {
-    if fds.len() > MAX_FDS_PER_FRAME {
-        return Err(FrameError::TooManyFds(fds.len()));
-    }
-    let buf = encode(m)?;
-    let mut sent = 0;
-    if !fds.is_empty() {
-        let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(MAX_FDS_PER_FRAME))];
-        let mut anc = SendAncillaryBuffer::new(&mut space);
-        let msg = SendAncillaryMessage::ScmRights(fds);
-        if !anc.push(msg) {
-            return Err(FrameError::TooManyFds(fds.len()));
-        }
-        loop {
-            match sendmsg(s, &[IoSlice::new(&buf)], &mut anc, SendFlags::NOSIGNAL) {
-                Ok(n) => {
-                    sent = n;
-                    break;
-                }
-                Err(Errno::INTR) => {}
-                Err(e) => return Err(e.into()),
-            }
-        }
-    }
-    // A stream socket may take only part of the buffer: send the rest plain.
-    // MSG_NOSIGNAL keeps a closed peer an error, not a signal.
-    while sent < buf.len() {
-        match send(s, &buf[sent..], SendFlags::NOSIGNAL) {
-            Ok(0) => return Err(io::Error::from(io::ErrorKind::WriteZero).into()),
-            Ok(n) => sent += n,
-            Err(Errno::INTR) => {}
-            Err(e) => return Err(e.into()),
-        }
-    }
-    Ok(())
-}
+/// How many handles the receive buffer has room for. A frame is not allowed
+/// to carry any; the room is only there to see (and close) what arrives.
+const RECV_FDS: usize = 4;
 
-/// Read one frame and the handles that came with it (close-on-exec). The
-/// caller maps [`crate::FdIndex`] values onto the returned list; any it does
-/// not use are closed when the list is dropped.
+/// Read one frame from a channel where file handles are not allowed. The
+/// host holds no file handle but its socket, so a frame with handles
+/// attached is a broken frame: any that arrive are closed (dropped) and the
+/// read fails with `UnexpectedFds`.
 ///
 /// Needs a blocking socket (a non-blocking one gives `Io(WouldBlock)` midway
-/// and loses the frame). Bounds as for [`read_frame`]; any `FrameError` is
-/// fatal for the connection.
-pub fn read_frame_with_fds<M: DeserializeOwned>(
-    s: &UnixStream,
-) -> Result<(M, Vec<OwnedFd>), FrameError> {
-    read_frame_with_fds_measured(s, usize::MAX).map(|(m, fds, _)| (m, fds))
+/// and loses the frame). Bounds as for [`read_frame`]; any `FrameError`
+/// (including `UnexpectedFds`) is fatal for the connection.
+pub fn read_frame_no_fds<M: DeserializeOwned>(s: &UnixStream) -> Result<M, FrameError> {
+    read_frame_no_fds_measured(s, usize::MAX).map(|(m, _)| m)
 }
 
-/// Like [`read_frame_with_fds`], and also says how much memory the decoded
-/// message can use: the frame body plus the bytes the decoder charged for
+/// [`read_frame_no_fds`], and also says how much memory the decoded message
+/// can use: the frame body plus the bytes the decoder charged for
 /// collections. An upper bound, not an estimate: use it to cap what is queued.
 ///
 /// `max_cost` caps what the decode may use at its peak: the body, the strings
@@ -227,17 +178,16 @@ pub fn read_frame_with_fds<M: DeserializeOwned>(
 /// read; one whose collections would cost more than `max_cost - 2 x body`
 /// gives `Decode` as soon as the decoder's charge passes that, so memory is
 /// bounded during the decode too. Both are fatal for the connection.
-pub fn read_frame_with_fds_measured<M: DeserializeOwned>(
+pub fn read_frame_no_fds_measured<M: DeserializeOwned>(
     s: &UnixStream,
     max_cost: usize,
-) -> Result<(M, Vec<OwnedFd>, usize), FrameError> {
-    let mut fds: Vec<OwnedFd> = Vec::new();
+) -> Result<(M, usize), FrameError> {
     let mut head = [0u8; 4];
     let mut got = 0;
-    // Read exactly the prefix with recvmsg: the sender attached the handles
-    // to the first byte, and we never read into the next frame.
+    // Read exactly the prefix with recvmsg, so handles attached to its first
+    // byte are seen; the body then needs no ancillary data.
     while got < 4 {
-        let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(MAX_FDS_PER_FRAME))];
+        let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(RECV_FDS))];
         let mut anc = RecvAncillaryBuffer::new(&mut space);
         let r = match recvmsg(
             s,
@@ -249,20 +199,19 @@ pub fn read_frame_with_fds_measured<M: DeserializeOwned>(
             Err(Errno::INTR) => continue,
             Err(e) => return Err(e.into()),
         };
+        // Whatever arrived is an `OwnedFd`: dropping the list closes it.
+        let mut arrived = false;
         for m in anc.drain() {
             if let RecvAncillaryMessage::ScmRights(it) = m {
-                fds.extend(it);
+                arrived |= it.count() > 0;
             }
         }
-        if r.flags.contains(ReturnFlags::CTRUNC) {
-            // The kernel closed the handles that did not fit.
-            return Err(FrameError::TooManyFds(MAX_FDS_PER_FRAME + 1));
-        }
-        if fds.len() > MAX_FDS_PER_FRAME {
-            return Err(FrameError::TooManyFds(fds.len()));
+        if arrived || r.flags.contains(ReturnFlags::CTRUNC) {
+            // (The kernel closed the handles that did not fit.)
+            return Err(FrameError::UnexpectedFds);
         }
         if r.bytes == 0 {
-            return Err(if got == 0 && fds.is_empty() {
+            return Err(if got == 0 {
                 io::Error::from(io::ErrorKind::UnexpectedEof).into()
             } else {
                 FrameError::Truncated
@@ -277,36 +226,7 @@ pub fn read_frame_with_fds_measured<M: DeserializeOwned>(
     }
     let mut r = s;
     let body = read_body(&mut r, len)?;
-    let (m, mem) = decode_measured(&body, max_cost)?;
-    Ok((m, fds, mem))
-}
-
-/// Like [`read_frame_with_fds`] for a channel where handles are not allowed:
-/// any that arrive are closed and `UnexpectedFds` is returned.
-///
-/// Same rules as [`read_frame_with_fds`]: blocking socket; any `FrameError`
-/// (including `UnexpectedFds`) is fatal for the connection.
-pub fn read_frame_no_fds<M: DeserializeOwned>(s: &UnixStream) -> Result<M, FrameError> {
-    let (m, fds) = read_frame_with_fds(s)?;
-    if fds.is_empty() {
-        Ok(m)
-    } else {
-        Err(FrameError::UnexpectedFds)
-    }
-}
-
-/// [`read_frame_no_fds`], plus the memory the decoded message can use (see
-/// [`read_frame_with_fds_measured`]).
-pub fn read_frame_no_fds_measured<M: DeserializeOwned>(
-    s: &UnixStream,
-    max_cost: usize,
-) -> Result<(M, usize), FrameError> {
-    let (m, fds, mem) = read_frame_with_fds_measured(s, max_cost)?;
-    if fds.is_empty() {
-        Ok((m, mem))
-    } else {
-        Err(FrameError::UnexpectedFds)
-    }
+    decode_measured(&body, max_cost)
 }
 
 /// Depth of a panel tree (a lone node is 1), counted without recursion and

@@ -5,7 +5,6 @@
 
 use dhruva_plugin_protocol::{FromHost, PluginId, Reply, ReqId};
 use std::collections::HashMap;
-use std::os::fd::OwnedFd;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex};
@@ -139,10 +138,9 @@ impl Outbox {
 
 // ---------------------------------------------------------------- requests in flight
 
-/// The engine's answer to a request, and the file handle that came with it.
+/// The engine's answer to a request.
 pub struct Answer {
     pub result: Result<Reply, dhruva_plugin_protocol::HostError>,
-    pub file: Option<OwnedFd>,
 }
 
 /// State shared by every thread of one host.
@@ -428,10 +426,12 @@ impl ResourceLimiter for Limiter {
     }
 }
 
-/// A file the user picked: the handle came over the socket.
+/// A file the user picked. The engine holds the open file; the host knows
+/// it by the `pick` number the engine gave and asks for its bytes by that
+/// number. (The host holds no file handle.)
 pub struct PickedFile {
+    pub pick: u64,
     pub name: String,
-    pub file: std::fs::File,
     pub size_bytes: u64,
 }
 
@@ -452,8 +452,6 @@ pub struct PluginState {
     pub call: CallInfo,
     pub wasi: WasiCtx,
     pub table: ResourceTable,
-    /// What the plugin may still write to its data folder.
-    pub quota: crate::quota::Shared,
 }
 
 impl WasiView for PluginState {

@@ -27,8 +27,12 @@ pub use msg::*;
 /// 2 after the plugin tasks 25 (time-based layers) and 26 (route drafts with
 /// named points) changed messages. 3 after the final review: `UiAction::SetFile`
 /// dropped, `Symbol::S52` takes a name, and the speed quantities are
-/// `-mps` (names only).
-pub const PROTOCOL_VERSION: u16 = 3;
+/// `-mps` (names only). 4 after plugin storage moved into the engine: no file
+/// handle crosses the socket any more (`Load.data_dir`, `Reply::File` and the
+/// handles in frames are gone), `Request::Storage`, `PickedRead` and
+/// `PickedClose` and `Reply::Bytes`, `Size`, `Stored` and `Picked` are new,
+/// and `Limits` no longer carries a used-bytes count.
+pub const PROTOCOL_VERSION: u16 = 4;
 /// Largest frame body, checked before allocating.
 pub const MAX_FRAME_BYTES: u32 = 16 * 1024 * 1024;
 /// Largest body of any one message a host sends to the engine (a `Loaded`
@@ -51,8 +55,12 @@ pub const MAX_POINT_NOTE_CHARS: usize = 120;
 /// of a picked file (spec §10.3). A full part decodes under both sides'
 /// message budgets.
 pub const MAX_FILE_PART_BYTES: usize = 1 << 20;
-/// Most file handles one frame may carry.
-pub const MAX_FDS_PER_FRAME: usize = 4;
+/// Most memory one message from a host may use at its peak while decoding:
+/// the body, the strings copied out of it (at most the body again) and every
+/// byte the decoder charged for its collections
+/// ([`read_frame_no_fds_measured`]). The engine reads host frames with this
+/// cap; a full file part (a storage write) decodes well under it.
+pub const MAX_HOST_MSG_COST: usize = 4 << 20;
 /// Most nodes a decoded panel tree may have (spec §6.6).
 pub const MAX_PANEL_NODES: usize = 2000;
 /// Deepest panel tree the engine accepts (spec §6.6).

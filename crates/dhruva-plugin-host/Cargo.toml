@@ -33,4 +33,5 @@ postcard = { version = "1", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
 tempfile = "3"
+rustix = { version = "1", features = ["net"] }
 serde_json = "1"

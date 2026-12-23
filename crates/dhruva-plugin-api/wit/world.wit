@@ -11,9 +11,6 @@
 package dhruva:plugin@0.1.0;
 
 world plugin {
-    // Files in the plugin's own data folder come from WASI 0.2 (the
-    // `wasm32-wasip2` target imports `wasi:filesystem` by itself). There is
-    // no Dhruva interface for it.
     import log;
     import settings;
     import nav;
@@ -25,6 +22,7 @@ world plugin {
     import drafts;
     import route-drafts;
     import files;
+    import storage;
     import net;
     import jobs;
 

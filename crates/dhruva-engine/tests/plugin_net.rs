@@ -13,9 +13,7 @@ mod fake_host;
 mod net_server;
 
 use std::collections::{HashMap, VecDeque};
-use std::io::Write as _;
 use std::net::IpAddr;
-use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -808,8 +806,18 @@ fn download_counts_against_quota() {
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     assert_eq!(names, vec!["one.bin".to_string()]);
-    // Taking the file away gives the room back.
-    std::fs::remove_file(dir.join("one.bin")).unwrap();
+    // Taking the file away (through storage: the engine counts what it
+    // does) gives the room back.
+    assert_eq!(
+        r.ask(
+            &host,
+            A,
+            Request::Storage(StorageOp::Remove {
+                name: "one.bin".into()
+            })
+        ),
+        Ok(Reply::Done)
+    );
     assert!(matches!(
         r.ask(&host, A, Request::Fetch(to_file(&url(&s, "/"), "two.bin"))),
         Ok(Reply::Fetched {
@@ -1158,22 +1166,53 @@ fn picked_file_is_read_only_and_only_that_file() {
     assert_eq!(title, "Pick a chart");
     assert_eq!(exts, vec!["txt".to_string()]);
     r.engine.plugin_file_picked(req, Some(picked.clone()));
-    assert_eq!(r.answer(&host, n), Ok(Reply::File(FdIndex(0))));
-    // The handle in the frame: that file, for reading only.
-    let fd = host
-        .ctl()
-        .fds
-        .lock()
-        .unwrap()
-        .pop()
-        .expect("a handle came with the reply");
-    let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFL) };
-    assert_eq!(flags & libc::O_ACCMODE, libc::O_RDONLY);
-    let mut f = std::fs::File::from(fd);
-    let mut text = String::new();
-    std::io::Read::read_to_string(&mut f, &mut text).unwrap();
-    assert_eq!(text, "the one file");
-    assert!(f.write_all(b"x").is_err(), "it cannot be written");
+    let Ok(Reply::Picked {
+        pick,
+        name,
+        size_bytes,
+    }) = r.answer(&host, n)
+    else {
+        panic!("a picked file is answered by number")
+    };
+    // Its name (not its path) and size; no handle goes to the host.
+    assert_eq!(name, "chart notes.txt");
+    assert_eq!(size_bytes, 12);
+    assert_eq!(
+        r.ask(
+            &host,
+            A,
+            Request::PickedRead {
+                pick,
+                offset: 4,
+                len: 100
+            }
+        ),
+        Ok(Reply::Bytes(b"one file".to_vec()))
+    );
+    assert_eq!(
+        r.ask(
+            &host,
+            A,
+            Request::PickedRead {
+                pick,
+                offset: 100,
+                len: 10
+            }
+        ),
+        Ok(Reply::Bytes(vec![]))
+    );
+    assert_eq!(
+        r.ask(
+            &host,
+            A,
+            Request::PickedRead {
+                pick: pick + 1000,
+                offset: 0,
+                len: 1
+            }
+        ),
+        Err(HostError::InvalidInput("no such picked file".into()))
+    );
     // The answer of an app for a request nobody made does nothing.
     r.engine
         .plugin_file_picked(req, Some(r.dir.path().join("other.txt")));
@@ -1184,7 +1223,7 @@ fn picked_file_is_read_only_and_only_that_file() {
         host.count(|m| matches!(
             m,
             ToHost::Reply {
-                result: Ok(Reply::File(_)),
+                result: Ok(Reply::Picked { .. }),
                 ..
             }
         )),
@@ -1292,18 +1331,22 @@ fn a_picked_handle_from_the_app_must_be_a_read_only_plain_file() {
     let mut f = std::fs::File::open(&p).unwrap();
     std::io::Seek::seek(&mut f, std::io::SeekFrom::End(0)).unwrap();
     r.engine.plugin_file_picked_fd(req, f.into());
-    assert_eq!(r.answer(&host, n), Ok(Reply::File(FdIndex(0))));
-    let mut got = host
-        .ctl()
-        .fds
-        .lock()
-        .unwrap()
-        .pop()
-        .map(std::fs::File::from)
-        .unwrap();
-    let mut t = String::new();
-    std::io::Read::read_to_string(&mut got, &mut t).unwrap();
-    assert_eq!(t, "abc");
+    let Ok(Reply::Picked { pick, name, .. }) = r.answer(&host, n) else {
+        panic!()
+    };
+    assert_eq!(name, "f.txt", "the name the system shows for the handle");
+    assert_eq!(
+        r.ask(
+            &host,
+            A,
+            Request::PickedRead {
+                pick,
+                offset: 0,
+                len: 10
+            }
+        ),
+        Ok(Reply::Bytes(b"abc".to_vec()))
+    );
     // Writable: refused.
     let n = ask();
     let req = next(&rx);
@@ -1329,6 +1372,142 @@ fn a_picked_handle_from_the_app_must_be_a_read_only_plain_file() {
     r.engine.plugin_file_picked_fd(req, rd);
     assert!(matches!(r.answer(&host, n), Err(HostError::Failed(_))));
     drop(wr);
+}
+
+/// A person's pick, answered, for a test that only needs the number.
+fn pick_one(
+    r: &Rig,
+    host: &FakeHost,
+    rx: &std::sync::mpsc::Receiver<EngineEvent>,
+    path: &std::path::Path,
+) -> Result<Reply, HostError> {
+    let n = r.send(
+        host,
+        A,
+        Request::PickFile {
+            title: "t".into(),
+            extensions: vec![],
+        },
+    );
+    let end = Instant::now() + WAIT;
+    let req = loop {
+        let left = end.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(left) {
+            Ok(EngineEvent::Plugins(PluginEvent::PickFile { req, .. })) => break req,
+            Ok(_) => {}
+            Err(_) => panic!("the app was never asked"),
+        }
+    };
+    r.engine.plugin_file_picked(req, Some(path.to_path_buf()));
+    r.answer(host, n)
+}
+
+#[test]
+fn at_most_four_picked_files_are_open_and_a_drop_frees_a_slot() {
+    let r = Rig::new(
+        &[Spec {
+            perms: &[Permission::Files],
+            hosts: vec![],
+            ..spec(A)
+        }],
+        &[],
+        true,
+    );
+    let host = r.up(&[A], &[]);
+    let rx = r.engine.subscribe();
+    let p = r.dir.path().join("f.txt");
+    std::fs::write(&p, b"abc").unwrap();
+    let mut picks = vec![];
+    for _ in 0..4 {
+        let Ok(Reply::Picked { pick, .. }) = pick_one(&r, &host, &rx, &p) else {
+            panic!()
+        };
+        picks.push(pick);
+    }
+    assert_eq!(r.engine.plugin_picked_open(A), 4);
+    // The fifth is refused before the picker is shown.
+    let n = r.send(
+        &host,
+        A,
+        Request::PickFile {
+            title: "t".into(),
+            extensions: vec![],
+        },
+    );
+    assert!(matches!(r.answer(&host, n), Err(HostError::Unavailable(_))));
+    // A drop gets no answer and frees the slot.
+    host.send(&FromHost::Request {
+        plugin: PluginId(A.into()),
+        req: ReqId(0),
+        request: Request::PickedClose { pick: picks[0] },
+    });
+    wait_until("the slot is free", || r.engine.plugin_picked_open(A) == 3);
+    assert!(matches!(
+        pick_one(&r, &host, &rx, &p),
+        Ok(Reply::Picked { .. })
+    ));
+    // The rest are read in parts and equal the file.
+    let big = r.dir.path().join("big.bin");
+    let data: Vec<u8> = (0..(2 * 1024 * 1024 + 123))
+        .map(|i| (i % 251) as u8)
+        .collect();
+    std::fs::write(&big, &data).unwrap();
+    host.send(&FromHost::Request {
+        plugin: PluginId(A.into()),
+        req: ReqId(0),
+        request: Request::PickedClose { pick: picks[1] },
+    });
+    wait_until("another slot", || r.engine.plugin_picked_open(A) == 3);
+    let Ok(Reply::Picked {
+        pick, size_bytes, ..
+    }) = pick_one(&r, &host, &rx, &big)
+    else {
+        panic!()
+    };
+    assert_eq!(size_bytes, data.len() as u64);
+    let mut got = vec![];
+    while (got.len() as u64) < size_bytes {
+        let Ok(Reply::Bytes(part)) = r.ask(
+            &host,
+            A,
+            Request::PickedRead {
+                pick,
+                offset: got.len() as u64,
+                len: u32::MAX,
+            },
+        ) else {
+            panic!()
+        };
+        assert!(part.len() <= MAX_FILE_PART_BYTES && !part.is_empty());
+        got.extend(part);
+    }
+    assert_eq!(got, data);
+}
+
+#[test]
+fn picked_files_are_closed_when_the_plugin_stops() {
+    let r = Rig::new(
+        &[Spec {
+            perms: &[Permission::Files],
+            hosts: vec![],
+            ..spec(A)
+        }],
+        &[],
+        true,
+    );
+    let host = r.up(&[A], &[]);
+    let rx = r.engine.subscribe();
+    let p = r.dir.path().join("f.txt");
+    std::fs::write(&p, b"abc").unwrap();
+    assert!(matches!(
+        pick_one(&r, &host, &rx, &p),
+        Ok(Reply::Picked { .. })
+    ));
+    assert_eq!(r.engine.plugin_picked_open(A), 1);
+    r.engine.plugin_set_on(A, false).unwrap();
+    wait_until("closed with the plugin", || {
+        r.engine.plugin_picked_open(A) == 0
+    });
 }
 
 #[test]
@@ -1728,24 +1907,27 @@ fn four_parallel_downloads_that_fit_are_all_whole() {
 }
 
 #[test]
-fn a_file_called_part_still_counts_against_the_quota() {
-    // `.part` files are left out of the folder measurement only while a
-    // download holds them. A plugin's own `x.part` (from a download it named
-    // so, or written through WASI) is a file like any other.
+fn a_file_called_part_is_never_the_plugins_own() {
+    // `.part` is what a download is written to: storage refuses the name
+    // (and a download that names one), and a stray one is swept at start.
     let h: Handler = Arc::new(|_, w| respond(w, 200, &[], &vec![5u8; 40_000]));
     let s = Server::https(&[HOST], h);
     let mut sp = spec(A);
     sp.storage_bytes = 64 * 1024;
     let r = Rig::new(&[sp], &s.cert_der, true);
     let host = r.up(&[A], &[]);
-    // A name that ends in `.part` is not a name `to_file` takes.
     let res = r.ask(&host, A, Request::Fetch(to_file(&url(&s, "/"), "one.part")));
     assert!(matches!(res, Err(HostError::InvalidInput(_))), "{res:?}");
-    // One the plugin wrote itself counts.
-    std::fs::create_dir_all(r.data_dir(A)).unwrap();
-    std::fs::write(r.data_dir(A).join("mine.part"), vec![1u8; 40_000]).unwrap();
-    let res = r.ask(&host, A, Request::Fetch(to_file(&url(&s, "/"), "two.bin")));
-    assert_eq!(res, Err(HostError::TooLarge));
+    let res = r.ask(
+        &host,
+        A,
+        Request::Storage(StorageOp::Write {
+            name: "mine.part".into(),
+            offset: 0,
+            data: vec![1],
+        }),
+    );
+    assert!(matches!(res, Err(HostError::InvalidInput(_))), "{res:?}");
 }
 
 #[test]

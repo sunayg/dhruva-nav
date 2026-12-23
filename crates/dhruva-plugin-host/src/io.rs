@@ -7,13 +7,12 @@ use crate::pool::{Class, Pool, Task};
 use crate::runtime::{LoadArgs, PluginEntry, Runtime};
 use crate::store::{Answer, Out, PluginShared};
 use dhruva_plugin_protocol::{
-    Call, CallId, Event, FdIndex, FrameError, FromHost, PROTOCOL_VERSION, PluginId, Reply, ToHost,
-    read_frame_with_fds, write_frame,
+    Call, CallId, Event, FrameError, FromHost, PROTOCOL_VERSION, PluginId, ToHost,
+    read_frame_no_fds, write_frame,
 };
 use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::net::Shutdown;
-use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -201,13 +200,14 @@ pub fn reader_loop(
     };
 
     let result = loop {
-        let (msg, fds) = match read_frame_with_fds::<ToHost>(conn) {
+        // A frame with file handles is a broken frame: the reader closes
+        // them and fails (`UnexpectedFds`), which ends the connection.
+        let msg = match read_frame_no_fds::<ToHost>(conn) {
             Ok(x) => x,
             Err(FrameError::Io(e)) if e.kind() == ErrorKind::UnexpectedEof => break Ok(()),
             Err(FrameError::Io(_) | FrameError::Truncated) => break Err(HostExit::Io),
             Err(_) => break Err(HostExit::Protocol),
         };
-        let mut fds: Vec<Option<OwnedFd>> = fds.into_iter().map(Some).collect();
         match msg {
             ToHost::Hello { version } => {
                 host.out.send(FromHost::Hello {
@@ -225,13 +225,7 @@ pub fn reader_loop(
             ToHost::Pause | ToHost::Resume => {}
             ToHost::Shutdown => break Ok(()),
             ToHost::Reply { req, result } => {
-                let file = match &result {
-                    Ok(Reply::File(FdIndex(i))) => {
-                        fds.get_mut(usize::from(*i)).and_then(Option::take)
-                    }
-                    _ => None,
-                };
-                host.complete(req, Answer { result, file });
+                host.complete(req, Answer { result });
             }
             ToHost::Load {
                 plugin,
@@ -241,25 +235,11 @@ pub fn reader_loop(
                 first_run,
                 settings_json,
                 permissions,
-                data_dir,
             } => {
                 // An update: the old one goes first.
                 if let Some(old) = plugins.remove(&plugin) {
                     unload(&old, pool, host.clock.now(), &call_done);
                 }
-                let data_dir = match data_dir {
-                    None => None,
-                    Some(FdIndex(i)) => match fds.get_mut(usize::from(i)).and_then(Option::take) {
-                        Some(fd) => Some(fd),
-                        None => {
-                            host.out.send(FromHost::LoadFailed {
-                                plugin,
-                                text: "the data folder handle did not arrive".into(),
-                            });
-                            continue;
-                        }
-                    },
-                };
                 let shared = Arc::new(PluginShared::new(plugin.clone(), settings_json.clone()));
                 let entry = Arc::new(PluginEntry {
                     shared,
@@ -273,7 +253,6 @@ pub fn reader_loop(
                     first_run,
                     settings_json,
                     permissions,
-                    data_dir,
                 };
                 let rt2 = rt.clone();
                 let claim = Arc::new(AtomicBool::new(false));

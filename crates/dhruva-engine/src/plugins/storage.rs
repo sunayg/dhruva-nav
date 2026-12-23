@@ -145,6 +145,8 @@ pub struct Folder {
     /// `None`: quota 0, the plugin has no storage.
     dir: Option<OwnedFd>,
     cell: Arc<QuotaCell>,
+    /// Counted into `cell` when it opened (so it counts itself out).
+    attached: bool,
     limit: u64,
     changes: Mutex<()>,
     /// Test hook: bytes the next write puts down before it fails as a full
@@ -163,7 +165,9 @@ impl std::fmt::Debug for Folder {
 
 impl Drop for Folder {
     fn drop(&mut self) {
-        self.cell.folder_closed();
+        if self.attached {
+            self.cell.folder_closed();
+        }
     }
 }
 
@@ -179,25 +183,57 @@ impl Folder {
     /// into `cell`; from then on this `Folder` keeps that count right.
     /// `limit_bytes` 0: no storage, every call is refused.
     pub fn open(dir: &Path, cell: Arc<QuotaCell>, limit_bytes: u64) -> Result<Folder, HostError> {
-        let folder = |dir: Option<OwnedFd>, limit| Folder {
+        Folder::open_sweeping(dir, cell, limit_bytes, &[])
+    }
+
+    /// [`open`](Self::open) for a plugin that starts: first the `.part` files
+    /// a crash left in the top of the folder are removed (a download that
+    /// died; nothing else writes them), except the names in `running`,
+    /// which belong to downloads of an earlier run still on their way out.
+    /// So the count that follows is what is on the disk.
+    pub fn open_sweeping(
+        dir: &Path,
+        cell: Arc<QuotaCell>,
+        limit_bytes: u64,
+        running: &[String],
+    ) -> Result<Folder, HostError> {
+        let folder = |dir: Option<OwnedFd>, limit, attached| Folder {
             dir,
             cell: cell.clone(),
+            attached,
             limit,
             changes: Mutex::new(()),
             #[cfg(feature = "test-hooks")]
             full_after: std::sync::atomic::AtomicU64::new(u64::MAX),
         };
         if limit_bytes == 0 {
-            return Ok(folder(None, 0));
+            return Ok(folder(None, 0, false));
         }
-        std::fs::create_dir_all(dir)
-            .map_err(|e| HostError::Failed(format!("cannot make the folder: {e}")))?;
+        std::fs::create_dir_all(dir).map_err(|e| {
+            HostError::Failed(format!(
+                "cannot make the plugin's data folder {}: {e}",
+                dir.display()
+            ))
+        })?;
         let fd = rustix::fs::open(
             dir,
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::empty(),
         )
-        .map_err(errno)?;
+        .map_err(|e| match e {
+            // The folder is the plugin's whole storage: a link or a file in
+            // its place is the engine's own breakage, said with the folder's
+            // name (not "not a plain file or folder", which is about names).
+            Errno::LOOP | Errno::NOTDIR => HostError::Failed(format!(
+                "the plugin's data folder {} is a link or not a folder",
+                dir.display()
+            )),
+            e => HostError::Failed(format!(
+                "cannot open the plugin's data folder {}: {e}",
+                dir.display()
+            )),
+        })?;
+        sweep_parts(fd.as_fd(), running);
         // Measured again if a download landed meanwhile (see
         // `QuotaCell::count_with`).
         cell.count_folder(|| {
@@ -218,7 +254,7 @@ impl Folder {
                     }),
             )
         });
-        Ok(folder(Some(fd), limit_bytes))
+        Ok(folder(Some(fd), limit_bytes, true))
     }
 
     /// Test hook: the next write fails as if the disk were full (`ENOSPC`).
@@ -600,6 +636,32 @@ fn one_link(st: &Stat) -> Result<(), HostError> {
         return Err(bad("the file has another link"));
     }
     Ok(())
+}
+
+/// Removes the `*.part` entries in the top of the folder `dir` that are not
+/// folders and not in `running`. A link of that name goes itself, never what
+/// it points to. Failures are left: the count still sees what stays.
+fn sweep_parts(dir: BorrowedFd<'_>, running: &[String]) {
+    let Ok(rd) = Dir::read_from(dir) else { return };
+    let mut doomed = Vec::new();
+    for e in rd.flatten() {
+        let raw = e.file_name().to_bytes();
+        if !raw.ends_with(b".part") {
+            continue;
+        }
+        if std::str::from_utf8(raw).is_ok_and(|n| running.iter().any(|r| r == n)) {
+            continue;
+        }
+        let Ok(st) = rustix::fs::statat(dir, e.file_name(), AtFlags::SYMLINK_NOFOLLOW) else {
+            continue;
+        };
+        if FileType::from_raw_mode(st.st_mode) != FileType::Directory {
+            doomed.push(e.file_name().to_owned());
+        }
+    }
+    for name in doomed {
+        let _ = rustix::fs::unlinkat(dir, name.as_c_str(), AtFlags::empty());
+    }
 }
 
 struct Found {

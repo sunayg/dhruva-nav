@@ -176,15 +176,54 @@ interface route-drafts {
 interface files {
     use types.{host-error};
 
-    /// A read-only handle to the one file the user picked.
+    /// A read-only handle to the one file the user picked. The engine holds
+    /// the file; a plugin has at most 4 open at once (drop one to free a
+    /// slot).
     resource picked-file {
         name: func() -> string;
         size-bytes: func() -> u64;
+        /// Up to `len` bytes from `offset`, at most 1 MiB a call (fewer at
+        /// the end of the file): read on from where it stopped.
         read: func(offset: u64, len: u64) -> result<list<u8>, host-error>;
     }
 
     /// Asks the user to pick a file. Returns none if the user cancels.
     pick-file: func(title: string, extensions: list<string>) -> result<option<picked-file>, host-error>;
+}
+
+/// The plugin's own data folder, by name (spec §10.3). The engine does the
+/// file work, in parts of at most 1 MiB; the plugin holds no file handle.
+/// A name is 1 to 255 bytes, up to 8 parts joined by `/`; each part is
+/// letters, digits, `.`, `_` or `-`, does not start with `.` and does not
+/// end in `.part`. No permission: every plugin with a storage quota has its
+/// own folder. A quota of 0 means no storage: every call is refused with
+/// `not-allowed`. A write that would pass the quota (bytes plus 4 KiB a
+/// file) or a full disk is refused with `unavailable("no room")`, and
+/// nothing is written.
+@since(version = 0.1.0)
+interface storage {
+    use types.{host-error};
+
+    record stored-file {
+        name: string,
+        size-bytes: u64,
+    }
+
+    /// Up to `len` bytes of `name` from `offset` (at most 1 MiB; fewer at
+    /// the end of the file, none past it). Read on from where it stopped.
+    read: func(name: string, offset: u64, len: u32) -> result<list<u8>, host-error>;
+    /// Writes `data` (at most 1 MiB) at `offset`, making the file and its
+    /// folders. `offset` may not be past the end of the file.
+    write: func(name: string, offset: u64, data: list<u8>) -> result<_, host-error>;
+    /// Cuts or extends (with zeros) a file that is there.
+    set-size: func(name: string, size-bytes: u64) -> result<_, host-error>;
+    /// The size of a file, or none if there is no such file.
+    size: func(name: string) -> result<option<u64>, host-error>;
+    /// Every file, by name.
+    %list: func() -> result<list<stored-file>, host-error>;
+    remove: func(name: string) -> result<_, host-error>;
+    /// Moves a file, replacing one that is there.
+    rename: func(%from: string, to: string) -> result<_, host-error>;
 }
 
 /// HTTP through the engine's broker, only to the hosts in the manifest

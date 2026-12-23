@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 use dhruva_plugin_protocol::*;
 use std::fmt::Debug;
-use std::fs::File;
-use std::io::{Cursor, Read, Seek, SeekFrom, Write};
-use std::os::fd::{AsFd, OwnedFd};
+use std::io::{Cursor, Read, Write};
+use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 
 fn id(s: &str) -> PluginId {
@@ -88,7 +87,7 @@ fn fix() -> FixData {
     }
 }
 
-fn load_msg(data_dir: Option<FdIndex>) -> ToHost {
+fn load_msg() -> ToHost {
     ToHost::Load {
         plugin: id("org.example.rings"),
         wasm: vec![0, 97, 115, 109],
@@ -98,12 +97,10 @@ fn load_msg(data_dir: Option<FdIndex>) -> ToHost {
             init_ms: 5000,
             quick_ms: 2000,
             storage_bytes: 8 << 20,
-            storage_used_bytes: 1 << 20,
         },
         first_run: true,
         settings_json: "{\"rings\":3}".into(),
         permissions: vec![Permission::Position, Permission::Network],
-        data_dir,
     }
 }
 
@@ -114,7 +111,7 @@ fn round_trips_every_message_kind() {
         ToHost::Hello {
             version: PROTOCOL_VERSION,
         },
-        load_msg(Some(FdIndex(0))),
+        load_msg(),
         ToHost::Unload { plugin: p.clone() },
         ToHost::Call {
             id: CallId(1),
@@ -162,7 +159,11 @@ fn round_trips_every_message_kind() {
         },
         ToHost::Reply {
             req: ReqId(9),
-            result: Ok(Reply::File(FdIndex(1))),
+            result: Ok(Reply::Picked {
+                pick: 3,
+                name: "grib.grb2".into(),
+                size_bytes: 12_345,
+            }),
         },
         ToHost::Reply {
             req: ReqId(10),
@@ -474,64 +475,250 @@ fn garbage_is_decode_error() {
     assert!(matches!(err, FrameError::Decode(_)), "{err:?}");
 }
 
-#[test]
-fn passed_fd_is_readable_on_far_side() {
-    let mut f = tempfile::tempfile().unwrap();
-    f.write_all(b"hello grib").unwrap();
-    let (a, b) = UnixStream::pair().unwrap();
-    write_frame_with_fds(&a, &load_msg(Some(FdIndex(0))), &[f.as_fd()]).unwrap();
-    let (msg, mut fds): (ToHost, Vec<OwnedFd>) = read_frame_with_fds(&b).unwrap();
-    assert_eq!(msg, load_msg(Some(FdIndex(0))));
-    assert_eq!(fds.len(), 1);
-    let mut got = File::from(fds.remove(0));
-    got.seek(SeekFrom::Start(0)).unwrap();
-    let mut s = String::new();
-    got.read_to_string(&mut s).unwrap();
-    assert_eq!(s, "hello grib");
+/// Send `bytes` (a whole frame) with `n` handles attached, by hand: the
+/// protocol crate no longer has a writer that attaches handles. Returns the
+/// far ends of socket pairs whose near ends were sent: once the receiver has
+/// closed them, reading from a far end gives end-of-file.
+fn send_frame_with_handles(a: &UnixStream, bytes: &[u8], n: usize) -> Vec<UnixStream> {
+    use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
+    use std::io::IoSlice;
+    use std::mem::MaybeUninit;
+    let mut keep = Vec::new();
+    let mut watch = Vec::new();
+    for _ in 0..n {
+        let (k, w) = UnixStream::pair().unwrap();
+        keep.push(k);
+        watch.push(w);
+    }
+    let fds: Vec<_> = keep.iter().map(|k| k.as_fd()).collect();
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(5))];
+    let mut anc = SendAncillaryBuffer::new(&mut space);
+    assert!(anc.push(SendAncillaryMessage::ScmRights(&fds)));
+    sendmsg(a, &[IoSlice::new(bytes)], &mut anc, SendFlags::empty()).unwrap();
+    drop(fds);
+    drop(keep);
+    watch
+}
+
+fn frame_bytes<M: serde::Serialize>(m: &M) -> Vec<u8> {
+    let body = postcard::to_allocvec(m).unwrap();
+    let mut bytes = (body.len() as u32).to_le_bytes().to_vec();
+    bytes.extend_from_slice(&body);
+    bytes
+}
+
+fn all_closed(watch: &mut [UnixStream]) {
+    for (i, w) in watch.iter_mut().enumerate() {
+        // A leaked fd keeps the far end open: the read would block forever,
+        // so a timeout turns a leak into a failure.
+        w.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        let mut one = [0u8; 1];
+        let got = w.read(&mut one);
+        assert_eq!(got.as_ref().ok(), Some(&0), "fd {i} not closed: {got:?}");
+    }
 }
 
 #[test]
-fn extra_fds_are_closed() {
-    // Three fds, the message uses one. The other two are the write ends of
-    // socket pairs: once the receiver drops them, our read ends see EOF.
-    // (Checking fd numbers with fcntl would race with other tests' fds.)
-    let mut f = tempfile::tempfile().unwrap();
-    f.write_all(b"x").unwrap();
-    let (keep_a, mut watch_a) = UnixStream::pair().unwrap();
-    let (keep_b, mut watch_b) = UnixStream::pair().unwrap();
+fn a_frame_with_handles_is_refused_and_the_handles_closed() {
+    for n in [1, 3, 5] {
+        let (a, b) = UnixStream::pair().unwrap();
+        let mut watch = send_frame_with_handles(&a, &frame_bytes(&load_msg()), n);
+        let err = read_frame_no_fds::<ToHost>(&b).unwrap_err();
+        assert!(matches!(err, FrameError::UnexpectedFds), "{n}: {err:?}");
+        all_closed(&mut watch);
+    }
+}
+
+#[test]
+fn a_measured_read_refuses_handles_too() {
     let (a, b) = UnixStream::pair().unwrap();
-    write_frame_with_fds(
-        &a,
-        &load_msg(Some(FdIndex(0))),
-        &[f.as_fd(), keep_a.as_fd(), keep_b.as_fd()],
+    let mut watch = send_frame_with_handles(&a, &frame_bytes(&ToHost::Pause), 2);
+    let err = read_frame_no_fds_measured::<ToHost>(&b, MAX_HOST_MSG_COST).unwrap_err();
+    assert!(matches!(err, FrameError::UnexpectedFds), "{err:?}");
+    all_closed(&mut watch);
+}
+
+#[test]
+fn a_plain_frame_reads_fine_with_the_no_handles_reader() {
+    let (mut a, b) = UnixStream::pair().unwrap();
+    write_frame(&mut a, &load_msg()).unwrap();
+    assert_eq!(read_frame_no_fds::<ToHost>(&b).unwrap(), load_msg());
+}
+
+/// A full part of file data, in each message that carries one.
+fn full_part() -> Vec<u8> {
+    (0..MAX_FILE_PART_BYTES).map(|i| (i % 251) as u8).collect()
+}
+
+#[test]
+fn a_full_part_decodes_under_both_sides_budgets() {
+    // Host to engine: a write, read the way the engine reads a host's
+    // frames (its cap on what one message may cost at its peak).
+    let write = FromHost::Request {
+        plugin: id("org.example.rings"),
+        req: ReqId(1),
+        request: Request::Storage(StorageOp::Write {
+            name: "tiles/a.bin".into(),
+            offset: 0,
+            data: full_part(),
+        }),
+    };
+    let (mut a, b) = UnixStream::pair().unwrap();
+    let w = write.clone();
+    // The pair's buffer is small: write on a thread while the other end reads.
+    let t = std::thread::spawn(move || write_frame(&mut a, &w).unwrap());
+    let (got, cost): (FromHost, usize) = read_frame_no_fds_measured(&b, MAX_HOST_MSG_COST).unwrap();
+    t.join().unwrap();
+    assert_eq!(got, write);
+    assert!(cost <= MAX_HOST_MSG_COST, "{cost}");
+    // The host's own cap on a message it sends must hold a full part too.
+    let size = postcard::to_allocvec(&write).unwrap().len();
+    assert!(size <= MAX_HOST_MSG_BODY, "{size}");
+
+    // Engine to host: a read's answer, and a picked file's, with no cap
+    // given (the host reads under the frame cap and the decode budget).
+    for reply in [
+        Reply::Bytes(full_part()),
+        Reply::Stored(vec![StoredFile {
+            name: "a".into(),
+            size_bytes: 1,
+        }]),
+    ] {
+        let m = ToHost::Reply {
+            req: ReqId(2),
+            result: Ok(reply),
+        };
+        let (mut a, b) = UnixStream::pair().unwrap();
+        let m2 = m.clone();
+        let t = std::thread::spawn(move || write_frame(&mut a, &m2).unwrap());
+        let got: ToHost = read_frame_no_fds(&b).unwrap();
+        t.join().unwrap();
+        assert_eq!(got, m);
+    }
+    let picked_read = Request::PickedRead {
+        pick: 1,
+        offset: u64::MAX,
+        len: MAX_FILE_PART_BYTES as u32,
+    };
+    round_trip(FromHost::Request {
+        plugin: id("org.example.rings"),
+        req: ReqId(3),
+        request: picked_read,
+    });
+}
+
+#[test]
+fn more_than_a_part_of_data_is_a_decode_error() {
+    let too_big = vec![7u8; MAX_FILE_PART_BYTES + 1];
+    let write = FromHost::Request {
+        plugin: id("org.example.rings"),
+        req: ReqId(1),
+        request: Request::Storage(StorageOp::Write {
+            name: "a".into(),
+            offset: 0,
+            data: too_big.clone(),
+        }),
+    };
+    let mut buf = Vec::new();
+    write_frame(&mut buf, &write).unwrap();
+    let err = read_frame::<_, FromHost>(&mut Cursor::new(buf)).unwrap_err();
+    assert!(matches!(err, FrameError::Decode(_)), "{err:?}");
+    let mut buf = Vec::new();
+    write_frame(
+        &mut buf,
+        &ToHost::Reply {
+            req: ReqId(1),
+            result: Ok(Reply::Bytes(too_big)),
+        },
     )
     .unwrap();
-    drop(keep_a);
-    drop(keep_b);
-    let (_msg, mut fds): (ToHost, Vec<OwnedFd>) = read_frame_with_fds(&b).unwrap();
-    assert_eq!(fds.len(), 3);
-    let used = fds.remove(0);
-    // Receiver still holds the two extras: nothing to read yet, not EOF.
-    watch_a.set_nonblocking(true).unwrap();
-    let mut one = [0u8; 1];
-    assert_eq!(
-        watch_a.read(&mut one).unwrap_err().kind(),
-        std::io::ErrorKind::WouldBlock
-    );
-    drop(fds);
-    watch_a.set_nonblocking(false).unwrap();
-    assert_eq!(watch_a.read(&mut one).unwrap(), 0, "extra fd 1 closed");
-    assert_eq!(watch_b.read(&mut one).unwrap(), 0, "extra fd 2 closed");
-    drop(used);
+    let err = read_frame::<_, ToHost>(&mut Cursor::new(buf)).unwrap_err();
+    assert!(matches!(err, FrameError::Decode(_)), "{err:?}");
+    // A name past what the wire takes is refused too.
+    let long = FromHost::Request {
+        plugin: id("org.example.rings"),
+        req: ReqId(1),
+        request: Request::Storage(StorageOp::Size {
+            name: "x".repeat(MAX_STORAGE_NAME_WIRE + 1),
+        }),
+    };
+    let mut buf = Vec::new();
+    write_frame(&mut buf, &long).unwrap();
+    let err = read_frame::<_, FromHost>(&mut Cursor::new(buf)).unwrap_err();
+    assert!(matches!(err, FrameError::Decode(_)), "{err:?}");
 }
 
 #[test]
-fn more_than_four_fds_refused() {
-    let f = tempfile::tempfile().unwrap();
-    let (a, _b) = UnixStream::pair().unwrap();
-    let fds: Vec<_> = (0..5).map(|_| f.as_fd()).collect();
-    let err = write_frame_with_fds(&a, &ToHost::Pause, &fds).unwrap_err();
-    assert!(matches!(err, FrameError::TooManyFds(5)), "{err:?}");
+fn every_storage_and_picked_message_round_trips() {
+    let from_host = |request| FromHost::Request {
+        plugin: id("org.example.rings"),
+        req: ReqId(5),
+        request,
+    };
+    for op in [
+        StorageOp::Read {
+            name: "a/b.bin".into(),
+            offset: 7,
+            len: 100,
+        },
+        StorageOp::Write {
+            name: "a".into(),
+            offset: 0,
+            data: vec![1, 2, 3],
+        },
+        StorageOp::SetSize {
+            name: "a".into(),
+            size_bytes: 10,
+        },
+        StorageOp::Size { name: "a".into() },
+        StorageOp::List,
+        StorageOp::Remove { name: "a".into() },
+        StorageOp::Rename {
+            from: "a".into(),
+            to: "b".into(),
+        },
+    ] {
+        round_trip(from_host(Request::Storage(op)));
+    }
+    round_trip(from_host(Request::PickedRead {
+        pick: 9,
+        offset: 0,
+        len: 10,
+    }));
+    round_trip(from_host(Request::PickedClose { pick: 9 }));
+    for r in [
+        Reply::Bytes(vec![]),
+        Reply::Bytes(vec![0, 255]),
+        Reply::Size(None),
+        Reply::Size(Some(3)),
+        Reply::Stored(vec![]),
+        Reply::Stored(vec![
+            StoredFile {
+                name: "a".into(),
+                size_bytes: 1,
+            },
+            StoredFile {
+                name: "b/c".into(),
+                size_bytes: 0,
+            },
+        ]),
+        Reply::Picked {
+            pick: 1,
+            name: "x.kap".into(),
+            size_bytes: 0,
+        },
+    ] {
+        round_trip(ToHost::Reply {
+            req: ReqId(1),
+            result: Ok(r),
+        });
+    }
+}
+
+#[test]
+fn the_protocol_is_version_4() {
+    assert_eq!(PROTOCOL_VERSION, 4);
 }
 
 fn chain(levels: usize) -> UiNode {
@@ -612,43 +799,6 @@ fn panel_depth_cap_is_enforced_on_decode() {
     assert_eq!(tree_depth(&ok), 16);
     let err = tree_round_trip(chain(16)).unwrap_err();
     assert!(matches!(err, FrameError::Decode(_)), "{err:?}");
-}
-
-#[test]
-fn extra_fds_on_receive_are_refused_and_closed() {
-    use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
-    use std::io::IoSlice;
-    use std::mem::MaybeUninit;
-    // Five handles, sent by hand (the writer would refuse them).
-    let mut keep = Vec::new();
-    let mut watch = Vec::new();
-    for _ in 0..5 {
-        let (k, w) = UnixStream::pair().unwrap();
-        keep.push(k);
-        watch.push(w);
-    }
-    let body = postcard::to_allocvec(&ToHost::Pause).unwrap();
-    let mut bytes = (body.len() as u32).to_le_bytes().to_vec();
-    bytes.extend_from_slice(&body);
-    let (a, b) = UnixStream::pair().unwrap();
-    let fds: Vec<_> = keep.iter().map(|k| k.as_fd()).collect();
-    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(5))];
-    let mut anc = SendAncillaryBuffer::new(&mut space);
-    assert!(anc.push(SendAncillaryMessage::ScmRights(&fds)));
-    sendmsg(&a, &[IoSlice::new(&bytes)], &mut anc, SendFlags::empty()).unwrap();
-    drop(fds);
-    drop(keep);
-    let err = read_frame_with_fds::<ToHost>(&b).unwrap_err();
-    assert!(matches!(err, FrameError::TooManyFds(_)), "{err:?}");
-    for (i, w) in watch.iter_mut().enumerate() {
-        // A leaked fd keeps the far end open: the read would block forever,
-        // so a timeout turns a leak into a failure.
-        w.set_read_timeout(Some(std::time::Duration::from_secs(5)))
-            .unwrap();
-        let mut one = [0u8; 1];
-        let got = w.read(&mut one);
-        assert_eq!(got.as_ref().ok(), Some(&0), "fd {i} not closed: {got:?}");
-    }
 }
 
 #[test]
@@ -1017,9 +1167,8 @@ fn every_permission_and_event_kind_fits_the_caps() {
         limits,
         first_run,
         settings_json,
-        data_dir,
         ..
-    } = load_msg(None)
+    } = load_msg()
     else {
         unreachable!()
     };
@@ -1031,7 +1180,6 @@ fn every_permission_and_event_kind_fits_the_caps() {
         first_run,
         settings_json,
         permissions: all_perms,
-        data_dir,
     });
     let mut o = offers();
     o.wants = all_wants;

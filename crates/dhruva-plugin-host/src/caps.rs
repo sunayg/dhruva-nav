@@ -9,8 +9,6 @@
 use crate::linker::bindings::dhruva::plugin::types as w;
 use dhruva_plugin_protocol::{self as p, HostError};
 
-/// `picked-file.read` returns at most this many bytes per call.
-pub const MAX_FILE_READ_BYTES: u64 = 4 * 1024 * 1024;
 /// Largest panel tree on the wire (spec §6.6).
 pub const MAX_PANEL_BYTES: usize = 256 * 1024;
 /// Largest encoded message to the engine (a request, a result, a `Loaded`
@@ -226,6 +224,41 @@ fn check_kind(k: &p::UiKind) -> Result<(), HostError> {
     if ok { Ok(()) } else { Err(too_large()) }
 }
 
+/// The limits of a storage call that the wire would not take, and the name
+/// length. What a name may hold is the engine's rule, answered there.
+fn check_storage(op: &mut p::StorageOp) -> Result<(), HostError> {
+    use p::StorageOp as S;
+    let long = |n: &str| {
+        if n.len() > p::MAX_FILE_NAME_BYTES {
+            Err(HostError::InvalidInput("the file name is too long".into()))
+        } else {
+            Ok(())
+        }
+    };
+    match op {
+        S::Read { name, len, .. } => {
+            long(name)?;
+            *len = (*len).min(p::MAX_FILE_PART_BYTES as u32);
+        }
+        S::Write { name, data, .. } => {
+            long(name)?;
+            if data.len() > p::MAX_FILE_PART_BYTES {
+                return Err(HostError::InvalidInput(format!(
+                    "a write is at most {} bytes: write in parts",
+                    p::MAX_FILE_PART_BYTES
+                )));
+            }
+        }
+        S::SetSize { name, .. } | S::Size { name } | S::Remove { name } => long(name)?,
+        S::Rename { from, to } => {
+            long(from)?;
+            long(to)?;
+        }
+        S::List => {}
+    }
+    Ok(())
+}
+
 /// Limits of a request that is ready to send: clamps what is clamped,
 /// refuses what is refused, and keeps the encoded size under the frame cap
 /// (a panel under 256 KiB).
@@ -266,6 +299,13 @@ pub fn check_request(req: &mut p::Request) -> Result<(), HostError> {
         }
         p::Request::ReadActive { max_points } => {
             *max_points = (*max_points).min(p::MAX_READ_POINTS as u32);
+        }
+        // A read is cut to one part (the plugin reads on); a write over one
+        // part is the plugin's mistake, told here, nothing sent. A name over
+        // the rule is refused here too (the engine checks the rest).
+        p::Request::Storage(op) => check_storage(op)?,
+        p::Request::PickedRead { len, .. } => {
+            *len = (*len).min(p::MAX_FILE_PART_BYTES as u32);
         }
         p::Request::PickFile { title, extensions } => {
             if extensions.len() > p::MAX_EXTENSIONS {

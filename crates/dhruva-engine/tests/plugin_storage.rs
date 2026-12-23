@@ -565,3 +565,53 @@ fn a_download_landing_while_a_folder_opens_stays_counted() {
     f.write("w", 0, b"abc").unwrap();
     assert_eq!(cell.stored(), on_disk(d.path()));
 }
+
+#[test]
+fn orphan_part_files_are_removed_when_a_plugin_starts() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("dead.part"), vec![1u8; 5000]).unwrap();
+    std::fs::write(d.path().join("keep.bin"), vec![1u8; 100]).unwrap();
+    std::fs::write(d.path().join("busy.part"), vec![1u8; 10]).unwrap();
+    // A link of that name goes itself, never what it points to.
+    let target = d.path().join("target.txt");
+    std::fs::write(&target, b"safe").unwrap();
+    symlink(&target, d.path().join("link.part")).unwrap();
+    let cell = Arc::new(QuotaCell::default());
+    let f =
+        Folder::open_sweeping(d.path(), cell.clone(), LIMIT, &["busy.part".to_string()]).unwrap();
+    assert!(!d.path().join("dead.part").exists());
+    assert!(!d.path().join("link.part").symlink_metadata().is_ok());
+    assert_eq!(std::fs::read(&target).unwrap(), b"safe");
+    assert!(d.path().join("busy.part").exists(), "a live download's");
+    assert!(d.path().join("keep.bin").exists());
+    // The count is what the disk holds now (the files that stay count).
+    assert_eq!(f.size("keep.bin"), Some(100));
+    drop(f);
+}
+
+#[test]
+fn a_link_in_place_of_the_folder_is_an_engine_failure_naming_it() {
+    let d = tempfile::tempdir().unwrap();
+    let real = d.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    let data = d.path().join("data");
+    symlink(&real, &data).unwrap();
+    let cell = Arc::new(QuotaCell::default());
+    let Err(HostError::Failed(why)) = Folder::open(&data, cell, LIMIT) else {
+        panic!("a link is refused")
+    };
+    assert!(why.contains(data.to_str().unwrap()), "{why}");
+}
+
+#[test]
+fn old_folders_closing_do_not_switch_off_the_new_ones_count() {
+    let d = tempfile::tempdir().unwrap();
+    let cell = Arc::new(QuotaCell::default());
+    let old = Folder::open(d.path(), cell.clone(), LIMIT).unwrap();
+    let new = Folder::open(d.path(), cell.clone(), LIMIT).unwrap();
+    drop(old);
+    new.write("a.bin", 0, &[1u8; 1000]).unwrap();
+    drop(new);
+    let again = Folder::open(d.path(), cell, LIMIT).unwrap();
+    assert_eq!(again.size("a.bin"), Some(1000));
+}

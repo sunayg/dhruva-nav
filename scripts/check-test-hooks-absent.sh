@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Checks that a release build has none of the engine's test hooks (the
-# `test-hooks` feature: PluginHooks::project_keys, PluginHooks::net, NetTest,
+# `test-hooks` feature: PluginHooks::project_keys, PluginHooks::net, PluginHooks::storage_hook (and StorageHook), NetTest,
 # ProjectKeys::with_key, Folder::fail_next_write_full and _after, QuotaCell::set_mid_scan_hook) and no in-process plugin host.
 #  1. No normal dependency path of the app's Rust crate (dhruva_bridge) turns
 #     `test-hooks` or `in-process-host` on for dhruva-engine (`cargo tree`,

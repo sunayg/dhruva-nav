@@ -576,34 +576,12 @@ pub(crate) fn clear_compiled(m: &PluginManager) {
     }
 }
 
-/// Size of a folder, without following links; bounded so a plugin that
-/// fills its folder with a million files cannot stall the screen.
+/// What a plugin's data folder counts for against its quota: the very rule
+/// the quota keeps (bytes and 4 KiB for each file, links not followed,
+/// bounded so a million files cannot stall the screen), so the number on the
+/// screen is the number the plugin is held to.
 fn folder_bytes(dir: &Path) -> u64 {
-    let mut total = 0u64;
-    let mut seen = 0u32;
-    let mut stack = vec![(dir.to_path_buf(), 0u8)];
-    while let Some((d, depth)) = stack.pop() {
-        let Ok(rd) = fs::read_dir(&d) else {
-            continue;
-        };
-        for e in rd.flatten() {
-            seen += 1;
-            if seen > 100_000 {
-                return total;
-            }
-            let Ok(md) = fs::symlink_metadata(e.path()) else {
-                continue;
-            };
-            if md.is_dir() {
-                if depth < 16 {
-                    stack.push((e.path(), depth + 1));
-                }
-            } else if md.is_file() {
-                total = total.saturating_add(md.len());
-            }
-        }
-    }
-    total
+    super::services::scan_folder(dir, 100_000, 16).bytes
 }
 
 impl InstallOffer {

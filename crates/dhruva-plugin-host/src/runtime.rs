@@ -10,13 +10,12 @@ use bindings::dhruva::plugin::types as w;
 use dhruva_plugin_protocol::{
     self as p, Call, CallId, CallOutput, FaultKind, FromHost, Limits, Permission,
 };
-use std::os::fd::{AsRawFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use wasmtime::component::{Component, Linker, ResourceTable};
 use wasmtime::{Config, Engine, OptLevel, Store, Trap, UpdateDeadline};
-use wasmtime_wasi::{FsPerms, WasiCtx};
+use wasmtime_wasi::WasiCtx;
 
 /// Longest `text` of a fault, a load failure or a call error.
 const MAX_TEXT_CHARS: usize = 1000;
@@ -54,7 +53,6 @@ pub struct LoadArgs {
     pub first_run: bool,
     pub settings_json: String,
     pub permissions: Vec<Permission>,
-    pub data_dir: Option<OwnedFd>,
 }
 
 /// The words a person sees when a plugin was built for another version of
@@ -193,22 +191,11 @@ impl Runtime {
         wasi.allow_tcp(false)
             .allow_udp(false)
             .allow_ip_name_lookup(false);
-        // A plugin with no quota has no file system at all: no folder is
-        // opened for it, whatever handle came.
-        if let Some(fd) = args
-            .data_dir
-            .as_ref()
-            .filter(|_| entry.limits.storage_bytes > 0)
-        {
-            // The engine opened the folder and gave us the handle; the plugin
-            // sees only that folder, as the root of its file system.
-            wasi.preopened_dir(
-                format!("/proc/self/fd/{}", fd.as_raw_fd()),
-                "/",
-                FsPerms::ReadWrite,
-            )
-            .map_err(|e| plain("cannot open the data folder", e))?;
-        }
+        // No folder is opened for the plugin: the host holds no file handle
+        // (spec §10.3). The plugin's own files go through the `storage`
+        // interface, served by the engine. WASI's filesystem is still linked
+        // (the guest's `std` imports it) but has no root, so `std::fs` finds
+        // nothing and fails with an error, not a trap.
         let state = PluginState {
             host: self.host.clone(),
             shared: entry.shared.clone(),
@@ -216,10 +203,6 @@ impl Runtime {
             call: CallInfo::default(),
             wasi: wasi.build(),
             table: ResourceTable::new(),
-            quota: crate::quota::Account::new(
-                entry.limits.storage_bytes,
-                entry.limits.storage_used_bytes,
-            ),
         };
         let mut store = Store::new(&self.engine, state);
         store.limiter(|s| &mut s.limiter);
@@ -524,7 +507,6 @@ mod tests {
                 init_ms: 50,
                 quick_ms: 50,
                 storage_bytes: 0,
-                storage_used_bytes: 0,
             },
         };
         let args = LoadArgs {
@@ -533,7 +515,6 @@ mod tests {
             first_run: false,
             settings_json: "{}".into(),
             permissions: vec![],
-            data_dir: None,
         };
         assert!(rt.try_load(&entry, args).is_err(), "init traps");
         assert_eq!(

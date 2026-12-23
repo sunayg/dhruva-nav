@@ -19,6 +19,7 @@ use common::{FakeClock, fix_at};
 use dhruva_core::LatLon as CoreLatLon;
 use dhruva_engine::plugins::{
     ExitReason, HostMemory, PluginCode, PluginEvent, PluginHooks, PluginState, PluginTime,
+    StorageHook,
 };
 use dhruva_engine::{
     Engine, EngineEvent, HostKind, InstallSource, InstalledPlugin, PluginStore, SimConfig,
@@ -137,7 +138,13 @@ impl Rig {
     }
 
     fn build_with_code(plugins: Vec<InstalledPlugin>, code: Arc<dyn PluginCode>) -> Rig {
-        Self::build_inner(plugins, false, |_| {}, Some(code))
+        Self::build_inner(plugins, false, |_| {}, Some(code), None)
+    }
+
+    /// A rig whose file workers call `hook` (plugin id, task) before each
+    /// file task: a test blocks in it to make the disk slow.
+    fn with_storage_hook(plugins: Vec<InstalledPlugin>, alone: bool, hook: StorageHook) -> Rig {
+        Self::build_inner(plugins, alone, |_| {}, None, Some(hook))
     }
 
     fn build(
@@ -145,7 +152,7 @@ impl Rig {
         alone: bool,
         before_open: impl FnOnce(&FakeLauncher),
     ) -> Rig {
-        Self::build_inner(plugins, alone, before_open, None)
+        Self::build_inner(plugins, alone, before_open, None, None)
     }
 
     fn build_inner(
@@ -153,6 +160,7 @@ impl Rig {
         alone: bool,
         before_open: impl FnOnce(&FakeLauncher),
         code: Option<Arc<dyn PluginCode>>,
+        storage_hook: Option<StorageHook>,
     ) -> Rig {
         let gate = if alone {
             Gate::Alone(GATE.write().unwrap_or_else(|e| e.into_inner()))
@@ -177,6 +185,7 @@ impl Rig {
         cfg.plugin_hooks = PluginHooks {
             time: Some(time.clone()),
             code: Some(code.unwrap_or_else(|| Arc::new(FakeCode))),
+            storage_hook,
             ..Default::default()
         };
         let engine = common::open(cfg);
@@ -1616,4 +1625,151 @@ fn load_leaves_out_the_cache_when_wasm_and_cache_will_not_fit_a_frame() {
     };
     assert_eq!(compiled, None);
     assert!(first_run);
+}
+
+// ---------------------------------------------------------- storage and files
+
+/// A gate the file workers wait at: a stuck disk. `open` lets them go.
+struct Disk {
+    open: Mutex<bool>,
+    cv: std::sync::Condvar,
+}
+
+impl Disk {
+    fn stuck() -> Arc<Disk> {
+        Arc::new(Disk {
+            open: Mutex::new(false),
+            cv: std::sync::Condvar::new(),
+        })
+    }
+
+    fn open(&self) {
+        *self.open.lock().unwrap() = true;
+        self.cv.notify_all();
+    }
+
+    /// A hook that holds every task of `plugin` until the disk opens.
+    fn hook_for(self: &Arc<Disk>, plugin: &'static str) -> StorageHook {
+        let d = self.clone();
+        Arc::new(move |p: &str, task: &str| {
+            if p == plugin && task != "open" {
+                let mut g = d.open.lock().unwrap();
+                while !*g {
+                    g = d.cv.wait(g).unwrap();
+                }
+            }
+        })
+    }
+}
+
+fn storage_write(plugin: &str, req: u64, data: Vec<u8>) -> FromHost {
+    FromHost::Request {
+        plugin: PluginId(plugin.into()),
+        req: ReqId(req),
+        request: Request::Storage(StorageOp::Write {
+            name: format!("f{req}.bin"),
+            offset: 0,
+            data,
+        }),
+    }
+}
+
+/// A plugin floods storage while its disk is stuck: the anchor watch goes on
+/// raising its alarm (spec §10.3: file work never runs on the engine's
+/// threads), the supervisor still answers, and the queue is bounded.
+#[test]
+fn a_storage_flood_on_a_stuck_disk_never_delays_the_anchor() {
+    let disk = Disk::stuck();
+    let r = Rig::with_storage_hook(
+        vec![plug(A, &[Permission::Position]), plug(B, &[])],
+        true,
+        disk.hook_for(A),
+    );
+    r.arm_dragging_anchor();
+    for _ in 0..5 {
+        r.tick();
+    }
+    let h = r.up(&[A, B]);
+    let before = *r.anchors.lock().unwrap();
+    // 1 MiB writes, as fast as the host can send them (the rate limit and
+    // the queue bounds are the engine's to hold).
+    let mut req = 100;
+    for round in 0..20 {
+        for _ in 0..40 {
+            req += 1;
+            h.send(&storage_write(A, req, vec![7; MAX_FILE_PART_BYTES]));
+        }
+        r.tick();
+        if round % 5 == 0 {
+            r.engine.plugins_barrier();
+        }
+    }
+    // The stuck plugin holds one worker and a short queue, no more.
+    let (running, waiting) = r.engine.plugin_file_counts(A);
+    assert!(running <= 1, "running {running}");
+    assert!(waiting <= 8, "waiting {waiting}");
+    // The other plugin's files still work, and the supervisor answers.
+    h.send(&storage_write(B, 5000, b"b".to_vec()));
+    let ans = h.wait_for(
+        WAIT,
+        |m| matches!(m, ToHost::Reply { req, .. } if req.0 == 5000),
+    );
+    assert!(
+        matches!(
+            ans,
+            Some(ToHost::Reply {
+                result: Ok(Reply::Done),
+                ..
+            })
+        ),
+        "{ans:?}"
+    );
+    for _ in 0..5 {
+        r.tick();
+    }
+    assert!(
+        *r.anchors.lock().unwrap() >= before + 10,
+        "anchor events kept coming: {}",
+        r.anchors.lock().unwrap()
+    );
+    // The boat is dragging: the alarm is up, never silence.
+    assert!(r.engine.anchor_state().is_alarm());
+    // Writes that did not fit were told "busy", at once.
+    let busy = h.count(|m| {
+        matches!(
+            m,
+            ToHost::Reply {
+                result: Err(HostError::Busy),
+                ..
+            }
+        )
+    });
+    assert!(busy > 0, "the excess was refused");
+    disk.open();
+    wait_until("the file workers are idle", || {
+        r.engine.plugin_file_pool_idle()
+    });
+}
+
+/// A plugin that is stopped while its disk call is stuck gets no answer when
+/// the call ends: it would reach whatever runs under its name next.
+#[test]
+fn an_answer_from_a_stopped_run_is_never_sent() {
+    let disk = Disk::stuck();
+    let r = Rig::with_storage_hook(vec![plug(A, &[])], false, disk.hook_for(A));
+    let h = r.up(&[A]);
+    h.send(&storage_write(A, 77, b"x".to_vec()));
+    wait_until("the call is on a worker", || {
+        r.engine.plugin_file_counts(A).0 == 1
+    });
+    r.engine.plugin_set_on(A, false).unwrap();
+    r.wait_state(A, |s| *s == PluginState::Off);
+    disk.open();
+    wait_until("the worker is free", || r.engine.plugin_file_pool_idle());
+    r.engine.plugins_barrier();
+    assert_eq!(
+        h.count(|m| matches!(m, ToHost::Reply { req, .. } if req.0 == 77)),
+        0,
+        "no answer to a stopped run"
+    );
 }

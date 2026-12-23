@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
-//! Test plugin that touches the file system: `run-command("go")` opens the
+//! Test plugin that touches the file system the old way, through `std::fs`:
+//! it proves a plugin finds no folder there (its files go through `storage`).
+//! `run-command("go")` opens the
 //! file named by the `path` argument and reads a few bytes. Returns
 //! `error: …` if the open or the read failed, `read N` if it worked.
-//! Without a data folder nothing may open; with one, only files in it.
+//! Nothing may open: the host has no folder to give.
 
 use dhruva_plugin_sdk::prelude::*;
 use std::io::Read;

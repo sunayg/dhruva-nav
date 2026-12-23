@@ -3,10 +3,10 @@
 //! Files for plugins (spec §10.3): downloads the broker writes into a
 //! plugin's own folder, and the files a person picks for a plugin.
 //!
-//! The host counts every byte a plugin writes through WASI, but never sees
-//! what the engine writes. So a download counts its own bytes against the
-//! plugin's quota (`QuotaCell::reserve`), stops at what is left, and leaves
-//! no `.part` behind when it stops.
+//! A download counts its own bytes against the plugin's quota
+//! (`QuotaCell::reserve`, the same count the storage service keeps), stops at
+//! what is left, and leaves no `.part` behind when it stops. A file a person
+//! picks stays open in the engine; the plugin reads it by number, in parts.
 
 use std::ffi::CString;
 use std::fs::File;
@@ -226,10 +226,30 @@ pub fn pick_error(why: impl Into<String>) -> HostError {
     HostError::Failed(why.into())
 }
 
+/// A file a person chose, open for reading, and the name the plugin is told.
+pub struct Picked {
+    pub file: OwnedFd,
+    pub name: String,
+}
+
+/// The name of a picked file as the plugin sees it: no control characters,
+/// at most 255 bytes (cut on a character boundary), never empty.
+pub fn picked_name(raw: &str) -> String {
+    let mut name: String = raw.chars().filter(|c| !c.is_control()).collect();
+    while name.len() > 255 {
+        name.pop();
+    }
+    if name.trim().is_empty() {
+        "file".to_string()
+    } else {
+        name
+    }
+}
+
 /// Open the file at `path`, which a person chose, read-only: not through a
 /// link in the last place, not a pipe or a device (a pipe would hold the
 /// engine), and never wider than the one file.
-pub fn open_picked(path: &Path) -> Result<OwnedFd, HostError> {
+pub fn open_picked(path: &Path) -> Result<Picked, HostError> {
     let f = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
@@ -241,13 +261,32 @@ pub fn open_picked(path: &Path) -> Result<OwnedFd, HostError> {
                 pick_error(format!("cannot open that file: {e}"))
             }
         })?;
-    check_picked(OwnedFd::from(f))
+    let name = path
+        .file_name()
+        .map(|n| picked_name(&n.to_string_lossy()))
+        .unwrap_or_else(|| "file".to_string());
+    Ok(Picked {
+        file: check_picked_fd(OwnedFd::from(f))?,
+        name,
+    })
 }
 
 /// A handle the app opened for a person's choice (Android's file picker).
 /// It must be a regular file open for reading only; it is copied so the
-/// app's own copy can be closed whenever.
-pub fn check_picked(fd: OwnedFd) -> Result<OwnedFd, HostError> {
+/// app's own copy can be closed whenever. The name is the one the system
+/// shows for the handle, if it shows one.
+pub fn check_picked(fd: OwnedFd) -> Result<Picked, HostError> {
+    let name = std::fs::read_link(format!("/proc/self/fd/{}", fd.as_raw_fd()))
+        .ok()
+        .and_then(|p| p.file_name().map(|n| picked_name(&n.to_string_lossy())))
+        .unwrap_or_else(|| "file".to_string());
+    Ok(Picked {
+        file: check_picked_fd(fd)?,
+        name,
+    })
+}
+
+fn check_picked_fd(fd: OwnedFd) -> Result<OwnedFd, HostError> {
     let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFL) };
     if flags < 0 {
         return Err(pick_error("that file handle is not open"));

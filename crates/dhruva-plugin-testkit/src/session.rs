@@ -12,13 +12,12 @@ use crate::world::World;
 use dhruva_plugin_host::testkit::Unstable;
 use dhruva_plugin_host::{HostConfig, run};
 use dhruva_plugin_protocol::{
-    Call, CallId, CallOutput, DraftProposal, Event, EventKind, FaultKind, FdIndex, FixData,
-    FromHost, HostError, LatLon, Limits, Notice, Offers, Permission, PluginId, Reply, Request,
-    ToHost, UiAction, UiNode, Value, read_frame, write_frame, write_frame_with_fds,
+    Call, CallId, CallOutput, DraftProposal, Event, EventKind, FaultKind, FixData, FromHost,
+    HostError, LatLon, Limits, Notice, Offers, Permission, PluginId, Reply, Request, ToHost,
+    UiAction, UiNode, Value, read_frame, write_frame,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
-use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -139,6 +138,7 @@ struct Shared {
     published: Mutex<Published>,
     replies: RecordedReplies,
     data_dir: Option<PathBuf>,
+    #[allow(dead_code)] // served again in Task 3 (picked files held in memory)
     picked_file: Option<PathBuf>,
 }
 
@@ -172,10 +172,10 @@ impl Shared {
         }
     }
 
-    /// The engine's answer to one request, and a file handle if it has one.
-    fn answer(&self, req: Request) -> (Result<Reply, HostError>, Option<OwnedFd>) {
-        let done = |r: Result<(), HostError>| (r.map(|()| Reply::Done), None);
-        let reply = |r: Result<Reply, HostError>| (r, None);
+    /// The engine's answer to one request.
+    fn answer(&self, req: Request) -> Result<Reply, HostError> {
+        let done = |r: Result<(), HostError>| r.map(|()| Reply::Done);
+        let reply = |r: Result<Reply, HostError>| r;
         match req {
             Request::Log(l) => {
                 lock(&self.published).logs.push(l);
@@ -357,20 +357,16 @@ impl Shared {
                     Ok(Ok(other)) => reply(Ok(other)),
                 }
             }
-            Request::PickFile { .. } => {
-                if let Err(e) = self.allowed(Permission::Files) {
-                    return reply(Err(e));
-                }
-                match &self.picked_file {
-                    None => reply(Ok(Reply::Cancelled)),
-                    Some(path) => match std::fs::File::open(path) {
-                        Ok(f) => (Ok(Reply::File(FdIndex(0))), Some(OwnedFd::from(f))),
-                        Err(e) => reply(Err(HostError::Failed(format!(
-                            "cannot open the picked file: {e}"
-                        )))),
-                    },
-                }
-            }
+            // Task 3 of the storage plan gives the kit a folder of its own
+            // and picked files held in memory; until then they say so.
+            Request::PickFile { .. } => reply(Err(HostError::Unavailable(
+                "picked files are not in the test kit yet".into(),
+            ))),
+            Request::Storage(_) | Request::PickedRead { .. } => reply(Err(HostError::Unavailable(
+                "storage is not in the test kit yet".into(),
+            ))),
+            // A drop gets no answer; nothing is held, so nothing to do.
+            Request::PickedClose { .. } => done(Ok(())),
             Request::Progress {
                 job,
                 fraction,
@@ -446,7 +442,6 @@ impl KitBuilder {
                 init_ms: 5000,
                 quick_ms: 2000,
                 storage_bytes: 0,
-                storage_used_bytes: 0,
             },
             clock: FakeClock::new(),
             world: World::default(),
@@ -692,13 +687,15 @@ fn reader_loop(
     while let Ok(m) = read_frame::<_, FromHost>(&mut sock) {
         match m {
             FromHost::Request { req, request, .. } => {
-                let (result, fd) = shared.answer(request);
+                let result = shared.answer(request);
+                if matches!(req.0, 0) {
+                    // A message that is not waited for (a closed picked
+                    // file) gets no answer.
+                    continue;
+                }
                 let msg = ToHost::Reply { req, result };
                 let g = lock(&write);
-                let _ = match fd {
-                    Some(fd) => write_frame_with_fds(&g, &msg, &[fd.as_fd()]),
-                    None => write_frame(&mut &*g, &msg),
-                };
+                let _ = write_frame(&mut &*g, &msg);
             }
             FromHost::Loaded { offers, .. } => {
                 let _ = tx.send(Ev::Loaded(offers));
@@ -747,14 +744,10 @@ impl Kit {
         wasm: &[u8],
         limits: Limits,
         settings_json: &str,
-        data_dir: Option<&Path>,
+        // The folder is the kit's own to serve from Task 3 on; the host gets
+        // no handle (it never does).
+        _data_dir: Option<&Path>,
     ) -> Result<(), KitError> {
-        let fd = match data_dir {
-            Some(d) => Some(OwnedFd::from(std::fs::File::open(d).map_err(|e| {
-                KitError::Setup(format!("data folder {}: {e}", d.display()))
-            })?)),
-            None => None,
-        };
         let msg = ToHost::Load {
             plugin: self.shared.plugin.clone(),
             wasm: wasm.to_vec(),
@@ -763,15 +756,10 @@ impl Kit {
             first_run: true,
             settings_json: settings_json.to_string(),
             permissions: self.shared.permissions.clone(),
-            data_dir: fd.as_ref().map(|_| FdIndex(0)),
         };
         {
             let g = lock(&self.write);
-            let r = match &fd {
-                Some(fd) => write_frame_with_fds(&g, &msg, &[fd.as_fd()]),
-                None => write_frame(&mut &*g, &msg),
-            };
-            r.map_err(|_| KitError::HostGone)?;
+            write_frame(&mut &*g, &msg).map_err(|_| KitError::HostGone)?;
         }
         match self.rx.recv_timeout(self.call_timeout) {
             Ok(Ev::Loaded(o)) => {

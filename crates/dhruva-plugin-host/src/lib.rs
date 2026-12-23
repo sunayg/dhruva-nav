@@ -32,8 +32,10 @@
 //! Epoch interruption only fires in wasm code. WASI's own `poll` and
 //! `pollable.block` wait in host code, so they are replaced (see
 //! `linker.rs`) by versions that wait in 5 ms slices and look at the
-//! deadline, unload and shutdown between slices. Blocking stream calls on
-//! files (the data folder) are plain system calls and are not interrupted.
+//! deadline, unload and shutdown between slices. The host holds no file
+//! handle but its socket: a plugin's data folder and the files a person
+//! picked for it are read and written by the engine, in parts, on the host's
+//! request (see `caps.rs` and the `storage` and `files` interfaces).
 
 mod android;
 mod caps;
@@ -43,7 +45,6 @@ mod linker;
 mod netfilter;
 mod pool;
 mod probe;
-mod quota;
 mod runtime;
 mod store;
 

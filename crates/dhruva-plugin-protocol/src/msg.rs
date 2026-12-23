@@ -25,11 +25,6 @@ pub struct CallId(pub u64);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ReqId(pub u64);
 
-/// Index into the ancillary fd list of the frame that carries it. A message
-/// never carries a raw fd number.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct FdIndex(pub u8);
-
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct LatLon {
     pub lat_deg: f64,
@@ -78,12 +73,9 @@ pub struct Limits {
     pub init_ms: u32,
     pub quick_ms: u32,
     /// The plugin's storage quota in bytes. 0: the plugin gets no data
-    /// folder at all.
+    /// folder at all. The engine keeps the folder and the count; the host
+    /// only passes the plugin's calls on.
     pub storage_bytes: u64,
-    /// What the engine's last measure found in the data folder. The host
-    /// counts from here: every write that would take the plugin over
-    /// `storage_bytes` is refused before it lands.
-    pub storage_used_bytes: u64,
 }
 
 // ---------------------------------------------------------------- engine -> host
@@ -113,7 +105,6 @@ pub enum ToHost {
         settings_json: String,
         #[serde(deserialize_with = "capped_vec::<_, _, MAX_PERMISSIONS>")]
         permissions: Vec<Permission>,
-        data_dir: Option<FdIndex>,
     },
     Unload {
         plugin: PluginId,
@@ -258,11 +249,28 @@ pub enum Request {
     /// Magnetic variation at a point. Answer: `Reply::Variation`.
     ReadVariation(LatLon),
     Fetch(FetchRequest),
+    /// Ask the person to pick a file. Answer: `Reply::Picked` or
+    /// `Reply::Cancelled`. The engine keeps the file open (at most 4 per
+    /// plugin) and the plugin refers to it by the `pick` number.
     PickFile {
         title: String,
         #[serde(deserialize_with = "capped_vec::<_, _, MAX_EXTENSIONS>")]
         extensions: Vec<String>,
     },
+    /// Bytes of a file the person picked, from `offset`, at most `len` (at
+    /// most [`MAX_FILE_PART_BYTES`](crate::MAX_FILE_PART_BYTES); fewer at the
+    /// end of the file). Answer: `Reply::Bytes`.
+    PickedRead {
+        pick: u64,
+        offset: u64,
+        len: u32,
+    },
+    /// The plugin dropped its handle on a picked file. No answer.
+    PickedClose {
+        pick: u64,
+    },
+    /// The plugin's own data folder, by name (spec §10.3).
+    Storage(StorageOp),
     Progress {
         job: u64,
         fraction: Option<f32>,
@@ -284,6 +292,62 @@ pub enum Request {
     /// not make this request in stage 4; if it comes, the engine checks the
     /// permission and answers `Unavailable`.
     Reserved(ReservedService),
+}
+
+/// One call on the plugin's data folder (WIT `storage`). Names follow the
+/// engine's rule (§10.3): 1 to 255 bytes, up to 8 parts joined by `/`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum StorageOp {
+    /// Answer: `Reply::Bytes` (at most `len`, at most one part).
+    Read {
+        #[serde(deserialize_with = "bytes_str::<_, MAX_STORAGE_NAME_WIRE>")]
+        name: String,
+        offset: u64,
+        len: u32,
+    },
+    /// Answer: `Reply::Done`.
+    Write {
+        #[serde(deserialize_with = "bytes_str::<_, MAX_STORAGE_NAME_WIRE>")]
+        name: String,
+        offset: u64,
+        #[serde(
+            serialize_with = "ser_bytes",
+            deserialize_with = "capped_bytes::<_, { crate::MAX_FILE_PART_BYTES }>"
+        )]
+        data: Vec<u8>,
+    },
+    /// Answer: `Reply::Done`.
+    SetSize {
+        #[serde(deserialize_with = "bytes_str::<_, MAX_STORAGE_NAME_WIRE>")]
+        name: String,
+        size_bytes: u64,
+    },
+    /// Answer: `Reply::Size`.
+    Size {
+        #[serde(deserialize_with = "bytes_str::<_, MAX_STORAGE_NAME_WIRE>")]
+        name: String,
+    },
+    /// Answer: `Reply::Stored`.
+    List,
+    /// Answer: `Reply::Done`.
+    Remove {
+        #[serde(deserialize_with = "bytes_str::<_, MAX_STORAGE_NAME_WIRE>")]
+        name: String,
+    },
+    /// Answer: `Reply::Done`.
+    Rename {
+        #[serde(deserialize_with = "bytes_str::<_, MAX_STORAGE_NAME_WIRE>")]
+        from: String,
+        #[serde(deserialize_with = "bytes_str::<_, MAX_STORAGE_NAME_WIRE>")]
+        to: String,
+    },
+}
+
+/// One file in the data folder, as `list` gives it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StoredFile {
+    pub name: String,
+    pub size_bytes: u64,
 }
 
 /// The stage 5 services behind the new permissions.
@@ -334,8 +398,26 @@ pub enum Reply {
         body: Vec<u8>,
         file_bytes: Option<u64>,
     },
-    /// A read-only handle to the file the user picked.
-    File(FdIndex),
+    /// Bytes of a file (a storage read or a picked-file read): at most
+    /// [`MAX_FILE_PART_BYTES`](crate::MAX_FILE_PART_BYTES).
+    Bytes(
+        #[serde(
+            serialize_with = "ser_bytes",
+            deserialize_with = "capped_bytes::<_, { crate::MAX_FILE_PART_BYTES }>"
+        )]
+        Vec<u8>,
+    ),
+    /// The size of a stored file; `None`: no such file.
+    Size(Option<u64>),
+    /// The files in the data folder, by name.
+    Stored(#[serde(deserialize_with = "capped_vec::<_, _, MAX_LISTED>")] Vec<StoredFile>),
+    /// The file the person picked: the engine holds it open under `pick`.
+    Picked {
+        pick: u64,
+        #[serde(deserialize_with = "bytes_str::<_, MAX_STORAGE_NAME_WIRE>")]
+        name: String,
+        size_bytes: u64,
+    },
     /// The user cancelled the picker.
     Cancelled,
 }

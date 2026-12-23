@@ -5,7 +5,6 @@
 
 use dhruva_plugin_host::{HostConfig, HostExit, run};
 use dhruva_plugin_protocol::*;
-use std::os::fd::BorrowedFd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, mpsc};
@@ -24,7 +23,6 @@ pub fn limits() -> Limits {
         init_ms: 5000,
         quick_ms: 2000,
         storage_bytes: 64 * MIB,
-        storage_used_bytes: 0,
     }
 }
 
@@ -225,9 +223,22 @@ impl Harness {
         let _ = write_frame(&mut *g, m);
     }
 
-    pub fn send_with_fds(&self, m: &ToHost, fds: &[BorrowedFd]) {
+    /// A whole frame with a file handle attached to it, sent by hand: the
+    /// protocol crate has no writer for that any more (no frame carries a
+    /// handle). The host must refuse it and end.
+    pub fn send_with_a_handle(&self, m: &ToHost, fd: std::os::fd::BorrowedFd) {
+        use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
+        use std::io::IoSlice;
+        use std::mem::MaybeUninit;
+        let body = postcard::to_allocvec(m).unwrap();
+        let mut bytes = (body.len() as u32).to_le_bytes().to_vec();
+        bytes.extend_from_slice(&body);
         let g = self.write.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = write_frame_with_fds(&g, m, fds);
+        let fds = [fd];
+        let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+        let mut anc = SendAncillaryBuffer::new(&mut space);
+        assert!(anc.push(SendAncillaryMessage::ScmRights(&fds)));
+        let _ = sendmsg(&*g, &[IoSlice::new(&bytes)], &mut anc, SendFlags::NOSIGNAL);
     }
 
     /// Raw bytes, for garbage.
@@ -301,17 +312,12 @@ impl Harness {
     }
 
     pub fn load(&mut self, id: &str, wasm_name: &str) -> LoadResult {
-        self.load_spec(LoadSpec::new(id, plugin_wasm(wasm_name)), None)
-            .0
+        self.load_spec(LoadSpec::new(id, plugin_wasm(wasm_name))).0
     }
 
     /// Send `Load` and wait for `Loaded` or `LoadFailed`. Also returns the time
     /// from sending to the answer.
-    pub fn load_spec(
-        &mut self,
-        spec: LoadSpec,
-        data_dir: Option<BorrowedFd>,
-    ) -> (LoadResult, Duration) {
+    pub fn load_spec(&mut self, spec: LoadSpec) -> (LoadResult, Duration) {
         let me = pid(&spec.id);
         let msg = ToHost::Load {
             plugin: me.clone(),
@@ -321,13 +327,9 @@ impl Harness {
             first_run: spec.first_run,
             settings_json: spec.settings_json,
             permissions: spec.permissions,
-            data_dir: data_dir.map(|_| FdIndex(0)),
         };
         let start = Instant::now();
-        match data_dir {
-            Some(fd) => self.send_with_fds(&msg, &[fd]),
-            None => self.send(&msg),
-        }
+        self.send(&msg);
         let r = self.wait_for(Duration::from_secs(30), |m| match m {
             FromHost::Loaded {
                 plugin,
