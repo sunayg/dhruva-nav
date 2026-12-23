@@ -97,6 +97,8 @@ class _InstallScreenState extends State<InstallScreen> {
         ? [for (final p in m.permissions) p.permission]
         : _offer.newPermissions;
     final hosts = other ? m.hosts : _offer.newHosts;
+    final memoryFrom = _offer.memoryRaisedFromBytes;
+    final storageFrom = _offer.storageRaisedFromBytes;
     final fingerprint = _offer.keyFingerprint;
     final cancel = pluginButton(
       context,
@@ -175,6 +177,23 @@ class _InstallScreenState extends State<InstallScreen> {
                 SizedBox(height: sizes.gapSmall),
                 Text('Internet hosts it can use:', style: title),
                 for (final h in hosts) Text(h, style: detail),
+              ],
+              // Limits count as new too: an update never gets more than the
+              // person agreed to without asking (spec §8.3).
+              if (memoryFrom != null || storageFrom != null) ...[
+                SizedBox(height: sizes.gapSmall),
+                if (memoryFrom != null)
+                  Text(
+                    'Memory: ${mib(memoryFrom)} \u2192 ${mib(m.memoryBytes)}',
+                    key: const Key('memoryRaised'),
+                    style: title,
+                  ),
+                if (storageFrom != null)
+                  Text(
+                    'Storage: ${mib(storageFrom)} \u2192 ${mib(m.storageBytes)}',
+                    key: const Key('storageRaised'),
+                    style: title,
+                  ),
               ],
               if (_offer.positionAndNetwork) ...[
                 SizedBox(height: sizes.gap),

@@ -204,6 +204,72 @@ void main() {
     await expectNoWhite(tester, v);
   });
 
+  eachVariant('update shows higher memory and storage as new', (
+    tester,
+    v,
+  ) async {
+    final offer = offerOf(
+      signed: true,
+      fingerprint: _fingerprint,
+      trust: TrustDto.sameKey,
+      manifest: manifestOf(memoryMib: 256, storageMib: 512),
+      newPermissions: [],
+      newHosts: [],
+      memoryRaisedFromBytes: 64 * 1024 * 1024,
+      storageRaisedFromBytes: 16 * 1024 * 1024,
+      positionAndNetwork: false,
+    );
+    api.nextOffer = offer;
+    await api.pluginInspect(Uint8List(3));
+    await show(tester, v, offer);
+    expect(find.text('New in this version:'), findsOneWidget);
+    expect(find.text('Memory: 64 MiB \u2192 256 MiB'), findsOneWidget);
+    expect(find.text('Storage: 16 MiB \u2192 512 MiB'), findsOneWidget);
+    expect(find.text(_warningTitle), findsNothing);
+    expect(tester.takeException(), isNull);
+    expectFloor(tester, v.floor, 'update with more memory and storage');
+    await expectNoWhite(tester, v);
+    // Install is still one press, at full size.
+    final install = find.byKey(const Key('installButton'));
+    await tester.scrollUntilVisible(install, 200);
+    await tester.tap(install);
+    await tester.pumpAndSettle();
+    expect(api.installs.single.token, offer.token);
+    expect(result, InstallResult.installed);
+  });
+
+  eachVariant('update with only more memory lists only memory', (
+    tester,
+    v,
+  ) async {
+    final offer = offerOf(
+      signed: true,
+      fingerprint: _fingerprint,
+      trust: TrustDto.sameKey,
+      manifest: manifestOf(memoryMib: 128),
+      newPermissions: [],
+      newHosts: [],
+      memoryRaisedFromBytes: 64 * 1024 * 1024,
+      positionAndNetwork: false,
+    );
+    await show(tester, v, offer);
+    expect(find.text('Memory: 64 MiB \u2192 128 MiB'), findsOneWidget);
+    expect(find.textContaining('Storage:'), findsNothing);
+    expect(tester.takeException(), isNull);
+    expectFloor(tester, v.floor, 'update with more memory');
+    await expectNoWhite(tester, v);
+  });
+
+  eachVariant('a new plugin does not list its limits as raised', (
+    tester,
+    v,
+  ) async {
+    await show(tester, v, offerOf());
+    expect(find.textContaining('Memory:'), findsNothing);
+    expect(find.textContaining('Storage:'), findsNothing);
+    expect(find.textContaining('of memory and'), findsOneWidget);
+  });
+
   eachVariant('update with nothing new says so', (tester, v) async {
     final offer = offerOf(
       signed: true,

@@ -1516,6 +1516,13 @@ class InstallOfferDto {
   /// Hosts that are new in the same way.
   final List<String> newHosts;
 
+  /// On an update that asks for more memory: what the installed version
+  /// had. `None` for a new plugin, and when the limit is not higher.
+  final PlatformInt64? memoryRaisedFromBytes;
+
+  /// The same for storage.
+  final PlatformInt64? storageRaisedFromBytes;
+
   /// "It can send your boat's position to: …"
   final bool positionAndNetwork;
 
@@ -1527,6 +1534,8 @@ class InstallOfferDto {
     required this.trust,
     required this.newPermissions,
     required this.newHosts,
+    this.memoryRaisedFromBytes,
+    this.storageRaisedFromBytes,
     required this.positionAndNetwork,
   });
 
@@ -1539,6 +1548,8 @@ class InstallOfferDto {
       trust.hashCode ^
       newPermissions.hashCode ^
       newHosts.hashCode ^
+      memoryRaisedFromBytes.hashCode ^
+      storageRaisedFromBytes.hashCode ^
       positionAndNetwork.hashCode;
 
   @override
@@ -1553,6 +1564,8 @@ class InstallOfferDto {
           trust == other.trust &&
           newPermissions == other.newPermissions &&
           newHosts == other.newHosts &&
+          memoryRaisedFromBytes == other.memoryRaisedFromBytes &&
+          storageRaisedFromBytes == other.storageRaisedFromBytes &&
           positionAndNetwork == other.positionAndNetwork;
 }
 

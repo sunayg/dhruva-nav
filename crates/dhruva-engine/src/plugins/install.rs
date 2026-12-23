@@ -58,8 +58,26 @@ pub struct InstallOffer {
     pub new_permissions: Vec<Permission>,
     /// Network hosts that are new in the same way.
     pub new_hosts: Vec<HostRule>,
+    /// On an update that raises `memory`: what the installed version had.
+    /// `None` for a new plugin, and when the limit is the same or lower.
+    pub memory_raised_from_bytes: Option<u64>,
+    /// The same for `storage`.
+    pub storage_raised_from_bytes: Option<u64>,
     /// "It can send your boat's position to: …" (§8.2).
     pub position_and_network: bool,
+}
+
+impl InstallOffer {
+    /// Does this update ask for more than the installed version had: a
+    /// permission, a host, memory or storage (spec §8.3)? Always false for
+    /// a new plugin: all of it is new there, and the screen says so.
+    pub fn widens(&self) -> bool {
+        self.trust != Trust::New
+            && (!self.new_permissions.is_empty()
+                || !self.new_hosts.is_empty()
+                || self.memory_raised_from_bytes.is_some()
+                || self.storage_raised_from_bytes.is_some())
+    }
 }
 
 /// An offer the engine holds: the checked facts, not the file.
@@ -144,12 +162,19 @@ fn prune(q: &mut VecDeque<Held>, now: Duration) {
     q.retain(|h| now.saturating_sub(h.at) < OFFER_LIFE);
 }
 
-/// What the installed version asked for: permissions, and hosts if its
-/// manifest could be read.
-type Asks = (Vec<Permission>, Option<Vec<HostRule>>);
+/// What the installed version had, to show only what an update adds.
+struct Installed {
+    /// Permissions it was granted (revoked ones count: the person chose
+    /// that, and an update does not ask for them again).
+    granted: Vec<Permission>,
+    /// Its hosts, if its manifest could be read. `None`: every host of the
+    /// update is new (fail safe).
+    hosts: Option<Vec<HostRule>>,
+    memory_bytes: u64,
+    storage_bytes: u64,
+}
 
-/// The old version's permissions and hosts, to show only what is new.
-fn installed_asks(store: &PluginStore, code: &PackageCode, id: &str) -> Result<Option<Asks>> {
+fn installed_asks(store: &PluginStore, code: &PackageCode, id: &str) -> Result<Option<Installed>> {
     let Some(row) = store.get(id)? else {
         return Ok(None);
     };
@@ -159,7 +184,76 @@ fn installed_asks(store: &PluginStore, code: &PackageCode, id: &str) -> Result<O
         .and_then(|d| fs::read(d.join(MANIFEST)).ok())
         .and_then(|b| read_manifest(&b).ok())
         .map(|m| m.hosts);
-    Ok(Some((row.granted, hosts)))
+    Ok(Some(Installed {
+        granted: row.granted,
+        hosts,
+        memory_bytes: row.memory_bytes,
+        storage_bytes: row.storage_bytes,
+    }))
+}
+
+/// What a version asks for beyond the installed one.
+#[derive(Debug, Clone, PartialEq)]
+struct Widening {
+    permissions: Vec<Permission>,
+    hosts: Vec<HostRule>,
+    memory_from: Option<u64>,
+    storage_from: Option<u64>,
+}
+
+/// Compare a manifest with what is installed (`None`: a new plugin, where
+/// everything is new and no limit counts as raised).
+///
+/// Every field of the manifest is named here, so a new one cannot be added
+/// without deciding whether it widens what a plugin may do:
+///
+/// - widens: `permissions` (a new one), `hosts` (a rule not in the old
+///   list, a wider rule for the same name included), `memory_bytes` and
+///   `storage_bytes` (higher than installed);
+/// - does not widen: `id` (the same, by definition), `name`, `version`
+///   (only checked for a downgrade), `api` (the interface the code was
+///   built for; it only has to be one the host supports, and grants
+///   nothing), `author` (a different *signing key* is `Trust::DifferentKey`,
+///   which has its own warning), `licence` (picks which host process runs
+///   the plugin, and grants nothing), `source`, `description`, and `files`
+///   (the code's hash: new code on every update is what an update is).
+fn widening(old: Option<&Installed>, m: &Manifest) -> Widening {
+    let Manifest {
+        id: _,
+        name: _,
+        version: _,
+        api: _,
+        author: _,
+        licence: _,
+        source: _,
+        description: _,
+        permissions,
+        hosts,
+        memory_bytes,
+        storage_bytes,
+        files: _,
+    } = m;
+    Widening {
+        permissions: permissions
+            .iter()
+            .map(|(p, _)| *p)
+            .filter(|p| old.is_none_or(|o| !o.granted.contains(p)))
+            .collect(),
+        hosts: hosts
+            .iter()
+            .filter(|h| match old {
+                Some(Installed {
+                    hosts: Some(had), ..
+                }) => !had.contains(h),
+                Some(Installed { hosts: None, .. }) | None => true,
+            })
+            .cloned()
+            .collect(),
+        memory_from: old.map(|o| o.memory_bytes).filter(|had| memory_bytes > had),
+        storage_from: old
+            .map(|o| o.storage_bytes)
+            .filter(|had| storage_bytes > had),
+    }
 }
 
 pub(crate) fn inspect(m: &PluginManager, path: &Path) -> Result<InstallOffer> {
@@ -175,21 +269,7 @@ pub(crate) fn inspect(m: &PluginManager, path: &Path) -> Result<InstallOffer> {
     let manifest = pkg.manifest;
 
     let old = installed_asks(store, code, &manifest.id)?;
-    let new_permissions = manifest
-        .permissions
-        .iter()
-        .map(|(p, _)| *p)
-        .filter(|p| old.as_ref().is_none_or(|(had, _)| !had.contains(p)))
-        .collect();
-    let new_hosts = manifest
-        .hosts
-        .iter()
-        .filter(|h| match &old {
-            Some((_, Some(had))) => !had.contains(h),
-            Some((_, None)) | None => true,
-        })
-        .cloned()
-        .collect();
+    let wide = widening(old.as_ref(), &manifest);
     let has = |p| manifest.permissions.iter().any(|(q, _)| *q == p);
     let position_and_network = has(Permission::Position) && has(Permission::Network);
 
@@ -199,8 +279,10 @@ pub(crate) fn inspect(m: &PluginManager, path: &Path) -> Result<InstallOffer> {
         manifest,
         signature,
         trust,
-        new_permissions,
-        new_hosts,
+        new_permissions: wide.permissions,
+        new_hosts: wide.hosts,
+        memory_raised_from_bytes: wide.memory_from,
+        storage_raised_from_bytes: wide.storage_from,
         position_and_network,
     };
     let held = Held {
@@ -292,6 +374,25 @@ pub(crate) fn install(
             ));
         }
         _ => {}
+    }
+
+    // What is new was worked out against what was installed then. If that
+    // changed since (another version went in), the person has not seen what
+    // this update adds now: ask again.
+    let wide = widening(
+        installed_asks(store, code, &id)?.as_ref(),
+        &held.offer.manifest,
+    );
+    let offered = Widening {
+        permissions: held.offer.new_permissions.clone(),
+        hosts: held.offer.new_hosts.clone(),
+        memory_from: held.offer.memory_raised_from_bytes,
+        storage_from: held.offer.storage_raised_from_bytes,
+    };
+    if wide != offered {
+        return Err(invalid(
+            "The installed plugins changed. Choose the file again.",
+        ));
     }
 
     let dir = code.folder(&id).map_err(|e| invalid(e.to_string()))?;

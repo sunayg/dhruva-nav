@@ -137,6 +137,8 @@ PluginManifestDto manifestOf({
     PermissionDto.notices,
   ],
   List<String> hosts = const ['api.example.org', 'tiles.example.org'],
+  int memoryMib = 64,
+  int storageMib = 16,
 }) => PluginManifestDto(
   id: id,
   name: name,
@@ -155,8 +157,8 @@ PluginManifestDto manifestOf({
       ),
   ],
   hosts: hosts,
-  memoryBytes: 64 * _mib,
-  storageBytes: 16 * _mib,
+  memoryBytes: memoryMib * _mib,
+  storageBytes: storageMib * _mib,
 );
 
 InstallOfferDto offerOf({
@@ -167,6 +169,8 @@ InstallOfferDto offerOf({
   TrustDto trust = TrustDto.newPlugin,
   List<PermissionDto>? newPermissions,
   List<String>? newHosts,
+  int? memoryRaisedFromBytes,
+  int? storageRaisedFromBytes,
   bool positionAndNetwork = true,
 }) {
   final m = manifest ?? manifestOf();
@@ -179,6 +183,8 @@ InstallOfferDto offerOf({
     newPermissions:
         newPermissions ?? [for (final p in m.permissions) p.permission],
     newHosts: newHosts ?? m.hosts,
+    memoryRaisedFromBytes: memoryRaisedFromBytes,
+    storageRaisedFromBytes: storageRaisedFromBytes,
     positionAndNetwork: positionAndNetwork,
   );
 }

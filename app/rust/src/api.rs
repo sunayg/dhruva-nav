@@ -2846,6 +2846,11 @@ pub struct InstallOfferDto {
     pub new_permissions: Vec<PermissionDto>,
     /// Hosts that are new in the same way.
     pub new_hosts: Vec<String>,
+    /// On an update that asks for more memory: what the installed version
+    /// had. `None` for a new plugin, and when the limit is not higher.
+    pub memory_raised_from_bytes: Option<i64>,
+    /// The same for storage.
+    pub storage_raised_from_bytes: Option<i64>,
     /// "It can send your boat's position to: …"
     pub position_and_network: bool,
 }
@@ -2904,6 +2909,8 @@ impl From<dhruva_engine::InstallOffer> for InstallOfferDto {
             },
             new_permissions: o.new_permissions.into_iter().map(Into::into).collect(),
             new_hosts: o.new_hosts.iter().map(host_rule_text).collect(),
+            memory_raised_from_bytes: o.memory_raised_from_bytes.map(bytes_i64),
+            storage_raised_from_bytes: o.storage_raised_from_bytes.map(bytes_i64),
             position_and_network: o.position_and_network,
         }
     }
@@ -5538,6 +5545,8 @@ mod tests {
             trust: Trust::DifferentKey,
             new_permissions: vec![proto::Permission::Position],
             new_hosts: vec![HostRule::Wildcard("noaa.gov".into())],
+            memory_raised_from_bytes: Some(64 << 20),
+            storage_raised_from_bytes: None,
             position_and_network: true,
         };
         let d = InstallOfferDto::from(offer);
@@ -5546,6 +5555,8 @@ mod tests {
         assert_eq!(d.manifest.hosts, ["api.example.org", "*.noaa.gov"]);
         assert_eq!(d.new_hosts, ["*.noaa.gov"]);
         assert_eq!(d.new_permissions, [PermissionDto::Position]);
+        assert_eq!(d.memory_raised_from_bytes, Some(64 << 20));
+        assert_eq!(d.storage_raised_from_bytes, None);
         assert_eq!(d.key_fingerprint, None);
         assert_eq!(d.manifest.version, "1.2.3");
         assert!(d.position_and_network);

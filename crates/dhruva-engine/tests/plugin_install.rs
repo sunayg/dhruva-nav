@@ -420,6 +420,170 @@ fn update_keeps_settings_and_asks_only_new() {
     assert!(st.settings(ID).unwrap().contains("ring_step_nm"));
 }
 
+// ---- updates ask again for anything that widens (plan Task 27)
+
+const MIB: u64 = 1 << 20;
+
+/// The manifest lines after the fixed ones: limits first (they are top-level
+/// keys), then the network permission and hosts, if any.
+fn limits_extra(memory_mib: u64, storage_mib: u64, hosts: &[&str]) -> String {
+    let mut s = format!("memory_mib = {memory_mib}\nstorage_mib = {storage_mib}\n");
+    if !hosts.is_empty() {
+        let list: Vec<String> = hosts.iter().map(|h| format!("\"{h}\"")).collect();
+        s += &format!(
+            "[permissions]\nnetwork = \"Gets data\"\n[network]\nhosts = [{}]\n",
+            list.join(", ")
+        );
+    }
+    s
+}
+
+/// v1 installed (signed with key 7), then the offer for `v2_extra`.
+fn update_offer(r: &Rig, v1_extra: &str, v2_extra: &str) -> dhruva_engine::InstallOffer {
+    let k = pkg::key(7);
+    let v1 = pkg::package(ID, "1.0.0", &wasm_v(1), v1_extra, Some(&k));
+    let o1 = r.inspect("v1.dhruvaplugin", &v1);
+    assert_eq!(o1.trust, Trust::New);
+    assert!(!o1.widens(), "a new plugin is not a widening update");
+    assert_eq!(o1.memory_raised_from_bytes, None);
+    r.engine.plugin_install(o1.token, false, false).unwrap();
+    let v2 = pkg::package(ID, "2.0.0", &wasm_v(2), v2_extra, Some(&k));
+    let o2 = r.inspect("v2.dhruvaplugin", &v2);
+    assert_eq!(o2.trust, Trust::SameKey);
+    o2
+}
+
+fn row(r: &Rig) -> dhruva_engine::InstalledPlugin {
+    PluginStore::open(&r.data())
+        .unwrap()
+        .get(ID)
+        .unwrap()
+        .unwrap()
+}
+
+#[test]
+fn update_raising_memory_asks_again() {
+    let r = Rig::new();
+    let o = update_offer(&r, &limits_extra(64, 16, &[]), &limits_extra(256, 16, &[]));
+    assert_eq!(o.memory_raised_from_bytes, Some(64 * MIB));
+    assert_eq!(o.storage_raised_from_bytes, None);
+    assert!(o.new_permissions.is_empty() && o.new_hosts.is_empty());
+    assert!(o.widens(), "more memory is a widening");
+    assert_eq!(o.manifest.memory_bytes, 256 * MIB);
+    r.engine.plugin_install(o.token, false, false).unwrap();
+    assert_eq!(row(&r).memory_bytes, 256 * MIB);
+    assert_eq!(row(&r).version, "2.0.0");
+}
+
+#[test]
+fn update_raising_storage_asks_again() {
+    let r = Rig::new();
+    let o = update_offer(&r, &limits_extra(64, 16, &[]), &limits_extra(64, 512, &[]));
+    assert_eq!(o.storage_raised_from_bytes, Some(16 * MIB));
+    assert_eq!(o.memory_raised_from_bytes, None);
+    assert!(o.widens(), "more storage is a widening");
+    r.engine.plugin_install(o.token, false, false).unwrap();
+    assert_eq!(row(&r).storage_bytes, 512 * MIB);
+}
+
+/// Less, or the same, is not a widening: the update installs as before, and
+/// the offer holds nothing new.
+#[test]
+fn update_with_no_widening_installs_without_asking() {
+    let r = Rig::new();
+    let o = update_offer(
+        &r,
+        &limits_extra(256, 128, &["api.example.org"]),
+        &limits_extra(64, 16, &["api.example.org"]),
+    );
+    assert!(o.new_permissions.is_empty());
+    assert!(o.new_hosts.is_empty());
+    assert_eq!(o.memory_raised_from_bytes, None);
+    assert_eq!(o.storage_raised_from_bytes, None);
+    assert!(!o.widens());
+    r.engine.plugin_install(o.token, false, false).unwrap();
+    assert_eq!(row(&r).version, "2.0.0");
+    assert_eq!(row(&r).memory_bytes, 64 * MIB);
+    // The same limits again: also nothing new.
+    let k = pkg::key(7);
+    let v3 = pkg::package(
+        ID,
+        "3.0.0",
+        &wasm_v(3),
+        &limits_extra(64, 16, &["api.example.org"]),
+        Some(&k),
+    );
+    let o3 = r.inspect("v3.dhruvaplugin", &v3);
+    assert!(!o3.widens());
+}
+
+#[test]
+fn update_with_a_new_permission_or_host_widens() {
+    // A new host.
+    let r = Rig::new();
+    let o = update_offer(
+        &r,
+        &limits_extra(64, 16, &["a.example.org"]),
+        &limits_extra(64, 16, &["a.example.org", "b.example.org"]),
+    );
+    assert_eq!(o.new_hosts, vec![HostRule::Exact("b.example.org".into())]);
+    assert!(o.new_permissions.is_empty());
+    assert!(o.widens());
+    // A wider rule for the same name is new too.
+    let r = Rig::new();
+    let o = update_offer(
+        &r,
+        &limits_extra(64, 16, &["api.noaa.gov"]),
+        &limits_extra(64, 16, &["*.noaa.gov"]),
+    );
+    assert_eq!(o.new_hosts, vec![HostRule::Wildcard("noaa.gov".into())]);
+    assert!(o.widens());
+    // A new permission.
+    let r = Rig::new();
+    let o = update_offer(
+        &r,
+        &limits_extra(64, 16, &[]),
+        &format!(
+            "{}[permissions]\nposition = \"Where you are\"\n",
+            limits_extra(64, 16, &[])
+        ),
+    );
+    assert_eq!(o.new_permissions, vec![Permission::Position]);
+    assert!(o.widens());
+}
+
+/// An offer is a promise about what is new *against what is installed when it
+/// was made*. If the installed plugin changes before Install, the person
+/// has not seen what this update now adds: it is refused, and nothing is
+/// installed.
+#[test]
+fn install_refuses_an_offer_whose_widening_changed_since() {
+    let r = Rig::new();
+    let k = pkg::key(7);
+    let pack = |v: &str, n: u32, extra: &str| pkg::package(ID, v, &wasm_v(n), extra, Some(&k));
+    let o1 = r.inspect(
+        "v1.dhruvaplugin",
+        &pack("1.0.0", 1, &limits_extra(256, 16, &[])),
+    );
+    r.engine.plugin_install(o1.token, false, false).unwrap();
+    // 2.0.0 asks for the same 256 MiB: nothing new is shown.
+    let o2 = r.inspect(
+        "v2.dhruvaplugin",
+        &pack("2.0.0", 2, &limits_extra(256, 16, &[])),
+    );
+    assert!(!o2.widens());
+    // Meanwhile 1.5.0 (64 MiB) is installed.
+    let o15 = r.inspect(
+        "v15.dhruvaplugin",
+        &pack("1.5.0", 3, &limits_extra(64, 16, &[])),
+    );
+    r.engine.plugin_install(o15.token, false, false).unwrap();
+    // Now 2.0.0 would raise 64 to 256, which nobody was shown.
+    assert!(r.engine.plugin_install(o2.token, false, false).is_err());
+    assert_eq!(row(&r).version, "1.5.0");
+    assert_eq!(row(&r).memory_bytes, 64 * MIB);
+}
+
 #[test]
 fn different_key_update_needs_trust_flag() {
     let r = Rig::new();
@@ -1153,6 +1317,66 @@ fn a_plugin_with_huge_offers_fails_its_own_load_only() {
     std::thread::sleep(Duration::from_millis(1500));
     assert_eq!(state("org.example.spin"), Some(PluginState::Running));
     let st = PluginStore::open(&dir.path().join("data")).unwrap();
+    assert_eq!(st.strikes("org.example.spin").len(), 0);
+}
+
+/// A plugin built for an older interface version cannot link. The real host
+/// refuses it with words a person can act on; the engine shows them as the
+/// reason it is stopped. It is not a crash: no strike, no restart, and the
+/// plugin beside it runs on.
+#[test]
+fn plugin_built_for_older_interface_says_rebuild_not_strike() {
+    let plugin = |n: &str| {
+        let p =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/plugins/{n}.wasm"));
+        std::fs::read(&p).unwrap_or_else(|_| panic!("build the test plugins first ({p:?})"))
+    };
+    let dir = scratch();
+    let clock = FakeClock::new();
+    let mut cfg = common::config(dir.path(), &clock);
+    cfg.plugin_launcher = Some(Arc::new(InProcessLauncher::new()));
+    let engine = common::open(cfg);
+    for (id, w) in [
+        ("org.example.spin", plugin("spin-quick")),
+        ("org.example.old", plugin("old-interface")),
+    ] {
+        let p = pack_as(&dir, id, &w);
+        let o = engine.plugin_inspect(&p).unwrap();
+        engine.plugin_install(o.token, true, false).unwrap();
+    }
+    let state = |id: &str| {
+        engine
+            .plugin_states()
+            .into_iter()
+            .find(|(i, _)| i == id)
+            .map(|(_, s)| s)
+    };
+    let end = Instant::now() + Duration::from_secs(120);
+    loop {
+        let old = matches!(state("org.example.old"), Some(PluginState::Stopped { .. }));
+        let spin = state("org.example.spin") == Some(PluginState::Running);
+        if old && spin {
+            break;
+        }
+        assert!(
+            Instant::now() < end,
+            "old: {:?}, spin: {:?}",
+            state("org.example.old"),
+            state("org.example.spin")
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(
+        state("org.example.old"),
+        Some(PluginState::Stopped {
+            reason: "Rebuild this plugin for this Dhruva".into()
+        })
+    );
+    // It stays so: nothing restarted, nobody struck.
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(state("org.example.spin"), Some(PluginState::Running));
+    let st = PluginStore::open(&dir.path().join("data")).unwrap();
+    assert_eq!(st.strikes("org.example.old").len(), 0);
     assert_eq!(st.strikes("org.example.spin").len(), 0);
 }
 

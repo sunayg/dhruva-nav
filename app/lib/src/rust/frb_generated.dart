@@ -6215,8 +6215,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   InstallOfferDto dco_decode_install_offer_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 8)
-      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
+    if (arr.length != 10)
+      throw Exception('unexpected arr length: expect 10 but see ${arr.length}');
     return InstallOfferDto(
       token: dco_decode_i_64(arr[0]),
       manifest: dco_decode_plugin_manifest_dto(arr[1]),
@@ -6225,7 +6225,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       trust: dco_decode_trust_dto(arr[4]),
       newPermissions: dco_decode_list_permission_dto(arr[5]),
       newHosts: dco_decode_list_String(arr[6]),
-      positionAndNetwork: dco_decode_bool(arr[7]),
+      memoryRaisedFromBytes: dco_decode_opt_box_autoadd_i_64(arr[7]),
+      storageRaisedFromBytes: dco_decode_opt_box_autoadd_i_64(arr[8]),
+      positionAndNetwork: dco_decode_bool(arr[9]),
     );
   }
 
@@ -8404,6 +8406,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_trust = sse_decode_trust_dto(deserializer);
     var var_newPermissions = sse_decode_list_permission_dto(deserializer);
     var var_newHosts = sse_decode_list_String(deserializer);
+    var var_memoryRaisedFromBytes = sse_decode_opt_box_autoadd_i_64(
+      deserializer,
+    );
+    var var_storageRaisedFromBytes = sse_decode_opt_box_autoadd_i_64(
+      deserializer,
+    );
     var var_positionAndNetwork = sse_decode_bool(deserializer);
     return InstallOfferDto(
       token: var_token,
@@ -8413,6 +8421,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       trust: var_trust,
       newPermissions: var_newPermissions,
       newHosts: var_newHosts,
+      memoryRaisedFromBytes: var_memoryRaisedFromBytes,
+      storageRaisedFromBytes: var_storageRaisedFromBytes,
       positionAndNetwork: var_positionAndNetwork,
     );
   }
@@ -11166,6 +11176,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_trust_dto(self.trust, serializer);
     sse_encode_list_permission_dto(self.newPermissions, serializer);
     sse_encode_list_String(self.newHosts, serializer);
+    sse_encode_opt_box_autoadd_i_64(self.memoryRaisedFromBytes, serializer);
+    sse_encode_opt_box_autoadd_i_64(self.storageRaisedFromBytes, serializer);
     sse_encode_bool(self.positionAndNetwork, serializer);
   }
 

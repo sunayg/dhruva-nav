@@ -41,6 +41,12 @@ minor or major version), with "Needs a newer Dhruva", and refuses one built
 for an older major version, with "api is older than this Dhruva supports".
 Older minor versions of the same major version are accepted.
 
+A built plugin that does not link with this Dhruva (it imports a version of
+the `dhruva:plugin` interface that this Dhruva does not provide, or a
+function that is not there) is **refused when it loads**, with "Rebuild this
+plugin for this Dhruva". It is stopped, not counted as a crash, and it gets
+no strike. Rebuild it against the WIT of the Dhruva you target.
+
 ## Build
 
 You need Rust and the `wasm32-wasip2` target:
@@ -345,10 +351,16 @@ hosts.
 ### Memory and storage
 
 Optional: `memory_mib` (1 to 1024, default 128) and `storage_mib` (0 to
-1024, default 64, the size of the plugin's data folder). Ask for more only when you need it. An update that asks for more
-permissions or more network hosts makes the user confirm again, and the
-install screen shows only what is new. (Memory and storage are always shown
-on the install screen, but a rise in them alone does not ask again today.)
+1024, default 64, the size of the plugin's data folder). Ask for more only when you need it. An update never gets more than the
+user agreed to without asking: a **new permission, a new network host, a
+higher `memory_mib` or a higher `storage_mib`** makes the user press Install
+again, and the install screen lists only what is new, each item in plain
+words ("Memory: 64 MiB → 256 MiB"). Asking for the same or less is no
+change: such an update installs as before. Nothing else in the manifest
+widens what a plugin may do (name, description, author, licence, `source`
+and the API version grant nothing). If a different key signs the update, the
+screen lists everything, as for a new plugin. On Android a plugin never gets
+more than 512 MiB, whatever `memory_mib` says.
 
 ## Test without the app: the test kit
 
@@ -513,12 +525,11 @@ plugin that keeps failing is turned off by Dhruva (see Limits).
 
 ## Limits
 
-The engine enforces these, except the Android memory figure below, which
-is a plan and not a per-plugin check yet. Plan for them.
+The engine and the plugin host enforce these. Plan for them.
 
 | What | Limit |
 |---|---|
-| Plugin memory | 128 MiB default; up to 1 GiB (Linux), 512 MiB (Android, planned; today only the whole plugin host is limited there) |
+| Plugin memory | 128 MiB default; up to 1 GiB (Linux), 512 MiB (Android). The host holds each plugin's memory to what its manifest asks, and never above that platform cap, on Android the same way as on Linux |
 | Data folder | 64 MiB default, up to 1 GiB |
 | Layer | 32 MiB, 200,000 features, 10,000 points per feature; replaced at most once a second |
 | Panel | 2,000 nodes, 256 KiB, 16 levels deep; updates reach the screen at most 10 times a second |

@@ -266,6 +266,18 @@ binary for Rust-heavy work like routing nor a typed API.
     stays silent about it is restarted after three missed readings, and
     against a compromised host the system's low-memory killer is the
     backstop.
+  - **Per-plugin memory holds on Android the same way as on Linux.** The
+    cap is Wasmtime `StoreLimits` inside the host process (not an Android
+    feature), set from the manifest's `memory` and never above 512 MiB
+    there (1 GiB on Linux): `HostConfig::android()` is what the Android host
+    library runs with, and a test runs that config on Linux
+    (`per_plugin_memory_cap_holds_on_android_config`). What does not hold
+    on Android is the *process-wide* figure, which is the host's own report
+    (above): the ¼-RAM bound is a check on an honest host, and the
+    low-memory killer is the backstop. A manifest may still ask for up to
+    1 GiB on every platform; on Android the host gives such a plugin 512 MiB,
+    and it stops with "ran out of memory (limit 512 MiB)" when it needs
+    more.
   - A small **Kotlin shim** does what needs an Android `Context` (bind,
     unbind, kill, pass the socket), called from the Rust supervisor through
     the existing Flutter–Rust bridge or a method channel. Shape left to the
@@ -700,7 +712,18 @@ No icons, images or fonts in stage 4: plugin entries show by name (my call).
   for that plugin id.
 - **Updates** must be signed by the same key and have a higher version.
   If the new version asks for more permissions, hosts, memory or storage,
-  the install screen asks again, showing only what is new.
+  the install screen asks again, showing only what is new, each item in
+  plain words ("Memory: 64 MiB → 256 MiB"). The engine works this out
+  field by field from the manifest against what is installed, and checks
+  it again at Install: if the installed plugin changed after the offer was
+  made, the offer is refused and the file must be chosen again. Name,
+  description, author, licence, source, API version and file hashes widen
+  nothing. An update that asks for the same or less installs as before.
+- A plugin built for another version of the `dhruva:plugin` interface (it
+  does not link) is refused at load with "Rebuild this plugin for this
+  Dhruva": stopped, never a crash and never a strike. A plugin that imports
+  a reserved `@unstable` interface (`fields`, `chart-query`) keeps the plain
+  text naming the import: it comes from a later Dhruva, not an earlier one.
 - **Unsigned** packages (decided by the user): installable, after a warning
   that says plainly that nobody vouches for this file and lists what it
   could do. An unsigned plugin can be updated only by another unsigned file,

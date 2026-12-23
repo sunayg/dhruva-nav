@@ -7474,6 +7474,8 @@ impl SseDecode for crate::api::InstallOfferDto {
         let mut var_trust = <crate::api::TrustDto>::sse_decode(deserializer);
         let mut var_newPermissions = <Vec<crate::api::PermissionDto>>::sse_decode(deserializer);
         let mut var_newHosts = <Vec<String>>::sse_decode(deserializer);
+        let mut var_memoryRaisedFromBytes = <Option<i64>>::sse_decode(deserializer);
+        let mut var_storageRaisedFromBytes = <Option<i64>>::sse_decode(deserializer);
         let mut var_positionAndNetwork = <bool>::sse_decode(deserializer);
         return crate::api::InstallOfferDto {
             token: var_token,
@@ -7483,6 +7485,8 @@ impl SseDecode for crate::api::InstallOfferDto {
             trust: var_trust,
             new_permissions: var_newPermissions,
             new_hosts: var_newHosts,
+            memory_raised_from_bytes: var_memoryRaisedFromBytes,
+            storage_raised_from_bytes: var_storageRaisedFromBytes,
             position_and_network: var_positionAndNetwork,
         };
     }
@@ -10577,6 +10581,8 @@ impl flutter_rust_bridge::IntoDart for crate::api::InstallOfferDto {
             self.trust.into_into_dart().into_dart(),
             self.new_permissions.into_into_dart().into_dart(),
             self.new_hosts.into_into_dart().into_dart(),
+            self.memory_raised_from_bytes.into_into_dart().into_dart(),
+            self.storage_raised_from_bytes.into_into_dart().into_dart(),
             self.position_and_network.into_into_dart().into_dart(),
         ]
         .into_dart()
@@ -12484,6 +12490,8 @@ impl SseEncode for crate::api::InstallOfferDto {
         <crate::api::TrustDto>::sse_encode(self.trust, serializer);
         <Vec<crate::api::PermissionDto>>::sse_encode(self.new_permissions, serializer);
         <Vec<String>>::sse_encode(self.new_hosts, serializer);
+        <Option<i64>>::sse_encode(self.memory_raised_from_bytes, serializer);
+        <Option<i64>>::sse_encode(self.storage_raised_from_bytes, serializer);
         <bool>::sse_encode(self.position_and_network, serializer);
     }
 }
