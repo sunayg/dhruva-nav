@@ -240,7 +240,7 @@ jobs:
     if: github.event_name != 'pull_request' || needs.changes.outputs.emulator == 'true'
     name: android-emulator (API ${{ matrix.api }})
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -283,6 +283,7 @@ jobs:
         run: scripts/pack-test-plugin.sh
       - name: Run plugins_test.dart on the emulator
         uses: reactivecircus/android-emulator-runner@v2
+        timeout-minutes: 35
         with:
           api-level: ${{ matrix.api }}
           arch: x86_64
@@ -292,10 +293,9 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
           working-directory: app
-          script: flutter test integration_test/plugins_test.dart -d emulator-5554 --reporter expanded
-      - name: Emulator log of the plugin host (on failure)
-        if: failure()
-        run: adb logcat -d | grep -i -E "dhruva|pluginhost|jitprobe|seccomp|AndroidRuntime" | tail -n 300 || true
+          # On failure the host's log is printed here, while the emulator is
+          # still up: after this step adb would wait for it forever.
+          script: timeout 20m flutter test integration_test/plugins_test.dart -d emulator-5554 --reporter expanded || { timeout 60 adb -s emulator-5554 logcat -d | grep -i -E "dhruva|pluginhost|jitprobe|seccomp|AndroidRuntime" | tail -n 300; exit 1; }
 
   app:
     # The one status to wait for. Keep this name; it is what the merge

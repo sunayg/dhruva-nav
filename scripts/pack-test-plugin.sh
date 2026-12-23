@@ -5,7 +5,9 @@
 # app/assets/test-plugins/range-rings.dhruvaplugin, for
 # app/integration_test/plugins_test.dart (the package is not in git).
 # Needs what scripts/build-plugins.sh and scripts/pack-plugin.sh need
-# (the wasm32-wasip2 target, zip, sha256sum). SKIP_BUILD=1 packs the
+# (the wasm32-wasip2 target, zip, sha256sum). The id is not a reserved one
+# (org.dhruva.*, org.dhruvanav.*): those install only when signed by the
+# project key, and this package is unsigned. SKIP_BUILD=1 packs the
 # target/plugins/range-rings.wasm that is already there.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -22,11 +24,11 @@ dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 cp "$wasm" "$dir/plugin.wasm"
 cat > "$dir/plugin.toml" <<'TOML'
-id = "org.dhruvanav.range-rings"
+id = "org.example.range-rings"
 name = "Range rings"
 version = "0.1.0"
 api = "0.1.0"
-author = "Dhruva"
+author = "Dhruva contributors"
 licence = "Apache-2.0 OR MIT"
 source = "https://github.com/sunayg/dhruva-nav"
 description = "Sample plugin: range rings around a saved mark or the boat."

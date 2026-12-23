@@ -100,9 +100,14 @@ void main() {
         data.offsetInBytes,
         data.lengthInBytes,
       );
-      final offer = await api.pluginInspect(bytes);
+      final InstallOfferDto offer;
+      try {
+        offer = await api.pluginInspect(bytes);
+        await api.pluginInstall(offer.token, turnOn: true);
+      } on BridgeError catch (e) {
+        fail('the test plugin was refused: ${e.kind.name}: ${e.message}');
+      }
       final id = offer.manifest.id;
-      await api.pluginInstall(offer.token, turnOn: true);
 
       Future<PluginInfoDto?> info() async {
         final all = await api.plugins();
