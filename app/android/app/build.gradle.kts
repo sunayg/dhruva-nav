@@ -11,6 +11,24 @@ val repoRoot = rootProject.projectDir.resolve("../..").canonicalFile
 val rustJniLibs = layout.buildDirectory.dir("rustJniLibs").get().asFile
 val cargoHome = System.getenv("CARGO_HOME") ?: "${System.getProperty("user.home")}/.cargo"
 
+// The Android ABIs to build: only those Flutter is building for. `flutter
+// build apk --target-platform android-arm64` passes
+// `-Ptarget-platform=android-arm64`, so the APK gets no Rust library for
+// an ABI it has no Flutter engine for. Without the property, all three.
+// The same list filters every native library in the app (abiFilters), so
+// a plugin that ships libraries for other ABIs adds none.
+val rustAbis =
+    (findProperty("target-platform") as String?)
+        ?.split(",")
+        ?.mapNotNull {
+            mapOf(
+                "android-arm64" to "arm64-v8a",
+                "android-arm" to "armeabi-v7a",
+                "android-x64" to "x86_64",
+            )[it.trim()]
+        }?.takeIf { it.isNotEmpty() }
+        ?: listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+
 android {
     namespace = "org.dhruvanav.dhruva"
     // flutter_local_notifications needs SDK 37.
@@ -40,6 +58,9 @@ android {
         // The tablet performance check (integration_test/) runs as an
         // instrumentation test, locally or on Firebase Test Lab.
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // Only the ABIs being built (rustAbis, below): a Google Play
+        // bundle is 64-bit only, and the APK arm64 only.
+        ndk { abiFilters += rustAbis }
     }
 
     sourceSets {
@@ -84,23 +105,7 @@ android {
 // packed into the APK as jniLibs. The Dart loader opens libdhruva_bridge.so
 // by name. Always a release build: debug-built tile rendering is too slow.
 // Needs `cargo install cargo-ndk` and the Rust Android targets (listed in
-// rust-toolchain.toml).
-//
-// Only the ABIs Flutter is building for: `flutter build apk
-// --target-platform android-arm64` passes `-Ptarget-platform=android-arm64`,
-// so the APK gets no Rust library for an ABI it has no Flutter engine for.
-// Without the property, all three.
-val rustAbis =
-    (findProperty("target-platform") as String?)
-        ?.split(",")
-        ?.mapNotNull {
-            mapOf(
-                "android-arm64" to "arm64-v8a",
-                "android-arm" to "armeabi-v7a",
-                "android-x64" to "x86_64",
-            )[it.trim()]
-        }?.takeIf { it.isNotEmpty() }
-        ?: listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+// rust-toolchain.toml). Built for `rustAbis` (top of the file).
 
 // The NDK for `ndkVersion`, through the new variant API (the old
 // `android.ndkDirectory` needs the legacy DSL). Read when the task runs.

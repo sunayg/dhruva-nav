@@ -46,7 +46,10 @@ aab_files=$(unzip -Z1 "$aab") || fail "Cannot read $aab."
 # 1. CPU types.
 found=$(sed -n 's|^base/lib/\([^/]*\)/.*|\1|p' <<<"$aab_files" | sort -u | tr '\n' ' ')
 want="$(printf '%s\n' "${abis[@]}" | sort | tr '\n' ' ')"
-[ "$found" = "$want" ] || fail "Bundle CPU types are '${found% }', want '${want% }'."
+if [ "$found" != "$want" ]; then
+  grep '^base/lib/' <<<"$aab_files" >&2
+  fail "Bundle CPU types are '${found% }', want '${want% }'."
+fi
 for abi in "${abis[@]}"; do
   for lib in "${libs[@]}"; do
     grep -qx "base/lib/$abi/$lib" <<<"$aab_files" ||
