@@ -66,6 +66,7 @@ class _Api extends FakeEngineApi {
                 folder: c.folder,
                 folderName: folderNames[c.folder] ?? c.folderName,
                 onTop: c.onTop,
+                folderHoldsLast: c.folderHoldsLast,
               )
             : ChartHereDto(
                 info: c.info,
@@ -73,6 +74,7 @@ class _Api extends FakeEngineApi {
                 folder: c.folder,
                 folderName: folderNames[c.folder] ?? c.folderName,
                 onTop: c.onTop,
+                folderHoldsLast: c.folderHoldsLast,
               ),
     ];
   }
@@ -87,10 +89,12 @@ ChartHereDto here(
   ChartKindDto kind = ChartKindDto.bsb,
   int scale = 50000,
   bool onTop = false,
+  bool holdsLast = false,
 }) => ChartHereDto(
   folder: path.substring(0, path.lastIndexOf('/')),
   folderName: path.split('/')[path.split('/').length - 2],
   onTop: onTop,
+  folderHoldsLast: holdsLast,
   info: ChartInfoDto(
     path: path,
     name: path.split('/').last,
@@ -445,7 +449,11 @@ void main() {
       await openSheet(tester);
       // Folders, not files: names, counts, the finest scale, on top.
       expect(find.byKey(const Key('folderRow_/c')), findsOneWidget);
-      expect(find.text('4 charts · 1:22000'), findsOneWidget);
+      // b.kap is the only chart on here: the folder cannot go off.
+      expect(
+        find.text('4 charts · 1:22000 · only charts here'),
+        findsOneWidget,
+      );
       expect(find.byKey(const Key('folderRow_/sat')), findsOneWidget);
       expect(find.text('2 charts · 1:8000 · on top'), findsOneWidget);
       expect(find.text('x.mbtiles'), findsNothing);
@@ -481,6 +489,41 @@ void main() {
         find.descendant(of: button, matching: find.byType(Badge)),
         findsOneWidget,
       );
+    });
+
+    testWidgets('folder_holding_every_chart_here_is_locked_${ui.name}', (
+      tester,
+    ) async {
+      // Two charts of one folder are all that is on here: the folder
+      // cannot go off, though each chart in it may.
+      api.base = [
+        here('/c/a.kap', ChartHereStateDto.on_, holdsLast: true),
+        here('/c/b.kap', ChartHereStateDto.on_, holdsLast: true),
+        here('/sat/x.mbtiles', ChartHereStateDto.off),
+      ];
+      await pumpApp(tester, ui, size: const Size(800, 2400));
+      await openSheet(tester);
+      final sw = find.byKey(const Key('folderSwitch_/c'));
+      expect(tester.widget<Switch>(sw).value, isTrue);
+      expect(tester.widget<Switch>(sw).onChanged, isNull);
+      expect(
+        find.text('2 charts · 1:50000 · only charts here'),
+        findsOneWidget,
+      );
+      // Another folder is not locked.
+      expect(
+        tester
+            .widget<Switch>(find.byKey(const Key('folderSwitch_/sat')))
+            .onChanged,
+        isNotNull,
+      );
+      await tester.tap(find.byKey(const Key('folderRow_/c')));
+      await tester.pumpAndSettle();
+      final one = find.descendant(
+        of: find.byKey(const Key('chartRow_/c/a.kap')),
+        matching: find.byType(Switch),
+      );
+      expect(tester.widget<Switch>(one).onChanged, isNotNull);
     });
 
     testWidgets('open_folder_lists_its_charts_with_states_${ui.name}', (
@@ -701,6 +744,82 @@ void main() {
         final icon = e.widget as Icon;
         check(icon.color ?? IconTheme.of(e).color, 'icon ${icon.icon}');
       }
+    });
+
+    // The open folder and the rename dialog, at Linux density, at night:
+    // floors hold and nothing is white.
+    testWidgets('open_folder_and_rename_night_linux_${ui.name}', (
+      tester,
+    ) async {
+      const white = Color(0xFFFFFFFF);
+      await pumpApp(tester, ui, linux: true, size: const Size(800, 2400));
+      final mode = find.byKey(const Key('colourModeButton'));
+      for (var i = 0; i < 2; i++) {
+        await tester.tap(mode);
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 1));
+      }
+      await openSheet(tester);
+      await tester.tap(find.byKey(const Key('folderRow_/c')));
+      await tester.pumpAndSettle();
+      void check(Color? c, String what) {
+        if (c == null) return;
+        expect(c, isNot(white), reason: what);
+        expect(c.r, greaterThanOrEqualTo(c.g), reason: what);
+        expect(c.r, greaterThanOrEqualTo(c.b), reason: what);
+      }
+
+      void checkColours(Finder within) {
+        final texts = tester.widgetList<RichText>(
+          find.descendant(of: within, matching: find.byType(RichText)),
+        );
+        expect(texts, isNotEmpty);
+        for (final t in texts) {
+          check(t.text.style?.color, '"${t.text.toPlainText()}"');
+        }
+        for (final e
+            in find
+                .descendant(of: within, matching: find.byType(Icon))
+                .evaluate()) {
+          final icon = e.widget as Icon;
+          check(icon.color ?? IconTheme.of(e).color, 'icon ${icon.icon}');
+        }
+      }
+
+      for (final e
+          in find
+              .descendant(of: sheet, matching: find.byType(ListTile))
+              .evaluate()) {
+        expect(
+          tester.getSize(find.byWidget(e.widget)).height,
+          greaterThanOrEqualTo(floor(ui)),
+          reason: '${(e.widget as ListTile).key}',
+        );
+      }
+      final rename = find.byKey(const Key('folderRename'));
+      // A tap target: 40 px in Compact, 48 in Comfortable.
+      final target = ui == UiSize.compact ? 40.0 : 48.0;
+      expect(tester.getSize(rename).height, greaterThanOrEqualTo(target));
+      expect(tester.getSize(rename).width, greaterThanOrEqualTo(target));
+      checkColours(sheet);
+      await tester.tap(rename);
+      await tester.pumpAndSettle();
+      final dialog = find.byType(AlertDialog);
+      expect(dialog, findsOneWidget);
+      expect(tester.takeException(), isNull);
+      expect(
+        tester.getSize(find.byKey(const Key('folderNameSave'))).height,
+        greaterThanOrEqualTo(target),
+      );
+      expect(
+        tester.getSize(find.byKey(const Key('folderNameField'))).height,
+        greaterThanOrEqualTo(40),
+      );
+      checkColours(dialog);
+      final bg = tester.widget<Material>(
+        find.descendant(of: dialog, matching: find.byType(Material)).first,
+      );
+      check(bg.color, 'dialog background');
     });
 
     for (final kind in GroupNoticeKind.values) {

@@ -227,16 +227,18 @@ class _ChartSheetState extends State<_ChartSheet> {
         .where((c) => c.state != ChartHereStateDto.hiddenInSettings)
         .toList();
     final on = switchable.any(_isOn);
-    // Off would take away the only chart on at the centre.
+    // Off would take away every chart on at the centre (the engine says
+    // which folder holds them all).
     final locked = charts.any(
-      (c) => c.state == ChartHereStateDto.onlyChartHere,
+      (c) => c.folderHoldsLast || c.state == ChartHereStateDto.onlyChartHere,
     );
     return ListTile(
       key: Key('folderRow_$folder'),
       title: Text(charts.first.folderName),
       subtitle: Text(
         '$n ${n == 1 ? 'chart' : 'charts'} · 1:$scale'
-        '${onTop ? ' · on top' : ''}',
+        '${onTop ? ' · on top' : ''}'
+        '${on && locked ? (n == 1 ? ' · only chart here' : ' · only charts here') : ''}',
       ),
       onTap: () => setState(() => _folder = folder),
       trailing: Row(

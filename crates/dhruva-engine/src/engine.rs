@@ -626,6 +626,10 @@ pub struct ChartHere {
     pub folder_name: String,
     /// A `type=overlay` pack: drawn on top of the other charts.
     pub on_top: bool,
+    /// The chart's folder holds every chart that is on at the centre, so
+    /// the folder cannot be switched off as a whole (the charts in it
+    /// may, one at a time, while another stays on).
+    pub folder_holds_last: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -659,9 +663,16 @@ pub enum ViewCoverage {
     Nothing,
 }
 
-/// The folder a chart is in: its file's parent (a CM93 set's root's).
-fn folder_of(path: &Path) -> PathBuf {
-    path.parent().map(Path::to_path_buf).unwrap_or_default()
+/// The chart folder a chart belongs to: the deepest of `folders` (the
+/// automatic groups' folders) that holds it, so the charts of a set with a
+/// folder per cell share one; else its file's parent.
+fn folder_of(folders: &[PathBuf], path: &Path) -> PathBuf {
+    folders
+        .iter()
+        .filter(|f| path.starts_with(f))
+        .max_by_key(|f| f.components().count())
+        .cloned()
+        .unwrap_or_else(|| path.parent().map(Path::to_path_buf).unwrap_or_default())
 }
 
 /// A folder's own name: its last part.
@@ -726,6 +737,9 @@ struct Charts {
     off: HashSet<PathBuf>,
     /// Names the user gave chart folders (`KEY_FOLDER_NAMES`).
     folder_names: HashMap<PathBuf, String>,
+    /// The chart folders (the automatic groups' folders, made whether or
+    /// not those groups are on); see [`folder_of`]. Rebuilt on each install.
+    folders: Vec<PathBuf>,
     /// The quilts "Charts here" picks with: only the charts hidden in
     /// Settings and the failed ones are out (not the ones switched off for
     /// the session, nor the overlay packs that are off). These are the
@@ -798,7 +812,7 @@ impl Charts {
         self.catalog
             .charts()
             .into_iter()
-            .filter(|i| i.kind != ChartKind::Basemap && folder_of(&i.path) == folder)
+            .filter(|i| i.kind != ChartKind::Basemap && folder_of(&self.folders, &i.path) == folder)
             .map(|i| i.path.clone())
             .collect()
     }
@@ -1096,14 +1110,16 @@ impl Charts {
     /// Work out the automatic groups from the chart folders and the
     /// catalog.
     fn rebuild_auto(&mut self) {
+        let dirs: Vec<PathBuf> = self
+            .dirs
+            .iter()
+            .filter(|d| !d.as_os_str().is_empty())
+            .cloned()
+            .collect();
+        let charts = self.catalog.charts();
+        self.folders = dhruva_charts::auto_groups::chart_folders(&dirs, &charts);
         self.auto = if self.auto_on {
-            let dirs: Vec<PathBuf> = self
-                .dirs
-                .iter()
-                .filter(|d| !d.as_os_str().is_empty())
-                .cloned()
-                .collect();
-            dhruva_charts::auto_groups::auto_groups(&dirs, &self.catalog.charts())
+            dhruva_charts::auto_groups::auto_groups(&dirs, &charts)
         } else {
             Vec::new()
         };
@@ -1119,7 +1135,9 @@ struct HereSnapshot {
     off: HashSet<PathBuf>,
     overlays: HashSet<PathBuf>,
     folder_names: HashMap<PathBuf, String>,
+    folders: Vec<PathBuf>,
     only_here: Option<PathBuf>,
+    last_folder: Option<PathBuf>,
 }
 
 /// The most tiles "Charts here" looks at.
@@ -1918,6 +1936,7 @@ impl Engine {
                 failed_cells: HashSet::new(),
                 off: HashSet::new(),
                 folder_names: HashMap::new(),
+                folders: Vec::new(),
                 listing_chart_quilt: renderer_quilts.0,
                 listing_overlay_quilt: renderer_quilts.1,
                 cm93_bad: HashMap::new(),
@@ -2954,9 +2973,10 @@ impl Engine {
     }
 
     /// Whether any chart (other than a base map) of group `id` (all charts
-    /// for `None`) that is not hidden or switched off has bounds containing
-    /// `at`. An overlay pack that is on counts: many tools mark full maps
-    /// `type=overlay`. An unknown id covers nothing.
+    /// for `None`) that is not hidden in Settings or failed has bounds
+    /// containing `at`. Charts switched off count (the group has charts
+    /// here; the empty-map message says they are off), and so do packs
+    /// drawn on top. An unknown id covers nothing.
     pub fn group_covers(&self, id: Option<&str>, at: LatLon) -> bool {
         let group = match id {
             Some(id) if auto_group_ids::is_auto(id) => {
@@ -2976,7 +2996,8 @@ impl Engine {
         };
         let (catalog, hidden) = {
             let c = lock(&self.inner.charts);
-            (c.catalog.clone(), c.effective_hidden())
+            let gone: HashSet<PathBuf> = c.hidden.union(&c.failed_cells).cloned().collect();
+            (c.catalog.clone(), gone)
         };
         catalog.charts().into_iter().any(|i| {
             i.kind != ChartKind::Basemap
@@ -3113,7 +3134,7 @@ impl Engine {
     /// [`ViewCoverage::Nothing`].
     pub fn view_coverage(&self, at: LatLon, z: u8) -> ViewCoverage {
         let z = z.min(MAX_ZOOM);
-        let (catalog, quilts, on_here, off_folders, on_charts, names) = {
+        let (catalog, quilts, on_here, off_folders, on_charts, names, chart_folders) = {
             let c = lock(&self.inner.charts);
             let hidden = c.effective_hidden();
             let mut on_here = false;
@@ -3138,7 +3159,7 @@ impl Engine {
                     && !c.hidden.contains(&i.path)
                     && !c.failed_cells.contains(&i.path)
                 {
-                    off_folders.push(folder_of(&i.path));
+                    off_folders.push(folder_of(&c.folders, &i.path));
                 }
             }
             (
@@ -3148,6 +3169,7 @@ impl Engine {
                 off_folders,
                 on_charts,
                 c.folder_names.clone(),
+                c.folders.clone(),
             )
         };
         let name = |f: &Path| names.get(f).cloned().unwrap_or_else(|| own_folder_name(f));
@@ -3197,10 +3219,10 @@ impl Engine {
         else {
             return ViewCoverage::Shown;
         };
-        let folder = folder_of(&first);
+        let folder = folder_of(&chart_folders, &first);
         let bounds = on_charts
             .iter()
-            .filter(|(p, _)| folder_of(p) == folder)
+            .filter(|(p, _)| folder_of(&chart_folders, p) == folder)
             .map(|(_, b)| *b)
             .reduce(|a, b| dhruva_core::Bounds {
                 south: a.south.min(b.south),
@@ -3350,10 +3372,16 @@ impl Engine {
         let (catalog, chart_q, over_q, draw_q, snap) = {
             let c = lock(&self.inner.charts);
             let (overlays, _) = c.catalog.split_overlay_paths();
-            let only_here = match c.on_at(view.centre).as_slice() {
+            let on_here = c.on_at(view.centre);
+            let only_here = match on_here.as_slice() {
                 [one] => Some(one.clone()),
                 _ => None,
             };
+            // The one folder all the charts on at the centre are in.
+            let mut on_folders = on_here.iter().map(|p| folder_of(&c.folders, p));
+            let last_folder = on_folders
+                .next()
+                .filter(|first| on_folders.all(|f| &f == first));
             (
                 c.catalog.clone(),
                 c.listing_chart_quilt.clone(),
@@ -3366,7 +3394,9 @@ impl Engine {
                     off: c.off.clone(),
                     overlays,
                     folder_names: c.folder_names.clone(),
+                    folders: c.folders.clone(),
                     only_here,
+                    last_folder,
                 },
             )
         };
@@ -3422,7 +3452,7 @@ impl Engine {
                 } else {
                     ChartHereState::On
                 };
-                let folder = folder_of(p);
+                let folder = folder_of(&snap.folders, p);
                 ChartHere {
                     info: i.clone(),
                     state,
@@ -3431,6 +3461,7 @@ impl Engine {
                         .get(&folder)
                         .cloned()
                         .unwrap_or_else(|| own_folder_name(&folder)),
+                    folder_holds_last: snap.last_folder.as_ref() == Some(&folder),
                     folder,
                     on_top: snap.overlays.contains(p),
                 }

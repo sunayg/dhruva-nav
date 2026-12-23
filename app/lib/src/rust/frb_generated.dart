@@ -4608,14 +4608,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ChartHereDto dco_decode_chart_here_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 5)
-      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
+    if (arr.length != 6)
+      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
     return ChartHereDto(
       info: dco_decode_chart_info_dto(arr[0]),
       state: dco_decode_chart_here_state_dto(arr[1]),
       folder: dco_decode_String(arr[2]),
       folderName: dco_decode_String(arr[3]),
       onTop: dco_decode_bool(arr[4]),
+      folderHoldsLast: dco_decode_bool(arr[5]),
     );
   }
 
@@ -6154,12 +6155,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_folder = sse_decode_String(deserializer);
     var var_folderName = sse_decode_String(deserializer);
     var var_onTop = sse_decode_bool(deserializer);
+    var var_folderHoldsLast = sse_decode_bool(deserializer);
     return ChartHereDto(
       info: var_info,
       state: var_state,
       folder: var_folder,
       folderName: var_folderName,
       onTop: var_onTop,
+      folderHoldsLast: var_folderHoldsLast,
     );
   }
 
@@ -8163,6 +8166,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.folder, serializer);
     sse_encode_String(self.folderName, serializer);
     sse_encode_bool(self.onTop, serializer);
+    sse_encode_bool(self.folderHoldsLast, serializer);
   }
 
   @protected

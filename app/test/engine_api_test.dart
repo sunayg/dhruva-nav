@@ -473,6 +473,7 @@ void main() {
         folder: '/c/KAP',
         folderName: 'KAP',
         onTop: false,
+        folderHoldsLast: false,
       ),
     ];
     expect(api.chartsHere(10, 10, 5, 5, 15, 15, 8), isNotEmpty);

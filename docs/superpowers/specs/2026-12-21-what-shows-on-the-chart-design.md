@@ -450,12 +450,16 @@ My calls (2026-12-21, after the layer order changed; each can be undone):
   - "Charts here" has one row per chart folder: its name, how many
     charts, the finest scale and one switch. › opens the folder's charts,
     each with its own switch; file names show only there. A folder can
-    be renamed; the name is also its automatic group's.
+    be renamed; the name is also its automatic group's. A chart's
+    folder is the automatic group's folder that holds it (so a set with
+    a folder per cell is one row), else the folder its file is in.
   - Every chart starts on. Chart and folder switches and folder names
     are saved (`charts_off`, `chart_folder_names`) and kept for a path
     that leaves and comes back. "Switch all back on" is gone. The last
-    charts on at the map centre cannot all go off; packs drawn on top
-    count as charts.
+    charts on at the map centre cannot all go off (a folder holding all
+    of them has its switch locked); packs drawn on top count as charts.
+  - The group list says "No charts here" only when no chart of the
+    group covers the point; switched-off charts count.
   - "Overlays" is now "Layers" (Tides).
   - An empty map says why, after a group switch or when the sheet
     closes: "Zoom in to see your charts" with the folder's area dashed

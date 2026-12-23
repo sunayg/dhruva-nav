@@ -683,12 +683,17 @@ class ChartHereDto {
   /// A `type=overlay` pack: drawn on top of the other charts.
   final bool onTop;
 
+  /// The folder holds every chart on at the centre: it cannot be
+  /// switched off as a whole.
+  final bool folderHoldsLast;
+
   const ChartHereDto({
     required this.info,
     required this.state,
     required this.folder,
     required this.folderName,
     required this.onTop,
+    required this.folderHoldsLast,
   });
 
   @override
@@ -697,7 +702,8 @@ class ChartHereDto {
       state.hashCode ^
       folder.hashCode ^
       folderName.hashCode ^
-      onTop.hashCode;
+      onTop.hashCode ^
+      folderHoldsLast.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -708,7 +714,8 @@ class ChartHereDto {
           state == other.state &&
           folder == other.folder &&
           folderName == other.folderName &&
-          onTop == other.onTop;
+          onTop == other.onTop &&
+          folderHoldsLast == other.folderHoldsLast;
 }
 
 /// How a chart stands in the "Charts here" list.

@@ -2073,6 +2073,69 @@ mod groups {
         assert!(b.on_top);
     }
 
+    /// Charts a level or more below a folder of the chart folder (a NOAA
+    /// download has a folder per cell) are that folder's, as in the
+    /// automatic groups: one row, one switch, one name.
+    #[test]
+    fn nested_charts_belong_to_their_auto_group_folder() {
+        let f = fixture();
+        let set = f.charts.join("set");
+        let one = pack(&set.join("c1").join("inner"), RED);
+        let two = pack(&set.join("c2").join("inner"), GREEN);
+        let e = open_fx(&f);
+        let here_list = e.charts_here(view_at(here(), 0));
+        let folder_of = |p: &Path| {
+            here_list
+                .iter()
+                .find(|c| c.info.path == p)
+                .unwrap()
+                .folder
+                .clone()
+        };
+        assert_eq!(folder_of(&one), set);
+        assert_eq!(folder_of(&two), set);
+        assert_eq!(folder_of(&f.a.join("pack.mbtiles")), f.a);
+        // The folder switch reaches both.
+        e.set_folder_on(&set, false, here()).unwrap();
+        assert_eq!(state_of(&e, &one), ChartHereState::Off);
+        assert_eq!(state_of(&e, &two), ChartHereState::Off);
+        e.set_folder_on(&set, true, here()).unwrap();
+        // The name is the automatic group's.
+        e.rename_chart_folder(&set, "Survey").unwrap();
+        let g = e
+            .list_auto_chart_groups()
+            .into_iter()
+            .find(|g| g.id == auto_id(&set))
+            .unwrap();
+        assert_eq!(g.name, "Survey");
+        let c = e
+            .charts_here(view_at(here(), 0))
+            .into_iter()
+            .find(|c| c.info.path == one)
+            .unwrap();
+        assert_eq!(c.folder_name, "Survey");
+    }
+
+    /// A chart folder with more subfolders than get a group each (an ENC
+    /// set with a folder per cell) is one folder.
+    #[test]
+    fn many_subfolders_are_one_folder() {
+        let dir = TempDir::new().unwrap();
+        let charts = dir.path().join("enc");
+        let packs: Vec<PathBuf> = (0..11)
+            .map(|i| pack(&charts.join(format!("cell{i:02}")), RED))
+            .collect();
+        let clock = FakeClock::new();
+        let e = open(config(dir.path(), &clock));
+        assert!(e.set_chart_dirs(vec![charts.clone()]).is_empty());
+        let list = e.charts_here(view_at(here(), 0));
+        for p in &packs {
+            let c = list.iter().find(|c| &c.info.path == p).unwrap();
+            assert_eq!(c.folder, charts);
+            assert_eq!(c.folder_name, "enc");
+        }
+    }
+
     #[test]
     fn folder_rename_is_saved_and_names_its_auto_group() {
         let f = fixture();
@@ -2210,6 +2273,39 @@ mod groups {
         ));
     }
 
+    /// Two charts of one folder that are the only ones on here: each may go
+    /// off alone, the folder may not, and "Charts here" says so.
+    #[test]
+    fn folder_holding_every_chart_here_cannot_go_off() {
+        let f = fixture();
+        let set = f.charts.join("set");
+        let one = pack(&set.join("c1"), RED);
+        let two = pack(&set.join("c2"), GREEN);
+        let e = open_fx(&f);
+        let holds_last = |e: &Engine, p: &Path| {
+            e.charts_here(view_at(here(), 0))
+                .into_iter()
+                .find(|c| c.info.path == p)
+                .unwrap()
+                .folder_holds_last
+        };
+        // Other folders are on here too: no folder holds the last.
+        assert!(!holds_last(&e, &one));
+        e.set_folder_on(&f.a, false, here()).unwrap();
+        e.set_folder_on(&f.b, false, here()).unwrap();
+        assert!(holds_last(&e, &one));
+        assert!(holds_last(&e, &two));
+        assert!(!holds_last(&e, &f.a.join("pack.mbtiles")));
+        let err = e.set_folder_on(&set, false, here()).unwrap_err();
+        assert!(
+            matches!(&err, EngineError::InvalidInput(m) if m == "only chart here"),
+            "{err:?}"
+        );
+        // One chart of it may still go off.
+        e.set_chart_on(&one, false, here()).unwrap();
+        assert_eq!(state_of(&e, &two), ChartHereState::OnlyChartHere);
+    }
+
     #[test]
     fn on_top_pack_starts_on_and_counts_as_a_chart() {
         let f = fixture();
@@ -2248,17 +2344,19 @@ mod groups {
     }
 
     #[test]
-    fn group_covers_false_over_switched_off_pack() {
+    fn group_covers_counts_switched_off_charts() {
+        // "No charts here" in the group list only when nothing covers the
+        // point: a group whose charts are switched off still has charts here.
         let f = fixture();
         let e = open_fx(&f);
         let pa = f.a.join("pack.mbtiles");
         e.save_chart_group(&group("ga", "Alpha", &f.a)).unwrap();
         assert!(e.group_covers(Some("ga"), here()));
         e.set_chart_on(&pa, false, here()).unwrap();
-        assert!(!e.group_covers(Some("ga"), here()));
-        assert!(e.group_covers(None, here()));
-        e.set_chart_on(&pa, true, here()).unwrap();
         assert!(e.group_covers(Some("ga"), here()));
+        // Hidden in Settings: not there.
+        e.set_chart_hidden(&pa, true).unwrap();
+        assert!(!e.group_covers(Some("ga"), here()));
     }
 
     #[test]
@@ -2269,7 +2367,8 @@ mod groups {
         e.save_chart_group(&group("gb", "Beta", &f.b)).unwrap();
         assert!(e.group_covers(Some("gb"), here()));
         e.set_folder_on(&f.b, false, nowhere()).unwrap();
-        assert!(!e.group_covers(Some("gb"), here()));
+        assert!(e.group_covers(Some("gb"), here()));
+        assert!(!e.group_covers(Some("gb"), nowhere()));
     }
 
     // Why the map is empty (`view_coverage`).

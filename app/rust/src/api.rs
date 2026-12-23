@@ -1485,6 +1485,9 @@ pub struct ChartHereDto {
     pub folder_name: String,
     /// A `type=overlay` pack: drawn on top of the other charts.
     pub on_top: bool,
+    /// The folder holds every chart on at the centre: it cannot be
+    /// switched off as a whole.
+    pub folder_holds_last: bool,
 }
 
 impl From<ChartHere> for ChartHereDto {
@@ -1501,6 +1504,7 @@ impl From<ChartHere> for ChartHereDto {
             folder: c.folder.to_string_lossy().into_owned(),
             folder_name: c.folder_name,
             on_top: c.on_top,
+            folder_holds_last: c.folder_holds_last,
         }
     }
 }
