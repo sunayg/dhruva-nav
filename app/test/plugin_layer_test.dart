@@ -312,6 +312,33 @@ void main() {
       expect(api.pluginLayersCalls, reads, reason: 'nothing is read again');
     });
 
+    testWidgets('a failed read does not stop the minute timer', (tester) async {
+      api.pluginNowMs = 15000;
+      api.pluginTimed[ring] = [over, current, coming];
+      PluginLayers.now = () => DateTime.fromMillisecondsSinceEpoch(30000);
+      await pumpApp(tester);
+      var reads = api.pluginLayersCalls;
+      // The minute turns and the read fails: the layer stays as it was.
+      api.pluginLayersError = StateError('the engine is busy');
+      await tester.pump(const Duration(seconds: 31));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(api.pluginLayersCalls, greaterThan(reads), reason: 'it tried');
+      // The next minute it tries again, and the layer follows the time.
+      api.pluginLayersError = null;
+      api.pluginNowMs = 25000;
+      reads = api.pluginLayersCalls;
+      final before = api.pluginTileShown.length;
+      await tester.pump(const Duration(minutes: 1));
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(api.pluginLayersCalls, greaterThan(reads), reason: 'timer kept');
+      final later = api.pluginTileShown.skip(before).toList();
+      expect(later, isNotEmpty);
+      for (final shown in later) {
+        expect(shown.$2, ['coming']);
+      }
+    });
+
     testWidgets('the minute timer stops with the last timed layer on', (
       tester,
     ) async {

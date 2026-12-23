@@ -10,7 +10,9 @@ import 'package:dhruva/map/chart_screen.dart' show AnchorStrip;
 import 'package:dhruva/plugins/draft_sheet.dart';
 import 'package:dhruva/plugins/drafts_strip.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
+import 'package:dhruva/theme.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -41,6 +43,7 @@ DraftDto draftOf({
     DraftPointDto(name: 'Mid', at: LatLonDto(lat: 15.2, lon: 73.5)),
     DraftPointDto(name: 'End', at: LatLonDto(lat: 15.0, lon: 73.2)),
   ],
+  pointCount: 3,
   summary: summary,
   note: note,
   createdMs: 1766000000000,
@@ -278,6 +281,57 @@ void main() {
         expect(r.height, greaterThanOrEqualTo(v.floor));
         expect(r.width, greaterThanOrEqualTo(v.floor));
       }
+    });
+
+    eachVariant('the list has no points: the sheet asks for them, once', (
+      tester,
+      v,
+    ) async {
+      await pumpApp(tester, v);
+      await drafted(tester, [draftOf()]);
+      // What the chart page read when the drafts changed: no points, and
+      // nothing asked for.
+      expect(api.drafts().single.points, isEmpty);
+      expect(api.drafts().single.pointCount, 3);
+      expect(api.draftPointRequests, isEmpty);
+      await open(tester);
+      expect(api.draftPointRequests, ['d1']);
+      expect(find.text('Start'), findsOneWidget);
+      expect(find.text('End'), findsOneWidget);
+      // Position in the app's format, not raw decimals.
+      expect(find.text('15°24.00′ N 073°48.00′ E'), findsOneWidget);
+      // On the chart at the size of the theme, not a fixed one.
+      final sizes = DhruvaSizes.of(
+        tester.element(find.byKey(const Key('draftSheet'))),
+      );
+      final chart = find.byKey(const Key('draftOnChart'));
+      final line = tester.widget<PolylineLayer>(
+        find.descendant(of: chart, matching: find.byType(PolylineLayer)),
+      );
+      expect(line.polylines.single.strokeWidth, sizes.outlineWidth);
+      final marks = tester.widget<MarkerLayer>(
+        find.descendant(of: chart, matching: find.byType(MarkerLayer)),
+      );
+      expect(marks.markers, hasLength(3));
+      for (final m in marks.markers) {
+        expect((m.width, m.height), (sizes.draftMarker, sizes.draftMarker));
+      }
+      expect(sizes.draftMarker, v.density == UiDensity.compact ? 12 : 16);
+      // The sheet is read again at no cost to the list.
+      expect(api.draftPointRequests, ['d1']);
+    });
+
+    testWidgets('a draft gone before the sheet opens says so', (tester) async {
+      await pumpApp(
+        tester,
+        const Variant(UiDensity.compact, true, ColourModeDto.day),
+      );
+      await drafted(tester, [draftOf()]);
+      api.draftList = []; // answered elsewhere, and the event not seen yet
+      await open(tester);
+      expect(find.byKey(const Key('draftSheet')), findsNothing);
+      expect(find.byKey(const Key('draftOnChart')), findsNothing);
+      expect(find.text('That proposal is gone.'), findsOneWidget);
     });
 
     testWidgets('a draft with no note shows none', (tester) async {

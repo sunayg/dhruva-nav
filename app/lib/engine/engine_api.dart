@@ -427,8 +427,13 @@ abstract class EngineApi {
     double opacity,
   );
 
-  /// Proposals waiting for a yes, newest first.
+  /// Proposals waiting for a yes, newest first. A quick read: the drafts
+  /// have no points ([DraftDto.points] is empty, [DraftDto.pointCount] says
+  /// how many); [draftPoints] gives the points of one.
   List<DraftDto> drafts();
+
+  /// The points of one waiting draft. Empty if the draft is gone.
+  Future<List<DraftPointDto>> draftPoints(String id);
 
   /// Apply a draft; [hash] is the [DraftDto.hash] the person saw.
   Future<void> approveDraft(String id, Uint8List hash);
@@ -982,6 +987,9 @@ class BridgeEngineApi extends EngineApi {
   );
   @override
   List<DraftDto> drafts() => _engine.drafts();
+  @override
+  Future<List<DraftPointDto>> draftPoints(String id) =>
+      _engine.draftPoints(id: id);
   @override
   Future<void> approveDraft(String id, Uint8List hash) =>
       _engine.approveDraft(id: id, hash: hash);

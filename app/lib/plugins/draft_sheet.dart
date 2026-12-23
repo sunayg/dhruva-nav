@@ -15,6 +15,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
 import '../theme.dart';
+import '../widgets/position_text.dart';
 import '../widgets/dhruva_page.dart' show errorText;
 import '../widgets/dhruva_sheet.dart';
 import 'panel_units.dart';
@@ -157,6 +158,10 @@ class DraftSheetBody extends StatelessWidget {
   }
 }
 
+/// Where a point is, in the app's position format (degrees and minutes).
+String _position(DraftPointDto p) =>
+    '${formatLat(p.at.lat)} ${formatLon(p.at.lon)}';
+
 /// One point of the draft: its name (and time, in the user's zone, if it has
 /// one), where it is, and its note. A time that cannot be shown is "—".
 class _PointRow extends StatelessWidget {
@@ -182,10 +187,7 @@ class _PointRow extends StatelessWidget {
             children: [
               Expanded(
                 child: Text(
-                  p.name.isEmpty
-                      ? '${p.at.lat.toStringAsFixed(4)}, '
-                            '${p.at.lon.toStringAsFixed(4)}'
-                      : p.name,
+                  p.name.isEmpty ? _position(p) : p.name,
                   style: theme.textTheme.bodyMedium?.copyWith(
                     fontWeight: FontWeight.w700,
                   ),
@@ -202,13 +204,11 @@ class _PointRow extends StatelessWidget {
             ],
           ),
           if (p.name.isNotEmpty)
-            Text(
-              '${p.at.lat.toStringAsFixed(4)}, ${p.at.lon.toStringAsFixed(4)}',
-              style: theme.textTheme.bodySmall,
-            ),
+            Text(_position(p), style: theme.textTheme.bodySmall),
           if (note != null && note.isNotEmpty)
+            // Plugin text is always shown in quotes, as the draft's note is.
             Text(
-              note,
+              '“$note”',
               style: theme.textTheme.bodySmall?.copyWith(
                 fontStyle: FontStyle.italic,
                 color: theme.colorScheme.onSurfaceVariant,
@@ -220,9 +220,30 @@ class _PointRow extends StatelessWidget {
   }
 }
 
-/// Open the sheet for [draft]. [onChart] is told the draft to draw while
-/// the sheet is open, and null when it closes. [say] shows a short message
-/// on the chart page. Completes when the sheet is closed.
+/// A draft with its points. The list of drafts has none ([DraftDto.points]
+/// is empty); the sheet and the chart ask for the points of the one draft
+/// they show.
+extension DraftWithPoints on DraftDto {
+  DraftDto withPoints(List<DraftPointDto> points) => DraftDto(
+    id: id,
+    plugin: plugin,
+    sourceName: sourceName,
+    kind: kind,
+    name: name,
+    points: points,
+    pointCount: pointCount,
+    summary: summary,
+    note: note,
+    createdMs: createdMs,
+    hash: hash,
+  );
+}
+
+/// Open the sheet for [draft], a draft from the list: its points are asked
+/// for first, off the UI thread (it can have 10,000). [onChart] is told the
+/// draft, with its points, to draw while the sheet is open, and null when it
+/// closes. [say] shows a short message on the chart page. Completes when the
+/// sheet is closed (or at once, with a message, if the draft is gone).
 Future<void> showDraftSheet(
   BuildContext context, {
   required EngineApi api,
@@ -230,14 +251,27 @@ Future<void> showDraftSheet(
   required ValueChanged<DraftDto?> onChart,
   required void Function(String message) say,
   PanelUnits units = const PanelUnits(),
-}) {
-  onChart(draft);
+}) async {
+  final List<DraftPointDto> points;
+  try {
+    points = await api.draftPoints(draft.id);
+  } catch (e) {
+    say(errorText(e));
+    return;
+  }
+  if (!context.mounted) return;
+  if (points.isEmpty && draft.pointCount > 0) {
+    say('That proposal is gone.');
+    return;
+  }
+  final shown = draft.withPoints(points);
+  onChart(shown);
   return showDhruvaSheet<void>(
     context: context,
     isScrollControlled: true,
     builder: (sheet) => _DraftSheet(
       api: api,
-      draft: draft,
+      draft: shown,
       say: say,
       units: units,
       close: () {
@@ -361,6 +395,7 @@ class DraftChartLayer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final sizes = DhruvaSizes.of(context);
     final colour = Theme.of(context).extension<DhruvaColors>()!.warning;
     final pts = [for (final p in draft.points) LatLng(p.at.lat, p.at.lon)];
     final line = draft.kind != DraftKindDto.marks && pts.length > 1;
@@ -372,7 +407,7 @@ class DraftChartLayer extends StatelessWidget {
             polylines: [
               Polyline(
                 points: pts,
-                strokeWidth: 4,
+                strokeWidth: sizes.outlineWidth,
                 color: colour,
                 pattern: StrokePattern.dashed(segments: const [14, 9]),
               ),
@@ -384,12 +419,15 @@ class DraftChartLayer extends StatelessWidget {
               for (final p in pts)
                 Marker(
                   point: p,
-                  width: 16,
-                  height: 16,
+                  width: sizes.draftMarker,
+                  height: sizes.draftMarker,
                   child: DecoratedBox(
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
-                      border: Border.all(color: colour, width: 3),
+                      border: Border.all(
+                        color: colour,
+                        width: sizes.noteBorder,
+                      ),
                     ),
                   ),
                 ),

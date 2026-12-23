@@ -141,6 +141,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.sheetRow,
     required this.groupButtonMaxWidth,
     required this.markDot,
+    required this.draftMarker,
     required this.mapButtonGap,
     required this.pickRadius,
     required this.sheetMaxScreenFraction,
@@ -209,6 +210,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     sheetRow: 56,
     groupButtonMaxWidth: 180,
     markDot: 12,
+    draftMarker: 16,
     mapButtonGap: 16,
     pickRadius: 24,
     sheetMaxScreenFraction: 0.6,
@@ -277,6 +279,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     sheetRow: 44,
     groupButtonMaxWidth: 160,
     markDot: 10,
+    draftMarker: 12,
     mapButtonGap: 8,
     pickRadius: 20,
     sheetMaxScreenFraction: 0.6,
@@ -376,6 +379,9 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
 
   /// The dot on the group button when charts are switched off.
   final double markDot;
+
+  /// The circle that marks a point of a plugin's draft on the chart.
+  final double draftMarker;
 
   /// Space between the map buttons, and between their columns.
   final double mapButtonGap;

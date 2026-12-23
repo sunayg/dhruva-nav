@@ -51,6 +51,7 @@ DraftDto _trip({int extra = 0, int? lastEta}) => DraftDto(
       etaMs: lastEta ?? _start + 2 * _day,
     ),
   ],
+  pointCount: 4 + extra,
   summary: 'New route "Atlantic", 3 legs, 900.0 nm',
   note: '2 days, 1 stop',
   createdMs: 1766000000000,
@@ -81,10 +82,10 @@ void main() {
     expect(find.textContaining('Start'), findsWidgets);
     expect(find.textContaining('2027-01-15 13:30'), findsOneWidget);
     expect(find.textContaining('Horta'), findsWidgets);
-    expect(
-      find.textContaining('Horta, stop 12 h, leave Wed 07:00'),
-      findsOneWidget,
-    );
+    // A point's note is plugin text, so it is quoted like the draft's note.
+    expect(find.text('“Horta, stop 12 h, leave Wed 07:00”'), findsOneWidget);
+    // Positions are in the app's format (degrees and minutes).
+    expect(find.text('40°00.00′ N 020°00.00′ W'), findsOneWidget);
     expect(find.textContaining('2027-01-16 13:30'), findsOneWidget);
     expect(find.textContaining('Finish'), findsWidgets);
     expect(find.textContaining('2027-01-17 13:30'), findsOneWidget);

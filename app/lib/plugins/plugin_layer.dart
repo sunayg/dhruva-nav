@@ -131,8 +131,11 @@ class _PluginLayersState extends State<PluginLayers> {
       setState(() => _layers = list);
       _syncMinute();
     } catch (e) {
-      // Keep what is shown; the chart is unaffected.
+      // Keep what is shown; the chart is unaffected. A timed layer must
+      // still look again next minute, or it would stay stale until the next
+      // plugin event.
       debugPrint('Could not read the plugin layers: $e');
+      if (mounted && gen == _loadGen) _syncMinute();
     }
   }
 

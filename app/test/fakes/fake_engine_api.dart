@@ -6,6 +6,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dhruva/engine/engine_api.dart';
+import 'package:dhruva/plugins/draft_sheet.dart' show DraftWithPoints;
 import 'package:flutter/foundation.dart' show listEquals;
 
 /// In-memory [EngineApi] for widget tests. Push events with [emit].
@@ -1513,6 +1514,9 @@ class FakeEngineApi extends EngineApi {
   /// How many times the app read the layer list.
   int pluginLayersCalls = 0;
 
+  /// When set, reading the layer list throws it (the read is still counted).
+  Object? pluginLayersError;
+
   /// For each tile request of a time-based layer: its layer and the labels
   /// of the features drawn at [pluginNowMs].
   final pluginTileShown = <(String, List<String>)>[];
@@ -1711,6 +1715,7 @@ class FakeEngineApi extends EngineApi {
   @override
   Future<List<PluginLayerInfoDto>> pluginLayers() async {
     pluginLayersCalls++;
+    if (pluginLayersError case final e?) throw e;
     return [
       for (final l in pluginLayerList)
         if (pluginTimed[(l.plugin, l.layer)] case final f?)
@@ -1822,8 +1827,20 @@ class FakeEngineApi extends EngineApi {
     );
   }
 
+  /// Like the engine's list: the drafts without their points.
   @override
-  List<DraftDto> drafts() => List.of(draftList);
+  List<DraftDto> drafts() => [
+    for (final d in draftList) d.withPoints(const []),
+  ];
+
+  /// The ids [draftPoints] was asked for.
+  final draftPointRequests = <String>[];
+
+  @override
+  Future<List<DraftPointDto>> draftPoints(String id) async {
+    draftPointRequests.add(id);
+    return [for (final d in draftList.where((d) => d.id == id)) ...d.points];
+  }
 
   void _draftsChanged() => emitPluginEvent(
     const PluginEventDto(
