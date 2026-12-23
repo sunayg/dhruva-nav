@@ -1370,7 +1370,11 @@ mod groups {
 
     /// Opens with the saved active auto group `id`, the first scan held up
     /// by a FIFO. Returns the engine and the FIFO to release.
+    /// An engine whose first scan is stuck on a FIFO, with no saved chart
+    /// list (as on the first start after an update), so nothing but the
+    /// base map is shown before the scan.
     fn open_with_stalled_scan(f: &Fixture) -> (Engine, PathBuf) {
+        let _ = std::fs::remove_file(f.dir.path().join("data/charts.list"));
         let fifo = f.charts.join("slow.kap");
         assert!(
             std::process::Command::new("mkfifo")
@@ -1407,6 +1411,39 @@ mod groups {
         assert_eq!(listed.len(), 1, "{listed:?}");
         assert_eq!(listed[0].id, id);
         assert_eq!(listed[0].name, "a");
+    }
+
+    #[test]
+    fn auto_groups_of_the_saved_list_are_listed_before_first_scan() {
+        let f = fixture();
+        drop(open_fx(&f));
+        let fifo = f.charts.join("slow.kap");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let e = Engine::open(config(f.dir.path(), &f.clock)).unwrap();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut ids: Vec<String> = Vec::new();
+        while std::time::Instant::now() < end {
+            ids = e
+                .list_auto_chart_groups()
+                .into_iter()
+                .map(|g| g.id)
+                .collect();
+            if ids.contains(&auto_id(&f.b)) {
+                break;
+            }
+            std::thread::yield_now();
+        }
+        let scanned = e.wait_for_first_chart_scan(std::time::Duration::ZERO);
+        release_fifo(&fifo);
+        assert!(!scanned);
+        assert!(ids.contains(&auto_id(&f.a)), "{ids:?}");
+        assert!(ids.contains(&auto_id(&f.b)), "{ids:?}");
     }
 
     #[test]

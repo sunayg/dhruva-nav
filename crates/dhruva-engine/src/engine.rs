@@ -2792,9 +2792,9 @@ impl Engine {
     /// Automatic groups, one per chart folder (empty while the switch is
     /// off). They change with each scan.
     ///
-    /// Before the first scan ends the list is empty; if an automatic
-    /// group was restored as active, that one is listed, so the app can
-    /// name it.
+    /// Before the first scan ends the list holds the groups of the saved
+    /// chart list, or with no list is empty; then, if an automatic group
+    /// was restored as active, that one is listed, so the app can name it.
     pub fn list_auto_chart_groups(&self) -> Vec<ChartGroup> {
         let c = lock(&self.inner.charts);
         if c.auto.is_empty()
@@ -4624,6 +4624,9 @@ fn first_scan(weak: Weak<Inner>, dirs: Vec<PathBuf>, options: ScanOptions, built
     inner.first_scan.notify_all();
 }
 
+/// What `show_saved_list` showed: the catalog and its errors.
+type Shown = (Arc<Catalog>, Vec<(PathBuf, String)>);
+
 /// Before the first scan: show the charts of the saved chart list (none is
 /// opened until drawn) and the built-in base map, so the screen is never
 /// blank and the first chart shows as soon as its own file is read. Only
@@ -4635,7 +4638,7 @@ fn show_saved_list(
     dirs: &[PathBuf],
     options: &ScanOptions,
     builtin_dir: &Path,
-) -> Option<(Arc<Catalog>, Vec<(PathBuf, String)>)> {
+) -> Option<Shown> {
     let saved = Catalog::from_saved_list(dirs, options);
     let from_list = saved.is_some();
     let (mut catalog, mut errors) = match saved {
