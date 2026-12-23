@@ -34,3 +34,11 @@ geo = { version = "0.34", default-features = false }
 # quickly.
 [profile.dev.package."*"]
 opt-level = 2
+debug = false
+
+# Dev and test builds keep only file and line numbers, which is enough for
+# backtraces and panic messages. Full debug info made each test program
+# several times larger and filled the disk with old builds. For a debugger
+# session with variable values, build with CARGO_PROFILE_DEV_DEBUG=full.
+[profile.dev]
+debug = "line-tables-only"
