@@ -1,0 +1,443 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Look inside a 7z or zip archive before (or without) unpacking it:
+//! read only the header, and check every limit. Nothing here decompresses
+//! file data.
+
+use crate::sources::{ArchiveKind, Source};
+use dhruva_core::names::{part_ok, rel_ok};
+use sevenz_rust2::{Archive, Error as SevenError, Password};
+use std::io::{ErrorKind, Read, Seek};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+const MIB: u64 = 1024 * 1024;
+
+#[derive(Debug, Clone)]
+pub struct Limits {
+    pub max_entries: u64,
+    pub max_ratio: u32,
+    pub max_dict_bytes: u64,
+}
+
+impl Limits {
+    /// 100,000 entries, the source's ratio, 64 MiB dictionary.
+    pub fn for_source(s: &Source) -> Limits {
+        Limits {
+            max_entries: 100_000,
+            max_ratio: s.max_ratio,
+            max_dict_bytes: 64 * MIB,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Inspection {
+    /// Every entry in the header, folders included.
+    pub entries: u64,
+    /// Files that will be written (they match `keep`).
+    pub kept_entries: u64,
+    /// Declared unpacked bytes of all entries.
+    pub unpacked_bytes: u64,
+    /// Declared unpacked bytes of the kept files.
+    pub kept_bytes: u64,
+    /// The one folder that holds everything, dropped from every name.
+    pub top_folder: Option<String>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ArchiveError {
+    #[error("The archive has too many files ({0}).")]
+    TooManyEntries(u64),
+    #[error("The archive would unpack to {unpacked_bytes} bytes, far more than its size.")]
+    TooBig { unpacked_bytes: u64 },
+    #[error("The archive has an unsafe file name: {0}")]
+    BadName(String),
+    #[error("The archive has a link or special file, which is not allowed: {0}")]
+    Link(String),
+    #[error("The archive needs {0} bytes of memory to unpack, which is too much.")]
+    DictTooBig(u64),
+    #[error("The archive is damaged: {0}")]
+    Damaged(String),
+    #[error("The archive is cut short.")]
+    Truncated,
+    #[error("The archive uses something Dhruva cannot unpack: {0}")]
+    Codec(String),
+    #[error("Could not read the archive: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+/// One header entry, whatever the archive kind.
+struct Entry {
+    name: String,
+    size: u64,
+    is_dir: bool,
+    /// Unix file type bits, when the archive stores them.
+    mode: Option<u32>,
+    /// Set by a Windows reparse point.
+    reparse: bool,
+}
+
+/// Read the header of an archive and check names, links, counts and sizes.
+/// `keep` patterns decide `kept_*`; an empty list keeps nothing.
+pub fn inspect<R: Read + Seek>(
+    kind: ArchiveKind,
+    r: R,
+    archive_bytes: u64,
+    keep: &[String],
+    limits: &Limits,
+) -> Result<Inspection, ArchiveError> {
+    let entries = match kind {
+        ArchiveKind::SevenZ => read_7z(r, limits)?,
+        ArchiveKind::Zip => read_zip(r, limits)?,
+        ArchiveKind::None => {
+            return Err(ArchiveError::Damaged("not an archive".to_string()));
+        }
+    };
+    check(entries, archive_bytes, keep, limits)
+}
+
+/// Run a reader call; a panic inside it becomes `Damaged`.
+fn guarded<T>(what: &str, f: impl FnOnce() -> Result<T, ArchiveError>) -> Result<T, ArchiveError> {
+    match catch_unwind(AssertUnwindSafe(f)) {
+        Ok(r) => r,
+        Err(_) => Err(ArchiveError::Damaged(format!("{what} header is not valid"))),
+    }
+}
+
+fn from_io(e: std::io::Error) -> ArchiveError {
+    if e.kind() == ErrorKind::UnexpectedEof {
+        ArchiveError::Truncated
+    } else {
+        ArchiveError::Io(e)
+    }
+}
+
+fn from_7z(e: SevenError) -> ArchiveError {
+    match e {
+        SevenError::Io(e, _) | SevenError::FileOpen(e, _) => from_io(e),
+        SevenError::MaxMemLimited { actaul_kb, .. } => {
+            ArchiveError::DictTooBig((actaul_kb as u64).saturating_mul(1024))
+        }
+        SevenError::EntryLimitExceeded { actual, .. } => {
+            ArchiveError::TooManyEntries(actual as u64)
+        }
+        SevenError::PasswordRequired | SevenError::MaybeBadPassword(_) => {
+            ArchiveError::Codec("password protected".to_string())
+        }
+        SevenError::UnsupportedCompressionMethod(m) => ArchiveError::Codec(m),
+        SevenError::Unsupported(m) => ArchiveError::Codec(m.to_string()),
+        other => ArchiveError::Damaged(other.to_string()),
+    }
+}
+
+fn from_zip(e: zip::result::ZipError) -> ArchiveError {
+    use zip::result::ZipError as Z;
+    match e {
+        Z::Io(e) => from_io(e),
+        Z::UnsupportedArchive(m) => ArchiveError::Codec(m.to_string()),
+        other => ArchiveError::Damaged(other.to_string()),
+    }
+}
+
+/// Dictionary size in bytes that an LZMA or LZMA2 coder asks for.
+fn dict_bytes(method_id: &[u8], props: &[u8]) -> Result<Option<u64>, ArchiveError> {
+    match method_id {
+        // LZMA2: one byte.
+        [0x21] => {
+            let p = *props
+                .first()
+                .ok_or_else(|| ArchiveError::Damaged("missing LZMA2 properties".to_string()))?;
+            match p {
+                0..=39 => Ok(Some((2 | (p as u64 & 1)) << (p / 2 + 11))),
+                40 => Ok(Some(0xFFFF_FFFF)),
+                _ => Err(ArchiveError::Damaged("bad LZMA2 properties".to_string())),
+            }
+        }
+        // LZMA: lc/lp/pb byte, then the dictionary size, little endian.
+        [0x03, 0x01, 0x01] => {
+            if props.len() < 5 {
+                return Err(ArchiveError::Damaged("bad LZMA properties".to_string()));
+            }
+            let d = u32::from_le_bytes([props[1], props[2], props[3], props[4]]);
+            Ok(Some(d as u64))
+        }
+        _ => Ok(None),
+    }
+}
+
+fn read_7z<R: Read + Seek>(mut r: R, limits: &Limits) -> Result<Vec<Entry>, ArchiveError> {
+    guarded("7z", || {
+        let kib = usize::try_from(limits.max_dict_bytes / 1024).unwrap_or(usize::MAX);
+        let a =
+            Archive::read_with_memory_limit(&mut r, &Password::empty(), kib).map_err(from_7z)?;
+        if a.files.len() as u64 > limits.max_entries {
+            return Err(ArchiveError::TooManyEntries(a.files.len() as u64));
+        }
+        for block in &a.blocks {
+            for c in &block.coders {
+                if c.encoder_method_id() == [0x06, 0xF1, 0x07, 0x01] {
+                    return Err(ArchiveError::Codec("password protected".to_string()));
+                }
+                if let Some(d) = dict_bytes(c.encoder_method_id(), c.properties())?
+                    && d > limits.max_dict_bytes
+                {
+                    return Err(ArchiveError::DictTooBig(d));
+                }
+            }
+        }
+        let mut out = Vec::with_capacity(a.files.len());
+        for (i, f) in a.files.iter().enumerate() {
+            if f.is_anti_item {
+                continue;
+            }
+            if a.is_file_encrypted(i) {
+                return Err(ArchiveError::Codec("password protected".to_string()));
+            }
+            let attrs = f.windows_attributes;
+            let has_attrs = f.has_windows_attributes;
+            out.push(Entry {
+                name: f.name.clone(),
+                size: if f.is_directory { 0 } else { f.size },
+                is_dir: f.is_directory,
+                // 0x8000: the high 16 bits are a unix mode.
+                mode: (has_attrs && attrs & 0x8000 != 0).then_some(attrs >> 16),
+                // 0x400: reparse point (a Windows link).
+                reparse: has_attrs && attrs & 0x400 != 0,
+            });
+        }
+        Ok(out)
+    })
+}
+
+fn read_zip<R: Read + Seek>(r: R, limits: &Limits) -> Result<Vec<Entry>, ArchiveError> {
+    guarded("zip", || {
+        let a = zip::ZipArchive::new(r).map_err(from_zip)?;
+        if a.len() as u64 > limits.max_entries {
+            return Err(ArchiveError::TooManyEntries(a.len() as u64));
+        }
+        // The central directory only: no local header is read.
+        let meta = a.metadata();
+        let mut out = Vec::with_capacity(meta.len());
+        for i in 0..meta.len() {
+            let f = meta.entry(i).map_err(from_zip)?;
+            if f.encrypted() {
+                return Err(ArchiveError::Codec("password protected".to_string()));
+            }
+            let name = f.name().map_err(from_zip)?.into_owned();
+            out.push(Entry {
+                is_dir: f.is_dir(),
+                size: if f.is_dir() { 0 } else { f.size() },
+                mode: f.unix_mode(),
+                reparse: false,
+                name,
+            });
+        }
+        Ok(out)
+    })
+}
+
+/// File type bits of a unix mode that are neither a plain file nor a
+/// folder (or none at all).
+fn special(mode: u32) -> bool {
+    !matches!(mode & 0o170000, 0 | 0o100000 | 0o040000)
+}
+
+fn check(
+    entries: Vec<Entry>,
+    archive_bytes: u64,
+    keep: &[String],
+    limits: &Limits,
+) -> Result<Inspection, ArchiveError> {
+    let count = entries.len() as u64;
+    if count > limits.max_entries {
+        return Err(ArchiveError::TooManyEntries(count));
+    }
+    let mut total: u64 = 0;
+    let mut overflow = false;
+    // (name without a trailing "/", entry)
+    let mut named: Vec<(&str, &Entry)> = Vec::with_capacity(entries.len());
+    for e in &entries {
+        if e.reparse || e.mode.is_some_and(special) {
+            return Err(ArchiveError::Link(e.name.clone()));
+        }
+        // A folder may be written with a trailing "/".
+        let n = e.name.strip_suffix('/').unwrap_or(&e.name);
+        if n.contains('\\') || !rel_ok(n) {
+            return Err(ArchiveError::BadName(e.name.clone()));
+        }
+        match total.checked_add(e.size) {
+            Some(t) => total = t,
+            None => overflow = true,
+        }
+        named.push((n, e));
+    }
+    let limit = (limits.max_ratio as u64).saturating_mul(archive_bytes);
+    if overflow {
+        return Err(ArchiveError::TooBig {
+            unpacked_bytes: u64::MAX,
+        });
+    }
+    if total > limit {
+        return Err(ArchiveError::TooBig {
+            unpacked_bytes: total,
+        });
+    }
+
+    // One top folder: every name starts with the same part, and that part
+    // is a folder (the entry itself is one, or something lies below it).
+    let top = named
+        .first()
+        .and_then(|(n, _)| n.split('/').next())
+        .filter(|first| {
+            named.iter().all(|(n, e)| match n.split_once('/') {
+                Some((f, _)) => f == *first,
+                None => e.is_dir && n == first,
+            })
+        });
+    let drop = top.map_or(0, |t| t.len() + 1);
+
+    let mut kept_entries = 0;
+    let mut kept_bytes = 0;
+    for (n, e) in &named {
+        if e.is_dir || n.len() < drop {
+            continue;
+        }
+        let rel = &n[drop..];
+        if rel.is_empty() || !rel.split('/').all(part_ok) {
+            // Nothing left, or one of Dhruva's own names: not written.
+            continue;
+        }
+        if keep_matches(keep, rel) {
+            kept_entries += 1;
+            kept_bytes += e.size;
+        }
+    }
+    Ok(Inspection {
+        entries: count,
+        kept_entries,
+        unpacked_bytes: total,
+        kept_bytes,
+        top_folder: top.map(str::to_string),
+    })
+}
+
+/// Does `rel` (a path below the top folder) match one of the `keep`
+/// patterns? A pattern without `/` is compared with the file name only;
+/// one with `/` with the whole path. `*` and `?` never match `/`; `[0-9]`,
+/// `[abc]` and `[!x]` classes are allowed. Case matters.
+pub fn keep_matches(keep: &[String], rel: &str) -> bool {
+    let name = rel.rsplit('/').next().unwrap_or(rel);
+    keep.iter().any(|p| {
+        let target = if p.contains('/') { rel } else { name };
+        glob(
+            &p.chars().collect::<Vec<_>>(),
+            &target.chars().collect::<Vec<_>>(),
+        )
+    })
+}
+
+/// Match one `[...]` class at the start of `p` (which begins with `[`)
+/// against `c`. Returns (matched, length of the class), or None when the
+/// class is not closed (then `[` is a plain character).
+fn class(p: &[char], c: char) -> Option<(bool, usize)> {
+    let mut i = 1;
+    let negate = matches!(p.get(i), Some('!' | '^'));
+    if negate {
+        i += 1;
+    }
+    let first = i;
+    let mut hit = false;
+    loop {
+        let lo = *p.get(i)?;
+        if lo == ']' && i > first {
+            // A "/" never matches a class.
+            return Some((hit != negate && c != '/', i + 1));
+        }
+        if p.get(i + 1) == Some(&'-') && p.get(i + 2).is_some_and(|&h| h != ']') {
+            let hi = p[i + 2];
+            hit |= lo <= c && c <= hi;
+            i += 3;
+        } else {
+            hit |= lo == c;
+            i += 1;
+        }
+    }
+}
+
+fn glob(p: &[char], s: &[char]) -> bool {
+    let (mut pi, mut si) = (0, 0);
+    // Where the last `*` was, and which text position it has eaten up to.
+    let mut star: Option<(usize, usize)> = None;
+    loop {
+        let step = match p.get(pi) {
+            Some('*') => {
+                star = Some((pi, si));
+                pi += 1;
+                continue;
+            }
+            Some('?') if si < s.len() && s[si] != '/' => Some(1),
+            Some('[') if si < s.len() => match class(&p[pi..], s[si]) {
+                Some((true, n)) => {
+                    pi += n;
+                    si += 1;
+                    continue;
+                }
+                Some((false, _)) => None,
+                None => (s[si] == '[').then_some(1),
+            },
+            Some(&c) if c != '?' && c != '[' && si < s.len() && s[si] == c => Some(1),
+            None if si == s.len() => return true,
+            _ => None,
+        };
+        match step {
+            Some(_) => {
+                pi += 1;
+                si += 1;
+            }
+            None => match star {
+                // Let the star eat one more character (never a "/").
+                Some((sp, ss)) if ss < s.len() && s[ss] != '/' => {
+                    star = Some((sp, ss + 1));
+                    pi = sp + 1;
+                    si = ss + 1;
+                }
+                _ => return false,
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dictionary_sizes() {
+        // LZMA2 property 24 is 16 MiB, 40 is "4 GiB - 1".
+        assert_eq!(dict_bytes(&[0x21], &[24]).unwrap(), Some(16 * MIB));
+        assert_eq!(dict_bytes(&[0x21], &[25]).unwrap(), Some(24 * MIB));
+        assert_eq!(dict_bytes(&[0x21], &[40]).unwrap(), Some(0xFFFF_FFFF));
+        assert!(dict_bytes(&[0x21], &[41]).is_err());
+        let mut p = vec![0x5d];
+        p.extend_from_slice(&(128 * MIB as u32).to_le_bytes());
+        assert_eq!(dict_bytes(&[3, 1, 1], &p).unwrap(), Some(128 * MIB));
+        assert_eq!(dict_bytes(&[0x03], &[]).unwrap(), None);
+    }
+
+    #[test]
+    fn sums_that_overflow_are_too_big() {
+        let e = |size| Entry {
+            name: "a".into(),
+            size,
+            is_dir: false,
+            mode: None,
+            reparse: false,
+        };
+        let l = Limits {
+            max_entries: 10,
+            max_ratio: 10,
+            max_dict_bytes: 64 * MIB,
+        };
+        let r = check(vec![e(u64::MAX), e(2)], u64::MAX, &[], &l);
+        assert!(matches!(r, Err(ArchiveError::TooBig { .. })));
+    }
+}

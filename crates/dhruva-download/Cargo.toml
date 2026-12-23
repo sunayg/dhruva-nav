@@ -12,11 +12,13 @@ serde_json.workspace = true
 thiserror.workspace = true
 ureq.workspace = true
 rustls.workspace = true
+sevenz-rust2.workspace = true
+zip.workspace = true
 
 [features]
 # Local HTTP test server, for this crate's tests and other crates' tests.
 # The crate's own tests enable it through the self dev-dependency below.
-test-server = []
+test-server = ["sevenz-rust2/compress"]
 
 [dev-dependencies]
 dhruva-download = { path = ".", features = ["test-server"] }
