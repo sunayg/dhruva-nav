@@ -469,6 +469,7 @@ void main() {
         // An update never uses mobile data: it waits, and Resume is off.
         expect(find.text('342 of 815 MB · Waiting for Wi-Fi'), findsOneWidget);
         expect(find.text(waitingForWifiLine), findsOneWidget);
+        expect(waitingForWifiLine, 'Starts when you open Dhruva on Wi-Fi.');
         final resume = find.byKey(const Key('resumeu'));
         expect(resume, findsOneWidget);
         await tester.tap(resume, warnIfMissed: false);

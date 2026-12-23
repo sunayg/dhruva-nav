@@ -17,8 +17,7 @@ import 'download_widgets.dart';
 import 'downloads_controller.dart';
 
 /// Under a job that waits for Wi-Fi.
-const waitingForWifiLine =
-    'Downloads waiting for Wi-Fi start when you open Dhruva on Wi-Fi.';
+const waitingForWifiLine = 'Starts when you open Dhruva on Wi-Fi.';
 
 /// Why a job is paused, in the words the list shows.
 String pauseLine(PauseWhyDto? why) => switch (why) {
