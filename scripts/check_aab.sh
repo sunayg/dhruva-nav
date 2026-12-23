@@ -15,6 +15,8 @@
 # - its native libraries are stripped, and it carries the Rust engine's
 #   debug symbols (with line tables) for both CPU types in its metadata,
 #   where Google Play reads them.
+# apksigner prints "Signer #1 certificate SHA-256 digest:" or, in newer
+# versions, "V2 Signer: certificate SHA-256 digest:"; both are read.
 # Needs unzip, readelf, keytool, jarsigner, java and apksigner (from
 # $ANDROID_HOME/build-tools, or on the PATH).
 set -euo pipefail
@@ -100,7 +102,8 @@ apksigner=$(command -v apksigner ||
   ls "${ANDROID_HOME:-/nonexistent}"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1)
 [ -n "$apksigner" ] || fail "apksigner not found."
 apk_cert=$("$apksigner" verify --print-certs "$apk" |
-  sed -n 's/^Signer #1 certificate SHA-256 digest: *//p' | tr -d ':' | tr 'A-F' 'a-f')
+  sed -n 's/^.*[Ss]igner.* certificate SHA-256 digest: *//p' | sed -n 1p |
+  tr -d ':' | tr 'A-F' 'a-f')
 [ -n "$apk_cert" ] || fail "Could not read the APK's signer."
 [ "$aab_cert" = "$apk_cert" ] ||
   fail "Bundle is signed by a different key than the APK ($aab_cert, APK $apk_cert)."
