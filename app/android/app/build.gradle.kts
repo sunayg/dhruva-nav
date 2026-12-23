@@ -15,8 +15,8 @@ val cargoHome = System.getenv("CARGO_HOME") ?: "${System.getProperty("user.home"
 // build apk --target-platform android-arm64` passes
 // `-Ptarget-platform=android-arm64`, so the APK gets no Rust library for
 // an ABI it has no Flutter engine for. Without the property, all three.
-// The same list filters every native library in the app (abiFilters), so
-// a plugin that ships libraries for other ABIs adds none.
+// The same list filters every native library in the app (packaging,
+// below), so a plugin that ships libraries for other ABIs adds none.
 val rustAbis =
     (findProperty("target-platform") as String?)
         ?.split(",")
@@ -58,9 +58,18 @@ android {
         // The tablet performance check (integration_test/) runs as an
         // instrumentation test, locally or on Firebase Test Lab.
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        // Only the ABIs being built (rustAbis, below): a Google Play
-        // bundle is 64-bit only, and the APK arm64 only.
-        ndk { abiFilters += rustAbis }
+    }
+
+    // Pack native libraries only for the ABIs being built (rustAbis): the
+    // Google Play bundle is 64-bit only, the APK arm64 only. Plugins ship
+    // libraries for every ABI, and the Flutter plugin's own abiFilters
+    // include 32-bit ARM, so libraries for other ABIs are left out here.
+    packaging {
+        jniLibs {
+            excludes += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
+                .filter { it !in rustAbis }
+                .map { "lib/$it/**" }
+        }
     }
 
     sourceSets {
