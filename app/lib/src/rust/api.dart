@@ -1139,6 +1139,10 @@ class DownloadJobDto {
   /// It replaces an installed edition: it never uses mobile data.
   final bool isUpdate;
 
+  /// The archive is whole and checked: Resume only unpacks, with no
+  /// network. The engine decides; the app never works it out.
+  final bool onlyUnpackLeft;
+
   const DownloadJobDto({
     required this.id,
     required this.sourceId,
@@ -1152,6 +1156,7 @@ class DownloadJobDto {
     this.counts,
     this.noRoom,
     required this.isUpdate,
+    required this.onlyUnpackLeft,
   });
 
   @override
@@ -1167,7 +1172,8 @@ class DownloadJobDto {
       totalBytes.hashCode ^
       counts.hashCode ^
       noRoom.hashCode ^
-      isUpdate.hashCode;
+      isUpdate.hashCode ^
+      onlyUnpackLeft.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1185,7 +1191,8 @@ class DownloadJobDto {
           totalBytes == other.totalBytes &&
           counts == other.counts &&
           noRoom == other.noRoom &&
-          isUpdate == other.isUpdate;
+          isUpdate == other.isUpdate &&
+          onlyUnpackLeft == other.onlyUnpackLeft;
 }
 
 /// One engine event. `fix` is set for Fix, `anchor` for Anchor, `follow`

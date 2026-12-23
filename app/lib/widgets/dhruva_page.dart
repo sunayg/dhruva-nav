@@ -39,7 +39,12 @@ class DhruvaPage extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(8, 8, 8, 0),
+                  padding: EdgeInsets.fromLTRB(
+                    DhruvaSizes.of(context).pageHeaderPad,
+                    DhruvaSizes.of(context).pageHeaderPad,
+                    DhruvaSizes.of(context).pageHeaderPad,
+                    0,
+                  ),
                   child: Row(
                     children: [
                       IconButton(
@@ -52,7 +57,7 @@ class DhruvaPage extends StatelessWidget {
                         onPressed: () => Navigator.of(context).maybePop(),
                         icon: const Icon(Icons.arrow_back),
                       ),
-                      const SizedBox(width: 8),
+                      SizedBox(width: DhruvaSizes.of(context).pageHeaderPad),
                       Expanded(
                         child: Text(
                           title,

@@ -1993,6 +1993,9 @@ pub struct DownloadJobDto {
     pub no_room: Option<NoRoomDto>,
     /// It replaces an installed edition: it never uses mobile data.
     pub is_update: bool,
+    /// The archive is whole and checked: Resume only unpacks, with no
+    /// network. The engine decides; the app never works it out.
+    pub only_unpack_left: bool,
 }
 
 /// How much room a job paused for space needs: bytes left to download,
@@ -2057,6 +2060,7 @@ impl From<DownloadJob> for DownloadJobDto {
                 free_bytes: r.free_bytes,
             }),
             is_update: j.is_update,
+            only_unpack_left: j.only_unpack_left,
         }
     }
 }
@@ -4579,6 +4583,7 @@ mod tests {
             counts: None,
             no_room: None,
             is_update: false,
+            only_unpack_left: false,
         }
     }
 
@@ -4611,6 +4616,9 @@ mod tests {
         let mut upd = job(JobPhase::Paused(PauseWhy::Metered));
         upd.is_update = true;
         assert!(DownloadJobDto::from(upd).is_update);
+        let mut whole = job(JobPhase::Paused(PauseWhy::NoRoom));
+        whole.only_unpack_left = true;
+        assert!(DownloadJobDto::from(whole).only_unpack_left);
         let mut full = job(JobPhase::Paused(PauseWhy::NoRoom));
         full.no_room = Some(dhruva_engine::NoRoom {
             need_bytes: 2_000,

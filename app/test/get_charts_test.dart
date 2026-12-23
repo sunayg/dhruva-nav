@@ -44,6 +44,7 @@ DownloadJobDto job(
   PauseWhyDto? why,
   String? failed,
   bool isUpdate = false,
+  bool? onlyUnpackLeft,
 }) => DownloadJobDto(
   id: id,
   sourceId: 'osm-kap',
@@ -55,6 +56,8 @@ DownloadJobDto job(
   doneBytes: mb(done),
   totalBytes: mb(total),
   isUpdate: isUpdate,
+  // As the engine says it for a whole, checked archive.
+  onlyUnpackLeft: onlyUnpackLeft ?? (total > 0 && done >= total),
 );
 
 void main() {

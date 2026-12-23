@@ -13,6 +13,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
 import '../settings/chart_import_controller.dart' show formatBytes;
+import '../mob/mob_scope.dart';
 import '../theme.dart';
 import '../widgets/dhruva_page.dart';
 import 'download_screen.dart';
@@ -232,6 +233,7 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
           key: key,
           style: TextButton.styleFrom(
             minimumSize: Size(sizes.buttonMinWidth, sizes.button),
+            padding: EdgeInsets.symmetric(horizontal: sizes.textButtonPadH),
           ),
           onPressed: onPressed,
           child: Text(label),
@@ -428,12 +430,20 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
 
     final media = MediaQuery.of(context);
     final room = media.size.width - media.padding.left - media.padding.right;
-    // Page padding, back button and its gap, MOB button, and a margin.
-    final fixed = 16 + sizes.button + 8 + sizes.button + 16;
+    // As [DhruvaPage] lays out its header: side padding, Back and its
+    // gap, then the MOB button (when there is one), plus a margin.
+    final mob = MobScope.maybeOf(context) == null ? 0.0 : sizes.mobButton;
+    final fixed =
+        2 * sizes.pageHeaderPad +
+        sizes.button +
+        sizes.pageHeaderPad +
+        mob +
+        sizes.gap;
     final title = textWidth('Get charts', sizes.pageTitle(theme.textTheme));
     var buttons = 0.0;
     for (final l in labels) {
-      final w = textWidth(l, theme.textTheme.labelLarge) + 2 * 16;
+      final w =
+          textWidth(l, theme.textTheme.labelLarge) + 2 * sizes.textButtonPadH;
       buttons += w < sizes.buttonMinWidth ? sizes.buttonMinWidth : w;
     }
     return fixed + title + buttons <= room;

@@ -448,6 +448,7 @@ fn changed_on_server_restarts() {
     });
     assert_eq!(j.phase, JobPhase::Paused(PauseWhy::Changed));
     assert_eq!(j.done_bytes, 0);
+    assert!(!j.only_unpack_left, "a changed pack downloads again");
     let part = f.lib.join(format!(".download-{id}/pack.part"));
     assert_eq!(fs::metadata(&part).unwrap().len(), 0);
     // Resume starts again from zero, with a new size check.
@@ -582,9 +583,11 @@ fn no_room_during_unpack_keeps_archive() {
     let mut seen = Vec::new();
     s.cut_plain_get_after(2000);
     let id = e.download_pack("osm-kap", "baltic-kap", false).unwrap();
-    wait_job(&rx, &mut seen, &id, "Paused", |j| {
+    let j = wait_job(&rx, &mut seen, &id, "Paused", |j| {
         matches!(j.phase, JobPhase::Paused(_))
     });
+    // Cut off mid-download: Resume needs the network.
+    assert!(!j.only_unpack_left);
     // The disk fills up before the unpack.
     set_free(&f.lib, 1000);
     e.resume_download(&id, false).unwrap();
@@ -596,6 +599,8 @@ fn no_room_during_unpack_keeps_archive() {
     });
     assert_eq!(j.phase, JobPhase::Paused(PauseWhy::NoRoom));
     assert_eq!(j.done_bytes, len);
+    // The archive is whole: Resume only unpacks, no network.
+    assert!(j.only_unpack_left);
     // The pause says how much room the job needs: nothing left to
     // download, the kept files and the margin; and the free space then.
     let room = j.no_room.clone().expect("a NoRoom pause carries the need");

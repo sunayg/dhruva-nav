@@ -562,6 +562,7 @@ void main() {
       doneBytes: BigInt.from(10),
       totalBytes: BigInt.from(100),
       isUpdate: false,
+      onlyUnpackLeft: false,
     );
     final pack = PackDto(
       id: 'fiji-kap',

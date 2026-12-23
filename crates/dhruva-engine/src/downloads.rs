@@ -169,6 +169,9 @@ pub struct DownloadJob {
     pub no_room: Option<NoRoom>,
     /// It replaces an installed edition: it never uses mobile data.
     pub is_update: bool,
+    /// The archive is whole and checked: Resume only unpacks, with no
+    /// network, so mobile data does not matter.
+    pub only_unpack_left: bool,
 }
 
 /// How much room a job paused for space needs, as the size check counts
@@ -253,6 +256,12 @@ impl JobFile {
     fn metered_ok(&self) -> bool {
         self.allow_metered && self.record.update_of.is_none()
     }
+
+    /// The archive is whole and needs no new size check: Resume only
+    /// unpacks and uses no network.
+    fn only_unpack_left(&self) -> bool {
+        !self.needs_check && self.record.length > 0 && self.record.done_bytes >= self.record.length
+    }
 }
 
 /// Why the running job was asked to stop.
@@ -306,6 +315,7 @@ impl Job {
                     None
                 },
                 is_update: f.record.update_of.is_some(),
+                only_unpack_left: f.only_unpack_left(),
             },
             None => DownloadJob {
                 id: self.id.clone(),
@@ -321,6 +331,7 @@ impl Job {
                 counts: None,
                 no_room: None,
                 is_update: false,
+                only_unpack_left: false,
             },
         }
     }
@@ -1292,8 +1303,7 @@ impl Engine {
                 }
             }
             // An archive already whole needs no network.
-            let whole =
-                !f.needs_check && f.record.length > 0 && f.record.done_bytes >= f.record.length;
+            let whole = f.only_unpack_left();
             if f.record.update_of.is_some() && (metered || metered_now) && !whole {
                 return Err(EngineError::MeteredUpdate);
             }

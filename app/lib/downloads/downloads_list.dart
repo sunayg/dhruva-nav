@@ -83,9 +83,13 @@ class _DownloadsListState extends State<DownloadsList> {
   /// Resume. On mobile data, ask first: nothing uses it unasked.
   Future<void> _resume(DownloadJobDto j) async {
     var useMobile = false;
-    final left = j.totalBytes - j.doneBytes;
     // An update never uses mobile data: nothing to offer.
-    if (widget.metered && left > BigInt.zero && !j.isUpdate) {
+    // Only the unpack left (the engine says so): no network, no question.
+    if (widget.metered && !j.onlyUnpackLeft && !j.isUpdate) {
+      // All bytes here but a new check needed: it may download it all.
+      final left = j.doneBytes >= j.totalBytes
+          ? j.totalBytes
+          : j.totalBytes - j.doneBytes;
       final ok = await showDialog<bool>(
         context: context,
         builder: (dialog) => AlertDialog(
@@ -231,8 +235,9 @@ class _DownloadsListState extends State<DownloadsList> {
         theme.extension<DhruvaColors>()?.warning ?? theme.colorScheme.error;
     final total = j.totalBytes.toInt();
     final done = j.doneBytes.toInt();
-    // The archive is whole on disk: Resume only unpacks it.
-    final whole = total > 0 && done >= total;
+    // The archive is whole on disk and checked: Resume only unpacks it.
+    // The engine decides (it may need a new size check first).
+    final whole = j.onlyUnpackLeft;
     final noRoom =
         j.phase == JobPhaseDto.paused && j.pauseWhy == PauseWhyDto.noRoom;
     final failed = j.phase == JobPhaseDto.failed;

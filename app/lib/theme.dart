@@ -169,6 +169,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.squeezedButton,
     required this.tapFloor,
     required this.shortGap,
+    required this.pageHeaderPad,
+    required this.textButtonPadH,
     required this.shortPad,
     required this.shortErrorPad,
     required this.shortNotesMax,
@@ -237,6 +239,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     squeezedButton: 48,
     tapFloor: 48,
     shortGap: 2,
+    pageHeaderPad: 8,
+    textButtonPadH: 12,
     shortPad: 6,
     shortErrorPad: 4,
     shortNotesMax: 24,
@@ -305,6 +309,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     squeezedButton: 40,
     tapFloor: 40,
     shortGap: 2,
+    pageHeaderPad: 8,
+    textButtonPadH: 12,
     shortPad: 6,
     shortErrorPad: 4,
     shortNotesMax: 24,
@@ -447,6 +453,13 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// padding of the MOB strip, the padding of its error line and the height
   /// of its scrolling notes.
   final double shortGap;
+
+  /// A page header's padding (top and sides) and the gap after its Back
+  /// button.
+  final double pageHeaderPad;
+
+  /// The side padding of a text button in a page header.
+  final double textButtonPadH;
   final double shortPad;
   final double shortErrorPad;
   final double shortNotesMax;

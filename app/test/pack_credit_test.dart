@@ -124,6 +124,7 @@ void main() {
     required ColourModeDto mode,
     required UiSize ui,
     Size size = const Size(800, 1200),
+    void Function()? eachFrame,
   }) async {
     final controller = MapController();
     tester.view.physicalSize = size;
@@ -139,8 +140,11 @@ void main() {
         initialMode: mode,
       ),
     );
-    await tester.pump(const Duration(milliseconds: 100));
-    await tester.pump(const Duration(milliseconds: 100));
+    eachFrame?.call();
+    for (var i = 0; i < 2; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+      eachFrame?.call();
+    }
     return controller;
   }
 
@@ -158,46 +162,74 @@ void main() {
           linuxIf(linux);
           api.installed = [pack('/c/OpenSeaMap Baltic', osm)];
           api.chartList = [chart('/c/OpenSeaMap Baltic/a.kap')];
+          var size = Size(w, h);
+          // Checked on every frame, from the first one the line shows in:
+          // never one frame under a button.
+          var framesWithLine = 0;
+          void check() {
+            final line = find.text('$osm · Not for primary navigation');
+            if (line.evaluate().isEmpty) return;
+            framesWithLine++;
+            final text = tester.getRect(line);
+            final box = tester.getRect(find.byKey(const Key('creditLine')));
+            final screen = Offset.zero & size;
+            for (final r in [text, box]) {
+              expect(screen.contains(r.topLeft), isTrue, reason: '$r');
+              expect(
+                screen.contains(r.bottomRight - const Offset(0.1, 0.1)),
+                isTrue,
+                reason: '$r',
+              );
+            }
+            for (final k in [
+              'mobButton',
+              'groupButton',
+              'menuButton',
+              'colourModeButton',
+              'centreButton',
+            ]) {
+              final b = find.byKey(Key(k));
+              expect(b, findsOneWidget, reason: k);
+              final r = tester.getRect(b);
+              expect(r.overlaps(box), isFalse, reason: '$k $r covers $box');
+            }
+          }
+
+          bool wrapped() =>
+              tester.getRect(find.byKey(const Key('centreButton'))).right <=
+              tester.getRect(find.byKey(const Key('mobButton'))).left;
+
           await pumpApp(
             tester,
             mode: ColourModeDto.day,
             ui: ui,
-            size: Size(w, h),
+            size: size,
+            eachFrame: check,
           );
-          final line = find.text('$osm · Not for primary navigation');
-          expect(line, findsOneWidget);
-          final text = tester.getRect(line);
-          final box = tester.getRect(find.byKey(const Key('creditLine')));
-          final screen = Offset.zero & Size(w, h);
-          for (final r in [text, box]) {
-            expect(screen.contains(r.topLeft), isTrue, reason: '$r');
-            expect(
-              screen.contains(r.bottomRight - const Offset(0.1, 0.1)),
-              isTrue,
-              reason: '$r',
-            );
-          }
-          final keys = [
-            'mobButton',
-            'groupButton',
-            'menuButton',
-            'colourModeButton',
-            'centreButton',
-          ];
-          for (final k in keys) {
-            final b = find.byKey(Key(k));
-            expect(b, findsOneWidget, reason: k);
-            final r = tester.getRect(b);
-            expect(r.overlaps(box), isFalse, reason: '$k $r covers $box');
-          }
+          expect(framesWithLine, greaterThan(0));
           if (h == 360 && ui == UiSize.comfortable) {
             // The short screen (a phone on its side) wraps the buttons
             // into a second column.
-            final mob = tester.getRect(find.byKey(const Key('mobButton')));
-            final centre = tester.getRect(
-              find.byKey(const Key('centreButton')),
-            );
-            expect(centre.right, lessThanOrEqualTo(mob.left));
+            expect(wrapped(), isTrue);
+          }
+          if (h == 915) {
+            // Turn the phone, and back: the very next frame is clear too,
+            // though the buttons change their layout.
+            final group = tester.getRect(find.byKey(const Key('groupButton')));
+            for (final turned in [Size(h, w), Size(w, h)]) {
+              size = turned;
+              tester.view.physicalSize = size;
+              await tester.pump();
+              final before = framesWithLine;
+              check();
+              expect(framesWithLine, before + 1);
+              if (turned.width > turned.height) {
+                expect(
+                  tester.getRect(find.byKey(const Key('groupButton'))),
+                  isNot(group),
+                );
+              }
+            }
           }
         });
       }

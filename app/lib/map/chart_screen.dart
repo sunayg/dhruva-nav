@@ -243,9 +243,6 @@ class _ChartScreenState extends State<ChartScreen> {
   /// The credit line for the charts in view; null when none needs one.
   final ValueNotifier<String?> _credit = ValueNotifier(null);
 
-  /// The map buttons' laid-out width (all columns); null until measured.
-  final ValueNotifier<double?> _buttonsWidth = ValueNotifier(null);
-
   /// Some charts are switched off for this session (the group button's
   /// mark). Read at start and on each chartsChanged.
   bool _chartsSwitched = false;
@@ -669,7 +666,6 @@ class _ChartScreenState extends State<ChartScreen> {
     _folderOutline.dispose();
     _hover.dispose();
     _credit.dispose();
-    _buttonsWidth.dispose();
     _edit?.dispose();
     if (widget.mapController == null) _map.dispose();
     super.dispose();
@@ -1828,36 +1824,46 @@ class _ChartScreenState extends State<ChartScreen> {
                       // The credit line, bottom-left. Licences (CC BY-SA,
                       // ODbL) need it seen: it ends short of the map
                       // buttons' real width, every column included.
-                      ValueListenableBuilder<double?>(
-                        valueListenable: _buttonsWidth,
-                        builder: (context, measured, line) {
-                          final sizes = DhruvaSizes.of(context);
-                          final buttons = _edit != null
-                              ? sizes.mobButton
-                              : measured ?? sizes.mobButton;
-                          return Positioned(
-                            left: sizes.gapSmall,
-                            bottom: sizes.gapSmall,
-                            right:
-                                MapButtons.inset(context) +
-                                MediaQuery.paddingOf(context).right +
-                                buttons +
-                                sizes.gapSmall,
-                            child: line!,
-                          );
-                        },
-                        child: SafeArea(
-                          top: false,
-                          right: false,
-                          child: Align(
-                            alignment: Alignment.bottomLeft,
-                            child: ValueListenableBuilder<String?>(
-                              valueListenable: _credit,
-                              builder: (context, text, _) => text == null
-                                  ? const SizedBox.shrink()
-                                  : CreditLine(text: text),
-                            ),
-                          ),
+                      Positioned.fill(
+                        child: LayoutBuilder(
+                          builder: (context, box) {
+                            // The map buttons' box: the chart less their
+                            // inset and the safe area (as laid out below).
+                            final sizes = DhruvaSizes.of(context);
+                            final inset = MapButtons.inset(context);
+                            final pad = MediaQuery.paddingOf(context);
+                            final buttons = _edit != null
+                                ? sizes.mobButton
+                                : MapButtons.widthFor(
+                                    sizes,
+                                    box.maxHeight - inset - pad.vertical,
+                                    box.maxWidth - inset - pad.horizontal,
+                                  );
+                            return Padding(
+                              padding: EdgeInsets.only(
+                                left: sizes.gapSmall,
+                                bottom: sizes.gapSmall,
+                                right:
+                                    inset +
+                                    pad.right +
+                                    buttons +
+                                    sizes.gapSmall,
+                              ),
+                              child: SafeArea(
+                                top: false,
+                                right: false,
+                                child: Align(
+                                  alignment: Alignment.bottomLeft,
+                                  child: ValueListenableBuilder<String?>(
+                                    valueListenable: _credit,
+                                    builder: (context, text, _) => text == null
+                                        ? const SizedBox.shrink()
+                                        : CreditLine(text: text),
+                                  ),
+                                ),
+                              ),
+                            );
+                          },
                         ),
                       ),
                       if (_fix != null)
@@ -1904,9 +1910,6 @@ class _ChartScreenState extends State<ChartScreen> {
                               onCycleMode: widget.onCycleMode,
                               onCentre: _onCentrePressed,
                               onMob: widget.mob.press,
-                              onWidth: (w) {
-                                if (mounted) _buttonsWidth.value = w;
-                              },
                             ),
                           ),
                         )

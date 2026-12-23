@@ -39,6 +39,7 @@ DownloadJobDto job(
   PauseWhyDto? why,
   String? failed,
   bool isUpdate = false,
+  bool? onlyUnpackLeft,
   DoneCountsDto? counts,
   NoRoomDto? noRoom,
 }) => DownloadJobDto(
@@ -54,6 +55,8 @@ DownloadJobDto job(
   counts: counts,
   noRoom: noRoom,
   isUpdate: isUpdate,
+  // As the engine says it for a whole, checked archive.
+  onlyUnpackLeft: onlyUnpackLeft ?? (total > 0 && done >= total),
 );
 
 DoneCountsDto counts({
@@ -475,6 +478,35 @@ void main() {
         await tester.tap(find.byKey(const Key('resumef')));
         await settleDialog(tester);
         expect(find.byType(AlertDialog), findsOneWidget);
+        expectTapFloor(tester, density);
+      });
+
+      testWidgets('resume_needs_network_when_engine_says_$where', (
+        tester,
+      ) async {
+        network.set(true);
+        api.jobs = [
+          // All bytes are here, but the engine must check the pack again
+          // first (it changed on the server): Resume uses the network.
+          job(
+            'c',
+            JobPhaseDto.paused,
+            why: PauseWhyDto.changed,
+            done: 815,
+            total: 815,
+            isUpdate: true,
+            onlyUnpackLeft: false,
+          ),
+        ];
+        await pumpList(tester, mode: mode, density: density, linux: linux);
+        await settle(tester);
+        expect(find.text('Resume'), findsOneWidget);
+        expect(find.text('Unpack again'), findsNothing);
+        final resume = find.byKey(const Key('resumec'));
+        await tester.tap(resume, warnIfMissed: false);
+        await settleDialog(tester);
+        expect(api.downloadCalls.where((c) => c.startsWith('resume')), isEmpty);
+        expect(find.text('815 of 815 MB · Waiting for Wi-Fi'), findsOneWidget);
         expectTapFloor(tester, density);
       });
 
