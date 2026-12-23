@@ -437,16 +437,35 @@ My calls (2026-12-21, after the layer order changed; each can be undone):
   in more than 4 times past its scale, so vector charts show through
   (`gui/src/gl_chart_canvas.cpp:4565-4574`). The charts are already on
   top here, so the cut would only drop to the base map in a chart's gaps.
-- **`type=overlay` packs go on top of the official charts and start off**
-  (decided by the user, 2026-12-21). They are see-through by design, so
+- **`type=overlay` packs go on top of the official charts** (decided by
+  the user, 2026-12-21). They started off until issue #83 (2026-12-23):
+  many export tools write `type=overlay` into full maps, so a folder of
+  them showed nothing. Since #83 every pack counts as a chart; `type=overlay`
+  only means "drawn on top", shown as an "on top" tag. They are see-through by design, so
   drawn on top they add marks without hiding the chart. Within the
   overlay packs the most detailed is drawn last, on top, as in OpenCPN
   (`gui/src/gl_chart_canvas.cpp:4674-4683`). Normal packs are drawn coarse
   to fine as well, under the charts.
-- An overlay pack's switch is in "Charts here", like any chart, and lasts
-  until the app closes. At each start it is off again. (My call: the
-  group button's mark means "some charts switched off"; an overlay pack
-  that is off, or switched on, does not set it.)
+- Since #83 (design agreed with the user on mocks, 2026-12-23):
+  - "Charts here" has one row per chart folder: its name, how many
+    charts, the finest scale and one switch. › opens the folder's charts,
+    each with its own switch; file names show only there. A folder can
+    be renamed; the name is also its automatic group's. A chart's
+    folder is the automatic group's folder that holds it (so a set with
+    a folder per cell is one row), else the folder its file is in.
+  - Every chart starts on. Chart and folder switches and folder names
+    are saved (`charts_off`, `chart_folder_names`) and kept for a path
+    that leaves and comes back. "Switch all back on" is gone. The last
+    charts on at the map centre cannot all go off (a folder holding all
+    of them has its switch locked); packs drawn on top count as charts.
+  - The group list says "No charts here" only when no chart of the
+    group covers the point; switched-off charts count.
+  - "Overlays" is now "Layers" (Tides).
+  - An empty map says why, after a group switch or when the sheet
+    closes: "Zoom in to see your charts" with the folder's area dashed
+    and "Zoom to <folder>"; "Your charts here are switched off" with
+    "Switch <folder> on"; "No charts in <group> cover this area" only
+    when nothing covers the view.
 - Overlay packs are picked on their own: they never limit or cut another
   chart's range, and normal charts never limit them. (My call: a
   see-through layer must not change which charts are drawn.)
@@ -564,7 +583,7 @@ Rust, `dhruva-charts`:
   - with vectors painted (`render_tile_with_vectors`), an ENC pixel hides
     a pack pixel;
   - the most detailed pack is drawn last among packs;
-  - every normal pack starts on; every overlay pack starts off;
+  - every chart starts on; one switched off stays off;
   - an overlay pack is not in the chart tile; it is in the overlay tile,
     which is transparent where it has no data and "no tile" where no
     overlay pack is picked; with vectors painted, an overlay pixel is
@@ -658,7 +677,8 @@ Linux with `debugDefaultTargetPlatformOverride`):
     packs; CM93 when it comes; the base map. "Official charts on top."
     This differs from OpenCPN and keeps ruling R22.
 12. `type=overlay` packs (see-through, like OpenSeaMap seamarks) go on top
-    of the official charts, and start off at each start.
+    of the official charts. Since #83 they start on, count as charts,
+    and every chart's switch is saved.
 
 ## Review
 

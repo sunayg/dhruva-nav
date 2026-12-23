@@ -362,7 +362,13 @@ class _ChartScreenState extends State<ChartScreen> {
       tidePrefs: _tidePrefs,
     );
     if (mounted) setState(_readGroups);
-    if (choice == null || !mounted) return;
+    if (!mounted) return;
+    if (choice == null) {
+      // Switches may have changed in the sheet: say if that emptied the
+      // map, but not that there was never a chart here.
+      await _sayWhyEmpty(quietWhenNothing: true);
+      return;
+    }
     await _switchGroup(choice == allChartsChoice ? null : choice);
   }
 
@@ -396,17 +402,92 @@ class _ChartScreenState extends State<ChartScreen> {
     }
     if (!mounted) return;
     setState(_readGroups);
+    await _sayWhyEmpty();
+  }
+
+  /// When the map shows no chart of the active group, say why: charts
+  /// drawn only closer in (with their folder's outline and "Zoom to"),
+  /// charts switched off (with "Switch on"), or no chart here at all
+  /// (unless [quietWhenNothing]).
+  Future<void> _sayWhyEmpty({bool quietWhenNothing = false}) async {
     final at = _mapReady ? _map.camera.center : _startCentre;
-    bool covered;
+    final zoom = _mapReady ? _map.camera.zoom.round() : _startZoom.round();
+    final ViewCoverageDto why;
     try {
-      covered = await widget.api.groupCovers(id, at.latitude, at.longitude);
+      why = await widget.api.viewCoverage(at.latitude, at.longitude, zoom);
     } on BridgeError {
       return;
     }
-    if (!covered && mounted) {
+    if (!mounted) return;
+    switch (why.kind) {
+      case ViewCoverageKind.shown:
+        return;
+      case ViewCoverageKind.nothing:
+        if (quietWhenNothing) return;
+        _say('No charts in $_groupName cover this area');
+      case ViewCoverageKind.zoomIn:
+        final folder = why.folder;
+        if (folder == null) return;
+        final area = LatLngBounds(
+          LatLng(why.south, why.west),
+          LatLng(why.north, why.east),
+        );
+        _folderOutline.value = area;
+        _say(
+          'Zoom in to see your charts',
+          duration: const Duration(seconds: 10),
+          action: (
+            label: 'Zoom to ${folder.name}',
+            onPressed: () => _zoomTo(area, why.zoom),
+          ),
+        ).closed.then((_) {
+          if (_folderOutline.value == area) _folderOutline.value = null;
+        });
+      case ViewCoverageKind.off:
+        final folders = why.offFolders;
+        if (folders.isEmpty) return;
+        _say(
+          'Your charts here are switched off',
+          duration: const Duration(seconds: 10),
+          action: (
+            label: folders.length == 1
+                ? 'Switch ${folders.single.name} on'
+                : 'Switch them on',
+            onPressed: () => _switchFoldersOn(folders),
+          ),
+        );
+    }
+  }
+
+  /// Show a folder's area: fitted to the screen, but never further out
+  /// than [minZoom], where its charts start to draw.
+  void _zoomTo(LatLngBounds area, int minZoom) {
+    _folderOutline.value = null;
+    if (!_mapReady) return;
+    final fit = CameraFit.bounds(
+      bounds: area,
+      padding: EdgeInsets.all(DhruvaSizes.of(context).tile),
+    ).fit(_map.camera);
+    setState(() => _following = false);
+    if (fit.zoom >= minZoom) {
+      _map.move(fit.center, fit.zoom);
+    } else {
+      final here = _map.camera.center;
+      _map.move(area.contains(here) ? here : area.center, minZoom.toDouble());
+    }
+  }
+
+  Future<void> _switchFoldersOn(List<ChartFolderDto> folders) async {
+    final at = _mapReady ? _map.camera.center : _startCentre;
+    try {
+      for (final f in folders) {
+        await widget.api.setFolderOn(f.path, true, at.latitude, at.longitude);
+      }
+    } on BridgeError catch (e) {
+      if (!mounted) return;
       _say(
-        'No charts in $_groupName cover this area',
-        duration: const Duration(seconds: 4),
+        'Could not switch the charts on: '
+        '${e.message.isEmpty ? e.kind.name : e.message}',
       );
     }
   }
@@ -461,15 +542,56 @@ class _ChartScreenState extends State<ChartScreen> {
   /// The marks may have changed: the marks layer asks the engine again.
   void _reloadMarks() => setState(() => _marksVersion++);
 
-  void _say(String message, {Duration? duration}) {
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          content: Text(message),
-          duration: duration ?? const Duration(seconds: 4),
-        ),
+  /// Show [message] at the bottom of the map. An [action] is a button
+  /// under the text, right-aligned; a long label is cut short with "…"
+  /// rather than pushed off the screen (a SnackBarAction never wraps).
+  ScaffoldFeatureController<SnackBar, SnackBarClosedReason> _say(
+    String message, {
+    Duration? duration,
+    ({String label, VoidCallback onPressed})? action,
+  }) {
+    final messenger = ScaffoldMessenger.of(context)..hideCurrentSnackBar();
+    final Widget content;
+    if (action == null) {
+      content = Text(message);
+    } else {
+      final sizes = DhruvaSizes.of(context);
+      final colour = Theme.of(context).snackBarTheme.actionTextColor;
+      content = Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(message),
+          Align(
+            alignment: AlignmentDirectional.centerEnd,
+            child: TextButton(
+              key: const Key('messageAction'),
+              style: TextButton.styleFrom(
+                foregroundColor: colour,
+                minimumSize: Size(sizes.buttonMinWidth, sizes.button),
+              ),
+              onPressed: () {
+                messenger.hideCurrentSnackBar(
+                  reason: SnackBarClosedReason.action,
+                );
+                action.onPressed();
+              },
+              child: Text(
+                action.label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ),
+        ],
       );
+    }
+    return messenger.showSnackBar(
+      SnackBar(
+        content: content,
+        duration: duration ?? const Duration(seconds: 4),
+      ),
+    );
   }
 
   /// Run an engine call; a bridge error is told to the user, not thrown.
@@ -511,6 +633,7 @@ class _ChartScreenState extends State<ChartScreen> {
     _openedSub?.cancel();
     _tides.dispose();
     _cm93Outline.dispose();
+    _folderOutline.dispose();
     _hover.dispose();
     _edit?.dispose();
     if (widget.mapController == null) _map.dispose();
@@ -983,6 +1106,10 @@ class _ChartScreenState extends State<ChartScreen> {
 
   /// The outline of the CM93 area being adjusted; null when none is.
   final _cm93Outline = ValueNotifier<List<LatLng>?>(null);
+
+  /// The area of a folder whose charts draw only closer in, while "Zoom in
+  /// to see your charts" is shown: a dashed outline.
+  final _folderOutline = ValueNotifier<LatLngBounds?>(null);
 
   /// The open offset sheet, if any: Back closes it before anything else.
   PersistentBottomSheetController? _cm93Sheet;
@@ -1511,6 +1638,40 @@ class _ChartScreenState extends State<ChartScreen> {
                                           color: Theme.of(context)
                                               .colorScheme
                                               .primary,
+                                        ),
+                                      ],
+                                    ),
+                            ),
+                            ValueListenableBuilder<LatLngBounds?>(
+                              valueListenable: _folderOutline,
+                              builder: (context, b, _) => b == null
+                                  ? const SizedBox.shrink()
+                                  : PolylineLayer(
+                                      key: const Key('folderOutline'),
+                                      polylines: [
+                                        Polyline(
+                                          points: [
+                                            b.northWest,
+                                            b.northEast,
+                                            b.southEast,
+                                            b.southWest,
+                                            b.northWest,
+                                          ],
+                                          strokeWidth: DhruvaSizes.of(context)
+                                              .outlineWidth,
+                                          color: Theme.of(context)
+                                              .colorScheme
+                                              .primary,
+                                          pattern: StrokePattern.dashed(
+                                            segments: [
+                                              DhruvaSizes.of(context)
+                                                      .outlineWidth *
+                                                  4,
+                                              DhruvaSizes.of(context)
+                                                      .outlineWidth *
+                                                  3,
+                                            ],
+                                          ),
                                         ),
                                       ],
                                     ),

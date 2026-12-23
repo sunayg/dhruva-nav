@@ -87,6 +87,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CellSummaryDto dco_decode_box_autoadd_cell_summary_dto(dynamic raw);
 
   @protected
+  ChartFolderDto dco_decode_box_autoadd_chart_folder_dto(dynamic raw);
+
+  @protected
   ChartGroupDto dco_decode_box_autoadd_chart_group_dto(dynamic raw);
 
   @protected
@@ -154,6 +157,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ChartErrorDto dco_decode_chart_error_dto(dynamic raw);
+
+  @protected
+  ChartFolderDto dco_decode_chart_folder_dto(dynamic raw);
 
   @protected
   ChartGroupDto dco_decode_chart_group_dto(dynamic raw);
@@ -247,6 +253,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<ChartErrorDto> dco_decode_list_chart_error_dto(dynamic raw);
+
+  @protected
+  List<ChartFolderDto> dco_decode_list_chart_folder_dto(dynamic raw);
 
   @protected
   List<ChartGroupDto> dco_decode_list_chart_group_dto(dynamic raw);
@@ -381,6 +390,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CellSummaryDto? dco_decode_opt_box_autoadd_cell_summary_dto(dynamic raw);
 
   @protected
+  ChartFolderDto? dco_decode_opt_box_autoadd_chart_folder_dto(dynamic raw);
+
+  @protected
   DataStoreErrorDto? dco_decode_opt_box_autoadd_data_store_error_dto(
     dynamic raw,
   );
@@ -512,6 +524,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   VariationDto dco_decode_variation_dto(dynamic raw);
 
   @protected
+  ViewCoverageDto dco_decode_view_coverage_dto(dynamic raw);
+
+  @protected
+  ViewCoverageKind dco_decode_view_coverage_kind(dynamic raw);
+
+  @protected
   WaypointDto dco_decode_waypoint_dto(dynamic raw);
 
   @protected
@@ -576,6 +594,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   CellSummaryDto sse_decode_box_autoadd_cell_summary_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ChartFolderDto sse_decode_box_autoadd_chart_folder_dto(
     SseDeserializer deserializer,
   );
 
@@ -673,6 +696,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ChartErrorDto sse_decode_chart_error_dto(SseDeserializer deserializer);
+
+  @protected
+  ChartFolderDto sse_decode_chart_folder_dto(SseDeserializer deserializer);
 
   @protected
   ChartGroupDto sse_decode_chart_group_dto(SseDeserializer deserializer);
@@ -778,6 +804,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<ChartErrorDto> sse_decode_list_chart_error_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<ChartFolderDto> sse_decode_list_chart_folder_dto(
     SseDeserializer deserializer,
   );
 
@@ -956,6 +987,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ChartFolderDto? sse_decode_opt_box_autoadd_chart_folder_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   DataStoreErrorDto? sse_decode_opt_box_autoadd_data_store_error_dto(
     SseDeserializer deserializer,
   );
@@ -1117,6 +1153,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   VariationDto sse_decode_variation_dto(SseDeserializer deserializer);
 
   @protected
+  ViewCoverageDto sse_decode_view_coverage_dto(SseDeserializer deserializer);
+
+  @protected
+  ViewCoverageKind sse_decode_view_coverage_kind(SseDeserializer deserializer);
+
+  @protected
   WaypointDto sse_decode_waypoint_dto(SseDeserializer deserializer);
 
   @protected
@@ -1203,6 +1245,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_cell_summary_dto(
     CellSummaryDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_chart_folder_dto(
+    ChartFolderDto self,
     SseSerializer serializer,
   );
 
@@ -1331,6 +1379,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_chart_error_dto(ChartErrorDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_chart_folder_dto(
+    ChartFolderDto self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_chart_group_dto(ChartGroupDto self, SseSerializer serializer);
@@ -1467,6 +1521,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_chart_error_dto(
     List<ChartErrorDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_chart_folder_dto(
+    List<ChartFolderDto> self,
     SseSerializer serializer,
   );
 
@@ -1702,6 +1762,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_chart_folder_dto(
+    ChartFolderDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_data_store_error_dto(
     DataStoreErrorDto? self,
     SseSerializer serializer,
@@ -1904,6 +1970,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_variation_dto(VariationDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_view_coverage_dto(
+    ViewCoverageDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_view_coverage_kind(
+    ViewCoverageKind self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_waypoint_dto(WaypointDto self, SseSerializer serializer);
