@@ -41,7 +41,6 @@ use ureq::http::{self, Uri};
 use super::files::{self, Download, Reservation};
 use super::package::{HostRule, read_manifest};
 use super::perms;
-use super::services::{SCAN_MAX_DEPTH, SCAN_MAX_ENTRIES, scan_folder_skipping};
 use super::validate::MAX_URL_BYTES;
 use super::{Shared, lock};
 
@@ -931,22 +930,16 @@ fn download(
         .fetches
         .claim_name(&ctx.plugin, name)
         .ok_or(HostError::Busy)?;
-    // Running before measuring: a download that ends while this one
-    // measures leaves its bytes parked for this one to count.
-    let running = ctx.quota.download_started();
-    // What the folder holds now, measured here: the quota cell's last scan
-    // may be 5 s old. The `.part` files of the plugin's other downloads
-    // running now are left out (they count themselves in the quota cell);
-    // any other file, whatever it is called, counts.
+    // What the folder holds is counted in the quota cell, which writes of
+    // the plugin's storage and other downloads keep right. The `.part` files
+    // of the plugin's other downloads running now are left out (they count
+    // themselves in the cell); any other file, whatever it is called, counts.
     let parts = ctx.shared.fetches.parts_of(&ctx.plugin);
-    let scan = scan_folder_skipping(&dir, SCAN_MAX_ENTRIES, SCAN_MAX_DEPTH, &parts);
-    if !scan.complete {
-        return Err(HostError::TooLarge.into());
-    }
+    ctx.quota.ensure_counted(&dir, &parts)?;
     if let Some(hook) = ctx.shared.net_knobs.after_scan.clone() {
         hook(name);
     }
-    let res = Reservation::new(ctx.quota.clone(), running, scan.bytes, ctx.storage_bytes);
+    let res = Reservation::new(ctx.quota.clone(), ctx.storage_bytes)?;
     if len.is_some_and(|l| l > res.left()) {
         return Err(HostError::TooLarge.into());
     }

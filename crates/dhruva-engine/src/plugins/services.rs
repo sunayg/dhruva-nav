@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -574,9 +574,11 @@ pub struct Scan {
     pub complete: bool,
 }
 
-/// Size of a plugin's folder, like `du`: file sizes added, links never
-/// followed, stopping after `max_entries` entries or below `max_depth`
-/// levels (then `complete` is false).
+/// Size of a plugin's folder as the quota counts it: each plain file's bytes
+/// plus 4 KiB (`ENTRY_BYTES`), the same rule as the storage service. Links
+/// and other things are not followed and not counted. Stops after
+/// `max_entries` entries or below `max_depth` levels (then `complete` is
+/// false).
 pub fn scan_folder(dir: &Path, max_entries: usize, max_depth: usize) -> Scan {
     scan_folder_skipping(dir, max_entries, max_depth, &[])
 }
@@ -628,54 +630,43 @@ pub fn scan_folder_skipping(
                 }
             } else if level == 0 && skip.iter().any(|n| e.file_name() == n.as_str()) {
                 // A running download's own file: it is counted as it grows.
-            } else {
-                // Files, and links counted as the link itself.
-                bytes = bytes.saturating_add(md.len());
+            } else if md.is_file() {
+                bytes = bytes
+                    .saturating_add(md.len())
+                    .saturating_add(super::storage::ENTRY_BYTES);
             }
         }
     }
     Scan { bytes, complete }
 }
 
-/// What the last scan of one plugin's folder said. Read by the supervisor,
-/// written by the scan thread.
+/// One plugin's quota: what the last scan said (`over`) and the one count
+/// the storage service and the broker's downloads share.
+///
+/// The count is `stored` (what the plugin's files hold, bytes plus 4 KiB per
+/// file) plus `reserved` (bytes writes and downloads in flight are about to
+/// add). Every admission and every settling happens under one lock, so a
+/// storage write and a download can never both fit into the same room.
 #[derive(Debug, Default)]
 pub struct QuotaCell {
     over: AtomicBool,
     busy: AtomicBool,
-    /// What the broker's downloads of this plugin hold back (the host never
-    /// sees what the engine writes itself, so the broker counts it).
     hold: std::sync::Mutex<Hold>,
-    /// What the plugin's files hold, as the storage service counts it (bytes
-    /// plus 4 KiB per file). Kept by `storage::Folder`; downloads add their
-    /// own bytes through `hold`, so one cell tells the whole count.
-    stored: AtomicU64,
-}
-
-/// A download of the plugin is running; see [`QuotaCell::download_started`].
-#[derive(Debug)]
-pub struct RunGuard(Arc<QuotaCell>);
-
-impl Drop for RunGuard {
-    fn drop(&mut self) {
-        let mut h = self.0.hold();
-        h.running = h.running.saturating_sub(1);
-        if h.running == 0 {
-            h.parked = 0;
-        }
-    }
 }
 
 #[derive(Debug, Default)]
 struct Hold {
-    /// Bytes downloads still running have written or are about to write.
+    /// What the files hold; `None` until counted.
+    stored: Option<u64>,
+    /// Bytes held back for writes and downloads in flight.
     reserved: u64,
-    /// Bytes of downloads that ended whole while others were still running:
-    /// those others measured the folder before the file was there, so its
-    /// size stays counted until none of them is left.
-    parked: u64,
-    /// Downloads of this plugin running now.
-    running: usize,
+    /// A `storage::Folder` keeps `stored` right (it is not measured again).
+    folder_open: bool,
+}
+
+/// What one plain file costs in the count.
+fn cost(size: Option<u64>) -> u64 {
+    size.map_or(0, |n| n.saturating_add(super::storage::ENTRY_BYTES))
 }
 
 impl QuotaCell {
@@ -706,22 +697,58 @@ impl QuotaCell {
         self.hold.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// A download begins (before it measures the folder). The guard ends it,
-    /// whatever way it ends: when it is the last one, what was parked is
-    /// counted by the next scan instead.
-    pub fn download_started(self: &Arc<Self>) -> RunGuard {
-        self.hold().running += 1;
-        RunGuard(self.clone())
+    /// What the plugin's files hold now, as counted (0 until counted).
+    pub fn stored(&self) -> u64 {
+        self.hold().stored.unwrap_or(0)
     }
 
-    /// Hold back `n` more bytes for a download: false (and nothing held) if
-    /// `base` (what the folder held when the download began) plus everything
-    /// held and parked plus `n` would pass `limit`.
-    pub fn reserve(&self, n: u64, base: u64, limit: u64) -> bool {
+    /// A `Folder` opened and counted the folder: `n` is what it holds, and
+    /// from now on the folder keeps the count.
+    pub fn set_stored(&self, n: u64) {
         let mut h = self.hold();
-        let all = base
+        h.stored = Some(n);
+        h.folder_open = true;
+    }
+
+    /// The `Folder` is gone: the count is measured again when needed.
+    pub fn folder_closed(&self) {
+        let mut h = self.hold();
+        h.folder_open = false;
+    }
+
+    /// Makes sure the files are counted before a download is admitted. With
+    /// a `Folder` open its count is right. Without one, and with nothing in
+    /// flight, the folder is measured here (the `.part` files of `skip` are
+    /// other downloads' own and count in `reserved`). `Err`: the folder is
+    /// too big to measure, which counts as full.
+    pub fn ensure_counted(&self, dir: &Path, skip: &[String]) -> Result<(), HostError> {
+        {
+            let h = self.hold();
+            if h.folder_open || (h.reserved > 0 && h.stored.is_some()) {
+                return Ok(());
+            }
+        }
+        let scan = scan_folder_skipping(dir, SCAN_MAX_ENTRIES, SCAN_MAX_DEPTH, skip);
+        if !scan.complete {
+            return Err(HostError::TooLarge);
+        }
+        let mut h = self.hold();
+        // Something was reserved, or a folder opened, while this measured:
+        // theirs is the count.
+        if !h.folder_open && h.reserved == 0 {
+            h.stored = Some(scan.bytes);
+        }
+        Ok(())
+    }
+
+    /// Hold back `n` more bytes: false (and nothing held) if what the files
+    /// hold, plus what is held, plus `n` would pass `limit`.
+    pub fn reserve(&self, n: u64, limit: u64) -> bool {
+        let mut h = self.hold();
+        let all = h
+            .stored
+            .unwrap_or(0)
             .saturating_add(h.reserved)
-            .saturating_add(h.parked)
             .saturating_add(n);
         if all > limit {
             return false;
@@ -730,32 +757,26 @@ impl QuotaCell {
         true
     }
 
-    /// Bytes the storage service counts for the plugin's files now.
-    pub fn stored(&self) -> u64 {
-        self.stored.load(Ordering::Acquire)
-    }
-
-    pub fn set_stored(&self, n: u64) {
-        self.stored.store(n, Ordering::Release);
-    }
-
+    /// Gives back `n` held bytes, nothing written.
     pub fn release(&self, n: u64) {
         let mut h = self.hold();
         h.reserved = h.reserved.saturating_sub(n);
     }
 
-    /// A download ended whole with `n` bytes held: they stay counted (as
-    /// parked) while other downloads run.
-    pub fn park(&self, n: u64) {
+    /// A change ended, whatever way: `held` bytes are given back and the
+    /// count follows the disk. `before` and `after` are the size of the one
+    /// file that changed (`None`: not there), as the disk says.
+    pub fn settle(&self, held: u64, before: Option<u64>, after: Option<u64>) {
         let mut h = self.hold();
-        h.reserved = h.reserved.saturating_sub(n);
-        h.parked += n;
+        h.reserved = h.reserved.saturating_sub(held);
+        if let Some(s) = h.stored {
+            h.stored = Some(s.saturating_sub(cost(before)).saturating_add(cost(after)));
+        }
     }
 
-    /// Bytes held back for downloads now, running and parked.
+    /// Bytes held back for writes and downloads in flight.
     pub fn reserved(&self) -> u64 {
-        let h = self.hold();
-        h.reserved + h.parked
+        self.hold().reserved
     }
 
     /// The plugin starts again: what the last scan said is old.
@@ -1296,7 +1317,7 @@ mod tests {
         assert_eq!(
             s,
             Scan {
-                bytes: 500,
+                bytes: 500 + 50 * 4096,
                 complete: true
             }
         );
@@ -1310,12 +1331,12 @@ mod tests {
         std::fs::create_dir_all(&p).unwrap();
         std::fs::write(p.join("deep"), [0u8; 5]).unwrap();
         assert!(!scan_folder(d.path(), 1000, 3).complete);
-        assert_eq!(scan_folder(d.path(), 1000, 16).bytes, 505);
+        assert_eq!(scan_folder(d.path(), 1000, 16).bytes, 505 + 51 * 4096);
         // A link is not followed.
         let other = tempfile::tempdir().unwrap();
         std::fs::write(other.path().join("big"), vec![0u8; 100_000]).unwrap();
         std::os::unix::fs::symlink(other.path(), d.path().join("link")).unwrap();
-        assert!(scan_folder(d.path(), 1000, 16).bytes < 1000);
+        assert_eq!(scan_folder(d.path(), 1000, 16).bytes, 505 + 51 * 4096);
         // Missing folder: nothing, complete.
         assert_eq!(
             scan_folder(&d.path().join("none"), 10, 3),

@@ -7,11 +7,13 @@ use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::sync::Arc;
 
+use dhruva_engine::plugins::files::{Download, Reservation};
 use dhruva_engine::plugins::services::{QuotaCell, scan_folder};
 use dhruva_engine::plugins::storage::{Folder, MAX_FILE_PART_BYTES, check_name};
 use dhruva_plugin_protocol::HostError;
 
 const ENTRY: u64 = 4096;
+const LIMIT: u64 = 10 << 20;
 
 fn open(dir: &Path, limit: u64) -> (Folder, Arc<QuotaCell>) {
     let cell = Arc::new(QuotaCell::default());
@@ -19,26 +21,25 @@ fn open(dir: &Path, limit: u64) -> (Folder, Arc<QuotaCell>) {
     (f, cell)
 }
 
-fn files_on_disk(dir: &Path) -> u64 {
-    let mut n = 0;
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(d) = stack.pop() {
-        for e in std::fs::read_dir(&d).unwrap() {
-            let e = e.unwrap();
-            let md = std::fs::symlink_metadata(e.path()).unwrap();
-            if md.is_dir() {
-                stack.push(e.path());
-            } else if md.is_file() {
-                n += 1;
-            }
-        }
-    }
-    n
+/// What the quota should say: the scan (bytes and 4 KiB per file).
+fn on_disk(dir: &Path) -> u64 {
+    scan_folder(dir, 100_000, 16).bytes
 }
 
-/// What the quota should say: the scan's bytes and 4 KiB per file.
-fn on_disk(dir: &Path) -> u64 {
-    scan_folder(dir, 100_000, 16).bytes + ENTRY * files_on_disk(dir)
+/// A download of `size` bytes into `name`, whole.
+fn download(
+    dir: &Path,
+    cell: &Arc<QuotaCell>,
+    limit: u64,
+    name: &str,
+    size: usize,
+) -> Result<u64, HostError> {
+    let res = Reservation::new(cell.clone(), limit)?;
+    let mut dl = Download::create(dir, name, res)?;
+    for c in vec![7u8; size].chunks(8192) {
+        dl.write(c)?;
+    }
+    dl.commit()
 }
 
 #[test]
@@ -353,4 +354,177 @@ fn disk_full_says_no_room_and_keeps_the_count() {
     assert_eq!(cell.stored(), on_disk(d.path()));
     // A failed write leaves no empty folder behind.
     assert!(!d.path().join("b").exists());
+}
+
+#[test]
+fn a_landed_download_is_in_the_count() {
+    let d = tempfile::tempdir().unwrap();
+    let (f, cell) = open(d.path(), LIMIT);
+    f.write("s", 0, &[1u8; 700]).unwrap();
+    assert_eq!(
+        download(d.path(), &cell, LIMIT, "d.bin", 30_000).unwrap(),
+        30_000
+    );
+    assert_eq!(cell.reserved(), 0);
+    assert_eq!(cell.stored(), on_disk(d.path()));
+    assert_eq!(cell.stored(), 700 + 30_000 + 2 * ENTRY);
+    // A download over a file of the same name replaces it in the count.
+    assert_eq!(
+        download(d.path(), &cell, LIMIT, "d.bin", 1000).unwrap(),
+        1000
+    );
+    assert_eq!(cell.stored(), on_disk(d.path()));
+    // The storage service sees, replaces, renames and removes it.
+    assert_eq!(f.size("d.bin"), Some(1000));
+    f.write("d.bin", 0, b"zz").unwrap();
+    assert_eq!(cell.stored(), on_disk(d.path()));
+    f.rename("d.bin", "sub/e.bin").unwrap();
+    assert_eq!(cell.stored(), on_disk(d.path()));
+    f.remove("sub/e.bin").unwrap();
+    assert_eq!(cell.stored(), on_disk(d.path()));
+    assert_eq!(cell.stored(), 700 + ENTRY);
+    // A download that fails leaves nothing held and nothing counted.
+    let before = cell.stored();
+    let res = Reservation::new(cell.clone(), LIMIT).unwrap();
+    let mut dl = Download::create(d.path(), "gone", res).unwrap();
+    dl.write(&[0u8; 5000]).unwrap();
+    assert!(cell.reserved() > 0);
+    drop(dl);
+    assert_eq!(cell.reserved(), 0);
+    assert_eq!(cell.stored(), before);
+    assert!(!d.path().join("gone.part").exists());
+}
+
+#[test]
+fn a_download_replacing_a_link_counts_right() {
+    let out = tempfile::tempdir().unwrap();
+    std::fs::write(out.path().join("big"), vec![0u8; 50_000]).unwrap();
+    let d = tempfile::tempdir().unwrap();
+    symlink(out.path().join("big"), d.path().join("d.bin")).unwrap();
+    let (_f, cell) = open(d.path(), LIMIT);
+    download(d.path(), &cell, LIMIT, "d.bin", 100).unwrap();
+    assert_eq!(cell.stored(), on_disk(d.path()));
+    assert_eq!(std::fs::read(out.path().join("big")).unwrap().len(), 50_000);
+}
+
+#[test]
+fn a_part_file_at_open_is_not_counted_twice() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("real"), [0u8; 100]).unwrap();
+    std::fs::write(d.path().join("busy.part"), [0u8; 9000]).unwrap();
+    let (_f, cell) = open(d.path(), LIMIT);
+    assert_eq!(cell.stored(), 100 + ENTRY);
+}
+
+#[test]
+fn writes_and_downloads_share_one_limit() {
+    let d = tempfile::tempdir().unwrap();
+    // Room for two files and 10,000 bytes in all.
+    let limit = 2 * ENTRY + 10_000;
+    let (f, cell) = open(d.path(), limit);
+    let res = Reservation::new(cell.clone(), limit).unwrap();
+    let mut dl = Download::create(d.path(), "d.bin", res).unwrap();
+    dl.write(&[0u8; 6000]).unwrap();
+    // The storage write sees the download's hold: 6000 + 5000 > 10,000.
+    assert!(matches!(
+        f.write("s", 0, &[0u8; 5000]),
+        Err(HostError::TooLarge)
+    ));
+    f.write("s", 0, &[0u8; 4000]).unwrap();
+    // The download sees the storage write: no more room.
+    assert!(matches!(dl.write(&[0u8; 1]), Err(HostError::TooLarge)));
+    assert_eq!(dl.commit().unwrap(), 6000);
+    assert_eq!(cell.stored(), on_disk(d.path()));
+    assert!(cell.stored() <= limit);
+    // Now everything is stored: nothing more fits, either way.
+    assert!(f.write("s", 4000, b"x").is_err());
+    assert!(Reservation::new(cell.clone(), limit).is_err());
+    // A second download after the first landed counts the first.
+    let (f2, cell2) = open(d.path(), limit);
+    assert_eq!(cell2.stored(), cell.stored());
+    drop(f2);
+}
+
+#[test]
+fn a_write_in_flight_holds_its_room_against_a_download() {
+    // Many threads write and download against one small limit: the count
+    // never passes it, and it ends equal to the disk.
+    let d = tempfile::tempdir().unwrap();
+    let limit = 8 * ENTRY + 200_000;
+    let (f, cell) = open(d.path(), limit);
+    let f = Arc::new(f);
+    std::thread::scope(|s| {
+        for t in 0..4 {
+            let f = f.clone();
+            let cell = cell.clone();
+            let dir = d.path().to_path_buf();
+            s.spawn(move || {
+                for i in 0..20 {
+                    if t % 2 == 0 {
+                        let _ = f.write(&format!("w{t}-{i}"), 0, &[1u8; 15_000]);
+                    } else {
+                        let _ = download(&dir, &cell, limit, &format!("d{t}-{i}"), 15_000);
+                    }
+                    assert!(cell.stored() + cell.reserved() <= limit);
+                }
+            });
+        }
+    });
+    assert_eq!(cell.reserved(), 0);
+    assert_eq!(cell.stored(), on_disk(d.path()));
+    assert!(cell.stored() <= limit);
+}
+
+#[test]
+fn a_hard_link_is_not_written_through() {
+    let out = tempfile::tempdir().unwrap();
+    std::fs::write(out.path().join("outside"), b"outside data").unwrap();
+    let d = tempfile::tempdir().unwrap();
+    std::fs::hard_link(out.path().join("outside"), d.path().join("hl")).unwrap();
+    let (f, cell) = open(d.path(), LIMIT);
+    assert!(f.write("hl", 0, b"X").is_err());
+    assert!(f.set_size("hl", 0).is_err());
+    assert!(f.rename("hl", "other").is_err());
+    assert!(f.rename("hl", "hl").is_err());
+    assert_eq!(
+        std::fs::read(out.path().join("outside")).unwrap(),
+        b"outside data"
+    );
+    assert!(d.path().join("hl").exists());
+    assert_eq!(cell.stored(), on_disk(d.path()));
+    // Two names in the folder for one file: refused too, count unchanged.
+    f.write("one", 0, b"1").unwrap();
+    std::fs::hard_link(d.path().join("one"), d.path().join("two")).unwrap();
+    let before = cell.stored();
+    assert!(f.rename("one", "two").is_err());
+    assert!(f.write("two", 0, b"2").is_err());
+    assert_eq!(cell.stored(), before);
+}
+
+#[test]
+fn disk_full_part_way_through_a_file_with_data() {
+    let d = tempfile::tempdir().unwrap();
+    let (f, cell) = open(d.path(), LIMIT);
+    f.write("a", 0, &[1u8; 1000]).unwrap();
+    f.fail_next_write_full_after(300);
+    let e = f.write("a", 1000, &[2u8; 5000]).unwrap_err();
+    assert!(
+        matches!(&e, HostError::Unavailable(m) if m.contains("no room")),
+        "{e:?}"
+    );
+    // 300 bytes went down before it failed; the count follows the disk.
+    assert_eq!(f.size("a"), Some(1300));
+    assert_eq!(cell.stored(), on_disk(d.path()));
+    assert_eq!(cell.reserved(), 0);
+    // An overwrite inside the file that fails part way: size unchanged.
+    f.fail_next_write_full_after(10);
+    assert!(f.write("a", 0, &[3u8; 100]).is_err());
+    assert_eq!(f.size("a"), Some(1300));
+    assert_eq!(cell.stored(), on_disk(d.path()));
+    assert_eq!(cell.reserved(), 0);
+    // A new file part written then failed: the partial file stays, counted.
+    f.fail_next_write_full_after(50);
+    assert!(f.write("n/b", 0, &[4u8; 500]).is_err());
+    assert_eq!(f.size("n/b"), Some(50));
+    assert_eq!(cell.stored(), on_disk(d.path()));
 }

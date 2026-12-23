@@ -1694,7 +1694,8 @@ fn four_parallel_downloads_that_fit_are_all_whole() {
     let h: Handler = Arc::new(|_, w| respond(w, 200, &[], &vec![5u8; 20_000]));
     let s = Server::https(&[HOST], h);
     let mut sp = spec(A);
-    sp.storage_bytes = 100_000;
+    // Four files of 20,000 B and 4 KiB each, and room for a fifth.
+    sp.storage_bytes = 130_000;
     let r = Rig::new(&[sp], &s.cert_der, true);
     let host = r.up(&[A], &[]);
     let ids: Vec<u64> = (0..4)

@@ -72,3 +72,15 @@
 //! use dhruva_engine::plugins::storage::Folder;
 //! fn _gone(f: &Folder) { f.fail_next_write_full(); }
 //! ```
+//!
+//! Same for the partial-write hook:
+//!
+//! ```
+//! use dhruva_engine::plugins::storage::Folder;
+//! fn _there(f: &Folder) { let _ = f.list(); }
+//! ```
+//!
+//! ```compile_fail
+//! use dhruva_engine::plugins::storage::Folder;
+//! fn _gone(f: &Folder) { f.fail_next_write_full_after(10); }
+//! ```

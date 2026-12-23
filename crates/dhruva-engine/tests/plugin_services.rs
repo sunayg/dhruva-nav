@@ -1171,7 +1171,8 @@ fn the_load_carries_the_quota_and_what_the_folder_holds() {
         panic!()
     };
     assert_eq!(limits.storage_bytes, 8 * 1024 * 1024);
-    assert_eq!(limits.storage_used_bytes, 3000);
+    // Bytes and 4 KiB per file: the rule the host counts by.
+    assert_eq!(limits.storage_used_bytes, 3000 + 4096);
 }
 
 #[test]

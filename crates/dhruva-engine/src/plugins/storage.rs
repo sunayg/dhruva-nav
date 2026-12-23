@@ -118,6 +118,28 @@ fn open_dir_at(parent: BorrowedFd<'_>, name: &str) -> Result<OwnedFd, Errno> {
     )
 }
 
+/// Why a walk down the folders stopped.
+enum Fail {
+    /// A folder on the way is not there.
+    Missing,
+    Host(HostError),
+}
+
+impl From<HostError> for Fail {
+    fn from(e: HostError) -> Self {
+        Fail::Host(e)
+    }
+}
+
+impl From<Fail> for HostError {
+    fn from(f: Fail) -> Self {
+        match f {
+            Fail::Missing => bad("no such file"),
+            Fail::Host(e) => e,
+        }
+    }
+}
+
 /// A plugin's data folder. Reads run side by side; changes one at a time.
 pub struct Folder {
     /// `None`: quota 0, the plugin has no storage.
@@ -125,8 +147,10 @@ pub struct Folder {
     cell: Arc<QuotaCell>,
     limit: u64,
     changes: Mutex<()>,
+    /// Test hook: bytes the next write puts down before it fails as a full
+    /// disk; `u64::MAX`: no failure.
     #[cfg(feature = "test-hooks")]
-    full: std::sync::atomic::AtomicBool,
+    full_after: std::sync::atomic::AtomicU64,
 }
 
 impl std::fmt::Debug for Folder {
@@ -134,6 +158,12 @@ impl std::fmt::Debug for Folder {
         f.debug_struct("Folder")
             .field("limit", &self.limit)
             .finish()
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        self.cell.folder_closed();
     }
 }
 
@@ -146,7 +176,8 @@ struct Opened {
 
 impl Folder {
     /// Opens the plugin's folder (made if missing) and counts what is in it
-    /// into `cell`. `limit_bytes` 0: no storage, every call is refused.
+    /// into `cell`; from then on this `Folder` keeps that count right.
+    /// `limit_bytes` 0: no storage, every call is refused.
     pub fn open(dir: &Path, cell: Arc<QuotaCell>, limit_bytes: u64) -> Result<Folder, HostError> {
         let folder = |dir: Option<OwnedFd>, limit| Folder {
             dir,
@@ -154,10 +185,9 @@ impl Folder {
             limit,
             changes: Mutex::new(()),
             #[cfg(feature = "test-hooks")]
-            full: std::sync::atomic::AtomicBool::new(false),
+            full_after: std::sync::atomic::AtomicU64::new(u64::MAX),
         };
         if limit_bytes == 0 {
-            cell.set_stored(0);
             return Ok(folder(None, 0));
         }
         std::fs::create_dir_all(dir)
@@ -172,9 +202,15 @@ impl Folder {
         let mut budget = MAX_WALK_ENTRIES;
         let complete = walk(fd.as_fd(), "", 0, &mut found, &mut budget);
         let counted = if complete {
-            found.iter().fold(0u64, |a, e| {
-                a.saturating_add(e.size).saturating_add(ENTRY_BYTES)
-            })
+            // A `.part` file in the top folder is a download's: it counts
+            // itself in the cell while it runs (a name in storage never ends
+            // in `.part`).
+            found
+                .iter()
+                .filter(|e| !e.name.ends_with(".part"))
+                .fold(0u64, |a, e| {
+                    a.saturating_add(e.size).saturating_add(ENTRY_BYTES)
+                })
         } else {
             // Fail safe: a folder too big to count is full.
             u64::MAX / 2
@@ -186,7 +222,15 @@ impl Folder {
     /// Test hook: the next write fails as if the disk were full (`ENOSPC`).
     #[cfg(feature = "test-hooks")]
     pub fn fail_next_write_full(&self) {
-        self.full.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.fail_next_write_full_after(0);
+    }
+
+    /// Test hook: the next write puts down `bytes` and then fails as if the
+    /// disk were full.
+    #[cfg(feature = "test-hooks")]
+    pub fn fail_next_write_full_after(&self, bytes: u64) {
+        self.full_after
+            .store(bytes, std::sync::atomic::Ordering::SeqCst);
     }
 
     fn root(&self) -> Result<BorrowedFd<'_>, HostError> {
@@ -202,48 +246,57 @@ impl Folder {
     }
 
     /// Opens the folders of `parts` (all but the last), one `openat` each,
-    /// making the missing ones when `create`.
-    fn walk_dirs(&self, parts: &[&str], create: bool) -> Result<Opened, HostError> {
+    /// making the missing ones when `create`. Folders this call made are
+    /// taken back when it fails.
+    fn walk_dirs(&self, parts: &[&str], create: bool) -> Result<Opened, Fail> {
         let root = self.root()?;
         let mut chain: Vec<OwnedFd> = Vec::new();
         let mut made = 0;
         for part in &parts[..parts.len() - 1] {
             let cur = chain.last().map(|f| f.as_fd()).unwrap_or(root);
-            let next = match open_dir_at(cur, part) {
-                Ok(f) => f,
-                Err(Errno::NOENT) if create => {
-                    let r = rustix::fs::mkdirat(cur, *part, Mode::from_raw_mode(0o700))
-                        .map_err(errno)
-                        .and_then(|()| open_dir_at(cur, part).map_err(errno));
-                    match r {
-                        Ok(f) => {
-                            made += 1;
-                            f
-                        }
-                        Err(e) => {
-                            // Take back the folders this call made.
-                            self.unmake(parts, &mut chain, made);
-                            return Err(e);
-                        }
+            let mut fresh = false;
+            let mut r = open_dir_at(cur, part);
+            if matches!(r, Err(Errno::NOENT)) && create {
+                match rustix::fs::mkdirat(cur, *part, Mode::from_raw_mode(0o700)) {
+                    Ok(()) => fresh = true,
+                    // Made by someone else meanwhile: open theirs.
+                    Err(Errno::EXIST) => {}
+                    Err(e) => {
+                        self.rmdirs(parts, &chain, chain.len(), made);
+                        return Err(Fail::Host(errno(e)));
                     }
                 }
-                Err(e) => {
-                    self.unmake(parts, &mut chain, made);
-                    return Err(errno(e));
+                r = open_dir_at(cur, part);
+            }
+            match r {
+                Ok(f) => {
+                    if fresh {
+                        made += 1;
+                    }
+                    chain.push(f);
                 }
-            };
-            chain.push(next);
+                Err(e) => {
+                    // A folder made just now but not opened is ours to take
+                    // back too.
+                    let upto = chain.len() + usize::from(fresh);
+                    self.rmdirs(parts, &chain, upto, made + usize::from(fresh));
+                    return Err(match e {
+                        Errno::NOENT => Fail::Missing,
+                        e => Fail::Host(errno(e)),
+                    });
+                }
+            }
         }
         Ok(Opened { chain, made })
     }
 
-    /// Removes the last `made` folders of the chain `parts` opened, deepest
-    /// first, while they are empty.
-    fn unmake(&self, parts: &[&str], chain: &mut [OwnedFd], made: usize) {
+    /// Removes folders `parts[upto - count..upto]`, deepest first, stopping
+    /// at the first that is not empty. `chain` holds the folders opened
+    /// above them.
+    fn rmdirs(&self, parts: &[&str], chain: &[OwnedFd], upto: usize, count: usize) {
         let Ok(root) = self.root() else { return };
-        let depth = chain.len();
-        for i in 0..made.min(depth) {
-            let level = depth - 1 - i; // index in chain of the folder to drop
+        for i in 0..count.min(upto) {
+            let level = upto - 1 - i;
             let parent = if level == 0 {
                 root
             } else {
@@ -253,6 +306,11 @@ impl Folder {
                 break;
             }
         }
+    }
+
+    /// The folders `o` made, taken back.
+    fn unmake(&self, parts: &[&str], o: &Opened) {
+        self.rmdirs(parts, &o.chain, o.chain.len(), o.made);
     }
 
     fn stat_leaf(&self, parent: BorrowedFd<'_>, leaf: &str) -> Result<Option<Stat>, HostError> {
@@ -282,6 +340,9 @@ impl Folder {
         if !is_file(&st) {
             return Err(bad("not a plain file or folder"));
         }
+        if write {
+            one_link(&st)?;
+        }
         Ok((fd, st))
     }
 
@@ -289,12 +350,12 @@ impl Folder {
     /// file, none past it).
     pub fn read(&self, name: &str, offset: u64, len: u32) -> Result<Vec<u8>, HostError> {
         let parts = split(name)?;
-        self.root()?;
+        let root = self.root()?;
         if len as usize > MAX_FILE_PART_BYTES {
             return Err(HostError::TooLarge);
         }
         let o = self.walk_dirs(&parts, false)?;
-        let parent = o.chain.last().map(|f| f.as_fd()).unwrap_or(self.root()?);
+        let parent = o.chain.last().map(|f| f.as_fd()).unwrap_or(root);
         let (fd, st) = self.open_file(parent, parts[parts.len() - 1], false, false)?;
         let size = st.st_size.max(0) as u64;
         if offset >= size {
@@ -318,48 +379,20 @@ impl Folder {
     /// The size of `name`; `None` if it is not a plain file here.
     pub fn size(&self, name: &str) -> Option<u64> {
         let parts = split(name).ok()?;
-        self.root().ok()?;
+        let root = self.root().ok()?;
         let o = self.walk_dirs(&parts, false).ok()?;
-        let parent = o
-            .chain
-            .last()
-            .map(|f| f.as_fd())
-            .or(self.dir.as_ref().map(|d| d.as_fd()))?;
+        let parent = o.chain.last().map(|f| f.as_fd()).unwrap_or(root);
         let st = self.stat_leaf(parent, parts[parts.len() - 1]).ok()??;
         Some(st.st_size.max(0) as u64)
     }
 
-    /// Everything the quota would count, besides this file, plus `delta`
-    /// bytes, must fit.
-    fn room(&self, delta: u64) -> Result<(), HostError> {
-        let all = self
-            .cell
-            .stored()
-            .saturating_add(self.cell.reserved())
-            .saturating_add(delta);
-        if all > self.limit {
-            Err(HostError::TooLarge)
-        } else {
-            Ok(())
-        }
-    }
-
-    /// Puts the count right after a change: `before` and `after` are the
-    /// file's size (`None`: not there) as the disk said.
-    fn recount(&self, before: Option<u64>, after: Option<u64>) {
-        let cost = |s: Option<u64>| s.map(|n| n.saturating_add(ENTRY_BYTES)).unwrap_or(0);
-        let (b, a) = (cost(before), cost(after));
-        let cur = self.cell.stored();
-        self.cell
-            .set_stored(cur.saturating_sub(b).saturating_add(a));
-    }
-
     /// Writes `data` at `offset` in `name`, making the file and its folders.
     /// `offset` past the end of the file is refused. Nothing is written if it
-    /// would pass the quota.
+    /// would pass the quota; the room is held until the write is settled, so
+    /// a download cannot take it meanwhile.
     pub fn write(&self, name: &str, offset: u64, data: &[u8]) -> Result<(), HostError> {
         let parts = split(name)?;
-        self.root()?;
+        let root = self.root()?;
         if data.len() > MAX_FILE_PART_BYTES {
             return Err(HostError::TooLarge);
         }
@@ -368,79 +401,97 @@ impl Folder {
         // What is there now, without making anything.
         let before = match self.walk_dirs(&parts, false) {
             Ok(o) => {
-                let parent = o.chain.last().map(|f| f.as_fd()).unwrap_or(self.root()?);
-                self.stat_leaf(parent, leaf)?
-                    .map(|s| s.st_size.max(0) as u64)
+                let parent = o.chain.last().map(|f| f.as_fd()).unwrap_or(root);
+                match self.stat_leaf(parent, leaf)? {
+                    Some(st) => {
+                        one_link(&st)?;
+                        Some(st.st_size.max(0) as u64)
+                    }
+                    None => None,
+                }
             }
-            Err(HostError::InvalidInput(m)) if m == "no such file" => None,
-            Err(e) => return Err(e),
+            Err(Fail::Missing) => None,
+            Err(Fail::Host(e)) => return Err(e),
         };
         let old = before.unwrap_or(0);
-        if before.is_none() && offset != 0 || offset > old {
+        if (before.is_none() && offset != 0) || offset > old {
             return Err(bad("the write starts past the end of the file"));
         }
         let end = offset.saturating_add(data.len() as u64);
         let grow = end.saturating_sub(old) + if before.is_none() { ENTRY_BYTES } else { 0 };
-        self.room(grow)?;
-        let mut o = self.walk_dirs(&parts, true)?;
-        let parent = o.chain.last().map(|f| f.as_fd()).unwrap_or(self.root()?);
-        let opened = self.open_file(parent, leaf, true, true);
-        let (fd, _) = match opened {
+        if !self.cell.reserve(grow, self.limit) {
+            return Err(HostError::TooLarge);
+        }
+        let mut after = before;
+        let r = self.write_held(&parts, before, offset, data, &mut after);
+        // What the disk says now, whatever happened.
+        self.cell.settle(grow, before, after);
+        r
+    }
+
+    /// The write itself, with the room held. `after` is left as the file's
+    /// size on disk at the end.
+    fn write_held(
+        &self,
+        parts: &[&str],
+        before: Option<u64>,
+        offset: u64,
+        data: &[u8],
+        after: &mut Option<u64>,
+    ) -> Result<(), HostError> {
+        let root = self.root()?;
+        let leaf = parts[parts.len() - 1];
+        let o = self.walk_dirs(parts, true)?;
+        let parent = o.chain.last().map(|f| f.as_fd()).unwrap_or(root);
+        let (fd, _) = match self.open_file(parent, leaf, true, true) {
             Ok(x) => x,
             Err(e) => {
-                let made = o.made;
-                self.unmake(&parts, &mut o.chain, made);
+                self.unmake(parts, &o);
                 return Err(e);
             }
         };
         let res = self.put(&fd, offset, data);
-        // What the disk says now, whatever happened.
-        let after = rustix::fs::fstat(&fd).ok().map(|s| s.st_size.max(0) as u64);
-        if res.is_err() && before.is_none() && after == Some(0) {
+        *after = rustix::fs::fstat(&fd).ok().map(|s| s.st_size.max(0) as u64);
+        if res.is_err() && before.is_none() && *after == Some(0) {
             // Made by this call and still empty: take it back.
             let _ = rustix::fs::unlinkat(parent, leaf, AtFlags::empty());
             drop(fd);
-            let made = o.made;
-            self.unmake(&parts, &mut o.chain, made);
-            self.recount(before, None);
-        } else {
-            self.recount(before, after);
+            self.unmake(parts, &o);
+            *after = None;
         }
         res
     }
 
     fn put(&self, fd: &OwnedFd, offset: u64, data: &[u8]) -> Result<(), HostError> {
         #[cfg(feature = "test-hooks")]
-        if self.full.swap(false, std::sync::atomic::Ordering::SeqCst) {
-            return Err(errno(Errno::NOSPC));
-        }
-        let mut done = 0;
-        while done < data.len() {
-            match rustix::io::pwrite(fd, &data[done..], offset + done as u64) {
-                Ok(0) => return Err(no_room()),
-                Ok(n) => done += n,
-                Err(Errno::INTR) => {}
-                Err(e) => return Err(errno(e)),
+        {
+            let n = self
+                .full_after
+                .swap(u64::MAX, std::sync::atomic::Ordering::SeqCst);
+            if n != u64::MAX {
+                put_bytes(fd, offset, &data[..(n as usize).min(data.len())])?;
+                return Err(errno(Errno::NOSPC));
             }
         }
-        Ok(())
+        put_bytes(fd, offset, data)
     }
 
     /// Cuts or extends (with zeros) `name` to `size`. The file must exist.
     pub fn set_size(&self, name: &str, size: u64) -> Result<(), HostError> {
         let parts = split(name)?;
-        self.root()?;
+        let root = self.root()?;
         let _g = self.lock();
         let o = self.walk_dirs(&parts, false)?;
-        let parent = o.chain.last().map(|f| f.as_fd()).unwrap_or(self.root()?);
+        let parent = o.chain.last().map(|f| f.as_fd()).unwrap_or(root);
         let (fd, st) = self.open_file(parent, parts[parts.len() - 1], true, false)?;
         let old = st.st_size.max(0) as u64;
-        if size > old {
-            self.room(size - old)?;
+        let grow = size.saturating_sub(old);
+        if grow > 0 && !self.cell.reserve(grow, self.limit) {
+            return Err(HostError::TooLarge);
         }
         let res = rustix::fs::ftruncate(&fd, size).map_err(errno);
         let after = rustix::fs::fstat(&fd).ok().map(|s| s.st_size.max(0) as u64);
-        self.recount(Some(old), after);
+        self.cell.settle(grow, Some(old), after);
         res
     }
 
@@ -466,18 +517,17 @@ impl Folder {
     /// Removes `name`, and the folders above it that are left empty.
     pub fn remove(&self, name: &str) -> Result<(), HostError> {
         let parts = split(name)?;
-        self.root()?;
+        let root = self.root()?;
         let _g = self.lock();
-        let mut o = self.walk_dirs(&parts, false)?;
-        let parent = o.chain.last().map(|f| f.as_fd()).unwrap_or(self.root()?);
+        let o = self.walk_dirs(&parts, false)?;
+        let parent = o.chain.last().map(|f| f.as_fd()).unwrap_or(root);
         let leaf = parts[parts.len() - 1];
         let Some(st) = self.stat_leaf(parent, leaf)? else {
             return Err(bad("no such file"));
         };
         rustix::fs::unlinkat(parent, leaf, AtFlags::empty()).map_err(errno)?;
-        self.recount(Some(st.st_size.max(0) as u64), None);
-        let n = o.chain.len();
-        self.unmake(&parts, &mut o.chain, n);
+        self.cell.settle(0, Some(st.st_size.max(0) as u64), None);
+        self.rmdirs(&parts, &o.chain, o.chain.len(), o.chain.len());
         Ok(())
     }
 
@@ -486,40 +536,68 @@ impl Folder {
     pub fn rename(&self, from: &str, to: &str) -> Result<(), HostError> {
         let fp = split(from)?;
         let tp = split(to)?;
-        self.root()?;
+        let root = self.root()?;
         let _g = self.lock();
-        let mut fo = self.walk_dirs(&fp, false)?;
-        let fparent = fo.chain.last().map(|f| f.as_fd()).unwrap_or(self.root()?);
+        let fo = self.walk_dirs(&fp, false)?;
+        let fparent = fo.chain.last().map(|f| f.as_fd()).unwrap_or(root);
         let fleaf = fp[fp.len() - 1];
-        if self.stat_leaf(fparent, fleaf)?.is_none() {
+        let Some(src) = self.stat_leaf(fparent, fleaf)? else {
             return Err(bad("no such file"));
-        }
+        };
+        one_link(&src)?;
         if from == to {
             return Ok(());
         }
-        let mut to_o = self.walk_dirs(&tp, true)?;
-        let tparent = to_o.chain.last().map(|f| f.as_fd()).unwrap_or(self.root()?);
+        let to_o = self.walk_dirs(&tp, true)?;
+        let tparent = to_o.chain.last().map(|f| f.as_fd()).unwrap_or(root);
         let tleaf = tp[tp.len() - 1];
         let replaced = match self.stat_leaf(tparent, tleaf) {
             Ok(r) => r,
             Err(e) => {
-                let made = to_o.made;
-                self.unmake(&tp, &mut to_o.chain, made);
+                self.unmake(&tp, &to_o);
                 return Err(e);
             }
         };
+        if replaced
+            .as_ref()
+            .is_some_and(|r| r.st_ino == src.st_ino && r.st_dev == src.st_dev)
+        {
+            // The same file: nothing moves, nothing changes.
+            self.unmake(&tp, &to_o);
+            return Ok(());
+        }
         if let Err(e) = rustix::fs::renameat(fparent, fleaf, tparent, tleaf) {
-            let made = to_o.made;
-            self.unmake(&tp, &mut to_o.chain, made);
+            self.unmake(&tp, &to_o);
             return Err(errno(e));
         }
         if let Some(r) = replaced {
-            self.recount(Some(r.st_size.max(0) as u64), None);
+            self.cell.settle(0, Some(r.st_size.max(0) as u64), None);
         }
-        let n = fo.chain.len();
-        self.unmake(&fp, &mut fo.chain, n);
+        self.rmdirs(&fp, &fo.chain, fo.chain.len(), fo.chain.len());
         Ok(())
     }
+}
+
+fn put_bytes(fd: &OwnedFd, offset: u64, data: &[u8]) -> Result<(), HostError> {
+    let mut done = 0;
+    while done < data.len() {
+        match rustix::io::pwrite(fd, &data[done..], offset + done as u64) {
+            Ok(0) => return Err(no_room()),
+            Ok(n) => done += n,
+            Err(Errno::INTR) => {}
+            Err(e) => return Err(errno(e)),
+        }
+    }
+    Ok(())
+}
+
+/// A file with another name (a hard link) is not the plugin's alone:
+/// writing it would change a file outside the folder.
+fn one_link(st: &Stat) -> Result<(), HostError> {
+    if st.st_nlink != 1 {
+        return Err(bad("the file has another link"));
+    }
+    Ok(())
 }
 
 struct Found {

@@ -18,83 +18,68 @@ use std::sync::Arc;
 
 use dhruva_plugin_protocol::HostError;
 
-use super::services::{QuotaCell, RunGuard};
+use super::services::QuotaCell;
+use super::storage::{ENTRY_BYTES, check_name};
 
 /// Longest name `to_file` takes, in bytes.
 pub const MAX_NAME_BYTES: usize = 128;
 
-/// A name in `to_file` is one plain file name: no folders, no `..`, nothing
-/// hidden, no control characters.
+/// A name in `to_file` is one plain file name: the storage rule
+/// ([`check_name`](super::storage::check_name)) with one part only and at
+/// most 128 bytes.
 pub fn safe_file_name(n: &str) -> Result<(), &'static str> {
-    if n.is_empty() {
-        return Err("the file name is empty");
-    }
     if n.len() > MAX_NAME_BYTES {
         return Err("the file name is too long");
-    }
-    // `<name>.part` is what a download is written to; no file of a plugin's
-    // may look like one.
-    if n.ends_with(".part") {
-        return Err("the file name ends in .part");
-    }
-    if n.starts_with('.') {
-        return Err("the file name starts with a dot");
     }
     if n.contains('/') || n.contains('\\') {
         return Err("the file name has a folder in it");
     }
-    if n.chars().any(|c| c.is_control()) {
-        return Err("the file name has a control character in it");
-    }
-    Ok(())
+    check_name(n)
 }
 
 /// Bytes held back from a plugin's quota while a download runs; given back
-/// when it ends, whatever way.
+/// when it ends, whatever way. They count in the same cell as the plugin's
+/// files, so storage writes and downloads share one limit.
 pub struct Reservation {
     cell: Arc<QuotaCell>,
-    /// Dropped last: when it is the last download, the parked bytes go.
-    _running: RunGuard,
-    /// What the folder held when the download began.
-    base: u64,
     limit: u64,
     held: u64,
 }
 
 impl Reservation {
-    /// `running` was taken before the folder was measured (`base`).
-    pub fn new(cell: Arc<QuotaCell>, running: RunGuard, base: u64, limit: u64) -> Self {
-        Reservation {
-            _running: running,
-            cell,
-            base,
-            limit,
-            held: 0,
+    /// Reserves the 4 KiB the new file costs. The folder has been counted
+    /// (`QuotaCell::ensure_counted`). `TooLarge`: not even that is left.
+    pub fn new(cell: Arc<QuotaCell>, limit: u64) -> Result<Self, HostError> {
+        if !cell.reserve(ENTRY_BYTES, limit) {
+            return Err(HostError::TooLarge);
         }
+        Ok(Reservation {
+            cell,
+            limit,
+            held: ENTRY_BYTES,
+        })
     }
 
     /// Bytes still free for this download.
     pub fn left(&self) -> u64 {
         self.limit
-            .saturating_sub(self.base)
+            .saturating_sub(self.cell.stored())
             .saturating_sub(self.cell.reserved())
     }
 
     fn grow(&mut self, n: u64) -> bool {
-        if self.cell.reserve(n, self.base, self.limit) {
+        if self.cell.reserve(n, self.limit) {
             self.held += n;
             true
         } else {
             false
         }
     }
-}
 
-impl Reservation {
-    /// The download ended whole: its bytes stay counted while other
-    /// downloads of the plugin run (they measured the folder without it).
-    fn park(&mut self) {
-        self.cell.park(self.held);
+    /// The download ended whole: the file (`size` bytes) is in the count,
+    /// in place of the one it replaced (`replaced`, a plain file's size).
+    fn land(&mut self, size: u64, replaced: Option<u64>) {
+        self.cell.settle(self.held, replaced, Some(size));
         self.held = 0;
     }
 }
@@ -205,15 +190,23 @@ impl Download {
             f.sync_all().map_err(|e| io_err(&e))?;
         }
         let fd = self.dir.as_raw_fd();
+        // What the name holds now (a plain file the download replaces; a link
+        // is replaced, not followed, and was never counted).
+        let replaced = {
+            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            let r = unsafe {
+                libc::fstatat(fd, self.name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW)
+            };
+            (r == 0 && (st.st_mode & libc::S_IFMT) == libc::S_IFREG).then_some(st.st_size as u64)
+        };
         let r = unsafe { libc::renameat(fd, self.part.as_ptr(), fd, self.name.as_ptr()) };
         if r != 0 {
             // `drop` removes the `.part`.
             return Err(io_err(&std::io::Error::last_os_error()));
         }
-        // Renamed: nothing to remove. (The quota hold is parked until the
-        // plugin's other downloads are over; then a scan counts the file.)
+        // Renamed: nothing to remove. The file goes into the count.
         self.part = CString::default();
-        self.res.park();
+        self.res.land(self.written, replaced);
         Ok(self.written)
     }
 }
@@ -287,8 +280,10 @@ mod tests {
 
     #[test]
     fn names() {
-        for ok in ["a.bin", "tiles-1.mbtiles", "x y", "ü.txt", "a..b"] {
+        for ok in ["a.bin", "tiles-1.mbtiles", "a..b", "x_y-1.2", "x.partial"] {
             assert!(safe_file_name(ok).is_ok(), "{ok}");
+            // Whatever a download may be called, storage takes it too.
+            assert!(check_name(ok).is_ok(), "{ok}");
         }
         for bad in [
             "",
@@ -301,6 +296,9 @@ mod tests {
             "a\nb",
             "a.part",
             ".part",
+            "x y",
+            "gfs forecast.grb2",
+            "ü.txt",
             &"x".repeat(129),
         ] {
             assert!(safe_file_name(bad).is_err(), "{bad:?}");
