@@ -1464,9 +1464,13 @@ fn timed_layer_in_parts_counts_against_caps() {
     // that goes past it, the plugin is struck, the old layer stays.
     r.advance_ms(1000);
     r.set_timed_layer(&h, A, RING, timed_dots(2, 0)).unwrap();
+    // Parts of 10,000, as a host sends them: a part of 20,000 timed dots costs
+    // more than `MAX_LAYER_PART_COST` (a `Feature` is 128 bytes since a symbol
+    // can be an S-52 name), so a real host would have split it, and the
+    // engine's reader refuses such a message as a bad one.
     let mut refused = None;
-    for seq in 0..15u32 {
-        match r.timed_part(&h, A, RING, seq, timed_dots(20_000, 0)) {
+    for seq in 0..30u32 {
+        match r.timed_part(&h, A, RING, seq, timed_dots(10_000, 0)) {
             Ok(_) => {}
             Err(e) => {
                 refused = Some((seq, e));
@@ -1475,7 +1479,7 @@ fn timed_layer_in_parts_counts_against_caps() {
         }
     }
     let (seq, e) = refused.expect("refused");
-    assert_eq!((seq, e), (10, HostError::TooLarge));
+    assert_eq!((seq, e), (20, HostError::TooLarge));
     assert_eq!(r.strikes(A), 1);
     assert_eq!(r.launcher.kills(), 0);
     r.advance_ms(1000);

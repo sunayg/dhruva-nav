@@ -289,16 +289,16 @@ fn feature_mem(f: &Feature) -> usize {
 /// share of the edges list the shown features are worked out from.
 const TIMED_EXTRA_BYTES: usize = size_of::<TimeRange>() + 2 * size_of::<i64>();
 
-/// The features and ranges of a layer (or a part), checked: a feature that
-/// cannot be drawn, or whose range is backwards or outside 1970 to 9999, is
-/// left out (with its range) and counted. `times` is empty or has one
-/// range for each feature.
 /// Whether the S-52 library has a symbol of this name. A name is at most 8
 /// ASCII characters, so anything else is unknown without a lookup.
 fn known_s52_name(name: &str) -> bool {
     name.len() <= 8 && name.is_ascii() && Library::builtin().symbol(name).is_some()
 }
 
+/// The features and ranges of a layer (or a part), checked: a feature that
+/// cannot be drawn, or whose range is backwards or outside 1970 to 9999, is
+/// left out (with its range) and counted. `times` is empty or has one
+/// range for each feature.
 fn clean_all(
     features: Vec<Feature>,
     times: Vec<TimeRange>,
