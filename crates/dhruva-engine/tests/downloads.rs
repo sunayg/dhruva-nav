@@ -83,6 +83,46 @@ fn download_commits_pack() {
 }
 
 #[test]
+fn done_carries_counts() {
+    let f = fx();
+    let a = kap_bytes(f.dir.path(), "a.kap", 70.0);
+    let b = kap_bytes(f.dir.path(), "b.kap", 72.0);
+    let entries: Vec<(&str, &[u8])> = vec![
+        ("OSM-Baltic/a.kap", &a),
+        ("OSM-Baltic/sub/b.kap", &b),
+        ("OSM-Baltic/bad.kap", b"not a chart at all"),
+        ("OSM-Baltic/info.txt", b"credits"),
+        ("OSM-Baltic/readme.html", b"<p>not kept</p>"),
+    ];
+    let s = Server::start(vec![("/baltic.7z", archives::seven_z(&entries))]);
+    let l = list(vec![source(
+        "osm-kap",
+        Format::Kap,
+        ArchiveKind::SevenZ,
+        &["*.kap", "info.txt"],
+        vec![pack("baltic-kap", "Baltic", s.url("/baltic.7z"))],
+    )]);
+    let e = f.open(&l);
+    let rx = e.subscribe();
+    let id = e.download_pack("osm-kap", "baltic-kap", false).unwrap();
+    // Jobs that are not done carry no counts.
+    let q = job(&e, &id);
+    assert_eq!(q.counts, None);
+    let done = wait_job(&rx, &mut Vec::new(), &id, "Done", is_done);
+    let c = done.counts.clone().expect("a finished job has counts");
+    assert_eq!(c.added, 2, "{c:?}");
+    assert_eq!(c.skipped, 1, "readme.html is not a chart file: {c:?}");
+    assert_eq!(c.unreadable, 1, "{c:?}");
+    assert_eq!(c.unreadable_files.len(), 1, "{c:?}");
+    assert!(c.unreadable_files[0].starts_with("bad.kap: "), "{c:?}");
+    let kept = (a.len() + b.len() + 18 + 7) as u64;
+    assert_eq!(c.bytes, kept);
+    // The list says the same as the event.
+    assert_eq!(job(&e, &id).counts, Some(c));
+    drop(s);
+}
+
+#[test]
 fn mbtiles_pack_commits() {
     let f = fx();
     let bytes = mbtiles_bytes(f.dir.path());
@@ -114,6 +154,9 @@ fn mbtiles_pack_commits() {
     );
     assert_eq!(charts_under(&e, &folder, ChartKind::MbTiles), 1);
     assert!(f.work_dirs().is_empty(), "{:?}", f.work_dirs());
+    let c = job(&e, &id).counts.expect("counts");
+    assert_eq!((c.added, c.skipped, c.unreadable), (1, 0, 0));
+    assert_eq!(c.bytes, len);
 }
 
 #[test]

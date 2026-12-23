@@ -6874,6 +6874,24 @@ impl SseDecode for crate::api::DisplayCategoryDto {
     }
 }
 
+impl SseDecode for crate::api::DoneCountsDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_added = <u64>::sse_decode(deserializer);
+        let mut var_skipped = <u64>::sse_decode(deserializer);
+        let mut var_unreadable = <u64>::sse_decode(deserializer);
+        let mut var_unreadableFiles = <Vec<String>>::sse_decode(deserializer);
+        let mut var_bytes = <u64>::sse_decode(deserializer);
+        return crate::api::DoneCountsDto {
+            added: var_added,
+            skipped: var_skipped,
+            unreadable: var_unreadable,
+            unreadable_files: var_unreadableFiles,
+            bytes: var_bytes,
+        };
+    }
+}
+
 impl SseDecode for crate::api::DownloadJobDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -6886,6 +6904,7 @@ impl SseDecode for crate::api::DownloadJobDto {
         let mut var_failedWhy = <Option<String>>::sse_decode(deserializer);
         let mut var_doneBytes = <u64>::sse_decode(deserializer);
         let mut var_totalBytes = <u64>::sse_decode(deserializer);
+        let mut var_counts = <Option<crate::api::DoneCountsDto>>::sse_decode(deserializer);
         return crate::api::DownloadJobDto {
             id: var_id,
             source_id: var_sourceId,
@@ -6896,6 +6915,7 @@ impl SseDecode for crate::api::DownloadJobDto {
             failed_why: var_failedWhy,
             done_bytes: var_doneBytes,
             total_bytes: var_totalBytes,
+            counts: var_counts,
         };
     }
 }
@@ -7995,6 +8015,17 @@ impl SseDecode for Option<crate::api::DataStoreErrorDto> {
     }
 }
 
+impl SseDecode for Option<crate::api::DoneCountsDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::api::DoneCountsDto>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
 impl SseDecode for Option<crate::api::DownloadJobDto> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -8264,6 +8295,7 @@ impl SseDecode for crate::api::PackDto {
         let mut var_bbox = <Option<crate::api::PackBoxDto>>::sse_decode(deserializer);
         let mut var_bboxApprox = <bool>::sse_decode(deserializer);
         let mut var_region = <Option<String>>::sse_decode(deserializer);
+        let mut var_kind = <Option<String>>::sse_decode(deserializer);
         return crate::api::PackDto {
             id: var_id,
             name: var_name,
@@ -8273,6 +8305,7 @@ impl SseDecode for crate::api::PackDto {
             bbox: var_bbox,
             bbox_approx: var_bboxApprox,
             region: var_region,
+            kind: var_kind,
         };
     }
 }
@@ -8478,6 +8511,7 @@ impl SseDecode for crate::api::SourceDto {
         let mut var_warning = <Option<String>>::sse_decode(deserializer);
         let mut var_needsReader = <bool>::sse_decode(deserializer);
         let mut var_packs = <Vec<crate::api::PackDto>>::sse_decode(deserializer);
+        let mut var_listDate = <Option<String>>::sse_decode(deserializer);
         return crate::api::SourceDto {
             id: var_id,
             name: var_name,
@@ -8492,6 +8526,7 @@ impl SseDecode for crate::api::SourceDto {
             warning: var_warning,
             needs_reader: var_needsReader,
             packs: var_packs,
+            list_date: var_listDate,
         };
     }
 }
@@ -9523,6 +9558,25 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::DisplayCategoryDto>
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::DoneCountsDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.added.into_into_dart().into_dart(),
+            self.skipped.into_into_dart().into_dart(),
+            self.unreadable.into_into_dart().into_dart(),
+            self.unreadable_files.into_into_dart().into_dart(),
+            self.bytes.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::DoneCountsDto {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::DoneCountsDto> for crate::api::DoneCountsDto {
+    fn into_into_dart(self) -> crate::api::DoneCountsDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::api::DownloadJobDto {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
@@ -9535,6 +9589,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::DownloadJobDto {
             self.failed_why.into_into_dart().into_dart(),
             self.done_bytes.into_into_dart().into_dart(),
             self.total_bytes.into_into_dart().into_dart(),
+            self.counts.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -10235,6 +10290,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::PackDto {
             self.bbox.into_into_dart().into_dart(),
             self.bbox_approx.into_into_dart().into_dart(),
             self.region.into_into_dart().into_dart(),
+            self.kind.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -10471,6 +10527,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::SourceDto {
             self.warning.into_into_dart().into_dart(),
             self.needs_reader.into_into_dart().into_dart(),
             self.packs.into_into_dart().into_dart(),
+            self.list_date.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -11148,6 +11205,17 @@ impl SseEncode for crate::api::DisplayCategoryDto {
     }
 }
 
+impl SseEncode for crate::api::DoneCountsDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <u64>::sse_encode(self.added, serializer);
+        <u64>::sse_encode(self.skipped, serializer);
+        <u64>::sse_encode(self.unreadable, serializer);
+        <Vec<String>>::sse_encode(self.unreadable_files, serializer);
+        <u64>::sse_encode(self.bytes, serializer);
+    }
+}
+
 impl SseEncode for crate::api::DownloadJobDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -11160,6 +11228,7 @@ impl SseEncode for crate::api::DownloadJobDto {
         <Option<String>>::sse_encode(self.failed_why, serializer);
         <u64>::sse_encode(self.done_bytes, serializer);
         <u64>::sse_encode(self.total_bytes, serializer);
+        <Option<crate::api::DoneCountsDto>>::sse_encode(self.counts, serializer);
     }
 }
 
@@ -12023,6 +12092,16 @@ impl SseEncode for Option<crate::api::DataStoreErrorDto> {
     }
 }
 
+impl SseEncode for Option<crate::api::DoneCountsDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::api::DoneCountsDto>::sse_encode(value, serializer);
+        }
+    }
+}
+
 impl SseEncode for Option<crate::api::DownloadJobDto> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -12257,6 +12336,7 @@ impl SseEncode for crate::api::PackDto {
         <Option<crate::api::PackBoxDto>>::sse_encode(self.bbox, serializer);
         <bool>::sse_encode(self.bbox_approx, serializer);
         <Option<String>>::sse_encode(self.region, serializer);
+        <Option<String>>::sse_encode(self.kind, serializer);
     }
 }
 
@@ -12401,6 +12481,7 @@ impl SseEncode for crate::api::SourceDto {
         <Option<String>>::sse_encode(self.warning, serializer);
         <bool>::sse_encode(self.needs_reader, serializer);
         <Vec<crate::api::PackDto>>::sse_encode(self.packs, serializer);
+        <Option<String>>::sse_encode(self.list_date, serializer);
     }
 }
 

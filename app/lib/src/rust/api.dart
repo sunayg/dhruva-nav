@@ -7,8 +7,8 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `adjusted_areas_of`, `chart_errors`, `export_check`, `forward_events`, `from_engine`, `from_ms`, `invalid`, `known_accuracy`, `new`, `parse_id`, `source_entries`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`, `try_from`
+// These functions are ignored because they are not marked as `pub`: `adjusted_areas_of`, `chart_errors`, `export_check`, `forward_events`, `from_engine`, `from_ms`, `invalid`, `known_accuracy`, `new`, `parse_id`, `source_entries`, `sources_dto`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`, `try_from`
 
 /// A fresh id (UUID v4 string) for a new chart group. Ids are made here
 /// because the Dart side has no uuid dependency.
@@ -1066,6 +1066,51 @@ class DataStoreErrorDto {
 /// S-52 display category: the most detailed category drawn.
 enum DisplayCategoryDto { base, standard, other }
 
+/// What a finished pack put in the Charts folder.
+class DoneCountsDto {
+  /// Charts found in the pack's folder.
+  final BigInt added;
+
+  /// Files in the archive that are not chart files.
+  final BigInt skipped;
+
+  /// Files the scan could not read.
+  final BigInt unreadable;
+
+  /// The first of those, as "<file>: <why>".
+  final List<String> unreadableFiles;
+
+  /// Bytes of the pack on this device.
+  final BigInt bytes;
+
+  const DoneCountsDto({
+    required this.added,
+    required this.skipped,
+    required this.unreadable,
+    required this.unreadableFiles,
+    required this.bytes,
+  });
+
+  @override
+  int get hashCode =>
+      added.hashCode ^
+      skipped.hashCode ^
+      unreadable.hashCode ^
+      unreadableFiles.hashCode ^
+      bytes.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DoneCountsDto &&
+          runtimeType == other.runtimeType &&
+          added == other.added &&
+          skipped == other.skipped &&
+          unreadable == other.unreadable &&
+          unreadableFiles == other.unreadableFiles &&
+          bytes == other.bytes;
+}
+
 /// One job in Downloads.
 class DownloadJobDto {
   final String id;
@@ -1084,6 +1129,9 @@ class DownloadJobDto {
   final BigInt doneBytes;
   final BigInt totalBytes;
 
+  /// What the pack added; set when `phase` is Done in this run.
+  final DoneCountsDto? counts;
+
   const DownloadJobDto({
     required this.id,
     required this.sourceId,
@@ -1094,6 +1142,7 @@ class DownloadJobDto {
     this.failedWhy,
     required this.doneBytes,
     required this.totalBytes,
+    this.counts,
   });
 
   @override
@@ -1106,7 +1155,8 @@ class DownloadJobDto {
       pauseWhy.hashCode ^
       failedWhy.hashCode ^
       doneBytes.hashCode ^
-      totalBytes.hashCode;
+      totalBytes.hashCode ^
+      counts.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1121,7 +1171,8 @@ class DownloadJobDto {
           pauseWhy == other.pauseWhy &&
           failedWhy == other.failedWhy &&
           doneBytes == other.doneBytes &&
-          totalBytes == other.totalBytes;
+          totalBytes == other.totalBytes &&
+          counts == other.counts;
 }
 
 /// One engine event. `fix` is set for Fix, `anchor` for Anchor, `follow`
@@ -2212,6 +2263,9 @@ class PackDto {
   /// Groups the KAP and MBTiles packs of one region.
   final String? region;
 
+  /// What kind of pack, for the list ("state pack").
+  final String? kind;
+
   const PackDto({
     required this.id,
     required this.name,
@@ -2221,6 +2275,7 @@ class PackDto {
     this.bbox,
     required this.bboxApprox,
     this.region,
+    this.kind,
   });
 
   @override
@@ -2232,7 +2287,8 @@ class PackDto {
       edition.hashCode ^
       bbox.hashCode ^
       bboxApprox.hashCode ^
-      region.hashCode;
+      region.hashCode ^
+      kind.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -2246,7 +2302,8 @@ class PackDto {
           edition == other.edition &&
           bbox == other.bbox &&
           bboxApprox == other.bboxApprox &&
-          region == other.region;
+          region == other.region &&
+          kind == other.kind;
 }
 
 /// What "Check for updates" found for one installed pack.
@@ -2612,6 +2669,10 @@ class SourceDto {
   final bool needsReader;
   final List<PackDto> packs;
 
+  /// The day the source list in use was made (`YYYY-MM-DD`), the same
+  /// for every source of it.
+  final String? listDate;
+
   const SourceDto({
     required this.id,
     required this.name,
@@ -2626,6 +2687,7 @@ class SourceDto {
     this.warning,
     required this.needsReader,
     required this.packs,
+    this.listDate,
   });
 
   @override
@@ -2642,7 +2704,8 @@ class SourceDto {
       attribution.hashCode ^
       warning.hashCode ^
       needsReader.hashCode ^
-      packs.hashCode;
+      packs.hashCode ^
+      listDate.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -2661,7 +2724,8 @@ class SourceDto {
           attribution == other.attribution &&
           warning == other.warning &&
           needsReader == other.needsReader &&
-          packs == other.packs;
+          packs == other.packs &&
+          listDate == other.listDate;
 }
 
 /// One file the picker found, below the picked folder.

@@ -62,6 +62,9 @@ pub struct Pack {
     /// Groups the KAP and MBTiles packs of one region.
     #[serde(default)]
     pub region: Option<String>,
+    /// What kind of pack this is, for the list ("state pack").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
 }
 
 fn default_ratio() -> u32 {
@@ -103,6 +106,9 @@ pub struct Source {
 pub struct SourceList {
     pub schema: u32,
     pub list_version: u32,
+    /// The day the list was made (`YYYY-MM-DD`), shown with the saved list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub as_of: Option<String>,
     pub sources: Vec<Source>,
 }
 

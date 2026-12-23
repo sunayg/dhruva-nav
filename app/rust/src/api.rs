@@ -10,13 +10,13 @@ use std::path::PathBuf;
 use chrono::{DateTime, Utc};
 use dhruva_charts::{ChartGroup, ChartInfo, ChartKind, GroupElement};
 use dhruva_core::{ColourMode, LatLon, MagZone, bearing_deg, distance_nm};
-use dhruva_download::sources::{Format, Pack, Source};
+use dhruva_download::sources::{Format, Pack, Source, SourceList};
 use dhruva_engine::downloads::PackUpdate;
 use dhruva_engine::import::{ImportError, ImportPlan, SourceEntry, margin_bytes};
 use dhruva_engine::{
     AnchorConfig, AnchorState, CellSummary, ChartHere, ChartHereState, ChartObject, Cm93AreaInfo,
-    DataStoreError, DownloadJob, Engine, EngineConfig, EngineError, EngineEvent, FixSource,
-    FollowStatus, GroupNotice, InstalledPack, JobPhase, MarkItem, MarkView, MobCause,
+    DataStoreError, DoneCounts, DownloadJob, Engine, EngineConfig, EngineError, EngineEvent,
+    FixSource, FollowStatus, GroupNotice, InstalledPack, JobPhase, MarkItem, MarkView, MobCause,
     MobClearReport, MobMark, MobState, ModelInfo, ModelSource, ObjectAttribute, ObjectsAt,
     PackCheck, PauseWhy, PositionFix, Prim, Route, RouteSummary, SimConfig, Track, TrackPoint,
     TrackSummary, Variation, VariationSource, ViewArea, ViewCoverage, Waypoint,
@@ -1815,6 +1815,8 @@ pub struct PackDto {
     pub bbox_approx: bool,
     /// Groups the KAP and MBTiles packs of one region.
     pub region: Option<String>,
+    /// What kind of pack, for the list ("state pack").
+    pub kind: Option<String>,
 }
 
 impl From<Pack> for PackDto {
@@ -1833,6 +1835,7 @@ impl From<Pack> for PackDto {
             }),
             bbox_approx: p.bbox_approx,
             region: p.region,
+            kind: p.kind,
         }
     }
 }
@@ -1855,6 +1858,9 @@ pub struct SourceDto {
     /// Its charts need a reader Dhruva does not have yet.
     pub needs_reader: bool,
     pub packs: Vec<PackDto>,
+    /// The day the source list in use was made (`YYYY-MM-DD`), the same
+    /// for every source of it.
+    pub list_date: Option<String>,
 }
 
 impl From<Source> for SourceDto {
@@ -1873,8 +1879,20 @@ impl From<Source> for SourceDto {
             warning: s.warning,
             needs_reader: s.needs_reader,
             packs: s.packs.into_iter().map(Into::into).collect(),
+            list_date: None,
         }
     }
+}
+
+/// The sources of a list, each with the list's date.
+fn sources_dto(list: SourceList) -> Vec<SourceDto> {
+    list.sources
+        .into_iter()
+        .map(|s| SourceDto {
+            list_date: list.as_of.clone(),
+            ..s.into()
+        })
+        .collect()
 }
 
 /// The size check before a download.
@@ -1968,6 +1986,35 @@ pub struct DownloadJobDto {
     pub failed_why: Option<String>,
     pub done_bytes: u64,
     pub total_bytes: u64,
+    /// What the pack added; set when `phase` is Done in this run.
+    pub counts: Option<DoneCountsDto>,
+}
+
+/// What a finished pack put in the Charts folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DoneCountsDto {
+    /// Charts found in the pack's folder.
+    pub added: u64,
+    /// Files in the archive that are not chart files.
+    pub skipped: u64,
+    /// Files the scan could not read.
+    pub unreadable: u64,
+    /// The first of those, as "<file>: <why>".
+    pub unreadable_files: Vec<String>,
+    /// Bytes of the pack on this device.
+    pub bytes: u64,
+}
+
+impl From<DoneCounts> for DoneCountsDto {
+    fn from(c: DoneCounts) -> Self {
+        DoneCountsDto {
+            added: c.added,
+            skipped: c.skipped,
+            unreadable: c.unreadable,
+            unreadable_files: c.unreadable_files,
+            bytes: c.bytes,
+        }
+    }
 }
 
 impl From<DownloadJob> for DownloadJobDto {
@@ -1991,6 +2038,7 @@ impl From<DownloadJob> for DownloadJobDto {
             failed_why,
             done_bytes: j.done_bytes,
             total_bytes: j.total_bytes,
+            counts: j.counts.map(Into::into),
         }
     }
 }
@@ -2827,12 +2875,7 @@ impl DhruvaEngine {
     /// The chart sources: a newer list saved by "Refresh list", else the
     /// built-in one. No network.
     pub fn chart_sources(&self) -> Vec<SourceDto> {
-        self.engine
-            .chart_sources()
-            .sources
-            .into_iter()
-            .map(Into::into)
-            .collect()
+        sources_dto(self.engine.chart_sources())
     }
 
     /// Fetch the newest source list ("Refresh list"). `true` when it was
@@ -4515,6 +4558,7 @@ mod tests {
             phase,
             done_bytes: 10,
             total_bytes: 100,
+            counts: None,
         }
     }
 
@@ -4540,6 +4584,20 @@ mod tests {
         assert_eq!(j.phase, JobPhaseDto::Failed);
         assert_eq!(j.pause_why, None);
         assert_eq!(j.failed_why.as_deref(), Some("Download damaged: a.kap"));
+
+        assert_eq!(j.counts, None);
+        let mut done = job(JobPhase::Done);
+        done.counts = Some(dhruva_engine::DoneCounts {
+            added: 300,
+            skipped: 2,
+            unreadable: 1,
+            unreadable_files: vec!["L16-8-16_16.kap: bad header".into()],
+            bytes: 1_600_000_000,
+        });
+        let c = DownloadJobDto::from(done).counts.expect("counts carried");
+        assert_eq!((c.added, c.skipped, c.unreadable), (300, 2, 1));
+        assert_eq!(c.unreadable_files, ["L16-8-16_16.kap: bad header"]);
+        assert_eq!(c.bytes, 1_600_000_000);
 
         for (p, want) in [
             (JobPhase::Queued, JobPhaseDto::Queued),
@@ -4655,6 +4713,7 @@ mod tests {
             bbox_deg: Some([170.0, -20.0, -170.0, -10.0]),
             bbox_approx: true,
             region: Some("fiji".into()),
+            kind: Some("state pack".into()),
         };
         let src = Source {
             id: "openseamap".into(),
@@ -4681,7 +4740,16 @@ mod tests {
                 },
             ],
         };
-        let s = SourceDto::from(src);
+        let list = dhruva_download::sources::SourceList {
+            schema: 1,
+            list_version: 3,
+            as_of: Some("2026-12-23".into()),
+            sources: vec![src],
+        };
+        let all = sources_dto(list);
+        let s = all.into_iter().next().unwrap();
+        assert_eq!(s.list_date.as_deref(), Some("2026-12-23"));
+        assert_eq!(s.packs[0].kind.as_deref(), Some("state pack"));
         assert_eq!(s.id, "openseamap");
         assert_eq!(s.format, SourceFormatDto::Kap);
         assert!(s.planning_only && !s.official);

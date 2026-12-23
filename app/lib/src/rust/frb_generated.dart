@@ -5435,6 +5435,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  DoneCountsDto dco_decode_box_autoadd_done_counts_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_done_counts_dto(raw);
+  }
+
+  @protected
   DownloadJobDto dco_decode_box_autoadd_download_job_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_download_job_dto(raw);
@@ -5739,11 +5745,26 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  DoneCountsDto dco_decode_done_counts_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 5)
+      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
+    return DoneCountsDto(
+      added: dco_decode_u_64(arr[0]),
+      skipped: dco_decode_u_64(arr[1]),
+      unreadable: dco_decode_u_64(arr[2]),
+      unreadableFiles: dco_decode_list_String(arr[3]),
+      bytes: dco_decode_u_64(arr[4]),
+    );
+  }
+
+  @protected
   DownloadJobDto dco_decode_download_job_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 9)
-      throw Exception('unexpected arr length: expect 9 but see ${arr.length}');
+    if (arr.length != 10)
+      throw Exception('unexpected arr length: expect 10 but see ${arr.length}');
     return DownloadJobDto(
       id: dco_decode_String(arr[0]),
       sourceId: dco_decode_String(arr[1]),
@@ -5754,6 +5775,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       failedWhy: dco_decode_opt_String(arr[6]),
       doneBytes: dco_decode_u_64(arr[7]),
       totalBytes: dco_decode_u_64(arr[8]),
+      counts: dco_decode_opt_box_autoadd_done_counts_dto(arr[9]),
     );
   }
 
@@ -6480,6 +6502,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  DoneCountsDto? dco_decode_opt_box_autoadd_done_counts_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_done_counts_dto(raw);
+  }
+
+  @protected
   DownloadJobDto? dco_decode_opt_box_autoadd_download_job_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_box_autoadd_download_job_dto(raw);
@@ -6636,8 +6664,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   PackDto dco_decode_pack_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 8)
-      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
+    if (arr.length != 9)
+      throw Exception('unexpected arr length: expect 9 but see ${arr.length}');
     return PackDto(
       id: dco_decode_String(arr[0]),
       name: dco_decode_String(arr[1]),
@@ -6647,6 +6675,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       bbox: dco_decode_opt_box_autoadd_pack_box_dto(arr[5]),
       bboxApprox: dco_decode_bool(arr[6]),
       region: dco_decode_opt_String(arr[7]),
+      kind: dco_decode_opt_String(arr[8]),
     );
   }
 
@@ -6804,8 +6833,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   SourceDto dco_decode_source_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 13)
-      throw Exception('unexpected arr length: expect 13 but see ${arr.length}');
+    if (arr.length != 14)
+      throw Exception('unexpected arr length: expect 14 but see ${arr.length}');
     return SourceDto(
       id: dco_decode_String(arr[0]),
       name: dco_decode_String(arr[1]),
@@ -6820,6 +6849,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       warning: dco_decode_opt_String(arr[10]),
       needsReader: dco_decode_bool(arr[11]),
       packs: dco_decode_list_pack_dto(arr[12]),
+      listDate: dco_decode_opt_String(arr[13]),
     );
   }
 
@@ -7263,6 +7293,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  DoneCountsDto sse_decode_box_autoadd_done_counts_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_done_counts_dto(deserializer));
+  }
+
+  @protected
   DownloadJobDto sse_decode_box_autoadd_download_job_dto(
     SseDeserializer deserializer,
   ) {
@@ -7613,6 +7651,23 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  DoneCountsDto sse_decode_done_counts_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_added = sse_decode_u_64(deserializer);
+    var var_skipped = sse_decode_u_64(deserializer);
+    var var_unreadable = sse_decode_u_64(deserializer);
+    var var_unreadableFiles = sse_decode_list_String(deserializer);
+    var var_bytes = sse_decode_u_64(deserializer);
+    return DoneCountsDto(
+      added: var_added,
+      skipped: var_skipped,
+      unreadable: var_unreadable,
+      unreadableFiles: var_unreadableFiles,
+      bytes: var_bytes,
+    );
+  }
+
+  @protected
   DownloadJobDto sse_decode_download_job_dto(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_id = sse_decode_String(deserializer);
@@ -7624,6 +7679,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_failedWhy = sse_decode_opt_String(deserializer);
     var var_doneBytes = sse_decode_u_64(deserializer);
     var var_totalBytes = sse_decode_u_64(deserializer);
+    var var_counts = sse_decode_opt_box_autoadd_done_counts_dto(deserializer);
     return DownloadJobDto(
       id: var_id,
       sourceId: var_sourceId,
@@ -7634,6 +7690,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       failedWhy: var_failedWhy,
       doneBytes: var_doneBytes,
       totalBytes: var_totalBytes,
+      counts: var_counts,
     );
   }
 
@@ -8692,6 +8749,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  DoneCountsDto? sse_decode_opt_box_autoadd_done_counts_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_done_counts_dto(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
   DownloadJobDto? sse_decode_opt_box_autoadd_download_job_dto(
     SseDeserializer deserializer,
   ) {
@@ -8988,6 +9058,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_bbox = sse_decode_opt_box_autoadd_pack_box_dto(deserializer);
     var var_bboxApprox = sse_decode_bool(deserializer);
     var var_region = sse_decode_opt_String(deserializer);
+    var var_kind = sse_decode_opt_String(deserializer);
     return PackDto(
       id: var_id,
       name: var_name,
@@ -8997,6 +9068,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       bbox: var_bbox,
       bboxApprox: var_bboxApprox,
       region: var_region,
+      kind: var_kind,
     );
   }
 
@@ -9170,6 +9242,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_warning = sse_decode_opt_String(deserializer);
     var var_needsReader = sse_decode_bool(deserializer);
     var var_packs = sse_decode_list_pack_dto(deserializer);
+    var var_listDate = sse_decode_opt_String(deserializer);
     return SourceDto(
       id: var_id,
       name: var_name,
@@ -9184,6 +9257,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       warning: var_warning,
       needsReader: var_needsReader,
       packs: var_packs,
+      listDate: var_listDate,
     );
   }
 
@@ -9682,6 +9756,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_done_counts_dto(
+    DoneCountsDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_done_counts_dto(self, serializer);
+  }
+
+  @protected
   void sse_encode_box_autoadd_download_job_dto(
     DownloadJobDto self,
     SseSerializer serializer,
@@ -10023,6 +10106,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_done_counts_dto(
+    DoneCountsDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_u_64(self.added, serializer);
+    sse_encode_u_64(self.skipped, serializer);
+    sse_encode_u_64(self.unreadable, serializer);
+    sse_encode_list_String(self.unreadableFiles, serializer);
+    sse_encode_u_64(self.bytes, serializer);
+  }
+
+  @protected
   void sse_encode_download_job_dto(
     DownloadJobDto self,
     SseSerializer serializer,
@@ -10037,6 +10133,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_String(self.failedWhy, serializer);
     sse_encode_u_64(self.doneBytes, serializer);
     sse_encode_u_64(self.totalBytes, serializer);
+    sse_encode_opt_box_autoadd_done_counts_dto(self.counts, serializer);
   }
 
   @protected
@@ -10927,6 +11024,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_opt_box_autoadd_done_counts_dto(
+    DoneCountsDto? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_done_counts_dto(self, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_opt_box_autoadd_download_job_dto(
     DownloadJobDto? self,
     SseSerializer serializer,
@@ -11212,6 +11322,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_box_autoadd_pack_box_dto(self.bbox, serializer);
     sse_encode_bool(self.bboxApprox, serializer);
     sse_encode_opt_String(self.region, serializer);
+    sse_encode_opt_String(self.kind, serializer);
   }
 
   @protected
@@ -11348,6 +11459,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_String(self.warning, serializer);
     sse_encode_bool(self.needsReader, serializer);
     sse_encode_list_pack_dto(self.packs, serializer);
+    sse_encode_opt_String(self.listDate, serializer);
   }
 
   @protected

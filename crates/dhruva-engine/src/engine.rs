@@ -6362,6 +6362,25 @@ impl Inner {
         f(slot.is_some())
     }
 
+    /// The charts the catalog has below `dir`, and the scan errors of files
+    /// below it (path, message). Holds `charts` for the count only.
+    pub(crate) fn charts_below(&self, dir: &Path) -> (u64, Vec<(PathBuf, String)>) {
+        let c = lock(&self.charts);
+        let added = c
+            .catalog
+            .charts()
+            .iter()
+            .filter(|i| i.path.starts_with(dir))
+            .count() as u64;
+        let errors = c
+            .errors
+            .iter()
+            .filter(|(p, _)| p.starts_with(dir))
+            .cloned()
+            .collect();
+        (added, errors)
+    }
+
     /// Scan the folders again (with the library) and send `ChartsChanged`.
     pub(crate) fn rescan_library(&self) {
         let dirs = lock(&self.charts).dirs.clone();

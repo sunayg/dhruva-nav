@@ -158,6 +158,7 @@ pub fn pack(id: &str, name: &str, url: String) -> Pack {
         bbox_deg: None,
         bbox_approx: false,
         region: Some("osm-baltic".into()),
+        kind: None,
     }
 }
 
@@ -165,6 +166,7 @@ pub fn list(sources: Vec<Source>) -> SourceList {
     SourceList {
         schema: 1,
         list_version: 1,
+        as_of: None,
         sources,
     }
 }

@@ -1,6 +1,7 @@
 {
  "schema": 1,
  "list_version": 1,
+ "as_of": "2026-12-23",
  "sources": [
   {
    "id": "openseamap-kap",
@@ -793,6 +794,7 @@
    "packs": [
     {
      "id": "cgd-01",
+     "kind": "district pack",
      "name": "Coast Guard district 01: Northeast (Maine to New Jersey)",
      "url": "https://charts.noaa.gov/ENCs/01CGD_ENCs.zip",
      "bytes": 99000000,
@@ -801,6 +803,7 @@
     },
     {
      "id": "cgd-05",
+     "kind": "district pack",
      "name": "Coast Guard district 05: Mid-Atlantic (New Jersey to North Carolina)",
      "url": "https://charts.noaa.gov/ENCs/05CGD_ENCs.zip",
      "bytes": 93000000,
@@ -809,6 +812,7 @@
     },
     {
      "id": "cgd-07",
+     "kind": "district pack",
      "name": "Coast Guard district 07: Southeast (Carolinas, Florida, Caribbean)",
      "url": "https://charts.noaa.gov/ENCs/07CGD_ENCs.zip",
      "bytes": 90000000,
@@ -817,6 +821,7 @@
     },
     {
      "id": "cgd-08",
+     "kind": "district pack",
      "name": "Coast Guard district 08: Gulf of Mexico",
      "url": "https://charts.noaa.gov/ENCs/08CGD_ENCs.zip",
      "bytes": 95000000,
@@ -825,6 +830,7 @@
     },
     {
      "id": "cgd-09",
+     "kind": "district pack",
      "name": "Coast Guard district 09: Great Lakes",
      "url": "https://charts.noaa.gov/ENCs/09CGD_ENCs.zip",
      "bytes": 52000000,
@@ -833,6 +839,7 @@
     },
     {
      "id": "cgd-11",
+     "kind": "district pack",
      "name": "Coast Guard district 11: Southwest (California)",
      "url": "https://charts.noaa.gov/ENCs/11CGD_ENCs.zip",
      "bytes": 52000000,
@@ -841,6 +848,7 @@
     },
     {
      "id": "cgd-13",
+     "kind": "district pack",
      "name": "Coast Guard district 13: Northwest (Oregon, Washington)",
      "url": "https://charts.noaa.gov/ENCs/13CGD_ENCs.zip",
      "bytes": 58000000,
@@ -849,6 +857,7 @@
     },
     {
      "id": "cgd-14",
+     "kind": "district pack",
      "name": "Coast Guard district 14: Pacific (Hawaii, Guam)",
      "url": "https://charts.noaa.gov/ENCs/14CGD_ENCs.zip",
      "bytes": 42000000,
@@ -857,6 +866,7 @@
     },
     {
      "id": "cgd-17",
+     "kind": "district pack",
      "name": "Coast Guard district 17: Alaska",
      "url": "https://charts.noaa.gov/ENCs/17CGD_ENCs.zip",
      "bytes": 196000000,
@@ -865,6 +875,7 @@
     },
     {
      "id": "state-ak",
+     "kind": "state pack",
      "name": "Alaska",
      "url": "https://charts.noaa.gov/ENCs/AK_ENCs.zip",
      "bytes": 196000000,
@@ -873,6 +884,7 @@
     },
     {
      "id": "state-al",
+     "kind": "state pack",
      "name": "Alabama",
      "url": "https://charts.noaa.gov/ENCs/AL_ENCs.zip",
      "bytes": 8000000,
@@ -881,6 +893,7 @@
     },
     {
      "id": "state-ca",
+     "kind": "state pack",
      "name": "California",
      "url": "https://charts.noaa.gov/ENCs/CA_ENCs.zip",
      "bytes": 50000000,
@@ -889,6 +902,7 @@
     },
     {
      "id": "state-ct",
+     "kind": "state pack",
      "name": "Connecticut",
      "url": "https://charts.noaa.gov/ENCs/CT_ENCs.zip",
      "bytes": 8000000,
@@ -897,6 +911,7 @@
     },
     {
      "id": "state-de",
+     "kind": "state pack",
      "name": "Delaware",
      "url": "https://charts.noaa.gov/ENCs/DE_ENCs.zip",
      "bytes": 9000000,
@@ -905,6 +920,7 @@
     },
     {
      "id": "state-fl",
+     "kind": "state pack",
      "name": "Florida",
      "url": "https://charts.noaa.gov/ENCs/FL_ENCs.zip",
      "bytes": 61000000,
@@ -913,6 +929,7 @@
     },
     {
      "id": "state-fm",
+     "kind": "state pack",
      "name": "Micronesia",
      "url": "https://charts.noaa.gov/ENCs/FM_ENCs.zip",
      "bytes": 4000000,
@@ -921,6 +938,7 @@
     },
     {
      "id": "state-ga",
+     "kind": "state pack",
      "name": "Georgia",
      "url": "https://charts.noaa.gov/ENCs/GA_ENCs.zip",
      "bytes": 14000000,
@@ -929,6 +947,7 @@
     },
     {
      "id": "state-hi",
+     "kind": "state pack",
      "name": "Hawaii",
      "url": "https://charts.noaa.gov/ENCs/HI_ENCs.zip",
      "bytes": 16000000,
@@ -937,6 +956,7 @@
     },
     {
      "id": "state-ht",
+     "kind": "state pack",
      "name": "Haiti",
      "url": "https://charts.noaa.gov/ENCs/HT_ENCs.zip",
      "bytes": 5000000,
@@ -945,6 +965,7 @@
     },
     {
      "id": "state-il",
+     "kind": "state pack",
      "name": "Illinois",
      "url": "https://charts.noaa.gov/ENCs/IL_ENCs.zip",
      "bytes": 2000000,
@@ -953,6 +974,7 @@
     },
     {
      "id": "state-in",
+     "kind": "state pack",
      "name": "Indiana",
      "url": "https://charts.noaa.gov/ENCs/IN_ENCs.zip",
      "bytes": 1000000,
@@ -961,6 +983,7 @@
     },
     {
      "id": "state-la",
+     "kind": "state pack",
      "name": "Louisiana",
      "url": "https://charts.noaa.gov/ENCs/LA_ENCs.zip",
      "bytes": 52000000,
@@ -969,6 +992,7 @@
     },
     {
      "id": "state-ma",
+     "kind": "state pack",
      "name": "Massachusetts",
      "url": "https://charts.noaa.gov/ENCs/MA_ENCs.zip",
      "bytes": 24000000,
@@ -977,6 +1001,7 @@
     },
     {
      "id": "state-md",
+     "kind": "state pack",
      "name": "Maryland",
      "url": "https://charts.noaa.gov/ENCs/MD_ENCs.zip",
      "bytes": 30000000,
@@ -985,6 +1010,7 @@
     },
     {
      "id": "state-me",
+     "kind": "state pack",
      "name": "Maine",
      "url": "https://charts.noaa.gov/ENCs/ME_ENCs.zip",
      "bytes": 38000000,
@@ -993,6 +1019,7 @@
     },
     {
      "id": "state-mh",
+     "kind": "state pack",
      "name": "Marshall Islands",
      "url": "https://charts.noaa.gov/ENCs/MH_ENCs.zip",
      "bytes": 4000000,
@@ -1001,6 +1028,7 @@
     },
     {
      "id": "state-mi",
+     "kind": "state pack",
      "name": "Michigan",
      "url": "https://charts.noaa.gov/ENCs/MI_ENCs.zip",
      "bytes": 30000000,
@@ -1009,6 +1037,7 @@
     },
     {
      "id": "state-mn",
+     "kind": "state pack",
      "name": "Minnesota",
      "url": "https://charts.noaa.gov/ENCs/MN_ENCs.zip",
      "bytes": 2000000,
@@ -1017,6 +1046,7 @@
     },
     {
      "id": "state-ms",
+     "kind": "state pack",
      "name": "Mississippi",
      "url": "https://charts.noaa.gov/ENCs/MS_ENCs.zip",
      "bytes": 7000000,
@@ -1025,6 +1055,7 @@
     },
     {
      "id": "state-nc",
+     "kind": "state pack",
      "name": "North Carolina",
      "url": "https://charts.noaa.gov/ENCs/NC_ENCs.zip",
      "bytes": 22000000,
@@ -1033,6 +1064,7 @@
     },
     {
      "id": "state-nh",
+     "kind": "state pack",
      "name": "New Hampshire",
      "url": "https://charts.noaa.gov/ENCs/NH_ENCs.zip",
      "bytes": 3000000,
@@ -1041,6 +1073,7 @@
     },
     {
      "id": "state-nj",
+     "kind": "state pack",
      "name": "New Jersey",
      "url": "https://charts.noaa.gov/ENCs/NJ_ENCs.zip",
      "bytes": 15000000,
@@ -1049,6 +1082,7 @@
     },
     {
      "id": "state-nv",
+     "kind": "state pack",
      "name": "Nevada",
      "url": "https://charts.noaa.gov/ENCs/NV_ENCs.zip",
      "bytes": 2000000,
@@ -1057,6 +1091,7 @@
     },
     {
      "id": "state-ny",
+     "kind": "state pack",
      "name": "New York",
      "url": "https://charts.noaa.gov/ENCs/NY_ENCs.zip",
      "bytes": 31000000,
@@ -1065,6 +1100,7 @@
     },
     {
      "id": "state-oh",
+     "kind": "state pack",
      "name": "Ohio",
      "url": "https://charts.noaa.gov/ENCs/OH_ENCs.zip",
      "bytes": 6000000,
@@ -1073,6 +1109,7 @@
     },
     {
      "id": "state-or",
+     "kind": "state pack",
      "name": "Oregon",
      "url": "https://charts.noaa.gov/ENCs/OR_ENCs.zip",
      "bytes": 21000000,
@@ -1081,6 +1118,7 @@
     },
     {
      "id": "state-pa",
+     "kind": "state pack",
      "name": "Pennsylvania",
      "url": "https://charts.noaa.gov/ENCs/PA_ENCs.zip",
      "bytes": 2000000,
@@ -1089,6 +1127,7 @@
     },
     {
      "id": "state-po",
+     "kind": "state pack",
      "name": "Pacific Ocean",
      "url": "https://charts.noaa.gov/ENCs/PO_ENCs.zip",
      "bytes": 16000000,
@@ -1097,6 +1136,7 @@
     },
     {
      "id": "state-pr",
+     "kind": "state pack",
      "name": "Puerto Rico",
      "url": "https://charts.noaa.gov/ENCs/PR_ENCs.zip",
      "bytes": 11000000,
@@ -1105,6 +1145,7 @@
     },
     {
      "id": "state-ri",
+     "kind": "state pack",
      "name": "Rhode Island",
      "url": "https://charts.noaa.gov/ENCs/RI_ENCs.zip",
      "bytes": 5000000,
@@ -1113,6 +1154,7 @@
     },
     {
      "id": "state-sc",
+     "kind": "state pack",
      "name": "South Carolina",
      "url": "https://charts.noaa.gov/ENCs/SC_ENCs.zip",
      "bytes": 15000000,
@@ -1121,6 +1163,7 @@
     },
     {
      "id": "state-tx",
+     "kind": "state pack",
      "name": "Texas",
      "url": "https://charts.noaa.gov/ENCs/TX_ENCs.zip",
      "bytes": 28000000,
@@ -1129,6 +1172,7 @@
     },
     {
      "id": "state-va",
+     "kind": "state pack",
      "name": "Virginia",
      "url": "https://charts.noaa.gov/ENCs/VA_ENCs.zip",
      "bytes": 36000000,
@@ -1137,6 +1181,7 @@
     },
     {
      "id": "state-wa",
+     "kind": "state pack",
      "name": "Washington",
      "url": "https://charts.noaa.gov/ENCs/WA_ENCs.zip",
      "bytes": 40000000,
@@ -1145,6 +1190,7 @@
     },
     {
      "id": "state-wi",
+     "kind": "state pack",
      "name": "Wisconsin",
      "url": "https://charts.noaa.gov/ENCs/WI_ENCs.zip",
      "bytes": 7000000,

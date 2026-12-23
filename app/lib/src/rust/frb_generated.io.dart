@@ -94,6 +94,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   DataStoreErrorDto dco_decode_box_autoadd_data_store_error_dto(dynamic raw);
 
   @protected
+  DoneCountsDto dco_decode_box_autoadd_done_counts_dto(dynamic raw);
+
+  @protected
   DownloadJobDto dco_decode_box_autoadd_download_job_dto(dynamic raw);
 
   @protected
@@ -200,6 +203,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   DisplayCategoryDto dco_decode_display_category_dto(dynamic raw);
+
+  @protected
+  DoneCountsDto dco_decode_done_counts_dto(dynamic raw);
 
   @protected
   DownloadJobDto dco_decode_download_job_dto(dynamic raw);
@@ -445,6 +451,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   DataStoreErrorDto? dco_decode_opt_box_autoadd_data_store_error_dto(
     dynamic raw,
   );
+
+  @protected
+  DoneCountsDto? dco_decode_opt_box_autoadd_done_counts_dto(dynamic raw);
 
   @protected
   DownloadJobDto? dco_decode_opt_box_autoadd_download_job_dto(dynamic raw);
@@ -703,6 +712,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  DoneCountsDto sse_decode_box_autoadd_done_counts_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   DownloadJobDto sse_decode_box_autoadd_download_job_dto(
     SseDeserializer deserializer,
   );
@@ -843,6 +857,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   DisplayCategoryDto sse_decode_display_category_dto(
     SseDeserializer deserializer,
   );
+
+  @protected
+  DoneCountsDto sse_decode_done_counts_dto(SseDeserializer deserializer);
 
   @protected
   DownloadJobDto sse_decode_download_job_dto(SseDeserializer deserializer);
@@ -1152,6 +1169,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   DataStoreErrorDto? sse_decode_opt_box_autoadd_data_store_error_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  DoneCountsDto? sse_decode_opt_box_autoadd_done_counts_dto(
     SseDeserializer deserializer,
   );
 
@@ -1473,6 +1495,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_done_counts_dto(
+    DoneCountsDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_download_job_dto(
     DownloadJobDto self,
     SseSerializer serializer,
@@ -1657,6 +1685,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     DisplayCategoryDto self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_done_counts_dto(DoneCountsDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_download_job_dto(
@@ -2066,6 +2097,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_data_store_error_dto(
     DataStoreErrorDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_done_counts_dto(
+    DoneCountsDto? self,
     SseSerializer serializer,
   );
 

@@ -57,6 +57,25 @@ fn bundled_parses() {
 }
 
 #[test]
+fn bundled_has_date_and_pack_kinds() {
+    let l = bundled();
+    assert_eq!(l.as_of.as_deref(), Some("2026-12-23"));
+    let noaa = l.sources.iter().find(|s| s.id == "noaa-enc").unwrap();
+    for p in &noaa.packs {
+        let want = if p.id.starts_with("state-") {
+            "state pack"
+        } else {
+            "district pack"
+        };
+        assert_eq!(p.kind.as_deref(), Some(want), "{}", p.id);
+    }
+    // A list without the new fields still parses.
+    let old = parse(&list(1, "https://example.org/p.kap")).unwrap();
+    assert_eq!(old.as_of, None);
+    assert_eq!(old.sources[0].packs[0].kind, None);
+}
+
+#[test]
 fn http_url_refused() {
     let e = parse(&list(1, "http://example.org/a.kap")).unwrap_err();
     assert!(e.to_string().contains("url"), "{e}");

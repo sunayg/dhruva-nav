@@ -162,7 +162,29 @@ pub struct DownloadJob {
     pub phase: JobPhase,
     pub done_bytes: u64,
     pub total_bytes: u64,
+    /// What the pack added, once it is `Done` in this run. `None` before,
+    /// and for a job finished by recovery at start.
+    pub counts: Option<DoneCounts>,
 }
+
+/// What a finished pack put in the Charts folder, from the unpack and the
+/// rescan after the commit.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DoneCounts {
+    /// Charts the catalog found in the pack's folder.
+    pub added: u64,
+    /// Files in the archive that are not chart files (not kept).
+    pub skipped: u64,
+    /// Files in the pack's folder the scan could not read.
+    pub unreadable: u64,
+    /// The first of those, as "<file below the folder>: <why>".
+    pub unreadable_files: Vec<String>,
+    /// Bytes of the pack on this device.
+    pub bytes: u64,
+}
+
+/// At most this many unreadable files are named in `DoneCounts`.
+const MAX_UNREADABLE_NAMED: usize = 10;
 
 /// A pack folder in the Charts folder that a download made.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -244,6 +266,10 @@ struct Job {
     saved_bytes: u64,
     /// The commit is moving the pack into place: too late to cancel.
     installing: bool,
+    /// From the unpack of this run: files not kept, bytes written.
+    unpacked: Option<(u64, u64)>,
+    /// Set when the job is done in this run.
+    counts: Option<DoneCounts>,
 }
 
 impl Job {
@@ -257,6 +283,7 @@ impl Job {
                 phase: f.phase.clone(),
                 done_bytes: f.record.done_bytes,
                 total_bytes: f.record.length,
+                counts: self.counts.clone(),
             },
             None => DownloadJob {
                 id: self.id.clone(),
@@ -269,6 +296,7 @@ impl Job {
                 phase: self.phase.clone(),
                 done_bytes: 0,
                 total_bytes: 0,
+                counts: None,
             },
         }
     }
@@ -750,6 +778,8 @@ fn recover(lib: &Path, keep: &mut Vec<PathBuf>, later: &mut Vec<Vec<PathBuf>>) -
             last_progress: None,
             saved_bytes,
             installing: false,
+            unpacked: None,
+            counts: None,
         });
     }
     jobs
@@ -1158,6 +1188,8 @@ impl Engine {
                 last_progress: None,
                 saved_bytes: 0,
                 installing: false,
+                unpacked: None,
+                counts: None,
             });
             st.queue.push_back(id.clone());
             d.emit_now(&self.inner, &mut st, &id);
@@ -1750,7 +1782,13 @@ fn step_unpack(d: &Downloads, inner: &Inner, id: &str, run: &Run) -> std::result
     if f.source.archive == ArchiveKind::None {
         // A single file (MBTiles): check it; the commit moves it.
         return match check_mbtiles(&part, &run.stop) {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                let len = fs::metadata(&part).map_or(0, |m| m.len());
+                if let Some(j) = lock(&d.state).job(id) {
+                    j.unpacked = Some((0, len));
+                }
+                Ok(())
+            }
             Err(ArchiveError::Stopped) => Err(Stop::Stopped),
             Err(e) => {
                 drop_archive(d, id, run);
@@ -1800,7 +1838,12 @@ fn step_unpack(d: &Downloads, inner: &Inner, id: &str, run: &Run) -> std::result
             )
         });
     match res {
-        Ok(_) => Ok(()),
+        Ok(u) => {
+            if let Some(j) = lock(&d.state).job(id) {
+                j.unpacked = Some((u.skipped, u.bytes));
+            }
+            Ok(())
+        }
         Err(e) => {
             remove_dir(&run.staging);
             match e {
@@ -1957,6 +2000,8 @@ fn step_commit(d: &Downloads, inner: &Inner, id: &str, run: &Run) -> std::result
     };
     // The catalog moves to the new files before the old ones are deleted.
     inner.rescan_library();
+    // `charts` is taken and let go before `state`: never both at once.
+    let (added, errors) = inner.charts_below(&dest);
     // The pack is in place: the old edition, then the job folder and the
     // archive go. If the old edition cannot be deleted, the job folder
     // stays, and the next start tries again.
@@ -1970,6 +2015,21 @@ fn step_commit(d: &Downloads, inner: &Inner, id: &str, run: &Run) -> std::result
             if let Some(f) = j.file.as_mut() {
                 f.phase = JobPhase::Done;
             }
+            let (skipped, bytes) = j.unpacked.unwrap_or_default();
+            j.counts = Some(DoneCounts {
+                added,
+                skipped,
+                unreadable: errors.len() as u64,
+                unreadable_files: errors
+                    .iter()
+                    .take(MAX_UNREADABLE_NAMED)
+                    .map(|(p, why)| {
+                        let rel = p.strip_prefix(&dest).unwrap_or(p);
+                        format!("{}: {why}", rel.display())
+                    })
+                    .collect(),
+                bytes,
+            });
         }
         st.running = None;
         d.emit_now(inner, &mut st, id);
