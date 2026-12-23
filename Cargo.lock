@@ -930,6 +930,7 @@ dependencies = [
  "psl",
  "rcgen",
  "rusqlite",
+ "rustix",
  "rustls",
  "semver",
  "serde",

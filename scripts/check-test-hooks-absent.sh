@@ -3,7 +3,7 @@
 #
 # Checks that a release build has none of the engine's test hooks (the
 # `test-hooks` feature: PluginHooks::project_keys, PluginHooks::net, NetTest,
-# ProjectKeys::with_key) and no in-process plugin host.
+# ProjectKeys::with_key, Folder::fail_next_write_full) and no in-process plugin host.
 #  1. No normal dependency path of the app's Rust crate (dhruva_bridge) turns
 #     `test-hooks` or `in-process-host` on for dhruva-engine (`cargo tree`,
 #     dev-dependencies left out).

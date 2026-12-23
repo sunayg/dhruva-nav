@@ -24,6 +24,7 @@ dhruva-gpx = { path = "../dhruva-gpx" }
 dhruva-plugin-protocol = { path = "../dhruva-plugin-protocol" }
 dhruva-plugin-host = { path = "../dhruva-plugin-host", optional = true }
 libc = "0.2"
+rustix = { version = "1", features = ["fs", "std"] }
 postcard.workspace = true
 tiny-skia.workspace = true
 serde_json.workspace = true

@@ -50,6 +50,7 @@ pub mod package;
 pub mod panels;
 pub mod perms;
 pub mod services;
+pub mod storage;
 mod store;
 mod supervisor;
 pub mod validate;

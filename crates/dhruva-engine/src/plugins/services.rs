@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -646,6 +646,10 @@ pub struct QuotaCell {
     /// What the broker's downloads of this plugin hold back (the host never
     /// sees what the engine writes itself, so the broker counts it).
     hold: std::sync::Mutex<Hold>,
+    /// What the plugin's files hold, as the storage service counts it (bytes
+    /// plus 4 KiB per file). Kept by `storage::Folder`; downloads add their
+    /// own bytes through `hold`, so one cell tells the whole count.
+    stored: AtomicU64,
 }
 
 /// A download of the plugin is running; see [`QuotaCell::download_started`].
@@ -724,6 +728,15 @@ impl QuotaCell {
         }
         h.reserved += n;
         true
+    }
+
+    /// Bytes the storage service counts for the plugin's files now.
+    pub fn stored(&self) -> u64 {
+        self.stored.load(Ordering::Acquire)
+    }
+
+    pub fn set_stored(&self, n: u64) {
+        self.stored.store(n, Ordering::Release);
     }
 
     pub fn release(&self, n: u64) {

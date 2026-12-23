@@ -381,6 +381,7 @@ dependencies = [
  "postcard",
  "psl",
  "rusqlite",
+ "rustix",
  "rustls",
  "semver",
  "serde",

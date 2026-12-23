@@ -59,3 +59,16 @@
 //! use dhruva_engine::plugins::package::ProjectKeys;
 //! let _ = ProjectKeys::none().with_key([0; 32], false);
 //! ```
+//!
+//! The storage service is there (positive control, with the method that is
+//! always there); its full-disk hook is not:
+//!
+//! ```
+//! use dhruva_engine::plugins::storage::Folder;
+//! fn _there(f: &Folder) { let _ = f.size("a"); }
+//! ```
+//!
+//! ```compile_fail
+//! use dhruva_engine::plugins::storage::Folder;
+//! fn _gone(f: &Folder) { f.fail_next_write_full(); }
+//! ```

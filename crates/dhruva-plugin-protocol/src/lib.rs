@@ -47,6 +47,10 @@ pub const MAX_LABEL_CHARS: usize = 200;
 /// 50; 120 keeps two short lines on the review sheet, and a long trip's
 /// sheet readable, where the draft's own note may be 300.
 pub const MAX_POINT_NOTE_CHARS: usize = 120;
+/// Most bytes of file data in one part: a storage read or write, or a read
+/// of a picked file (spec §10.3). A full part decodes under both sides'
+/// message budgets.
+pub const MAX_FILE_PART_BYTES: usize = 1 << 20;
 /// Most file handles one frame may carry.
 pub const MAX_FDS_PER_FRAME: usize = 4;
 /// Most nodes a decoded panel tree may have (spec §6.6).

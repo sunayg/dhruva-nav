@@ -1,0 +1,356 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The engine serves a plugin's data folder by name (spec §10.3): names,
+//! links, quota and a full disk.
+
+use std::os::unix::fs::symlink;
+use std::path::Path;
+use std::sync::Arc;
+
+use dhruva_engine::plugins::services::{QuotaCell, scan_folder};
+use dhruva_engine::plugins::storage::{Folder, MAX_FILE_PART_BYTES, check_name};
+use dhruva_plugin_protocol::HostError;
+
+const ENTRY: u64 = 4096;
+
+fn open(dir: &Path, limit: u64) -> (Folder, Arc<QuotaCell>) {
+    let cell = Arc::new(QuotaCell::default());
+    let f = Folder::open(dir, cell.clone(), limit).unwrap();
+    (f, cell)
+}
+
+fn files_on_disk(dir: &Path) -> u64 {
+    let mut n = 0;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let e = e.unwrap();
+            let md = std::fs::symlink_metadata(e.path()).unwrap();
+            if md.is_dir() {
+                stack.push(e.path());
+            } else if md.is_file() {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+/// What the quota should say: the scan's bytes and 4 KiB per file.
+fn on_disk(dir: &Path) -> u64 {
+    scan_folder(dir, 100_000, 16).bytes + ENTRY * files_on_disk(dir)
+}
+
+#[test]
+fn part_constant_is_one_mib() {
+    assert_eq!(MAX_FILE_PART_BYTES, 1_048_576);
+}
+
+#[test]
+fn round_trip_in_parts() {
+    let d = tempfile::tempdir().unwrap();
+    let (f, _) = open(d.path(), 10 << 20);
+    let data: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+    for (i, c) in data.chunks(100_000).enumerate() {
+        f.write("a/b/c.bin", (i * 100_000) as u64, c).unwrap();
+    }
+    assert_eq!(f.size("a/b/c.bin"), Some(300_000));
+    let mut got = Vec::new();
+    let mut off = 0u64;
+    loop {
+        let p = f.read("a/b/c.bin", off, 70_000).unwrap();
+        if p.is_empty() {
+            break;
+        }
+        off += p.len() as u64;
+        got.extend_from_slice(&p);
+    }
+    assert_eq!(got, data);
+    // Overwrite in the middle.
+    f.write("a/b/c.bin", 10, b"HELLO").unwrap();
+    assert_eq!(f.read("a/b/c.bin", 8, 9).unwrap(), {
+        let mut v = data[8..17].to_vec();
+        v[2..7].copy_from_slice(b"HELLO");
+        v
+    });
+    assert_eq!(f.size("nope"), None);
+}
+
+#[test]
+fn read_short_and_past_end() {
+    let d = tempfile::tempdir().unwrap();
+    let (f, _) = open(d.path(), 1 << 20);
+    f.write("x", 0, b"12345").unwrap();
+    assert_eq!(f.read("x", 3, 100).unwrap(), b"45");
+    assert_eq!(f.read("x", 5, 10).unwrap(), b"");
+    assert_eq!(f.read("x", 500, 10).unwrap(), b"");
+    assert!(matches!(
+        f.read("x", 0, MAX_FILE_PART_BYTES as u32 + 1),
+        Err(HostError::TooLarge)
+    ));
+    assert!(f.read("missing", 0, 10).is_err());
+}
+
+#[test]
+fn write_past_end_refused() {
+    let d = tempfile::tempdir().unwrap();
+    let (f, cell) = open(d.path(), 1 << 20);
+    assert!(f.write("x", 1, b"a").is_err());
+    assert_eq!(f.size("x"), None);
+    f.write("x", 0, b"abc").unwrap();
+    assert!(f.write("x", 4, b"z").is_err());
+    f.write("x", 3, b"d").unwrap();
+    assert_eq!(f.read("x", 0, 10).unwrap(), b"abcd");
+    assert_eq!(cell.stored(), on_disk(d.path()));
+    // A part over the cap is refused.
+    let big = vec![0u8; MAX_FILE_PART_BYTES + 1];
+    assert!(matches!(f.write("y", 0, &big), Err(HostError::TooLarge)));
+}
+
+#[test]
+fn bad_names_refused() {
+    let long = "a".repeat(256);
+    let ok255 = "a".repeat(255);
+    let nine = "a/b/c/d/e/f/g/h/i";
+    let eight = "a/b/c/d/e/f/g/h";
+    for bad in [
+        "",
+        "..",
+        ".",
+        "a/../b",
+        "/a",
+        "a//b",
+        "a/",
+        "a\\b",
+        "a\0b",
+        ".hidden",
+        "a/.hidden",
+        "x.part",
+        "a/x.part",
+        "sp ace",
+        "é",
+        long.as_str(),
+        nine,
+    ] {
+        assert!(check_name(bad).is_err(), "{bad:?} should be refused");
+    }
+    for good in [
+        "a",
+        "a.b-c_d",
+        "a/b/c.txt",
+        ok255.as_str(),
+        eight,
+        "x.partial",
+    ] {
+        // The 255-byte name is one part: fine.
+        assert!(check_name(good).is_ok(), "{good:?} should pass");
+    }
+    let d = tempfile::tempdir().unwrap();
+    let (f, _) = open(d.path(), 1 << 20);
+    for bad in ["..", "/a", "a//b", "a\\b", "a\0b", ".hidden", "x.part"] {
+        assert!(matches!(
+            f.write(bad, 0, b"x"),
+            Err(HostError::InvalidInput(_))
+        ));
+        assert!(matches!(f.read(bad, 0, 1), Err(HostError::InvalidInput(_))));
+        assert_eq!(f.size(bad), None);
+        assert!(matches!(f.remove(bad), Err(HostError::InvalidInput(_))));
+        assert!(matches!(
+            f.set_size(bad, 0),
+            Err(HostError::InvalidInput(_))
+        ));
+    }
+    assert!(f.rename("a", "..").is_err());
+    assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn links_in_the_folder_are_refused() {
+    let out = tempfile::tempdir().unwrap();
+    std::fs::write(out.path().join("secret"), b"top secret").unwrap();
+    std::fs::create_dir(out.path().join("dir")).unwrap();
+    std::fs::write(out.path().join("dir/inner"), b"inner").unwrap();
+    let d = tempfile::tempdir().unwrap();
+    symlink(out.path().join("secret"), d.path().join("flink")).unwrap();
+    symlink(out.path().join("dir"), d.path().join("dlink")).unwrap();
+    symlink(out.path().join("nothing"), d.path().join("dangling")).unwrap();
+    let (f, _) = open(d.path(), 1 << 20);
+    assert!(f.read("flink", 0, 100).is_err());
+    assert!(f.write("flink", 0, b"x").is_err());
+    assert!(f.write("dangling", 0, b"x").is_err());
+    assert!(f.read("dlink/inner", 0, 100).is_err());
+    assert!(f.write("dlink/new", 0, b"x").is_err());
+    assert!(f.set_size("flink", 0).is_err());
+    assert!(f.remove("dlink/inner").is_err());
+    assert_eq!(f.size("flink"), None);
+    assert_eq!(f.size("dlink/inner"), None);
+    // Nothing outside moved.
+    assert_eq!(
+        std::fs::read(out.path().join("secret")).unwrap(),
+        b"top secret"
+    );
+    assert!(!out.path().join("dir/new").exists());
+    assert!(!out.path().join("nothing").exists());
+    assert!(out.path().join("dir/inner").exists());
+    // A rename onto a link, or from one, is refused too.
+    f.write("real", 0, b"r").unwrap();
+    assert!(f.rename("real", "flink").is_err());
+    assert!(f.rename("flink", "other").is_err());
+    assert_eq!(
+        std::fs::read(out.path().join("secret")).unwrap(),
+        b"top secret"
+    );
+    // The listing does not follow them.
+    let l = f.list();
+    assert_eq!(l, vec![("real".to_string(), 1)]);
+}
+
+#[test]
+fn a_fifo_is_refused_without_blocking() {
+    let d = tempfile::tempdir().unwrap();
+    rustix::fs::mknodat(
+        rustix::fs::CWD,
+        d.path().join("pipe"),
+        rustix::fs::FileType::Fifo,
+        rustix::fs::Mode::from_raw_mode(0o600),
+        0,
+    )
+    .unwrap();
+    let (f, _) = open(d.path(), 1 << 20);
+    assert!(f.read("pipe", 0, 10).is_err());
+    assert!(f.write("pipe", 0, b"x").is_err());
+    assert!(f.set_size("pipe", 0).is_err());
+    assert_eq!(f.size("pipe"), None);
+    assert!(f.list().is_empty());
+}
+
+#[test]
+fn quota_refuses_before_writing() {
+    let d = tempfile::tempdir().unwrap();
+    // Room for one file of 1000 bytes (and its 4 KiB), not for two.
+    let (f, cell) = open(d.path(), ENTRY + 1000);
+    f.write("a", 0, &[1u8; 1000]).unwrap();
+    assert_eq!(cell.stored(), ENTRY + 1000);
+    assert!(matches!(f.write("a", 1000, b"x"), Err(HostError::TooLarge)));
+    assert_eq!(f.size("a"), Some(1000));
+    assert!(matches!(f.write("b", 0, b"x"), Err(HostError::TooLarge)));
+    assert_eq!(f.size("b"), None);
+    assert!(!d.path().join("b").exists());
+    // set_size beyond the quota refused, file unchanged.
+    assert!(matches!(f.set_size("a", 1001), Err(HostError::TooLarge)));
+    assert_eq!(f.size("a"), Some(1000));
+    // Overwriting in place needs no more room.
+    f.write("a", 0, &[2u8; 1000]).unwrap();
+    // Shrinking gives room back.
+    f.set_size("a", 10).unwrap();
+    f.write("a", 10, &[3u8; 990]).unwrap();
+    assert_eq!(cell.stored(), on_disk(d.path()));
+    // A refused write that would have made a folder leaves none behind.
+    assert!(f.write("deep/er/file", 0, b"x").is_err());
+    assert!(!d.path().join("deep").exists());
+}
+
+#[test]
+fn quota_equals_scan_after_a_run() {
+    let d = tempfile::tempdir().unwrap();
+    let (f, cell) = open(d.path(), 10 << 20);
+    f.write("a", 0, &[1u8; 5000]).unwrap();
+    f.write("dir/b", 0, &[2u8; 123]).unwrap();
+    f.write("dir/sub/c", 0, &[3u8; 70_000]).unwrap();
+    assert_eq!(cell.stored(), on_disk(d.path()));
+    f.set_size("a", 100).unwrap();
+    assert_eq!(cell.stored(), on_disk(d.path()));
+    f.set_size("dir/b", 4000).unwrap();
+    assert_eq!(f.size("dir/b"), Some(4000));
+    assert_eq!(
+        f.read("dir/b", 120, 10).unwrap(),
+        [2, 2, 2, 0, 0, 0, 0, 0, 0, 0]
+    );
+    assert_eq!(cell.stored(), on_disk(d.path()));
+    f.rename("a", "dir/sub/a2").unwrap();
+    assert_eq!(f.size("a"), None);
+    assert_eq!(cell.stored(), on_disk(d.path()));
+    // Rename onto an existing file replaces it.
+    f.rename("dir/b", "dir/sub/c").unwrap();
+    assert_eq!(f.size("dir/sub/c"), Some(4000));
+    assert_eq!(cell.stored(), on_disk(d.path()));
+    f.remove("dir/sub/a2").unwrap();
+    assert_eq!(cell.stored(), on_disk(d.path()));
+    f.remove("dir/sub/c").unwrap();
+    // Empty folders above the file went too.
+    assert!(!d.path().join("dir").exists());
+    assert_eq!(cell.stored(), 0);
+    assert_eq!(cell.stored(), on_disk(d.path()));
+    // Removing what is not there is an error and changes nothing.
+    assert!(f.remove("a").is_err());
+    // A new Folder on the same folder starts from what is on disk.
+    f.write("k", 0, b"kk").unwrap();
+    let (_g, cell2) = open(d.path(), 10 << 20);
+    assert_eq!(cell2.stored(), ENTRY + 2);
+}
+
+#[test]
+fn remove_keeps_folders_that_still_hold_something() {
+    let d = tempfile::tempdir().unwrap();
+    let (f, _) = open(d.path(), 1 << 20);
+    f.write("d/x", 0, b"1").unwrap();
+    f.write("d/e/y", 0, b"2").unwrap();
+    f.remove("d/e/y").unwrap();
+    assert!(!d.path().join("d/e").exists());
+    assert!(d.path().join("d/x").exists());
+}
+
+#[test]
+fn list_is_sorted_and_flat() {
+    let d = tempfile::tempdir().unwrap();
+    let (f, _) = open(d.path(), 1 << 20);
+    f.write("b", 0, b"12").unwrap();
+    f.write("a/z", 0, b"1").unwrap();
+    f.write("a/y", 0, b"123").unwrap();
+    f.write("c", 0, b"").unwrap();
+    assert_eq!(
+        f.list(),
+        vec![
+            ("a/y".to_string(), 3),
+            ("a/z".to_string(), 1),
+            ("b".to_string(), 2),
+            ("c".to_string(), 0)
+        ]
+    );
+}
+
+#[test]
+fn quota_zero_refuses_everything() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("old"), b"data").unwrap();
+    let (f, _) = open(d.path(), 0);
+    assert!(f.read("old", 0, 4).is_err());
+    assert!(f.write("new", 0, b"x").is_err());
+    assert!(f.set_size("old", 0).is_err());
+    assert!(f.remove("old").is_err());
+    assert!(f.rename("old", "o2").is_err());
+    assert_eq!(f.size("old"), None);
+    assert!(f.list().is_empty());
+    assert!(!d.path().join("new").exists());
+    assert!(d.path().join("old").exists());
+}
+
+#[test]
+fn disk_full_says_no_room_and_keeps_the_count() {
+    let d = tempfile::tempdir().unwrap();
+    let (f, cell) = open(d.path(), 10 << 20);
+    f.write("a", 0, b"hello").unwrap();
+    f.fail_next_write_full();
+    let e = f.write("b/new", 0, &[1u8; 9000]).unwrap_err();
+    assert!(
+        matches!(&e, HostError::Unavailable(m) if m.contains("no room")),
+        "{e:?}"
+    );
+    assert_eq!(cell.stored(), on_disk(d.path()));
+    // Only the next write failed.
+    f.write("a", 5, b" world").unwrap();
+    assert_eq!(f.read("a", 0, 20).unwrap(), b"hello world");
+    assert_eq!(cell.stored(), on_disk(d.path()));
+    // A failed write leaves no empty folder behind.
+    assert!(!d.path().join("b").exists());
+}
