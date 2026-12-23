@@ -16,24 +16,10 @@
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <!-- Raise the alarm stream to full volume while the alarm sounds. -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
-    <!-- Settings (Task 14): chart sets are large and the engine reads them
-         by file path, so charts stay where the user keeps them. This needs
-         "All files access"; the app explains why before asking. -->
-    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
-    <!-- MANAGE_EXTERNAL_STORAGE exists from Android 11 (API 30). On Android
-         8 to 10 the plain storage permission gives the same path access. -->
-    <uses-permission
-        android:name="android.permission.READ_EXTERNAL_STORAGE"
-        android:maxSdkVersion="29" />
-    <!-- requestLegacyExternalStorage: on Android 10 (API 29) scoped storage
-         would hide chart files from plain file paths even with
-         READ_EXTERNAL_STORAGE; this opts out. Android 11 and later ignore it
-         and use MANAGE_EXTERNAL_STORAGE above. -->
     <application
         android:label="Dhruva"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
-        android:requestLegacyExternalStorage="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules">
         <activity
