@@ -62,9 +62,8 @@ impl Reservation {
 
     /// Bytes still free for this download.
     pub fn left(&self) -> u64 {
-        self.limit
-            .saturating_sub(self.cell.stored())
-            .saturating_sub(self.cell.reserved())
+        let (stored, held) = self.cell.used();
+        self.limit.saturating_sub(stored).saturating_sub(held)
     }
 
     fn grow(&mut self, n: u64) -> bool {

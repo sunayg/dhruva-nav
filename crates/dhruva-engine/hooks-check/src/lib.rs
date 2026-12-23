@@ -84,3 +84,15 @@
 //! use dhruva_engine::plugins::storage::Folder;
 //! fn _gone(f: &Folder) { f.fail_next_write_full_after(10); }
 //! ```
+//!
+//! The quota cell is there (positive control); its mid-scan hook is not:
+//!
+//! ```
+//! use dhruva_engine::plugins::services::QuotaCell;
+//! let _ = QuotaCell::default().stored();
+//! ```
+//!
+//! ```compile_fail
+//! use dhruva_engine::plugins::services::QuotaCell;
+//! QuotaCell::default().set_mid_scan_hook(std::sync::Arc::new(|| {}));
+//! ```

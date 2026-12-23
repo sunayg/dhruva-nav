@@ -652,6 +652,21 @@ pub struct QuotaCell {
     over: AtomicBool,
     busy: AtomicBool,
     hold: std::sync::Mutex<Hold>,
+    /// Test hook: runs once, after a measuring of the folder and before its
+    /// result is used.
+    #[cfg(feature = "test-hooks")]
+    mid_scan: MidScan,
+}
+
+#[cfg(feature = "test-hooks")]
+#[derive(Default)]
+struct MidScan(std::sync::Mutex<Option<Arc<dyn Fn() + Send + Sync>>>);
+
+#[cfg(feature = "test-hooks")]
+impl std::fmt::Debug for MidScan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MidScan")
+    }
 }
 
 #[derive(Debug, Default)]
@@ -662,6 +677,9 @@ struct Hold {
     reserved: u64,
     /// A `storage::Folder` keeps `stored` right (it is not measured again).
     folder_open: bool,
+    /// Bumped by every change of `stored` or `reserved`: a measuring that
+    /// ran while it moved is old.
+    version: u64,
 }
 
 /// What one plain file costs in the count.
@@ -702,12 +720,75 @@ impl QuotaCell {
         self.hold().stored.unwrap_or(0)
     }
 
-    /// A `Folder` opened and counted the folder: `n` is what it holds, and
-    /// from now on the folder keeps the count.
-    pub fn set_stored(&self, n: u64) {
-        let mut h = self.hold();
-        h.stored = Some(n);
-        h.folder_open = true;
+    /// Test hook: `f` runs once, after the next measuring of the folder and
+    /// before its result is used (to land a download in that gap).
+    #[cfg(feature = "test-hooks")]
+    pub fn set_mid_scan_hook(&self, f: Arc<dyn Fn() + Send + Sync>) {
+        *self.mid_scan.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
+    }
+
+    fn fire_mid_scan(&self) {
+        #[cfg(feature = "test-hooks")]
+        {
+            let f = self
+                .mid_scan
+                .0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+            if let Some(f) = f {
+                f();
+            }
+        }
+    }
+
+    /// Measures the folder with `measure` (bytes counted; `None`: it could
+    /// not be measured) and keeps the result as the count, unless a change
+    /// went in meanwhile: then it measures again (three tries), and the
+    /// larger of the last measure and the count is kept. `attach`: a
+    /// `Folder` is open, which keeps the count right from now on.
+    /// `Ok` also when the count is right already and nothing was measured.
+    fn count_with(&self, attach: bool, mut measure: impl FnMut() -> Option<u64>) -> Result<(), ()> {
+        for try_no in 0..3 {
+            let seen = {
+                let h = self.hold();
+                if !attach && (h.folder_open || (h.reserved > 0 && h.stored.is_some())) {
+                    return Ok(());
+                }
+                h.version
+            };
+            let n = measure();
+            self.fire_mid_scan();
+            let mut h = self.hold();
+            if !attach && (h.folder_open || h.reserved > 0) {
+                // Theirs is the count.
+                return Ok(());
+            }
+            let last = try_no == 2;
+            if h.version == seen || last {
+                let Some(n) = n else { return Err(()) };
+                // After the last try, a change may have gone in unseen by
+                // the measure: never count less than we hold.
+                let n = if h.version == seen {
+                    n
+                } else {
+                    n.max(h.stored.unwrap_or(0))
+                };
+                h.stored = Some(n);
+                h.folder_open |= attach;
+                h.version += 1;
+                return Ok(());
+            }
+        }
+        Err(())
+    }
+
+    /// A `Folder` opened: `measure` counts the folder, and from now on the
+    /// `Folder` keeps the count.
+    pub fn count_folder(&self, measure: impl FnMut() -> Option<u64>) {
+        // Not measurable: full, fail safe.
+        let mut measure = measure;
+        let _ = self.count_with(true, || Some(measure().unwrap_or(u64::MAX / 2)));
     }
 
     /// The `Folder` is gone: the count is measured again when needed.
@@ -722,23 +803,17 @@ impl QuotaCell {
     /// other downloads' own and count in `reserved`). `Err`: the folder is
     /// too big to measure, which counts as full.
     pub fn ensure_counted(&self, dir: &Path, skip: &[String]) -> Result<(), HostError> {
-        {
-            let h = self.hold();
-            if h.folder_open || (h.reserved > 0 && h.stored.is_some()) {
-                return Ok(());
-            }
-        }
-        let scan = scan_folder_skipping(dir, SCAN_MAX_ENTRIES, SCAN_MAX_DEPTH, skip);
-        if !scan.complete {
-            return Err(HostError::TooLarge);
-        }
-        let mut h = self.hold();
-        // Something was reserved, or a folder opened, while this measured:
-        // theirs is the count.
-        if !h.folder_open && h.reserved == 0 {
-            h.stored = Some(scan.bytes);
-        }
-        Ok(())
+        self.count_with(false, || {
+            let scan = scan_folder_skipping(dir, SCAN_MAX_ENTRIES, SCAN_MAX_DEPTH, skip);
+            scan.complete.then_some(scan.bytes)
+        })
+        .map_err(|()| HostError::TooLarge)
+    }
+
+    /// What the files hold and what is held, read together.
+    pub fn used(&self) -> (u64, u64) {
+        let h = self.hold();
+        (h.stored.unwrap_or(0), h.reserved)
     }
 
     /// Hold back `n` more bytes: false (and nothing held) if what the files
@@ -754,6 +829,7 @@ impl QuotaCell {
             return false;
         }
         h.reserved += n;
+        h.version += 1;
         true
     }
 
@@ -761,6 +837,7 @@ impl QuotaCell {
     pub fn release(&self, n: u64) {
         let mut h = self.hold();
         h.reserved = h.reserved.saturating_sub(n);
+        h.version += 1;
     }
 
     /// A change ended, whatever way: `held` bytes are given back and the
@@ -769,6 +846,7 @@ impl QuotaCell {
     pub fn settle(&self, held: u64, before: Option<u64>, after: Option<u64>) {
         let mut h = self.hold();
         h.reserved = h.reserved.saturating_sub(held);
+        h.version += 1;
         if let Some(s) = h.stored {
             h.stored = Some(s.saturating_sub(cost(before)).saturating_add(cost(after)));
         }

@@ -465,7 +465,8 @@ fn a_write_in_flight_holds_its_room_against_a_download() {
                     } else {
                         let _ = download(&dir, &cell, limit, &format!("d{t}-{i}"), 15_000);
                     }
-                    assert!(cell.stored() + cell.reserved() <= limit);
+                    let (st, held) = cell.used();
+                    assert!(st + held <= limit);
                 }
             });
         }
@@ -526,5 +527,41 @@ fn disk_full_part_way_through_a_file_with_data() {
     f.fail_next_write_full_after(50);
     assert!(f.write("n/b", 0, &[4u8; 500]).is_err());
     assert_eq!(f.size("n/b"), Some(50));
+    assert_eq!(cell.stored(), on_disk(d.path()));
+}
+
+/// A download of `size` bytes lands as the hook fires (in the middle of
+/// another measuring of the folder).
+fn land_in_the_gap(dir: &Path, cell: &Arc<QuotaCell>, limit: u64, name: &str, size: usize) {
+    let (dir, c, name) = (dir.to_path_buf(), cell.clone(), name.to_string());
+    cell.set_mid_scan_hook(Arc::new(move || {
+        download(&dir, &c, limit, &name, size).unwrap();
+    }));
+}
+
+#[test]
+fn a_download_landing_during_a_measuring_stays_counted() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("old"), [0u8; 100]).unwrap();
+    let cell = Arc::new(QuotaCell::default());
+    land_in_the_gap(d.path(), &cell, LIMIT, "a.bin", 3000);
+    // B measures (the folder holds only `old`); A lands before B stores.
+    cell.ensure_counted(d.path(), &[]).unwrap();
+    assert_eq!(cell.reserved(), 0);
+    assert_eq!(cell.stored(), on_disk(d.path()));
+    assert_eq!(cell.stored(), 100 + 3000 + 2 * ENTRY);
+}
+
+#[test]
+fn a_download_landing_while_a_folder_opens_stays_counted() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("old"), [0u8; 100]).unwrap();
+    let cell = Arc::new(QuotaCell::default());
+    land_in_the_gap(d.path(), &cell, LIMIT, "a.bin", 3000);
+    let f = Folder::open(d.path(), cell.clone(), LIMIT).unwrap();
+    assert_eq!(cell.stored(), on_disk(d.path()));
+    assert_eq!(cell.stored(), 100 + 3000 + 2 * ENTRY);
+    // And the folder keeps the count from here.
+    f.write("w", 0, b"abc").unwrap();
     assert_eq!(cell.stored(), on_disk(d.path()));
 }

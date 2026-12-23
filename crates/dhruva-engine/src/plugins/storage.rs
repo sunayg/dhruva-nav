@@ -198,24 +198,26 @@ impl Folder {
             Mode::empty(),
         )
         .map_err(errno)?;
-        let mut found = Vec::new();
-        let mut budget = MAX_WALK_ENTRIES;
-        let complete = walk(fd.as_fd(), "", 0, &mut found, &mut budget);
-        let counted = if complete {
+        // Measured again if a download landed meanwhile (see
+        // `QuotaCell::count_with`).
+        cell.count_folder(|| {
+            let mut found = Vec::new();
+            let mut budget = MAX_WALK_ENTRIES;
+            if !walk(fd.as_fd(), "", 0, &mut found, &mut budget) {
+                return None;
+            }
             // A `.part` file in the top folder is a download's: it counts
-            // itself in the cell while it runs (a name in storage never ends
-            // in `.part`).
-            found
-                .iter()
-                .filter(|e| !e.name.ends_with(".part"))
-                .fold(0u64, |a, e| {
-                    a.saturating_add(e.size).saturating_add(ENTRY_BYTES)
-                })
-        } else {
-            // Fail safe: a folder too big to count is full.
-            u64::MAX / 2
-        };
-        cell.set_stored(counted);
+            // itself in the cell while it runs (a name in storage never
+            // ends in `.part`).
+            Some(
+                found
+                    .iter()
+                    .filter(|e| !e.name.ends_with(".part"))
+                    .fold(0u64, |a, e| {
+                        a.saturating_add(e.size).saturating_add(ENTRY_BYTES)
+                    }),
+            )
+        });
         Ok(folder(Some(fd), limit_bytes))
     }
 
