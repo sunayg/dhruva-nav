@@ -175,4 +175,39 @@ class ChartDownloadServiceTest {
         assertFalse("the service is still running", serviceRunning())
         assertEquals(listOf("started", "stopped-when-started", "destroyed"), events.toList())
     }
+
+    /**
+     * A refused start made through [ChartDownloadService.start] is counted
+     * too. Its count must go back to zero, or every later stop would be
+     * held and the next service would never end.
+     */
+    @Test fun refusedCountedStartDoesNotHoldLaterStops() {
+        ChartDownloadService.refuseNextStartForTest = true
+        var refused: IllegalStateException? = null
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            try {
+                ChartDownloadService.start(context, "Chart downloads")
+            } catch (e: IllegalStateException) {
+                refused = e
+            }
+        }
+        refused?.let { fail("Android would not let the test start the service: $it") }
+        await("refused", 10)
+        await("destroyed", 10)
+        // Fresh latches for the second run (the service is down now).
+        for (e in listOf("started", "destroyed")) latches[e] = CountDownLatch(1)
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            try {
+                ChartDownloadService.start(context, "Chart downloads")
+            } catch (e: IllegalStateException) {
+                refused = e
+            }
+        }
+        refused?.let { fail("Android would not let the test start the service: $it") }
+        await("started", 10)
+        ChartDownloadService.stop(context)
+        await("destroyed", 10)
+        assertFalse("the service is still running", serviceRunning())
+        assertEquals(listOf("refused", "destroyed", "started", "destroyed"), events.toList())
+    }
 }
