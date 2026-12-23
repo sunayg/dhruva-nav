@@ -304,6 +304,9 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
     required LatLonDto to,
   });
 
+  /// Open every chart again and save a new chart list.
+  Future<List<ChartErrorDto>> rebuildChartList();
+
   String? recordingTrack();
 
   /// Delete one set from a library folder. Returns the bytes freed.

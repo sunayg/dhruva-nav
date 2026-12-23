@@ -40,7 +40,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 530064713;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1838721555;
 
 // Section: executor
 
@@ -3465,6 +3465,57 @@ fn wire__crate__api__DhruvaEngine_range_bearing_impl(
                 ))?;
                 std::result::Result::Ok(output_ok)
             })())
+        },
+    )
+}
+fn wire__crate__api__DhruvaEngine_rebuild_chart_list_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "DhruvaEngine_rebuild_chart_list",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_that = <RustOpaqueMoi<
+                flutter_rust_bridge::for_generated::RustAutoOpaqueInner<DhruvaEngine>,
+            >>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, ()>((move || {
+                    let mut api_that_guard = None;
+                    let decode_indices_ =
+                        flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
+                            flutter_rust_bridge::for_generated::LockableOrderInfo::new(
+                                &api_that, 0, false,
+                            ),
+                        ]);
+                    for i in decode_indices_ {
+                        match i {
+                            0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
+                            _ => unreachable!(),
+                        }
+                    }
+                    let api_that_guard = api_that_guard.unwrap();
+                    let output_ok = Ok::<_, ()>(crate::api::DhruvaEngine::rebuild_chart_list(
+                        &*api_that_guard,
+                    ))?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
         },
     )
 }
@@ -7996,94 +8047,100 @@ fn pde_ffi_dispatcher_primary_impl(
         59 => wire__crate__api__DhruvaEngine_marks_in_view_impl(port, ptr, rust_vec_len, data_len),
         64 => wire__crate__api__DhruvaEngine_objects_at_impl(port, ptr, rust_vec_len, data_len),
         65 => wire__crate__api__DhruvaEngine_open_impl(port, ptr, rust_vec_len, data_len),
-        70 => wire__crate__api__DhruvaEngine_remove_library_set_impl(
+        69 => wire__crate__api__DhruvaEngine_rebuild_chart_list_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        71 => wire__crate__api__DhruvaEngine_remove_magnetic_model_impl(
+        71 => wire__crate__api__DhruvaEngine_remove_library_set_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        73 => wire__crate__api__DhruvaEngine_rename_chart_folder_impl(
+        72 => wire__crate__api__DhruvaEngine_remove_magnetic_model_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        74 => wire__crate__api__DhruvaEngine_render_overlay_tile_impl(
+        74 => wire__crate__api__DhruvaEngine_rename_chart_folder_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        75 => wire__crate__api__DhruvaEngine_render_tile_impl(port, ptr, rust_vec_len, data_len),
-        76 => wire__crate__api__DhruvaEngine_render_tile_with_vectors_impl(
+        75 => wire__crate__api__DhruvaEngine_render_overlay_tile_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        83 => {
+        76 => wire__crate__api__DhruvaEngine_render_tile_impl(port, ptr, rust_vec_len, data_len),
+        77 => wire__crate__api__DhruvaEngine_render_tile_with_vectors_impl(
+            port,
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
+        84 => {
             wire__crate__api__DhruvaEngine_save_chart_group_impl(port, ptr, rust_vec_len, data_len)
         }
-        84 => wire__crate__api__DhruvaEngine_save_route_impl(port, ptr, rust_vec_len, data_len),
-        85 => {
+        85 => wire__crate__api__DhruvaEngine_save_route_impl(port, ptr, rust_vec_len, data_len),
+        86 => {
             wire__crate__api__DhruvaEngine_save_s52_depths_impl(port, ptr, rust_vec_len, data_len)
         }
-        86 => wire__crate__api__DhruvaEngine_save_waypoint_impl(port, ptr, rust_vec_len, data_len),
-        87 => wire__crate__api__DhruvaEngine_set_active_chart_group_impl(
+        87 => wire__crate__api__DhruvaEngine_save_waypoint_impl(port, ptr, rust_vec_len, data_len),
+        88 => wire__crate__api__DhruvaEngine_set_active_chart_group_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        88 => wire__crate__api__DhruvaEngine_set_auto_chart_groups_on_impl(
+        89 => wire__crate__api__DhruvaEngine_set_auto_chart_groups_on_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        91 => {
+        92 => {
             wire__crate__api__DhruvaEngine_set_chart_detail_impl(port, ptr, rust_vec_len, data_len)
         }
-        92 => wire__crate__api__DhruvaEngine_set_chart_dirs_impl(port, ptr, rust_vec_len, data_len),
-        93 => {
+        93 => wire__crate__api__DhruvaEngine_set_chart_dirs_impl(port, ptr, rust_vec_len, data_len),
+        94 => {
             wire__crate__api__DhruvaEngine_set_chart_hidden_impl(port, ptr, rust_vec_len, data_len)
         }
-        94 => wire__crate__api__DhruvaEngine_set_chart_on_impl(port, ptr, rust_vec_len, data_len),
-        95 => {
+        95 => wire__crate__api__DhruvaEngine_set_chart_on_impl(port, ptr, rust_vec_len, data_len),
+        96 => {
             wire__crate__api__DhruvaEngine_set_cm93_offset_impl(port, ptr, rust_vec_len, data_len)
         }
-        96 => wire__crate__api__DhruvaEngine_set_folder_on_impl(port, ptr, rust_vec_len, data_len),
-        97 => wire__crate__api__DhruvaEngine_set_manual_variation_impl(
+        97 => wire__crate__api__DhruvaEngine_set_folder_on_impl(port, ptr, rust_vec_len, data_len),
+        98 => wire__crate__api__DhruvaEngine_set_manual_variation_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        99 => {
+        100 => {
             wire__crate__api__DhruvaEngine_set_s52_settings_impl(port, ptr, rust_vec_len, data_len)
         }
-        102 => wire__crate__api__DhruvaEngine_start_new_data_file_impl(
+        103 => wire__crate__api__DhruvaEngine_start_new_data_file_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        103 => wire__crate__api__DhruvaEngine_start_track_impl(port, ptr, rust_vec_len, data_len),
-        107 => {
+        104 => wire__crate__api__DhruvaEngine_start_track_impl(port, ptr, rust_vec_len, data_len),
+        108 => {
             wire__crate__api__DhruvaEngine_tide_prediction_impl(port, ptr, rust_vec_len, data_len)
         }
-        110 => {
+        111 => {
             wire__crate__api__DhruvaEngine_tide_stations_in_impl(port, ptr, rust_vec_len, data_len)
         }
-        112 => wire__crate__api__DhruvaEngine_vector_tile_impl(port, ptr, rust_vec_len, data_len),
-        113 => wire__crate__api__DhruvaEngine_view_coverage_impl(port, ptr, rust_vec_len, data_len),
-        114 => wire__crate__api__init_app_impl(port, ptr, rust_vec_len, data_len),
+        113 => wire__crate__api__DhruvaEngine_vector_tile_impl(port, ptr, rust_vec_len, data_len),
+        114 => wire__crate__api__DhruvaEngine_view_coverage_impl(port, ptr, rust_vec_len, data_len),
+        115 => wire__crate__api__init_app_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -8135,32 +8192,32 @@ fn pde_ffi_dispatcher_sync_impl(
         66 => wire__crate__api__DhruvaEngine_overlay_packs_on_impl(ptr, rust_vec_len, data_len),
         67 => wire__crate__api__DhruvaEngine_push_fix_impl(ptr, rust_vec_len, data_len),
         68 => wire__crate__api__DhruvaEngine_range_bearing_impl(ptr, rust_vec_len, data_len),
-        69 => wire__crate__api__DhruvaEngine_recording_track_impl(ptr, rust_vec_len, data_len),
-        72 => wire__crate__api__DhruvaEngine_remove_tide_source_impl(ptr, rust_vec_len, data_len),
-        77 => {
+        70 => wire__crate__api__DhruvaEngine_recording_track_impl(ptr, rust_vec_len, data_len),
+        73 => wire__crate__api__DhruvaEngine_remove_tide_source_impl(ptr, rust_vec_len, data_len),
+        78 => {
             wire__crate__api__DhruvaEngine_resume_suspended_route_impl(ptr, rust_vec_len, data_len)
         }
-        78 => wire__crate__api__DhruvaEngine_s52_atlas_impl(ptr, rust_vec_len, data_len),
-        79 => wire__crate__api__DhruvaEngine_s52_colours_impl(ptr, rust_vec_len, data_len),
-        80 => wire__crate__api__DhruvaEngine_s52_restore_error_impl(ptr, rust_vec_len, data_len),
-        81 => wire__crate__api__DhruvaEngine_s52_settings_impl(ptr, rust_vec_len, data_len),
-        82 => wire__crate__api__DhruvaEngine_s52_symbols_impl(ptr, rust_vec_len, data_len),
-        89 => wire__crate__api__DhruvaEngine_set_boat_gps_impl(ptr, rust_vec_len, data_len),
-        90 => wire__crate__api__DhruvaEngine_set_builtin_tides_enabled_impl(
+        79 => wire__crate__api__DhruvaEngine_s52_atlas_impl(ptr, rust_vec_len, data_len),
+        80 => wire__crate__api__DhruvaEngine_s52_colours_impl(ptr, rust_vec_len, data_len),
+        81 => wire__crate__api__DhruvaEngine_s52_restore_error_impl(ptr, rust_vec_len, data_len),
+        82 => wire__crate__api__DhruvaEngine_s52_settings_impl(ptr, rust_vec_len, data_len),
+        83 => wire__crate__api__DhruvaEngine_s52_symbols_impl(ptr, rust_vec_len, data_len),
+        90 => wire__crate__api__DhruvaEngine_set_boat_gps_impl(ptr, rust_vec_len, data_len),
+        91 => wire__crate__api__DhruvaEngine_set_builtin_tides_enabled_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        98 => wire__crate__api__DhruvaEngine_set_mob_target_impl(ptr, rust_vec_len, data_len),
-        100 => wire__crate__api__DhruvaEngine_set_simulator_impl(ptr, rust_vec_len, data_len),
-        101 => wire__crate__api__DhruvaEngine_silence_mob_impl(ptr, rust_vec_len, data_len),
-        104 => wire__crate__api__DhruvaEngine_stop_track_impl(ptr, rust_vec_len, data_len),
-        105 => wire__crate__api__DhruvaEngine_take_data_notice_impl(ptr, rust_vec_len, data_len),
-        106 => wire__crate__api__DhruvaEngine_take_group_notice_impl(ptr, rust_vec_len, data_len),
-        108 => wire__crate__api__DhruvaEngine_tide_sources_impl(ptr, rust_vec_len, data_len),
-        109 => wire__crate__api__DhruvaEngine_tide_station_day_impl(ptr, rust_vec_len, data_len),
-        111 => wire__crate__api__DhruvaEngine_variation_at_impl(ptr, rust_vec_len, data_len),
-        115 => wire__crate__api__new_chart_group_id_impl(ptr, rust_vec_len, data_len),
+        99 => wire__crate__api__DhruvaEngine_set_mob_target_impl(ptr, rust_vec_len, data_len),
+        101 => wire__crate__api__DhruvaEngine_set_simulator_impl(ptr, rust_vec_len, data_len),
+        102 => wire__crate__api__DhruvaEngine_silence_mob_impl(ptr, rust_vec_len, data_len),
+        105 => wire__crate__api__DhruvaEngine_stop_track_impl(ptr, rust_vec_len, data_len),
+        106 => wire__crate__api__DhruvaEngine_take_data_notice_impl(ptr, rust_vec_len, data_len),
+        107 => wire__crate__api__DhruvaEngine_take_group_notice_impl(ptr, rust_vec_len, data_len),
+        109 => wire__crate__api__DhruvaEngine_tide_sources_impl(ptr, rust_vec_len, data_len),
+        110 => wire__crate__api__DhruvaEngine_tide_station_day_impl(ptr, rust_vec_len, data_len),
+        112 => wire__crate__api__DhruvaEngine_variation_at_impl(ptr, rust_vec_len, data_len),
+        116 => wire__crate__api__new_chart_group_id_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }

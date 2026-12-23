@@ -369,6 +369,39 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (d != dir) d,
   ]);
 
+  /// Asks first: every chart is opened again, which takes a while with a
+  /// large chart set.
+  Future<void> _rebuildChartList() async {
+    final go = await _confirm(
+      title: 'Rebuild chart list?',
+      body:
+          'Dhruva keeps a list of your charts so it starts fast, and checks '
+          'the chart folders for changes by itself. Rebuild only if a chart '
+          'looks wrong after its file was replaced. Every chart is read '
+          'again, which can take a few minutes with many charts.',
+      okKey: const Key('rebuildChartListOk'),
+      okLabel: 'Rebuild',
+    );
+    if (!go || !mounted) return;
+    setState(() {
+      _scanning = true;
+      _folderError = null;
+    });
+    try {
+      final errors = await _api.rebuildChartList();
+      if (!mounted) return;
+      setState(() {
+        _errors = errors;
+        _chartCount = _countCharts();
+      });
+    } on BridgeError catch (e) {
+      if (!mounted) return;
+      setState(() => _folderError = _say(e));
+    } finally {
+      if (mounted) setState(() => _scanning = false);
+    }
+  }
+
   // ---- Chart groups, detail and list ----
 
   Future<void> _open(Widget Function() page) =>
@@ -706,6 +739,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
         ),
       ],
+      if (_dirs.isNotEmpty)
+        SizedBox(
+          height: DhruvaSizes.of(context).button,
+          child: TextButton(
+            key: const Key('rebuildChartListButton'),
+            onPressed: _scanning ? null : _rebuildChartList,
+            child: const Text('Rebuild chart list'),
+          ),
+        ),
       const SizedBox(height: 16),
       ..._scanSummary(theme),
     ];
@@ -926,6 +968,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
           key: const Key('rescanButton'),
           label: 'Rescan charts',
           onPressed: _scanning ? null : () => _applyDirs(_dirs),
+        ),
+      ),
+      Align(
+        alignment: Alignment.centerLeft,
+        child: _smallButton(
+          key: const Key('rebuildChartListButton'),
+          label: 'Rebuild chart list',
+          onPressed: _scanning ? null : _rebuildChartList,
         ),
       ),
       const SizedBox(height: 8),

@@ -1,0 +1,455 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The saved chart list (issue #89): what a scan learnt of each chart
+//! (outline, scale, kind, and the size and time of its files), kept in one
+//! file in app data so that a start can show the charts without opening
+//! them, and a later scan opens only new or changed files.
+//!
+//! A chart from the list is a [`ListedChart`]: it answers what the quilt
+//! asks (bounds, scale, coverage) from the list, and opens the real chart
+//! the first time it is drawn. A chart that can no longer be opened (gone,
+//! damaged) is reported by name once ([`OpenFailures`]) and draws nothing.
+//!
+//! The file is a magic, a version, a checksum and the list (postcard).
+//! A file that is missing, damaged, of another version or too large is not
+//! used: the scan then opens every chart, as with no list. It is written
+//! beside and renamed into place, so a kill leaves the old list or the new.
+
+use crate::basemap_gshhs::GshhsBasemap;
+use crate::basemap_shp::ShapeBasemap;
+use crate::catalog::Catalog;
+use crate::enc::PreparedCache;
+use crate::error::{ChartError, catch_panic};
+use crate::source::{ChartInfo, ChartKind, ChartSource};
+use dhruva_core::{Bounds, ColourMode, LatLon, TileId};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::UNIX_EPOCH;
+
+const MAGIC: &[u8; 8] = b"DHCLIST\0";
+const VERSION: u32 = 1;
+/// Most charts a list holds by default; a scan with more saves no list.
+pub const LIST_MAX_ENTRIES: usize = 200_000;
+/// Most coverage points kept for one chart. A chart with more is listed
+/// without its coverage and opened when the quilt first needs it.
+const MAX_COVERAGE_POINTS: usize = 20_000;
+/// Most chart errors kept in the list.
+const MAX_ERRORS: usize = 2_000;
+/// A list file larger than this is not read.
+const MAX_FILE_BYTES: u64 = 512 << 20;
+
+/// Size and modified time of one file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct FileStamp {
+    size: u64,
+    secs: i64,
+    nanos: u32,
+}
+
+impl FileStamp {
+    pub(crate) fn of(meta: &fs::Metadata) -> FileStamp {
+        let (secs, nanos) = match meta.modified().ok().map(|t| t.duration_since(UNIX_EPOCH)) {
+            Some(Ok(d)) => (d.as_secs() as i64, d.subsec_nanos()),
+            Some(Err(e)) => (
+                -(e.duration().as_secs() as i64),
+                e.duration().subsec_nanos(),
+            ),
+            None => (0, 0),
+        };
+        FileStamp {
+            size: meta.len(),
+            secs,
+            nanos,
+        }
+    }
+}
+
+/// How a listed chart is opened again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Opener {
+    /// A chart file (by its extension) or a CM93 set folder.
+    File,
+    ShapeBasemap,
+    GshhsBasemap,
+}
+
+/// One chart as the list keeps it.
+#[doc(hidden)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Record {
+    pub(crate) path: PathBuf,
+    name: String,
+    kind: ChartKind,
+    bounds: Bounds,
+    scale: u32,
+    /// `None`: too many points to keep; the chart opens when asked.
+    coverage: Option<Vec<Vec<LatLon>>>,
+    min_draw_zoom: u8,
+    overlay: bool,
+    coarsest_scale: u32,
+    pub(crate) opener: Opener,
+    /// The chart file, then each update file beside an ENC cell by name.
+    /// Empty for a folder (a CM93 set, a base map), which a scan always
+    /// opens again.
+    pub(crate) stamps: Vec<(String, FileStamp)>,
+    /// Problems with the ENC cell's update files: (file, kind, message).
+    issues: Vec<(PathBuf, IssueKind, String)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum IssueKind {
+    Corrupt,
+    Ignored,
+    Cancelled,
+}
+
+impl Record {
+    /// The record of an opened chart; `stamps` as the scan read them.
+    pub(crate) fn of(
+        source: &dyn ChartSource,
+        opener: Opener,
+        stamps: Vec<(String, FileStamp)>,
+        issues: &[(PathBuf, ChartError)],
+    ) -> Record {
+        let info = source.info();
+        let coverage = source.coverage();
+        let points: usize = coverage.iter().map(Vec::len).sum();
+        Record {
+            path: info.path.clone(),
+            name: info.name.clone(),
+            kind: info.kind,
+            bounds: info.bounds,
+            scale: info.scale,
+            coverage: (points <= MAX_COVERAGE_POINTS).then_some(coverage),
+            min_draw_zoom: source.min_draw_zoom(),
+            overlay: source.is_overlay_pack(),
+            coarsest_scale: source.coarsest_scale(),
+            opener,
+            stamps,
+            issues: issues
+                .iter()
+                .filter_map(|(p, e)| {
+                    let (kind, m) = match e {
+                        ChartError::Corrupt(m) => (IssueKind::Corrupt, m),
+                        ChartError::UpdateIgnored(m) => (IssueKind::Ignored, m),
+                        ChartError::Cancelled(m) => (IssueKind::Cancelled, m),
+                        _ => return None,
+                    };
+                    Some((p.clone(), kind, m.clone()))
+                })
+                .collect(),
+        }
+    }
+
+    /// The update-file problems, as the scan reported them.
+    pub(crate) fn issues(&self) -> Vec<(PathBuf, ChartError)> {
+        self.issues
+            .iter()
+            .map(|(p, k, m)| {
+                let e = match k {
+                    IssueKind::Corrupt => ChartError::Corrupt(m.clone()),
+                    IssueKind::Ignored => ChartError::UpdateIgnored(m.clone()),
+                    IssueKind::Cancelled => ChartError::Cancelled(m.clone()),
+                };
+                (p.clone(), e)
+            })
+            .collect()
+    }
+
+    fn info(&self) -> ChartInfo {
+        ChartInfo {
+            path: self.path.clone(),
+            name: self.name.clone(),
+            kind: self.kind,
+            bounds: self.bounds,
+            scale: self.scale,
+        }
+    }
+
+    /// The same chart with the same files: path, kind, name, scale,
+    /// bounds and stamps.
+    pub(crate) fn same_chart(&self, other: &Record) -> bool {
+        self.path == other.path
+            && self.kind == other.kind
+            && self.name == other.name
+            && self.scale == other.scale
+            && self.bounds == other.bounds
+            && self.stamps == other.stamps
+    }
+
+    /// Whether the files are as the record says.
+    pub(crate) fn same_files(&self, stamps: &[(String, FileStamp)]) -> bool {
+        !self.stamps.is_empty() && self.stamps == stamps
+    }
+}
+
+/// What is saved.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct ListFile {
+    /// The chart folders the scan was given, in order.
+    pub(crate) dirs: Vec<PathBuf>,
+    pub(crate) records: Vec<Record>,
+    /// The scan's errors (file, message), at most [`MAX_ERRORS`].
+    pub(crate) errors: Vec<(PathBuf, String)>,
+}
+
+/// FNV-1a, 64 bit: enough to tell a damaged file.
+fn checksum(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+impl ListFile {
+    /// The list in `path`, or `None` if it is missing, damaged, too large
+    /// or of another version.
+    pub(crate) fn read(path: &Path) -> Option<ListFile> {
+        let meta = fs::metadata(path).ok()?;
+        if meta.len() > MAX_FILE_BYTES {
+            return None;
+        }
+        let bytes = fs::read(path).ok()?;
+        let head = MAGIC.len() + 4 + 8;
+        if bytes.len() < head || &bytes[..MAGIC.len()] != MAGIC {
+            return None;
+        }
+        let version = u32::from_le_bytes(bytes[8..12].try_into().ok()?);
+        let sum = u64::from_le_bytes(bytes[12..20].try_into().ok()?);
+        let body = &bytes[head..];
+        if version != VERSION || checksum(body) != sum {
+            return None;
+        }
+        postcard::from_bytes(body).ok()
+    }
+
+    /// Write the list to `path` (beside, then renamed). A failure only
+    /// means the next start scans in full.
+    pub(crate) fn write(&self, path: &Path) -> std::io::Result<()> {
+        let body = postcard::to_stdvec(self).map_err(std::io::Error::other)?;
+        let mut bytes = Vec::with_capacity(body.len() + 20);
+        bytes.extend_from_slice(MAGIC);
+        bytes.extend_from_slice(&VERSION.to_le_bytes());
+        bytes.extend_from_slice(&checksum(&body).to_le_bytes());
+        bytes.extend_from_slice(&body);
+        let dir = path.parent().unwrap_or(Path::new("."));
+        fs::create_dir_all(dir)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+        tmp.write_all(&bytes)?;
+        tmp.as_file().sync_all()?;
+        tmp.persist(path).map_err(|e| e.error)?;
+        Ok(())
+    }
+
+    /// The errors to keep, at most [`MAX_ERRORS`].
+    pub(crate) fn errors_of(errors: &[(PathBuf, ChartError)]) -> Vec<(PathBuf, String)> {
+        errors
+            .iter()
+            .take(MAX_ERRORS)
+            .map(|(p, e)| (p.clone(), e.to_string()))
+            .collect()
+    }
+}
+
+/// Charts of a catalog that could not be opened when drawn, each once.
+#[derive(Default)]
+pub(crate) struct OpenFailures {
+    any: AtomicBool,
+    list: Mutex<Vec<(PathBuf, String)>>,
+}
+
+impl OpenFailures {
+    fn push(&self, path: &Path, why: String) {
+        self.list
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((path.to_path_buf(), why));
+        self.any.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn any(&self) -> bool {
+        self.any.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn take(&self) -> Vec<(PathBuf, String)> {
+        let mut l = self.list.lock().unwrap_or_else(|e| e.into_inner());
+        self.any.store(false, Ordering::Release);
+        std::mem::take(&mut *l)
+    }
+}
+
+/// A chart from the list: opened the first time it is drawn.
+pub(crate) struct ListedChart {
+    record: Arc<Record>,
+    info: ChartInfo,
+    opened: OnceLock<Result<Arc<dyn ChartSource>, String>>,
+    cells: Arc<PreparedCache>,
+    failures: Arc<OpenFailures>,
+}
+
+impl ListedChart {
+    pub(crate) fn new(
+        record: Arc<Record>,
+        cells: Arc<PreparedCache>,
+        failures: Arc<OpenFailures>,
+    ) -> ListedChart {
+        ListedChart {
+            info: record.info(),
+            record,
+            opened: OnceLock::new(),
+            cells,
+            failures,
+        }
+    }
+
+    /// The real chart, opened now if it has not been.
+    fn chart(&self) -> Option<&Arc<dyn ChartSource>> {
+        self.opened
+            .get_or_init(|| {
+                let path = &self.record.path;
+                let r = catch_panic(|| match self.record.opener {
+                    Opener::File => match Catalog::open_file(path, &self.cells) {
+                        Some(r) => r,
+                        None => Err(ChartError::Unsupported("no longer a chart".into())),
+                    },
+                    Opener::ShapeBasemap => {
+                        ShapeBasemap::open(path).map(|c| Arc::new(c) as Arc<dyn ChartSource>)
+                    }
+                    Opener::GshhsBasemap => {
+                        GshhsBasemap::open(path).map(|c| Arc::new(c) as Arc<dyn ChartSource>)
+                    }
+                });
+                r.map_err(|e| {
+                    let msg = e.to_string();
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| path.display().to_string());
+                    let why = if msg.contains(&name) {
+                        msg
+                    } else {
+                        format!("{name}: {msg}")
+                    };
+                    eprintln!("dhruva: chart skipped: {why}");
+                    self.failures.push(path, why.clone());
+                    why
+                })
+            })
+            .as_ref()
+            .ok()
+    }
+
+    /// The real chart if it has been opened.
+    fn if_open(&self) -> Option<&Arc<dyn ChartSource>> {
+        self.opened.get().and_then(|r| r.as_ref().ok())
+    }
+}
+
+impl ChartSource for ListedChart {
+    fn info(&self) -> &ChartInfo {
+        &self.info
+    }
+
+    fn min_draw_zoom(&self) -> u8 {
+        self.record.min_draw_zoom
+    }
+
+    fn tile_count(&self) -> Option<u64> {
+        self.chart().and_then(|c| c.tile_count())
+    }
+
+    fn is_overlay_pack(&self) -> bool {
+        self.record.overlay
+    }
+
+    fn coarsest_scale(&self) -> u32 {
+        self.record.coarsest_scale
+    }
+
+    fn coverage(&self) -> Vec<Vec<LatLon>> {
+        if let Some(c) = self.if_open() {
+            return c.coverage();
+        }
+        match &self.record.coverage {
+            Some(c) => c.clone(),
+            None => self
+                .chart()
+                .map(|c| c.coverage())
+                .unwrap_or_else(|| vec![crate::source::bounds_ring(&self.info.bounds)]),
+        }
+    }
+
+    fn as_vector(&self) -> Option<&crate::enc::EncChart> {
+        if self.info.kind != ChartKind::Enc {
+            return None;
+        }
+        self.chart()?.as_vector()
+    }
+
+    fn as_cm93(&self) -> Option<&crate::cm93::Cm93Set> {
+        if self.info.kind != ChartKind::Cm93 {
+            return None;
+        }
+        self.chart()?.as_cm93()
+    }
+
+    fn open_error(&self) -> Option<String> {
+        self.opened.get().and_then(|r| r.as_ref().err().cloned())
+    }
+
+    fn listed(&self) -> Option<&Arc<Record>> {
+        Some(&self.record)
+    }
+
+    fn render_into(
+        &self,
+        tile: TileId,
+        mode: ColourMode,
+        canvas: &mut tiny_skia::Pixmap,
+    ) -> Result<(), ChartError> {
+        match self.chart() {
+            Some(c) => c.render_into(tile, mode, canvas),
+            None => Err(ChartError::Unsupported(
+                self.open_error().unwrap_or_default(),
+            )),
+        }
+    }
+}
+
+/// The stamps of the chart file `path` (`meta` its metadata), and for an
+/// ENC base cell (`.000`) those of the update files beside it
+/// (`<stem>.001` ... by name, any case). `None` if they cannot be read.
+pub(crate) fn file_stamps(path: &Path, meta: &fs::Metadata) -> Option<Vec<(String, FileStamp)>> {
+    let mut out = vec![(String::new(), FileStamp::of(meta))];
+    let is_base = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e == "000");
+    if is_base {
+        let stem = path.file_stem()?.to_str()?.to_ascii_uppercase();
+        let dir = path.parent()?;
+        let mut updates = Vec::new();
+        for e in fs::read_dir(dir).ok()?.flatten() {
+            let name = e.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let Some((s, ext)) = name.rsplit_once('.') else {
+                continue;
+            };
+            if !s.eq_ignore_ascii_case(&stem)
+                || ext.len() != 3
+                || !ext.bytes().all(|b| b.is_ascii_digit())
+                || ext == "000"
+            {
+                continue;
+            }
+            let m = fs::metadata(e.path()).ok()?;
+            updates.push((name.to_string(), FileStamp::of(&m)));
+        }
+        updates.sort_by(|a, b| a.0.cmp(&b.0));
+        out.extend(updates);
+    }
+    Some(out)
+}
