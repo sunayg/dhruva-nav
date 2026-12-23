@@ -176,13 +176,22 @@ fn run(args: &[Arg]) -> String {
 impl Guest for StorageOps {
     fn init(_ctx: InitContext) -> Result<Offers, String> {
         Ok(Offers {
-            commands: vec![CommandInfo {
-                name: "go".to_string(),
-                title: "Go".to_string(),
-                effect: EffectClass::Computes,
-                is_job: false,
-                takes_position: false,
-            }],
+            commands: vec![
+                CommandInfo {
+                    name: "go".to_string(),
+                    title: "Go".to_string(),
+                    effect: EffectClass::Computes,
+                    is_job: false,
+                    takes_position: false,
+                },
+                CommandInfo {
+                    name: "script".to_string(),
+                    title: "Script".to_string(),
+                    effect: EffectClass::Computes,
+                    is_job: true,
+                    takes_position: false,
+                },
+            ],
             ..empty_offers()
         })
     }
@@ -198,8 +207,72 @@ impl Guest for StorageOps {
         Ok(Value::Text(run(&args)))
     }
 
-    fn run_job(_job: u64, _name: String, _args: Vec<Arg>) -> Result<Value, String> {
-        Err("no jobs".to_string())
+    fn run_job(_job: u64, name: String, _args: Vec<Arg>) -> Result<Value, String> {
+        let say = |step: &str, result: String| {
+            log::log(&LogLine {
+                level: LogLevel::Info,
+                text: format!("script {name} {step} {result}"),
+            });
+        };
+        let res = |r: Result<(), HostError>| match r {
+            Ok(()) => "ok".to_string(),
+            Err(e) => err(e),
+        };
+        match name.as_str() {
+            "escapes" => {
+                for bad in ["../x", "/abs", "a\\b", "a\0b", "a/../../b", ""] {
+                    say(&format!("{bad:?}"), res(storage::write(bad, 0, b"x")));
+                }
+                say(
+                    "read ..",
+                    format!("{:?}", storage::read("../x", 0, 1).err()),
+                );
+                say("size /abs", format!("{:?}", storage::size("/abs").err()));
+            }
+            "roundtrip" => {
+                say("write", res(storage::write("a.bin", 0, b"hello")));
+                say("size", format!("{:?}", storage::size("a.bin")));
+                say("read", format!("{:?}", storage::read("a.bin", 1, 100)));
+                say("rename", res(storage::rename("a.bin", "b.bin")));
+                say(
+                    "list",
+                    format!(
+                        "{:?}",
+                        storage::list().map(|v| v
+                            .into_iter()
+                            .map(|f| (f.name, f.size_bytes))
+                            .collect::<Vec<_>>())
+                    ),
+                );
+                say("remove", res(storage::remove("b.bin")));
+                say("size-gone", format!("{:?}", storage::size("b.bin")));
+            }
+            "over-quota" => {
+                let buf = vec![0xABu8; 16 * 1024];
+                let mut done = 0u64;
+                let mut last = "ok".to_string();
+                while done < 4 << 20 {
+                    match storage::write("big.bin", done, &buf) {
+                        Ok(()) => done += buf.len() as u64,
+                        Err(e) => {
+                            last = err(e);
+                            break;
+                        }
+                    }
+                }
+                say("fill", format!("written={done} {last}"));
+                say("size", format!("{:?}", storage::size("big.bin")));
+                say("small", res(storage::write("small.bin", 0, b"x")));
+            }
+            "disk-full" => {
+                say("first", res(storage::write("a.bin", 0, b"hello")));
+                say("second", res(storage::write("a.bin", 0, b"again")));
+                say("size", format!("{:?}", storage::size("a.bin")));
+            }
+            _ => say("unknown", String::new()),
+        }
+        say("end", String::new());
+        Ok(Value::Text("done".into()))
     }
 }
 

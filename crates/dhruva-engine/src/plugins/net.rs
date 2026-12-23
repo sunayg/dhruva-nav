@@ -1148,7 +1148,8 @@ impl FetchPool {
         }
     }
 
-    /// Nothing runs and nothing waits.
+    /// Nothing runs and nothing waits. Test hook.
+    #[cfg(feature = "test-hooks")]
     pub fn idle(&self) -> bool {
         let st = lock(&self.st);
         st.running_total == 0 && st.waiting_total == 0

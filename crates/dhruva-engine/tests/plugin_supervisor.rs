@@ -1651,14 +1651,16 @@ impl Disk {
     /// A hook that holds every task of `plugin` until the disk opens.
     fn hook_for(self: &Arc<Disk>, plugin: &'static str) -> StorageHook {
         let d = self.clone();
-        Arc::new(move |p: &str, task: &str| {
-            if p == plugin && task != "open" {
-                let mut g = d.open.lock().unwrap();
-                while !*g {
-                    g = d.cv.wait(g).unwrap();
+        Arc::new(
+            move |p: &str, task: &str, _f: Option<&dhruva_engine::plugins::storage::Folder>| {
+                if p == plugin && task != "open" {
+                    let mut g = d.open.lock().unwrap();
+                    while !*g {
+                        g = d.cv.wait(g).unwrap();
+                    }
                 }
-            }
-        })
+            },
+        )
     }
 }
 

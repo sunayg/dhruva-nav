@@ -294,18 +294,28 @@ impl Engine {
     }
 
     /// Picked files a plugin has open in the engine. Test hook.
+    #[cfg(feature = "test-hooks")]
     #[doc(hidden)]
     pub fn plugin_picked_open(&self, id: &str) -> usize {
         self.plugin_manager().map_or(0, |m| m.picked_open(id))
     }
 
+    /// The bytes the plugin's quota count holds. Test hook.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn plugin_quota_stored(&self, id: &str) -> Option<u64> {
+        self.plugin_manager().and_then(|m| m.quota_stored(id))
+    }
+
     /// Nothing runs or waits on the file workers. Test hook.
+    #[cfg(feature = "test-hooks")]
     #[doc(hidden)]
     pub fn plugin_file_pool_idle(&self) -> bool {
         self.plugin_manager().is_none_or(|m| m.file_pool_idle())
     }
 
     /// File tasks of a plugin that run and wait. Test hook.
+    #[cfg(feature = "test-hooks")]
     #[doc(hidden)]
     pub fn plugin_file_counts(&self, id: &str) -> (usize, usize) {
         self.plugin_manager().map_or((0, 0), |m| m.file_counts(id))

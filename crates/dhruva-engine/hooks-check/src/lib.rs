@@ -53,6 +53,45 @@
 //! let _ = PluginHooks { ..Default::default() };
 //! ```
 //!
+//! The engine's test-only readings of the file workers and the quota count are
+//! not there either (the positive twin names the always-there
+//! `plugin_states`):
+//!
+//! ```
+//! use dhruva_engine::Engine;
+//! fn _there(e: &Engine) { let _ = e.plugin_states(); }
+//! ```
+//!
+//! ```compile_fail
+//! use dhruva_engine::Engine;
+//! fn _gone(e: &Engine) { let _ = e.plugin_picked_open("a"); }
+//! ```
+//!
+//! ```compile_fail
+//! use dhruva_engine::Engine;
+//! fn _gone(e: &Engine) { let _ = e.plugin_file_pool_idle(); }
+//! ```
+//!
+//! ```compile_fail
+//! use dhruva_engine::Engine;
+//! fn _gone(e: &Engine) { let _ = e.plugin_file_counts("a"); }
+//! ```
+//!
+//! ```compile_fail
+//! use dhruva_engine::Engine;
+//! fn _gone(e: &Engine) { let _ = e.plugin_quota_stored("a"); }
+//! ```
+//!
+//! ```compile_fail
+//! use dhruva_engine::plugins::net::FetchPool;
+//! fn _gone(p: &FetchPool) { let _ = p.idle(); }
+//! ```
+//!
+//! ```
+//! use dhruva_engine::plugins::net::FetchPool;
+//! fn _there(p: &FetchPool) { let _ = p.counts("a"); }
+//! ```
+//!
 //! The network module is there (positive control), and its test type is not:
 //!
 //! ```

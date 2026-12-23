@@ -823,7 +823,10 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
         ui: Mutex::new(BTreeMap::new()),
         fetches: Arc::new(net::FetchPool::default()),
         file_pool: Arc::new(net::FetchPool::with_limits(FILE_POOL)),
+        #[cfg(feature = "test-hooks")]
         picked_open: Mutex::new(BTreeMap::new()),
+        #[cfg(feature = "test-hooks")]
+        quota_cells: Mutex::new(BTreeMap::new()),
         #[cfg(feature = "test-hooks")]
         storage_hook,
         disk_low: AtomicBool::new(false),
@@ -1152,7 +1155,8 @@ impl Sup {
             self.maybe_launch(k, now);
         }
         self.folders_ready(now);
-        self.publish_all_picked();
+        #[cfg(feature = "test-hooks")]
+        self.publish_test_state();
         self.dispatch_snapshot();
         self.scan_due(now);
         self.check_storage();
@@ -1800,6 +1804,7 @@ impl Sup {
         let wasm = match self.code.wasm(id) {
             Ok(w) if w.len() < MAX_FRAME_BYTES as usize - (1 << 20) => w,
             Ok(_) => {
+                self.drop_folder(id);
                 self.set_state(
                     id,
                     PluginState::Stopped {
@@ -1810,6 +1815,7 @@ impl Sup {
             }
             Err(e) => {
                 eprintln!("dhruva: plugin {id}: cannot read its file: {e}");
+                self.drop_folder(id);
                 self.set_state(
                     id,
                     PluginState::Stopped {
@@ -1844,6 +1850,7 @@ impl Sup {
         };
         if !self.send(kind, msg) {
             eprintln!("dhruva: plugin {id}: the host queue is full; load not sent");
+            self.drop_folder(id);
             return;
         }
         if let Some(p) = self.plugs.get_mut(id) {
@@ -1856,8 +1863,16 @@ impl Sup {
             p.load_sent_at = Some(now);
             p.wasm_sha = Some(wasm_sha);
         }
-        self.publish_picked(id);
         self.set_state(id, PluginState::Starting);
+    }
+
+    /// A start that does not go on lets go of the folder it opened: the next
+    /// start opens it afresh (so it sweeps and counts again), and nothing
+    /// holds a stopped plugin's folder.
+    fn drop_folder(&mut self, id: &str) {
+        if let Some(p) = self.plugs.get_mut(id) {
+            p.folder = None;
+        }
     }
 
     /// Open the plugin's data folder for the run that is starting, on the
@@ -1908,7 +1923,7 @@ impl Sup {
                 if epoch.load(Ordering::SeqCst) != want {
                     return;
                 }
-                file_hook(&shared, &plugin, "open");
+                file_hook(&shared, &plugin, "open", None);
                 let r = catch_unwind(AssertUnwindSafe(|| {
                     Folder::open_sweeping(&dir, cell, limit, &running)
                 }))
@@ -2021,8 +2036,10 @@ impl Sup {
         }
     }
 
-    /// The counts for every plugin (a run that ended took its files with it).
-    fn publish_all_picked(&self) {
+    /// What the tests look at: the picked-file counts for every plugin (a run
+    /// that ended took its files with it) and each plugin's quota count.
+    #[cfg(feature = "test-hooks")]
+    fn publish_test_state(&self) {
         let mut g = lock(&self.shared.picked_open);
         g.clear();
         for (id, p) in &self.plugs {
@@ -2030,16 +2047,10 @@ impl Sup {
                 g.insert(id.clone(), p.picked.len());
             }
         }
-    }
-
-    /// Tell the tests how many picked files the plugin has open.
-    fn publish_picked(&self, id: &str) {
-        let n = self.plugs.get(id).map_or(0, |p| p.picked.len());
-        let mut g = lock(&self.shared.picked_open);
-        if n == 0 {
-            g.remove(id);
-        } else {
-            g.insert(id.to_string(), n);
+        drop(g);
+        let mut q = lock(&self.shared.quota_cells);
+        for (id, p) in &self.plugs {
+            q.entry(id.clone()).or_insert_with(|| p.quota.clone());
         }
     }
 
@@ -3113,7 +3124,6 @@ impl Sup {
         // was busy).
         if let Request::PickedClose { pick } = &request {
             p.picked.remove(pick);
-            self.publish_picked(id);
             return;
         }
         match p.state {
@@ -3724,7 +3734,7 @@ impl Sup {
                         "too many picked files are open (at most {MAX_PICKED_OPEN})"
                     )))
                 } else {
-                    let size_bytes = file.metadata().map_or(0, |m| m.len());
+                    let size_bytes = picked.size_bytes;
                     let pick = self.next_picked;
                     self.next_picked += 1;
                     p.picked.insert(pick, Arc::new(file));
@@ -3738,7 +3748,6 @@ impl Sup {
             Ok(None) => Ok(Reply::Cancelled),
             Err(e) => Err(e),
         };
-        self.publish_picked(&k.plugin);
         let _ = self.send(
             k.kind,
             ToHost::Reply {
@@ -3759,22 +3768,26 @@ impl Sup {
         request: Request,
     ) -> Result<(), HostError> {
         let p = self.plugs.get(id).ok_or(HostError::NotAllowed)?;
+        let (shared0, plugin0) = (self.shared.clone(), id.to_string());
         let outbox = self.slots[si(kind)]
             .conn
             .as_ref()
             .map(|c| c.outbox.clone())
             .ok_or_else(|| HostError::Unavailable("not available".into()))?;
-        let (what, work): (&'static str, FileWork) = match request {
+        let work: FileWork = match request {
             Request::PickedRead { pick, offset, len } => {
+                // The person's permission may have been taken back since the
+                // file was picked.
+                self.may(id, Permission::Files)?;
                 let file = p
                     .picked
                     .get(&pick)
                     .cloned()
                     .ok_or_else(|| HostError::InvalidInput("no such picked file".into()))?;
-                (
-                    "picked-read",
-                    Box::new(move || read_picked(&file, offset, len)),
-                )
+                Box::new(move || {
+                    file_hook(&shared0, &plugin0, "picked-read", None);
+                    read_picked(&file, offset, len)
+                })
             }
             Request::Storage(op) => {
                 // No storage at all with a quota of 0.
@@ -3788,14 +3801,14 @@ impl Sup {
                     storage::check_name(name).map_err(|m| HostError::InvalidInput(m.into()))?;
                 }
                 let what = storage_op_name(&op);
-                let shared = self.shared.clone();
-                (what, Box::new(move || run_storage(&folder, op, &shared)))
+                Box::new(move || {
+                    file_hook(&shared0, &plugin0, what, Some(&folder));
+                    run_storage(&folder, op, &shared0)
+                })
             }
             _ => return Err(HostError::Failed("not handled here".into())),
         };
         let (epoch, want) = (p.epoch.clone(), p.epoch.load(Ordering::SeqCst));
-        let shared = self.shared.clone();
-        let plugin = id.to_string();
         self.shared.file_pool.submit(
             id,
             Box::new(move || {
@@ -3803,7 +3816,6 @@ impl Sup {
                 if epoch.load(Ordering::SeqCst) != want {
                     return;
                 }
-                file_hook(&shared, &plugin, what);
                 let result = catch_unwind(AssertUnwindSafe(work))
                     .unwrap_or_else(|_| Err(HostError::Failed("the file call failed".into())));
                 // A plugin that was stopped, reloaded or removed meanwhile is
@@ -3978,13 +3990,13 @@ fn add_nav_job(lines: &mut Vec<(String, VecDeque<NavJob>)>, job: NavJob) {
 type FileWork = Box<dyn FnOnce() -> Result<Reply, HostError> + Send>;
 
 /// The test hook of the file workers (nothing in a build without it).
-fn file_hook(shared: &Shared, plugin: &str, what: &str) {
+fn file_hook(shared: &Shared, plugin: &str, what: &str, folder: Option<&Folder>) {
     #[cfg(feature = "test-hooks")]
     if let Some(h) = &shared.storage_hook {
-        h(plugin, what);
+        h(plugin, what, folder);
     }
     #[cfg(not(feature = "test-hooks"))]
-    let _ = (shared, plugin, what);
+    let _ = (shared, plugin, what, folder);
 }
 
 fn storage_op_name(op: &StorageOp) -> &'static str {

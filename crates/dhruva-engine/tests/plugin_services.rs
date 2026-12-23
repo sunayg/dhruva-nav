@@ -1194,16 +1194,39 @@ fn the_load_carries_the_quota_and_the_folders_bytes_are_counted() {
         r.wait_state(A, |s| *s == PluginState::Running);
         h
     };
-    let room = 8 * 1024 * 1024 - (3000 + 4096) - 4096;
     assert_eq!(
         r.ask(&h, A, write_op("ok.bin", &vec![0; 1000])),
         Ok(Reply::Done)
     );
+    // A write is at most one part (1 MiB): fill with parts until it no longer fits.
+    let part = vec![0u8; MAX_FILE_PART_BYTES];
+    let mut refused = None;
+    for i in 0..9u64 {
+        let got = r.ask(
+            &h,
+            A,
+            Request::Storage(StorageOp::Write {
+                name: "fill.bin".into(),
+                offset: i * part.len() as u64,
+                data: part.clone(),
+            }),
+        );
+        if got.is_err() {
+            refused = Some((i, got));
+            break;
+        }
+    }
+    let Some((i, got)) = refused else {
+        panic!("the quota never stopped the writes")
+    };
     assert_eq!(
-        r.ask(&h, A, write_op("too.bin", &vec![0; room])),
+        got,
         Err(HostError::Unavailable("no room".into())),
         "over the quota is 'no room'"
     );
+    // 8 MiB less 3000 B + 4 KiB (old.bin) and 1000 B + 4 KiB (ok.bin) and 4 KiB
+    // (fill.bin): seven whole parts fit, the eighth does not.
+    assert_eq!(i, 7);
 }
 
 #[test]

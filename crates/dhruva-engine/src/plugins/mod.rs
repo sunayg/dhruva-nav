@@ -277,15 +277,17 @@ pub struct PluginHooks {
     pub project_keys: Option<package::ProjectKeys>,
     /// Called on the file pool's worker thread before each file task
     /// (plugin id, task name: `open`, `read`, `write`, `set-size`, `size`,
-    /// `list`, `remove`, `rename`, `picked-read`). A test blocks in it to make
-    /// the disk slow. Compiled only with the `test-hooks` feature.
+    /// `list`, `remove`, `rename`, `picked-read`, and the plugin's open
+    /// folder for the storage tasks). A test blocks in it to make the disk
+    /// slow, or calls the folder's own full-disk hooks. Compiled only with
+    /// the `test-hooks` feature.
     #[cfg(feature = "test-hooks")]
     pub storage_hook: Option<StorageHook>,
 }
 
 /// See [`PluginHooks::storage_hook`].
 #[cfg(feature = "test-hooks")]
-pub type StorageHook = Arc<dyn Fn(&str, &str) + Send + Sync>;
+pub type StorageHook = Arc<dyn Fn(&str, &str, Option<&storage::Folder>) + Send + Sync>;
 
 /// Tells the engine's subscribers about a plugin event.
 pub type Emitter = Arc<dyn Fn(PluginEvent) + Send + Sync>;
@@ -406,7 +408,12 @@ pub(crate) struct Shared {
     pub file_pool: Arc<net::FetchPool>,
     /// How many picked files each plugin has open (the supervisor keeps
     /// them; this is its count, for the tests).
+    #[cfg(feature = "test-hooks")]
     pub picked_open: Mutex<BTreeMap<String, usize>>,
+    /// The quota count of each plugin (for the tests to compare with the
+    /// disk).
+    #[cfg(feature = "test-hooks")]
+    pub quota_cells: Mutex<BTreeMap<String, Arc<services::QuotaCell>>>,
     /// Test hook: see [`PluginHooks::storage_hook`].
     #[cfg(feature = "test-hooks")]
     pub storage_hook: Option<StorageHook>,
@@ -557,18 +564,28 @@ impl PluginManager {
     }
 
     /// Picked files the plugin has open in the engine. Test hook.
+    #[cfg(feature = "test-hooks")]
     #[doc(hidden)]
     pub fn picked_open(&self, id: &str) -> usize {
         lock(&self.shared.picked_open).get(id).copied().unwrap_or(0)
     }
 
     /// Nothing runs or waits on the file workers. Test hook.
+    #[cfg(feature = "test-hooks")]
     #[doc(hidden)]
     pub fn file_pool_idle(&self) -> bool {
         self.shared.file_pool.idle()
     }
 
+    /// The bytes the plugin's quota count holds. Test hook.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn quota_stored(&self, id: &str) -> Option<u64> {
+        lock(&self.shared.quota_cells).get(id).map(|c| c.stored())
+    }
+
     /// File tasks of a plugin that run and wait. Test hook.
+    #[cfg(feature = "test-hooks")]
     #[doc(hidden)]
     pub fn file_counts(&self, id: &str) -> (usize, usize) {
         self.shared.file_pool.counts(id)

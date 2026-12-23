@@ -100,6 +100,22 @@ fn a_host_that_dies_mid_transfer_leaves_no_file_open_in_the_engine() {
     wait_until("idle", || engine.plugin_file_pool_idle());
     let base = open_fds();
 
+    // A storage write, so the count has something to equal.
+    h.send(&FromHost::Request {
+        plugin: PluginId(A.into()),
+        req: ReqId(900),
+        request: Request::Storage(StorageOp::Write {
+            name: "kept.bin".into(),
+            offset: 0,
+            data: vec![3u8; 10_000],
+        }),
+    });
+    h.wait_for(
+        WAIT,
+        |m| matches!(m, ToHost::Reply { req, .. } if req.0 == 900),
+    )
+    .expect("written");
+
     // Three picked files, open in the engine, and a storage read on its way.
     let f = dir.path().join("pick.bin");
     std::fs::write(&f, vec![9u8; 3 << 20]).unwrap();
@@ -159,4 +175,9 @@ fn a_host_that_dies_mid_transfer_leaves_no_file_open_in_the_engine() {
         engine.plugin_file_pool_idle()
     });
     wait_until("the engine's open files are back", || open_fds() <= base);
+    // The quota count is what the disk holds.
+    let folder = dir.path().join("data/plugins").join(A).join("data");
+    let on_disk = dhruva_engine::plugins::services::scan_folder(&folder, 1000, 8).bytes;
+    assert_eq!(on_disk, 10_000 + 4096);
+    assert_eq!(engine.plugin_quota_stored(A), Some(on_disk));
 }

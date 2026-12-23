@@ -21,7 +21,9 @@ use std::time::{Duration, Instant};
 
 use common::FakeClock;
 use dhruva_engine::plugins::net::{NetTest, Resolver, address_allowed, is_device_address};
-use dhruva_engine::plugins::{PluginCode, PluginEvent, PluginHooks, PluginState, PluginTime};
+use dhruva_engine::plugins::{
+    PluginCode, PluginEvent, PluginHooks, PluginState, PluginTime, StorageHook,
+};
 use dhruva_engine::{Engine, EngineEvent, HostKind, InstallSource, InstalledPlugin, PluginStore};
 use dhruva_plugin_protocol::*;
 use fake_host::{FakeHost, FakeLauncher};
@@ -1485,6 +1487,41 @@ fn at_most_four_picked_files_are_open_and_a_drop_frees_a_slot() {
 }
 
 #[test]
+fn a_picked_file_is_not_read_once_the_files_permission_is_revoked() {
+    let r = Rig::new(
+        &[Spec {
+            perms: &[Permission::Files],
+            hosts: vec![],
+            ..spec(A)
+        }],
+        &[],
+        true,
+    );
+    let host = r.up(&[A], &[]);
+    let rx = r.engine.subscribe();
+    let p = r.dir.path().join("f.txt");
+    std::fs::write(&p, b"abc").unwrap();
+    let Ok(Reply::Picked {
+        pick, size_bytes, ..
+    }) = pick_one(&r, &host, &rx, &p)
+    else {
+        panic!()
+    };
+    assert_eq!(size_bytes, 3);
+    let read = Request::PickedRead {
+        pick,
+        offset: 0,
+        len: 10,
+    };
+    assert_eq!(
+        r.ask(&host, A, read.clone()),
+        Ok(Reply::Bytes(b"abc".to_vec()))
+    );
+    r.engine.plugin_revoke(A, Permission::Files, true).unwrap();
+    assert_eq!(r.ask(&host, A, read), Err(HostError::NotAllowed));
+}
+
+#[test]
 fn picked_files_are_closed_when_the_plugin_stops() {
     let r = Rig::new(
         &[Spec {
@@ -2355,6 +2392,167 @@ fn cancel_until_trapped(e: &Engine, job: u64) {
         }
         std::thread::yield_now();
     }
+}
+
+// ------------------------------- storage, the whole chain (real guest, real host)
+
+/// An engine with the real host (in this process) and the real
+/// `storage-ops` test plugin, whose quota is `quota` bytes. What the plugin
+/// logs is collected.
+fn storage_ops_engine(
+    quota: u64,
+    hook: Option<StorageHook>,
+) -> (TempDir, Engine, Arc<Mutex<Vec<String>>>) {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/plugins/storage-ops.wasm");
+    let wasm = std::fs::read(&path).unwrap_or_else(|_| {
+        panic!("build the test plugins first: scripts/build-plugins.sh ({path:?})")
+    });
+    let dir = TempDir::new().unwrap();
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    PluginStore::open(&data)
+        .unwrap()
+        .upsert(&installed(&Spec {
+            perms: &[],
+            hosts: vec![],
+            storage_bytes: quota,
+            ..spec(A)
+        }))
+        .unwrap();
+    let mut cfg = common::config(dir.path(), &FakeClock::new());
+    cfg.plugin_launcher = Some(Arc::new(dhruva_engine::plugins::InProcessLauncher::new()));
+    cfg.plugin_hooks = PluginHooks {
+        code: Some(Arc::new(WasmCode(wasm))),
+        storage_hook: hook,
+        ..Default::default()
+    };
+    let e = common::open(cfg);
+    let logs = Arc::new(Mutex::new(Vec::new()));
+    let sink = logs.clone();
+    e.plugin_set_log_sink(Arc::new(move |l: &str| {
+        sink.lock().unwrap().push(l.to_string())
+    }));
+    (dir, e, logs)
+}
+
+/// Run the job `name` of `storage-ops` and give back the lines it logged
+/// (`<step> <result>`, without the `end` line). The first compile of the
+/// component takes a while in a debug build.
+fn run_script(e: &Engine, logs: &Mutex<Vec<String>>, name: &str) -> Vec<String> {
+    wait_state(e, |s| *s == PluginState::Running, "running");
+    let mark = format!("script {name} ");
+    let end = Instant::now() + Duration::from_secs(180);
+    let mut last = None::<Instant>;
+    loop {
+        let lines: Vec<String> = logs
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|l| l.split_once(&mark).map(|(_, r)| r.to_string()))
+            .collect();
+        if lines.iter().any(|l| l.starts_with("end")) {
+            return lines
+                .into_iter()
+                .filter(|l| !l.starts_with("end"))
+                .collect();
+        }
+        assert!(Instant::now() < end, "the job never ended: {lines:?}");
+        // Sent again until it has begun: a start is dropped while a call runs.
+        if lines.is_empty() && last.is_none_or(|t| t.elapsed() >= Duration::from_millis(300)) {
+            e.plugin_test_start_job(A, 1, name);
+            last = Some(Instant::now());
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn plugin_data(dir: &TempDir) -> std::path::PathBuf {
+    dir.path().join("data").join("plugins").join(A).join("data")
+}
+
+#[test]
+fn names_that_escape_reach_the_real_guest_as_invalid_input_and_make_nothing() {
+    let (dir, e, logs) = storage_ops_engine(1 << 20, None);
+    let lines = run_script(&e, &logs, "escapes");
+    assert_eq!(lines.len(), 8, "{lines:?}");
+    for l in &lines {
+        assert!(l.contains("InvalidInput"), "{l}");
+    }
+    // Nothing was made, in the folder or beside it.
+    assert_eq!(std::fs::read_dir(plugin_data(&dir)).unwrap().count(), 0);
+    let above: Vec<_> = std::fs::read_dir(plugin_data(&dir).parent().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert!(!above.iter().any(|n| n == "x" || n == "b"), "{above:?}");
+}
+
+#[test]
+fn a_write_and_a_read_back_go_through_the_whole_chain() {
+    let (dir, e, logs) = storage_ops_engine(1 << 20, None);
+    let lines = run_script(&e, &logs, "roundtrip");
+    let want = [
+        "write ok",
+        "size Ok(Some(5))",
+        "read Ok([101, 108, 108, 111])",
+        "rename ok",
+        "list Ok([(\"b.bin\", 5)])",
+        "remove ok",
+        "size-gone Ok(None)",
+    ];
+    assert_eq!(lines, want, "{lines:?}");
+    assert_eq!(std::fs::read_dir(plugin_data(&dir)).unwrap().count(), 0);
+}
+
+#[test]
+fn an_over_quota_write_is_no_room_to_the_real_guest_and_writes_nothing_more() {
+    let quota = 64 * 1024;
+    let (dir, e, logs) = storage_ops_engine(quota, None);
+    let lines = run_script(&e, &logs, "over-quota");
+    let fill = lines.iter().find(|l| l.starts_with("fill")).unwrap();
+    assert!(
+        fill.contains("Unavailable") && fill.contains("no room"),
+        "{fill}"
+    );
+    // What reached the disk fits the quota (bytes and 4 KiB for the file).
+    let len = std::fs::metadata(plugin_data(&dir).join("big.bin"))
+        .unwrap()
+        .len();
+    assert!(len > 0 && len + 4096 <= quota, "{len}");
+    assert!(fill.contains(&format!("written={len}")), "{fill} vs {len}");
+}
+
+#[test]
+fn a_full_disk_is_no_room_to_the_real_guest_and_the_count_stays_right() {
+    let armed = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let a = armed.clone();
+    let hook: StorageHook = Arc::new(move |_, task, folder| {
+        if task == "write"
+            && a.swap(false, Ordering::SeqCst)
+            && let Some(f) = folder
+        {
+            f.fail_next_write_full();
+        }
+    });
+    let (dir, e, logs) = storage_ops_engine(1 << 20, Some(hook));
+    let lines = run_script(&e, &logs, "disk-full");
+    assert!(
+        lines[0].starts_with("first err") && lines[0].contains("no room"),
+        "{lines:?}"
+    );
+    assert_eq!(lines[1], "second ok");
+    assert_eq!(lines[2], "size Ok(Some(5))");
+    assert_eq!(
+        std::fs::read(plugin_data(&dir).join("a.bin")).unwrap(),
+        b"again"
+    );
+    wait_until("the file workers are idle", || e.plugin_file_pool_idle());
+    let on_disk = dhruva_engine::plugins::services::scan_folder(&plugin_data(&dir), 1000, 8).bytes;
+    wait_until("the quota count is published", || {
+        e.plugin_quota_stored(A).is_some()
+    });
+    assert_eq!(e.plugin_quota_stored(A), Some(on_disk));
 }
 
 #[test]

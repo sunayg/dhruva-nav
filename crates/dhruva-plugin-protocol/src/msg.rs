@@ -346,6 +346,7 @@ pub enum StorageOp {
 /// One file in the data folder, as `list` gives it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StoredFile {
+    #[serde(deserialize_with = "bytes_str::<_, MAX_STORAGE_NAME_WIRE>")]
     pub name: String,
     pub size_bytes: u64,
 }

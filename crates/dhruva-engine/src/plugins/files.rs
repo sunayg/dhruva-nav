@@ -230,6 +230,9 @@ pub fn pick_error(why: impl Into<String>) -> HostError {
 pub struct Picked {
     pub file: OwnedFd,
     pub name: String,
+    /// Read here, on the thread that opened the file, never on the
+    /// supervisor's.
+    pub size_bytes: u64,
 }
 
 /// The name of a picked file as the plugin sees it: no control characters,
@@ -265,9 +268,11 @@ pub fn open_picked(path: &Path) -> Result<Picked, HostError> {
         .file_name()
         .map(|n| picked_name(&n.to_string_lossy()))
         .unwrap_or_else(|| "file".to_string());
+    let (file, size_bytes) = check_picked_fd(OwnedFd::from(f))?;
     Ok(Picked {
-        file: check_picked_fd(OwnedFd::from(f))?,
+        file,
         name,
+        size_bytes,
     })
 }
 
@@ -280,13 +285,15 @@ pub fn check_picked(fd: OwnedFd) -> Result<Picked, HostError> {
         .ok()
         .and_then(|p| p.file_name().map(|n| picked_name(&n.to_string_lossy())))
         .unwrap_or_else(|| "file".to_string());
+    let (file, size_bytes) = check_picked_fd(fd)?;
     Ok(Picked {
-        file: check_picked_fd(fd)?,
+        file,
         name,
+        size_bytes,
     })
 }
 
-fn check_picked_fd(fd: OwnedFd) -> Result<OwnedFd, HostError> {
+fn check_picked_fd(fd: OwnedFd) -> Result<(OwnedFd, u64), HostError> {
     let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFL) };
     if flags < 0 {
         return Err(pick_error("that file handle is not open"));
@@ -309,7 +316,7 @@ fn check_picked_fd(fd: OwnedFd) -> Result<OwnedFd, HostError> {
     }
     let dup = unsafe { OwnedFd::from_raw_fd(raw) };
     unsafe { libc::lseek(dup.as_raw_fd(), 0, libc::SEEK_SET) };
-    Ok(dup)
+    Ok((dup, md.len()))
 }
 
 #[cfg(test)]
