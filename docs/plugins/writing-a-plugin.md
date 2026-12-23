@@ -537,7 +537,7 @@ The engine and the plugin host enforce these. Plan for them.
 | Panel | 2,000 nodes, 256 KiB, 16 levels deep; updates reach the screen at most 10 times a second |
 | Settings schema | 64 KiB, 200 fields |
 | Events waiting | 64 per plugin |
-| Drafts waiting | 20 per source; gone after 24 hours |
+| Drafts waiting | 20 per source and about 4 MiB of them (the longest route, 10,000 points, fits); gone after 24 hours. Over either, the proposal is refused (`invalid-input`), no strike |
 | Notices | 1 a minute shown per plugin; more are folded into a count |
 | Network | 4 requests at once, 30 s to connect; 30 s with no bytes ends a request; a reply kept in memory takes 2 minutes at most, a download to a file 60 minutes; downloads count against the data folder |
 | Calls to the engine | 100 a second per plugin |

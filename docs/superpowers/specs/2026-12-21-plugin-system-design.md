@@ -440,7 +440,7 @@ only that folder (WASI preopen).
 | Panel tree | 2,000 nodes, 256 KiB and 16 levels deep per panel; sent to the app at most 10 times a second |
 | Settings schema | 64 KiB, 200 fields |
 | Event queue | 64 messages per plugin (§6.3) |
-| Drafts waiting | 20 per source, gone after 24 h |
+| Drafts waiting | 20 per source and 4 MiB of them (estimated) per source, gone after 24 h |
 | Notices | 1 per minute per plugin shown, more are folded into a count |
 | Network | per plugin: 4 requests at once, 30 s to connect, downloads counted against the data folder |
 | Calls from the host to the engine | rate-limited per plugin (100 a second) and per host |
