@@ -35,8 +35,9 @@ any large change. Later designs and plans sit next to it in
   shows and asks.
 - Position enters the engine only through `Engine::push_fix` or the
   simulator. A simulator fix is used exactly like a device fix.
-- The anchor alarm only uses the device marked "Boat GPS". Arming on any
-  other device is refused.
+- The anchor watch runs only on an always-on device with a fixed GPS
+  marked "Boat GPS", never a phone's or tablet's own GPS. Arming on any
+  other source is refused.
 - Dart reaches the engine through the abstract `EngineApi`
   (`app/lib/engine/engine_api.dart`). Widget tests use `FakeEngineApi`
   (`app/test/fakes/`).
