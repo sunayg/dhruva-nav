@@ -208,6 +208,14 @@ class ChartDownloadServiceTest {
         ChartDownloadService.stop(context)
         await("destroyed", 10)
         assertFalse("the service is still running", serviceRunning())
-        assertEquals(listOf("refused", "destroyed", "started", "destroyed"), events.toList())
+        // "started" comes from onCreate, before onStartCommand has counted
+        // the start, so the stop above may be held and done there
+        // ("stopped-when-started"). Either way is right. Had the refused
+        // start's count stayed, the stop would be held for good and
+        // "destroyed" would never come.
+        assertEquals(
+            listOf("refused", "destroyed", "started", "destroyed"),
+            events.toList().filter { it != "stopped-when-started" },
+        )
     }
 }
