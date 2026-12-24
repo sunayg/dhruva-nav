@@ -20,10 +20,6 @@ tablet (Android 8 or newer).
    for it in the Play Store.
 4. Updates arrive through Play like any other app.
 
-**Stay opted in for 14 days.** Google requires a group of testers to
-stay opted in for 14 days in a row. If you leave early, the test may not
-count. Keep the app installed, and open it now and then.
-
 **To leave:** open the opt-in link again and tap **Leave the test**, then
 uninstall Dhruva. Uninstalling deletes the charts you imported into
 Dhruva, so keep your originals.
@@ -61,22 +57,11 @@ You can add charts in three ways. Details are in
    the folder shown in **Settings → Chart folders**, then tap **Rescan
    charts**.
 
-## What to try in the first week
+## Try it
 
-- Start Dhruva and check the boat position appears (or use the simulator).
-- Add charts one way, then another. Do they show where they should?
-- Pan and zoom the chart. Change Day, Dusk and Night. Is Night dark
-  enough, with no white?
-- Make a mark and a route, and follow the route. See
-  [Marks, routes and tracks](routes-marks-tracks.md) and
-  [Following a route](following.md).
-- Record a track while you walk or drive, then look at it.
-- Try the man overboard button and stop the alarm. See
-  [Man overboard](mob.md).
-- Turn the phone off and on again, and lock the screen for a while. Does
-  everything come back?
-- On the water, if you can: compare Dhruva with your usual chart plotter
-  or paper chart.
+Use Dhruva however you like: at home, on the water, with the simulator.
+There is no list to work through. If something is wrong or missing, tell
+us. If you stop using it, tell us why.
 
 ## Send feedback
 
