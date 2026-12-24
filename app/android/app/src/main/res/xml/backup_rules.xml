@@ -1,11 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-<!-- Android 11 and older. Same rule as data_extraction_rules.xml: the safety
-     file and the watch guard stay out of backup; dhruva.sqlite is still
-     backed up. -->
+<!-- Android 11 and older. These rules can't tell a Google cloud backup from
+     a phone-to-phone transfer, so every domain is left out: no Dhruva data
+     (dhruva.sqlite, the safety file, settings, the Charts folder) goes to
+     Google cloud backup. data_extraction_rules.xml covers Android 12 and
+     later. -->
 <full-backup-content>
-    <exclude domain="file" path="dhruva-safety.sqlite"/>
-    <exclude domain="file" path="dhruva-safety.sqlite-wal"/>
-    <exclude domain="file" path="dhruva-safety.sqlite-shm"/>
-    <exclude domain="sharedpref" path="dhruva_watch_guard.xml"/>
+    <exclude domain="root" path="."/>
+    <exclude domain="file" path="."/>
+    <exclude domain="database" path="."/>
+    <exclude domain="sharedpref" path="."/>
+    <exclude domain="external" path="."/>
+    <exclude domain="device_root" path="."/>
+    <exclude domain="device_file" path="."/>
+    <exclude domain="device_database" path="."/>
+    <exclude domain="device_sharedpref" path="."/>
 </full-backup-content>

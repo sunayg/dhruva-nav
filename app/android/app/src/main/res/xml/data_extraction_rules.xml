@@ -1,16 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-<!-- Android 12 and later. The safety file holds the anchor watch, and
-     dhruva_watch_guard.xml (WatchGuard.kt) what was watched; a restored
-     old copy could bring back a stale watch, so it is left out. The main data
-     file (dhruva.sqlite) is still backed up. The data folder is
-     getApplicationSupportDirectory(), which is getFilesDir(): domain "file". -->
+<!-- Android 12 and later.
+     Cloud backup: every domain is left out, so no Dhruva data
+     (dhruva.sqlite, the safety file, settings, the Charts folder) goes to
+     Google cloud backup.
+     Device transfer (a direct phone-to-phone move) keeps the data, except
+     the safety file, which holds the anchor watch, and dhruva_watch_guard.xml
+     (WatchGuard.kt), what was watched: a copy on the new phone could bring
+     back a stale watch. The data folder is getApplicationSupportDirectory(),
+     which is getFilesDir(): domain "file". -->
 <data-extraction-rules>
     <cloud-backup>
-        <exclude domain="file" path="dhruva-safety.sqlite"/>
-        <exclude domain="file" path="dhruva-safety.sqlite-wal"/>
-        <exclude domain="file" path="dhruva-safety.sqlite-shm"/>
-        <exclude domain="sharedpref" path="dhruva_watch_guard.xml"/>
+        <exclude domain="root" path="."/>
+        <exclude domain="file" path="."/>
+        <exclude domain="database" path="."/>
+        <exclude domain="sharedpref" path="."/>
+        <exclude domain="external" path="."/>
+        <exclude domain="device_root" path="."/>
+        <exclude domain="device_file" path="."/>
+        <exclude domain="device_database" path="."/>
+        <exclude domain="device_sharedpref" path="."/>
     </cloud-backup>
     <device-transfer>
         <exclude domain="file" path="dhruva-safety.sqlite"/>

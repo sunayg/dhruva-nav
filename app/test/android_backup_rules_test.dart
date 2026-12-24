@@ -4,54 +4,98 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 
-// The safety file holds the anchor watch. A restored old copy could bring
-// back a stale watch, so Android backup must leave it out (spec §7, §9 Q6).
-// getApplicationSupportDirectory() is getFilesDir() on Android: domain "file".
+// No Dhruva data goes to Google cloud backup. A direct phone-to-phone
+// transfer keeps the data, except the safety file (the anchor watch) and the
+// watch guard: a copy on a new phone could bring back a stale watch
+// (spec §7, §9 Q6).
+// getApplicationSupportDirectory() is getFilesDir() on Android: domain
+// "file". The Charts folders are getExternalFilesDirs(): domain "external".
 const _res = 'android/app/src/main/res/xml';
-const _names = [
-  'dhruva-safety.sqlite',
-  'dhruva-safety.sqlite-wal',
-  'dhruva-safety.sqlite-shm',
+
+/// A file the app keeps, as Android's backup rules name it.
+typedef _Item = ({String domain, String path});
+
+const _data = (domain: 'file', path: 'dhruva.sqlite');
+const _dataWal = (domain: 'file', path: 'dhruva.sqlite-wal');
+const _safety = [
+  (domain: 'file', path: 'dhruva-safety.sqlite'),
+  (domain: 'file', path: 'dhruva-safety.sqlite-wal'),
+  (domain: 'file', path: 'dhruva-safety.sqlite-shm'),
+];
+const _watchGuard = (domain: 'sharedpref', path: 'dhruva_watch_guard.xml');
+const _settings = (domain: 'sharedpref', path: 'FlutterSharedPreferences.xml');
+const _charts = (domain: 'external', path: 'Charts/US5MA1SK.mbtiles');
+
+const List<_Item> _everything = [
+  _data,
+  _dataWal,
+  ..._safety,
+  _watchGuard,
+  _settings,
+  _charts,
 ];
 
-void _expectExcludes(String text) {
-  for (final name in _names) {
+/// The body of [tag] in [text].
+String _section(String text, String tag) =>
+    RegExp('<$tag[^>]*>([\\s\\S]*?)</$tag>').firstMatch(text)!.group(1)!;
+
+List<_Item> _rules(String body, String kind) => [
+  for (final m in RegExp(
+    '<$kind\\s+domain="([^"]+)"\\s+path="([^"]*)"\\s*/>',
+  ).allMatches(body))
+    (domain: m.group(1)!, path: m.group(2)!),
+];
+
+bool _covers(_Item rule, _Item item) =>
+    rule.domain == item.domain &&
+    (rule.path == '.' ||
+        rule.path == item.path ||
+        item.path.startsWith('${rule.path}/'));
+
+/// Whether Android would copy [item] under the rules in [body]. With no
+/// include, everything is in; an exclude always wins.
+bool _reaches(String body, _Item item) {
+  final includes = _rules(body, 'include');
+  final included = includes.isEmpty || includes.any((r) => _covers(r, item));
+  final excluded = _rules(body, 'exclude').any((r) => _covers(r, item));
+  return included && !excluded;
+}
+
+void _expectNothingReaches(String body) {
+  for (final item in _everything) {
+    expect(_reaches(body, item), isFalse, reason: '$item reaches backup');
+  }
+  // Every domain is shut, so a file added later stays out too.
+  for (final domain in ['root', 'file', 'database', 'sharedpref', 'external']) {
     expect(
-      text,
-      contains('<exclude domain="file" path="$name"/>'),
-      reason: name,
+      _rules(body, 'exclude'),
+      contains((domain: domain, path: '.')),
+      reason: domain,
     );
   }
-  expect(text, isNot(contains('path="dhruva.sqlite')));
-  // The platform's copy of what is watched (WatchGuard.kt): a restored old
-  // copy would sound a false "Tap to resume" alarm on a new phone.
-  expect(
-    text,
-    contains('<exclude domain="sharedpref" path="dhruva_watch_guard.xml"/>'),
-  );
 }
 
 void main() {
-  test(
-    'data_extraction_rules excludes the safety file in cloud and transfer',
-    () {
-      final text = File('$_res/data_extraction_rules.xml').readAsStringSync();
-      expect(text, contains('<data-extraction-rules>'));
-      final cloud = RegExp(r'<cloud-backup[^>]*>([\s\S]*?)</cloud-backup>')
-          .firstMatch(text)!
-          .group(1)!;
-      final transfer = RegExp(r'<device-transfer>([\s\S]*?)</device-transfer>')
-          .firstMatch(text)!
-          .group(1)!;
-      _expectExcludes(cloud);
-      _expectExcludes(transfer);
-    },
-  );
+  final extraction = File('$_res/data_extraction_rules.xml').readAsStringSync();
 
-  test('backup_rules excludes the safety file', () {
+  test('cloud backup (Android 12+) gets no Dhruva data', () {
+    expect(extraction, contains('<data-extraction-rules>'));
+    _expectNothingReaches(_section(extraction, 'cloud-backup'));
+  });
+
+  test('device transfer keeps the data but not the safety file', () {
+    final transfer = _section(extraction, 'device-transfer');
+    for (final item in [..._safety, _watchGuard]) {
+      expect(_reaches(transfer, item), isFalse, reason: '$item');
+    }
+    for (final item in [_data, _settings, _charts]) {
+      expect(_reaches(transfer, item), isTrue, reason: '$item');
+    }
+  });
+
+  test('backup (Android 11 and older) gets no Dhruva data', () {
     final text = File('$_res/backup_rules.xml').readAsStringSync();
-    expect(text, contains('<full-backup-content>'));
-    _expectExcludes(text);
+    _expectNothingReaches(_section(text, 'full-backup-content'));
   });
 
   test('the manifest names both rules files', () {

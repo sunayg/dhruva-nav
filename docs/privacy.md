@@ -34,11 +34,14 @@ on your device only. You can export marks, routes and tracks as GPX files
 yourself; Dhruva never does it for you. Uninstalling Dhruva deletes this
 data.
 
-One thing is outside Dhruva's control: Android may back up an app's data
-to your Google account if you have device backup turned on. This is a
-setting of your phone, not of Dhruva. That backup can include Dhruva's
-marks, routes, tracks and settings. It does not include the anchor-watch
-safety file. You can turn the backup off in your phone's settings.
+Dhruva keeps its data out of Google cloud backup, even when backup is
+turned on in your phone's settings. To move to a new phone, use
+Android's direct phone-to-phone transfer (by cable or Wi-Fi, when you set
+up the new phone), or copy the files yourself, for example by exporting
+GPX files. A phone-to-phone transfer leaves out the anchor-watch safety
+file, so an old watch never comes back on the new phone. On Android 11
+and older, Android can't tell a transfer from a cloud backup, so the
+transfer carries no Dhruva data; copy the files yourself there.
 
 ## The one network use: the chart downloader
 
