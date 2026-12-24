@@ -7,21 +7,37 @@ Every merge to `main` already builds the Linux app and the Android APK
 tags and publishes by hand. Nothing reaches users automatically: Dhruva
 is a navigation app.
 
+## What the numbers mean
+
+- The minor number (0.2, 0.3…) goes up for any new feature, the patch
+  number (0.2.1…) for fixes only.
+- Builds for the closed test in Google Play are `-beta.N`
+  (`v0.2.0-beta.1`, `v0.2.0-beta.2`…). When testers are happy, the same
+  code is tagged without the suffix (`v0.2.0`; only the version line
+  changes) and promoted in Play.
+- 1.0 is kept for plugins.
+- The watch app and the plugins keep their own versions. The plugin
+  interface has its own version number.
+- Only tags become releases. A build from `main` is a nightly build.
+
 ## Steps
 
 1. Set `version:` in `app/pubspec.yaml` to the new version, for example
-   `version: 0.2.0+2`. Merge that change into `main`. (The number after
-   `+` is only for builds from `main`; a release takes its Android
-   version code from the tag, see below.)
+   `version: 0.2.0-beta.1+2`, and `version` under `[workspace.package]`
+   in `Cargo.toml` to the same version without the `+` part
+   (`0.2.0-beta.1`), then run `cargo update --workspace` to update
+   `Cargo.lock`. Merge that change into `main`. (The number after `+` is
+   only for builds from `main`; a release takes its Android version code
+   from the tag, see below.)
 2. Tag the merged commit on `main` and push the tag:
 
    ```bash
-   git switch main && git pull && git tag -a v0.2.0 -m "Dhruva 0.2.0" && git push origin v0.2.0
+   git switch main && git pull && git tag -a v0.2.0-beta.1 -m "Dhruva 0.2.0-beta.1" && git push origin v0.2.0-beta.1
    ```
 
 3. The `Release` workflow (`.github/workflows/release.yml`) runs. It
    - checks that the tag matches `version:` in `app/pubspec.yaml`
-     (`v0.2.0` needs `0.2.0`) and that the tag is on `main`, and stops
+     (`v0.2.0-beta.1` needs `0.2.0-beta.1`) and that the tag is on `main`, and stops
      with a plain message if not;
    - builds the Linux tarball, the arm64 APK and the App Bundle for
      Google Play with the `Deliver` jobs, and checks the bundle
@@ -79,7 +95,8 @@ testing or production track.
 ## If something goes wrong
 
 - Wrong version or a failed build: delete the tag
-  (`git push origin :refs/tags/v0.2.0`, then `git tag -d v0.2.0`), fix,
+  (`git push origin :refs/tags/v0.2.0-beta.1`, then
+  `git tag -d v0.2.0-beta.1`), fix,
   and tag again.
 - To run the workflow again for a tag that already has a draft, delete the
   draft first. Creating a release for a tag that already has one fails.
