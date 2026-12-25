@@ -26,6 +26,8 @@ class AutoSaveField extends StatefulWidget {
     this.onLeftInvalid,
     this.accent = false,
     this.saveUnchanged = false,
+    this.controller,
+    this.clearErrorsToken = 0,
     this.keyboardType = const TextInputType.numberWithOptions(decimal: true),
   }) : super(key: key);
 
@@ -49,6 +51,14 @@ class AutoSaveField extends StatefulWidget {
   /// Leaving the box saves even when the text did not change (to confirm a
   /// value the app only assumed, like a default).
   final bool saveUnchanged;
+
+  /// The caller's own controller, to read what is typed (the caller
+  /// disposes it). Its text starts as [initial].
+  final TextEditingController? controller;
+
+  /// When this changes, a message shown under the box is cleared (a set of
+  /// boxes that became valid together).
+  final int clearErrorsToken;
   final TextInputType keyboardType;
 
   @override
@@ -57,6 +67,7 @@ class AutoSaveField extends StatefulWidget {
 
 class _AutoSaveFieldState extends State<AutoSaveField> {
   late final TextEditingController _controller;
+  late final bool _ownsController;
   final _focus = FocusNode();
 
   /// The text last saved (or the starting text).
@@ -69,7 +80,9 @@ class _AutoSaveFieldState extends State<AutoSaveField> {
   void initState() {
     super.initState();
     _committed = widget.initial;
-    _controller = TextEditingController(text: widget.initial);
+    _ownsController = widget.controller == null;
+    _controller =
+        widget.controller ?? TextEditingController(text: widget.initial);
     _focus.addListener(() {
       if (!_focus.hasFocus) _commit();
     });
@@ -81,7 +94,9 @@ class _AutoSaveFieldState extends State<AutoSaveField> {
     if (widget.initial != old.initial && !_focus.hasFocus) {
       _controller.text = widget.initial;
       _committed = widget.initial;
+      _error = null;
     }
+    if (widget.clearErrorsToken != old.clearErrorsToken) _error = null;
   }
 
   @override
@@ -101,7 +116,7 @@ class _AutoSaveFieldState extends State<AutoSaveField> {
       }
     }
     _focus.dispose();
-    _controller.dispose();
+    if (_ownsController) _controller.dispose();
     super.dispose();
   }
 
@@ -123,7 +138,10 @@ class _AutoSaveFieldState extends State<AutoSaveField> {
       await widget.save(text);
     } catch (e) {
       _committed = before;
-      if (!mounted) return;
+      if (!mounted) {
+        widget.onLeftInvalid?.call(errorText(e));
+        return;
+      }
       setState(() {
         _error = errorText(e);
         _saved = false;

@@ -10,9 +10,9 @@ import '../widgets/auto_save_field.dart';
 import '../widgets/dhruva_page.dart' show errorText;
 import '../widgets/segments.dart';
 
-const shallowOrderError = 'Shallow must be less than safety';
+const shallowOrderError = "Shallow can't be deeper than safety";
 const safetyOrderError = 'Safety must be between shallow and deep';
-const deepOrderError = 'Deep must be more than safety';
+const deepOrderError = "Deep can't be shallower than safety";
 const depthNumberError = 'Depths must be numbers, in metres, like 2.5.';
 
 /// Shown when the saved S-52 settings could not be read on start.
@@ -27,9 +27,10 @@ const s52RestoreNotice =
 /// The engine holds the settings and checks them; this only pre-checks the
 /// order, so the user need not wait for a round trip.
 ///
-/// Saving: each depth box saves by itself when left (or on Enter), with the
-/// other two depths the engine already has. A depth that breaks the order
-/// is not saved: the box shows why and the old value stays in force. The
+/// Saving: the three depths are checked and saved as a set. Leaving a box
+/// (or Enter) saves all three at once when what is typed is in order; each
+/// box is checked against the other two as typed. A set that breaks the
+/// order is not saved: the box shows why and the old values stay in force. The
 /// category and the three text switches save at once. While the restore
 /// notice shows, the category and switches apply but the engine does not
 /// store them (it keeps the unreadable value until a depth is saved).
@@ -49,6 +50,13 @@ class _VectorSettingsSectionState extends State<VectorSettingsSection> {
   /// The engine could not read the saved settings on start (it uses the
   /// defaults until a save).
   String? _restoreError;
+
+  final _shallow = TextEditingController();
+  final _safety = TextEditingController();
+  final _deep = TextEditingController();
+
+  /// Bumped when a set saved: boxes drop their messages.
+  int _clearErrors = 0;
 
   /// An error of the category or a switch (depth boxes show their own).
   String? _error;
@@ -72,6 +80,9 @@ class _VectorSettingsSectionState extends State<VectorSettingsSection> {
     try {
       final s = widget.api.s52Settings();
       _saved = s;
+      _shallow.text = _fmt(s.shallowM);
+      _safety.text = _fmt(s.safetyM);
+      _deep.text = _fmt(s.deepM);
     } catch (e) {
       _error = 'Could not read the settings: ${errorText(e)}';
     }
@@ -120,6 +131,9 @@ class _VectorSettingsSectionState extends State<VectorSettingsSection> {
   @override
   void dispose() {
     _sub?.cancel();
+    _shallow.dispose();
+    _safety.dispose();
+    _deep.dispose();
     super.dispose();
   }
 
@@ -130,44 +144,59 @@ class _VectorSettingsSectionState extends State<VectorSettingsSection> {
     return v != null && v.isFinite ? v : null;
   }
 
-  /// Why [text] is not a good value for [which] given the depths the
-  /// engine has now; null when it is fine.
-  String? _checkDepth(_Depth which, String text) {
+  /// The depths as typed: a box that does not parse keeps the engine's
+  /// value. Null when the settings could not be read.
+  (double, double, double)? _typed(_Depth which, String text) {
     final saved = _saved;
-    if (saved == null) return 'Could not read the settings';
-    final v = _number(text);
-    if (v == null) return depthNumberError;
-    final shallow = which == _Depth.shallow ? v : saved.shallowM;
-    final safety = which == _Depth.safety ? v : saved.safetyM;
-    final deep = which == _Depth.deep ? v : saved.deepM;
-    if (shallow <= safety && safety <= deep) return null;
-    return switch (which) {
-      _Depth.shallow => shallowOrderError,
-      _Depth.safety => safetyOrderError,
-      _Depth.deep => deepOrderError,
-    };
+    if (saved == null) return null;
+    double pick(_Depth d, TextEditingController c, double fallback) =>
+        _number(d == which ? text : c.text) ?? fallback;
+    return (
+      pick(_Depth.shallow, _shallow, saved.shallowM),
+      pick(_Depth.safety, _safety, saved.safetyM),
+      pick(_Depth.deep, _deep, saved.deepM),
+    );
   }
 
-  /// Saves one depth, with the other two as the engine has them. Throws
-  /// (the box shows the message) when the order is wrong or the engine
-  /// refuses; nothing changes then.
+  /// Why [text] (in box [which]) is not good, with the other two boxes as
+  /// typed; null when the whole set is in order.
+  String? _checkDepth(_Depth which, String text) {
+    if (_saved == null) return 'Could not read the settings';
+    if (_number(text) == null) return depthNumberError;
+    final (shallow, safety, deep) = _typed(which, text)!;
+    if (shallow > safety) {
+      return which == _Depth.shallow ? shallowOrderError : safetyOrderError;
+    }
+    if (safety > deep) {
+      return which == _Depth.deep ? deepOrderError : safetyOrderError;
+    }
+    return null;
+  }
+
+  /// Saves the three typed depths in one engine call. Throws (the box shows
+  /// the message) when the order is wrong or the engine refuses; nothing
+  /// changes then.
   Future<void> _saveDepth(_Depth which, String text) {
     final run = _queue.then((_) async {
       final bad = _checkDepth(which, text);
       if (bad != null) throw bad;
       final saved = _saved!;
-      final v = _number(text)!;
+      final (shallow, safety, deep) = _typed(which, text)!;
       final next = _with(
         saved,
-        shallowM: which == _Depth.shallow ? v : null,
-        safetyM: which == _Depth.safety ? v : null,
-        deepM: which == _Depth.deep ? v : null,
+        shallowM: shallow,
+        safetyM: safety,
+        deepM: deep,
       );
-      await widget.api.saveS52Depths(next);
-      _saved = next;
+      // Another box's save may have saved this set already.
+      if (next != saved || _restoreError != null) {
+        await widget.api.saveS52Depths(next);
+        _saved = next;
+      }
       if (!mounted) return;
       setState(() {
         _error = null;
+        _clearErrors++;
         _restoreError = _readRestoreError();
       });
     });
@@ -288,20 +317,27 @@ class _VectorSettingsSectionState extends State<VectorSettingsSection> {
     DisplayCategoryDto.other => 'All',
   };
 
-  Widget _depthField(_Depth which, Key key, String label, double? value) =>
-      Expanded(
-        child: AutoSaveField(
-          key: key,
-          label: label,
-          unit: 'm',
-          accent: which == _Depth.safety,
-          saveUnchanged: _restoreError != null,
-          initial: value == null ? '' : _fmt(value),
-          validate: (t) => _checkDepth(which, t),
-          save: (t) => _saveDepth(which, t),
-          onLeftInvalid: _leftInvalid,
-        ),
-      );
+  Widget _depthField(
+    _Depth which,
+    Key key,
+    String label,
+    double? value,
+    TextEditingController controller,
+  ) => Expanded(
+    child: AutoSaveField(
+      key: key,
+      label: label,
+      unit: 'm',
+      accent: which == _Depth.safety,
+      saveUnchanged: _restoreError != null,
+      controller: controller,
+      clearErrorsToken: _clearErrors,
+      initial: value == null ? '' : _fmt(value),
+      validate: (t) => _checkDepth(which, t),
+      save: (t) => _saveDepth(which, t),
+      onLeftInvalid: _leftInvalid,
+    ),
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -336,6 +372,7 @@ class _VectorSettingsSectionState extends State<VectorSettingsSection> {
               const Key('vectorShallowField'),
               'Shallow',
               saved?.shallowM,
+              _shallow,
             ),
             SizedBox(width: sizes.gapSmall),
             _depthField(
@@ -343,6 +380,7 @@ class _VectorSettingsSectionState extends State<VectorSettingsSection> {
               const Key('vectorSafetyField'),
               'Safety',
               saved?.safetyM,
+              _safety,
             ),
             SizedBox(width: sizes.gapSmall),
             _depthField(
@@ -350,6 +388,7 @@ class _VectorSettingsSectionState extends State<VectorSettingsSection> {
               const Key('vectorDeepField'),
               'Deep',
               saved?.deepM,
+              _deep,
             ),
           ],
         ),

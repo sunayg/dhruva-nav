@@ -7,6 +7,9 @@ import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
 import 'package:dhruva/widgets/auto_save_field.dart';
+
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -20,6 +23,7 @@ void main() {
         final saves = <String>[];
         final left = <String>[];
         var show = true;
+        var initial = '3';
         late StateSetter rebuild;
 
         Future<void> pumpField(
@@ -35,6 +39,7 @@ void main() {
           saves.clear();
           left.clear();
           show = true;
+          initial = '3';
           await tester.pumpWidget(
             MaterialApp(
               theme: DhruvaTheme.of(mode, density: density),
@@ -49,7 +54,7 @@ void main() {
                             key: _field,
                             label: 'Depth',
                             unit: 'm',
-                            initial: '3',
+                            initial: initial,
                             validate:
                                 validate ??
                                 (t) => double.tryParse(t) == null
@@ -162,6 +167,40 @@ void main() {
           expect(find.text('over 1000 m'), findsOneWidget);
           expect(find.text('Saved'), findsNothing);
           expect(tester.takeException(), isNull);
+        });
+
+        testWidgets('a_refused_save_after_leaving_is_reported', (tester) async {
+          final done = Completer<void>();
+          await pumpField(tester, save: (t) => done.future);
+          await type(tester, '2000');
+          await leave(tester);
+          rebuild(() => show = false);
+          await tester.pump();
+          done.completeError(
+            const BridgeError(
+              kind: BridgeErrorKind.invalidInput,
+              message: 'over 1000 m',
+            ),
+          );
+          await tester.pump();
+          expect(left, ['over 1000 m']);
+        });
+
+        testWidgets('a_new_initial_clears_the_old_error', (tester) async {
+          await pumpField(tester);
+          await type(tester, 'abc');
+          await leave(tester);
+          expect(find.text('Not a number'), findsOneWidget);
+          rebuild(() => initial = '8');
+          await tester.pump();
+          expect(find.text('Not a number'), findsNothing);
+          expect(
+            tester
+                .widget<TextField>(find.byType(TextField).first)
+                .controller!
+                .text,
+            '8',
+          );
         });
 
         testWidgets('box_is_tall_enough_and_shows_unit', (tester) async {

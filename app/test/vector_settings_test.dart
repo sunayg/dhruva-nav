@@ -38,6 +38,17 @@ class RefusingApi extends FakeEngineApi {
   Future<void> saveS52Depths(S52SettingsDto s) => setS52Settings(s);
 }
 
+/// Counts the depth saves.
+class CountingApi extends FakeEngineApi {
+  int depthSaves = 0;
+
+  @override
+  Future<void> saveS52Depths(S52SettingsDto s) {
+    depthSaves++;
+    return super.saveS52Depths(s);
+  }
+}
+
 const _shallow = Key('vectorShallowField');
 const _safety = Key('vectorSafetyField');
 const _deep = Key('vectorDeepField');
@@ -439,23 +450,76 @@ void main() {
         testWidgets('safety_deeper_than_deep_is_refused', (tester) async {
           await pumpSection(tester);
           await type(tester, _safety, '8');
-          FocusManager.instance.primaryFocus?.unfocus();
-          await tester.pump();
+          await leaveBox(tester);
           expect(api.s52.safetyM, 3);
           expect(
             find.text('Safety must be between shallow and deep'),
             findsOneWidget,
           );
+          await type(tester, _safety, '3');
+          await leaveBox(tester);
           await type(tester, _shallow, '4');
-          FocusManager.instance.primaryFocus?.unfocus();
-          await tester.pump();
+          await leaveBox(tester);
           expect(api.s52.shallowM, 2);
-          expect(find.text('Shallow must be less than safety'), findsOneWidget);
+          expect(
+            find.text("Shallow can't be deeper than safety"),
+            findsOneWidget,
+          );
+          await type(tester, _shallow, '2');
+          await leaveBox(tester);
           await type(tester, _deep, '1');
-          FocusManager.instance.primaryFocus?.unfocus();
-          await tester.pump();
+          await leaveBox(tester);
           expect(api.s52.deepM, 6);
-          expect(find.text('Deep must be more than safety'), findsOneWidget);
+          expect(
+            find.text("Deep can't be shallower than safety"),
+            findsOneWidget,
+          );
+        });
+
+        testWidgets('depths_typed_left_to_right_save_as_a_set', (tester) async {
+          final counting = CountingApi();
+          addTearDown(counting.close);
+          counting.s52 = const S52SettingsDto(
+            shallowM: 2,
+            safetyM: 5,
+            deepM: 10,
+            category: DisplayCategoryDto.standard,
+            text: true,
+          );
+          await pumpSection(tester, engine: counting);
+          for (final (k, v) in [
+            (_shallow, '10'),
+            (_safety, '20'),
+            (_deep, '30'),
+          ]) {
+            await type(tester, k, v);
+            await leaveBox(tester);
+          }
+          expect(counting.s52.shallowM, 10);
+          expect(counting.s52.safetyM, 20);
+          expect(counting.s52.deepM, 30);
+          expect(counting.depthSaves, 1);
+          expect(find.textContaining("can't be"), findsNothing);
+          expect(find.textContaining('must be between'), findsNothing);
+          expect(text(tester, _shallow), '10');
+          expect(text(tester, _safety), '20');
+        });
+
+        testWidgets('an_invalid_set_saves_nothing', (tester) async {
+          final counting = CountingApi();
+          addTearDown(counting.close);
+          await pumpSection(tester, engine: counting);
+          await type(tester, _safety, '40');
+          await type(tester, _deep, '30');
+          await leaveBox(tester);
+          expect(counting.depthSaves, 0);
+          expect(counting.s52.shallowM, 2);
+          expect(counting.s52.safetyM, 3);
+          expect(counting.s52.deepM, 6);
+          expect(
+            find.text('Safety must be between shallow and deep'),
+            findsWidgets,
+          );
         });
 
         testWidgets('no_save_button', (tester) async {
