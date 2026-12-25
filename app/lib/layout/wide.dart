@@ -9,9 +9,16 @@ const wideFromWidth = 900.0;
 /// two stops the layout flipping back and forth near the cut-off.
 const narrowBelowWidth = 860.0;
 
-/// Decides wide or narrow from the window width, with a gap so that a
-/// window resized between [narrowBelowWidth] and [wideFromWidth] keeps
-/// whatever it was. Starts narrow inside the gap.
+/// A window must also be this tall (logical px) to be wide: a phone held
+/// sideways is wide enough but stays narrow.
+const wideFromHeight = 480.0;
+
+/// A wide window turns narrow when shorter than this.
+const narrowBelowHeight = 460.0;
+
+/// Decides wide or narrow from the window size, with gaps so that a
+/// window resized between [narrowBelowWidth] and [wideFromWidth] (or the
+/// heights) keeps whatever it was. Starts narrow inside the gap.
 class WideScope extends StatefulWidget {
   const WideScope({required this.child, super.key});
 
@@ -26,10 +33,11 @@ class _WideScopeState extends State<WideScope> {
 
   @override
   Widget build(BuildContext context) {
-    final width = MediaQuery.sizeOf(context).width;
-    if (width >= wideFromWidth) {
+    final size = MediaQuery.sizeOf(context);
+    if (size.width >= wideFromWidth && size.height >= wideFromHeight) {
       _wide = true;
-    } else if (width < narrowBelowWidth) {
+    } else if (size.width < narrowBelowWidth ||
+        size.height < narrowBelowHeight) {
       _wide = false;
     }
     return _WideInherited(wide: _wide, child: widget.child);

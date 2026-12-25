@@ -433,13 +433,19 @@ void main() {
           final store = _Store();
           await pump(
             tester,
-            // Short enough for the strips to go beside the chart.
-            size: Size(1024, ui == UiSize.compact ? 460 : 500),
+            // Compact puts the strips beside the chart only under 480 tall,
+            // which is narrow when fresh: it starts tall and shrinks (a wide
+            // window stays wide down to 460).
+            size: Size(1024, ui == UiSize.compact ? 800 : 500),
             ui: ui,
             linux: linux,
             gpsOff: off,
             store: store,
           );
+          if (ui == UiSize.compact) {
+            tester.view.physicalSize = const Size(1024, 470);
+            await tester.pumpAndSettle();
+          }
           final s = sizes(tester);
           // The strips are in a column beside the chart.
           final column = tester.getRect(find.byKey(const Key('sideStrips')));
