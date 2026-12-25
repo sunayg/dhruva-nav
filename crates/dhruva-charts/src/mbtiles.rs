@@ -65,7 +65,16 @@ fn connect(path: &Path) -> Result<Connection, ChartError> {
 }
 
 fn sql_err(e: rusqlite::Error) -> ChartError {
-    ChartError::Corrupt(format!("MBTiles database: {e}"))
+    use rusqlite::ErrorCode::*;
+    let msg = format!("MBTiles database: {e}");
+    match e.sqlite_error_code() {
+        // May pass: the file is not at fault.
+        Some(
+            DatabaseBusy | DatabaseLocked | CannotOpen | SystemIoFailure | PermissionDenied
+            | OutOfMemory | DiskFull,
+        ) => ChartError::Io(std::io::Error::other(msg)),
+        _ => ChartError::Corrupt(msg),
+    }
 }
 
 fn world() -> Bounds {
@@ -602,5 +611,28 @@ impl MbTilesChart {
         } else {
             self.underzoom(tile, l)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn failure(code: std::ffi::c_int) -> rusqlite::Error {
+        rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), None)
+    }
+
+    #[test]
+    fn a_locked_or_unreadable_pack_is_an_error_that_may_pass() {
+        for code in [
+            rusqlite::ffi::SQLITE_BUSY,
+            rusqlite::ffi::SQLITE_LOCKED,
+            rusqlite::ffi::SQLITE_CANTOPEN,
+            rusqlite::ffi::SQLITE_IOERR,
+        ] {
+            assert!(!sql_err(failure(code)).is_lasting(), "{code}");
+        }
+        assert!(sql_err(failure(rusqlite::ffi::SQLITE_NOTADB)).is_lasting());
+        assert!(sql_err(failure(rusqlite::ffi::SQLITE_CORRUPT)).is_lasting());
     }
 }

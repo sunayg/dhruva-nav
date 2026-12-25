@@ -547,3 +547,54 @@ fn drawing_charts_does_not_change_their_folders() {
     let next = s.start();
     assert_eq!(next.folders_read, 0, "nothing in the folders changed");
 }
+
+#[test]
+fn a_chart_that_could_not_be_read_is_tried_again_at_the_next_start() {
+    // An I/O error (here: no read permission; or an SD card that fails a
+    // read, too many open files) may pass. The file's size and time stay
+    // as they were, so its folder must not be skipped on the strength of
+    // that error.
+    use std::os::unix::fs::PermissionsExt;
+    let s = set();
+    let fine = s.charts.join("kap/fine.kap");
+    fs::set_permissions(&fine, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::File::open(&fine).is_ok() {
+        // Running as root: permissions are not enforced.
+        return;
+    }
+    let first = s.start();
+    assert!(!has(&first, "fine.kap"));
+    assert!(
+        first.errors.iter().any(|(p, _)| *p == fine),
+        "{:?}",
+        first.errors
+    );
+    fs::set_permissions(&fine, fs::Permissions::from_mode(0o644)).unwrap();
+    let rep = s.start();
+    assert!(has(&rep, "fine.kap"), "{:?}", rep.errors);
+    assert_eq!(rep.folders_read, 1, "kap/ only");
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+    // Now all is well, the folder is skipped again.
+    assert_eq!(s.start().folders_read, 0);
+}
+
+#[test]
+fn after_an_app_update_every_folder_is_read_once() {
+    // A reader fixed in a new version may open a file the old one could
+    // not, or read it differently.
+    let s = set();
+    let old = ScanOptions {
+        reader_version: "0.1.0".into(),
+        ..s.start.clone()
+    };
+    let new = ScanOptions {
+        reader_version: "0.2.0".into(),
+        ..s.start.clone()
+    };
+    Catalog::scan_with_options(&s.dirs(), &old);
+    assert_eq!(Catalog::scan_with_options(&s.dirs(), &old).folders_read, 0);
+    let rep = Catalog::scan_with_options(&s.dirs(), &new);
+    assert_eq!(rep.folders_read, 3);
+    assert_eq!(rep.opened, 0, "unchanged files still come from the list");
+    assert_eq!(Catalog::scan_with_options(&s.dirs(), &new).folders_read, 0);
+}

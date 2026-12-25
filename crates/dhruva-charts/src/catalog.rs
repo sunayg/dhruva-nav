@@ -89,6 +89,11 @@ pub struct ScanOptions {
     /// its files: the scan at start (issue #107). Off: every folder is
     /// read, as "Rescan charts" does. Needs `list_file`.
     pub skip_unchanged_folders: bool,
+    /// The chart readers' version (the app's). Folder fingerprints saved
+    /// by another version are not used: a new reader may open what an
+    /// old one could not. Test hook; [`ScanOptions::new`] sets it.
+    #[doc(hidden)]
+    pub reader_version: String,
 }
 
 impl ScanOptions {
@@ -102,6 +107,7 @@ impl ScanOptions {
             list_max_entries: LIST_MAX_ENTRIES,
             rebuild_list: false,
             skip_unchanged_folders: false,
+            reader_version: env!("CARGO_PKG_VERSION").to_string(),
         }
     }
 }
@@ -209,7 +215,13 @@ impl Catalog {
             Some(l) => (
                 Some(l.dirs),
                 l.errors,
-                l.folders,
+                // Fingerprints of another app version: every folder is
+                // read once (its readers may have changed).
+                if l.reader == opts.reader_version {
+                    l.folders
+                } else {
+                    Vec::new()
+                },
                 Some(l.records.into_iter().map(Arc::new).collect::<Vec<_>>()),
             ),
             None => (None, Vec::new(), Vec::new(), None),
@@ -308,6 +320,7 @@ impl Catalog {
                 records: new_records,
                 errors,
                 folders: prints,
+                reader: opts.reader_version.clone(),
             };
             if let Err(e) = file.write(list) {
                 eprintln!("dhruva: chart list not saved ({}): {e}", list.display());
@@ -898,9 +911,14 @@ fn walk(dir: &Path, depth: usize, cat: &mut Catalog, w: &mut Walk) {
         }
     }
     if let (Some(f), Some(print)) = (w.folders.as_deref_mut(), print) {
-        let own = ListFile::errors_of(&w.errors[first_error..]);
-        if own.len() == w.errors.len() - first_error {
-            f.keep(dir, print, own);
+        // Only lasting errors may stand for the files at the next start;
+        // a folder with one that may pass is read again.
+        let errors = &w.errors[first_error..];
+        if errors.iter().all(|(_, e)| e.is_lasting()) {
+            let own = ListFile::errors_of(errors);
+            if own.len() == errors.len() {
+                f.keep(dir, print, own);
+            }
         }
     }
     walk_sub_folders(&items, depth, cat, w);

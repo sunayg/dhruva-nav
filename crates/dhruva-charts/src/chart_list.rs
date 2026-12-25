@@ -276,6 +276,8 @@ pub(crate) struct ListFile {
     /// Each folder the scan read in full or found unchanged. Empty when
     /// there were too many to keep.
     pub(crate) folders: Vec<FolderPrint>,
+    /// The app version whose readers made `folders`.
+    pub(crate) reader: String,
 }
 
 /// A list of version 1.
@@ -321,6 +323,7 @@ impl ListFile {
                     records: v1.records,
                     errors: v1.errors,
                     folders: Vec::new(),
+                    reader: String::new(),
                 })
             }
             _ => None,

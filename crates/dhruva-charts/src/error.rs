@@ -34,6 +34,26 @@ pub enum ChartError {
     Saved(String),
 }
 
+impl ChartError {
+    /// The same file gives the same error until it changes: the file is
+    /// damaged or not of a kind Dhruva reads. Not so an I/O error (a read
+    /// that failed, no permission, too many open files, a locked
+    /// database) or a reader crash: those may pass (issue #107).
+    pub fn is_lasting(&self) -> bool {
+        match self {
+            ChartError::Corrupt(_)
+            | ChartError::UnsupportedProjection(_)
+            | ChartError::Unsupported(_)
+            | ChartError::UpdateIgnored(_)
+            | ChartError::Cancelled(_)
+            // Kept by a scan only when it was lasting.
+            | ChartError::Saved(_) => true,
+            ChartError::PartlyDamaged(e) => e.is_lasting(),
+            ChartError::Io(_) | ChartError::Panicked(_) => false,
+        }
+    }
+}
+
 /// Run `f`, turning a panic into [`ChartError::Panicked`] so one bad chart
 /// cannot take down a scan, a tile or the process.
 pub(crate) fn catch_panic<T>(f: impl FnOnce() -> Result<T, ChartError>) -> Result<T, ChartError> {
