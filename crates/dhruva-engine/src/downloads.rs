@@ -321,6 +321,12 @@ struct Job {
     counts: Option<DoneCounts>,
     /// See `DownloadJob::kept_after_cancel`.
     kept_after_cancel: bool,
+    /// Found on disk at open. The first scan may delete folders of such a
+    /// job (its staging folder, an old edition): it waits for the scan
+    /// before it touches them. A job made in this run has no folder the
+    /// scan knows of, so it downloads and unpacks at once (#102); only its
+    /// move into the Charts folder waits.
+    from_open: bool,
 }
 
 impl Job {
@@ -876,6 +882,7 @@ fn recover(lib: &Path, keep: &mut Vec<PathBuf>, later: &mut Vec<Vec<PathBuf>>) -
             stop: Arc::new(AtomicBool::new(false)),
             stop_for: None,
             kept_after_cancel: false,
+            from_open: true,
             last_progress: None,
             saved_bytes,
             installing: false,
@@ -1296,6 +1303,7 @@ impl Engine {
                 stop: Arc::new(AtomicBool::new(false)),
                 stop_for: None,
                 kept_after_cancel: false,
+                from_open: false,
                 last_progress: None,
                 saved_bytes: 0,
                 installing: false,
@@ -1715,6 +1723,8 @@ struct Run {
     staging: PathBuf,
     stop: Arc<AtomicBool>,
     file: JobFile,
+    /// `Job::from_open`.
+    from_open: bool,
 }
 
 fn run_job(d: &Downloads, inner: &Inner, id: &str) {
@@ -1731,12 +1741,18 @@ fn run_job(d: &Downloads, inner: &Inner, id: &str) {
             staging: j.staging(),
             stop: j.stop.clone(),
             file,
+            from_open: j.from_open,
         }
     };
     // An old edition a failed try left at `.replaced-<id>` goes back
     // first, so its charts stay in use while this run downloads. The
-    // first scan deletes folders named at open: let it end first.
-    inner.wait_first_scan();
+    // first scan deletes folders named at open: a job found at open lets
+    // it end first. A job made in this run has no such folder and does
+    // not wait: on a phone with many charts the scan may take minutes,
+    // and the job sat in Queued all that time (#102).
+    if run.from_open {
+        inner.wait_first_scan();
+    }
     if put_back_old(inner, &run.lib, &run.file, id).renamed {
         inner.rescan_library();
     }
@@ -1947,8 +1963,11 @@ fn step_download(
 fn step_unpack(d: &Downloads, inner: &Inner, id: &str, run: &Run) -> std::result::Result<(), Stop> {
     d.set_phase(inner, id, JobPhase::Unpacking);
     // The first scan deletes the staging folders found at open, this
-    // job's among them: let it end before making ours.
-    inner.wait_first_scan();
+    // job's among them: let it end before making ours. A job made in this
+    // run had no staging folder at open.
+    if run.from_open {
+        inner.wait_first_scan();
+    }
     let f = &run.file;
     let part = run.dir.join(PART_FILE);
     if f.source.archive == ArchiveKind::None {

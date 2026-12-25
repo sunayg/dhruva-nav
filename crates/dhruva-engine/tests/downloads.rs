@@ -1099,3 +1099,104 @@ fn waiting_for_wifi_survives_a_restart() {
     e.resume_download(&id, false).unwrap();
     wait_job(&rx, &mut Vec::new(), &id, "Done", is_done);
 }
+
+/// Open with the first chart scan held at `before_chart_scan` until the
+/// returned sender is dropped (a phone with a large chart set: the scan
+/// may run for minutes after the chart is shown).
+fn open_scan_held(f: &Fx, l: &SourceList) -> (dhruva_engine::Engine, std::sync::mpsc::Sender<()>) {
+    use std::sync::{Arc, Mutex, mpsc::channel};
+    let (go, wait) = channel::<()>();
+    let wait = Mutex::new(wait);
+    let (held_tx, held) = channel::<()>();
+    let held_tx = Mutex::new(held_tx);
+    let hooks = dhruva_engine::OpenHooks {
+        before_chart_scan: Some(Arc::new(move || {
+            let _ = held_tx.lock().unwrap().send(());
+            let _ = wait.lock().unwrap().recv();
+        })),
+        ..Default::default()
+    };
+    let e = dhruva_engine::Engine::open_with_hooks(f.cfg(), hooks).unwrap();
+    held.recv_timeout(WAIT).expect("the first scan started");
+    e.set_chart_sources_for_tests(Some(l.clone()));
+    (e, go)
+}
+
+/// #102: a new download starts while the first chart scan still runs; it
+/// does not sit in Queued until the scan ends. Only its move into the
+/// Charts folder waits for the scan.
+#[test]
+fn new_download_starts_during_first_scan() {
+    let f = fx();
+    let (s, l, len, _) = kap_fixture(&f);
+    let (e, go) = open_scan_held(&f, &l);
+    let rx = e.subscribe();
+    let mut seen = Vec::new();
+    let id = e.download_pack("osm-kap", "baltic-kap", false).unwrap();
+    let j = wait_job(&rx, &mut seen, &id, "Downloading", |j| {
+        j.phase == JobPhase::Downloading
+    });
+    assert_eq!(j.phase, JobPhase::Downloading);
+    // The whole archive comes while the scan is held.
+    wait_requests_bytes(&s, len);
+    // The move into the Charts folder waits for the first scan.
+    assert!(
+        wait_job_for(&rx, &mut seen, &id, Duration::from_millis(300), is_done).is_none(),
+        "{seen:?}"
+    );
+    assert_eq!(charts_under(&e, &f.lib, ChartKind::Bsb), 0);
+    drop(go);
+    wait_job(&rx, &mut seen, &id, "Done", is_done);
+    assert!(e.wait_for_first_chart_scan(WAIT));
+    assert_eq!(
+        charts_under(&e, &f.lib.join("OpenSeaMap Baltic"), ChartKind::Bsb),
+        2
+    );
+    drop(s);
+}
+
+/// Wait until the server has sent `n` bytes.
+fn wait_requests_bytes(s: &Server, n: u64) {
+    let end = std::time::Instant::now() + WAIT;
+    while s.bytes_served() < n {
+        assert!(
+            std::time::Instant::now() < end,
+            "served {} of {n}",
+            s.bytes_served()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A job found at open still waits for the first scan before it runs: the
+/// scan may delete folders of such a job that open named.
+#[test]
+fn job_from_open_waits_for_first_scan() {
+    let f = fx();
+    let (s, l, _, _) = kap_fixture(&f);
+    let id = {
+        let e = f.open(&l);
+        e.set_metered(true);
+        let rx = e.subscribe();
+        let id = e.download_pack("osm-kap", "baltic-kap", false).unwrap();
+        wait_job(&rx, &mut Vec::new(), &id, "Paused", |j| {
+            matches!(j.phase, JobPhase::Paused(_))
+        });
+        id
+    };
+    let (e, go) = open_scan_held(&f, &l);
+    let rx = e.subscribe();
+    let mut seen = Vec::new();
+    e.resume_download(&id, false).unwrap();
+    assert!(
+        wait_job_for(&rx, &mut seen, &id, Duration::from_millis(300), |j| {
+            j.phase != JobPhase::Queued
+        })
+        .is_none(),
+        "{seen:?}"
+    );
+    assert_eq!(job(&e, &id).phase, JobPhase::Queued);
+    drop(go);
+    wait_job(&rx, &mut seen, &id, "Done", is_done);
+    drop(s);
+}
