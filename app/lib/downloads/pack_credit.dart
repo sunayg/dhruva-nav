@@ -14,9 +14,24 @@ import '../engine/engine_api.dart';
 import '../widgets/app_text.dart';
 import '../theme.dart';
 
+/// The credit About shows when no installed pack has one.
+const defaultMapCredit = '© OpenStreetMap contributors, © OpenSeaMap';
+
 /// The charts of each downloaded pack that has a credit, by their boxes.
 class PackCredits {
   const PackCredits._(this._packs);
+
+  /// The credit of each of [installed] that has one, once each, in order.
+  /// For About: no map view, no chart boxes.
+  static List<String> listOf(List<InstalledPackDto> installed) {
+    final out = <String>[];
+    for (final p in installed) {
+      final credit = p.attribution?.trim();
+      if (credit == null || credit.isEmpty || out.contains(credit)) continue;
+      out.add(credit);
+    }
+    return out;
+  }
 
   static const empty = PackCredits._([]);
 

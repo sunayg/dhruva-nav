@@ -27,6 +27,8 @@ import 'fakes/fake_chart_import_platform.dart';
 import 'fakes/fake_engine_api.dart';
 import 'fakes/fake_network_state.dart';
 import 'fakes/fake_settings_platform.dart';
+import 'helpers/folder_menu.dart';
+import 'helpers/open_settings_row.dart';
 
 DownloadJobDto job(
   String id,
@@ -1070,13 +1072,16 @@ void main() {
           );
           await tester.pump(const Duration(milliseconds: 100));
           await tester.pump(const Duration(milliseconds: 100));
+          await openSettingsRow(tester, 'charts');
           expect(find.text('Downloaded · OpenSeaMap'), findsOneWidget);
           final update = find.byKey(const Key('updateSet0'));
           await tester.scrollUntilVisible(
-            update,
+            find.byKey(const Key('setMenu0')),
             200,
             scrollable: find.byType(Scrollable).first,
           );
+          await tester.tap(find.byKey(const Key('setMenu0')));
+          await tester.pumpAndSettle();
           expect(
             tester.getSize(update).height,
             greaterThanOrEqualTo(DhruvaSizes.forDensity(density).tapFloor),
@@ -1090,7 +1095,7 @@ void main() {
           await tester.tap(find.byKey(const Key('backButton')).last);
           await tester.pumpAndSettle();
           // An imported set still opens the picker.
-          await tester.tap(find.byKey(const Key('updateSet1')));
+          await tapFolderMenu(tester, 'setMenu1', 'updateSet1');
           await tester.pumpAndSettle();
           expect(find.byType(UpdatesScreen), findsNothing);
           expect(importPlatform.calls, isNotEmpty);
@@ -1206,14 +1211,21 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 100));
       await tester.pump(const Duration(milliseconds: 100));
+      await openSettingsRow(tester, 'charts');
       expect(find.text('OpenSeaMap Baltic'), findsOneWidget);
       expect(find.text('Downloaded · OpenSeaMap'), findsOneWidget);
       expect(find.text('My charts'), findsOneWidget);
       // A download updates; a plain folder has nothing to update here.
-      expect(find.byKey(const Key('updateSet0')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('setMenu1')));
+      await tester.pumpAndSettle();
       expect(find.byKey(const Key('updateSet1')), findsNothing);
       expect(find.byKey(const Key('removeSet1')), findsOneWidget);
+      await tester.tapAt(const Offset(2, 2));
+      await tester.pumpAndSettle();
       expect(find.text('No chart folders yet.'), findsNothing);
+      await tester.tap(find.byKey(const Key('setMenu0')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('updateSet0')), findsOneWidget);
       final update = find.byKey(const Key('updateSet0'));
       expect(
         tester.getSize(update).height,

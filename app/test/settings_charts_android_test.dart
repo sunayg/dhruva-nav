@@ -24,6 +24,8 @@ import 'fakes/fake_alarm.dart';
 import 'fakes/fake_chart_import_platform.dart';
 import 'fakes/fake_engine_api.dart';
 import 'fakes/fake_settings_platform.dart';
+import 'helpers/folder_menu.dart';
+import 'helpers/open_settings_row.dart';
 
 const uninstallLine =
     'Uninstalling Dhruva deletes imported charts. Keep your originals.';
@@ -90,6 +92,7 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 100));
     await tester.pump(const Duration(milliseconds: 100));
+    await openSettingsRow(tester, 'charts');
   }
 
   Future<void> see(WidgetTester tester, Finder f) async {
@@ -112,8 +115,7 @@ void main() {
           ),
         ];
         await pump(tester, d, m);
-        expect(find.text('Import a folder'), findsOneWidget);
-        expect(find.text('Import files'), findsOneWidget);
+        expect(find.text('+ Add charts'), findsOneWidget);
         expect(find.text('Maps'), findsOneWidget);
         expect(
           find.text('No access to /storage/emulated/0/Charts'),
@@ -130,6 +132,7 @@ void main() {
         await see(tester, find.text(uninstallLine));
         expect(find.text(uninstallLine), findsOneWidget);
         // The old way is gone.
+        expect(find.text('Import a folder'), findsNothing);
         expect(find.byKey(const Key('addFolderButton')), findsNothing);
         expect(find.byKey(const Key('typePathButton')), findsNothing);
       },
@@ -138,10 +141,16 @@ void main() {
     testWidgets('update_shown_only_with_source $tag', (tester) async {
       api.sets = [aSet('Maps', source: 'content://tree/maps'), aSet('UsbCopy')];
       await pump(tester, d, m);
-      expect(find.byKey(const Key('updateSet0')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('setMenu1')));
+      await tester.pumpAndSettle();
       expect(find.byKey(const Key('updateSet1')), findsNothing);
-      expect(find.byKey(const Key('removeSet0')), findsOneWidget);
       expect(find.byKey(const Key('removeSet1')), findsOneWidget);
+      await tester.tapAt(const Offset(2, 2));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('setMenu0')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('updateSet0')), findsOneWidget);
+      expect(find.byKey(const Key('removeSet0')), findsOneWidget);
       // Update opens the picker at the set's folder, then the check.
       importPlatform.listing = const [];
       await tester.tap(find.byKey(const Key('updateSet0')));
@@ -157,6 +166,8 @@ void main() {
       api.sets = [aSet('Imported files')];
       await pump(tester, d, m);
       expect(find.text('Imported files'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('setMenu0')));
+      await tester.pumpAndSettle();
       expect(find.byKey(const Key('updateSet0')), findsNothing);
       expect(find.byKey(const Key('removeSet0')), findsOneWidget);
     });
@@ -174,6 +185,8 @@ void main() {
         find.text('No access to /storage/emulated/0/Charts'),
         findsOneWidget,
       );
+      await tester.tap(find.byKey(const Key('oldFolderMenu0')));
+      await tester.pumpAndSettle();
       expect(find.byKey(const Key('importOldFolder0')), findsOneWidget);
       expect(find.byKey(const Key('removeOldFolder0')), findsOneWidget);
 
@@ -192,7 +205,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // Remove: only the saved list changes; no charts are deleted.
-      await tester.tap(find.byKey(const Key('removeOldFolder0')));
+      await tapFolderMenu(tester, 'oldFolderMenu0', 'removeOldFolder0');
       await tester.pump(const Duration(milliseconds: 100));
       expect(api.setChartDirsCalls, [
         ['/storage/AAAA-BBBB/Maps'],
@@ -203,7 +216,7 @@ void main() {
     testWidgets('remove_set_asks_first_with_space $tag', (tester) async {
       api.sets = [aSet('Maps', source: 'content://tree/maps', mb: 1400)];
       await pump(tester, d, m);
-      await tester.tap(find.byKey(const Key('removeSet0')));
+      await tapFolderMenu(tester, 'setMenu0', 'removeSet0');
       await tester.pumpAndSettle();
       final dialog = find.byType(AlertDialog);
       expect(
@@ -224,7 +237,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(api.sets, hasLength(1));
 
-      await tester.tap(find.byKey(const Key('removeSet0')));
+      await tapFolderMenu(tester, 'setMenu0', 'removeSet0');
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('confirmDeleteButton')));
       await tester.pumpAndSettle();
@@ -245,6 +258,8 @@ void main() {
 
     testWidgets('no_all_files_dialog_on_android $tag', (tester) async {
       await pump(tester, d, m);
+      await tester.tap(find.byKey(const Key('addChartsButton')));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Import a folder'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
@@ -292,16 +307,14 @@ void main() {
     (UiDensity.comfortable, 48.0),
     (UiDensity.compact, 40.0),
   ]) {
-    testWidgets('linux_keeps_add_folder_and_typed_path ${density.name}', (
-      tester,
-    ) async {
+    testWidgets('linux_keeps_add_folder ${density.name}', (tester) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.linux;
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
       platform.isAndroid = false;
       final semantics = tester.ensureSemantics();
       await pump(tester, density, ColourModeDto.day, withImport: false);
       expect(find.byKey(const Key('addFolderButton')), findsOneWidget);
-      expect(find.byKey(const Key('typePathButton')), findsOneWidget);
+      expect(find.byKey(const Key('typePathButton')), findsNothing);
       expect(find.text('Import a folder'), findsNothing);
       expect(find.byKey(const Key('rescanButton')), findsNothing);
       expect(find.text(uninstallLine), findsNothing);
@@ -326,21 +339,35 @@ void main() {
         ),
       ];
       await pump(tester, density, ColourModeDto.day);
-      for (final k in [
-        'importFolderButton',
-        'importFilesButton',
-        'updateSet0',
-        'removeSet0',
-        'importOldFolder0',
-        'removeOldFolder0',
-        'rescanButton',
-      ]) {
-        final f = find.byKey(Key(k));
-        await see(tester, f);
+      Future<void> big(String key, {String? menu}) async {
+        if (menu != null) {
+          await see(tester, find.byKey(Key(menu)));
+          expect(
+            tester.getSize(find.byKey(Key(menu))).shortestSide,
+            greaterThanOrEqualTo(floor),
+            reason: menu,
+          );
+          await tester.tap(find.byKey(Key(menu)));
+          await tester.pumpAndSettle();
+        } else {
+          await see(tester, find.byKey(Key(key)));
+        }
+        final f = find.byKey(Key(key));
         final s = tester.getSize(f);
-        expect(s.height, greaterThanOrEqualTo(floor), reason: k);
-        expect(s.width, greaterThanOrEqualTo(floor), reason: k);
+        expect(s.height, greaterThanOrEqualTo(floor), reason: key);
+        expect(s.width, greaterThanOrEqualTo(floor), reason: key);
+        if (menu != null) {
+          await tester.tapAt(const Offset(2, 2));
+          await tester.pumpAndSettle();
+        }
       }
+
+      await big('addChartsButton');
+      await big('updateSet0', menu: 'setMenu0');
+      await big('removeSet0', menu: 'setMenu0');
+      await big('importOldFolder0', menu: 'oldFolderMenu0');
+      await big('removeOldFolder0', menu: 'oldFolderMenu0');
+      await big('rescanButton');
     });
   }
 }

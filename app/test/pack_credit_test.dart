@@ -48,6 +48,18 @@ ChartInfoDto chart(String path, {bool far = false}) => ChartInfoDto(
 );
 
 void main() {
+  test('listing_credits_once_each_without_a_view', () {
+    final list = PackCredits.listOf([
+      pack('/p/a', '© A'),
+      pack('/p/b', ' © A '),
+      pack('/p/c', ''),
+      pack('/p/d', null),
+      pack('/p/e', '© E'),
+    ]);
+    expect(list, ['© A', '© E']);
+    expect(PackCredits.listOf(const []), isEmpty);
+  });
+
   group('PackCredits', () {
     final view = LatLngBounds(const LatLng(18, 72), const LatLng(20, 74));
 

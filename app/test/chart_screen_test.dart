@@ -157,7 +157,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('menuPlace_settings')));
     await tester.pumpAndSettle();
-    expect(find.text('Chart folders'), findsOneWidget);
+    expect(find.byKey(const Key('settingsPage')), findsOneWidget);
   });
 
   testWidgets('menu_colour_choice_themes_the_app', (tester) async {

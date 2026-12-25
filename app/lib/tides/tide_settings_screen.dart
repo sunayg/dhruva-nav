@@ -35,9 +35,6 @@ class _TideSettingsScreenState extends State<TideSettingsScreen> {
   String? _error;
   bool _busy = false;
 
-  /// The picker is missing; the user types a path instead.
-  bool _typing = false;
-  final _path = TextEditingController();
   StreamSubscription<EngineEventDto>? _sub;
 
   EngineApi get _api => widget.api;
@@ -58,7 +55,6 @@ class _TideSettingsScreenState extends State<TideSettingsScreen> {
   @override
   void dispose() {
     _sub?.cancel();
-    _path.dispose();
     super.dispose();
   }
 
@@ -86,19 +82,46 @@ class _TideSettingsScreenState extends State<TideSettingsScreen> {
     });
   }
 
+  /// "+ Add tide files": a small choice, then the picker or a typed path.
   Future<void> _addFiles() async {
+    final how = await showDialog<String>(
+      context: context,
+      builder: (dialog) => SimpleDialog(
+        children: [
+          for (final (key, label, value) in const [
+            ('tideChooseFiles', 'Choose files', 'pick'),
+            ('tideTypePath', 'Type a path', 'type'),
+          ])
+            SimpleDialogOption(
+              key: Key(key),
+              onPressed: () => Navigator.of(dialog).pop(value),
+              child: SizedBox(
+                height: DhruvaSizes.of(dialog).button,
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    label,
+                    style: Theme.of(dialog).textTheme.titleLarge,
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+    if (how == null || !mounted) return;
     List<String>? picked;
-    try {
-      picked = await _platform.pickFiles();
-    } on PickerUnavailable {
-      if (!mounted) return;
-      setState(() {
-        _typing = true;
-        _error =
-            "The file picker isn't available here. Type the file path "
-            'instead.';
-      });
-      return;
+    if (how == 'type') {
+      final path = await _typePath(pickerMissing: false);
+      if (path != null) picked = [path];
+    } else {
+      try {
+        picked = await _platform.pickFiles();
+      } on PickerUnavailable {
+        if (!mounted) return;
+        final path = await _typePath(pickerMissing: true);
+        if (path != null) picked = [path];
+      }
     }
     if (!mounted || picked == null || picked.isEmpty) return;
     setState(() => _busy = true);
@@ -106,20 +129,11 @@ class _TideSettingsScreenState extends State<TideSettingsScreen> {
     if (mounted) setState(() => _busy = false);
   }
 
-  Future<void> _addTyped() async {
-    final path = _path.text.trim();
-    if (path.isEmpty) return;
-    setState(() => _busy = true);
-    await _run(() => _api.addTideFiles([path]));
-    if (!mounted) return;
-    setState(() {
-      _busy = false;
-      if (_error == null) {
-        _typing = false;
-        _path.clear();
-      }
-    });
-  }
+  Future<String?> _typePath({required bool pickerMissing}) =>
+      showDialog<String>(
+        context: context,
+        builder: (_) => _TypePathDialog(pickerMissing: pickerMissing),
+      );
 
   Future<void> _remove(TideSourceDto s) async {
     final ok = await confirmDelete(
@@ -147,12 +161,13 @@ class _TideSettingsScreenState extends State<TideSettingsScreen> {
     ];
     final anyOn = _sources.any((s) => s.builtin ? s.enabled : true);
     return DhruvaPage(
+      key: const Key('tideSettingsPage'),
       api: _api,
-      title: 'Tide data',
+      title: 'Tides',
       child: ListView(
         padding: EdgeInsets.all(sizes.pagePad),
         children: [
-          Text('Data sets', style: heading),
+          Text('Tide files', style: heading),
           SizedBox(height: sizes.gap),
           if (!anyOn)
             _notice(
@@ -165,48 +180,16 @@ class _TideSettingsScreenState extends State<TideSettingsScreen> {
           SizedBox(height: sizes.gap),
           SizedBox(
             height: sizes.button,
-            child: FilledButton.icon(
+            child: OutlinedButton(
               key: const Key('tideAddFiles'),
               onPressed: _busy ? null : _addFiles,
-              icon: const Icon(Icons.note_add),
-              label: const Text('Add tide files'),
+              child: const Text('+ Add tide files'),
             ),
           ),
-          if (!_typing)
-            SizedBox(
-              height: sizes.button,
-              child: TextButton(
-                key: const Key('tideTypePath'),
-                onPressed: _busy ? null : () => setState(() => _typing = true),
-                child: const Text('Type a path instead'),
-              ),
-            ),
-          if (_typing) ...[
-            SizedBox(height: sizes.gap),
-            TextField(
-              key: const Key('tidePathField'),
-              controller: _path,
-              style: theme.textTheme.titleLarge,
-              decoration: const InputDecoration(
-                labelText: 'File path',
-                border: OutlineInputBorder(),
-              ),
-              onSubmitted: (_) => _addTyped(),
-            ),
-            SizedBox(height: sizes.gap),
-            SizedBox(
-              height: sizes.button,
-              child: OutlinedButton(
-                key: const Key('tidePathAdd'),
-                onPressed: _busy ? null : _addTyped,
-                child: const Text('Add this file'),
-              ),
-            ),
-          ],
           if (_error != null)
             _notice(theme, sizes, _error!, const Key('tideError')),
           SizedBox(height: sizes.sectionGap),
-          Text('Height unit', style: heading),
+          Text('Height', style: heading),
           SizedBox(height: sizes.gap),
           ValueListenableBuilder<TidePrefs>(
             valueListenable: widget.prefs,
@@ -233,7 +216,7 @@ class _TideSettingsScreenState extends State<TideSettingsScreen> {
                   ),
                 ]),
                 SizedBox(height: sizes.sectionGap),
-                Text('Time zone of the times', style: heading),
+                Text('Time zone', style: heading),
                 SizedBox(height: sizes.gap),
                 _choices(sizes, [
                   _choice(
@@ -417,16 +400,107 @@ class _TideSettingsScreenState extends State<TideSettingsScreen> {
                     ? () => _run(() => _api.moveTideSource(s.key, false))
                     : null,
               ),
-              icon(
-                Key('tideRemove_${s.key}'),
-                Icons.delete,
-                'Remove file',
-                () => _remove(s),
+              SizedBox(
+                width: sizes.smallButton,
+                height: sizes.smallButton,
+                child: PopupMenuButton<String>(
+                  key: Key('tideMenu_${s.key}'),
+                  tooltip: 'More',
+                  enabled: !_busy,
+                  padding: EdgeInsets.zero,
+                  icon: const Icon(Icons.more_horiz),
+                  onSelected: (_) => _remove(s),
+                  itemBuilder: (_) => [
+                    PopupMenuItem<String>(
+                      key: Key('tideRemove_${s.key}'),
+                      value: 'remove',
+                      height: sizes.button,
+                      child: const Text('Remove'),
+                    ),
+                  ],
+                ),
               ),
             ],
           ],
         ),
       ),
+    );
+  }
+}
+
+/// The typed-path box of the add step.
+class _TypePathDialog extends StatefulWidget {
+  const _TypePathDialog({required this.pickerMissing});
+
+  /// The picker failed: say so above the box.
+  final bool pickerMissing;
+
+  @override
+  State<_TypePathDialog> createState() => _TypePathDialogState();
+}
+
+class _TypePathDialogState extends State<_TypePathDialog> {
+  final _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _done() {
+    final path = _controller.text.trim();
+    if (path.isNotEmpty) Navigator.of(context).pop(path);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final sizes = DhruvaSizes.of(context);
+    final button = sizes.dialogButton;
+    return AlertDialog(
+      title: const Text('Add a tide file'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (widget.pickerMissing) ...[
+              Text(
+                "The file picker isn't available here. Type the file path "
+                'instead.',
+                style: theme.textTheme.bodyLarge,
+              ),
+              SizedBox(height: sizes.gap),
+            ],
+            TextField(
+              key: const Key('tidePathField'),
+              controller: _controller,
+              autofocus: true,
+              style: theme.textTheme.titleLarge,
+              decoration: const InputDecoration(
+                labelText: 'File path',
+                border: OutlineInputBorder(),
+              ),
+              onSubmitted: (_) => _done(),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          key: const Key('tidePathCancel'),
+          style: TextButton.styleFrom(minimumSize: button),
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        TextButton(
+          key: const Key('tidePathAdd'),
+          style: TextButton.styleFrom(minimumSize: button),
+          onPressed: _done,
+          child: const Text('Add this file'),
+        ),
+      ],
     );
   }
 }

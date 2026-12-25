@@ -49,7 +49,7 @@ The first time you drop anchor, Dhruva asks:
 - **No, it is carried**: the watch does not start. Dhruva says the anchor
   alarm can't be set from a carried device.
 
-You can change the answer later in **Settings → Boat GPS → This device is
+You can change the answer later in **Settings → GPS → This device is
 the boat GPS**. If you turn it off while the watch is on, Dhruva asks
 first: with no Boat GPS, the watch gets no positions and the GPS lost
 alarm sounds after 30 seconds.

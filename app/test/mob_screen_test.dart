@@ -30,6 +30,7 @@ import 'package:material_ui/material_ui.dart';
 import 'fakes/fake_alarm.dart';
 import 'fakes/fake_engine_api.dart';
 import 'fakes/test_view.dart';
+import 'helpers/strips_beside.dart';
 import 'fakes/fake_gpx_files.dart';
 
 /// The ways the app runs: both sizes, and Linux with Auto (Compact).
@@ -2276,52 +2277,26 @@ void main() {
         }) async {
           if (everyMobLine) {
             await allStripsUp(tester, view, asLinux: asLinux, mode: mode);
+            if (monitorLost) {
+              unawaited(api.close());
+              await tester.pump(const Duration(milliseconds: 100));
+            }
+            // The "More below" cue shows on the frame after layout.
+            await tester.pump();
           } else {
-            api.boat = true;
-            api.config = const AnchorConfigDto(anchor: _boat, radiusM: 40);
-            api.anchor = const AnchorStateDto(
-              kind: AnchorStateKind.watching,
-              isAlarm: false,
-              distanceM: 5,
-              bearingDeg: 0,
-            );
-            await pumpApp(
+            await stripsBesideUp(
               tester,
-              run,
-              mode: mode,
-              view: view,
-              asLinux: asLinux,
-            );
-            await raise(
-              tester,
-              _state(
-                marks: [
-                  _mark(2, pos: null, lastKnown: _markPos, lastKnownAgeS: 60),
-                ],
-                targetId: 'm2',
-                noGuidance: true,
-                causes: const [
-                  MobCauseDto(
-                    kind: MobCauseKind.gpsLost,
-                    acknowledged: false,
-                    sinceMs: 1,
-                  ),
-                ],
+              api,
+              monitorLost: monitorLost,
+              pump: () => pumpApp(
+                tester,
+                run,
+                mode: mode,
+                view: view,
+                asLinux: asLinux,
               ),
             );
-            await tester.tap(chart);
-            await tester.pump(const Duration(milliseconds: 100));
-            api.setSimulator(
-              const SimConfigDto(start: _boat, sogKn: 6, cogDeg: 250),
-            );
-            await tester.pump(const Duration(milliseconds: 100));
           }
-          if (monitorLost) {
-            unawaited(api.close());
-            await tester.pump(const Duration(milliseconds: 100));
-          }
-          // The "More below" cue shows on the frame after layout.
-          await tester.pump();
         }
 
         /// Each of [items] is on the screen and never cut: whole in view,

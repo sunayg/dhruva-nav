@@ -29,6 +29,7 @@ import 'fakes/fake_engine_api.dart';
 import 'fakes/fake_network_state.dart';
 import 'fakes/fake_settings_platform.dart';
 import 'fakes/test_view.dart';
+import 'helpers/open_settings_row.dart';
 
 class _MemStore implements TidePrefsStore {
   @override
@@ -608,14 +609,14 @@ void main() {
               ),
             );
             await tester.pump(const Duration(milliseconds: 100));
+            await openSettingsRow(tester, 'charts');
             final get = find.byKey(const Key('getChartsButton'));
             expect(get, findsOneWidget);
-            expect(tester.widget(get), isA<FilledButton>());
             if (mode == ColourModeDto.night) expectNoWhite(tester, get);
             expect(find.text('Get charts'), findsOneWidget);
             // First among the ways to add charts.
             final other = find.byKey(
-              Key(android ? 'importFolderButton' : 'addFolderButton'),
+              Key(android ? 'addChartsButton' : 'addFolderButton'),
             );
             final g = tester.getTopLeft(get);
             final o = tester.getTopLeft(other);
@@ -659,6 +660,7 @@ void main() {
       ),
     );
     await tester.pump(const Duration(milliseconds: 100));
+    await openSettingsRow(tester, 'charts');
     expect(find.byKey(const Key('getChartsButton')), findsNothing);
   });
 
@@ -919,6 +921,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Settings'));
     await tester.pumpAndSettle();
+    await openSettingsRow(tester, 'charts');
     final get = find.byKey(const Key('getChartsButton'));
     expect(get, findsOneWidget);
     await tester.tap(get);

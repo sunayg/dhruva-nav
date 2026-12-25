@@ -31,7 +31,7 @@ right. See [First start and the simulator](first-start.md).
 
 - Allow **location** when asked. Without it Dhruva has no boat position.
 - Allow **notifications** when asked, so the man overboard alarm can show.
-- No boat handy? Use the simulator: **Menu → Settings → Simulator**.
+- No boat handy? Use the simulator: **Menu → Settings → GPS → Simulator**.
 
 Dhruva collects nothing about you. See the [privacy policy](../privacy.md).
 
@@ -44,17 +44,17 @@ Dhruva.
 You can add charts in three ways. Details are in
 [Charts](charts.md).
 
-1. **Download in Dhruva.** Open **Menu → Settings → Chart folders →
+1. **Download in Dhruva.** Open **Menu → Settings → Charts →
    Get charts**. Pick your area on the **Map** tab or in the **List**
    tab: OpenSeaMap or NOAA. Check the sizes on its screen and tap
    **Download**. Follow it in the **Downloads** tab; when it is done, tap
    **Details**, then **Show on chart**. This is the only time Dhruva
    uses the internet. Big files: use Wi-Fi.
 2. **Import from files.** If you already have chart files on the phone,
-   pick **Import files** (or **Import a folder**) in Settings → Chart
-   folders. Dhruva copies them in.
+   tap **+ Add charts** in **Settings → Charts**, then **Import files**
+   (or **Import a folder**). Dhruva copies them in.
 3. **Copy over USB.** Plug the phone into a computer, copy the charts to
-   the folder shown in **Settings → Chart folders**, then tap **Rescan
+   the folder shown in **Settings → Charts**, then tap **Rescan
    charts**.
 
 ## Try it

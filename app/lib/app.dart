@@ -25,6 +25,7 @@ import 'mob/mob_watch.dart';
 import 'settings/chart_import_controller.dart';
 import 'settings/chart_view.dart';
 import 'settings/colour_mode_store.dart';
+import 'settings/settings_platform.dart';
 import 'settings/ui_prefs.dart';
 import 'theme.dart';
 import 'tides/tide_prefs.dart';
@@ -53,6 +54,7 @@ class DhruvaApp extends StatefulWidget {
     this.chartImport,
     this.downloads,
     this.networkState,
+    this.settingsPlatform,
   });
 
   /// The files GPX needs (picker, cache); the real ones when null.
@@ -65,6 +67,10 @@ class DhruvaApp extends StatefulWidget {
   /// The one chart import (Android), made once above the routes so it
   /// goes on when its screen is left.
   final ChartImportController? chartImport;
+
+  /// What Settings asks of the device (Android or not, pickers); the real
+  /// one when null. For tests.
+  final SettingsPlatform? settingsPlatform;
 
   /// The chart downloads shown in Get charts; the app makes its own when
   /// null. Nothing is asked of the engine until Get charts is opened.
@@ -370,6 +376,7 @@ class _DhruvaAppState extends State<DhruvaApp> {
         gpxFiles: widget.gpxFiles,
         openedGpx: widget.openedGpx,
         chartImport: widget.chartImport,
+        settingsPlatform: widget.settingsPlatform,
         downloads: _downloads,
         network: widget.networkState ?? const DefaultNetworkState(),
       ),

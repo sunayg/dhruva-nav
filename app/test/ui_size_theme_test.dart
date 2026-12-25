@@ -10,6 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'fakes/fake_engine_api.dart';
+import 'helpers/open_settings_row.dart';
 
 class FakeUiPrefsStore implements UiPrefsStore {
   final sizes = <UiSize>[];
@@ -83,6 +84,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Settings'));
     await tester.pumpAndSettle();
+    await openSettingsRow(tester, 'display');
     final compact = find.byKey(const Key('size_compact'));
     await tester.ensureVisible(compact);
     await tester.tap(compact);
@@ -99,6 +101,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Settings'));
     await tester.pumpAndSettle();
+    await openSettingsRow(tester, 'display');
   }
 
   testWidgets('changing_bearings_saves_it', (tester) async {

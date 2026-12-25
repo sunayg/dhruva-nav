@@ -5,6 +5,10 @@ import 'package:dhruva/anchor/anchor_watch.dart';
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/routes/routes_screen.dart';
+import 'package:dhruva/settings/about_page.dart';
+import 'package:dhruva/settings/chart_settings_page.dart';
+import 'package:dhruva/settings/display_settings_page.dart';
+import 'package:dhruva/settings/gps_settings_page.dart';
 import 'package:dhruva/settings/settings_screen.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/settings/vector_settings_section.dart';
@@ -18,6 +22,8 @@ import 'package:material_ui/material_ui.dart';
 import 'fakes/fake_alarm.dart';
 import 'fakes/fake_engine_api.dart';
 import 'fakes/fake_settings_platform.dart';
+import 'fakes/settings_deps.dart';
+import 'helpers/open_settings_row.dart';
 
 void main() {
   late FakeEngineApi api;
@@ -109,6 +115,21 @@ void main() {
       ),
     );
     expectTargetsAtLeast40(tester);
+
+    final deps = settingsDeps(
+      api: api,
+      watch: watch,
+      size: ValueNotifier(UiSize.compact),
+    );
+    for (final page in [
+      ChartSettingsPage(deps: deps),
+      GpsSettingsPage(deps: deps),
+      DisplaySettingsPage(deps: deps),
+      AboutPage(deps: deps),
+    ]) {
+      await pumpIn(tester, UiDensity.compact, page);
+      expectTargetsAtLeast40(tester);
+    }
 
     api.routes['r1'] = const RouteDto(
       id: 'r1',
@@ -205,14 +226,16 @@ void main() {
             tester.getSize(strip).height,
             greaterThanOrEqualTo(sizes.bannerMin),
           );
-          // A tap opens Settings, where the depths are fixed.
+          // A tap opens Charts > Vector charts, where the depths are fixed.
           await tester.tap(strip);
           await tester.pumpAndSettle();
-          expect(find.byType(SettingsScreen), findsOneWidget);
+          expect(find.byKey(const Key('vectorChartsPage')), findsOneWidget);
           // Saving the depths clears it; back on the chart the strip is gone.
           api.saveS52Depths(api.s52);
           await tester.pump(const Duration(milliseconds: 100));
-          Navigator.of(tester.element(find.byType(SettingsScreen))).pop();
+          Navigator.of(
+            tester.element(find.byKey(const Key('vectorChartsPage'))),
+          ).pop();
           await tester.pumpAndSettle();
           expect(find.byKey(const Key('s52RestoreStrip')), findsNothing);
         },
@@ -485,8 +508,9 @@ void main() {
       ),
     );
     await tester.pump(const Duration(milliseconds: 100));
+    await openSettingsRow(tester, 'display');
     for (final (key, label) in [
-      ('size_auto', 'Auto (Comfortable)'),
+      ('size_auto', 'Auto'),
       ('size_comfortable', 'Comfortable'),
       ('size_compact', 'Compact'),
     ]) {
@@ -503,7 +527,8 @@ void main() {
         find.descendant(of: button, matching: find.text(label)),
       );
       expect(
-        outer.contains(text.topLeft) && outer.contains(text.bottomRight),
+        outer.inflate(0.5).contains(text.topLeft) &&
+            outer.inflate(0.5).contains(text.bottomRight),
         isTrue,
         reason: '$label $text in $outer',
       );

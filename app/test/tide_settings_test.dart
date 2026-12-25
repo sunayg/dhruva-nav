@@ -154,6 +154,22 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
   }
 
+  /// Press "+ Add tide files", then the choice ("tideChooseFiles" or
+  /// "tideTypePath").
+  Future<void> addVia(WidgetTester tester, String how) async {
+    await tapKey(tester, 'tideAddFiles');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(Key(how)));
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> removeVia(WidgetTester tester, String key) async {
+    await tapKey(tester, 'tideMenu_$key');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(Key('tideRemove_$key')));
+    await tester.pumpAndSettle();
+  }
+
   group('source list', () {
     testWidgets('lists_sources_with_kind_and_count', (tester) async {
       await pumpScreen(tester);
@@ -255,7 +271,7 @@ void main() {
     testWidgets('picker_paths_go_to_add_tide_files', (tester) async {
       platform.pickedFiles = ['/x/HARMONICS_NO_US', '/x/HARMONICS_NO_US.IDX'];
       await pumpScreen(tester);
-      await tapKey(tester, 'tideAddFiles');
+      await addVia(tester, 'tideChooseFiles');
       expect(platform.calls, ['pickFiles']);
       expect(api.addedTideFiles, [
         ['/x/HARMONICS_NO_US', '/x/HARMONICS_NO_US.IDX'],
@@ -265,16 +281,17 @@ void main() {
     testWidgets('cancelled_picker_adds_nothing', (tester) async {
       platform.pickedFiles = null;
       await pumpScreen(tester);
-      await tapKey(tester, 'tideAddFiles');
+      await addVia(tester, 'tideChooseFiles');
       expect(api.addedTideFiles, isEmpty);
     });
 
-    testWidgets('picker_missing_shows_path_field', (tester) async {
+    testWidgets('picker_missing_falls_back_to_path_box', (tester) async {
       platform.pickerMissing = true;
       await pumpScreen(tester);
       expect(find.byKey(const Key('tidePathField')), findsNothing);
-      await tapKey(tester, 'tideAddFiles');
+      await addVia(tester, 'tideChooseFiles');
       expect(find.byKey(const Key('tidePathField')), findsOneWidget);
+      expect(find.textContaining("picker isn't available"), findsOneWidget);
       expect(api.addedTideFiles, isEmpty);
       await tester.enterText(
         find.byKey(const Key('tidePathField')),
@@ -286,10 +303,38 @@ void main() {
       ]);
     });
 
-    testWidgets('type_a_path_button_opens_field', (tester) async {
+    testWidgets('type_path_inside_add_step', (tester) async {
       await pumpScreen(tester);
-      await tapKey(tester, 'tideTypePath');
-      expect(find.byKey(const Key('tidePathField')), findsOneWidget);
+      expect(find.byKey(const Key('tideTypePath')), findsNothing);
+      expect(find.text('Type a path instead'), findsNothing);
+      await tapKey(tester, 'tideAddFiles');
+      expect(find.byKey(const Key('tideChooseFiles')), findsOneWidget);
+      expect(find.text('Choose files'), findsOneWidget);
+      expect(find.byKey(const Key('tideTypePath')), findsOneWidget);
+      expect(find.text('Type a path'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('tideTypePath')));
+      await tester.pumpAndSettle();
+      expect(platform.calls, isEmpty, reason: 'no picker');
+      expect(find.textContaining("picker isn't available"), findsNothing);
+      await tester.enterText(
+        find.byKey(const Key('tidePathField')),
+        '/home/me/a.tcd',
+      );
+      await tapKey(tester, 'tidePathAdd');
+      await tester.pumpAndSettle();
+      expect(api.addedTideFiles, [
+        ['/home/me/a.tcd'],
+      ]);
+      expect(find.byKey(const Key('tidePathField')), findsNothing);
+    });
+
+    testWidgets('closing_the_add_step_adds_nothing', (tester) async {
+      await pumpScreen(tester);
+      await tapKey(tester, 'tideAddFiles');
+      await tester.tapAt(const Offset(5, 5));
+      await tester.pumpAndSettle();
+      expect(api.addedTideFiles, isEmpty);
+      expect(platform.calls, isEmpty);
     });
 
     testWidgets('add_error_is_shown', (tester) async {
@@ -299,7 +344,7 @@ void main() {
       );
       platform.pickedFiles = ['/x/a.tcd'];
       await pumpScreen(tester);
-      await tapKey(tester, 'tideAddFiles');
+      await addVia(tester, 'tideChooseFiles');
       expect(find.text('Cannot write to /data/user-tides'), findsOneWidget);
     });
   });
@@ -307,13 +352,13 @@ void main() {
   group('remove and move', () {
     testWidgets('remove_asks_then_removes', (tester) async {
       await pumpScreen(tester);
-      await tapKey(tester, 'tideRemove_/data/user-tides/a.tcd');
+      await removeVia(tester, '/data/user-tides/a.tcd');
       expect(find.textContaining('Remove'), findsWidgets);
       expect(api.tideCalls, isEmpty, reason: 'asks first');
       await tester.tap(find.byKey(const Key('cancelButton')));
       await tester.pump(const Duration(milliseconds: 400));
       expect(api.tideCalls, isEmpty);
-      await tapKey(tester, 'tideRemove_/data/user-tides/a.tcd');
+      await removeVia(tester, '/data/user-tides/a.tcd');
       await tester.tap(find.byKey(const Key('confirmDeleteButton')));
       await tester.pump(const Duration(milliseconds: 400));
       expect(api.tideCalls, ['remove /data/user-tides/a.tcd']);
@@ -321,6 +366,8 @@ void main() {
 
     testWidgets('error_row_can_be_removed', (tester) async {
       await pumpScreen(tester);
+      await tapKey(tester, 'tideMenu_/data/user-tides/b.tcd');
+      await tester.pumpAndSettle();
       expect(
         find.byKey(const Key('tideRemove_/data/user-tides/b.tcd')),
         findsOneWidget,
@@ -329,6 +376,7 @@ void main() {
 
     testWidgets('builtin_rows_have_no_remove_or_move', (tester) async {
       await pumpScreen(tester);
+      expect(find.byKey(const Key('tideMenu_builtin:xtide')), findsNothing);
       expect(find.byKey(const Key('tideRemove_builtin:xtide')), findsNothing);
       expect(find.byKey(const Key('tideMoveUp_builtin:xtide')), findsNothing);
     });
@@ -353,6 +401,34 @@ void main() {
       );
       expect(up.onPressed, isNull);
       expect(down.onPressed, isNull);
+    });
+  });
+
+  group('page', () {
+    testWidgets('tides_page_headings_and_order', (tester) async {
+      await pumpScreen(tester);
+      double top(Finder f) {
+        expect(f, findsOneWidget);
+        return tester.getTopLeft(f).dy;
+      }
+
+      final files = top(find.text('Tide files'));
+      final add = top(find.byKey(const Key('tideAddFiles')));
+      final height = top(find.text('Height'));
+      final zone = top(find.text('Time zone'));
+      final credits = top(find.byKey(const Key('tideCreditsLink')));
+      expect(files < add && add < height, isTrue);
+      expect(height < zone && zone < credits, isTrue);
+      expect(find.text('Credits'), findsOneWidget);
+      for (final old in [
+        'Data sets',
+        'Height unit',
+        'Time zone of the times',
+      ]) {
+        expect(find.text(old), findsNothing);
+      }
+      expect(find.text('Metres'), findsOneWidget);
+      expect(find.text('Feet'), findsOneWidget);
     });
   });
 
@@ -427,7 +503,7 @@ void main() {
   });
 
   group('Settings entry', () {
-    testWidgets('tide_data_tile_opens_page', (tester) async {
+    testWidgets('tides_row_opens_page', (tester) async {
       final watch = AnchorWatch(
         api: api,
         hub: AlarmHub(service: FakeAlarmService(), player: FakeAlarmPlayer()),
@@ -446,14 +522,10 @@ void main() {
           tidePrefs: prefs,
         ),
       );
-      await tester.scrollUntilVisible(
-        find.byKey(const Key('tideDataTile')),
-        300,
-        scrollable: find.byType(Scrollable).first,
-      );
-      await tapKey(tester, 'tideDataTile');
+      await tapKey(tester, 'settingsRow_tides');
       await tester.pump(const Duration(milliseconds: 400));
       expect(find.byType(TideSettingsScreen), findsOneWidget);
+      expect(find.byKey(const Key('tideSettingsPage')), findsOneWidget);
       expect(find.text('XTide'), findsOneWidget);
     });
   });
@@ -491,13 +563,16 @@ void main() {
               );
               expect(tester.takeException(), isNull, reason: '$view');
               if (!credits) {
-                // Show the path field too.
-                final type = find.byKey(const Key('tideTypePath'));
-                if (type.evaluate().isNotEmpty) {
-                  await tester.ensureVisible(type);
-                  await tester.tap(type);
-                  await tester.pump(const Duration(milliseconds: 100));
-                }
+                // Show the add step and the path box too.
+                await tapKey(tester, 'tideAddFiles');
+                expect(find.byKey(const Key('tideTypePath')), findsOneWidget);
+                expectTargetsAtLeast(tester, floor, '$page $view add step');
+                await tester.tap(find.byKey(const Key('tideTypePath')));
+                await tester.pumpAndSettle();
+                expect(find.byKey(const Key('tidePathField')), findsOneWidget);
+                expectTargetsAtLeast(tester, floor, '$page $view path box');
+                await tester.tap(find.byKey(const Key('tidePathCancel')));
+                await tester.pumpAndSettle();
               }
               expect(tester.takeException(), isNull, reason: '$view');
               expectTargetsAtLeast(tester, floor, '$page $view');
@@ -564,7 +639,7 @@ void main() {
       );
       platform.pickedFiles = ['/x/a.tcd'];
       await pumpScreen(tester);
-      await tapKey(tester, 'tideAddFiles');
+      await addVia(tester, 'tideChooseFiles');
       expect(find.text('Cannot write to /data/user-tides'), findsOneWidget);
       api.addTideError = null;
       api.emit(const EngineEventDto(kind: EngineEventKind.tidesChanged));
@@ -585,7 +660,7 @@ void main() {
         find.byKey(const Key('tideBuiltinSwitch_builtin:xtide')),
       );
       expect(sw().onChanged, isNotNull);
-      await tapKey(tester, 'tideAddFiles');
+      await addVia(tester, 'tideChooseFiles');
       expect(slow.adds, hasLength(1));
       expect(sw().onChanged, isNull, reason: 'busy');
       slow.adds.single.complete();
@@ -614,7 +689,7 @@ void main() {
       expect(await none.pickFiles(), isNull);
     });
 
-    testWidgets('settings_button_is_not_a_duplicate_heading', (tester) async {
+    testWidgets('tides_page_title_is_not_a_duplicate_heading', (tester) async {
       final watch = AnchorWatch(
         api: api,
         hub: AlarmHub(service: FakeAlarmService(), player: FakeAlarmPlayer()),
@@ -633,13 +708,11 @@ void main() {
           tidePrefs: prefs,
         ),
       );
-      await tester.scrollUntilVisible(
-        find.byKey(const Key('tideDataTile')),
-        300,
-        scrollable: find.byType(Scrollable).first,
-      );
-      expect(find.text('Tide data'), findsOneWidget);
-      expect(find.text('Tide data sets and units'), findsOneWidget);
+      expect(find.text('Tides'), findsOneWidget);
+      await tapKey(tester, 'settingsRow_tides');
+      // The page's title; the list under it is not shown.
+      expect(find.text('Tides'), findsOneWidget);
+      expect(find.text('Tide data sets and units'), findsNothing);
     });
 
     test('no_literal_sizes_in_new_tide_screens', () {

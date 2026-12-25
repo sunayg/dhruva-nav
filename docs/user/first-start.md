@@ -41,9 +41,11 @@ Next: [add your charts](charts.md).
 
 The simulator is a pretend boat, for trying Dhruva on land.
 
-1. Open **Menu → Settings** and scroll to **Simulator**.
-2. Type a **Speed (kn)** (0 to 99) and a **Course (°)** (0 to 360).
-3. Turn on the **Simulator** switch.
+1. Open **Menu → Settings → GPS**.
+2. Turn on the **Simulator** switch.
+3. Change **Speed (kn)** (0 to 99) and **Course (°T)** (0 to 360) if you
+   like. They save when you leave the box, and the boat carries on from
+   where it is.
 
 The pretend boat starts at the centre of the chart and sails at that speed
 and course. While it runs, a banner at the top of every screen says

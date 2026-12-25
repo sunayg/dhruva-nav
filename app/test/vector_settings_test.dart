@@ -19,6 +19,7 @@ import 'chart_groups_size_test.dart' show expectTargetsAtLeast, floorFor;
 import 'fakes/fake_alarm.dart';
 import 'fakes/fake_engine_api.dart';
 import 'fakes/fake_settings_platform.dart';
+import 'helpers/open_settings_row.dart';
 
 /// An engine that refuses every save, as a value over 1000 m would.
 class RefusingApi extends FakeEngineApi {
@@ -35,6 +36,17 @@ class RefusingApi extends FakeEngineApi {
 
   @override
   Future<void> saveS52Depths(S52SettingsDto s) => setS52Settings(s);
+}
+
+/// Counts the depth saves.
+class CountingApi extends FakeEngineApi {
+  int depthSaves = 0;
+
+  @override
+  Future<void> saveS52Depths(S52SettingsDto s) {
+    depthSaves++;
+    return super.saveS52Depths(s);
+  }
 }
 
 const _shallow = Key('vectorShallowField');
@@ -85,8 +97,31 @@ void main() {
           await tester.pump(const Duration(milliseconds: 100));
         }
 
-        String text(WidgetTester tester, Key k) =>
-            tester.widget<TextField>(find.byKey(k)).controller!.text;
+        String text(WidgetTester tester, Key k) => tester
+            .widget<TextField>(
+              find.descendant(
+                of: find.byKey(k),
+                matching: find.byType(TextField),
+              ),
+            )
+            .controller!
+            .text;
+
+        /// Leaves the box being edited: the depth saves.
+        Future<void> leaveBox(WidgetTester tester) async {
+          FocusManager.instance.primaryFocus?.unfocus();
+          await tester.pump();
+          await tester.pump();
+        }
+
+        /// Whether the category [c] is the filled part of the choice.
+        bool picked(WidgetTester tester, String c) {
+          final m = tester.widget<Material>(
+            find.byKey(Key('vectorCategory_$c')),
+          );
+          return m.color ==
+              Theme.of(tester.element(find.byKey(_safety))).colorScheme.primary;
+        }
 
         Future<void> type(WidgetTester tester, Key k, String v) async {
           await tester.enterText(find.byKey(k), v);
@@ -121,14 +156,8 @@ void main() {
             isFalse,
           );
           // The current category is the filled button.
-          expect(
-            tester.widget(find.byKey(const Key('vectorCategory_other'))),
-            isA<FilledButton>(),
-          );
-          expect(
-            tester.widget(find.byKey(const Key('vectorCategory_base'))),
-            isA<OutlinedButton>(),
-          );
+          expect(picked(tester, 'other'), isTrue);
+          expect(picked(tester, 'base'), isFalse);
         });
 
         testWidgets('restore_error_notice_shows_until_saved', (tester) async {
@@ -144,8 +173,10 @@ void main() {
             expect(r.right, lessThanOrEqualTo(view.width));
             expect(r.height, greaterThan(0));
           }
-          // Saving (even the defaults as they are) clears it.
-          await tapKey(tester, _save);
+          // Touching a depth and leaving (even as it is) confirms the
+          // defaults and clears it.
+          await type(tester, _safety, '3');
+          await leaveBox(tester);
           expect(api.s52RestoreErrorText, isNull);
           expect(find.byKey(const Key('s52RestoreNotice')), findsNothing);
         });
@@ -163,8 +194,9 @@ void main() {
           expect(api.s52.text, isFalse);
           expect(api.s52RestoreErrorText, isNotNull);
           expect(notice, findsOneWidget);
-          // "Save depths", even unchanged, confirms them.
-          await tapKey(tester, _save);
+          // Leaving a depth box, even unchanged, confirms the depths.
+          await type(tester, _safety, '3');
+          await leaveBox(tester);
           expect(api.s52RestoreErrorText, isNull);
           expect(notice, findsNothing);
         });
@@ -214,7 +246,7 @@ void main() {
           );
           await pumpSection(tester);
           await type(tester, _safety, '4');
-          await tapKey(tester, _save);
+          await leaveBox(tester);
           await tapKey(tester, const Key('vectorCategory_other'));
           await tapKey(tester, const Key('vectorTextSwitch'));
           expect(api.s52.safetyM, 4);
@@ -250,7 +282,7 @@ void main() {
         testWidgets('changing_safety_depth_saves', (tester) async {
           await pumpSection(tester);
           await type(tester, _safety, '5.5');
-          await tapKey(tester, _save);
+          await leaveBox(tester);
           expect(api.s52.safetyM, 5.5);
           expect(api.s52.shallowM, 2);
           expect(api.s52.deepM, 6);
@@ -267,25 +299,32 @@ void main() {
             text: true,
           );
           await type(tester, _safety, '8');
-          await tapKey(tester, _save);
+          await leaveBox(tester);
           expect(api.s52, before);
-          expect(find.text('Shallow ≤ safety ≤ deep'), findsOneWidget);
+          expect(
+            find.text('Safety must be between shallow and deep'),
+            findsOneWidget,
+          );
           // Typed values stay.
           expect(text(tester, _safety), '8');
 
           // A word is not a number.
           await type(tester, _safety, 'NaN');
-          await tapKey(tester, _save);
+          await leaveBox(tester);
           expect(api.s52, before);
-          expect(find.byKey(_error), findsOneWidget);
-          expect(find.text('Shallow ≤ safety ≤ deep'), findsNothing);
+          expect(find.text(depthNumberError), findsOneWidget);
+          expect(
+            find.text('Safety must be between shallow and deep'),
+            findsNothing,
+          );
         });
 
         testWidgets('comma_decimal_accepted', (tester) async {
           await pumpSection(tester);
           await type(tester, _shallow, '1,5');
+          await leaveBox(tester);
           await type(tester, _safety, '2,75');
-          await tapKey(tester, _save);
+          await leaveBox(tester);
           expect(api.s52.shallowM, 1.5);
           expect(api.s52.safetyM, 2.75);
           expect(find.byKey(_error), findsNothing);
@@ -296,9 +335,9 @@ void main() {
           addTearDown(refusing.close);
           await pumpSection(tester, engine: refusing);
           await type(tester, _deep, '2000');
-          await tapKey(tester, _save);
+          await leaveBox(tester);
           expect(refusing.attempts, 1);
-          expect(find.byKey(_error), findsOneWidget);
+          // The deep box says why.
           expect(find.text('depth over 1000 m'), findsOneWidget);
           expect(refusing.s52.deepM, 6);
           // The typed value stays for the user to fix.
@@ -308,7 +347,7 @@ void main() {
           // A category change that the engine refuses is shown too.
           await tapKey(tester, const Key('vectorCategory_base'));
           expect(refusing.attempts, 2);
-          expect(find.text('depth over 1000 m'), findsOneWidget);
+          expect(find.byKey(_error), findsOneWidget);
         });
 
         testWidgets('category_choice_saves', (tester) async {
@@ -323,32 +362,26 @@ void main() {
           expect(api.s52.safetyM, 3);
         });
 
-        testWidgets('category_does_not_save_unsaved_depths', (tester) async {
+        testWidgets('category_change_does_not_undo_a_depth', (tester) async {
           await pumpSection(tester);
           await type(tester, _safety, '5');
-          await tapKey(tester, const Key('vectorCategory_base'));
-          expect(api.s52.category, DisplayCategoryDto.base);
+          // Typing alone saves nothing.
           expect(api.s52.safetyM, 3);
-          expect(text(tester, _safety), '5');
+          await tapKey(tester, const Key('vectorCategory_base'));
+          await leaveBox(tester);
+          await tester.pump();
+          // Both stay, whichever came first.
+          expect(api.s52.category, DisplayCategoryDto.base);
+          expect(api.s52.safetyM, 5);
         });
 
-        testWidgets('unsaved_depths_show_hint', (tester) async {
+        testWidgets('saving_shows_the_tick', (tester) async {
           await pumpSection(tester);
-          const hint = Key('vectorUnsavedHint');
-          expect(find.byKey(hint), findsNothing);
           await type(tester, _safety, '5');
-          expect(find.byKey(hint), findsOneWidget);
-          // A category change does not save the typed depth: the hint stays.
-          await tapKey(tester, const Key('vectorCategory_base'));
-          expect(api.s52.safetyM, 3);
-          expect(find.byKey(hint), findsOneWidget);
-          // Typing the saved value back clears it.
-          await type(tester, _safety, '3.0');
-          expect(find.byKey(hint), findsNothing);
-          await type(tester, _safety, '5');
-          await tapKey(tester, _save);
-          expect(api.s52.safetyM, 5);
-          expect(find.byKey(hint), findsNothing);
+          await leaveBox(tester);
+          expect(find.text('Saved'), findsOneWidget);
+          await tester.pump(const Duration(seconds: 3));
+          expect(find.text('Saved'), findsNothing);
         });
 
         testWidgets('fields_refresh_when_settings_change_elsewhere', (
@@ -369,10 +402,7 @@ void main() {
           expect(text(tester, _shallow), '1');
           expect(text(tester, _safety), '2.5');
           expect(text(tester, _deep), '20');
-          expect(
-            tester.widget(find.byKey(const Key('vectorCategory_base'))),
-            isA<FilledButton>(),
-          );
+          expect(picked(tester, 'base'), isTrue);
         });
 
         testWidgets('typed_depths_survive_outside_change', (tester) async {
@@ -389,40 +419,171 @@ void main() {
           );
           await tester.pump();
           await tester.pump();
+          // The box being typed in keeps its text; the others follow.
           expect(text(tester, _safety), '4.5');
-          expect(text(tester, _shallow), '2');
-          expect(find.byKey(const Key('vectorUnsavedHint')), findsOneWidget);
-          expect(
-            tester.widget(find.byKey(const Key('vectorCategory_base'))),
-            isA<FilledButton>(),
-          );
+          expect(text(tester, _shallow), '1');
+          expect(picked(tester, 'base'), isTrue);
         });
 
         testWidgets('editing_clears_the_error', (tester) async {
           await pumpSection(tester);
           await type(tester, _safety, '8');
-          await tapKey(tester, _save);
-          expect(find.byKey(_error), findsOneWidget);
+          await leaveBox(tester);
+          expect(
+            find.text('Safety must be between shallow and deep'),
+            findsOneWidget,
+          );
           await type(tester, _safety, '5');
-          expect(find.byKey(_error), findsNothing);
+          expect(
+            find.text('Safety must be between shallow and deep'),
+            findsNothing,
+          );
         });
 
         testWidgets('selected_category_is_marked', (tester) async {
           await pumpSection(tester);
-          bool? selected(String c) => tester
-              .widget<Semantics>(
-                find
-                    .ancestor(
-                      of: find.byKey(Key('vectorCategory_$c')),
-                      matching: find.byType(Semantics),
-                    )
-                    .first,
-              )
-              .properties
-              .selected;
-          expect(selected('standard'), isTrue);
-          expect(selected('base'), isFalse);
-          expect(selected('other'), isFalse);
+          expect(picked(tester, 'standard'), isTrue);
+          expect(picked(tester, 'base'), isFalse);
+          expect(picked(tester, 'other'), isFalse);
+        });
+
+        testWidgets('safety_deeper_than_deep_is_refused', (tester) async {
+          await pumpSection(tester);
+          await type(tester, _safety, '8');
+          await leaveBox(tester);
+          expect(api.s52.safetyM, 3);
+          expect(
+            find.text('Safety must be between shallow and deep'),
+            findsOneWidget,
+          );
+          await type(tester, _safety, '3');
+          await leaveBox(tester);
+          await type(tester, _shallow, '4');
+          await leaveBox(tester);
+          expect(api.s52.shallowM, 2);
+          expect(
+            find.text("Shallow can't be deeper than safety"),
+            findsOneWidget,
+          );
+          await type(tester, _shallow, '2');
+          await leaveBox(tester);
+          await type(tester, _deep, '1');
+          await leaveBox(tester);
+          expect(api.s52.deepM, 6);
+          expect(
+            find.text("Deep can't be shallower than safety"),
+            findsOneWidget,
+          );
+        });
+
+        testWidgets('depths_typed_left_to_right_save_as_a_set', (tester) async {
+          final counting = CountingApi();
+          addTearDown(counting.close);
+          counting.s52 = const S52SettingsDto(
+            shallowM: 2,
+            safetyM: 5,
+            deepM: 10,
+            category: DisplayCategoryDto.standard,
+            text: true,
+          );
+          await pumpSection(tester, engine: counting);
+          for (final (k, v) in [
+            (_shallow, '10'),
+            (_safety, '20'),
+            (_deep, '30'),
+          ]) {
+            await type(tester, k, v);
+            await leaveBox(tester);
+          }
+          expect(counting.s52.shallowM, 10);
+          expect(counting.s52.safetyM, 20);
+          expect(counting.s52.deepM, 30);
+          expect(counting.depthSaves, 1);
+          expect(find.textContaining("can't be"), findsNothing);
+          expect(find.textContaining('must be between'), findsNothing);
+          expect(text(tester, _shallow), '10');
+          expect(text(tester, _safety), '20');
+        });
+
+        testWidgets('an_invalid_set_saves_nothing', (tester) async {
+          final counting = CountingApi();
+          addTearDown(counting.close);
+          await pumpSection(tester, engine: counting);
+          await type(tester, _safety, '40');
+          await type(tester, _deep, '30');
+          await leaveBox(tester);
+          expect(counting.depthSaves, 0);
+          expect(counting.s52.shallowM, 2);
+          expect(counting.s52.safetyM, 3);
+          expect(counting.s52.deepM, 6);
+          expect(
+            find.text('Safety must be between shallow and deep'),
+            findsWidgets,
+          );
+        });
+
+        testWidgets('set_save_keeps_error_on_a_box_with_bad_text', (
+          tester,
+        ) async {
+          await pumpSection(tester);
+          await type(tester, _safety, 'abc');
+          await leaveBox(tester);
+          expect(find.text(depthNumberError), findsOneWidget);
+          // Another box saves the set (shallow 1 is in order: 1 <= 3 <= 6).
+          await type(tester, _shallow, '1');
+          await leaveBox(tester);
+          expect(api.s52.shallowM, 1);
+          // The box still shows "abc", so its error stays.
+          expect(text(tester, _safety), 'abc');
+          expect(find.text(depthNumberError), findsOneWidget);
+        });
+
+        testWidgets('no_save_button', (tester) async {
+          await pumpSection(tester);
+          expect(find.byKey(_save), findsNothing);
+          expect(find.text('Save depths'), findsNothing);
+          expect(find.text('Not saved'), findsNothing);
+          await type(tester, _safety, '5');
+          expect(find.text('Not saved'), findsNothing);
+          expect(find.textContaining('Shallow ≤'), findsNothing);
+        });
+
+        testWidgets('leaving_with_bad_depth_keeps_old_and_says_so', (
+          tester,
+        ) async {
+          await pumpSection(tester);
+          await type(tester, _safety, '8');
+          // Leave the page with the bad value still in the box.
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: DhruvaTheme.of(ColourModeDto.day, density: density),
+              home: const Scaffold(body: SizedBox()),
+            ),
+          );
+          await tester.pump();
+          expect(api.s52.safetyM, 3);
+          expect(
+            find.text('Not saved: Safety must be between shallow and deep'),
+            findsOneWidget,
+          );
+        });
+
+        testWidgets('two_depths_changed_before_leaving_both_stay', (
+          tester,
+        ) async {
+          await pumpSection(tester);
+          await type(tester, _shallow, '1');
+          await type(tester, _deep, '9');
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: DhruvaTheme.of(ColourModeDto.day, density: density),
+              home: const Scaffold(body: SizedBox()),
+            ),
+          );
+          await tester.pump();
+          expect(api.s52.shallowM, 1);
+          expect(api.s52.deepM, 9);
+          expect(api.s52.safetyM, 3);
         });
 
         testWidgets('targets_at_least_40px', (tester) async {
@@ -430,8 +591,7 @@ void main() {
             await pumpSection(tester, view: view);
             expect(tester.takeException(), isNull, reason: '$view');
             expectTargetsAtLeast(tester, floorFor(density), 'vector $view');
-            final sizes = DhruvaSizes.of(tester.element(find.byKey(_save)));
-            expect(tester.getSize(find.byKey(_save)).height, sizes.button);
+            final sizes = DhruvaSizes.of(tester.element(find.byKey(_safety)));
             expect(
               tester
                   .getSize(find.byKey(const Key('vectorCategory_base')))
@@ -466,10 +626,12 @@ void main() {
             engine: refusing,
             mode: ColourModeDto.night,
           );
-          await tapKey(tester, _save);
+          await type(tester, _deep, '2000');
+          await leaveBox(tester);
+          await tapKey(tester, const Key('vectorCategory_base'));
           expect(find.byKey(_error), findsOneWidget);
           await type(tester, _safety, '99');
-          await tapKey(tester, _save);
+          await leaveBox(tester);
           final root = find.byType(VectorSettingsSection);
           for (final t in tester.widgetList<RichText>(
             find.descendant(of: root, matching: find.byType(RichText)),
@@ -524,12 +686,21 @@ void main() {
       ),
     );
     await tester.pump(const Duration(milliseconds: 100));
+    await openSettingsRow(tester, 'charts');
     await tester.scrollUntilVisible(
-      find.byKey(_save),
+      find.byKey(const Key('vectorChartsButton')),
       200,
       scrollable: find.byType(Scrollable).first,
     );
-    expect(find.text('Vector charts'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('vectorChartsButton')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('vectorChartsPage')), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.byKey(_safety),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('Vector charts'), findsWidgets);
     expect(find.byType(VectorSettingsSection), findsOneWidget);
   });
 }

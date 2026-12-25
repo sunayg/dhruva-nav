@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
 import '../theme.dart';
+import '../widgets/auto_save_field.dart';
 import '../widgets/bearing_text.dart';
 import '../widgets/dhruva_page.dart' show errorText;
 import 'settings_platform.dart';
@@ -57,7 +58,6 @@ class MagneticSection extends StatefulWidget {
 }
 
 class _MagneticSectionState extends State<MagneticSection> {
-  final _manual = TextEditingController();
   late ModelInfoDto _model;
   double? _manualValue;
   bool _typing = false;
@@ -72,12 +72,10 @@ class _MagneticSectionState extends State<MagneticSection> {
     super.initState();
     _model = _api.magneticModel();
     _manualValue = _api.manualVariation();
-    if (_manualValue case final v?) _manual.text = _formatManual(v);
   }
 
   @override
   void dispose() {
-    _manual.dispose();
     super.dispose();
   }
 
@@ -99,27 +97,41 @@ class _MagneticSectionState extends State<MagneticSection> {
 
   void _useManual() => setState(() => _typing = true);
 
-  Future<void> _setManual() async {
-    final v = parseVariation(_manual.text);
-    if (v == null) {
-      setState(
-        () => _varError =
-            'Type the variation in degrees, like 3.5 W or 2 E (0 to 180).',
-      );
-      return;
-    }
-    try {
-      await _api.setManualVariation(v);
-      if (!mounted) return;
-      setState(() {
-        _manualValue = v;
-        _typing = false;
-        _varError = null;
-        _manual.text = _formatManual(v);
-      });
-    } catch (e) {
-      if (mounted) setState(() => _varError = errorText(e));
-    }
+  String? _checkManual(String text) => parseVariation(text) == null
+      ? 'Type the variation in degrees, like 3.5 W or 2 E (0 to 180).'
+      : null;
+
+  /// Saves a typed variation. A refusal goes back to the box, which shows
+  /// it and keeps the old value.
+  Future<void> _setManual(String text) async {
+    final v = parseVariation(text)!;
+    await _api.setManualVariation(v);
+    if (!mounted) return;
+    setState(() {
+      _manualValue = v;
+      _typing = false;
+      _varError = null;
+    });
+  }
+
+  /// Shows "Not saved: …" after the page is gone.
+  ScaffoldMessengerState? _messenger;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _messenger = ScaffoldMessenger.maybeOf(context);
+  }
+
+  void _leftInvalid(String message) {
+    final messenger = _messenger;
+    if (messenger == null) return;
+    // This runs while the page is being taken down: show it once the frame
+    // is done.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!messenger.mounted) return;
+      messenger.showSnackBar(SnackBar(content: Text('Not saved: $message')));
+    });
   }
 
   Future<void> _loadFile() async {
@@ -163,17 +175,12 @@ class _MagneticSectionState extends State<MagneticSection> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final sizes = DhruvaSizes.of(context);
-    final heading = theme.textTheme.headlineSmall?.copyWith(
-      fontWeight: FontWeight.w800,
-    );
     final warning =
         theme.extension<DhruvaColors>()?.warning ?? theme.colorScheme.primary;
     return Column(
       key: const Key('magneticSection'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text('Display', style: heading),
-        SizedBox(height: sizes.gapSmall),
         Text('Bearings', style: theme.textTheme.titleLarge),
         SizedBox(height: sizes.gapSmall),
         ValueListenableBuilder<BearingMode>(
@@ -190,115 +197,112 @@ class _MagneticSectionState extends State<MagneticSection> {
             onChanged: widget.onBearingsChanged,
           ),
         ),
-        SizedBox(height: sizes.gapLarge),
-        Text(
-          _manualValue != null
-              ? 'Variation: Manual'
-              : 'Variation: Automatic (WMM)',
-          style: theme.textTheme.titleLarge,
-        ),
-        SizedBox(height: sizes.gapSmall),
-        _choice<bool>(
-          current: _isManual,
-          values: const [false, true],
-          keyPrefix: 'variation',
-          name: (manual) => manual ? 'Manual' : 'Automatic (WMM)',
-          keyName: (manual) => manual ? 'manual' : 'auto',
-          onChanged: (manual) => manual ? _useManual() : _useAutomatic(),
-        ),
-        if (_isManual) ...[
-          SizedBox(height: sizes.gapSmall),
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  key: const Key('manualVarField'),
-                  controller: _manual,
-                  style: theme.textTheme.titleLarge,
-                  decoration: const InputDecoration(
-                    labelText: 'Variation (like 3.5 W or 2 E)',
-                    border: OutlineInputBorder(),
-                  ),
-                  onSubmitted: (_) => _setManual(),
-                ),
-              ),
-              SizedBox(width: sizes.gap),
-              SizedBox(
-                height: sizes.button,
-                child: FilledButton(
-                  key: const Key('manualVarSet'),
-                  onPressed: _setManual,
-                  child: const Text('Set'),
-                ),
-              ),
-            ],
-          ),
-        ],
-        if (_varError != null)
-          _note(
-            theme,
-            sizes,
-            _varError!,
-            key: const Key('manualVarError'),
-            color: warning,
-          ),
-        SizedBox(height: sizes.gapLarge),
-        Text(
-          '${_model.name}, valid to ${validToText(_model.validToYear)}',
-          key: const Key('modelLine'),
-          style: theme.textTheme.titleLarge,
-        ),
-        if (_model.fromFile)
-          Text('From your WMM.COF', style: theme.textTheme.bodyLarge),
-        if (_model.fileError != null)
-          _note(
-            theme,
-            sizes,
-            _model.fileError!,
-            key: const Key('modelFileError'),
-            color: warning,
-          ),
-        if (_modelError != null)
-          _note(
-            theme,
-            sizes,
-            _modelError!,
-            key: const Key('modelError'),
-            color: warning,
-          ),
-        SizedBox(height: sizes.gapSmall),
-        Row(
-          children: [
-            Expanded(
-              child: SizedBox(
-                height: sizes.button,
-                child: OutlinedButton(
-                  key: const Key('loadModelFile'),
-                  onPressed: _busy ? null : _loadFile,
-                  child: const FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Text('Load file', maxLines: 1),
-                  ),
-                ),
-              ),
-            ),
-            if (_model.fromFile) ...[
-              SizedBox(width: sizes.gap),
-              Expanded(
-                child: SizedBox(
-                  height: sizes.button,
-                  child: OutlinedButton(
-                    key: const Key('removeModelFile'),
-                    onPressed: _busy ? null : _removeFile,
-                    child: const FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text('Remove file', maxLines: 1),
+        ValueListenableBuilder<BearingMode>(
+          valueListenable: widget.bearings,
+          builder: (context, current, _) => current == BearingMode.trueOnly
+              ? const SizedBox.shrink()
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    SizedBox(height: sizes.gapLarge),
+                    Text('Variation', style: theme.textTheme.titleLarge),
+                    SizedBox(height: sizes.gapSmall),
+                    _choice<bool>(
+                      current: _isManual,
+                      values: const [false, true],
+                      keyPrefix: 'variation',
+                      name: (manual) => manual ? 'Manual' : 'Automatic (WMM)',
+                      keyName: (manual) => manual ? 'manual' : 'auto',
+                      onChanged: (manual) =>
+                          manual ? _useManual() : _useAutomatic(),
                     ),
-                  ),
+                    if (_isManual) ...[
+                      SizedBox(height: sizes.gapSmall),
+                      AutoSaveField(
+                        key: const Key('manualVarField'),
+                        label: 'Variation (like 3.5 W or 2 E)',
+                        initial: _manualValue == null
+                            ? ''
+                            : _formatManual(_manualValue!),
+                        keyboardType: TextInputType.text,
+                        validate: _checkManual,
+                        save: _setManual,
+                        onLeftInvalid: _leftInvalid,
+                      ),
+                    ],
+                    if (_varError != null)
+                      _note(
+                        theme,
+                        sizes,
+                        _varError!,
+                        key: const Key('manualVarError'),
+                        color: warning,
+                      ),
+                    if (!_isManual) ...[
+                      SizedBox(height: sizes.gapLarge),
+                      Text(
+                        '${_model.name}, valid to ${validToText(_model.validToYear)}',
+                        key: const Key('modelLine'),
+                        style: theme.textTheme.titleLarge,
+                      ),
+                      if (_model.fromFile)
+                        Text(
+                          'From your WMM.COF',
+                          style: theme.textTheme.bodyLarge,
+                        ),
+                      if (_model.fileError != null)
+                        _note(
+                          theme,
+                          sizes,
+                          _model.fileError!,
+                          key: const Key('modelFileError'),
+                          color: warning,
+                        ),
+                      if (_modelError != null)
+                        _note(
+                          theme,
+                          sizes,
+                          _modelError!,
+                          key: const Key('modelError'),
+                          color: warning,
+                        ),
+                      SizedBox(height: sizes.gapSmall),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: SizedBox(
+                              height: sizes.button,
+                              child: OutlinedButton(
+                                key: const Key('loadModelFile'),
+                                onPressed: _busy ? null : _loadFile,
+                                child: const FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Text('Load WMM file', maxLines: 1),
+                                ),
+                              ),
+                            ),
+                          ),
+                          if (_model.fromFile) ...[
+                            SizedBox(width: sizes.gap),
+                            Expanded(
+                              child: SizedBox(
+                                height: sizes.button,
+                                child: OutlinedButton(
+                                  key: const Key('removeModelFile'),
+                                  onPressed: _busy ? null : _removeFile,
+                                  child: const FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    child: Text('Remove file', maxLines: 1),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ],
+                  ],
                 ),
-              ),
-            ],
-          ],
         ),
       ],
     );
