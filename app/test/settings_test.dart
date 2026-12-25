@@ -4,6 +4,7 @@ import 'package:dhruva/anchor/anchor_sheet.dart'
     show anchorNotHereText, boatGpsQuestion;
 import 'package:dhruva/alarm/alarm_hub.dart';
 import 'package:dhruva/anchor/anchor_watch.dart';
+import 'package:dhruva/downloads/pack_credit.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/settings/settings_platform.dart';
 import 'package:dhruva/settings/settings_screen.dart';
@@ -512,21 +513,87 @@ void main() {
     expect(find.byKey(const Key('mode_night')), findsNothing);
   });
 
-  testWidgets('about_shows_version_licence_and_warning', (tester) async {
+  testWidgets('about_has_version_licence_and_not_for_navigation', (
+    tester,
+  ) async {
     await pumpSettings(tester, page: 'about');
-    await tester.dragUntilVisible(
-      find.byKey(const Key('aboutSection')),
-      find.byType(ListView),
-      const Offset(0, -300),
-    );
-    await tester.pump(const Duration(milliseconds: 100));
     expect(find.text('Dhruva: Marine Navigator'), findsOneWidget);
     expect(find.text('Version 1.2.3'), findsOneWidget);
     expect(
-      find.text('Free software under the GNU GPL v3 or later'),
+      find.text('Open source, under the GNU GPL v3 or later.'),
       findsOneWidget,
     );
     expect(find.text('Not for primary navigation'), findsOneWidget);
+    expect(find.byKey(const Key('aboutSection')), findsOneWidget);
+    expect(find.text('About'), findsOneWidget, reason: 'one title only');
+    expect(find.textContaining('Free software'), findsNothing);
+    expect(
+      find.textContaining(RegExp(r'\bfree\b', caseSensitive: false)),
+      findsNothing,
+    );
+  });
+
+  for (final density in UiDensity.values) {
+    for (final linux in [false, true]) {
+      testWidgets('about_night_no_white_${density.name}_$linux', (
+        tester,
+      ) async {
+        if (linux) {
+          debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+          addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        }
+        await pumpSettings(
+          tester,
+          page: 'about',
+          theme: ColourModeDto.night,
+          density: density,
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.text('Not for primary navigation'), findsOneWidget);
+        for (final t in tester.widgetList<RichText>(find.byType(RichText))) {
+          final c = t.text.style?.color;
+          if (c == null) continue;
+          expect(c.g * 255 <= c.r * 255 * 0.2 + 1, isTrue, reason: '$c');
+          expect(c.b * 255 <= c.r * 255 * 0.2 + 1, isTrue, reason: '$c');
+        }
+      });
+    }
+  }
+
+  testWidgets('about_credits_default_without_packs', (tester) async {
+    await pumpSettings(tester, page: 'about');
+    expect(find.byKey(const Key('aboutCredits')), findsOneWidget);
+    expect(find.text(defaultMapCredit), findsOneWidget);
+  });
+
+  testWidgets('about_credits_list_installed_packs_once', (tester) async {
+    InstalledPackDto pack(String folder, String? credit) => InstalledPackDto(
+      folder: folder,
+      sourceId: 's',
+      packId: folder,
+      attribution: credit,
+      licence: 'CC BY-SA',
+    );
+    api.installed = [
+      pack('/p/a', '© Pack A'),
+      pack('/p/b', '© Pack A'),
+      pack('/p/c', '© Pack C'),
+      pack('/p/d', null),
+    ];
+    await pumpSettings(tester, page: 'about');
+    expect(find.text('© Pack A'), findsOneWidget);
+    expect(find.text('© Pack C'), findsOneWidget);
+    expect(find.text(defaultMapCredit), findsNothing);
+  });
+
+  testWidgets('about_credits_fall_back_when_packs_fail', (tester) async {
+    api.downloadErrors['installedPacks'] = const BridgeError(
+      kind: BridgeErrorKind.store,
+      message: 'no',
+    );
+    await pumpSettings(tester, page: 'about');
+    expect(find.text(defaultMapCredit), findsOneWidget);
   });
 
   testWidgets('duplicate_folder_is_not_added_or_rescanned', (tester) async {

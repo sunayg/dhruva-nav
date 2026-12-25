@@ -5,6 +5,7 @@
 // and pressed, and the strips and the one MOB button are not covered.
 
 import 'package:dhruva/app.dart';
+import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/widgets/simulator_banner.dart';
 import 'package:flutter/foundation.dart';
@@ -192,6 +193,36 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.byKey(const Key('manualVarField')), findsOneWidget);
         await check(tester, view, 'display with variation');
+      });
+
+      testWidgets('settings_tides_page_with_files_reaches_its_end_$at', (
+        tester,
+      ) async {
+        api.tideSourceList = [
+          TideSourceDto(
+            key: 'builtin:xtide',
+            name: 'XTide',
+            builtin: true,
+            enabled: true,
+            loading: false,
+            stations: 3000,
+            warnings: const [],
+          ),
+          for (final n in ['a.tcd', 'b.tcd'])
+            TideSourceDto(
+              key: '/t/$n',
+              name: n,
+              builtin: false,
+              enabled: true,
+              loading: false,
+              stations: 12,
+              warnings: const [],
+            ),
+        ];
+        await up(tester, view, linux: linux);
+        await openSettingsRow(tester, 'tides');
+        expect(find.byKey(const Key('tideMenu_/t/b.tcd')), findsOneWidget);
+        await check(tester, view, 'tides with files');
       });
 
       for (final row in settingsPageKeys.keys) {
