@@ -415,20 +415,22 @@ class _ChartScreenState extends State<ChartScreen> {
     });
   }
 
-  Future<void> _switchGroup(String? id) async {
-    if (id == _activeGroup) return;
+  /// True when the group was switched.
+  Future<bool> _switchGroup(String? id) async {
+    if (id == _activeGroup) return false;
     try {
       await widget.api.setActiveChartGroup(id);
     } on BridgeError catch (e) {
-      if (!mounted) return;
+      if (!mounted) return false;
       // E.g. the group was deleted meanwhile: show what the engine has.
       setState(_readGroups);
       _say(e.message.isEmpty ? 'Engine error: ${e.kind.name}' : e.message);
-      return;
+      return false;
     }
-    if (!mounted) return;
+    if (!mounted) return false;
     setState(_readGroups);
     await _sayWhyEmpty();
+    return true;
   }
 
   /// When the map shows no chart of the active group, say why: charts
@@ -561,8 +563,15 @@ class _ChartScreenState extends State<ChartScreen> {
     _readGroups();
     final all = _allGroups;
     if (n > all.length) return false;
-    unawaited(_switchGroup(n == 0 ? null : all[n - 1].id));
+    unawaited(_switchByKey(n == 0 ? null : all[n - 1].id));
     return true;
+  }
+
+  /// A key switch has no button text to show the group: say it. The group
+  /// is named after the switch, from the engine's active group.
+  Future<void> _switchByKey(String? id) async {
+    if (!await _switchGroup(id) || !mounted) return;
+    _say('Group: $_groupName');
   }
 
   /// The marks may have changed: the marks layer asks the engine again.

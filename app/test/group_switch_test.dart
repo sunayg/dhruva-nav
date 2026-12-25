@@ -174,6 +174,30 @@ void main() {
     expect(api.setCalls, isEmpty);
   });
 
+  testWidgets('group_key_says_group_name', (tester) async {
+    await pumpApp(tester);
+    await tester.sendKeyEvent(LogicalKeyboardKey.digit1);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('Group: West coast'), findsOneWidget);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.digit0);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('Group: All charts'), findsOneWidget);
+    expect(find.text('Group: West coast'), findsNothing);
+
+    // No group 5, and no switch on a failed call: no message.
+    ScaffoldMessenger.of(tester.element(find.byType(Scaffold).first))
+        .clearSnackBars();
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.sendKeyEvent(LogicalKeyboardKey.digit5);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.textContaining('Group:'), findsNothing);
+    api.failSet = BridgeError(kind: BridgeErrorKind.notFound, message: 'gone');
+    await tester.sendKeyEvent(LogicalKeyboardKey.digit1);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.textContaining('Group:'), findsNothing);
+  });
+
   testWidgets('number_keys_ignored_while_sheet_is_open', (tester) async {
     await pumpApp(tester);
     await openSheet(tester);
