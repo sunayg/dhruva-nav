@@ -42,7 +42,6 @@ void main() {
   late AnchorWatch watch;
   late FakeAlarmService hubService;
   late ValueNotifier<ColourModeDto> mode;
-  final modesSet = <ColourModeDto>[];
   late ValueNotifier<UiSize> size;
   final sizesSet = <UiSize>[];
 
@@ -55,7 +54,6 @@ void main() {
       hub: AlarmHub(service: hubService, player: FakeAlarmPlayer()),
     )..start();
     mode = ValueNotifier(ColourModeDto.day);
-    modesSet.clear();
     size = ValueNotifier(UiSize.auto);
     sizesSet.clear();
   });
@@ -81,10 +79,6 @@ void main() {
           api: api,
           watch: watch,
           mode: mode,
-          onModeChanged: (m) {
-            modesSet.add(m);
-            mode.value = m;
-          },
           size: size,
           onSizeChanged: (s) {
             sizesSet.add(s);
@@ -411,11 +405,10 @@ void main() {
     expect(api.sim, isNotNull);
   });
 
-  testWidgets('colour_mode_buttons_set_the_mode', (tester) async {
+  testWidgets('settings_has_no_colour_mode', (tester) async {
     await pumpSettings(tester);
-    await tester.tap(find.byKey(const Key('mode_night')));
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(modesSet, [ColourModeDto.night]);
+    expect(find.text('Colour mode'), findsNothing);
+    expect(find.byKey(const Key('mode_night')), findsNothing);
   });
 
   testWidgets('about_shows_version_licence_and_warning', (tester) async {

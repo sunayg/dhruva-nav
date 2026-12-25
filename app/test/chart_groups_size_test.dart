@@ -295,7 +295,6 @@ void main() {
               api: api,
               watch: watch,
               mode: ValueNotifier(ColourModeDto.day),
-              onModeChanged: (_) {},
               size: ValueNotifier(sizeFor(density)),
               onSizeChanged: (_) {},
               mapCentre: () => const LatLng(10, 70),
@@ -353,7 +352,6 @@ void main() {
           expect(sizes, DhruvaSizes.forDensity(density));
           final r = tester.getRect(button);
           expect(r.height, greaterThanOrEqualTo(min), reason: mode.name);
-          expect(r.width, lessThanOrEqualTo(sizes.groupButtonMaxWidth));
           if (sizes.isCompact) {
             // As tall as the toolbar is wide.
             expect(r.height, sizes.fab);

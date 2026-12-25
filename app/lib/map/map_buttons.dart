@@ -4,12 +4,11 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
-import '../engine/engine_api.dart';
 import '../mob/mob_button.dart';
 import '../theme.dart';
 import 'group_button.dart';
 
-/// The MOB button first, the chart group button, then Menu, Colour and Centre over the chart: big
+/// The MOB button first, the chart group button, then Menu and Centre over the chart: big
 /// round buttons in Comfortable, a slim toolbar in Compact. Same keys and
 /// tooltips in both.
 ///
@@ -19,21 +18,14 @@ import 'group_button.dart';
 class MapButtons extends StatelessWidget {
   const MapButtons({
     super.key,
-    required this.mode,
     required this.following,
-    required this.groupName,
     required this.onGroup,
     this.groupMarked = false,
     required this.onMenu,
-    required this.onCycleMode,
     required this.onCentre,
     required this.onMob,
   });
 
-  final ColourModeDto mode;
-
-  /// The active chart group's name, or "All charts", and the way to choose.
-  final String groupName;
   final VoidCallback onGroup;
 
   /// Some charts are switched off: the group button carries a mark.
@@ -42,7 +34,6 @@ class MapButtons extends StatelessWidget {
   /// Whether the chart follows the boat.
   final bool following;
   final VoidCallback onMenu;
-  final VoidCallback onCycleMode;
   final VoidCallback onCentre;
 
   /// The MOB button was held long enough. The button is first, outside
@@ -52,20 +43,20 @@ class MapButtons extends StatelessWidget {
   /// The width the buttons take in a box of [height] × [width] (the room
   /// [MapButtons] is given), every column included. Worked out from the
   /// same plan the layout uses, so the credit line can keep clear of the
-  /// buttons in the same frame. A named group button counts at its widest.
+  /// buttons in the same frame.
   static double widthFor(DhruvaSizes sizes, double height, double width) {
-    final p = _Plan(sizes, height, width, 3);
+    final p = _Plan(sizes, height, width, _toolbar);
     if (p.scrolls) {
       return math.max(sizes.mobButton, p.small ?? sizes.fab);
     }
     if (p.wraps) {
-      return _columnsWidth(sizes, height, p.spacing, p.runGap, 3);
+      return _columnsWidth(sizes, height, p.spacing, p.runGap, _toolbar);
     }
-    return math.max(
-      math.max(sizes.mobButton, sizes.fab),
-      p.iconOnly ? 0 : sizes.groupButtonMaxWidth,
-    );
+    return math.max(sizes.mobButton, sizes.fab);
   }
+
+  /// Menu and Centre: the buttons under the group button.
+  static const _toolbar = 2;
 
   /// Distance from the chart's right and bottom edges.
   static double inset(BuildContext context) =>
@@ -75,16 +66,6 @@ class MapButtons extends StatelessWidget {
   Widget build(BuildContext context) {
     final buttons = [
       (const Key('menuButton'), 'Menu', Icons.menu, onMenu),
-      (
-        const Key('colourModeButton'),
-        'Colour: ${mode.name}',
-        switch (mode) {
-          ColourModeDto.day => Icons.light_mode,
-          ColourModeDto.dusk => Icons.wb_twilight,
-          ColourModeDto.night => Icons.dark_mode,
-        },
-        onCycleMode,
-      ),
       (
         const Key('centreButton'),
         following ? 'Following boat' : 'Centre on boat',
@@ -158,13 +139,8 @@ class MapButtons extends StatelessWidget {
     );
     final group = GroupButton(
       key: const Key('groupButton'),
-      name: groupName,
       onPressed: onGroup,
       marked: groupMarked,
-      // In two or more columns the name would push the rest off screen.
-      // Also when the named button (up to groupButtonMaxWidth wide) would
-      // not fit the chart's width.
-      iconOnly: plan.iconOnly,
     );
     final groupFit = fit(group);
     // The runs go from the right edge to the left, so MOB, first, is in the
@@ -183,8 +159,8 @@ class MapButtons extends StatelessWidget {
       runSpacing: gap,
       children: children,
     );
-    // The buttons under MOB: Comfortable, the group button and four round
-    // ones; Compact, the group button and the toolbar of three.
+    // The buttons under MOB: Comfortable, the group button and two round
+    // ones; Compact, the group button and the toolbar of two.
     final theme = Theme.of(context);
     final rest = sizes.isCompact
         ? [
@@ -303,12 +279,14 @@ class _ScrollColumnState extends State<_ScrollColumn> {
 class _Plan {
   factory _Plan(DhruvaSizes sizes, double height, double width, int toolbar) {
     final gap = sizes.mapButtonGap;
-    // Comfortable: four round buttons with gaps. Compact: the group button,
-    // a gap, then the toolbar of three.
+    // Comfortable: the group button and the toolbar as round buttons with
+    // gaps. Compact: the group button, a gap, then the toolbar.
     final oneColumn =
         sizes.mobButton +
         gap +
-        (sizes.isCompact ? 4 * sizes.fab + gap : 4 * sizes.fab + 3 * gap);
+        (sizes.isCompact
+            ? (1 + toolbar) * sizes.fab + gap
+            : (1 + toolbar) * sizes.fab + toolbar * gap);
     final wraps = height < oneColumn;
     // A phone with banners up leaves a map too short for one column. The
     // others then shrink to the smallest touch size (48) and the gaps with
@@ -321,9 +299,6 @@ class _Plan {
       small: squeezed ? sizes.squeezedButton : null,
       spacing: spacing,
       runGap: runGap,
-      // In two or more columns the name would push the rest off screen.
-      // Also when the named button would not fit the chart's width.
-      iconOnly: wraps || width < sizes.groupButtonMaxWidth,
       // Too short for one column and too narrow for the columns.
       scrolls:
           wraps &&
@@ -337,7 +312,6 @@ class _Plan {
     required this.small,
     required this.spacing,
     required this.runGap,
-    required this.iconOnly,
     required this.scrolls,
   });
 
@@ -348,7 +322,6 @@ class _Plan {
   final double? small;
   final double spacing;
   final double runGap;
-  final bool iconOnly;
 
   /// Too narrow for the columns as well: MOB pinned, the rest scroll.
   final bool scrolls;

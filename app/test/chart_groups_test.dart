@@ -69,7 +69,6 @@ void main() {
           api: api,
           watch: watch,
           mode: ValueNotifier(theme),
-          onModeChanged: (_) {},
           size: ValueNotifier(UiSize.auto),
           onSizeChanged: (_) {},
           mapCentre: () => const LatLng(10.5, 70.25),

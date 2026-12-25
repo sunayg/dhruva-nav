@@ -197,7 +197,6 @@ void main() {
             for (final k in const [
               'groupButton',
               'menuButton',
-              'colourModeButton',
               'centreButton',
             ]) {
               final b = find.byKey(Key(k));

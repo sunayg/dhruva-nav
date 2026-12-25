@@ -345,9 +345,10 @@ void main() {
                 );
                 await tester.pump(const Duration(milliseconds: 100));
                 // Arm, drag, fail the stop three times, close anyway.
+                api.boat = true;
                 await tester.tap(find.byKey(const Key('menuButton')));
                 await tester.pumpAndSettle();
-                await tester.tap(find.text('Anchor'));
+                await tester.tap(find.byKey(const Key('menuAnchor')));
                 await tester.pumpAndSettle();
                 await tester.tap(find.byKey(const Key('dropAnchorButton')));
                 await tester.pumpAndSettle();

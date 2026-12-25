@@ -18,6 +18,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'fakes/fake_alarm.dart';
 import 'fakes/fake_engine_api.dart';
+import 'helpers/set_colour_mode.dart';
 
 PositionFixDto fixAt(double lat, double lon, {double accuracy = 5}) =>
     PositionFixDto(
@@ -88,9 +89,10 @@ void main() {
   }
 
   Future<void> openAnchor(WidgetTester tester) async {
+    api.boat = true;
     await tester.tap(find.byKey(const Key('menuButton')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Anchor'));
+    await tester.tap(find.byKey(const Key('menuAnchor')));
     await tester.pumpAndSettle();
   }
 
@@ -112,6 +114,8 @@ void main() {
     api.fix = fixAt(15, 73.8);
     await pumpApp(tester);
     await openAnchor(tester);
+    // The menu let us in; the answer is gone by the time we arm.
+    api.boat = null;
     await dropAnchor(tester);
 
     expect(
@@ -135,6 +139,8 @@ void main() {
     api.fix = fixAt(15, 73.8);
     await pumpApp(tester);
     await openAnchor(tester);
+    // The menu let us in; the answer is gone by the time we arm.
+    api.boat = null;
     await dropAnchor(tester);
     await tester.tap(find.byKey(const Key('boatGpsNo')));
     await tester.pumpAndSettle();
@@ -152,10 +158,9 @@ void main() {
     api.anchorAllowedHere = false;
     api.fix = fixAt(15, 73.8);
     await pumpApp(tester);
-    await openAnchor(tester);
-    expect(find.text(anchorNotHereText), findsOneWidget);
-    expect(find.byKey(const Key('dropAnchorButton')), findsNothing);
-    expect(find.byKey(const Key('radiusSlider')), findsNothing);
+    await tester.tap(find.byKey(const Key('menuButton')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('menuAnchor')), findsNothing);
     expect(api.arms, isEmpty);
     expect(api.boatGpsSet, isEmpty);
   });
@@ -512,11 +517,7 @@ void main() {
     await armed(tester);
     await tester.tap(find.byKey(const Key('backButton')));
     await tester.pumpAndSettle();
-    final mode = find.byKey(const Key('colourModeButton'));
-    await tester.tap(mode); // Day -> Dusk
-    await tester.pumpAndSettle();
-    await tester.tap(mode); // Dusk -> Night
-    await tester.pumpAndSettle();
+    await setColourMode(tester, ColourModeDto.night);
     api.emitAnchor(dragging);
     await tester.pump(const Duration(milliseconds: 100));
 
@@ -1238,11 +1239,7 @@ void main() {
 
     testWidgets('night_strip_is_red_on_black', (tester) async {
       await closedAnyway(tester);
-      final mode = find.byKey(const Key('colourModeButton'));
-      await tester.tap(mode); // Day -> Dusk
-      await tester.pumpAndSettle();
-      await tester.tap(mode); // Dusk -> Night
-      await tester.pumpAndSettle();
+      await setColourMode(tester, ColourModeDto.night);
       const white = Color(0xFFFFFFFF);
       final texts = tester.widgetList<Text>(
         find.descendant(of: strip, matching: find.byType(Text)),

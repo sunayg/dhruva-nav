@@ -11,6 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'fakes/fake_engine_api.dart';
+import 'helpers/set_colour_mode.dart';
 import 'fakes/test_view.dart';
 
 /// Records group and chart switches, and works out the "Charts here" states
@@ -615,12 +616,7 @@ void main() {
         here('/c/c.kap', ChartHereStateDto.onlyChartHere),
       ];
       await pumpApp(tester, ui, size: const Size(800, 2400));
-      final mode = find.byKey(const Key('colourModeButton'));
-      for (var i = 0; i < 2; i++) {
-        await tester.tap(mode);
-        await tester.pump();
-        await tester.pump(const Duration(seconds: 1));
-      }
+      await setColourMode(tester, ColourModeDto.night);
       await openSheet(tester);
       const white = Color(0xFFFFFFFF);
       for (final k in ['a', 'b', 'c']) {
@@ -844,7 +840,7 @@ void main() {
       final tips = tester
           .widgetList<Tooltip>(find.byType(Tooltip))
           .map((t) => t.message)
-          .where((m) => m != null && m.startsWith('Chart group'));
+          .where((m) => m != null && m.startsWith('Charts'));
       expect(tips.single, endsWith('. Some charts switched off'));
     });
 
@@ -904,13 +900,7 @@ void main() {
       api.anySwitched = true;
       api.activeGroup = 'g1';
       await pumpApp(tester, ui, size: const Size(800, 2400));
-      final mode = find.byKey(const Key('colourModeButton'));
-      await tester.tap(mode);
-      await tester.pump();
-      await tester.pump(const Duration(seconds: 1));
-      await tester.tap(mode);
-      await tester.pump();
-      await tester.pump(const Duration(seconds: 1));
+      await setColourMode(tester, ColourModeDto.night);
       await openSheet(tester);
       expect(sheet, findsOneWidget);
       void check(Color? c, String what) {
@@ -943,12 +933,7 @@ void main() {
     ) async {
       const white = Color(0xFFFFFFFF);
       await pumpApp(tester, ui, linux: true, size: const Size(800, 2400));
-      final mode = find.byKey(const Key('colourModeButton'));
-      for (var i = 0; i < 2; i++) {
-        await tester.tap(mode);
-        await tester.pump();
-        await tester.pump(const Duration(seconds: 1));
-      }
+      await setColourMode(tester, ColourModeDto.night);
       await openSheet(tester);
       await tester.tap(find.byKey(const Key('folderRow_/c')));
       await tester.pumpAndSettle();

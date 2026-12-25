@@ -34,6 +34,7 @@ import '../tides/tide_prefs.dart';
 import '../tides/tide_refresh.dart';
 import '../widgets/dhruva_sheet.dart';
 import '../tracks/tracks_screen.dart';
+import '../marks/mark_here.dart';
 import '../marks/marks_screen.dart';
 import '../mob/mob_button.dart';
 import '../mob/mob_text.dart' show mobPositionText;
@@ -51,6 +52,7 @@ import 'cm93_offset_sheet.dart';
 import 'engine_tile_provider.dart';
 import 'group_button.dart';
 import 'map_buttons.dart';
+import 'main_menu.dart';
 import 'overlays.dart';
 import 'vector/draw_list.dart' show logicalPxPerMm;
 import 'vector/vector_layer.dart';
@@ -67,7 +69,6 @@ class ChartScreen extends StatefulWidget {
     required this.watch,
     required this.mob,
     required this.mode,
-    required this.onCycleMode,
     required this.modeListenable,
     required this.onSetMode,
     required this.sizeListenable,
@@ -122,7 +123,6 @@ class ChartScreen extends StatefulWidget {
   final MobWatch mob;
 
   final ColourModeDto mode;
-  final VoidCallback onCycleMode;
 
   /// The same colour mode as a listenable, for pages that stay open while
   /// it changes, and the way to set it directly.
@@ -415,52 +415,68 @@ class _ChartScreenState extends State<ChartScreen> {
     });
   }
 
-  Future<void> _switchGroup(String? id) async {
-    if (id == _activeGroup) return;
+  /// True when the group was switched. [onSwitched] runs after a switch
+  /// with whether a why-empty message was shown.
+  Future<bool> _switchGroup(
+    String? id, {
+    void Function(bool said)? onSwitched,
+    bool nameGroup = false,
+  }) async {
+    if (id == _activeGroup) return false;
     try {
       await widget.api.setActiveChartGroup(id);
     } on BridgeError catch (e) {
-      if (!mounted) return;
+      if (!mounted) return false;
       // E.g. the group was deleted meanwhile: show what the engine has.
       setState(_readGroups);
       _say(e.message.isEmpty ? 'Engine error: ${e.kind.name}' : e.message);
-      return;
+      return false;
     }
-    if (!mounted) return;
+    if (!mounted) return false;
     setState(_readGroups);
-    await _sayWhyEmpty();
+    final said = await _sayWhyEmpty(nameGroup: nameGroup);
+    if (mounted) onSwitched?.call(said);
+    return true;
   }
 
   /// When the map shows no chart of the active group, say why: charts
   /// drawn only closer in (with their folder's outline and "Zoom to"),
   /// charts switched off (with "Switch on"), or no chart here at all
-  /// (unless [quietWhenNothing]).
-  Future<void> _sayWhyEmpty({bool quietWhenNothing = false}) async {
+  /// (unless [quietWhenNothing]). With [nameGroup] (a key switch, which
+  /// shows no group button text) the zoom-in and switched-off messages
+  /// start with the group's name.
+  Future<bool> _sayWhyEmpty({
+    bool quietWhenNothing = false,
+    bool nameGroup = false,
+  }) async {
     final at = _mapReady ? _map.camera.center : _startCentre;
     final zoom = _mapReady ? _map.camera.zoom.round() : _startZoom.round();
     final ViewCoverageDto why;
     try {
       why = await widget.api.viewCoverage(at.latitude, at.longitude, zoom);
     } on BridgeError {
-      return;
+      return false;
     }
-    if (!mounted) return;
+    if (!mounted) return false;
     switch (why.kind) {
       case ViewCoverageKind.shown:
-        return;
+        return false;
       case ViewCoverageKind.nothing:
-        if (quietWhenNothing) return;
+        if (quietWhenNothing) return false;
         _say('No charts in $_groupName cover this area');
+        return true;
       case ViewCoverageKind.zoomIn:
         final folder = why.folder;
-        if (folder == null) return;
+        if (folder == null) return false;
         final area = LatLngBounds(
           LatLng(why.south, why.west),
           LatLng(why.north, why.east),
         );
         _folderOutline.value = area;
         _say(
-          'Zoom in to see your charts',
+          nameGroup
+              ? '$_groupName: zoom in to see your charts'
+              : 'Zoom in to see your charts',
           duration: const Duration(seconds: 10),
           action: (
             label: 'Zoom to ${folder.name}',
@@ -469,11 +485,14 @@ class _ChartScreenState extends State<ChartScreen> {
         ).closed.then((_) {
           if (_folderOutline.value == area) _folderOutline.value = null;
         });
+        return true;
       case ViewCoverageKind.off:
         final folders = why.offFolders;
-        if (folders.isEmpty) return;
+        if (folders.isEmpty) return false;
         _say(
-          'Your charts here are switched off',
+          nameGroup
+              ? '$_groupName: your charts here are switched off'
+              : 'Your charts here are switched off',
           duration: const Duration(seconds: 10),
           action: (
             label: folders.length == 1
@@ -482,6 +501,7 @@ class _ChartScreenState extends State<ChartScreen> {
             onPressed: () => _switchFoldersOn(folders),
           ),
         );
+        return true;
     }
   }
 
@@ -561,8 +581,21 @@ class _ChartScreenState extends State<ChartScreen> {
     _readGroups();
     final all = _allGroups;
     if (n > all.length) return false;
-    unawaited(_switchGroup(n == 0 ? null : all[n - 1].id));
+    unawaited(_switchByKey(n == 0 ? null : all[n - 1].id));
     return true;
+  }
+
+  /// A key switch has no button text to show the group: say it. The group
+  /// is named after the switch, from the engine's active group.
+  Future<void> _switchByKey(String? id) async {
+    // A why-empty message names the group and keeps its action.
+    await _switchGroup(
+      id,
+      nameGroup: true,
+      onSwitched: (said) {
+        if (!said) _say('Group: $_groupName');
+      },
+    );
   }
 
   /// The marks may have changed: the marks layer asks the engine again.
@@ -1019,6 +1052,43 @@ class _ChartScreenState extends State<ChartScreen> {
     _say('${mark.name} dropped');
   }
 
+  /// "Mark here": a mark at the boat's last fix, named from the local time,
+  /// with an Undo that deletes exactly that mark.
+  Future<void> _markHere() async {
+    final fix = widget.api.lastFix();
+    // The menu read this when it opened: the GPS may have dropped since.
+    final blocked = markHereBlockedReason(
+      fix: fix,
+      gpsOff: widget.gpsOff?.value,
+      simulating: widget.api.simulating.value,
+    );
+    if (blocked != null || fix == null) {
+      _say(blocked ?? 'No GPS position');
+      return;
+    }
+    final mark = WaypointDto(
+      id: newId(),
+      name: markHereName(DateTime.now()),
+      pos: fix.pos,
+    );
+    if (!await _tryAsync(() => widget.api.saveWaypoint(mark))) return;
+    if (!mounted) return;
+    _reloadMarks();
+    _say(
+      '${mark.name} dropped',
+      duration: const Duration(seconds: 8),
+      action: (
+        label: 'Undo',
+        onPressed: () async {
+          if (!await _tryAsync(() => widget.api.deleteWaypoint(mark.id))) {
+            return;
+          }
+          if (mounted) _reloadMarks();
+        },
+      ),
+    );
+  }
+
   /// A MOB mark's sheet: where it is, and "Move mark here", which opens the
   /// chart pick mode (a cross at the map centre, "Place here" and "Cancel").
   void _openMobMark(MobMarkDto mark) {
@@ -1440,6 +1510,23 @@ class _ChartScreenState extends State<ChartScreen> {
 
   void _openMenu() {
     final recording = _isRecording();
+    // Read once as the menu opens: the sheet closes on every choice.
+    bool? boatGps;
+    try {
+      boatGps = widget.api.boatGps();
+    } on BridgeError {
+      boatGps = null;
+    }
+    final anchor = anchorButtonFor(
+      allowedHere: widget.watch.allowedHere,
+      boatGps: boatGps,
+      armed: widget.watch.armed,
+    );
+    final markHereBlocked = markHereBlockedReason(
+      fix: widget.api.lastFix(),
+      gpsOff: widget.gpsOff?.value,
+      simulating: widget.api.simulating.value,
+    );
     showDhruvaSheet<void>(
       bodyScrolls: true,
       context: context,
@@ -1450,27 +1537,25 @@ class _ChartScreenState extends State<ChartScreen> {
           then();
         }
 
-        Widget item(IconData icon, String name, VoidCallback onTap) => ListTile(
-          leading: Icon(icon),
-          title: Text(name),
-          onTap: () => choose(onTap),
-        );
-        return SafeArea(
-          child: ListView(
-            shrinkWrap: true,
-            children: [
-              item(Icons.place, 'Marks', _openMarks),
-              item(Icons.route, 'Routes', _openRoutes),
-              item(Icons.add_location_alt, 'New route', _startEdit),
-              item(Icons.timeline, 'Tracks', _openTracks),
-              item(
-                recording ? Icons.stop_circle : Icons.fiber_manual_record,
-                recording ? 'Stop recording' : 'Start recording',
-                _toggleRecording,
-              ),
-              item(Icons.anchor, 'Anchor', _openAnchor),
-              item(Icons.settings, 'Settings', _openSettings),
-            ],
+        return SingleChildScrollView(
+          child: MainMenu(
+            mode: widget.mode,
+            onSetMode: (m) => choose(() => widget.onSetMode(m)),
+            recording: recording,
+            onMarkHere: () => choose(_markHere),
+            markHereBlocked: markHereBlocked,
+            onToggleTrack: () => choose(_toggleRecording),
+            onNewRoute: () => choose(_startEdit),
+            anchor: anchor,
+            onAnchor: () => choose(_openAnchor),
+            showCharts: false,
+            onPlace: (p) => choose(switch (p) {
+              MenuPlace.charts => () {},
+              MenuPlace.marks => _openMarks,
+              MenuPlace.routes => _openRoutes,
+              MenuPlace.tracks => _openTracks,
+              MenuPlace.settings => _openSettings,
+            }),
           ),
         );
       },
@@ -1510,7 +1595,6 @@ class _ChartScreenState extends State<ChartScreen> {
           api: widget.api,
           watch: widget.watch,
           mode: widget.modeListenable,
-          onModeChanged: widget.onSetMode,
           size: widget.sizeListenable,
           onSizeChanged: widget.onSetSize,
           bearings: widget.bearingsListenable,
@@ -1960,13 +2044,10 @@ class _ChartScreenState extends State<ChartScreen> {
                           top: 0,
                           child: SafeArea(
                             child: MapButtons(
-                              mode: widget.mode,
                               following: _following,
-                              groupName: _groupName,
                               onGroup: _openGroups,
                               groupMarked: _chartsSwitched,
                               onMenu: _openMenu,
-                              onCycleMode: widget.onCycleMode,
                               onCentre: _onCentrePressed,
                               onMob: widget.mob.press,
                             ),

@@ -129,6 +129,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.buttonMinWidth,
     required this.smallButton,
     required this.bigButton,
+    required this.menuButtonMinWidth,
+    required this.shortScreen,
     required this.stripMin,
     required this.bannerMin,
     required this.numeral,
@@ -139,7 +141,6 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.treeIndent,
     required this.chartListItem,
     required this.sheetRow,
-    required this.groupButtonMaxWidth,
     required this.markDot,
     required this.mapButtonGap,
     required this.pickRadius,
@@ -199,6 +200,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     buttonMinWidth: 96,
     smallButton: 48,
     bigButton: 64,
+    menuButtonMinWidth: 150,
+    shortScreen: 480,
     stripMin: 56,
     bannerMin: 48,
     numeral: 44,
@@ -209,7 +212,6 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     treeIndent: 24,
     chartListItem: 96,
     sheetRow: 56,
-    groupButtonMaxWidth: 180,
     markDot: 12,
     mapButtonGap: 16,
     pickRadius: 24,
@@ -269,6 +271,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     buttonMinWidth: 64,
     smallButton: 40,
     bigButton: 48,
+    menuButtonMinWidth: 130,
+    shortScreen: 480,
     stripMin: 40,
     bannerMin: 40,
     numeral: 40,
@@ -279,7 +283,6 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     treeIndent: 16,
     chartListItem: 72,
     sheetRow: 44,
-    groupButtonMaxWidth: 160,
     markDot: 10,
     mapButtonGap: 8,
     pickRadius: 20,
@@ -356,6 +359,14 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// The main button of a bar (route editing Done).
   final double bigButton;
 
+  /// The least width of an action button in the menu. The menu puts as many
+  /// buttons in a row as fit at this width.
+  final double menuButtonMinWidth;
+
+  /// A screen shorter than this (a phone held sideways) is short: the menu
+  /// puts the place rows first, so they are in view.
+  final double shortScreen;
+
   /// Minimum heights of the anchor strip and the GPS-off banner.
   final double stripMin;
   final double bannerMin;
@@ -376,9 +387,6 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
 
   /// A row of a choice sheet (the chart sheet).
   final double sheetRow;
-
-  /// The chart group button's widest, before the name is cut short.
-  final double groupButtonMaxWidth;
 
   /// The dot on the group button when charts are switched off.
   final double markDot;

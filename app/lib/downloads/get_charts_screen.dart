@@ -18,6 +18,7 @@ import '../theme.dart';
 import '../widgets/dhruva_page.dart';
 import 'download_screen.dart';
 import 'download_widgets.dart';
+import '../widgets/segments.dart';
 import 'downloads_list.dart';
 import 'downloads_controller.dart';
 import 'network_state.dart';
