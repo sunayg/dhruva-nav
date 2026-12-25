@@ -1444,6 +1444,22 @@ impl Engine {
             if st.running.as_deref() == Some(job_id) {
                 return Ok(());
             }
+            // A failed job is not listed, so the other form of its region
+            // may have been queued meanwhile: refused, as in Download (#99).
+            let pack = st.job(job_id).and_then(|j| {
+                j.file.as_ref().map(|f| {
+                    (
+                        f.record.source_id.clone(),
+                        f.record.pack_id.clone(),
+                        f.dest_name.clone(),
+                    )
+                })
+            });
+            if let Some((source_id, pack_id, dest_name)) = pack
+                && st.other_form_listed(&source_id, &pack_id, &dest_name)
+            {
+                return Err(EngineError::Busy(other_form_text(&dest_name)));
+            }
             let j = st.job(job_id).ok_or(EngineError::NotFound)?;
             let Some(f) = j.file.as_mut() else {
                 return Err(EngineError::InvalidInput("this download cannot run".into()));

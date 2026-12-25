@@ -221,6 +221,38 @@ fn other_form_queued_while_the_first_is_listed_is_refused() {
 }
 
 #[test]
+fn failed_form_tried_again_while_the_other_is_listed_is_refused() {
+    // A failed job is not listed, so the other form may be queued; trying
+    // the failed one again then would replace it with no "Replace?" (#99).
+    let f = fx();
+    let (s, l, _) = both_forms(&f);
+    let e = f.open(&l);
+    let rx = e.subscribe();
+    let mut seen = Vec::new();
+    s.cut_plain_get_after(2000);
+    let a = e.download_pack("osm-kap", "baltic-kap", false).unwrap();
+    wait_job(&rx, &mut seen, &a, "Paused", |j| {
+        matches!(j.phase, JobPhase::Paused(_))
+    });
+    s.status("/baltic.7z", 500);
+    e.resume_download(&a, false).unwrap();
+    wait_job(&rx, &mut seen, &a, "Failed", |j| {
+        matches!(j.phase, JobPhase::Failed(_))
+    });
+    s.hold_plain_get_after(3000);
+    let b = e
+        .download_pack("osm-mbtiles", "baltic-mbtiles", false)
+        .unwrap();
+    match e.resume_download(&a, false) {
+        Err(EngineError::Busy(m)) => assert!(m.starts_with("The other form of"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(matches!(job(&e, &a).phase, JobPhase::Failed(_)));
+    s.release();
+    wait_job(&rx, &mut seen, &b, "Done", |j| j.phase == JobPhase::Done);
+}
+
+#[test]
 fn folder_not_made_by_a_download_is_kept() {
     let f = fx();
     let (s, l, _, _) = kap_fixture(&f);
