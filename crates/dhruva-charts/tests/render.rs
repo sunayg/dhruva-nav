@@ -693,7 +693,87 @@ fn failing_chart_skipped_in_band() {
         );
         assert_eq!(at(&img, 100, 100), RED, "panic={panic}");
         assert_eq!(r.chart_failures(), 1, "panic={panic}");
+        // Never kept: it is drawn again each time, and says so.
+        let again = r
+            .render_band_png_full(
+                T3,
+                ColourMode::Day,
+                0,
+                &band(&["bad.kap", "good.kap"], false),
+            )
+            .unwrap();
+        assert!(!again.complete, "panic={panic}");
+        assert_eq!(at(&decode(&again.png.unwrap()), 100, 100), RED);
     }
+}
+
+/// A stand-in that fails its first draw (a file busy for a moment, say),
+/// then fills its tile red.
+struct FailsOnce {
+    info: ChartInfo,
+    tries: std::sync::atomic::AtomicUsize,
+}
+
+impl ChartSource for FailsOnce {
+    fn info(&self) -> &ChartInfo {
+        &self.info
+    }
+    fn render_into(
+        &self,
+        _: TileId,
+        _: ColourMode,
+        canvas: &mut tiny_skia::Pixmap,
+    ) -> Result<(), ChartError> {
+        if self.tries.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+            return Err(ChartError::Unsupported("busy".into()));
+        }
+        canvas.fill(tiny_skia::Color::from_rgba8(RED[0], RED[1], RED[2], RED[3]));
+        Ok(())
+    }
+}
+
+fn fails_once(path: &str) -> Arc<dyn ChartSource> {
+    Arc::new(FailsOnce {
+        info: ChartInfo {
+            path: PathBuf::from(path),
+            name: path.into(),
+            kind: ChartKind::Bsb,
+            bounds: Bounds {
+                south: -80.0,
+                west: -180.0,
+                north: 80.0,
+                east: 180.0,
+            },
+            scale: 70_000_000,
+        },
+        tries: std::sync::atomic::AtomicUsize::new(0),
+    })
+}
+
+/// #110: a tile drawn while a chart failed says so (it is not complete),
+/// is not kept, and the next draw shows the chart.
+#[test]
+fn tile_drawn_while_a_chart_failed_is_drawn_again() {
+    let r = ranked(vec![fails_once("flaky.kap")], &[("flaky.kap", 0)]);
+    let first = r.render_png_full(T3, ColourMode::Day).unwrap();
+    assert!(!first.complete);
+    assert_ne!(at(&decode(&first.png), 100, 100), RED);
+    let second = r.render_png_full(T3, ColourMode::Day).unwrap();
+    assert!(second.complete);
+    assert_eq!(at(&decode(&second.png), 100, 100), RED);
+    // Kept now: the same bytes, still complete.
+    let third = r.render_png_full(T3, ColourMode::Day).unwrap();
+    assert!(third.complete && Arc::ptr_eq(&second.png, &third.png));
+    assert_eq!(r.render_png(T3, ColourMode::Day).unwrap(), second.png);
+
+    // The same for a band tile.
+    let r = ranked(vec![fails_once("flaky.kap")], &[("flaky.kap", 0)]);
+    let b = band(&["flaky.kap"], false);
+    let first = r.render_band_png_full(T3, ColourMode::Day, 0, &b).unwrap();
+    assert!(!first.complete);
+    let second = r.render_band_png_full(T3, ColourMode::Day, 0, &b).unwrap();
+    assert!(second.complete);
+    assert_eq!(at(&decode(&second.png.unwrap()), 100, 100), RED);
 }
 
 fn corner_refs(w: u32, h: u32, b: Bounds) -> Vec<Ref> {

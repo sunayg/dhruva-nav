@@ -542,7 +542,7 @@ void main() {
     api.overlayTileBytes = FakeEngineApi.tilePng;
     expect(api.overlayPacksOn(), isTrue);
     expect(
-      await api.renderOverlayTile(1, 0, 0, ColourModeDto.night),
+      (await api.renderOverlayTile(1, 0, 0, ColourModeDto.night))?.png,
       FakeEngineApi.tilePng,
     );
     expect(api.overlayTileRequests, [
@@ -670,8 +670,9 @@ void main() {
       ['/c/b', '/c/a'],
     ]);
     expect(api.chartFolderOrder(), ['/c/b', '/c/a']);
-    final png = await api.renderBandTile(0, 3, 1, 2, ColourModeDto.day);
-    expect(png, FakeEngineApi.tilePng);
+    final tile = await api.renderBandTile(0, 3, 1, 2, ColourModeDto.day);
+    expect(tile?.png, FakeEngineApi.tilePng);
+    expect(tile?.complete, isTrue);
     final list = await api.vectorBandTile(1, 3, 1, 2, 3.0);
     expect(list, api.vectorTileBytes);
     expect(api.bandTileRequests, [(0, 3, 1, 2), (1, 3, 1, 2)]);

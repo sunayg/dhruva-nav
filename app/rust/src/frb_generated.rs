@@ -8701,6 +8701,17 @@ impl SseDecode for Option<crate::api::SimConfigDto> {
     }
 }
 
+impl SseDecode for Option<crate::api::TileDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::api::TileDto>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
 impl SseDecode for Option<u32> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -9236,6 +9247,18 @@ impl SseDecode for crate::api::TideStationStateDto {
             direction_deg: var_directionDeg,
             slack: var_slack,
             error: var_error,
+        };
+    }
+}
+
+impl SseDecode for crate::api::TileDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_png = <Vec<u8>>::sse_decode(deserializer);
+        let mut var_complete = <bool>::sse_decode(deserializer);
+        return crate::api::TileDto {
+            png: var_png,
+            complete: var_complete,
         };
     }
 }
@@ -11346,6 +11369,22 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::TideStationStateDto>
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::TileDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.png.into_into_dart().into_dart(),
+            self.complete.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::TileDto {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::TileDto> for crate::api::TileDto {
+    fn into_into_dart(self) -> crate::api::TileDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::api::TrackDto {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
@@ -12874,6 +12913,16 @@ impl SseEncode for Option<crate::api::SimConfigDto> {
     }
 }
 
+impl SseEncode for Option<crate::api::TileDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::api::TileDto>::sse_encode(value, serializer);
+        }
+    }
+}
+
 impl SseEncode for Option<u32> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -13256,6 +13305,14 @@ impl SseEncode for crate::api::TideStationStateDto {
         <Option<f64>>::sse_encode(self.direction_deg, serializer);
         <bool>::sse_encode(self.slack, serializer);
         <Option<String>>::sse_encode(self.error, serializer);
+    }
+}
+
+impl SseEncode for crate::api::TileDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <Vec<u8>>::sse_encode(self.png, serializer);
+        <bool>::sse_encode(self.complete, serializer);
     }
 }
 

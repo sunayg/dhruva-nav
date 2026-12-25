@@ -483,7 +483,7 @@ abstract class RustLibApi extends BaseApi {
     required String name,
   });
 
-  Future<Uint8List?> crateApiDhruvaEngineRenderBandTile({
+  Future<TileDto?> crateApiDhruvaEngineRenderBandTile({
     required DhruvaEngine that,
     required int band,
     required int z,
@@ -492,7 +492,7 @@ abstract class RustLibApi extends BaseApi {
     required ColourModeDto mode,
   });
 
-  Future<Uint8List?> crateApiDhruvaEngineRenderOverlayTile({
+  Future<TileDto?> crateApiDhruvaEngineRenderOverlayTile({
     required DhruvaEngine that,
     required int z,
     required int x,
@@ -500,7 +500,7 @@ abstract class RustLibApi extends BaseApi {
     required ColourModeDto mode,
   });
 
-  Future<Uint8List> crateApiDhruvaEngineRenderTile({
+  Future<TileDto> crateApiDhruvaEngineRenderTile({
     required DhruvaEngine that,
     required int z,
     required int x,
@@ -3905,7 +3905,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  Future<Uint8List?> crateApiDhruvaEngineRenderBandTile({
+  Future<TileDto?> crateApiDhruvaEngineRenderBandTile({
     required DhruvaEngine that,
     required int band,
     required int z,
@@ -3934,7 +3934,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           );
         },
         codec: SseCodec(
-          decodeSuccessData: sse_decode_opt_list_prim_u_8_strict,
+          decodeSuccessData: sse_decode_opt_box_autoadd_tile_dto,
           decodeErrorData: sse_decode_bridge_error,
         ),
         constMeta: kCrateApiDhruvaEngineRenderBandTileConstMeta,
@@ -3951,7 +3951,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  Future<Uint8List?> crateApiDhruvaEngineRenderOverlayTile({
+  Future<TileDto?> crateApiDhruvaEngineRenderOverlayTile({
     required DhruvaEngine that,
     required int z,
     required int x,
@@ -3978,7 +3978,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           );
         },
         codec: SseCodec(
-          decodeSuccessData: sse_decode_opt_list_prim_u_8_strict,
+          decodeSuccessData: sse_decode_opt_box_autoadd_tile_dto,
           decodeErrorData: sse_decode_bridge_error,
         ),
         constMeta: kCrateApiDhruvaEngineRenderOverlayTileConstMeta,
@@ -3995,7 +3995,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  Future<Uint8List> crateApiDhruvaEngineRenderTile({
+  Future<TileDto> crateApiDhruvaEngineRenderTile({
     required DhruvaEngine that,
     required int z,
     required int x,
@@ -4022,7 +4022,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           );
         },
         codec: SseCodec(
-          decodeSuccessData: sse_decode_list_prim_u_8_strict,
+          decodeSuccessData: sse_decode_tile_dto,
           decodeErrorData: sse_decode_bridge_error,
         ),
         constMeta: kCrateApiDhruvaEngineRenderTileConstMeta,
@@ -5966,6 +5966,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  TileDto dco_decode_box_autoadd_tile_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_tile_dto(raw);
+  }
+
+  @protected
   int dco_decode_box_autoadd_u_32(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw as int;
@@ -7049,6 +7055,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  TileDto? dco_decode_opt_box_autoadd_tile_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_tile_dto(raw);
+  }
+
+  @protected
   int? dco_decode_opt_box_autoadd_u_32(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_box_autoadd_u_32(raw);
@@ -7437,6 +7449,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       directionDeg: dco_decode_opt_box_autoadd_f_64(arr[4]),
       slack: dco_decode_bool(arr[5]),
       error: dco_decode_opt_String(arr[6]),
+    );
+  }
+
+  @protected
+  TileDto dco_decode_tile_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 2)
+      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    return TileDto(
+      png: dco_decode_list_prim_u_8_strict(arr[0]),
+      complete: dco_decode_bool(arr[1]),
     );
   }
 
@@ -7893,6 +7917,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_sim_config_dto(deserializer));
+  }
+
+  @protected
+  TileDto sse_decode_box_autoadd_tile_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_tile_dto(deserializer));
   }
 
   @protected
@@ -9453,6 +9483,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  TileDto? sse_decode_opt_box_autoadd_tile_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_tile_dto(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
   int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
@@ -9937,6 +9978,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       slack: var_slack,
       error: var_error,
     );
+  }
+
+  @protected
+  TileDto sse_decode_tile_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_png = sse_decode_list_prim_u_8_strict(deserializer);
+    var var_complete = sse_decode_bool(deserializer);
+    return TileDto(png: var_png, complete: var_complete);
   }
 
   @protected
@@ -10443,6 +10492,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_sim_config_dto(self, serializer);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_tile_dto(TileDto self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_tile_dto(self, serializer);
   }
 
   @protected
@@ -11781,6 +11836,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_opt_box_autoadd_tile_dto(
+    TileDto? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_tile_dto(self, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
@@ -12146,6 +12214,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_box_autoadd_f_64(self.directionDeg, serializer);
     sse_encode_bool(self.slack, serializer);
     sse_encode_opt_String(self.error, serializer);
+  }
+
+  @protected
+  void sse_encode_tile_dto(TileDto self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_list_prim_u_8_strict(self.png, serializer);
+    sse_encode_bool(self.complete, serializer);
   }
 
   @protected
@@ -12815,7 +12890,7 @@ class DhruvaEngineImpl extends RustOpaque implements DhruvaEngine {
 
   /// PNG of one raster band for one tile, or null when it draws nothing
   /// there. Async, like `render_tile`. A band out of range is invalidInput.
-  Future<Uint8List?> renderBandTile({
+  Future<TileDto?> renderBandTile({
     required int band,
     required int z,
     required int x,
@@ -12832,7 +12907,7 @@ class DhruvaEngineImpl extends RustOpaque implements DhruvaEngine {
 
   /// PNG of the `type=overlay` packs for one tile, or null when none
   /// covers it. Async, like `render_tile`.
-  Future<Uint8List?> renderOverlayTile({
+  Future<TileDto?> renderOverlayTile({
     required int z,
     required int x,
     required int y,
@@ -12845,7 +12920,8 @@ class DhruvaEngineImpl extends RustOpaque implements DhruvaEngine {
     mode: mode,
   );
 
-  Future<Uint8List> renderTile({
+  /// One chart tile; see `TileDto::complete`.
+  Future<TileDto> renderTile({
     required int z,
     required int x,
     required int y,

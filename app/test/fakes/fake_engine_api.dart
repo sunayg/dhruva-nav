@@ -312,10 +312,22 @@ class FakeEngineApi extends EngineApi {
     ),
   );
 
+  /// Whether each next tile render (chart, band or overlay) is complete;
+  /// the first is taken each time. Empty: complete.
+  List<bool> tileComplete = [];
+
+  bool _nextComplete() =>
+      tileComplete.isEmpty ? true : tileComplete.removeAt(0);
+
+  /// What [renderTile] and [renderBandTile] return; [tilePng] when null.
+  Uint8List? tileBytes;
+
   @override
-  Future<Uint8List> renderTile(int z, int x, int y, ColourModeDto mode) {
+  Future<TileDto> renderTile(int z, int x, int y, ColourModeDto mode) {
     tileRequests.add((z, x, y, mode));
-    return Future.value(tilePng);
+    return Future.value(
+      TileDto(png: tileBytes ?? tilePng, complete: _nextComplete()),
+    );
   }
 
   /// The folder order as the "engine" holds it (top first), every
@@ -349,7 +361,7 @@ class FakeEngineApi extends EngineApi {
   }
 
   @override
-  Future<Uint8List?> renderBandTile(
+  Future<TileDto?> renderBandTile(
     int band,
     int z,
     int x,
@@ -791,14 +803,12 @@ class FakeEngineApi extends EngineApi {
   bool overlayPacksOn() => overlayPacksOnValue;
 
   @override
-  Future<Uint8List?> renderOverlayTile(
-    int z,
-    int x,
-    int y,
-    ColourModeDto mode,
-  ) {
+  Future<TileDto?> renderOverlayTile(int z, int x, int y, ColourModeDto mode) {
     overlayTileRequests.add((z, x, y, mode));
-    return Future.value(overlayTileBytes);
+    final bytes = overlayTileBytes;
+    return Future.value(
+      bytes == null ? null : TileDto(png: bytes, complete: _nextComplete()),
+    );
   }
 
   @override

@@ -24,6 +24,7 @@ pub mod variation;
 
 pub use anchor::{AnchorConfig, AnchorState, AnchorWatch};
 pub use data_slot::DataStoreError;
+pub use dhruva_charts::Drawn;
 pub use dhruva_download::sources::SourceList;
 pub use dhruva_s57::Prim;
 pub use dhruva_tides::{Prediction, StationInfo, StationState};

@@ -154,6 +154,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SimConfigDto dco_decode_box_autoadd_sim_config_dto(dynamic raw);
 
   @protected
+  TileDto dco_decode_box_autoadd_tile_dto(dynamic raw);
+
+  @protected
   int dco_decode_box_autoadd_u_32(dynamic raw);
 
   @protected
@@ -515,6 +518,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SimConfigDto? dco_decode_opt_box_autoadd_sim_config_dto(dynamic raw);
 
   @protected
+  TileDto? dco_decode_opt_box_autoadd_tile_dto(dynamic raw);
+
+  @protected
   int? dco_decode_opt_box_autoadd_u_32(dynamic raw);
 
   @protected
@@ -606,6 +612,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   TideStationStateDto dco_decode_tide_station_state_dto(dynamic raw);
+
+  @protected
+  TileDto dco_decode_tile_dto(dynamic raw);
 
   @protected
   TrackDto dco_decode_track_dto(dynamic raw);
@@ -813,6 +822,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SimConfigDto sse_decode_box_autoadd_sim_config_dto(
     SseDeserializer deserializer,
   );
+
+  @protected
+  TileDto sse_decode_box_autoadd_tile_dto(SseDeserializer deserializer);
 
   @protected
   int sse_decode_box_autoadd_u_32(SseDeserializer deserializer);
@@ -1278,6 +1290,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  TileDto? sse_decode_opt_box_autoadd_tile_dto(SseDeserializer deserializer);
+
+  @protected
   int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer);
 
   @protected
@@ -1383,6 +1398,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   TideStationStateDto sse_decode_tide_station_state_dto(
     SseDeserializer deserializer,
   );
+
+  @protected
+  TileDto sse_decode_tile_dto(SseDeserializer deserializer);
 
   @protected
   TrackDto sse_decode_track_dto(SseDeserializer deserializer);
@@ -1644,6 +1662,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     SimConfigDto self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_box_autoadd_tile_dto(TileDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer);
@@ -2246,6 +2267,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_tile_dto(
+    TileDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer);
 
   @protected
@@ -2385,6 +2412,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     TideStationStateDto self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_tile_dto(TileDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_track_dto(TrackDto self, SseSerializer serializer);

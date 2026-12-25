@@ -86,6 +86,16 @@ pub struct TileRenderer {
     chart_failures: AtomicU64,
 }
 
+/// A drawn tile and whether it is final.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Drawn<T> {
+    pub png: T,
+    /// False when a chart failed to draw into it in a way that may pass
+    /// (not damaged data): the tile is not cached and should be asked for
+    /// again later, not kept (#110).
+    pub complete: bool,
+}
+
 impl TileRenderer {
     pub fn new(catalog: Arc<Catalog>, settings: QuiltSettings) -> Self {
         let (overlays, others) = catalog.split_overlay_paths();
@@ -234,10 +244,22 @@ impl TileRenderer {
     /// ENC of equal or finer scale covers. A chart that fails (or panics)
     /// is skipped for that tile.
     pub fn render_png(&self, tile: TileId, mode: ColourMode) -> Result<Arc<Vec<u8>>, ChartError> {
+        self.render_png_full(tile, mode).map(|d| d.png)
+    }
+
+    /// [`Self::render_png`], and whether the tile is final.
+    pub fn render_png_full(
+        &self,
+        tile: TileId,
+        mode: ColourMode,
+    ) -> Result<Drawn<Arc<Vec<u8>>>, ChartError> {
         check_tile(tile)?;
         let key = (tile, mode);
         if let Some(hit) = self.lock().get(&key) {
-            return Ok(hit.clone());
+            return Ok(Drawn {
+                png: hit.clone(),
+                complete: true,
+            });
         }
         // The lock is not held while drawing.
         let mut canvas = tiny_skia::Pixmap::new(256, 256)
@@ -270,11 +292,17 @@ impl TileRenderer {
             // both callers share one Arc afterwards.
             let mut cache = self.lock();
             if let Some(hit) = cache.get(&key) {
-                return Ok(hit.clone());
+                return Ok(Drawn {
+                    png: hit.clone(),
+                    complete: true,
+                });
             }
             cache.put(key, png.clone());
         }
-        Ok(png)
+        Ok(Drawn {
+            png,
+            complete: all_ok,
+        })
     }
 
     /// Draw `charts` (none of them ENCs) into `canvas`, in order. Packs and
@@ -346,10 +374,25 @@ impl TileRenderer {
         band_index: u32,
         band: &Band,
     ) -> Result<Option<Arc<Vec<u8>>>, ChartError> {
+        self.render_band_png_full(tile, mode, band_index, band)
+            .map(|d| d.png)
+    }
+
+    /// [`Self::render_band_png`], and whether the tile is final.
+    pub fn render_band_png_full(
+        &self,
+        tile: TileId,
+        mode: ColourMode,
+        band_index: u32,
+        band: &Band,
+    ) -> Result<Drawn<Option<Arc<Vec<u8>>>>, ChartError> {
         check_tile(tile)?;
         let key = (tile, mode, band_index);
         if let Some(hit) = self.lock_band().get(&key) {
-            return Ok(hit.clone());
+            return Ok(Drawn {
+                png: hit.clone(),
+                complete: true,
+            });
         }
         let selected = self.catalog.charts_for(tile, &self.quilt);
         let encs: Vec<&Arc<dyn ChartSource>> = selected
@@ -411,11 +454,17 @@ impl TileRenderer {
         if all_ok {
             let mut cache = self.lock_band();
             if let Some(hit) = cache.get(&key) {
-                return Ok(hit.clone());
+                return Ok(Drawn {
+                    png: hit.clone(),
+                    complete: true,
+                });
             }
             cache.put(key, result.clone());
         }
-        Ok(result)
+        Ok(Drawn {
+            png: result,
+            complete: all_ok,
+        })
     }
 
     /// Whether any overlay pack is in the catalog (and not hidden or
@@ -433,13 +482,28 @@ impl TileRenderer {
         tile: TileId,
         mode: ColourMode,
     ) -> Result<Option<Arc<Vec<u8>>>, ChartError> {
+        self.render_overlay_png_full(tile, mode).map(|d| d.png)
+    }
+
+    /// [`Self::render_overlay_png`], and whether the tile is final.
+    pub fn render_overlay_png_full(
+        &self,
+        tile: TileId,
+        mode: ColourMode,
+    ) -> Result<Drawn<Option<Arc<Vec<u8>>>>, ChartError> {
         check_tile(tile)?;
+        let done = |png| {
+            Ok(Drawn {
+                png,
+                complete: true,
+            })
+        };
         if !self.overlay_quilt.has_charts() {
-            return Ok(None);
+            return done(None);
         }
         let key = (tile, mode);
         if let Some(hit) = self.lock_overlay().get(&key) {
-            return Ok(hit.clone());
+            return done(hit.clone());
         }
         let packs: Vec<Arc<dyn ChartSource>> = self
             .catalog
@@ -460,11 +524,14 @@ impl TileRenderer {
         if all_ok {
             let mut cache = self.lock_overlay();
             if let Some(hit) = cache.get(&key) {
-                return Ok(hit.clone());
+                return done(hit.clone());
             }
             cache.put(key, result.clone());
         }
-        Ok(result)
+        Ok(Drawn {
+            png: result,
+            complete: all_ok,
+        })
     }
 
     fn lock_band(&self) -> std::sync::MutexGuard<'_, BandCache> {

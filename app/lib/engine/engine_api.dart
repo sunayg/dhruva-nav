@@ -102,7 +102,10 @@ abstract class EngineApi {
   Future<void> setMetered(bool metered);
 
   // Charts.
-  Future<Uint8List> renderTile(int z, int x, int y, ColourModeDto mode);
+
+  /// One chart tile. A tile that is not `complete` (a chart failed to
+  /// draw into it) is shown but must not be kept: ask again next time.
+  Future<TileDto> renderTile(int z, int x, int y, ColourModeDto mode);
   List<String> chartDirs();
   Future<List<ChartErrorDto>> setChartDirs(List<String> dirs);
 
@@ -220,8 +223,8 @@ abstract class EngineApi {
   List<ChartBandDto> chartBands();
 
   /// PNG of one raster band for one tile; null when it draws nothing there.
-  /// A band out of range is invalidInput.
-  Future<Uint8List?> renderBandTile(
+  /// A band out of range is invalidInput. See [renderTile] for `complete`.
+  Future<TileDto?> renderBandTile(
     int band,
     int z,
     int x,
@@ -261,8 +264,9 @@ abstract class EngineApi {
   /// Whether any `type=overlay` pack is selected.
   bool overlayPacksOn();
 
-  /// PNG of the overlay packs for one tile; null when none covers it.
-  Future<Uint8List?> renderOverlayTile(int z, int x, int y, ColourModeDto mode);
+  /// PNG of the overlay packs for one tile; null when none covers it. See
+  /// [renderTile] for `complete`.
+  Future<TileDto?> renderOverlayTile(int z, int x, int y, ColourModeDto mode);
 
   /// OpenCPN's chart zoom modifier, -5 to 5; outside that is invalidInput.
   int chartDetail();
@@ -595,7 +599,7 @@ class BridgeEngineApi extends EngineApi {
   Future<void> setMetered(bool metered) => _engine.setMetered(metered: metered);
 
   @override
-  Future<Uint8List> renderTile(int z, int x, int y, ColourModeDto mode) =>
+  Future<TileDto> renderTile(int z, int x, int y, ColourModeDto mode) =>
       _engine.renderTile(z: z, x: x, y: y, mode: mode);
   @override
   List<String> chartDirs() => _engine.chartDirs();
@@ -632,7 +636,7 @@ class BridgeEngineApi extends EngineApi {
   List<ChartBandDto> chartBands() => _engine.chartBands();
 
   @override
-  Future<Uint8List?> renderBandTile(
+  Future<TileDto?> renderBandTile(
     int band,
     int z,
     int x,
@@ -778,12 +782,8 @@ class BridgeEngineApi extends EngineApi {
   @override
   bool overlayPacksOn() => _engine.overlayPacksOn();
   @override
-  Future<Uint8List?> renderOverlayTile(
-    int z,
-    int x,
-    int y,
-    ColourModeDto mode,
-  ) => _engine.renderOverlayTile(z: z, x: x, y: y, mode: mode);
+  Future<TileDto?> renderOverlayTile(int z, int x, int y, ColourModeDto mode) =>
+      _engine.renderOverlayTile(z: z, x: x, y: y, mode: mode);
   @override
   int chartDetail() => _engine.chartDetail();
   @override

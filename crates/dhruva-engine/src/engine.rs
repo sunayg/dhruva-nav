@@ -152,7 +152,7 @@ use chrono::{DateTime, Duration, Utc};
 use dhruva_charts::auto_groups as auto_group_ids;
 use dhruva_charts::builtin_basemap;
 use dhruva_charts::{
-    Band, Catalog, ChartGroup, ChartInfo, ChartKind, ChartSource, GroupElement,
+    Band, Catalog, ChartGroup, ChartInfo, ChartKind, ChartSource, Drawn, GroupElement,
     PREPARED_CACHE_BYTES, Quilt, QuiltSettings, ScanOptions, TileRenderer,
 };
 use dhruva_core::WmmModel;
@@ -2664,10 +2664,27 @@ impl Engine {
 
     /// PNG bytes of one 256 px Web-Mercator tile.
     pub fn render_tile(&self, z: u8, x: u32, y: u32, mode: ColourMode) -> Result<Vec<u8>> {
+        self.render_tile_full(z, x, y, mode).map(|d| d.png)
+    }
+
+    /// [`Engine::render_tile`], and whether the tile is final. A tile drawn
+    /// while a chart failed (not for damaged data) is not complete: the
+    /// engine does not cache it, and the app must not keep it either, so
+    /// the next draw tries that chart again (#110).
+    pub fn render_tile_full(
+        &self,
+        z: u8,
+        x: u32,
+        y: u32,
+        mode: ColourMode,
+    ) -> Result<Drawn<Vec<u8>>> {
         let (renderer, catalog) = self.inner.renderer_and_catalog();
         let png = renderer
-            .render_png(TileId { z, x, y }, mode)
-            .map(|png| png.as_ref().clone())
+            .render_png_full(TileId { z, x, y }, mode)
+            .map(|d| Drawn {
+                png: d.png.as_ref().clone(),
+                complete: d.complete,
+            })
             .map_err(|e| EngineError::Chart(e.to_string()));
         self.inner.note_open_failures(&catalog);
         png
@@ -2685,6 +2702,20 @@ impl Engine {
         y: u32,
         mode: ColourMode,
     ) -> Result<Option<Vec<u8>>> {
+        self.render_band_tile_full(band, z, x, y, mode)
+            .map(|d| d.png)
+    }
+
+    /// [`Engine::render_band_tile`], and whether the tile is final (see
+    /// [`Engine::render_tile_full`]).
+    pub fn render_band_tile_full(
+        &self,
+        band: u32,
+        z: u8,
+        x: u32,
+        y: u32,
+        mode: ColourMode,
+    ) -> Result<Drawn<Option<Vec<u8>>>> {
         let (renderer, catalog, b) = {
             let c = lock(&self.inner.charts);
             let b = c
@@ -2695,8 +2726,11 @@ impl Engine {
             (c.renderer.clone(), c.catalog.clone(), b)
         };
         let png = renderer
-            .render_band_png(TileId { z, x, y }, mode, band, &b)
-            .map(|png| png.map(|png| png.as_ref().clone()))
+            .render_band_png_full(TileId { z, x, y }, mode, band, &b)
+            .map(|d| Drawn {
+                png: d.png.map(|png| png.as_ref().clone()),
+                complete: d.complete,
+            })
             .map_err(|e| EngineError::Chart(e.to_string()));
         self.inner.note_open_failures(&catalog);
         png
@@ -2763,10 +2797,25 @@ impl Engine {
         y: u32,
         mode: ColourMode,
     ) -> Result<Option<Vec<u8>>> {
+        self.render_overlay_tile_full(z, x, y, mode).map(|d| d.png)
+    }
+
+    /// [`Engine::render_overlay_tile`], and whether the tile is final (see
+    /// [`Engine::render_tile_full`]).
+    pub fn render_overlay_tile_full(
+        &self,
+        z: u8,
+        x: u32,
+        y: u32,
+        mode: ColourMode,
+    ) -> Result<Drawn<Option<Vec<u8>>>> {
         let (renderer, catalog) = self.inner.renderer_and_catalog();
         let png = renderer
-            .render_overlay_png(TileId { z, x, y }, mode)
-            .map(|o| o.map(|png| png.as_ref().clone()))
+            .render_overlay_png_full(TileId { z, x, y }, mode)
+            .map(|d| Drawn {
+                png: d.png.map(|png| png.as_ref().clone()),
+                complete: d.complete,
+            })
             .map_err(|e| EngineError::Chart(e.to_string()));
         self.inner.note_open_failures(&catalog);
         png

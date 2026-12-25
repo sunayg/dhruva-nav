@@ -175,7 +175,7 @@ class EngineTileImage extends ImageProvider<EngineTileImage> {
     cancelLoading?.then((_) => cancelled = true);
 
     await queue?.acquire();
-    Uint8List png;
+    TileDto tile;
     try {
       if (cancelled) return await blank(evict: false);
       // "No overlay here" (null) is a real result: the stand-in stays
@@ -187,14 +187,20 @@ class EngineTileImage extends ImageProvider<EngineTileImage> {
           ? await api.renderOverlayTile(z, x, y, mode)
           : await api.renderTile(z, x, y, mode);
       if (out == null) return await blank(evict: false);
-      png = out;
+      tile = out;
     } catch (e) {
       debugPrint('Tile $z/$x/$y (${mode.name}) failed: $e');
       return blank(evict: true);
     } finally {
       queue?.release();
     }
-    return decode(await ui.ImmutableBuffer.fromUint8List(png));
+    // A chart failed to draw into it: show it, but don't keep it, so the
+    // next draw asks the engine again (#110). Not when the tile was
+    // dropped meanwhile: it is out of the cache already.
+    if (!tile.complete && !cancelled) {
+      scheduleMicrotask(() => PaintingBinding.instance.imageCache.evict(key));
+    }
+    return decode(await ui.ImmutableBuffer.fromUint8List(tile.png));
   }
 
   @override

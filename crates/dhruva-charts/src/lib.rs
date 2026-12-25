@@ -28,7 +28,7 @@ pub use enc::{EncChart, PREPARED_CACHE_BYTES, PreparedCache};
 pub use error::ChartError;
 pub use mbtiles::MbTilesChart;
 pub use quilt::{ChartGroup, GroupElement, Quilt, QuiltSettings};
-pub use render::{Band, TileRenderer};
+pub use render::{Band, Drawn, TileRenderer};
 pub use source::{ChartInfo, ChartKind, ChartSource};
 
 /// Most chart files (KAP files and MBTiles databases together) held open at

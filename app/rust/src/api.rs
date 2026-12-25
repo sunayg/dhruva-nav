@@ -1609,6 +1609,31 @@ pub enum ViewCoverageKind {
     Nothing,
 }
 
+/// A drawn chart tile.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TileDto {
+    pub png: Vec<u8>,
+    /// False when a chart failed to draw into it (not for damaged data):
+    /// the app must not keep it, so the next draw asks again (#110).
+    pub complete: bool,
+}
+
+impl From<dhruva_engine::Drawn<Vec<u8>>> for TileDto {
+    fn from(d: dhruva_engine::Drawn<Vec<u8>>) -> Self {
+        TileDto {
+            png: d.png,
+            complete: d.complete,
+        }
+    }
+}
+
+fn tile_dto(d: dhruva_engine::Drawn<Option<Vec<u8>>>) -> Option<TileDto> {
+    d.png.map(|png| TileDto {
+        png,
+        complete: d.complete,
+    })
+}
+
 /// One band of the chart stack, top first: a run of folders drawn the same
 /// way. Vector bands (ENCs, CM93) come as draw lists; the rest as tiles.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2234,14 +2259,15 @@ impl DhruvaEngine {
 
     // Charts.
 
+    /// One chart tile; see `TileDto::complete`.
     pub fn render_tile(
         &self,
         z: u8,
         x: u32,
         y: u32,
         mode: ColourModeDto,
-    ) -> Result<Vec<u8>, BridgeError> {
-        Ok(self.engine.render_tile(z, x, y, mode.into())?)
+    ) -> Result<TileDto, BridgeError> {
+        Ok(self.engine.render_tile_full(z, x, y, mode.into())?.into())
     }
 
     /// PNG of the `type=overlay` packs for one tile, or null when none
@@ -2252,8 +2278,13 @@ impl DhruvaEngine {
         x: u32,
         y: u32,
         mode: ColourModeDto,
-    ) -> Result<Option<Vec<u8>>, BridgeError> {
-        Ok(self.engine.render_overlay_tile(z, x, y, mode.into())?)
+    ) -> Result<Option<TileDto>, BridgeError> {
+        Ok(tile_dto(self.engine.render_overlay_tile_full(
+            z,
+            x,
+            y,
+            mode.into(),
+        )?))
     }
 
     /// Whether any `type=overlay` pack is selected.
@@ -2318,8 +2349,14 @@ impl DhruvaEngine {
         x: u32,
         y: u32,
         mode: ColourModeDto,
-    ) -> Result<Option<Vec<u8>>, BridgeError> {
-        Ok(self.engine.render_band_tile(band, z, x, y, mode.into())?)
+    ) -> Result<Option<TileDto>, BridgeError> {
+        Ok(tile_dto(self.engine.render_band_tile_full(
+            band,
+            z,
+            x,
+            y,
+            mode.into(),
+        )?))
     }
 
     /// The draw list of one vector band for one tile, or null when it draws
@@ -4918,6 +4955,33 @@ mod tests {
             let mut ser = flutter_rust_bridge::for_generated::SseSerializer::new();
             EngineEventDto::from(EngineEvent::Download(job(p))).sse_encode(&mut ser);
         }
+    }
+
+    #[test]
+    fn tile_dto_says_whether_to_keep_it() {
+        use dhruva_engine::Drawn;
+        let d = TileDto::from(Drawn {
+            png: vec![1],
+            complete: false,
+        });
+        assert_eq!((d.png, d.complete), (vec![1], false));
+        assert_eq!(
+            tile_dto(Drawn {
+                png: None,
+                complete: false
+            }),
+            None
+        );
+        assert_eq!(
+            tile_dto(Drawn {
+                png: Some(vec![2]),
+                complete: true
+            }),
+            Some(TileDto {
+                png: vec![2],
+                complete: true
+            })
+        );
     }
 
     #[test]
