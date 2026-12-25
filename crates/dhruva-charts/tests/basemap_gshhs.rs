@@ -346,3 +346,42 @@ fn oversized_cell_is_corrupt_without_allocating() {
         other => panic!("expected Corrupt, got {other:?}"),
     }
 }
+
+/// Make `p` unreadable. False where that has no effect (running as root):
+/// the caller then skips its check.
+#[cfg(unix)]
+fn make_unreadable(p: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o000)).unwrap();
+    std::fs::File::open(p).is_err()
+}
+
+/// A level file the app may see but not read (Android shared storage
+/// without file access, issue #108) fails the open, so the folder is
+/// reported and skipped instead of standing in as a base map that draws
+/// nothing at that level's zooms.
+#[cfg(unix)]
+#[test]
+fn unreadable_level_file_fails_the_open() {
+    let d = island_dir();
+    let fine = d.path().join("poly-i-1.dat");
+    write_gshhs(&fine, &island());
+    if !make_unreadable(&fine) {
+        return;
+    }
+    assert!(matches!(
+        GshhsBasemap::open(d.path()),
+        Err(ChartError::Io(_))
+    ));
+}
+
+/// A level file that is not a GSHHG file fails the open too.
+#[test]
+fn damaged_level_header_fails_the_open() {
+    let d = island_dir();
+    std::fs::write(d.path().join("poly-h-1.dat"), b"not a gshhs file").unwrap();
+    assert!(matches!(
+        GshhsBasemap::open(d.path()),
+        Err(ChartError::Corrupt(_))
+    ));
+}

@@ -296,10 +296,13 @@ impl Loaded {
 }
 
 impl GshhsBasemap {
-    /// Open a directory holding any of the five `poly-?-1.dat` files. Only
-    /// their existence is checked here; each file's header is read (and a
-    /// damaged one remembered) when a tile first needs it. At least one file
-    /// is required.
+    /// Open a directory holding any of the five `poly-?-1.dat` files. At
+    /// least one file is required. Each file's header is read here (cells
+    /// are read when a tile needs them): a file that is present but cannot
+    /// be read or is not a GSHHG file fails the open, so the folder is
+    /// reported and skipped, never kept as a base map that draws nothing at
+    /// that file's zooms (issue #108: a file Android shows but does not let
+    /// the app read).
     pub fn open(dir: &Path) -> Result<GshhsBasemap, ChartError> {
         let mut levels: [Option<Level>; 5] = [None, None, None, None, None];
         for (slot, (letter, _)) in levels.iter_mut().zip(LEVELS) {
@@ -316,6 +319,9 @@ impl GshhsBasemap {
                 "no poly-?-1.dat files in {}",
                 dir.display()
             )));
+        }
+        for level in levels.iter().flatten() {
+            level.loaded()?;
         }
         Ok(GshhsBasemap {
             info: ChartInfo {

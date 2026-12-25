@@ -450,20 +450,30 @@ impl Catalog {
     /// [`ChartSource::min_draw_zoom`], a hard limit), those `quilt` picks
     /// for that zoom, base maps first. Only shapefile base maps are used
     /// when both kinds of base map exist, and the built-in base map only
-    /// when the user has added none.
+    /// when the user has added none. A base map the quilt hides (one that
+    /// failed to open) counts as absent, so the built-in one draws instead
+    /// of plain sea (issue #108).
     pub fn charts_for(&self, tile: TileId, quilt: &Quilt) -> Vec<Arc<dyn ChartSource>> {
         if tile.z > 22 || u64::from(tile.x) >= 1u64 << tile.z || u64::from(tile.y) >= 1u64 << tile.z
         {
             return Vec::new();
         }
         let tb = tile_bounds(tile);
-        let have_shp = self.entries.iter().any(|e| e.shapefile_basemap);
-        let have_user_base = self
+        let hidden = &quilt.settings().hidden;
+        let entries: Vec<&Entry> = self
             .entries
             .iter()
+            .filter(|e| {
+                e.builtin
+                    || e.source.info().kind != ChartKind::Basemap
+                    || !hidden.contains(&e.source.info().path)
+            })
+            .collect();
+        let have_shp = entries.iter().any(|e| e.shapefile_basemap);
+        let have_user_base = entries
+            .iter()
             .any(|e| !e.builtin && e.source.info().kind == ChartKind::Basemap);
-        let candidates: Vec<Arc<dyn ChartSource>> = self
-            .entries
+        let candidates: Vec<Arc<dyn ChartSource>> = entries
             .iter()
             .filter(|e| !(e.builtin && have_user_base))
             .filter(|e| {
