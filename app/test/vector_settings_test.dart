@@ -522,6 +522,22 @@ void main() {
           );
         });
 
+        testWidgets('set_save_keeps_error_on_a_box_with_bad_text', (
+          tester,
+        ) async {
+          await pumpSection(tester);
+          await type(tester, _safety, 'abc');
+          await leaveBox(tester);
+          expect(find.text(depthNumberError), findsOneWidget);
+          // Another box saves the set (shallow 1 is in order: 1 <= 3 <= 6).
+          await type(tester, _shallow, '1');
+          await leaveBox(tester);
+          expect(api.s52.shallowM, 1);
+          // The box still shows "abc", so its error stays.
+          expect(text(tester, _safety), 'abc');
+          expect(find.text(depthNumberError), findsOneWidget);
+        });
+
         testWidgets('no_save_button', (tester) async {
           await pumpSection(tester);
           expect(find.byKey(_save), findsNothing);

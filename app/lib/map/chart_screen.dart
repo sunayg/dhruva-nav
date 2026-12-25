@@ -24,8 +24,11 @@ import '../routes/route_edit_mode.dart';
 import '../routes/routes_screen.dart';
 import '../settings/chart_import_controller.dart';
 import '../settings/chart_view.dart';
+import '../settings/settings_deps.dart';
+import '../settings/settings_platform.dart';
 import '../settings/settings_screen.dart';
 import '../settings/ui_prefs.dart';
+import '../settings/vector_charts_page.dart';
 import '../settings/vector_settings_section.dart' show s52RestoreNotice;
 import '../theme.dart';
 import '../tides/tide_layer.dart';
@@ -75,6 +78,7 @@ class ChartScreen extends StatefulWidget {
     required this.onSetSize,
     this.bearingsListenable,
     this.onSetBearings,
+    this.settingsPlatform,
     required this.foldedListenable,
     required this.onSetFolded,
     this.mapController,
@@ -137,6 +141,9 @@ class ChartScreen extends StatefulWidget {
   final ValueListenable<BearingMode>? bearingsListenable;
   final ValueChanged<BearingMode>? onSetBearings;
 
+  /// What Settings asks of the device; the real one when null (tests).
+  final SettingsPlatform? settingsPlatform;
+
   /// Whether the instrument strip is folded (Compact only), and the way to
   /// fold or unfold it.
   final ValueListenable<bool> foldedListenable;
@@ -165,6 +172,7 @@ class _ChartScreenState extends State<ChartScreen> {
   StreamSubscription<OpenedFile>? _openedSub;
   late final GpxFiles _gpx = widget.gpxFiles ?? const DefaultGpxFiles();
   bool _mapReady = false;
+  final _ownBearings = ValueNotifier(BearingMode.trueOnly);
   late final TidePrefsController _tidePrefs =
       widget.tidePrefs ?? TidePrefsController();
   String? _tidePanelId; // the station in the Compact side panel
@@ -694,6 +702,7 @@ class _ChartScreenState extends State<ChartScreen> {
     _cm93Outline.dispose();
     _folderOutline.dispose();
     _hover.dispose();
+    _ownBearings.dispose();
     _credit.dispose();
     _edit?.dispose();
     if (widget.mapController == null) _map.dispose();
@@ -1588,6 +1597,24 @@ class _ChartScreenState extends State<ChartScreen> {
     ),
   );
 
+  /// What the Settings pages need, from what the chart screen holds.
+  SettingsDeps _settingsDeps() => SettingsDeps(
+    api: widget.api,
+    watch: widget.watch,
+    mode: widget.modeListenable,
+    size: widget.sizeListenable,
+    onSizeChanged: widget.onSetSize,
+    bearings: widget.bearingsListenable ?? _ownBearings,
+    onBearingsChanged: widget.onSetBearings ?? (b) => _ownBearings.value = b,
+    mapCentre: () => _mapReady ? _map.camera.center : _startCentre,
+    platform: widget.settingsPlatform ?? DefaultSettingsPlatform(),
+    tidePrefs: _tidePrefs,
+    chartImport: widget.chartImport,
+    downloads: widget.downloads,
+    network: widget.network,
+    onShowOnChart: _showPackArea,
+  );
+
   void _openSettings() {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
@@ -1599,6 +1626,7 @@ class _ChartScreenState extends State<ChartScreen> {
           onSizeChanged: widget.onSetSize,
           bearings: widget.bearingsListenable,
           onBearingsChanged: widget.onSetBearings,
+          platform: widget.settingsPlatform,
           tidePrefs: _tidePrefs,
           chartImport: widget.chartImport,
           downloads: widget.downloads,
@@ -1606,6 +1634,15 @@ class _ChartScreenState extends State<ChartScreen> {
           mapCentre: () => _mapReady ? _map.camera.center : _startCentre,
           onShowOnChart: _showPackArea,
         ),
+      ),
+    );
+  }
+
+  /// The depth settings, straight from the restore strip.
+  void _openVectorCharts() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (page) => VectorChartsPage(deps: _settingsDeps()),
       ),
     );
   }
@@ -1792,7 +1829,7 @@ class _ChartScreenState extends State<ChartScreen> {
               if (widget.watch.restoreError != null)
                 RestoreErrorBanner(watch: widget.watch, onOpen: _openAnchor),
               if (_s52RestoreError != null)
-                S52RestoreStrip(onOpen: _openSettings),
+                S52RestoreStrip(onOpen: _openVectorCharts),
               if (widget.watch.monitorLost)
                 Material(
                   color: Theme.of(context).colorScheme.primary,
@@ -2373,7 +2410,8 @@ class _SafetyLayout extends MultiChildLayoutDelegate {
 
 /// The saved depth settings (shallow, safety, deep) could not be read, so
 /// the charts use the defaults, which may be shallower than the boat
-/// needs. Tapping it opens Settings; a save there clears it.
+/// needs. Tapping it opens Settings > Charts > Vector charts; a save there
+/// clears it.
 class S52RestoreStrip extends StatelessWidget {
   const S52RestoreStrip({super.key, required this.onOpen});
 

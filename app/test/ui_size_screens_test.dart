@@ -226,14 +226,16 @@ void main() {
             tester.getSize(strip).height,
             greaterThanOrEqualTo(sizes.bannerMin),
           );
-          // A tap opens Settings, where the depths are fixed.
+          // A tap opens Charts > Vector charts, where the depths are fixed.
           await tester.tap(strip);
           await tester.pumpAndSettle();
-          expect(find.byType(SettingsScreen), findsOneWidget);
+          expect(find.byKey(const Key('vectorChartsPage')), findsOneWidget);
           // Saving the depths clears it; back on the chart the strip is gone.
           api.saveS52Depths(api.s52);
           await tester.pump(const Duration(milliseconds: 100));
-          Navigator.of(tester.element(find.byType(SettingsScreen))).pop();
+          Navigator.of(
+            tester.element(find.byKey(const Key('vectorChartsPage'))),
+          ).pop();
           await tester.pumpAndSettle();
           expect(find.byKey(const Key('s52RestoreStrip')), findsNothing);
         },

@@ -56,8 +56,9 @@ class AutoSaveField extends StatefulWidget {
   /// disposes it). Its text starts as [initial].
   final TextEditingController? controller;
 
-  /// When this changes, a message shown under the box is cleared (a set of
-  /// boxes that became valid together).
+  /// When this changes, a message shown under the box is checked again and
+  /// cleared if the text is now fine (a set of boxes that became valid
+  /// together).
   final int clearErrorsToken;
   final TextInputType keyboardType;
 
@@ -96,7 +97,13 @@ class _AutoSaveFieldState extends State<AutoSaveField> {
       _committed = widget.initial;
       _error = null;
     }
-    if (widget.clearErrorsToken != old.clearErrorsToken) _error = null;
+    if (widget.clearErrorsToken != old.clearErrorsToken) {
+      // The set became valid, but a box still showing bad text keeps its
+      // message.
+      _error = _controller.text == _committed
+          ? null
+          : widget.validate(_controller.text);
+    }
   }
 
   @override

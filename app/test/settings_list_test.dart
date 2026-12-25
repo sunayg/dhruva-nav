@@ -133,6 +133,19 @@ void main() {
     }
   });
 
+  testWidgets('charts_line_counts_library_sets_as_folders', (tester) async {
+    api.dirs = [];
+    api.sets = [
+      LibrarySetDto(path: '/lib/one', name: 'one', bytes: BigInt.from(10)),
+    ];
+    await pumpList(tester);
+    await tester.pump(const Duration(milliseconds: 100));
+    final line = tester.widget<Text>(
+      find.byKey(const Key('settingsRowLine_charts')),
+    );
+    expect(line.data, '1 folder');
+  });
+
   testWidgets('rows_show_a_grey_line_of_what_is_set', (tester) async {
     api.dirs = ['/a', '/b'];
     api.boat = true;

@@ -90,6 +90,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late final Future<String> _version = _platform.version();
   StreamSubscription<EngineEventDto>? _sub;
   int _groups = 0;
+  int _sets = 0;
 
   late final SettingsDeps _deps = SettingsDeps(
     api: widget.api,
@@ -142,6 +143,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
     } catch (e) {
       debugPrint('Dhruva: no chart group count: $e');
     }
+    try {
+      final n = (await widget.api.librarySets()).length;
+      if (mounted && n != _sets) setState(() => _sets = n);
+    } catch (e) {
+      debugPrint('Dhruva: no chart set count: $e');
+    }
   }
 
   Future<void> _open(Widget page) =>
@@ -153,7 +160,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   int _folders() {
     try {
-      return widget.api.chartDirs().length;
+      return widget.api.chartDirs().length + _sets;
     } catch (_) {
       return 0;
     }
