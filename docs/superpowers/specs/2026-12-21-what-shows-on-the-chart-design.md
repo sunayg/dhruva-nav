@@ -395,6 +395,10 @@ My calls:
 
 ### Layer order
 
+*Changed 2026-12-25 (issue #106): this order is now the default. The
+user can drag chart folders into any order, which is saved. See
+`2026-12-25-chart-folder-order-design.md`.*
+
 Decided by the user (2026-12-21, after the first approval: "official
 charts on top"). From the top down:
 
@@ -675,6 +679,8 @@ Linux with `debugDefaultTargetPlatformOverride`):
     "Packs").
 11. Layer order, top down: overlays; official charts (ENC and KAP); tile
     packs; CM93 when it comes; the base map. "Official charts on top."
+    *(Since 2026-12-25 this is the default order, and the user can change
+    it: see `2026-12-25-chart-folder-order-design.md`.)*
     This differs from OpenCPN and keeps ruling R22.
 12. `type=overlay` packs (see-through, like OpenSeaMap seamarks) go on top
     of the official charts. Since #83 they start on, count as charts,
