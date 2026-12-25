@@ -19,7 +19,6 @@ class MapButtons extends StatelessWidget {
   const MapButtons({
     super.key,
     required this.following,
-    required this.groupName,
     required this.onGroup,
     this.groupMarked = false,
     required this.onMenu,
@@ -27,9 +26,6 @@ class MapButtons extends StatelessWidget {
     required this.onMob,
   });
 
-  /// The active chart group's name. The button shows only the layers icon;
-  /// the name is kept for callers that have it.
-  final String groupName;
   final VoidCallback onGroup;
 
   /// Some charts are switched off: the group button carries a mark.

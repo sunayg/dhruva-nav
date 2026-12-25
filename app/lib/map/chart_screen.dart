@@ -1959,7 +1959,6 @@ class _ChartScreenState extends State<ChartScreen> {
                           child: SafeArea(
                             child: MapButtons(
                               following: _following,
-                              groupName: _groupName,
                               onGroup: _openGroups,
                               groupMarked: _chartsSwitched,
                               onMenu: _openMenu,

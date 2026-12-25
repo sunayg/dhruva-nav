@@ -243,26 +243,64 @@ void main() {
     }
   }
 
-  testWidgets('compact_strip_holds_menu_and_centre_only', (tester) async {
-    await tester.pumpWidget(DhruvaApp(api: api, initialSize: UiSize.compact));
-    await tester.pump(const Duration(milliseconds: 100));
-    final strip = find.ancestor(
-      of: find.byKey(const Key('menuButton')),
-      matching: find.byType(Material),
-    );
-    final buttons = find.descendant(
-      of: strip.first,
-      matching: find.byType(IconButton),
-    );
-    expect(buttons, findsNWidgets(2));
-    expect(
-      find.descendant(
+  for (final linux in [false, true]) {
+    for (final size in [UiSize.compact, UiSize.comfortable]) {
+      testWidgets(
+        'group_button_mark_${size.name}_${linux ? 'linux' : 'default'}',
+        (tester) async {
+          if (linux) {
+            debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+            addTearDown(() => debugDefaultTargetPlatformOverride = null);
+          }
+          final badge = find.descendant(
+            of: find.byKey(const Key('groupButton')),
+            matching: find.byType(Badge),
+          );
+          await tester.pumpWidget(DhruvaApp(api: api, initialSize: size));
+          await tester.pump(const Duration(milliseconds: 100));
+          expect(badge, findsNothing);
+          await tester.pumpWidget(const SizedBox());
+          api.anySwitched = true;
+          await tester.pumpWidget(DhruvaApp(api: api, initialSize: size));
+          await tester.pump(const Duration(milliseconds: 100));
+          expect(badge, findsOneWidget);
+          expect(
+            find.byTooltip('Charts. Some charts switched off'),
+            findsOneWidget,
+          );
+        },
+      );
+    }
+  }
+
+  for (final linux in [false, true]) {
+    testWidgets('compact_strip_holds_menu_and_centre_only_$linux', (
+      tester,
+    ) async {
+      if (linux) {
+        debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      }
+      await tester.pumpWidget(DhruvaApp(api: api, initialSize: UiSize.compact));
+      await tester.pump(const Duration(milliseconds: 100));
+      final strip = find.ancestor(
+        of: find.byKey(const Key('menuButton')),
+        matching: find.byType(Material),
+      );
+      final buttons = find.descendant(
         of: strip.first,
-        matching: find.byKey(const Key('centreButton')),
-      ),
-      findsOneWidget,
-    );
-  });
+        matching: find.byType(IconButton),
+      );
+      expect(buttons, findsNWidgets(2));
+      expect(
+        find.descendant(
+          of: strip.first,
+          matching: find.byKey(const Key('centreButton')),
+        ),
+        findsOneWidget,
+      );
+    });
+  }
 
   testWidgets('compact_toolbar_night_has_no_white', (tester) async {
     const white = Color(0xFFFFFFFF);

@@ -4,7 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../theme.dart';
 
-/// What the button and the sheet call "no group".
+/// What the chart sheet and the "No charts in …" message call "no group".
 const allChartsName = 'All charts';
 
 /// The chart screen's group button: the layers icon only, in every size.
