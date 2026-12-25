@@ -136,7 +136,11 @@ class _DhruvaAppState extends State<DhruvaApp> {
   final _navKey = GlobalKey<NavigatorState>();
 
   /// Which routes are open, so a place-by-hand never closes a dialog.
-  late final _routes = _RouteWatch(_mobLink.dialogOpen);
+  late final _routes = () {
+    final watch = _RouteWatch(_mobLink.dialogOpen);
+    _mobLink.places.rootRoutes = () => watch.routes;
+    return watch;
+  }();
 
   /// Lives as long as the app, whichever page is open, so the alarm sounds
   /// from anywhere. Started at once, not at first use: a restored armed
@@ -426,6 +430,8 @@ class _RouteWatch extends NavigatorObserver {
   final _routes = <Route<dynamic>>[];
 
   bool get hasDialog => _routes.any((r) => r is RawDialogRoute);
+
+  List<Route<dynamic>> get routes => List.of(_routes);
 
   /// Tells the listeners at once, so there is never a frame with no MOB or
   /// two: the route that covers the chart changes in the same frame. While

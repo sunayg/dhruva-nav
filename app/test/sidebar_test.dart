@@ -60,6 +60,14 @@ Future<void> settleSome(WidgetTester tester) async {
   }
 }
 
+/// Scrolls the sidebar menu to its end, where its "More below" cue is gone
+/// and the last rows are clear to tap.
+Future<void> scrollMenuToEnd(WidgetTester tester, Finder row) async {
+  final position = Scrollable.of(tester.element(row)).position;
+  position.jumpTo(position.maxScrollExtent);
+  await settleSome(tester);
+}
+
 void main() {
   late FakeEngineApi api;
 
@@ -225,8 +233,7 @@ void main() {
           final context = tester.element(find.byType(Scaffold).first);
           if (place != null) {
             // These open in the sidebar, beside the chart.
-            await tester.ensureVisible(find.byKey(Key('menuPlace_$place')));
-            await tester.pump();
+            await scrollMenuToEnd(tester, find.byKey(Key('menuPlace_$place')));
             await tester.tap(find.byKey(Key('menuPlace_$place')));
             await settleSome(tester);
             expect(_sidebar, findsOneWidget);
@@ -675,8 +682,10 @@ void main() {
         final off = ValueNotifier<String?>('Location is off');
         addTearDown(off.dispose);
         await pump(tester, ui: ui, linux: linux, gpsOff: off);
-        await tester.ensureVisible(find.byKey(const Key('menuPlace_settings')));
-        await tester.pump();
+        await scrollMenuToEnd(
+          tester,
+          find.byKey(const Key('menuPlace_settings')),
+        );
         await tester.tap(find.byKey(const Key('menuPlace_settings')));
         await settleSome(tester);
         expect(find.byKey(const Key('settingsPage')), findsOneWidget);

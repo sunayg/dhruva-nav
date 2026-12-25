@@ -287,52 +287,64 @@ class _ChartScreenState extends State<ChartScreen> {
     }
   }
 
-  /// The window turned narrow: the sidebar's top place opens again as a full
-  /// page. A sheet there just closes (it goes with the sidebar). This is
-  /// read now, while the sidebar is still up; the page opens after the
-  /// frame that takes the sidebar away.
+  /// The window turned narrow: the pages open in the sidebar open again as
+  /// full pages, in order, so Back goes the same way. A sheet there just
+  /// closes (it goes with the sidebar). This is read now, while the sidebar
+  /// is still up; the pages open after the frame that takes it away.
   void _placesToRoot() {
-    final top = _places?.topPlace();
-    if (top == null || top.sheet) return;
-    final place = top.place;
+    final pages = _places?.pages() ?? const <PlaceRoute<dynamic>>[];
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && _wasWide == false) {
-        unawaited(openPlace<void>(context, place));
+      if (!mounted || _wasWide != false) return;
+      for (final page in pages) {
+        unawaited(openPlace<void>(context, page.place));
       }
+      _afterCrossing();
     });
   }
 
-  /// The window turned wide: the page on top of the app's Navigator opens
-  /// again in the sidebar; a sheet over the chart closes.
+  /// The window turned wide: the pages on the app's Navigator open again in
+  /// the sidebar, in order; a sheet over the chart closes.
   void _placesToSidebar() {
+    final places = _places;
+    final routes = places?.rootRoutes?.call() ?? const <Route<dynamic>>[];
     final root = Navigator.of(context);
-    Route<dynamic>? top;
-    root.popUntil((r) {
-      top = r;
-      return true;
-    });
-    final route = top;
-    if (route is PlaceRoute && !route.sheet) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        final places = _places;
-        if (!mounted || places == null || !places.usable || !route.isActive) {
-          return;
+    final top = routes.isEmpty ? null : routes.last;
+    final pages = top is PlaceRoute && !top.sheet
+        ? placePages(routes)
+        : const <PlaceRoute<dynamic>>[];
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final places = _places;
+      if (!mounted || places == null) return;
+      if (pages.isNotEmpty && places.usable) {
+        for (final page in pages) {
+          if (page.isActive) root.removeRoute(page);
         }
-        root.removeRoute(route);
-        unawaited(places.push(PlaceRoute<void>(place: route.place)));
-      });
-    } else if (route is ModalBottomSheetRoute) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && route.isActive && route.isCurrent) root.pop();
-      });
-    }
+        for (final page in pages) {
+          unawaited(places.push(PlaceRoute<void>(place: page.place)));
+        }
+      } else if (top is ModalBottomSheetRoute &&
+          top.isActive &&
+          top.isCurrent) {
+        root.pop();
+      }
+      _afterCrossing();
+    });
+  }
+
+  /// What the closed futures of the pages would have reloaded (they never
+  /// finish when the sidebar goes away): marks, the route and the charts.
+  void _afterCrossing() {
+    _reloadMarks();
+    unawaited(_readActiveRoute());
+    _readGroups();
+    _readBands();
   }
 
   /// Closes the sheet on top of the sidebar, or else the one over the chart.
   void _closeSheet() {
-    final nav = _places?.navigator;
-    if (nav != null && _places?.topPlace()?.sheet == true) {
-      nav.pop();
+    final places = _places;
+    if (places != null && places.topIsSheet) {
+      places.navigator!.pop();
     } else {
       Navigator.of(context).pop();
     }

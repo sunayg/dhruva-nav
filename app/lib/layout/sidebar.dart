@@ -11,6 +11,7 @@ import 'package:material_ui/material_ui.dart';
 import '../downloads/pack_credit.dart';
 import '../mob/mob_button.dart';
 import '../theme.dart';
+import '../widgets/side_strips.dart';
 import 'places.dart';
 
 /// Tells what is inside the sidebar's own Navigator. Pages and sheets that
@@ -147,7 +148,7 @@ class Sidebar extends StatefulWidget {
 }
 
 class _SidebarState extends State<Sidebar> {
-  final _observer = NavigatorObserver();
+  final _observer = RouteStackObserver();
   final _navigatorKey = GlobalKey();
   SidebarMobLink? _mobLink;
 
@@ -256,9 +257,11 @@ class _SidebarState extends State<Sidebar> {
           observers: [_observer],
           onGenerateRoute: (settings) => MaterialPageRoute<void>(
             settings: settings,
+            // On a short window the menu scrolls, with a cue that there is
+            // more below.
             builder: (_) => Material(
               color: Colors.transparent,
-              child: SingleChildScrollView(child: widget.menu),
+              child: ScrollWithCue(child: widget.menu),
             ),
           ),
         ),

@@ -32,11 +32,50 @@ class PlaceRoute<T> extends MaterialPageRoute<T> {
   final bool sheet;
 }
 
+/// Keeps the routes of a Navigator in order, so the places on it can be
+/// listed without touching the Navigator.
+class RouteStackObserver extends NavigatorObserver {
+  final routes = <Route<dynamic>>[];
+
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) =>
+      routes.add(route);
+
+  @override
+  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) =>
+      routes.remove(route);
+
+  @override
+  void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) =>
+      routes.remove(route);
+
+  @override
+  void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) {
+    final i = oldRoute == null ? -1 : routes.indexOf(oldRoute);
+    if (i < 0) {
+      if (newRoute != null) routes.add(newRoute);
+    } else if (newRoute == null) {
+      routes.removeAt(i);
+    } else {
+      routes[i] = newRoute;
+    }
+  }
+}
+
+/// The pages (not sheets) among [routes], bottom first.
+List<PlaceRoute<dynamic>> placePages(List<Route<dynamic>> routes) => [
+  for (final r in routes)
+    if (r is PlaceRoute && !r.sheet) r,
+];
+
 /// What the chart screen and the sidebar tell each other about the
 /// sidebar's Navigator.
 class SidebarPlaces {
   /// Set by the [Sidebar] while it is on screen.
-  NavigatorObserver? observer;
+  RouteStackObserver? observer;
+
+  /// The app's own Navigator's routes, bottom first.
+  List<Route<dynamic>> Function()? rootRoutes;
 
   /// Whether the person has the sidebar folded.
   bool Function() foldedNow = () => false;
@@ -52,18 +91,15 @@ class SidebarPlaces {
   /// Places can open in the sidebar now.
   bool get usable => navigator != null && !tooNarrow;
 
-  /// The place at the top of the sidebar, if one (not the menu).
-  PlaceRoute<dynamic>? topPlace() {
-    final nav = navigator;
-    if (nav == null) return null;
-    Route<dynamic>? top;
-    // Reads the top route; the predicate stops at once, nothing pops.
-    nav.popUntil((r) {
-      top = r;
-      return true;
-    });
-    final t = top;
-    return t is PlaceRoute ? t : null;
+  /// The pages open in the sidebar, bottom first (no sheets).
+  List<PlaceRoute<dynamic>> pages() => placePages(observer?.routes ?? const []);
+
+  /// The route on top of the sidebar is a sheet.
+  bool get topIsSheet {
+    final r = observer?.routes;
+    if (r == null || r.isEmpty) return false;
+    final t = r.last;
+    return t is PlaceRoute && t.sheet;
   }
 
   /// Back to the menu.
