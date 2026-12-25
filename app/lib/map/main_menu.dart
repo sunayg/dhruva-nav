@@ -151,6 +151,10 @@ class MainMenu extends StatelessWidget {
     Widget place(MenuPlace p, IconData icon, String label, {Widget? dot}) =>
         ListTile(
           key: Key('menuPlace_${p.name}'),
+          // Close-set, so a narrow sheet still has room for the word.
+          contentPadding: EdgeInsets.symmetric(horizontal: sizes.gapSmall),
+          horizontalTitleGap: sizes.gapSmall,
+          minLeadingWidth: 0,
           leading: Icon(icon),
           title: Text(label),
           trailing: Row(
@@ -163,6 +167,23 @@ class MainMenu extends StatelessWidget {
           onTap: () => onPlace(p),
         );
 
+    final places = <Widget>[
+      if (showCharts) place(MenuPlace.charts, Icons.map, 'Charts'),
+      place(MenuPlace.marks, Icons.place, 'Marks'),
+      place(MenuPlace.routes, Icons.route, 'Routes'),
+      place(
+        MenuPlace.tracks,
+        Icons.timeline,
+        'Tracks',
+        dot: recording ? _dot(const Key('tracksDot'), red, sizes) : null,
+      ),
+      place(MenuPlace.settings, Icons.settings, 'Settings'),
+    ];
+
+    // On a short screen (a phone held sideways) the place rows come first:
+    // the sheet scrolls, and they must be in view when it opens.
+    final short = MediaQuery.sizeOf(context).height < sizes.shortScreen;
+
     return SafeArea(
       child: Padding(
         padding: EdgeInsets.all(sizes.gapSmall),
@@ -170,9 +191,19 @@ class MainMenu extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            if (short) ...places,
+            if (short) SizedBox(height: sizes.gapSmall),
             LayoutBuilder(
               builder: (context, box) {
-                final w = (box.maxWidth - sizes.gapSmall) / 2;
+                // As many buttons across as fit at the least width; a
+                // single 3-and-1 split is made 2-and-2.
+                var cols =
+                    ((box.maxWidth + sizes.gapSmall) /
+                            (sizes.menuButtonMinWidth + sizes.gapSmall))
+                        .floor()
+                        .clamp(1, cells.length);
+                if (cols == 3 && cells.length == 4) cols = 2;
+                final w = (box.maxWidth - sizes.gapSmall * (cols - 1)) / cols;
                 return Wrap(
                   spacing: sizes.gapSmall,
                   runSpacing: sizes.gapSmall,
@@ -192,17 +223,7 @@ class MainMenu extends StatelessWidget {
               ],
               onChanged: onSetMode,
             ),
-            SizedBox(height: sizes.gapSmall),
-            if (showCharts) place(MenuPlace.charts, Icons.map, 'Charts'),
-            place(MenuPlace.marks, Icons.place, 'Marks'),
-            place(MenuPlace.routes, Icons.route, 'Routes'),
-            place(
-              MenuPlace.tracks,
-              Icons.timeline,
-              'Tracks',
-              dot: recording ? _dot(const Key('tracksDot'), red, sizes) : null,
-            ),
-            place(MenuPlace.settings, Icons.settings, 'Settings'),
+            if (!short) ...[SizedBox(height: sizes.gapSmall), ...places],
           ],
         ),
       ),

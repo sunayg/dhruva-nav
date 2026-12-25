@@ -24,8 +24,9 @@ void main() {
     VoidCallback? onNewRoute,
     UiDensity density = UiDensity.comfortable,
     ColourModeDto theme = ColourModeDto.day,
+    Size size = const Size(400, 1000),
   }) async {
-    tester.view.physicalSize = const Size(400, 1000);
+    tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
@@ -236,6 +237,73 @@ void main() {
         }
       });
     }
+  }
+
+  for (final density in UiDensity.values) {
+    testWidgets('actions_use_one_row_when_wide_and_two_columns_when_narrow_'
+        '${density.name}', (tester) async {
+      Future<List<Rect>> actionRects(Size size) async {
+        await pumpMenu(
+          tester,
+          density: density,
+          size: size,
+          onMarkHere: () {},
+          anchor: AnchorButton.ready,
+        );
+        return [
+          for (final k in const [
+            'menuMarkHere',
+            'menuTrack',
+            'menuNewRoute',
+            'menuAnchor',
+          ])
+            tester.getRect(find.byKey(Key(k))),
+        ];
+      }
+
+      final wide = await actionRects(const Size(900, 1000));
+      expect(wide.map((r) => r.top).toSet().length, 1, reason: 'one row');
+      final narrow = await actionRects(const Size(360, 1000));
+      expect(narrow[0].top, narrow[1].top);
+      expect(narrow[2].top, narrow[3].top);
+      expect(narrow[2].top, greaterThan(narrow[0].top), reason: 'two rows');
+      expect(narrow[0].left, lessThan(narrow[1].left));
+      final floor = DhruvaSizes.forDensity(density).tapFloor;
+      for (final r in [...wide, ...narrow]) {
+        expect(r.width, greaterThanOrEqualTo(floor));
+        expect(r.height, greaterThanOrEqualTo(floor));
+      }
+    });
+
+    testWidgets('every_place_row_is_reachable_at_640x360_${density.name}', (
+      tester,
+    ) async {
+      // The sheet is a scroll view in the app; here the same.
+      await pumpMenu(
+        tester,
+        density: density,
+        size: const Size(640, 360),
+        onMarkHere: () {},
+        anchor: AnchorButton.ready,
+        showCharts: true,
+      );
+      // Open on a phone held sideways: the first place row is in view.
+      expect(
+        find.byKey(const Key('menuPlace_marks')).hitTestable(),
+        findsOneWidget,
+      );
+      // The place rows come before the actions on a short screen.
+      expect(
+        tester.getTopLeft(find.byKey(const Key('menuPlace_marks'))).dy,
+        lessThan(tester.getTopLeft(find.byKey(const Key('menuTrack'))).dy),
+      );
+      for (final p in MenuPlace.values) {
+        final row = find.byKey(Key('menuPlace_${p.name}'));
+        await tester.ensureVisible(row);
+        await tester.pump();
+        expect(row.hitTestable(), findsOneWidget, reason: p.name);
+      }
+    });
   }
 
   testWidgets('menu_night_has_no_white', (tester) async {
