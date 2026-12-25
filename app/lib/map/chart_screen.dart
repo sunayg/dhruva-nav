@@ -158,17 +158,9 @@ class ChartScreen extends StatefulWidget {
 
 class _ChartScreenState extends State<ChartScreen> {
   late final MapController _map = widget.mapController ?? MapController();
-  late final EngineTileProvider _tiles = EngineTileProvider(
-    widget.api,
-    () => widget.mode,
-    () => _chartsGeneration,
-  );
-  late final EngineTileProvider _overlayTiles = EngineTileProvider(
-    widget.api,
-    () => widget.mode,
-    () => _chartsGeneration,
-    layer: EngineTileLayer.overlayPacks,
-  );
+
+  /// One tile provider per raster band, made when the bands are read.
+  final _bandTiles = <int, EngineTileProvider>{};
   StreamSubscription<EngineEventDto>? _sub;
   StreamSubscription<OpenedFile>? _openedSub;
   late final GpxFiles _gpx = widget.gpxFiles ?? const DefaultGpxFiles();
@@ -185,9 +177,9 @@ class _ChartScreenState extends State<ChartScreen> {
   /// sends chartsChanged for both), to rebuild the tile layers.
   int _chartsGeneration = 0;
 
-  /// Whether any overlay pack is on; the overlay tile layer is in the tree
-  /// only then. Read at start and on each chartsChanged.
-  bool _overlayPacksOn = false;
+  /// The draw bands, top first. Read at start and on each chartsChanged,
+  /// never in build().
+  List<ChartBandDto> _bands = const [];
 
   PositionFixDto? _fix;
   FollowStatusDto? _follow;
@@ -275,7 +267,7 @@ class _ChartScreenState extends State<ChartScreen> {
 
   void _readState() {
     unawaited(_readCredits());
-    _readOverlayPacks();
+    _readBands();
     _readGroups();
     _readS52RestoreError();
     _readDataStoreError();
@@ -714,7 +706,7 @@ class _ChartScreenState extends State<ChartScreen> {
         // tile layer renders afresh instead of reusing old-chart images.
         setState(() {
           _chartsGeneration++;
-          _readOverlayPacks();
+          _readBands();
           _readGroups();
           unawaited(_readCredits());
           _readS52RestoreError();
@@ -738,15 +730,52 @@ class _ChartScreenState extends State<ChartScreen> {
     }
   }
 
-  void _readOverlayPacks() {
+  void _readBands() {
     try {
-      _overlayPacksOn = widget.api.overlayPacksOn();
+      _bands = widget.api.chartBands();
     } catch (e) {
-      // Fail safe: no overlay layer, the charts are unaffected.
-      debugPrint('Could not read the overlay packs: $e');
-      _overlayPacksOn = false;
+      // Fail safe: one raster layer for the whole stack.
+      debugPrint('Could not read the chart bands: $e');
+      _bands = const [ChartBandDto(vector: false)];
     }
+    _bandTiles.removeWhere((band, _) => band >= _bands.length);
   }
+
+  EngineTileProvider _bandProvider(int band) => _bandTiles.putIfAbsent(
+    band,
+    () => EngineTileProvider(
+      widget.api,
+      () => widget.mode,
+      () => _chartsGeneration,
+      band: band,
+    ),
+  );
+
+  /// One layer per band, bottom band first. The bottom band is always
+  /// raster (it holds the base map and sea); the rest stay see-through
+  /// where they draw nothing.
+  List<Widget> _bandLayers() => [
+    for (var i = _bands.length - 1; i >= 0; i--)
+      if (_bands[i].vector)
+        VectorChartLayer(
+          // Keyed by band only: it keeps its style across mode changes and
+          // drops its tiles itself when the generation or band changes.
+          key: ValueKey(('vectorBand', i)),
+          api: widget.api,
+          mode: widget.mode,
+          generation: _chartsGeneration,
+          band: i,
+        )
+      else
+        TileLayer(
+          // A new layer per mode, chart set and band: no tile of the old
+          // mode, charts or order stays on screen.
+          key: ValueKey((widget.mode, _chartsGeneration, i)),
+          tileProvider: _bandProvider(i),
+          maxNativeZoom: 20,
+          tileDisplay: const TileDisplay.instantaneous(),
+        ),
+  ];
 
   void _readDataStoreError() {
     try {
@@ -1697,37 +1726,7 @@ class _ChartScreenState extends State<ChartScreen> {
                             onLongPress: (_, at) => _dropMark(at),
                           ),
                           children: [
-                            TileLayer(
-                              // A new layer per mode and chart set: no tile of the
-                              // old mode or old charts stays on screen.
-                              key: ValueKey((widget.mode, _chartsGeneration)),
-                              tileProvider: _tiles,
-                              maxNativeZoom: 20,
-                              tileDisplay: const TileDisplay.instantaneous(),
-                            ),
-                            // Vector charts (S-57), above the raster tiles and
-                            // below every overlay. Not keyed: it keeps its tile
-                            // cache across mode changes and drops it itself when
-                            // the generation changes.
-                            VectorChartLayer(
-                              api: widget.api,
-                              mode: widget.mode,
-                              generation: _chartsGeneration,
-                            ),
-                            // See-through packs (type=overlay) above the vector
-                            // charts and below the tide and other overlays. Not
-                            // in the tree while no overlay pack is on.
-                            if (_overlayPacksOn)
-                              TileLayer(
-                                key: ValueKey((
-                                  'overlayPacks',
-                                  widget.mode,
-                                  _chartsGeneration,
-                                )),
-                                tileProvider: _overlayTiles,
-                                maxNativeZoom: 20,
-                                tileDisplay: const TileDisplay.instantaneous(),
-                              ),
+                            ..._bandLayers(),
                             ValueListenableBuilder<List<LatLng>?>(
                               valueListenable: _cm93Outline,
                               builder: (context, pts, _) => pts == null

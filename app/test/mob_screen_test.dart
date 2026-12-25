@@ -1154,7 +1154,8 @@ void main() {
         final pickBar = find.byKey(const Key('pickBar'));
         final pickCross = find.byKey(const Key('pickCrosshair'));
         LatLonDto centre(WidgetTester tester) {
-          final c = MapCamera.of(tester.element(find.byType(TileLayer))).center;
+          final c = MapCamera.of(tester.element(find.byType(TileLayer).first))
+              .center;
           return LatLonDto(lat: c.latitude, lon: c.longitude);
         }
 

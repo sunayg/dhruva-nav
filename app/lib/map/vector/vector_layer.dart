@@ -30,9 +30,13 @@ class VectorChartLayer extends StatefulWidget {
     required this.api,
     required this.mode,
     required this.generation,
+    required this.band,
   });
 
   final EngineApi api;
+
+  /// The vector band this layer draws: an index into `chartBands()`.
+  final int band;
   final ColourModeDto mode;
 
   /// Changes whenever the charts or the S-52 settings change: tiles of an
@@ -122,6 +126,7 @@ class VectorChartLayerState extends State<VectorChartLayer> {
       _loadStyle(widget.mode);
     }
     if (oldWidget.generation != widget.generation ||
+        oldWidget.band != widget.band ||
         !identical(oldWidget.api, widget.api)) {
       _clear();
     }
@@ -318,7 +323,7 @@ class VectorChartLayerState extends State<VectorChartLayer> {
     try {
       // Scrolled off, or the charts changed, before its turn.
       if (!mounted || !_wanted.contains(key)) return;
-      bytes = await widget.api.vectorTile(z, x, y, ppm);
+      bytes = await widget.api.vectorBandTile(widget.band, z, x, y, ppm);
     } catch (e) {
       debugPrint('Vector tile $z/$x/$y failed: $e');
       failed = true;

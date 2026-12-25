@@ -351,7 +351,7 @@ class FakeEngineApi extends EngineApi {
     ColourModeDto mode,
   ) {
     bandTileRequests.add((band, z, x, y));
-    return Future.value(tilePng);
+    return renderTile(z, x, y, mode);
   }
 
   @override
@@ -363,7 +363,7 @@ class FakeEngineApi extends EngineApi {
     double pxPerMm,
   ) {
     bandTileRequests.add((band, z, x, y));
-    return Future.value(vectorTileBytes);
+    return vectorTile(z, x, y, pxPerMm);
   }
 
   /// Chart folders as the "engine" holds them, every [setChartDirs] call,

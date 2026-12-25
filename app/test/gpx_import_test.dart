@@ -493,7 +493,9 @@ void main() {
           await tester.pumpAndSettle();
           // Back on the chart, the imported box in view.
           expect(find.byType(MarksScreen), findsNothing);
-          final camera = MapCamera.of(tester.element(find.byType(TileLayer)));
+          final camera = MapCamera.of(
+            tester.element(find.byType(TileLayer).first),
+          );
           final seen = camera.visibleBounds;
           expect(seen.south, lessThanOrEqualTo(_bounds.south));
           expect(seen.north, greaterThanOrEqualTo(_bounds.north));
@@ -518,7 +520,9 @@ void main() {
           await tester.pumpAndSettle();
           await tester.tap(find.byKey(const Key('showOnChartButton')));
           await tester.pumpAndSettle();
-          final camera = MapCamera.of(tester.element(find.byType(TileLayer)));
+          final camera = MapCamera.of(
+            tester.element(find.byType(TileLayer).first),
+          );
           expect(camera.center.latitude, closeTo(36, 0.01));
           expect(camera.center.longitude, closeTo(-6, 0.01));
           expect(camera.zoom, lessThanOrEqualTo(18));
@@ -544,7 +548,9 @@ void main() {
           await tester.pumpAndSettle();
           await tester.tap(find.byKey(const Key('showOnChartButton')));
           await tester.pumpAndSettle();
-          final camera = MapCamera.of(tester.element(find.byType(TileLayer)));
+          final camera = MapCamera.of(
+            tester.element(find.byType(TileLayer).first),
+          );
           expect(camera.center.latitude, closeTo(-16.9, 0.05));
           // The centre is on the date line, not on the far side of the
           // world, and the view is close, not the whole globe.

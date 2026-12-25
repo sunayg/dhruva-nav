@@ -236,7 +236,12 @@ void main() {
   testWidgets('layer_requests_visible_tiles_once', (tester) async {
     await tester.pumpWidget(
       mapWith(
-        VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 0),
+        VectorChartLayer(
+          api: api,
+          mode: ColourModeDto.day,
+          generation: 0,
+          band: 0,
+        ),
       ),
     );
     for (var i = 0; i < 5; i++) {
@@ -251,7 +256,12 @@ void main() {
     // A rebuild with the same tiles asks for nothing new.
     await tester.pumpWidget(
       mapWith(
-        VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 0),
+        VectorChartLayer(
+          api: api,
+          mode: ColourModeDto.day,
+          generation: 0,
+          band: 0,
+        ),
       ),
     );
     await tester.pump();
@@ -269,7 +279,12 @@ void main() {
       try {
         await tester.pumpWidget(
           mapWith(
-            VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 0),
+            VectorChartLayer(
+              api: api,
+              mode: ColourModeDto.day,
+              generation: 0,
+              band: 0,
+            ),
           ),
         );
         for (var i = 0; i < 5; i++) {
@@ -293,7 +308,12 @@ void main() {
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
       mapWith(
-        VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 0),
+        VectorChartLayer(
+          api: api,
+          mode: ColourModeDto.day,
+          generation: 0,
+          band: 0,
+        ),
         view: big,
       ),
     );
@@ -325,7 +345,12 @@ void main() {
     api.vectorTileBytes = null;
     await tester.pumpWidget(
       mapWith(
-        VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 0),
+        VectorChartLayer(
+          api: api,
+          mode: ColourModeDto.day,
+          generation: 0,
+          band: 0,
+        ),
       ),
     );
     for (var i = 0; i < 5; i++) {
@@ -346,7 +371,12 @@ void main() {
     addTearDown(() => VectorChartLayerState.debugPrepareTile = null);
     await tester.pumpWidget(
       mapWith(
-        VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 0),
+        VectorChartLayer(
+          api: api,
+          mode: ColourModeDto.day,
+          generation: 0,
+          band: 0,
+        ),
       ),
     );
     for (var i = 0; i < 5; i++) {
@@ -358,7 +388,12 @@ void main() {
     for (var i = 0; i < 3; i++) {
       await tester.pumpWidget(
         mapWith(
-          VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 0),
+          VectorChartLayer(
+            api: api,
+            mode: ColourModeDto.day,
+            generation: 0,
+            band: 0,
+          ),
         ),
       );
       await tester.pump();
@@ -384,7 +419,12 @@ void main() {
         : Future.value(FakeEngineApi.drawListSample);
     await tester.pumpWidget(
       mapWith(
-        VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 0),
+        VectorChartLayer(
+          api: api,
+          mode: ColourModeDto.day,
+          generation: 0,
+          band: 0,
+        ),
       ),
     );
     for (var i = 0; i < 5; i++) {
@@ -422,7 +462,12 @@ void main() {
   testWidgets('layer_paints_in_its_own_repaint_boundary', (tester) async {
     await tester.pumpWidget(
       mapWith(
-        VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 0),
+        VectorChartLayer(
+          api: api,
+          mode: ColourModeDto.day,
+          generation: 0,
+          band: 0,
+        ),
       ),
     );
     // The layer repaints alone: a GPS fix repainting the boat does not
@@ -447,7 +492,12 @@ void main() {
     api.s52SymbolList = const [sym];
     await tester.pumpWidget(
       mapWith(
-        VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 0),
+        VectorChartLayer(
+          api: api,
+          mode: ColourModeDto.day,
+          generation: 0,
+          band: 0,
+        ),
       ),
     );
     await tester.pump();
@@ -469,7 +519,12 @@ void main() {
     ];
     await tester.pumpWidget(
       mapWith(
-        VectorChartLayer(api: other, mode: ColourModeDto.day, generation: 0),
+        VectorChartLayer(
+          api: other,
+          mode: ColourModeDto.day,
+          generation: 0,
+          band: 0,
+        ),
       ),
     );
     await tester.pump();
@@ -485,7 +540,12 @@ void main() {
     };
     await tester.pumpWidget(
       mapWith(
-        VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 0),
+        VectorChartLayer(
+          api: api,
+          mode: ColourModeDto.day,
+          generation: 0,
+          band: 0,
+        ),
       ),
     );
     await tester.pump();
@@ -498,7 +558,12 @@ void main() {
   testWidgets('generation_change_refetches', (tester) async {
     await tester.pumpWidget(
       mapWith(
-        VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 0),
+        VectorChartLayer(
+          api: api,
+          mode: ColourModeDto.day,
+          generation: 0,
+          band: 0,
+        ),
       ),
     );
     for (var i = 0; i < 5; i++) {
@@ -507,7 +572,12 @@ void main() {
     final first = api.vectorTileRequests.length;
     await tester.pumpWidget(
       mapWith(
-        VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 1),
+        VectorChartLayer(
+          api: api,
+          mode: ColourModeDto.day,
+          generation: 1,
+          band: 0,
+        ),
       ),
     );
     for (var i = 0; i < 5; i++) {
@@ -526,7 +596,12 @@ void main() {
     };
     await tester.pumpWidget(
       mapWith(
-        VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 0),
+        VectorChartLayer(
+          api: api,
+          mode: ColourModeDto.day,
+          generation: 0,
+          band: 0,
+        ),
       ),
     );
     await tester.pump();
@@ -534,7 +609,12 @@ void main() {
     // Charts change while four requests are out.
     await tester.pumpWidget(
       mapWith(
-        VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 1),
+        VectorChartLayer(
+          api: api,
+          mode: ColourModeDto.day,
+          generation: 1,
+          band: 0,
+        ),
       ),
     );
     for (final c in held.toList()) {
@@ -560,7 +640,12 @@ void main() {
   testWidgets('night_uses_night_colours', (tester) async {
     await tester.pumpWidget(
       mapWith(
-        VectorChartLayer(api: api, mode: ColourModeDto.night, generation: 0),
+        VectorChartLayer(
+          api: api,
+          mode: ColourModeDto.night,
+          generation: 0,
+          band: 0,
+        ),
         mode: ColourModeDto.night,
       ),
     );
@@ -574,7 +659,12 @@ void main() {
     final n = api.vectorTileRequests.length;
     await tester.pumpWidget(
       mapWith(
-        VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 0),
+        VectorChartLayer(
+          api: api,
+          mode: ColourModeDto.day,
+          generation: 0,
+          band: 0,
+        ),
       ),
     );
     await tester.pump();
@@ -597,6 +687,7 @@ void main() {
                 api: api,
                 mode: ColourModeDto.dusk,
                 generation: 0,
+                band: 0,
               ),
               mode: ColourModeDto.dusk,
               density: density,
@@ -644,7 +735,7 @@ void main() {
           holdAllBut(9);
           await tester.pumpWidget(
             mapWith(
-              VectorChartLayer(api: api, mode: mode, generation: 0),
+              VectorChartLayer(api: api, mode: mode, generation: 0, band: 0),
               mode: mode,
               density: density,
               controller: ctl,
@@ -675,7 +766,12 @@ void main() {
       final ctl = MapController();
       await tester.pumpWidget(
         mapWith(
-          VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 0),
+          VectorChartLayer(
+            api: api,
+            mode: ColourModeDto.day,
+            generation: 0,
+            band: 0,
+          ),
           controller: ctl,
           zoom: 10,
         ),
@@ -709,7 +805,12 @@ void main() {
       };
       await tester.pumpWidget(
         mapWith(
-          VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 0),
+          VectorChartLayer(
+            api: api,
+            mode: ColourModeDto.day,
+            generation: 0,
+            band: 0,
+          ),
           controller: ctl,
         ),
       );
@@ -734,7 +835,12 @@ void main() {
       holdAllBut(9);
       await tester.pumpWidget(
         mapWith(
-          VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 0),
+          VectorChartLayer(
+            api: api,
+            mode: ColourModeDto.day,
+            generation: 0,
+            band: 0,
+          ),
           controller: ctl,
         ),
       );
@@ -760,7 +866,12 @@ void main() {
       holdAllBut(9);
       await tester.pumpWidget(
         mapWith(
-          VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 0),
+          VectorChartLayer(
+            api: api,
+            mode: ColourModeDto.day,
+            generation: 0,
+            band: 0,
+          ),
           controller: ctl,
         ),
       );
@@ -770,7 +881,12 @@ void main() {
       api.onVectorTile = (z, x, y) => Completer<Uint8List?>().future;
       await tester.pumpWidget(
         mapWith(
-          VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 1),
+          VectorChartLayer(
+            api: api,
+            mode: ColourModeDto.day,
+            generation: 1,
+            band: 0,
+          ),
           controller: ctl,
         ),
       );
@@ -1500,7 +1616,12 @@ void main() {
       addTearDown(tester.view.resetDevicePixelRatio);
       await tester.pumpWidget(
         mapWith(
-          VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 0),
+          VectorChartLayer(
+            api: api,
+            mode: ColourModeDto.day,
+            generation: 0,
+            band: 0,
+          ),
         ),
       );
       await showTiles(tester);
@@ -1515,7 +1636,12 @@ void main() {
       final ctl = MapController();
       await tester.pumpWidget(
         mapWith(
-          VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 0),
+          VectorChartLayer(
+            api: api,
+            mode: ColourModeDto.day,
+            generation: 0,
+            band: 0,
+          ),
           controller: ctl,
         ),
       );
@@ -1536,7 +1662,12 @@ void main() {
     testWidgets('images_left_over_are_drawn_next_frame', (tester) async {
       await tester.pumpWidget(
         mapWith(
-          VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 0),
+          VectorChartLayer(
+            api: api,
+            mode: ColourModeDto.day,
+            generation: 0,
+            band: 0,
+          ),
           view: const Size(1600, 1200),
         ),
       );
@@ -1554,7 +1685,12 @@ void main() {
     testWidgets('generation_change_frees_the_images', (tester) async {
       await tester.pumpWidget(
         mapWith(
-          VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 0),
+          VectorChartLayer(
+            api: api,
+            mode: ColourModeDto.day,
+            generation: 0,
+            band: 0,
+          ),
         ),
       );
       await showTiles(tester);
@@ -1563,7 +1699,12 @@ void main() {
       api.onVectorTile = (z, x, y) => Completer<Uint8List?>().future;
       await tester.pumpWidget(
         mapWith(
-          VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 1),
+          VectorChartLayer(
+            api: api,
+            mode: ColourModeDto.day,
+            generation: 1,
+            band: 0,
+          ),
         ),
       );
       await tester.pump();
@@ -1574,7 +1715,12 @@ void main() {
     testWidgets('dispose_frees_the_images', (tester) async {
       await tester.pumpWidget(
         mapWith(
-          VectorChartLayer(api: api, mode: ColourModeDto.day, generation: 0),
+          VectorChartLayer(
+            api: api,
+            mode: ColourModeDto.day,
+            generation: 0,
+            band: 0,
+          ),
         ),
       );
       await showTiles(tester);
