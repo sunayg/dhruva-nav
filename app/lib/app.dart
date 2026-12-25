@@ -358,8 +358,10 @@ class _DhruvaAppState extends State<DhruvaApp> {
                       children: [
                         if (child != null)
                           MobScope(onPress: _mob.press, child: child),
-                        // Over a dialog (which covers the sidebar's MOB): the
-                        // one MOB button, at the sidebar's MOB place.
+                        // Over a dialog, pop-up menu or sheet without its own
+                        // MOB (they cover the MOB button): the one MOB, at
+                        // the covered MOB's place (the sidebar's, the chart's
+                        // or a page header's).
                         Positioned.fill(
                           child: DialogMob(link: _mobLink, onMob: _mob.press),
                         ),

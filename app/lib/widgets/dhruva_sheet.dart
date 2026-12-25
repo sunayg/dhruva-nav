@@ -79,10 +79,10 @@ Future<T?> _showSheet<T>({
   ),
 );
 
-/// [showModalBottomSheet], but (a sheet that draws its own MOB button: the
-/// app does not draw another over it, see [sheetWithMobRoute]) clear of the chart page's strip column when
+/// [showModalBottomSheet], but clear of the chart page's strip column when
 /// the strips are beside the chart (see [SideStripsInset]): the sheet
-/// starts right of it, so the strips stay in view.
+/// starts right of it, so the strips stay in view. The sheet draws its own
+/// MOB button, so the app draws none over it (see [sheetWithMobRoute]).
 Future<T?> showBesideStrips<T>({
   required BuildContext context,
   required WidgetBuilder builder,

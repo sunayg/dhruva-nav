@@ -13,6 +13,7 @@ import '../mob/mob_button.dart';
 import '../theme.dart';
 import '../widgets/side_strips.dart';
 import 'places.dart';
+import 'wide.dart';
 
 /// Tells what is inside the sidebar's own Navigator. Pages and sheets that
 /// open in the sidebar find their Navigator here; the sidebar's top MOB is
@@ -60,25 +61,47 @@ class SidebarMobLink {
   /// hidden by the barrier); null when nothing covers.
   final under = ValueNotifier<Route<dynamic>?>(null);
 
-  final _places = Expando<List<LayerLink>>('MOB places of a route');
+  final _leaders = Expando<LayerLink>('MOB place of a route');
+  final _marked = Expando<List<Object>>('MOB places marked in a route');
 
-  /// Where a route's MOB button is (the leader [DialogMob] follows on a
-  /// narrow window): the last one marked, as a sheet in the chart's route
-  /// has its own MOB over the chart's. Null when none is marked.
-  LayerLink? leaderFor(Route<dynamic> route) {
-    final all = _places[route];
-    return all == null || all.isEmpty ? null : all.last;
+  /// Told when MOB places are marked or unmarked (after the frame), so the
+  /// places can tell which of them the app's MOB follows.
+  final marks = ValueNotifier<int>(0);
+
+  /// The link to a route's MOB button (the leader [DialogMob] follows on a
+  /// narrow window). The same one for as long as the route lives, so a MOB
+  /// button that is rebuilt anew never leaves the follower unlinked.
+  LayerLink leaderFor(Route<dynamic> route) => _leaders[route] ??= LayerLink();
+
+  /// [place] is the one the route's link goes to: the last one marked, as a
+  /// sheet in the chart's route has its own MOB over the chart's.
+  bool _leads(Route<dynamic> route, Object place) =>
+      _marked[route]?.last == place;
+
+  void _mark(Route<dynamic> route, Object place) {
+    (_marked[route] ??= []).add(place);
+    _tellMarks();
   }
 
-  void _mark(Route<dynamic> route, LayerLink l) =>
-      (_places[route] ??= []).add(l);
+  void _unmark(Route<dynamic> route, Object place) {
+    _marked[route]?.remove(place);
+    _tellMarks();
+  }
 
-  void _unmark(Route<dynamic> route, LayerLink l) => _places[route]?.remove(l);
+  /// Not while the tree is building or being taken apart.
+  void _tellMarks() => WidgetsBinding.instance.addPostFrameCallback((_) {
+    try {
+      marks.value++;
+    } on FlutterError {
+      // The app is gone.
+    }
+  });
 
   void dispose() {
     sidebarUp.dispose();
     dialogOpen.dispose();
     under.dispose();
+    marks.dispose();
   }
 }
 
@@ -103,7 +126,8 @@ class MobPlace extends StatefulWidget {
 }
 
 class _MobPlaceState extends State<MobPlace> {
-  final _link = LayerLink();
+  /// Used when another place in the same route has the route's link.
+  final _own = LayerLink();
   SidebarMobLink? _mobLink;
   Route<dynamic>? _route;
 
@@ -116,12 +140,12 @@ class _MobPlaceState extends State<MobPlace> {
     _release();
     _mobLink = mobLink;
     _route = route;
-    if (route != null) mobLink?._mark(route, _link);
+    if (route != null) mobLink?._mark(route, this);
   }
 
   void _release() {
     final route = _route;
-    if (route != null) _mobLink?._unmark(route, _link);
+    if (route != null) _mobLink?._unmark(route, this);
   }
 
   @override
@@ -131,8 +155,19 @@ class _MobPlaceState extends State<MobPlace> {
   }
 
   @override
-  Widget build(BuildContext context) =>
-      CompositedTransformTarget(link: _link, child: widget.child);
+  Widget build(BuildContext context) {
+    final mobLink = _mobLink;
+    final route = _route;
+    if (mobLink == null || route == null) return widget.child;
+    return ListenableBuilder(
+      listenable: mobLink.marks,
+      builder: (context, child) => CompositedTransformTarget(
+        link: mobLink._leads(route, this) ? mobLink.leaderFor(route) : _own,
+        child: child,
+      ),
+      child: widget.child,
+    );
+  }
 }
 
 class SidebarMobLinkScope extends InheritedWidget {
@@ -163,27 +198,24 @@ class DialogMob extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([link.sidebarUp, link.dialogOpen, link.under]),
+    listenable: Listenable.merge([link.dialogOpen, link.under]),
     builder: (context, _) {
       if (!link.dialogOpen.value) return const SizedBox.shrink();
-      // At the sidebar's MOB place while the chart is on screen; when a
-      // full-window page covers the chart there is no such place, and it
-      // sits top right (where a page's header has it), clear of the
-      // status bar. On a narrow window, at the covered MOB's own place.
-      // Either way one MOB, above the dialog's barrier.
+      // The sidebar's MOB slot while the chart is the one under it on a
+      // wide window; else the covered route's own MOB place.
       final under = link.under.value;
-      final leader =
-          (link.sidebarUp.value || under == null
-              ? null
-              : link.leaderFor(under)) ??
-          link.link;
+      final leader = under == null || (isWide(context) && under.isFirst)
+          ? link.link
+          : link.leaderFor(under);
       final pad = MediaQuery.paddingOf(context);
       final gap = DhruvaSizes.of(context).gapSmall;
       return Stack(
         children: [
           Positioned(
+            // Unlinked for a frame (the place is being rebuilt): the bottom
+            // right corner, where no strip or banner is.
             right: pad.right + gap,
-            top: pad.top + gap,
+            bottom: pad.bottom + gap,
             child: CompositedTransformFollower(
               link: leader,
               showWhenUnlinked: true,

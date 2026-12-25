@@ -240,6 +240,152 @@ void main() {
           await oneMobThatWorks(tester, 'dialog with strips');
         });
 
+        for (final onPage in [false, true]) {
+          testWidgets('resizing_across_the_cut_off_with_a_dialog_open_'
+              '${onPage ? 'on_a_page' : 'on_the_chart'}_$where', (
+            tester,
+          ) async {
+            api.boat = true;
+            api.config = const AnchorConfigDto(anchor: _boat, radiusM: 40);
+            api.anchor = _watching;
+            api.simulating.value = true;
+            final off = ValueNotifier<String?>('Location is off');
+            addTearDown(off.dispose);
+            await pump(
+              tester,
+              size: const Size(360, 640),
+              ui: ui,
+              linux: linux,
+              gpsOff: off,
+            );
+            if (onPage) {
+              api.routes['r1'] = const RouteDto(
+                id: 'r1',
+                name: 'Harbour',
+                points: [WaypointDto(id: 'a', name: 'WP1', pos: _boat)],
+              );
+              await openPlace(tester, 'routes');
+              await tester.tap(find.byKey(const Key('delete_r1')));
+            } else {
+              openConfirm(chartContext(tester));
+            }
+            await settleSome(tester);
+            final guarded = [
+              find.byKey(const Key('gpsOffBanner')),
+              find.byKey(const Key('anchorStrip')),
+              find.text('SIMULATOR — not real GPS'),
+            ];
+            void check(String when, {required bool settled}) {
+              expect(_mob.hitTestable(), findsOneWidget, reason: when);
+              final working = tester.getRect(_mob.hitTestable());
+              final sizes = DhruvaSizes.of(
+                tester.element(find.byType(Scaffold).first),
+              );
+              expect(
+                working.size,
+                Size.square(sizes.mobButton),
+                reason: '$when: full size',
+              );
+              for (final f in guarded) {
+                for (final e in f.evaluate()) {
+                  final r = tester.getRect(
+                    find.byElementPredicate((x) => x == e),
+                  );
+                  expect(r.overlaps(working), isFalse, reason: '$when: $f');
+                }
+              }
+              if (settled) {
+                // Every MOB button in the tree is in the one place.
+                for (final e in _mob.evaluate()) {
+                  final r = tester.getRect(
+                    find.byElementPredicate((x) => x == e),
+                  );
+                  expect(r, working, reason: '$when: the covered MOB place');
+                }
+              }
+            }
+
+            check('narrow at first', settled: true);
+            for (final to in [
+              const Size(1280, 800),
+              const Size(360, 640),
+              const Size(1280, 800),
+              const Size(360, 640),
+            ]) {
+              tester.view.physicalSize = to;
+              for (var i = 0; i < 12; i++) {
+                await tester.pump(const Duration(milliseconds: 16));
+                check('${to.width.toInt()} frame $i', settled: false);
+              }
+              await settleSome(tester);
+              check('${to.width.toInt()} settled', settled: true);
+            }
+            await oneMobThatWorks(tester, 'after the resizes');
+          });
+        }
+
+        testWidgets(
+          'one_mob_over_a_dialog_over_a_sheet_with_its_own_mob_$where',
+          (tester) async {
+            await pump(tester, size: size, ui: ui, linux: linux);
+            unawaited(
+              showDhruvaSheet<void>(
+                context: chartContext(tester),
+                builder: (_) =>
+                    const SizedBox(key: Key('aSheet'), height: 40, width: 100),
+              ),
+            );
+            await settleSome(tester);
+            final own = tester.getRect(
+              find.descendant(of: find.byType(BottomSheet), matching: _mob),
+            );
+            openConfirm(tester.element(find.byKey(const Key('aSheet'))));
+            await settleSome(tester);
+            expect(find.byKey(const Key('someDialog')), findsOneWidget);
+            expect(tester.getRect(_mob.hitTestable()), own);
+            await oneMobThatWorks(tester, 'dialog over a sheet');
+          },
+        );
+
+        testWidgets('anchor_alarm_over_a_dialog_is_on_top_$where', (
+          tester,
+        ) async {
+          api.boat = true;
+          api.config = const AnchorConfigDto(anchor: _boat, radiusM: 40);
+          api.anchor = _watching;
+          await pump(tester, size: size, ui: ui, linux: linux);
+          openConfirm(chartContext(tester));
+          await settleSome(tester);
+          expect(_mob.hitTestable(), findsOneWidget);
+          api.emitAnchor(
+            const AnchorStateDto(
+              kind: AnchorStateKind.dragging,
+              isAlarm: true,
+              distanceM: 87,
+            ),
+          );
+          await settleSome(tester);
+          final alarm = find.byKey(const Key('alarmScreen'));
+          expect(alarm, findsOneWidget);
+          // The alarm is on top: its Stop is full size and reachable, and
+          // the one MOB that can be pressed is the alarm's own.
+          final stop = find.byKey(const Key('stopAlarmButton'));
+          expect(stop.hitTestable(), findsOneWidget);
+          expect(
+            tester.getSize(stop.hitTestable()).height,
+            greaterThanOrEqualTo(56),
+          );
+          expect(
+            find.descendant(of: alarm, matching: _mob).hitTestable(),
+            findsOneWidget,
+          );
+          expect(_mob.hitTestable(), findsOneWidget);
+          expect(
+            tester.getRect(_mob.hitTestable()).overlaps(tester.getRect(stop)),
+            isFalse,
+          );
+        });
+
         testWidgets('night_mob_over_a_dialog_has_no_white_$where', (
           tester,
         ) async {
