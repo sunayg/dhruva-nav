@@ -39,16 +39,37 @@ class MobHeaderButton extends StatelessWidget {
     final button = MobButton(onPressed: scope.onPress);
     final link = SidebarMobLinkScope.maybeOf(context);
     if (link == null) return button;
+    final mine = ModalRoute.of(context);
     // On the chart page's own route (not on a page or sheet over it): the
     // sidebar's MOB is showing, so this one would be a second.
     final route = ModalRoute.of(context);
     final onChart = route != null && route.isFirst && route.isCurrent;
     return ListenableBuilder(
-      listenable: Listenable.merge([link.sidebarUp, link.dialogOpen]),
-      builder: (context, _) =>
-          link.sidebarUp.value && (link.dialogOpen.value || onChart)
-          ? const SizedBox.shrink()
-          : button,
+      listenable: Listenable.merge([
+        link.sidebarUp,
+        link.dialogOpen,
+        link.under,
+      ]),
+      builder: (context, _) {
+        if (link.sidebarUp.value) {
+          return link.dialogOpen.value || onChart
+              ? const SizedBox.shrink()
+              : button;
+        }
+        // Narrow: the app's MOB over a dialog, menu or sheet without its own
+        // takes this one's place (marked here), so this one is not drawn.
+        final covered =
+            link.dialogOpen.value && mine != null && link.under.value == mine;
+        return MobPlace(
+          child: Visibility(
+            visible: !covered,
+            maintainSize: true,
+            maintainAnimation: true,
+            maintainState: true,
+            child: button,
+          ),
+        );
+      },
     );
   }
 }

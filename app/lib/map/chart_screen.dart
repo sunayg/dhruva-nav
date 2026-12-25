@@ -2417,7 +2417,19 @@ class _ChartScreenState extends State<ChartScreen> {
                             right: MapButtons.inset(context),
                             bottom: MapButtons.inset(context),
                             child: SafeArea(
-                              child: MobButton(onPressed: widget.mob.press),
+                              // Over it a sheet, page, dialog or menu brings
+                              // another MOB; this keeps its place, unseen.
+                              child: MobPlace(
+                                child: Visibility(
+                                  visible:
+                                      ModalRoute.of(context)?.isCurrent !=
+                                      false,
+                                  maintainSize: true,
+                                  maintainAnimation: true,
+                                  maintainState: true,
+                                  child: MobButton(onPressed: widget.mob.press),
+                                ),
+                              ),
                             ),
                           ),
                         _PickMode(

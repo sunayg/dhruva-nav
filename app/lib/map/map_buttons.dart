@@ -4,6 +4,7 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../layout/sidebar.dart';
 import '../mob/mob_button.dart';
 import '../theme.dart';
 import 'group_button.dart';
@@ -126,16 +127,20 @@ class MapButtons extends StatelessWidget {
     Widget fit(Widget w) =>
         small == null ? w : SizedBox.square(dimension: small, child: w);
     // MOB keeps its full size: only the others give way.
-    // While a sheet or page is over the chart, the app's own MOB button
-    // above everything is the one to press: this one keeps its space (so
-    // nothing moves) but is not drawn, so exactly one MOB button shows.
+    // While a sheet, page, dialog or menu is over the chart, another MOB
+    // button is the one to press (the sheet's or page's own, or the app's,
+    // above a dialog, at this place): this one keeps its space (so nothing
+    // moves) but is not drawn, so exactly one MOB button shows.
     final covered = ModalRoute.of(context)?.isCurrent == false;
-    final mob = Visibility(
-      visible: !covered,
-      maintainSize: true,
-      maintainAnimation: true,
-      maintainState: true,
-      child: MobButton(onPressed: onMob),
+    // The place stays marked, so the app's MOB over a dialog sits here.
+    final mob = MobPlace(
+      child: Visibility(
+        visible: !covered,
+        maintainSize: true,
+        maintainAnimation: true,
+        maintainState: true,
+        child: MobButton(onPressed: onMob),
+      ),
     );
     final group = GroupButton(
       key: const Key('groupButton'),

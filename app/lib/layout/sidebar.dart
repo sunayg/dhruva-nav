@@ -51,13 +51,88 @@ class SidebarMobLink {
   /// A sidebar is on screen.
   final sidebarUp = ValueNotifier<bool>(false);
 
-  /// A dialog is open over the app.
+  /// Something that puts a barrier over the MOB button is open over the app
+  /// (a dialog, a pop-up menu, a sheet without its own MOB): the app then
+  /// draws the one MOB, above it.
   final dialogOpen = ValueNotifier<bool>(false);
+
+  /// The top route under what covers (the page or the chart whose MOB is
+  /// hidden by the barrier); null when nothing covers.
+  final under = ValueNotifier<Route<dynamic>?>(null);
+
+  final _places = Expando<List<LayerLink>>('MOB places of a route');
+
+  /// Where a route's MOB button is (the leader [DialogMob] follows on a
+  /// narrow window): the last one marked, as a sheet in the chart's route
+  /// has its own MOB over the chart's. Null when none is marked.
+  LayerLink? leaderFor(Route<dynamic> route) {
+    final all = _places[route];
+    return all == null || all.isEmpty ? null : all.last;
+  }
+
+  void _mark(Route<dynamic> route, LayerLink l) =>
+      (_places[route] ??= []).add(l);
+
+  void _unmark(Route<dynamic> route, LayerLink l) => _places[route]?.remove(l);
 
   void dispose() {
     sidebarUp.dispose();
     dialogOpen.dispose();
+    under.dispose();
   }
+}
+
+/// The name of the routes of sheets that draw their own MOB button in the
+/// header. The app does not draw a second one over them.
+const sheetWithMobRoute = 'dhruva:sheetWithMob';
+
+/// Whether [route] puts a barrier over the MOB button below it, with no MOB
+/// button of its own: a dialog, a pop-up menu, a sheet without a MOB header.
+bool coversMob(Route<dynamic> route) =>
+    route is PopupRoute && route.settings.name != sheetWithMobRoute;
+
+/// Marks where a MOB button is, so [DialogMob] can draw the one working MOB
+/// in the same place while a dialog covers it. Put it round the button.
+class MobPlace extends StatefulWidget {
+  const MobPlace({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  State<MobPlace> createState() => _MobPlaceState();
+}
+
+class _MobPlaceState extends State<MobPlace> {
+  final _link = LayerLink();
+  SidebarMobLink? _mobLink;
+  Route<dynamic>? _route;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final mobLink = SidebarMobLinkScope.maybeOf(context);
+    final route = ModalRoute.of(context);
+    if (mobLink == _mobLink && route == _route) return;
+    _release();
+    _mobLink = mobLink;
+    _route = route;
+    if (route != null) mobLink?._mark(route, _link);
+  }
+
+  void _release() {
+    final route = _route;
+    if (route != null) _mobLink?._unmark(route, _link);
+  }
+
+  @override
+  void dispose() {
+    _release();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      CompositedTransformTarget(link: _link, child: widget.child);
 }
 
 class SidebarMobLinkScope extends InheritedWidget {
@@ -76,8 +151,10 @@ class SidebarMobLinkScope extends InheritedWidget {
   bool updateShouldNotify(SidebarMobLinkScope old) => link != old.link;
 }
 
-/// The MOB button the app draws over a dialog, at the sidebar's MOB slot.
-/// Nothing unless a sidebar is up and a dialog is open.
+/// The MOB button the app draws over a dialog (or pop-up menu, or a sheet
+/// without a MOB of its own). With a sidebar up it is at the sidebar's MOB
+/// slot; on a narrow window it is where the covered MOB button is (the
+/// chart's, a page header's). Nothing unless something covers.
 class DialogMob extends StatelessWidget {
   const DialogMob({super.key, required this.link, required this.onMob});
 
@@ -86,15 +163,20 @@ class DialogMob extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([link.sidebarUp, link.dialogOpen]),
+    listenable: Listenable.merge([link.sidebarUp, link.dialogOpen, link.under]),
     builder: (context, _) {
-      if (!link.sidebarUp.value || !link.dialogOpen.value) {
-        return const SizedBox.shrink();
-      }
+      if (!link.dialogOpen.value) return const SizedBox.shrink();
       // At the sidebar's MOB place while the chart is on screen; when a
       // full-window page covers the chart there is no such place, and it
       // sits top right (where a page's header has it), clear of the
-      // status bar. Either way one MOB, above the dialog's barrier.
+      // status bar. On a narrow window, at the covered MOB's own place.
+      // Either way one MOB, above the dialog's barrier.
+      final under = link.under.value;
+      final leader =
+          (link.sidebarUp.value || under == null
+              ? null
+              : link.leaderFor(under)) ??
+          link.link;
       final pad = MediaQuery.paddingOf(context);
       final gap = DhruvaSizes.of(context).gapSmall;
       return Stack(
@@ -103,7 +185,7 @@ class DialogMob extends StatelessWidget {
             right: pad.right + gap,
             top: pad.top + gap,
             child: CompositedTransformFollower(
-              link: link.link,
+              link: leader,
               showWhenUnlinked: true,
               // The app's Navigator (and its Overlay) is not above this.
               child: MobButton(onPressed: onMob, tooltip: false),

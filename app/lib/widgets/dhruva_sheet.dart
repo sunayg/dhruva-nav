@@ -79,7 +79,8 @@ Future<T?> _showSheet<T>({
   ),
 );
 
-/// [showModalBottomSheet], but clear of the chart page's strip column when
+/// [showModalBottomSheet], but (a sheet that draws its own MOB button: the
+/// app does not draw another over it, see [sheetWithMobRoute]) clear of the chart page's strip column when
 /// the strips are beside the chart (see [SideStripsInset]): the sheet
 /// starts right of it, so the strips stay in view.
 Future<T?> showBesideStrips<T>({
@@ -94,6 +95,7 @@ Future<T?> showBesideStrips<T>({
   if (inset <= 0) {
     return showModalBottomSheet<T>(
       context: context,
+      routeSettings: const RouteSettings(name: sheetWithMobRoute),
       showDragHandle: showDragHandle,
       enableDrag: enableDrag,
       isScrollControlled: isScrollControlled,
@@ -112,6 +114,7 @@ Future<T?> showBesideStrips<T>({
   final c = constraints ?? const BoxConstraints();
   return showModalBottomSheet<T>(
     context: context,
+    routeSettings: const RouteSettings(name: sheetWithMobRoute),
     showDragHandle: false,
     enableDrag: enableDrag,
     isScrollControlled: isScrollControlled,

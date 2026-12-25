@@ -137,7 +137,7 @@ class _DhruvaAppState extends State<DhruvaApp> {
 
   /// Which routes are open, so a place-by-hand never closes a dialog.
   late final _routes = () {
-    final watch = _RouteWatch(_mobLink.dialogOpen);
+    final watch = _RouteWatch(_mobLink);
     _mobLink.places.rootRoutes = () => watch.routes;
     return watch;
   }();
@@ -424,12 +424,24 @@ class _DhruvaAppState extends State<DhruvaApp> {
 
 /// Keeps the open routes, to tell whether a dialog is up.
 class _RouteWatch extends NavigatorObserver {
-  _RouteWatch(this._dialogOpen);
+  _RouteWatch(this._link);
 
-  final ValueNotifier<bool> _dialogOpen;
+  final SidebarMobLink _link;
   final _routes = <Route<dynamic>>[];
 
   bool get hasDialog => _routes.any((r) => r is RawDialogRoute);
+
+  /// The route on top puts a barrier over the MOB button below it (a dialog,
+  /// a pop-up menu, a sheet without its own MOB).
+  bool get covered => _routes.isNotEmpty && coversMob(_routes.last);
+
+  /// The topmost route that is not such a cover: where the covered MOB is.
+  Route<dynamic>? get under {
+    for (final r in _routes.reversed) {
+      if (!coversMob(r)) return r;
+    }
+    return null;
+  }
 
   List<Route<dynamic>> get routes => List.of(_routes);
 
@@ -439,7 +451,11 @@ class _RouteWatch extends NavigatorObserver {
   void _tell() {
     void set() {
       try {
-        if (_dialogOpen.value != hasDialog) _dialogOpen.value = hasDialog;
+        final under = covered ? this.under : null;
+        if (_link.under.value != under) _link.under.value = under;
+        if (_link.dialogOpen.value != covered) {
+          _link.dialogOpen.value = covered;
+        }
       } on FlutterError {
         // The app is gone.
       }
