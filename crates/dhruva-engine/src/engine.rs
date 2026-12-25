@@ -764,8 +764,8 @@ type Ranked = (
 /// family. Top first in [`Engine::chart_bands`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChartBand {
-    /// ENCs, drawn by the app from draw lists; else raster charts (KAPs,
-    /// packs, CM93 sets), drawn into tiles.
+    /// ENCs and CM93 sets, drawn by the app from draw lists; else raster
+    /// charts (KAPs, packs), drawn into tiles.
     pub vector: bool,
 }
 
@@ -926,6 +926,12 @@ impl Charts {
     fn rebuild_quilts(&mut self) {
         let (overlays, others) = self.catalog.split_overlay_paths();
         let (rank, folder_rank, bands) = self.ranks_and_bands();
+        // Until the user has dragged, no ranks: every rank rule is as before.
+        let rank = if self.folder_order.is_empty() {
+            HashMap::new()
+        } else {
+            rank
+        };
         let settings = |hidden| QuiltSettings {
             detail: self.detail,
             group: self.group.clone(),
@@ -982,12 +988,14 @@ impl Charts {
             let f = by.entry(path.clone()).or_insert_with(|| FolderFacts {
                 path,
                 has_overlay_pack: false,
-                has_official: false,
+                has_enc: false,
+                has_kap: false,
                 has_cm93: false,
                 best_scale: u32::MAX,
             });
             f.has_overlay_pack |= i.kind == ChartKind::MbTiles && overlays.contains(&i.path);
-            f.has_official |= matches!(i.kind, ChartKind::Bsb | ChartKind::Enc);
+            f.has_enc |= i.kind == ChartKind::Enc;
+            f.has_kap |= i.kind == ChartKind::Bsb;
             f.has_cm93 |= i.kind == ChartKind::Cm93;
             f.best_scale = f.best_scale.min(i.scale);
         }
@@ -1014,7 +1022,7 @@ impl Charts {
 
     /// The rank of each chart (its folder's place among the folders that
     /// can draw, 0 on top) and the draw bands, top first: `(vector, charts)`.
-    /// A folder's ENCs are a vector part above its other charts; runs of
+    /// A folder's ENCs and CM93 sets are a vector part above its other charts; runs of
     /// one family merge. The lowest band is a raster band (one is added when
     /// the lowest is vector, or when there is no chart at all); only that
     /// one draws the base maps.
@@ -1039,7 +1047,7 @@ impl Charts {
             for vector in [true, false] {
                 let part: Vec<PathBuf> = charts
                     .iter()
-                    .filter(|i| (i.kind == ChartKind::Enc) == vector)
+                    .filter(|i| matches!(i.kind, ChartKind::Enc | ChartKind::Cm93) == vector)
                     .map(|i| i.path.clone())
                     .collect();
                 if part.is_empty() {
@@ -1817,10 +1825,10 @@ fn load_vector_cells(
     tile: TileId,
     only: Option<&HashSet<PathBuf>>,
 ) -> Loaded {
-    let (mut sources, clip_out) = renderer.vector_cells_for(tile);
-    if let Some(only) = only {
-        sources.retain(|s| only.contains(&s.info().path));
-    }
+    let (sources, clip_out) = match only {
+        Some(only) => renderer.vector_cells_in_band(tile, only),
+        None => renderer.vector_cells_for(tile),
+    };
     let mut failed: Vec<(PathBuf, String)> = Vec::new();
     let mut cm93_bad: Cm93BadCells = Vec::new();
     let mut cells: LoadedCells = Vec::new();

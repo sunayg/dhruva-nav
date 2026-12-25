@@ -101,9 +101,7 @@ fn le(v: &[u16]) -> Vec<u8> {
     v.iter().flat_map(|x| x.to_le_bytes()).collect()
 }
 
-/// A CM93 set holding the cell around the ENC test cell's buoy.
-fn write_cm93(set: &Path) {
-    let index = cell_index(BUOY.0, BUOY.1, Level::E);
+fn cm93_cell(index: u32) -> cm93_writer::CellWriter {
     let mut w = cm93_writer::CellWriter::new('E', index as i32);
     let (lo, hi) = (2000u16, 63000u16);
     let a = w.edge(&[(lo, lo), (lo, hi), (hi, hi)]);
@@ -113,6 +111,13 @@ fn write_cm93(set: &Path) {
     w.object_n(1, 4 | 0x80, &le(&[2, a, b]), 2, &attrs);
     let p = w.point2d(32000, 32000);
     w.object(6, 1, &le(&[p]), &[]);
+    w
+}
+
+/// A CM93 set holding the cell around the ENC test cell's buoy.
+fn write_cm93(set: &Path) {
+    let index = cell_index(BUOY.0, BUOY.1, Level::E);
+    let w = cm93_cell(index);
     let rel = cell_rel_path(index, Level::E, '0')
         .to_string_lossy()
         .into_owned();
@@ -121,6 +126,34 @@ fn write_cm93(set: &Path) {
     for d in std::fs::read_dir(dict).unwrap() {
         let d = d.unwrap();
         std::fs::copy(d.path(), set.join(d.file_name())).unwrap();
+    }
+}
+
+/// Where the buoy of the CM93 test cell is.
+fn buoy_at() -> LatLon {
+    use dhruva_cm93::{Dictionary, ReadContext};
+    let dict_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../dhruva-cm93/tests/data/dict");
+    let dict = Dictionary::load(&dict_dir).unwrap();
+    let index = cell_index(BUOY.0, BUOY.1, Level::E);
+    let off = |_: &str| (0.0, 0.0);
+    let ctx = ReadContext {
+        dict: &dict,
+        level: Level::E,
+        cell_index: index,
+        subcell: '0',
+        set_id: "x",
+        offsets: &off,
+    };
+    let cell = dhruva_cm93::read_cell(&cm93_cell(index).raw(), &ctx).unwrap();
+    let f = cell
+        .cell
+        .features
+        .iter()
+        .find(|f| f.class == "BOYLAT")
+        .expect("buoy");
+    match &f.geometry {
+        dhruva_s57::Geometry::Point(p) => *p,
+        other => panic!("buoy is {other:?}"),
     }
 }
 
@@ -225,26 +258,18 @@ fn default_bands_match_today() {
     w.cm93("cm");
     let e = w.open();
     assert_eq!(order(&e), ["over", "enc", "kap", "cm"]);
-    assert_eq!(e.chart_bands(), [RASTER, VECTOR, RASTER]);
+    // Overlay pack, ENC, KAP, CM93 (draw lists, so vector), base only.
+    assert_eq!(e.chart_bands(), [RASTER, VECTOR, RASTER, VECTOR, RASTER]);
     let t = tile_at(HERE, 15);
-    // The base and the KAP are in the lowest band; the pack in the top one.
-    assert!(
-        e.render_band_tile(2, t.z, t.x, t.y, ColourMode::Day)
-            .unwrap()
-            .is_some()
-    );
-    assert!(
-        e.render_band_tile(0, t.z, t.x, t.y, ColourMode::Day)
-            .unwrap()
-            .is_some()
-    );
-    // Draw lists: the ENC's in its band, the CM93 set's in the band that
-    // holds it (CM93 draws from draw lists too); none in the pack's.
+    let png = |b| e.render_band_tile(b, t.z, t.x, t.y, ColourMode::Day);
+    assert!(png(0).unwrap().is_some());
+    assert!(png(2).unwrap().is_some());
+    assert!(png(4).unwrap().is_some());
+    // Draw lists: the ENC's and the CM93 set's, each in its own band.
     let vt = |b| e.vector_band_tile(b, t.z, t.x, t.y, LOGICAL_PX_PER_MM);
     let enc = vt(1).unwrap().expect("the ENC's list");
-    let cm93 = vt(2).unwrap().expect("the CM93 set's list");
+    let cm93 = vt(3).unwrap().expect("the CM93 set's list");
     assert_ne!(enc, cm93);
-    assert!(vt(0).unwrap().is_none());
     // The whole-map tile is as before.
     assert!(
         e.vector_tile(t.z, t.x, t.y, LOGICAL_PX_PER_MM)
@@ -260,11 +285,99 @@ fn cm93_folder_can_move_over_kap() {
     w.cm93("cm");
     let e = w.open();
     assert_eq!(order(&e), ["kap", "cm"]);
+    assert_eq!(e.chart_bands(), [RASTER, VECTOR, RASTER]);
     set(&e, &w, &["cm", "kap"]);
     assert_eq!(order(&e), ["cm", "kap"]);
     let here = e.charts_here(view());
     let pos = |k: ChartKind| here.iter().position(|c| c.info.kind == k).unwrap();
     assert!(pos(ChartKind::Cm93) < pos(ChartKind::Bsb), "{here:?}");
+}
+
+#[test]
+fn cm93_folder_dragged_above_kap_draws_over_it() {
+    let t = tile_at(buoy_at(), 15);
+    let list = |with_kap: bool, drag: bool| {
+        let w = World::new();
+        w.cm93("cm");
+        if with_kap {
+            w.kap("kap", 50_000);
+        }
+        let e = w.open();
+        if drag && with_kap {
+            set(&e, &w, &["cm", "kap"]);
+        }
+        let bands = e.chart_bands();
+        let at = bands.iter().position(|b| b.vector).expect("a vector band");
+        let l = e
+            .vector_band_tile(at as u32, t.z, t.x, t.y, LOGICAL_PX_PER_MM)
+            .unwrap()
+            .expect("the CM93 list");
+        (bands, at, l)
+    };
+    let (alone_bands, _, alone) = list(false, false);
+    assert_eq!(alone_bands, [VECTOR, RASTER]);
+    // Above the KAP: the CM93 band is the top one and its list is the one
+    // it has alone, not cut by the KAP below it.
+    let (bands, at, over) = list(true, true);
+    assert_eq!(bands, [VECTOR, RASTER]);
+    assert_eq!(at, 0);
+    assert_eq!(over, alone);
+    // Below the KAP (the default), the KAP cuts it.
+    let (bands, at, under) = list(true, false);
+    assert_eq!(bands, [RASTER, VECTOR, RASTER]);
+    assert_eq!(at, 1);
+    assert_ne!(under, alone);
+}
+
+#[test]
+fn enc_folder_above_kap_not_cut_by_kap_below() {
+    let t = tile_at(HERE, 16);
+    let list = |with_kap: bool, drag: bool| {
+        let w = World::new();
+        w.enc("enc");
+        if with_kap {
+            // Coarser than the ENC cell, so only the order decides.
+            w.kap("kap", 10_000);
+        }
+        let e = w.open();
+        if drag && with_kap {
+            set(&e, &w, &["kap", "enc"]);
+        }
+        let at = e.chart_bands().iter().position(|b| b.vector).unwrap();
+        e.vector_band_tile(at as u32, t.z, t.x, t.y, LOGICAL_PX_PER_MM)
+            .unwrap()
+            .expect("the ENC list")
+    };
+    let alone = list(false, false);
+    // ENC folder on top (a drag that keeps it there): no cut.
+    let w = World::new();
+    w.enc("enc");
+    w.kap("kap", 10_000);
+    let e = w.open();
+    set(&e, &w, &["enc", "kap"]);
+    let above = e
+        .vector_band_tile(0, t.z, t.x, t.y, LOGICAL_PX_PER_MM)
+        .unwrap()
+        .expect("the ENC list");
+    assert_eq!(above, alone);
+    // KAP folder dragged above the ENC: the KAP may cut it again.
+    let cut = list(true, true);
+    assert_ne!(cut, alone);
+}
+
+#[test]
+fn no_saved_order_clips_as_today() {
+    let t = tile_at(HERE, 16);
+    let w = World::new();
+    w.enc("enc");
+    w.kap("kap", 10_000);
+    let e = w.open();
+    let band = e.chart_bands().iter().position(|b| b.vector).unwrap() as u32;
+    let by_band = e
+        .vector_band_tile(band, t.z, t.x, t.y, LOGICAL_PX_PER_MM)
+        .unwrap();
+    let whole = e.vector_tile(t.z, t.x, t.y, LOGICAL_PX_PER_MM).unwrap();
+    assert_eq!(by_band, whole);
 }
 
 #[test]

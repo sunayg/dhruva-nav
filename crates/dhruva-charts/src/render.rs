@@ -162,9 +162,41 @@ impl TileRenderer {
     /// - overlay packs are not in this quilt: they never cut anything;
     /// - base maps never cut.
     pub fn vector_cells_for(&self, tile: TileId) -> (Vec<Arc<dyn ChartSource>>, Vec<RasterClip>) {
+        self.vector_cells_in(tile, None)
+    }
+
+    /// [`Self::vector_cells_for`] for the vector charts of one draw band
+    /// (`only`, by path). Everything is worked out over those cells alone:
+    /// the coarsest scale, whether a CM93 set is there, and which raster
+    /// charts cut them. A raster chart cuts only if it draws above the
+    /// band's cells or in their folder (its folder rank is not greater than
+    /// the lowest rank among them), so a KAP below an ENC or CM93 folder
+    /// never cuts it. With no saved order all ranks are equal and every
+    /// raster chart may cut, as without bands.
+    pub fn vector_cells_in_band(
+        &self,
+        tile: TileId,
+        only: &HashSet<PathBuf>,
+    ) -> (Vec<Arc<dyn ChartSource>>, Vec<RasterClip>) {
+        self.vector_cells_in(tile, Some(only))
+    }
+
+    fn vector_cells_in(
+        &self,
+        tile: TileId,
+        only: Option<&HashSet<PathBuf>>,
+    ) -> (Vec<Arc<dyn ChartSource>>, Vec<RasterClip>) {
         let charts = self.catalog.charts_for(tile, &self.quilt);
-        let cells: Vec<Arc<dyn ChartSource>> =
-            charts.iter().filter(|c| is_vector(c)).cloned().collect();
+        let cells: Vec<Arc<dyn ChartSource>> = charts
+            .iter()
+            .filter(|c| is_vector(c) && only.is_none_or(|o| o.contains(&c.info().path)))
+            .cloned()
+            .collect();
+        let lowest_rank = cells
+            .iter()
+            .map(|c| self.quilt.rank_of(&c.info().path))
+            .min()
+            .unwrap_or(u32::MAX);
         let Some(coarsest) = cells.iter().map(|c| c.info().scale).max() else {
             return (Vec::new(), Vec::new());
         };
@@ -173,6 +205,9 @@ impl TileRenderer {
             .iter()
             .filter_map(|c| {
                 if is_vector(c) || c.info().kind == ChartKind::Basemap {
+                    return None;
+                }
+                if only.is_some() && self.quilt.rank_of(&c.info().path) > lowest_rank {
                     return None;
                 }
                 if is_pack(c) {

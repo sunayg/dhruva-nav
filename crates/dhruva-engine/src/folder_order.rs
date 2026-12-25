@@ -11,7 +11,8 @@ use std::path::PathBuf;
 pub(crate) struct FolderFacts {
     pub path: PathBuf,
     pub has_overlay_pack: bool,
-    pub has_official: bool,
+    pub has_enc: bool,
+    pub has_kap: bool,
     pub has_cm93: bool,
     pub best_scale: u32,
 }
@@ -19,16 +20,19 @@ pub(crate) struct FolderFacts {
 fn category(f: &FolderFacts) -> u8 {
     if f.has_overlay_pack {
         0
-    } else if f.has_official {
+    } else if f.has_enc {
         1
-    } else if f.has_cm93 {
-        3
-    } else {
+    } else if f.has_kap {
         2
+    } else if f.has_cm93 {
+        4
+    } else {
+        3
     }
 }
 
-/// Overlay packs, then KAP/ENC folders, then other packs, then CM93-only.
+/// Overlay packs, then folders with an ENC, then those with a KAP, then
+/// other packs, then CM93-only.
 /// Within each, smallest `best_scale` first, ties by path.
 pub(crate) fn default_order(folders: &[FolderFacts]) -> Vec<PathBuf> {
     let mut v: Vec<&FolderFacts> = folders.iter().collect();
@@ -108,11 +112,13 @@ mod tests {
     fn ps(v: &[&str]) -> Vec<PathBuf> {
         v.iter().map(|s| p(s)).collect()
     }
+    /// `official` here means a KAP (`kap`) folder; `enc` is separate.
     fn f(path: &str, overlay: bool, official: bool, cm93: bool, scale: u32) -> FolderFacts {
         FolderFacts {
             path: p(path),
             has_overlay_pack: overlay,
-            has_official: official,
+            has_enc: false,
+            has_kap: official,
             has_cm93: cm93,
             best_scale: scale,
         }
@@ -146,6 +152,14 @@ mod tests {
                 "cm"
             ])
         );
+    }
+
+    #[test]
+    fn default_order_enc_before_kap_even_if_coarser() {
+        let mut enc = plain("enc", 500_000);
+        enc.has_enc = true;
+        let kap = f("kap", false, true, false, 20_000);
+        assert_eq!(default_order(&[kap, enc]), ps(&["enc", "kap"]));
     }
 
     #[test]
