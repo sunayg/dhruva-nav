@@ -277,123 +277,108 @@ class _RoutesScreenState extends State<RoutesScreen> {
     return DhruvaPage(
       api: widget.api,
       title: 'Routes',
-      child: _routes.isEmpty
-          ? Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                top,
-                Expanded(
-                  child: Center(
-                    child: Text('No routes yet', style: text.titleLarge),
+      child: TopThenList(
+        top: top,
+        empty: Text('No routes yet', style: text.titleLarge),
+        controller: _scroll,
+        padding: const EdgeInsets.all(12),
+        itemCount: _routes.length,
+        separatorBuilder: (_, _) => const Divider(height: 24),
+        itemBuilder: (context, i) {
+          final r = _routes[i];
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              InkWell(
+                key: Key('routeRow_${r.id}'),
+                onTap: () => _toggle(r.id),
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    minHeight: DhruvaSizes.of(context).button,
                   ),
-                ),
-              ],
-            )
-          : TopThenList(
-              top: top,
-              controller: _scroll,
-              padding: const EdgeInsets.all(12),
-              itemCount: _routes.length,
-              separatorBuilder: (_, _) => const Divider(height: 24),
-              itemBuilder: (context, i) {
-                final r = _routes[i];
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    InkWell(
-                      key: Key('routeRow_${r.id}'),
-                      onTap: () => _toggle(r.id),
-                      child: ConstrainedBox(
-                        constraints: BoxConstraints(
-                          minHeight: DhruvaSizes.of(context).button,
-                        ),
-                        child: Align(
-                          alignment: Alignment.centerLeft,
-                          child: Row(
-                            children: [
-                              Expanded(
-                                child: Text(r.name, style: text.titleLarge),
-                              ),
-                              Icon(
-                                _open == r.id
-                                    ? Icons.expand_less
-                                    : Icons.expand_more,
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                    Text(
-                      '${InstrumentStrip.distance(r.lengthNm)} nm · '
-                      '${r.points} points'
-                      '${r.id == widget.activeId ? ' · ACTIVE' : ''}',
-                      style: text.titleMedium,
-                    ),
-                    if (_open == r.id) ...[
-                      SizedBox(height: DhruvaSizes.of(context).gapSmall),
-                      _legs(text),
-                    ],
-                    SizedBox(height: DhruvaSizes.of(context).gapSmall),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: Row(
                       children: [
-                        FilledButton(
-                          key: Key('activate_${r.id}'),
-                          style: FilledButton.styleFrom(
-                            minimumSize: DhruvaSizes.of(context).rowButton,
-                          ),
-                          onPressed: () => _run(() async {
-                            final route = await widget.api.getRoute(r.id);
-                            await widget.api.activateRoute(r.id);
-                            widget.onActivate(route);
-                          }),
-                          child: const Text('Activate'),
-                        ),
-                        OutlinedButton(
-                          key: Key('edit_${r.id}'),
-                          style: OutlinedButton.styleFrom(
-                            minimumSize: DhruvaSizes.of(context).rowButton,
-                          ),
-                          onPressed: () => _run(
-                            () async =>
-                                widget.onEdit(await widget.api.getRoute(r.id)),
-                          ),
-                          child: const Text('Edit'),
-                        ),
-                        OutlinedButton(
-                          key: Key('export_${r.id}'),
-                          style: OutlinedButton.styleFrom(
-                            minimumSize: DhruvaSizes.of(context).rowButton,
-                          ),
-                          onPressed: () => exportGpx(
-                            context,
-                            api: widget.api,
-                            files: _files,
-                            sel: ExportSelectionDto(
-                              waypoints: const [],
-                              routes: [r.id],
-                              tracks: const [],
-                            ),
-                            fileName: gpxExportName(r.name),
-                          ),
-                          child: const Text('Export'),
-                        ),
-                        OutlinedButton(
-                          key: Key('delete_${r.id}'),
-                          style: OutlinedButton.styleFrom(
-                            minimumSize: DhruvaSizes.of(context).rowButton,
-                          ),
-                          onPressed: () => _delete(r),
-                          child: const Text('Delete'),
+                        Expanded(child: Text(r.name, style: text.titleLarge)),
+                        Icon(
+                          _open == r.id ? Icons.expand_less : Icons.expand_more,
                         ),
                       ],
                     ),
-                  ],
-                );
-              },
-            ),
+                  ),
+                ),
+              ),
+              Text(
+                '${InstrumentStrip.distance(r.lengthNm)} nm · '
+                '${r.points} points'
+                '${r.id == widget.activeId ? ' · ACTIVE' : ''}',
+                style: text.titleMedium,
+              ),
+              if (_open == r.id) ...[
+                SizedBox(height: DhruvaSizes.of(context).gapSmall),
+                _legs(text),
+              ],
+              SizedBox(height: DhruvaSizes.of(context).gapSmall),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  FilledButton(
+                    key: Key('activate_${r.id}'),
+                    style: FilledButton.styleFrom(
+                      minimumSize: DhruvaSizes.of(context).rowButton,
+                    ),
+                    onPressed: () => _run(() async {
+                      final route = await widget.api.getRoute(r.id);
+                      await widget.api.activateRoute(r.id);
+                      widget.onActivate(route);
+                    }),
+                    child: const Text('Activate'),
+                  ),
+                  OutlinedButton(
+                    key: Key('edit_${r.id}'),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: DhruvaSizes.of(context).rowButton,
+                    ),
+                    onPressed: () => _run(
+                      () async =>
+                          widget.onEdit(await widget.api.getRoute(r.id)),
+                    ),
+                    child: const Text('Edit'),
+                  ),
+                  OutlinedButton(
+                    key: Key('export_${r.id}'),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: DhruvaSizes.of(context).rowButton,
+                    ),
+                    onPressed: () => exportGpx(
+                      context,
+                      api: widget.api,
+                      files: _files,
+                      sel: ExportSelectionDto(
+                        waypoints: const [],
+                        routes: [r.id],
+                        tracks: const [],
+                      ),
+                      fileName: gpxExportName(r.name),
+                    ),
+                    child: const Text('Export'),
+                  ),
+                  OutlinedButton(
+                    key: Key('delete_${r.id}'),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: DhruvaSizes.of(context).rowButton,
+                    ),
+                    onPressed: () => _delete(r),
+                    child: const Text('Delete'),
+                  ),
+                ],
+              ),
+            ],
+          );
+        },
+      ),
     );
   }
 }

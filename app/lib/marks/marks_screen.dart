@@ -200,67 +200,54 @@ class _MarksScreenState extends State<MarksScreen> {
     return DhruvaPage(
       api: widget.api,
       title: 'Marks',
-      child: _marks.isEmpty
-          ? Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
+      child: TopThenList(
+        top: top,
+        empty: Text(
+          _query.isEmpty ? 'No marks yet' : 'No marks found',
+          style: text.titleLarge,
+        ),
+        controller: _scroll,
+        padding: EdgeInsets.all(sizes.pagePad),
+        itemCount: _marks.length,
+        separatorBuilder: (_, _) => const Divider(),
+        itemBuilder: (context, i) {
+          final m = _marks[i];
+          return ConstrainedBox(
+            key: Key('markRow_${m.id}'),
+            constraints: BoxConstraints(minHeight: sizes.sheetRow),
+            child: Row(
               children: [
-                top,
-                Expanded(
-                  child: Center(
-                    child: Text(
-                      _query.isEmpty ? 'No marks yet' : 'No marks found',
-                      style: text.titleLarge,
-                    ),
-                  ),
+                MarkSymbolIcon(
+                  sym: m.sym,
+                  size: sizes.icon,
+                  color: Theme.of(context).colorScheme.primary,
                 ),
-              ],
-            )
-          : TopThenList(
-              top: top,
-              controller: _scroll,
-              padding: EdgeInsets.all(sizes.pagePad),
-              itemCount: _marks.length,
-              separatorBuilder: (_, _) => const Divider(),
-              itemBuilder: (context, i) {
-                final m = _marks[i];
-                return ConstrainedBox(
-                  key: Key('markRow_${m.id}'),
-                  constraints: BoxConstraints(minHeight: sizes.sheetRow),
-                  child: Row(
+                SizedBox(width: sizes.gap),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      MarkSymbolIcon(
-                        sym: m.sym,
-                        size: sizes.icon,
-                        color: Theme.of(context).colorScheme.primary,
-                      ),
-                      SizedBox(width: sizes.gap),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(m.name, style: sizes.rowTitle(text)),
-                            Text(
-                              '${formatLat(m.pos.lat)} '
-                              '${formatLon(m.pos.lon)}',
-                              style: sizes.rowDetail(text),
-                            ),
-                          ],
-                        ),
-                      ),
-                      SizedBox(width: sizes.gap),
-                      OutlinedButton(
-                        key: Key('delete_${m.id}'),
-                        style: OutlinedButton.styleFrom(
-                          minimumSize: sizes.rowButton,
-                        ),
-                        onPressed: () => _delete(m),
-                        child: const Text('Delete'),
+                      Text(m.name, style: sizes.rowTitle(text)),
+                      Text(
+                        '${formatLat(m.pos.lat)} '
+                        '${formatLon(m.pos.lon)}',
+                        style: sizes.rowDetail(text),
                       ),
                     ],
                   ),
-                );
-              },
+                ),
+                SizedBox(width: sizes.gap),
+                OutlinedButton(
+                  key: Key('delete_${m.id}'),
+                  style: OutlinedButton.styleFrom(minimumSize: sizes.rowButton),
+                  onPressed: () => _delete(m),
+                  child: const Text('Delete'),
+                ),
+              ],
             ),
+          );
+        },
+      ),
     );
   }
 }

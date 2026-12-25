@@ -248,6 +248,7 @@ class TopThenList extends StatelessWidget {
     required this.itemCount,
     required this.itemBuilder,
     required this.separatorBuilder,
+    this.empty,
     this.controller,
     this.padding = EdgeInsets.zero,
   });
@@ -260,21 +261,28 @@ class TopThenList extends StatelessWidget {
   final ScrollController? controller;
   final EdgeInsets padding;
 
+  /// Shown under [top] when [itemCount] is 0. The tree keeps one shape
+  /// either way, so a search field in [top] keeps its text and focus.
+  final Widget? empty;
+
   @override
   Widget build(BuildContext context) {
+    final showEmpty = itemCount == 0 && empty != null;
     if (SidebarScope.maybeOf(context) == null) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           top,
           Expanded(
-            child: ListView.separated(
-              controller: controller,
-              padding: padding,
-              itemCount: itemCount,
-              itemBuilder: itemBuilder,
-              separatorBuilder: separatorBuilder,
-            ),
+            child: showEmpty
+                ? Center(child: empty)
+                : ListView.separated(
+                    controller: controller,
+                    padding: padding,
+                    itemCount: itemCount,
+                    itemBuilder: itemBuilder,
+                    separatorBuilder: separatorBuilder,
+                  ),
           ),
         ],
       );
@@ -283,14 +291,17 @@ class TopThenList extends StatelessWidget {
       controller: controller,
       slivers: [
         SliverToBoxAdapter(child: top),
-        SliverPadding(
-          padding: padding,
-          sliver: SliverList.separated(
-            itemCount: itemCount,
-            itemBuilder: itemBuilder,
-            separatorBuilder: separatorBuilder,
+        if (showEmpty)
+          SliverFillRemaining(hasScrollBody: false, child: Center(child: empty))
+        else
+          SliverPadding(
+            padding: padding,
+            sliver: SliverList.separated(
+              itemCount: itemCount,
+              itemBuilder: itemBuilder,
+              separatorBuilder: separatorBuilder,
+            ),
           ),
-        ),
       ],
     );
   }

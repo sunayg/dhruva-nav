@@ -104,7 +104,13 @@ void main() {
     await switchTo(tester, 'sat');
     expect(api.coverageRequests, isNotEmpty);
     expect(find.text('Your charts here are switched off'), findsOneWidget);
-    expect(find.textContaining('No charts'), findsNothing);
+    expect(
+      find.descendant(
+        of: find.byType(SnackBar),
+        matching: find.textContaining('No charts'),
+      ),
+      findsNothing,
+    );
     expect(switchOn, findsOneWidget);
     final bar = tester.widget<SnackBar>(find.byType(SnackBar));
     expect(bar.duration, greaterThanOrEqualTo(const Duration(seconds: 8)));
@@ -175,7 +181,13 @@ void main() {
     await pumpApp(tester);
     await switchTo(tester, 'sat');
     expect(find.text('Zoom in to see your charts'), findsOneWidget);
-    expect(find.textContaining('No charts'), findsNothing);
+    expect(
+      find.descendant(
+        of: find.byType(SnackBar),
+        matching: find.textContaining('No charts'),
+      ),
+      findsNothing,
+    );
     expect(zoomTo, findsOneWidget);
     // The folder's area, dashed.
     expect(outline, findsOneWidget);

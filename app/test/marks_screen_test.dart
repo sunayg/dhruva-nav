@@ -113,12 +113,13 @@ void main() {
     _Run run,
     ColourModeDto mode, {
     MapController? map,
+    Size size = const Size(800, 1200),
   }) async {
     if (run == _Run.linux) {
       debugDefaultTargetPlatformOverride = TargetPlatform.linux;
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
     }
-    tester.view.physicalSize = const Size(800, 1200);
+    tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
@@ -147,9 +148,14 @@ void main() {
   }
 
   Future<void> openMarks(WidgetTester tester) async {
-    await tester.tap(find.byKey(const Key('menuButton')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Marks'));
+    final menu = find.byKey(const Key('menuButton'));
+    if (menu.evaluate().isNotEmpty) {
+      await tester.tap(menu);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Marks'));
+    } else {
+      await tester.tap(find.byKey(const Key('menuPlace_marks')));
+    }
     await tester.pumpAndSettle();
   }
 
@@ -182,6 +188,37 @@ void main() {
           expect(find.text('Anchorage'), findsNothing);
           expect(find.text('Fuel dock'), findsOneWidget);
         });
+
+        for (final wide in [false, true]) {
+          testWidgets('search_keeps_its_text_when_nothing_matches_'
+              '${wide ? 'wide' : 'narrow'}', (tester) async {
+            api.waypoints.addAll([_anchorage, _fuel]);
+            await pumpApp(
+              tester,
+              run,
+              mode,
+              size: wide ? const Size(1280, 800) : const Size(800, 1200),
+            );
+            await openMarks(tester);
+            final field = find.byKey(const Key('marksSearch'));
+            await tester.tap(field);
+            await tester.pump();
+            await tester.enterText(field, 'zzz');
+            await settle(tester);
+            expect(find.text('No marks found'), findsOneWidget);
+            expect(find.text('zzz'), findsOneWidget);
+            final editable = tester.state<EditableTextState>(
+              find.descendant(of: field, matching: find.byType(EditableText)),
+            );
+            expect(editable.widget.focusNode.hasFocus, isTrue);
+            // Clear it: every mark returns, and the text stays ours.
+            await tester.enterText(field, '');
+            await settle(tester);
+            expect(find.text('Anchorage'), findsOneWidget);
+            expect(find.text('Fuel dock'), findsOneWidget);
+            expect(find.text('No marks found'), findsNothing);
+          });
+        }
 
         testWidgets('marks_page_empty_and_error', (tester) async {
           await pumpApp(tester, run, mode);
