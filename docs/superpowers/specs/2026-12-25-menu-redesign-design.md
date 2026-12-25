@@ -1,6 +1,6 @@
 # Menus: simpler, with a sidebar on wide screens — design
 
-Date: 2026-12-25. Status: draft for the user's approval.
+Date: 2026-12-25. Status: approved by the user (2026-12-25).
 Mocks: `2026-12-25-menu-redesign-mocks.html` (open it with no `#` to see
 every picture; `#c1` etc. shows one). Pictures named below by their id.
 
@@ -188,7 +188,6 @@ Two groups, no headings: big labelled buttons above, a list below.
 | **Mark here** | Drops a mark at the boat's position now, named "Mark 25 Dec 14:32" (date and 24 h local time) | The sheet closes, the mark shows on the chart, and an "Undo" message stays about 8 s. Disabled, with a short reason, when there is no fix or the fix is stale (the same rule as the GPS-off strip). |
 | **Start track** | Starts recording | Becomes **Stop track · recording** with a red dot while recording. Outlined like the other buttons: filled red is kept for MOB. |
 | **New route** | Goes straight to drawing a route on the chart | Same as today's "New route" |
-| **Colour: Day** | Switches to the next mode (Day → Dusk → Night → Day) | Label shows the current mode |
 | **Drop anchor** | Opens the Anchor place set to arm (section 8) | Linux: always shown; disabled with "Needs a boat GPS (Settings › GPS)" until this device is the Boat GPS. Android: hidden, as today. Reads **Anchor watch on** when armed and opens its status |
 
 **Places** (list rows with ›): **Charts** (wide only; narrow keeps its
@@ -197,7 +196,15 @@ layers button), **Marks**, **Routes**, **Tracks**, **Settings**.
 The separate "Anchor" item of today's menu goes; the Drop anchor button
 is the way in. The Tracks row while recording shows a red dot.
 
-Taps on a phone: Mark here, track, new route, colour, anchor: 2 each.
+Under the buttons, one full-width three-way choice: **Day | Dusk |
+Night**, the current one filled (the same control as Base | Standard |
+All). Each mode is one tap once the menu is open, and Night never jumps
+to Day by accident. It replaces the cycling Colour button the mocks
+`c1`/`c2` show (chosen by the user after the review: a cycling button
+went from Night straight to bright Day).
+
+Taps on a phone: Mark here, track, new route, any colour mode, anchor:
+2 each.
 On a laptop: 1 click each, always visible.
 
 ### 5. Settings — mocks `e1`, `e2`
@@ -396,7 +403,7 @@ size goes into `DhruvaSizes` with a Compact and a Comfortable value.
 | Start / stop a track | 2 | 2 |
 | New route | 2 | 2 |
 | Mark at the boat | — (hold on the chart, aimed) | 2 |
-| Follow a route | 3 (Menu, Routes, Activate) | 4 (Menu, Routes, row, Follow) |
+| Follow a route | 3 (Menu, Routes, Activate) | 4 (Menu, Routes, row, Follow); kept at 4 by the user's choice, rows stay quiet |
 | Drop anchor (where allowed) | 3 | 3 |
 | Get charts | 3 + scroll | 4 (Menu, Settings, Charts, Get charts) |
 | Size, Simulator | 3 + scroll | 4, no scroll |
