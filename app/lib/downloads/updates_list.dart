@@ -22,8 +22,9 @@ const wifiOnlyLine =
     'charts keep working.';
 
 const unknownLine =
-    "Updates need Wi-Fi. Dhruva can't tell the network type. Your current "
-    'charts keep working.';
+    "Updates are for Wi-Fi, and Dhruva can't tell the network type. Tap "
+    'Update anyway only if you are not on mobile data. Your current charts '
+    'keep working.';
 
 /// Open the updates of downloaded packs over the current page.
 Future<void> openUpdates(
@@ -158,7 +159,10 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
     _checking = false;
   });
 
-  Future<void> _update(InstalledPackDto p) async {
+  /// [anyway]: the network type is unknown and the user tapped "Update
+  /// anyway", saying it is not mobile data. That yes is for this update
+  /// only; the engine still refuses an update asked for as metered.
+  Future<void> _update(InstalledPackDto p, {bool anyway = false}) async {
     setState(() {
       _error = null;
       _updating = true;
@@ -169,7 +173,7 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
       await widget.controller.start(
         p.sourceId,
         p.packId,
-        metered: _metered != false || _unknown != false,
+        metered: _metered != false || (_unknown != false && !anyway),
       );
       if (mounted) setState(() => _started.add('${p.sourceId}/${p.packId}'));
     } on BridgeError catch (e) {
@@ -305,14 +309,19 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
         style: Theme.of(context).textTheme.bodyMedium,
       );
     } else {
+      // Known mobile data: updates wait for Wi-Fi. Unknown network (Linux
+      // without NetworkManager): the user may say it is not mobile data.
+      final unknown = _metered == false && _unknown == true;
       action = downloadButton(
         context,
         key: Key('update_${p.packId}'),
-        label: _metered == true || _unknown == true
+        label: unknown
+            ? 'Update anyway · $size'
+            : _metered == true || _unknown == true
             ? 'Update on Wi-Fi'
             : 'Update · $size',
-        onPressed: _metered == false && _unknown == false && _netIdle
-            ? () => _update(p)
+        onPressed: _metered == false && _unknown != null && _netIdle
+            ? () => _update(p, anyway: unknown)
             : null,
       );
     }

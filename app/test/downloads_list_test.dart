@@ -1073,18 +1073,58 @@ void main() {
   });
 
   group('linux', () {
-    testWidgets('unknown_network_holds_updates', (tester) async {
-      api.installed = [
-        installed(
-          'north-sea-kap',
-          folder: '/c/OpenSeaMap North Sea',
-          edition: '2026-01-02',
-        ),
-      ];
+    // #98: with no way to tell the network type, the user may still
+    // update, one update at a time.
+    for (final density in UiDensity.values) {
+      for (final mode in [ColourModeDto.day, ColourModeDto.night]) {
+        final where = '${mode.name}_${density.name}';
+        testWidgets('unknown_network_offers_update_anyway_$where', (
+          tester,
+        ) async {
+          api.installed = [
+            installed(
+              'north-sea-kap',
+              folder: '/c/OpenSeaMap North Sea',
+              edition: '2026-01-02',
+            ),
+          ];
+          api.updates = [
+            PackUpdateDto(pack: api.installed[0], newer: true, length: mb(829)),
+          ];
+          network = FakeNetworkState()..unknownNetwork = true;
+          await pumpUpdates(tester, mode: mode, density: density, linux: true);
+          await tester.tap(find.byKey(const Key('checkUpdatesButton')));
+          await settle(tester);
+          expect(find.byKey(const Key('wifiUnknownNotice')), findsOneWidget);
+          expect(find.text(unknownLine), findsOneWidget);
+          expect(find.byKey(const Key('wifiOnlyNotice')), findsNothing);
+          final key = find.byKey(const Key('update_north-sea-kap'));
+          expect(find.text('Update anyway · 829 MB'), findsOneWidget);
+          expect(tester.widget<FilledButton>(key).onPressed, isNotNull);
+          expectTapFloor(tester, density);
+          if (mode == ColourModeDto.night) {
+            expectNoWhite(tester, find.byType(UpdatesScreen));
+          }
+          await tester.tap(key);
+          await settle(tester);
+          // The yes goes to the engine as "not metered", for this update.
+          expect(
+            api.downloadCalls,
+            contains('downloadPack osm-kap north-sea-kap metered=false'),
+          );
+          expect(find.text('In Downloads'), findsOneWidget);
+        });
+      }
+    }
+
+    testWidgets('known_mobile_data_still_holds_updates_on_linux', (
+      tester,
+    ) async {
+      api.installed = [installed('baltic-kap')];
       api.updates = [
-        PackUpdateDto(pack: api.installed[0], newer: true, length: mb(829)),
+        PackUpdateDto(pack: api.installed[0], newer: true, length: mb(815)),
       ];
-      network = FakeNetworkState()..unknownNetwork = true;
+      network = FakeNetworkState(true);
       await pumpUpdates(
         tester,
         mode: ColourModeDto.day,
@@ -1093,11 +1133,10 @@ void main() {
       );
       await tester.tap(find.byKey(const Key('checkUpdatesButton')));
       await settle(tester);
-      final key = find.byKey(const Key('update_north-sea-kap'));
+      final key = find.byKey(const Key('update_baltic-kap'));
       expect(tester.widget<FilledButton>(key).onPressed, isNull);
       expect(find.text('Update on Wi-Fi'), findsOneWidget);
-      expect(find.byKey(const Key('wifiUnknownNotice')), findsOneWidget);
-      expect(find.byKey(const Key('wifiOnlyNotice')), findsNothing);
+      expect(find.textContaining('Update anyway'), findsNothing);
     });
 
     testWidgets('settings_lists_downloaded_sets_on_linux', (tester) async {
