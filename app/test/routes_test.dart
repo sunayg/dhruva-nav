@@ -5,8 +5,12 @@ import 'dart:async';
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/map/overlays.dart';
+import 'package:dhruva/routes/route_edit_mode.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:latlong2/latlong.dart';
+import 'package:dhruva/theme.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -118,6 +122,209 @@ void main() {
     expect(pts[0].pos.lon, lessThan(pts[1].pos.lon));
     expect(pts[1].pos.lon, lessThan(pts[2].pos.lon));
     expect(api.savedRoutes.single.name, startsWith('Route 20'));
+  });
+
+  testWidgets('undo_point_removes_last', (tester) async {
+    await pumpApp(tester);
+    await openMenuItem(tester, 'New route');
+    // The narrow bar has no Undo point: it is as it was.
+    expect(find.byKey(const Key('undoPointButton')), findsNothing);
+
+    // The bar itself: Undo point is off with no points, and removes the
+    // last one added.
+    final edit = RouteEdit();
+    addTearDown(edit.dispose);
+    var undone = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          bottomNavigationBar: RouteEditBar(
+            edit: edit,
+            api: api,
+            onDone: () {},
+            onCancel: () {},
+            onUndoPoint: () {
+              undone++;
+              edit.removeAt(edit.points.length - 1);
+            },
+          ),
+        ),
+      ),
+    );
+    final undo = find.byKey(const Key('undoPointButton'));
+    expect(tester.widget<ButtonStyleButton>(undo).onPressed, isNull);
+    edit.add(const LatLng(18.9, 72.8));
+    edit.add(const LatLng(19.0, 72.9));
+    await tester.pump();
+    await tester.tap(undo);
+    await tester.pump();
+    expect(undone, 1);
+    expect(edit.points.map((p) => p.name), ['WP1']);
+    await tester.tap(undo);
+    await tester.pump();
+    expect(edit.points, isEmpty);
+    expect(tester.widget<ButtonStyleButton>(undo).onPressed, isNull);
+  });
+
+  for (final ui in [UiSize.comfortable, UiSize.compact]) {
+    for (final linux in [false, true]) {
+      final where = '${ui.name}_${linux ? 'linux' : 'default'}';
+
+      testWidgets('route_edit_bar_in_sidebar_on_wide_$where', (tester) async {
+        if (linux) {
+          debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+          addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        }
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        await tester.pumpWidget(
+          DhruvaApp(initialChartView: testView, api: api, initialSize: ui),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.tap(find.byKey(const Key('menuNewRoute')));
+        await tester.pumpAndSettle();
+
+        final side = find.byKey(const Key('sidebar'));
+        Finder inSide(String key) =>
+            find.descendant(of: side, matching: find.byKey(Key(key)));
+        // The bar is in the sidebar, not under the chart.
+        expect(inSide('doneButton'), findsOneWidget);
+        expect(inSide('cancelEditButton'), findsOneWidget);
+        expect(inSide('undoPointButton'), findsOneWidget);
+        expect(inSide('editRouteName'), findsOneWidget);
+        expect(find.byKey(const Key('doneButton')), findsOneWidget);
+        expect(
+          tester.getBottomLeft(find.byType(FlutterMap)).dy,
+          tester.getBottomLeft(side).dy,
+          reason: 'the chart keeps the full height',
+        );
+        // MOB and Centre stay at the top of the sidebar, above the bar.
+        expect(
+          find.byKey(const Key('mobButton')).hitTestable(),
+          findsOneWidget,
+        );
+        expect(find.byKey(const Key('mobEdit')), findsNothing);
+        expect(
+          tester.getTopLeft(find.byKey(const Key('centreButton'))).dy,
+          lessThan(tester.getTopLeft(inSide('doneButton')).dy),
+        );
+        // Done is large, undo is at the tap floor.
+        final s = DhruvaSizes.of(tester.element(side));
+        expect(
+          tester.getSize(inSide('doneButton')).height,
+          greaterThanOrEqualTo(s.bigButton),
+        );
+        expect(
+          tester.getSize(inSide('undoPointButton')).height,
+          greaterThanOrEqualTo(s.tapFloor),
+        );
+        expect(tester.takeException(), isNull);
+
+        // Points are listed with their legs; Undo point takes the last off.
+        final c = tester.getCenter(find.byType(FlutterMap));
+        await tapChart(tester, c + const Offset(-150, -100));
+        await tapChart(tester, c + const Offset(100, 100));
+        expect(inSide('editPointRow_0'), findsOneWidget);
+        expect(inSide('editPointRow_1'), findsOneWidget);
+        expect(inSide('legBearing'), findsOneWidget);
+        await tester.tap(inSide('undoPointButton'));
+        await tester.pump();
+        expect(inSide('editPointRow_1'), findsNothing);
+        expect(inSide('editPointRow_0'), findsOneWidget);
+
+        // Cancel is how it ends: the menu is back, the chart untouched.
+        await tester.tap(inSide('cancelEditButton'));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('doneButton')), findsNothing);
+        expect(find.byKey(const Key('menuNewRoute')), findsOneWidget);
+        expect(api.savedRoutes, isEmpty);
+
+        // Done saves it.
+        await tester.tap(find.byKey(const Key('menuNewRoute')));
+        await tester.pumpAndSettle();
+        await tapChart(tester, c);
+        await tester.tap(inSide('doneButton'));
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(api.savedRoutes, hasLength(1));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('menuNewRoute')), findsOneWidget);
+      });
+    }
+  }
+
+  testWidgets('route_edit_sidebar_ignores_esc_and_has_no_fold', (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(DhruvaApp(initialChartView: testView, api: api));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(find.byKey(const Key('menuNewRoute')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('sidebarFold')), findsNothing);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('doneButton')), findsOneWidget);
+    expect(find.byKey(const Key('sidebar')), findsOneWidget);
+  });
+
+  testWidgets('route_edit_survives_the_window_crossing_the_cut_off', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(DhruvaApp(initialChartView: testView, api: api));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(find.byKey(const Key('menuNewRoute')));
+    await tester.pumpAndSettle();
+    await tapChart(tester, tester.getCenter(find.byType(FlutterMap)));
+    // Narrow: today's bar under the chart, with MOB in its own place.
+    tester.view.physicalSize = const Size(600, 900);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('sidebar')), findsNothing);
+    expect(find.byKey(const Key('doneButton')), findsOneWidget);
+    expect(find.byKey(const Key('mobEdit')), findsOneWidget);
+    expect(find.byKey(const Key('mobButton')).hitTestable(), findsOneWidget);
+    // And back: the bar is in the sidebar again, with its point.
+    tester.view.physicalSize = const Size(1280, 800);
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('sidebar')),
+        matching: find.byKey(const Key('editPointRow_0')),
+      ),
+      findsOneWidget,
+    );
+    expect(find.byKey(const Key('mobButton')).hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('route_edit_in_a_short_wide_window_does_not_overflow', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1100, 480);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(DhruvaApp(initialChartView: testView, api: api));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(find.byKey(const Key('menuNewRoute')));
+    await tester.pumpAndSettle();
+    final c = tester.getCenter(find.byType(FlutterMap));
+    for (var i = 0; i < 5; i++) {
+      await tapChart(tester, c + Offset(-100.0 + i * 40, 0));
+    }
+    expect(tester.takeException(), isNull);
+    expect(find.byKey(const Key('doneButton')).hitTestable(), findsOneWidget);
+    expect(find.byKey(const Key('mobButton')).hitTestable(), findsOneWidget);
+  });
+
+  testWidgets('narrow_edit_bar_stays_under_the_chart', (tester) async {
+    await pumpApp(tester);
+    await openMenuItem(tester, 'New route');
+    expect(find.byKey(const Key('sidebar')), findsNothing);
+    expect(find.byKey(const Key('mobEdit')), findsOneWidget);
+    expect(find.byKey(const Key('doneButton')), findsOneWidget);
   });
 
   testWidgets('done_button_is_at_least_56dp_high', (tester) async {

@@ -241,6 +241,30 @@ class _ChartScreenState extends State<ChartScreen> {
 
   /// The engine's active group id as last read.
   String? _activeRaw;
+
+  /// [_activeGroup], for the Charts place in the sidebar to follow.
+  final _activeNote = ValueNotifier<String?>(null);
+
+  /// The chart's view, for the Charts place in the sidebar: it reads
+  /// "Charts here" again when this has been still for a moment.
+  late final _cameraNote = ValueNotifier<MapCamera>(_firstCamera());
+
+  /// Where the chart looks before the map is up.
+  MapCamera _firstCamera() {
+    final c = _startCentre;
+    return MapCamera(
+      crs: const Epsg3857(),
+      center: c,
+      zoom: 10,
+      rotation: 0,
+      nonRotatedSize: const Size(1, 1),
+      bounds: LatLngBounds(
+        LatLng(c.latitude - 0.1, c.longitude - 0.1),
+        LatLng(c.latitude + 0.1, c.longitude + 0.1),
+      ),
+    );
+  }
+
   bool _groupsLoaded = false;
 
   /// The active group; none when it no longer exists. Until the hand-made
@@ -423,6 +447,7 @@ class _ChartScreenState extends State<ChartScreen> {
       _autoGroups = widget.api.listAutoChartGroups();
       final active = widget.api.activeChartGroup();
       _activeRaw = active;
+      _activeNote.value = _activeGroup;
       _chartsSwitched = widget.api.anyChartSwitched();
     } on BridgeError {
       // Keep what is shown.
@@ -442,6 +467,7 @@ class _ChartScreenState extends State<ChartScreen> {
     setState(() {
       _groups = groups;
       _groupsLoaded = true;
+      _activeNote.value = _activeGroup;
     });
   }
 
@@ -458,6 +484,10 @@ class _ChartScreenState extends State<ChartScreen> {
 
   Future<void> _openGroups() async {
     _readGroups();
+    if (opensInSidebar(context)) {
+      await _openChartsPlace();
+      return;
+    }
     final LatLng centre;
     final LatLngBounds bounds;
     final int zoom;
@@ -497,6 +527,36 @@ class _ChartScreenState extends State<ChartScreen> {
       return;
     }
     await _switchGroup(choice == allChartsChoice ? null : choice);
+  }
+
+  /// The Charts place, in the sidebar (wide). A group is switched at once and
+  /// the place stays open; it reads "Charts here" again as the chart moves.
+  Future<void> _openChartsPlace() async {
+    await openPlace<void>(
+      context,
+      (page) => DhruvaPage(
+        api: widget.api,
+        title: 'Charts',
+        child: ValueListenableBuilder<String?>(
+          valueListenable: _activeNote,
+          builder: (context, active, _) => ChartsPanel(
+            api: widget.api,
+            active: active,
+            camera: _cameraNote,
+            tidePrefs: _tidePrefs,
+            onGroup: (id) => unawaited(_switchGroup(id)),
+            onGetCharts: widget.downloads == null
+                ? null
+                : () => _openGetCharts(_cameraNote.value.center),
+          ),
+        ),
+      ),
+    );
+    if (!mounted) return;
+    setState(_readGroups);
+    // Switches may have changed there: say if that emptied the map, but not
+    // that there was never a chart here.
+    await _sayWhyEmpty(quietWhenNothing: true);
   }
 
   /// Why the active automatic group was dropped, once per notice.
@@ -798,6 +858,8 @@ class _ChartScreenState extends State<ChartScreen> {
     _ownBearings.dispose();
     _credit.dispose();
     _menuTick.dispose();
+    _activeNote.dispose();
+    _cameraNote.dispose();
     _ownSidebarFolded.dispose();
     _edit?.dispose();
     if (widget.mapController == null) _map.dispose();
@@ -1103,6 +1165,7 @@ class _ChartScreenState extends State<ChartScreen> {
   }
 
   void _onMapMoved(MapCamera camera, bool hasGesture) {
+    _cameraNote.value = camera;
     _updateCredit(camera);
     if (hasGesture && _following) setState(() => _following = false);
     _tides.viewChanged(TideView.fromCamera(camera));
@@ -1680,7 +1743,6 @@ class _ChartScreenState extends State<ChartScreen> {
         onAnchor: () => choose(_openAnchor),
         showCharts: showCharts,
         onPlace: (p) => choose(switch (p) {
-          // Opens the Charts sheet for now.
           MenuPlace.charts => _openGroups,
           MenuPlace.marks => _openMarks,
           MenuPlace.routes => _openRoutes,
@@ -2039,6 +2101,7 @@ class _ChartScreenState extends State<ChartScreen> {
                               ),
                               onMapReady: () {
                                 _mapReady = true;
+                                _cameraNote.value = _map.camera;
                                 _updateCredit();
                                 _tides.viewChanged(
                                   TideView.fromCamera(_map.camera),
@@ -2265,16 +2328,9 @@ class _ChartScreenState extends State<ChartScreen> {
                       ],
                     ),
                   ),
-                  if (_edit != null)
-                    _withBearings(
-                      (mode) => RouteEditBar(
-                        edit: _edit!,
-                        api: widget.api,
-                        bearings: mode,
-                        onDone: _finishEdit,
-                        onCancel: _cancelEdit,
-                      ),
-                    ),
+                  // On a wide window the bar is in the sidebar instead.
+                  if (_edit != null && !(wide && !_sidebarTooNarrow))
+                    _editBar(sidebar: false),
                 ],
               ),
             ),
@@ -2283,6 +2339,22 @@ class _ChartScreenState extends State<ChartScreen> {
       ),
     );
   }
+
+  /// The sidebar has no room beside the chart, so a route is edited under it.
+  bool _sidebarTooNarrow = false;
+
+  /// The route edit bar: under the chart, or (wide) in the sidebar.
+  Widget _editBar({required bool sidebar}) => _withBearings(
+    (mode) => RouteEditBar(
+      edit: _edit!,
+      api: widget.api,
+      bearings: mode,
+      inSidebar: sidebar,
+      onUndoPoint: sidebar ? _edit!.removeLast : null,
+      onDone: _finishEdit,
+      onCancel: _cancelEdit,
+    ),
+  );
 
   /// On a wide window the chart and the sidebar side by side. The sidebar
   /// folds by itself when the chart would be left under
@@ -2297,8 +2369,16 @@ class _ChartScreenState extends State<ChartScreen> {
       builder: (context, box) {
         final tooNarrow =
             box.maxWidth - sizes.sidebarWidth < sizes.sideChartFloor;
+        if (tooNarrow != _sidebarTooNarrow) {
+          // The edit bar moves between the sidebar and the chart's foot.
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) setState(() => _sidebarTooNarrow = tooNarrow);
+          });
+        }
+        final editing = _edit != null && !tooNarrow;
         final places = _places;
         if (places != null) {
+          places.editing = editing;
           places.tooNarrow = tooNarrow;
           places.foldedNow = () => foldedListenable.value;
           places.unfold = () =>
@@ -2317,7 +2397,10 @@ class _ChartScreenState extends State<ChartScreen> {
                 onCentre: _onCentrePressed,
                 following: _following,
                 menu: _menu(choose: (then) => then(), showCharts: true),
-                folded: foldedListenable.value || tooNarrow,
+                // Editing a route shows the sidebar, folded or not (that is
+                // not saved).
+                folded: (foldedListenable.value && !editing) || tooNarrow,
+                editing: editing ? _editBar(sidebar: true) : null,
                 onFolded: (f) =>
                     (widget.onSetSidebarFolded ??
                     (v) => _ownSidebarFolded.value = v)(f),

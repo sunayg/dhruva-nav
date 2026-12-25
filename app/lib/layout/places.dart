@@ -88,8 +88,12 @@ class SidebarPlaces {
 
   NavigatorState? get navigator => observer?.navigator;
 
+  /// A route is being edited in the sidebar: its bar covers the places, so
+  /// nothing opens there (sheets and pages open over the chart instead).
+  bool editing = false;
+
   /// Places can open in the sidebar now.
-  bool get usable => navigator != null && !tooNarrow;
+  bool get usable => navigator != null && !tooNarrow && !editing;
 
   /// The pages open in the sidebar, bottom first (no sheets).
   List<PlaceRoute<dynamic>> pages() => placePages(observer?.routes ?? const []);

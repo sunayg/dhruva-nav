@@ -222,6 +222,9 @@ void main() {
         ('settings_in_the_sidebar', 'settings', false, false, false),
         ('marks_in_the_sidebar', 'marks', false, false, false),
         ('tracks_in_the_sidebar', 'tracks', false, false, false),
+        ('charts_in_the_sidebar', 'charts', false, false, false),
+        ('editing_a_route', 'newRoute', false, false, false),
+        ('dialog_over_charts_in_the_sidebar', 'charts', false, false, true),
         ('dialog_over_routes_in_the_sidebar', 'routes', false, false, true),
         ('dialog_over_settings_in_the_sidebar', 'settings', false, false, true),
         ('dialog_over_marks_in_the_sidebar', 'marks', false, false, true),
@@ -231,7 +234,18 @@ void main() {
         testWidgets('one_mob_${scenario}_$where', (tester) async {
           await pump(tester, ui: ui, linux: linux);
           final context = tester.element(find.byType(Scaffold).first);
-          if (place != null) {
+          if (place == 'newRoute') {
+            // Editing a route: its bar is in the sidebar.
+            await tester.tap(find.byKey(const Key('menuNewRoute')));
+            await settleSome(tester);
+            expect(
+              find.descendant(
+                of: _sidebar,
+                matching: find.byKey(const Key('doneButton')),
+              ),
+              findsOneWidget,
+            );
+          } else if (place != null) {
             // These open in the sidebar, beside the chart.
             await scrollMenuToEnd(tester, find.byKey(Key('menuPlace_$place')));
             await tester.tap(find.byKey(Key('menuPlace_$place')));

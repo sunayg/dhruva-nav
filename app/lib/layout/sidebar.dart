@@ -125,6 +125,7 @@ class Sidebar extends StatefulWidget {
     required this.folded,
     required this.onFolded,
     this.credit,
+    this.editing,
   });
 
   /// The MOB button was held long enough.
@@ -142,6 +143,11 @@ class Sidebar extends StatefulWidget {
 
   /// The charts' credit line, bottom of the sidebar; none when null.
   final String? credit;
+
+  /// A route is being edited: its bar takes the place of the menu and the
+  /// places (which stay as they are, out of sight), the sidebar cannot be
+  /// folded, and Esc leaves it be. Cancel and Done end it.
+  final Widget? editing;
 
   @override
   State<Sidebar> createState() => _SidebarState();
@@ -200,7 +206,7 @@ class _SidebarState extends State<Sidebar> {
     if (e is! KeyDownEvent || e.logicalKey != LogicalKeyboardKey.escape) {
       return false;
     }
-    if (!mounted || widget.folded) return false;
+    if (!mounted || widget.folded || widget.editing != null) return false;
     final focus = FocusManager.instance.primaryFocus;
     if (focus?.context?.findAncestorWidgetOfExactType<EditableText>() != null) {
       return false;
@@ -371,7 +377,20 @@ class _SidebarState extends State<Sidebar> {
               builder: (context, box) => Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Expanded(child: navigator),
+                  Expanded(
+                    // The Navigator stays under its key, out of sight while
+                    // a route is edited.
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        Offstage(
+                          offstage: widget.editing != null,
+                          child: navigator,
+                        ),
+                        ?widget.editing,
+                      ],
+                    ),
+                  ),
                   const Divider(height: 1),
                   // Fold and the credit: on a very short window they scroll
                   // in what the menu leaves, never off the end.
@@ -381,28 +400,29 @@ class _SidebarState extends State<Sidebar> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          Padding(
-                            padding: EdgeInsets.symmetric(
-                              horizontal: sizes.gapSmall,
-                            ),
-                            child: Align(
-                              alignment: Alignment.centerLeft,
-                              child: TextButton.icon(
-                                key: const Key('sidebarFold'),
-                                onPressed: () => widget.onFolded(true),
-                                style: TextButton.styleFrom(
-                                  minimumSize: Size(
-                                    sizes.tapFloor,
-                                    sizes.tapFloor,
+                          if (widget.editing == null)
+                            Padding(
+                              padding: EdgeInsets.symmetric(
+                                horizontal: sizes.gapSmall,
+                              ),
+                              child: Align(
+                                alignment: Alignment.centerLeft,
+                                child: TextButton.icon(
+                                  key: const Key('sidebarFold'),
+                                  onPressed: () => widget.onFolded(true),
+                                  style: TextButton.styleFrom(
+                                    minimumSize: Size(
+                                      sizes.tapFloor,
+                                      sizes.tapFloor,
+                                    ),
                                   ),
+                                  icon: const Icon(
+                                    Icons.keyboard_double_arrow_right,
+                                  ),
+                                  label: const Text('Fold the sidebar'),
                                 ),
-                                icon: const Icon(
-                                  Icons.keyboard_double_arrow_right,
-                                ),
-                                label: const Text('Fold the sidebar'),
                               ),
                             ),
-                          ),
                           if (widget.credit case final text?)
                             Padding(
                               padding: EdgeInsets.fromLTRB(

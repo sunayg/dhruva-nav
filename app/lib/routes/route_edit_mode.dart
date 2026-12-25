@@ -9,6 +9,7 @@ import '../engine/engine_api.dart';
 import '../engine/ids.dart';
 import '../map/overlays.dart';
 import '../settings/ui_prefs.dart';
+import '../widgets/instrument_strip.dart';
 import '../theme.dart';
 import 'leg_text.dart';
 
@@ -43,6 +44,13 @@ class RouteEdit extends ChangeNotifier {
       name: p.name,
       pos: LatLonDto(lat: to.latitude, lon: to.longitude),
     );
+    notifyListeners();
+  }
+
+  /// Takes off the point added last; nothing with no points.
+  void removeLast() {
+    if (points.isEmpty) return;
+    points.removeLast();
     notifyListeners();
   }
 
@@ -127,14 +135,20 @@ class RouteEditLayer extends StatelessWidget {
   }
 }
 
-/// Bottom bar while editing: Cancel and a large Done.
-class RouteEditBar extends StatelessWidget {
+/// The bar while editing: Cancel and a large Done under the chart; with
+/// [inSidebar] (a wide window) the same in the sidebar, as a column: the
+/// route's name, its points with their legs, Undo point, Cancel and Done.
+/// With [onUndoPoint] the bar has "Undo point", which takes off the point
+/// added last (off while there are none).
+class RouteEditBar extends StatefulWidget {
   const RouteEditBar({
     super.key,
     required this.edit,
     required this.api,
     required this.onDone,
     required this.onCancel,
+    this.onUndoPoint,
+    this.inSidebar = false,
     this.bearings = BearingMode.trueOnly,
   });
 
@@ -143,6 +157,30 @@ class RouteEditBar extends StatelessWidget {
 
   /// True, magnetic or both, for the leg bearing.
   final BearingMode bearings;
+
+  final VoidCallback onDone;
+  final VoidCallback onCancel;
+
+  /// Takes off the last point; null: no Undo point button.
+  final VoidCallback? onUndoPoint;
+
+  /// In the sidebar, as a column.
+  final bool inSidebar;
+
+  @override
+  State<RouteEditBar> createState() => _RouteEditBarState();
+}
+
+class _RouteEditBarState extends State<RouteEditBar> {
+  final _scroll = ScrollController();
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  RouteEdit get edit => widget.edit;
 
   /// The bearing of the last leg, or null with fewer than 2 points. The
   /// magnetic value uses the variation at the leg's start point, worked out
@@ -153,68 +191,208 @@ class RouteEditBar extends StatelessWidget {
     final a = pts[pts.length - 2].pos;
     final b = pts.last.pos;
     try {
-      return 'Leg ${pts.length - 1}: ${legInfo(api, a, b, bearings).label}';
+      return 'Leg ${pts.length - 1}: '
+          '${legInfo(widget.api, a, b, widget.bearings).label}';
     } catch (_) {
       return null;
     }
   }
 
-  final VoidCallback onDone;
-  final VoidCallback onCancel;
+  Widget _undo(BuildContext context) {
+    final sizes = DhruvaSizes.of(context);
+    return OutlinedButton.icon(
+      key: const Key('undoPointButton'),
+      style: OutlinedButton.styleFrom(
+        minimumSize: Size(sizes.tapFloor, sizes.button),
+      ),
+      onPressed: edit.points.isEmpty ? null : widget.onUndoPoint,
+      icon: const Icon(Icons.undo),
+      label: const Text('Undo point'),
+    );
+  }
 
   @override
-  Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: edit,
-      builder: (context, _) => Material(
-        color: Theme.of(context).scaffoldBackgroundColor,
-        child: SafeArea(
-          top: false,
-          child: Padding(
-            padding: EdgeInsets.all(DhruvaSizes.of(context).gap),
-            child: Row(
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: edit,
+    builder: (context, _) =>
+        widget.inSidebar ? _column(context) : _row(context),
+  );
+
+  Widget _row(BuildContext context) {
+    final sizes = DhruvaSizes.of(context);
+    return Material(
+      color: Theme.of(context).scaffoldBackgroundColor,
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: EdgeInsets.all(sizes.gap),
+          child: Row(
+            children: [
+              OutlinedButton(
+                key: const Key('cancelEditButton'),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: Size(110, sizes.button),
+                ),
+                onPressed: widget.onCancel,
+                child: const Text('Cancel'),
+              ),
+              if (widget.onUndoPoint != null) ...[
+                SizedBox(width: sizes.gapSmall),
+                _undo(context),
+              ],
+              Expanded(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      edit.points.isEmpty
+                          ? 'Tap the chart to add points'
+                          : '${edit.points.length} points',
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.titleLarge,
+                    ),
+                    if (legText() case final leg?)
+                      Text(
+                        leg,
+                        key: const Key('legBearing'),
+                        textAlign: TextAlign.center,
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                  ],
+                ),
+              ),
+              FilledButton(
+                key: const Key('doneButton'),
+                style: FilledButton.styleFrom(
+                  minimumSize: Size(140, sizes.bigButton),
+                  textStyle: Theme.of(context).textTheme.headlineSmall,
+                ),
+                onPressed: edit.points.isEmpty ? null : widget.onDone,
+                child: const Text('Done'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// One leg line of a point row: bearing and length, or no reading.
+  String _legLine(int i) {
+    final pts = edit.points;
+    try {
+      final leg = legInfo(
+        widget.api,
+        pts[i - 1].pos,
+        pts[i].pos,
+        widget.bearings,
+      );
+      return 'Leg $i: ${leg.label} · '
+          '${InstrumentStrip.distance(leg.distanceNm)} nm';
+    } catch (_) {
+      return 'Leg $i: no reading';
+    }
+  }
+
+  Widget _column(BuildContext context) {
+    final theme = Theme.of(context);
+    final sizes = DhruvaSizes.of(context);
+    final pts = edit.points;
+    // The newest point is the one at the bottom, in view.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_scroll.hasClients) {
+        _scroll.jumpTo(_scroll.position.maxScrollExtent);
+      }
+    });
+    return Material(
+      color: Colors.transparent,
+      child: Padding(
+        padding: EdgeInsets.all(sizes.gapSmall),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              edit.name ?? 'New route',
+              key: const Key('editRouteName'),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: sizes.pageTitle(theme.textTheme),
+            ),
+            SizedBox(height: sizes.gapSmall),
+            Expanded(
+              child: pts.isEmpty
+                  ? Text(
+                      'Tap the chart to add points',
+                      style: theme.textTheme.titleMedium,
+                    )
+                  : ListView.builder(
+                      controller: _scroll,
+                      itemCount: pts.length,
+                      itemBuilder: (context, i) {
+                        final last = i == pts.length - 1;
+                        return Padding(
+                          key: Key('editPointRow_$i'),
+                          padding: EdgeInsets.symmetric(
+                            vertical: sizes.gapSmall / 2,
+                          ),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              NumberedDot(number: i + 1),
+                              SizedBox(width: sizes.gapSmall),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      pts[i].name,
+                                      style: theme.textTheme.titleMedium,
+                                    ),
+                                    if (i > 0)
+                                      Text(
+                                        _legLine(i),
+                                        key: last
+                                            ? const Key('legBearing')
+                                            : null,
+                                        style: theme.textTheme.bodyMedium,
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+            ),
+            SizedBox(height: sizes.gapSmall),
+            _undo(context),
+            SizedBox(height: sizes.gapSmall),
+            Row(
               children: [
                 OutlinedButton(
                   key: const Key('cancelEditButton'),
                   style: OutlinedButton.styleFrom(
-                    minimumSize: Size(110, DhruvaSizes.of(context).button),
+                    minimumSize: Size(sizes.tapFloor, sizes.button),
                   ),
-                  onPressed: onCancel,
+                  onPressed: widget.onCancel,
                   child: const Text('Cancel'),
                 ),
+                SizedBox(width: sizes.gapSmall),
                 Expanded(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        edit.points.isEmpty
-                            ? 'Tap the chart to add points'
-                            : '${edit.points.length} points',
-                        textAlign: TextAlign.center,
-                        style: Theme.of(context).textTheme.titleLarge,
-                      ),
-                      if (legText() case final leg?)
-                        Text(
-                          leg,
-                          key: const Key('legBearing'),
-                          textAlign: TextAlign.center,
-                          style: Theme.of(context).textTheme.titleMedium,
-                        ),
-                    ],
+                  child: FilledButton(
+                    key: const Key('doneButton'),
+                    style: FilledButton.styleFrom(
+                      minimumSize: Size(sizes.tapFloor, sizes.bigButton),
+                      textStyle: theme.textTheme.headlineSmall,
+                    ),
+                    onPressed: pts.isEmpty ? null : widget.onDone,
+                    child: const Text('Done'),
                   ),
-                ),
-                FilledButton(
-                  key: const Key('doneButton'),
-                  style: FilledButton.styleFrom(
-                    minimumSize: Size(140, DhruvaSizes.of(context).bigButton),
-                    textStyle: Theme.of(context).textTheme.headlineSmall,
-                  ),
-                  onPressed: edit.points.isEmpty ? null : onDone,
-                  child: const Text('Done'),
                 ),
               ],
             ),
-          ),
+          ],
         ),
       ),
     );
