@@ -10,14 +10,16 @@ import '../downloads/updates_list.dart';
 import '../engine/engine_api.dart';
 import '../theme.dart';
 import '../widgets/dhruva_page.dart';
+import 'chart_folder_row.dart';
 import 'chart_groups_screen.dart';
 import 'chart_import_controller.dart';
 import 'chart_import_screen.dart';
 import 'charts_list_screen.dart';
 import 'settings_deps.dart';
 import 'settings_platform.dart';
+import 'settings_summary.dart';
 import 'settings_widgets.dart';
-import 'vector_settings_section.dart';
+import 'vector_charts_page.dart';
 
 /// The record source of a chart set a download made.
 const downloadSourcePrefix = 'download:';
@@ -61,10 +63,6 @@ class _ChartSettingsPageState extends State<ChartSettingsPage> {
   late List<ChartErrorDto> _errors;
   bool _scanning = false;
   String? _folderError;
-
-  /// The folder picker is missing; the user types a path instead.
-  bool _typing = false;
-  final _pathController = TextEditingController();
 
   /// OpenCPN's chart zoom modifier, -5 to 5.
   int _detail = 0;
@@ -159,14 +157,32 @@ class _ChartSettingsPageState extends State<ChartSettingsPage> {
     }
   }
 
-  int _countCharts() =>
-      _api.charts().where((c) => c.kind != ChartKindDto.basemap).length;
+  /// How many charts are loaded; also counts the charts under each folder
+  /// and set (into [_perPath]) so a rebuild of the page does not.
+  int _countCharts() {
+    final paths = [
+      for (final c in _api.charts())
+        if (c.kind != ChartKindDto.basemap) c.path,
+    ];
+    final roots = [..._dirs, for (final s in _sets) s.path];
+    _perPath = {
+      for (final r in roots)
+        r: paths.where((p) => p == r || p.startsWith('$r/')).length,
+    };
+    return paths.length;
+  }
+
+  Map<String, int> _perPath = const {};
+
+  String _chartsLine(String root) {
+    final n = _perPath[root] ?? 0;
+    return n == 1 ? '1 chart' : '$n charts';
+  }
 
   @override
   void dispose() {
     _sub?.cancel();
     if (_android) _deps.chartImport!.removeListener(_importChanged);
-    _pathController.dispose();
     super.dispose();
   }
 
@@ -183,29 +199,15 @@ class _ChartSettingsPageState extends State<ChartSettingsPage> {
       picked = await platform.pickDirectory();
     } on PickerUnavailable {
       if (!mounted) return;
-      setState(() {
-        _typing = true;
-        _folderError =
-            "The folder picker isn't available here. Type the folder path "
-            'instead.';
-      });
-      return;
+      // The add step's fallback: type the path.
+      picked = await showDialog<String>(
+        context: context,
+        builder: (_) => const _TypePathDialog(),
+      );
     }
     if (!mounted) return;
     if (picked == null) return;
     await _addPath(picked);
-  }
-
-  Future<void> _addTyped() async {
-    final path = _pathController.text.trim();
-    if (path.isEmpty) return;
-    await _addPath(path);
-    if (mounted && _folderError == null) {
-      setState(() {
-        _typing = false;
-        _pathController.clear();
-      });
-    }
   }
 
   Future<void> _addPath(String path) async {
@@ -371,144 +373,148 @@ class _ChartSettingsPageState extends State<ChartSettingsPage> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final heading = theme.textTheme.headlineSmall?.copyWith(
-      fontWeight: FontWeight.w800,
-    );
+    final sizes = DhruvaSizes.of(context);
+    final side = sizes.pagePad + 8;
     return DhruvaPage(
       key: const Key('chartSettingsPage'),
       api: _api,
       title: 'Charts',
       child: ListView(
-        padding: const EdgeInsets.all(24),
+        padding: EdgeInsets.only(bottom: sizes.pagePad),
         children: [
-          Text('Chart folders', style: heading),
-          const SizedBox(height: 8),
-          ..._android ? _androidFolders(theme) : _folders(theme),
-          const SizedBox(height: 32),
-          Text('Chart groups', style: heading),
-          const SizedBox(height: 8),
-          _pageButton(
+          if (_deps.downloads != null)
+            SettingsRow(
+              key: const Key('getChartsButton'),
+              title: 'Get charts',
+              line: const Text('Download chart packs'),
+              onTap: _getCharts,
+            ),
+          Padding(
+            padding: EdgeInsets.fromLTRB(side, sizes.pagePad, side, 0),
+            child: Text(
+              'Folders',
+              key: const Key('foldersHeading'),
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ),
+          if (_android) ..._androidFolders(theme) else ..._folders(theme),
+          SettingsRow(
             key: const Key('chartGroupsButton'),
-            icon: Icons.folder_copy,
-            label: 'Chart groups',
-            onPressed: () => _open(() => ChartGroupsScreen(api: _api)),
+            title: 'Chart groups',
+            onTap: () => _open(() => ChartGroupsScreen(api: _api)),
           ),
-          const SizedBox(height: 32),
-          Text('Chart detail', style: heading),
-          const SizedBox(height: 8),
-          ..._detailSlider(theme),
-          const SizedBox(height: 32),
-          Text('Charts', style: heading),
-          const SizedBox(height: 8),
-          _pageButton(
+          SettingsRow(
             key: const Key('chartListButton'),
-            icon: Icons.list,
-            label: 'Show or hide charts',
-            onPressed: () => _open(() => ChartsListScreen(api: _api)),
+            title: 'Show or hide charts',
+            onTap: () => _open(() => ChartsListScreen(api: _api)),
           ),
-          const SizedBox(height: 32),
-          Text('Vector charts', style: heading),
-          const SizedBox(height: 8),
-          VectorSettingsSection(api: _api),
+          SettingsRow(
+            key: const Key('vectorChartsButton'),
+            title: 'Vector charts',
+            line: _vectorLine() == null ? null : Text(_vectorLine()!),
+            onTap: () => _open(() => VectorChartsPage(api: _api)),
+          ),
+          ..._detailSlider(theme),
+          Padding(
+            padding: EdgeInsets.symmetric(horizontal: side),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton(
+                key: const Key('rebuildChartListButton'),
+                style: TextButton.styleFrom(
+                  minimumSize: Size(sizes.button, sizes.button),
+                ),
+                onPressed: _scanning ? null : _rebuildChartList,
+                child: const Text('Rebuild chart list'),
+              ),
+            ),
+          ),
+          if (_android)
+            Padding(
+              padding: EdgeInsets.symmetric(horizontal: side),
+              child: Text(uninstallLine, style: theme.textTheme.bodyLarge),
+            ),
         ],
       ),
     );
   }
 
-  Widget _notice(ThemeData theme, String text, {Key? key}) =>
-      settingsNotice(theme, text, key: key);
+  /// "Safety depth 5 m · Standard", or null when the settings can't be read.
+  String? _vectorLine() {
+    try {
+      return vectorSummary(_api.s52Settings());
+    } catch (_) {
+      return null;
+    }
+  }
+
+  void _getCharts() => openGetCharts(
+    context,
+    api: _api,
+    downloads: _deps.downloads!,
+    network: _deps.network ?? const DefaultNetworkState(),
+    mode: _deps.mode,
+    centre: _deps.mapCentre(),
+    onShowOnChart: _deps.onShowOnChart,
+  );
+
+  Widget _notice(ThemeData theme, String text, {Key? key}) => Padding(
+    padding: EdgeInsets.symmetric(horizontal: DhruvaSizes.of(context).pagePad),
+    child: settingsNotice(theme, text, key: key),
+  );
+
+  /// Room at the page's side for a button or a line.
+  Widget _inset(Widget child) => Padding(
+    padding: EdgeInsets.symmetric(
+      horizontal: DhruvaSizes.of(context).pagePad + 8,
+      vertical: DhruvaSizes.of(context).gapSmall,
+    ),
+    child: Align(alignment: Alignment.centerLeft, child: child),
+  );
+
+  /// A folder's name: its last part, or all of it when two share one.
+  String _folderName(String path, Iterable<String> others) {
+    final parts = path.split('/').where((p) => p.isNotEmpty).toList();
+    final name = parts.isEmpty ? path : parts.last;
+    final clash = others.where((o) {
+      final p = o.split('/').where((q) => q.isNotEmpty).toList();
+      return o != path && p.isNotEmpty && p.last == name;
+    });
+    return clash.isEmpty ? name : path;
+  }
 
   List<Widget> _folders(ThemeData theme) {
+    final names = [..._dirs, for (final s in _sets) s.path];
     return [
-      if (_deps.downloads != null) ...[
-        Align(alignment: Alignment.centerLeft, child: _getChartsButton()),
-        SizedBox(height: DhruvaSizes.of(context).gapSmall),
-      ],
       if (_dirs.isEmpty && _sets.isEmpty)
-        Padding(
-          padding: const EdgeInsets.symmetric(vertical: 8),
-          child: Text(
-            'No chart folders yet.',
-            style: theme.textTheme.bodyLarge,
-          ),
-        ),
-      ..._setRows(theme),
+        _inset(Text('No chart folders yet.', style: theme.textTheme.bodyLarge)),
+      ..._setRows(),
       for (var i = 0; i < _dirs.length; i++)
-        ConstrainedBox(
-          constraints: BoxConstraints(
-            minHeight: DhruvaSizes.of(context).button,
-          ),
-          child: Row(
-            children: [
-              Expanded(
-                child: Text(_dirs[i], style: theme.textTheme.titleMedium),
-              ),
-              IconButton(
-                key: Key('removeFolder$i'),
-                tooltip: 'Remove folder',
-                constraints: BoxConstraints.tightFor(
-                  width: DhruvaSizes.of(context).button,
-                  height: DhruvaSizes.of(context).button,
-                ),
-                onPressed: _scanning ? null : () => _removeFolder(i),
-                icon: const Icon(Icons.delete),
-              ),
-            ],
-          ),
+        ChartFolderRow(
+          key: Key('folderRow$i'),
+          menuKey: Key('folderMenu$i'),
+          title: _folderName(_dirs[i], names),
+          lines: [_chartsLine(_dirs[i])],
+          enabled: !_scanning,
+          actions: [
+            FolderAction(
+              key: Key('removeFolder$i'),
+              label: 'Remove',
+              onSelected: () => _removeFolder(i),
+            ),
+          ],
         ),
-      const SizedBox(height: 8),
-      SizedBox(
-        height: DhruvaSizes.of(context).button,
-        child: FilledButton.icon(
+      _inset(
+        _smallButton(
           key: const Key('addFolderButton'),
+          label: '+ Add folder',
           onPressed: _scanning ? null : _addFolder,
-          icon: const Icon(Icons.create_new_folder),
-          label: const Text('Add chart folder'),
         ),
       ),
-      if (!_typing)
-        SizedBox(
-          height: DhruvaSizes.of(context).button,
-          child: TextButton(
-            key: const Key('typePathButton'),
-            onPressed: _scanning ? null : () => setState(() => _typing = true),
-            child: const Text('Type a path instead'),
-          ),
-        ),
       if (_folderError != null)
         _notice(theme, _folderError!, key: const Key('folderError')),
-      if (_typing) ...[
-        const SizedBox(height: 8),
-        TextField(
-          key: const Key('folderPathField'),
-          controller: _pathController,
-          style: theme.textTheme.titleLarge,
-          decoration: const InputDecoration(
-            labelText: 'Folder path',
-            border: OutlineInputBorder(),
-          ),
-          onSubmitted: (_) => _addTyped(),
-        ),
-        const SizedBox(height: 8),
-        SizedBox(
-          height: DhruvaSizes.of(context).button,
-          child: OutlinedButton(
-            key: const Key('folderPathAdd'),
-            onPressed: _scanning ? null : _addTyped,
-            child: const Text('Add this path'),
-          ),
-        ),
-      ],
-      if (_dirs.isNotEmpty)
-        SizedBox(
-          height: DhruvaSizes.of(context).button,
-          child: TextButton(
-            key: const Key('rebuildChartListButton'),
-            onPressed: _scanning ? null : _rebuildChartList,
-            child: const Text('Rebuild chart list'),
-          ),
-        ),
-      const SizedBox(height: 16),
       ..._scanSummary(theme),
     ];
   }
@@ -522,59 +528,53 @@ class _ChartSettingsPageState extends State<ChartSettingsPage> {
       for (final e in _errors)
         if (hide == null || !hide(e)) e,
     ];
+    final side = DhruvaSizes.of(context).pagePad + 8;
     return [
-      if (_scanning)
-        Text('Reading charts…', style: theme.textTheme.titleLarge)
-      else ...[
-        Text(
-          count == 1 ? '1 chart loaded' : '$count charts loaded',
-          key: const Key('chartCount'),
-          style: theme.textTheme.titleLarge,
-        ),
-        if (errors.isNotEmpty) ...[
-          const SizedBox(height: 8),
-          Text(
-            errors.length == 1
-                ? '1 file failed'
-                : '${errors.length} files failed',
-            style: theme.textTheme.titleLarge?.copyWith(
-              fontWeight: FontWeight.w800,
-            ),
-          ),
-          for (final e in errors)
-            Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(e.path, style: theme.textTheme.titleMedium),
-                  Text(e.message, style: theme.textTheme.bodyLarge),
-                ],
+      Padding(
+        padding: EdgeInsets.symmetric(horizontal: side),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (_scanning)
+              Text('Reading charts…', style: theme.textTheme.titleLarge)
+            else ...[
+              Text(
+                count == 1 ? '1 chart loaded' : '$count charts loaded',
+                key: const Key('chartCount'),
+                style: theme.textTheme.titleLarge,
               ),
-            ),
-        ],
-      ],
+              if (errors.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Text(
+                  errors.length == 1
+                      ? '1 file failed'
+                      : '${errors.length} files failed',
+                  style: theme.textTheme.titleLarge?.copyWith(
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                for (final e in errors)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(e.path, style: theme.textTheme.titleMedium),
+                        Text(e.message, style: theme.textTheme.bodyLarge),
+                      ],
+                    ),
+                  ),
+              ],
+            ],
+            SizedBox(height: DhruvaSizes.of(context).gapSmall),
+          ],
+        ),
+      ),
     ];
   }
 
   static bool _noAccess(ChartErrorDto e) =>
       e.message.startsWith('No access to');
-
-  /// The "Get charts" button, first among the ways to add charts.
-  Widget _getChartsButton() => _smallButton(
-    key: const Key('getChartsButton'),
-    label: 'Get charts',
-    filled: true,
-    onPressed: () => openGetCharts(
-      context,
-      api: _api,
-      downloads: _deps.downloads!,
-      network: _deps.network ?? const DefaultNetworkState(),
-      mode: _deps.mode,
-      centre: _deps.mapCentre(),
-      onShowOnChart: _deps.onShowOnChart,
-    ),
-  );
 
   /// The source id of a set a download made (`download:source/pack`).
   static String? _downloadSource(LibrarySetDto set) {
@@ -585,17 +585,17 @@ class _ChartSettingsPageState extends State<ChartSettingsPage> {
 
   /// A set's Update: a downloaded set opens Get charts' updates (never
   /// the folder picker); an imported set imports its folder again.
-  Widget? _updateButton(int i) {
+  FolderAction? _updateAction(int i) {
     final set = _sets[i];
     if (set.source == null) return null;
     final downloaded = _downloadSource(set) != null;
     if (downloaded && _deps.downloads == null) return null;
     // Linux has no folder import to repeat: only a download updates.
     if (!downloaded && !_android) return null;
-    return _smallButton(
+    return FolderAction(
       key: Key('updateSet$i'),
       label: 'Update',
-      onPressed: downloaded
+      onSelected: downloaded
           ? () => openUpdates(
               context,
               api: _api,
@@ -619,46 +619,60 @@ class _ChartSettingsPageState extends State<ChartSettingsPage> {
     filled: filled,
   );
 
-  /// One row of the app's Charts folder: a set, with its source line,
-  /// size, Update and Remove. Android and Linux both show these.
-  List<Widget> _setRows(ThemeData theme) {
-    final gap = DhruvaSizes.of(context).gapSmall;
-    return [
-      for (var i = 0; i < _sets.length; i++)
-        Padding(
-          padding: EdgeInsets.symmetric(vertical: gap),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(_sets[i].name, style: theme.textTheme.titleMedium),
-              if (_downloadSource(_sets[i]) case final src?)
-                Text(
-                  'Downloaded · ${_sourceNames[src] ?? src}',
-                  style: theme.textTheme.bodyLarge,
-                ),
-              Text(
-                formatBytes(_sets[i].bytes.toInt()),
-                style: theme.textTheme.bodyLarge,
-              ),
-              Padding(
-                padding: EdgeInsets.only(top: gap),
-                child: Wrap(
-                  spacing: gap,
-                  runSpacing: gap,
-                  children: [
-                    ?_updateButton(i),
-                    _smallButton(
-                      key: Key('removeSet$i'),
-                      label: 'Remove',
-                      onPressed: () => _removeSet(_sets[i]),
-                    ),
-                  ],
-                ),
-              ),
-            ],
+  /// One row per set in the app's Charts folder: name, charts, where from
+  /// and size; ⋯ has Update (when it applies) and Remove.
+  List<Widget> _setRows() => [
+    for (var i = 0; i < _sets.length; i++)
+      ChartFolderRow(
+        key: Key('setRow$i'),
+        menuKey: Key('setMenu$i'),
+        title: _sets[i].name,
+        lines: [
+          _chartsLine(_sets[i].path),
+          if (_downloadSource(_sets[i]) case final src?)
+            'Downloaded · ${_sourceNames[src] ?? src}',
+          formatBytes(_sets[i].bytes.toInt()),
+        ],
+        actions: [
+          ?_updateAction(i),
+          FolderAction(
+            key: Key('removeSet$i'),
+            label: 'Remove',
+            onSelected: () => _removeSet(_sets[i]),
           ),
-        ),
-    ];
+        ],
+      ),
+  ];
+
+  /// "+ Add charts": a choice of a folder or single files.
+  Future<void> _addCharts() async {
+    final what = await showDialog<ChartImportRequest>(
+      context: context,
+      builder: (dialog) => SimpleDialog(
+        children: [
+          for (final (key, label, request) in [
+            ('importFolderButton', 'Import a folder', const ImportFolder()),
+            ('importFilesButton', 'Import files', const ImportFiles()),
+          ])
+            SimpleDialogOption(
+              key: Key(key),
+              onPressed: () => Navigator.of(dialog).pop(request),
+              child: SizedBox(
+                height: DhruvaSizes.of(dialog).button,
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    label,
+                    style: Theme.of(dialog).textTheme.titleLarge,
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+    if (what == null || !mounted) return;
+    await _startImport(what);
   }
 
   List<Widget> _androidFolders(ThemeData theme) {
@@ -685,169 +699,216 @@ class _ChartSettingsPageState extends State<ChartSettingsPage> {
       _ => null,
     };
     final size = DhruvaSizes.of(context);
-    Widget row(List<Widget> children) => Padding(
-      padding: const EdgeInsets.symmetric(vertical: 8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: children,
-      ),
-    );
-    Widget buttons(List<Widget> bs) => Padding(
-      padding: const EdgeInsets.only(top: 8),
-      child: Wrap(spacing: 8, runSpacing: 8, children: bs),
-    );
+    final names = [..._dirs, for (final s in _sets) s.path];
     return [
-      Wrap(
-        spacing: 8,
-        runSpacing: 8,
-        children: [
-          if (_deps.downloads != null) _getChartsButton(),
-          _smallButton(
-            key: const Key('importFolderButton'),
-            label: 'Import a folder',
-            filled: true,
-            onPressed: () => _startImport(const ImportFolder()),
-          ),
-          _smallButton(
-            key: const Key('importFilesButton'),
-            label: 'Import files',
-            onPressed: () => _startImport(const ImportFiles()),
-          ),
-        ],
-      ),
       if (progress != null)
         InkWell(
           key: const Key('importProgressLine'),
           onTap: _showImport,
           child: ConstrainedBox(
             constraints: BoxConstraints(minHeight: size.tile),
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: Text(progress, style: theme.textTheme.titleMedium),
+            child: Padding(
+              padding: EdgeInsets.symmetric(horizontal: size.pagePad + 8),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text(progress, style: theme.textTheme.titleMedium),
+              ),
             ),
           ),
         ),
-      const SizedBox(height: 8),
       if (_sets.isEmpty && old.isEmpty && others.isEmpty)
-        Padding(
-          padding: const EdgeInsets.symmetric(vertical: 8),
-          child: Text(
-            'No chart folders yet.',
-            style: theme.textTheme.bodyLarge,
-          ),
-        ),
-      ..._setRows(theme),
+        _inset(Text('No chart folders yet.', style: theme.textTheme.bodyLarge)),
+      ..._setRows(),
       for (var i = 0; i < old.length; i++)
-        row([
-          Text('No access to ${old[i]}', style: theme.textTheme.titleMedium),
-          buttons([
-            _smallButton(
+        ChartFolderRow(
+          key: Key('oldFolderRow$i'),
+          menuKey: Key('oldFolderMenu$i'),
+          title: 'No access to ${old[i]}',
+          actions: [
+            FolderAction(
               key: Key('importOldFolder$i'),
               label: 'Import',
-              onPressed: () => _startImport(
+              onSelected: () => _startImport(
                 ImportFolder(initialUri: oldFolderPickerUri(old[i])),
               ),
             ),
-            _smallButton(
+            FolderAction(
               key: Key('removeOldFolder$i'),
               label: 'Remove',
-              onPressed: _scanning ? null : () => _forgetFolder(old[i]),
+              onSelected: () => _forgetFolder(old[i]),
             ),
-          ]),
-        ]),
+          ],
+          enabled: !_scanning,
+        ),
       for (var i = 0; i < others.length; i++)
-        row([
-          Text(others[i], style: theme.textTheme.titleMedium),
-          buttons([
-            _smallButton(
+        ChartFolderRow(
+          key: Key('folderRow$i'),
+          menuKey: Key('folderMenu$i'),
+          title: _folderName(others[i], names),
+          lines: [_chartsLine(others[i])],
+          enabled: !_scanning,
+          actions: [
+            FolderAction(
               key: Key('removeFolder$i'),
               label: 'Remove',
-              onPressed: _scanning ? null : () => _forgetFolder(others[i]),
+              onSelected: () => _forgetFolder(others[i]),
             ),
-          ]),
-        ]),
+          ],
+        ),
+      _inset(
+        _smallButton(
+          key: const Key('addChartsButton'),
+          label: '+ Add charts',
+          onPressed: _addCharts,
+        ),
+      ),
       if (_folderError != null)
         _notice(theme, _folderError!, key: const Key('folderError')),
-      const SizedBox(height: 16),
-      Text(
-        _libraryDir == null
-            ? 'To add charts by USB, copy them into the Charts folder of '
-                  'Dhruva, then rescan.'
-            : 'To add charts by USB, copy them into $_libraryDir, then '
-                  'rescan.',
-        key: const Key('usbLine'),
-        style: theme.textTheme.bodyLarge,
+      _inset(
+        Text(
+          _libraryDir == null
+              ? 'To add charts by USB, copy them into the Charts folder of '
+                    'Dhruva, then rescan.'
+              : 'To add charts by USB, copy them into $_libraryDir, then '
+                    'rescan.',
+          key: const Key('usbLine'),
+          style: theme.textTheme.bodyLarge,
+        ),
       ),
-      const SizedBox(height: 8),
-      Align(
-        alignment: Alignment.centerLeft,
-        child: _smallButton(
+      _inset(
+        _smallButton(
           key: const Key('rescanButton'),
           label: 'Rescan charts',
           onPressed: _scanning ? null : () => _applyDirs(_dirs),
         ),
       ),
-      Align(
-        alignment: Alignment.centerLeft,
-        child: _smallButton(
-          key: const Key('rebuildChartListButton'),
-          label: 'Rebuild chart list',
-          onPressed: _scanning ? null : _rebuildChartList,
-        ),
-      ),
-      const SizedBox(height: 8),
-      Text(uninstallLine, style: theme.textTheme.bodyLarge),
-      const SizedBox(height: 16),
       ..._scanSummary(theme, hide: _noAccess),
     ];
   }
 
-  Widget _pageButton({
-    required Key key,
-    required IconData icon,
-    required String label,
-    required VoidCallback onPressed,
-  }) => settingsPageButton(
-    context,
-    key: key,
-    icon: icon,
-    label: label,
-    onPressed: onPressed,
-  );
-
   // The labels go under the slider, not beside it: beside it they leave a
   // narrow phone no room for the slider.
-  List<Widget> _detailSlider(ThemeData theme) => [
-    SizedBox(
-      height: DhruvaSizes.of(context).button,
-      child: Slider(
-        key: const Key('chartDetailSlider'),
-        min: -5,
-        max: 5,
-        divisions: 10,
-        value: _detail.toDouble(),
-        label: _detail > 0 ? '+$_detail' : '$_detail',
-        onChanged: (v) => setState(() => _detail = v.round()),
-        onChangeEnd: _setDetail,
-      ),
-    ),
-    Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        Flexible(
-          child: Text('Less detail', style: theme.textTheme.titleMedium),
+  List<Widget> _detailSlider(ThemeData theme) {
+    final side = DhruvaSizes.of(context).pagePad + 8;
+    return [
+      Padding(
+        padding: EdgeInsets.fromLTRB(
+          side,
+          DhruvaSizes.of(context).gapSmall,
+          side,
+          0,
         ),
-        const SizedBox(width: 16),
-        Flexible(
-          child: Text(
-            'More detail',
-            textAlign: TextAlign.end,
-            style: theme.textTheme.titleMedium,
+        child: Text('Chart detail', style: theme.textTheme.titleLarge),
+      ),
+      Padding(
+        padding: EdgeInsets.symmetric(
+          horizontal: DhruvaSizes.of(context).pagePad,
+        ),
+        child: SizedBox(
+          height: DhruvaSizes.of(context).button,
+          child: Slider(
+            key: const Key('chartDetailSlider'),
+            min: -5,
+            max: 5,
+            divisions: 10,
+            value: _detail.toDouble(),
+            label: _detail > 0 ? '+$_detail' : '$_detail',
+            onChanged: (v) => setState(() => _detail = v.round()),
+            onChangeEnd: _setDetail,
           ),
         ),
+      ),
+      Padding(
+        padding: EdgeInsets.symmetric(horizontal: side),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Flexible(child: Text('Less', style: theme.textTheme.bodyLarge)),
+            const SizedBox(width: 16),
+            Flexible(
+              child: Text(
+                'More',
+                textAlign: TextAlign.end,
+                style: theme.textTheme.bodyLarge,
+              ),
+            ),
+          ],
+        ),
+      ),
+      if (_detailError != null)
+        _notice(theme, _detailError!, key: const Key('detailError')),
+    ];
+  }
+}
+
+/// The add step's fallback when the system folder picker is missing: the
+/// person types the folder path. Pops the path, or null on Cancel.
+class _TypePathDialog extends StatefulWidget {
+  const _TypePathDialog();
+
+  @override
+  State<_TypePathDialog> createState() => _TypePathDialogState();
+}
+
+class _TypePathDialogState extends State<_TypePathDialog> {
+  final _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _done() {
+    final path = _controller.text.trim();
+    if (path.isNotEmpty) Navigator.of(context).pop(path);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final button = DhruvaSizes.of(context).dialogButton;
+    return AlertDialog(
+      title: const Text('Add a chart folder'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              "The folder picker isn't available here. Type the folder path "
+              'instead.',
+              style: theme.textTheme.bodyLarge,
+            ),
+            const SizedBox(height: 16),
+            TextField(
+              key: const Key('folderPathField'),
+              controller: _controller,
+              autofocus: true,
+              style: theme.textTheme.titleLarge,
+              decoration: const InputDecoration(
+                labelText: 'Folder path',
+                border: OutlineInputBorder(),
+              ),
+              onSubmitted: (_) => _done(),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          key: const Key('folderPathCancel'),
+          style: TextButton.styleFrom(minimumSize: button),
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        TextButton(
+          key: const Key('folderPathAdd'),
+          style: TextButton.styleFrom(minimumSize: button),
+          onPressed: _done,
+          child: const Text('Add this path'),
+        ),
       ],
-    ),
-    if (_detailError != null)
-      _notice(theme, _detailError!, key: const Key('detailError')),
-  ];
+    );
+  }
 }

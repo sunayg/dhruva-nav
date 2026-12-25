@@ -527,11 +527,19 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     await openSettingsRow(tester, 'charts');
     await tester.scrollUntilVisible(
+      find.byKey(const Key('vectorChartsButton')),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(find.byKey(const Key('vectorChartsButton')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('vectorChartsPage')), findsOneWidget);
+    await tester.scrollUntilVisible(
       find.byKey(_save),
       200,
       scrollable: find.byType(Scrollable).first,
     );
-    expect(find.text('Vector charts'), findsOneWidget);
+    expect(find.text('Vector charts'), findsWidgets);
     expect(find.byType(VectorSettingsSection), findsOneWidget);
   });
 }

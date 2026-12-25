@@ -17,6 +17,7 @@ import 'package:material_ui/material_ui.dart';
 import 'fakes/fake_alarm.dart';
 import 'fakes/fake_engine_api.dart';
 import 'fakes/fake_settings_platform.dart';
+import 'helpers/folder_menu.dart';
 import 'helpers/open_settings_row.dart';
 
 const watching0 = AnchorStateDto(
@@ -131,7 +132,8 @@ void main() {
     ];
     platform.picked = '/home/a/More';
     await pumpSettings(tester);
-    expect(find.text('/home/a/Charts'), findsOneWidget);
+    expect(find.byKey(const Key('folderRow0')), findsOneWidget);
+    expect(find.byKey(const Key('folderRow1')), findsNothing);
 
     await tester.tap(find.byKey(const Key('addFolderButton')));
     await tester.pump(const Duration(milliseconds: 100));
@@ -139,7 +141,13 @@ void main() {
     expect(api.setChartDirsCalls, [
       ['/home/a/Charts', '/home/a/More'],
     ]);
-    expect(find.text('/home/a/More'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('folderRow1')),
+        matching: find.text('More'),
+      ),
+      findsOneWidget,
+    );
     // The base map is not one of the user's charts.
     expect(find.text('2 charts loaded'), findsOneWidget);
   });
@@ -216,14 +224,14 @@ void main() {
   testWidgets('removing_folder_asks_then_calls_set_chart_dirs', (tester) async {
     api.dirs = ['/a', '/b'];
     await pumpSettings(tester);
-    await tester.tap(find.byKey(const Key('removeFolder0')));
+    await tapFolderMenu(tester, 'folderMenu0', 'removeFolder0');
     await tester.pumpAndSettle();
     expect(find.text('Remove chart folder?'), findsOneWidget);
     await tester.tap(find.byKey(const Key('cancelButton')));
     await tester.pumpAndSettle();
     expect(api.setChartDirsCalls, isEmpty, reason: 'cancelled');
 
-    await tester.tap(find.byKey(const Key('removeFolder0')));
+    await tapFolderMenu(tester, 'folderMenu0', 'removeFolder0');
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('confirmDeleteButton')));
     await tester.pumpAndSettle();
@@ -246,6 +254,7 @@ void main() {
     await tester.tap(find.byKey(const Key('addFolderButton')));
     await tester.pump(const Duration(milliseconds: 100));
 
+    await tester.pumpAndSettle();
     expect(find.byKey(const Key('folderPathField')), findsOneWidget);
     expect(
       find.textContaining("The folder picker isn't available here"),
@@ -256,7 +265,7 @@ void main() {
       '/home/a/Typed',
     );
     await tester.tap(find.byKey(const Key('folderPathAdd')));
-    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pumpAndSettle();
     expect(api.setChartDirsCalls, [
       ['/home/a/Typed'],
     ]);
@@ -429,18 +438,6 @@ void main() {
       findsOneWidget,
     );
     expect(find.text('Not for primary navigation'), findsOneWidget);
-  });
-
-  testWidgets('type_a_path_instead_is_always_offered', (tester) async {
-    await pumpSettings(tester);
-    await tester.tap(find.byKey(const Key('typePathButton')));
-    await tester.pump(const Duration(milliseconds: 100));
-    await tester.enterText(find.byKey(const Key('folderPathField')), '/sd/C');
-    await tester.tap(find.byKey(const Key('folderPathAdd')));
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(api.setChartDirsCalls, [
-      ['/sd/C'],
-    ]);
   });
 
   testWidgets('duplicate_folder_is_not_added_or_rescanned', (tester) async {

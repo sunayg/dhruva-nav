@@ -324,8 +324,8 @@ void main() {
     await tester.ensureVisible(slider);
     await tester.pumpAndSettle();
     expect(tester.widget<Slider>(slider).value, -2);
-    expect(find.text('Less detail'), findsOneWidget);
-    expect(find.text('More detail'), findsOneWidget);
+    expect(find.text('Less'), findsOneWidget);
+    expect(find.text('More'), findsOneWidget);
 
     await tester.drag(slider, const Offset(2000, 0));
     await tester.pumpAndSettle();

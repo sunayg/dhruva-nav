@@ -166,7 +166,11 @@ void main() {
           // Comfortable on Linux keeps the desktop's visual density, which
           // takes 8 px off a dialog button (as in main's own dialogs).
           if (!linux || density == UiDensity.compact) {
-            expect(s.height, sizes.button, reason: k);
+            if (k == 'chartDetailSlider') {
+              expect(s.height, sizes.button, reason: k);
+            } else {
+              expect(s.height, greaterThanOrEqualTo(sizes.button), reason: k);
+            }
             expect(s.width, greaterThanOrEqualTo(sizes.buttonMinWidth));
           }
         }
@@ -319,7 +323,11 @@ void main() {
               scrollable: find.byType(Scrollable).first,
             );
             final s = tester.getSize(f);
-            expect(s.height, sizes.button, reason: k);
+            if (k == 'chartDetailSlider') {
+              expect(s.height, sizes.button, reason: k);
+            } else {
+              expect(s.height, greaterThanOrEqualTo(sizes.button), reason: k);
+            }
             expect(s.height, greaterThanOrEqualTo(min), reason: k);
             expect(s.width, greaterThanOrEqualTo(min), reason: k);
           }

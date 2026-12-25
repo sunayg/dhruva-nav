@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import '../engine/engine_api.dart';
 import 'ui_prefs.dart';
 
 String _count(int n, String one, String many) => n == 1 ? '1 $one' : '$n $many';
@@ -43,4 +44,17 @@ String tidesSummary({required int files, required bool feet}) {
       ? 'No tide files'
       : _count(files, 'tide file', 'tide files');
   return '$f · ${feet ? 'feet' : 'metres'}';
+}
+
+/// The grey line under Vector charts: "Safety depth 5 m · Standard".
+String vectorSummary(S52SettingsDto s) {
+  final depth = s.safetyM == s.safetyM.roundToDouble()
+      ? s.safetyM.toStringAsFixed(0)
+      : s.safetyM.toString();
+  final category = switch (s.category) {
+    DisplayCategoryDto.base => 'Base',
+    DisplayCategoryDto.standard => 'Standard',
+    DisplayCategoryDto.other => 'All',
+  };
+  return 'Safety depth $depth m · $category';
 }

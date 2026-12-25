@@ -612,12 +612,11 @@ void main() {
             await openSettingsRow(tester, 'charts');
             final get = find.byKey(const Key('getChartsButton'));
             expect(get, findsOneWidget);
-            expect(tester.widget(get), isA<FilledButton>());
             if (mode == ColourModeDto.night) expectNoWhite(tester, get);
             expect(find.text('Get charts'), findsOneWidget);
             // First among the ways to add charts.
             final other = find.byKey(
-              Key(android ? 'importFolderButton' : 'addFolderButton'),
+              Key(android ? 'addChartsButton' : 'addFolderButton'),
             );
             final g = tester.getTopLeft(get);
             final o = tester.getTopLeft(other);

@@ -115,6 +115,29 @@ void main() {
         await check(tester, view, 'list');
       });
 
+      testWidgets('settings_charts_vector_page_reaches_its_end_$at', (
+        tester,
+      ) async {
+        await up(tester, view, linux: linux);
+        await openSettingsRow(tester, 'charts');
+        final vector = find.byKey(const Key('vectorChartsButton'));
+        await tester.scrollUntilVisible(
+          vector,
+          100,
+          scrollable: find
+              .descendant(
+                of: find.byType(Scaffold).last,
+                matching: find.byType(Scrollable),
+              )
+              .first,
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(vector);
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('vectorChartsPage')), findsOneWidget);
+        await check(tester, view, 'vector charts');
+      });
+
       for (final row in settingsPageKeys.keys) {
         testWidgets('settings_${row}_page_reaches_its_end_$at', (tester) async {
           await up(tester, view, linux: linux);

@@ -134,3 +134,56 @@ Future<bool> settingsConfirm(
 /// The text of a bridge error.
 String settingsSay(Object e, String message, String kind) =>
     message.isEmpty ? 'Engine error: $kind' : message;
+
+/// A row of a Settings list: the title, an optional grey line under it and
+/// an arrow. Tapping it opens a page.
+class SettingsRow extends StatelessWidget {
+  const SettingsRow({
+    super.key,
+    required this.title,
+    this.line,
+    required this.onTap,
+  });
+
+  final String title;
+
+  /// The grey line under the title (any widget, so it can follow a value).
+  final Widget? line;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final sizes = DhruvaSizes.of(context);
+    return InkWell(
+      onTap: onTap,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(minHeight: sizes.tile),
+        child: Padding(
+          padding: EdgeInsets.symmetric(
+            horizontal: sizes.pagePad + 8,
+            vertical: sizes.gapSmall,
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(title, style: theme.textTheme.titleLarge),
+                    if (line != null)
+                      DefaultTextStyle(
+                        style: theme.textTheme.bodyLarge ?? const TextStyle(),
+                        child: line!,
+                      ),
+                  ],
+                ),
+              ),
+              const Icon(Icons.chevron_right),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

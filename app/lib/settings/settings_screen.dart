@@ -10,7 +10,6 @@ import '../anchor/anchor_watch.dart';
 import '../downloads/downloads_controller.dart';
 import '../downloads/network_state.dart';
 import '../engine/engine_api.dart';
-import '../theme.dart';
 import '../tides/tide_prefs.dart';
 import '../tides/tide_settings_screen.dart';
 import '../widgets/dhruva_page.dart';
@@ -22,6 +21,7 @@ import 'gps_settings_page.dart';
 import 'settings_deps.dart';
 import 'settings_platform.dart';
 import 'settings_summary.dart';
+import 'settings_widgets.dart';
 import 'ui_prefs.dart';
 
 /// Settings: a short list of five pages (Charts, GPS, Display, Tides and
@@ -265,38 +265,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   /// A row: the title, one grey line under it and an arrow.
-  Widget _row(String id, String title, Widget line, VoidCallback onTap) {
-    final theme = Theme.of(context);
-    final sizes = DhruvaSizes.of(context);
-    return InkWell(
-      key: Key('settingsRow_$id'),
-      onTap: onTap,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(minHeight: sizes.tile),
-        child: Padding(
-          padding: EdgeInsets.symmetric(
-            horizontal: sizes.pagePad + 8,
-            vertical: sizes.gapSmall,
-          ),
-          child: Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(title, style: theme.textTheme.titleLarge),
-                    DefaultTextStyle(
-                      style: theme.textTheme.bodyLarge ?? const TextStyle(),
-                      child: line,
-                    ),
-                  ],
-                ),
-              ),
-              const Icon(Icons.chevron_right),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
+  Widget _row(String id, String title, Widget line, VoidCallback onTap) =>
+      SettingsRow(
+        key: Key('settingsRow_$id'),
+        title: title,
+        line: line,
+        onTap: onTap,
+      );
 }
