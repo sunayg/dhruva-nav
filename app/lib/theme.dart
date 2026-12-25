@@ -186,7 +186,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.sideStripsBelow,
     required this.sideChartMin,
     required this.sideChartFloor,
-    required this.placeMinHeight,
+    required this.sidebarShortBelow,
     required this.instrumentFloor,
     required this.packOutline,
     required this.packOutlineSelected,
@@ -260,7 +260,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     sideStripsBelow: 560,
     sideChartMin: 280,
     sideChartFloor: 160,
-    placeMinHeight: 360,
+    sidebarShortBelow: 560,
     instrumentFloor: 80,
     packOutline: 2,
     packOutlineSelected: 4,
@@ -334,7 +334,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     sideStripsBelow: 480,
     sideChartMin: 240,
     sideChartFloor: 128,
-    placeMinHeight: 300,
+    sidebarShortBelow: 480,
     instrumentFloor: 72,
     packOutline: 1.5,
     packOutlineSelected: 3,
@@ -510,10 +510,9 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   final double sideChartMin;
   final double sideChartFloor;
 
-  /// The least height a place (page or sheet) gets in the sidebar. On a
-  /// shorter sidebar the place keeps this height and scrolls as a whole,
-  /// so none of it runs under the footer.
-  final double placeMinHeight;
+  /// A sidebar shorter than this (a tablet on its side) puts Fold beside
+  /// MOB and Centre, to leave the place the room.
+  final double sidebarShortBelow;
 
   /// The least height the instrument strip keeps (its first row of
   /// numbers, whole, with no cue over it) when the safety strips want more room than the screen has.

@@ -237,3 +237,61 @@ class _AskTextDialogState extends State<_AskTextDialog> {
     ],
   );
 }
+
+/// A page body of a top part (buttons, search) over a list. In the sidebar
+/// the top scrolls away with the list, so on a short window the list keeps
+/// the room; elsewhere the top stays fixed above it, as ever.
+class TopThenList extends StatelessWidget {
+  const TopThenList({
+    super.key,
+    required this.top,
+    required this.itemCount,
+    required this.itemBuilder,
+    required this.separatorBuilder,
+    this.controller,
+    this.padding = EdgeInsets.zero,
+  });
+
+  /// The part over the list.
+  final Widget top;
+  final int itemCount;
+  final IndexedWidgetBuilder itemBuilder;
+  final IndexedWidgetBuilder separatorBuilder;
+  final ScrollController? controller;
+  final EdgeInsets padding;
+
+  @override
+  Widget build(BuildContext context) {
+    if (SidebarScope.maybeOf(context) == null) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          top,
+          Expanded(
+            child: ListView.separated(
+              controller: controller,
+              padding: padding,
+              itemCount: itemCount,
+              itemBuilder: itemBuilder,
+              separatorBuilder: separatorBuilder,
+            ),
+          ),
+        ],
+      );
+    }
+    return CustomScrollView(
+      controller: controller,
+      slivers: [
+        SliverToBoxAdapter(child: top),
+        SliverPadding(
+          padding: padding,
+          sliver: SliverList.separated(
+            itemCount: itemCount,
+            itemBuilder: itemBuilder,
+            separatorBuilder: separatorBuilder,
+          ),
+        ),
+      ],
+    );
+  }
+}

@@ -246,6 +246,29 @@ class _SidebarState extends State<Sidebar> {
           : CompositedTransformTarget(link: link.link, child: slot);
     }
 
+    Widget foldButton(bool iconOnly) => iconOnly
+        ? IconButton(
+            key: const Key('sidebarFold'),
+            tooltip: 'Fold the sidebar',
+            onPressed: widget.editing == null
+                ? () => widget.onFolded(true)
+                : null,
+            constraints: BoxConstraints.tightFor(
+              width: sizes.tapFloor,
+              height: sizes.tapFloor,
+            ),
+            icon: const Icon(Icons.keyboard_double_arrow_right),
+          )
+        : TextButton.icon(
+            key: const Key('sidebarFold'),
+            onPressed: () => widget.onFolded(true),
+            style: TextButton.styleFrom(
+              minimumSize: Size(sizes.tapFloor, sizes.tapFloor),
+            ),
+            icon: const Icon(Icons.keyboard_double_arrow_right),
+            label: const Text('Fold the sidebar'),
+          );
+
     final centreLabel = widget.following ? 'Following boat' : 'Centre on boat';
     final centreIcon = widget.following
         ? Icons.my_location
@@ -345,120 +368,106 @@ class _SidebarState extends State<Sidebar> {
         ],
       );
     } else {
-      column = Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Padding(
-            padding: EdgeInsets.all(sizes.gapSmall),
-            child: Row(
-              children: [
-                mob(),
-                SizedBox(width: sizes.gapSmall),
-                Expanded(
-                  child: OutlinedButton.icon(
-                    key: const Key('centreButton'),
-                    onPressed: widget.onCentre,
-                    style: OutlinedButton.styleFrom(
-                      minimumSize: Size(sizes.tapFloor, sizes.bigButton),
-                    ),
-                    icon: Icon(centreIcon),
-                    label: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text(centreLabel, maxLines: 1),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const Divider(height: 1),
-          Expanded(
-            child: LayoutBuilder(
-              builder: (context, box) => Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Expanded(
-                    // The Navigator stays under its key, out of sight while
-                    // a route is edited.
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        Offstage(
-                          offstage: widget.editing != null,
-                          // A short sidebar: the place keeps a usable
-                          // height and scrolls as a whole, so nothing of
-                          // it runs under the footer.
-                          child: LayoutBuilder(
-                            builder: (context, area) =>
-                                area.maxHeight >= sizes.placeMinHeight
-                                ? navigator
-                                : SingleChildScrollView(
-                                    key: const Key('sidebarPlaceScroll'),
-                                    child: SizedBox(
-                                      height: sizes.placeMinHeight,
-                                      child: navigator,
-                                    ),
-                                  ),
-                          ),
+      column = LayoutBuilder(
+        builder: (context, full) {
+          // A short sidebar (a tablet on its side): Fold goes up beside
+          // MOB and Centre, so the place gets the room it left.
+          final short = full.maxHeight < sizes.sidebarShortBelow;
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: EdgeInsets.all(sizes.gapSmall),
+                child: Row(
+                  children: [
+                    mob(),
+                    SizedBox(width: sizes.gapSmall),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        key: const Key('centreButton'),
+                        onPressed: widget.onCentre,
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: Size(sizes.tapFloor, sizes.bigButton),
                         ),
-                        ?widget.editing,
-                      ],
-                    ),
-                  ),
-                  const Divider(height: 1),
-                  // Fold and the credit: on a very short window they scroll
-                  // in what the menu leaves, never off the end.
-                  ConstrainedBox(
-                    constraints: BoxConstraints(maxHeight: box.maxHeight / 2),
-                    child: SingleChildScrollView(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          if (widget.editing == null)
-                            Padding(
-                              padding: EdgeInsets.symmetric(
-                                horizontal: sizes.gapSmall,
-                              ),
-                              child: Align(
-                                alignment: Alignment.centerLeft,
-                                child: TextButton.icon(
-                                  key: const Key('sidebarFold'),
-                                  onPressed: () => widget.onFolded(true),
-                                  style: TextButton.styleFrom(
-                                    minimumSize: Size(
-                                      sizes.tapFloor,
-                                      sizes.tapFloor,
-                                    ),
-                                  ),
-                                  icon: const Icon(
-                                    Icons.keyboard_double_arrow_right,
-                                  ),
-                                  label: const Text('Fold the sidebar'),
-                                ),
-                              ),
-                            ),
-                          if (widget.credit case final text?)
-                            Padding(
-                              padding: EdgeInsets.fromLTRB(
-                                sizes.gapSmall,
-                                0,
-                                sizes.gapSmall,
-                                sizes.gapSmall,
-                              ),
-                              child: Align(
-                                alignment: Alignment.centerLeft,
-                                child: CreditLine(text: text),
-                              ),
-                            ),
-                        ],
+                        icon: Icon(centreIcon),
+                        label: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(centreLabel, maxLines: 1),
+                        ),
                       ),
                     ),
-                  ),
-                ],
+                    if (short && widget.editing == null) ...[
+                      SizedBox(width: sizes.gapSmall),
+                      foldButton(true),
+                    ],
+                  ],
+                ),
               ),
-            ),
-          ),
-        ],
+              const Divider(height: 1),
+              Expanded(
+                child: LayoutBuilder(
+                  builder: (context, box) => Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Expanded(
+                        // The Navigator stays under its key, out of sight while
+                        // a route is edited.
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            Offstage(
+                              offstage: widget.editing != null,
+                              child: navigator,
+                            ),
+                            ?widget.editing,
+                          ],
+                        ),
+                      ),
+                      const Divider(height: 1),
+                      // Fold and the credit: on a very short window they scroll
+                      // in what the menu leaves, never off the end.
+                      ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxHeight: box.maxHeight / 2,
+                        ),
+                        child: SingleChildScrollView(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              if (widget.editing == null && !short)
+                                Padding(
+                                  padding: EdgeInsets.symmetric(
+                                    horizontal: sizes.gapSmall,
+                                  ),
+                                  child: Align(
+                                    alignment: Alignment.centerLeft,
+                                    child: foldButton(false),
+                                  ),
+                                ),
+                              if (widget.credit case final text?)
+                                Padding(
+                                  padding: EdgeInsets.fromLTRB(
+                                    sizes.gapSmall,
+                                    0,
+                                    sizes.gapSmall,
+                                    sizes.gapSmall,
+                                  ),
+                                  child: Align(
+                                    alignment: Alignment.centerLeft,
+                                    child: CreditLine(text: text),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
       );
     }
 

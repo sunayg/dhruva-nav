@@ -12,6 +12,7 @@ import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/map/chart_screen.dart';
 import 'package:dhruva/map/map_buttons.dart';
 import 'package:dhruva/mob/mob_watch.dart' show mobHoldDuration;
+import 'package:dhruva/settings/about_page.dart' show AboutPage;
 import 'package:dhruva/settings/chart_view.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
@@ -759,8 +760,9 @@ void main() {
     expect(find.text('Following boat'), findsOneWidget);
   });
 
-  // A place in the sidebar never runs under the footer (Fold, credit) or the
-  // MOB row: its last control is reachable by scrolling and takes a real tap.
+  // A place in the sidebar is reachable by a finger: every control either
+  // shows or comes into reach by dragging the content, never under the
+  // footer or the MOB row. Drags only; no ensureVisible.
   for (final size in const [Size(1280, 800), Size(1024, 500)]) {
     for (final ui in [UiSize.comfortable, UiSize.compact]) {
       for (final linux in [false, true]) {
@@ -768,39 +770,53 @@ void main() {
             '${size.width.round()}x${size.height.round()}_${ui.name}'
             '${linux ? '_linux' : ''}';
 
-        /// Scrolls the menu to [key] and taps it for real.
+        /// Drags the sidebar's content up, as a finger would, until [f]
+        /// can be tapped; fails if it never can.
+        Future<void> dragTo(WidgetTester tester, Finder f) async {
+          final nav = tester.getRect(find.byKey(const Key('sidebarNavigator')));
+          bool inReach() =>
+              tester.any(f.hitTestable()) &&
+              tester.getRect(f).top >= nav.top - 0.5 &&
+              tester.getRect(f).bottom <= nav.bottom + 0.5;
+          for (var i = 0; i < 40 && !inReach(); i++) {
+            await tester.dragFrom(
+              Offset(nav.center.dx, nav.center.dy),
+              const Offset(0, -80),
+            );
+            await settleSome(tester);
+          }
+          expect(inReach(), isTrue, reason: '$f out of reach');
+        }
+
+        /// Drags to the very end of the content.
+        Future<void> dragToEnd(WidgetTester tester) async {
+          final nav = tester.getRect(find.byKey(const Key('sidebarNavigator')));
+          for (var i = 0; i < 12; i++) {
+            await tester.dragFrom(
+              Offset(nav.center.dx, nav.center.dy),
+              const Offset(0, -300),
+            );
+            await settleSome(tester);
+          }
+        }
+
         Future<void> openFromMenu(WidgetTester tester, Key key) async {
-          await tester.ensureVisible(find.byKey(key));
-          await settleSome(tester);
-          expect(find.byKey(key).hitTestable(), findsOneWidget);
+          await dragTo(tester, find.byKey(key));
           await tester.tap(find.byKey(key));
           await settleSome(tester);
+          // ‹ is in reach on every opened place.
+          final back = find.byKey(const Key('backButton'));
+          if (tester.any(back)) expect(back.hitTestable(), findsOneWidget);
         }
 
-        /// Scrolls [key] into view inside the open place and checks that
-        /// nothing covers it and it is clear of the footer.
-        Future<void> reachable(WidgetTester tester, Key key) async {
-          final f = find.byKey(key);
-          await tester.scrollUntilVisible(
-            f,
-            100,
-            scrollable: find
-                .descendant(
-                  of: find.byKey(const Key('sidebarNavigator')),
-                  matching: find.byType(Scrollable),
-                )
-                .first,
-          );
-          await tester.ensureVisible(f);
-          await settleSome(tester);
-          expect(f.hitTestable(), findsOneWidget, reason: '$key is covered');
-          final fold = tester.getRect(find.byKey(const Key('sidebarFold')));
-          expect(tester.getRect(f).bottom, lessThanOrEqualTo(fold.top + 0.5));
-          final mob = tester.getRect(_mob);
-          expect(tester.getRect(f).top, greaterThanOrEqualTo(mob.bottom));
+        void clearOfFooter(WidgetTester tester, Finder f) {
+          final nav = tester.getRect(find.byKey(const Key('sidebarNavigator')));
+          final r = tester.getRect(f);
+          expect(r.bottom, lessThanOrEqualTo(nav.bottom + 0.5));
+          expect(r.top, greaterThanOrEqualTo(nav.top - 0.5));
         }
 
-        testWidgets('anchor_drop_button_takes_a_real_tap_$where', (
+        testWidgets('anchor_drop_button_reachable_by_drag_$where', (
           tester,
         ) async {
           api.boat = true;
@@ -813,24 +829,46 @@ void main() {
           );
           await pump(tester, size: size, ui: ui, linux: linux);
           await openFromMenu(tester, const Key('menuAnchor'));
-          await reachable(tester, const Key('dropAnchorButton'));
+          expect(find.text('Anchor'), findsWidgets);
+          await dragTo(tester, find.byKey(const Key('dropAnchorButton')));
+          clearOfFooter(tester, find.byKey(const Key('dropAnchorButton')));
           await tester.tap(find.byKey(const Key('dropAnchorButton')));
           await settleSome(tester);
           expect(api.arms, hasLength(1));
         });
 
-        testWidgets('settings_last_row_takes_a_real_tap_$where', (
+        testWidgets('menu_reaches_settings_and_cue_is_gone_at_the_end_$where', (
           tester,
         ) async {
           await pump(tester, size: size, ui: ui, linux: linux);
+          await dragToEnd(tester);
+          final row = find.byKey(const Key('menuPlace_settings'));
+          expect(row.hitTestable(), findsOneWidget);
+          clearOfFooter(tester, row);
+          expect(find.byKey(const Key('moreBelowCue')), findsNothing);
+          await tester.tap(row);
+          await settleSome(tester);
+          expect(find.byKey(const Key('settingsPage')), findsOneWidget);
+          expect(
+            find.byKey(const Key('backButton')).hitTestable(),
+            findsOneWidget,
+          );
+        });
+
+        testWidgets('settings_last_row_opens_about_$where', (tester) async {
+          await pump(tester, size: size, ui: ui, linux: linux);
           await openFromMenu(tester, const Key('menuPlace_settings'));
-          await reachable(tester, const Key('settingsRow_about'));
+          await dragTo(tester, find.byKey(const Key('settingsRow_about')));
+          clearOfFooter(tester, find.byKey(const Key('settingsRow_about')));
           await tester.tap(find.byKey(const Key('settingsRow_about')));
           await settleSome(tester);
+          expect(find.byType(AboutPage), findsOneWidget);
           expect(find.byKey(const Key('settingsRow_about')), findsNothing);
         });
 
-        testWidgets('routes_last_row_takes_a_real_tap_$where', (tester) async {
+        testWidgets('routes_last_row_opens_after_a_scrolled_menu_$where', (
+          tester,
+        ) async {
           for (var i = 0; i < 12; i++) {
             api.routes['r$i'] = RouteDto(
               id: 'r$i',
@@ -839,11 +877,24 @@ void main() {
             );
           }
           await pump(tester, size: size, ui: ui, linux: linux);
+          // The menu is scrolled when Routes opens; the page starts clean.
           await openFromMenu(tester, const Key('menuPlace_routes'));
-          await reachable(tester, const Key('routeRow_r11'));
-          await tester.tap(find.byKey(const Key('routeRow_r11')));
+          final back = find.byKey(const Key('backButton'));
+          expect(back.hitTestable(), findsOneWidget);
+          expect(
+            find.byKey(const Key('newRouteButton')).hitTestable(),
+            findsOneWidget,
+          );
+          final last = find.byKey(const Key('routeRow_r11'));
+          await dragTo(tester, last);
+          clearOfFooter(tester, last);
+          await tester.tap(last);
           await settleSome(tester);
-          expect(tester.takeException(), isNull);
+          expect(
+            find.descendant(of: last, matching: find.byIcon(Icons.expand_less)),
+            findsOneWidget,
+            reason: 'the route opened',
+          );
         });
       }
     }

@@ -1538,9 +1538,20 @@ void main() {
             );
             await drop(tester);
             expect(find.byKey(const Key('anchorError')), findsOneWidget);
+            // A fix redraws the chart: still no armed circle, no preview.
+            api.emitFix(fixAt(15, 73.8));
+            await tester.pump(const Duration(milliseconds: 100));
             expect(find.byKey(const Key('anchorCircle')), findsNothing);
             expect(preview, findsNothing);
             expect(api.arms, isEmpty);
+            if (size == wide) {
+              // Moving the slider again brings the preview back.
+              await slide(tester, 90);
+              await tester.pump();
+              expect(preview, findsOneWidget);
+              expect(radiusOf(tester), closeTo(90, 3));
+              expect(api.arms, isEmpty);
+            }
             await tester.tap(find.byKey(const Key('backButton')));
             await tester.pumpAndSettle();
             expect(preview, findsNothing, reason: 'nothing left behind');
@@ -1574,14 +1585,14 @@ void main() {
       tester.view.physicalSize = wide;
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
-      // Either gone, or it follows the reopened sheet's slider: never stale.
-      if (preview.evaluate().isNotEmpty) {
-        await reveal(tester, const Key('radiusSlider'));
-        final slider = tester.widget<Slider>(
-          find.byKey(const Key('radiusSlider')),
-        );
-        expect(radiusOf(tester), closeTo(slider.value, 3));
-      }
+      // The reopened sheet starts at 40 m again; the preview follows it.
+      await reveal(tester, const Key('radiusSlider'));
+      expect(
+        tester.widget<Slider>(find.byKey(const Key('radiusSlider'))).value,
+        40,
+      );
+      expect(preview, findsOneWidget);
+      expect(radiusOf(tester), closeTo(40, 1.5));
       // And it is gone for good once the sheet is.
       await tester.tap(find.byKey(const Key('backButton')));
       await tester.pumpAndSettle();
