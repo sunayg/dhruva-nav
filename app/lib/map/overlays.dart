@@ -513,6 +513,41 @@ List<Widget> anchorLayers(
   ];
 }
 
+/// A dashed circle of [radiusM] metres around [boat]: the anchor radius
+/// being chosen. Display only; the theme's accent (red at night).
+Widget anchorPreviewLayer(BuildContext context, LatLng boat, double radiusM) {
+  const steps = 72;
+  const earthM = 3440.065 * 1852; // design: Earth radius 3440.065 nm
+  final lat = boat.latitudeInRad;
+  final lon = boat.longitudeInRad;
+  final d = radiusM / earthM;
+  final points = <LatLng>[];
+  for (var i = 0; i <= steps; i++) {
+    final b = 2 * math.pi * i / steps;
+    final lat2 = math.asin(
+      math.sin(lat) * math.cos(d) + math.cos(lat) * math.sin(d) * math.cos(b),
+    );
+    final lon2 =
+        lon +
+        math.atan2(
+          math.sin(b) * math.sin(d) * math.cos(lat),
+          math.cos(d) - math.sin(lat) * math.sin(lat2),
+        );
+    points.add(LatLng(lat2 * 180 / math.pi, lon2 * 180 / math.pi));
+  }
+  return PolylineLayer(
+    key: const Key('anchorPreview'),
+    polylines: [
+      Polyline(
+        points: points,
+        strokeWidth: 3,
+        color: Theme.of(context).colorScheme.primary,
+        pattern: StrokePattern.dashed(segments: const [12, 8]),
+      ),
+    ],
+  );
+}
+
 /// The MOB marks, each with a ring, and a line from the boat to the target.
 /// Both come from the engine's MOB state, so the line and the numbers never
 /// mix a device fix with a simulator fix. A pending mark has no position and

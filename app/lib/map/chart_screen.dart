@@ -204,6 +204,10 @@ class _ChartScreenState extends State<ChartScreen> {
   bool _bandsFailed = false;
 
   PositionFixDto? _fix;
+
+  /// The radius being set on the anchor sheet (metres), drawn around the
+  /// boat. Display only.
+  final _anchorPreview = ValueNotifier<double?>(null);
   FollowStatusDto? _follow;
 
   /// The variation at the boat and the course as a magnetic bearing, from
@@ -861,6 +865,7 @@ class _ChartScreenState extends State<ChartScreen> {
     _activeNote.dispose();
     _cameraNote.dispose();
     _ownSidebarFolded.dispose();
+    _anchorPreview.dispose();
     _edit?.dispose();
     if (widget.mapController == null) _map.dispose();
     super.dispose();
@@ -1856,6 +1861,9 @@ class _ChartScreenState extends State<ChartScreen> {
           api: widget.api,
           watch: widget.watch,
           limitation: alarmLimitation,
+          onPreviewRadius: (r) {
+            if (mounted) _anchorPreview.value = r;
+          },
         ),
       ),
     );
@@ -2202,6 +2210,20 @@ class _ChartScreenState extends State<ChartScreen> {
                                   cfg,
                                   alarm: widget.watch.state.isAlarm,
                                 ),
+                              ValueListenableBuilder<double?>(
+                                valueListenable: _anchorPreview,
+                                builder: (context, radius, _) {
+                                  final fix = _fix;
+                                  if (radius == null || fix == null) {
+                                    return const SizedBox.shrink();
+                                  }
+                                  return anchorPreviewLayer(
+                                    context,
+                                    toLatLng(fix.pos),
+                                    radius,
+                                  );
+                                },
+                              ),
                               if (_edit != null)
                                 ListenableBuilder(
                                   listenable: _edit!,

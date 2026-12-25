@@ -9,11 +9,15 @@ import 'package:dhruva/anchor/anchor_watch.dart'
     show alarmReason, notOnThisDeviceText, serviceStartTimeoutText;
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
+import 'package:dhruva/settings/ui_prefs.dart' show UiSize;
 import 'package:dhruva/widgets/simulator_banner.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge.dart'
     show PanicException;
+import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'fakes/fake_alarm.dart';
@@ -1374,6 +1378,234 @@ void main() {
       await tester.pumpAndSettle();
       expect(service.running, isTrue);
       expect(find.textContaining(serviceStartTimeoutText), findsNothing);
+    });
+  });
+
+  // Part 3 (#116), task 3.5: the radius shows on the chart while it is set.
+  group('radius preview', () {
+    final preview = find.byKey(const Key('anchorPreview'));
+    const wide = Size(1280, 800);
+    const narrow = Size(700, 900);
+
+    Future<void> pumpAt(
+      WidgetTester tester, {
+      required Size size,
+      required UiSize ui,
+      required bool linux,
+      ColourModeDto mode = ColourModeDto.day,
+    }) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = size;
+      addTearDown(tester.view.reset);
+      if (linux) {
+        debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      }
+      await tester.pumpWidget(
+        DhruvaApp(
+          api: api,
+          alarmService: service,
+          alarmPlayer: player,
+          initialSize: ui,
+          initialMode: mode,
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+
+    Future<void> open(WidgetTester tester) async {
+      final row = find.byKey(const Key('menuAnchor'));
+      if (tester.any(row)) {
+        // A short menu scrolls.
+        final pos = Scrollable.of(tester.element(row)).position;
+        pos.jumpTo(pos.maxScrollExtent);
+      } else {
+        await tester.tap(find.byKey(const Key('menuButton')));
+      }
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('menuAnchor')));
+      await tester.pumpAndSettle();
+    }
+
+    /// The preview's radius in metres, from its first point to the boat.
+    double radiusOf(WidgetTester tester) {
+      final layer = tester.widget<PolylineLayer>(preview);
+      final pts = layer.polylines.single.points;
+      final boat = LatLng(api.fix!.pos.lat, api.fix!.pos.lon);
+      return const Distance().as(LengthUnit.Meter, boat, pts.first);
+    }
+
+    /// The sheet's list may be taller than the sidebar: scroll to [key].
+    Future<void> reveal(WidgetTester tester, Key key) async {
+      await tester.scrollUntilVisible(
+        find.byKey(key),
+        100,
+        scrollable: find
+            .ancestor(
+              of: find.byKey(const Key('anchorStatus')),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+    }
+
+    Future<void> slide(WidgetTester tester, double v) async {
+      await reveal(tester, const Key('radiusSlider'));
+      tester.widget<Slider>(find.byKey(const Key('radiusSlider'))).onChanged!(
+        v,
+      );
+    }
+
+    Future<void> drop(WidgetTester tester) async {
+      // The sidebar's own footer can sit over the button's edge: press it
+      // by its handler.
+      await reveal(tester, const Key('dropAnchorButton'));
+      final button = tester.widget<FilledButton>(
+        find.byKey(const Key('dropAnchorButton')),
+      );
+      button.onPressed!();
+      await tester.pumpAndSettle();
+    }
+
+    for (final ui in UiSize.values.where((u) => u != UiSize.auto)) {
+      for (final linux in [false, true]) {
+        final where = '${ui.name}${linux ? '_linux' : ''}';
+        for (final size in [wide, narrow]) {
+          final at = '${size == wide ? 'wide' : 'narrow'}_$where';
+
+          testWidgets('preview_follows_slider_$at', (tester) async {
+            api.boat = true;
+            api.fix = fixAt(15, 73.8);
+            await pumpAt(tester, size: size, ui: ui, linux: linux);
+            await open(tester);
+            if (size == narrow) {
+              // A full page covers the chart: nothing to draw.
+              expect(preview, findsNothing);
+              return;
+            }
+            expect(preview, findsOneWidget);
+            expect(radiusOf(tester), closeTo(40, 1.5));
+            await slide(tester, 120);
+            await tester.pump();
+            expect(radiusOf(tester), closeTo(120, 3));
+            expect(api.arms, isEmpty, reason: 'display only');
+            expect(api.config, isNull);
+          });
+
+          testWidgets('preview_gone_after_arming_$at', (tester) async {
+            api.boat = true;
+            api.fix = fixAt(15, 73.8);
+            await pumpAt(tester, size: size, ui: ui, linux: linux);
+            await open(tester);
+            await drop(tester);
+            expect(preview, findsNothing);
+            if (size == wide) {
+              // The next fix redraws the chart with the armed circle.
+              api.emitFix(fixAt(15, 73.8));
+              await tester.pump(const Duration(milliseconds: 100));
+              expect(find.byKey(const Key('anchorCircle')), findsOneWidget);
+              expect(preview, findsNothing);
+            }
+          });
+
+          testWidgets('preview_gone_after_closing_$at', (tester) async {
+            api.boat = true;
+            api.fix = fixAt(15, 73.8);
+            await pumpAt(tester, size: size, ui: ui, linux: linux);
+            await open(tester);
+            await tester.tap(find.byKey(const Key('backButton')));
+            await tester.pumpAndSettle();
+            expect(preview, findsNothing);
+            expect(api.arms, isEmpty);
+            if (size == wide) {
+              await open(tester);
+              expect(preview, findsOneWidget);
+              await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+              await tester.pumpAndSettle();
+              expect(preview, findsNothing, reason: 'Esc closes it too');
+            }
+          });
+
+          testWidgets('arming_refused_shows_error_and_keeps_preview_off_$at', (
+            tester,
+          ) async {
+            api.boat = true;
+            api.fix = fixAt(15, 73.8);
+            await pumpAt(tester, size: size, ui: ui, linux: linux);
+            await open(tester);
+            api.failArm = const BridgeError(
+              kind: BridgeErrorKind.notBoatGps,
+              message: '',
+            );
+            await drop(tester);
+            expect(find.byKey(const Key('anchorError')), findsOneWidget);
+            expect(find.byKey(const Key('anchorCircle')), findsNothing);
+            expect(preview, findsNothing);
+            expect(api.arms, isEmpty);
+            await tester.tap(find.byKey(const Key('backButton')));
+            await tester.pumpAndSettle();
+            expect(preview, findsNothing, reason: 'nothing left behind');
+            expect(find.byKey(const Key('anchorCircle')), findsNothing);
+          });
+        }
+      }
+    }
+
+    testWidgets('no_fix_no_preview', (tester) async {
+      api.boat = true;
+      await pumpAt(tester, size: wide, ui: UiSize.comfortable, linux: false);
+      await open(tester);
+      await reveal(tester, const Key('radiusSlider'));
+      expect(find.byKey(const Key('radiusSlider')), findsOneWidget);
+      expect(preview, findsNothing);
+    });
+
+    testWidgets('preview_cleared_when_window_crosses_cut_off', (tester) async {
+      api.boat = true;
+      api.fix = fixAt(15, 73.8);
+      await pumpAt(tester, size: wide, ui: UiSize.comfortable, linux: false);
+      await open(tester);
+      await slide(tester, 150);
+      await tester.pump();
+      expect(radiusOf(tester), closeTo(150, 3));
+      tester.view.physicalSize = narrow;
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(preview, findsNothing, reason: 'full page: no chart showing');
+      tester.view.physicalSize = wide;
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      // Either gone, or it follows the reopened sheet's slider: never stale.
+      if (preview.evaluate().isNotEmpty) {
+        await reveal(tester, const Key('radiusSlider'));
+        final slider = tester.widget<Slider>(
+          find.byKey(const Key('radiusSlider')),
+        );
+        expect(radiusOf(tester), closeTo(slider.value, 3));
+      }
+      // And it is gone for good once the sheet is.
+      await tester.tap(find.byKey(const Key('backButton')));
+      await tester.pumpAndSettle();
+      expect(preview, findsNothing);
+    });
+
+    testWidgets('night_preview_has_no_white', (tester) async {
+      api.boat = true;
+      api.fix = fixAt(15, 73.8);
+      await pumpAt(
+        tester,
+        size: wide,
+        ui: UiSize.comfortable,
+        linux: false,
+        mode: ColourModeDto.night,
+      );
+      await open(tester);
+      final line = tester.widget<PolylineLayer>(preview).polylines.single;
+      final c = line.color;
+      expect(c, isNot(const Color(0xFFFFFFFF)));
+      expect(c.r, greaterThan(c.g));
+      expect(c.r, greaterThan(c.b));
+      expect(line.pattern.segments, isNotNull, reason: 'dashed');
     });
   });
 }
