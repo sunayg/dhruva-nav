@@ -297,6 +297,10 @@ class _ChartScreenState extends State<ChartScreen> {
   /// The credit line for the charts in view; null when none needs one.
   final ValueNotifier<String?> _credit = ValueNotifier(null);
 
+  /// A pan or zoom by the user (not the follow-the-boat move: that has no
+  /// gesture), for the fading credit.
+  final StreamController<void> _userMoved = StreamController<void>.broadcast();
+
   /// Some charts are switched off for this session (the group button's
   /// mark). Read at start and on each chartsChanged.
   bool _chartsSwitched = false;
@@ -873,6 +877,7 @@ class _ChartScreenState extends State<ChartScreen> {
     _hover.dispose();
     _ownBearings.dispose();
     _credit.dispose();
+    unawaited(_userMoved.close());
     _menuTick.dispose();
     _activeNote.dispose();
     _cameraNote.dispose();
@@ -1187,6 +1192,7 @@ class _ChartScreenState extends State<ChartScreen> {
   void _onMapMoved(MapCamera camera, bool hasGesture) {
     _cameraNote.value = camera;
     _updateCredit(camera);
+    if (hasGesture) _userMoved.add(null);
     if (hasGesture && _following) setState(() => _following = false);
     _tides.viewChanged(TideView.fromCamera(camera));
     _saveViewSoon(camera);
@@ -2290,53 +2296,71 @@ class _ChartScreenState extends State<ChartScreen> {
                             ],
                           ),
                         ),
-                        // The credit line, bottom-left. Licences (CC BY-SA,
+                        // The credit, bottom-left. Licences (CC BY-SA,
                         // ODbL) need it seen: it ends short of the map
-                        // buttons' real width, every column included.
-                        if (!wide)
-                          Positioned.fill(
-                            child: LayoutBuilder(
-                              builder: (context, box) {
-                                // The map buttons' box: the chart less their
-                                // inset and the safe area (as laid out below).
-                                final sizes = DhruvaSizes.of(context);
-                                final inset = MapButtons.inset(context);
-                                final pad = MediaQuery.paddingOf(context);
-                                final buttons = _edit != null
-                                    ? sizes.mobButton
-                                    : MapButtons.widthFor(
-                                        sizes,
-                                        box.maxHeight - inset - pad.vertical,
-                                        box.maxWidth - inset - pad.horizontal,
-                                      );
-                                return Padding(
-                                  padding: EdgeInsets.only(
-                                    left: sizes.gapSmall,
-                                    bottom: sizes.gapSmall,
-                                    right:
-                                        inset +
-                                        pad.right +
-                                        buttons +
-                                        sizes.gapSmall,
-                                  ),
-                                  child: SafeArea(
-                                    top: false,
-                                    right: false,
-                                    child: Align(
-                                      alignment: Alignment.bottomLeft,
-                                      child: ValueListenableBuilder<String?>(
-                                        valueListenable: _credit,
-                                        builder: (context, text, _) =>
-                                            text == null
-                                            ? const SizedBox.shrink()
-                                            : CreditLine(text: text),
+                        // buttons' real width, every column included. On
+                        // wide it sits in the sidebar, and over the chart
+                        // only while the sidebar is folded.
+                        ValueListenableBuilder<bool>(
+                          valueListenable:
+                              widget.sidebarFoldedListenable ??
+                              _ownSidebarFolded,
+                          builder: (context, folded, _) {
+                            if (wide &&
+                                !((folded && _edit == null) ||
+                                    _sidebarTooNarrow)) {
+                              return const SizedBox.shrink();
+                            }
+                            return Positioned.fill(
+                              child: LayoutBuilder(
+                                builder: (context, box) {
+                                  // The map buttons' box: the chart less
+                                  // their inset and the safe area (as laid
+                                  // out below). None on wide.
+                                  final sizes = DhruvaSizes.of(context);
+                                  final inset = MapButtons.inset(context);
+                                  final pad = MediaQuery.paddingOf(context);
+                                  final buttons = wide
+                                      ? 0.0
+                                      : _edit != null
+                                      ? sizes.mobButton
+                                      : MapButtons.widthFor(
+                                          sizes,
+                                          box.maxHeight - inset - pad.vertical,
+                                          box.maxWidth - inset - pad.horizontal,
+                                        );
+                                  return Padding(
+                                    padding: EdgeInsets.only(
+                                      left: sizes.gapSmall,
+                                      bottom: sizes.gapSmall,
+                                      right: wide
+                                          ? sizes.gapSmall
+                                          : inset +
+                                                pad.right +
+                                                buttons +
+                                                sizes.gapSmall,
+                                    ),
+                                    child: SafeArea(
+                                      top: false,
+                                      right: false,
+                                      child: Align(
+                                        alignment: Alignment.bottomLeft,
+                                        child: ValueListenableBuilder<String?>(
+                                          valueListenable: _credit,
+                                          builder: (context, text, _) =>
+                                              FadingCredit(
+                                                text: text,
+                                                mapMoved: _userMoved.stream,
+                                              ),
+                                        ),
                                       ),
                                     ),
-                                  ),
-                                );
-                              },
-                            ),
-                          ),
+                                  );
+                                },
+                              ),
+                            );
+                          },
+                        ),
                         if (_fix != null)
                           Positioned(
                             left: DhruvaSizes.of(context).gap,
