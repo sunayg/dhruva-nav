@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../theme.dart';
 import '../widgets/dhruva_page.dart';
+import '../widgets/segments.dart';
 import 'magnetic_section.dart';
 import 'settings_deps.dart';
 import 'ui_prefs.dart';
@@ -30,7 +31,7 @@ class DisplaySettingsPage extends StatelessWidget {
         children: [
           Text('Size', style: heading),
           const SizedBox(height: 8),
-          _sizes(),
+          _sizes(context),
           const SizedBox(height: 32),
           MagneticSection(
             api: deps.api,
@@ -43,62 +44,30 @@ class DisplaySettingsPage extends StatelessWidget {
     );
   }
 
-  Widget _sizes() => _choice(
-    listenable: deps.size,
-    values: UiSize.values,
-    keyPrefix: 'size',
-    name: _sizeName,
-    onChanged: deps.onSizeChanged,
-  );
-
-  /// One button per value; the current one filled.
-  Widget _choice<T extends Enum>({
-    required ValueListenable<T> listenable,
-    required List<T> values,
-    required String keyPrefix,
-    required String Function(T) name,
-    required ValueChanged<T> onChanged,
-  }) => ValueListenableBuilder<T>(
-    valueListenable: listenable,
-    builder: (context, current, _) => Row(
-      children: [
-        for (final v in values) ...[
-          if (v != values.first) const SizedBox(width: 12),
-          Expanded(
-            child: SizedBox(
-              height: DhruvaSizes.of(context).button,
-              child: v == current
-                  ? FilledButton(
-                      key: Key('${keyPrefix}_${v.name}'),
-                      onPressed: () => onChanged(v),
-                      // Shrinks to fit a narrow phone, never wraps or clips.
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Text(name(v), maxLines: 1),
-                      ),
-                    )
-                  : OutlinedButton(
-                      key: Key('${keyPrefix}_${v.name}'),
-                      onPressed: () => onChanged(v),
-                      // Shrinks to fit a narrow phone, never wraps or clips.
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Text(name(v), maxLines: 1),
-                      ),
-                    ),
-            ),
+  Widget _sizes(BuildContext context) => ValueListenableBuilder<UiSize>(
+    valueListenable: deps.size,
+    builder: (context, current, _) {
+      final theme = Theme.of(context);
+      final here = switch (resolveUiSize(UiSize.auto, defaultTargetPlatform)) {
+        UiDensity.comfortable => 'Comfortable',
+        UiDensity.compact => 'Compact',
+      };
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Segments<UiSize>(
+            value: current,
+            onChanged: deps.onSizeChanged,
+            choices: const [
+              (UiSize.auto, 'size_auto', 'Auto'),
+              (UiSize.comfortable, 'size_comfortable', 'Comfortable'),
+              (UiSize.compact, 'size_compact', 'Compact'),
+            ],
           ),
+          SizedBox(height: DhruvaSizes.of(context).gapSmall),
+          Text('Auto picks $here here.', style: theme.textTheme.bodyLarge),
         ],
-      ],
-    ),
-  );
-
-  String _sizeName(UiSize s) => switch (s) {
-    UiSize.auto => switch (resolveUiSize(s, defaultTargetPlatform)) {
-      UiDensity.comfortable => 'Auto (Comfortable)',
-      UiDensity.compact => 'Auto (Compact)',
+      );
     },
-    UiSize.comfortable => 'Comfortable',
-    UiSize.compact => 'Compact',
-  };
+  );
 }

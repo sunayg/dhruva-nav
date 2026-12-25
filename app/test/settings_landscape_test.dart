@@ -138,6 +138,62 @@ void main() {
         await check(tester, view, 'vector charts');
       });
 
+      testWidgets('settings_gps_page_with_simulator_reaches_its_end_$at', (
+        tester,
+      ) async {
+        await up(tester, view, linux: linux);
+        await openSettingsRow(tester, 'gps');
+        final sw = find.byKey(const Key('simulatorSwitch'));
+        await tester.scrollUntilVisible(
+          sw,
+          100,
+          scrollable: find
+              .descendant(
+                of: find.byType(Scaffold).last,
+                matching: find.byType(Scrollable),
+              )
+              .first,
+        );
+        if (!tester.widget<Switch>(sw).value) {
+          await tester.tap(sw);
+          await tester.pumpAndSettle();
+        }
+        expect(find.byKey(const Key('simSpeedField')), findsOneWidget);
+        await check(tester, view, 'gps with simulator');
+      });
+
+      testWidgets('settings_display_page_with_variation_reaches_its_end_$at', (
+        tester,
+      ) async {
+        await up(tester, view, linux: linux);
+        await openSettingsRow(tester, 'display');
+        final page = find
+            .descendant(
+              of: find.byType(Scaffold).last,
+              matching: find.byType(Scrollable),
+            )
+            .first;
+        final magnetic = find.byKey(const Key('bearings_magnetic'));
+        await tester.scrollUntilVisible(magnetic, 100, scrollable: page);
+        await tester.ensureVisible(magnetic);
+        await tester.pumpAndSettle();
+        await tester.tap(magnetic);
+        await tester.pumpAndSettle();
+        final manual = find.byKey(const Key('variation_manual'));
+        // The list learns its length as it builds: jump until it stops.
+        final pos = tester.state<ScrollableState>(page).position;
+        for (var i = 0; i < 6; i++) {
+          pos.jumpTo(pos.maxScrollExtent);
+          await tester.pump();
+        }
+        await tester.ensureVisible(manual);
+        await tester.pumpAndSettle();
+        await tester.tap(manual);
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('manualVarField')), findsOneWidget);
+        await check(tester, view, 'display with variation');
+      });
+
       for (final row in settingsPageKeys.keys) {
         testWidgets('settings_${row}_page_reaches_its_end_$at', (tester) async {
           await up(tester, view, linux: linux);

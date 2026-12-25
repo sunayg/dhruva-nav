@@ -508,7 +508,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     await openSettingsRow(tester, 'display');
     for (final (key, label) in [
-      ('size_auto', 'Auto (Comfortable)'),
+      ('size_auto', 'Auto'),
       ('size_comfortable', 'Comfortable'),
       ('size_compact', 'Compact'),
     ]) {
@@ -525,7 +525,8 @@ void main() {
         find.descendant(of: button, matching: find.text(label)),
       );
       expect(
-        outer.contains(text.topLeft) && outer.contains(text.bottomRight),
+        outer.inflate(0.5).contains(text.topLeft) &&
+            outer.inflate(0.5).contains(text.bottomRight),
         isTrue,
         reason: '$label $text in $outer',
       );

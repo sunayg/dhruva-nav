@@ -10,6 +10,7 @@ import 'package:dhruva/settings/settings_screen.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
 import 'package:dhruva/widgets/simulator_banner.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
@@ -109,18 +110,25 @@ void main() {
     await tester.tap(compact);
     await tester.pump();
     expect(sizesSet, [UiSize.compact]);
-    expect(tester.widget(compact), isA<FilledButton>());
+    expect(
+      tester.widget<Material>(find.byKey(const Key('size_compact'))).color,
+      Theme.of(tester.element(compact)).colorScheme.primary,
+    );
   });
 
   testWidgets('auto_label_shows_resolution', (tester) async {
     await pumpSettings(tester, page: 'display');
-    expect(
-      find.descendant(
-        of: find.byKey(const Key('size_auto')),
-        matching: find.text('Auto (Comfortable)'),
-      ),
-      findsOneWidget,
-    );
+    expect(find.text('Auto picks Comfortable here.'), findsOneWidget);
+    expect(find.text('Auto'), findsOneWidget);
+    expect(find.text('Comfortable'), findsOneWidget);
+    expect(find.text('Compact'), findsOneWidget);
+  });
+
+  testWidgets('auto_label_on_linux_says_compact', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    await pumpSettings(tester, page: 'display');
+    expect(find.text('Auto picks Compact here.'), findsOneWidget);
   });
 
   testWidgets('adding_folder_calls_set_chart_dirs', (tester) async {
@@ -339,7 +347,7 @@ void main() {
   });
 
   // #86: a phone or tablet can't be the Boat GPS; one line says why.
-  testWidgets('phone_or_tablet_has_no_boat_gps_switch', (tester) async {
+  testWidgets('gps_page_hides_boat_gps_on_android', (tester) async {
     api.anchorAllowedHere = false;
     await pumpSettings(tester, page: 'gps');
     expect(find.byKey(const Key('boatGpsSwitch')), findsNothing);
@@ -357,38 +365,119 @@ void main() {
     expect(find.byType(AlertDialog), findsNothing);
   });
 
-  testWidgets('simulator_switch_starts_simulator_at_map_centre', (
-    tester,
-  ) async {
+  testWidgets('simulator_fields_only_when_on', (tester) async {
     await pumpSettings(tester, page: 'gps');
-    await tester.enterText(find.byKey(const Key('simSpeedField')), '7.5');
-    await tester.enterText(find.byKey(const Key('simCourseField')), '90');
+    expect(
+      find.text(
+        "A pretend boat at the chart's centre. Off again after a restart.",
+      ),
+      findsOneWidget,
+    );
+    expect(find.byKey(const Key('simSpeedField')), findsNothing);
+    expect(find.byKey(const Key('simCourseField')), findsNothing);
+    expect(find.byKey(const Key('simulatorSet')), findsNothing);
+
     await tester.tap(find.byKey(const Key('simulatorSwitch')));
     await tester.pump(const Duration(milliseconds: 100));
-
     expect(
       api.sim,
       const SimConfigDto(
         start: LatLonDto(lat: 10.5, lon: 70.25),
-        sogKn: 7.5,
-        cogDeg: 90,
+        sogKn: 5,
+        cogDeg: 0,
       ),
     );
     expect(find.text(SimulatorBanner.text), findsOneWidget);
+    expect(find.byKey(const Key('simSpeedField')), findsOneWidget);
+    expect(find.byKey(const Key('simCourseField')), findsOneWidget);
+    expect(find.text('Speed (kn)'), findsOneWidget);
+    expect(find.text('Course (°T)'), findsOneWidget);
 
     await tester.tap(find.byKey(const Key('simulatorSwitch')));
     await tester.pump(const Duration(milliseconds: 100));
     expect(api.sim, isNull);
     expect(find.text(SimulatorBanner.text), findsNothing);
+    expect(find.byKey(const Key('simSpeedField')), findsNothing);
   });
 
-  testWidgets('simulator_rejects_bad_numbers', (tester) async {
+  testWidgets('simulator_speed_saves_on_leave', (tester) async {
     await pumpSettings(tester, page: 'gps');
-    await tester.enterText(find.byKey(const Key('simCourseField')), '400');
     await tester.tap(find.byKey(const Key('simulatorSwitch')));
     await tester.pump(const Duration(milliseconds: 100));
-    expect(api.sim, isNull);
-    expect(find.byKey(const Key('simError')), findsOneWidget);
+    await tester.enterText(find.byKey(const Key('simSpeedField')), '7.5');
+    // Leave the box: tap the course box.
+    await tester.tap(find.byKey(const Key('simCourseField')));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(api.sim!.sogKn, 7.5);
+    expect(api.sim!.cogDeg, 0);
+    expect(api.sim!.start, const LatLonDto(lat: 10.5, lon: 70.25));
+    expect(find.text('Saved'), findsOneWidget);
+
+    await tester.enterText(find.byKey(const Key('simCourseField')), '90');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(api.sim!.sogKn, 7.5);
+    expect(api.sim!.cogDeg, 90);
+  });
+
+  testWidgets('simulator_bad_number_is_not_saved', (tester) async {
+    await pumpSettings(tester, page: 'gps');
+    await tester.tap(find.byKey(const Key('simulatorSwitch')));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.enterText(find.byKey(const Key('simCourseField')), '400');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(api.sim!.cogDeg, 0);
+    expect(find.text('Course must be 0 to 360 degrees.'), findsOneWidget);
+    await tester.enterText(find.byKey(const Key('simSpeedField')), '120');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(api.sim!.sogKn, 5);
+    expect(find.text('Speed must be 0 to 99 knots.'), findsOneWidget);
+  });
+
+  for (final density in UiDensity.values) {
+    for (final linux in [false, true]) {
+      testWidgets(
+        'simulator_boxes_fit_${density.name}${linux ? '_linux' : ''}',
+        (tester) async {
+          if (linux) debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+          addTearDown(() => debugDefaultTargetPlatformOverride = null);
+          api.setSimulator(
+            const SimConfigDto(
+              start: LatLonDto(lat: 1, lon: 2),
+              sogKn: 7.5,
+              cogDeg: 250,
+            ),
+          );
+          await pumpSettings(tester, page: 'gps', density: density);
+          final min = density == UiDensity.comfortable ? 48.0 : 40.0;
+          for (final k in ['simSpeedField', 'simCourseField']) {
+            final r = tester.getRect(find.byKey(Key(k)));
+            expect(r.height, greaterThanOrEqualTo(min), reason: k);
+          }
+          expect(tester.takeException(), isNull);
+        },
+      );
+    }
+  }
+
+  testWidgets('gps_page_night_has_no_white', (tester) async {
+    api.setSimulator(
+      const SimConfigDto(
+        start: LatLonDto(lat: 1, lon: 2),
+        sogKn: 7.5,
+        cogDeg: 250,
+      ),
+    );
+    await pumpSettings(tester, page: 'gps', theme: ColourModeDto.night);
+    const white = Color(0xFFFFFFFF);
+    final page = find.byKey(const Key('gpsSettingsPage'));
+    for (final t in tester.widgetList<RichText>(
+      find.descendant(of: page, matching: find.byType(RichText)),
+    )) {
+      expect(t.text.style?.color, isNot(white), reason: '${t.text}');
+    }
   });
 
   testWidgets('simulator_while_armed_confirms_first', (tester) async {

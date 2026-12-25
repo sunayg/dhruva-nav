@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../anchor/anchor_sheet.dart' show anchorNotHereText, boatGpsQuestion;
 import '../engine/engine_api.dart';
+import '../widgets/auto_save_field.dart';
 import '../widgets/dhruva_page.dart';
 import 'settings_deps.dart';
 import 'settings_widgets.dart';
@@ -33,17 +34,21 @@ class _GpsSettingsPageState extends State<GpsSettingsPage> {
   bool _boat = false;
   String? _boatError;
 
-  final _speed = TextEditingController(text: '5');
-  final _course = TextEditingController(text: '0');
+  /// The speed and course the simulator starts with (the last ones used).
+  double _speedKn = 5;
+  double _courseDeg = 0;
   String? _simError;
+
+  /// Shows "Not saved: …" after the page is gone.
+  ScaffoldMessengerState? _messenger;
 
   @override
   void initState() {
     super.initState();
     final running = _api.simConfig;
     if (running != null) {
-      _speed.text = _fmt(running.sogKn);
-      _course.text = _fmt(running.cogDeg);
+      _speedKn = running.sogKn;
+      _courseDeg = running.cogDeg;
     }
     try {
       _boat = _api.boatGps() ?? false;
@@ -53,10 +58,20 @@ class _GpsSettingsPageState extends State<GpsSettingsPage> {
   }
 
   @override
-  void dispose() {
-    _speed.dispose();
-    _course.dispose();
-    super.dispose();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _messenger = ScaffoldMessenger.maybeOf(context);
+  }
+
+  void _leftInvalid(String message) {
+    final messenger = _messenger;
+    if (messenger == null) return;
+    // This runs while the page is being taken down: show it once the frame
+    // is done.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!messenger.mounted) return;
+      messenger.showSnackBar(SnackBar(content: Text('Not saved: $message')));
+    });
   }
 
   String _fmt(double v) => v == v.roundToDouble() ? '${v.round()}' : '$v';
@@ -95,16 +110,6 @@ class _GpsSettingsPageState extends State<GpsSettingsPage> {
       _try(() => _api.setSimulator(null));
       return;
     }
-    final speed = _number(_speed.text);
-    final course = _number(_course.text);
-    if (speed == null || speed < 0 || speed > 99) {
-      setState(() => _simError = 'Speed must be 0 to 99 knots.');
-      return;
-    }
-    if (course == null || course < 0 || course > 360) {
-      setState(() => _simError = 'Course must be 0 to 360 degrees.');
-      return;
-    }
     if (_deps.watch.armed) {
       final ok = await _confirm(
         title: 'Start the simulator?',
@@ -118,10 +123,34 @@ class _GpsSettingsPageState extends State<GpsSettingsPage> {
       () => _api.setSimulator(
         SimConfigDto(
           start: LatLonDto(lat: at.latitude, lon: at.longitude),
-          sogKn: speed,
-          cogDeg: course % 360,
+          sogKn: _speedKn,
+          cogDeg: _courseDeg,
         ),
       ),
+    );
+  }
+
+  String? _checkSpeed(String text) {
+    final v = _number(text);
+    return v == null || v < 0 || v > 99 ? 'Speed must be 0 to 99 knots.' : null;
+  }
+
+  String? _checkCourse(String text) {
+    final v = _number(text);
+    return v == null || v < 0 || v > 360
+        ? 'Course must be 0 to 360 degrees.'
+        : null;
+  }
+
+  /// The running simulator takes the new speed and course; it keeps its
+  /// start.
+  Future<void> _saveSim({String? speed, String? course}) async {
+    final running = _api.simConfig;
+    if (speed != null) _speedKn = _number(speed)!;
+    if (course != null) _courseDeg = _number(course)! % 360;
+    if (running == null) return;
+    _api.setSimulator(
+      SimConfigDto(start: running.start, sogKn: _speedKn, cogDeg: _courseDeg),
     );
   }
 
@@ -210,47 +239,40 @@ class _GpsSettingsPageState extends State<GpsSettingsPage> {
             switchKey: const Key('simulatorSwitch'),
             title: 'Simulator',
             subtitle:
-                'A pretend boat that starts at the centre of the chart. '
-                'It is off again after the app restarts.',
+                "A pretend boat at the chart's centre. "
+                'Off again after a restart.',
             value: on,
             onChanged: _setSimulator,
           ),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  key: const Key('simSpeedField'),
-                  controller: _speed,
-                  enabled: !on,
-                  keyboardType: const TextInputType.numberWithOptions(
-                    decimal: true,
-                  ),
-                  style: theme.textTheme.titleLarge,
-                  decoration: const InputDecoration(
-                    labelText: 'Speed (kn)',
-                    border: OutlineInputBorder(),
+          if (on) ...[
+            const SizedBox(height: 8),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: AutoSaveField(
+                    key: const Key('simSpeedField'),
+                    label: 'Speed (kn)',
+                    initial: _fmt(_speedKn),
+                    validate: _checkSpeed,
+                    save: (t) => _saveSim(speed: t),
+                    onLeftInvalid: _leftInvalid,
                   ),
                 ),
-              ),
-              const SizedBox(width: 16),
-              Expanded(
-                child: TextField(
-                  key: const Key('simCourseField'),
-                  controller: _course,
-                  enabled: !on,
-                  keyboardType: const TextInputType.numberWithOptions(
-                    decimal: true,
-                  ),
-                  style: theme.textTheme.titleLarge,
-                  decoration: const InputDecoration(
-                    labelText: 'Course (°)',
-                    border: OutlineInputBorder(),
+                const SizedBox(width: 16),
+                Expanded(
+                  child: AutoSaveField(
+                    key: const Key('simCourseField'),
+                    label: 'Course (°T)',
+                    initial: _fmt(_courseDeg),
+                    validate: _checkCourse,
+                    save: (t) => _saveSim(course: t),
+                    onLeftInvalid: _leftInvalid,
                   ),
                 ),
-              ),
-            ],
-          ),
+              ],
+            ),
+          ],
           if (_simError != null)
             _notice(theme, _simError!, key: const Key('simError')),
         ],
