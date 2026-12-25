@@ -124,11 +124,14 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// Queue a pack's download; returns the job id at once. `metered`: the
   /// user agreed to use mobile data.
   /// `replace`: the user said yes to "Replace?" (see `ReplaceNeeded`).
+  /// `wait_for_wifi`: "Wait for Wi-Fi": the job is listed paused and runs
+  /// on Resume; the network flag is not touched (#121).
   Future<String> downloadPack({
     required String sourceId,
     required String packId,
     required bool metered,
     required bool replace,
+    required bool waitForWifi,
   });
 
   /// Every job: queued, running, paused, failed and recently finished.

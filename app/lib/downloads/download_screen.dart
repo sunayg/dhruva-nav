@@ -138,18 +138,18 @@ class _DownloadScreenState extends State<DownloadScreen> {
       _error = null;
     });
     try {
-      // "Wait for Wi-Fi": queue it, and let the engine hold it until the
-      // network is not metered. It is told now, so a late first reading
-      // cannot let the job run on mobile data.
-      if (wait) await widget.controller.api.setMetered(true);
+      // "Wait for Wi-Fi": the engine lists it paused, and it runs when the
+      // user taps Resume. Only this job waits: the engine's metered flag
+      // stays the network's own, which an unknown network never sets
+      // (#121).
       final chosen = _chosen;
       Future<String> start() => _serial(
         () => widget.controller.start(
           chosen.source.id,
           chosen.pack.id,
           metered: metered,
-          service: !wait,
           replace: replace,
+          waitForWifi: wait,
         ),
       );
       String id;

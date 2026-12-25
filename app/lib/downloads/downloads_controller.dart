@@ -172,17 +172,18 @@ class DownloadsController extends ChangeNotifier {
     String sourceId,
     String packId, {
     required bool metered,
-    bool service = true,
     bool replace = false,
+    bool waitForWifi = false,
   }) {
     final f = api.downloadPack(
       sourceId,
       packId,
       metered: metered,
       replace: replace,
+      waitForWifi: waitForWifi,
     );
-    // [service] false: queued to wait for Wi-Fi; nothing runs yet.
-    if (service) onUserStart?.call(f);
+    // Held for Wi-Fi: nothing runs yet, so no service.
+    if (!waitForWifi) onUserStart?.call(f);
     return f;
   }
 

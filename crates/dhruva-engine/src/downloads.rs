@@ -294,6 +294,15 @@ impl JobFile {
     }
 }
 
+/// A new job's phase: queued, or held for Wi-Fi until Resume.
+fn held_or_queued(hold: bool) -> JobPhase {
+    if hold {
+        JobPhase::Paused(PauseWhy::Metered)
+    } else {
+        JobPhase::Queued
+    }
+}
+
 /// Why the running job was asked to stop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StopFor {
@@ -1298,7 +1307,7 @@ impl Engine {
     /// said yes to "Replace?": then use [`Engine::download_pack_replacing`].
     /// A new edition of the same pack needs no such yes.
     pub fn download_pack(&self, source_id: &str, pack_id: &str, metered: bool) -> Result<String> {
-        self.download_pack_with(source_id, pack_id, metered, false)
+        self.download_pack_with(source_id, pack_id, metered, false, false)
     }
 
     /// [`Engine::download_pack`] after the user said yes to "Replace?".
@@ -1308,7 +1317,22 @@ impl Engine {
         pack_id: &str,
         metered: bool,
     ) -> Result<String> {
-        self.download_pack_with(source_id, pack_id, metered, true)
+        self.download_pack_with(source_id, pack_id, metered, true, false)
+    }
+
+    /// "Wait for Wi-Fi": as [`Engine::download_pack`] with no mobile data
+    /// agreed, but the job is listed paused (`Paused(Metered)`) and runs
+    /// only when the user taps Resume. Only this job waits: the engine's
+    /// metered flag still comes from the network alone, so a network of
+    /// unknown type does not hold other jobs or updates (#121).
+    /// `replace`: the user said yes to "Replace?".
+    pub fn download_pack_on_wifi(
+        &self,
+        source_id: &str,
+        pack_id: &str,
+        replace: bool,
+    ) -> Result<String> {
+        self.download_pack_with(source_id, pack_id, false, replace, true)
     }
 
     fn download_pack_with(
@@ -1317,6 +1341,7 @@ impl Engine {
         pack_id: &str,
         metered: bool,
         replace: bool,
+        hold: bool,
     ) -> Result<String> {
         let dest_name = {
             let (src, pack) = self.find_pack(source_id, pack_id)?;
@@ -1370,7 +1395,7 @@ impl Engine {
                 unpacked_bytes: check.unpacked_bytes,
                 update_of: update.then(|| check.dest_name.clone()),
             },
-            phase: JobPhase::Queued,
+            phase: held_or_queued(hold),
             dest_name: check.dest_name,
             created_ms: import::now_ms(),
             needs_check: false,
@@ -1410,7 +1435,7 @@ impl Engine {
                 lib,
                 dir,
                 file: Some(file),
-                phase: JobPhase::Queued,
+                phase: held_or_queued(hold),
                 stop: Arc::new(AtomicBool::new(false)),
                 stop_for: None,
                 kept_after_cancel: false,
@@ -1422,10 +1447,14 @@ impl Engine {
                 unpacked: None,
                 counts: None,
             });
-            st.queue.push_back(id.clone());
+            if !hold {
+                st.queue.push_back(id.clone());
+            }
             d.emit_now(&self.inner, &mut st, &id);
         }
-        self.start_worker();
+        if !hold {
+            self.start_worker();
+        }
         Ok(id)
     }
 

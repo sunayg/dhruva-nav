@@ -1753,6 +1753,7 @@ fn wire__crate__api__DhruvaEngine_download_pack_impl(
             let api_pack_id = <String>::sse_decode(&mut deserializer);
             let api_metered = <bool>::sse_decode(&mut deserializer);
             let api_replace = <bool>::sse_decode(&mut deserializer);
+            let api_wait_for_wifi = <bool>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, crate::api::BridgeError>((move || {
@@ -1776,6 +1777,7 @@ fn wire__crate__api__DhruvaEngine_download_pack_impl(
                         api_pack_id,
                         api_metered,
                         api_replace,
+                        api_wait_for_wifi,
                     )?;
                     std::result::Result::Ok(output_ok)
                 })())

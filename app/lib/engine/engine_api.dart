@@ -74,11 +74,14 @@ abstract class EngineApi {
   /// user agreed to use mobile data. [replace]: the user said yes to
   /// "Replace?"; without it, a pack whose folder holds other downloaded
   /// charts is refused with replaceNeeded (the message is the folder).
+  /// [waitForWifi]: "Wait for Wi-Fi". The job is listed paused and runs
+  /// when the user taps Resume; only this job waits (#121).
   Future<String> downloadPack(
     String sourceId,
     String packId, {
     required bool metered,
     bool replace = false,
+    bool waitForWifi = false,
   });
   Future<void> pauseDownload(String id);
 
@@ -580,11 +583,13 @@ class BridgeEngineApi extends EngineApi {
     String packId, {
     required bool metered,
     bool replace = false,
+    bool waitForWifi = false,
   }) => _engine.downloadPack(
     sourceId: sourceId,
     packId: packId,
     metered: metered,
     replace: replace,
+    waitForWifi: waitForWifi,
   );
   @override
   Future<void> pauseDownload(String id) => _engine.pauseDownload(id: id);
