@@ -1672,7 +1672,8 @@ class _ChartScreenState extends State<ChartScreen> {
             (places.navigator?.canPop() ?? false) &&
             ModalRoute.of(context)?.isCurrent == true) {
       // A place in the sidebar: Back leaves it first.
-      places.navigator!.pop();
+      // maybePop: the page's PopScope decides, as for the ‹.
+      unawaited(places.navigator!.maybePop());
     } else if (_edit != null) {
       _cancelEdit();
     } else if (widget.watch.showAlarmScreen) {

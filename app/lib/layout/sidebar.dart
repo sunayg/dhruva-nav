@@ -5,6 +5,8 @@
 /// narrow window none of this is used.
 library;
 
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -328,7 +330,9 @@ class _SidebarState extends State<Sidebar> {
     if (ModalRoute.of(context)?.isCurrent == false) return false;
     final nav = _observer.navigator;
     if (nav != null && nav.canPop()) {
-      nav.pop();
+      // maybePop, as the ‹ does: the page's PopScope decides (a group
+      // editor saves its ticks, an import in progress stays open).
+      unawaited(nav.maybePop());
       return true;
     }
     widget.onFolded(true);
