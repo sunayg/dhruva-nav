@@ -194,6 +194,10 @@ pub struct DownloadJob {
     /// `Failed("Cancelled")`) and for every job not cancelled. Not saved:
     /// after a restart a kept job is simply failed.
     pub kept_after_cancel: bool,
+    /// Queued, and held until the first chart scan after open ends: a job
+    /// from an earlier run lets the scan finish first, as it may delete
+    /// that job's folders (#105). Never set for a job made in this run.
+    pub waiting_for_scan: bool,
 }
 
 /// How much room a job paused for space needs, as the size check counts
@@ -329,6 +333,8 @@ struct Job {
     /// scan knows of, so it downloads and unpacks at once (#102); only its
     /// move into the Charts folder waits.
     from_open: bool,
+    /// The job thread waits for the first scan before this job starts.
+    scan_wait: bool,
 }
 
 impl Job {
@@ -351,6 +357,7 @@ impl Job {
                 is_update: f.record.update_of.is_some(),
                 only_unpack_left: f.only_unpack_left(),
                 kept_after_cancel: self.kept_after_cancel,
+                waiting_for_scan: self.scan_wait && f.phase == JobPhase::Queued,
             },
             None => DownloadJob {
                 id: self.id.clone(),
@@ -368,6 +375,7 @@ impl Job {
                 is_update: false,
                 only_unpack_left: false,
                 kept_after_cancel: self.kept_after_cancel,
+                waiting_for_scan: false,
             },
         }
     }
@@ -622,6 +630,17 @@ impl Downloads {
     fn emit_now(&self, inner: &Inner, st: &mut State, id: &str) {
         if let Some(j) = st.job(id) {
             inner.emit(EngineEvent::Download(j.view()));
+        }
+    }
+
+    /// Mark a job as held for the first chart scan (sent at once), or no
+    /// longer held (sent with its next change).
+    fn set_scan_wait(&self, inner: &Inner, id: &str, wait: bool) {
+        let mut st = lock(&self.state);
+        let Some(j) = st.job(id) else { return };
+        j.scan_wait = wait;
+        if wait {
+            self.emit_now(inner, &mut st, id);
         }
     }
 
@@ -906,6 +925,7 @@ fn recover(lib: &Path, keep: &mut Vec<PathBuf>, later: &mut Vec<Vec<PathBuf>>) -
             stop_for: None,
             kept_after_cancel: false,
             from_open: true,
+            scan_wait: false,
             last_progress: None,
             saved_bytes,
             installing: false,
@@ -1342,6 +1362,7 @@ impl Engine {
                 stop_for: None,
                 kept_after_cancel: false,
                 from_open: false,
+                scan_wait: false,
                 last_progress: None,
                 saved_bytes: 0,
                 installing: false,
@@ -1788,8 +1809,11 @@ fn run_job(d: &Downloads, inner: &Inner, id: &str) {
     // it end first. A job made in this run has no such folder and does
     // not wait: on a phone with many charts the scan may take minutes,
     // and the job sat in Queued all that time (#102).
-    if run.from_open {
+    if run.from_open && !inner.first_scan_done() {
+        d.set_scan_wait(inner, id, true);
         inner.wait_first_scan();
+        // No event here: `Downloading` (or the stop) follows at once.
+        d.set_scan_wait(inner, id, false);
     }
     if put_back_old(inner, &run.lib, &run.file, id).renamed {
         inner.rescan_library();

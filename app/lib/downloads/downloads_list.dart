@@ -280,7 +280,10 @@ class _DownloadsListState extends State<DownloadsList> {
     String? right;
     switch (j.phase) {
       case JobPhaseDto.queued:
-        left = running == null
+        // A job from an earlier run waits for the first chart scan.
+        left = j.waitingForScan
+            ? 'Waiting for the chart scan'
+            : running == null
             ? 'Waiting'
             : 'Waiting · starts after ${running.name}';
       case JobPhaseDto.downloading:

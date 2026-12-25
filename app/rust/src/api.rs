@@ -2028,6 +2028,9 @@ pub struct DownloadJobDto {
     /// still be shown. False for a cancelled job that was dropped. The app
     /// reads this flag, never the failure text.
     pub kept_after_cancel: bool,
+    /// Queued and held until the first chart scan after start ends (a job
+    /// from an earlier run): "Waiting for the chart scan", not "in line".
+    pub waiting_for_scan: bool,
 }
 
 /// How much room a job paused for space needs: bytes left to download,
@@ -2094,6 +2097,7 @@ impl From<DownloadJob> for DownloadJobDto {
             is_update: j.is_update,
             only_unpack_left: j.only_unpack_left,
             kept_after_cancel: j.kept_after_cancel,
+            waiting_for_scan: j.waiting_for_scan,
         }
     }
 }
@@ -4781,6 +4785,7 @@ mod tests {
             is_update: false,
             only_unpack_left: false,
             kept_after_cancel: false,
+            waiting_for_scan: false,
         }
     }
 
@@ -4813,6 +4818,10 @@ mod tests {
         let mut upd = job(JobPhase::Paused(PauseWhy::Metered));
         upd.is_update = true;
         assert!(DownloadJobDto::from(upd).is_update);
+        assert!(!DownloadJobDto::from(job(JobPhase::Queued)).waiting_for_scan);
+        let mut held = job(JobPhase::Queued);
+        held.waiting_for_scan = true;
+        assert!(DownloadJobDto::from(held).waiting_for_scan);
         let mut whole = job(JobPhase::Paused(PauseWhy::NoRoom));
         whole.only_unpack_left = true;
         assert!(DownloadJobDto::from(whole).only_unpack_left);

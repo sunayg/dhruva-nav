@@ -564,6 +564,7 @@ void main() {
       isUpdate: false,
       onlyUnpackLeft: false,
       keptAfterCancel: false,
+      waitingForScan: false,
     );
     final pack = PackDto(
       id: 'fiji-kap',

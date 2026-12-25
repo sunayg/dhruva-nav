@@ -375,7 +375,7 @@ class DownloadService {
   DownloadJobDto? _shown(List<DownloadJobDto> active) {
     if (active.isEmpty) return null;
     return active.firstWhere(
-      (j) => j.phase != JobPhaseDto.queued,
+      (j) => j.phase != JobPhaseDto.queued || j.waitingForScan,
       orElse: () => active.first,
     );
   }
@@ -408,6 +408,7 @@ class DownloadService {
       }(),
       JobPhaseDto.unpacking => ('Unpacking$more', -1),
       JobPhaseDto.committing => ('Adding to your charts$more', -1),
+      _ when j.waitingForScan => ('Waiting for the chart scan$more', -1),
       _ => ('Waiting in line$more', -1),
     };
     final note = '${j.name}|$text|$percent';

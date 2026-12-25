@@ -42,6 +42,7 @@ DownloadJobDto job(
   bool? onlyUnpackLeft,
   DoneCountsDto? counts,
   NoRoomDto? noRoom,
+  bool waitingForScan = false,
 }) => DownloadJobDto(
   id: id,
   sourceId: sourceId,
@@ -58,6 +59,7 @@ DownloadJobDto job(
   // As the engine says it for a whole, checked archive.
   onlyUnpackLeft: onlyUnpackLeft ?? (total > 0 && done >= total),
   keptAfterCancel: false,
+  waitingForScan: waitingForScan,
 );
 
 DoneCountsDto counts({
@@ -447,6 +449,30 @@ void main() {
         await tester.pumpAndSettle();
         expect(shown, box(10, 53, 30, 66));
         expect(find.byType(DownloadResultScreen), findsNothing);
+      });
+
+      testWidgets('resumed_job_waits_for_the_chart_scan_$where', (
+        tester,
+      ) async {
+        // #105: held for the first chart scan, not "in line".
+        api.jobs = [
+          job('r', JobPhaseDto.queued, done: 100, waitingForScan: true),
+          job(
+            'q',
+            JobPhaseDto.queued,
+            name: 'OpenSeaMap Gulf of Biscay',
+            done: 0,
+            total: 400,
+          ),
+        ];
+        await pumpList(tester, mode: mode, density: density, linux: linux);
+        await settle(tester);
+        expect(find.text('Waiting for the chart scan'), findsOneWidget);
+        expect(find.byKey(const Key('cancelr')), findsOneWidget);
+        expectTapFloor(tester, density);
+        if (mode == ColourModeDto.night) {
+          expectNoWhite(tester, find.byType(DownloadsList));
+        }
       });
 
       testWidgets('paused_server_stopped_responding_$where', (tester) async {

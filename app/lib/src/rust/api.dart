@@ -1250,6 +1250,10 @@ class DownloadJobDto {
   /// reads this flag, never the failure text.
   final bool keptAfterCancel;
 
+  /// Queued and held until the first chart scan after start ends (a job
+  /// from an earlier run): "Waiting for the chart scan", not "in line".
+  final bool waitingForScan;
+
   const DownloadJobDto({
     required this.id,
     required this.sourceId,
@@ -1265,6 +1269,7 @@ class DownloadJobDto {
     required this.isUpdate,
     required this.onlyUnpackLeft,
     required this.keptAfterCancel,
+    required this.waitingForScan,
   });
 
   @override
@@ -1282,7 +1287,8 @@ class DownloadJobDto {
       noRoom.hashCode ^
       isUpdate.hashCode ^
       onlyUnpackLeft.hashCode ^
-      keptAfterCancel.hashCode;
+      keptAfterCancel.hashCode ^
+      waitingForScan.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1302,7 +1308,8 @@ class DownloadJobDto {
           noRoom == other.noRoom &&
           isUpdate == other.isUpdate &&
           onlyUnpackLeft == other.onlyUnpackLeft &&
-          keptAfterCancel == other.keptAfterCancel;
+          keptAfterCancel == other.keptAfterCancel &&
+          waitingForScan == other.waitingForScan;
 }
 
 /// One engine event. `fix` is set for Fix, `anchor` for Anchor, `follow`

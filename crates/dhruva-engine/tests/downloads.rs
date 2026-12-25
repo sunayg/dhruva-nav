@@ -1162,6 +1162,12 @@ fn new_download_starts_during_first_scan() {
         j.phase == JobPhase::Downloading
     });
     assert_eq!(j.phase, JobPhase::Downloading);
+    // A job of this run never waits for the scan to start (#105).
+    assert!(
+        !seen.iter().any(|ev| matches!(ev,
+            EngineEvent::Download(j) if j.waiting_for_scan)),
+        "{seen:?}"
+    );
     // The whole archive comes while the scan is held.
     wait_requests_bytes(&s, len);
     // The move into the Charts folder waits for the first scan.
@@ -1221,7 +1227,19 @@ fn job_from_open_waits_for_first_scan() {
         "{seen:?}"
     );
     assert_eq!(job(&e, &id).phase, JobPhase::Queued);
+    // It says why it waits: not "in line", for the chart scan (#105).
+    assert!(job(&e, &id).waiting_for_scan);
+    assert!(
+        seen.iter().any(|ev| matches!(ev,
+            EngineEvent::Download(j) if j.id == id && j.waiting_for_scan)),
+        "{seen:?}"
+    );
     drop(go);
-    wait_job(&rx, &mut seen, &id, "Done", is_done);
+    let j = wait_job(&rx, &mut seen, &id, "Downloading", |j| {
+        j.phase == JobPhase::Downloading
+    });
+    assert!(!j.waiting_for_scan);
+    let j = wait_job(&rx, &mut seen, &id, "Done", is_done);
+    assert!(!j.waiting_for_scan);
     drop(s);
 }

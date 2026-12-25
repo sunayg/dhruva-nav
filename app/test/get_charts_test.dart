@@ -60,6 +60,7 @@ DownloadJobDto job(
   // As the engine says it for a whole, checked archive.
   onlyUnpackLeft: onlyUnpackLeft ?? (total > 0 && done >= total),
   keptAfterCancel: keptAfterCancel,
+  waitingForScan: false,
 );
 
 void main() {

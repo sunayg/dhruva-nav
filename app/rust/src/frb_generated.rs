@@ -7385,6 +7385,7 @@ impl SseDecode for crate::api::DownloadJobDto {
         let mut var_isUpdate = <bool>::sse_decode(deserializer);
         let mut var_onlyUnpackLeft = <bool>::sse_decode(deserializer);
         let mut var_keptAfterCancel = <bool>::sse_decode(deserializer);
+        let mut var_waitingForScan = <bool>::sse_decode(deserializer);
         return crate::api::DownloadJobDto {
             id: var_id,
             source_id: var_sourceId,
@@ -7400,6 +7401,7 @@ impl SseDecode for crate::api::DownloadJobDto {
             is_update: var_isUpdate,
             only_unpack_left: var_onlyUnpackLeft,
             kept_after_cancel: var_keptAfterCancel,
+            waiting_for_scan: var_waitingForScan,
         };
     }
 }
@@ -10159,6 +10161,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::DownloadJobDto {
             self.is_update.into_into_dart().into_dart(),
             self.only_unpack_left.into_into_dart().into_dart(),
             self.kept_after_cancel.into_into_dart().into_dart(),
+            self.waiting_for_scan.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -11829,6 +11832,7 @@ impl SseEncode for crate::api::DownloadJobDto {
         <bool>::sse_encode(self.is_update, serializer);
         <bool>::sse_encode(self.only_unpack_left, serializer);
         <bool>::sse_encode(self.kept_after_cancel, serializer);
+        <bool>::sse_encode(self.waiting_for_scan, serializer);
     }
 }
 

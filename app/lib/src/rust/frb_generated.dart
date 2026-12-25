@@ -6189,8 +6189,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   DownloadJobDto dco_decode_download_job_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 14)
-      throw Exception('unexpected arr length: expect 14 but see ${arr.length}');
+    if (arr.length != 15)
+      throw Exception('unexpected arr length: expect 15 but see ${arr.length}');
     return DownloadJobDto(
       id: dco_decode_String(arr[0]),
       sourceId: dco_decode_String(arr[1]),
@@ -6206,6 +6206,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       isUpdate: dco_decode_bool(arr[11]),
       onlyUnpackLeft: dco_decode_bool(arr[12]),
       keptAfterCancel: dco_decode_bool(arr[13]),
+      waitingForScan: dco_decode_bool(arr[14]),
     );
   }
 
@@ -8151,6 +8152,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_isUpdate = sse_decode_bool(deserializer);
     var var_onlyUnpackLeft = sse_decode_bool(deserializer);
     var var_keptAfterCancel = sse_decode_bool(deserializer);
+    var var_waitingForScan = sse_decode_bool(deserializer);
     return DownloadJobDto(
       id: var_id,
       sourceId: var_sourceId,
@@ -8166,6 +8168,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       isUpdate: var_isUpdate,
       onlyUnpackLeft: var_onlyUnpackLeft,
       keptAfterCancel: var_keptAfterCancel,
+      waitingForScan: var_waitingForScan,
     );
   }
 
@@ -10663,6 +10666,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self.isUpdate, serializer);
     sse_encode_bool(self.onlyUnpackLeft, serializer);
     sse_encode_bool(self.keptAfterCancel, serializer);
+    sse_encode_bool(self.waitingForScan, serializer);
   }
 
   @protected

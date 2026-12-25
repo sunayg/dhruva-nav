@@ -30,6 +30,7 @@ DownloadJobDto job(
   num done = 0,
   num total = 100,
   PauseWhyDto? why,
+  bool waitingForScan = false,
 }) => DownloadJobDto(
   id: id,
   sourceId: 'osm-kap',
@@ -42,6 +43,7 @@ DownloadJobDto job(
   isUpdate: false,
   onlyUnpackLeft: false,
   keptAfterCancel: false,
+  waitingForScan: waitingForScan,
 );
 
 void main() {
@@ -205,6 +207,24 @@ void main() {
     api.emitDownload(job('job2', JobPhaseDto.done, name: 'Second', done: 100));
     await settle();
     expect(names().last, 'stop');
+  });
+
+  test('resumed_job_held_by_the_first_scan_says_so', () async {
+    // #105: a job from an earlier run waits for the first chart scan, not
+    // "in line" behind nothing.
+    await controller.resume('job1', metered: false);
+    api.emitDownload(job('job1', JobPhaseDto.queued, waitingForScan: true));
+    api.emitDownload(job('job2', JobPhaseDto.queued, name: 'Second'));
+    await settle();
+    final update = calls.lastWhere((c) => c.method == 'update');
+    expect(update.arguments['title'], 'OpenSeaMap Baltic');
+    expect(
+      update.arguments['text'],
+      'Waiting for the chart scan · 1 more waiting',
+    );
+    api.emitDownload(job('job1', JobPhaseDto.downloading, done: 10));
+    await settle();
+    expect(calls.last.arguments['text'], 'Downloading · 10% · 1 more waiting');
   });
 
   test('resume_starts_it_and_a_later_tap_starts_it_again', () async {
