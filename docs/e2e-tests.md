@@ -22,8 +22,9 @@ A run:
 2. makes the emulator AVD `dhruva-e2e` the first time (it installs the
    emulator and the Android 14 x86_64 system image with `sdkmanager`) and
    boots it headless;
-3. serves a small test chart pack on `127.0.0.1:8765` and forwards that
-   port into the emulator, so no test uses the real chart servers;
+3. serves a small test chart pack on a free local port and forwards it
+   into the emulator as `127.0.0.1:8765`, so no test uses the real chart
+   servers;
 4. installs the app fresh, with every permission granted, and runs the
    test;
 5. shuts the emulator down and stops the test server and Gradle.
@@ -95,7 +96,7 @@ Helpers (`app/integration_test/e2e/helpers.dart`), on `s`:
 | `tapKey('key')`, `tap(finder)` | Waits for a widget, then taps it. |
 | `scrollSettingsTo(finder)` | Scrolls Settings to a control. |
 | `simulatorOn()` | Turns the simulator on at the chart's centre. |
-| `moveMap(latLng, zoom)`, `dragMap(offset)` | Zoom and pan the chart (moveMap waits 3 s for tiles). |
+| `moveMap(latLng, zoom)`, `dragMap(offset)` | Zoom and pan the chart. `moveMap` first stops following the boat (the emulator has a GPS position), then waits 3 s for the tiles and checks the chart stayed there. |
 | `pixelAt(offset)` | The colour of one pixel of the chart screen. |
 | `share(rgb)`, `waitForShare(what, rgb, min)` | Share of the screen in a colour (e.g. `dayLand`, `packMagenta`). |
 | `whitePixels()` | Count of white or near-white pixels (Night mode). |

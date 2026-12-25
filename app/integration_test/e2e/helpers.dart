@@ -284,13 +284,26 @@ class E2e {
   /// Moves the chart to [at] at [zoom], then waits [settle] for the new
   /// tiles. Until they come, the map shows the old ones scaled, which could
   /// hide a blank tile.
+  ///
+  /// While the chart follows the boat (the emulator has a GPS position),
+  /// a short drag first stops that, as a person's would; otherwise the
+  /// chart would jump back to the boat.
   Future<void> moveMap(
     LatLng at,
     double zoom, {
     Duration settle = const Duration(seconds: 3),
   }) async {
-    tester.widget<FlutterMap>(chartMap.first).mapController!.move(at, zoom);
+    if (find.byTooltip('Following boat').evaluate().isNotEmpty) {
+      await dragMap(const Offset(40, 40));
+    }
+    final map = tester.widget<FlutterMap>(chartMap.first).mapController!;
+    map.move(at, zoom);
     await pause(settle);
+    final c = map.camera.center;
+    if ((c.latitude - at.latitude).abs() > 0.01 ||
+        (c.longitude - at.longitude).abs() > 0.01) {
+      fail('The chart did not stay at $at (it is at $c)');
+    }
   }
 
   /// Pans the chart by a drag of [by] logical pixels.
