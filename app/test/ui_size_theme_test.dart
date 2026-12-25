@@ -24,6 +24,8 @@ class FakeUiPrefsStore implements UiPrefsStore {
   @override
   Future<void> saveInstrumentsFolded(bool folded) async => folds.add(folded);
   @override
+  Future<void> saveSidebarFolded(bool folded) async {}
+  @override
   Future<void> saveChartView(ChartView view) async => views.add(view);
 }
 

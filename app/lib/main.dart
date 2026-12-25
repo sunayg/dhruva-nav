@@ -94,6 +94,7 @@ typedef _Started = ({
   ({
     UiSize size,
     bool instrumentsFolded,
+    bool sidebarFolded,
     BearingMode bearings,
     ChartView? lastView,
   })
@@ -225,6 +226,7 @@ class _BootAppState extends State<BootApp> {
           modeStore: started.modeStore,
           initialSize: started.ui.size,
           initialInstrumentsFolded: started.ui.instrumentsFolded,
+          initialSidebarFolded: started.ui.sidebarFolded,
           initialBearings: started.ui.bearings,
           initialChartView: started.ui.lastView,
           uiPrefsStore: started.uiStore,

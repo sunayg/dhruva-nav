@@ -17,6 +17,8 @@ import 'downloads/downloads_controller.dart';
 import 'downloads/network_state.dart';
 import 'engine/engine_api.dart';
 import 'gpx/gpx_actions.dart';
+import 'layout/sidebar.dart';
+import 'layout/wide.dart';
 import 'map/chart_screen.dart';
 import 'mob/mob_scope.dart';
 import 'mob/mob_screen.dart';
@@ -45,6 +47,7 @@ class DhruvaApp extends StatefulWidget {
     this.modeStore,
     this.initialSize = UiSize.auto,
     this.initialInstrumentsFolded = false,
+    this.initialSidebarFolded = false,
     this.initialBearings = BearingMode.trueOnly,
     this.initialChartView,
     this.uiPrefsStore,
@@ -82,6 +85,9 @@ class DhruvaApp extends StatefulWidget {
   /// The Size choice and instrument-strip fold saved last time.
   final UiSize initialSize;
   final bool initialInstrumentsFolded;
+
+  /// Whether the sidebar (wide windows) starts folded.
+  final bool initialSidebarFolded;
   final BearingMode initialBearings;
 
   /// Where the chart was looking last time; the whole world when null.
@@ -118,12 +124,18 @@ class _DhruvaAppState extends State<DhruvaApp> {
   late final _sizeNotifier = ValueNotifier(widget.initialSize);
   late final _bearingsNotifier = ValueNotifier(widget.initialBearings);
   late final _foldedNotifier = ValueNotifier(widget.initialInstrumentsFolded);
+  late final _sidebarFoldedNotifier = ValueNotifier(
+    widget.initialSidebarFolded,
+  );
+
+  /// The wide layout's MOB slot, and whether a dialog is open over it.
+  final _mobLink = SidebarMobLink();
 
   /// Reaches the pages (pop back to the chart to pick a point).
   final _navKey = GlobalKey<NavigatorState>();
 
   /// Which routes are open, so a place-by-hand never closes a dialog.
-  final _routes = _RouteWatch();
+  late final _routes = _RouteWatch(_mobLink.dialogOpen);
 
   /// Lives as long as the app, whichever page is open, so the alarm sounds
   /// from anywhere. Started at once, not at first use: a restored armed
@@ -179,6 +191,8 @@ class _DhruvaAppState extends State<DhruvaApp> {
     _sizeNotifier.dispose();
     _bearingsNotifier.dispose();
     _foldedNotifier.dispose();
+    _sidebarFoldedNotifier.dispose();
+    _mobLink.dispose();
     if (widget.downloads == null) _downloads.dispose();
     super.dispose();
   }
@@ -212,6 +226,11 @@ class _DhruvaAppState extends State<DhruvaApp> {
       widget.uiPrefsStore?.saveInstrumentsFolded(folded),
       'Instrument fold',
     );
+  }
+
+  void _setSidebarFolded(bool folded) {
+    _sidebarFoldedNotifier.value = folded;
+    _save(widget.uiPrefsStore?.saveSidebarFolded(folded), 'Sidebar fold');
   }
 
   void _setChartView(ChartView v) =>
@@ -255,102 +274,114 @@ class _DhruvaAppState extends State<DhruvaApp> {
     // The alarm screens, the MOB strip and the MOB button sit above every
     // page, sheet and dialog. The strip is a row above the pages (they move
     // down); MOB comes before the anchor alarm.
-    builder: (context, child) => ListenableBuilder(
-      listenable: _mob,
-      builder: (context, _) {
-        final mobFull = _mob.active && _mob.showFullScreen;
-        final error = _mob.error != null && !mobFull;
-        final strip = _mob.stripShown;
-        final shown = error || strip;
-        // On a short, wide screen the strip is a column beside the pages
-        // instead of a row above them, so it does not eat their height.
-        final beside = stripsBeside(context);
-        final sizes = DhruvaSizes.of(context);
-        Widget mobStrip({required bool beside}) => MobStrip(
-          error: _mob.error,
-          mob: _mob,
-          bearings: _bearingsNotifier,
-          onPlaceByHand: _placeByHand,
-          beside: beside,
-        );
-        final strips = Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            // A failed press with no MOB up yet; once a MOB is up the
-            // error is the strip's own line.
-            if (error && !strip) MobErrorStrip(why: _mob.error!),
-            if (strip)
-              // Beside the pages the strip gets at most the column's height
-              // and scrolls its lower lines if they do not fit (Flexible
-              // needs that bounded height; above the pages there is none).
-              beside
-                  ? Flexible(child: mobStrip(beside: true))
-                  : mobStrip(beside: false),
-          ],
-        );
-        // One Flex either way round, so turning the phone keeps the pages'
-        // state.
-        return Flex(
-          direction: beside ? Axis.horizontal : Axis.vertical,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            // Always the first child, so the pages below keep their state.
-            if (!shown)
-              const SizedBox.shrink()
-            else if (beside)
-              ColoredBox(
-                color: Theme.of(context).scaffoldBackgroundColor,
-                child: SafeArea(
-                  right: false,
-                  // As narrow as the MOB lines allow, but never so wide that
-                  // the chart page has no room for its own strips and the
-                  // chart: past that the strip's lower lines scroll.
-                  child: FitWidth(
-                    minWidth: sizes.sideStripWidth,
-                    maxWidth: math.min(
-                      sizes.sideMobMax,
-                      MediaQuery.sizeOf(context).width -
-                          sizes.sideStripWidth -
-                          sizes.sideChartFloor,
+    builder: (context, child) => WideScope(
+      child: SidebarMobLinkScope(
+        link: _mobLink,
+        child: ListenableBuilder(
+          listenable: _mob,
+          builder: (context, _) {
+            final mobFull = _mob.active && _mob.showFullScreen;
+            final error = _mob.error != null && !mobFull;
+            final strip = _mob.stripShown;
+            final shown = error || strip;
+            // On a short, wide screen the strip is a column beside the pages
+            // instead of a row above them, so it does not eat their height.
+            final beside = stripsBeside(context);
+            final sizes = DhruvaSizes.of(context);
+            Widget mobStrip({required bool beside}) => MobStrip(
+              error: _mob.error,
+              mob: _mob,
+              bearings: _bearingsNotifier,
+              onPlaceByHand: _placeByHand,
+              beside: beside,
+            );
+            final strips = Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // A failed press with no MOB up yet; once a MOB is up the
+                // error is the strip's own line.
+                if (error && !strip) MobErrorStrip(why: _mob.error!),
+                if (strip)
+                  // Beside the pages the strip gets at most the column's height
+                  // and scrolls its lower lines if they do not fit (Flexible
+                  // needs that bounded height; above the pages there is none).
+                  beside
+                      ? Flexible(child: mobStrip(beside: true))
+                      : mobStrip(beside: false),
+              ],
+            );
+            // One Flex either way round, so turning the phone keeps the pages'
+            // state.
+            return Flex(
+              direction: beside ? Axis.horizontal : Axis.vertical,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // Always the first child, so the pages below keep their state.
+                if (!shown)
+                  const SizedBox.shrink()
+                else if (beside)
+                  ColoredBox(
+                    color: Theme.of(context).scaffoldBackgroundColor,
+                    child: SafeArea(
+                      right: false,
+                      // As narrow as the MOB lines allow, but never so wide that
+                      // the chart page has no room for its own strips and the
+                      // chart: past that the strip's lower lines scroll.
+                      child: FitWidth(
+                        minWidth: sizes.sideStripWidth,
+                        maxWidth: math.min(
+                          sizes.sideMobMax,
+                          MediaQuery.sizeOf(context).width -
+                              sizes.sideStripWidth -
+                              sizes.sideChartFloor -
+                              // The folded sidebar's room, on a wide window.
+                              (isWide(context) ? sizes.sidebarFoldedWidth : 0),
+                        ),
+                        child: strips,
+                      ),
                     ),
-                    child: strips,
+                  )
+                else
+                  SafeArea(bottom: false, child: strips),
+                Expanded(
+                  child: MediaQuery.removePadding(
+                    context: context,
+                    removeTop: shown && !beside,
+                    removeLeft: shown && beside,
+                    child: Stack(
+                      children: [
+                        if (child != null)
+                          MobScope(onPress: _mob.press, child: child),
+                        // Over a dialog (which covers the sidebar's MOB): the
+                        // one MOB button, at the sidebar's MOB place.
+                        Positioned.fill(
+                          child: DialogMob(link: _mobLink, onMob: _mob.press),
+                        ),
+                        Positioned.fill(
+                          child: AlarmOverlay(
+                            watch: _watch,
+                            api: widget.api,
+                            mode: _mode,
+                            onMob: _mob.press,
+                          ),
+                        ),
+                        Positioned.fill(
+                          child: MobOverlay(
+                            mob: _mob,
+                            bearings: _bearingsNotifier,
+                            onPlaceByHand: _placeByHand,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
-              )
-            else
-              SafeArea(bottom: false, child: strips),
-            Expanded(
-              child: MediaQuery.removePadding(
-                context: context,
-                removeTop: shown && !beside,
-                removeLeft: shown && beside,
-                child: Stack(
-                  children: [
-                    if (child != null)
-                      MobScope(onPress: _mob.press, child: child),
-                    Positioned.fill(
-                      child: AlarmOverlay(
-                        watch: _watch,
-                        api: widget.api,
-                        mode: _mode,
-                        onMob: _mob.press,
-                      ),
-                    ),
-                    Positioned.fill(
-                      child: MobOverlay(
-                        mob: _mob,
-                        bearings: _bearingsNotifier,
-                        onPlaceByHand: _placeByHand,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ],
-        );
-      },
+              ],
+            );
+          },
+        ),
+      ),
     ),
     // The chart page's strip column, so sheets over the chart leave it
     // clear.
@@ -368,6 +399,8 @@ class _DhruvaAppState extends State<DhruvaApp> {
         onSetBearings: _setBearings,
         foldedListenable: _foldedNotifier,
         onSetFolded: _setFolded,
+        sidebarFoldedListenable: _sidebarFoldedNotifier,
+        onSetSidebarFolded: _setSidebarFolded,
         mapController: widget.mapController,
         initialView: widget.initialChartView,
         onViewChanged: _setChartView,
@@ -386,25 +419,45 @@ class _DhruvaAppState extends State<DhruvaApp> {
 
 /// Keeps the open routes, to tell whether a dialog is up.
 class _RouteWatch extends NavigatorObserver {
+  _RouteWatch(this._dialogOpen);
+
+  final ValueNotifier<bool> _dialogOpen;
   final _routes = <Route<dynamic>>[];
 
   bool get hasDialog => _routes.any((r) => r is RawDialogRoute);
 
-  @override
-  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) =>
-      _routes.add(route);
+  /// Tells the listeners after the frame: this runs while the Navigator
+  /// builds.
+  void _tell() => WidgetsBinding.instance.addPostFrameCallback((_) {
+    try {
+      if (_dialogOpen.value != hasDialog) _dialogOpen.value = hasDialog;
+    } on FlutterError {
+      // The app is gone.
+    }
+  });
 
   @override
-  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) =>
-      _routes.remove(route);
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    _routes.add(route);
+    _tell();
+  }
 
   @override
-  void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) =>
-      _routes.remove(route);
+  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    _routes.remove(route);
+    _tell();
+  }
+
+  @override
+  void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    _routes.remove(route);
+    _tell();
+  }
 
   @override
   void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) {
     _routes.remove(oldRoute);
     if (newRoute != null) _routes.add(newRoute);
+    _tell();
   }
 }

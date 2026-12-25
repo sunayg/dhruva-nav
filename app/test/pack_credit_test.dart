@@ -7,6 +7,7 @@
 import 'package:dhruva/app.dart';
 import 'package:dhruva/downloads/pack_credit.dart';
 import 'package:dhruva/engine/engine_api.dart';
+import 'package:dhruva/layout/wide.dart' show wideFromWidth;
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/tides/tide_prefs.dart';
 import 'package:flutter/foundation.dart';
@@ -198,6 +199,18 @@ void main() {
                 reason: '$r',
               );
             }
+            // A wide window (a phone turned to 915 wide) has the credit in
+            // its sidebar, where no button can cover it.
+            if (find.byKey(const Key('sidebar')).evaluate().isNotEmpty) {
+              expect(
+                find.descendant(
+                  of: find.byKey(const Key('sidebar')),
+                  matching: find.byKey(const Key('creditLine')),
+                ),
+                findsOneWidget,
+              );
+              return;
+            }
             for (final k in [
               'mobButton',
               'groupButton',
@@ -239,7 +252,8 @@ void main() {
               final before = framesWithLine;
               check();
               expect(framesWithLine, before + 1);
-              if (turned.width > turned.height) {
+              if (turned.width > turned.height &&
+                  turned.width < wideFromWidth) {
                 expect(
                   tester.getRect(find.byKey(const Key('groupButton'))),
                   isNot(group),

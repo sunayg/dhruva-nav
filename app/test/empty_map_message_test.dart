@@ -54,7 +54,8 @@ void main() {
     WidgetTester tester, {
     UiSize size = UiSize.auto,
     ColourModeDto mode = ColourModeDto.day,
-    Size view = const Size(1000, 700),
+    // 850: the widest narrow window (a wide one has the sidebar, no buttons).
+    Size view = const Size(850, 700),
   }) async {
     tester.view.physicalSize = view;
     tester.view.devicePixelRatio = 1;

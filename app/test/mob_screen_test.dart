@@ -1963,10 +1963,13 @@ void main() {
           await tester.tap(find.byKey(const Key('instrumentsFolded')));
           await tester.pump(const Duration(milliseconds: 400));
         }
-        // A modal sheet.
-        await tester.tap(find.byKey(const Key('menuButton')));
-        await tester.pumpAndSettle();
-        expectButtonOverlapsNothing(tester, 'menu sheet');
+        // A modal sheet (a narrow window; a wide one has the menu in the
+        // sidebar instead).
+        if (find.byKey(const Key('menuButton')).evaluate().isNotEmpty) {
+          await tester.tap(find.byKey(const Key('menuButton')));
+          await tester.pumpAndSettle();
+          expectButtonOverlapsNothing(tester, 'menu sheet');
+        }
         // A pushed page.
         await tester.tap(find.text('Settings'));
         await tester.pumpAndSettle();
@@ -2811,7 +2814,8 @@ void main() {
         }
 
         // A sheet over the chart leaves the strip column in view.
-        for (final view in const [Size(640, 360), Size(900, 360)]) {
+        // 850 is the widest narrow window: wide ones have a sidebar, no sheet.
+        for (final view in const [Size(640, 360), Size(850, 360)]) {
           final at = '${view.width.toInt()}x${view.height.toInt()}';
           testWidgets('menu_sheet_leaves_the_strips_in_view_at_${at}_$where', (
             tester,

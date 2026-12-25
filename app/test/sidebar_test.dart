@@ -1,0 +1,626 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// Part 3 (#116), task 3.2: on a wide window the chart has a sidebar with MOB,
+// Centre and the menu; the floating buttons are gone. On a narrow window
+// nothing changes.
+
+import 'dart:async';
+import 'dart:io';
+
+import 'package:dhruva/app.dart';
+import 'package:dhruva/engine/engine_api.dart';
+import 'package:dhruva/map/chart_screen.dart';
+import 'package:dhruva/map/map_buttons.dart';
+import 'package:dhruva/mob/mob_watch.dart' show mobHoldDuration;
+import 'package:dhruva/settings/chart_view.dart';
+import 'package:dhruva/settings/ui_prefs.dart';
+import 'package:dhruva/theme.dart';
+import 'package:dhruva/widgets/dhruva_page.dart';
+import 'package:dhruva/widgets/dhruva_sheet.dart';
+import 'package:dhruva/widgets/segments.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'fakes/fake_engine_api.dart';
+
+const _boat = LatLonDto(lat: 18.9, lon: 72.8);
+const _watching = AnchorStateDto(
+  kind: AnchorStateKind.watching,
+  isAlarm: false,
+  distanceM: 5,
+  bearingDeg: 0,
+);
+
+class _Store implements UiPrefsStore {
+  final sidebar = <bool>[];
+  @override
+  Future<void> saveSize(UiSize size) async {}
+  @override
+  Future<void> saveBearings(BearingMode mode) async {}
+  @override
+  Future<void> saveInstrumentsFolded(bool folded) async {}
+  @override
+  Future<void> saveSidebarFolded(bool folded) async => sidebar.add(folded);
+  @override
+  Future<void> saveChartView(ChartView view) async {}
+}
+
+final _mob = find.byKey(const Key('mobButton'));
+final _sidebar = find.byKey(const Key('sidebar'));
+
+/// How many MOB buttons are drawn: Visibility, Offstage or zero opacity
+/// is not drawn.
+int _painted() {
+  var n = 0;
+  for (final e in _mob.evaluate()) {
+    var shown = true;
+    e.visitAncestorElements((a) {
+      final w = a.widget;
+      if (w is Visibility && !w.visible) shown = false;
+      if (w is Offstage && w.offstage) shown = false;
+      if (w is Opacity && w.opacity == 0) shown = false;
+      return shown;
+    });
+    if (shown) n++;
+  }
+  return n;
+}
+
+void main() {
+  late FakeEngineApi api;
+
+  setUp(() => api = FakeEngineApi());
+  tearDown(() => api.close());
+
+  Future<void> pump(
+    WidgetTester tester, {
+    Size size = const Size(1280, 800),
+    UiSize ui = UiSize.comfortable,
+    ColourModeDto mode = ColourModeDto.day,
+    bool linux = false,
+    UiPrefsStore? store,
+    bool folded = false,
+    ValueListenable<String?>? gpsOff,
+    Key? key,
+  }) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = size;
+    addTearDown(tester.view.reset);
+    if (linux) {
+      debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    }
+    await tester.pumpWidget(
+      DhruvaApp(
+        key: key,
+        api: api,
+        initialSize: ui,
+        initialMode: mode,
+        uiPrefsStore: store,
+        initialSidebarFolded: folded,
+        gpsOff: gpsOff,
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+
+  DhruvaSizes sizes(WidgetTester tester) =>
+      DhruvaSizes.of(tester.element(find.byType(ChartScreen)));
+
+  NavigatorState sidebarNav(WidgetTester tester) =>
+      tester.state<NavigatorState>(find.byKey(const Key('sidebarNavigator')));
+
+  // Whole-window runs: both densities, and as Linux.
+  for (final ui in [UiSize.comfortable, UiSize.compact]) {
+    for (final linux in [false, true]) {
+      final where = '${ui.name}${linux ? '_linux' : ''}';
+
+      testWidgets('wide_has_sidebar_and_no_floating_buttons_$where', (
+        tester,
+      ) async {
+        await pump(tester, ui: ui, linux: linux);
+        expect(_sidebar, findsOneWidget);
+        expect(find.byType(MapButtons), findsNothing);
+        expect(find.byKey(const Key('menuButton')), findsNothing);
+        expect(find.byKey(const Key('groupButton')), findsNothing);
+        expect(find.byKey(const Key('mobEdit')), findsNothing);
+        final s = sizes(tester);
+        expect(tester.getSize(_sidebar).width, s.sidebarWidth);
+        // The one MOB, full size, inside the sidebar, with Centre; the menu
+        // (with the Charts row) and Fold under them.
+        expect(_mob, findsOneWidget);
+        expect(tester.getSize(_mob).width, s.mobButton);
+        expect(tester.getSize(_mob).height, s.mobButton);
+        final bar = tester.getRect(_sidebar);
+        expect(bar.contains(tester.getCenter(_mob)), isTrue);
+        final centre = find.byKey(const Key('centreButton'));
+        expect(centre, findsOneWidget);
+        expect(bar.contains(tester.getCenter(centre)), isTrue);
+        expect(tester.getSize(centre).height, greaterThanOrEqualTo(s.tapFloor));
+        expect(
+          find.descendant(of: centre, matching: find.byType(Text)),
+          findsOneWidget,
+          reason: 'labelled: Centre on boat, or Following boat',
+        );
+        expect(find.byKey(const Key('menuPlace_charts')), findsOneWidget);
+        expect(find.byKey(const Key('menuPlace_settings')), findsOneWidget);
+        expect(find.text('Fold the sidebar'), findsOneWidget);
+        expect(find.byKey(const Key('sidebarNavigator')), findsOneWidget);
+        // Nothing but the sidebar at the chart's right edge: it is at the
+        // window's edge, full height of the page.
+        expect(bar.right, closeTo(1280, 0.01));
+        expect(tester.getSize(find.byType(FlutterMap)).width, 1280 - bar.width);
+        // MOB is held, and works.
+        final g = await tester.startGesture(tester.getCenter(_mob));
+        await tester.pump(mobHoldDuration);
+        await g.up();
+        await tester.pump();
+        expect(api.mobCalls, ['markMob']);
+      });
+
+      testWidgets('narrow_keeps_floating_buttons_$where', (tester) async {
+        await pump(tester, size: const Size(800, 600), ui: ui, linux: linux);
+        expect(_sidebar, findsNothing);
+        expect(find.byType(MapButtons), findsOneWidget);
+        expect(find.byKey(const Key('menuButton')), findsOneWidget);
+        expect(find.byKey(const Key('groupButton')), findsOneWidget);
+        expect(_mob, findsOneWidget);
+        expect(find.text('Fold the sidebar'), findsNothing);
+      });
+
+      testWidgets('one_mob_with_dialog_open_$where', (tester) async {
+        await pump(tester, ui: ui, linux: linux);
+        expect(_painted(), 1);
+        final context = tester.element(find.byType(Scaffold).first);
+        Future<void> openDialog() async {
+          unawaited(
+            showDialog<void>(
+              context: context,
+              builder: (_) => const AlertDialog(
+                key: Key('someDialog'),
+                title: Text('Delete route?'),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(find.byKey(const Key('someDialog')), findsOneWidget);
+        }
+
+        await openDialog();
+        expect(_painted(), 1, reason: 'one MOB over the dialog');
+        expect(_mob.hitTestable(), findsOneWidget, reason: 'and reachable');
+        // The dialog closes: the sidebar's own MOB is back, and one.
+        Navigator.of(context).pop();
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('someDialog')), findsNothing);
+        expect(_painted(), 1);
+        expect(_mob.hitTestable(), findsOneWidget);
+        // Over the dialog again: the hold works, and leaves the dialog be.
+        await openDialog();
+        final g = await tester.startGesture(
+          tester.getCenter(_mob.hitTestable()),
+        );
+        await tester.pump(mobHoldDuration);
+        await g.up();
+        await tester.pump();
+        expect(api.mobCalls, ['markMob']);
+        expect(find.byKey(const Key('someDialog')), findsOneWidget);
+      });
+
+      testWidgets('one_mob_with_a_sheet_a_page_and_a_dialog_$where', (
+        tester,
+      ) async {
+        await pump(tester, ui: ui, linux: linux);
+        final context = tester.element(find.byType(Scaffold).first);
+        // A page on the sidebar's own Navigator: the sidebar's MOB is the
+        // one MOB, the page draws none.
+        unawaited(
+          sidebarNav(tester).push(
+            MaterialPageRoute<void>(
+              builder: (_) => DhruvaPage(
+                api: api,
+                title: 'A place',
+                child: const SizedBox(key: Key('placeBody')),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('placeBody')), findsOneWidget);
+        expect(_painted(), 1, reason: 'page in the sidebar');
+        expect(_mob.hitTestable(), findsOneWidget);
+        expect(
+          find.descendant(of: _sidebar, matching: _mob),
+          findsOneWidget,
+          reason: 'it is the sidebar\'s',
+        );
+        // A sheet over the whole window: its own MOB, the sidebar's hides.
+        unawaited(
+          showDhruvaSheet<void>(
+            context: context,
+            builder: (_) => const SizedBox(height: 100),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(_painted(), 1, reason: 'sheet');
+        Navigator.of(context).pop();
+        await tester.pumpAndSettle();
+        // A dialog over the page.
+        unawaited(
+          showDialog<void>(
+            context: context,
+            builder: (_) => const AlertDialog(title: Text('Sure?')),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(_painted(), 1, reason: 'dialog over the place');
+        expect(_mob.hitTestable(), findsOneWidget);
+      });
+
+      testWidgets('folded_strip_keeps_mob_and_centre_$where', (tester) async {
+        await pump(tester, ui: ui, linux: linux);
+        await tester.tap(find.byKey(const Key('sidebarFold')));
+        await tester.pumpAndSettle();
+        final s = sizes(tester);
+        expect(tester.getSize(_sidebar).width, s.sidebarFoldedWidth);
+        expect(find.byKey(const Key('menuPlace_charts')), findsNothing);
+        expect(find.text('Fold the sidebar'), findsNothing);
+        expect(_painted(), 1);
+        expect(tester.getSize(_mob).width, s.mobButton);
+        expect(_mob.hitTestable(), findsOneWidget);
+        final centre = find.byKey(const Key('centreButton'));
+        final open = find.byKey(const Key('sidebarOpen'));
+        for (final f in [centre, open]) {
+          expect(f, findsOneWidget);
+          expect(tester.getSize(f).width, greaterThanOrEqualTo(s.tapFloor));
+          expect(tester.getSize(f).height, greaterThanOrEqualTo(s.tapFloor));
+          final r = tester.getRect(f);
+          expect(tester.getRect(_sidebar).contains(r.topLeft), isTrue);
+          expect(tester.getRect(_sidebar).contains(r.bottomRight), isTrue);
+          expect(f.hitTestable(), findsOneWidget);
+        }
+        // Open again, and fold again: MOB still works in the strip.
+        await tester.tap(open);
+        await tester.pumpAndSettle();
+        expect(tester.getSize(_sidebar).width, s.sidebarWidth);
+        expect(find.byKey(const Key('menuPlace_charts')), findsOneWidget);
+        await tester.tap(find.byKey(const Key('sidebarFold')));
+        await tester.pumpAndSettle();
+        final g = await tester.startGesture(tester.getCenter(_mob));
+        await tester.pump(mobHoldDuration);
+        await g.up();
+        await tester.pump();
+        expect(api.mobCalls, ['markMob']);
+      });
+
+      testWidgets('folding_keeps_the_place_that_was_open_$where', (
+        tester,
+      ) async {
+        await pump(tester, ui: ui, linux: linux);
+        unawaited(
+          sidebarNav(tester).push(
+            MaterialPageRoute<void>(
+              builder: (_) => const Text('A place', key: Key('aPlace')),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('aPlace')), findsOneWidget);
+        await tester.tap(find.byKey(const Key('sidebarFold')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('aPlace')), findsNothing);
+        await tester.tap(find.byKey(const Key('sidebarOpen')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('aPlace')), findsOneWidget);
+      });
+
+      testWidgets('sidebar_night_no_white_$where', (tester) async {
+        const white = Color(0xFFFFFFFF);
+        await pump(tester, ui: ui, linux: linux, mode: ColourModeDto.night);
+        for (final folded in [false, true]) {
+          if (folded) {
+            await tester.tap(find.byKey(const Key('sidebarFold')));
+            await tester.pumpAndSettle();
+          }
+          final inside = find.descendant(
+            of: _sidebar,
+            matching: find.byWidgetPredicate((_) => true),
+          );
+          for (final e in inside.evaluate()) {
+            final w = e.widget;
+            if (w is Icon) {
+              expect(w.color ?? IconTheme.of(e).color, isNot(white));
+            }
+            if (w is Material) expect(w.color, isNot(white));
+            if (w is Text) {
+              final c = DefaultTextStyle.of(e).style.merge(w.style).color;
+              expect(c, isNot(white), reason: 'text ${w.data}');
+            }
+            if (w is DecoratedBox && w.decoration is BoxDecoration) {
+              expect((w.decoration as BoxDecoration).color, isNot(white));
+            }
+          }
+        }
+      });
+
+      testWidgets('menu_in_the_sidebar_stays_live_$where', (tester) async {
+        api.boat = true;
+        await pump(tester, ui: ui, linux: linux);
+        Segments<ColourModeDto> segments() =>
+            tester.widget(find.byType(Segments<ColourModeDto>));
+        expect(segments().value, ColourModeDto.day);
+        // The mode changes another way (the app's own setter).
+        tester
+            .widget<ChartScreen>(find.byType(ChartScreen))
+            .onSetMode(ColourModeDto.dusk);
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 1));
+        expect(segments().value, ColourModeDto.dusk);
+        // And through the menu itself: no sheet to close, the menu stays.
+        await tester.tap(find.byKey(const Key('colourChoice_night')));
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 1));
+        expect(segments().value, ColourModeDto.night);
+        expect(find.byKey(const Key('menuPlace_settings')), findsOneWidget);
+
+        // Recording: the dot comes and goes while the menu stays open.
+        expect(find.byKey(const Key('trackDot')), findsNothing);
+        await tester.tap(find.byKey(const Key('menuTrack')));
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(find.text('Stop track · recording'), findsOneWidget);
+        expect(find.byKey(const Key('trackDot')), findsOneWidget);
+        expect(find.byKey(const Key('tracksDot')), findsOneWidget);
+        await tester.tap(find.byKey(const Key('menuTrack')));
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(find.text('Start track'), findsOneWidget);
+        expect(find.byKey(const Key('trackDot')), findsNothing);
+
+        // Anchor: armed from elsewhere, the button follows.
+        expect(find.text('Drop anchor'), findsOneWidget);
+        api.config = const AnchorConfigDto(anchor: _boat, radiusM: 40);
+        api.emitAnchor(_watching);
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(find.text('Anchor watch on'), findsOneWidget);
+        expect(find.text('Drop anchor'), findsNothing);
+      });
+    }
+  }
+
+  testWidgets('wide_sidebar_does_not_hide_the_strips_1280x800', (tester) async {
+    api.boat = true;
+    api.config = const AnchorConfigDto(anchor: _boat, radiusM: 40);
+    api.anchor = _watching;
+    api.simulating.value = true;
+    final off = ValueNotifier<String?>('Location is off');
+    addTearDown(off.dispose);
+    await pump(tester, gpsOff: off);
+    final bar = tester.getRect(_sidebar);
+    for (final k in ['gpsOffBanner', 'anchorStrip']) {
+      final f = find.byKey(Key(k));
+      expect(f, findsOneWidget, reason: k);
+      expect(tester.getRect(f).overlaps(bar), isFalse, reason: k);
+      expect(f.hitTestable(), findsOneWidget, reason: k);
+    }
+    final banner = find.text('SIMULATOR — not real GPS');
+    expect(banner, findsOneWidget);
+    expect(tester.getRect(banner).overlaps(bar), isFalse);
+    expect(banner.hitTestable(), findsOneWidget);
+    expect(_mob.hitTestable(), findsOneWidget);
+    // The sidebar is under the strips, not beside them: it starts below.
+    expect(bar.top, greaterThan(tester.getRect(banner).bottom - 1));
+  });
+
+  // A short, wide window with the strips in a column beside the chart. The
+  // column is as narrow as it can be at normal text size, and widens with
+  // big text; the sidebar gives way (folds by itself, not saved) only when
+  // the chart would be left under its floor. No strip ever folds.
+  for (final ui in [UiSize.comfortable, UiSize.compact]) {
+    for (final linux in [false, true]) {
+      for (final scale in const [1.0, 2.0]) {
+        testWidgets('short_wide_screen_folds_sidebar_not_strips_${ui.name}'
+            '${linux ? '_linux' : ''}_x$scale', (tester) async {
+          tester.platformDispatcher.textScaleFactorTestValue = scale;
+          addTearDown(tester.platformDispatcher.clearAllTestValues);
+          api.boat = true;
+          api.config = const AnchorConfigDto(anchor: _boat, radiusM: 40);
+          api.anchor = _watching;
+          api.simulating.value = true;
+          final off = ValueNotifier<String?>('Location is off');
+          addTearDown(off.dispose);
+          final store = _Store();
+          await pump(
+            tester,
+            // Short enough for the strips to go beside the chart.
+            size: Size(1024, ui == UiSize.compact ? 460 : 500),
+            ui: ui,
+            linux: linux,
+            gpsOff: off,
+            store: store,
+          );
+          final s = sizes(tester);
+          // The strips are in a column beside the chart.
+          final column = tester.getRect(find.byKey(const Key('sideStrips')));
+          final bar = tester.getRect(_sidebar);
+          final chart = tester.getRect(find.byType(FlutterMap));
+          final fits = 1024 - column.width - s.sidebarWidth >= s.sideChartFloor;
+          // Open when the chart keeps its floor, folded by itself when not
+          // (never saved).
+          expect(
+            bar.width,
+            fits ? s.sidebarWidth : s.sidebarFoldedWidth,
+            reason: 'column ${column.width}',
+          );
+          expect(fits, scale == 1.0, reason: 'the cases cover both');
+          expect(store.sidebar, isEmpty);
+          expect(chart.width, greaterThanOrEqualTo(s.sideChartFloor));
+          expect(chart.overlaps(bar), isFalse);
+          expect(column.overlaps(bar), isFalse);
+          // Every strip is there, whole, clear of the sidebar and
+          // reachable.
+          for (final k in ['gpsOffBanner', 'anchorStrip']) {
+            final f = find.byKey(Key(k));
+            expect(f, findsOneWidget, reason: k);
+            expect(tester.getRect(f).overlaps(bar), isFalse, reason: k);
+            expect(f.hitTestable(), findsOneWidget, reason: k);
+          }
+          final banner = find.text('SIMULATOR — not real GPS');
+          expect(banner.hitTestable(), findsOneWidget);
+          expect(tester.getRect(banner).overlaps(bar), isFalse);
+          // MOB reachable, and one.
+          expect(_painted(), 1);
+          expect(_mob.hitTestable(), findsOneWidget);
+          if (!fits) {
+            // Asked to open: it cannot, the chart would be squeezed.
+            await tester.tap(find.byKey(const Key('sidebarOpen')));
+            await tester.pumpAndSettle();
+            expect(tester.getSize(_sidebar).width, s.sidebarFoldedWidth);
+            expect(
+              tester.getSize(find.byType(FlutterMap)).width,
+              greaterThanOrEqualTo(s.sideChartFloor),
+            );
+          }
+        });
+      }
+    }
+  }
+
+  testWidgets('fold_state_survives_restart', (tester) async {
+    final store = _Store();
+    await pump(tester, store: store);
+    await tester.tap(find.byKey(const Key('sidebarFold')));
+    await tester.pumpAndSettle();
+    expect(store.sidebar, [true]);
+    // A restart: a new app, started from what was saved.
+    await tester.pumpWidget(const SizedBox());
+    await pump(tester, store: store, folded: true, key: UniqueKey());
+    final s = sizes(tester);
+    expect(tester.getSize(_sidebar).width, s.sidebarFoldedWidth);
+    await tester.tap(find.byKey(const Key('sidebarOpen')));
+    await tester.pumpAndSettle();
+    expect(store.sidebar, [true, false]);
+    expect(tester.getSize(_sidebar).width, s.sidebarWidth);
+  });
+
+  test('sidebar_fold_is_kept_in_a_file', () async {
+    final dir = await Directory.systemTemp.createTemp('dhruva-sidebar');
+    addTearDown(() => dir.delete(recursive: true));
+    expect((await FileUiPrefsStore.load(dir)).sidebarFolded, isFalse);
+    final store = FileUiPrefsStore(dir);
+    await store.saveSidebarFolded(true);
+    expect((await FileUiPrefsStore.load(dir)).sidebarFolded, isTrue);
+    await store.saveSidebarFolded(false);
+    expect((await FileUiPrefsStore.load(dir)).sidebarFolded, isFalse);
+    await File('${dir.path}/sidebar_folded').writeAsString('maybe');
+    expect((await FileUiPrefsStore.load(dir)).sidebarFolded, isFalse);
+  });
+
+  testWidgets('esc_goes_back_then_folds', (tester) async {
+    final store = _Store();
+    await pump(tester, store: store);
+    final focus = FocusNode();
+    addTearDown(focus.dispose);
+    unawaited(
+      sidebarNav(tester).push(
+        MaterialPageRoute<void>(
+          builder: (_) => Material(
+            child: TextField(
+              key: const Key('aField'),
+              focusNode: focus,
+              autofocus: true,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('aField')), findsOneWidget);
+    // In a text field Esc is the field's.
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('aField')), findsOneWidget);
+    expect(store.sidebar, isEmpty);
+    // Out of the field: Esc goes back one place...
+    focus.unfocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('aField')), findsNothing);
+    expect(find.byKey(const Key('menuPlace_charts')), findsOneWidget);
+    expect(store.sidebar, isEmpty);
+    // ...and from the menu it folds the sidebar.
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(store.sidebar, [true]);
+    expect(find.byKey(const Key('sidebarOpen')), findsOneWidget);
+    // Folded: nothing more to do.
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(store.sidebar, [true]);
+  });
+
+  testWidgets('esc_leaves_a_dialog_alone', (tester) async {
+    final store = _Store();
+    await pump(tester, store: store);
+    unawaited(
+      showDialog<void>(
+        context: tester.element(find.byType(Scaffold).first),
+        builder: (_) => const AlertDialog(title: Text('Sure?')),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.text('Sure?'), findsNothing, reason: 'the dialog took Esc');
+    expect(store.sidebar, isEmpty, reason: 'the sidebar did not fold');
+  });
+
+  testWidgets('crossing_the_cut_off_keeps_working', (tester) async {
+    await pump(tester);
+    expect(_sidebar, findsOneWidget);
+    tester.view.physicalSize = const Size(800, 600);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(_sidebar, findsNothing);
+    expect(find.byType(MapButtons), findsOneWidget);
+    expect(_painted(), 1);
+    tester.view.physicalSize = const Size(1280, 800);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(_sidebar, findsOneWidget);
+    expect(find.byType(MapButtons), findsNothing);
+    expect(_painted(), 1);
+  });
+
+  testWidgets('menu_place_charts_opens_the_charts_sheet', (tester) async {
+    await pump(tester);
+    await tester.tap(find.byKey(const Key('menuPlace_charts')));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.byType(BottomSheet), findsOneWidget);
+  });
+
+  testWidgets('centre_button_in_the_sidebar_follows_the_boat', (tester) async {
+    await pump(tester);
+    api.emitFix(
+      const PositionFixDto(
+        pos: _boat,
+        sogKn: 5,
+        cogDeg: 90,
+        accuracyM: 5,
+        timeMs: 1766000000000,
+        source: FixSourceDto.device,
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    // The chart follows the boat from the start; a hand on the chart ends it.
+    await tester.drag(find.byType(FlutterMap), const Offset(200, 100));
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('Centre on boat'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('centreButton')));
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('Following boat'), findsOneWidget);
+  });
+}

@@ -2,6 +2,7 @@
 
 import 'package:material_ui/material_ui.dart';
 
+import '../layout/sidebar.dart';
 import '../mob/mob_scope.dart';
 import '../theme.dart';
 import 'side_strips.dart';
@@ -31,7 +32,8 @@ Future<T?> showDhruvaSheet<T>({
     mainAxisSize: MainAxisSize.min,
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
-      if (MobScope.maybeOf(sheet) != null)
+      if (MobScope.maybeOf(sheet) != null &&
+          SidebarScope.maybeOf(sheet) == null)
         Padding(
           padding: EdgeInsets.only(
             right: DhruvaSizes.of(sheet).gap,

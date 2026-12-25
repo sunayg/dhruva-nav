@@ -125,7 +125,8 @@ void main() {
   }
 
   for (final linux in [false, true]) {
-    for (final view in const [Size(640, 360), Size(900, 360)]) {
+    // 850: the widest narrow window (wide ones have a sidebar).
+    for (final view in const [Size(640, 360), Size(850, 360)]) {
       final at =
           '${view.width.toInt()}x${view.height.toInt()}'
           '${linux ? '_linux' : ''}';

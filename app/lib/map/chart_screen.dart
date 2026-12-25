@@ -20,6 +20,8 @@ import '../downloads/pack_credit.dart';
 import '../engine/engine_api.dart';
 import '../engine/ids.dart';
 import '../gpx/gpx_actions.dart';
+import '../layout/sidebar.dart';
+import '../layout/wide.dart';
 import '../routes/route_edit_mode.dart';
 import '../routes/routes_screen.dart';
 import '../settings/chart_import_controller.dart';
@@ -81,6 +83,8 @@ class ChartScreen extends StatefulWidget {
     this.settingsPlatform,
     required this.foldedListenable,
     required this.onSetFolded,
+    this.sidebarFoldedListenable,
+    this.onSetSidebarFolded,
     this.mapController,
     this.initialView,
     this.onViewChanged,
@@ -148,6 +152,11 @@ class ChartScreen extends StatefulWidget {
   /// fold or unfold it.
   final ValueListenable<bool> foldedListenable;
   final ValueChanged<bool> onSetFolded;
+
+  /// Whether the sidebar (wide windows) is folded, and the way to fold or
+  /// open it. The chart keeps its own when null (tests).
+  final ValueListenable<bool>? sidebarFoldedListenable;
+  final ValueChanged<bool>? onSetSidebarFolded;
   final MapController? mapController;
 
   /// The tide preferences (the app owns them); defaults if none.
@@ -704,6 +713,8 @@ class _ChartScreenState extends State<ChartScreen> {
     _hover.dispose();
     _ownBearings.dispose();
     _credit.dispose();
+    _menuTick.dispose();
+    _ownSidebarFolded.dispose();
     _edit?.dispose();
     if (widget.mapController == null) _map.dispose();
     super.dispose();
@@ -720,6 +731,14 @@ class _ChartScreenState extends State<ChartScreen> {
 
   void _onEvent(EngineEventDto e) {
     if (!mounted) return;
+    switch (e.kind) {
+      case EngineEventKind.fix:
+      case EngineEventKind.dataChanged:
+      case EngineEventKind.dataStore:
+        _menuTick.value++;
+      default:
+        break;
+    }
     switch (e.kind) {
       case EngineEventKind.fix:
         final f = e.fix;
@@ -1515,59 +1534,84 @@ class _ChartScreenState extends State<ChartScreen> {
         _say('Recording $name');
       }
     }
+    if (mounted) _menuTick.value++;
   }
 
+  /// Told when what the menu shows may have changed (a fix, a data change,
+  /// a track started or stopped): the menu in the sidebar stays open.
+  final _menuTick = ValueNotifier<int>(0);
+
+  /// The sidebar's fold, when the app does not own it (tests).
+  final _ownSidebarFolded = ValueNotifier<bool>(false);
+
+  /// The menu. [choose] wraps a choice: the bottom sheet closes first, the
+  /// sidebar just goes on. It reads the state each time it is built, so the
+  /// menu is right while it stays open.
+  Widget _menu({
+    required void Function(VoidCallback then) choose,
+    required bool showCharts,
+  }) => ListenableBuilder(
+    listenable: Listenable.merge([
+      widget.modeListenable,
+      widget.watch,
+      widget.gpsOff,
+      widget.api.simulating,
+      _menuTick,
+    ]),
+    builder: (context, _) {
+      bool? boatGps;
+      try {
+        boatGps = widget.api.boatGps();
+      } on BridgeError {
+        boatGps = null;
+      }
+      final anchor = anchorButtonFor(
+        allowedHere: widget.watch.allowedHere,
+        boatGps: boatGps,
+        armed: widget.watch.armed,
+      );
+      final markHereBlocked = markHereBlockedReason(
+        fix: widget.api.lastFix(),
+        gpsOff: widget.gpsOff?.value,
+        simulating: widget.api.simulating.value,
+      );
+      return MainMenu(
+        mode: widget.modeListenable.value,
+        onSetMode: (m) => choose(() => widget.onSetMode(m)),
+        recording: _isRecording(),
+        onMarkHere: () => choose(_markHere),
+        markHereBlocked: markHereBlocked,
+        onToggleTrack: () => choose(_toggleRecording),
+        onNewRoute: () => choose(_startEdit),
+        anchor: anchor,
+        onAnchor: () => choose(_openAnchor),
+        showCharts: showCharts,
+        onPlace: (p) => choose(switch (p) {
+          // Opens the Charts sheet for now.
+          MenuPlace.charts => _openGroups,
+          MenuPlace.marks => _openMarks,
+          MenuPlace.routes => _openRoutes,
+          MenuPlace.tracks => _openTracks,
+          MenuPlace.settings => _openSettings,
+        }),
+      );
+    },
+  );
+
   void _openMenu() {
-    final recording = _isRecording();
-    // Read once as the menu opens: the sheet closes on every choice.
-    bool? boatGps;
-    try {
-      boatGps = widget.api.boatGps();
-    } on BridgeError {
-      boatGps = null;
-    }
-    final anchor = anchorButtonFor(
-      allowedHere: widget.watch.allowedHere,
-      boatGps: boatGps,
-      armed: widget.watch.armed,
-    );
-    final markHereBlocked = markHereBlockedReason(
-      fix: widget.api.lastFix(),
-      gpsOff: widget.gpsOff?.value,
-      simulating: widget.api.simulating.value,
-    );
     showDhruvaSheet<void>(
       bodyScrolls: true,
       context: context,
       isScrollControlled: true,
-      builder: (sheet) {
-        void choose(VoidCallback then) {
-          Navigator.of(sheet).pop();
-          then();
-        }
-
-        return SingleChildScrollView(
-          child: MainMenu(
-            mode: widget.mode,
-            onSetMode: (m) => choose(() => widget.onSetMode(m)),
-            recording: recording,
-            onMarkHere: () => choose(_markHere),
-            markHereBlocked: markHereBlocked,
-            onToggleTrack: () => choose(_toggleRecording),
-            onNewRoute: () => choose(_startEdit),
-            anchor: anchor,
-            onAnchor: () => choose(_openAnchor),
-            showCharts: false,
-            onPlace: (p) => choose(switch (p) {
-              MenuPlace.charts => () {},
-              MenuPlace.marks => _openMarks,
-              MenuPlace.routes => _openRoutes,
-              MenuPlace.tracks => _openTracks,
-              MenuPlace.settings => _openSettings,
-            }),
-          ),
-        );
-      },
+      builder: (sheet) => SingleChildScrollView(
+        child: _menu(
+          choose: (then) {
+            Navigator.of(sheet).pop();
+            then();
+          },
+          showCharts: false,
+        ),
+      ),
     );
   }
 
@@ -1782,6 +1826,7 @@ class _ChartScreenState extends State<ChartScreen> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final wide = isWide(context);
     final initial = _startCentre;
     return PopScope(
       // Back is decided in _onBack, never by a canPop that could be stale.
@@ -1859,271 +1904,321 @@ class _ChartScreenState extends State<ChartScreen> {
           ),
           child: Scaffold(
             backgroundColor: theme.scaffoldBackgroundColor,
-            body: Column(
-              key: _bodyKey,
-              children: [
-                TideBeside(
-                  api: widget.api,
-                  prefs: _tidePrefs,
-                  stationId: _tidePanelId,
-                  onClose: () => setState(() => _tidePanelId = null),
-                  child: Stack(
-                    children: [
-                      MouseRegion(
-                        onHover: (e) {
-                          if (_mapReady) {
-                            _hover.value = _map.camera.screenOffsetToLatLng(
-                              e.localPosition,
-                            );
-                          }
-                        },
-                        onExit: (_) => _hover.value = null,
-                        child: FlutterMap(
-                          mapController: _map,
-                          options: MapOptions(
-                            initialCenter: initial,
-                            initialZoom: _startZoom,
-                            minZoom: 2,
-                            maxZoom: 20,
-                            backgroundColor: theme.scaffoldBackgroundColor,
-                            interactionOptions: const InteractionOptions(
-                              flags:
-                                  InteractiveFlag.all & ~InteractiveFlag.rotate,
-                            ),
-                            onMapReady: () {
-                              _mapReady = true;
-                              _updateCredit();
-                              _tides.viewChanged(
-                                TideView.fromCamera(_map.camera),
+            body: _withSidebar(
+              wide,
+              Column(
+                key: _bodyKey,
+                children: [
+                  TideBeside(
+                    api: widget.api,
+                    prefs: _tidePrefs,
+                    stationId: _tidePanelId,
+                    onClose: () => setState(() => _tidePanelId = null),
+                    child: Stack(
+                      children: [
+                        MouseRegion(
+                          onHover: (e) {
+                            if (_mapReady) {
+                              _hover.value = _map.camera.screenOffsetToLatLng(
+                                e.localPosition,
                               );
-                            },
-                            onPositionChanged: _onMapMoved,
-                            onTap: (_, at) => _onMapTap(at),
-                            onLongPress: (_, at) => _dropMark(at),
-                          ),
-                          children: [
-                            ..._bandLayers(),
-                            ValueListenableBuilder<List<LatLng>?>(
-                              valueListenable: _cm93Outline,
-                              builder: (context, pts, _) => pts == null
-                                  ? const SizedBox.shrink()
-                                  : PolylineLayer(
-                                      polylines: [
-                                        Polyline(
-                                          points: _closed(pts),
-                                          strokeWidth: DhruvaSizes.of(context)
-                                              .outlineWidth,
-                                          color: Theme.of(context)
-                                              .colorScheme
-                                              .primary,
-                                        ),
-                                      ],
-                                    ),
+                            }
+                          },
+                          onExit: (_) => _hover.value = null,
+                          child: FlutterMap(
+                            mapController: _map,
+                            options: MapOptions(
+                              initialCenter: initial,
+                              initialZoom: _startZoom,
+                              minZoom: 2,
+                              maxZoom: 20,
+                              backgroundColor: theme.scaffoldBackgroundColor,
+                              interactionOptions: const InteractionOptions(
+                                flags:
+                                    InteractiveFlag.all &
+                                    ~InteractiveFlag.rotate,
+                              ),
+                              onMapReady: () {
+                                _mapReady = true;
+                                _updateCredit();
+                                _tides.viewChanged(
+                                  TideView.fromCamera(_map.camera),
+                                );
+                              },
+                              onPositionChanged: _onMapMoved,
+                              onTap: (_, at) => _onMapTap(at),
+                              onLongPress: (_, at) => _dropMark(at),
                             ),
-                            ValueListenableBuilder<LatLngBounds?>(
-                              valueListenable: _folderOutline,
-                              builder: (context, b, _) => b == null
-                                  ? const SizedBox.shrink()
-                                  : PolylineLayer(
-                                      key: const Key('folderOutline'),
-                                      polylines: [
-                                        Polyline(
-                                          points: [
-                                            b.northWest,
-                                            b.northEast,
-                                            b.southEast,
-                                            b.southWest,
-                                            b.northWest,
-                                          ],
-                                          strokeWidth: DhruvaSizes.of(context)
-                                              .outlineWidth,
-                                          color: Theme.of(context)
-                                              .colorScheme
-                                              .primary,
-                                          pattern: StrokePattern.dashed(
-                                            segments: [
-                                              DhruvaSizes.of(context)
-                                                      .outlineWidth *
-                                                  4,
-                                              DhruvaSizes.of(context)
-                                                      .outlineWidth *
-                                                  3,
-                                            ],
+                            children: [
+                              ..._bandLayers(),
+                              ValueListenableBuilder<List<LatLng>?>(
+                                valueListenable: _cm93Outline,
+                                builder: (context, pts, _) => pts == null
+                                    ? const SizedBox.shrink()
+                                    : PolylineLayer(
+                                        polylines: [
+                                          Polyline(
+                                            points: _closed(pts),
+                                            strokeWidth: DhruvaSizes.of(context)
+                                                .outlineWidth,
+                                            color: Theme.of(context)
+                                                .colorScheme
+                                                .primary,
                                           ),
-                                        ),
-                                      ],
-                                    ),
-                            ),
-                            if (_shownTrack != null)
-                              TrackLayer(track: _shownTrack!),
-                            TideStationsLayer(
-                              controller: _tides,
-                              onTap: (id) => showTidePanel(
-                                context,
-                                api: widget.api,
-                                prefs: _tidePrefs,
-                                id: id,
-                                openSide: (id) =>
-                                    setState(() => _tidePanelId = id),
+                                        ],
+                                      ),
                               ),
-                            ),
-                            MarksLayer(
-                              api: widget.api,
-                              version: _marksVersion,
-                              onTap: _openMark,
-                              onError: (e) => _say(
-                                'Could not read the marks: ${errorText(e)}',
+                              ValueListenableBuilder<LatLngBounds?>(
+                                valueListenable: _folderOutline,
+                                builder: (context, b, _) => b == null
+                                    ? const SizedBox.shrink()
+                                    : PolylineLayer(
+                                        key: const Key('folderOutline'),
+                                        polylines: [
+                                          Polyline(
+                                            points: [
+                                              b.northWest,
+                                              b.northEast,
+                                              b.southEast,
+                                              b.southWest,
+                                              b.northWest,
+                                            ],
+                                            strokeWidth: DhruvaSizes.of(context)
+                                                .outlineWidth,
+                                            color: Theme.of(context)
+                                                .colorScheme
+                                                .primary,
+                                            pattern: StrokePattern.dashed(
+                                              segments: [
+                                                DhruvaSizes.of(context)
+                                                        .outlineWidth *
+                                                    4,
+                                                DhruvaSizes.of(context)
+                                                        .outlineWidth *
+                                                    3,
+                                              ],
+                                            ),
+                                          ),
+                                        ],
+                                      ),
                               ),
-                            ),
-                            // The followed route is above the marks and their
-                            // clusters: a badge never covers a route point.
-                            if (_activeRoute != null)
-                              ActiveRouteLayer(
-                                route: _activeRoute!,
-                                nextIndex: _follow?.nextIndex,
-                              ),
-                            MobLayer(mob: widget.mob, onTapMark: _openMobMark),
-                            if (widget.watch.config case final cfg?)
-                              ...anchorLayers(
-                                context,
-                                cfg,
-                                alarm: widget.watch.state.isAlarm,
-                              ),
-                            if (_edit != null)
-                              ListenableBuilder(
-                                listenable: _edit!,
-                                builder: (context, _) => RouteEditLayer(
-                                  edit: _edit!,
-                                  onTapPoint: _tapEditPoint,
+                              if (_shownTrack != null)
+                                TrackLayer(track: _shownTrack!),
+                              TideStationsLayer(
+                                controller: _tides,
+                                onTap: (id) => showTidePanel(
+                                  context,
+                                  api: widget.api,
+                                  prefs: _tidePrefs,
+                                  id: id,
+                                  openSide: (id) =>
+                                      setState(() => _tidePanelId = id),
                                 ),
                               ),
-                            BoatLayer(fix: _fix),
-                          ],
-                        ),
-                      ),
-                      // The credit line, bottom-left. Licences (CC BY-SA,
-                      // ODbL) need it seen: it ends short of the map
-                      // buttons' real width, every column included.
-                      Positioned.fill(
-                        child: LayoutBuilder(
-                          builder: (context, box) {
-                            // The map buttons' box: the chart less their
-                            // inset and the safe area (as laid out below).
-                            final sizes = DhruvaSizes.of(context);
-                            final inset = MapButtons.inset(context);
-                            final pad = MediaQuery.paddingOf(context);
-                            final buttons = _edit != null
-                                ? sizes.mobButton
-                                : MapButtons.widthFor(
-                                    sizes,
-                                    box.maxHeight - inset - pad.vertical,
-                                    box.maxWidth - inset - pad.horizontal,
-                                  );
-                            return Padding(
-                              padding: EdgeInsets.only(
-                                left: sizes.gapSmall,
-                                bottom: sizes.gapSmall,
-                                right:
-                                    inset +
-                                    pad.right +
-                                    buttons +
-                                    sizes.gapSmall,
+                              MarksLayer(
+                                api: widget.api,
+                                version: _marksVersion,
+                                onTap: _openMark,
+                                onError: (e) => _say(
+                                  'Could not read the marks: ${errorText(e)}',
+                                ),
                               ),
-                              child: SafeArea(
-                                top: false,
-                                right: false,
-                                child: Align(
-                                  alignment: Alignment.bottomLeft,
-                                  child: ValueListenableBuilder<String?>(
-                                    valueListenable: _credit,
-                                    builder: (context, text, _) => text == null
-                                        ? const SizedBox.shrink()
-                                        : CreditLine(text: text),
+                              // The followed route is above the marks and their
+                              // clusters: a badge never covers a route point.
+                              if (_activeRoute != null)
+                                ActiveRouteLayer(
+                                  route: _activeRoute!,
+                                  nextIndex: _follow?.nextIndex,
+                                ),
+                              MobLayer(
+                                mob: widget.mob,
+                                onTapMark: _openMobMark,
+                              ),
+                              if (widget.watch.config case final cfg?)
+                                ...anchorLayers(
+                                  context,
+                                  cfg,
+                                  alarm: widget.watch.state.isAlarm,
+                                ),
+                              if (_edit != null)
+                                ListenableBuilder(
+                                  listenable: _edit!,
+                                  builder: (context, _) => RouteEditLayer(
+                                    edit: _edit!,
+                                    onTapPoint: _tapEditPoint,
                                   ),
                                 ),
-                              ),
-                            );
-                          },
+                              BoatLayer(fix: _fix),
+                            ],
+                          ),
                         ),
-                      ),
-                      if (_fix != null)
-                        Positioned(
-                          left: DhruvaSizes.of(context).gap,
-                          top: DhruvaSizes.of(context).gap,
-                          child: IgnorePointer(
-                            child: ValueListenableBuilder<LatLng?>(
-                              valueListenable: _hover,
-                              builder: (context, at, _) => at == null
-                                  ? const SizedBox.shrink()
-                                  : _PointerReadout(
-                                      api: widget.api,
-                                      boat: _fix!.pos,
-                                      at: LatLonDto(
-                                        lat: at.latitude,
-                                        lon: at.longitude,
+                        // The credit line, bottom-left. Licences (CC BY-SA,
+                        // ODbL) need it seen: it ends short of the map
+                        // buttons' real width, every column included.
+                        if (!wide)
+                          Positioned.fill(
+                            child: LayoutBuilder(
+                              builder: (context, box) {
+                                // The map buttons' box: the chart less their
+                                // inset and the safe area (as laid out below).
+                                final sizes = DhruvaSizes.of(context);
+                                final inset = MapButtons.inset(context);
+                                final pad = MediaQuery.paddingOf(context);
+                                final buttons = _edit != null
+                                    ? sizes.mobButton
+                                    : MapButtons.widthFor(
+                                        sizes,
+                                        box.maxHeight - inset - pad.vertical,
+                                        box.maxWidth - inset - pad.horizontal,
+                                      );
+                                return Padding(
+                                  padding: EdgeInsets.only(
+                                    left: sizes.gapSmall,
+                                    bottom: sizes.gapSmall,
+                                    right:
+                                        inset +
+                                        pad.right +
+                                        buttons +
+                                        sizes.gapSmall,
+                                  ),
+                                  child: SafeArea(
+                                    top: false,
+                                    right: false,
+                                    child: Align(
+                                      alignment: Alignment.bottomLeft,
+                                      child: ValueListenableBuilder<String?>(
+                                        valueListenable: _credit,
+                                        builder: (context, text, _) =>
+                                            text == null
+                                            ? const SizedBox.shrink()
+                                            : CreditLine(text: text),
                                       ),
-                                      bearings: widget.bearingsListenable,
                                     ),
+                                  ),
+                                );
+                              },
                             ),
                           ),
-                        ),
-                      if (_edit == null)
-                        Positioned(
-                          key: const ValueKey('mapButtons'),
-                          // Full width, so the buttons know how much room
-                          // there is (see [MapButtons]); they sit at the
-                          // right edge.
-                          left: 0,
-                          right: MapButtons.inset(context),
-                          bottom: MapButtons.inset(context),
-                          // Bounded height, so the buttons wrap into another
-                          // column on a short screen instead of going off it.
-                          top: 0,
-                          child: SafeArea(
-                            child: MapButtons(
-                              following: _following,
-                              onGroup: _openGroups,
-                              groupMarked: _chartsSwitched,
-                              onMenu: _openMenu,
-                              onCentre: _onCentrePressed,
-                              onMob: widget.mob.press,
+                        if (_fix != null)
+                          Positioned(
+                            left: DhruvaSizes.of(context).gap,
+                            top: DhruvaSizes.of(context).gap,
+                            child: IgnorePointer(
+                              child: ValueListenableBuilder<LatLng?>(
+                                valueListenable: _hover,
+                                builder: (context, at, _) => at == null
+                                    ? const SizedBox.shrink()
+                                    : _PointerReadout(
+                                        api: widget.api,
+                                        boat: _fix!.pos,
+                                        at: LatLonDto(
+                                          lat: at.latitude,
+                                          lon: at.longitude,
+                                        ),
+                                        bearings: widget.bearingsListenable,
+                                      ),
+                              ),
                             ),
                           ),
-                        )
-                      else
-                        // Route editing has no map buttons, but MOB stays, in
-                        // a place of its own.
-                        Positioned(
-                          key: const ValueKey('mobEdit'),
-                          right: MapButtons.inset(context),
-                          bottom: MapButtons.inset(context),
-                          child: SafeArea(
-                            child: MobButton(onPressed: widget.mob.press),
+                        // On a wide window MOB, Centre and the menu are in the
+                        // sidebar.
+                        if (wide)
+                          const SizedBox.shrink()
+                        else if (_edit == null)
+                          Positioned(
+                            key: const ValueKey('mapButtons'),
+                            // Full width, so the buttons know how much room
+                            // there is (see [MapButtons]); they sit at the
+                            // right edge.
+                            left: 0,
+                            right: MapButtons.inset(context),
+                            bottom: MapButtons.inset(context),
+                            // Bounded height, so the buttons wrap into another
+                            // column on a short screen instead of going off it.
+                            top: 0,
+                            child: SafeArea(
+                              child: MapButtons(
+                                following: _following,
+                                onGroup: _openGroups,
+                                groupMarked: _chartsSwitched,
+                                onMenu: _openMenu,
+                                onCentre: _onCentrePressed,
+                                onMob: widget.mob.press,
+                              ),
+                            ),
+                          )
+                        else
+                          // Route editing has no map buttons, but MOB stays, in
+                          // a place of its own.
+                          Positioned(
+                            key: const ValueKey('mobEdit'),
+                            right: MapButtons.inset(context),
+                            bottom: MapButtons.inset(context),
+                            child: SafeArea(
+                              child: MobButton(onPressed: widget.mob.press),
+                            ),
                           ),
+                        _PickMode(
+                          mob: widget.mob,
+                          onPlace: _placePicked,
+                          onCancel: widget.mob.cancelPlacing,
                         ),
-                      _PickMode(
-                        mob: widget.mob,
-                        onPlace: _placePicked,
-                        onCancel: widget.mob.cancelPlacing,
-                      ),
-                    ],
-                  ),
-                ),
-                if (_edit != null)
-                  _withBearings(
-                    (mode) => RouteEditBar(
-                      edit: _edit!,
-                      api: widget.api,
-                      bearings: mode,
-                      onDone: _finishEdit,
-                      onCancel: _cancelEdit,
+                      ],
                     ),
                   ),
-              ],
+                  if (_edit != null)
+                    _withBearings(
+                      (mode) => RouteEditBar(
+                        edit: _edit!,
+                        api: widget.api,
+                        bearings: mode,
+                        onDone: _finishEdit,
+                        onCancel: _cancelEdit,
+                      ),
+                    ),
+                ],
+              ),
             ),
           ),
         ),
       ),
+    );
+  }
+
+  /// On a wide window the chart and the sidebar side by side. The sidebar
+  /// folds by itself when the chart would be left under
+  /// [DhruvaSizes.sideChartFloor] (the strips' column is already out of this
+  /// width); that fold is not saved. Narrow: the chart alone, as ever.
+  Widget _withSidebar(bool wide, Widget chart) {
+    if (!wide) return chart;
+    final sizes = DhruvaSizes.of(context);
+    final foldedListenable =
+        widget.sidebarFoldedListenable ?? _ownSidebarFolded;
+    return LayoutBuilder(
+      builder: (context, box) {
+        final tooNarrow =
+            box.maxWidth - sizes.sidebarWidth < sizes.sideChartFloor;
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(child: chart),
+            ListenableBuilder(
+              listenable: Listenable.merge([foldedListenable, _credit]),
+              builder: (context, _) => Sidebar(
+                onMob: widget.mob.press,
+                onCentre: _onCentrePressed,
+                following: _following,
+                menu: _menu(choose: (then) => then(), showCharts: true),
+                folded: foldedListenable.value || tooNarrow,
+                onFolded: (f) =>
+                    (widget.onSetSidebarFolded ??
+                    (v) => _ownSidebarFolded.value = v)(f),
+                credit: _credit.value,
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 }
@@ -2203,9 +2298,16 @@ class _SafetyStripsState extends State<_SafetyStrips> {
         sizes.sideStripWidth,
         math.max(sizes.sideStripMin, forButton),
       );
+      // On a wide window the folded sidebar's room is the chart's too.
       final stripsMax = math.max(
         stripsMin,
-        math.min(pageWidth - left - sizes.sideChartFloor, forButton),
+        math.min(
+          pageWidth -
+              left -
+              sizes.sideChartFloor -
+              (isWide(context) ? sizes.sidebarFoldedWidth : 0),
+          forButton,
+        ),
       );
       top = Material(
         key: const Key('sideStrips'),

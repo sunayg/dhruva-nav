@@ -2,6 +2,7 @@
 
 import 'package:material_ui/material_ui.dart';
 
+import '../layout/sidebar.dart';
 import 'mob_button.dart';
 
 /// Lets a page or a sheet put the MOB hold button in its own header, without
@@ -21,14 +22,26 @@ class MobScope extends InheritedWidget {
 }
 
 /// The MOB hold button for a header: the real button when a [MobScope] is
-/// above, nothing otherwise.
+/// above, nothing otherwise. Nothing either inside the wide layout's sidebar
+/// (its own top MOB is the one), and nothing while a dialog is open over a
+/// sidebar (the app then draws the one MOB, above the dialog).
 class MobHeaderButton extends StatelessWidget {
   const MobHeaderButton({super.key});
 
   @override
   Widget build(BuildContext context) {
     final scope = MobScope.maybeOf(context);
-    if (scope == null) return const SizedBox.shrink();
-    return MobButton(onPressed: scope.onPress);
+    if (scope == null || SidebarScope.maybeOf(context) != null) {
+      return const SizedBox.shrink();
+    }
+    final button = MobButton(onPressed: scope.onPress);
+    final link = SidebarMobLinkScope.maybeOf(context);
+    if (link == null) return button;
+    return ListenableBuilder(
+      listenable: Listenable.merge([link.sidebarUp, link.dialogOpen]),
+      builder: (context, _) => link.sidebarUp.value && link.dialogOpen.value
+          ? const SizedBox.shrink()
+          : button,
+    );
   }
 }

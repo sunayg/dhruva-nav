@@ -1,0 +1,425 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// The sidebar of the wide layout: MOB and Centre on top, the menu (or the
+/// place opened from it) in its own Navigator, and Fold at the bottom. On a
+/// narrow window none of this is used.
+library;
+
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../downloads/pack_credit.dart';
+import '../mob/mob_button.dart';
+import '../theme.dart';
+
+/// Tells what is inside the sidebar's own Navigator. Pages and sheets that
+/// open in the sidebar find their Navigator here; the sidebar's top MOB is
+/// the one MOB, so [MobHeaderButton] draws nothing inside it.
+class SidebarScope extends InheritedWidget {
+  const SidebarScope({
+    super.key,
+    required this.navigatorOf,
+    required super.child,
+  });
+
+  /// Finds the sidebar's Navigator.
+  final NavigatorState Function() navigatorOf;
+
+  /// The sidebar's Navigator. Only call it after the first frame.
+  NavigatorState get navigator => navigatorOf();
+
+  static SidebarScope? maybeOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<SidebarScope>();
+
+  @override
+  bool updateShouldNotify(SidebarScope old) => false;
+}
+
+/// Links the sidebar's MOB slot to the app, so that one MOB button stays
+/// reachable over a dialog: a dialog's barrier covers the whole chart page,
+/// the sidebar with it. The app draws a MOB button above everything at the
+/// slot's place while a dialog is open ([DialogMob]).
+class SidebarMobLink {
+  /// The sidebar's MOB slot (the leader).
+  final link = LayerLink();
+
+  /// A sidebar is on screen.
+  final sidebarUp = ValueNotifier<bool>(false);
+
+  /// A dialog is open over the app.
+  final dialogOpen = ValueNotifier<bool>(false);
+
+  void dispose() {
+    sidebarUp.dispose();
+    dialogOpen.dispose();
+  }
+}
+
+class SidebarMobLinkScope extends InheritedWidget {
+  const SidebarMobLinkScope({
+    super.key,
+    required this.link,
+    required super.child,
+  });
+
+  final SidebarMobLink link;
+
+  static SidebarMobLink? maybeOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<SidebarMobLinkScope>()?.link;
+
+  @override
+  bool updateShouldNotify(SidebarMobLinkScope old) => link != old.link;
+}
+
+/// The MOB button the app draws over a dialog, at the sidebar's MOB slot.
+/// Nothing unless a sidebar is up and a dialog is open.
+class DialogMob extends StatelessWidget {
+  const DialogMob({super.key, required this.link, required this.onMob});
+
+  final SidebarMobLink link;
+  final VoidCallback onMob;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([link.sidebarUp, link.dialogOpen]),
+    builder: (context, _) {
+      if (!link.sidebarUp.value || !link.dialogOpen.value) {
+        return const SizedBox.shrink();
+      }
+      return Stack(
+        children: [
+          Positioned(
+            left: 0,
+            top: 0,
+            child: CompositedTransformFollower(
+              link: link.link,
+              showWhenUnlinked: false,
+              // The app's Navigator (and its Overlay) is not above this.
+              child: MobButton(onPressed: onMob, tooltip: false),
+            ),
+          ),
+        ],
+      );
+    },
+  );
+}
+
+class Sidebar extends StatefulWidget {
+  const Sidebar({
+    super.key,
+    required this.onMob,
+    required this.onCentre,
+    required this.following,
+    required this.menu,
+    required this.folded,
+    required this.onFolded,
+    this.credit,
+  });
+
+  /// The MOB button was held long enough.
+  final VoidCallback onMob;
+  final VoidCallback onCentre;
+
+  /// Whether the chart follows the boat.
+  final bool following;
+
+  /// The first page of the sidebar's Navigator. It keeps itself up to date
+  /// (the Navigator builds it once).
+  final Widget menu;
+  final bool folded;
+  final ValueChanged<bool> onFolded;
+
+  /// The charts' credit line, bottom of the sidebar; none when null.
+  final String? credit;
+
+  @override
+  State<Sidebar> createState() => _SidebarState();
+}
+
+class _SidebarState extends State<Sidebar> {
+  final _observer = NavigatorObserver();
+  final _navigatorKey = GlobalKey();
+  SidebarMobLink? _mobLink;
+
+  @override
+  void initState() {
+    super.initState();
+    HardwareKeyboard.instance.addHandler(_onKey);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final link = SidebarMobLinkScope.maybeOf(context);
+    if (link != _mobLink) {
+      _mobLink?.sidebarUp.value = false;
+      _mobLink = link;
+      // Not while building: the listeners are in the same tree.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _mobLink?.sidebarUp.value = true;
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    HardwareKeyboard.instance.removeHandler(_onKey);
+    final link = _mobLink;
+    if (link != null) {
+      // Not while the tree is being taken apart; and the app's notifier may
+      // be gone by then (the whole app closing).
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        try {
+          link.sidebarUp.value = false;
+        } on FlutterError {
+          // Disposed with the app.
+        }
+      });
+    }
+    super.dispose();
+  }
+
+  /// Esc: back in the sidebar if it can go, else fold it. Not while a text
+  /// field has focus, and not while something is over the chart (a dialog,
+  /// sheet or page), which takes Esc itself.
+  bool _onKey(KeyEvent e) {
+    if (e is! KeyDownEvent || e.logicalKey != LogicalKeyboardKey.escape) {
+      return false;
+    }
+    if (!mounted || widget.folded) return false;
+    final focus = FocusManager.instance.primaryFocus;
+    if (focus?.context?.findAncestorWidgetOfExactType<EditableText>() != null) {
+      return false;
+    }
+    if (ModalRoute.of(context)?.isCurrent == false) return false;
+    final nav = _observer.navigator;
+    if (nav != null && nav.canPop()) {
+      nav.pop();
+      return true;
+    }
+    widget.onFolded(true);
+    return true;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final sizes = DhruvaSizes.of(context);
+    final theme = Theme.of(context);
+    final colors = theme.extension<DhruvaColors>()!;
+    // While a sheet, page or dialog is over the chart, the app's own MOB
+    // above everything is the one to press: this one keeps its space but is
+    // not drawn, so exactly one MOB button shows.
+    final covered = ModalRoute.of(context)?.isCurrent == false;
+    final width = widget.folded ? sizes.sidebarFoldedWidth : sizes.sidebarWidth;
+
+    Widget mob() {
+      final slot = Visibility(
+        visible: !covered,
+        maintainSize: true,
+        maintainAnimation: true,
+        maintainState: true,
+        child: MobButton(onPressed: widget.onMob),
+      );
+      final link = _mobLink;
+      return link == null
+          ? slot
+          : CompositedTransformTarget(link: link.link, child: slot);
+    }
+
+    final centreLabel = widget.following ? 'Following boat' : 'Centre on boat';
+    final centreIcon = widget.following
+        ? Icons.my_location
+        : Icons.location_searching;
+
+    // The same widget, under a global key, whether the sidebar is open or
+    // folded, so the place that was open is still there when it opens
+    // again.
+    final navigator = KeyedSubtree(
+      key: _navigatorKey,
+      child: SidebarScope(
+        navigatorOf: () => _observer.navigator!,
+        child: Navigator(
+          key: const Key('sidebarNavigator'),
+          observers: [_observer],
+          onGenerateRoute: (settings) => MaterialPageRoute<void>(
+            settings: settings,
+            builder: (_) => Material(
+              color: Colors.transparent,
+              child: SingleChildScrollView(child: widget.menu),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    final Widget column;
+    if (widget.folded) {
+      column = Stack(
+        children: [
+          // Hidden: only to keep the Navigator (and what it shows) alive.
+          Offstage(
+            child: ExcludeFocus(
+              child: OverflowBox(
+                minWidth: sizes.sidebarWidth,
+                maxWidth: sizes.sidebarWidth,
+                child: navigator,
+              ),
+            ),
+          ),
+          Positioned.fill(
+            child: Padding(
+              padding: EdgeInsets.symmetric(
+                horizontal: (width - sizes.mobButton) / 2,
+                vertical: sizes.gapSmall,
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  mob(),
+                  SizedBox(height: sizes.gapSmall),
+                  // On a very short window these scroll under MOB.
+                  Expanded(
+                    child: LayoutBuilder(
+                      builder: (context, box) => SingleChildScrollView(
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(minHeight: box.maxHeight),
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              IconButton(
+                                key: const Key('centreButton'),
+                                tooltip: centreLabel,
+                                constraints: BoxConstraints.tightFor(
+                                  width: sizes.tapFloor,
+                                  height: sizes.tapFloor,
+                                ),
+                                padding: EdgeInsets.zero,
+                                onPressed: widget.onCentre,
+                                icon: Icon(centreIcon),
+                              ),
+                              IconButton(
+                                key: const Key('sidebarOpen'),
+                                tooltip: 'Open the sidebar',
+                                constraints: BoxConstraints.tightFor(
+                                  width: sizes.tapFloor,
+                                  height: sizes.tapFloor,
+                                ),
+                                padding: EdgeInsets.zero,
+                                onPressed: () => widget.onFolded(false),
+                                icon: const Icon(
+                                  Icons.keyboard_double_arrow_left,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      );
+    } else {
+      column = Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: EdgeInsets.all(sizes.gapSmall),
+            child: Row(
+              children: [
+                mob(),
+                SizedBox(width: sizes.gapSmall),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    key: const Key('centreButton'),
+                    onPressed: widget.onCentre,
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: Size(sizes.tapFloor, sizes.bigButton),
+                    ),
+                    icon: Icon(centreIcon),
+                    label: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(centreLabel, maxLines: 1),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const Divider(height: 1),
+          Expanded(
+            child: LayoutBuilder(
+              builder: (context, box) => Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(child: navigator),
+                  const Divider(height: 1),
+                  // Fold and the credit: on a very short window they scroll
+                  // in what the menu leaves, never off the end.
+                  ConstrainedBox(
+                    constraints: BoxConstraints(maxHeight: box.maxHeight / 2),
+                    child: SingleChildScrollView(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Padding(
+                            padding: EdgeInsets.symmetric(
+                              horizontal: sizes.gapSmall,
+                            ),
+                            child: Align(
+                              alignment: Alignment.centerLeft,
+                              child: TextButton.icon(
+                                key: const Key('sidebarFold'),
+                                onPressed: () => widget.onFolded(true),
+                                style: TextButton.styleFrom(
+                                  minimumSize: Size(
+                                    sizes.tapFloor,
+                                    sizes.tapFloor,
+                                  ),
+                                ),
+                                icon: const Icon(
+                                  Icons.keyboard_double_arrow_right,
+                                ),
+                                label: const Text('Fold the sidebar'),
+                              ),
+                            ),
+                          ),
+                          if (widget.credit case final text?)
+                            Padding(
+                              padding: EdgeInsets.fromLTRB(
+                                sizes.gapSmall,
+                                0,
+                                sizes.gapSmall,
+                                sizes.gapSmall,
+                              ),
+                              child: Align(
+                                alignment: Alignment.centerLeft,
+                                child: CreditLine(text: text),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
+    return SizedBox(
+      key: const Key('sidebar'),
+      width: width,
+      child: Material(
+        color: colors.panel.withValues(alpha: 1),
+        shape: Border(left: BorderSide(color: theme.colorScheme.onSurface)),
+        child: SafeArea(left: false, child: column),
+      ),
+    );
+  }
+}
