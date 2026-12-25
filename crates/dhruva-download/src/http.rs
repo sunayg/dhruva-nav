@@ -19,8 +19,15 @@ const PROGRESS_EVERY: Duration = Duration::from_millis(250);
 /// an answer, on a thread the app shares with chart drawing, so a server
 /// that stalls must not hold that thread for long. The download body has
 /// no such bound (it may take hours); a stalled read there ends after
-/// `timeout_per_read`.
-pub const QUICK_TIMEOUT: Duration = Duration::from_secs(30);
+/// `timeout_per_read`. Longer than the name lookup and connect limits
+/// together, so a slow lookup or connect still ends as `NoInternet`, not
+/// as `NoAnswer`.
+pub const QUICK_TIMEOUT: Duration = Duration::from_secs(45);
+/// Longest name lookup, and longest connect (with TLS).
+const RESOLVE_TIMEOUT: Duration = Duration::from_secs(15);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const _: () =
+    assert!(QUICK_TIMEOUT.as_secs() > RESOLVE_TIMEOUT.as_secs() + CONNECT_TIMEOUT.as_secs());
 /// The same bound for `Client::for_tests`, so a stall test ends soon.
 const QUICK_TIMEOUT_TESTS: Duration = Duration::from_secs(3);
 /// Longest wait for the next bytes of a download body.
@@ -118,8 +125,8 @@ impl Client {
             .http_status_as_error(false)
             .https_only(!allow_local_http)
             .tls_config(tls)
-            .timeout_resolve(Some(Duration::from_secs(15)))
-            .timeout_connect(Some(Duration::from_secs(15)))
+            .timeout_resolve(Some(RESOLVE_TIMEOUT))
+            .timeout_connect(Some(CONNECT_TIMEOUT))
             .timeout_per_read(Some(if allow_local_http {
                 PER_READ_TIMEOUT_TESTS
             } else {
