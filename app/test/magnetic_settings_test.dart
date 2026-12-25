@@ -203,7 +203,8 @@ void main() {
           final magnetic = find.byKey(const Key('bearings_magnetic'));
           await tester.tap(magnetic);
           await tester.pump();
-          expect(find.text('Variation: Automatic (WMM)'), findsOneWidget);
+          expect(find.text('Variation'), findsOneWidget);
+          expect(find.byKey(const Key('modelLine')), findsOneWidget);
           expect(find.byKey(const Key('variation_manual')), findsOneWidget);
           expect(find.text('WMM-2025, valid to 31 Dec 2029'), findsOneWidget);
           expect(find.byKey(const Key('removeModelFile')), findsNothing);
@@ -237,7 +238,9 @@ void main() {
         await tester.pump();
         expect(find.byKey(const Key('variation_auto')), findsOneWidget);
         expect(find.byKey(const Key('manualVarField')), findsOneWidget);
-        expect(find.byKey(const Key('loadModelFile')), findsOneWidget);
+        // Manual: the model and file buttons are only under Automatic.
+        expect(find.byKey(const Key('modelLine')), findsNothing);
+        expect(find.byKey(const Key('loadModelFile')), findsNothing);
       }
       bearings.value = BearingMode.trueOnly;
       await tester.pump();
@@ -260,7 +263,10 @@ void main() {
     testWidgets('shows_a_saved_manual_value', (tester) async {
       api.manual = -3.5;
       await pump(tester);
-      expect(find.text('Variation: Manual'), findsOneWidget);
+      expect(find.text('Variation'), findsOneWidget);
+      // Manual: no model line and no file buttons.
+      expect(find.byKey(const Key('modelLine')), findsNothing);
+      expect(find.byKey(const Key('loadModelFile')), findsNothing);
       expect(
         tester
             .widget<TextField>(
@@ -308,7 +314,7 @@ void main() {
         await tester.testTextInput.receiveAction(TextInputAction.done);
         await tester.pump();
         expect(api.manualVarSet, [want]);
-        expect(find.text('Variation: Manual'), findsOneWidget);
+        expect(find.text('Variation'), findsOneWidget);
         expect(find.text('Saved'), findsOneWidget);
         expect(find.byKey(const Key('manualVarSet')), findsNothing);
       });
@@ -400,7 +406,8 @@ void main() {
       await tester.tap(auto);
       await tester.pump();
       expect(api.manualVarSet, [null]);
-      expect(find.text('Variation: Automatic (WMM)'), findsOneWidget);
+      expect(find.text('Variation'), findsOneWidget);
+      expect(find.byKey(const Key('modelLine')), findsOneWidget);
     });
 
     testWidgets('load_file_passes_the_picked_path', (tester) async {

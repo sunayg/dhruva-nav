@@ -277,6 +277,8 @@ class E2e {
       final f = api.lastFix();
       return f != null && (f.sogKn ?? 0) > 0;
     });
+    // Out of the GPS page, then out of the Settings list.
+    await back();
     await back();
     await until('the chart', find.byType(ChartScreen));
   }

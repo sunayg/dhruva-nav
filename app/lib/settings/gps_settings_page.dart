@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../anchor/anchor_sheet.dart' show anchorNotHereText, boatGpsQuestion;
 import '../engine/engine_api.dart';
+import '../theme.dart';
 import '../widgets/auto_save_field.dart';
 import '../widgets/dhruva_page.dart';
 import 'settings_deps.dart';
@@ -176,18 +177,14 @@ class _GpsSettingsPageState extends State<GpsSettingsPage> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final heading = theme.textTheme.headlineSmall?.copyWith(
-      fontWeight: FontWeight.w800,
-    );
+    final sizes = DhruvaSizes.of(context);
     return DhruvaPage(
       key: const Key('gpsSettingsPage'),
       api: _api,
       title: 'GPS',
       child: ListView(
-        padding: const EdgeInsets.all(24),
+        padding: EdgeInsets.all(sizes.pagePad),
         children: [
-          Text('Boat GPS', style: heading),
-          const SizedBox(height: 8),
           if (_deps.watch.allowedHere)
             _switchRow(
               theme,
@@ -204,9 +201,7 @@ class _GpsSettingsPageState extends State<GpsSettingsPage> {
               style: theme.textTheme.titleMedium,
             ),
           if (_boatError != null) _notice(theme, _boatError!),
-          const SizedBox(height: 32),
-          Text('Simulator', style: heading),
-          const SizedBox(height: 8),
+          SizedBox(height: sizes.sectionGap),
           ..._simulator(theme),
         ],
       ),
@@ -250,7 +245,7 @@ class _GpsSettingsPageState extends State<GpsSettingsPage> {
             onChanged: _setSimulator,
           ),
           if (on) ...[
-            const SizedBox(height: 8),
+            SizedBox(height: DhruvaSizes.of(context).gapSmall),
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -264,7 +259,7 @@ class _GpsSettingsPageState extends State<GpsSettingsPage> {
                     onLeftInvalid: _leftInvalid,
                   ),
                 ),
-                const SizedBox(width: 16),
+                SizedBox(width: DhruvaSizes.of(context).gapLarge),
                 Expanded(
                   child: AutoSaveField(
                     key: const Key('simCourseField'),

@@ -4,8 +4,12 @@
 // strips in columns beside the chart: the page's last item can be reached
 // and pressed, and the strips and the one MOB button are not covered.
 
+import 'dart:async';
+
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
+import 'package:dhruva/settings/chart_import_controller.dart';
+import 'package:dhruva/settings/chart_import_platform.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/widgets/simulator_banner.dart';
 import 'package:flutter/foundation.dart';
@@ -13,8 +17,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'fakes/fake_alarm.dart';
+import 'fakes/fake_chart_import_platform.dart';
 import 'fakes/fake_engine_api.dart';
 import 'fakes/fake_gpx_files.dart';
+import 'fakes/fake_settings_platform.dart';
 import 'fakes/test_view.dart';
 import 'helpers/open_settings_row.dart';
 import 'helpers/strips_beside.dart';
@@ -25,7 +31,13 @@ void main() {
   setUp(() => api = FakeEngineApi());
   tearDown(() => api.close());
 
-  Future<void> up(WidgetTester tester, Size view, {bool linux = false}) async {
+  Future<void> up(
+    WidgetTester tester,
+    Size view, {
+    bool linux = false,
+    FakeSettingsPlatform? platform,
+    ChartImportController? chartImport,
+  }) async {
     if (linux) {
       debugDefaultTargetPlatformOverride = TargetPlatform.linux;
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
@@ -46,6 +58,8 @@ void main() {
             alarmService: FakeAlarmService(),
             alarmPlayer: FakeAlarmPlayer(),
             initialSize: UiSize.comfortable,
+            settingsPlatform: platform,
+            chartImport: chartImport,
           ),
         );
         await tester.pump(const Duration(milliseconds: 100));
@@ -79,6 +93,8 @@ void main() {
     expect(r.bottom, lessThanOrEqualTo(port.bottom + 0.5), reason: what);
     expect(r.top, greaterThanOrEqualTo(port.top - 0.5), reason: what);
     expect(r.bottom, lessThanOrEqualTo(view.height + 0.01), reason: what);
+    // "Hit-testable" below proves a tap reaches the page's own viewport: the
+    // strips, banner and buttons are beside it, not over it.
     // A press on the last item reaches this page's own scroll area: no
     // strip, banner or button is over it. (A label inside a text field is
     // not itself pressable, so the scroll area is what is looked for.)
@@ -93,6 +109,8 @@ void main() {
     );
     // The strips are still there, whole, and the one MOB button works.
     expect(find.byKey(const Key('mobStrip')).hitTestable(), findsOneWidget);
+    // The anchor strip belongs to the chart screen, which Settings covers:
+    // it is not hit-testable here, so only the global MOB strip is checked.
     expect(find.byType(SimulatorBanner).hitTestable(), findsWidgets);
     expect(
       tester.getRect(find.byKey(const Key('mobStrip'))).right,
@@ -223,6 +241,105 @@ void main() {
         await openSettingsRow(tester, 'tides');
         expect(find.byKey(const Key('tideMenu_/t/b.tcd')), findsOneWidget);
         await check(tester, view, 'tides with files');
+      });
+
+      testWidgets(
+        'settings_charts_page_with_many_folders_reaches_its_end_$at',
+        (tester) async {
+          api.dirs = ['/c/a', '/c/b', '/c/c'];
+          api.sets = [
+            LibrarySetDto(path: '/l/one', name: 'one', bytes: BigInt.from(8)),
+            LibrarySetDto(
+              path: '/l/two',
+              name: 'two',
+              bytes: BigInt.from(8),
+              source: 'download:noaa/two',
+            ),
+          ];
+          await up(tester, view, linux: linux);
+          await openSettingsRow(tester, 'charts');
+          await check(tester, view, 'charts with folders and sets');
+        },
+      );
+
+      testWidgets('settings_charts_page_on_android_reaches_its_end_$at', (
+        tester,
+      ) async {
+        final importPlatform = FakeChartImportPlatform()
+          ..listing = const [
+            PickedFile(
+              relPath: 'a.kap',
+              docUri: 'doc://a',
+              size: 1,
+              modifiedMs: 1,
+            ),
+          ];
+        final controller = ChartImportController(
+          api: api,
+          platform: importPlatform,
+        );
+        addTearDown(controller.dispose);
+        api.sets = [
+          LibrarySetDto(path: '/l/one', name: 'one', bytes: BigInt.from(8)),
+          LibrarySetDto(
+            path: '/l/two',
+            name: 'two',
+            bytes: BigInt.from(8),
+            source: 'download:noaa/two',
+          ),
+        ];
+        api.nextPlan = ImportPlanDto(
+          id: 'imp1',
+          dest: '/data/Charts/Maps',
+          files: const [
+            SourceEntryDto(relPath: 'a.kap', size: 1, modifiedMs: 1),
+          ],
+          skipped: 0,
+          bytes: BigInt.from(1400000000),
+          freeBytes: BigInt.from(5000000000),
+          needsBytes: BigInt.zero,
+          fits: true,
+          update: false,
+        );
+        // An import running, so its progress line shows too.
+        await controller.prepare(const ImportFolder());
+        final gate = Completer<void>();
+        addTearDown(() {
+          if (!gate.isCompleted) gate.complete();
+        });
+        api.onImportFile = (id, i, fd) => gate.future;
+        unawaited(controller.begin());
+        await up(
+          tester,
+          view,
+          linux: linux,
+          platform: FakeSettingsPlatform()..isAndroid = true,
+          chartImport: controller,
+        );
+        await openSettingsRow(tester, 'charts');
+        expect(find.byKey(const Key('importProgressLine')), findsOneWidget);
+        // Every part of the page is there (the list builds as it scrolls).
+        final scrollable = find
+            .descendant(
+              of: find.byType(Scaffold).last,
+              matching: find.byType(Scrollable),
+            )
+            .first;
+        for (final k in ['usbLine', 'rescanButton', 'rebuildChartListButton']) {
+          await tester.scrollUntilVisible(
+            find.byKey(Key(k)),
+            100,
+            scrollable: scrollable,
+          );
+          expect(find.byKey(Key(k)), findsOneWidget, reason: k);
+        }
+        await check(tester, view, 'android charts');
+        expect(
+          find.text(
+            'Uninstalling Dhruva deletes imported charts. Keep your originals.',
+          ),
+          findsOneWidget,
+        );
       });
 
       for (final row in settingsPageKeys.keys) {

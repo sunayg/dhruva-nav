@@ -205,12 +205,7 @@ class _MagneticSectionState extends State<MagneticSection> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     SizedBox(height: sizes.gapLarge),
-                    Text(
-                      _manualValue != null
-                          ? 'Variation: Manual'
-                          : 'Variation: Automatic (WMM)',
-                      style: theme.textTheme.titleLarge,
-                    ),
+                    Text('Variation', style: theme.textTheme.titleLarge),
                     SizedBox(height: sizes.gapSmall),
                     _choice<bool>(
                       current: _isManual,
@@ -243,67 +238,69 @@ class _MagneticSectionState extends State<MagneticSection> {
                         key: const Key('manualVarError'),
                         color: warning,
                       ),
-                    SizedBox(height: sizes.gapLarge),
-                    Text(
-                      '${_model.name}, valid to ${validToText(_model.validToYear)}',
-                      key: const Key('modelLine'),
-                      style: theme.textTheme.titleLarge,
-                    ),
-                    if (_model.fromFile)
+                    if (!_isManual) ...[
+                      SizedBox(height: sizes.gapLarge),
                       Text(
-                        'From your WMM.COF',
-                        style: theme.textTheme.bodyLarge,
+                        '${_model.name}, valid to ${validToText(_model.validToYear)}',
+                        key: const Key('modelLine'),
+                        style: theme.textTheme.titleLarge,
                       ),
-                    if (_model.fileError != null)
-                      _note(
-                        theme,
-                        sizes,
-                        _model.fileError!,
-                        key: const Key('modelFileError'),
-                        color: warning,
-                      ),
-                    if (_modelError != null)
-                      _note(
-                        theme,
-                        sizes,
-                        _modelError!,
-                        key: const Key('modelError'),
-                        color: warning,
-                      ),
-                    SizedBox(height: sizes.gapSmall),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: SizedBox(
-                            height: sizes.button,
-                            child: OutlinedButton(
-                              key: const Key('loadModelFile'),
-                              onPressed: _busy ? null : _loadFile,
-                              child: const FittedBox(
-                                fit: BoxFit.scaleDown,
-                                child: Text('Load file', maxLines: 1),
-                              ),
-                            ),
-                          ),
+                      if (_model.fromFile)
+                        Text(
+                          'From your WMM.COF',
+                          style: theme.textTheme.bodyLarge,
                         ),
-                        if (_model.fromFile) ...[
-                          SizedBox(width: sizes.gap),
+                      if (_model.fileError != null)
+                        _note(
+                          theme,
+                          sizes,
+                          _model.fileError!,
+                          key: const Key('modelFileError'),
+                          color: warning,
+                        ),
+                      if (_modelError != null)
+                        _note(
+                          theme,
+                          sizes,
+                          _modelError!,
+                          key: const Key('modelError'),
+                          color: warning,
+                        ),
+                      SizedBox(height: sizes.gapSmall),
+                      Row(
+                        children: [
                           Expanded(
                             child: SizedBox(
                               height: sizes.button,
                               child: OutlinedButton(
-                                key: const Key('removeModelFile'),
-                                onPressed: _busy ? null : _removeFile,
+                                key: const Key('loadModelFile'),
+                                onPressed: _busy ? null : _loadFile,
                                 child: const FittedBox(
                                   fit: BoxFit.scaleDown,
-                                  child: Text('Remove file', maxLines: 1),
+                                  child: Text('Load WMM file', maxLines: 1),
                                 ),
                               ),
                             ),
                           ),
+                          if (_model.fromFile) ...[
+                            SizedBox(width: sizes.gap),
+                            Expanded(
+                              child: SizedBox(
+                                height: sizes.button,
+                                child: OutlinedButton(
+                                  key: const Key('removeModelFile'),
+                                  onPressed: _busy ? null : _removeFile,
+                                  child: const FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    child: Text('Remove file', maxLines: 1),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
                         ],
-                      ],
-                    ),
+                      ),
+                    ],
                   ],
                 ),
         ),

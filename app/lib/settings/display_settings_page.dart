@@ -19,6 +19,7 @@ class DisplaySettingsPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final sizes = DhruvaSizes.of(context);
     final heading = theme.textTheme.headlineSmall?.copyWith(
       fontWeight: FontWeight.w800,
     );
@@ -27,12 +28,12 @@ class DisplaySettingsPage extends StatelessWidget {
       api: deps.api,
       title: 'Display',
       child: ListView(
-        padding: const EdgeInsets.all(24),
+        padding: EdgeInsets.all(sizes.pagePad),
         children: [
           Text('Size', style: heading),
-          const SizedBox(height: 8),
+          SizedBox(height: sizes.gapSmall),
           _sizes(context),
-          const SizedBox(height: 32),
+          SizedBox(height: sizes.sectionGap),
           MagneticSection(
             api: deps.api,
             platform: deps.platform,
