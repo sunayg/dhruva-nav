@@ -17,6 +17,7 @@ class PlaceRoute<T> extends MaterialPageRoute<T> {
     required this.place,
     this.sheet = false,
     bool bodyScrolls = false,
+    this.instant = false,
   }) : super(
          builder: sheet
              ? (c) =>
@@ -30,6 +31,19 @@ class PlaceRoute<T> extends MaterialPageRoute<T> {
   /// A sheet in the sidebar (not a page): it closes on a crossing instead
   /// of moving.
   final bool sheet;
+
+  /// A page that crossed the wide/narrow cut-off opens and closes without
+  /// the slide, so its header's MOB is there in the first frame: the MOB
+  /// that was on the chart goes away at once, and one must always be left.
+  final bool instant;
+
+  @override
+  Duration get transitionDuration =>
+      instant ? Duration.zero : super.transitionDuration;
+
+  @override
+  Duration get reverseTransitionDuration =>
+      instant ? Duration.zero : super.reverseTransitionDuration;
 }
 
 /// Keeps the routes of a Navigator in order, so the places on it can be
@@ -135,10 +149,19 @@ bool opensInSidebar(BuildContext context) => _sidebarFor(context) != null;
 /// Opens a place: a page. In the sidebar (wide window) it is pushed on its
 /// navigator; else as a full page on the app's. The result is whatever the
 /// place pops with.
-Future<T?> openPlace<T>(BuildContext context, WidgetBuilder builder) {
+///
+/// [instant] is for a page that crossed the wide/narrow cut-off: no slide.
+Future<T?> openPlace<T>(
+  BuildContext context,
+  WidgetBuilder builder, {
+  bool instant = false,
+}) {
   final side = _sidebarFor(context);
-  if (side != null) return side.push(PlaceRoute<T>(place: builder));
-  return Navigator.of(context).push(PlaceRoute<T>(place: builder));
+  if (side != null) {
+    return side.push(PlaceRoute<T>(place: builder, instant: instant));
+  }
+  return Navigator.of(context)
+      .push(PlaceRoute<T>(place: builder, instant: instant));
 }
 
 /// Opens a sheet's content in the sidebar, under a ‹ header; null (and

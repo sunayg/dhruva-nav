@@ -339,8 +339,14 @@ class _ChartScreenState extends State<ChartScreen> {
     final pages = _places?.pages() ?? const <PlaceRoute<dynamic>>[];
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || _wasWide != false) return;
+      if (pages.isNotEmpty) {
+        // A dialog or menu over a sidebar page sits on the app's Navigator:
+        // the page it belonged to is going to be above it, so it would stay
+        // open and hidden. It closes with the sidebar.
+        Navigator.of(context).popUntil((r) => !coversMob(r));
+      }
       for (final page in pages) {
-        unawaited(openPlace<void>(context, page.place));
+        unawaited(openPlace<void>(context, page.place, instant: true));
       }
       _afterCrossing();
     });
@@ -364,7 +370,9 @@ class _ChartScreenState extends State<ChartScreen> {
           if (page.isActive) root.removeRoute(page);
         }
         for (final page in pages) {
-          unawaited(places.push(PlaceRoute<void>(place: page.place)));
+          unawaited(
+            places.push(PlaceRoute<void>(place: page.place, instant: true)),
+          );
         }
       } else if (top is ModalBottomSheetRoute &&
           top.isActive &&

@@ -51,9 +51,6 @@ class SidebarMobLink {
   /// How places find the sidebar's Navigator.
   final places = SidebarPlaces();
 
-  /// A sidebar is on screen.
-  final sidebarUp = ValueNotifier<bool>(false);
-
   /// Something that puts a barrier over the MOB button is open over the app
   /// (a dialog, a pop-up menu, a sheet without its own MOB): the app then
   /// draws the one MOB, above it.
@@ -64,7 +61,7 @@ class SidebarMobLink {
   final under = ValueNotifier<Route<dynamic>?>(null);
 
   final _leaders = Expando<LayerLink>('MOB place of a route');
-  final _marked = Expando<List<Object>>('MOB places marked in a route');
+  final _marked = Expando<List<_MobPlaceState>>('MOB places marked in a route');
 
   /// Told when MOB places are marked or unmarked (after the frame), so the
   /// places can tell which of them the app's MOB follows.
@@ -75,24 +72,48 @@ class SidebarMobLink {
   /// button that is rebuilt anew never leaves the follower unlinked.
   LayerLink leaderFor(Route<dynamic> route) => _leaders[route] ??= LayerLink();
 
-  /// [place] is the one the route's link goes to: the last one marked, as a
-  /// sheet in the chart's route has its own MOB over the chart's.
-  bool _leads(Route<dynamic> route, Object place) =>
-      _marked[route]?.last == place;
+  /// Places marked since the last frame ended. A place leads only once it
+  /// has settled: two places built in one frame (a sheet's MOB and the
+  /// chart's, in different build phases, in an order that changes) would
+  /// both take the route's link and draw a second leader for it.
+  final _settled = <_MobPlaceState>{};
+  final _fresh = <_MobPlaceState>{};
 
-  void _mark(Route<dynamic> route, Object place) {
+  /// [place] is the one the route's link goes to: a header's MOB, else the
+  /// last one marked. A sheet in the chart's route has its own MOB over the
+  /// chart's. A place that is new this frame has its own link, until the
+  /// frame ends.
+  bool _leads(Route<dynamic> route, _MobPlaceState place) {
+    final places = [
+      for (final p in _marked[route] ?? const <_MobPlaceState>[])
+        if (_settled.contains(p)) p,
+    ];
+    if (places.isEmpty) return false;
+    var lead = places.first;
+    for (final p in places) {
+      if (p.widget.inHeader || !lead.widget.inHeader) lead = p;
+    }
+    return lead == place;
+  }
+
+  void _mark(Route<dynamic> route, _MobPlaceState place) {
     (_marked[route] ??= []).add(place);
+    _fresh.add(place);
     _tellMarks();
   }
 
-  void _unmark(Route<dynamic> route, Object place) {
+  void _unmark(Route<dynamic> route, _MobPlaceState place) {
     _marked[route]?.remove(place);
+    _fresh.remove(place);
+    _settled.remove(place);
     _tellMarks();
   }
 
   /// Not while the tree is building or being taken apart.
   void _tellMarks() => WidgetsBinding.instance.addPostFrameCallback((_) {
     try {
+      _settled.addAll(_fresh);
+      _fresh.clear();
       marks.value++;
     } on FlutterError {
       // The app is gone.
@@ -100,7 +121,6 @@ class SidebarMobLink {
   });
 
   void dispose() {
-    sidebarUp.dispose();
     dialogOpen.dispose();
     under.dispose();
     marks.dispose();
@@ -119,9 +139,15 @@ bool coversMob(Route<dynamic> route) =>
 /// Marks where a MOB button is, so [DialogMob] can draw the one working MOB
 /// in the same place while a dialog covers it. Put it round the button.
 class MobPlace extends StatefulWidget {
-  const MobPlace({super.key, required this.child});
+  const MobPlace({super.key, required this.child, this.inHeader = false});
 
   final Widget child;
+
+  /// A MOB button in a page's or sheet's header. When it shares a route
+  /// with the chart's own (a sheet in the chart's column), the header's is
+  /// the one the app's MOB follows, whichever was built first: they are
+  /// built in different phases, so the order is not the same each time.
+  final bool inHeader;
 
   @override
   State<MobPlace> createState() => _MobPlaceState();
@@ -286,13 +312,8 @@ class _SidebarState extends State<Sidebar> {
     final link = SidebarMobLinkScope.maybeOf(context);
     if (link != _mobLink) {
       _mobLink?.places.observer = null;
-      _mobLink?.sidebarUp.value = false;
       _mobLink = link;
       link?.places.observer = _observer;
-      // Not while building: the listeners are in the same tree.
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _mobLink?.sidebarUp.value = true;
-      });
     }
   }
 
@@ -302,15 +323,6 @@ class _SidebarState extends State<Sidebar> {
     final link = _mobLink;
     if (link != null) {
       if (link.places.observer == _observer) link.places.observer = null;
-      // Not while the tree is being taken apart; and the app's notifier may
-      // be gone by then (the whole app closing).
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        try {
-          link.sidebarUp.value = false;
-        } on FlutterError {
-          // Disposed with the app.
-        }
-      });
     }
     super.dispose();
   }

@@ -3,6 +3,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../layout/sidebar.dart';
+import '../layout/wide.dart';
 import 'mob_button.dart';
 
 /// Lets a page or a sheet put the MOB hold button in its own header, without
@@ -45,18 +46,18 @@ class MobHeaderButton extends StatelessWidget {
     final route = ModalRoute.of(context);
     final onChart = route != null && route.isFirst && route.isCurrent;
     return ListenableBuilder(
-      listenable: Listenable.merge([
-        link.sidebarUp,
-        link.dialogOpen,
-        link.under,
-      ]),
+      listenable: Listenable.merge([link.dialogOpen, link.under]),
       builder: (context, _) {
-        if (link.sidebarUp.value && onChart) return const SizedBox.shrink();
+        // A wide window has its sidebar in the same frame, so this reads
+        // the width, not a flag set after the frame: a crossing never has
+        // a frame with none or two.
+        if (isWide(context) && onChart) return const SizedBox.shrink();
         // The app's MOB over a dialog, menu or sheet without its own takes
         // this one's place (marked here), so this one is not drawn.
         final covered =
             link.dialogOpen.value && route != null && link.under.value == route;
         return MobPlace(
+          inHeader: true,
           child: Visibility(
             visible: !covered,
             maintainSize: true,
