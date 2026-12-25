@@ -153,6 +153,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.gapLarge,
     required this.noteBorder,
     required this.mobButton,
+    required this.sidebarWidth,
+    required this.sidebarFoldedWidth,
     required this.alarmButton,
     required this.mobNumeral,
     required this.mobArrow,
@@ -224,6 +226,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     gapLarge: 16,
     noteBorder: 3,
     mobButton: 64,
+    sidebarWidth: 360,
+    sidebarFoldedWidth: 96,
     alarmButton: 56,
     mobNumeral: 64,
     mobArrow: 200,
@@ -295,6 +299,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     gapLarge: 12,
     noteBorder: 2,
     mobButton: 48,
+    sidebarWidth: 300,
+    sidebarFoldedWidth: 76,
     alarmButton: 56,
     mobNumeral: 48,
     mobArrow: 140,
@@ -419,6 +425,10 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
 
   /// The man-overboard button: round, and its whole area is the hold target.
   final double mobButton;
+
+  /// Width of the sidebar on a wide window, and folded to icons.
+  final double sidebarWidth;
+  final double sidebarFoldedWidth;
 
   /// The main button of an alarm screen (MOB Silence): 56 in both sizes.
   final double alarmButton;
