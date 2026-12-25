@@ -3,13 +3,22 @@
 //! Tile packs draw in the chart tile: over the base map, under every KAP.
 //! Overlay packs draw in a tile of their own, above the charts.
 
+#[path = "support/bsb_writer.rs"]
+mod bsb_writer;
+#[path = "../../dhruva-s57/tests/support/s57_writer.rs"]
+mod s57_writer;
+
+use bsb_writer::{Ref, write_bsb};
+use dhruva_charts::palette::sea;
 use dhruva_charts::quilt::QuiltSettings;
 use dhruva_charts::{
-    Catalog, ChartError, ChartInfo, ChartKind, ChartSource, MbTilesChart, TileRenderer,
+    Band, Catalog, ChartError, ChartInfo, ChartKind, ChartSource, MbTilesChart, TileRenderer,
 };
-use dhruva_core::{Bounds, ColourMode, TileId};
+use dhruva_core::{Bounds, ColourMode, LatLon, TileId, lonlat_to_world_px, tile_bounds};
 use image::{ImageFormat, Rgba, RgbaImage};
 use rusqlite::{Connection, params};
+use s57_writer::{CellSpec, write_cell};
+use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -435,4 +444,366 @@ fn renderer_reports_its_detail() {
         },
     );
     assert_eq!(r.detail(), 3);
+}
+
+// ---- Bands (#106) ----
+
+/// A world-covering stand-in at `path`, of `kind`, filling its tile with
+/// one colour (`west_half` limits it to x < 128, as `west_kap`).
+fn fake_at(path: &str, kind: ChartKind, colour: [u8; 4], west_half: bool) -> Arc<dyn ChartSource> {
+    Arc::new(Kap {
+        info: ChartInfo {
+            path: PathBuf::from(path),
+            name: path.into(),
+            kind,
+            bounds: Bounds {
+                south: -80.0,
+                west: -180.0,
+                north: 80.0,
+                east: 180.0,
+            },
+            scale: 70_000_000,
+        },
+        colour,
+        west_half,
+    })
+}
+
+fn kap_at(path: &str, colour: [u8; 4]) -> Arc<dyn ChartSource> {
+    fake_at(path, ChartKind::Bsb, colour, false)
+}
+
+fn band(paths: &[&str], with_base: bool) -> Band {
+    Band {
+        charts: paths.iter().map(PathBuf::from).collect::<HashSet<_>>(),
+        with_base,
+    }
+}
+
+fn ranked(charts: Vec<Arc<dyn ChartSource>>, ranks: &[(&str, u32)]) -> TileRenderer {
+    let mut cat = Catalog::default();
+    for c in charts {
+        cat.add(c);
+    }
+    let rank: HashMap<PathBuf, u32> = ranks.iter().map(|(p, r)| (PathBuf::from(p), *r)).collect();
+    TileRenderer::new(
+        Arc::new(cat),
+        QuiltSettings {
+            rank,
+            ..QuiltSettings::default()
+        },
+    )
+}
+
+#[test]
+fn band_draws_only_its_charts() {
+    let r = ranked(
+        vec![
+            fake_at("a.kap", ChartKind::Bsb, RED, true),
+            // A fills the west half of the tile, B all of it.
+            kap_at("b.kap", BLUE),
+        ],
+        &[("a.kap", 0), ("b.kap", 1)],
+    );
+    let a = decode(
+        &r.render_band_png(T3, ColourMode::Day, 0, &band(&["a.kap"], false))
+            .unwrap()
+            .unwrap(),
+    );
+    assert_eq!(at(&a, 10, 10), RED);
+    assert_eq!(at(&a, 250, 10)[3], 0, "transparent where A has no data");
+    assert!(a.pixels().all(|p| p.0 != BLUE), "B showed in A's band");
+    let b = decode(
+        &r.render_band_png(T3, ColourMode::Day, 1, &band(&["b.kap"], false))
+            .unwrap()
+            .unwrap(),
+    );
+    assert_eq!(at(&b, 10, 10), BLUE);
+    assert!(b.pixels().all(|p| p.0 != RED), "A showed in B's band");
+}
+
+#[test]
+fn band_with_base_fills_sea_and_base_map() {
+    // The base map covers the west half; the band's KAP is over it.
+    let base = fake_at("base.shp", ChartKind::Basemap, BLUE, true);
+    let r = ranked(
+        vec![base, fake_at("a.kap", ChartKind::Bsb, RED, true)],
+        &[("a.kap", 0)],
+    );
+    let img = decode(
+        &r.render_band_png(T3, ColourMode::Day, 0, &band(&["a.kap"], true))
+            .unwrap()
+            .unwrap(),
+    );
+    assert_eq!(at(&img, 10, 10), RED, "the band's chart is over the base");
+    assert_eq!(at(&img, 250, 10), sea(ColourMode::Day), "sea fill");
+    assert!(img.pixels().all(|p| p.0[3] == 255), "opaque");
+    // Without the band's KAP the base map shows under nothing.
+    let only_base = decode(
+        &r.render_band_png(T3, ColourMode::Day, 1, &band(&[], true))
+            .unwrap()
+            .unwrap(),
+    );
+    assert_eq!(at(&only_base, 10, 10), BLUE, "base map drawn");
+    // And a band without the base has no base map.
+    let none = r
+        .render_band_png(T3, ColourMode::Day, 2, &band(&[], false))
+        .unwrap();
+    assert!(none.is_none());
+}
+
+#[test]
+fn cm93_band_draws_without_base() {
+    let r = ranked(
+        vec![
+            fake_at("cm93", ChartKind::Cm93, RED, true),
+            kap_at("other.kap", BLUE),
+        ],
+        &[("cm93", 0), ("other.kap", 1)],
+    );
+    let img = decode(
+        &r.render_band_png(T3, ColourMode::Day, 0, &band(&["cm93"], false))
+            .unwrap()
+            .unwrap(),
+    );
+    assert_eq!(at(&img, 10, 10), RED);
+    assert_eq!(at(&img, 250, 10)[3], 0, "transparent around the data");
+    assert!(img.pixels().all(|p| p.0 != BLUE));
+}
+
+#[test]
+fn band_none_when_nothing_selected() {
+    let r = ranked(vec![kap_at("a.kap", RED)], &[("a.kap", 0)]);
+    // A band of a chart that is not in the catalog, and an empty band.
+    assert!(
+        r.render_band_png(T3, ColourMode::Day, 0, &band(&["gone.kap"], false))
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        r.render_band_png(T3, ColourMode::Day, 1, &band(&[], false))
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn band_is_cached_by_index() {
+    let r = ranked(vec![kap_at("a.kap", RED)], &[("a.kap", 0)]);
+    let b = band(&["a.kap"], false);
+    let one = r
+        .render_band_png(T3, ColourMode::Day, 0, &b)
+        .unwrap()
+        .unwrap();
+    let two = r
+        .render_band_png(T3, ColourMode::Day, 0, &b)
+        .unwrap()
+        .unwrap();
+    assert!(Arc::ptr_eq(&one, &two));
+}
+
+#[test]
+fn band_takes_overlay_packs_in_rank_order() {
+    let d = TempDir::new().unwrap();
+    let base = pack(&d, "base", None, &[(3, 0, 0, RED)]);
+    let over = pack(&d, "over", Some("overlay"), &[(3, 0, 0, BLUE)]);
+    let (bp, op) = (
+        base.info().path.to_string_lossy().into_owned(),
+        over.info().path.to_string_lossy().into_owned(),
+    );
+    // The overlay pack is in the lower folder: the base pack draws over it.
+    let r = ranked(vec![base, over], &[(&bp, 0), (&op, 1)]);
+    let img = decode(
+        &r.render_band_png(T3, ColourMode::Day, 0, &band(&[&bp, &op], false))
+            .unwrap()
+            .unwrap(),
+    );
+    assert_eq!(at(&img, 100, 100), RED);
+    // With the folders the other way round the overlay pack is on top.
+    let d2 = TempDir::new().unwrap();
+    let base = pack(&d2, "base", None, &[(3, 0, 0, RED)]);
+    let over = pack(&d2, "over", Some("overlay"), &[(3, 0, 0, BLUE)]);
+    let (bp, op) = (
+        base.info().path.to_string_lossy().into_owned(),
+        over.info().path.to_string_lossy().into_owned(),
+    );
+    let r = ranked(vec![base, over], &[(&bp, 1), (&op, 0)]);
+    let img = decode(
+        &r.render_band_png(T3, ColourMode::Day, 0, &band(&[&bp, &op], false))
+            .unwrap()
+            .unwrap(),
+    );
+    assert_eq!(at(&img, 100, 100), BLUE);
+}
+
+/// A stand-in that draws red, then fails (or panics).
+struct Failing {
+    info: ChartInfo,
+    panic: bool,
+}
+
+impl ChartSource for Failing {
+    fn info(&self) -> &ChartInfo {
+        &self.info
+    }
+    fn render_into(
+        &self,
+        _: TileId,
+        _: ColourMode,
+        _: &mut tiny_skia::Pixmap,
+    ) -> Result<(), ChartError> {
+        if self.panic {
+            panic!("bad chart data");
+        }
+        Err(ChartError::Unsupported("broken".into()))
+    }
+}
+
+#[test]
+fn failing_chart_skipped_in_band() {
+    for panic in [false, true] {
+        let bad: Arc<dyn ChartSource> = Arc::new(Failing {
+            info: ChartInfo {
+                path: PathBuf::from("bad.kap"),
+                name: "bad".into(),
+                kind: ChartKind::Bsb,
+                bounds: Bounds {
+                    south: -80.0,
+                    west: -180.0,
+                    north: 80.0,
+                    east: 180.0,
+                },
+                scale: 70_000_000,
+            },
+            panic,
+        });
+        let r = ranked(
+            vec![bad, kap_at("good.kap", RED)],
+            &[("bad.kap", 0), ("good.kap", 0)],
+        );
+        let img = decode(
+            &r.render_band_png(
+                T3,
+                ColourMode::Day,
+                0,
+                &band(&["bad.kap", "good.kap"], false),
+            )
+            .unwrap()
+            .unwrap(),
+        );
+        assert_eq!(at(&img, 100, 100), RED, "panic={panic}");
+        assert_eq!(r.chart_failures(), 1, "panic={panic}");
+    }
+}
+
+fn corner_refs(w: u32, h: u32, b: Bounds) -> Vec<Ref> {
+    let (w, h) = (f64::from(w), f64::from(h));
+    vec![
+        (0.0, 0.0, b.north, b.west),
+        (w, 0.0, b.north, b.east),
+        (w, h, b.south, b.east),
+        (0.0, h, b.south, b.west),
+    ]
+}
+
+/// A z16 tile the ENC square's east edge (-73.9, lat 40..40.1) crosses, with
+/// the pixel column of that edge. Under `kap_vs_enc`: a coarse KAP (1:80 000)
+/// covering the tile, a finer ENC (1:20 000) covering its west part.
+fn kap_vs_enc(kap_rank: u32, enc_rank: u32) -> (image::RgbaImage, u32) {
+    let d = tempfile::tempdir().unwrap();
+    let (wx, wy) = lonlat_to_world_px(
+        LatLon {
+            lat: 40.05,
+            lon: -73.9,
+        },
+        16,
+    );
+    let tile = TileId {
+        z: 16,
+        x: (wx / 256.0) as u32,
+        y: (wy / 256.0) as u32,
+    };
+    let col = (wx - f64::from(tile.x) * 256.0) as u32;
+    let tb = tile_bounds(tile);
+    let b = Bounds {
+        south: tb.south - 0.01,
+        west: tb.west - 0.01,
+        north: tb.north + 0.01,
+        east: tb.east + 0.01,
+    };
+    let kap_path = d.path().join("coarse.kap");
+    write_bsb(
+        &kap_path,
+        4,
+        4,
+        1,
+        &[[0, 0, 0], [0, 0, 255]],
+        &[1u8; 16],
+        &corner_refs(4, 4, b),
+        80_000,
+    );
+    let enc_path = d.path().join("cell.000");
+    write_cell(
+        &enc_path,
+        CellSpec {
+            name: "CELL".into(),
+            compilation_scale: 20_000,
+            ..CellSpec::default()
+        },
+    );
+    let rep = Catalog::scan(&[d.path().to_path_buf()]);
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+    let mut rank = HashMap::new();
+    let mut paths = Vec::new();
+    for c in rep.catalog.charts() {
+        let r = if c.kind == ChartKind::Bsb {
+            kap_rank
+        } else {
+            enc_rank
+        };
+        rank.insert(c.path.clone(), r);
+        if c.kind == ChartKind::Bsb {
+            paths.push(c.path.clone());
+        }
+    }
+    let r = TileRenderer::new(
+        Arc::new(rep.catalog),
+        QuiltSettings {
+            rank,
+            ..QuiltSettings::default()
+        },
+    );
+    let band = Band {
+        charts: paths.into_iter().collect(),
+        with_base: false,
+    };
+    let img = decode(
+        &r.render_band_png(tile, ColourMode::Day, 0, &band)
+            .unwrap()
+            .expect("the KAP is selected"),
+    );
+    (img, col)
+}
+
+#[test]
+fn kap_above_enc_is_not_clipped() {
+    // KAP in the top folder (0), ENC below (1): no hole under the ENC.
+    let (img, col) = kap_vs_enc(0, 1);
+    assert_eq!(at(&img, col - 4, 128), BLUE);
+    assert_eq!(at(&img, col + 4, 128), BLUE);
+}
+
+#[test]
+fn kap_below_finer_enc_is_clipped() {
+    // KAP below (1), ENC above (0): the KAP is cut under the ENC's cover.
+    let (img, col) = kap_vs_enc(1, 0);
+    assert_eq!(at(&img, col - 4, 128)[3], 0, "hole under the ENC");
+    assert_eq!(at(&img, col + 4, 128), BLUE);
+}
+
+#[test]
+fn kap_in_same_folder_as_enc_is_clipped() {
+    let (img, col) = kap_vs_enc(0, 0);
+    assert_eq!(at(&img, col - 4, 128)[3], 0);
+    assert_eq!(at(&img, col + 4, 128), BLUE);
 }
