@@ -124,17 +124,13 @@ class _DownloadScreenState extends State<DownloadScreen> {
   Future<void> _start({required bool metered, bool wait = false}) async {
     final c = _checks[_form]?.dto;
     if (c == null || !c.fits || _starting) return;
+    // The size check may be old: the engine asks again (replaceNeeded)
+    // when the folder appeared since, and nothing is replaced unasked.
+    var replace = false;
     final replaces = c.replaces;
     if (replaces != null) {
-      final ok = await confirmDelete(
-        context,
-        title: 'Replace $replaces?',
-        body:
-            'The charts in $replaces are replaced when the new ones are '
-            'ready. Until then they stay in use.',
-        confirmLabel: 'Replace',
-      );
-      if (!ok || !mounted) return;
+      if (!await confirmReplace(context, replaces) || !mounted) return;
+      replace = true;
     }
     setState(() {
       _starting = true;
@@ -146,14 +142,27 @@ class _DownloadScreenState extends State<DownloadScreen> {
       // cannot let the job run on mobile data.
       if (wait) await widget.controller.api.setMetered(true);
       final chosen = _chosen;
-      final id = await _serial(
+      Future<String> start() => _serial(
         () => widget.controller.start(
           chosen.source.id,
           chosen.pack.id,
           metered: metered,
           service: !wait,
+          replace: replace,
         ),
       );
+      String id;
+      try {
+        id = await start();
+      } on BridgeError catch (e) {
+        if (!needsReplace(e) || replace || !mounted) rethrow;
+        if (!await confirmReplace(context, e.message) || !mounted) {
+          if (mounted) setState(() => _starting = false);
+          return;
+        }
+        replace = true;
+        id = await start();
+      }
       if (mounted) Navigator.of(context).pop(id);
     } on BridgeError catch (e) {
       if (mounted) {

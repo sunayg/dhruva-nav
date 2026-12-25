@@ -173,8 +173,14 @@ class DownloadsController extends ChangeNotifier {
     String packId, {
     required bool metered,
     bool service = true,
+    bool replace = false,
   }) {
-    final f = api.downloadPack(sourceId, packId, metered: metered);
+    final f = api.downloadPack(
+      sourceId,
+      packId,
+      metered: metered,
+      replace: replace,
+    );
     // [service] false: queued to wait for Wi-Fi; nothing runs yet.
     if (service) onUserStart?.call(f);
     return f;
@@ -182,8 +188,12 @@ class DownloadsController extends ChangeNotifier {
 
   Future<void> pause(String id) => api.pauseDownload(id);
 
-  Future<void> resume(String id, {required bool metered}) {
-    final f = api.resumeDownload(id, metered: metered);
+  Future<void> resume(
+    String id, {
+    required bool metered,
+    bool replace = false,
+  }) {
+    final f = api.resumeDownload(id, metered: metered, replace: replace);
     onUserStart?.call(f.then((_) => id));
     return f;
   }

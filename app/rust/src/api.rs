@@ -70,6 +70,11 @@ pub enum BridgeErrorKind {
     BadArchive,
     /// An update was asked for on mobile data. Updates wait for Wi-Fi.
     MeteredUpdate,
+    /// The download would replace the charts in a folder another download
+    /// made (the other form of the region) and the user has not said yes
+    /// to "Replace?". The message is the folder name; ask, then call again
+    /// with `replace` true.
+    ReplaceNeeded,
     /// A download cannot do this now (the pack is already in Downloads,
     /// or it is being moved into place); the message says why.
     Busy,
@@ -111,6 +116,7 @@ impl From<EngineError> for BridgeError {
             EngineError::BadArchive(_) => BridgeErrorKind::BadArchive,
             EngineError::Busy(_) => BridgeErrorKind::Busy,
             EngineError::MeteredUpdate => BridgeErrorKind::MeteredUpdate,
+            EngineError::ReplaceNeeded(_) => BridgeErrorKind::ReplaceNeeded,
         };
         BridgeError {
             kind,
@@ -3100,13 +3106,20 @@ impl DhruvaEngine {
 
     /// Queue a pack's download; returns the job id at once. `metered`: the
     /// user agreed to use mobile data.
+    /// `replace`: the user said yes to "Replace?" (see `ReplaceNeeded`).
     pub fn download_pack(
         &self,
         source_id: String,
         pack_id: String,
         metered: bool,
+        replace: bool,
     ) -> Result<String, BridgeError> {
-        Ok(self.engine.download_pack(&source_id, &pack_id, metered)?)
+        Ok(if replace {
+            self.engine
+                .download_pack_replacing(&source_id, &pack_id, metered)?
+        } else {
+            self.engine.download_pack(&source_id, &pack_id, metered)?
+        })
     }
 
     pub fn pause_download(&self, id: String) -> Result<(), BridgeError> {
@@ -3125,8 +3138,19 @@ impl DhruvaEngine {
     }
 
     /// `metered`: the user agreed to use mobile data.
-    pub fn resume_download(&self, id: String, metered: bool) -> Result<(), BridgeError> {
-        Ok(self.engine.resume_download(&id, metered)?)
+    /// `replace`: the user said yes to "Replace?" (see `ReplaceNeeded`).
+    pub fn resume_download(
+        &self,
+        id: String,
+        metered: bool,
+        replace: bool,
+    ) -> Result<(), BridgeError> {
+        if replace {
+            self.engine.resume_download_replacing(&id, metered)?;
+        } else {
+            self.engine.resume_download(&id, metered)?;
+        }
+        Ok(())
     }
 
     pub fn cancel_download(&self, id: String) -> Result<(), BridgeError> {
@@ -5007,6 +5031,9 @@ mod tests {
         let e = b(EngineError::BadArchive("Bad archive: a.7z".into()));
         assert_eq!(e.kind, BridgeErrorKind::BadArchive);
         assert_eq!(e.message, "Bad archive: a.7z");
+        let e = b(EngineError::ReplaceNeeded("OpenSeaMap Baltic".into()));
+        assert_eq!(e.kind, BridgeErrorKind::ReplaceNeeded);
+        assert_eq!(e.message, "OpenSeaMap Baltic");
         let e = b(EngineError::MeteredUpdate);
         assert_eq!(e.kind, BridgeErrorKind::MeteredUpdate);
         assert_eq!(e.message, "Updates download on Wi-Fi only.");

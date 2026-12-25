@@ -274,6 +274,10 @@ struct JobFile {
     /// Room needed at the last pause for space (older records lack it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     no_room: Option<NoRoom>,
+    /// The user said yes to "Replace?" for this job: it may replace a
+    /// folder of other charts a download made (#99).
+    #[serde(default)]
+    replace_ok: bool,
 }
 
 impl JobFile {
@@ -829,6 +833,22 @@ fn sync_dir(p: &Path) {
 }
 
 /// The folder holds a pack a download made (its record says so).
+/// May a download go into `dest`? Yes when it is not there. A folder a
+/// download made is replaced only with the user's yes (`replace`); any
+/// other folder never.
+fn replace_allowed(dest: &Path, dest_name: &str, replace: bool) -> Result<()> {
+    if fs::symlink_metadata(dest).is_err() {
+        return Ok(());
+    }
+    if !made_by_download(dest) {
+        return Err(EngineError::InvalidInput(foreign_text(dest_name)));
+    }
+    if !replace {
+        return Err(EngineError::ReplaceNeeded(dest_name.to_string()));
+    }
+    Ok(())
+}
+
 fn made_by_download(dir: &Path) -> bool {
     import::read_record(dir).is_some_and(|r| r.source.starts_with(DOWNLOAD_SOURCE))
 }
@@ -1272,8 +1292,33 @@ impl Engine {
     /// While the other form of the region is in the list, not finished,
     /// Download is refused with `Busy`: it would replace that one's folder
     /// with no "Replace?" asked (#99).
+    ///
+    /// A pack whose folder holds other charts a download made (the other
+    /// form of the region) is refused with `ReplaceNeeded` unless the user
+    /// said yes to "Replace?": then use [`Engine::download_pack_replacing`].
+    /// A new edition of the same pack needs no such yes.
     pub fn download_pack(&self, source_id: &str, pack_id: &str, metered: bool) -> Result<String> {
-        {
+        self.download_pack_with(source_id, pack_id, metered, false)
+    }
+
+    /// [`Engine::download_pack`] after the user said yes to "Replace?".
+    pub fn download_pack_replacing(
+        &self,
+        source_id: &str,
+        pack_id: &str,
+        metered: bool,
+    ) -> Result<String> {
+        self.download_pack_with(source_id, pack_id, metered, true)
+    }
+
+    fn download_pack_with(
+        &self,
+        source_id: &str,
+        pack_id: &str,
+        metered: bool,
+        replace: bool,
+    ) -> Result<String> {
+        let dest_name = {
             let (src, pack) = self.find_pack(source_id, pack_id)?;
             let dest_name = folder_name(&src, &pack)?;
             let st = lock(&self.inner.downloads.state);
@@ -1283,13 +1328,20 @@ impl Engine {
             if st.other_form_listed(source_id, pack_id, &dest_name) {
                 return Err(EngineError::Busy(other_form_text(&dest_name)));
             }
-        }
+            dest_name
+        };
         let update = self
             .installed_packs()
             .iter()
             .any(|p| p.source_id == source_id && p.pack_id == pack_id);
         if update && (metered || self.inner.downloads.metered.load(Ordering::SeqCst)) {
             return Err(EngineError::MeteredUpdate);
+        }
+        // Other charts in the folder are replaced only after a yes. Asked
+        // here, not from the size check the screen made earlier: the
+        // folder may have appeared since (#99).
+        if !update {
+            replace_allowed(&self.download_lib()?.join(&dest_name), &dest_name, replace)?;
         }
         let (check, remote, src, pack) = self.check_pack_full(source_id, pack_id)?;
         if !check.fits {
@@ -1326,6 +1378,7 @@ impl Engine {
             pack,
             allow_metered: metered,
             no_room: None,
+            replace_ok: replace,
         };
         let made = fs::create_dir_all(&lib)
             .and_then(|_| fs::create_dir(&dir))
@@ -1436,7 +1489,21 @@ impl Engine {
     /// its kept archive without downloading again. `metered`: the user
     /// agreed to go on with mobile data; an update is refused with
     /// `MeteredUpdate`, a first download carries on.
+    ///
+    /// A job whose folder now holds other charts a download made (the
+    /// other form of the region, done since this job was made) is refused
+    /// with `ReplaceNeeded` unless the user said yes to "Replace?" for it,
+    /// now ([`Engine::resume_download_replacing`]) or when it was made.
     pub fn resume_download(&self, job_id: &str, metered: bool) -> Result<()> {
+        self.resume_download_with(job_id, metered, false)
+    }
+
+    /// [`Engine::resume_download`] after the user said yes to "Replace?".
+    pub fn resume_download_replacing(&self, job_id: &str, metered: bool) -> Result<()> {
+        self.resume_download_with(job_id, metered, true)
+    }
+
+    fn resume_download_with(&self, job_id: &str, metered: bool, replace: bool) -> Result<()> {
         let d = &self.inner.downloads;
         let metered_now = d.metered.load(Ordering::SeqCst);
         {
@@ -1473,6 +1540,10 @@ impl Engine {
                     ));
                 }
             }
+            if f.record.update_of.is_none() {
+                let dest = j.lib.join(&f.dest_name);
+                replace_allowed(&dest, &f.dest_name, replace || f.replace_ok)?;
+            }
             // An archive already whole needs no network.
             let whole = f.only_unpack_left();
             if f.record.update_of.is_some() && (metered || metered_now) && !whole {
@@ -1481,6 +1552,7 @@ impl Engine {
             // Consent to mobile data holds until the job next stops.
             f.allow_metered = metered;
             f.no_room = None;
+            f.replace_ok |= replace;
             f.phase = JobPhase::Queued;
             j.kept_after_cancel = false;
             let _ = save(&j.dir, f);

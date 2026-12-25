@@ -1752,6 +1752,7 @@ fn wire__crate__api__DhruvaEngine_download_pack_impl(
             let api_source_id = <String>::sse_decode(&mut deserializer);
             let api_pack_id = <String>::sse_decode(&mut deserializer);
             let api_metered = <bool>::sse_decode(&mut deserializer);
+            let api_replace = <bool>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, crate::api::BridgeError>((move || {
@@ -1774,6 +1775,7 @@ fn wire__crate__api__DhruvaEngine_download_pack_impl(
                         api_source_id,
                         api_pack_id,
                         api_metered,
+                        api_replace,
                     )?;
                     std::result::Result::Ok(output_ok)
                 })())
@@ -4791,6 +4793,7 @@ fn wire__crate__api__DhruvaEngine_resume_download_impl(
             >>::sse_decode(&mut deserializer);
             let api_id = <String>::sse_decode(&mut deserializer);
             let api_metered = <bool>::sse_decode(&mut deserializer);
+            let api_replace = <bool>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, crate::api::BridgeError>((move || {
@@ -4812,6 +4815,7 @@ fn wire__crate__api__DhruvaEngine_resume_download_impl(
                         &*api_that_guard,
                         api_id,
                         api_metered,
+                        api_replace,
                     )?;
                     std::result::Result::Ok(output_ok)
                 })())
@@ -7116,7 +7120,8 @@ impl SseDecode for crate::api::BridgeErrorKind {
             15 => crate::api::BridgeErrorKind::NoRoom,
             16 => crate::api::BridgeErrorKind::BadArchive,
             17 => crate::api::BridgeErrorKind::MeteredUpdate,
-            18 => crate::api::BridgeErrorKind::Busy,
+            18 => crate::api::BridgeErrorKind::ReplaceNeeded,
+            19 => crate::api::BridgeErrorKind::Busy,
             _ => unreachable!("Invalid variant for BridgeErrorKind: {}", inner),
         };
     }
@@ -9869,7 +9874,8 @@ impl flutter_rust_bridge::IntoDart for crate::api::BridgeErrorKind {
             Self::NoRoom => 15.into_dart(),
             Self::BadArchive => 16.into_dart(),
             Self::MeteredUpdate => 17.into_dart(),
-            Self::Busy => 18.into_dart(),
+            Self::ReplaceNeeded => 18.into_dart(),
+            Self::Busy => 19.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -11654,7 +11660,8 @@ impl SseEncode for crate::api::BridgeErrorKind {
                 crate::api::BridgeErrorKind::NoRoom => 15,
                 crate::api::BridgeErrorKind::BadArchive => 16,
                 crate::api::BridgeErrorKind::MeteredUpdate => 17,
-                crate::api::BridgeErrorKind::Busy => 18,
+                crate::api::BridgeErrorKind::ReplaceNeeded => 18,
+                crate::api::BridgeErrorKind::Busy => 19,
                 _ => {
                     unimplemented!("");
                 }

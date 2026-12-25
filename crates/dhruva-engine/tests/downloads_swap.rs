@@ -60,8 +60,22 @@ fn both_forms(f: &Fx) -> (Server, SourceList, Vec<u8>) {
 }
 
 fn install(e: &Engine, source_id: &str, pack_id: &str) -> String {
+    install_with(e, source_id, pack_id, false)
+}
+
+/// `install` after the user said yes to "Replace?".
+fn install_replacing(e: &Engine, source_id: &str, pack_id: &str) -> String {
+    install_with(e, source_id, pack_id, true)
+}
+
+fn install_with(e: &Engine, source_id: &str, pack_id: &str, replace: bool) -> String {
     let rx = e.subscribe();
-    let id = e.download_pack(source_id, pack_id, false).unwrap();
+    let id = if replace {
+        e.download_pack_replacing(source_id, pack_id, false)
+    } else {
+        e.download_pack(source_id, pack_id, false)
+    }
+    .unwrap();
     let j = wait_job(&rx, &mut Vec::new(), &id, "Done or Failed", |j| {
         matches!(j.phase, JobPhase::Done | JobPhase::Failed(_))
     });
@@ -158,7 +172,13 @@ fn other_form_replaces_folder() {
         files_in(&folder),
         [".dhruva-import", "baltic-mbtiles.mbtiles"]
     );
-    install(&e, "osm-kap", "baltic-kap");
+    // Without the user's yes to "Replace?" it is refused (#99).
+    match e.download_pack("osm-kap", "baltic-kap", false) {
+        Err(EngineError::ReplaceNeeded(name)) => assert_eq!(name, BALTIC),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(e.downloads().len(), 1, "no job queued");
+    install_replacing(&e, "osm-kap", "baltic-kap");
     assert_eq!(files_in(&folder), OLD_FILES);
     assert_eq!(charts_under(&e, &folder, ChartKind::MbTiles), 0);
     assert_eq!(charts_under(&e, &folder, ChartKind::Bsb), 2);
@@ -211,9 +231,16 @@ fn other_form_queued_while_the_first_is_listed_is_refused() {
     wait_job(&rx, &mut seen, &id, "Done", |j| j.phase == JobPhase::Done);
     let folder = f.lib.join(BALTIC);
     assert_eq!(files_in(&folder), OLD_FILES);
+    // The screen's size check was made before the folder existed: a
+    // retry without a yes is refused, never a silent replace.
+    match e.download_pack("osm-mbtiles", "baltic-mbtiles", false) {
+        Err(EngineError::ReplaceNeeded(name)) => assert_eq!(name, BALTIC),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(files_in(&folder), OLD_FILES);
     let c = e.check_pack("osm-mbtiles", "baltic-mbtiles").unwrap();
     assert_eq!(c.replaces.as_deref(), Some(BALTIC));
-    install(&e, "osm-mbtiles", "baltic-mbtiles");
+    install_replacing(&e, "osm-mbtiles", "baltic-mbtiles");
     assert_eq!(
         files_in(&folder),
         [".dhruva-import", "baltic-mbtiles.mbtiles"]
@@ -250,6 +277,46 @@ fn failed_form_tried_again_while_the_other_is_listed_is_refused() {
     assert!(matches!(job(&e, &a).phase, JobPhase::Failed(_)));
     s.release();
     wait_job(&rx, &mut seen, &b, "Done", |j| j.phase == JobPhase::Done);
+    let folder = f.lib.join(BALTIC);
+    let mbt = [".dhruva-import", "baltic-mbtiles.mbtiles"];
+    assert_eq!(files_in(&folder), mbt);
+
+    // "Download again" on the failed form now would replace the other
+    // form's folder: refused without a yes, kept failed.
+    match e.resume_download(&a, false) {
+        Err(EngineError::ReplaceNeeded(name)) => assert_eq!(name, BALTIC),
+        other => panic!("{other:?}"),
+    }
+    assert!(matches!(job(&e, &a).phase, JobPhase::Failed(_)));
+    assert_eq!(files_in(&folder), mbt);
+    // With the yes it is taken (here the server still fails it).
+    e.resume_download_replacing(&a, false).unwrap();
+    assert_ne!(job(&e, &a).phase, JobPhase::Done);
+    wait_job(&rx, &mut seen, &a, "Failed again", |j| {
+        matches!(j.phase, JobPhase::Failed(_))
+    });
+    assert_eq!(files_in(&folder), mbt);
+}
+
+#[test]
+fn replace_yes_holds_for_the_job_through_a_pause() {
+    let f = fx();
+    let (s, l, _) = both_forms(&f);
+    let e = f.open(&l);
+    install(&e, "osm-mbtiles", "baltic-mbtiles");
+    let rx = e.subscribe();
+    let mut seen = Vec::new();
+    s.cut_plain_get_after(2000);
+    let id = e
+        .download_pack_replacing("osm-kap", "baltic-kap", false)
+        .unwrap();
+    wait_job(&rx, &mut seen, &id, "Paused", |j| {
+        matches!(j.phase, JobPhase::Paused(_))
+    });
+    // The yes was given when it was queued: Resume does not ask again.
+    e.resume_download(&id, false).unwrap();
+    wait_job(&rx, &mut seen, &id, "Done", |j| j.phase == JobPhase::Done);
+    assert_eq!(files_in(&f.lib.join(BALTIC)), OLD_FILES);
 }
 
 #[test]
@@ -298,7 +365,7 @@ fn other_form_killed_at(f: &Fx, l: &SourceList, at: CommitStep) -> String {
     }
     let (e, reached) = open_crashing(f, l, at);
     let id = e
-        .download_pack("osm-mbtiles", "baltic-mbtiles", false)
+        .download_pack_replacing("osm-mbtiles", "baltic-mbtiles", false)
         .unwrap();
     reached
         .recv_timeout(WAIT)

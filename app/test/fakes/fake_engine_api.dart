@@ -222,11 +222,14 @@ class FakeEngineApi extends EngineApi {
     String sourceId,
     String packId, {
     required bool metered,
+    bool replace = false,
   }) async {
     await _download(
-      'downloadPack $sourceId $packId metered=$metered',
+      'downloadPack $sourceId $packId metered=$metered'
+          '${replace ? ' replace' : ''}',
       'downloadPack',
     );
+    _needsReplace(replace);
     final hold = downloadHold;
     if (hold != null) return hold;
     return nextJobId;
@@ -248,9 +251,30 @@ class FakeEngineApi extends EngineApi {
   Future<void> pauseForServiceRefused(String id) =>
       _download('pauseForServiceRefused $id', 'pauseForServiceRefused');
 
+  /// When set, a download or resume without `replace` is refused with
+  /// replaceNeeded naming this folder, as the engine does when the folder
+  /// holds other downloaded charts.
+  String? replaceNeeded;
+
+  void _needsReplace(bool replace) {
+    final folder = replaceNeeded;
+    if (folder != null && !replace) {
+      throw BridgeError(kind: BridgeErrorKind.replaceNeeded, message: folder);
+    }
+  }
+
   @override
-  Future<void> resumeDownload(String id, {required bool metered}) =>
-      _download('resumeDownload $id metered=$metered', 'resumeDownload');
+  Future<void> resumeDownload(
+    String id, {
+    required bool metered,
+    bool replace = false,
+  }) async {
+    await _download(
+      'resumeDownload $id metered=$metered${replace ? ' replace' : ''}',
+      'resumeDownload',
+    );
+    _needsReplace(replace);
+  }
 
   @override
   Future<void> cancelDownload(String id) =>

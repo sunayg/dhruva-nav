@@ -451,6 +451,34 @@ void main() {
         expect(find.byType(DownloadResultScreen), findsNothing);
       });
 
+      testWidgets('download_again_over_the_other_form_asks_$where', (
+        tester,
+      ) async {
+        // #99: the other form of the region is in its folder now.
+        api.jobs = [
+          job(
+            'x',
+            JobPhaseDto.failed,
+            done: 0,
+            failed: 'The server answered 500.',
+          ),
+        ];
+        api.replaceNeeded = 'OpenSeaMap Baltic';
+        await pumpList(tester, mode: mode, density: density, linux: linux);
+        await tester.tap(find.byKey(const Key('resumex')));
+        await tester.pumpAndSettle();
+        expect(find.text('Replace OpenSeaMap Baltic?'), findsOneWidget);
+        if (mode == ColourModeDto.night) {
+          expectNoWhite(tester, find.byType(AlertDialog));
+        }
+        await tester.tap(find.byKey(const Key('confirmDeleteButton')));
+        await settle(tester);
+        expect(api.downloadCalls.where((c) => c.startsWith('resume')), [
+          'resumeDownload x metered=false',
+          'resumeDownload x metered=false replace',
+        ]);
+      });
+
       testWidgets('resumed_job_waits_for_the_chart_scan_$where', (
         tester,
       ) async {

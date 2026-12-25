@@ -123,10 +123,12 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   /// Queue a pack's download; returns the job id at once. `metered`: the
   /// user agreed to use mobile data.
+  /// `replace`: the user said yes to "Replace?" (see `ReplaceNeeded`).
   Future<String> downloadPack({
     required String sourceId,
     required String packId,
     required bool metered,
+    required bool replace,
   });
 
   /// Every job: queued, running, paused, failed and recently finished.
@@ -441,7 +443,12 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   });
 
   /// `metered`: the user agreed to use mobile data.
-  Future<void> resumeDownload({required String id, required bool metered});
+  /// `replace`: the user said yes to "Replace?" (see `ReplaceNeeded`).
+  Future<void> resumeDownload({
+    required String id,
+    required bool metered,
+    required bool replace,
+  });
 
   void resumeSuspendedRoute();
 
@@ -785,6 +792,12 @@ enum BridgeErrorKind {
 
   /// An update was asked for on mobile data. Updates wait for Wi-Fi.
   meteredUpdate,
+
+  /// The download would replace the charts in a folder another download
+  /// made (the other form of the region) and the user has not said yes
+  /// to "Replace?". The message is the folder name; ask, then call again
+  /// with `replace` true.
+  replaceNeeded,
 
   /// A download cannot do this now (the pack is already in Downloads,
   /// or it is being moved into place); the message says why.

@@ -216,6 +216,7 @@ abstract class RustLibApi extends BaseApi {
     required String sourceId,
     required String packId,
     required bool metered,
+    required bool replace,
   });
 
   Future<List<DownloadJobDto>> crateApiDhruvaEngineDownloads({
@@ -521,6 +522,7 @@ abstract class RustLibApi extends BaseApi {
     required DhruvaEngine that,
     required String id,
     required bool metered,
+    required bool replace,
   });
 
   void crateApiDhruvaEngineResumeSuspendedRoute({required DhruvaEngine that});
@@ -1890,6 +1892,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required String sourceId,
     required String packId,
     required bool metered,
+    required bool replace,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -1902,6 +1905,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_String(sourceId, serializer);
           sse_encode_String(packId, serializer);
           sse_encode_bool(metered, serializer);
+          sse_encode_bool(replace, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -1914,7 +1918,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_bridge_error,
         ),
         constMeta: kCrateApiDhruvaEngineDownloadPackConstMeta,
-        argValues: [that, sourceId, packId, metered],
+        argValues: [that, sourceId, packId, metered, replace],
         apiImpl: this,
       ),
     );
@@ -1923,7 +1927,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiDhruvaEngineDownloadPackConstMeta =>
       const TaskConstMeta(
         debugName: "DhruvaEngine_download_pack",
-        argNames: ["that", "sourceId", "packId", "metered"],
+        argNames: ["that", "sourceId", "packId", "metered", "replace"],
       );
 
   @override
@@ -4089,6 +4093,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required DhruvaEngine that,
     required String id,
     required bool metered,
+    required bool replace,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -4100,6 +4105,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           );
           sse_encode_String(id, serializer);
           sse_encode_bool(metered, serializer);
+          sse_encode_bool(replace, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -4112,7 +4118,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_bridge_error,
         ),
         constMeta: kCrateApiDhruvaEngineResumeDownloadConstMeta,
-        argValues: [that, id, metered],
+        argValues: [that, id, metered, replace],
         apiImpl: this,
       ),
     );
@@ -4121,7 +4127,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiDhruvaEngineResumeDownloadConstMeta =>
       const TaskConstMeta(
         debugName: "DhruvaEngine_resume_download",
-        argNames: ["that", "id", "metered"],
+        argNames: ["that", "id", "metered", "replace"],
       );
 
   @override
@@ -12520,15 +12526,18 @@ class DhruvaEngineImpl extends RustOpaque implements DhruvaEngine {
 
   /// Queue a pack's download; returns the job id at once. `metered`: the
   /// user agreed to use mobile data.
+  /// `replace`: the user said yes to "Replace?" (see `ReplaceNeeded`).
   Future<String> downloadPack({
     required String sourceId,
     required String packId,
     required bool metered,
+    required bool replace,
   }) => RustLib.instance.api.crateApiDhruvaEngineDownloadPack(
     that: this,
     sourceId: sourceId,
     packId: packId,
     metered: metered,
+    replace: replace,
   );
 
   /// Every job: queued, running, paused, failed and recently finished.
@@ -12952,12 +12961,17 @@ class DhruvaEngineImpl extends RustOpaque implements DhruvaEngine {
   );
 
   /// `metered`: the user agreed to use mobile data.
-  Future<void> resumeDownload({required String id, required bool metered}) =>
-      RustLib.instance.api.crateApiDhruvaEngineResumeDownload(
-        that: this,
-        id: id,
-        metered: metered,
-      );
+  /// `replace`: the user said yes to "Replace?" (see `ReplaceNeeded`).
+  Future<void> resumeDownload({
+    required String id,
+    required bool metered,
+    required bool replace,
+  }) => RustLib.instance.api.crateApiDhruvaEngineResumeDownload(
+    that: this,
+    id: id,
+    metered: metered,
+    replace: replace,
+  );
 
   void resumeSuspendedRoute() =>
       RustLib.instance.api.crateApiDhruvaEngineResumeSuspendedRoute(that: this);

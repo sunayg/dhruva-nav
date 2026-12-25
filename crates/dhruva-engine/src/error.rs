@@ -38,6 +38,11 @@ pub enum EngineError {
     /// An import is open already (one at a time).
     #[error("An import is already running")]
     ImportBusy,
+    /// A download would replace the charts in this folder (the other form
+    /// of the region, made by a download) and the user has not said yes
+    /// to "Replace?" (#99). The text is the folder name.
+    #[error("{0}")]
+    ReplaceNeeded(String),
     /// A chart download could not reach the internet.
     #[error("No internet connection.")]
     NoInternet,

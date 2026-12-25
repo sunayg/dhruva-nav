@@ -396,8 +396,47 @@ void main() {
             await tester.pumpAndSettle();
             expect(
               api.downloadCalls.where((c) => c.startsWith('downloadPack')),
-              hasLength(1),
+              ['downloadPack osm-kap baltic-kap metered=false replace'],
             );
+          });
+
+          testWidgets('old_size_check_still_asks_replace_$where', (
+            tester,
+          ) async {
+            // #99: the size check ran before the other form's folder was
+            // there; the engine asks for a yes, and so does the screen.
+            api.replaceNeeded = 'OpenSeaMap Baltic';
+            await pump(tester, density: density, linux: linux);
+            expect(find.byKey(const Key('replaces')), findsNothing);
+            await tester.tap(find.byKey(const Key('downloadButton')));
+            await tester.pumpAndSettle();
+            expect(find.text('Replace OpenSeaMap Baltic?'), findsOneWidget);
+            final floor = DhruvaSizes.forDensity(density).tapFloor;
+            for (final k in ['cancelButton', 'confirmDeleteButton']) {
+              expect(
+                tester.getSize(find.byKey(Key(k)).last).height,
+                greaterThanOrEqualTo(floor),
+              );
+            }
+            // No: nothing starts, the screen stays.
+            await tester.tap(find.byKey(const Key('cancelButton')).last);
+            await tester.pumpAndSettle();
+            expect(find.byType(DownloadScreen), findsOneWidget);
+            expect(enabled(tester, 'downloadButton'), isTrue);
+            // Yes: started with the yes.
+            await tester.tap(find.byKey(const Key('downloadButton')));
+            await tester.pumpAndSettle();
+            await tester.tap(find.byKey(const Key('confirmDeleteButton')));
+            await tester.pumpAndSettle();
+            expect(
+              api.downloadCalls.where((c) => c.startsWith('downloadPack')),
+              [
+                'downloadPack osm-kap baltic-kap metered=false',
+                'downloadPack osm-kap baltic-kap metered=false',
+                'downloadPack osm-kap baltic-kap metered=false replace',
+              ],
+            );
+            expect(find.byType(DownloadScreen), findsNothing);
           });
 
           testWidgets('one_form_has_no_choice_$where', (tester) async {

@@ -6,7 +6,9 @@ library;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../engine/engine_api.dart';
 import '../theme.dart';
+import '../widgets/dhruva_page.dart' show confirmDelete;
 
 /// A small label: the source, "Not official", "Planning only".
 class ChartChip extends StatelessWidget {
@@ -165,6 +167,22 @@ class KvRow extends StatelessWidget {
 }
 
 /// A filled or outlined button at the theme's button height.
+/// "Replace [folder]?" before a download replaces the charts in a folder.
+/// True only if the user says yes.
+Future<bool> confirmReplace(BuildContext context, String folder) =>
+    confirmDelete(
+      context,
+      title: 'Replace $folder?',
+      body:
+          'The charts in $folder are replaced when the new ones are '
+          'ready. Until then they stay in use.',
+      confirmLabel: 'Replace',
+    );
+
+/// Whether [e] is the engine asking for a yes to "Replace?".
+bool needsReplace(Object e) =>
+    e is BridgeError && e.kind == BridgeErrorKind.replaceNeeded;
+
 Widget downloadButton(
   BuildContext context, {
   required Key key,

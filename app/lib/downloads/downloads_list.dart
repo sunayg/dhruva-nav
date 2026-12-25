@@ -115,7 +115,16 @@ class _DownloadsListState extends State<DownloadsList> {
       if (ok != true) return;
       useMobile = true;
     }
-    await _run(() => _c.resume(j.id, metered: useMobile));
+    await _run(() async {
+      try {
+        await _c.resume(j.id, metered: useMobile);
+      } on BridgeError catch (e) {
+        // The folder now holds the other form of the region: ask first.
+        if (!needsReplace(e) || !mounted) rethrow;
+        if (!await confirmReplace(context, e.message)) return;
+        await _c.resume(j.id, metered: useMobile, replace: true);
+      }
+    });
   }
 
   /// Cancel or Discard of a job with data on disk: ask first. A job with

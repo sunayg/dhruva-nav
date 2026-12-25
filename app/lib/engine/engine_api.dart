@@ -71,11 +71,14 @@ abstract class EngineApi {
   Future<PackCheckDto> checkPack(String sourceId, String packId);
 
   /// Queue a pack's download; returns the job id at once. [metered]: the
-  /// user agreed to use mobile data.
+  /// user agreed to use mobile data. [replace]: the user said yes to
+  /// "Replace?"; without it, a pack whose folder holds other downloaded
+  /// charts is refused with replaceNeeded (the message is the folder).
   Future<String> downloadPack(
     String sourceId,
     String packId, {
     required bool metered,
+    bool replace = false,
   });
   Future<void> pauseDownload(String id);
 
@@ -84,7 +87,13 @@ abstract class EngineApi {
 
   /// Pause a job because Android refused the background service.
   Future<void> pauseForServiceRefused(String id);
-  Future<void> resumeDownload(String id, {required bool metered});
+
+  /// Run a paused or failed job again. [replace] as in [downloadPack].
+  Future<void> resumeDownload(
+    String id, {
+    required bool metered,
+    bool replace = false,
+  });
   Future<void> cancelDownload(String id);
 
   /// Every job: queued, running, paused, failed and recently finished.
@@ -570,10 +579,12 @@ class BridgeEngineApi extends EngineApi {
     String sourceId,
     String packId, {
     required bool metered,
+    bool replace = false,
   }) => _engine.downloadPack(
     sourceId: sourceId,
     packId: packId,
     metered: metered,
+    replace: replace,
   );
   @override
   Future<void> pauseDownload(String id) => _engine.pauseDownload(id: id);
@@ -585,8 +596,11 @@ class BridgeEngineApi extends EngineApi {
   Future<void> pauseForServiceRefused(String id) =>
       _engine.pauseForServiceRefused(id: id);
   @override
-  Future<void> resumeDownload(String id, {required bool metered}) =>
-      _engine.resumeDownload(id: id, metered: metered);
+  Future<void> resumeDownload(
+    String id, {
+    required bool metered,
+    bool replace = false,
+  }) => _engine.resumeDownload(id: id, metered: metered, replace: replace);
   @override
   Future<void> cancelDownload(String id) => _engine.cancelDownload(id: id);
   @override
