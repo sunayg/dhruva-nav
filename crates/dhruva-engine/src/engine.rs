@@ -6719,12 +6719,12 @@ impl Inner {
         Ok((o.plan.clone(), o.cancel.clone(), o.done.clone()))
     }
 
-    /// Wait until the first chart scan has ended.
     /// The first chart scan after open has ended.
     pub(crate) fn first_scan_done(&self) -> bool {
         lock(&self.charts).first_scan_done
     }
 
+    /// Wait until the first chart scan has ended.
     pub(crate) fn wait_first_scan(&self) {
         let c = lock(&self.charts);
         drop(
