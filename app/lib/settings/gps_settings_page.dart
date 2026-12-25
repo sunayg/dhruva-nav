@@ -142,15 +142,20 @@ class _GpsSettingsPageState extends State<GpsSettingsPage> {
         : null;
   }
 
-  /// The running simulator takes the new speed and course; it keeps its
-  /// start.
+  /// The running simulator takes the new speed and course and carries on
+  /// from where the boat is now, not from where it started.
   Future<void> _saveSim({String? speed, String? course}) async {
     final running = _api.simConfig;
     if (speed != null) _speedKn = _number(speed)!;
     if (course != null) _courseDeg = _number(course)! % 360;
+    // A save at dispose time after Off must not restart it.
     if (running == null) return;
+    final last = _api.lastFix();
+    final from = last != null && last.source == FixSourceDto.simulator
+        ? last.pos
+        : running.start;
     _api.setSimulator(
-      SimConfigDto(start: running.start, sogKn: _speedKn, cogDeg: _courseDeg),
+      SimConfigDto(start: from, sogKn: _speedKn, cogDeg: _courseDeg),
     );
   }
 

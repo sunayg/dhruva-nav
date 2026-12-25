@@ -758,6 +758,64 @@ fn sparse_device_fixes_with_sim_still_alarm() {
     assert!(dragged);
 }
 
+/// Editing a running simulator (new speed or course) restarts its run but
+/// is not a start: the device-fix latch, the anchor watch and the active
+/// route follower all carry on.
+#[test]
+fn reconfiguring_running_simulator_keeps_latch_and_route() {
+    use dhruva_engine::{Route, Waypoint};
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = open(config(dir.path(), &clock));
+    e.set_boat_gps(true).unwrap();
+    e.set_simulator(parked_sim(start()));
+    e.arm_anchor(Some(start()), 30.0).unwrap();
+    let r = Route {
+        id: uuid::Uuid::new_v4(),
+        name: "North".into(),
+        points: ["A", "B"]
+            .iter()
+            .enumerate()
+            .map(|(i, n)| Waypoint {
+                id: uuid::Uuid::new_v4(),
+                name: (*n).into(),
+                pos: LatLon {
+                    lat: 15.5 + 0.1 * i as f64,
+                    lon: 73.8,
+                },
+                sym: None,
+                note: None,
+                created: None,
+            })
+            .collect(),
+    };
+    e.save_route(&r).unwrap();
+    e.activate_route(r.id).unwrap();
+    clock.advance(1);
+    e.push_fix(device_fix_east(5.0, &clock));
+    e.tick();
+    assert!(e.follow_status().is_some());
+    // Edit the running simulator: a new config, still parked on the anchor.
+    clock.advance(1);
+    e.set_simulator(Some(SimConfig {
+        start: start(),
+        sog_kn: 0.0,
+        cog_deg: 90.0,
+    }));
+    assert!(e.follow_status().is_some());
+    assert!(matches!(e.anchor_state(), AnchorState::Watching { .. }));
+    // The latch stayed: simulator fixes still do not feed the watch, so it
+    // goes GpsLost 30 s after the last device fix.
+    let mut lost = false;
+    for _ in 0..40 {
+        clock.advance(1);
+        e.tick();
+        lost |= matches!(e.anchor_state(), AnchorState::GpsLost { .. });
+    }
+    assert!(lost, "{:?}", e.anchor_state());
+    assert!(e.follow_status().is_some());
+}
+
 #[test]
 fn restarting_simulator_or_rearming_resets_latch() {
     let away = || dhruva_core::destination(start(), 90.0, 200.0 / dhruva_core::M_PER_NM);

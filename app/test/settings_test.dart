@@ -421,6 +421,53 @@ void main() {
     expect(api.sim!.cogDeg, 90);
   });
 
+  testWidgets('simulator_edit_carries_on_from_boat', (tester) async {
+    await pumpSettings(tester, page: 'gps');
+    await tester.tap(find.byKey(const Key('simulatorSwitch')));
+    await tester.pump(const Duration(milliseconds: 100));
+    api.fix = PositionFixDto(
+      pos: const LatLonDto(lat: 10.6, lon: 70.3),
+      timeMs: 0,
+      source: FixSourceDto.simulator,
+    );
+    await tester.enterText(find.byKey(const Key('simSpeedField')), '8');
+    await tester.tap(find.byKey(const Key('simCourseField')));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(api.sim!.start, const LatLonDto(lat: 10.6, lon: 70.3));
+    expect(api.sim!.sogKn, 8);
+    expect(api.sim!.cogDeg, 0);
+  });
+
+  Future<void> editSpeedWithFix(
+    WidgetTester tester,
+    PositionFixDto? fix,
+  ) async {
+    await pumpSettings(tester, page: 'gps');
+    await tester.tap(find.byKey(const Key('simulatorSwitch')));
+    await tester.pump(const Duration(milliseconds: 100));
+    api.fix = fix;
+    await tester.enterText(find.byKey(const Key('simSpeedField')), '8');
+    await tester.tap(find.byKey(const Key('simCourseField')));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(api.sim!.start, const LatLonDto(lat: 10.5, lon: 70.25));
+    expect(api.sim!.sogKn, 8);
+  }
+
+  testWidgets('simulator_edit_without_fix_keeps_start', (tester) async {
+    await editSpeedWithFix(tester, null);
+  });
+
+  testWidgets('simulator_edit_with_device_fix_keeps_start', (tester) async {
+    await editSpeedWithFix(
+      tester,
+      PositionFixDto(
+        pos: const LatLonDto(lat: 11, lon: 71),
+        timeMs: 0,
+        source: FixSourceDto.device,
+      ),
+    );
+  });
+
   testWidgets('simulator_bad_number_is_not_saved', (tester) async {
     await pumpSettings(tester, page: 'gps');
     await tester.tap(find.byKey(const Key('simulatorSwitch')));
