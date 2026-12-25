@@ -191,6 +191,10 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.packOutline,
     required this.packOutlineSelected,
     required this.mapPreviewHeight,
+    required this.dashOn,
+    required this.dashOff,
+    required this.editCancelWidth,
+    required this.editDoneWidth,
   });
 
   static const comfortable = DhruvaSizes._(
@@ -265,6 +269,10 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     packOutline: 2,
     packOutlineSelected: 4,
     mapPreviewHeight: 280,
+    dashOn: 12,
+    dashOff: 8,
+    editCancelWidth: 110,
+    editDoneWidth: 140,
   );
 
   static const compact = DhruvaSizes._(
@@ -339,6 +347,10 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     packOutline: 1.5,
     packOutlineSelected: 3,
     mapPreviewHeight: 220,
+    dashOn: 9,
+    dashOff: 6,
+    editCancelWidth: 110,
+    editDoneWidth: 140,
   );
 
   static DhruvaSizes forDensity(UiDensity d) => switch (d) {
@@ -525,6 +537,16 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   final double packOutline;
   final double packOutlineSelected;
   final double mapPreviewHeight;
+
+  /// Dashed lines drawn on the chart (the anchor radius preview, the outline
+  /// of a pack not downloaded): the dash and the gap.
+  final double dashOn;
+  final double dashOff;
+
+  /// The route edit bar on the chart's foot: its Cancel and Done buttons'
+  /// minimum widths.
+  final double editCancelWidth;
+  final double editDoneWidth;
 
   /// A dialog button's minimum size.
   Size get dialogButton => Size(buttonMinWidth, button);

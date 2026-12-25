@@ -518,6 +518,7 @@ List<Widget> anchorLayers(
 /// A dashed circle of [radiusM] metres around [boat]: the anchor radius
 /// being chosen. Display only; the theme's accent (red at night).
 Widget anchorPreviewLayer(BuildContext context, LatLng boat, double radiusM) {
+  final sizes = DhruvaSizes.of(context);
   const steps = 72;
   const earthM = 3440.065 * 1852; // design: Earth radius 3440.065 nm
   final lat = boat.latitudeInRad;
@@ -542,9 +543,9 @@ Widget anchorPreviewLayer(BuildContext context, LatLng boat, double radiusM) {
     polylines: [
       Polyline(
         points: points,
-        strokeWidth: 3,
+        strokeWidth: sizes.outlineWidth,
         color: Theme.of(context).colorScheme.primary,
-        pattern: StrokePattern.dashed(segments: const [12, 8]),
+        pattern: StrokePattern.dashed(segments: [sizes.dashOn, sizes.dashOff]),
       ),
     ],
   );
@@ -557,7 +558,8 @@ Widget anchorPreviewLayer(BuildContext context, LatLng boat, double radiusM) {
 Widget packOutlinesLayer(BuildContext context, List<PackOutline> outlines) {
   if (outlines.isEmpty) return const SizedBox.shrink();
   final colour = Theme.of(context).colorScheme.primary;
-  final width = DhruvaSizes.of(context).packOutline;
+  final sizes = DhruvaSizes.of(context);
+  final width = sizes.packOutline;
   final lines = <Polyline>[];
   for (final o in outlines) {
     final box = o.box;
@@ -574,7 +576,7 @@ Widget packOutlinesLayer(BuildContext context, List<PackOutline> outlines) {
           color: colour,
           pattern: o.downloaded
               ? const StrokePattern.solid()
-              : StrokePattern.dashed(segments: const [12, 8]),
+              : StrokePattern.dashed(segments: [sizes.dashOn, sizes.dashOff]),
         ),
       );
     }

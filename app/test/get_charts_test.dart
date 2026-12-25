@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Get charts (mocks A, B, G): map, list and downloads tabs; the entry
+// Get charts (mocks A, B, G): map and list, with the downloads; the entry
 // points in Settings and the chart sheet; the box that crosses 180°.
 // Compact and Comfortable, Day, Dusk and Night, and as Linux.
 
@@ -375,7 +375,7 @@ void main() {
           );
           await tester.pumpAndSettle();
           expect(find.text('Single file · MBTiles'), findsNothing);
-          // One source: straight to its Download screen.
+          // Another region with two sources: its choices open in its row.
           await tester.tap(
             find.byKey(const Key('downloadRegion_OpenSeaMap|europa1')),
           );

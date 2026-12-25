@@ -52,9 +52,6 @@ const daySea = (0xD4, 0xE8, 0xF5);
 const packMagenta = (0xFF, 0x00, 0xFF);
 const packCentre = LatLng(43.5, 15.5);
 
-/// The test pack, as the Get charts list names it.
-const packRegionKey = 'region_Dhruva tests|e2e-test';
-
 /// Its Download button in the list (one source: straight to the Download
 /// screen).
 const packDownloadKey = 'downloadRegion_Dhruva tests|e2e-test';

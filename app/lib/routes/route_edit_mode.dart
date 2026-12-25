@@ -174,6 +174,9 @@ class RouteEditBar extends StatefulWidget {
 class _RouteEditBarState extends State<RouteEditBar> {
   final _scroll = ScrollController();
 
+  /// How many points the list showed at the last build.
+  int _shown = 0;
+
   @override
   void dispose() {
     _scroll.dispose();
@@ -231,7 +234,7 @@ class _RouteEditBarState extends State<RouteEditBar> {
               OutlinedButton(
                 key: const Key('cancelEditButton'),
                 style: OutlinedButton.styleFrom(
-                  minimumSize: Size(110, sizes.button),
+                  minimumSize: Size(sizes.editCancelWidth, sizes.button),
                 ),
                 onPressed: widget.onCancel,
                 child: const Text('Cancel'),
@@ -264,7 +267,7 @@ class _RouteEditBarState extends State<RouteEditBar> {
               FilledButton(
                 key: const Key('doneButton'),
                 style: FilledButton.styleFrom(
-                  minimumSize: Size(140, sizes.bigButton),
+                  minimumSize: Size(sizes.editDoneWidth, sizes.bigButton),
                   textStyle: Theme.of(context).textTheme.headlineSmall,
                 ),
                 onPressed: edit.points.isEmpty ? null : widget.onDone,
@@ -298,12 +301,16 @@ class _RouteEditBarState extends State<RouteEditBar> {
     final theme = Theme.of(context);
     final sizes = DhruvaSizes.of(context);
     final pts = edit.points;
-    // The newest point is the one at the bottom, in view.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_scroll.hasClients) {
-        _scroll.jumpTo(_scroll.position.maxScrollExtent);
-      }
-    });
+    // The newest point is the one at the bottom, in view: only when a point
+    // is added. Any other change leaves the list where the person put it.
+    if (pts.length > _shown) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_scroll.hasClients) {
+          _scroll.jumpTo(_scroll.position.maxScrollExtent);
+        }
+      });
+    }
+    _shown = pts.length;
     return Material(
       color: Colors.transparent,
       child: Padding(

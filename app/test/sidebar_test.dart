@@ -50,6 +50,8 @@ class _Store implements UiPrefsStore {
   Future<void> saveChartView(ChartView view) async {}
 }
 
+const _credit = '© OpenStreetMap contributors, © OpenSeaMap';
+
 final _mob = find.byKey(const Key('mobButton'));
 final _sidebar = find.byKey(const Key('sidebar'));
 
@@ -86,6 +88,7 @@ void main() {
     bool folded = false,
     ValueListenable<String?>? gpsOff,
     Key? key,
+    ChartView? view,
   }) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = size;
@@ -103,6 +106,7 @@ void main() {
         uiPrefsStore: store,
         initialSidebarFolded: folded,
         gpsOff: gpsOff,
+        initialChartView: view,
       ),
     );
     await tester.pump(const Duration(milliseconds: 100));
@@ -790,6 +794,37 @@ void main() {
     expect(find.text('Following boat'), findsOneWidget);
   });
 
+  // Narrow: the same empty pages, and a new route can be started.
+  for (final ui in [UiSize.comfortable, UiSize.compact]) {
+    for (final linux in [false, true]) {
+      testWidgets('empty_tracks_and_routes_say_so_narrow_${ui.name}'
+          '${linux ? '_linux' : ''}', (tester) async {
+        await pump(tester, size: const Size(700, 900), ui: ui, linux: linux);
+        for (final (place, text) in [
+          ('tracks', 'No tracks yet'),
+          ('routes', 'No routes yet'),
+        ]) {
+          await tester.tap(find.byKey(const Key('menuButton')));
+          await settleSome(tester);
+          await tester.tap(find.byKey(Key('menuPlace_$place')));
+          await settleSome(tester);
+          expect(find.text(text), findsOneWidget);
+          if (place == 'routes') {
+            final fresh = find.byKey(const Key('newRouteButton'));
+            expect(fresh.hitTestable(), findsOneWidget);
+            await tester.tap(fresh);
+            await settleSome(tester);
+            expect(find.byKey(const Key('editRouteName')), findsNothing);
+            expect(find.byKey(const Key('doneButton')), findsOneWidget);
+          } else {
+            await tester.tap(find.byKey(const Key('backButton')));
+            await settleSome(tester);
+          }
+        }
+      });
+    }
+  }
+
   // On a short window the sidebar's Fold is an icon: still a full tap
   // target, and it folds; MOB and Centre keep their full size.
   for (final ui in [UiSize.comfortable, UiSize.compact]) {
@@ -893,6 +928,98 @@ void main() {
           await pump(tester, size: size, ui: ui, linux: linux);
           await openFromMenu(tester, const Key('menuAnchor'));
           expect(find.text('Anchor'), findsWidgets);
+          await dragTo(tester, find.byKey(const Key('dropAnchorButton')));
+          clearOfFooter(tester, find.byKey(const Key('dropAnchorButton')));
+          await tester.tap(find.byKey(const Key('dropAnchorButton')));
+          await settleSome(tester);
+          expect(api.arms, hasLength(1));
+        });
+
+        /// A pack with a credit is installed and in view: the credit takes
+        /// the foot of the sidebar.
+        void withCredit() {
+          api.installed = const [
+            InstalledPackDto(
+              folder: '/c/OpenSeaMap Baltic',
+              sourceId: 'osm-kap',
+              packId: 'p',
+              attribution: _credit,
+              licence: 'CC BY-SA 2.0',
+            ),
+          ];
+          api.chartList = const [
+            ChartInfoDto(
+              path: '/c/OpenSeaMap Baltic/a.kap',
+              name: 'a',
+              kind: ChartKindDto.bsb,
+              south: 18.5,
+              west: 72.5,
+              north: 19.5,
+              east: 73.5,
+              scale: 50000,
+            ),
+          ];
+        }
+
+        testWidgets('empty_tracks_and_routes_say_so_in_the_sidebar_$where', (
+          tester,
+        ) async {
+          await pump(tester, size: size, ui: ui, linux: linux);
+          await openFromMenu(tester, const Key('menuPlace_tracks'));
+          expect(find.text('No tracks yet'), findsOneWidget);
+          await tester.tap(find.byKey(const Key('backButton')));
+          await settleSome(tester);
+          await openFromMenu(tester, const Key('menuPlace_routes'));
+          expect(find.text('No routes yet'), findsOneWidget);
+          final fresh = find.byKey(const Key('newRouteButton'));
+          expect(fresh.hitTestable(), findsOneWidget);
+          clearOfFooter(tester, fresh);
+          await tester.tap(fresh);
+          await settleSome(tester);
+          expect(find.byKey(const Key('editRouteName')), findsOneWidget);
+        });
+
+        testWidgets('settings_reachable_by_drag_with_a_credit_$where', (
+          tester,
+        ) async {
+          withCredit();
+          await pump(
+            tester,
+            size: size,
+            ui: ui,
+            linux: linux,
+            view: const ChartView(18.92, 72.83, 9),
+          );
+          expect(find.byKey(const Key('creditLine')), findsOneWidget);
+          await openFromMenu(tester, const Key('menuPlace_settings'));
+          await dragTo(tester, find.byKey(const Key('settingsRow_about')));
+          clearOfFooter(tester, find.byKey(const Key('settingsRow_about')));
+          await tester.tap(find.byKey(const Key('settingsRow_about')));
+          await settleSome(tester);
+          expect(find.byType(AboutPage), findsOneWidget);
+        });
+
+        testWidgets('anchor_drop_reachable_by_drag_with_a_credit_$where', (
+          tester,
+        ) async {
+          withCredit();
+          api.boat = true;
+          api.fix = PositionFixDto(
+            pos: _boat,
+            sogKn: 0,
+            accuracyM: 5,
+            timeMs: 1766000000000,
+            source: FixSourceDto.device,
+          );
+          await pump(
+            tester,
+            size: size,
+            ui: ui,
+            linux: linux,
+            view: const ChartView(18.92, 72.83, 9),
+          );
+          expect(find.byKey(const Key('creditLine')), findsOneWidget);
+          await openFromMenu(tester, const Key('menuAnchor'));
           await dragTo(tester, find.byKey(const Key('dropAnchorButton')));
           clearOfFooter(tester, find.byKey(const Key('dropAnchorButton')));
           await tester.tap(find.byKey(const Key('dropAnchorButton')));

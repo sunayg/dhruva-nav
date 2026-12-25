@@ -166,6 +166,54 @@ void main() {
     expect(tester.widget<ButtonStyleButton>(undo).onPressed, isNull);
   });
 
+  testWidgets('sidebar_edit_list_stays_put_unless_a_point_is_added', (
+    tester,
+  ) async {
+    final edit = RouteEdit();
+    addTearDown(edit.dispose);
+    for (var i = 0; i < 20; i++) {
+      edit.add(LatLng(18.9 + i * 0.01, 72.8));
+    }
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            height: 400,
+            child: RouteEditBar(
+              edit: edit,
+              api: api,
+              onDone: () {},
+              onCancel: () {},
+              onUndoPoint: () {},
+              inSidebar: true,
+            ),
+          ),
+        ),
+      ),
+    );
+    for (var i = 0; i < 4; i++) {
+      await tester.pump();
+    }
+    final position = tester
+        .state<ScrollableState>(find.byType(Scrollable))
+        .position;
+    expect(position.maxScrollExtent, greaterThan(0));
+    // Rows differ in height, so the end moves a little as they are laid out.
+    expect(position.pixels, closeTo(position.maxScrollExtent, 40));
+    // A person scrolls up to look at an early point; a point is moved.
+    position.jumpTo(0);
+    edit.move(2, const LatLng(18.5, 72.5));
+    await tester.pump();
+    await tester.pump();
+    expect(position.pixels, 0, reason: 'a change that adds no point');
+    // A new point is the one to see.
+    edit.add(const LatLng(19.5, 72.8));
+    for (var i = 0; i < 4; i++) {
+      await tester.pump();
+    }
+    expect(position.pixels, greaterThan(position.maxScrollExtent - 100));
+  });
+
   for (final ui in [UiSize.comfortable, UiSize.compact]) {
     for (final linux in [false, true]) {
       final where = '${ui.name}_${linux ? 'linux' : 'default'}';

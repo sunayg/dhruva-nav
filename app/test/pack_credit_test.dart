@@ -467,6 +467,65 @@ void main() {
     }
   });
 
+  // On a phone, in the whole app: a hand moving the chart fades the credit;
+  // the chart following the boat does not.
+  for (final linux in [false, true]) {
+    for (final ui in [UiSize.comfortable, UiSize.compact]) {
+      final where = '${ui.name}_${linux ? 'linux' : 'default'}';
+
+      testWidgets('real_pan_fades_the_credit_on_a_phone_$where', (
+        tester,
+      ) async {
+        linuxIf(linux);
+        api.installed = [pack('/c/OpenSeaMap Baltic', osm)];
+        api.chartList = [chart('/c/OpenSeaMap Baltic/a.kap')];
+        await pumpApp(
+          tester,
+          mode: ColourModeDto.day,
+          ui: ui,
+          size: const Size(360, 640),
+        );
+        expect(find.byKey(const Key('creditLine')), findsOneWidget);
+        await tester.drag(find.byType(FlutterMap), const Offset(30, 20));
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 1));
+        expect(find.byKey(const Key('creditLine')), findsNothing);
+        expect(find.byKey(const Key('creditInfo')), findsOneWidget);
+      });
+
+      testWidgets('following_the_boat_does_not_fade_the_credit_$where', (
+        tester,
+      ) async {
+        linuxIf(linux);
+        api.installed = [pack('/c/OpenSeaMap Baltic', osm)];
+        api.chartList = [chart('/c/OpenSeaMap Baltic/a.kap')];
+        final map = await pumpApp(
+          tester,
+          mode: ColourModeDto.day,
+          ui: ui,
+          size: const Size(360, 640),
+        );
+        final before = map.camera.center;
+        api.emitFix(
+          const PositionFixDto(
+            pos: LatLonDto(lat: 19.0, lon: 73.0),
+            sogKn: 5,
+            cogDeg: 90,
+            accuracyM: 5,
+            timeMs: 1766000000000,
+            source: FixSourceDto.device,
+          ),
+        );
+        for (var i = 0; i < 10; i++) {
+          await tester.pump(const Duration(milliseconds: 200));
+        }
+        expect(map.camera.center, isNot(before), reason: 'the chart followed');
+        // Two seconds in: still showing, the fade is five.
+        expect(find.byKey(const Key('creditLine')), findsOneWidget);
+      });
+    }
+  }
+
   // On a phone the (i) sits at the bottom left and never reaches the MOB
   // button, the map buttons or a safety strip beside the chart.
   for (final (w, h) in [(360.0, 640.0), (640.0, 360.0)]) {
