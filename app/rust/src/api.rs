@@ -3107,14 +3107,20 @@ impl DhruvaEngine {
     /// Queue a pack's download; returns the job id at once. `metered`: the
     /// user agreed to use mobile data.
     /// `replace`: the user said yes to "Replace?" (see `ReplaceNeeded`).
+    /// `wait_for_wifi`: "Wait for Wi-Fi": the job is listed paused and runs
+    /// on Resume; the network flag is not touched (#121).
     pub fn download_pack(
         &self,
         source_id: String,
         pack_id: String,
         metered: bool,
         replace: bool,
+        wait_for_wifi: bool,
     ) -> Result<String, BridgeError> {
-        Ok(if replace {
+        Ok(if wait_for_wifi {
+            self.engine
+                .download_pack_on_wifi(&source_id, &pack_id, replace)?
+        } else if replace {
             self.engine
                 .download_pack_replacing(&source_id, &pack_id, metered)?
         } else {

@@ -325,7 +325,12 @@ void main() {
   });
 
   test('wait_for_wifi_does_not_start_the_service', () async {
-    await controller.start('osm-kap', 'job1', metered: false, service: false);
+    await controller.start(
+      'osm-kap',
+      'job1',
+      metered: false,
+      waitForWifi: true,
+    );
     await settle();
     expect(names(), isEmpty);
     expect(asked, 0);
@@ -613,8 +618,7 @@ void main() {
       expect(await net.metered(), isFalse);
     });
     test('fresh_reads_that_differ_reach_the_engine', () async {
-      // Wait for Wi-Fi told the engine "metered"; a later fresh read that
-      // finds an unmetered network must clear it again.
+      // The network went from metered to not: the engine is told.
       var answer = true;
       final net = LinuxNetworkState(
         read: () async => answer,
@@ -623,7 +627,6 @@ void main() {
       final link = NetworkEngineLink(network: net, api: api)..start();
       await settle();
       expect(api.metered, isTrue);
-      await api.setMetered(true); // the screen's Wait for Wi-Fi
       answer = false;
       expect(await net.metered(), isFalse); // a screen reads again
       await settle();
@@ -636,6 +639,30 @@ void main() {
         api.downloadCalls.where((c) => c.startsWith('setMetered')),
         hasLength(n.length),
       );
+      link.dispose();
+    });
+
+    test('unknown_network_never_tells_the_engine_metered', () async {
+      // #121: no NetworkManager. Wait for Wi-Fi no longer sets the flag,
+      // and nothing else does: reads of an unknown network say "not
+      // metered", so updates and other jobs are not held.
+      final net = LinuxNetworkState(
+        read: () async => null,
+        cache: Duration.zero,
+      );
+      final link = NetworkEngineLink(network: net, api: api)..start();
+      await settle();
+      await controller.start(
+        'osm-kap',
+        'job1',
+        metered: false,
+        waitForWifi: true,
+      );
+      await net.unknown();
+      await net.metered();
+      await settle();
+      expect(api.metered, isFalse);
+      expect(api.downloadCalls, isNot(contains('setMetered true')));
       link.dispose();
     });
 

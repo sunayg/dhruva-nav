@@ -1043,3 +1043,72 @@ fn cancel_keeps_the_job_while_the_old_edition_cannot_go_back() {
     assert!(!gone.kept_after_cancel, "{gone:?}");
     assert!(e.downloads().iter().all(|j| j.id != id));
 }
+
+/// #121: "Wait for Wi-Fi" holds that download only, and does not tell the
+/// engine the network is metered. On a Linux network of unknown type the
+/// flag then stays off: an update the user asks for still runs, and the
+/// held job waits for Resume (no network change ever releases it).
+#[test]
+fn wait_for_wifi_holds_only_that_job() {
+    let f = fx();
+    let (s, mut l) = first_then_second(&f);
+    let (north, _) = kap_bundle(f.dir.path(), ArchiveKind::SevenZ);
+    s.replace_file("/north.7z", north);
+    l.sources[0]
+        .packs
+        .push(pack("north-kap", "North", s.url("/north.7z")));
+    let e = f.open(&l);
+    let rx = e.subscribe();
+    let mut seen = Vec::new();
+    let held = e
+        .download_pack_on_wifi("osm-kap", "north-kap", false)
+        .unwrap();
+    assert_eq!(job(&e, &held).phase, JobPhase::Paused(PauseWhy::Metered));
+    // "Update anyway" is not refused as a metered update.
+    install(&e, "osm-kap", "baltic-kap");
+    assert_eq!(files_in(&f.lib.join(BALTIC)), NEW_FILES);
+    // The held job did not run, and a reading of "not metered" does not
+    // start it.
+    e.set_metered(false);
+    assert!(
+        wait_job_for(
+            &rx,
+            &mut seen,
+            &held,
+            std::time::Duration::from_millis(300),
+            |j| { j.phase != JobPhase::Paused(PauseWhy::Metered) }
+        )
+        .is_none(),
+        "{seen:?}"
+    );
+    assert!(!f.lib.join("OpenSeaMap North").exists());
+    // Resume runs it.
+    e.resume_download(&held, false).unwrap();
+    wait_job(&rx, &mut seen, &held, "Done", is_done);
+    assert!(f.lib.join("OpenSeaMap North").exists());
+}
+
+/// A held job is still held after a restart, and an update of an installed
+/// pack asked to wait for Wi-Fi is refused while the network is metered,
+/// as any update is.
+#[test]
+fn wait_for_wifi_survives_a_restart_and_keeps_the_update_rule() {
+    let f = fx();
+    let (s, l) = first_then_second(&f);
+    let id = {
+        let e = f.open(&l);
+        e.set_metered(true);
+        assert!(matches!(
+            e.download_pack_on_wifi("osm-kap", "baltic-kap", false),
+            Err(EngineError::MeteredUpdate)
+        ));
+        e.set_metered(false);
+        e.download_pack_on_wifi("osm-kap", "baltic-kap", false)
+            .unwrap()
+    };
+    let served = s.bytes_served();
+    let e = f.open(&l);
+    assert_eq!(job(&e, &id).phase, JobPhase::Paused(PauseWhy::Metered));
+    assert_eq!(s.bytes_served(), served);
+    assert_eq!(files_in(&f.lib.join(BALTIC)), OLD_FILES);
+}

@@ -223,10 +223,11 @@ class FakeEngineApi extends EngineApi {
     String packId, {
     required bool metered,
     bool replace = false,
+    bool waitForWifi = false,
   }) async {
     await _download(
       'downloadPack $sourceId $packId metered=$metered'
-          '${replace ? ' replace' : ''}',
+          '${replace ? ' replace' : ''}${waitForWifi ? ' wifi' : ''}',
       'downloadPack',
     );
     _needsReplace(replace);

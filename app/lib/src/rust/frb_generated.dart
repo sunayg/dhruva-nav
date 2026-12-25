@@ -217,6 +217,7 @@ abstract class RustLibApi extends BaseApi {
     required String packId,
     required bool metered,
     required bool replace,
+    required bool waitForWifi,
   });
 
   Future<List<DownloadJobDto>> crateApiDhruvaEngineDownloads({
@@ -1893,6 +1894,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required String packId,
     required bool metered,
     required bool replace,
+    required bool waitForWifi,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -1906,6 +1908,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_String(packId, serializer);
           sse_encode_bool(metered, serializer);
           sse_encode_bool(replace, serializer);
+          sse_encode_bool(waitForWifi, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -1918,7 +1921,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_bridge_error,
         ),
         constMeta: kCrateApiDhruvaEngineDownloadPackConstMeta,
-        argValues: [that, sourceId, packId, metered, replace],
+        argValues: [that, sourceId, packId, metered, replace, waitForWifi],
         apiImpl: this,
       ),
     );
@@ -1927,7 +1930,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiDhruvaEngineDownloadPackConstMeta =>
       const TaskConstMeta(
         debugName: "DhruvaEngine_download_pack",
-        argNames: ["that", "sourceId", "packId", "metered", "replace"],
+        argNames: [
+          "that",
+          "sourceId",
+          "packId",
+          "metered",
+          "replace",
+          "waitForWifi",
+        ],
       );
 
   @override
@@ -12527,17 +12537,21 @@ class DhruvaEngineImpl extends RustOpaque implements DhruvaEngine {
   /// Queue a pack's download; returns the job id at once. `metered`: the
   /// user agreed to use mobile data.
   /// `replace`: the user said yes to "Replace?" (see `ReplaceNeeded`).
+  /// `wait_for_wifi`: "Wait for Wi-Fi": the job is listed paused and runs
+  /// on Resume; the network flag is not touched (#121).
   Future<String> downloadPack({
     required String sourceId,
     required String packId,
     required bool metered,
     required bool replace,
+    required bool waitForWifi,
   }) => RustLib.instance.api.crateApiDhruvaEngineDownloadPack(
     that: this,
     sourceId: sourceId,
     packId: packId,
     metered: metered,
     replace: replace,
+    waitForWifi: waitForWifi,
   );
 
   /// Every job: queued, running, paused, failed and recently finished.
