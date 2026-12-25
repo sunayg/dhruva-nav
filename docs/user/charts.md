@@ -26,7 +26,7 @@ CM93 sets are not official charts; Dhruva says so wherever it names them.
 ## Get charts
 
 **Get charts** downloads free charts into Dhruva's own **Charts** folder.
-Open it from **Menu → Settings → Chart folders → Get charts**, or from
+Open it from **Menu → Settings → Charts → Get charts**, or from
 the chart sheet's **Get charts** button when no chart covers the map.
 
 Dhruva uses the internet only here, and only when you tap: **Refresh
@@ -90,10 +90,10 @@ deletes downloaded charts**, as it does imported ones.
 
 ## Adding a chart folder (Linux)
 
-1. Open **Menu → Settings**. The first section is **Chart folders**.
-2. Tap **Add chart folder** and pick the folder. If the picker can't
-   reach it (for example an SD card or USB drive), tap **Type a path
-   instead**, type the path and tap **Add this path**.
+1. Open **Menu → Settings → Charts**.
+2. Under **Folders**, tap **+ Add folder**, then **Choose a folder**. If
+   the picker can't reach it (for example an SD card or USB drive), tap
+   **Type a path** instead, type the path and tap **Add this path**.
 3. Dhruva reads the folder and every folder inside it. It shows
    `Reading charts…`, then how many charts loaded.
 
@@ -104,20 +104,19 @@ cells out of their folders.
 if it exists. You can also list folders, separated by `:`, in the
 `DHRUVA_CHART_DIRS` environment variable.
 
-To stop using a folder, tap its **Remove folder** button. The chart files
-themselves are not deleted.
+To stop using a folder, tap **⋯** beside it, then **Remove**. The chart
+files themselves are not deleted.
 
 ## On Android
 
 Dhruva reads charts only from its own **Charts** folder. It never asks for
 "All files access". Charts get into that folder in one of three ways:
 
-- **Import a folder**: pick a folder in the system picker. Dhruva copies
+- Tap **+ Add charts**, then **Import a folder**: pick a folder in the system picker. Dhruva copies
   the charts in it, and in the folders inside it.
-- **Import files**: pick one or more chart files. They go into a folder
+- Tap **+ Add charts**, then **Import files**: pick one or more chart files. They go into a folder
   called **Imported files**; later picks add to it.
-- **USB**: copy the charts to the path shown in **Settings → Chart
-  folders**, then tap **Rescan charts**.
+- **USB**: copy the charts to the path shown in **Settings → Charts**, then tap **Rescan charts**.
 
 Before an import copies anything, Dhruva shows the size of the charts and
 the free space on the phone. It needs free space for the charts plus a
@@ -141,7 +140,7 @@ once for it, or **Remove** to forget it.
 ### Bad chart files
 
 A chart file that can't be read is skipped; every other chart still
-loads. Under the chart count, Settings lists each failed file by its path,
+loads. Under the chart count, **Settings → Charts** lists each failed file by its path,
 with the reason. See [Troubleshooting](troubleshooting.md#a-chart-file-failed).
 
 ## Choosing what shows
@@ -171,13 +170,13 @@ switched off` (with a button to switch them on).
 Official charts are always drawn above tile packs. Where charts overlap,
 the most detailed one is drawn on top.
 
-### In Settings
+### In Settings → Charts
 
 - **Chart groups**: make, rename and delete your own groups (the charts
   themselves are never deleted). **Make a group for each chart folder**
   turns the automatic groups on or off. **Copy to my groups** makes an
   automatic group into one you can edit.
-- **Chart detail**: a slider from **Less detail** to **More detail**
+- **Chart detail**: a slider from **Less** to **More**
   (-5 to +5). It picks less or more detailed charts at each zoom, like
   OpenCPN's chart zoom setting.
 - **Show or hide charts**: every chart with a **Show** switch, and a
@@ -186,11 +185,12 @@ the most detailed one is drawn on top.
 
 ## Vector chart settings
 
-**Settings → Vector charts** sets how S-57 and CM93 charts draw:
+**Settings → Charts → Vector charts** sets how S-57 and CM93 charts draw:
 
 - **Shallow**, **Safety** and **Deep**: depths in metres that set the
-  depth colours and the safety contour. Tap **Save depths** to keep them.
-  Set Safety for your boat's draft plus a margin.
+  depth colours and the safety contour. Each depth saves when you leave
+  its box (a **Saved** tick shows). If they're out of order the box turns
+  red and nothing is saved. Set Safety for your boat's draft plus a margin.
 - **Display category**: **Base**, **Standard** or **All**.
 - **Text on charts**, **Buoy and beacon names**, **Light descriptions**.
 

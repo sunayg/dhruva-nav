@@ -4,15 +4,15 @@
 
 ## Size
 
-**Menu → Settings → Size**:
+**Menu → Settings → Display → Size**:
 
 - **Comfortable**: large buttons and text, for touch screens and for use
   under way.
 - **Compact**: smaller buttons, more chart, for a laptop with a mouse.
   In Compact the instrument numbers can fold to a thin bar
   (**Hide instruments** / **Show instruments**).
-- **Auto** picks Compact on Linux and Comfortable on Android. The button
-  shows which it picked, for example `Auto (Compact)`.
+- **Auto** picks Compact on Linux and Comfortable on Android; the line
+  under it says which.
 
 In every size, buttons stay big enough to hit, the instrument numbers
 stay large, and the safety strips and alarm screens never shrink or hide.
@@ -20,7 +20,7 @@ stay large, and the safety strips and alarm screens never shrink or hide.
 ## Day, Dusk and Night
 
 Tap the colour button on the chart to go Day → Dusk → Night → Day, or
-choose in **Settings → Colour mode**.
+pick **Day**, **Dusk** or **Night** in the menu.
 
 - **Day**: bright, for sunlight.
 - **Dusk**: darker.
@@ -37,11 +37,12 @@ All bearings are true unless you choose otherwise. Under
 
 - **Bearings**: **True**, **Magnetic** or **Both**. Every bearing says °T
   or °M.
-- **Variation**: **Automatic (WMM)** works it out from the World Magnetic
-  Model built into Dhruva. **Manual** lets you type it, like `3.5 W` or
-  `2 E`, then tap **Set**.
-- **Load file** takes a newer `WMM.COF` model file; **Remove file** goes
-  back to the built-in one.
+- **Variation** (shown only for Magnetic or Both): **Automatic (WMM)**
+  works it out from the World Magnetic Model built into Dhruva. **Manual**
+  lets you type it, like `3.5 W` or `2 E`; it saves when you leave the
+  box.
+- Under Automatic, **Load WMM file** takes a newer `WMM.COF` model file;
+  **Remove file** goes back to the built-in one.
 
 Magnetic values are only for display. The alarms and route following
 always work in true bearings.
