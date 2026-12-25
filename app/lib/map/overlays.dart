@@ -10,6 +10,8 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart' show LatLng;
 import 'package:material_ui/material_ui.dart';
 
+import '../downloads/downloads_controller.dart' show crossingParts, outlineOf;
+import '../downloads/get_charts_screen.dart' show PackOutline;
 import '../engine/engine_api.dart';
 import 'mark_symbols.dart';
 import '../mob/mob_symbol.dart';
@@ -546,6 +548,38 @@ Widget anchorPreviewLayer(BuildContext context, LatLng boat, double radiusM) {
       ),
     ],
   );
+}
+
+/// The boxes of the packs Get charts lists, drawn on the chart while it is
+/// open beside it: dashed where nothing is downloaded, solid where it is.
+/// A box across 180° is drawn as its two halves. Display only; the theme's
+/// accent (red at night).
+Widget packOutlinesLayer(BuildContext context, List<PackOutline> outlines) {
+  if (outlines.isEmpty) return const SizedBox.shrink();
+  final colour = Theme.of(context).colorScheme.primary;
+  final width = DhruvaSizes.of(context).packOutline;
+  final lines = <Polyline>[];
+  for (final o in outlines) {
+    final box = o.box;
+    final rings = box.westDeg > box.eastDeg
+        ? crossingParts(box)
+        : [
+            [...outlineOf(box), outlineOf(box).first],
+          ];
+    for (final ring in rings) {
+      lines.add(
+        Polyline(
+          points: ring,
+          strokeWidth: width,
+          color: colour,
+          pattern: o.downloaded
+              ? const StrokePattern.solid()
+              : StrokePattern.dashed(segments: const [12, 8]),
+        ),
+      );
+    }
+  }
+  return PolylineLayer(key: const Key('chartPackOutlines'), polylines: lines);
 }
 
 /// The MOB marks, each with a ring, and a line from the boat to the target.

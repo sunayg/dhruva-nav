@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/// The Downloads tab of Get charts (mocks D and D2): each job with its
-/// progress, why it is paused or failed, and what it added. The engine
-/// does the work; this shows the jobs and asks before deleting anything.
+/// One download job in Get charts (mocks D and D2): its progress, why it is
+/// paused or failed, and what it added. It sits under its pack's row in the
+/// one list. The engine does the work; this shows the job and asks before
+/// deleting anything.
 library;
 
 import 'package:material_ui/material_ui.dart';
@@ -45,9 +46,11 @@ String noRoomLine(NoRoomDto? room) {
       'The download is kept.';
 }
 
-class DownloadsList extends StatefulWidget {
-  const DownloadsList({
+class JobCard extends StatefulWidget {
+  const JobCard({
     super.key,
+    required this.job,
+    required this.running,
     required this.api,
     required this.controller,
     required this.sources,
@@ -55,6 +58,11 @@ class DownloadsList extends StatefulWidget {
     required this.onError,
     this.onShowOnChart,
   });
+
+  /// The job shown, and the job that is running now (if any), so that a
+  /// waiting job can say what it waits for.
+  final DownloadJobDto job;
+  final DownloadJobDto? running;
 
   final EngineApi api;
   final DownloadsController controller;
@@ -72,10 +80,10 @@ class DownloadsList extends StatefulWidget {
   final void Function(PackBoxDto area)? onShowOnChart;
 
   @override
-  State<DownloadsList> createState() => _DownloadsListState();
+  State<JobCard> createState() => _JobCardState();
 }
 
-class _DownloadsListState extends State<DownloadsList> {
+class _JobCardState extends State<JobCard> {
   DownloadsController get _c => widget.controller;
 
   Future<void> _run(Future<void> Function() call) async {
@@ -204,44 +212,8 @@ class _DownloadsListState extends State<DownloadsList> {
   }
 
   @override
-  Widget build(BuildContext context) {
-    final sizes = DhruvaSizes.of(context);
-    final theme = Theme.of(context);
-    final jobs = _c.jobs;
-    if (jobs.isEmpty) {
-      return Padding(
-        padding: EdgeInsets.all(sizes.pagePad),
-        child: Text(
-          'No downloads.',
-          key: const Key('noDownloads'),
-          style: theme.textTheme.bodyLarge,
-        ),
-      );
-    }
-    final running = jobs
-        .where(
-          (j) => switch (j.phase) {
-            JobPhaseDto.downloading ||
-            JobPhaseDto.unpacking ||
-            JobPhaseDto.committing => true,
-            _ => false,
-          },
-        )
-        .firstOrNull;
-    return ListView(
-      children: [
-        for (final j in jobs) _row(context, j, running),
-        Padding(
-          padding: EdgeInsets.all(sizes.pagePad),
-          child: Text(
-            'You can leave this screen or the app. Paused downloads stay '
-            'until you resume or discard them.',
-            style: theme.textTheme.bodyMedium,
-          ),
-        ),
-      ],
-    );
-  }
+  Widget build(BuildContext context) =>
+      _row(context, widget.job, widget.running);
 
   Widget _row(BuildContext context, DownloadJobDto j, DownloadJobDto? running) {
     final sizes = DhruvaSizes.of(context);

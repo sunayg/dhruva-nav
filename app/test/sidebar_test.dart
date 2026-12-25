@@ -8,6 +8,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:dhruva/app.dart';
+import 'package:dhruva/downloads/get_charts_screen.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/map/chart_screen.dart';
 import 'package:dhruva/map/map_buttons.dart';
@@ -224,6 +225,14 @@ void main() {
         ('marks_in_the_sidebar', 'marks', false, false, false),
         ('tracks_in_the_sidebar', 'tracks', false, false, false),
         ('charts_in_the_sidebar', 'charts', false, false, false),
+        ('get_charts_in_the_sidebar', 'getCharts', false, false, false),
+        (
+          'dialog_over_get_charts_in_the_sidebar',
+          'getCharts',
+          false,
+          false,
+          true,
+        ),
         ('editing_a_route', 'newRoute', false, false, false),
         ('dialog_over_charts_in_the_sidebar', 'charts', false, false, true),
         ('dialog_over_routes_in_the_sidebar', 'routes', false, false, true),
@@ -243,6 +252,27 @@ void main() {
               find.descendant(
                 of: _sidebar,
                 matching: find.byKey(const Key('doneButton')),
+              ),
+              findsOneWidget,
+            );
+          } else if (place == 'getCharts') {
+            // Settings › Charts › Get charts, beside the chart.
+            for (final key in [
+              'menuPlace_settings',
+              'settingsRow_charts',
+              'getChartsButton',
+            ]) {
+              final f = find.byKey(Key(key));
+              await tester.ensureVisible(f);
+              await settleSome(tester);
+              await tester.tap(f);
+              await settleSome(tester);
+            }
+            expect(find.byType(GetChartsScreen), findsOneWidget);
+            expect(
+              find.descendant(
+                of: _sidebar,
+                matching: find.byType(GetChartsScreen),
               ),
               findsOneWidget,
             );

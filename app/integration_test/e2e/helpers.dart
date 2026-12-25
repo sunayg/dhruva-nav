@@ -54,6 +54,10 @@ const packCentre = LatLng(43.5, 15.5);
 
 /// The test pack, as the Get charts list names it.
 const packRegionKey = 'region_Dhruva tests|e2e-test';
+
+/// Its Download button in the list (one source: straight to the Download
+/// screen).
+const packDownloadKey = 'downloadRegion_Dhruva tests|e2e-test';
 const packId = 'e2e-pack';
 
 void _log(String m) {

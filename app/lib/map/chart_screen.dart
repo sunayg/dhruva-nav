@@ -208,6 +208,18 @@ class _ChartScreenState extends State<ChartScreen> {
   /// The radius being set on the anchor sheet (metres), drawn around the
   /// boat. Display only.
   final _anchorPreview = ValueNotifier<double?>(null);
+
+  /// The pack outlines Get charts asks the chart to draw while it is open
+  /// beside it. Display only; empty when the page goes.
+  final _packOutlines = ValueNotifier<List<PackOutline>>(const []);
+
+  /// What the chart shows, as Get charts reads it: set once the camera has
+  /// been still for a moment, so the list does not flicker while panning.
+  final _stillView = ValueNotifier<LatLngBounds>(
+    LatLngBounds(const LatLng(-90, -180), const LatLng(90, 180)),
+  );
+  Timer? _stillTimer;
+  static const _stillFor = Duration(milliseconds: 300);
   FollowStatusDto? _follow;
 
   /// The variation at the boat and the course as a magnetic bearing, from
@@ -866,6 +878,9 @@ class _ChartScreenState extends State<ChartScreen> {
     _cameraNote.dispose();
     _ownSidebarFolded.dispose();
     _anchorPreview.dispose();
+    _stillTimer?.cancel();
+    _packOutlines.dispose();
+    _stillView.dispose();
     _edit?.dispose();
     if (widget.mapController == null) _map.dispose();
     super.dispose();
@@ -1175,6 +1190,10 @@ class _ChartScreenState extends State<ChartScreen> {
     if (hasGesture && _following) setState(() => _following = false);
     _tides.viewChanged(TideView.fromCamera(camera));
     _saveViewSoon(camera);
+    _stillTimer?.cancel();
+    _stillTimer = Timer(_stillFor, () {
+      if (mounted && _mapReady) _stillView.value = _map.camera.visibleBounds;
+    });
   }
 
   Timer? _viewTimer;
@@ -1787,7 +1806,20 @@ class _ChartScreenState extends State<ChartScreen> {
         mode: widget.modeListenable,
         centre: centre,
         onShowOnChart: _showPackArea,
+        chart: _chartLink(),
       ),
+    );
+  }
+
+  /// What Get charts beside the chart needs from it.
+  ChartLink _chartLink() {
+    if (_mapReady) _stillView.value = _map.camera.visibleBounds;
+    return ChartLink(
+      view: _stillView,
+      onOutlines: (o) {
+        if (mounted) _packOutlines.value = o;
+      },
+      onFit: _fitPackArea,
     );
   }
 
@@ -1817,6 +1849,7 @@ class _ChartScreenState extends State<ChartScreen> {
     downloads: widget.downloads,
     network: widget.network,
     onShowOnChart: _showPackArea,
+    chart: _chartLink,
   );
 
   void _openSettings() {
@@ -1838,6 +1871,7 @@ class _ChartScreenState extends State<ChartScreen> {
           network: widget.network,
           mapCentre: () => _mapReady ? _map.camera.center : _startCentre,
           onShowOnChart: _showPackArea,
+          chart: _chartLink,
         ),
       ),
     );
@@ -1909,6 +1943,21 @@ class _ChartScreenState extends State<ChartScreen> {
   void _showBounds(BoundsDto b) {
     Navigator.of(context).popUntil((r) => r.isFirst);
     _places?.popToMenu();
+    _fitBounds(b);
+  }
+
+  /// Get charts: a tap on a pack's name moves the chart to it; the place
+  /// stays open.
+  void _fitPackArea(PackBoxDto b) => _fitBounds(
+    BoundsDto(
+      south: b.southDeg,
+      west: b.westDeg,
+      north: b.northDeg,
+      east: b.eastDeg,
+    ),
+  );
+
+  void _fitBounds(BoundsDto b) {
     if (!_mapReady) return;
     final span = b.west <= b.east ? b.east - b.west : b.east - b.west + 360;
     final centreLon = ((b.west + span / 2 + 180) % 360 + 360) % 360 - 180;
@@ -2223,6 +2272,11 @@ class _ChartScreenState extends State<ChartScreen> {
                                     radius,
                                   );
                                 },
+                              ),
+                              ValueListenableBuilder<List<PackOutline>>(
+                                valueListenable: _packOutlines,
+                                builder: (context, outlines, _) =>
+                                    packOutlinesLayer(context, outlines),
                               ),
                               if (_edit != null)
                                 ListenableBuilder(

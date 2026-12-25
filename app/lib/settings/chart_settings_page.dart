@@ -484,6 +484,7 @@ class _ChartSettingsPageState extends State<ChartSettingsPage> {
     mode: _deps.mode,
     centre: _deps.mapCentre(),
     onShowOnChart: _deps.onShowOnChart,
+    chart: _deps.chart?.call(),
   );
 
   Widget _notice(ThemeData theme, String text, {Key? key}) => Padding(
