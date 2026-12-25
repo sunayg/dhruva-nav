@@ -333,6 +333,30 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
     libraryDirs: libraryDirs,
   );
 
+  /// Test hook for the end-to-end tests on an emulator
+  /// (`app/integration_test/e2e_test.dart`); the app never calls it.
+  /// Like `open`, but `sources_json` replaces the chart source list and
+  /// downloads may also use `http://127.0.0.1` and `http://localhost`,
+  /// where the test serves a small pack. The list is read as it is, with
+  /// no https check. `first_scan_hold_s` holds the first chart scan that
+  /// long, after the saved chart list and the base map show, as a large
+  /// chart set's scan takes on a phone (#102).
+  static Future<DhruvaEngine> openForE2ETests({
+    required String dataDir,
+    required List<String> chartDirs,
+    required bool storageLimited,
+    required List<String> libraryDirs,
+    required String sourcesJson,
+    required int firstScanHoldS,
+  }) => RustLib.instance.api.crateApiDhruvaEngineOpenForE2ETests(
+    dataDir: dataDir,
+    chartDirs: chartDirs,
+    storageLimited: storageLimited,
+    libraryDirs: libraryDirs,
+    sourcesJson: sourcesJson,
+    firstScanHoldS: firstScanHoldS,
+  );
+
   /// Whether any `type=overlay` pack is selected.
   bool overlayPacksOn();
 

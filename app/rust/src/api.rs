@@ -2169,6 +2169,46 @@ impl DhruvaEngine {
         })
     }
 
+    /// Test hook for the end-to-end tests on an emulator
+    /// (`app/integration_test/e2e_test.dart`); the app never calls it.
+    /// Like `open`, but `sources_json` replaces the chart source list and
+    /// downloads may also use `http://127.0.0.1` and `http://localhost`,
+    /// where the test serves a small pack. The list is read as it is, with
+    /// no https check. `first_scan_hold_s` holds the first chart scan that
+    /// long, after the saved chart list and the base map show, as a large
+    /// chart set's scan takes on a phone (#102).
+    #[doc(hidden)]
+    pub fn open_for_e2e_tests(
+        data_dir: String,
+        chart_dirs: Vec<String>,
+        storage_limited: bool,
+        library_dirs: Vec<String>,
+        sources_json: String,
+        first_scan_hold_s: u32,
+    ) -> Result<DhruvaEngine, BridgeError> {
+        let list: dhruva_download::sources::SourceList = serde_json::from_str(&sources_json)
+            .map_err(|e| BridgeError {
+                kind: BridgeErrorKind::InvalidInput,
+                message: format!("Bad test source list: {e}"),
+            })?;
+        let mut cfg = EngineConfig::new(
+            PathBuf::from(data_dir),
+            chart_dirs.into_iter().map(PathBuf::from).collect(),
+        );
+        cfg.storage_limited = storage_limited;
+        cfg.library_dirs = library_dirs.into_iter().map(PathBuf::from).collect();
+        cfg.download_http_for_tests = true;
+        let hold = std::time::Duration::from_secs(first_scan_hold_s.into());
+        let hooks = dhruva_engine::engine::OpenHooks {
+            before_chart_scan: (!hold.is_zero())
+                .then(|| std::sync::Arc::new(move || std::thread::sleep(hold)) as _),
+            ..Default::default()
+        };
+        let engine = Engine::open_with_hooks(cfg, hooks)?;
+        engine.set_chart_sources_for_tests(Some(list));
+        Ok(DhruvaEngine { engine })
+    }
+
     /// Forward every engine event to `sink` until the engine or the Dart
     /// stream goes away. Fails if the forwarding thread cannot start (then
     /// no event would ever arrive: the anchor watch is unmonitored).
@@ -4997,5 +5037,92 @@ mod tests {
         assert_eq!(u.pack.licence, "CC BY-SA 2.0");
         assert!(!u.newer);
         assert_eq!(u.error.as_deref(), Some("Not listed"));
+    }
+
+    // The end-to-end test hook (`open_for_e2e_tests`).
+
+    /// A chart source list with one MBTiles pack at `url`.
+    fn e2e_list(url: &str) -> String {
+        format!(
+            r#"{{"schema": 1, "list_version": 1, "sources": [{{
+                "id": "e2e", "name": "E2E test charts", "publisher": "Dhruva tests",
+                "home": "https://github.com/sunayg/dhruva-nav", "format": "mbtiles",
+                "archive": "none", "licence": "GPL-3.0-or-later",
+                "licence_url": "https://www.gnu.org/licenses/gpl-3.0.html",
+                "keep": ["*.mbtiles"],
+                "packs": [{{"id": "e2e-pack", "name": "E2E pack", "url": "{url}",
+                    "bytes": 1234, "unpacked_bytes": 1234,
+                    "bbox_deg": [15.0, 43.0, 16.0, 44.0], "region": "e2e"}}]
+            }}]}}"#
+        )
+    }
+
+    /// Answers one HEAD request on 127.0.0.1 with a length of 1234.
+    fn head_server() -> String {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = s.read(&mut buf);
+            let _ = s
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1234\r\nConnection: close\r\n\r\n");
+        });
+        format!("http://{addr}/e2e.mbtiles")
+    }
+
+    fn e2e_dirs() -> (tempfile::TempDir, String, String) {
+        let dir = tempfile::TempDir::new().unwrap();
+        let data = dir.path().join("data").to_string_lossy().into_owned();
+        let lib = dir.path().join("Charts").to_string_lossy().into_owned();
+        (dir, data, lib)
+    }
+
+    #[test]
+    fn e2e_open_uses_the_given_list_and_a_loopback_server() {
+        let (_dir, data, lib) = e2e_dirs();
+        let url = head_server();
+        let e = DhruvaEngine::open_for_e2e_tests(data, vec![], false, vec![lib], e2e_list(&url), 0)
+            .unwrap();
+        let ids: Vec<String> = e.chart_sources().into_iter().map(|s| s.id).collect();
+        assert_eq!(ids, ["e2e"]);
+        let c = e.check_pack("e2e".into(), "e2e-pack".into()).unwrap();
+        assert_eq!(c.length, 1234);
+    }
+
+    #[test]
+    fn plain_open_refuses_http() {
+        // The app's own open never allows http, even to 127.0.0.1: the
+        // built-in list has only https packs, and the client refuses http.
+        let c = dhruva_download::http::Client::new();
+        let e = c.head("http://127.0.0.1:1/e2e.mbtiles").unwrap_err();
+        assert!(e.to_string().contains("https"), "{e}");
+    }
+
+    #[test]
+    fn e2e_open_can_hold_the_first_scan() {
+        // A large chart set's long first scan (#102), without the charts.
+        let (_dir, data, lib) = e2e_dirs();
+        let url = head_server();
+        let e = DhruvaEngine::open_for_e2e_tests(data, vec![], false, vec![lib], e2e_list(&url), 2)
+            .unwrap();
+        let short = std::time::Duration::from_millis(500);
+        assert!(!e.engine.wait_for_first_chart_scan(short));
+        assert!(
+            e.engine
+                .wait_for_first_chart_scan(std::time::Duration::from_secs(10))
+        );
+    }
+
+    #[test]
+    fn e2e_open_refuses_a_broken_list() {
+        let (_dir, data, lib) = e2e_dirs();
+        let Err(e) =
+            DhruvaEngine::open_for_e2e_tests(data, vec![], false, vec![lib], "{".into(), 0)
+        else {
+            panic!("a broken list opened");
+        };
+        assert_eq!(e.kind, BridgeErrorKind::InvalidInput);
     }
 }

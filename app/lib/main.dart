@@ -32,6 +32,24 @@ void main() {
   runApp(const BootApp());
 }
 
+/// End-to-end tests only (`integration_test/e2e_test.dart`, issue #109):
+/// a chart source list (JSON) that replaces the built-in one, with
+/// downloads allowed from `http://127.0.0.1`, where the test serves a small
+/// pack. Set before [main]; the app itself never sets it.
+@visibleForTesting
+String? e2eChartSources;
+
+/// End-to-end tests only: hold the first chart scan this many seconds, as
+/// a large chart set's scan takes on a phone (#102). Used only with
+/// [e2eChartSources].
+@visibleForTesting
+int e2eFirstScanHoldS = 0;
+
+/// The engine, opened once per process. Each [BootApp] uses the same one:
+/// the end-to-end tests start the app again for every flow, and the engine
+/// can be opened only once.
+final Future<_Started> _started = _openEngine();
+
 /// Developer switch: `DHRUVA_SIM` in the environment (Linux) or
 /// `--dart-define=DHRUVA_SIM=...` (any platform) starts the simulator at
 /// launch, 6 kn heading 250°. `1` starts at the chart's centre (the last
@@ -112,6 +130,8 @@ Future<_Started> _openEngine() async {
     chartDirs: _defaultChartDirs(),
     storageLimited: storageLimited,
     libraryDirs: libraryDirs,
+    e2eChartSources: e2eChartSources,
+    e2eFirstScanHoldS: e2eFirstScanHoldS,
   );
   // The chart folders are scanned in the background after open; the
   // charts arrive with a ChartsChanged event (the chart screen redraws
@@ -191,7 +211,7 @@ class BootApp extends StatefulWidget {
 }
 
 class _BootAppState extends State<BootApp> {
-  final Future<_Started> _engine = _openEngine();
+  final Future<_Started> _engine = _started;
 
   @override
   Widget build(BuildContext context) => FutureBuilder<_Started>(

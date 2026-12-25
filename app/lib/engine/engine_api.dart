@@ -463,18 +463,31 @@ class BridgeEngineApi extends EngineApi {
   final DhruvaEngine _engine;
 
   /// Open the engine off the UI thread. `RustLib.init` must have run.
+  /// [e2eChartSources] is for the end-to-end tests only (null in the app).
   static Future<BridgeEngineApi> open({
     required String dataDir,
     required List<String> chartDirs,
     bool storageLimited = false,
     List<String> libraryDirs = const [],
+    String? e2eChartSources,
+    int e2eFirstScanHoldS = 0,
   }) async => BridgeEngineApi._(
-    await DhruvaEngine.open(
-      dataDir: dataDir,
-      chartDirs: chartDirs,
-      storageLimited: storageLimited,
-      libraryDirs: libraryDirs,
-    ),
+    e2eChartSources == null
+        ? await DhruvaEngine.open(
+            dataDir: dataDir,
+            chartDirs: chartDirs,
+            storageLimited: storageLimited,
+            libraryDirs: libraryDirs,
+          )
+        // End-to-end tests only: see `e2eChartSources` in main.dart.
+        : await DhruvaEngine.openForE2ETests(
+            dataDir: dataDir,
+            chartDirs: chartDirs,
+            storageLimited: storageLimited,
+            libraryDirs: libraryDirs,
+            sourcesJson: e2eChartSources,
+            firstScanHoldS: e2eFirstScanHoldS,
+          ),
   );
 
   /// If the engine cannot start forwarding events (a BridgeError, or a

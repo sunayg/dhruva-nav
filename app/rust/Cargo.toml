@@ -14,6 +14,7 @@ dhruva-charts = { path = "../../crates/dhruva-charts" }
 dhruva-s52 = { path = "../../crates/dhruva-s52" }
 dhruva-tides = { path = "../../crates/dhruva-tides" }
 dhruva-download = { path = "../../crates/dhruva-download" }
+serde_json.workspace = true
 flutter_rust_bridge = "=2.13.0"
 chrono.workspace = true
 uuid.workspace = true

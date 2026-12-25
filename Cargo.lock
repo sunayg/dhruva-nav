@@ -607,6 +607,7 @@ dependencies = [
  "dhruva-tides",
  "flutter_rust_bridge",
  "rusqlite",
+ "serde_json",
  "tempfile",
  "uuid",
 ]
