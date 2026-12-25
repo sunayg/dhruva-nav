@@ -6,6 +6,7 @@ mod data_slot;
 pub mod downloads;
 pub mod engine;
 pub mod error;
+mod folder_order;
 pub mod follow;
 pub mod gpx;
 pub mod import;
