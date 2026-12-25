@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<html><head><meta charset="utf-8"><title>Dhruva menu redesign mocks (2026-12-25)</title>
+<style>
+:root{--bg:#F4F4F0;--tx:#101010;--mu:#5a5a55;--ac:#0B3D91;--ct:#E2E2DC;--ln:#00000022;--land:#F2E8D0;--sea:#D4E6F4;--boat:#C00060;--mob:#C62828;--banner:#FFD600}
+*{box-sizing:border-box}
+html,body{margin:0;font-family:Roboto,"Noto Sans",system-ui,sans-serif;color:var(--tx)}
+.frame{width:1280px;height:800px;display:none;flex-direction:column;background:var(--bg);overflow:hidden}
+.frame.show{display:flex}
+.banner{background:var(--banner);font-weight:800;letter-spacing:.06em;text-align:center;font-size:18px;padding:6px;border-bottom:3px solid #000}
+.main{flex:1;display:flex;min-height:0}
+.chart{flex:1;position:relative;background:var(--sea);overflow:hidden}
+.chart svg{position:absolute;inset:0;width:100%;height:100%}
+.readout{position:absolute;left:12px;top:12px;background:var(--bg);border:2px solid var(--tx);border-radius:6px;padding:4px 10px;font-size:15px}
+.inst{height:76px;background:var(--bg);display:flex;align-items:center;gap:80px;padding:0 60px;border-top:1px solid var(--ln)}
+.inst .c small{display:block;font-size:13px;letter-spacing:.05em}
+.inst .c b{font-size:44px;font-weight:700}
+.inst .c i{font-style:normal;font-size:14px}
+.inst .pos{font-size:16px;line-height:1.4}
+.side{width:300px;background:var(--bg);border-left:1px solid var(--ln);display:flex;flex-direction:column}
+.side.narrow{width:76px;align-items:center;padding:12px 0;gap:10px}
+.mob{width:56px;height:56px;border-radius:50%;background:var(--mob);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:14px;box-shadow:0 0 0 4px #c6282855}
+.btn{width:52px;height:52px;border:2px solid var(--tx);border-radius:10px;display:flex;flex-direction:column;align-items:center;justify-content:center;font-size:20px;background:var(--bg)}
+.btn span{font-size:10px;margin-top:1px}
+.top{display:flex;align-items:center;gap:10px;padding:12px;border-bottom:1px solid var(--ln)}
+.pill{height:44px;border:2px solid var(--tx);border-radius:8px;display:flex;align-items:center;gap:8px;padding:0 12px;font-size:15px;flex:1}
+.row{height:48px;display:flex;align-items:center;gap:14px;padding:0 16px;font-size:16px;border-bottom:1px solid var(--ln)}
+.row .ic{width:22px;text-align:center}
+.row .ch{margin-left:auto;color:var(--mu)}
+.row.sel{background:var(--ct);font-weight:600}
+.hdr{height:52px;display:flex;align-items:center;gap:10px;padding:0 10px;border-bottom:1px solid var(--ln);font-size:18px;font-weight:700}
+.back{width:40px;height:40px;display:flex;align-items:center;justify-content:center;font-size:22px}
+.item{padding:10px 16px;border-bottom:1px solid var(--ln)}
+.item b{display:block;font-size:16px}
+.item small{color:var(--mu);font-size:13px}
+.item.on{background:var(--ct)}
+.acts{display:flex;gap:8px;margin-top:8px}
+.acts div{height:40px;padding:0 14px;border:2px solid var(--ac);color:var(--ac);border-radius:20px;display:flex;align-items:center;font-size:14px;font-weight:600}
+.acts div.p{background:var(--ac);color:#fff}
+.new{margin:12px 16px;height:44px;border-radius:22px;background:var(--ac);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:600}
+.fold{margin-top:auto;padding:10px 16px;color:var(--mu);font-size:14px;border-top:1px solid var(--ln)}
+.tag{position:absolute;right:12px;bottom:12px;background:#000c;color:#fff;font-size:13px;padding:4px 8px;border-radius:4px}
+
+.acts2{margin-bottom:8px;display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:12px;border-bottom:1px solid var(--ln)}
+.act{height:56px;border:2px solid var(--tx);border-radius:10px;display:flex;align-items:center;gap:10px;padding:0 12px;font-size:15px;font-weight:600;background:var(--bg)}
+.act .ic{font-size:20px;width:22px;text-align:center}
+.act.rec{border-color:var(--mob);color:var(--mob)}
+.sect{font-size:12px;letter-spacing:.08em;color:var(--mu);padding:10px 16px 4px;font-weight:700}
+.phone{width:412px;height:860px;display:none;flex-direction:column;background:var(--bg);overflow:hidden;position:relative}
+.phone.show{display:flex}
+.phone .chart{flex:1}
+.scrim{position:absolute;inset:38px 0 0 0;background:#0005}
+.sheet{position:absolute;left:0;right:0;bottom:0;background:var(--bg);border-radius:16px 16px 0 0;padding-bottom:12px}
+.grab{width:40px;height:4px;border-radius:2px;background:#0004;margin:10px auto 2px}
+.phone .row{height:56px}.acts2+.row{border-top:1px solid var(--ln)}
+.phone .act{height:64px;font-size:16px}
+
+.srow{min-height:60px;display:flex;align-items:center;gap:14px;padding:8px 16px;border-bottom:1px solid var(--ln)}
+.srow .ic{width:22px;text-align:center;font-size:18px}
+.srow .t b{display:block;font-size:16px;font-weight:500}
+.srow .t small{color:var(--mu);font-size:13px}
+.srow .ch{margin-left:auto;color:var(--mu)}
+.ptop{height:56px;display:flex;align-items:center;gap:8px;padding:0 8px;border-bottom:1px solid var(--ln);font-size:20px;font-weight:700}
+.pmob{position:absolute;right:16px;bottom:24px}
+.phone .srow{min-height:68px}
+
+.sh{font-size:13px;font-weight:700;color:var(--mu);padding:14px 16px 4px}
+.frow{min-height:52px;display:flex;align-items:center;gap:12px;padding:6px 8px 6px 16px;border-bottom:1px solid var(--ln)}
+.frow .t b{display:block;font-size:15px;font-weight:500}
+.frow .t small{color:var(--mu);font-size:12px}
+.frow .more{margin-left:auto;width:40px;height:40px;display:flex;align-items:center;justify-content:center;font-size:20px;color:var(--mu)}
+.addb{margin:10px 16px;height:40px;border:2px solid var(--ac);color:var(--ac);border-radius:20px;display:flex;align-items:center;justify-content:center;font-weight:600;font-size:14px}
+.slider{padding:8px 16px 12px;border-bottom:1px solid var(--ln)}
+.slider .lab{display:flex;justify-content:space-between;font-size:15px}
+.slider .lab small{color:var(--mu);font-size:13px}
+.track{height:4px;background:var(--ct);margin:16px 4px 4px;position:relative;border-radius:2px}
+.track:before{content:"";position:absolute;left:0;width:50%;height:4px;background:var(--ac);border-radius:2px}
+.track:after{content:"";position:absolute;left:50%;top:-8px;width:20px;height:20px;margin-left:-10px;border-radius:50%;background:var(--ac)}
+.ends{display:flex;justify-content:space-between;font-size:12px;color:var(--mu);margin-top:8px}
+.textb{padding:14px 16px;color:var(--ac);font-weight:600;font-size:14px}
+.scroll{overflow:hidden;flex:1;display:flex;flex-direction:column}.scroll>*{flex-shrink:0}
+
+.dep{display:flex;gap:10px;padding:4px 16px 12px}
+.fld{flex:1;border:2px solid var(--mu);border-radius:6px;height:56px;position:relative;display:flex;align-items:center;padding:0 10px;font-size:18px}
+.fld label{position:absolute;top:-9px;left:8px;background:var(--bg);padding:0 4px;font-size:12px;color:var(--mu)}
+.fld .u{margin-left:auto;color:var(--mu);font-size:14px}
+.fld.sf{border-color:var(--ac)} .fld.sf label{color:var(--ac);font-weight:700}
+.seg{display:flex;margin:4px 16px 12px;border:2px solid var(--ac);border-radius:22px;overflow:hidden}
+.seg div{flex:1;height:44px;display:flex;align-items:center;justify-content:center;font-size:14px;font-weight:600;color:var(--ac)}
+.seg div+div{border-left:2px solid var(--ac)}
+.seg .on{background:var(--ac);color:#fff}
+.sw{min-height:52px;display:flex;align-items:center;padding:0 16px;font-size:15px;border-bottom:1px solid var(--ln)}
+.sw .tg{margin-left:auto;width:44px;height:24px;border-radius:12px;background:var(--mu);position:relative}
+.sw .tg:after{content:"";position:absolute;left:3px;top:3px;width:18px;height:18px;border-radius:50%;background:#fff}
+.sw .tg.on{background:var(--ac)} .sw .tg.on:after{left:23px}
+.hint{font-size:12px;color:var(--mu);padding:0 16px 8px}
+.err .fld.sf{border-color:#B00000}
+
+.strip{display:none;gap:24px;padding:20px;background:#ddd;align-items:flex-start}
+.strip.show{display:flex}
+.panel{width:300px;height:700px;background:var(--bg);border:1px solid #0003;display:flex;flex-direction:column;overflow:hidden}
+.strip .phone{display:flex;border:1px solid #0003}
+.cap2{font-size:13px;color:#333;margin-bottom:6px;font-weight:600}
+.note{font-size:13px;color:var(--mu);padding:0 16px 10px;line-height:1.4}
+.okline{font-size:14px;padding:4px 16px 4px}
+.okline small{display:block;color:var(--mu);font-size:12px}
+.nfn{margin:16px;border:3px solid var(--ac);border-radius:8px;padding:14px;font-weight:900;font-size:18px}
+
+.hdr .hm{margin-left:auto;width:40px;height:40px;display:flex;align-items:center;justify-content:center;font-size:20px;color:var(--mu)}
+.ptop .hm{margin-left:auto;width:48px;height:48px;display:flex;align-items:center;justify-content:center;font-size:22px;color:var(--mu)}
+.search{margin:12px 16px 4px;height:44px;border:2px solid var(--mu);border-radius:22px;display:flex;align-items:center;padding:0 14px;color:var(--mu);font-size:14px;gap:8px}
+.search span{margin-left:auto;font-size:12px}
+.li{padding:10px 16px;border-bottom:1px solid var(--ln);display:flex;gap:12px;align-items:flex-start}
+.li .sy{width:22px;text-align:center;font-size:16px;padding-top:2px;color:var(--ac)}
+.li .t{flex:1}
+.li .t b{display:block;font-size:15px;font-weight:500}
+.li .t small{color:var(--mu);font-size:12px}
+.li.on{background:var(--ct)}
+.tagf{display:inline-block;background:var(--boat);color:#fff;font-size:11px;font-weight:700;padding:1px 6px;border-radius:4px;margin-left:6px;vertical-align:2px}
+.rec{display:inline-block;color:var(--mob);font-size:11px;font-weight:700;margin-left:6px}
+.legs{font-size:12px;color:var(--mu);margin-top:6px;line-height:1.5}
+.topbtn{margin:12px 16px;height:44px;border-radius:22px;background:var(--ac);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:600;font-size:14px;flex-shrink:0}
+.topbtn.red{background:var(--mob)}
+
+.grow{height:48px;display:flex;align-items:center;gap:12px;padding:0 16px;font-size:15px;border-bottom:1px solid var(--ln)}
+.grow .k{width:22px;height:22px;border:1px solid var(--mu);border-radius:4px;font-size:12px;display:flex;align-items:center;justify-content:center;color:var(--mu)}
+.grow .ck{margin-left:auto;color:var(--ac);font-weight:700}
+.crow{min-height:52px;display:flex;align-items:center;gap:8px;padding:4px 4px 4px 4px;border-bottom:1px solid var(--ln)}
+.crow .eye{width:44px;height:44px;display:flex;align-items:center;justify-content:center;font-size:18px}
+.crow .t{flex:1}.crow .t b{display:block;font-size:15px;font-weight:500}.crow .t small{color:var(--mu);font-size:12px}
+.crow .dr{width:44px;height:44px;display:flex;align-items:center;justify-content:center;color:var(--mu);font-size:18px}
+.crow.off .t b{color:var(--mu)}
+.status{margin:12px 16px;border:3px solid var(--ac);border-radius:8px;padding:12px}
+.status b{font-size:28px;display:block}
+.status small{color:var(--mu);font-size:13px}
+.radlab{display:flex;justify-content:space-between;padding:8px 16px 0;font-size:15px}
+.bigbtn{margin:16px;height:56px;border-radius:28px;background:var(--ac);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:16px;flex-shrink:0}
+.olbtn{margin:16px;height:48px;border-radius:24px;border:2px solid var(--ac);color:var(--ac);display:flex;align-items:center;justify-content:center;font-weight:600;font-size:15px;flex-shrink:0}
+.prow{padding:10px 16px;border-bottom:1px solid var(--ln)}
+.prow b{display:block;font-size:15px;font-weight:500}
+.prow small{color:var(--mu);font-size:12px}
+.prow .bar{height:4px;background:var(--ct);margin-top:6px;border-radius:2px}
+.prow .bar i{display:block;height:4px;width:45%;background:var(--ac);border-radius:2px}
+.prow.on{background:var(--ct)}
+.dl{float:right;height:36px;padding:0 14px;border:2px solid var(--ac);color:var(--ac);border-radius:18px;display:flex;align-items:center;font-size:13px;font-weight:600;margin-top:2px}
+.chip{display:inline-block;font-size:11px;border:1px solid var(--mu);border-radius:10px;padding:0 6px;margin-right:4px;color:var(--mu)}
+.over{position:absolute;inset:0;pointer-events:none}
+.over svg{position:absolute;inset:0;width:100%;height:100%}
+.pmap svg{position:absolute;inset:0;width:100%;height:100%}.pmap{height:300px;position:relative;background:var(--sea);overflow:hidden;flex-shrink:0}
+</style></head><body>
+<template id="chartsvg"><svg viewBox="0 0 1000 700" preserveAspectRatio="xMidYMid slice">
+<path d="M0 0H1000V230C900 260 850 210 760 250C680 290 640 330 560 320C470 310 430 360 350 350C260 340 220 300 140 330C80 350 40 330 0 340Z" fill="var(--land)" stroke="#0003"/>
+<path d="M420 700C440 600 520 560 600 580C700 600 760 540 850 560C920 575 960 620 1000 610V700Z" fill="var(--land)" stroke="#0003"/>
+<g fill="none" stroke="#0B3D9155" stroke-dasharray="4 6"><path d="M0 420C200 400 400 430 1000 380"/><path d="M0 470C300 450 500 480 1000 440"/></g>
+<g class="route" style="display:none"><path d="M330 400L520 430L700 400L860 470" fill="none" stroke="var(--boat)" stroke-width="4"/><g fill="#fff" stroke="var(--boat)" stroke-width="3"><circle cx="330" cy="400" r="7"/><circle cx="520" cy="430" r="7"/><circle cx="700" cy="400" r="7"/><circle cx="860" cy="470" r="7"/></g></g>
+<path d="M300 395l40 -22l-10 24l10 24z" fill="var(--boat)" stroke="#000" stroke-width="2"/>
+</svg></template>
+
+<!-- A: buttons in a strip -->
+<div class="frame" id="a">
+ <div class="banner">SIMULATOR — not real GPS</div>
+ <div class="main">
+  <div class="chart"><div class="readout">10.1 nm · 024°T</div></div>
+  <div class="side narrow">
+   <div class="mob">MOB</div>
+   <div class="btn">◎<span>Centre</span></div>
+   <div class="btn">◈<span>Charts</span></div>
+   <div class="btn">☰<span>Menu</span></div>
+  </div>
+ </div>
+ <div class="inst"><div class="c"><small>SOG</small><b>6.0</b><i> kn</i></div><div class="c"><small>COG °T</small><b>250</b></div><div class="pos"><small>POS</small><br>50°44.96′ N<br>001°12.19′ W</div></div>
+</div>
+
+<!-- B1: menu in sidebar -->
+<div class="frame" id="b1">
+ <div class="banner">SIMULATOR — not real GPS</div>
+ <div class="main">
+  <div class="chart"><div class="readout">10.1 nm · 024°T</div></div>
+  <div class="side">
+   <div class="top"><div class="mob">MOB</div><div class="pill">◎ Centre on boat</div></div>
+   <div class="row"><span class="ic">◈</span>Charts<span class="ch">›</span></div>
+   <div class="row"><span class="ic">⚑</span>Marks<span class="ch">›</span></div>
+   <div class="row"><span class="ic">⤳</span>Routes<span class="ch">›</span></div>
+   <div class="row"><span class="ic">〰</span>Tracks<span class="ch">›</span></div>
+   <div class="row"><span class="ic">⚓</span>Anchor<span class="ch">›</span></div>
+   <div class="row"><span class="ic">⚙</span>Settings<span class="ch">›</span></div>
+   <div class="fold">⇥ Fold the sidebar</div>
+  </div>
+ </div>
+ <div class="inst"><div class="c"><small>SOG</small><b>6.0</b><i> kn</i></div><div class="c"><small>COG °T</small><b>250</b></div><div class="pos"><small>POS</small><br>50°44.96′ N<br>001°12.19′ W</div></div>
+</div>
+
+<!-- B2: routes open in sidebar -->
+<div class="frame" id="b2">
+ <div class="banner">SIMULATOR — not real GPS</div>
+ <div class="main">
+  <div class="chart" data-route="1"><div class="readout">10.1 nm · 024°T</div></div>
+  <div class="side">
+   <div class="top"><div class="mob">MOB</div><div class="pill">◎ Centre on boat</div></div>
+   <div class="hdr"><div class="back">‹</div>Routes</div>
+   <div class="item on"><b>Harbour to bay</b><small>4 points · 18.2 nm</small>
+     <div class="acts"><div class="p">Follow</div><div>Edit</div><div>⋯</div></div></div>
+   <div class="item"><b>Evening sail</b><small>6 points · 9.7 nm</small></div>
+   <div class="item"><b>Round the island</b><small>11 points · 31.5 nm</small></div>
+   <div class="new">+ New route</div>
+   <div class="fold">⇥ Fold the sidebar</div>
+  </div>
+ </div>
+ <div class="inst"><div class="c"><small>SOG</small><b>6.0</b><i> kn</i></div><div class="c"><small>COG °T</small><b>250</b></div><div class="pos"><small>POS</small><br>50°44.96′ N<br>001°12.19′ W</div></div>
+</div>
+<div class="frame" id="c1"><div class="banner">SIMULATOR — not real GPS</div><div class="main"><div class="chart"><div class="readout">10.1 nm · 024°T</div></div>
+<div class="side"><div class="top"><div class="mob">MOB</div><div class="pill">◎ Centre on boat</div></div><div class="acts2">
+ <div class="act"><span class="ic">⚑</span>Mark here</div>
+ <div class="act"><span class="ic">●</span>Start track</div>
+ <div class="act"><span class="ic">⤳</span>New route</div>
+ <div class="act"><span class="ic">☾</span>Colour: Day</div>
+ <div class="act"><span class="ic">⚓</span>Drop anchor</div>
+</div><div class="row"><span class="ic">◈</span>Charts<span class="ch">›</span></div><div class="row"><span class="ic">⚑</span>Marks<span class="ch">›</span></div><div class="row"><span class="ic">⤳</span>Routes<span class="ch">›</span></div><div class="row"><span class="ic">〰</span>Tracks<span class="ch">›</span></div><div class="row"><span class="ic">⚙</span>Settings<span class="ch">›</span></div><div class="fold">⇥ Fold the sidebar</div></div></div><div class="inst"><div class="c"><small>SOG</small><b>6.0</b><i> kn</i></div><div class="c"><small>COG °T</small><b>250</b></div><div class="pos"><small>POS</small><br>50°44.96′ N<br>001°12.19′ W</div></div></div><div class="phone" id="c2"><div class="banner">SIMULATOR — not real GPS</div><div class="chart"></div><div class="scrim"></div>
+<div class="sheet"><div class="grab"></div><div class="acts2">
+ <div class="act"><span class="ic">⚑</span>Mark here</div>
+ <div class="act"><span class="ic">●</span>Start track</div>
+ <div class="act"><span class="ic">⤳</span>New route</div>
+ <div class="act"><span class="ic">☾</span>Colour: Day</div>
+ 
+</div><div class="row"><span class="ic">⚑</span>Marks<span class="ch">›</span></div><div class="row"><span class="ic">⤳</span>Routes<span class="ch">›</span></div><div class="row"><span class="ic">〰</span>Tracks<span class="ch">›</span></div><div class="row"><span class="ic">⚙</span>Settings<span class="ch">›</span></div></div></div><div class="frame" id="e1"><div class="banner">SIMULATOR — not real GPS</div><div class="main"><div class="chart"><div class="readout">10.1 nm · 024°T</div></div>
+<div class="side"><div class="top"><div class="mob">MOB</div><div class="pill">◎ Centre on boat</div></div><div class="hdr"><div class="back">‹</div>Settings</div>
+<div class="srow"><span class="ic">◈</span><div class="t"><b>Charts</b><small>3 folders · 2 groups</small></div><span class="ch">›</span></div>
+<div class="srow"><span class="ic">⌖</span><div class="t"><b>GPS</b><small>Simulator on</small></div><span class="ch">›</span></div>
+<div class="srow"><span class="ic">▣</span><div class="t"><b>Display</b><small>Compact · True bearings</small></div><span class="ch">›</span></div>
+<div class="srow"><span class="ic">≈</span><div class="t"><b>Tides</b><small>2 tide files · metres</small></div><span class="ch">›</span></div>
+<div class="srow"><span class="ic">ⓘ</span><div class="t"><b>About</b><small>Version 0.2.0</small></div><span class="ch">›</span></div>
+<div class="fold">⇥ Fold the sidebar</div></div></div><div class="inst"><div class="c"><small>SOG</small><b>6.0</b><i> kn</i></div><div class="c"><small>COG °T</small><b>250</b></div><div class="pos"><small>POS</small><br>50°44.96′ N<br>001°12.19′ W</div></div></div><div class="phone" id="e2"><div class="banner">SIMULATOR — not real GPS</div><div class="ptop"><div class="back">‹</div>Settings</div>
+<div class="srow"><span class="ic">◈</span><div class="t"><b>Charts</b><small>3 folders · 2 groups</small></div><span class="ch">›</span></div>
+<div class="srow"><span class="ic">⌖</span><div class="t"><b>GPS</b><small>Simulator on</small></div><span class="ch">›</span></div>
+<div class="srow"><span class="ic">▣</span><div class="t"><b>Display</b><small>Compact · True bearings</small></div><span class="ch">›</span></div>
+<div class="srow"><span class="ic">≈</span><div class="t"><b>Tides</b><small>2 tide files · metres</small></div><span class="ch">›</span></div>
+<div class="srow"><span class="ic">ⓘ</span><div class="t"><b>About</b><small>Version 0.2.0</small></div><span class="ch">›</span></div>
+<div class="pmob mob">MOB</div></div><div class="frame" id="f1"><div class="banner">SIMULATOR — not real GPS</div><div class="main"><div class="chart"><div class="readout">10.1 nm · 024°T</div></div>
+<div class="side"><div class="top"><div class="mob">MOB</div><div class="pill">◎ Centre on boat</div></div><div class="hdr"><div class="back">‹</div>Charts</div><div class="scroll">
+<div class="srow"><span class="ic">⇩</span><div class="t"><b>Get charts</b><small>Download chart packs</small></div><span class="ch">›</span></div>
+<div class="sh">Folders</div>
+<div class="frow"><div class="t"><b>Charts</b><small>12 charts</small></div><div class="more">⋯</div></div>
+<div class="frow"><div class="t"><b>ENC</b><small>40 charts</small></div><div class="more">⋯</div></div>
+<div class="frow"><div class="t"><b>Downloads</b><small>2 packs</small></div><div class="more">⋯</div></div>
+<div class="addb">+ Add folder</div>
+<div class="srow"><span class="ic">▦</span><div class="t"><b>Chart groups</b><small>2 groups</small></div><span class="ch">›</span></div>
+<div class="srow"><span class="ic">◐</span><div class="t"><b>Show or hide charts</b><small>All shown</small></div><span class="ch">›</span></div>
+<div class="srow"><span class="ic">⚓</span><div class="t"><b>Vector charts</b><small>Safety depth 5 m · Standard</small></div><span class="ch">›</span></div>
+<div class="slider"><div class="lab">Chart detail<small>Normal</small></div><div class="track"></div><div class="ends"><span>Less</span><span>More</span></div></div>
+<div class="textb">Rebuild chart list</div></div></div></div><div class="inst"><div class="c"><small>SOG</small><b>6.0</b><i> kn</i></div><div class="c"><small>COG °T</small><b>250</b></div><div class="pos"><small>POS</small><br>50°44.96′ N<br>001°12.19′ W</div></div></div><div class="phone" id="f2"><div class="banner">SIMULATOR — not real GPS</div><div class="ptop"><div class="back">‹</div>Charts</div>
+<div class="srow"><span class="ic">⇩</span><div class="t"><b>Get charts</b><small>Download chart packs</small></div><span class="ch">›</span></div>
+<div class="sh">Folders</div>
+<div class="frow"><div class="t"><b>Charts</b><small>12 charts</small></div><div class="more">⋯</div></div>
+<div class="frow"><div class="t"><b>ENC</b><small>40 charts</small></div><div class="more">⋯</div></div>
+<div class="frow"><div class="t"><b>Downloads</b><small>2 packs</small></div><div class="more">⋯</div></div>
+<div class="addb">+ Add charts</div>
+<div class="srow"><span class="ic">▦</span><div class="t"><b>Chart groups</b><small>2 groups</small></div><span class="ch">›</span></div>
+<div class="srow"><span class="ic">◐</span><div class="t"><b>Show or hide charts</b><small>All shown</small></div><span class="ch">›</span></div>
+<div class="srow"><span class="ic">⚓</span><div class="t"><b>Vector charts</b><small>Safety depth 5 m · Standard</small></div><span class="ch">›</span></div>
+<div class="slider"><div class="lab">Chart detail<small>Normal</small></div><div class="track"></div><div class="ends"><span>Less</span><span>More</span></div></div>
+<div class="textb">Rebuild chart list</div><div class="pmob mob">MOB</div></div><div class="frame" id="g1"><div class="banner">SIMULATOR — not real GPS</div><div class="main"><div class="chart"><div class="readout">10.1 nm · 024°T</div></div>
+<div class="side"><div class="top"><div class="mob">MOB</div><div class="pill">◎ Centre on boat</div></div><div class="hdr"><div class="back">‹</div>Vector charts</div><div class="scroll">
+<div class="sh">Depths</div>
+<div class="dep"><div class="fld"><label>Shallow</label>2<span class="u">m</span></div><div class="fld sf"><label>Safety</label>5<span class="u">m</span></div><div class="fld"><label>Deep</label>10<span class="u">m</span></div></div>
+<div class="sh">Display category</div>
+<div class="seg"><div>Base</div><div class="on">Standard</div><div>All</div></div>
+<div style="height:12px"></div>
+<div class="sw">Text on charts<div class="tg on"></div></div>
+<div class="sw">Buoy and beacon names<div class="tg"></div></div>
+<div class="sw">Light descriptions<div class="tg"></div></div>
+</div></div></div><div class="inst"><div class="c"><small>SOG</small><b>6.0</b><i> kn</i></div><div class="c"><small>COG °T</small><b>250</b></div><div class="pos"><small>POS</small><br>50°44.96′ N<br>001°12.19′ W</div></div></div><div class="phone" id="g2"><div class="banner">SIMULATOR — not real GPS</div><div class="ptop"><div class="back">‹</div>Vector charts</div>
+<div class="sh">Depths</div>
+<div class="dep"><div class="fld"><label>Shallow</label>2<span class="u">m</span></div><div class="fld sf"><label>Safety</label>5<span class="u">m</span></div><div class="fld"><label>Deep</label>10<span class="u">m</span></div></div>
+<div class="sh">Display category</div>
+<div class="seg"><div>Base</div><div class="on">Standard</div><div>All</div></div>
+<div style="height:12px"></div>
+<div class="sw">Text on charts<div class="tg on"></div></div>
+<div class="sw">Buoy and beacon names<div class="tg"></div></div>
+<div class="sw">Light descriptions<div class="tg"></div></div>
+<div class="pmob mob">MOB</div></div><div class="strip" id="h1"><div><div class="cap2">GPS</div><div class="panel"><div class="top"><div class="mob">MOB</div><div class="pill">◎ Centre on boat</div></div><div class="hdr"><div class="back">‹</div>GPS</div><div class="scroll">
+<div class="sw">This device is the boat GPS<div class="tg"></div></div>
+<div class="note">Is this device fixed on the boat? The anchor alarm only uses a device that stays aboard.</div>
+<div class="sw">Simulator<div class="tg on"></div></div>
+<div class="note">A pretend boat at the chart's centre. Off again after a restart.</div>
+<div class="dep"><div class="fld"><label>Speed</label>6<span class="u">kn</span></div><div class="fld"><label>Course</label>250<span class="u">°T</span></div></div>
+</div></div></div><div><div class="cap2">Display</div><div class="panel"><div class="top"><div class="mob">MOB</div><div class="pill">◎ Centre on boat</div></div><div class="hdr"><div class="back">‹</div>Display</div><div class="scroll">
+<div class="sh">Size</div>
+<div class="seg"><div class="on">Auto</div><div>Comfortable</div><div>Compact</div></div>
+<div class="note">Auto picks Compact here.</div>
+<div class="sh">Bearings</div>
+<div class="seg"><div>True</div><div>Magnetic</div><div class="on">Both</div></div>
+<div class="sh">Variation</div>
+<div class="seg"><div class="on">Automatic</div><div>Manual</div></div>
+<div class="okline">WMM2025<small>Valid to 2029</small></div>
+<div class="textb">Load WMM file</div>
+</div></div></div><div><div class="cap2">Tides</div><div class="panel"><div class="top"><div class="mob">MOB</div><div class="pill">◎ Centre on boat</div></div><div class="hdr"><div class="back">‹</div>Tides</div><div class="scroll">
+<div class="sh">Tide files</div>
+<div class="sw">Built-in tide stations<div class="tg on"></div></div>
+<div class="frow"><div class="t"><b>harbours.tcd</b><small>Added file</small></div><div class="more">⋯</div></div>
+<div class="addb">+ Add tide files</div>
+<div class="sh">Height</div>
+<div class="seg"><div class="on">Metres</div><div>Feet</div></div>
+<div class="sh">Time zone</div>
+<div class="seg"><div class="on">Device</div><div>Station</div><div>UTC</div></div>
+<div class="textb">Credits</div>
+</div></div></div><div><div class="cap2">About</div><div class="panel"><div class="top"><div class="mob">MOB</div><div class="pill">◎ Centre on boat</div></div><div class="hdr"><div class="back">‹</div>About</div><div class="scroll">
+<div class="okline" style="padding-top:16px"><b style="font-size:18px">Dhruva</b><small>Version 0.2.0</small></div>
+<div class="note" style="padding-top:8px">Open source under GPL-3.0-or-later.</div>
+<div class="nfn">Not for primary navigation</div>
+</div></div></div></div><div class="strip" id="h2"><div><div class="cap2">GPS</div><div class="phone" style="position:relative"><div class="banner">SIMULATOR — not real GPS</div><div class="ptop"><div class="back">‹</div>GPS</div>
+<div class="sw">Simulator<div class="tg on"></div></div>
+<div class="note">A pretend boat at the chart's centre. Off again after a restart.</div>
+<div class="dep"><div class="fld"><label>Speed</label>6<span class="u">kn</span></div><div class="fld"><label>Course</label>250<span class="u">°T</span></div></div>
+<div class="pmob mob">MOB</div></div></div><div><div class="cap2">Display</div><div class="phone" style="position:relative"><div class="banner">SIMULATOR — not real GPS</div><div class="ptop"><div class="back">‹</div>Display</div>
+<div class="sh">Size</div>
+<div class="seg"><div class="on">Auto</div><div>Comfortable</div><div>Compact</div></div>
+<div class="note">Auto picks Comfortable here.</div>
+<div class="sh">Bearings</div>
+<div class="seg"><div>True</div><div>Magnetic</div><div class="on">Both</div></div>
+<div class="sh">Variation</div>
+<div class="seg"><div class="on">Automatic</div><div>Manual</div></div>
+<div class="okline">WMM2025<small>Valid to 2029</small></div>
+<div class="textb">Load WMM file</div>
+<div class="pmob mob">MOB</div></div></div><div><div class="cap2">Tides</div><div class="phone" style="position:relative"><div class="banner">SIMULATOR — not real GPS</div><div class="ptop"><div class="back">‹</div>Tides</div>
+<div class="sh">Tide files</div>
+<div class="sw">Built-in tide stations<div class="tg on"></div></div>
+<div class="frow"><div class="t"><b>harbours.tcd</b><small>Added file</small></div><div class="more">⋯</div></div>
+<div class="addb">+ Add tide files</div>
+<div class="sh">Height</div>
+<div class="seg"><div class="on">Metres</div><div>Feet</div></div>
+<div class="sh">Time zone</div>
+<div class="seg"><div class="on">Device</div><div>Station</div><div>UTC</div></div>
+<div class="textb">Credits</div>
+<div class="pmob mob">MOB</div></div></div><div><div class="cap2">About</div><div class="phone" style="position:relative"><div class="banner">SIMULATOR — not real GPS</div><div class="ptop"><div class="back">‹</div>About</div>
+<div class="okline" style="padding-top:16px"><b style="font-size:18px">Dhruva</b><small>Version 0.2.0</small></div>
+<div class="note" style="padding-top:8px">Open source under GPL-3.0-or-later.</div>
+<div class="nfn">Not for primary navigation</div>
+<div class="pmob mob">MOB</div></div></div></div><div class="strip" id="i1"><div><div class="cap2">Marks</div><div class="panel"><div class="top"><div class="mob">MOB</div><div class="pill">◎ Centre on boat</div></div><div class="hdr"><div class="back">‹</div>Marks<div class="hm">⋯</div></div><div class="scroll">
+<div class="search">⌕ Search by name<span>214 marks</span></div>
+<div class="li on"><span class="sy">⚑</span><div class="t"><b>Mark 14:32</b><small>50°44.10′ N 001°10.52′ W</small><div class="acts"><div class="p">Go to</div><div class="">Rename</div><div class="">⋯</div></div></div></div>
+<div class="li"><span class="sy">⚑</span><div class="t"><b>Fuel dock</b><small>50°46.81′ N 001°17.95′ W</small></div></div>
+<div class="li"><span class="sy">✕</span><div class="t"><b>Wreck</b><small>50°43.02′ N 001°08.33′ W</small></div></div>
+<div class="li"><span class="sy">⚓</span><div class="t"><b>Lunch stop</b><small>50°45.60′ N 001°21.07′ W</small></div></div>
+<div class="li"><span class="sy">⚑</span><div class="t"><b>Mooring</b><small>50°47.29′ N 001°18.40′ W</small></div></div>
+</div></div></div><div><div class="cap2">Routes</div><div class="panel"><div class="top"><div class="mob">MOB</div><div class="pill">◎ Centre on boat</div></div><div class="hdr"><div class="back">‹</div>Routes<div class="hm">⋯</div></div><div class="scroll">
+<div class="topbtn">+ New route</div>
+<div class="li on"><div class="t"><b>Harbour to bay <span class="tagf">FOLLOWING</span></b><small>18.2 nm · 4 points</small>
+<div class="legs">1 → 2 · 102°T · 6.1 nm<br>2 → 3 · 078°T · 5.4 nm<br>3 → 4 · 121°T · 6.7 nm</div><div class="acts"><div class="p">Stop following</div><div class="">Edit</div><div class="">⋯</div></div></div></div>
+<div class="li"><div class="t"><b>Evening sail</b><small>9.7 nm · 6 points</small></div></div>
+<div class="li"><div class="t"><b>Round the island</b><small>31.5 nm · 11 points</small></div></div>
+</div></div></div><div><div class="cap2">Tracks</div><div class="panel"><div class="top"><div class="mob">MOB</div><div class="pill">◎ Centre on boat</div></div><div class="hdr"><div class="back">‹</div>Tracks<div class="hm">⋯</div></div><div class="scroll">
+<div class="topbtn red">■ Stop track</div>
+<div class="li"><div class="t"><b>Track 2026-12-25 <span class="rec">● RECORDING</span></b><small>4.3 nm · 42 min</small></div></div>
+<div class="li on"><div class="t"><b>Track 2026-12-21</b><small>22.8 nm · 4 h 10 min</small><div class="acts"><div class="p">Hide</div><div class="">Export</div><div class="">⋯</div></div></div></div>
+<div class="li"><div class="t"><b>Track 2026-12-14</b><small>12.1 nm · 2 h 35 min</small></div></div>
+</div></div></div></div><div class="strip" id="i2"><div><div class="cap2">Marks</div><div class="phone" style="position:relative"><div class="banner">SIMULATOR — not real GPS</div><div class="ptop"><div class="back">‹</div>Marks<div class="hm">⋯</div></div>
+<div class="search">⌕ Search by name<span>214 marks</span></div>
+<div class="li on"><span class="sy">⚑</span><div class="t"><b>Mark 14:32</b><small>50°44.10′ N 001°10.52′ W</small><div class="acts"><div class="p">Show on chart</div><div class="">Rename</div><div class="">⋯</div></div></div></div>
+<div class="li"><span class="sy">⚑</span><div class="t"><b>Fuel dock</b><small>50°46.81′ N 001°17.95′ W</small></div></div>
+<div class="li"><span class="sy">✕</span><div class="t"><b>Wreck</b><small>50°43.02′ N 001°08.33′ W</small></div></div>
+<div class="li"><span class="sy">⚓</span><div class="t"><b>Lunch stop</b><small>50°45.60′ N 001°21.07′ W</small></div></div>
+<div class="li"><span class="sy">⚑</span><div class="t"><b>Mooring</b><small>50°47.29′ N 001°18.40′ W</small></div></div>
+<div class="pmob mob">MOB</div></div></div><div><div class="cap2">Routes</div><div class="phone" style="position:relative"><div class="banner">SIMULATOR — not real GPS</div><div class="ptop"><div class="back">‹</div>Routes<div class="hm">⋯</div></div>
+<div class="topbtn">+ New route</div>
+<div class="li on"><div class="t"><b>Harbour to bay <span class="tagf">FOLLOWING</span></b><small>18.2 nm · 4 points</small>
+<div class="legs">1 → 2 · 102°T · 6.1 nm<br>2 → 3 · 078°T · 5.4 nm<br>3 → 4 · 121°T · 6.7 nm</div><div class="acts"><div class="p">Stop following</div><div class="">Edit</div><div class="">⋯</div></div></div></div>
+<div class="li"><div class="t"><b>Evening sail</b><small>9.7 nm · 6 points</small></div></div>
+<div class="li"><div class="t"><b>Round the island</b><small>31.5 nm · 11 points</small></div></div>
+<div class="pmob mob">MOB</div></div></div><div><div class="cap2">Tracks</div><div class="phone" style="position:relative"><div class="banner">SIMULATOR — not real GPS</div><div class="ptop"><div class="back">‹</div>Tracks<div class="hm">⋯</div></div>
+<div class="topbtn red">■ Stop track</div>
+<div class="li"><div class="t"><b>Track 2026-12-25 <span class="rec">● RECORDING</span></b><small>4.3 nm · 42 min</small></div></div>
+<div class="li on"><div class="t"><b>Track 2026-12-21</b><small>22.8 nm · 4 h 10 min</small><div class="acts"><div class="p">Show on chart</div><div class="">Export</div><div class="">⋯</div></div></div></div>
+<div class="li"><div class="t"><b>Track 2026-12-14</b><small>12.1 nm · 2 h 35 min</small></div></div>
+<div class="pmob mob">MOB</div></div></div></div><div class="frame" id="j1"><div class="banner">SIMULATOR — not real GPS</div><div class="main"><div class="chart"><div class="readout">10.1 nm · 024°T</div><div class="over"></div></div>
+<div class="side"><div class="top"><div class="mob">MOB</div><div class="pill">◎ Centre on boat</div></div><div class="hdr"><div class="back">‹</div>Charts</div><div class="scroll">
+<div class="sh">Group</div>
+<div class="grow"><span class="k">0</span>All charts<span class="ck">✓</span></div>
+<div class="grow"><span class="k">1</span>Coast</div>
+<div class="grow"><span class="k">2</span>Harbours</div>
+<div style="height:8px"></div>
+<div class="sw">Tides<div class="tg on"></div></div>
+<div class="sh">Charts here</div>
+<div class="crow"><div class="eye">👁</div><div class="t"><b>ENC</b><small>6 charts · 1:12 000</small></div><div class="dr">≡</div></div>
+<div class="crow"><div class="eye">👁</div><div class="t"><b>Charts</b><small>3 charts · 1:25 000</small></div><div class="dr">≡</div></div>
+<div class="crow off"><div class="eye" style="opacity:.4">⊘</div><div class="t"><b>Satellite pack</b><small>Hidden</small></div><div class="dr">≡</div></div>
+</div></div></div><div class="inst"><div class="c"><small>SOG</small><b>6.0</b><i> kn</i></div><div class="c"><small>COG °T</small><b>250</b></div><div class="pos"><small>POS</small><br>50°44.96′ N<br>001°12.19′ W</div></div></div><div class="frame" id="j2"><div class="banner">SIMULATOR — not real GPS</div><div class="main"><div class="chart"><div class="readout">10.1 nm · 024°T</div><div class="over"><svg viewBox="0 0 1000 700" preserveAspectRatio="xMidYMid slice"><circle cx="320" cy="397" r="110" fill="#0B3D9118" stroke="var(--ac)" stroke-width="3" stroke-dasharray="10 6"/></svg></div></div>
+<div class="side"><div class="top"><div class="mob">MOB</div><div class="pill">◎ Centre on boat</div></div><div class="hdr"><div class="back">‹</div>Anchor</div><div class="scroll">
+<div class="radlab"><span>Radius</span><b>40 m</b></div>
+<div class="slider" style="border:0"><div class="track"></div><div class="ends"><span>10 m</span><span>150 m</span></div></div>
+<div class="bigbtn">⚓ Drop anchor here</div>
+<div class="note">The circle on the chart shows the radius around the boat.</div>
+</div></div></div><div class="inst"><div class="c"><small>SOG</small><b>6.0</b><i> kn</i></div><div class="c"><small>COG °T</small><b>250</b></div><div class="pos"><small>POS</small><br>50°44.96′ N<br>001°12.19′ W</div></div></div><div class="frame" id="j3"><div class="banner">SIMULATOR — not real GPS</div><div class="main"><div class="chart"><div class="readout">10.1 nm · 024°T</div><div class="over"><svg viewBox="0 0 1000 700" preserveAspectRatio="xMidYMid slice"><circle cx="300" cy="420" r="110" fill="#0B3D9118" stroke="var(--ac)" stroke-width="3"/><text x="292" y="428" font-size="22">⚓</text></svg></div></div>
+<div class="side"><div class="top"><div class="mob">MOB</div><div class="pill">◎ Centre on boat</div></div><div class="hdr"><div class="back">‹</div>Anchor</div><div class="scroll">
+<div class="status"><small>Anchor watch on</small><b>18 m</b><small>from the anchor · radius 40 m</small></div>
+<div class="olbtn">Turn the anchor watch off</div>
+</div></div></div><div class="inst"><div class="c"><small>SOG</small><b>6.0</b><i> kn</i></div><div class="c"><small>COG °T</small><b>250</b></div><div class="pos"><small>POS</small><br>50°44.96′ N<br>001°12.19′ W</div></div></div><div class="frame" id="j4"><div class="banner">SIMULATOR — not real GPS</div><div class="main"><div class="chart"><div class="readout">10.1 nm · 024°T</div><div class="over"><svg viewBox="0 0 1000 700" preserveAspectRatio="xMidYMid slice"><rect x="180" y="250" width="420" height="260" fill="#0B3D9122" stroke="var(--ac)" stroke-width="3"/><rect x="60" y="120" width="820" height="480" fill="none" stroke="var(--ac)" stroke-width="2" stroke-dasharray="8 6"/><text x="190" y="275" font-size="18" fill="var(--ac)" font-weight="700">Harbour ENC</text><text x="70" y="145" font-size="18" fill="var(--ac)">Coast overview</text></svg></div></div>
+<div class="side"><div class="top"><div class="mob">MOB</div><div class="pill">◎ Centre on boat</div></div><div class="hdr"><div class="back">‹</div>Get charts<div class="hm">⋯</div></div><div class="scroll">
+<div class="note" style="padding-top:12px">Packs over the chart in view. Pan the chart to see others.</div>
+<div class="prow"><div class="dl">Downloading</div><b>Harbour ENC</b><small><span class="chip">S-57</span>12 MB</small><div class="bar"><i></i></div></div>
+<div class="prow on"><div class="dl">Download</div><b>Coast overview</b><small><span class="chip">MBTiles</span>140 MB</small></div>
+<div class="prow"><b>Ocean base map</b><small>Downloaded</small></div>
+</div></div></div><div class="inst"><div class="c"><small>SOG</small><b>6.0</b><i> kn</i></div><div class="c"><small>COG °T</small><b>250</b></div><div class="pos"><small>POS</small><br>50°44.96′ N<br>001°12.19′ W</div></div></div><div class="phone" id="j5"><div class="banner">SIMULATOR — not real GPS</div><div class="ptop"><div class="back">‹</div>Get charts<div class="hm">⋯</div></div><div class="pmap" data-ch><svg viewBox="0 0 1000 700" preserveAspectRatio="xMidYMid slice"><rect x="180" y="250" width="420" height="260" fill="#0B3D9122" stroke="var(--ac)" stroke-width="3"/><rect x="60" y="120" width="820" height="480" fill="none" stroke="var(--ac)" stroke-width="2" stroke-dasharray="8 6"/><text x="190" y="275" font-size="18" fill="var(--ac)" font-weight="700">Harbour ENC</text><text x="70" y="145" font-size="18" fill="var(--ac)">Coast overview</text></svg></div>
+<div class="note" style="padding-top:10px">Packs here. Pan the map to see others.</div>
+<div class="prow"><div class="dl">Downloading</div><b>Harbour ENC</b><small><span class="chip">S-57</span>12 MB</small><div class="bar"><i></i></div></div>
+<div class="prow on"><div class="dl">Download</div><b>Coast overview</b><small><span class="chip">MBTiles</span>140 MB</small></div>
+<div class="prow"><b>Ocean base map</b><small>Downloaded</small></div>
+<div class="pmob mob">MOB</div></div><script>
+const t=document.getElementById('chartsvg');
+document.querySelectorAll('.chart,.pmap').forEach(c=>{const s=t.content.cloneNode(true);c.prepend(s);if(c.dataset.route)c.querySelector('.route').style.display='';});
+const id=location.hash.slice(1);if(id){document.getElementById(id).classList.add('show');}else{document.body.style.background='#ccc';document.querySelectorAll('.frame,.phone,.strip').forEach(f=>{f.classList.add('show');f.style.margin='24px';});}
+</script></body></html>
