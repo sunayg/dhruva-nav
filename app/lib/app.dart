@@ -5,6 +5,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart'
     show ValueListenable, defaultTargetPlatform;
+import 'package:flutter/scheduler.dart' show SchedulerPhase;
 import 'package:flutter/services.dart' show HardwareKeyboard;
 import 'package:flutter_map/flutter_map.dart';
 import 'package:material_ui/material_ui.dart';
@@ -426,15 +427,25 @@ class _RouteWatch extends NavigatorObserver {
 
   bool get hasDialog => _routes.any((r) => r is RawDialogRoute);
 
-  /// Tells the listeners after the frame: this runs while the Navigator
-  /// builds.
-  void _tell() => WidgetsBinding.instance.addPostFrameCallback((_) {
-    try {
-      if (_dialogOpen.value != hasDialog) _dialogOpen.value = hasDialog;
-    } on FlutterError {
-      // The app is gone.
+  /// Tells the listeners at once, so there is never a frame with no MOB or
+  /// two: the route that covers the chart changes in the same frame. While
+  /// the tree is building it waits for the frame's end.
+  void _tell() {
+    void set() {
+      try {
+        if (_dialogOpen.value != hasDialog) _dialogOpen.value = hasDialog;
+      } on FlutterError {
+        // The app is gone.
+      }
     }
-  });
+
+    if (WidgetsBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => set());
+    } else {
+      set();
+    }
+  }
 
   @override
   void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {

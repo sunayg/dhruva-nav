@@ -54,8 +54,7 @@ void main() {
     WidgetTester tester, {
     UiSize size = UiSize.auto,
     ColourModeDto mode = ColourModeDto.day,
-    // 850: the widest narrow window (a wide one has the sidebar, no buttons).
-    Size view = const Size(850, 700),
+    Size view = const Size(1000, 700),
   }) async {
     tester.view.physicalSize = view;
     tester.view.devicePixelRatio = 1;
@@ -71,9 +70,22 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
   }
 
+  /// The Charts button on a narrow window, the Charts row in the sidebar on
+  /// a wide one.
+  Future<void> openCharts(WidgetTester tester) async {
+    final group = find.byKey(const Key('groupButton'));
+    await tester.tap(
+      group.evaluate().isNotEmpty
+          ? group
+          : find.byKey(const Key('menuPlace_charts')),
+    );
+  }
+
   /// Pick group `id` in the chart sheet and let the message come up.
   Future<void> switchTo(WidgetTester tester, String id) async {
-    await tester.tap(find.byKey(const Key('groupButton')));
+    // The Charts button on a narrow window, the Charts row in the sidebar
+    // on a wide one.
+    await openCharts(tester);
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(Key('groupChoice_$id')));
     await tester.pump();
@@ -102,6 +114,25 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
     expect(api.folderCalls, [('/c/sat', true)]);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('wide_message_and_action_are_clear_of_the_sidebar', (
+    tester,
+  ) async {
+    api.coverage = _off;
+    await pumpApp(tester);
+    expect(find.byKey(const Key('sidebar')), findsOneWidget);
+    await switchTo(tester, 'sat');
+    final bar = tester.getRect(find.byKey(const Key('sidebar')));
+    final message = find.text('Your charts here are switched off');
+    expect(message, findsOneWidget);
+    expect(tester.getRect(message).overlaps(bar), isFalse);
+    expect(tester.getRect(switchOn).overlaps(bar), isFalse);
+    expect(switchOn.hitTestable(), findsOneWidget);
+    await tester.tap(switchOn);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(api.folderCalls, [('/c/sat', true)]);
   });
 
   testWidgets('several_folders_off_switch_them_all_on', (tester) async {
@@ -195,7 +226,7 @@ void main() {
   ) async {
     await pumpApp(tester);
     api.coverage = coverageOf(ViewCoverageKind.nothing);
-    await tester.tap(find.byKey(const Key('groupButton')));
+    await openCharts(tester);
     await tester.pumpAndSettle();
     await tester.tapAt(const Offset(5, 5));
     await tester.pump();
@@ -203,7 +234,7 @@ void main() {
     expect(find.byType(SnackBar), findsNothing);
 
     api.coverage = _off;
-    await tester.tap(find.byKey(const Key('groupButton')));
+    await openCharts(tester);
     await tester.pumpAndSettle();
     await tester.tapAt(const Offset(5, 5));
     await tester.pump();

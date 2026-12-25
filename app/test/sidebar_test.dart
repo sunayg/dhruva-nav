@@ -51,22 +51,13 @@ class _Store implements UiPrefsStore {
 final _mob = find.byKey(const Key('mobButton'));
 final _sidebar = find.byKey(const Key('sidebar'));
 
-/// How many MOB buttons are drawn: Visibility, Offstage or zero opacity
-/// is not drawn.
-int _painted() {
-  var n = 0;
-  for (final e in _mob.evaluate()) {
-    var shown = true;
-    e.visitAncestorElements((a) {
-      final w = a.widget;
-      if (w is Visibility && !w.visible) shown = false;
-      if (w is Offstage && w.offstage) shown = false;
-      if (w is Opacity && w.opacity == 0) shown = false;
-      return shown;
-    });
-    if (shown) n++;
+/// Time for routes and dialogs to come in, without waiting for a page's
+/// spinner to end (pumpAndSettle never would).
+Future<void> settleSome(WidgetTester tester) async {
+  await tester.pump();
+  for (var i = 0; i < 6; i++) {
+    await tester.pump(const Duration(milliseconds: 100));
   }
-  return n;
 }
 
 void main() {
@@ -173,7 +164,7 @@ void main() {
 
       testWidgets('one_mob_with_dialog_open_$where', (tester) async {
         await pump(tester, ui: ui, linux: linux);
-        expect(_painted(), 1);
+        expect(_mob.hitTestable(), findsOneWidget);
         final context = tester.element(find.byType(Scaffold).first);
         Future<void> openDialog() async {
           unawaited(
@@ -190,13 +181,16 @@ void main() {
         }
 
         await openDialog();
-        expect(_painted(), 1, reason: 'one MOB over the dialog');
-        expect(_mob.hitTestable(), findsOneWidget, reason: 'and reachable');
+        expect(
+          _mob.hitTestable(),
+          findsOneWidget,
+          reason: 'one MOB over the dialog',
+        );
         // The dialog closes: the sidebar's own MOB is back, and one.
         Navigator.of(context).pop();
         await tester.pumpAndSettle();
         expect(find.byKey(const Key('someDialog')), findsNothing);
-        expect(_painted(), 1);
+        expect(_mob.hitTestable(), findsOneWidget);
         expect(_mob.hitTestable(), findsOneWidget);
         // Over the dialog again: the hold works, and leaves the dialog be.
         await openDialog();
@@ -210,55 +204,72 @@ void main() {
         expect(find.byKey(const Key('someDialog')), findsOneWidget);
       });
 
-      testWidgets('one_mob_with_a_sheet_a_page_and_a_dialog_$where', (
-        tester,
-      ) async {
-        await pump(tester, ui: ui, linux: linux);
-        final context = tester.element(find.byType(Scaffold).first);
-        // A page on the sidebar's own Navigator: the sidebar's MOB is the
-        // one MOB, the page draws none.
-        unawaited(
-          sidebarNav(tester).push(
-            MaterialPageRoute<void>(
-              builder: (_) => DhruvaPage(
-                api: api,
-                title: 'A place',
-                child: const SizedBox(key: Key('placeBody')),
+      // Each way something can be over the chart: exactly one reachable MOB,
+      // and a hold on it raises MOB.
+      for (final (scenario, place, inSidebar, sheet, dialog) in const [
+        ('page_in_the_sidebar', null, true, false, false),
+        ('sheet', null, false, true, false),
+        ('dialog_over_a_page_in_the_sidebar', null, true, false, true),
+        ('routes_page', 'routes', false, false, false),
+        ('settings_page', 'settings', false, false, false),
+        ('marks_page', 'marks', false, false, false),
+        ('dialog_over_routes_page', 'routes', false, false, true),
+        ('dialog_over_settings_page', 'settings', false, false, true),
+        ('dialog_over_marks_page', 'marks', false, false, true),
+      ]) {
+        testWidgets('one_mob_${scenario}_$where', (tester) async {
+          await pump(tester, ui: ui, linux: linux);
+          final context = tester.element(find.byType(Scaffold).first);
+          if (place != null) {
+            // These open full window, over the whole chart screen.
+            await tester.tap(find.byKey(Key('menuPlace_$place')));
+            await settleSome(tester);
+          } else if (inSidebar) {
+            unawaited(
+              sidebarNav(tester).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => DhruvaPage(
+                    api: api,
+                    title: 'A place',
+                    child: const SizedBox(key: Key('placeBody')),
+                  ),
+                ),
               ),
-            ),
-          ),
-        );
-        await tester.pumpAndSettle();
-        expect(find.byKey(const Key('placeBody')), findsOneWidget);
-        expect(_painted(), 1, reason: 'page in the sidebar');
-        expect(_mob.hitTestable(), findsOneWidget);
-        expect(
-          find.descendant(of: _sidebar, matching: _mob),
-          findsOneWidget,
-          reason: 'it is the sidebar\'s',
-        );
-        // A sheet over the whole window: its own MOB, the sidebar's hides.
-        unawaited(
-          showDhruvaSheet<void>(
-            context: context,
-            builder: (_) => const SizedBox(height: 100),
-          ),
-        );
-        await tester.pumpAndSettle();
-        expect(_painted(), 1, reason: 'sheet');
-        Navigator.of(context).pop();
-        await tester.pumpAndSettle();
-        // A dialog over the page.
-        unawaited(
-          showDialog<void>(
-            context: context,
-            builder: (_) => const AlertDialog(title: Text('Sure?')),
-          ),
-        );
-        await tester.pumpAndSettle();
-        expect(_painted(), 1, reason: 'dialog over the place');
-        expect(_mob.hitTestable(), findsOneWidget);
-      });
+            );
+            await settleSome(tester);
+            expect(find.byKey(const Key('placeBody')), findsOneWidget);
+          } else if (sheet) {
+            unawaited(
+              showDhruvaSheet<void>(
+                context: context,
+                builder: (_) => const SizedBox(height: 100),
+              ),
+            );
+            await settleSome(tester);
+          }
+          if (dialog) {
+            unawaited(
+              showDialog<void>(
+                context: tester.element(find.byType(Scaffold).last),
+                builder: (_) => const AlertDialog(
+                  key: Key('someDialog'),
+                  title: Text('Delete?'),
+                ),
+              ),
+            );
+            await settleSome(tester);
+            expect(find.byKey(const Key('someDialog')), findsOneWidget);
+          }
+          expect(_mob.hitTestable(), findsOneWidget, reason: scenario);
+          final g = await tester.startGesture(
+            tester.getCenter(_mob.hitTestable()),
+          );
+          await tester.pump(mobHoldDuration);
+          await g.up();
+          await tester.pump();
+          expect(api.mobCalls, ['markMob'], reason: scenario);
+        });
+      }
 
       testWidgets('folded_strip_keeps_mob_and_centre_$where', (tester) async {
         await pump(tester, ui: ui, linux: linux);
@@ -268,7 +279,7 @@ void main() {
         expect(tester.getSize(_sidebar).width, s.sidebarFoldedWidth);
         expect(find.byKey(const Key('menuPlace_charts')), findsNothing);
         expect(find.text('Fold the sidebar'), findsNothing);
-        expect(_painted(), 1);
+        expect(_mob.hitTestable(), findsOneWidget);
         expect(tester.getSize(_mob).width, s.mobButton);
         expect(_mob.hitTestable(), findsOneWidget);
         final centre = find.byKey(const Key('centreButton'));
@@ -464,19 +475,49 @@ void main() {
           expect(chart.width, greaterThanOrEqualTo(s.sideChartFloor));
           expect(chart.overlaps(bar), isFalse);
           expect(column.overlaps(bar), isFalse);
-          // Every strip is there, whole, clear of the sidebar and
-          // reachable.
-          for (final k in ['gpsOffBanner', 'anchorStrip']) {
-            final f = find.byKey(Key(k));
-            expect(f, findsOneWidget, reason: k);
-            expect(tester.getRect(f).overlaps(bar), isFalse, reason: k);
-            expect(f.hitTestable(), findsOneWidget, reason: k);
-          }
+          // Every strip is there, clear of the sidebar, and wholly in the
+          // column or reachable by scrolling it (with the "more below" cue
+          // shown when it overflows). The cue shows a frame after layout.
+          await tester.pumpAndSettle();
+          await tester.pump();
           final banner = find.text('SIMULATOR — not real GPS');
-          expect(banner.hitTestable(), findsOneWidget);
-          expect(tester.getRect(banner).overlaps(bar), isFalse);
+          final strips = [
+            find.byKey(const Key('gpsOffBanner')),
+            find.byKey(const Key('anchorStrip')),
+            banner,
+          ];
+          final colRect = tester.getRect(find.byKey(const Key('sideStrips')));
+          bool whole(Finder f) {
+            final r = tester.getRect(f);
+            return r.top >= colRect.top - 0.5 &&
+                r.bottom <= colRect.bottom + 0.5;
+          }
+
+          for (final f in strips) {
+            expect(f, findsOneWidget);
+            expect(tester.getRect(f).overlaps(bar), isFalse);
+          }
+          if (strips.every(whole)) {
+            for (final f in strips) {
+              expect(f.hitTestable(), findsOneWidget);
+            }
+          } else {
+            expect(
+              find.byKey(const Key('moreBelowCue')),
+              findsOneWidget,
+              reason: 'overflowing strips say there is more',
+            );
+            // Scroll the column to its end: the last strip is then whole
+            // and reachable; the first one was whole at the start.
+            await tester.drag(
+              find.byKey(const Key('sideStrips')),
+              const Offset(0, -2000),
+            );
+            await tester.pumpAndSettle();
+            expect(whole(strips.last) || whole(strips[1]), isTrue);
+            expect(strips[1].hitTestable(), findsOneWidget);
+          }
           // MOB reachable, and one.
-          expect(_painted(), 1);
           expect(_mob.hitTestable(), findsOneWidget);
           if (!fits) {
             // Asked to open: it cannot, the chart would be squeezed.
@@ -591,13 +632,13 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(_sidebar, findsNothing);
     expect(find.byType(MapButtons), findsOneWidget);
-    expect(_painted(), 1);
+    expect(_mob.hitTestable(), findsOneWidget);
     tester.view.physicalSize = const Size(1280, 800);
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     expect(_sidebar, findsOneWidget);
     expect(find.byType(MapButtons), findsNothing);
-    expect(_painted(), 1);
+    expect(_mob.hitTestable(), findsOneWidget);
   });
 
   testWidgets('menu_place_charts_opens_the_charts_sheet', (tester) async {

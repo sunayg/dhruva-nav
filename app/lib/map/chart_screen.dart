@@ -1353,6 +1353,9 @@ class _ChartScreenState extends State<ChartScreen> {
   /// A context under the Scaffold, for sheets that sit on it.
   final _bodyKey = GlobalKey();
 
+  /// Keeps the page's state when the window crosses the wide cut-off.
+  final _scaffoldKey = GlobalKey();
+
   /// The outline of the CM93 area being adjusted; null when none is.
   final _cm93Outline = ValueNotifier<List<LatLng>?>(null);
 
@@ -1902,11 +1905,12 @@ class _ChartScreenState extends State<ChartScreen> {
                 DataStoreStrip(error: err, onStartNew: _startNewDataFile),
             ],
           ),
-          child: Scaffold(
-            backgroundColor: theme.scaffoldBackgroundColor,
-            body: _withSidebar(
-              wide,
-              Column(
+          child: _withSidebar(
+            wide,
+            Scaffold(
+              key: _scaffoldKey,
+              backgroundColor: theme.scaffoldBackgroundColor,
+              body: Column(
                 key: _bodyKey,
                 children: [
                   TideBeside(

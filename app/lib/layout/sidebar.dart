@@ -86,14 +86,20 @@ class DialogMob extends StatelessWidget {
       if (!link.sidebarUp.value || !link.dialogOpen.value) {
         return const SizedBox.shrink();
       }
+      // At the sidebar's MOB place while the chart is on screen; when a
+      // full-window page covers the chart there is no such place, and it
+      // sits top right (where a page's header has it), clear of the
+      // status bar. Either way one MOB, above the dialog's barrier.
+      final pad = MediaQuery.paddingOf(context);
+      final gap = DhruvaSizes.of(context).gapSmall;
       return Stack(
         children: [
           Positioned(
-            left: 0,
-            top: 0,
+            right: pad.right + gap,
+            top: pad.top + gap,
             child: CompositedTransformFollower(
               link: link.link,
-              showWhenUnlinked: false,
+              showWhenUnlinked: true,
               // The app's Navigator (and its Overlay) is not above this.
               child: MobButton(onPressed: onMob, tooltip: false),
             ),
