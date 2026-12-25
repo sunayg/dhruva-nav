@@ -199,9 +199,9 @@ is the way in. The Tracks row while recording shows a red dot.
 Under the buttons, one full-width three-way choice: **Day | Dusk |
 Night**, the current one filled (the same control as Base | Standard |
 All). Each mode is one tap once the menu is open, and Night never jumps
-to Day by accident. It replaces the cycling Colour button the mocks
-`c1`/`c2` show (chosen by the user after the review: a cycling button
-went from Night straight to bright Day).
+to Day by accident. Mocks `c1`, `c2`. Chosen by the user after the
+review over a cycling button, which went from Night straight to bright
+Day.
 
 Taps on a phone: Mark here, track, new route, any colour mode, anchor:
 2 each.
