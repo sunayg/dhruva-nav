@@ -760,6 +760,39 @@ void main() {
     expect(find.text('Following boat'), findsOneWidget);
   });
 
+  // On a short window the sidebar's Fold is an icon: still a full tap
+  // target, and it folds; MOB and Centre keep their full size.
+  for (final ui in [UiSize.comfortable, UiSize.compact]) {
+    for (final linux in [false, true]) {
+      testWidgets('short_sidebar_fold_is_tappable_${ui.name}'
+          '${linux ? '_linux' : ''}', (tester) async {
+        final store = _Store();
+        await pump(
+          tester,
+          size: const Size(1024, 500),
+          ui: ui,
+          linux: linux,
+          store: store,
+        );
+        final s = sizes(tester);
+        final fold = find.byKey(const Key('sidebarFold'));
+        expect(fold, findsOneWidget);
+        final size = tester.getSize(fold);
+        expect(size.width, greaterThanOrEqualTo(s.tapFloor));
+        expect(size.height, greaterThanOrEqualTo(s.tapFloor));
+        expect(tester.getSize(_mob).width, s.mobButton);
+        expect(tester.getSize(_mob).height, s.mobButton);
+        final centre = tester.getSize(find.byKey(const Key('centreButton')));
+        expect(centre.height, greaterThanOrEqualTo(s.tapFloor));
+        expect(fold.hitTestable(), findsOneWidget);
+        await tester.tap(fold);
+        await settleSome(tester);
+        expect(tester.getSize(_sidebar).width, s.sidebarFoldedWidth);
+        expect(store.sidebar, [true]);
+      });
+    }
+  }
+
   // A place in the sidebar is reachable by a finger: every control either
   // shows or comes into reach by dragging the content, never under the
   // footer or the MOB row. Drags only; no ensureVisible.
