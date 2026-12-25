@@ -10,6 +10,7 @@ import '../anchor/anchor_watch.dart';
 import '../downloads/downloads_controller.dart';
 import '../downloads/network_state.dart';
 import '../engine/engine_api.dart';
+import '../layout/places.dart';
 import '../tides/tide_prefs.dart';
 import '../tides/tide_settings_screen.dart';
 import '../widgets/dhruva_page.dart';
@@ -152,11 +153,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _open(Widget page) =>
-      Navigator.of(context)
-          .push(MaterialPageRoute<void>(builder: (_) => page))
-          .then((_) {
-            if (mounted) _refresh();
-          });
+      openPlace<void>(context, (_) => page).then((_) {
+        if (mounted) _refresh();
+      });
 
   int _folders() {
     try {

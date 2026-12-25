@@ -1973,8 +1973,9 @@ void main() {
         } else {
           await tester.tap(find.byKey(const Key('menuPlace_charts')));
           await tester.pumpAndSettle();
-          expectButtonOverlapsNothing(tester, 'charts sheet over the sidebar');
-          await tester.tapAt(const Offset(2, 2));
+          expectButtonOverlapsNothing(tester, 'charts sheet in the sidebar');
+          // The sheet is in the sidebar now: ‹ closes it.
+          await tester.tap(find.byKey(const Key('backButton')));
           await tester.pumpAndSettle();
         }
         // A pushed page.

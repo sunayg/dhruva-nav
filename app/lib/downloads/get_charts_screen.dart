@@ -12,6 +12,7 @@ import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
+import '../layout/places.dart';
 import '../settings/chart_import_controller.dart' show formatBytes;
 import '../mob/mob_scope.dart';
 import '../theme.dart';
@@ -47,16 +48,15 @@ Future<void> openGetCharts(
   ValueListenable<ColourModeDto>? mode,
   LatLng? centre,
   void Function(PackBoxDto area)? onShowOnChart,
-}) => Navigator.of(context).push(
-  MaterialPageRoute<void>(
-    builder: (_) => GetChartsScreen(
-      api: api,
-      controller: downloads,
-      network: network,
-      mode: mode,
-      centre: centre,
-      onShowOnChart: onShowOnChart,
-    ),
+}) => openPlace<void>(
+  context,
+  (_) => GetChartsScreen(
+    api: api,
+    controller: downloads,
+    network: network,
+    mode: mode,
+    centre: centre,
+    onShowOnChart: onShowOnChart,
   ),
 );
 
@@ -202,14 +202,13 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
   }
 
   Future<void> _open(ChartRegion region) async {
-    final started = await Navigator.of(context).push<String>(
-      MaterialPageRoute<String>(
-        builder: (_) => DownloadScreen(
-          api: widget.api,
-          controller: widget.controller,
-          network: widget.network,
-          region: region,
-        ),
+    final started = await openPlace<String>(
+      context,
+      (_) => DownloadScreen(
+        api: widget.api,
+        controller: widget.controller,
+        network: widget.network,
+        region: region,
       ),
     );
     if (started != null && mounted) {

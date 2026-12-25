@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// Places: the pages and sheets the app opens. On a wide window they open
+/// in the sidebar's own Navigator, beside the chart; otherwise as a full
+/// page (or bottom sheet) on the app's Navigator, as ever.
+library;
+
+import 'package:material_ui/material_ui.dart';
+
+import '../theme.dart';
+import 'sidebar.dart';
+
+/// A place's route. Remembers what built it, so that when the window
+/// crosses the width cut-off the same place can be opened on the other side.
+class PlaceRoute<T> extends MaterialPageRoute<T> {
+  PlaceRoute({
+    required this.place,
+    this.sheet = false,
+    bool bodyScrolls = false,
+  }) : super(
+         builder: sheet
+             ? (c) =>
+                   SidebarSheetFrame(bodyScrolls: bodyScrolls, child: place(c))
+             : place,
+       );
+
+  /// The place's own content.
+  final WidgetBuilder place;
+
+  /// A sheet in the sidebar (not a page): it closes on a crossing instead
+  /// of moving.
+  final bool sheet;
+}
+
+/// What the chart screen and the sidebar tell each other about the
+/// sidebar's Navigator.
+class SidebarPlaces {
+  /// Set by the [Sidebar] while it is on screen.
+  NavigatorObserver? observer;
+
+  /// Whether the person has the sidebar folded.
+  bool Function() foldedNow = () => false;
+
+  /// The window is too short for the sidebar to open: it stays folded.
+  bool tooNarrow = false;
+
+  /// Opens a folded sidebar.
+  VoidCallback? unfold;
+
+  NavigatorState? get navigator => observer?.navigator;
+
+  /// Places can open in the sidebar now.
+  bool get usable => navigator != null && !tooNarrow;
+
+  /// The place at the top of the sidebar, if one (not the menu).
+  PlaceRoute<dynamic>? topPlace() {
+    final nav = navigator;
+    if (nav == null) return null;
+    Route<dynamic>? top;
+    // Reads the top route; the predicate stops at once, nothing pops.
+    nav.popUntil((r) {
+      top = r;
+      return true;
+    });
+    final t = top;
+    return t is PlaceRoute ? t : null;
+  }
+
+  /// Back to the menu.
+  void popToMenu() => navigator?.popUntil((r) => r.isFirst);
+
+  /// Puts [route] in the sidebar, opening it first if it is folded.
+  Future<T?> push<T>(PlaceRoute<T> route) {
+    if (foldedNow()) unfold?.call();
+    return navigator!.push(route);
+  }
+}
+
+/// The sidebar's Navigator for [context], when a place opened from there
+/// should go in the sidebar: [context] is inside the sidebar, or it is the
+/// chart page itself with the sidebar up and showing.
+SidebarPlaces? _sidebarFor(BuildContext context) {
+  final scope = SidebarScope.maybeOf(context);
+  final places = SidebarMobLinkScope.maybeOf(context)?.places;
+  if (places == null || !places.usable) return null;
+  if (scope != null) return places;
+  final route = ModalRoute.of(context);
+  if (route == null || !route.isFirst || !route.isCurrent) return null;
+  return places;
+}
+
+/// Whether a place opened from [context] goes in the sidebar.
+bool opensInSidebar(BuildContext context) => _sidebarFor(context) != null;
+
+/// Opens a place: a page. In the sidebar (wide window) it is pushed on its
+/// navigator; else as a full page on the app's. The result is whatever the
+/// place pops with.
+Future<T?> openPlace<T>(BuildContext context, WidgetBuilder builder) {
+  final side = _sidebarFor(context);
+  if (side != null) return side.push(PlaceRoute<T>(place: builder));
+  return Navigator.of(context).push(PlaceRoute<T>(place: builder));
+}
+
+/// Opens a sheet's content in the sidebar, under a ‹ header; null (and
+/// nothing opened) when a sheet from [context] is not for the sidebar.
+Future<T?>? openSheetInSidebar<T>(
+  BuildContext context,
+  WidgetBuilder builder, {
+  bool bodyScrolls = false,
+}) {
+  final side = _sidebarFor(context);
+  if (side == null) return null;
+  return side.push(
+    PlaceRoute<T>(place: builder, sheet: true, bodyScrolls: bodyScrolls),
+  );
+}
+
+/// The ‹ header over a sheet's content in the sidebar (no title).
+class SidebarSheetFrame extends StatelessWidget {
+  const SidebarSheetFrame({
+    super.key,
+    required this.child,
+    this.bodyScrolls = false,
+  });
+
+  final Widget child;
+
+  /// The content scrolls by itself (a list); else it is put in a scroll view.
+  final bool bodyScrolls;
+
+  @override
+  Widget build(BuildContext context) {
+    final sizes = DhruvaSizes.of(context);
+    return Material(
+      color: Colors.transparent,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: EdgeInsets.fromLTRB(
+              sizes.pageHeaderPad,
+              sizes.pageHeaderPad,
+              sizes.pageHeaderPad,
+              0,
+            ),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: IconButton(
+                key: const Key('backButton'),
+                tooltip: 'Back',
+                constraints: BoxConstraints.tightFor(
+                  width: sizes.button,
+                  height: sizes.button,
+                ),
+                onPressed: () => Navigator.of(context).maybePop(),
+                icon: const Icon(Icons.chevron_left),
+              ),
+            ),
+          ),
+          Expanded(
+            child: bodyScrolls ? child : SingleChildScrollView(child: child),
+          ),
+        ],
+      ),
+    );
+  }
+}

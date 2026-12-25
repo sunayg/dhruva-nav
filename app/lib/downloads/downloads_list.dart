@@ -8,6 +8,7 @@ library;
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
+import '../layout/places.dart';
 import '../settings/chart_import_controller.dart'
     show formatBytes, formatTimeLeft;
 import '../theme.dart';
@@ -186,19 +187,18 @@ class _DownloadsListState extends State<DownloadsList> {
             ? null
             : chartsBox(widget.api.charts(), installed.folder));
     final show = widget.onShowOnChart;
-    await Navigator.of(context).push<void>(
-      MaterialPageRoute<void>(
-        builder: (page) => DownloadResultScreen(
-          api: widget.api,
-          job: j,
-          attribution: installed?.attribution ?? found?.source.attribution,
-          onShowOnChart: show == null || area == null
-              ? null
-              : () {
-                  Navigator.of(page).pop();
-                  show(area);
-                },
-        ),
+    await openPlace<void>(
+      context,
+      (page) => DownloadResultScreen(
+        api: widget.api,
+        job: j,
+        attribution: installed?.attribution ?? found?.source.attribution,
+        onShowOnChart: show == null || area == null
+            ? null
+            : () {
+                Navigator.of(page).pop();
+                show(area);
+              },
       ),
     );
   }

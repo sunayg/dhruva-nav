@@ -2,6 +2,7 @@
 
 import 'package:material_ui/material_ui.dart';
 
+import '../layout/places.dart';
 import '../layout/sidebar.dart';
 import '../mob/mob_scope.dart';
 import '../theme.dart';
@@ -22,6 +23,31 @@ Future<T?> showDhruvaSheet<T>({
 
   /// False holds the sheet open against a drag (no drag handle then).
   bool enableDrag = true,
+}) {
+  // Wide window: the sheet's content opens in the sidebar, under a ‹.
+  final inSidebar = openSheetInSidebar<T>(
+    context,
+    builder,
+    bodyScrolls: bodyScrolls,
+  );
+  if (inSidebar != null) return inSidebar;
+  return _showSheet<T>(
+    context: context,
+    builder: builder,
+    isScrollControlled: isScrollControlled,
+    constraints: constraints,
+    bodyScrolls: bodyScrolls,
+    enableDrag: enableDrag,
+  );
+}
+
+Future<T?> _showSheet<T>({
+  required BuildContext context,
+  required WidgetBuilder builder,
+  required bool isScrollControlled,
+  required BoxConstraints? constraints,
+  required bool bodyScrolls,
+  required bool enableDrag,
 }) => showBesideStrips<T>(
   context: context,
   showDragHandle: enableDrag,

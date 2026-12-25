@@ -10,6 +10,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
+import '../layout/places.dart';
 import '../settings/chart_import_controller.dart' show formatBytes;
 import '../theme.dart';
 import '../widgets/dhruva_page.dart';
@@ -32,11 +33,9 @@ Future<void> openUpdates(
   required EngineApi api,
   required DownloadsController downloads,
   required NetworkState network,
-}) => Navigator.of(context).push(
-  MaterialPageRoute<void>(
-    builder: (_) =>
-        UpdatesScreen(api: api, controller: downloads, network: network),
-  ),
+}) => openPlace<void>(
+  context,
+  (_) => UpdatesScreen(api: api, controller: downloads, network: network),
 );
 
 class UpdatesScreen extends StatefulWidget {

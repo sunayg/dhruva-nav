@@ -8,6 +8,7 @@ import '../downloads/get_charts_screen.dart';
 import '../downloads/network_state.dart';
 import '../downloads/updates_list.dart';
 import '../engine/engine_api.dart';
+import '../layout/places.dart';
 import '../theme.dart';
 import '../widgets/dhruva_page.dart';
 import 'chart_folder_row.dart';
@@ -292,25 +293,20 @@ class _ChartSettingsPageState extends State<ChartSettingsPage> {
   }
 
   Future<void> _startImport(ChartImportRequest request) =>
-      Navigator.of(context)
-          .push(
-            MaterialPageRoute<void>(
-              builder: (_) => ChartImportCheckScreen(
-                api: _api,
-                controller: _deps.chartImport!,
-                request: request,
-              ),
-            ),
-          )
-          .then((_) {
-            if (mounted) unawaited(_loadSets());
-          });
+      openPlace<void>(
+        context,
+        (_) => ChartImportCheckScreen(
+          api: _api,
+          controller: _deps.chartImport!,
+          request: request,
+        ),
+      ).then((_) {
+        if (mounted) unawaited(_loadSets());
+      });
 
-  Future<void> _showImport() => Navigator.of(context).push(
-    MaterialPageRoute<void>(
-      builder: (_) =>
-          ChartImportProgressScreen(api: _api, controller: _deps.chartImport!),
-    ),
+  Future<void> _showImport() => openPlace<void>(
+    context,
+    (_) => ChartImportProgressScreen(api: _api, controller: _deps.chartImport!),
   );
 
   /// Asks first: the copy in the Charts folder goes; the originals stay.
@@ -376,8 +372,7 @@ class _ChartSettingsPageState extends State<ChartSettingsPage> {
   // ---- Chart groups, detail and list ----
 
   Future<void> _open(Widget Function() page) =>
-      Navigator.of(context)
-          .push(MaterialPageRoute<void>(builder: (_) => page()));
+      openPlace<void>(context, (_) => page());
 
   Future<void> _setDetail(double v) async {
     try {

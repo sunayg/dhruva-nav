@@ -5,6 +5,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
+import '../layout/places.dart';
 import '../settings/settings_platform.dart';
 import '../theme.dart';
 import '../widgets/dhruva_page.dart';
@@ -254,10 +255,8 @@ class _TideSettingsScreenState extends State<TideSettingsScreen> {
             height: sizes.button,
             child: OutlinedButton.icon(
               key: const Key('tideCreditsLink'),
-              onPressed: () => Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (_) => TideCreditsScreen(api: _api),
-                ),
+              onPressed: () => unawaited(
+                openPlace<void>(context, (_) => TideCreditsScreen(api: _api)),
               ),
               icon: const Icon(Icons.info_outline),
               label: const Text('Credits'),

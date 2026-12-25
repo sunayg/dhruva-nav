@@ -210,19 +210,40 @@ void main() {
         ('page_in_the_sidebar', null, true, false, false),
         ('sheet', null, false, true, false),
         ('dialog_over_a_page_in_the_sidebar', null, true, false, true),
-        ('routes_page', 'routes', false, false, false),
-        ('settings_page', 'settings', false, false, false),
-        ('marks_page', 'marks', false, false, false),
-        ('dialog_over_routes_page', 'routes', false, false, true),
-        ('dialog_over_settings_page', 'settings', false, false, true),
-        ('dialog_over_marks_page', 'marks', false, false, true),
+        ('routes_in_the_sidebar', 'routes', false, false, false),
+        ('settings_in_the_sidebar', 'settings', false, false, false),
+        ('marks_in_the_sidebar', 'marks', false, false, false),
+        ('tracks_in_the_sidebar', 'tracks', false, false, false),
+        ('dialog_over_routes_in_the_sidebar', 'routes', false, false, true),
+        ('dialog_over_settings_in_the_sidebar', 'settings', false, false, true),
+        ('dialog_over_marks_in_the_sidebar', 'marks', false, false, true),
+        ('page_over_the_whole_window', null, false, false, false),
+        ('dialog_over_a_page_over_the_window', null, false, false, true),
       ]) {
         testWidgets('one_mob_${scenario}_$where', (tester) async {
           await pump(tester, ui: ui, linux: linux);
           final context = tester.element(find.byType(Scaffold).first);
           if (place != null) {
-            // These open full window, over the whole chart screen.
+            // These open in the sidebar, beside the chart.
+            await tester.ensureVisible(find.byKey(Key('menuPlace_$place')));
+            await tester.pump();
             await tester.tap(find.byKey(Key('menuPlace_$place')));
+            await settleSome(tester);
+            expect(_sidebar, findsOneWidget);
+            expect(find.byType(FlutterMap), findsOneWidget);
+          } else if (scenario.contains('whole_window')) {
+            // A page on the app's own Navigator, over the sidebar too.
+            unawaited(
+              Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => DhruvaPage(
+                    api: api,
+                    title: 'A page',
+                    child: const SizedBox(key: Key('placeBody')),
+                  ),
+                ),
+              ),
+            );
             await settleSome(tester);
           } else if (inSidebar) {
             unawaited(
@@ -641,12 +662,56 @@ void main() {
     expect(_mob.hitTestable(), findsOneWidget);
   });
 
+  // A place open in the sidebar while the strips show: the strips stay in
+  // reach, clear of the sidebar, and the chart keeps its floor.
+  for (final ui in [UiSize.comfortable, UiSize.compact]) {
+    for (final linux in [false, true]) {
+      testWidgets('settings_in_the_sidebar_keeps_the_strips_${ui.name}'
+          '${linux ? '_linux' : ''}', (tester) async {
+        api.boat = true;
+        api.config = const AnchorConfigDto(anchor: _boat, radiusM: 40);
+        api.anchor = _watching;
+        api.simulating.value = true;
+        final off = ValueNotifier<String?>('Location is off');
+        addTearDown(off.dispose);
+        await pump(tester, ui: ui, linux: linux, gpsOff: off);
+        await tester.ensureVisible(find.byKey(const Key('menuPlace_settings')));
+        await tester.pump();
+        await tester.tap(find.byKey(const Key('menuPlace_settings')));
+        await settleSome(tester);
+        expect(find.byKey(const Key('settingsPage')), findsOneWidget);
+        final bar = tester.getRect(_sidebar);
+        for (final k in ['gpsOffBanner', 'anchorStrip']) {
+          final f = find.byKey(Key(k));
+          expect(f, findsOneWidget, reason: k);
+          expect(tester.getRect(f).overlaps(bar), isFalse, reason: k);
+          expect(f.hitTestable(), findsOneWidget, reason: k);
+        }
+        final banner = find.text('SIMULATOR — not real GPS');
+        expect(banner, findsOneWidget);
+        expect(tester.getRect(banner).overlaps(bar), isFalse);
+        expect(banner.hitTestable(), findsOneWidget);
+        expect(_mob.hitTestable(), findsOneWidget);
+        final chart = tester.getRect(find.byType(FlutterMap));
+        expect(chart.width, greaterThanOrEqualTo(sizes(tester).sideChartFloor));
+      });
+    }
+  }
+
   testWidgets('menu_place_charts_opens_the_charts_sheet', (tester) async {
     await pump(tester);
     await tester.tap(find.byKey(const Key('menuPlace_charts')));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
-    expect(find.byType(BottomSheet), findsOneWidget);
+    // The Charts sheet opens in the sidebar (task 3.3), under a ‹.
+    expect(find.byType(BottomSheet), findsNothing);
+    expect(
+      find.descendant(
+        of: _sidebar,
+        matching: find.byKey(const Key('backButton')),
+      ),
+      findsOneWidget,
+    );
   });
 
   testWidgets('centre_button_in_the_sidebar_follows_the_boat', (tester) async {

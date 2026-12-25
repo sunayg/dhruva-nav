@@ -228,7 +228,8 @@ void main() {
     api.coverage = coverageOf(ViewCoverageKind.nothing);
     await openCharts(tester);
     await tester.pumpAndSettle();
-    await tester.tapAt(const Offset(5, 5));
+    // The sheet is in the sidebar on this wide window: ‹ closes it.
+    await tester.tap(find.byKey(const Key('backButton')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.byType(SnackBar), findsNothing);
@@ -236,7 +237,8 @@ void main() {
     api.coverage = _off;
     await openCharts(tester);
     await tester.pumpAndSettle();
-    await tester.tapAt(const Offset(5, 5));
+    // The sheet is in the sidebar on this wide window: ‹ closes it.
+    await tester.tap(find.byKey(const Key('backButton')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('Your charts here are switched off'), findsOneWidget);

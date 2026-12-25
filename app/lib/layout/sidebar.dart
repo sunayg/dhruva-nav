@@ -11,6 +11,7 @@ import 'package:material_ui/material_ui.dart';
 import '../downloads/pack_credit.dart';
 import '../mob/mob_button.dart';
 import '../theme.dart';
+import 'places.dart';
 
 /// Tells what is inside the sidebar's own Navigator. Pages and sheets that
 /// open in the sidebar find their Navigator here; the sidebar's top MOB is
@@ -42,6 +43,9 @@ class SidebarScope extends InheritedWidget {
 class SidebarMobLink {
   /// The sidebar's MOB slot (the leader).
   final link = LayerLink();
+
+  /// How places find the sidebar's Navigator.
+  final places = SidebarPlaces();
 
   /// A sidebar is on screen.
   final sidebarUp = ValueNotifier<bool>(false);
@@ -158,8 +162,10 @@ class _SidebarState extends State<Sidebar> {
     super.didChangeDependencies();
     final link = SidebarMobLinkScope.maybeOf(context);
     if (link != _mobLink) {
+      _mobLink?.places.observer = null;
       _mobLink?.sidebarUp.value = false;
       _mobLink = link;
+      link?.places.observer = _observer;
       // Not while building: the listeners are in the same tree.
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _mobLink?.sidebarUp.value = true;
@@ -172,6 +178,7 @@ class _SidebarState extends State<Sidebar> {
     HardwareKeyboard.instance.removeHandler(_onKey);
     final link = _mobLink;
     if (link != null) {
+      if (link.places.observer == _observer) link.places.observer = null;
       // Not while the tree is being taken apart; and the app's notifier may
       // be gone by then (the whole app closing).
       WidgetsBinding.instance.addPostFrameCallback((_) {

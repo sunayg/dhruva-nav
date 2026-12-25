@@ -3,6 +3,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
+import '../layout/sidebar.dart';
 import '../mob/mob_scope.dart';
 import 'simulator_banner.dart';
 import '../theme.dart';
@@ -24,7 +25,60 @@ class DhruvaPage extends StatelessWidget {
   final List<Widget> actions;
 
   @override
-  Widget build(BuildContext context) => Scaffold(
+  Widget build(BuildContext context) {
+    if (SidebarScope.maybeOf(context) != null) return _sidebarPage(context);
+    return _fullPage(context);
+  }
+
+  /// In the sidebar: ‹, the title and the actions, then the page. The
+  /// SIMULATOR banner and the MOB button are the window's own, above the
+  /// chart and at the top of the sidebar; no scaffold chrome.
+  Widget _sidebarPage(BuildContext context) {
+    final sizes = DhruvaSizes.of(context);
+    return Material(
+      color: Colors.transparent,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: EdgeInsets.fromLTRB(
+              sizes.pageHeaderPad,
+              sizes.pageHeaderPad,
+              sizes.pageHeaderPad,
+              0,
+            ),
+            child: Row(
+              children: [
+                IconButton(
+                  key: const Key('backButton'),
+                  tooltip: 'Back',
+                  constraints: BoxConstraints.tightFor(
+                    width: sizes.button,
+                    height: sizes.button,
+                  ),
+                  onPressed: () => Navigator.of(context).maybePop(),
+                  icon: const Icon(Icons.chevron_left),
+                ),
+                SizedBox(width: sizes.pageHeaderPad),
+                Expanded(
+                  child: Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: sizes.pageTitle(Theme.of(context).textTheme),
+                  ),
+                ),
+                ...actions,
+              ],
+            ),
+          ),
+          Expanded(child: child),
+        ],
+      ),
+    );
+  }
+
+  Widget _fullPage(BuildContext context) => Scaffold(
     backgroundColor: Theme.of(context).scaffoldBackgroundColor,
     body: Column(
       children: [

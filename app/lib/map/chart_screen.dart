@@ -20,6 +20,7 @@ import '../downloads/pack_credit.dart';
 import '../engine/engine_api.dart';
 import '../engine/ids.dart';
 import '../gpx/gpx_actions.dart';
+import '../layout/places.dart';
 import '../layout/sidebar.dart';
 import '../layout/wide.dart';
 import '../routes/route_edit_mode.dart';
@@ -265,6 +266,77 @@ class _ChartScreenState extends State<ChartScreen> {
 
   /// A recorded track the user chose to show.
   TrackDto? _shownTrack;
+
+  /// How places find the sidebar, if the app has one.
+  SidebarPlaces? get _places => SidebarMobLinkScope.maybeOf(context)?.places;
+
+  /// Whether the window was wide at the last look; null before the first.
+  bool? _wasWide;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final wide = isWide(context);
+    final was = _wasWide;
+    _wasWide = wide;
+    if (was == null || was == wide) return;
+    if (wide) {
+      _placesToSidebar();
+    } else {
+      _placesToRoot();
+    }
+  }
+
+  /// The window turned narrow: the sidebar's top place opens again as a full
+  /// page. A sheet there just closes (it goes with the sidebar). This is
+  /// read now, while the sidebar is still up; the page opens after the
+  /// frame that takes the sidebar away.
+  void _placesToRoot() {
+    final top = _places?.topPlace();
+    if (top == null || top.sheet) return;
+    final place = top.place;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _wasWide == false) {
+        unawaited(openPlace<void>(context, place));
+      }
+    });
+  }
+
+  /// The window turned wide: the page on top of the app's Navigator opens
+  /// again in the sidebar; a sheet over the chart closes.
+  void _placesToSidebar() {
+    final root = Navigator.of(context);
+    Route<dynamic>? top;
+    root.popUntil((r) {
+      top = r;
+      return true;
+    });
+    final route = top;
+    if (route is PlaceRoute && !route.sheet) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final places = _places;
+        if (!mounted || places == null || !places.usable || !route.isActive) {
+          return;
+        }
+        root.removeRoute(route);
+        unawaited(places.push(PlaceRoute<void>(place: route.place)));
+      });
+    } else if (route is ModalBottomSheetRoute) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && route.isActive && route.isCurrent) root.pop();
+      });
+    }
+  }
+
+  /// Closes the sheet on top of the sidebar, or else the one over the chart.
+  void _closeSheet() {
+    final nav = _places?.navigator;
+    if (nav != null && _places?.topPlace()?.sheet == true) {
+      nav.pop();
+    } else {
+      Navigator.of(context).pop();
+    }
+  }
 
   @override
   void initState() {
@@ -1400,7 +1472,7 @@ class _ChartScreenState extends State<ChartScreen> {
       found,
       onAdjust: (area) {
         // Close the modal sheet first: nothing modal stays over the chart.
-        Navigator.of(context).pop();
+        _closeSheet();
         final at = _bodyKey.currentContext;
         if (at == null) return;
         unawaited(
@@ -1490,6 +1562,12 @@ class _ChartScreenState extends State<ChartScreen> {
   void _onBack() {
     if (_cm93Sheet case final sheet?) {
       sheet.close();
+    } else if (_places case final places?
+        when places.usable &&
+            (places.navigator?.canPop() ?? false) &&
+            ModalRoute.of(context)?.isCurrent == true) {
+      // A place in the sidebar: Back leaves it first.
+      places.navigator!.pop();
     } else if (_edit != null) {
       _cancelEdit();
     } else if (widget.watch.showAlarmScreen) {
@@ -1663,9 +1741,10 @@ class _ChartScreenState extends State<ChartScreen> {
   );
 
   void _openSettings() {
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (page) => SettingsScreen(
+    unawaited(
+      openPlace<void>(
+        context,
+        (page) => SettingsScreen(
           api: widget.api,
           watch: widget.watch,
           mode: widget.modeListenable,
@@ -1687,17 +1766,19 @@ class _ChartScreenState extends State<ChartScreen> {
 
   /// The depth settings, straight from the restore strip.
   void _openVectorCharts() {
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (page) => VectorChartsPage(deps: _settingsDeps()),
+    unawaited(
+      openPlace<void>(
+        context,
+        (page) => VectorChartsPage(deps: _settingsDeps()),
       ),
     );
   }
 
   void _openAnchor() {
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (page) => AnchorSheet(
+    unawaited(
+      openPlace<void>(
+        context,
+        (page) => AnchorSheet(
           api: widget.api,
           watch: widget.watch,
           limitation: alarmLimitation,
@@ -1725,20 +1806,19 @@ class _ChartScreenState extends State<ChartScreen> {
   }
 
   void _openMarks() {
-    Navigator.of(context)
-        .push(
-          MaterialPageRoute<void>(
-            builder: (page) => MarksScreen(
-              api: widget.api,
-              files: _gpx,
-              onShowBounds: _showBounds,
-            ),
-          ),
-        )
-        .then((_) {
-          // Marks may have been deleted there (the engine sends no event).
-          if (mounted) _reloadMarks();
-        });
+    unawaited(
+      openPlace<void>(
+        context,
+        (page) => MarksScreen(
+          api: widget.api,
+          files: _gpx,
+          onShowBounds: _showBounds,
+        ),
+      ).then((_) {
+        // Marks may have been deleted there (the engine sends no event).
+        if (mounted) _reloadMarks();
+      }),
+    );
   }
 
   /// Zoom the chart to the box of an import. The pages are closed first.
@@ -1746,6 +1826,7 @@ class _ChartScreenState extends State<ChartScreen> {
   /// back, so the way round stays the short one.
   void _showBounds(BoundsDto b) {
     Navigator.of(context).popUntil((r) => r.isFirst);
+    _places?.popToMenu();
     if (!_mapReady) return;
     final span = b.west <= b.east ? b.east - b.west : b.east - b.west + 360;
     final centreLon = ((b.west + span / 2 + 180) % 360 + 360) % 360 - 180;
@@ -1762,9 +1843,10 @@ class _ChartScreenState extends State<ChartScreen> {
   }
 
   void _openRoutes() {
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (page) => RoutesScreen(
+    unawaited(
+      openPlace<void>(
+        context,
+        (page) => RoutesScreen(
           files: _gpx,
           onShowBounds: _showBounds,
           api: widget.api,
@@ -1793,9 +1875,10 @@ class _ChartScreenState extends State<ChartScreen> {
   }
 
   void _openTracks() {
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (page) => TracksScreen(
+    unawaited(
+      openPlace<void>(
+        context,
+        (page) => TracksScreen(
           files: _gpx,
           onShowBounds: _showBounds,
           api: widget.api,
@@ -2202,6 +2285,15 @@ class _ChartScreenState extends State<ChartScreen> {
       builder: (context, box) {
         final tooNarrow =
             box.maxWidth - sizes.sidebarWidth < sizes.sideChartFloor;
+        final places = _places;
+        if (places != null) {
+          places.tooNarrow = tooNarrow;
+          places.foldedNow = () => foldedListenable.value;
+          places.unfold = () =>
+              (widget.onSetSidebarFolded ?? (v) => _ownSidebarFolded.value = v)(
+                false,
+              );
+        }
         return Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
