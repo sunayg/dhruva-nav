@@ -1,6 +1,7 @@
 # Chart folder order: show, hide and reorder from the Charts sheet — design
 
-Date: 2026-12-25. Status: draft, waiting for the user's approval. Issue #106.
+Date: 2026-12-25. Status: approved by the user (2026-12-25), with one
+change: CM93 moves like the other folders. Issue #106.
 
 This changes one approved rule. "What shows on the chart"
 (`2026-12-21-what-shows-on-the-chart-design.md`, "Layer order" and decision
@@ -27,10 +28,12 @@ says "hidden".
 From the top down:
 1. Overlays (tides, later AIS), as today.
 2. **Chart folders in the user's saved order, top row on top, across
-   kinds.** Vector, scanned and imagery folders can interleave. A pack file
-   belongs to its folder. Inside one folder the most detailed chart stays
-   on top, as today.
-3. CM93, then the base map, always under every folder.
+   kinds.** Vector, scanned, imagery and CM93 folders can interleave. A
+   pack file belongs to its folder, and a CM93 set to its folder too, with a
+   row and a drag handle like any other. Inside one folder the most
+   detailed chart stays on top, as today.
+3. The base map, always under every folder (the user's change: only the
+   base map stays at the bottom).
 
 Only the drawing order changes. Which charts draw at a zoom (the reference
 chart and its coarser neighbours, packs kept or dropped by zoom in
@@ -41,7 +44,8 @@ picture:
 - folders with `type=overlay` packs first;
 - then folders with KAP or vector charts, the most detailed first (by each
   folder's best scale);
-- then the other pack folders, the same way.
+- then the other pack folders, the same way;
+- then CM93 folders (today CM93 draws under every other chart).
 
 ## What is saved, and where
 
@@ -57,18 +61,18 @@ The engine builds the order it uses from that list:
 ## Engine change
 
 - **`Quilt`** gets a folder rank (folder path → position) when the catalog
-  or the order changes, as it gets the CM93 set today.
+  or the order changes.
 - **`Quilt::select`** still picks the same charts. It then sorts them by
   (folder rank, then most detailed on top within the folder) instead of by
-  scale alone. Base maps and CM93 stay first, so they draw under
-  everything.
+  scale alone. CM93 sets are ranked like any chart. Only base maps stay
+  first, so they draw under everything.
 - **Bands.** Today the app draws one raster `TileLayer` (base map, CM93,
   KAPs, packs), then `VectorChartLayer` (ENCs), then the overlay-pack layer.
   To interleave, the ordered folders are split into bands: runs of one
   family, raster (KAP, MBTiles) or vector (ENC). `render_tile` and
   `vector_tile` take a band index, and each draws only its band's folders.
-  The base map and CM93 go in the lowest raster band, or in a band of their
-  own when the lowest band is vector.
+  CM93 counts as raster. The base map goes in the lowest raster band, or
+  in a band of its own when the lowest band is vector.
 - With the default order there are today's three layers, so nothing
   changes for anyone who never drags.
 
@@ -103,7 +107,8 @@ Rust:
 - a saved order draws by folder first, then most detailed on top within a
   folder, across kinds;
 - bands: raster / vector / raster from a saved order; three bands in the
-  default order; base map and CM93 always lowest;
+  default order; the base map always lowest; a CM93 folder dragged above
+  a KAP folder draws over it;
 - **a missing folder:** the saved order names a folder that no longer
   exists. It is skipped, the others keep their order, the setting is not
   rewritten, and the folder takes its old place when it comes back;

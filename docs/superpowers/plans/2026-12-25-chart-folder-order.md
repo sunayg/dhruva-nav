@@ -41,12 +41,13 @@
 
 **Interfaces:**
 - Produces: `QuiltSettings { …, rank: HashMap<PathBuf, u32> }`, which maps a chart path to its folder's rank. 0 is the top; a missing path ranks below every ranked one. `Quilt::rank_of(&self, path: &Path) -> u32` (missing = `u32::MAX`).
-- `Quilt::select` output stays "draw first to draw last": base maps, then CM93, then the rest sorted by `(Reverse(rank), Reverse(scale))`. So the lowest rank draws last (on top), and within a rank the most detailed draws last.
+- `Quilt::select` output stays "draw first to draw last": base maps first, then everything else (CM93 sets included, by the user's change) sorted by `(Reverse(rank), Reverse(scale))`. So the lowest rank draws last (on top), and within a rank the most detailed draws last.
 
 - [ ] **Step 1: Write failing tests** in `tests/quilt.rs`:
   - `select_default_rank_keeps_scale_order`: an empty `rank` gives today's order for two KAPs (1:80,000, 1:10,000) and a pack.
   - `select_orders_by_rank_then_detail`: KAP A (1:10,000, rank 1), KAP B (1:80,000, rank 0) and pack P (rank 2) give the order `[P, A, B]` (B is on top though coarser).
-  - `select_keeps_base_maps_and_cm93_first`: a base map and a CM93 set with rank 0 still come first.
+  - `select_keeps_base_maps_first`: a base map comes first whatever the ranks.
+  - `select_ranks_cm93_like_other_charts`: a CM93 set with rank 0 comes after a KAP with rank 1 (draws over it); with an empty `rank` it comes right after the base maps, as today.
   - `select_picks_same_charts_whatever_rank`: the set of paths with ranks equals the set without, at z 8, 12 and 15.
 - [ ] **Step 2:** `cargo test -p dhruva-charts --test quilt select_` fails (no field `rank`).
 - [ ] **Step 3:** Add `rank` to `QuiltSettings` (derive `Default` if it isn't already; fix existing constructors with `rank: HashMap::new()`). Keep it in `Quilt`. Change only the final sort in `select`.
@@ -62,7 +63,7 @@
 **Interfaces:**
 - Consumes: `QuiltSettings.rank`, `Quilt::rank_of` (Task 1).
 - Produces: `pub struct Band { pub charts: HashSet<PathBuf>, pub with_base: bool }` and `TileRenderer::render_band_png(&self, tile: TileId, mode: ColourMode, band_index: u32, band: &Band) -> Result<Option<Arc<Vec<u8>>>, ChartError>`.
-  - Draws on a transparent canvas, except that `with_base` first fills the sea and draws base maps and CM93.
+  - Draws on a transparent canvas, except that `with_base` first fills the sea and draws the base maps. CM93 sets are drawn like other raster charts of the band, never clipped.
   - Returns `None` when nothing in the band is selected for the tile (and `!with_base`).
   - Selected charts come from both the chart quilt and the overlay quilt, kept when their path is in `band.charts`, and drawn in `select` order.
   - Cache key `(tile, mode, band_index)`, in the existing bounded cache.
@@ -71,6 +72,7 @@
 - [ ] **Step 1: Write failing tests** in `tests/render.rs`, using the `kap`, `pack` and `renderer` helpers there:
   - `band_draws_only_its_charts`: two KAPs in different bands; each band's tile shows only its own colour, on transparent pixels.
   - `band_with_base_fills_sea_and_base_map`: `with_base` gives an opaque tile with the base map under the band's charts.
+  - `cm93_band_draws_without_base`: a band holding only a CM93 set and `with_base: false` draws the set on transparent pixels around its data.
   - `band_none_when_nothing_selected`.
   - `kap_above_enc_is_not_clipped` (rank KAP 0, ENC 1) and `kap_below_finer_enc_is_clipped` (rank KAP 1, ENC 0), checking a pixel under the ENC's coverage.
   - `failing_chart_skipped_in_band`: a chart whose `render_into` errors or panics is skipped; the others in the band still draw.
@@ -87,8 +89,8 @@
 
 **Interfaces:**
 - Produces:
-  - `pub(crate) struct FolderFacts { pub path: PathBuf, pub has_overlay_pack: bool, pub has_official: bool, pub best_scale: u32 }`
-  - `pub(crate) fn default_order(folders: &[FolderFacts]) -> Vec<PathBuf>`: overlay-pack folders first, then folders with KAP or ENC, then the other pack folders. Within each, the smallest `best_scale` comes first; ties go by path.
+  - `pub(crate) struct FolderFacts { pub path: PathBuf, pub has_overlay_pack: bool, pub has_official: bool, pub has_cm93: bool, pub best_scale: u32 }`
+  - `pub(crate) fn default_order(folders: &[FolderFacts]) -> Vec<PathBuf>`: overlay-pack folders first, then folders with KAP or ENC, then the other pack folders, then CM93-only folders. Within each, the smallest `best_scale` comes first; ties go by path.
   - `pub(crate) fn effective_order(saved: &[PathBuf], folders: &[FolderFacts]) -> Vec<PathBuf>`: the saved paths that are folders now, in saved order. Each other folder, taken in default order, goes just before the first placed folder that comes after it in the default order, or at the end.
   - `pub(crate) fn merge_moved(saved: &[PathBuf], effective: &[PathBuf], moved: &[PathBuf]) -> Vec<PathBuf>`: the new saved list. Start from `effective` plus the saved paths that are missing now, kept at their saved index. The folders in `moved` take, in `moved`'s sequence, the positions they held. Nothing else moves.
 
@@ -118,13 +120,14 @@
   - `Engine::chart_folder_order(&self) -> Vec<PathBuf>`: the effective order, top first.
   - `Engine::set_chart_folder_order(&self, folders: &[PathBuf]) -> Result<()>`. `folders` is the moved list (the folders shown in the sheet, in their new order). Any path that isn't a chart folder now is `InvalidInput`, and nothing changes. Otherwise it saves `merge_moved(…)`, then rebuilds, bumps the generation and emits `ChartsChanged`. A store error is returned and nothing changes. Lock order: `data` before `charts`, as every setter.
   - `rebuild_quilts` fills `QuiltSettings.rank` for every chart: its folder's (`folder_of`) index in the effective order. Only folders with charts that can draw count (in the group, not hidden or off, not failed).
-  - `pub struct ChartBand { pub vector: bool }` and `Engine::chart_bands(&self) -> Vec<ChartBand>`, top first. It walks the effective order. A folder's ENCs and its other charts are a vector and a raster part, vector above. It merges runs of the same family, skips empty parts, and puts base maps and CM93 into the lowest raster band (`with_base`). If the lowest band is vector, it adds a raster band of its own below it. It keeps the matching `Vec<Band>` (Task 2) in `Charts`, rebuilt in `rebuild_quilts`.
+  - `pub struct ChartBand { pub vector: bool }` and `Engine::chart_bands(&self) -> Vec<ChartBand>`, top first. It walks the effective order. A folder's ENCs and its other charts are a vector and a raster part, vector above. It merges runs of the same family, skips empty parts, counts CM93 as raster, and puts the base maps into the lowest raster band (`with_base`). If the lowest band is vector, it adds a raster band of its own below it. It keeps the matching `Vec<Band>` (Task 2) in `Charts`, rebuilt in `rebuild_quilts`.
   - `Engine::render_band_tile(&self, band: u32, z: u8, x: u32, y: u32, mode: ColourMode) -> Result<Option<Vec<u8>>>`. A band index out of range is `InvalidInput`.
   - `Engine::vector_band_tile(&self, band: u32, z: u8, x: u32, y: u32, px_per_mm: f32) -> Result<Option<Arc<Vec<u8>>>>`. This is `vector_tile_gen` with the selected cells filtered to the band's charts, and `CacheKey` gains the band index.
   - `charts_here` sorts by `(folder rank, scale, path)` instead of `(scale, path)`.
 
 - [ ] **Step 1: Write failing tests** in `tests/folder_order.rs`:
-  - `default_bands_match_today`: KAP, ENC, overlay pack and base map give bands `[raster(overlay pack), vector(ENC), raster(KAP + base)]`.
+  - `default_bands_match_today`: KAP, ENC, overlay pack, CM93 and base map give bands `[raster(overlay pack), vector(ENC), raster(KAP + CM93 + base)]`.
+  - `cm93_folder_can_move_over_kap`: dragging the CM93 folder above the KAP folder puts it first in `chart_folder_order()` and ranks its set above the KAP.
   - `saved_order_interleaves_bands`: KAP folder on top of the ENC folder gives `[raster, vector, raster(base)]`.
   - `mixed_folder_vector_above_raster`.
   - `hidden_middle_folder_merges_bands`.
