@@ -18,6 +18,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'fakes/fake_alarm.dart';
 import 'fakes/fake_engine_api.dart';
+import 'fakes/set_colour_mode.dart';
 
 PositionFixDto fixAt(double lat, double lon, {double accuracy = 5}) =>
     PositionFixDto(
@@ -512,11 +513,7 @@ void main() {
     await armed(tester);
     await tester.tap(find.byKey(const Key('backButton')));
     await tester.pumpAndSettle();
-    final mode = find.byKey(const Key('colourModeButton'));
-    await tester.tap(mode); // Day -> Dusk
-    await tester.pumpAndSettle();
-    await tester.tap(mode); // Dusk -> Night
-    await tester.pumpAndSettle();
+    await setColourMode(tester, ColourModeDto.night);
     api.emitAnchor(dragging);
     await tester.pump(const Duration(milliseconds: 100));
 
@@ -1238,11 +1235,7 @@ void main() {
 
     testWidgets('night_strip_is_red_on_black', (tester) async {
       await closedAnyway(tester);
-      final mode = find.byKey(const Key('colourModeButton'));
-      await tester.tap(mode); // Day -> Dusk
-      await tester.pumpAndSettle();
-      await tester.tap(mode); // Dusk -> Night
-      await tester.pumpAndSettle();
+      await setColourMode(tester, ColourModeDto.night);
       const white = Color(0xFFFFFFFF);
       final texts = tester.widgetList<Text>(
         find.descendant(of: strip, matching: find.byType(Text)),

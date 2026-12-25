@@ -451,12 +451,7 @@ void main() {
     );
     await tester.pumpWidget(DhruvaApp(api: api, initialSize: UiSize.compact));
     await tester.pump(const Duration(milliseconds: 100));
-    for (final k in [
-      'menuButton',
-      'colourModeButton',
-      'centreButton',
-      'instrumentsFoldButton',
-    ]) {
+    for (final k in ['menuButton', 'centreButton', 'instrumentsFoldButton']) {
       expect(tester.getSize(find.byKey(Key(k))), const Size(40, 40), reason: k);
     }
     debugDefaultTargetPlatformOverride = null;

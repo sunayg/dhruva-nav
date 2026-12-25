@@ -10,6 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'fakes/fake_engine_api.dart';
+import 'fakes/set_colour_mode.dart';
 import 'fakes/test_view.dart';
 
 /// Records every setActiveChartGroup call.
@@ -60,22 +61,31 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('button_shows_current_group', (tester) async {
+  /// The chart shows no group name: open the sheet and see which row is
+  /// marked as current, then close it.
+  Future<void> expectCurrent(WidgetTester tester, String id) async {
+    await openSheet(tester);
+    expect(find.byKey(Key('groupCurrent_$id')), findsOneWidget);
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('button_is_icon_only_and_sheet_shows_current_group', (
+    tester,
+  ) async {
     api.activeGroup = 'g1';
     await pumpApp(tester);
     expect(
-      find.descendant(of: button, matching: find.text('West coast')),
-      findsOneWidget,
+      find.descendant(of: button, matching: find.byType(Text)),
+      findsNothing,
     );
     expect(tester.getSize(button).height, greaterThanOrEqualTo(48));
+    await expectCurrent(tester, 'g1');
 
     api.activeGroup = null;
     api.emit(const EngineEventDto(kind: EngineEventKind.chartsChanged));
     await tester.pump(const Duration(milliseconds: 100));
-    expect(
-      find.descendant(of: button, matching: find.text('All charts')),
-      findsOneWidget,
-    );
+    await expectCurrent(tester, 'all');
   });
 
   testWidgets('choosing_group_sets_engine', (tester) async {
@@ -94,10 +104,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(api.setCalls, ['g2']);
     expect(api.activeGroup, 'g2');
-    expect(
-      find.descendant(of: button, matching: find.text('Islands')),
-      findsOneWidget,
-    );
+    await expectCurrent(tester, 'g2');
 
     // The group already active: nothing is sent.
     await openSheet(tester);
@@ -178,26 +185,20 @@ void main() {
   testWidgets('button_shows_all_after_active_group_deleted', (tester) async {
     api.activeGroup = 'g1';
     await pumpApp(tester);
-    expect(
-      find.descendant(of: button, matching: find.text('West coast')),
-      findsOneWidget,
-    );
+    await expectCurrent(tester, 'g1');
     api.deleteChartGroup('g1'); // As Settings does; sends chartsChanged.
     await tester.pump(const Duration(milliseconds: 100));
-    expect(
-      find.descendant(of: button, matching: find.text('All charts')),
-      findsOneWidget,
-    );
+    await expectCurrent(tester, 'all');
 
     // A rename, too.
     api.saveChartGroup(group('g2', 'Atolls'));
     api.activeGroup = 'g2';
     api.emit(const EngineEventDto(kind: EngineEventKind.chartsChanged));
     await tester.pump(const Duration(milliseconds: 100));
-    expect(
-      find.descendant(of: button, matching: find.text('Atolls')),
-      findsOneWidget,
-    );
+    await openSheet(tester);
+    expect(find.text('Atolls'), findsWidgets);
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pumpAndSettle();
   });
 
   testWidgets('engine_error_on_switch_rereads_and_does_not_crash', (
@@ -219,13 +220,7 @@ void main() {
     const white = Color(0xFFFFFFFF);
     api.activeGroup = 'g1';
     await pumpApp(tester);
-    final mode = find.byKey(const Key('colourModeButton'));
-    await tester.tap(mode);
-    await tester.pump();
-    await tester.pump(const Duration(seconds: 1));
-    await tester.tap(mode);
-    await tester.pump();
-    await tester.pump(const Duration(seconds: 1));
+    await setColourMode(tester, ColourModeDto.night);
 
     await openSheet(tester);
     final sheet = find.byKey(const Key('groupSheet'));
@@ -252,15 +247,17 @@ void main() {
     );
     expect(material.color, isNot(white));
     // The button itself.
-    for (final t in tester.widgetList<RichText>(
-      find.descendant(of: button, matching: find.byType(RichText)),
-    )) {
-      expect(t.text.style?.color, isNot(white));
+    for (final e
+        in find
+            .descendant(of: button, matching: find.byType(Icon))
+            .evaluate()) {
+      final icon = e.widget as Icon;
+      expect(icon.color ?? IconTheme.of(e).color, isNot(white));
     }
   });
 
   for (final ui in const [UiSize.comfortable, UiSize.compact]) {
-    testWidgets('short_screen_group_button_drops_name_${ui.name}', (
+    testWidgets('short_screen_group_button_icon_only_${ui.name}', (
       tester,
     ) async {
       api.activeGroup = 'g2';
@@ -278,14 +275,12 @@ void main() {
         ),
       );
       await tester.pump(const Duration(milliseconds: 100));
-      if (ui == UiSize.comfortable) {
-        // Too short for one column: the name moves to the tooltip.
-        expect(find.byTooltip('Chart group: Islands'), findsOneWidget);
-        expect(
-          find.descendant(of: button, matching: find.text('Islands')),
-          findsNothing,
-        );
-      }
+      // Icon only at every size; the tooltip says what it is.
+      expect(find.byTooltip('Charts'), findsOneWidget);
+      expect(
+        find.descendant(of: button, matching: find.byType(Text)),
+        findsNothing,
+      );
       await openSheet(tester);
       // The sheet is at most half the screen: scroll to the current row.
       await tester.scrollUntilVisible(
@@ -300,13 +295,13 @@ void main() {
       );
       expect(find.byKey(const Key('groupCurrent_g2')), findsOneWidget);
 
-      // On a tall screen the name shows on the button.
+      // On a tall screen the button is still only the icon.
       tester.view.physicalSize = const Size(800, 1200);
       await tester.tapAt(const Offset(10, 10));
       await tester.pumpAndSettle();
       expect(
-        find.descendant(of: button, matching: find.text('Islands')),
-        findsOneWidget,
+        find.descendant(of: button, matching: find.byType(Text)),
+        findsNothing,
       );
     });
   }
@@ -345,12 +340,7 @@ void main() {
           expect(find.byKey(const Key('gpsOffBanner')), findsOneWidget);
           final min = ui == UiSize.compact ? 40.0 : 48.0;
           final screen = Offset.zero & size;
-          for (final k in const [
-            'groupButton',
-            'menuButton',
-            'colourModeButton',
-            'centreButton',
-          ]) {
+          for (final k in const ['groupButton', 'menuButton', 'centreButton']) {
             final f = find.byKey(Key(k));
             expect(f, findsOneWidget, reason: k);
             final r = tester.getRect(f);

@@ -12,6 +12,7 @@ import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'fakes/fake_engine_api.dart';
+import 'fakes/set_colour_mode.dart';
 
 PositionFixDto fixAt(
   double lat,
@@ -57,11 +58,7 @@ void main() {
 
   testWidgets('night_mode_uses_red_on_black', (tester) async {
     await pumpApp(tester);
-    final mode = find.byKey(const Key('colourModeButton'));
-    await tester.tap(mode); // Day -> Dusk
-    await settle(tester);
-    await tester.tap(mode); // Dusk -> Night
-    await settle(tester);
+    await setColourMode(tester, ColourModeDto.night);
 
     final scaffold = tester.widget<Scaffold>(find.byType(Scaffold).first);
     expect(scaffold.backgroundColor, const Color(0xFF000000));
@@ -80,8 +77,7 @@ void main() {
     expect(api.tileRequests, isNotEmpty);
     expect(api.tileRequests.every((r) => r.$4 == ColourModeDto.day), isTrue);
 
-    await tester.tap(find.byKey(const Key('colourModeButton')));
-    await settle(tester);
+    await setColourMode(tester, ColourModeDto.dusk);
     expect(api.tileRequests.any((r) => r.$4 == ColourModeDto.dusk), isTrue);
   });
 
@@ -144,11 +140,7 @@ void main() {
     expect(find.text('SIMULATOR — not real GPS'), findsOneWidget);
 
     // Still shown in Night mode.
-    final mode = find.byKey(const Key('colourModeButton'));
-    await tester.tap(mode);
-    await settle(tester);
-    await tester.tap(mode);
-    await settle(tester);
+    await setColourMode(tester, ColourModeDto.night);
     expect(find.text('SIMULATOR — not real GPS'), findsOneWidget);
 
     api.setSimulator(null);
@@ -196,14 +188,13 @@ void main() {
   testWidgets('compact_toolbar_buttons_are_40', (tester) async {
     await tester.pumpWidget(DhruvaApp(api: api, initialSize: UiSize.compact));
     await tester.pump(const Duration(milliseconds: 100));
-    for (final k in ['menuButton', 'colourModeButton', 'centreButton']) {
+    for (final k in ['menuButton', 'centreButton']) {
       expect(tester.getSize(find.byKey(Key(k))), const Size(40, 40), reason: k);
     }
     final group = tester.getSize(find.byKey(const Key('groupButton')));
     expect(group.height, 40);
     expect(group.width, greaterThanOrEqualTo(40));
-    await tester.tap(find.byKey(const Key('colourModeButton')));
-    await settle(tester);
+    await setColourMode(tester, ColourModeDto.dusk);
     final scaffold = tester.widget<Scaffold>(find.byType(Scaffold).first);
     expect(scaffold.backgroundColor, const Color(0xFF1A2226), reason: 'dusk');
   });
@@ -213,6 +204,64 @@ void main() {
     final menu = find.byKey(const Key('menuButton'));
     expect(tester.widget(menu), isA<FloatingActionButton>());
     expect(tester.getSize(menu), const Size(64, 64));
+  });
+
+  for (final linux in [false, true]) {
+    for (final size in [UiSize.compact, UiSize.comfortable]) {
+      final where = '${size.name}_${linux ? 'linux' : 'default'}';
+
+      Future<void> pumpSized(WidgetTester tester) async {
+        if (linux) {
+          debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+          addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        }
+        await tester.pumpWidget(DhruvaApp(api: api, initialSize: size));
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+
+      testWidgets('map_has_no_colour_button_$where', (tester) async {
+        await pumpSized(tester);
+        expect(find.byKey(const Key('colourModeButton')), findsNothing);
+        expect(find.byKey(const Key('menuButton')), findsOneWidget);
+        expect(find.byKey(const Key('centreButton')), findsOneWidget);
+      });
+
+      testWidgets('group_button_is_icon_only_$where', (tester) async {
+        await pumpSized(tester);
+        final group = find.byKey(const Key('groupButton'));
+        expect(group, findsOneWidget);
+        expect(
+          find.descendant(of: group, matching: find.text('All charts')),
+          findsNothing,
+        );
+        expect(
+          find.descendant(of: group, matching: find.byIcon(Icons.layers)),
+          findsOneWidget,
+        );
+        expect(find.byTooltip('Charts'), findsOneWidget);
+      });
+    }
+  }
+
+  testWidgets('compact_strip_holds_menu_and_centre_only', (tester) async {
+    await tester.pumpWidget(DhruvaApp(api: api, initialSize: UiSize.compact));
+    await tester.pump(const Duration(milliseconds: 100));
+    final strip = find.ancestor(
+      of: find.byKey(const Key('menuButton')),
+      matching: find.byType(Material),
+    );
+    final buttons = find.descendant(
+      of: strip.first,
+      matching: find.byType(IconButton),
+    );
+    expect(buttons, findsNWidgets(2));
+    expect(
+      find.descendant(
+        of: strip.first,
+        matching: find.byKey(const Key('centreButton')),
+      ),
+      findsOneWidget,
+    );
   });
 
   testWidgets('compact_toolbar_night_has_no_white', (tester) async {
@@ -228,8 +277,8 @@ void main() {
     final buttons = find.byType(MapButtons);
     expect(buttons, findsOneWidget);
     final icons = find.descendant(of: buttons, matching: find.byType(Icon));
-    // Menu, Colour, Centre and the chart group button.
-    expect(icons, findsNWidgets(4));
+    // Menu, Centre and the chart group button.
+    expect(icons, findsNWidgets(3));
     for (final e in icons.evaluate()) {
       final icon = e.widget as Icon;
       final colour = icon.color ?? IconTheme.of(e).color;

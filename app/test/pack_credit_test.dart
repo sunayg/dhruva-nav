@@ -150,9 +150,14 @@ void main() {
 
   // CC BY-SA and ODbL need the credit seen: no map button may cover it,
   // also when the buttons wrap into a second column on a short screen
-  // (640 x 360, a phone on its side); 360 x 560 and 412 x 915 are phones
-  // upright.
-  for (final (w, h) in [(360.0, 560.0), (640.0, 360.0), (412.0, 915.0)]) {
+  // (640 x 300, a phone on its side with banners up; at 640 x 360 the three
+  // buttons now fit one column); 360 x 560 and 412 x 915 are phones upright.
+  for (final (w, h) in [
+    (360.0, 560.0),
+    (640.0, 360.0),
+    (640.0, 300.0),
+    (412.0, 915.0),
+  ]) {
     for (final linux in [false, true]) {
       for (final ui in [UiSize.comfortable, UiSize.compact]) {
         final where =
@@ -185,7 +190,6 @@ void main() {
               'mobButton',
               'groupButton',
               'menuButton',
-              'colourModeButton',
               'centreButton',
             ]) {
               final b = find.byKey(Key(k));
@@ -207,7 +211,7 @@ void main() {
             eachFrame: check,
           );
           expect(framesWithLine, greaterThan(0));
-          if (h == 360 && ui == UiSize.comfortable) {
+          if (h == 300 && ui == UiSize.comfortable) {
             // The short screen (a phone on its side) wraps the buttons
             // into a second column.
             expect(wrapped(), isTrue);

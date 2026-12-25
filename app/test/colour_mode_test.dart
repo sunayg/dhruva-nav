@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'fakes/fake_engine_api.dart';
+import 'fakes/set_colour_mode.dart';
 
 class FakeModeStore implements ColourModeStore {
   final saved = <ColourModeDto>[];
@@ -35,8 +36,7 @@ void main() {
     final store = FakeModeStore();
     await tester.pumpWidget(DhruvaApp(api: api, modeStore: store));
     await tester.pump(const Duration(milliseconds: 100));
-    await tester.tap(find.byKey(const Key('colourModeButton')));
-    await tester.pump(const Duration(seconds: 1));
+    await setColourMode(tester, ColourModeDto.dusk);
     expect(store.saved, [ColourModeDto.dusk]);
   });
 

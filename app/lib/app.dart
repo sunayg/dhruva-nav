@@ -236,12 +236,6 @@ class _DhruvaAppState extends State<DhruvaApp> {
     _mob.showChart();
   }
 
-  void _cycleMode() => _setMode(switch (_mode) {
-    ColourModeDto.day => ColourModeDto.dusk,
-    ColourModeDto.dusk => ColourModeDto.night,
-    ColourModeDto.night => ColourModeDto.day,
-  });
-
   @override
   Widget build(BuildContext context) => MaterialApp(
     title: 'Dhruva',
@@ -360,7 +354,6 @@ class _DhruvaAppState extends State<DhruvaApp> {
         watch: _watch,
         mob: _mob,
         mode: _mode,
-        onCycleMode: _cycleMode,
         modeListenable: _modeNotifier,
         onSetMode: _setMode,
         sizeListenable: _sizeNotifier,

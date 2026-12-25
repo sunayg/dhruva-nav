@@ -67,7 +67,6 @@ class ChartScreen extends StatefulWidget {
     required this.watch,
     required this.mob,
     required this.mode,
-    required this.onCycleMode,
     required this.modeListenable,
     required this.onSetMode,
     required this.sizeListenable,
@@ -122,7 +121,6 @@ class ChartScreen extends StatefulWidget {
   final MobWatch mob;
 
   final ColourModeDto mode;
-  final VoidCallback onCycleMode;
 
   /// The same colour mode as a listenable, for pages that stay open while
   /// it changes, and the way to set it directly.
@@ -1960,13 +1958,11 @@ class _ChartScreenState extends State<ChartScreen> {
                           top: 0,
                           child: SafeArea(
                             child: MapButtons(
-                              mode: widget.mode,
                               following: _following,
                               groupName: _groupName,
                               onGroup: _openGroups,
                               groupMarked: _chartsSwitched,
                               onMenu: _openMenu,
-                              onCycleMode: widget.onCycleMode,
                               onCentre: _onCentrePressed,
                               onMob: widget.mob.press,
                             ),
