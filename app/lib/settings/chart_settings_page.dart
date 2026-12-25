@@ -445,7 +445,7 @@ class _ChartSettingsPageState extends State<ChartSettingsPage> {
             key: const Key('vectorChartsButton'),
             title: 'Vector charts',
             line: _vectorLine() == null ? null : Text(_vectorLine()!),
-            onTap: () => _open(() => VectorChartsPage(api: _api)),
+            onTap: () => _open(() => VectorChartsPage(deps: _deps)),
           ),
           ..._detailSlider(theme),
           Padding(
