@@ -20,6 +20,24 @@ class _Api extends FakeEngineApi {
   final onCalls = <(String, bool, double, double)>[];
   final hereArgs = <List<num>>[];
   List<ChartHereDto> base = [];
+  bool failOrder = false;
+
+  @override
+  Future<void> setChartFolderOrder(List<String> folders) async {
+    if (failOrder) {
+      throw const BridgeError(
+        kind: BridgeErrorKind.invalidInput,
+        message: 'unknown folder',
+      );
+    }
+    await super.setChartFolderOrder(folders);
+    int rank(ChartHereDto c) {
+      final i = folders.indexOf(c.folder);
+      return i < 0 ? folders.length : i;
+    }
+
+    base = [...base]..sort((a, b) => rank(a).compareTo(rank(b)));
+  }
 
   @override
   Future<void> setActiveChartGroup(String? id) {
@@ -200,16 +218,16 @@ void main() {
       expect(auto, lessThan(overlays));
       expect(overlays, lessThan(tides));
       await tester.scrollUntilVisible(
-        find.text('Charts here'),
+        find.text('Charts here · top draws over bottom'),
         100,
         scrollable: find.descendant(
           of: sheet,
           matching: find.byType(Scrollable),
         ),
       );
-      expect(find.text('Charts here'), findsOneWidget);
+      expect(find.text('Charts here · top draws over bottom'), findsOneWidget);
       expect(
-        tester.getTopLeft(find.text('Charts here')).dy,
+        tester.getTopLeft(find.text('Charts here · top draws over bottom')).dy,
         greaterThan(tester.getTopLeft(find.text('Layers')).dy),
       );
     });
@@ -455,17 +473,183 @@ void main() {
         findsOneWidget,
       );
       expect(find.byKey(const Key('folderRow_/sat')), findsOneWidget);
-      expect(find.text('2 charts · 1:8000 · on top'), findsOneWidget);
+      expect(find.text('2 charts · 1:8000'), findsOneWidget);
       expect(find.text('x.mbtiles'), findsNothing);
       expect(find.byKey(const Key('chartRow_/c/a.kap')), findsNothing);
       // The folder holding the only chart here cannot go off.
-      final c = tester.widget<Switch>(find.byKey(const Key('folderSwitch_/c')));
-      expect(c.value, isTrue);
-      expect(c.onChanged, isNull);
-      final sat = tester.widget<Switch>(
-        find.byKey(const Key('folderSwitch_/sat')),
+      final c = tester.widget<IconButton>(
+        find.byKey(const Key('folderEye_/c')),
       );
-      expect(sat.onChanged, isNotNull);
+      expect(c.onPressed, isNull);
+      final sat = tester.widget<IconButton>(
+        find.byKey(const Key('folderEye_/sat')),
+      );
+      expect(sat.onPressed, isNotNull);
+    });
+
+    testWidgets('folder_row_has_eye_and_handle_at_tap_floor_${ui.name}', (
+      tester,
+    ) async {
+      api.base = [
+        here('/c/a.kap', ChartHereStateDto.on_),
+        here('/sat/x.mbtiles', ChartHereStateDto.on_),
+      ];
+      for (final linux in [false, true]) {
+        await pumpApp(tester, ui, linux: linux, size: const Size(800, 2400));
+        await openSheet(tester);
+        for (final f in ['/c', '/sat']) {
+          for (final k in ['folderEye_$f', 'folderHandle_$f']) {
+            final size = tester.getSize(find.byKey(Key(k)));
+            expect(size.width, greaterThanOrEqualTo(floor(ui) - 4), reason: k);
+            expect(size.height, greaterThanOrEqualTo(floor(ui) - 4), reason: k);
+          }
+        }
+        expect(find.byIcon(Icons.chevron_right), findsNothing);
+        debugDefaultTargetPlatformOverride = null;
+        await tester.pumpWidget(const SizedBox());
+      }
+    });
+
+    testWidgets('eye_hides_and_row_says_hidden_${ui.name}', (tester) async {
+      api.base = [
+        here('/c/a.kap', ChartHereStateDto.on_),
+        here('/sat/x.mbtiles', ChartHereStateDto.on_),
+      ];
+      await pumpApp(tester, ui, size: const Size(800, 2400));
+      await openSheet(tester);
+      final eye = find.byKey(const Key('folderEye_/sat'));
+      expect(
+        find.descendant(of: eye, matching: find.byIcon(Icons.visibility)),
+        findsOneWidget,
+      );
+      expect(tester.widget<IconButton>(eye).tooltip, 'Hide');
+      expect(find.text('1 chart · 1:50000'), findsNWidgets(2));
+      await tester.tap(eye);
+      await tester.pumpAndSettle();
+      expect(api.folderCalls, [('/sat', false)]);
+      expect(find.text('1 chart · 1:50000 · hidden'), findsOneWidget);
+      expect(tester.widget<IconButton>(eye).tooltip, 'Show');
+    });
+
+    testWidgets('locked_eye_disabled_with_only_chart_here_${ui.name}', (
+      tester,
+    ) async {
+      api.base = [here('/c/a.kap', ChartHereStateDto.onlyChartHere)];
+      await pumpApp(tester, ui, size: const Size(800, 2400));
+      await openSheet(tester);
+      final eye = find.byKey(const Key('folderEye_/c'));
+      expect(tester.widget<IconButton>(eye).onPressed, isNull);
+      expect(
+        find.descendant(of: eye, matching: find.byIcon(Icons.lock)),
+        findsOneWidget,
+      );
+      expect(find.text('1 chart · 1:50000 · only chart here'), findsOneWidget);
+    });
+
+    testWidgets('drag_sends_new_order_${ui.name}', (tester) async {
+      api.base = [
+        here('/a/a.kap', ChartHereStateDto.on_),
+        here('/b/b.kap', ChartHereStateDto.on_),
+        here('/c/c.kap', ChartHereStateDto.on_),
+      ];
+      await pumpApp(tester, ui, size: const Size(800, 2400));
+      await openSheet(tester);
+      final handle = find.byKey(const Key('folderHandle_/c'));
+      final g = await tester.startGesture(tester.getCenter(handle));
+      await tester.pump(const Duration(milliseconds: 100));
+      await g.moveBy(const Offset(0, -20));
+      await tester.pump();
+      await g.moveBy(const Offset(0, -400));
+      await tester.pump();
+      await g.up();
+      await tester.pumpAndSettle();
+      expect(api.folderOrderCalls, [
+        ['/c', '/a', '/b'],
+      ]);
+      // The rows follow, top first.
+      final ys = [
+        for (final f in ['/c', '/a', '/b'])
+          tester.getTopLeft(find.byKey(Key('folderRow_$f'))).dy,
+      ];
+      expect(ys[0], lessThan(ys[1]));
+      expect(ys[1], lessThan(ys[2]));
+    });
+
+    testWidgets('drag_error_keeps_old_order_${ui.name}', (tester) async {
+      api.base = [
+        here('/a/a.kap', ChartHereStateDto.on_),
+        here('/b/b.kap', ChartHereStateDto.on_),
+      ];
+      api.failOrder = true;
+      await pumpApp(tester, ui, size: const Size(800, 2400));
+      await openSheet(tester);
+      final g = await tester.startGesture(
+        tester.getCenter(find.byKey(const Key('folderHandle_/b'))),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      await g.moveBy(const Offset(0, -20));
+      await tester.pump();
+      await g.moveBy(const Offset(0, -400));
+      await tester.pump();
+      await g.up();
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(
+        tester.getTopLeft(find.byKey(const Key('folderRow_/a'))).dy,
+        lessThan(tester.getTopLeft(find.byKey(const Key('folderRow_/b'))).dy),
+      );
+    });
+
+    testWidgets('heading_says_top_draws_over_bottom_${ui.name}', (
+      tester,
+    ) async {
+      await pumpApp(tester, ui, size: const Size(800, 2400));
+      await openSheet(tester);
+      expect(find.text('Charts here · top draws over bottom'), findsOneWidget);
+    });
+
+    testWidgets('night_folder_rows_have_no_white_${ui.name}', (tester) async {
+      api.base = [
+        here('/a/a.kap', ChartHereStateDto.on_),
+        here('/b/b.kap', ChartHereStateDto.off),
+        here('/c/c.kap', ChartHereStateDto.onlyChartHere),
+      ];
+      await pumpApp(tester, ui, size: const Size(800, 2400));
+      final mode = find.byKey(const Key('colourModeButton'));
+      for (var i = 0; i < 2; i++) {
+        await tester.tap(mode);
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 1));
+      }
+      await openSheet(tester);
+      const white = Color(0xFFFFFFFF);
+      for (final k in ['a', 'b', 'c']) {
+        for (final prefix in ['folderEye_/', 'folderHandle_/']) {
+          final within = find.byKey(Key('$prefix$k'));
+          expect(within, findsOneWidget);
+          for (final e
+              in find
+                  .descendant(of: within, matching: find.byType(Icon))
+                  .evaluate()) {
+            final icon = e.widget as Icon;
+            final c = icon.color ?? IconTheme.of(e).color;
+            expect(c, isNot(white), reason: '$prefix$k ${icon.icon}');
+          }
+        }
+      }
+      for (final t in tester.widgetList<RichText>(
+        find.descendant(of: sheet, matching: find.byType(RichText)),
+      )) {
+        expect(t.text.style?.color, isNot(white), reason: t.text.toPlainText());
+      }
+    });
+
+    testWidgets('row_tap_still_opens_folder_${ui.name}', (tester) async {
+      await pumpApp(tester, ui, size: const Size(800, 2400));
+      await openSheet(tester);
+      await tester.tap(find.text('4 charts · 1:22000 · only charts here'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('folderBack')), findsOneWidget);
     });
 
     testWidgets('folder_switch_turns_the_folder_off_${ui.name}', (
@@ -477,11 +661,14 @@ void main() {
       ];
       await pumpApp(tester, ui, size: const Size(800, 2400));
       await openSheet(tester);
-      final sw = find.byKey(const Key('folderSwitch_/sat'));
+      final sw = find.byKey(const Key('folderEye_/sat'));
       await tester.tap(sw);
       await tester.pumpAndSettle();
       expect(api.folderCalls, [('/sat', false)]);
-      expect(tester.widget<Switch>(sw).value, isFalse);
+      expect(
+        find.descendant(of: sw, matching: find.byIcon(Icons.visibility_off)),
+        findsOneWidget,
+      );
       // The group button's mark says charts are off.
       await tester.tapAt(const Offset(5, 5));
       await tester.pumpAndSettle();
@@ -503,9 +690,12 @@ void main() {
       ];
       await pumpApp(tester, ui, size: const Size(800, 2400));
       await openSheet(tester);
-      final sw = find.byKey(const Key('folderSwitch_/c'));
-      expect(tester.widget<Switch>(sw).value, isTrue);
-      expect(tester.widget<Switch>(sw).onChanged, isNull);
+      final sw = find.byKey(const Key('folderEye_/c'));
+      expect(tester.widget<IconButton>(sw).onPressed, isNull);
+      expect(
+        find.descendant(of: sw, matching: find.byIcon(Icons.lock)),
+        findsOneWidget,
+      );
       expect(
         find.text('2 charts · 1:50000 · only charts here'),
         findsOneWidget,
@@ -513,8 +703,8 @@ void main() {
       // Another folder is not locked.
       expect(
         tester
-            .widget<Switch>(find.byKey(const Key('folderSwitch_/sat')))
-            .onChanged,
+            .widget<IconButton>(find.byKey(const Key('folderEye_/sat')))
+            .onPressed,
         isNotNull,
       );
       await tester.tap(find.byKey(const Key('folderRow_/c')));
@@ -692,7 +882,7 @@ void main() {
       );
       final folderRow = find.byKey(const Key('folderRow_/c'));
       expect(tester.getSize(folderRow).height, greaterThanOrEqualTo(floor(ui)));
-      final sw = tester.getSize(find.byKey(const Key('folderSwitch_/c')));
+      final sw = tester.getSize(find.byKey(const Key('folderEye_/c')));
       expect(sw.height, greaterThanOrEqualTo(ui == UiSize.compact ? 40 : 48));
       // The rows of an open folder too.
       await tester.tap(folderRow);

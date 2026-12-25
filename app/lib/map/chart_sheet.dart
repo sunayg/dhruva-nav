@@ -221,14 +221,20 @@ class _ChartSheetState extends State<_ChartSheet> {
       c.state != ChartHereStateDto.off &&
       c.state != ChartHereStateDto.hiddenInSettings;
 
-  /// One folder in "Charts here": its name, how many charts, the most
-  /// detailed scale, one switch for all of them, and › to its charts.
-  Widget _folderRow(String folder, List<ChartHereDto> charts) {
+  /// One folder in "Charts here": an eye to show or hide all of its charts,
+  /// its name, how many charts and the most detailed scale, and a handle to
+  /// drag it up or down the draw order. Tapping the row opens the folder.
+  Widget _folderRow(
+    String folder,
+    List<ChartHereDto> charts,
+    int index,
+    bool canDrag,
+  ) {
+    final sizes = DhruvaSizes.of(context);
     final scale = charts
         .map((c) => c.info.scale)
         .reduce((a, b) => a < b ? a : b);
     final n = charts.length;
-    final onTop = charts.every((c) => c.onTop);
     final switchable = charts
         .where((c) => c.state != ChartHereStateDto.hiddenInSettings)
         .toList();
@@ -238,29 +244,62 @@ class _ChartSheetState extends State<_ChartSheet> {
     final locked = charts.any(
       (c) => c.folderHoldsLast || c.state == ChartHereStateDto.onlyChartHere,
     );
+    final lockedOn = on && locked;
+    final box = Size(sizes.tapFloor, sizes.tapFloor);
     return ListTile(
       key: Key('folderRow_$folder'),
+      leading: IconButton(
+        key: Key('folderEye_$folder'),
+        tooltip: on ? 'Hide' : 'Show',
+        style: IconButton.styleFrom(minimumSize: box, fixedSize: box),
+        icon: Icon(
+          lockedOn
+              ? Icons.lock
+              : on
+              ? Icons.visibility
+              : Icons.visibility_off,
+        ),
+        onPressed: switchable.isEmpty || lockedOn
+            ? null
+            : () => _toggleFolder(folder, !on),
+      ),
       title: Text(charts.first.folderName),
       subtitle: Text(
         '$n ${n == 1 ? 'chart' : 'charts'} · 1:$scale'
-        '${onTop ? ' · on top' : ''}'
-        '${on && locked ? (n == 1 ? ' · only chart here' : ' · only charts here') : ''}',
+        '${on ? '' : ' · hidden'}'
+        '${lockedOn ? (n == 1 ? ' · only chart here' : ' · only charts here') : ''}',
       ),
       onTap: () => setState(() => _folder = folder),
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Switch(
-            key: Key('folderSwitch_$folder'),
-            value: on,
-            onChanged: switchable.isEmpty || (on && locked)
-                ? null
-                : (v) => _toggleFolder(folder, v),
-          ),
-          const Icon(Icons.chevron_right),
-        ],
-      ),
+      trailing: canDrag
+          ? ReorderableDragStartListener(
+              index: index,
+              child: SizedBox.fromSize(
+                key: Key('folderHandle_$folder'),
+                size: box,
+                child: const Icon(Icons.drag_indicator),
+              ),
+            )
+          : null,
     );
+  }
+
+  /// A folder was dragged: show the new order at once, tell the engine, then
+  /// read what it has (the old order again if it refused).
+  Future<void> _reorder(List<String> order, int from, int to) async {
+    if (from == to) return;
+    final moved = [...order];
+    moved.insert(to, moved.removeAt(from));
+    setState(() {
+      final rank = {for (var i = 0; i < moved.length; i++) moved[i]: i};
+      _here = [..._here]
+        ..sort((a, b) => rank[a.folder]!.compareTo(rank[b.folder]!));
+    });
+    try {
+      await widget.api.setChartFolderOrder(moved);
+    } on BridgeError {
+      // Show what the engine has.
+    }
+    if (mounted) setState(_read);
   }
 
   /// One folder opened: back, its name with Rename, then its charts.
@@ -383,27 +422,44 @@ class _ChartSheetState extends State<_ChartSheet> {
         child: TidesLayerSwitch(prefs: widget.tidePrefs),
       ),
     );
-    rows.add((_) => heading('Charts here'));
+    rows.add((_) => heading('Charts here · top draws over bottom'));
+    // The engine sends the charts in draw order, top first; the map keeps
+    // that order.
     final folders = <String, List<ChartHereDto>>{};
     for (final c in _here) {
       folders.putIfAbsent(c.folder, () => []).add(c);
     }
     final open = _folder == null ? null : folders[_folder];
-    if (open != null) {
-      rows.addAll(_folderRows(open));
-    } else {
-      for (final e in folders.entries) {
-        rows.add((_) => _folderRow(e.key, e.value));
-      }
-    }
+    final here = folders.entries.toList();
+    if (open != null) rows.addAll(_folderRows(open));
+    final order = [for (final e in here) e.key];
     return SafeArea(
       child: ListTileTheme(
         data: ListTileThemeData(minTileHeight: sizes.sheetRow),
-        child: ListView.builder(
+        // One scroll area: the groups and layers, then the folder rows.
+        child: CustomScrollView(
           key: const Key('groupSheet'),
           shrinkWrap: true,
-          itemCount: rows.length,
-          itemBuilder: (context, i) => rows[i](context),
+          slivers: [
+            SliverList.builder(
+              itemCount: rows.length,
+              itemBuilder: (context, i) => rows[i](context),
+            ),
+            if (open == null)
+              SliverReorderableList(
+                itemCount: here.length,
+                onReorderItem: (from, to) => _reorder(order, from, to),
+                // The dragged row floats in the overlay, outside the sheet's
+                // Material.
+                proxyDecorator: (child, index, animation) => Material(
+                  color: theme.colorScheme.surface,
+                  elevation: 4,
+                  child: child,
+                ),
+                itemBuilder: (context, i) =>
+                    _folderRow(here[i].key, here[i].value, i, here.length > 1),
+              ),
+          ],
         ),
       ),
     );
