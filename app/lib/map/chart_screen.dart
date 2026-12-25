@@ -34,6 +34,7 @@ import '../tides/tide_prefs.dart';
 import '../tides/tide_refresh.dart';
 import '../widgets/dhruva_sheet.dart';
 import '../tracks/tracks_screen.dart';
+import '../marks/mark_here.dart';
 import '../marks/marks_screen.dart';
 import '../mob/mob_button.dart';
 import '../mob/mob_text.dart' show mobPositionText;
@@ -1018,6 +1019,37 @@ class _ChartScreenState extends State<ChartScreen> {
     _say('${mark.name} dropped');
   }
 
+  /// "Mark here": a mark at the boat's last fix, named from the local time,
+  /// with an Undo that deletes exactly that mark.
+  Future<void> _markHere() async {
+    final fix = widget.api.lastFix();
+    if (fix == null) {
+      _say('No GPS position');
+      return;
+    }
+    final mark = WaypointDto(
+      id: newId(),
+      name: markHereName(DateTime.now()),
+      pos: fix.pos,
+    );
+    if (!await _tryAsync(() => widget.api.saveWaypoint(mark))) return;
+    if (!mounted) return;
+    _reloadMarks();
+    _say(
+      '${mark.name} dropped',
+      duration: const Duration(seconds: 8),
+      action: (
+        label: 'Undo',
+        onPressed: () async {
+          if (!await _tryAsync(() => widget.api.deleteWaypoint(mark.id))) {
+            return;
+          }
+          if (mounted) _reloadMarks();
+        },
+      ),
+    );
+  }
+
   /// A MOB mark's sheet: where it is, and "Move mark here", which opens the
   /// chart pick mode (a cross at the map centre, "Place here" and "Cancel").
   void _openMobMark(MobMarkDto mark) {
@@ -1451,6 +1483,10 @@ class _ChartScreenState extends State<ChartScreen> {
       boatGps: boatGps,
       armed: widget.watch.armed,
     );
+    final markHereBlocked = markHereBlockedReason(
+      fix: widget.api.lastFix(),
+      gpsOff: widget.gpsOff?.value,
+    );
     showDhruvaSheet<void>(
       bodyScrolls: true,
       context: context,
@@ -1466,8 +1502,8 @@ class _ChartScreenState extends State<ChartScreen> {
             mode: widget.mode,
             onSetMode: (m) => choose(() => widget.onSetMode(m)),
             recording: recording,
-            // Mark here comes with the next change.
-            onMarkHere: null,
+            onMarkHere: () => choose(_markHere),
+            markHereBlocked: markHereBlocked,
             onToggleTrack: () => choose(_toggleRecording),
             onNewRoute: () => choose(_startEdit),
             anchor: anchor,
