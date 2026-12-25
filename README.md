@@ -4,7 +4,7 @@
 
 # Dhruva
 
-Dhruva is a free, open-source chart plotter for sailors. It shows your
+Dhruva is an open-source chart plotter for sailors. It shows your
 charts and your boat, watches your anchor, marks a man overboard, and
 follows routes. It runs on Linux computers and on Android phones and
 tablets. Dhruva is Sanskrit for the pole star, the oldest reference

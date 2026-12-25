@@ -2,7 +2,7 @@
 
 # Testing Dhruva: a guide for testers
 
-Thank you for testing Dhruva, a free chart plotter for sailors. This is
+Thank you for testing Dhruva, an open-source chart plotter for sailors. This is
 the Android closed test on Google Play. You need an Android phone or
 tablet (Android 8 or newer).
 
