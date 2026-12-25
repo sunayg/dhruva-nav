@@ -41,6 +41,10 @@ pub enum EngineError {
     /// A chart download could not reach the internet.
     #[error("No internet connection.")]
     NoInternet,
+    /// A chart server took the connection, then stopped answering until a
+    /// time limit ran out (#100). The internet may be fine.
+    #[error("The server stopped responding. Try again.")]
+    NoAnswer,
     /// A chart server answered with an error or not as asked. The text is
     /// meant to be shown to the user as it is.
     #[error("{0}")]

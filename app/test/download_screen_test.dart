@@ -336,6 +336,22 @@ void main() {
             expect(enabled(tester, 'downloadButton'), isTrue);
           });
 
+          testWidgets('server_stopped_responding_$where', (tester) async {
+            // A server that stops answering is not "No internet" (#100).
+            api.downloadErrors['checkPack'] = const BridgeError(
+              kind: BridgeErrorKind.noAnswer,
+              message: 'The server stopped responding. Try again.',
+            );
+            await pump(tester, density: density, linux: linux);
+            expect(
+              find.text('The server stopped responding. Try again.'),
+              findsOneWidget,
+            );
+            expect(find.byKey(const Key('noInternet')), findsNothing);
+            expect(find.text('No internet.'), findsNothing);
+            expect(find.byKey(const Key('tryAgainButton')), findsOneWidget);
+          });
+
           testWidgets('server_error_is_shown_as_it_is_$where', (tester) async {
             api.downloadErrors['checkPack'] = const BridgeError(
               kind: BridgeErrorKind.serverError,

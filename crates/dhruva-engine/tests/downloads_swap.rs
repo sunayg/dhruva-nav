@@ -452,6 +452,14 @@ fn check_updates_detects_change() {
     assert_eq!(u[0].length, v2_len);
     assert_eq!(u[0].pack.folder, f.lib.join(BALTIC));
     assert_eq!(u[0].error, None);
+    // A server that stops answering is said so, not "No internet" (#100).
+    s.stall_next(None);
+    let u = e.check_updates().unwrap();
+    s.release();
+    assert_eq!(
+        u[0].error.as_deref(),
+        Some("The server stopped responding. Try again.")
+    );
 }
 
 #[test]

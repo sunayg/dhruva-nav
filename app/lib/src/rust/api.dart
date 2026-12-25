@@ -768,6 +768,10 @@ enum BridgeErrorKind {
   /// A chart download could not reach the internet.
   noInternet,
 
+  /// A chart server stopped answering (a time limit ran out); the
+  /// internet may be fine.
+  noAnswer,
+
   /// A chart server answered with an error; the message says which.
   serverError,
 
@@ -2495,6 +2499,9 @@ enum PauseWhyDto {
 
   /// The connection was lost.
   noInternet,
+
+  /// The server stopped answering (a time limit ran out).
+  noAnswer,
 
   /// The network became metered.
   metered,

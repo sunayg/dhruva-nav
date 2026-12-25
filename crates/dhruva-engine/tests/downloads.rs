@@ -1062,17 +1062,42 @@ fn stalled_server_check_times_out() {
     s.stall_next(None);
     let t = std::time::Instant::now();
     let r = e.check_pack("osm-kap", "baltic-kap");
-    assert!(matches!(r, Err(EngineError::NoInternet)), "{r:?}");
+    // Not "No internet": the server stopped answering (#100).
+    assert!(matches!(r, Err(EngineError::NoAnswer)), "{r:?}");
     assert!(t.elapsed() < bound, "{:?}", t.elapsed());
     s.release();
     // A range read of the archive's header stalls mid-body.
     s.stall_next(Some(10));
     let t = std::time::Instant::now();
     let r = e.check_pack("osm-kap", "baltic-kap");
-    assert!(matches!(r, Err(EngineError::NoInternet)), "{r:?}");
+    // Not "No internet": the server stopped answering (#100).
+    assert!(matches!(r, Err(EngineError::NoAnswer)), "{r:?}");
     assert!(t.elapsed() < bound, "{:?}", t.elapsed());
     s.release();
     e.check_pack("osm-kap", "baltic-kap").unwrap();
+}
+
+#[test]
+fn stalled_download_pauses_as_no_answer() {
+    // The server stops sending part way: the job pauses with its own
+    // reason, not "Connection lost" (#100), and Resume goes on.
+    let f = fx();
+    let (s, l, _, _) = kap_fixture(&f);
+    let e = f.open(&l);
+    let rx = e.subscribe();
+    let mut seen = Vec::new();
+    // Held until the per-read limit runs out (the size check's range
+    // reads are not held).
+    s.hold_plain_get_after(2000);
+    let id = e.download_pack("osm-kap", "baltic-kap", false).unwrap();
+    let j = wait_job(&rx, &mut seen, &id, "Paused", |j| {
+        matches!(j.phase, JobPhase::Paused(_))
+    });
+    assert_eq!(j.phase, JobPhase::Paused(PauseWhy::NoAnswer));
+    assert_eq!(j.done_bytes, 2000);
+    s.release();
+    e.resume_download(&id, false).unwrap();
+    wait_job(&rx, &mut seen, &id, "Done", is_done);
 }
 
 #[test]

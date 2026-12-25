@@ -23,6 +23,7 @@ const waitingForWifiLine = 'Tap Resume when you are on Wi-Fi.';
 String pauseLine(PauseWhyDto? why) => switch (why) {
   PauseWhyDto.user || null => 'Paused',
   PauseWhyDto.noInternet => 'Connection lost',
+  PauseWhyDto.noAnswer => 'The server stopped responding. Tap Resume.',
   PauseWhyDto.metered => 'Waiting for Wi-Fi',
   PauseWhyDto.changed => 'This pack changed on the server. Starting again.',
   PauseWhyDto.restarted => 'Paused after restart',

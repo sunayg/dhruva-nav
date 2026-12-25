@@ -153,6 +153,8 @@ pub enum PauseWhy {
     User,
     /// The connection was lost.
     NoInternet,
+    /// The server stopped answering (a time limit ran out).
+    NoAnswer,
     /// The network became metered.
     Metered,
     /// The file changed on the server; Resume starts again from zero.
@@ -704,6 +706,7 @@ impl KeepNetError<'_> {
         {
             self.net = Some(match n {
                 NetError::NoInternet => EngineError::NoInternet,
+                NetError::NoAnswer => EngineError::NoAnswer,
                 other => EngineError::Server(other.to_string()),
             });
         }
@@ -726,6 +729,7 @@ impl Seek for KeepNetError<'_> {
 fn net_error(e: NetError) -> EngineError {
     match e {
         NetError::NoInternet => EngineError::NoInternet,
+        NetError::NoAnswer => EngineError::NoAnswer,
         other => EngineError::Server(other.to_string()),
     }
 }
@@ -1922,6 +1926,7 @@ fn step_download(
         let (remote, unpacked) = match d.check_remote(&f.source, &f.pack) {
             Ok(r) => r,
             Err(EngineError::NoInternet) => return pause(d, inner, id, PauseWhy::NoInternet),
+            Err(EngineError::NoAnswer) => return pause(d, inner, id, PauseWhy::NoAnswer),
             Err(e) => return fail(d, inner, id, e.to_string()),
         };
         let free = match d.free_bytes(&run.lib) {
@@ -1984,6 +1989,7 @@ fn step_download(
         Ok(()) => Ok(()),
         Err(NetError::Stopped) => Err(Stop::Stopped),
         Err(NetError::NoInternet) => pause(d, inner, id, PauseWhy::NoInternet),
+        Err(NetError::NoAnswer) => pause(d, inner, id, PauseWhy::NoAnswer),
         Err(NetError::Changed) => {
             d.update(id, |f| f.needs_check = true);
             pause(d, inner, id, PauseWhy::Changed)

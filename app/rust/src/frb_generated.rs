@@ -7111,11 +7111,12 @@ impl SseDecode for crate::api::BridgeErrorKind {
             10 => crate::api::BridgeErrorKind::ImportBadFile,
             11 => crate::api::BridgeErrorKind::ImportFailed,
             12 => crate::api::BridgeErrorKind::NoInternet,
-            13 => crate::api::BridgeErrorKind::ServerError,
-            14 => crate::api::BridgeErrorKind::NoRoom,
-            15 => crate::api::BridgeErrorKind::BadArchive,
-            16 => crate::api::BridgeErrorKind::MeteredUpdate,
-            17 => crate::api::BridgeErrorKind::Busy,
+            13 => crate::api::BridgeErrorKind::NoAnswer,
+            14 => crate::api::BridgeErrorKind::ServerError,
+            15 => crate::api::BridgeErrorKind::NoRoom,
+            16 => crate::api::BridgeErrorKind::BadArchive,
+            17 => crate::api::BridgeErrorKind::MeteredUpdate,
+            18 => crate::api::BridgeErrorKind::Busy,
             _ => unreachable!("Invalid variant for BridgeErrorKind: {}", inner),
         };
     }
@@ -8851,12 +8852,13 @@ impl SseDecode for crate::api::PauseWhyDto {
         return match inner {
             0 => crate::api::PauseWhyDto::User,
             1 => crate::api::PauseWhyDto::NoInternet,
-            2 => crate::api::PauseWhyDto::Metered,
-            3 => crate::api::PauseWhyDto::Changed,
-            4 => crate::api::PauseWhyDto::Restarted,
-            5 => crate::api::PauseWhyDto::TimedOut,
-            6 => crate::api::PauseWhyDto::NoRoom,
-            7 => crate::api::PauseWhyDto::ServiceRefused,
+            2 => crate::api::PauseWhyDto::NoAnswer,
+            3 => crate::api::PauseWhyDto::Metered,
+            4 => crate::api::PauseWhyDto::Changed,
+            5 => crate::api::PauseWhyDto::Restarted,
+            6 => crate::api::PauseWhyDto::TimedOut,
+            7 => crate::api::PauseWhyDto::NoRoom,
+            8 => crate::api::PauseWhyDto::ServiceRefused,
             _ => unreachable!("Invalid variant for PauseWhyDto: {}", inner),
         };
     }
@@ -9837,11 +9839,12 @@ impl flutter_rust_bridge::IntoDart for crate::api::BridgeErrorKind {
             Self::ImportBadFile => 10.into_dart(),
             Self::ImportFailed => 11.into_dart(),
             Self::NoInternet => 12.into_dart(),
-            Self::ServerError => 13.into_dart(),
-            Self::NoRoom => 14.into_dart(),
-            Self::BadArchive => 15.into_dart(),
-            Self::MeteredUpdate => 16.into_dart(),
-            Self::Busy => 17.into_dart(),
+            Self::NoAnswer => 13.into_dart(),
+            Self::ServerError => 14.into_dart(),
+            Self::NoRoom => 15.into_dart(),
+            Self::BadArchive => 16.into_dart(),
+            Self::MeteredUpdate => 17.into_dart(),
+            Self::Busy => 18.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -10907,12 +10910,13 @@ impl flutter_rust_bridge::IntoDart for crate::api::PauseWhyDto {
         match self {
             Self::User => 0.into_dart(),
             Self::NoInternet => 1.into_dart(),
-            Self::Metered => 2.into_dart(),
-            Self::Changed => 3.into_dart(),
-            Self::Restarted => 4.into_dart(),
-            Self::TimedOut => 5.into_dart(),
-            Self::NoRoom => 6.into_dart(),
-            Self::ServiceRefused => 7.into_dart(),
+            Self::NoAnswer => 2.into_dart(),
+            Self::Metered => 3.into_dart(),
+            Self::Changed => 4.into_dart(),
+            Self::Restarted => 5.into_dart(),
+            Self::TimedOut => 6.into_dart(),
+            Self::NoRoom => 7.into_dart(),
+            Self::ServiceRefused => 8.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -11603,11 +11607,12 @@ impl SseEncode for crate::api::BridgeErrorKind {
                 crate::api::BridgeErrorKind::ImportBadFile => 10,
                 crate::api::BridgeErrorKind::ImportFailed => 11,
                 crate::api::BridgeErrorKind::NoInternet => 12,
-                crate::api::BridgeErrorKind::ServerError => 13,
-                crate::api::BridgeErrorKind::NoRoom => 14,
-                crate::api::BridgeErrorKind::BadArchive => 15,
-                crate::api::BridgeErrorKind::MeteredUpdate => 16,
-                crate::api::BridgeErrorKind::Busy => 17,
+                crate::api::BridgeErrorKind::NoAnswer => 13,
+                crate::api::BridgeErrorKind::ServerError => 14,
+                crate::api::BridgeErrorKind::NoRoom => 15,
+                crate::api::BridgeErrorKind::BadArchive => 16,
+                crate::api::BridgeErrorKind::MeteredUpdate => 17,
+                crate::api::BridgeErrorKind::Busy => 18,
                 _ => {
                     unimplemented!("");
                 }
@@ -12980,12 +12985,13 @@ impl SseEncode for crate::api::PauseWhyDto {
             match self {
                 crate::api::PauseWhyDto::User => 0,
                 crate::api::PauseWhyDto::NoInternet => 1,
-                crate::api::PauseWhyDto::Metered => 2,
-                crate::api::PauseWhyDto::Changed => 3,
-                crate::api::PauseWhyDto::Restarted => 4,
-                crate::api::PauseWhyDto::TimedOut => 5,
-                crate::api::PauseWhyDto::NoRoom => 6,
-                crate::api::PauseWhyDto::ServiceRefused => 7,
+                crate::api::PauseWhyDto::NoAnswer => 2,
+                crate::api::PauseWhyDto::Metered => 3,
+                crate::api::PauseWhyDto::Changed => 4,
+                crate::api::PauseWhyDto::Restarted => 5,
+                crate::api::PauseWhyDto::TimedOut => 6,
+                crate::api::PauseWhyDto::NoRoom => 7,
+                crate::api::PauseWhyDto::ServiceRefused => 8,
                 _ => {
                     unimplemented!("");
                 }

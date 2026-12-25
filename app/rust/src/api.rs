@@ -58,6 +58,9 @@ pub enum BridgeErrorKind {
     ImportFailed,
     /// A chart download could not reach the internet.
     NoInternet,
+    /// A chart server stopped answering (a time limit ran out); the
+    /// internet may be fine.
+    NoAnswer,
     /// A chart server answered with an error; the message says which.
     ServerError,
     /// A chart download does not fit in the free space.
@@ -102,6 +105,7 @@ impl From<EngineError> for BridgeError {
             },
             EngineError::ImportBusy => BridgeErrorKind::ImportBusy,
             EngineError::NoInternet => BridgeErrorKind::NoInternet,
+            EngineError::NoAnswer => BridgeErrorKind::NoAnswer,
             EngineError::Server(_) => BridgeErrorKind::ServerError,
             EngineError::NoRoom { .. } => BridgeErrorKind::NoRoom,
             EngineError::BadArchive(_) => BridgeErrorKind::BadArchive,
@@ -1964,6 +1968,8 @@ pub enum PauseWhyDto {
     User,
     /// The connection was lost.
     NoInternet,
+    /// The server stopped answering (a time limit ran out).
+    NoAnswer,
     /// The network became metered.
     Metered,
     /// The file changed on the server; Resume starts again from zero.
@@ -1982,6 +1988,7 @@ impl From<PauseWhy> for PauseWhyDto {
         match w {
             PauseWhy::User => PauseWhyDto::User,
             PauseWhy::NoInternet => PauseWhyDto::NoInternet,
+            PauseWhy::NoAnswer => PauseWhyDto::NoAnswer,
             PauseWhy::Metered => PauseWhyDto::Metered,
             PauseWhy::Changed => PauseWhyDto::Changed,
             PauseWhy::Restarted => PauseWhyDto::Restarted,
@@ -4847,6 +4854,7 @@ mod tests {
         for (w, want) in [
             (PauseWhy::User, PauseWhyDto::User),
             (PauseWhy::NoInternet, PauseWhyDto::NoInternet),
+            (PauseWhy::NoAnswer, PauseWhyDto::NoAnswer),
             (PauseWhy::Metered, PauseWhyDto::Metered),
             (PauseWhy::Changed, PauseWhyDto::Changed),
             (PauseWhy::Restarted, PauseWhyDto::Restarted),
@@ -4909,6 +4917,9 @@ mod tests {
         let e = b(EngineError::NoInternet);
         assert_eq!(e.kind, BridgeErrorKind::NoInternet);
         assert_eq!(e.message, "No internet connection.");
+        let e = b(EngineError::NoAnswer);
+        assert_eq!(e.kind, BridgeErrorKind::NoAnswer);
+        assert_eq!(e.message, "The server stopped responding. Try again.");
         let e = b(EngineError::Server(
             "Server not reachable: example.org".into(),
         ));

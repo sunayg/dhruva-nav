@@ -56,7 +56,7 @@ abstract class EngineApi {
   // Chart downloads (issue #36). All logic is in the engine. Only
   // [refreshChartSources], [checkPack], [downloadPack], [resumeDownload]
   // and [checkUpdates] use the network, and only when a person tapped.
-  // Errors are [BridgeError]s: noInternet, serverError, noRoom,
+  // Errors are [BridgeError]s: noInternet, noAnswer, serverError, noRoom,
   // badArchive, meteredUpdate, busy (the message is shown as it is).
 
   /// The chart sources: the newer list from "Refresh list", else the

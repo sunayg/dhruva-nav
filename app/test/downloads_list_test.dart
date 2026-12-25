@@ -449,6 +449,57 @@ void main() {
         expect(find.byType(DownloadResultScreen), findsNothing);
       });
 
+      testWidgets('paused_server_stopped_responding_$where', (tester) async {
+        // Not "Connection lost": the server stopped answering (#100).
+        api.jobs = [job('n', JobPhaseDto.paused, why: PauseWhyDto.noAnswer)];
+        await pumpList(tester, mode: mode, density: density, linux: linux);
+        await settle(tester);
+        expect(
+          find.text(
+            '342 of 815 MB · The server stopped responding. Tap Resume.',
+          ),
+          findsOneWidget,
+        );
+        expect(find.textContaining('Connection lost'), findsNothing);
+        expect(find.byKey(const Key('resumen')), findsOneWidget);
+        expectTapFloor(tester, density);
+        if (mode == ColourModeDto.night) {
+          expectNoWhite(tester, find.byType(DownloadsList));
+        }
+      });
+
+      testWidgets('updates_server_stopped_responding_$where', (tester) async {
+        api.installed = [installed('baltic-kap')];
+        api.downloadErrors['checkUpdates'] = const BridgeError(
+          kind: BridgeErrorKind.noAnswer,
+          message: 'The server stopped responding. Try again.',
+        );
+        await pumpUpdates(tester, mode: mode, density: density, linux: linux);
+        await tester.tap(find.byKey(const Key('checkUpdatesButton')));
+        await settle(tester);
+        expect(
+          find.text('The server stopped responding. Try again.'),
+          findsOneWidget,
+        );
+        expect(find.textContaining('No internet'), findsNothing);
+        // One pack's answer says the same.
+        api.downloadErrors.clear();
+        api.updates = [
+          PackUpdateDto(
+            pack: api.installed[0],
+            newer: false,
+            length: BigInt.zero,
+            error: 'The server stopped responding. Try again.',
+          ),
+        ];
+        await tester.tap(find.byKey(const Key('checkUpdatesButton')));
+        await settle(tester);
+        expect(
+          find.text('The server stopped responding. Try again.'),
+          findsOneWidget,
+        );
+      });
+
       testWidgets('paused_update_waits_for_wifi_$where', (tester) async {
         network.set(true);
         api.jobs = [

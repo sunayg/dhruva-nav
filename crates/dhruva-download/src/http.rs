@@ -23,6 +23,11 @@ const PROGRESS_EVERY: Duration = Duration::from_millis(250);
 pub const QUICK_TIMEOUT: Duration = Duration::from_secs(30);
 /// The same bound for `Client::for_tests`, so a stall test ends soon.
 const QUICK_TIMEOUT_TESTS: Duration = Duration::from_secs(3);
+/// Longest wait for the next bytes of a download body.
+const PER_READ_TIMEOUT: Duration = Duration::from_secs(60);
+/// The same for `Client::for_tests`: a stalled body ends soon, but a body
+/// held for a few seconds by a test still goes on.
+const PER_READ_TIMEOUT_TESTS: Duration = Duration::from_secs(8);
 
 /// A download job as saved between runs.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -50,6 +55,10 @@ pub struct Remote {
 pub enum NetError {
     #[error("No internet connection.")]
     NoInternet,
+    /// The server took the connection but stopped answering until a time
+    /// limit ran out. The internet may be fine (#100).
+    #[error("The server stopped responding.")]
+    NoAnswer,
     #[error("{host} answered with error {status}.")]
     Server { host: String, status: u16 },
     #[error("This pack changed on the server. Starting again.")]
@@ -111,7 +120,11 @@ impl Client {
             .tls_config(tls)
             .timeout_resolve(Some(Duration::from_secs(15)))
             .timeout_connect(Some(Duration::from_secs(15)))
-            .timeout_per_read(Some(Duration::from_secs(60)))
+            .timeout_per_read(Some(if allow_local_http {
+                PER_READ_TIMEOUT_TESTS
+            } else {
+                PER_READ_TIMEOUT
+            }))
             .build()
             .into();
         Client {
@@ -190,7 +203,7 @@ impl Client {
             .into_reader()
             .take(len)
             .read_to_end(&mut out)
-            .map_err(|_| NetError::NoInternet)?;
+            .map_err(body_err)?;
         if out.len() as u64 != len {
             return Err(NetError::BadRange(format!(
                 "asked for {len} bytes, got {}",
@@ -213,7 +226,7 @@ impl Client {
             .into_reader()
             .take(max_bytes + 1)
             .read_to_end(&mut out)
-            .map_err(|_| NetError::NoInternet)?;
+            .map_err(body_err)?;
         if out.len() as u64 > max_bytes {
             return Err(invalid("The answer is bigger than allowed."));
         }
@@ -315,9 +328,9 @@ impl Client {
             let n = match reader.read(&mut buf) {
                 Ok(0) => break,
                 Ok(n) => n,
-                Err(_) => {
+                Err(e) => {
                     file.sync_all()?;
-                    return Err(NetError::NoInternet);
+                    return Err(body_err(e));
                 }
             };
             if job.length > 0 && job.done_bytes + n as u64 > job.length {
@@ -395,8 +408,18 @@ fn check_status(url: &str, status: u16, ok: &[u16]) -> Result<(), NetError> {
     }
 }
 
+/// A failed read of a response body: a time limit that ran out is
+/// `NoAnswer`, anything else a lost connection.
+fn body_err(e: std::io::Error) -> NetError {
+    match map_err("", ureq::Error::from(e)) {
+        NetError::NoAnswer => NetError::NoAnswer,
+        _ => NetError::NoInternet,
+    }
+}
+
 fn map_err(url: &str, e: ureq::Error) -> NetError {
     use ureq::Error as E;
+    use ureq::Timeout;
     match e {
         E::RequireHttpsOnly(url) => NetError::NotHttps(url),
         E::Tls(_)
@@ -407,12 +430,12 @@ fn map_err(url: &str, e: ureq::Error) -> NetError {
         | E::Http(_)
         | E::TooManyRedirects
         | E::RedirectFailed => NetError::Secure(host_of(url)),
-        E::Io(_)
-        | E::Timeout(_)
-        | E::HostNotFound
-        | E::ConnectionFailed
-        | E::BodyStalled
-        | E::Protocol(_) => NetError::NoInternet,
+        // No name lookup or no connection in time: most likely no internet.
+        E::Timeout(Timeout::Resolve | Timeout::Connect) => NetError::NoInternet,
+        // Connected, then the server stopped answering in time.
+        E::Timeout(_) | E::BodyStalled => NetError::NoAnswer,
+        E::Io(e) if e.kind() == std::io::ErrorKind::TimedOut => NetError::NoAnswer,
+        E::Io(_) | E::HostNotFound | E::ConnectionFailed | E::Protocol(_) => NetError::NoInternet,
         other => NetError::Io(std::io::Error::other(other.to_string())),
     }
 }

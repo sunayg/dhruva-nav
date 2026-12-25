@@ -256,7 +256,8 @@ fn stalled_head_times_out() {
     s.stall_next(None);
     let t = std::time::Instant::now();
     let r = Client::for_tests().head(&s.url("/a.bin"));
-    assert!(matches!(r, Err(NetError::NoInternet)), "{r:?}");
+    // The server stopped answering: not "No internet" (#100).
+    assert!(matches!(r, Err(NetError::NoAnswer)), "{r:?}");
     // The tests' bound is 3 s; well under the per-read 60 s.
     assert!(
         t.elapsed() < std::time::Duration::from_secs(10),
@@ -271,7 +272,7 @@ fn range_read_stalled_mid_body_times_out() {
     s.stall_next(Some(1000));
     let t = std::time::Instant::now();
     let r = Client::for_tests().fetch_range(&s.url("/a.bin"), 0, 50_000);
-    assert!(r.is_err(), "{r:?}");
+    assert!(matches!(r, Err(NetError::NoAnswer)), "{r:?}");
     assert!(
         t.elapsed() < std::time::Duration::from_secs(10),
         "{:?}",
@@ -285,12 +286,41 @@ fn stalled_text_fetch_times_out() {
     s.stall_next(None);
     let t = std::time::Instant::now();
     let r = Client::for_tests().get_text(&s.url("/list.json"), 1000);
-    assert!(r.is_err(), "{r:?}");
+    assert!(matches!(r, Err(NetError::NoAnswer)), "{r:?}");
     assert!(
         t.elapsed() < std::time::Duration::from_secs(10),
         "{:?}",
         t.elapsed()
     );
+}
+
+#[test]
+fn download_stalled_mid_body_is_no_answer() {
+    // The server stops sending part way: the per-read limit ends it, the
+    // bytes so far are kept, and it is not "No internet" (#100).
+    let d = data(200_000);
+    let s = Server::start(vec![("/a.bin", d.clone())]);
+    s.stall_next(Some(10_000));
+    let dir = tempfile::tempdir().unwrap();
+    let part = dir.path().join("a.part");
+    let mut j = job(s.url("/a.bin"), d.len() as u64);
+    let stop = AtomicBool::new(false);
+    let c = Client::for_tests();
+    let t = std::time::Instant::now();
+    let e = c
+        .download(&mut j, &part, &stop, &mut |_, _| {})
+        .unwrap_err();
+    assert!(matches!(e, NetError::NoAnswer), "{e:?}");
+    assert_eq!(e.to_string(), "The server stopped responding.");
+    assert!(
+        t.elapsed() < std::time::Duration::from_secs(30),
+        "{:?}",
+        t.elapsed()
+    );
+    assert_eq!(j.done_bytes, 10_000);
+    s.release();
+    c.download(&mut j, &part, &stop, &mut |_, _| {}).unwrap();
+    assert_eq!(std::fs::read(&part).unwrap(), d);
 }
 
 #[test]
