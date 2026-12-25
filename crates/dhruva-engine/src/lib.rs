@@ -31,9 +31,9 @@ pub use downloads::{
     DoneCounts, DownloadJob, InstalledPack, JobPhase, NoRoom, PackCheck, PauseWhy,
 };
 pub use engine::{
-    CellSummary, ChartHere, ChartHereState, ChartObject, Clock, Cm93AreaInfo, Engine, EngineConfig,
-    EngineEvent, GroupNotice, MobClearReport, ObjectAttribute, ObjectsAt, S52Symbol, ViewArea,
-    ViewCoverage,
+    CellSummary, ChartBand, ChartHere, ChartHereState, ChartObject, Clock, Cm93AreaInfo, Engine,
+    EngineConfig, EngineEvent, GroupNotice, MobClearReport, ObjectAttribute, ObjectsAt, S52Symbol,
+    ViewArea, ViewCoverage,
 };
 #[doc(hidden)]
 pub use engine::{InstallPause, OpenHooks, TickStage};

@@ -152,8 +152,8 @@ use chrono::{DateTime, Duration, Utc};
 use dhruva_charts::auto_groups as auto_group_ids;
 use dhruva_charts::builtin_basemap;
 use dhruva_charts::{
-    Catalog, ChartGroup, ChartInfo, ChartKind, ChartSource, GroupElement, PREPARED_CACHE_BYTES,
-    Quilt, QuiltSettings, ScanOptions, TileRenderer,
+    Band, Catalog, ChartGroup, ChartInfo, ChartKind, ChartSource, GroupElement,
+    PREPARED_CACHE_BYTES, Quilt, QuiltSettings, ScanOptions, TileRenderer,
 };
 use dhruva_core::WmmModel;
 use dhruva_core::{
@@ -174,6 +174,7 @@ use crate::data_slot::{
     Aux, DataSlot, DataStoreError, MISSING_NOTICE, MainOpen, OPENING_MESSAGE, open_main,
 };
 use crate::error::EngineError;
+use crate::folder_order::{FolderFacts, effective_order, merge_moved};
 use crate::follow::{DEFAULT_ARRIVAL_RADIUS_NM, FollowStatus, RouteFollower};
 use crate::import::{self, ImportPlan, SourceEntry};
 use crate::mob::{
@@ -315,6 +316,10 @@ const KEY_CHARTS_OFF: &str = "charts_off";
 /// name. Used in "Charts here", the empty-map messages and the folder's
 /// automatic group.
 const KEY_FOLDER_NAMES: &str = "chart_folder_names";
+/// The order the user put chart folders in, top (drawn last) first, as a
+/// JSON list of folder paths. Folders not in it take their default place
+/// (`folder_order`); paths no longer folders are kept.
+const KEY_FOLDER_ORDER: &str = "chart_folder_order";
 /// S-52 display settings, as JSON.
 const KEY_S52: &str = "s52";
 /// OpenCPN's chart zoom modifier range.
@@ -747,6 +752,23 @@ fn own_folder_name(folder: &Path) -> String {
         .unwrap_or_else(|| folder.to_string_lossy().into_owned())
 }
 
+/// What [`Charts::ranks_and_bands`] works out: each chart's rank, each
+/// drawable folder's rank, and the bands (`vector`, charts), top first.
+type Ranked = (
+    HashMap<PathBuf, u32>,
+    HashMap<PathBuf, u32>,
+    Vec<(bool, HashSet<PathBuf>)>,
+);
+
+/// One layer of the chart drawing: a run of folders that draw as one
+/// family. Top first in [`Engine::chart_bands`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChartBand {
+    /// ENCs, drawn by the app from draw lists; else raster charts (KAPs,
+    /// packs, CM93 sets), drawn into tiles.
+    pub vector: bool,
+}
+
 struct Charts {
     dirs: Vec<PathBuf>,
     renderer: Arc<TileRenderer>,
@@ -803,6 +825,15 @@ struct Charts {
     off: HashSet<PathBuf>,
     /// Names the user gave chart folders (`KEY_FOLDER_NAMES`).
     folder_names: HashMap<PathBuf, String>,
+    /// The saved folder order (`KEY_FOLDER_ORDER`), as stored: it may name
+    /// folders that are not there now.
+    folder_order: Vec<PathBuf>,
+    /// The draw bands, top first, as [`Charts::chart_bands`] says; the
+    /// renderer's `render_band_png` takes them by index.
+    bands: Vec<Band>,
+    band_kinds: Vec<ChartBand>,
+    /// Each folder that can draw, with its place among them (0 on top).
+    folder_rank: HashMap<PathBuf, u32>,
     /// The chart folders (the automatic groups' folders, made whether or
     /// not those groups are on); see [`folder_of`]. Rebuilt on each install.
     folders: Vec<PathBuf>,
@@ -894,10 +925,12 @@ impl Charts {
     /// The renderer and the "Charts here" quilts, from the current state.
     fn rebuild_quilts(&mut self) {
         let (overlays, others) = self.catalog.split_overlay_paths();
+        let (rank, folder_rank, bands) = self.ranks_and_bands();
         let settings = |hidden| QuiltSettings {
             detail: self.detail,
             group: self.group.clone(),
             hidden,
+            rank: rank.clone(),
         };
         let renderer = Arc::new(TileRenderer::new(
             self.catalog.clone(),
@@ -920,6 +953,111 @@ impl Charts {
             Arc::new(self.catalog.quilt(settings(hidden)))
         };
         self.renderer = renderer;
+        self.folder_rank = folder_rank;
+        self.band_kinds = bands
+            .iter()
+            .map(|(vector, _)| ChartBand { vector: *vector })
+            .collect();
+        let last = bands.len().saturating_sub(1);
+        self.bands = bands
+            .into_iter()
+            .enumerate()
+            .map(|(i, (_, charts))| Band {
+                charts,
+                with_base: i == last,
+            })
+            .collect();
+    }
+
+    /// What each chart folder holds, for the default order: every folder
+    /// with a chart in the catalog (base maps are not charts).
+    fn folder_facts(&self) -> Vec<FolderFacts> {
+        let (overlays, _) = self.catalog.split_overlay_paths();
+        let mut by: BTreeMap<PathBuf, FolderFacts> = BTreeMap::new();
+        for i in self.catalog.charts() {
+            if i.kind == ChartKind::Basemap {
+                continue;
+            }
+            let path = folder_of(&self.folders, &i.path);
+            let f = by.entry(path.clone()).or_insert_with(|| FolderFacts {
+                path,
+                has_overlay_pack: false,
+                has_official: false,
+                has_cm93: false,
+                best_scale: u32::MAX,
+            });
+            f.has_overlay_pack |= i.kind == ChartKind::MbTiles && overlays.contains(&i.path);
+            f.has_official |= matches!(i.kind, ChartKind::Bsb | ChartKind::Enc);
+            f.has_cm93 |= i.kind == ChartKind::Cm93;
+            f.best_scale = f.best_scale.min(i.scale);
+        }
+        by.into_values().collect()
+    }
+
+    /// The order of every chart folder, drawable or not, top first.
+    fn effective_folder_order(&self) -> Vec<PathBuf> {
+        effective_order(&self.folder_order, &self.folder_facts())
+    }
+
+    /// Whether the drawing can use chart `i`: in the active group, not
+    /// hidden, failed or switched off. Where it is is not asked.
+    fn can_draw(&self, i: &ChartInfo) -> bool {
+        i.kind != ChartKind::Basemap
+            && !self.hidden.contains(&i.path)
+            && !self.failed_cells.contains(&i.path)
+            && !self.off.contains(&i.path)
+            && self
+                .group
+                .as_ref()
+                .is_none_or(|g| dhruva_charts::quilt::in_group(&i.path, g))
+    }
+
+    /// The rank of each chart (its folder's place among the folders that
+    /// can draw, 0 on top) and the draw bands, top first: `(vector, charts)`.
+    /// A folder's ENCs are a vector part above its other charts; runs of
+    /// one family merge. The lowest band is a raster band (one is added when
+    /// the lowest is vector, or when there is no chart at all); only that
+    /// one draws the base maps.
+    fn ranks_and_bands(&self) -> Ranked {
+        let mut in_folder: HashMap<PathBuf, Vec<ChartInfo>> = HashMap::new();
+        for i in self.catalog.charts() {
+            if self.can_draw(i) {
+                in_folder
+                    .entry(folder_of(&self.folders, &i.path))
+                    .or_default()
+                    .push(i.clone());
+            }
+        }
+        let mut rank: HashMap<PathBuf, u32> = HashMap::new();
+        let mut folder_rank: HashMap<PathBuf, u32> = HashMap::new();
+        let mut bands: Vec<(bool, HashSet<PathBuf>)> = Vec::new();
+        let mut at = 0u32;
+        for folder in self.effective_folder_order() {
+            let Some(charts) = in_folder.get(&folder) else {
+                continue;
+            };
+            for vector in [true, false] {
+                let part: Vec<PathBuf> = charts
+                    .iter()
+                    .filter(|i| (i.kind == ChartKind::Enc) == vector)
+                    .map(|i| i.path.clone())
+                    .collect();
+                if part.is_empty() {
+                    continue;
+                }
+                match bands.last_mut() {
+                    Some((v, set)) if *v == vector => set.extend(part),
+                    _ => bands.push((vector, part.into_iter().collect())),
+                }
+            }
+            rank.extend(charts.iter().map(|i| (i.path.clone(), at)));
+            folder_rank.insert(folder, at);
+            at += 1;
+        }
+        if bands.last().is_none_or(|(vector, _)| *vector) {
+            bands.push((false, HashSet::new()));
+        }
+        (rank, folder_rank, bands)
     }
 
     /// The charts that are on and under `centre`: in the active group, not
@@ -928,17 +1066,7 @@ impl Charts {
         self.catalog
             .charts()
             .into_iter()
-            .filter(|i| {
-                i.kind != ChartKind::Basemap
-                    && !self.hidden.contains(&i.path)
-                    && !self.failed_cells.contains(&i.path)
-                    && !self.off.contains(&i.path)
-                    && self
-                        .group
-                        .as_ref()
-                        .is_none_or(|g| dhruva_charts::quilt::in_group(&i.path, g))
-                    && i.bounds.contains(centre)
-            })
+            .filter(|i| self.can_draw(i) && i.bounds.contains(centre))
             .map(|i| i.path.clone())
             .collect()
     }
@@ -1234,6 +1362,8 @@ impl Charts {
 
 /// What `charts_here` reads of the chart state, copied under the lock.
 struct HereSnapshot {
+    /// [`Charts::folder_rank`].
+    folder_rank: HashMap<PathBuf, u32>,
     group: Option<ChartGroup>,
     hidden: HashSet<PathBuf>,
     failed: HashSet<PathBuf>,
@@ -1682,8 +1812,15 @@ struct Loaded {
 /// and each CM93 set replaced, in its place, by its cells for the tile
 /// (coarse to fine too), and where raster charts win. A cell that cannot
 /// be loaded is left out and listed, with why.
-fn load_vector_cells(renderer: &TileRenderer, tile: TileId) -> Loaded {
-    let (sources, clip_out) = renderer.vector_cells_for(tile);
+fn load_vector_cells(
+    renderer: &TileRenderer,
+    tile: TileId,
+    only: Option<&HashSet<PathBuf>>,
+) -> Loaded {
+    let (mut sources, clip_out) = renderer.vector_cells_for(tile);
+    if let Some(only) = only {
+        sources.retain(|s| only.contains(&s.info().path));
+    }
     let mut failed: Vec<(PathBuf, String)> = Vec::new();
     let mut cm93_bad: Cm93BadCells = Vec::new();
     let mut cells: LoadedCells = Vec::new();
@@ -2045,6 +2182,7 @@ impl Engine {
                 detail,
                 group: group.clone(),
                 hidden: hidden.clone(),
+                rank: HashMap::new(),
             },
         ));
 
@@ -2155,6 +2293,13 @@ impl Engine {
                 failed_cells: HashSet::new(),
                 off: HashSet::new(),
                 folder_names: HashMap::new(),
+                folder_order: Vec::new(),
+                bands: vec![Band {
+                    charts: HashSet::new(),
+                    with_base: true,
+                }],
+                band_kinds: vec![ChartBand { vector: false }],
+                folder_rank: HashMap::new(),
                 folders: Vec::new(),
                 listing_chart_quilt: renderer_quilts.0,
                 listing_overlay_quilt: renderer_quilts.1,
@@ -2463,6 +2608,84 @@ impl Engine {
         png
     }
 
+    /// PNG bytes of draw band `band` (see [`Engine::chart_bands`]) for one
+    /// tile, on a transparent canvas (the lowest band starts as sea and
+    /// holds the base maps); `None` when none of its charts is there. A
+    /// band out of range is `InvalidInput`.
+    pub fn render_band_tile(
+        &self,
+        band: u32,
+        z: u8,
+        x: u32,
+        y: u32,
+        mode: ColourMode,
+    ) -> Result<Option<Vec<u8>>> {
+        let (renderer, catalog, b) = {
+            let c = lock(&self.inner.charts);
+            let b = c
+                .bands
+                .get(band as usize)
+                .ok_or_else(|| EngineError::InvalidInput(format!("no chart band {band}")))?
+                .clone();
+            (c.renderer.clone(), c.catalog.clone(), b)
+        };
+        let png = renderer
+            .render_band_png(TileId { z, x, y }, mode, band, &b)
+            .map(|png| png.map(|png| png.as_ref().clone()))
+            .map_err(|e| EngineError::Chart(e.to_string()));
+        self.inner.note_open_failures(&catalog);
+        png
+    }
+
+    /// The draw bands, top first: each a run of folders that are ENCs
+    /// (`vector`) or raster. There is always a raster band at the bottom.
+    /// Hidden, switched-off and failed charts and charts outside the active
+    /// group are not in any band. Changes with the order and with what is
+    /// drawn (`ChartsChanged`).
+    pub fn chart_bands(&self) -> Vec<ChartBand> {
+        lock(&self.inner.charts).band_kinds.clone()
+    }
+
+    /// The order the chart folders draw in, top first: every folder with a
+    /// chart, drawable or not.
+    pub fn chart_folder_order(&self) -> Vec<PathBuf> {
+        lock(&self.inner.charts).effective_folder_order()
+    }
+
+    /// The user dragged chart folders: `folders` is the moved list, the
+    /// folders the sheet shows in their new order. They take, in that
+    /// order, the places the same folders held; the rest stay. A path that
+    /// is not a chart folder is `InvalidInput` and nothing changes, nor
+    /// does it when the save fails. The order is saved, the chart generation
+    /// moves (so tiles are drawn again) and `ChartsChanged` is sent.
+    pub fn set_chart_folder_order(&self, folders: &[PathBuf]) -> Result<()> {
+        let moved: Vec<PathBuf> = folders.iter().map(|f| normalise(f)).collect();
+        // `data` before `charts`, as every setter.
+        let mut data = lock_data(&self.inner.data);
+        let (saved, effective) = {
+            let c = lock(&self.inner.charts);
+            let known = c.effective_folder_order();
+            if let Some(bad) = moved.iter().find(|f| !known.contains(f)) {
+                return Err(EngineError::InvalidInput(format!(
+                    "{} is not a chart folder",
+                    bad.display()
+                )));
+            }
+            (c.folder_order.clone(), known)
+        };
+        let new = merge_moved(&saved, &effective, &moved);
+        let json = serde_json::to_string(&new).map_err(|e| EngineError::Store(e.to_string()))?;
+        data.store()?.set_setting(KEY_FOLDER_ORDER, &json)?;
+        {
+            let mut c = lock(&self.inner.charts);
+            c.folder_order = new;
+            c.rebuild();
+        }
+        drop(data);
+        self.inner.emit(EngineEvent::ChartsChanged);
+        Ok(())
+    }
+
     /// PNG bytes of the overlay packs (`type=overlay`) for one tile, on a
     /// transparent canvas; `None` when no overlay pack covers it. The app
     /// draws it above the vector charts.
@@ -2506,7 +2729,21 @@ impl Engine {
         y: u32,
         px_per_mm: f32,
     ) -> Result<Option<Arc<Vec<u8>>>> {
-        self.vector_tile_gen(z, x, y, px_per_mm, None)
+        self.vector_tile_gen(z, x, y, px_per_mm, None, None)
+    }
+
+    /// [`Engine::vector_tile`] for the ENCs of draw band `band` only (see
+    /// [`Engine::chart_bands`]); `None` when it holds none there. A band
+    /// out of range is `InvalidInput`. Cached by band.
+    pub fn vector_band_tile(
+        &self,
+        band: u32,
+        z: u8,
+        x: u32,
+        y: u32,
+        px_per_mm: f32,
+    ) -> Result<Option<Arc<Vec<u8>>>> {
+        self.vector_tile_gen(z, x, y, px_per_mm, None, Some(band))
     }
 
     /// [`Engine::vector_tile`] for a draw that began at chart generation
@@ -2520,15 +2757,30 @@ impl Engine {
         y: u32,
         px_per_mm: f32,
         started_at: Option<u64>,
+        band: Option<u32>,
     ) -> Result<Option<Arc<Vec<u8>>>> {
         let tile = checked_tile(z, x, y)?;
-        let (renderer, settings, key) = {
+        let (renderer, settings, key, only) = {
             let mut c = lock(&self.inner.charts);
-            let key = CacheKey::new(tile, &c.s52, px_per_mm, started_at.unwrap_or(c.generation));
+            let only = match band {
+                Some(b) => Some(
+                    c.bands
+                        .get(b as usize)
+                        .ok_or_else(|| EngineError::InvalidInput(format!("no chart band {b}")))?
+                        .charts
+                        .clone(),
+                ),
+                None => None,
+            };
+            let mut key =
+                CacheKey::new(tile, &c.s52, px_per_mm, started_at.unwrap_or(c.generation));
+            if let Some(b) = band {
+                key = key.with_band(b);
+            }
             if let Some(hit) = c.vectors.get(&key) {
                 return Ok((!hit.is_empty()).then_some(hit));
             }
-            (c.renderer.clone(), c.s52.clone(), key)
+            (c.renderer.clone(), c.s52.clone(), key, only)
         };
         // Built with no lock held.
         let Loaded {
@@ -2536,7 +2788,7 @@ impl Engine {
             clip_out,
             failed,
             cm93_bad,
-        } = load_vector_cells(&renderer, tile);
+        } = load_vector_cells(&renderer, tile, only.as_ref());
         let bytes = if cells.is_empty() {
             Arc::new(Vec::new())
         } else {
@@ -2613,7 +2865,7 @@ impl Engine {
             clip_out,
             failed,
             cm93_bad,
-        } = load_vector_cells(&renderer, tile);
+        } = load_vector_cells(&renderer, tile, None);
         let found = if cells.is_empty() {
             nothing
         } else {
@@ -2707,7 +2959,7 @@ impl Engine {
         px_per_mm: f32,
         generation: u64,
     ) -> Result<Option<Arc<Vec<u8>>>> {
-        self.vector_tile_gen(z, x, y, px_per_mm, Some(generation))
+        self.vector_tile_gen(z, x, y, px_per_mm, Some(generation), None)
     }
 
     /// Test hook: CM93 cell files read from disk so far, all sets.
@@ -3831,6 +4083,7 @@ impl Engine {
                 c.listing_overlay_quilt.clone(),
                 (c.renderer.chart_quilt(), c.renderer.overlay_quilt()),
                 HereSnapshot {
+                    folder_rank: c.folder_rank.clone(),
                     group: c.group.clone(),
                     hidden: c.hidden.clone(),
                     failed: c.failed_cells.clone(),
@@ -3910,7 +4163,12 @@ impl Engine {
                 }
             })
             .collect();
-        out.sort_by(|a, b| (a.info.scale, &a.info.path).cmp(&(b.info.scale, &b.info.path)));
+        // By folder (top first; a folder with no place goes last), then
+        // most detailed first.
+        let place = |c: &ChartHere| snap.folder_rank.get(&c.folder).copied().unwrap_or(u32::MAX);
+        out.sort_by(|a, b| {
+            (place(a), a.info.scale, &a.info.path).cmp(&(place(b), b.info.scale, &b.info.path))
+        });
         out
     }
 
@@ -5393,6 +5651,7 @@ struct MainSettings {
     hidden: HashSet<PathBuf>,
     off: HashSet<PathBuf>,
     folder_names: HashMap<PathBuf, String>,
+    folder_order: Vec<PathBuf>,
     auto_on: bool,
     group: Option<ChartGroup>,
     s52: S52Settings,
@@ -5468,6 +5727,15 @@ fn read_main_settings(store: &Store) -> MainSettings {
             }),
         None => HashMap::new(),
     };
+    let folder_order: Vec<PathBuf> = match get(KEY_FOLDER_ORDER) {
+        Some(json) => serde_json::from_str::<Vec<PathBuf>>(&json)
+            .map(|v| v.iter().map(|p| normalise(p)).collect())
+            .unwrap_or_else(|e| {
+                eprintln!("dhruva: stored chart folder order is unreadable ({e}): {json}");
+                Vec::new()
+            }),
+        None => Vec::new(),
+    };
     let auto_on = get(KEY_GROUPS_AUTO).as_deref() != Some("false");
     // A stored active group that no longer exists is no group. An automatic
     // one is built from its folder, so it holds before the first scan ends;
@@ -5534,6 +5802,7 @@ fn read_main_settings(store: &Store) -> MainSettings {
         hidden,
         off,
         folder_names,
+        folder_order,
         auto_on,
         group,
         s52,
@@ -5657,6 +5926,7 @@ impl Inner {
             c.hidden = settings.hidden;
             c.off = settings.off;
             c.folder_names = settings.folder_names;
+            c.folder_order = settings.folder_order;
             c.auto_on = settings.auto_on;
             c.group = settings.group;
             c.name_auto_groups();

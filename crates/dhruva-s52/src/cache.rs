@@ -35,15 +35,27 @@ pub struct CacheKey {
     /// drawn alike share one entry.
     pub px_per_mm_bits: u32,
     pub generation: u64,
+    /// The draw band the list is for; [`CacheKey::ALL_BANDS`] for every ENC.
+    pub band: u32,
 }
 
 impl CacheKey {
+    /// `band` of a list that holds all the ENCs (no band).
+    pub const ALL_BANDS: u32 = u32::MAX;
+
+    /// The same key for draw band `band`.
+    pub fn with_band(mut self, band: u32) -> Self {
+        self.band = band;
+        self
+    }
+
     pub fn new(tile: TileId, settings: &S52Settings, px_per_mm: f32, generation: u64) -> Self {
         CacheKey {
             tile,
             settings_hash: settings_hash(settings),
             px_per_mm_bits: (sane_px_per_mm(px_per_mm) as f32).to_bits(),
             generation,
+            band: Self::ALL_BANDS,
         }
     }
 }

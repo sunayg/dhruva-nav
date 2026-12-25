@@ -3,9 +3,6 @@
 //! Chart folder order: the default order, the saved order merged with the
 //! folders that exist now, and the effect of a drag. Pure functions, no I/O.
 
-// Task 4 wires these to the engine; remove this then.
-#![allow(dead_code)]
-
 use std::collections::HashSet;
 use std::path::PathBuf;
 

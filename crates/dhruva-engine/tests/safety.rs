@@ -4,6 +4,9 @@
 
 mod common;
 
+#[path = "../../dhruva-charts/tests/support/bsb_writer.rs"]
+mod bsb_writer;
+
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -3031,4 +3034,93 @@ fn a_late_merge_that_clears_the_anchor_error_sends_an_anchor_event() {
     assert!(has_anchor_event(&events), "{events:?}");
     assert_eq!(e.mob_restore_error(), None);
     assert!(has_mob_event(&events), "{events:?}");
+}
+
+/// Three chart folders, each with a KAP over the test position.
+fn order_charts(dir: &TempDir) -> Vec<PathBuf> {
+    let b = dhruva_core::Bounds {
+        south: 15.0,
+        west: 73.0,
+        north: 16.0,
+        east: 74.0,
+    };
+    let refs = [
+        (0.0, 0.0, b.north, b.west),
+        (4.0, 0.0, b.north, b.east),
+        (4.0, 4.0, b.south, b.east),
+        (0.0, 4.0, b.south, b.west),
+    ];
+    ["a", "b", "c"]
+        .iter()
+        .enumerate()
+        .map(|(n, name)| {
+            let f = dir.path().join("charts").join(name);
+            std::fs::create_dir_all(&f).unwrap();
+            bsb_writer::write_bsb(
+                &f.join("x.kap"),
+                4,
+                4,
+                1,
+                &[[0, 0, 0], [200, 20, 20]],
+                &[1u8; 16],
+                &refs,
+                10_000 * (n as u32 + 1),
+            );
+            f
+        })
+        .collect()
+}
+
+/// One run: follow a route, watch the anchor, then drag. With `reorder`,
+/// the folders are reordered and all charts but one hidden along the way.
+/// Returns what the route following and the anchor said at each step.
+fn order_run(reorder: bool) -> (Vec<String>, AnchorState) {
+    let (dir, clock, e) = setup();
+    let folders = order_charts(&dir);
+    assert!(e.set_chart_dirs(folders.clone()).is_empty());
+    let mut seen = Vec::new();
+    let mut note = |e: &Engine, tag: &str| {
+        seen.push(format!(
+            "{tag}: {:?} {:?}",
+            e.follow_status(),
+            e.anchor_state()
+        ));
+    };
+    let r = trip("Harbour run");
+    e.save_route(&r).unwrap();
+    e.activate_route(r.id).unwrap();
+    arm(&e, &clock);
+    note(&e, "armed");
+    if reorder {
+        let rev: Vec<PathBuf> = folders.iter().rev().cloned().collect();
+        e.set_chart_folder_order(&rev).unwrap();
+        for f in &folders[1..] {
+            e.set_chart_hidden(&f.join("x.kap"), true).unwrap();
+        }
+    }
+    clock.advance(5);
+    e.push_fix(fix_at(at(15.5), &clock));
+    e.tick();
+    note(&e, "leg");
+    if reorder {
+        e.set_chart_folder_order(&folders).unwrap();
+    }
+    // Drag: far outside the 50 m watch circle, for a few seconds.
+    for _ in 0..10 {
+        clock.advance(1);
+        e.push_fix(fix_at(at(15.51), &clock));
+        e.tick();
+    }
+    note(&e, "drag");
+    (seen, e.anchor_state())
+}
+
+#[test]
+fn folder_order_does_not_change_route_or_anchor() {
+    let (plain, plain_state) = order_run(false);
+    let (moved, moved_state) = order_run(true);
+    assert_eq!(plain, moved);
+    // The failure path: a dragging anchor raises its alarm either way.
+    assert!(plain_state.is_alarm(), "{plain_state:?}");
+    assert!(moved_state.is_alarm(), "{moved_state:?}");
 }
