@@ -21,6 +21,7 @@ import 'fakes/fake_chart_import_platform.dart';
 import 'fakes/fake_engine_api.dart';
 import 'fakes/fake_settings_platform.dart';
 import 'fakes/settings_deps.dart';
+import 'helpers/folder_menu.dart';
 
 ChartInfoDto chart(String path) => ChartInfoDto(
   path: path,
@@ -124,13 +125,11 @@ void main() {
           'chartDetailSlider',
           'rebuildChartListButton',
         ];
-        final tops = <double>[];
         for (final k in keys) {
           final f = find.byKey(Key(k));
           expect(f, findsOneWidget, reason: k);
           await tester.ensureVisible(f);
           await tester.pump();
-          tops.add(tester.getTopLeft(f).dy);
         }
         // Scrolling moved the page: compare in page order, not screen order.
         final page = <double>[];
@@ -207,8 +206,7 @@ void main() {
         await pump(tester, density, linux: linux);
         expect(find.byKey(const Key('typePathButton')), findsNothing);
         expect(find.byKey(const Key('folderPathField')), findsNothing);
-        await tester.ensureVisible(find.byKey(const Key('addFolderButton')));
-        await tester.tap(find.byKey(const Key('addFolderButton')));
+        await tapAddFolder(tester);
         await tester.pumpAndSettle();
         // The picker's fallback: a dialog with the path box.
         expect(
@@ -232,6 +230,44 @@ void main() {
           ['/home/a/Typed'],
         ]);
         expect(find.byType(AlertDialog), findsNothing);
+      });
+
+      testWidgets('add_folder_offers_choose_or_type $at', (tester) async {
+        platform.picked = '/home/a/Picked';
+        await pump(tester, density, linux: linux);
+        final floor = DhruvaSizes.forDensity(density).tapFloor;
+        final add = find.byKey(const Key('addFolderButton'));
+        await tester.ensureVisible(add);
+        await tester.tap(add);
+        await tester.pumpAndSettle();
+        for (final k in ['chooseFolderButton', 'typePathButton']) {
+          final f = find.byKey(Key(k));
+          expect(f, findsOneWidget, reason: k);
+          expect(tester.getSize(f).height, greaterThanOrEqualTo(floor));
+        }
+        expect(find.text('Choose a folder'), findsOneWidget);
+        expect(find.text('Type a path'), findsOneWidget);
+        // Choose: the picker, even though a path could be typed.
+        await tester.tap(find.byKey(const Key('chooseFolderButton')));
+        await tester.pumpAndSettle();
+        expect(platform.calls, contains('pick'));
+        expect(api.setChartDirsCalls, [
+          ['/home/a/Picked'],
+        ]);
+        // Type a path: the box opens without the picker's complaint.
+        platform.calls.clear();
+        await tapAddFolder(tester, how: 'typePathButton');
+        await tester.pumpAndSettle();
+        expect(platform.calls, isEmpty);
+        expect(find.byKey(const Key('folderPathField')), findsOneWidget);
+        expect(find.textContaining("picker isn't available"), findsNothing);
+        await tester.enterText(
+          find.byKey(const Key('folderPathField')),
+          '/sd/C',
+        );
+        await tester.tap(find.byKey(const Key('folderPathAdd')));
+        await tester.pumpAndSettle();
+        expect(api.setChartDirsCalls.last, ['/home/a/Picked', '/sd/C']);
       });
 
       testWidgets('vector_charts_row_opens_its_page $at', (tester) async {

@@ -135,7 +135,7 @@ void main() {
     expect(find.byKey(const Key('folderRow0')), findsOneWidget);
     expect(find.byKey(const Key('folderRow1')), findsNothing);
 
-    await tester.tap(find.byKey(const Key('addFolderButton')));
+    await tapAddFolder(tester);
     await tester.pump(const Duration(milliseconds: 100));
 
     expect(api.setChartDirsCalls, [
@@ -179,7 +179,7 @@ void main() {
     ];
     platform.picked = '/c';
     await pumpSettings(tester);
-    await tester.tap(find.byKey(const Key('addFolderButton')));
+    await tapAddFolder(tester);
     await tester.pump(const Duration(milliseconds: 100));
 
     expect(find.text('1 chart loaded'), findsOneWidget);
@@ -243,7 +243,7 @@ void main() {
   testWidgets('cancelled_picker_changes_nothing', (tester) async {
     platform.picked = null;
     await pumpSettings(tester);
-    await tester.tap(find.byKey(const Key('addFolderButton')));
+    await tapAddFolder(tester);
     await tester.pump(const Duration(milliseconds: 100));
     expect(api.setChartDirsCalls, isEmpty);
   });
@@ -251,7 +251,7 @@ void main() {
   testWidgets('missing_picker_offers_a_typed_path', (tester) async {
     platform.pickerMissing = true;
     await pumpSettings(tester);
-    await tester.tap(find.byKey(const Key('addFolderButton')));
+    await tapAddFolder(tester);
     await tester.pump(const Duration(milliseconds: 100));
 
     await tester.pumpAndSettle();
@@ -278,7 +278,7 @@ void main() {
     );
     platform.picked = '/x';
     await pumpSettings(tester);
-    await tester.tap(find.byKey(const Key('addFolderButton')));
+    await tapAddFolder(tester);
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.text('cannot read folder'), findsOneWidget);
   });
@@ -444,7 +444,7 @@ void main() {
     api.dirs = ['/a'];
     platform.picked = '/a';
     await pumpSettings(tester);
-    await tester.tap(find.byKey(const Key('addFolderButton')));
+    await tapAddFolder(tester);
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.text('Already in the list'), findsOneWidget);
     expect(api.setChartDirsCalls, isEmpty);

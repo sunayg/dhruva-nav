@@ -191,24 +191,55 @@ class _ChartSettingsPageState extends State<ChartSettingsPage> {
 
   // ---- Chart folders ----
 
+  /// "+ Add folder": choose a folder with the picker, or type a path.
   Future<void> _addFolder() async {
     setState(() => _folderError = null);
-    final platform = _platform;
+    final how = await showDialog<String>(
+      context: context,
+      builder: (dialog) => SimpleDialog(
+        children: [
+          for (final (key, label, value) in const [
+            ('chooseFolderButton', 'Choose a folder', 'pick'),
+            ('typePathButton', 'Type a path', 'type'),
+          ])
+            SimpleDialogOption(
+              key: Key(key),
+              onPressed: () => Navigator.of(dialog).pop(value),
+              child: SizedBox(
+                height: DhruvaSizes.of(dialog).button,
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    label,
+                    style: Theme.of(dialog).textTheme.titleLarge,
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+    if (how == null || !mounted) return;
     String? picked;
-    try {
-      picked = await platform.pickDirectory();
-    } on PickerUnavailable {
-      if (!mounted) return;
-      // The add step's fallback: type the path.
-      picked = await showDialog<String>(
-        context: context,
-        builder: (_) => const _TypePathDialog(),
-      );
+    if (how == 'type') {
+      picked = await _typePath(pickerMissing: false);
+    } else {
+      try {
+        picked = await _platform.pickDirectory();
+      } on PickerUnavailable {
+        if (!mounted) return;
+        picked = await _typePath(pickerMissing: true);
+      }
     }
-    if (!mounted) return;
-    if (picked == null) return;
+    if (!mounted || picked == null) return;
     await _addPath(picked);
   }
+
+  Future<String?> _typePath({required bool pickerMissing}) =>
+      showDialog<String>(
+        context: context,
+        builder: (_) => _TypePathDialog(pickerMissing: pickerMissing),
+      );
 
   Future<void> _addPath(String path) async {
     if (_dirs.contains(path)) {
@@ -841,10 +872,13 @@ class _ChartSettingsPageState extends State<ChartSettingsPage> {
   }
 }
 
-/// The add step's fallback when the system folder picker is missing: the
-/// person types the folder path. Pops the path, or null on Cancel.
+/// The add step's typed path: the person types the folder path (the way
+/// to add one, or the fallback when the system folder picker is missing). Pops the path, or null on Cancel.
 class _TypePathDialog extends StatefulWidget {
-  const _TypePathDialog();
+  const _TypePathDialog({required this.pickerMissing});
+
+  /// The picker failed: say so above the box.
+  final bool pickerMissing;
 
   @override
   State<_TypePathDialog> createState() => _TypePathDialogState();
@@ -875,12 +909,14 @@ class _TypePathDialogState extends State<_TypePathDialog> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              "The folder picker isn't available here. Type the folder path "
-              'instead.',
-              style: theme.textTheme.bodyLarge,
-            ),
-            const SizedBox(height: 16),
+            if (widget.pickerMissing) ...[
+              Text(
+                "The folder picker isn't available here. Type the folder "
+                'path instead.',
+                style: theme.textTheme.bodyLarge,
+              ),
+              const SizedBox(height: 16),
+            ],
             TextField(
               key: const Key('folderPathField'),
               controller: _controller,
