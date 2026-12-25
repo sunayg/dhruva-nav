@@ -374,8 +374,6 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// A row of a choice sheet (the chart sheet).
   final double sheetRow;
 
-  /// The chart group button's widest, before the name is cut short.
-
   /// The dot on the group button when charts are switched off.
   final double markDot;
 
