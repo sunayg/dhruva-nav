@@ -415,8 +415,12 @@ class _ChartScreenState extends State<ChartScreen> {
     });
   }
 
-  /// True when the group was switched.
-  Future<bool> _switchGroup(String? id) async {
+  /// True when the group was switched. [onSwitched] runs after a switch
+  /// with whether a why-empty message was shown.
+  Future<bool> _switchGroup(
+    String? id, {
+    void Function(bool said)? onSwitched,
+  }) async {
     if (id == _activeGroup) return false;
     try {
       await widget.api.setActiveChartGroup(id);
@@ -429,7 +433,8 @@ class _ChartScreenState extends State<ChartScreen> {
     }
     if (!mounted) return false;
     setState(_readGroups);
-    await _sayWhyEmpty();
+    final said = await _sayWhyEmpty();
+    if (mounted) onSwitched?.call(said);
     return true;
   }
 
@@ -437,25 +442,26 @@ class _ChartScreenState extends State<ChartScreen> {
   /// drawn only closer in (with their folder's outline and "Zoom to"),
   /// charts switched off (with "Switch on"), or no chart here at all
   /// (unless [quietWhenNothing]).
-  Future<void> _sayWhyEmpty({bool quietWhenNothing = false}) async {
+  Future<bool> _sayWhyEmpty({bool quietWhenNothing = false}) async {
     final at = _mapReady ? _map.camera.center : _startCentre;
     final zoom = _mapReady ? _map.camera.zoom.round() : _startZoom.round();
     final ViewCoverageDto why;
     try {
       why = await widget.api.viewCoverage(at.latitude, at.longitude, zoom);
     } on BridgeError {
-      return;
+      return false;
     }
-    if (!mounted) return;
+    if (!mounted) return false;
     switch (why.kind) {
       case ViewCoverageKind.shown:
-        return;
+        return false;
       case ViewCoverageKind.nothing:
-        if (quietWhenNothing) return;
+        if (quietWhenNothing) return false;
         _say('No charts in $_groupName cover this area');
+        return true;
       case ViewCoverageKind.zoomIn:
         final folder = why.folder;
-        if (folder == null) return;
+        if (folder == null) return false;
         final area = LatLngBounds(
           LatLng(why.south, why.west),
           LatLng(why.north, why.east),
@@ -471,9 +477,10 @@ class _ChartScreenState extends State<ChartScreen> {
         ).closed.then((_) {
           if (_folderOutline.value == area) _folderOutline.value = null;
         });
+        return true;
       case ViewCoverageKind.off:
         final folders = why.offFolders;
-        if (folders.isEmpty) return;
+        if (folders.isEmpty) return false;
         _say(
           'Your charts here are switched off',
           duration: const Duration(seconds: 10),
@@ -484,6 +491,7 @@ class _ChartScreenState extends State<ChartScreen> {
             onPressed: () => _switchFoldersOn(folders),
           ),
         );
+        return true;
     }
   }
 
@@ -570,8 +578,13 @@ class _ChartScreenState extends State<ChartScreen> {
   /// A key switch has no button text to show the group: say it. The group
   /// is named after the switch, from the engine's active group.
   Future<void> _switchByKey(String? id) async {
-    if (!await _switchGroup(id) || !mounted) return;
-    _say('Group: $_groupName');
+    // A why-empty message already names the group and keeps its action.
+    await _switchGroup(
+      id,
+      onSwitched: (said) {
+        if (!said) _say('Group: $_groupName');
+      },
+    );
   }
 
   /// The marks may have changed: the marks layer asks the engine again.

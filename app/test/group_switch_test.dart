@@ -175,6 +175,13 @@ void main() {
   });
 
   testWidgets('group_key_says_group_name', (tester) async {
+    // Charts in view, so no why-empty message takes the place.
+    api.chartList = [chartAround('/c/west/a.kap', 18.92, 72.83)];
+    api.groups[0] = ChartGroupDto(
+      id: 'g1',
+      name: 'West coast',
+      elements: [GroupElementDto(path: '/c/west', excluded: const [])],
+    );
     await pumpApp(tester);
     await tester.sendKeyEvent(LogicalKeyboardKey.digit1);
     await tester.pump(const Duration(milliseconds: 100));
@@ -191,10 +198,30 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
     await tester.sendKeyEvent(LogicalKeyboardKey.digit5);
     await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump(const Duration(milliseconds: 500));
     expect(find.textContaining('Group:'), findsNothing);
     api.failSet = BridgeError(kind: BridgeErrorKind.notFound, message: 'gone');
     await tester.sendKeyEvent(LogicalKeyboardKey.digit1);
     await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.textContaining('Group:'), findsNothing);
+  });
+
+  testWidgets('group_key_keeps_why_empty_message', (tester) async {
+    api.chartList = [
+      chartAround('/c/west/a.kap', 18.92, 72.83),
+      chartAround('/c/isl/b.kap', -4, 55),
+    ];
+    api.groups[1] = ChartGroupDto(
+      id: 'g2',
+      name: 'Islands',
+      elements: [GroupElementDto(path: '/c/isl', excluded: const [])],
+    );
+    await pumpApp(tester);
+    await tester.sendKeyEvent(LogicalKeyboardKey.digit2);
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('No charts in Islands cover this area'), findsOneWidget);
     expect(find.textContaining('Group:'), findsNothing);
   });
 
