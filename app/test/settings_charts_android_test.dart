@@ -24,6 +24,7 @@ import 'fakes/fake_alarm.dart';
 import 'fakes/fake_chart_import_platform.dart';
 import 'fakes/fake_engine_api.dart';
 import 'fakes/fake_settings_platform.dart';
+import 'helpers/open_settings_row.dart';
 
 const uninstallLine =
     'Uninstalling Dhruva deletes imported charts. Keep your originals.';
@@ -90,6 +91,7 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 100));
     await tester.pump(const Duration(milliseconds: 100));
+    await openSettingsRow(tester, 'charts');
   }
 
   Future<void> see(WidgetTester tester, Finder f) async {

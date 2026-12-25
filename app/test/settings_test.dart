@@ -17,6 +17,7 @@ import 'package:material_ui/material_ui.dart';
 import 'fakes/fake_alarm.dart';
 import 'fakes/fake_engine_api.dart';
 import 'fakes/fake_settings_platform.dart';
+import 'helpers/open_settings_row.dart';
 
 const watching0 = AnchorStateDto(
   kind: AnchorStateKind.watching,
@@ -66,6 +67,7 @@ void main() {
     WidgetTester tester, {
     ColourModeDto theme = ColourModeDto.day,
     UiDensity? density,
+    String? page = 'charts',
   }) async {
     tester.view.physicalSize = const Size(800, 1600);
     tester.view.devicePixelRatio = 1;
@@ -90,6 +92,7 @@ void main() {
       ),
     );
     await tester.pump(const Duration(milliseconds: 100));
+    if (page != null) await openSettingsRow(tester, page);
   }
 
   Future<void> armAnchor(WidgetTester tester) async {
@@ -99,7 +102,7 @@ void main() {
   }
 
   testWidgets('size_section_sets_size', (tester) async {
-    await pumpSettings(tester);
+    await pumpSettings(tester, page: 'display');
     final compact = find.byKey(const Key('size_compact'));
     await tester.ensureVisible(compact);
     await tester.tap(compact);
@@ -109,7 +112,7 @@ void main() {
   });
 
   testWidgets('auto_label_shows_resolution', (tester) async {
-    await pumpSettings(tester);
+    await pumpSettings(tester, page: 'display');
     expect(
       find.descendant(
         of: find.byKey(const Key('size_auto')),
@@ -272,7 +275,7 @@ void main() {
   });
 
   testWidgets('boat_gps_switch_updates_engine', (tester) async {
-    await pumpSettings(tester);
+    await pumpSettings(tester, page: 'gps');
     expect(find.text(boatGpsQuestion), findsOneWidget);
     expect(
       tester.widget<Switch>(find.byKey(const Key('boatGpsSwitch'))).value,
@@ -295,7 +298,7 @@ void main() {
 
   testWidgets('boat_gps_off_while_armed_asks_first', (tester) async {
     api.boat = true;
-    await pumpSettings(tester);
+    await pumpSettings(tester, page: 'gps');
     await armAnchor(tester);
 
     await tester.tap(find.byKey(const Key('boatGpsSwitch')));
@@ -329,7 +332,7 @@ void main() {
   // #86: a phone or tablet can't be the Boat GPS; one line says why.
   testWidgets('phone_or_tablet_has_no_boat_gps_switch', (tester) async {
     api.anchorAllowedHere = false;
-    await pumpSettings(tester);
+    await pumpSettings(tester, page: 'gps');
     expect(find.byKey(const Key('boatGpsSwitch')), findsNothing);
     expect(find.text(anchorNotHereText), findsOneWidget);
     expect(api.boatGpsSet, isEmpty);
@@ -337,7 +340,7 @@ void main() {
 
   testWidgets('boat_gps_on_while_armed_needs_no_question', (tester) async {
     api.boat = false;
-    await pumpSettings(tester);
+    await pumpSettings(tester, page: 'gps');
     await armAnchor(tester);
     await tester.tap(find.byKey(const Key('boatGpsSwitch')));
     await tester.pump(const Duration(milliseconds: 100));
@@ -348,7 +351,7 @@ void main() {
   testWidgets('simulator_switch_starts_simulator_at_map_centre', (
     tester,
   ) async {
-    await pumpSettings(tester);
+    await pumpSettings(tester, page: 'gps');
     await tester.enterText(find.byKey(const Key('simSpeedField')), '7.5');
     await tester.enterText(find.byKey(const Key('simCourseField')), '90');
     await tester.tap(find.byKey(const Key('simulatorSwitch')));
@@ -371,7 +374,7 @@ void main() {
   });
 
   testWidgets('simulator_rejects_bad_numbers', (tester) async {
-    await pumpSettings(tester);
+    await pumpSettings(tester, page: 'gps');
     await tester.enterText(find.byKey(const Key('simCourseField')), '400');
     await tester.tap(find.byKey(const Key('simulatorSwitch')));
     await tester.pump(const Duration(milliseconds: 100));
@@ -380,7 +383,7 @@ void main() {
   });
 
   testWidgets('simulator_while_armed_confirms_first', (tester) async {
-    await pumpSettings(tester);
+    await pumpSettings(tester, page: 'gps');
     await armAnchor(tester);
 
     await tester.tap(find.byKey(const Key('simulatorSwitch')));
@@ -406,13 +409,13 @@ void main() {
   });
 
   testWidgets('settings_has_no_colour_mode', (tester) async {
-    await pumpSettings(tester);
+    await pumpSettings(tester, page: null);
     expect(find.text('Colour mode'), findsNothing);
     expect(find.byKey(const Key('mode_night')), findsNothing);
   });
 
   testWidgets('about_shows_version_licence_and_warning', (tester) async {
-    await pumpSettings(tester);
+    await pumpSettings(tester, page: 'about');
     await tester.dragUntilVisible(
       find.byKey(const Key('aboutSection')),
       find.byType(ListView),
@@ -458,7 +461,7 @@ void main() {
         cogDeg: 250,
       ),
     );
-    await pumpSettings(tester);
+    await pumpSettings(tester, page: 'gps');
     expect(find.text('7.5'), findsOneWidget);
     expect(find.text('250'), findsOneWidget);
   });

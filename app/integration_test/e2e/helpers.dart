@@ -21,7 +21,7 @@ import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/main.dart' as app;
 import 'package:dhruva/map/chart_screen.dart';
-import 'package:dhruva/settings/settings_screen.dart';
+import 'package:dhruva/widgets/dhruva_page.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -238,10 +238,18 @@ class E2e {
     await pause(const Duration(milliseconds: 500));
   }
 
-  /// Scrolls the Settings page until [f] shows.
+  /// From the chart: Menu, Settings, then the [row] ('charts', 'gps',
+  /// 'display', 'tides' or 'about'). The page is open after it.
+  Future<void> openSettingsPage(String row) async {
+    await openMenu('Settings');
+    await tapKey('settingsRow_$row');
+    await pause(const Duration(milliseconds: 300));
+  }
+
+  /// Scrolls the open Settings page (the top page) until [f] shows.
   Future<void> scrollSettingsTo(Finder f) async {
     final list = find.descendant(
-      of: find.byType(SettingsScreen),
+      of: find.byType(DhruvaPage).last,
       matching: find.byType(Scrollable),
     );
     await until('the settings page', list);
@@ -261,7 +269,7 @@ class E2e {
   /// Turns the simulator on in Settings. It starts at the chart's centre,
   /// with the speed and course set there (5 kn, 0° unless changed).
   Future<void> simulatorOn() async {
-    await openMenu('Settings');
+    await openSettingsPage('gps');
     final sw = find.byKey(const Key('simulatorSwitch'));
     await scrollSettingsTo(sw);
     await tester.tap(sw);

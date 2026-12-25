@@ -147,8 +147,9 @@ class _TideSettingsScreenState extends State<TideSettingsScreen> {
     ];
     final anyOn = _sources.any((s) => s.builtin ? s.enabled : true);
     return DhruvaPage(
+      key: const Key('tideSettingsPage'),
       api: _api,
-      title: 'Tide data',
+      title: 'Tides',
       child: ListView(
         padding: EdgeInsets.all(sizes.pagePad),
         children: [

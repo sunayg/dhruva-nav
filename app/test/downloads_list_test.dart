@@ -27,6 +27,7 @@ import 'fakes/fake_chart_import_platform.dart';
 import 'fakes/fake_engine_api.dart';
 import 'fakes/fake_network_state.dart';
 import 'fakes/fake_settings_platform.dart';
+import 'helpers/open_settings_row.dart';
 
 DownloadJobDto job(
   String id,
@@ -1070,6 +1071,7 @@ void main() {
           );
           await tester.pump(const Duration(milliseconds: 100));
           await tester.pump(const Duration(milliseconds: 100));
+          await openSettingsRow(tester, 'charts');
           expect(find.text('Downloaded · OpenSeaMap'), findsOneWidget);
           final update = find.byKey(const Key('updateSet0'));
           await tester.scrollUntilVisible(
@@ -1206,6 +1208,7 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 100));
       await tester.pump(const Duration(milliseconds: 100));
+      await openSettingsRow(tester, 'charts');
       expect(find.text('OpenSeaMap Baltic'), findsOneWidget);
       expect(find.text('Downloaded · OpenSeaMap'), findsOneWidget);
       expect(find.text('My charts'), findsOneWidget);

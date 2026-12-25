@@ -14,6 +14,7 @@ import 'package:material_ui/material_ui.dart';
 import 'fakes/fake_alarm.dart';
 import 'fakes/fake_engine_api.dart';
 import 'fakes/fake_settings_platform.dart';
+import 'helpers/open_settings_row.dart';
 
 ChartInfoDto chartAt(
   String path, {
@@ -77,6 +78,7 @@ void main() {
       ),
     );
     await tester.pump(const Duration(milliseconds: 100));
+    await openSettingsRow(tester, 'charts');
   }
 
   Future<void> tapKey(WidgetTester tester, Key key) async {

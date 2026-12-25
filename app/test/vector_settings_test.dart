@@ -19,6 +19,7 @@ import 'chart_groups_size_test.dart' show expectTargetsAtLeast, floorFor;
 import 'fakes/fake_alarm.dart';
 import 'fakes/fake_engine_api.dart';
 import 'fakes/fake_settings_platform.dart';
+import 'helpers/open_settings_row.dart';
 
 /// An engine that refuses every save, as a value over 1000 m would.
 class RefusingApi extends FakeEngineApi {
@@ -524,6 +525,7 @@ void main() {
       ),
     );
     await tester.pump(const Duration(milliseconds: 100));
+    await openSettingsRow(tester, 'charts');
     await tester.scrollUntilVisible(
       find.byKey(_save),
       200,

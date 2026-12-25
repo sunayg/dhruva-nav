@@ -17,7 +17,7 @@ void main() {
   e2eTest('get-charts-download', firstScanHoldS: _holdS, (s) async {
     final t = s.tester;
     await s.step('open Get charts', () async {
-      await s.openMenu('Settings');
+      await s.openSettingsPage('charts');
       await s.scrollSettingsTo(find.byKey(const Key('getChartsButton')));
       await s.tapKey('getChartsButton');
       await s.tapKey('tabList');

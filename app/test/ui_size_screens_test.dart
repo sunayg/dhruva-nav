@@ -5,6 +5,10 @@ import 'package:dhruva/anchor/anchor_watch.dart';
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/routes/routes_screen.dart';
+import 'package:dhruva/settings/about_page.dart';
+import 'package:dhruva/settings/chart_settings_page.dart';
+import 'package:dhruva/settings/display_settings_page.dart';
+import 'package:dhruva/settings/gps_settings_page.dart';
 import 'package:dhruva/settings/settings_screen.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/settings/vector_settings_section.dart';
@@ -18,6 +22,8 @@ import 'package:material_ui/material_ui.dart';
 import 'fakes/fake_alarm.dart';
 import 'fakes/fake_engine_api.dart';
 import 'fakes/fake_settings_platform.dart';
+import 'fakes/settings_deps.dart';
+import 'helpers/open_settings_row.dart';
 
 void main() {
   late FakeEngineApi api;
@@ -109,6 +115,21 @@ void main() {
       ),
     );
     expectTargetsAtLeast40(tester);
+
+    final deps = settingsDeps(
+      api: api,
+      watch: watch,
+      size: ValueNotifier(UiSize.compact),
+    );
+    for (final page in [
+      ChartSettingsPage(deps: deps),
+      GpsSettingsPage(deps: deps),
+      DisplaySettingsPage(deps: deps),
+      AboutPage(deps: deps),
+    ]) {
+      await pumpIn(tester, UiDensity.compact, page);
+      expectTargetsAtLeast40(tester);
+    }
 
     api.routes['r1'] = const RouteDto(
       id: 'r1',
@@ -485,6 +506,7 @@ void main() {
       ),
     );
     await tester.pump(const Duration(milliseconds: 100));
+    await openSettingsRow(tester, 'display');
     for (final (key, label) in [
       ('size_auto', 'Auto (Comfortable)'),
       ('size_comfortable', 'Comfortable'),

@@ -427,7 +427,7 @@ void main() {
   });
 
   group('Settings entry', () {
-    testWidgets('tide_data_tile_opens_page', (tester) async {
+    testWidgets('tides_row_opens_page', (tester) async {
       final watch = AnchorWatch(
         api: api,
         hub: AlarmHub(service: FakeAlarmService(), player: FakeAlarmPlayer()),
@@ -446,14 +446,10 @@ void main() {
           tidePrefs: prefs,
         ),
       );
-      await tester.scrollUntilVisible(
-        find.byKey(const Key('tideDataTile')),
-        300,
-        scrollable: find.byType(Scrollable).first,
-      );
-      await tapKey(tester, 'tideDataTile');
+      await tapKey(tester, 'settingsRow_tides');
       await tester.pump(const Duration(milliseconds: 400));
       expect(find.byType(TideSettingsScreen), findsOneWidget);
+      expect(find.byKey(const Key('tideSettingsPage')), findsOneWidget);
       expect(find.text('XTide'), findsOneWidget);
     });
   });
@@ -614,7 +610,7 @@ void main() {
       expect(await none.pickFiles(), isNull);
     });
 
-    testWidgets('settings_button_is_not_a_duplicate_heading', (tester) async {
+    testWidgets('tides_page_title_is_not_a_duplicate_heading', (tester) async {
       final watch = AnchorWatch(
         api: api,
         hub: AlarmHub(service: FakeAlarmService(), player: FakeAlarmPlayer()),
@@ -633,13 +629,11 @@ void main() {
           tidePrefs: prefs,
         ),
       );
-      await tester.scrollUntilVisible(
-        find.byKey(const Key('tideDataTile')),
-        300,
-        scrollable: find.byType(Scrollable).first,
-      );
-      expect(find.text('Tide data'), findsOneWidget);
-      expect(find.text('Tide data sets and units'), findsOneWidget);
+      expect(find.text('Tides'), findsOneWidget);
+      await tapKey(tester, 'settingsRow_tides');
+      // The page's title; the list under it is not shown.
+      expect(find.text('Tides'), findsOneWidget);
+      expect(find.text('Tide data sets and units'), findsNothing);
     });
 
     test('no_literal_sizes_in_new_tide_screens', () {

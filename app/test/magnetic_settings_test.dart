@@ -15,6 +15,7 @@ import 'package:material_ui/material_ui.dart';
 import 'fakes/fake_alarm.dart';
 import 'fakes/fake_engine_api.dart';
 import 'fakes/fake_settings_platform.dart';
+import 'helpers/open_settings_row.dart';
 
 VariationDto var_({
   double varDeg = 0,
@@ -166,6 +167,7 @@ void main() {
         ),
       );
       await tester.pump(const Duration(milliseconds: 100));
+      await openSettingsRow(tester, 'display');
     }
 
     Future<void> show(WidgetTester tester, Finder f) async {
