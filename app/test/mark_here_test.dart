@@ -35,6 +35,20 @@ void main() {
       'GPS position is out of date',
     );
     expect(markHereBlockedReason(fix: _fix(), gpsOff: null), isNull);
+    // The simulator's fixes are used exactly like a device fix: a device
+    // GPS that is off does not block them.
+    expect(
+      markHereBlockedReason(
+        fix: _fix(),
+        gpsOff: 'Location is off',
+        simulating: true,
+      ),
+      isNull,
+    );
+    expect(
+      markHereBlockedReason(fix: null, gpsOff: null, simulating: true),
+      'No GPS position',
+    );
   });
 
   group('on the chart', () {
@@ -112,6 +126,36 @@ void main() {
       await tester.tap(find.byKey(const Key('menuMarkHere')));
       await tester.pumpAndSettle();
       expect(api.savedWaypoints, isEmpty);
+    });
+
+    testWidgets('mark_here_works_while_simulating_with_gps_off', (
+      tester,
+    ) async {
+      final off = ValueNotifier<String?>('Location is turned off');
+      api.simulating.value = true;
+      await openMenu(tester, gpsOff: off);
+      api.emitFix(_fix());
+      await tester.pump(const Duration(milliseconds: 100));
+      await tapMenu(tester);
+      expect(find.text('GPS position is out of date'), findsNothing);
+      await tester.tap(find.byKey(const Key('menuMarkHere')));
+      await tester.pumpAndSettle();
+      expect(api.savedWaypoints, hasLength(1));
+    });
+
+    testWidgets('mark_here_rechecks_when_gps_drops_with_menu_open', (
+      tester,
+    ) async {
+      final off = ValueNotifier<String?>(null);
+      await openMenu(tester, gpsOff: off);
+      api.emitFix(_fix());
+      await tester.pump(const Duration(milliseconds: 100));
+      await tapMenu(tester);
+      off.value = 'Location is turned off';
+      await tester.tap(find.byKey(const Key('menuMarkHere')));
+      await tester.pumpAndSettle();
+      expect(api.savedWaypoints, isEmpty);
+      expect(find.text('GPS position is out of date'), findsOneWidget);
     });
   });
 }

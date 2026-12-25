@@ -139,7 +139,6 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.treeIndent,
     required this.chartListItem,
     required this.sheetRow,
-    required this.groupButtonMaxWidth,
     required this.markDot,
     required this.mapButtonGap,
     required this.pickRadius,
@@ -209,7 +208,6 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     treeIndent: 24,
     chartListItem: 96,
     sheetRow: 56,
-    groupButtonMaxWidth: 180,
     markDot: 12,
     mapButtonGap: 16,
     pickRadius: 24,
@@ -279,7 +277,6 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     treeIndent: 16,
     chartListItem: 72,
     sheetRow: 44,
-    groupButtonMaxWidth: 160,
     markDot: 10,
     mapButtonGap: 8,
     pickRadius: 20,
@@ -378,7 +375,6 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   final double sheetRow;
 
   /// The chart group button's widest, before the name is cut short.
-  final double groupButtonMaxWidth;
 
   /// The dot on the group button when charts are switched off.
   final double markDot;

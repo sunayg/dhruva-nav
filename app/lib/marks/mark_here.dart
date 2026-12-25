@@ -26,12 +26,15 @@ String markHereName(DateTime local) {
 }
 
 /// Why "Mark here" is off, or null when it can drop a mark. [gpsOff] is the
-/// GPS-off strip's text (non-null while that strip shows).
+/// GPS-off strip's text (non-null while that strip shows). While
+/// [simulating], fixes come from the simulator and are used exactly like a
+/// device fix, so a device GPS that is off does not block them.
 String? markHereBlockedReason({
   required PositionFixDto? fix,
   required String? gpsOff,
+  bool simulating = false,
 }) {
   if (fix == null) return 'No GPS position';
-  if (gpsOff != null) return 'GPS position is out of date';
+  if (gpsOff != null && !simulating) return 'GPS position is out of date';
   return null;
 }

@@ -225,6 +225,42 @@ void main() {
     expect(find.textContaining('Group:'), findsNothing);
   });
 
+  testWidgets('group_key_names_group_in_zoom_in_message', (tester) async {
+    api.coverage = coverageOf(
+      ViewCoverageKind.zoomIn,
+      zoom: 12,
+      folder: const ChartFolderDto(path: '/c/sat', name: 'Satellite'),
+      south: 18.9,
+      west: 72.8,
+      north: 18.95,
+      east: 72.86,
+    );
+    await pumpApp(tester);
+    await tester.sendKeyEvent(LogicalKeyboardKey.digit1);
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('West coast: zoom in to see your charts'), findsOneWidget);
+    expect(find.text('Zoom to Satellite'), findsOneWidget);
+    expect(find.textContaining('Group:'), findsNothing);
+  });
+
+  testWidgets('group_key_names_group_in_switched_off_message', (tester) async {
+    api.coverage = coverageOf(
+      ViewCoverageKind.off,
+      offFolders: const [ChartFolderDto(path: '/c/sat', name: 'Satellite')],
+    );
+    await pumpApp(tester);
+    await tester.sendKeyEvent(LogicalKeyboardKey.digit1);
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(
+      find.text('West coast: your charts here are switched off'),
+      findsOneWidget,
+    );
+    expect(find.text('Switch Satellite on'), findsOneWidget);
+    expect(find.textContaining('Group:'), findsNothing);
+  });
+
   testWidgets('number_keys_ignored_while_sheet_is_open', (tester) async {
     await pumpApp(tester);
     await openSheet(tester);

@@ -71,6 +71,8 @@ class MainMenu extends StatelessWidget {
     final theme = Theme.of(context);
     final sizes = DhruvaSizes.of(context);
     final scheme = theme.colorScheme;
+    // The theme's red (night red in Night), not the scheme's error colour.
+    final red = theme.extension<DhruvaColors>()?.mob ?? scheme.error;
     final grey = scheme.onSurface.withValues(alpha: 0.7);
 
     Widget cell(
@@ -133,9 +135,7 @@ class MainMenu extends StatelessWidget {
         recording ? Icons.stop_circle : Icons.timeline,
         recording ? 'Stop track · recording' : 'Start track',
         onToggleTrack,
-        dot: recording
-            ? _dot(const Key('trackDot'), scheme.error, sizes)
-            : null,
+        dot: recording ? _dot(const Key('trackDot'), red, sizes) : null,
       ),
       cell(const Key('menuNewRoute'), Icons.route, 'New route', onNewRoute),
       if (anchor != AnchorButton.hidden)
@@ -200,9 +200,7 @@ class MainMenu extends StatelessWidget {
               MenuPlace.tracks,
               Icons.timeline,
               'Tracks',
-              dot: recording
-                  ? _dot(const Key('tracksDot'), scheme.error, sizes)
-                  : null,
+              dot: recording ? _dot(const Key('tracksDot'), red, sizes) : null,
             ),
             place(MenuPlace.settings, Icons.settings, 'Settings'),
           ],

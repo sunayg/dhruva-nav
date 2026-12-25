@@ -420,6 +420,7 @@ class _ChartScreenState extends State<ChartScreen> {
   Future<bool> _switchGroup(
     String? id, {
     void Function(bool said)? onSwitched,
+    bool nameGroup = false,
   }) async {
     if (id == _activeGroup) return false;
     try {
@@ -433,7 +434,7 @@ class _ChartScreenState extends State<ChartScreen> {
     }
     if (!mounted) return false;
     setState(_readGroups);
-    final said = await _sayWhyEmpty();
+    final said = await _sayWhyEmpty(nameGroup: nameGroup);
     if (mounted) onSwitched?.call(said);
     return true;
   }
@@ -441,8 +442,13 @@ class _ChartScreenState extends State<ChartScreen> {
   /// When the map shows no chart of the active group, say why: charts
   /// drawn only closer in (with their folder's outline and "Zoom to"),
   /// charts switched off (with "Switch on"), or no chart here at all
-  /// (unless [quietWhenNothing]).
-  Future<bool> _sayWhyEmpty({bool quietWhenNothing = false}) async {
+  /// (unless [quietWhenNothing]). With [nameGroup] (a key switch, which
+  /// shows no group button text) the zoom-in and switched-off messages
+  /// start with the group's name.
+  Future<bool> _sayWhyEmpty({
+    bool quietWhenNothing = false,
+    bool nameGroup = false,
+  }) async {
     final at = _mapReady ? _map.camera.center : _startCentre;
     final zoom = _mapReady ? _map.camera.zoom.round() : _startZoom.round();
     final ViewCoverageDto why;
@@ -468,7 +474,9 @@ class _ChartScreenState extends State<ChartScreen> {
         );
         _folderOutline.value = area;
         _say(
-          'Zoom in to see your charts',
+          nameGroup
+              ? '$_groupName: zoom in to see your charts'
+              : 'Zoom in to see your charts',
           duration: const Duration(seconds: 10),
           action: (
             label: 'Zoom to ${folder.name}',
@@ -482,7 +490,9 @@ class _ChartScreenState extends State<ChartScreen> {
         final folders = why.offFolders;
         if (folders.isEmpty) return false;
         _say(
-          'Your charts here are switched off',
+          nameGroup
+              ? '$_groupName: your charts here are switched off'
+              : 'Your charts here are switched off',
           duration: const Duration(seconds: 10),
           action: (
             label: folders.length == 1
@@ -578,9 +588,10 @@ class _ChartScreenState extends State<ChartScreen> {
   /// A key switch has no button text to show the group: say it. The group
   /// is named after the switch, from the engine's active group.
   Future<void> _switchByKey(String? id) async {
-    // A why-empty message already names the group and keeps its action.
+    // A why-empty message names the group and keeps its action.
     await _switchGroup(
       id,
+      nameGroup: true,
       onSwitched: (said) {
         if (!said) _say('Group: $_groupName');
       },
@@ -1045,8 +1056,14 @@ class _ChartScreenState extends State<ChartScreen> {
   /// with an Undo that deletes exactly that mark.
   Future<void> _markHere() async {
     final fix = widget.api.lastFix();
-    if (fix == null) {
-      _say('No GPS position');
+    // The menu read this when it opened: the GPS may have dropped since.
+    final blocked = markHereBlockedReason(
+      fix: fix,
+      gpsOff: widget.gpsOff?.value,
+      simulating: widget.api.simulating.value,
+    );
+    if (blocked != null || fix == null) {
+      _say(blocked ?? 'No GPS position');
       return;
     }
     final mark = WaypointDto(
@@ -1508,6 +1525,7 @@ class _ChartScreenState extends State<ChartScreen> {
     final markHereBlocked = markHereBlockedReason(
       fix: widget.api.lastFix(),
       gpsOff: widget.gpsOff?.value,
+      simulating: widget.api.simulating.value,
     );
     showDhruvaSheet<void>(
       bodyScrolls: true,

@@ -184,6 +184,22 @@ void main() {
     expect(find.byKey(const Key('tracksDot')), findsOneWidget);
   });
 
+  for (final mode in [ColourModeDto.day, ColourModeDto.night]) {
+    testWidgets('recording_dots_use_theme_red_${mode.name}', (tester) async {
+      await pumpMenu(tester, recording: true, theme: mode);
+      final red = DhruvaTheme.of(mode).extension<DhruvaColors>()!.mob;
+      for (final k in ['trackDot', 'tracksDot']) {
+        final box = tester.widget<Container>(find.byKey(Key(k)));
+        expect((box.decoration! as BoxDecoration).color, red, reason: k);
+      }
+      if (mode == ColourModeDto.night) {
+        expect(red.r, greaterThan(red.g));
+        expect(red.g, 0);
+        expect(red.b, 0);
+      }
+    });
+  }
+
   for (final density in UiDensity.values) {
     for (final linux in [false, true]) {
       testWidgets('menu_targets_meet_floor_${density.name}_$linux', (
