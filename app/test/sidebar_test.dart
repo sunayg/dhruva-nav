@@ -758,4 +758,94 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('Following boat'), findsOneWidget);
   });
+
+  // A place in the sidebar never runs under the footer (Fold, credit) or the
+  // MOB row: its last control is reachable by scrolling and takes a real tap.
+  for (final size in const [Size(1280, 800), Size(1024, 500)]) {
+    for (final ui in [UiSize.comfortable, UiSize.compact]) {
+      for (final linux in [false, true]) {
+        final where =
+            '${size.width.round()}x${size.height.round()}_${ui.name}'
+            '${linux ? '_linux' : ''}';
+
+        /// Scrolls the menu to [key] and taps it for real.
+        Future<void> openFromMenu(WidgetTester tester, Key key) async {
+          await tester.ensureVisible(find.byKey(key));
+          await settleSome(tester);
+          expect(find.byKey(key).hitTestable(), findsOneWidget);
+          await tester.tap(find.byKey(key));
+          await settleSome(tester);
+        }
+
+        /// Scrolls [key] into view inside the open place and checks that
+        /// nothing covers it and it is clear of the footer.
+        Future<void> reachable(WidgetTester tester, Key key) async {
+          final f = find.byKey(key);
+          await tester.scrollUntilVisible(
+            f,
+            100,
+            scrollable: find
+                .descendant(
+                  of: find.byKey(const Key('sidebarNavigator')),
+                  matching: find.byType(Scrollable),
+                )
+                .first,
+          );
+          await tester.ensureVisible(f);
+          await settleSome(tester);
+          expect(f.hitTestable(), findsOneWidget, reason: '$key is covered');
+          final fold = tester.getRect(find.byKey(const Key('sidebarFold')));
+          expect(tester.getRect(f).bottom, lessThanOrEqualTo(fold.top + 0.5));
+          final mob = tester.getRect(_mob);
+          expect(tester.getRect(f).top, greaterThanOrEqualTo(mob.bottom));
+        }
+
+        testWidgets('anchor_drop_button_takes_a_real_tap_$where', (
+          tester,
+        ) async {
+          api.boat = true;
+          api.fix = PositionFixDto(
+            pos: _boat,
+            sogKn: 0,
+            accuracyM: 5,
+            timeMs: 1766000000000,
+            source: FixSourceDto.device,
+          );
+          await pump(tester, size: size, ui: ui, linux: linux);
+          await openFromMenu(tester, const Key('menuAnchor'));
+          await reachable(tester, const Key('dropAnchorButton'));
+          await tester.tap(find.byKey(const Key('dropAnchorButton')));
+          await settleSome(tester);
+          expect(api.arms, hasLength(1));
+        });
+
+        testWidgets('settings_last_row_takes_a_real_tap_$where', (
+          tester,
+        ) async {
+          await pump(tester, size: size, ui: ui, linux: linux);
+          await openFromMenu(tester, const Key('menuPlace_settings'));
+          await reachable(tester, const Key('settingsRow_about'));
+          await tester.tap(find.byKey(const Key('settingsRow_about')));
+          await settleSome(tester);
+          expect(find.byKey(const Key('settingsRow_about')), findsNothing);
+        });
+
+        testWidgets('routes_last_row_takes_a_real_tap_$where', (tester) async {
+          for (var i = 0; i < 12; i++) {
+            api.routes['r$i'] = RouteDto(
+              id: 'r$i',
+              name: 'Route $i',
+              points: const [],
+            );
+          }
+          await pump(tester, size: size, ui: ui, linux: linux);
+          await openFromMenu(tester, const Key('menuPlace_routes'));
+          await reachable(tester, const Key('routeRow_r11'));
+          await tester.tap(find.byKey(const Key('routeRow_r11')));
+          await settleSome(tester);
+          expect(tester.takeException(), isNull);
+        });
+      }
+    }
+  }
 }

@@ -1435,7 +1435,8 @@ void main() {
       return const Distance().as(LengthUnit.Meter, boat, pts.first);
     }
 
-    /// The sheet's list may be taller than the sidebar: scroll to [key].
+    /// The sheet's list may be taller than the sidebar: scroll [key] fully
+    /// into view (a built-but-clipped widget is not enough).
     Future<void> reveal(WidgetTester tester, Key key) async {
       await tester.scrollUntilVisible(
         find.byKey(key),
@@ -1447,6 +1448,8 @@ void main() {
             )
             .first,
       );
+      await tester.ensureVisible(find.byKey(key));
+      await tester.pumpAndSettle();
     }
 
     Future<void> slide(WidgetTester tester, double v) async {
@@ -1457,13 +1460,9 @@ void main() {
     }
 
     Future<void> drop(WidgetTester tester) async {
-      // The sidebar's own footer can sit over the button's edge: press it
-      // by its handler.
       await reveal(tester, const Key('dropAnchorButton'));
-      final button = tester.widget<FilledButton>(
-        find.byKey(const Key('dropAnchorButton')),
-      );
-      button.onPressed!();
+      // A real tap: it must be hit-testable, not under the sidebar footer.
+      await tester.tap(find.byKey(const Key('dropAnchorButton')));
       await tester.pumpAndSettle();
     }
 

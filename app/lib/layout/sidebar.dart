@@ -385,7 +385,21 @@ class _SidebarState extends State<Sidebar> {
                       children: [
                         Offstage(
                           offstage: widget.editing != null,
-                          child: navigator,
+                          // A short sidebar: the place keeps a usable
+                          // height and scrolls as a whole, so nothing of
+                          // it runs under the footer.
+                          child: LayoutBuilder(
+                            builder: (context, area) =>
+                                area.maxHeight >= sizes.placeMinHeight
+                                ? navigator
+                                : SingleChildScrollView(
+                                    key: const Key('sidebarPlaceScroll'),
+                                    child: SizedBox(
+                                      height: sizes.placeMinHeight,
+                                      child: navigator,
+                                    ),
+                                  ),
+                          ),
                         ),
                         ?widget.editing,
                       ],
