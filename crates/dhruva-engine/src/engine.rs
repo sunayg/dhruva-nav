@@ -1022,11 +1022,19 @@ impl Charts {
 
     /// The rank of each chart (its folder's place among the folders that
     /// can draw, 0 on top) and the draw bands, top first: `(vector, charts)`.
-    /// A folder's ENCs and CM93 sets are a vector part above its other charts; runs of
-    /// one family merge. The lowest band is a raster band (one is added when
-    /// the lowest is vector, or when there is no chart at all); only that
-    /// one draws the base maps.
+    ///
+    /// With no saved order the bands are today's three: overlay packs
+    /// (left out when there are none), then every ENC and CM93 set (left out
+    /// when there are none), then every other chart with the base map.
+    ///
+    /// With a saved order, a folder's ENCs and CM93 sets are a vector part
+    /// above its other charts, and runs of one family merge. An overlay
+    /// pack's raster part merges only with another overlay-only part. The
+    /// lowest band is a raster band (one is added when the lowest is
+    /// vector, or when there is no chart at all); only that one draws the
+    /// base maps.
     fn ranks_and_bands(&self) -> Ranked {
+        let (overlays, _) = self.catalog.split_overlay_paths();
         let mut in_folder: HashMap<PathBuf, Vec<ChartInfo>> = HashMap::new();
         for i in self.catalog.charts() {
             if self.can_draw(i) {
@@ -1036,32 +1044,67 @@ impl Charts {
                     .push(i.clone());
             }
         }
+        let is_vector = |i: &ChartInfo| matches!(i.kind, ChartKind::Enc | ChartKind::Cm93);
         let mut rank: HashMap<PathBuf, u32> = HashMap::new();
         let mut folder_rank: HashMap<PathBuf, u32> = HashMap::new();
-        let mut bands: Vec<(bool, HashSet<PathBuf>)> = Vec::new();
         let mut at = 0u32;
         for folder in self.effective_folder_order() {
             let Some(charts) = in_folder.get(&folder) else {
                 continue;
             };
-            for vector in [true, false] {
-                let part: Vec<PathBuf> = charts
-                    .iter()
-                    .filter(|i| matches!(i.kind, ChartKind::Enc | ChartKind::Cm93) == vector)
-                    .map(|i| i.path.clone())
-                    .collect();
-                if part.is_empty() {
-                    continue;
-                }
-                match bands.last_mut() {
-                    Some((v, set)) if *v == vector => set.extend(part),
-                    _ => bands.push((vector, part.into_iter().collect())),
-                }
-            }
             rank.extend(charts.iter().map(|i| (i.path.clone(), at)));
             folder_rank.insert(folder, at);
             at += 1;
         }
+        if self.folder_order.is_empty() {
+            let all = || in_folder.values().flatten();
+            let set = |f: &dyn Fn(&ChartInfo) -> bool| -> HashSet<PathBuf> {
+                all().filter(|i| f(i)).map(|i| i.path.clone()).collect()
+            };
+            let overlay = set(&|i| overlays.contains(&i.path));
+            let vector = set(&|i| is_vector(i));
+            let rest = set(&|i| !is_vector(i) && !overlays.contains(&i.path));
+            let mut bands = Vec::new();
+            if !overlay.is_empty() {
+                bands.push((false, overlay));
+            }
+            if !vector.is_empty() {
+                bands.push((true, vector));
+            }
+            bands.push((false, rest));
+            return (rank, folder_rank, bands);
+        }
+        // (vector, overlay class, charts). Overlay class of a raster part:
+        // 0 no overlay pack, 1 overlay packs among others (never merges),
+        // 2 overlay packs only.
+        let mut bands: Vec<(bool, u8, HashSet<PathBuf>)> = Vec::new();
+        for folder in self.effective_folder_order() {
+            let Some(charts) = in_folder.get(&folder) else {
+                continue;
+            };
+            for vector in [true, false] {
+                let part: Vec<&ChartInfo> =
+                    charts.iter().filter(|i| is_vector(i) == vector).collect();
+                if part.is_empty() {
+                    continue;
+                }
+                let n = part.iter().filter(|i| overlays.contains(&i.path)).count();
+                let class = match n {
+                    0 => 0u8,
+                    n if n == part.len() => 2,
+                    _ => 1,
+                };
+                let paths = part.iter().map(|i| i.path.clone());
+                match bands.last_mut() {
+                    Some((v, c, set)) if *v == vector && *c == class && class != 1 => {
+                        set.extend(paths)
+                    }
+                    _ => bands.push((vector, class, paths.collect())),
+                }
+            }
+        }
+        let mut bands: Vec<(bool, HashSet<PathBuf>)> =
+            bands.into_iter().map(|(v, _, s)| (v, s)).collect();
         if bands.last().is_none_or(|(vector, _)| *vector) {
             bands.push((false, HashSet::new()));
         }
@@ -2659,8 +2702,10 @@ impl Engine {
         png
     }
 
-    /// The draw bands, top first: each a run of folders that are ENCs
-    /// (`vector`) or raster. There is always a raster band at the bottom.
+    /// The draw bands, top first: each a run of ENC and CM93 charts
+    /// (`vector`) or of raster charts. There is always a raster band at the
+    /// bottom. Before the user saves an order they are today's three:
+    /// overlay packs, ENC and CM93, then the other rasters.
     /// Hidden, switched-off and failed charts and charts outside the active
     /// group are not in any band. Changes with the order and with what is
     /// drawn (`ChartsChanged`).

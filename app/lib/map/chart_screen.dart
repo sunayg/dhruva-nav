@@ -181,6 +181,10 @@ class _ChartScreenState extends State<ChartScreen> {
   /// never in build().
   List<ChartBandDto> _bands = const [];
 
+  /// The bands could not be read: draw the whole stack as before bands
+  /// (one raster layer, one vector layer, the overlay packs above them).
+  bool _bandsFailed = false;
+
   PositionFixDto? _fix;
   FollowStatusDto? _follow;
 
@@ -733,13 +737,62 @@ class _ChartScreenState extends State<ChartScreen> {
   void _readBands() {
     try {
       _bands = widget.api.chartBands();
+      _bandsFailed = false;
     } catch (e) {
-      // Fail safe: one raster layer for the whole stack.
+      // Fail safe: the whole stack, as before bands.
       debugPrint('Could not read the chart bands: $e');
-      _bands = const [ChartBandDto(vector: false)];
+      _bands = const [];
+      _bandsFailed = true;
     }
     _bandTiles.removeWhere((band, _) => band >= _bands.length);
+    if (_bandsFailed) {
+      try {
+        _overlayPacksOn = widget.api.overlayPacksOn();
+      } catch (e) {
+        debugPrint('Could not read the overlay packs: $e');
+        _overlayPacksOn = false;
+      }
+    }
   }
+
+  /// Whether any overlay pack is on; read only when the bands could not be.
+  bool _overlayPacksOn = false;
+
+  late final EngineTileProvider _wholeTiles = EngineTileProvider(
+    widget.api,
+    () => widget.mode,
+    () => _chartsGeneration,
+  );
+  late final EngineTileProvider _wholeOverlayTiles = EngineTileProvider(
+    widget.api,
+    () => widget.mode,
+    () => _chartsGeneration,
+    layer: EngineTileLayer.overlayPacks,
+  );
+
+  /// The layers when the bands cannot be read: today's whole stack. Raster
+  /// charts, vector charts, then the overlay packs.
+  List<Widget> _wholeStackLayers() => [
+    TileLayer(
+      key: ValueKey((widget.mode, _chartsGeneration)),
+      tileProvider: _wholeTiles,
+      maxNativeZoom: 20,
+      tileDisplay: const TileDisplay.instantaneous(),
+    ),
+    VectorChartLayer(
+      key: const ValueKey('vectorWhole'),
+      api: widget.api,
+      mode: widget.mode,
+      generation: _chartsGeneration,
+    ),
+    if (_overlayPacksOn)
+      TileLayer(
+        key: ValueKey((widget.mode, _chartsGeneration, 'overlay')),
+        tileProvider: _wholeOverlayTiles,
+        maxNativeZoom: 20,
+        tileDisplay: const TileDisplay.instantaneous(),
+      ),
+  ];
 
   EngineTileProvider _bandProvider(int band) => _bandTiles.putIfAbsent(
     band,
@@ -754,28 +807,30 @@ class _ChartScreenState extends State<ChartScreen> {
   /// One layer per band, bottom band first. The bottom band is always
   /// raster (it holds the base map and sea); the rest stay see-through
   /// where they draw nothing.
-  List<Widget> _bandLayers() => [
-    for (var i = _bands.length - 1; i >= 0; i--)
-      if (_bands[i].vector)
-        VectorChartLayer(
-          // Keyed by band only: it keeps its style across mode changes and
-          // drops its tiles itself when the generation or band changes.
-          key: ValueKey(('vectorBand', i)),
-          api: widget.api,
-          mode: widget.mode,
-          generation: _chartsGeneration,
-          band: i,
-        )
-      else
-        TileLayer(
-          // A new layer per mode, chart set and band: no tile of the old
-          // mode, charts or order stays on screen.
-          key: ValueKey((widget.mode, _chartsGeneration, i)),
-          tileProvider: _bandProvider(i),
-          maxNativeZoom: 20,
-          tileDisplay: const TileDisplay.instantaneous(),
-        ),
-  ];
+  List<Widget> _bandLayers() => _bandsFailed
+      ? _wholeStackLayers()
+      : [
+          for (var i = _bands.length - 1; i >= 0; i--)
+            if (_bands[i].vector)
+              VectorChartLayer(
+                // Keyed by band only: it keeps its style across mode changes and
+                // drops its tiles itself when the generation or band changes.
+                key: ValueKey(('vectorBand', i)),
+                api: widget.api,
+                mode: widget.mode,
+                generation: _chartsGeneration,
+                band: i,
+              )
+            else
+              TileLayer(
+                // A new layer per mode, chart set and band: no tile of the old
+                // mode, charts or order stays on screen.
+                key: ValueKey((widget.mode, _chartsGeneration, i)),
+                tileProvider: _bandProvider(i),
+                maxNativeZoom: 20,
+                tileDisplay: const TileDisplay.instantaneous(),
+              ),
+        ];
 
   void _readDataStoreError() {
     try {

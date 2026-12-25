@@ -500,8 +500,8 @@ void main() {
         for (final f in ['/c', '/sat']) {
           for (final k in ['folderEye_$f', 'folderHandle_$f']) {
             final size = tester.getSize(find.byKey(Key(k)));
-            expect(size.width, greaterThanOrEqualTo(floor(ui) - 4), reason: k);
-            expect(size.height, greaterThanOrEqualTo(floor(ui) - 4), reason: k);
+            expect(size.width, greaterThanOrEqualTo(floor(ui)), reason: k);
+            expect(size.height, greaterThanOrEqualTo(floor(ui)), reason: k);
           }
         }
         expect(find.byIcon(Icons.chevron_right), findsNothing);

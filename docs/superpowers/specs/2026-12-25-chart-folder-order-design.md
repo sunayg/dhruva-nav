@@ -19,8 +19,8 @@ headed "Charts here · top draws over bottom", each folder row gets:
   is saved.
 
 Tapping a row still opens its charts. The base map is not listed. Eye and
-handle are `DhruvaSizes.tapFloor` square (48 / 40 px), and rows are
-`sheetRow` high. Night uses the theme's red on black. A hidden row also
+handle are `DhruvaSizes.sheetRow` square (56 / 44 px), the height of a
+row. Night uses the theme's red on black. A hidden row also
 says "hidden".
 
 ## The order rule
@@ -31,7 +31,8 @@ From the top down:
    kinds.** Vector, scanned, imagery and CM93 folders can interleave. A
    pack file belongs to its folder, and a CM93 set to its folder too, with a
    row and a drag handle like any other. Inside one folder the most
-   detailed chart stays on top, as today.
+   detailed chart stays on top, as today, but an overlay pack draws above
+   every other raster chart of its folder and band.
 3. The base map, always under every folder (the user's change: only the
    base map stays at the bottom).
 
@@ -40,12 +41,19 @@ chart and its coarser neighbours, packs kept or dropped by zoom in
 `Quilt::select`) stays as today.
 
 **Default order** for folders the user has never placed gives today's
-picture:
-- folders with `type=overlay` packs first;
-- then folders with KAP or vector charts, the most detailed first (by each
-  folder's best scale);
-- then the other pack folders, the same way;
-- then CM93 folders (today CM93 draws under every other chart).
+picture. From the top:
+- folders with `type=overlay` packs;
+- folders with an ENC;
+- folders with a KAP;
+- other pack folders;
+- CM93-only folders (today CM93 draws under every other chart).
+
+Within each group the most detailed folder (by its best scale) comes first,
+then the path.
+
+**After the first drag the order is literal.** Top draws over bottom, and
+no other rule softens it. A finer KAP in a folder below an ENC folder is
+covered by that ENC folder. To see the KAP, the user drags its folder up.
 
 ## What is saved, and where
 
@@ -60,21 +68,33 @@ The engine builds the order it uses from that list:
 
 ## Engine change
 
-- **`Quilt`** gets a folder rank (folder path → position) when the catalog
-  or the order changes.
+- **`Quilt`** gets a folder rank (folder path → position) when the order
+  is saved. While no order is saved there are no ranks, and every rule is
+  as it was before this change.
 - **`Quilt::select`** still picks the same charts. It then sorts them by
   (folder rank, then most detailed on top within the folder) instead of by
   scale alone. CM93 sets are ranked like any chart. Only base maps stay
-  first, so they draw under everything.
-- **Bands.** Today the app draws one raster `TileLayer` (base map, CM93,
-  KAPs, packs), then `VectorChartLayer` (ENCs), then the overlay-pack layer.
-  To interleave, the ordered folders are split into bands: runs of one
-  family, raster (KAP, MBTiles) or vector (ENC). `render_tile` and
-  `vector_tile` take a band index, and each draws only its band's folders.
-  CM93 counts as raster. The base map goes in the lowest raster band, or
-  in a band of its own when the lowest band is vector.
-- With the default order there are today's three layers, so nothing
-  changes for anyone who never drags.
+  first, so they draw under everything. In a band, an overlay pack has a
+  tier of its own on top of its rank.
+- **Bands.** Today the app draws one raster `TileLayer` (base map, KAPs,
+  packs), then `VectorChartLayer`, then the overlay-pack layer. To
+  interleave, the ordered folders are split into bands: runs of one
+  family, raster (KAP, MBTiles) or vector (ENC and CM93). ENCs and CM93
+  sets are drawn from draw lists, so both are the vector family. Each
+  band's tile call draws only its band's charts. The base map goes in
+  the lowest raster band, or in a band of its own when the lowest band is
+  vector. A folder's overlay-pack part never shares a band with another
+  folder's raster part, unless that part is overlay packs only.
+- **Raster over vector.** A raster chart cuts a vector cell only if its
+  folder ranks at or above that cell's folder (and it is finer, as today).
+  A KAP in a folder below an ENC folder never cuts that ENC.
+- **Never dragged.** While no order is saved, the drawing is exactly
+  today's three layers and no rank rules apply: the overlay packs, then
+  every ENC and CM93 set, then every other chart with the base map. A
+  layer with no chart is left out. The Charts sheet still lists the
+  folders in the default order.
+- **Known limit.** The headless `render_tile_with_vectors` path ignores
+  the order.
 
 ## Through `api.rs`
 
@@ -103,12 +123,16 @@ silent.
 
 Rust:
 - the default order gives today's stacking for KAP, ENC, overlay pack,
-  pack, CM93 and base map;
+  pack, CM93 and base map, and an overlay pack is over a KAP when nothing
+  was dragged;
 - a saved order draws by folder first, then most detailed on top within a
   folder, across kinds;
-- bands: raster / vector / raster from a saved order; three bands in the
-  default order; the base map always lowest; a CM93 folder dragged above
-  a KAP folder draws over it;
+- bands: raster / vector / raster from a saved order; today's three
+  bands before any drag, with one vector band even for a folder that has
+  both ENCs and KAPs; the base map always lowest; a CM93 folder dragged
+  above a KAP folder draws over it; an overlay pack is over a KAP of its
+  own folder after a drag;
+- a raster clip cuts only vector cells of its own folder or below;
 - **a missing folder:** the saved order names a folder that no longer
   exists. It is skipped, the others keep their order, the setting is not
   rewritten, and the folder takes its old place when it comes back;
@@ -123,10 +147,12 @@ Rust:
 
 Flutter, in Comfortable and Compact, Day and Night (Linux and Android
 density):
-- each row has an eye and a handle of at least `tapFloor`, and a hidden row
-  says "hidden";
+- each row has an eye and a handle at the row height (never under the tap
+  floor), and a hidden row says "hidden";
 - a drag calls `set_chart_folder_order` with the new order, and the list
   redraws in it;
 - the locked eye is disabled, with "only chart here";
 - the map builds one layer per band, in band order (`FakeEngineApi`);
+- when the bands cannot be read, the map builds today's whole-stack
+  layers: one raster layer and one vector layer, with no band;
 - Night has no white in the sheet.

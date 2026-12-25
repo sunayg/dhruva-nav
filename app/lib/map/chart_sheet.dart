@@ -245,13 +245,19 @@ class _ChartSheetState extends State<_ChartSheet> {
       (c) => c.folderHoldsLast || c.state == ChartHereStateDto.onlyChartHere,
     );
     final lockedOn = on && locked;
-    final box = Size(sizes.tapFloor, sizes.tapFloor);
+    // The row's own height, so the eye and the handle fill it.
+    final box = Size(sizes.sheetRow, sizes.sheetRow);
     return ListTile(
       key: Key('folderRow_$folder'),
       leading: IconButton(
         key: Key('folderEye_$folder'),
         tooltip: on ? 'Hide' : 'Show',
-        style: IconButton.styleFrom(minimumSize: box, fixedSize: box),
+        style: IconButton.styleFrom(
+          minimumSize: box,
+          fixedSize: box,
+          visualDensity: VisualDensity.standard,
+          tapTargetSize: MaterialTapTargetSize.padded,
+        ),
         icon: Icon(
           lockedOn
               ? Icons.lock

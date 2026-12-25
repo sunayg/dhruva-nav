@@ -4,8 +4,12 @@
 //!
 //! # What goes in, in what order
 //!
-//! `cells` run coarse to fine (by compilation scale). The list is built
-//! finest first (rulings R15, R16, R20):
+//! `cells` run coarse to fine (by compilation scale) within one chart
+//! folder, and folder by folder (top folder last, as the engine passes
+//! them): the cells of one folder stay together. The list is built finest
+//! first (rulings R15, R16, R20). With `cell_ranks` (see
+//! [`build_draw_list_ranked`]) a raster clip cuts only the cells of its own
+//! folder or of folders below it; without them every raster may cut:
 //! 1. For each cell, finest first: one `ClipOut` per ring of each raster in
 //!    `req.clip_out` that is more detailed than this cell (smaller scale)
 //!    and was not cut before a finer cell; then the cell's geometry, in
@@ -842,9 +846,11 @@ pub fn build_draw_list(cells: &[&PreparedCell], req: &VectorRequest, lib: &Libra
     build_draw_list_ranked(cells, &[], req, lib)
 }
 
-/// [`build_draw_list`] where cell `i` has folder rank `cell_ranks[i]` (a
-/// missing one is `u32::MAX`): a raster clip cuts a cell only if the
-/// clip's rank is not greater than the cell's.
+/// [`build_draw_list`] where cell `i` has folder rank `cell_ranks[i]` (0 is
+/// the top folder; a missing one is `u32::MAX`): a raster clip cuts a cell
+/// only if the clip is finer than the cell and the clip's rank is not
+/// greater than the cell's. The cells run folder by folder and each
+/// folder's cells must stay together, coarse to fine inside it.
 pub fn build_draw_list_ranked(
     cells: &[&PreparedCell],
     cell_ranks: &[u32],

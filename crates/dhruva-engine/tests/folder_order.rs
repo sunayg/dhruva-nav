@@ -249,6 +249,15 @@ fn set(e: &Engine, w: &World, names: &[&str]) {
     e.set_chart_folder_order(&v).unwrap();
 }
 
+/// The colour at the middle of a band's PNG tile.
+fn centre_px(png: &[u8]) -> [u8; 4] {
+    let img = image::load_from_memory(png).unwrap().to_rgba8();
+    img.get_pixel(128, 128).0
+}
+
+const KAP_RED: [u8; 4] = [200, 20, 20, 255];
+const PACK_MAGENTA: [u8; 4] = [255, 0, 255, 255];
+
 #[test]
 fn default_bands_match_today() {
     let w = World::new();
@@ -258,18 +267,18 @@ fn default_bands_match_today() {
     w.cm93("cm");
     let e = w.open();
     assert_eq!(order(&e), ["over", "enc", "kap", "cm"]);
-    // Overlay pack, ENC, KAP, CM93 (draw lists, so vector), base only.
-    assert_eq!(e.chart_bands(), [RASTER, VECTOR, RASTER, VECTOR, RASTER]);
+    // Never dragged: today's three layers. Overlay packs, then the ENC and
+    // CM93 draw lists together, then the other rasters with the base map.
+    assert_eq!(e.chart_bands(), [RASTER, VECTOR, RASTER]);
     let t = tile_at(HERE, 15);
     let png = |b| e.render_band_tile(b, t.z, t.x, t.y, ColourMode::Day);
     assert!(png(0).unwrap().is_some());
     assert!(png(2).unwrap().is_some());
-    assert!(png(4).unwrap().is_some());
-    // Draw lists: the ENC's and the CM93 set's, each in its own band.
-    let vt = |b| e.vector_band_tile(b, t.z, t.x, t.y, LOGICAL_PX_PER_MM);
-    let enc = vt(1).unwrap().expect("the ENC's list");
-    let cm93 = vt(3).unwrap().expect("the CM93 set's list");
-    assert_ne!(enc, cm93);
+    // The ENC's and the CM93 set's lists are in the one vector band.
+    let vt = |b, t: TileId| e.vector_band_tile(b, t.z, t.x, t.y, LOGICAL_PX_PER_MM);
+    assert!(vt(1, t).unwrap().is_some());
+    let at_buoy = tile_at(buoy_at(), 15);
+    assert!(vt(1, at_buoy).unwrap().is_some());
     // The whole-map tile is as before.
     assert!(
         e.vector_tile(t.z, t.x, t.y, LOGICAL_PX_PER_MM)
@@ -279,13 +288,89 @@ fn default_bands_match_today() {
 }
 
 #[test]
+fn default_bands_skip_empty_overlay_and_vector() {
+    let w = World::new();
+    w.kap("kap", 50_000);
+    assert_eq!(w.open().chart_bands(), [RASTER]);
+    let w = World::new();
+    w.pack("over", true);
+    assert_eq!(w.open().chart_bands(), [RASTER, RASTER]);
+}
+
+#[test]
+fn overlay_over_kap_without_enc_never_dragged() {
+    let w = World::new();
+    w.pack("over", true);
+    w.kap("kap", 50_000);
+    let e = w.open();
+    assert_eq!(order(&e), ["over", "kap"]);
+    assert_eq!(e.chart_bands(), [RASTER, RASTER]);
+    let t = tile_at(HERE, 15);
+    let png = |b| {
+        e.render_band_tile(b, t.z, t.x, t.y, ColourMode::Day)
+            .unwrap()
+            .expect("a tile")
+    };
+    // The overlay band is on top and opaque here; the KAP is below it.
+    assert_eq!(centre_px(&png(0)), PACK_MAGENTA);
+    assert_eq!(centre_px(&png(1)), KAP_RED);
+}
+
+#[test]
+fn mixed_enc_kap_folder_keeps_one_vector_band_by_default() {
+    let w = World::new();
+    // Folder `a` (ENC and a finer KAP) sorts before ENC-only folder `b`.
+    let a = w.enc("a");
+    solid_kap(&a.join("a.kap"), 10_000);
+    let b = w.folder("b");
+    write_cell(&b.join("DH5TEST2.000"), CellSpec::default());
+    let e = w.open();
+    assert_eq!(order(&e), ["a", "b"]);
+    assert_eq!(e.chart_bands(), [VECTOR, RASTER]);
+}
+
+#[test]
+fn overlay_and_kap_in_one_folder_overlay_on_top_after_drag() {
+    let w = World::new();
+    let f = w.pack("mix", true);
+    solid_kap(&f.join("a.kap"), 50_000);
+    let e = w.open();
+    set(&e, &w, &["mix"]);
+    assert_eq!(e.chart_bands(), [RASTER]);
+    let t = tile_at(HERE, 15);
+    let png = e
+        .render_band_tile(0, t.z, t.x, t.y, ColourMode::Day)
+        .unwrap()
+        .expect("a tile");
+    assert_eq!(centre_px(&png), PACK_MAGENTA);
+}
+
+#[test]
+fn overlay_folder_raster_never_merges_with_kap_folder_after_drag() {
+    let w = World::new();
+    w.pack("over", true);
+    w.kap("kap", 50_000);
+    let e = w.open();
+    set(&e, &w, &["kap", "over"]);
+    assert_eq!(e.chart_bands(), [RASTER, RASTER]);
+    set(&e, &w, &["over", "kap"]);
+    assert_eq!(e.chart_bands(), [RASTER, RASTER]);
+    // Two overlay-only folders may share a band.
+    let w = World::new();
+    w.pack("o1", true);
+    w.pack("o2", true);
+    assert_eq!(w.open().chart_bands(), [RASTER, RASTER]);
+}
+
+#[test]
 fn cm93_folder_can_move_over_kap() {
     let w = World::new();
     w.kap("kap", 50_000);
     w.cm93("cm");
     let e = w.open();
     assert_eq!(order(&e), ["kap", "cm"]);
-    assert_eq!(e.chart_bands(), [RASTER, VECTOR, RASTER]);
+    // Never dragged: the CM93 set's list is one vector band over the KAP.
+    assert_eq!(e.chart_bands(), [VECTOR, RASTER]);
     set(&e, &w, &["cm", "kap"]);
     assert_eq!(order(&e), ["cm", "kap"]);
     let here = e.charts_here(view());
@@ -322,10 +407,10 @@ fn cm93_folder_dragged_above_kap_draws_over_it() {
     assert_eq!(bands, [VECTOR, RASTER]);
     assert_eq!(at, 0);
     assert_eq!(over, alone);
-    // Below the KAP (the default), the KAP cuts it.
+    // Never dragged (the KAP folder is first), the KAP cuts it as today.
     let (bands, at, under) = list(true, false);
-    assert_eq!(bands, [RASTER, VECTOR, RASTER]);
-    assert_eq!(at, 1);
+    assert_eq!(bands, [VECTOR, RASTER]);
+    assert_eq!(at, 0);
     assert_ne!(under, alone);
 }
 

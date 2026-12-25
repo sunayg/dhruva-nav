@@ -165,6 +165,12 @@ impl TileRenderer {
         self.vector_cells_in(tile, None)
     }
 
+    /// The folder rank of the chart at `path` (0 is the top; `u32::MAX`
+    /// when it has none, as with no saved order).
+    pub fn folder_rank(&self, path: &std::path::Path) -> u32 {
+        self.quilt.rank_of(path)
+    }
+
     /// [`Self::vector_cells_for`] for the vector charts of one draw band
     /// (`only`, by path). The coarsest scale, whether a CM93 set is there
     /// and so which rasters cut are worked out over those cells alone. Each
@@ -172,13 +178,8 @@ impl TileRenderer {
     /// cell (`build_draw_list_ranked`, with [`Self::folder_rank`] of each
     /// cell): a KAP below a cell's folder never cuts it. With no saved
     /// order all ranks are `u32::MAX` and every raster chart may cut, as
-    /// without bands.
-    /// The folder rank of the chart at `path` (0 is the top; `u32::MAX`
-    /// when it has none, as with no saved order).
-    pub fn folder_rank(&self, path: &std::path::Path) -> u32 {
-        self.quilt.rank_of(path)
-    }
-
+    /// without bands. The cells come lowest folder first, a folder's cells
+    /// together.
     pub fn vector_cells_in_band(
         &self,
         tile: TileId,
@@ -357,6 +358,8 @@ impl TileRenderer {
             .collect();
         let mut seen: HashSet<&std::path::Path> = HashSet::new();
         let overlay = self.catalog.charts_for(tile, &self.overlay_quilt);
+        let overlay_paths: HashSet<&std::path::Path> =
+            overlay.iter().map(|c| c.info().path.as_path()).collect();
         let mut raster: Vec<&Arc<dyn ChartSource>> = selected
             .iter()
             .chain(overlay.iter())
@@ -370,14 +373,19 @@ impl TileRenderer {
             })
             .collect();
         // The order of `Quilt::select`: base maps, then lowest folder first;
-        // in a folder CM93, packs, then KAPs, coarse to fine.
+        // in a folder CM93, packs, then KAPs, coarse to fine, and last the
+        // overlay packs: they draw over every other chart of their rank.
         raster.sort_by_key(|c| {
             let i = c.info();
             let base = i.kind == ChartKind::Basemap;
-            let tier = match i.kind {
-                ChartKind::Cm93 => 0u8,
-                ChartKind::MbTiles => 1,
-                _ => 2,
+            let tier = if overlay_paths.contains(i.path.as_path()) {
+                3u8
+            } else {
+                match i.kind {
+                    ChartKind::Cm93 => 0,
+                    ChartKind::MbTiles => 1,
+                    _ => 2,
+                }
             };
             (
                 !base,

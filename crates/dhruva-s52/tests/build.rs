@@ -10,7 +10,7 @@ use dhruva_core::{Bounds, LatLon, TileId, lonlat_to_world_px, tile_bounds, world
 use dhruva_s52::{
     CacheKey, CellContext, DRAW_LIST_CACHE_BYTES, DRAW_LIST_CACHE_ENTRIES, DisplayCategory,
     DrawItem, DrawList, DrawListCache, LOGICAL_PX_PER_MM, Library, RasterClip, S52Settings,
-    VectorRequest, build_draw_list, view_scale,
+    VectorRequest, build_draw_list, build_draw_list_ranked, view_scale,
 };
 use dhruva_s57::{
     CellSource, EdgeSpan, Feature, Geometry, PACK_OVER_CM93_RANK, PreparedCell, Prim, S57Cell,
@@ -1205,6 +1205,43 @@ fn raster_clip_out_cuts_only_coarser_cells() {
     assert!(has_buoy(&list));
     // No raster at all: the same.
     assert_eq!(build_draw_list(&[&w.cell], &request(t), lib()), list);
+}
+
+#[test]
+fn ranked_clip_cuts_only_cells_of_its_rank_or_lower() {
+    let w = written(CellSpec::default()); // 1:22 000
+    let t = tile_at(ll(BUOY.0, BUOY.1), 16);
+    let buoy = units(ll(BUOY.0, BUOY.1), t);
+    let build = |clip_rank: u32, cell_rank: u32| {
+        build_draw_list_ranked(
+            &[&w.cell],
+            &[cell_rank],
+            &VectorRequest {
+                clip_out: vec![RasterClip {
+                    rank: clip_rank,
+                    scale: 10_000, // finer than the cell
+                    rings: vec![square(ll(BUOY.0, BUOY.1), 0.0005)],
+                }],
+                ..request(t)
+            },
+            lib(),
+        )
+    };
+    // The clip's folder is below the cell's (rank 5 under rank 3): no cut.
+    let below = build(5, 3);
+    assert!(
+        below
+            .items
+            .iter()
+            .all(|i| !matches!(i, DrawItem::ClipOut { .. }))
+    );
+    assert!(!visible_triangles_at(&below, buoy).is_empty());
+    // The same folder (same rank) and finer: it cuts the cell.
+    let same = build(3, 3);
+    assert!(matches!(same.items[0], DrawItem::ClipOut { .. }));
+    assert!(visible_triangles_at(&same, buoy).is_empty());
+    // A folder above the cell cuts it too.
+    assert!(visible_triangles_at(&build(1, 3), buoy).is_empty());
 }
 
 #[test]

@@ -46,7 +46,7 @@ void main() {
           if (c is TileLayer && c.tileProvider is EngineTileProvider)
             ('raster', (c.tileProvider as EngineTileProvider).band!)
           else if (c is VectorChartLayer)
-            ('vector', c.band),
+            ('vector', c.band!),
       ];
 
       testWidgets('builds_one_layer_per_band_in_order_$tag', (tester) async {
@@ -81,6 +81,29 @@ void main() {
         api.bands = const [_raster];
         final children = await pumpChildren(tester);
         expect(bandLayers(children), [('raster', 0)]);
+      });
+
+      testWidgets('unreadable_bands_fall_back_to_whole_stack_$tag', (
+        tester,
+      ) async {
+        api.chartBandsFail = true;
+        final children = await pumpChildren(tester);
+        // One raster layer for the whole stack (no band) and one vector
+        // layer for every ENC and CM93 set (no band).
+        final tiles = [
+          for (final c in children.whereType<TileLayer>())
+            if (c.tileProvider is EngineTileProvider)
+              c.tileProvider as EngineTileProvider,
+        ];
+        expect(tiles.map((t) => t.band), [null]);
+        expect(tiles.single.layer, EngineTileLayer.charts);
+        expect(children.whereType<VectorChartLayer>().map((v) => v.band), [
+          null,
+        ]);
+        // They ask for the whole map's tiles, not a band's.
+        expect(api.bandTileRequests, isEmpty);
+        expect(api.tileRequests, isNotEmpty);
+        expect(api.vectorTileRequests, isNotEmpty);
       });
 
       testWidgets('new_generation_rebuilds_band_layers_$tag', (tester) async {

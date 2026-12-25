@@ -340,8 +340,14 @@ class FakeEngineApi extends EngineApi {
     folderOrder = List.of(folders);
   }
 
+  /// When set, [chartBands] throws (the bands cannot be read).
+  bool chartBandsFail = false;
   @override
-  List<ChartBandDto> chartBands() => List.of(bands);
+  List<ChartBandDto> chartBands() {
+    if (chartBandsFail) throw StateError('no bands');
+    return List.of(bands);
+  }
+
   @override
   Future<Uint8List?> renderBandTile(
     int band,
