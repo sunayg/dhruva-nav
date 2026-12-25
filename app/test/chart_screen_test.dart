@@ -12,7 +12,7 @@ import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'fakes/fake_engine_api.dart';
-import 'fakes/set_colour_mode.dart';
+import 'helpers/set_colour_mode.dart';
 
 PositionFixDto fixAt(
   double lat,
@@ -148,25 +148,31 @@ void main() {
     expect(find.text('SIMULATOR — not real GPS'), findsNothing);
   });
 
-  testWidgets('menu_opens_settings_and_mode_change_themes_the_app', (
-    tester,
-  ) async {
+  testWidgets('menu_opens_settings', (tester) async {
     tester.view.physicalSize = const Size(800, 1600);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     await pumpApp(tester);
     await tester.tap(find.byKey(const Key('menuButton')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Settings'));
+    await tester.tap(find.byKey(const Key('menuPlace_settings')));
     await tester.pumpAndSettle();
     expect(find.text('Chart folders'), findsOneWidget);
+  });
 
-    await tester.tap(find.byKey(const Key('mode_night')));
+  testWidgets('menu_colour_choice_themes_the_app', (tester) async {
+    tester.view.physicalSize = const Size(800, 1600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await pumpApp(tester);
+    await tester.tap(find.byKey(const Key('menuButton')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('colourChoice_night')));
     await settle(tester);
     final scaffold = tester.widget<Scaffold>(find.byType(Scaffold).first);
     expect(scaffold.backgroundColor, const Color(0xFF000000));
-    // The page stays open and shows the new mode as chosen.
-    expect(find.byType(FilledButton), findsWidgets);
+    // The menu closed: the chart shows.
+    expect(find.byKey(const Key('colourChoice_night')), findsNothing);
   });
 
   // Final review: no device GPS is shown, not silent.

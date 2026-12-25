@@ -18,7 +18,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'fakes/fake_alarm.dart';
 import 'fakes/fake_engine_api.dart';
-import 'fakes/set_colour_mode.dart';
+import 'helpers/set_colour_mode.dart';
 
 PositionFixDto fixAt(double lat, double lon, {double accuracy = 5}) =>
     PositionFixDto(
@@ -89,9 +89,10 @@ void main() {
   }
 
   Future<void> openAnchor(WidgetTester tester) async {
+    api.boat = true;
     await tester.tap(find.byKey(const Key('menuButton')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Anchor'));
+    await tester.tap(find.byKey(const Key('menuAnchor')));
     await tester.pumpAndSettle();
   }
 
@@ -113,6 +114,8 @@ void main() {
     api.fix = fixAt(15, 73.8);
     await pumpApp(tester);
     await openAnchor(tester);
+    // The menu let us in; the answer is gone by the time we arm.
+    api.boat = null;
     await dropAnchor(tester);
 
     expect(
@@ -136,6 +139,8 @@ void main() {
     api.fix = fixAt(15, 73.8);
     await pumpApp(tester);
     await openAnchor(tester);
+    // The menu let us in; the answer is gone by the time we arm.
+    api.boat = null;
     await dropAnchor(tester);
     await tester.tap(find.byKey(const Key('boatGpsNo')));
     await tester.pumpAndSettle();
@@ -153,10 +158,9 @@ void main() {
     api.anchorAllowedHere = false;
     api.fix = fixAt(15, 73.8);
     await pumpApp(tester);
-    await openAnchor(tester);
-    expect(find.text(anchorNotHereText), findsOneWidget);
-    expect(find.byKey(const Key('dropAnchorButton')), findsNothing);
-    expect(find.byKey(const Key('radiusSlider')), findsNothing);
+    await tester.tap(find.byKey(const Key('menuButton')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('menuAnchor')), findsNothing);
     expect(api.arms, isEmpty);
     expect(api.boatGpsSet, isEmpty);
   });

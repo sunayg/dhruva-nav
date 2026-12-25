@@ -15,6 +15,7 @@ import '../settings/chart_import_controller.dart' show formatBytes;
 import '../theme.dart';
 import '../widgets/dhruva_page.dart';
 import 'download_widgets.dart';
+import '../widgets/segments.dart';
 import 'downloads_controller.dart';
 import 'network_state.dart';
 

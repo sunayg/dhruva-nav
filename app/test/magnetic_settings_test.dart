@@ -153,7 +153,6 @@ void main() {
             api: api,
             watch: watch,
             mode: ValueNotifier(mode),
-            onModeChanged: (_) {},
             size: ValueNotifier(UiSize.auto),
             onSizeChanged: (_) {},
             bearings: bearings,

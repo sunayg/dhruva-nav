@@ -119,7 +119,7 @@ void main() {
         semantics.dispose();
       });
 
-      for (final item in ['Marks', 'Routes', 'Tracks', 'Anchor', 'Settings']) {
+      for (final item in ['Marks', 'Routes', 'Tracks', 'Settings']) {
         testWidgets('${item.toLowerCase()}_page', (tester) async {
           final semantics = await pumpApp(tester);
           await openFromMenu(tester, item);
@@ -128,6 +128,18 @@ void main() {
           semantics.dispose();
         });
       }
+
+      testWidgets('anchor_page', (tester) async {
+        final semantics = await pumpApp(tester);
+        api.boat = true;
+        await tester.tap(find.byKey(const Key('menuButton')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('menuAnchor')));
+        await tester.pumpAndSettle();
+        await expectFloorScrolled(tester, 'Anchor');
+        await back(tester);
+        semantics.dispose();
+      });
 
       for (final (key, page) in const [
         ('chartGroupsButton', 'Chart groups'),

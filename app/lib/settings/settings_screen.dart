@@ -61,14 +61,13 @@ String? oldFolderPickerUri(String path) {
 }
 
 /// Chart folders, chart groups, chart detail, the chart list, Boat GPS,
-/// simulator, colour mode and About.
+/// simulator and About.
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({
     super.key,
     required this.api,
     required this.watch,
     required this.mode,
-    required this.onModeChanged,
     required this.size,
     required this.onSizeChanged,
     this.bearings,
@@ -85,9 +84,8 @@ class SettingsScreen extends StatefulWidget {
   final EngineApi api;
   final AnchorWatch watch;
 
-  /// The colour mode now; the app sets the theme from it.
+  /// The colour mode now, for the base map in Get charts.
   final ValueListenable<ColourModeDto> mode;
-  final ValueChanged<ColourModeDto> onModeChanged;
 
   /// The Size choice now; the app sets the theme from it.
   final ValueListenable<UiSize> size;
@@ -614,10 +612,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
           Text('Simulator', style: heading),
           const SizedBox(height: 8),
           ..._simulator(theme),
-          const SizedBox(height: 32),
-          Text('Colour mode', style: heading),
-          const SizedBox(height: 8),
-          _modes(),
           const SizedBox(height: 32),
           Text('Size', style: heading),
           const SizedBox(height: 8),
@@ -1208,14 +1202,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     ),
   ];
 
-  Widget _modes() => _choice(
-    listenable: widget.mode,
-    values: ColourModeDto.values,
-    keyPrefix: 'mode',
-    name: _modeName,
-    onChanged: widget.onModeChanged,
-  );
-
   Widget _sizes() => _choice(
     listenable: widget.size,
     values: UiSize.values,
@@ -1273,12 +1259,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     },
     UiSize.comfortable => 'Comfortable',
     UiSize.compact => 'Compact',
-  };
-
-  String _modeName(ColourModeDto m) => switch (m) {
-    ColourModeDto.day => 'Day',
-    ColourModeDto.dusk => 'Dusk',
-    ColourModeDto.night => 'Night',
   };
 
   List<Widget> _about(ThemeData theme) => [

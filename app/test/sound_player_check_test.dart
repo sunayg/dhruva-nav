@@ -146,9 +146,10 @@ void main() {
     }
 
     Future<void> openAnchor(WidgetTester tester) async {
+      api.boat = true;
       await tester.tap(find.byKey(const Key('menuButton')));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Anchor'));
+      await tester.tap(find.byKey(const Key('menuAnchor')));
       await tester.pumpAndSettle();
     }
 

@@ -1,0 +1,253 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import 'package:dhruva/engine/engine_api.dart';
+import 'package:dhruva/map/main_menu.dart';
+import 'package:dhruva/settings/ui_prefs.dart';
+import 'package:dhruva/theme.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+void main() {
+  Future<void> pumpMenu(
+    WidgetTester tester, {
+    ColourModeDto mode = ColourModeDto.day,
+    ValueChanged<ColourModeDto>? onSetMode,
+    bool recording = false,
+    VoidCallback? onMarkHere,
+    String? markHereBlocked,
+    AnchorButton anchor = AnchorButton.ready,
+    VoidCallback? onAnchor,
+    bool showCharts = false,
+    ValueChanged<MenuPlace>? onPlace,
+    VoidCallback? onToggleTrack,
+    VoidCallback? onNewRoute,
+    UiDensity density = UiDensity.comfortable,
+    ColourModeDto theme = ColourModeDto.day,
+  }) async {
+    tester.view.physicalSize = const Size(400, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: DhruvaTheme.of(theme, density: density),
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: MainMenu(
+              mode: mode,
+              onSetMode: onSetMode ?? (_) {},
+              recording: recording,
+              onMarkHere: onMarkHere,
+              markHereBlocked: markHereBlocked,
+              onToggleTrack: onToggleTrack ?? () {},
+              onNewRoute: onNewRoute ?? () {},
+              anchor: anchor,
+              onAnchor: onAnchor ?? () {},
+              showCharts: showCharts,
+              onPlace: onPlace ?? (_) {},
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  test('anchor_button_for_table', () {
+    AnchorButton f(bool allowed, bool? gps, bool armed) =>
+        anchorButtonFor(allowedHere: allowed, boatGps: gps, armed: armed);
+    expect(f(false, true, false), AnchorButton.hidden);
+    expect(f(false, true, true), AnchorButton.hidden);
+    expect(f(true, true, true), AnchorButton.armed);
+    expect(f(true, null, true), AnchorButton.armed);
+    expect(f(true, null, false), AnchorButton.needsBoatGps);
+    expect(f(true, false, false), AnchorButton.needsBoatGps);
+    expect(f(true, true, false), AnchorButton.ready);
+  });
+
+  testWidgets('colour_choice_sets_mode_in_one_tap', (tester) async {
+    final set = <ColourModeDto>[];
+    await pumpMenu(tester, onSetMode: set.add);
+    await tester.tap(find.byKey(const Key('colourChoice_night')));
+    await tester.pump();
+    expect(set, [ColourModeDto.night]);
+  });
+
+  testWidgets('track_button_shows_recording', (tester) async {
+    await pumpMenu(tester);
+    expect(find.text('Start track'), findsOneWidget);
+    expect(find.text('Stop track · recording'), findsNothing);
+    await pumpMenu(tester, recording: true);
+    expect(find.text('Stop track · recording'), findsOneWidget);
+    expect(find.text('Start track'), findsNothing);
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('menuTrack')),
+        matching: find.byType(FilledButton),
+      ),
+      findsNothing,
+    );
+  });
+
+  testWidgets('track_new_route_call_back', (tester) async {
+    var track = 0, route = 0;
+    await pumpMenu(
+      tester,
+      onToggleTrack: () => track++,
+      onNewRoute: () => route++,
+    );
+    await tester.tap(find.byKey(const Key('menuTrack')));
+    await tester.tap(find.byKey(const Key('menuNewRoute')));
+    expect((track, route), (1, 1));
+    expect(find.text('New route'), findsOneWidget);
+  });
+
+  testWidgets('mark_here_null_hides_the_button', (tester) async {
+    await pumpMenu(tester);
+    expect(find.byKey(const Key('menuMarkHere')), findsNothing);
+  });
+
+  testWidgets('mark_here_shows_and_calls_back', (tester) async {
+    var n = 0;
+    await pumpMenu(tester, onMarkHere: () => n++);
+    expect(find.text('Mark here'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('menuMarkHere')));
+    expect(n, 1);
+  });
+
+  testWidgets('mark_here_blocked_is_disabled_with_reason', (tester) async {
+    var n = 0;
+    await pumpMenu(
+      tester,
+      onMarkHere: () => n++,
+      markHereBlocked: 'No GPS fix',
+    );
+    expect(find.text('No GPS fix'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('menuMarkHere')));
+    expect(n, 0);
+  });
+
+  testWidgets('anchor_hidden_when_not_allowed', (tester) async {
+    await pumpMenu(tester, anchor: AnchorButton.hidden);
+    expect(find.byKey(const Key('menuAnchor')), findsNothing);
+    expect(find.text('Drop anchor'), findsNothing);
+  });
+
+  testWidgets('anchor_needs_boat_gps_is_disabled_with_reason', (tester) async {
+    var n = 0;
+    await pumpMenu(
+      tester,
+      anchor: AnchorButton.needsBoatGps,
+      onAnchor: () => n++,
+    );
+    expect(find.text('Drop anchor'), findsOneWidget);
+    expect(find.text('Needs a boat GPS (Settings › GPS)'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('menuAnchor')));
+    expect(n, 0);
+  });
+
+  testWidgets('anchor_ready_and_armed', (tester) async {
+    var n = 0;
+    await pumpMenu(tester, anchor: AnchorButton.ready, onAnchor: () => n++);
+    await tester.tap(find.byKey(const Key('menuAnchor')));
+    expect(n, 1);
+    await pumpMenu(tester, anchor: AnchorButton.armed, onAnchor: () => n++);
+    expect(find.text('Anchor watch on'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('menuAnchor')));
+    expect(n, 2);
+  });
+
+  testWidgets('charts_row_only_when_asked', (tester) async {
+    final places = <MenuPlace>[];
+    await pumpMenu(tester, onPlace: places.add);
+    expect(find.byKey(const Key('menuPlace_charts')), findsNothing);
+    for (final name in ['marks', 'routes', 'tracks', 'settings']) {
+      await tester.tap(find.byKey(Key('menuPlace_$name')));
+    }
+    expect(places, [
+      MenuPlace.marks,
+      MenuPlace.routes,
+      MenuPlace.tracks,
+      MenuPlace.settings,
+    ]);
+    await pumpMenu(tester, showCharts: true, onPlace: places.add);
+    await tester.tap(find.byKey(const Key('menuPlace_charts')));
+    expect(places.last, MenuPlace.charts);
+    for (final t in ['Charts', 'Marks', 'Routes', 'Tracks', 'Settings']) {
+      expect(find.widgetWithText(ListTile, t), findsOneWidget);
+    }
+  });
+
+  testWidgets('tracks_row_red_dot_while_recording', (tester) async {
+    await pumpMenu(tester);
+    expect(find.byKey(const Key('tracksDot')), findsNothing);
+    await pumpMenu(tester, recording: true);
+    expect(find.byKey(const Key('tracksDot')), findsOneWidget);
+  });
+
+  for (final density in UiDensity.values) {
+    for (final linux in [false, true]) {
+      testWidgets('menu_targets_meet_floor_${density.name}_$linux', (
+        tester,
+      ) async {
+        if (linux) debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        await pumpMenu(
+          tester,
+          density: density,
+          onMarkHere: () {},
+          anchor: AnchorButton.ready,
+          showCharts: true,
+        );
+        final floor = DhruvaSizes.forDensity(density).tapFloor;
+        final keys = [
+          'menuMarkHere',
+          'menuTrack',
+          'menuNewRoute',
+          'menuAnchor',
+          'colourChoice_day',
+          'colourChoice_dusk',
+          'colourChoice_night',
+          'menuPlace_charts',
+          'menuPlace_marks',
+          'menuPlace_routes',
+          'menuPlace_tracks',
+          'menuPlace_settings',
+        ];
+        for (final k in keys) {
+          final size = tester.getSize(find.byKey(Key(k)));
+          expect(size.height, greaterThanOrEqualTo(floor), reason: k);
+          expect(size.width, greaterThanOrEqualTo(floor), reason: k);
+        }
+      });
+    }
+  }
+
+  testWidgets('menu_night_has_no_white', (tester) async {
+    await pumpMenu(
+      tester,
+      mode: ColourModeDto.night,
+      theme: ColourModeDto.night,
+      recording: true,
+      onMarkHere: () {},
+      anchor: AnchorButton.needsBoatGps,
+      showCharts: true,
+    );
+    const white = Color(0xFFFFFFFF);
+    for (final t in tester.widgetList<Text>(find.byType(Text))) {
+      final c = t.style?.color;
+      expect(c, isNot(white), reason: t.data);
+    }
+    for (final i in tester.widgetList<Icon>(find.byType(Icon))) {
+      expect(i.color, isNot(white));
+    }
+    for (final m in tester.widgetList<Material>(find.byType(Material))) {
+      expect(m.color, isNot(white));
+    }
+    for (final b in tester.widgetList<DecoratedBox>(
+      find.byType(DecoratedBox),
+    )) {
+      final d = b.decoration;
+      if (d is BoxDecoration) expect(d.color, isNot(white));
+    }
+  });
+}

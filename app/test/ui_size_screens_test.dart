@@ -102,7 +102,6 @@ void main() {
         api: api,
         watch: watch,
         mode: ValueNotifier(ColourModeDto.day),
-        onModeChanged: (_) {},
         size: ValueNotifier(UiSize.compact),
         onSizeChanged: (_) {},
         mapCentre: () => const LatLng(10, 70),
@@ -264,12 +263,13 @@ void main() {
     });
   }
 
-  // Issue #86: on a phone or tablet the anchor page says in one line why
-  // there is no anchor watch, in both sizes and every colour mode.
+  // Issue #86: on a phone or tablet the menu has no Drop anchor button, in
+  // both sizes and every colour mode.
   for (final mode in ColourModeDto.values) {
     for (final size in [UiSize.compact, UiSize.comfortable]) {
-      testWidgets('anchor_not_here_${size.name}_${mode.name}', (tester) async {
-        const white = Color(0xFFFFFFFF);
+      testWidgets('anchor_hidden_in_menu_${size.name}_${mode.name}', (
+        tester,
+      ) async {
         tester.view.physicalSize = const Size(800, 1600);
         tester.view.devicePixelRatio = 1;
         addTearDown(tester.view.reset);
@@ -284,21 +284,12 @@ void main() {
           ),
         );
         await tester.pump(const Duration(milliseconds: 100));
+        api.boat = true;
         await tester.tap(find.byKey(const Key('menuButton')));
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Anchor'));
-        await tester.pumpAndSettle();
-        final notice = find.byKey(const Key('anchorNotHere'));
-        expect(notice, findsOneWidget);
+        expect(find.byKey(const Key('menuAnchor')), findsNothing);
+        expect(find.byKey(const Key('menuNewRoute')), findsOneWidget);
         expect(tester.takeException(), isNull);
-        expect(find.byKey(const Key('dropAnchorButton')), findsNothing);
-        if (mode == ColourModeDto.night) {
-          for (final t in tester.widgetList<RichText>(
-            find.descendant(of: notice, matching: find.byType(RichText)),
-          )) {
-            expect(t.text.style?.color, isNot(white), reason: '${t.text}');
-          }
-        }
       });
     }
   }
@@ -486,7 +477,6 @@ void main() {
           api: api,
           watch: watch,
           mode: ValueNotifier(ColourModeDto.day),
-          onModeChanged: (_) {},
           size: ValueNotifier(UiSize.auto),
           onSizeChanged: (_) {},
           mapCentre: () => const LatLng(10, 70),

@@ -211,14 +211,14 @@ void main() {
   testWidgets('stop_recording_calls_engine', (tester) async {
     api.recording = 'rec0';
     await pumpApp(tester);
-    await openMenuItem(tester, 'Stop recording');
+    await openMenuItem(tester, 'Stop track · recording');
 
     expect(api.stops, 1);
   });
 
   testWidgets('start_recording_calls_engine', (tester) async {
     await pumpApp(tester);
-    await openMenuItem(tester, 'Start recording');
+    await openMenuItem(tester, 'Start track');
 
     expect(api.startedTracks, hasLength(1));
     expect(api.startedTracks.single, startsWith('Track 20'));
@@ -354,7 +354,7 @@ void main() {
       message: 'disk full',
     );
     await pumpApp(tester);
-    await openMenuItem(tester, 'Stop recording');
+    await openMenuItem(tester, 'Stop track · recording');
     await tester.pump();
 
     expect(find.text('disk full'), findsOneWidget);

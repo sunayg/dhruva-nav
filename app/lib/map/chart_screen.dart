@@ -51,6 +51,7 @@ import 'cm93_offset_sheet.dart';
 import 'engine_tile_provider.dart';
 import 'group_button.dart';
 import 'map_buttons.dart';
+import 'main_menu.dart';
 import 'overlays.dart';
 import 'vector/draw_list.dart' show logicalPxPerMm;
 import 'vector/vector_layer.dart';
@@ -1438,6 +1439,18 @@ class _ChartScreenState extends State<ChartScreen> {
 
   void _openMenu() {
     final recording = _isRecording();
+    // Read once as the menu opens: the sheet closes on every choice.
+    bool? boatGps;
+    try {
+      boatGps = widget.api.boatGps();
+    } on BridgeError {
+      boatGps = null;
+    }
+    final anchor = anchorButtonFor(
+      allowedHere: widget.watch.allowedHere,
+      boatGps: boatGps,
+      armed: widget.watch.armed,
+    );
     showDhruvaSheet<void>(
       bodyScrolls: true,
       context: context,
@@ -1448,27 +1461,25 @@ class _ChartScreenState extends State<ChartScreen> {
           then();
         }
 
-        Widget item(IconData icon, String name, VoidCallback onTap) => ListTile(
-          leading: Icon(icon),
-          title: Text(name),
-          onTap: () => choose(onTap),
-        );
-        return SafeArea(
-          child: ListView(
-            shrinkWrap: true,
-            children: [
-              item(Icons.place, 'Marks', _openMarks),
-              item(Icons.route, 'Routes', _openRoutes),
-              item(Icons.add_location_alt, 'New route', _startEdit),
-              item(Icons.timeline, 'Tracks', _openTracks),
-              item(
-                recording ? Icons.stop_circle : Icons.fiber_manual_record,
-                recording ? 'Stop recording' : 'Start recording',
-                _toggleRecording,
-              ),
-              item(Icons.anchor, 'Anchor', _openAnchor),
-              item(Icons.settings, 'Settings', _openSettings),
-            ],
+        return SingleChildScrollView(
+          child: MainMenu(
+            mode: widget.mode,
+            onSetMode: (m) => choose(() => widget.onSetMode(m)),
+            recording: recording,
+            // Mark here comes with the next change.
+            onMarkHere: null,
+            onToggleTrack: () => choose(_toggleRecording),
+            onNewRoute: () => choose(_startEdit),
+            anchor: anchor,
+            onAnchor: () => choose(_openAnchor),
+            showCharts: false,
+            onPlace: (p) => choose(switch (p) {
+              MenuPlace.charts => () {},
+              MenuPlace.marks => _openMarks,
+              MenuPlace.routes => _openRoutes,
+              MenuPlace.tracks => _openTracks,
+              MenuPlace.settings => _openSettings,
+            }),
           ),
         );
       },
@@ -1508,7 +1519,6 @@ class _ChartScreenState extends State<ChartScreen> {
           api: widget.api,
           watch: widget.watch,
           mode: widget.modeListenable,
-          onModeChanged: widget.onSetMode,
           size: widget.sizeListenable,
           onSizeChanged: widget.onSetSize,
           bearings: widget.bearingsListenable,

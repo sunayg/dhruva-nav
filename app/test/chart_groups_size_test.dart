@@ -295,7 +295,6 @@ void main() {
               api: api,
               watch: watch,
               mode: ValueNotifier(ColourModeDto.day),
-              onModeChanged: (_) {},
               size: ValueNotifier(sizeFor(density)),
               onSizeChanged: (_) {},
               mapCentre: () => const LatLng(10, 70),

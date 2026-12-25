@@ -1,0 +1,220 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// The chart's menu: big action buttons, the Day | Dusk | Night choice, and
+/// one row for each place.
+library;
+
+import 'package:material_ui/material_ui.dart';
+
+import '../engine/engine_api.dart';
+import '../theme.dart';
+import '../widgets/segments.dart';
+
+/// A place the menu opens.
+enum MenuPlace { charts, marks, routes, tracks, settings }
+
+/// How the Drop anchor button shows.
+enum AnchorButton { hidden, needsBoatGps, ready, armed }
+
+/// The state of the anchor button. Not allowed on this device: hidden. A
+/// watch already armed: armed. Without a boat GPS (or when that is not
+/// known): needs one. Otherwise ready.
+AnchorButton anchorButtonFor({
+  required bool allowedHere,
+  required bool? boatGps,
+  required bool armed,
+}) {
+  if (!allowedHere) return AnchorButton.hidden;
+  if (armed) return AnchorButton.armed;
+  if (boatGps != true) return AnchorButton.needsBoatGps;
+  return AnchorButton.ready;
+}
+
+const needsBoatGpsText = 'Needs a boat GPS (Settings › GPS)';
+
+class MainMenu extends StatelessWidget {
+  const MainMenu({
+    super.key,
+    required this.mode,
+    required this.onSetMode,
+    required this.recording,
+    required this.onMarkHere,
+    this.markHereBlocked,
+    required this.onToggleTrack,
+    required this.onNewRoute,
+    required this.anchor,
+    required this.onAnchor,
+    required this.showCharts,
+    required this.onPlace,
+  });
+
+  final ColourModeDto mode;
+  final ValueChanged<ColourModeDto> onSetMode;
+  final bool recording;
+
+  /// Null: no Mark here button.
+  final VoidCallback? onMarkHere;
+
+  /// Why Mark here cannot be used now; it is disabled and shows this.
+  final String? markHereBlocked;
+  final VoidCallback onToggleTrack;
+  final VoidCallback onNewRoute;
+  final AnchorButton anchor;
+  final VoidCallback onAnchor;
+
+  /// Whether a Charts row shows (wide windows).
+  final bool showCharts;
+  final ValueChanged<MenuPlace> onPlace;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final sizes = DhruvaSizes.of(context);
+    final scheme = theme.colorScheme;
+    final grey = scheme.onSurface.withValues(alpha: 0.7);
+
+    Widget cell(
+      Key key,
+      IconData icon,
+      String label,
+      VoidCallback? onTap, {
+      String? note,
+      Widget? dot,
+    }) => Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SizedBox(
+          height: sizes.bigButton,
+          child: OutlinedButton(
+            key: key,
+            onPressed: onTap,
+            style: OutlinedButton.styleFrom(
+              minimumSize: Size(sizes.tapFloor, sizes.bigButton),
+              padding: EdgeInsets.symmetric(horizontal: sizes.gapSmall),
+            ),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (dot != null) ...[dot, SizedBox(width: sizes.gapSmall)],
+                  Icon(icon),
+                  SizedBox(width: sizes.gapSmall),
+                  Text(label, maxLines: 1),
+                ],
+              ),
+            ),
+          ),
+        ),
+        if (note != null)
+          Padding(
+            padding: EdgeInsets.only(top: sizes.gapSmall),
+            child: Text(
+              note,
+              textAlign: TextAlign.center,
+              style: theme.textTheme.bodyMedium?.copyWith(color: grey),
+            ),
+          ),
+      ],
+    );
+
+    final cells = <Widget>[
+      if (onMarkHere != null)
+        cell(
+          const Key('menuMarkHere'),
+          Icons.add_location_alt,
+          'Mark here',
+          markHereBlocked == null ? onMarkHere : null,
+          note: markHereBlocked,
+        ),
+      cell(
+        const Key('menuTrack'),
+        recording ? Icons.stop_circle : Icons.timeline,
+        recording ? 'Stop track · recording' : 'Start track',
+        onToggleTrack,
+        dot: recording
+            ? _dot(const Key('trackDot'), scheme.error, sizes)
+            : null,
+      ),
+      cell(const Key('menuNewRoute'), Icons.route, 'New route', onNewRoute),
+      if (anchor != AnchorButton.hidden)
+        cell(
+          const Key('menuAnchor'),
+          Icons.anchor,
+          anchor == AnchorButton.armed ? 'Anchor watch on' : 'Drop anchor',
+          anchor == AnchorButton.needsBoatGps ? null : onAnchor,
+          note: anchor == AnchorButton.needsBoatGps ? needsBoatGpsText : null,
+        ),
+    ];
+
+    Widget place(MenuPlace p, IconData icon, String label, {Widget? dot}) =>
+        ListTile(
+          key: Key('menuPlace_${p.name}'),
+          leading: Icon(icon),
+          title: Text(label),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (dot != null) ...[dot, SizedBox(width: sizes.gapSmall)],
+              const Icon(Icons.chevron_right),
+            ],
+          ),
+          onTap: () => onPlace(p),
+        );
+
+    return SafeArea(
+      child: Padding(
+        padding: EdgeInsets.all(sizes.gapSmall),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            LayoutBuilder(
+              builder: (context, box) {
+                final w = (box.maxWidth - sizes.gapSmall) / 2;
+                return Wrap(
+                  spacing: sizes.gapSmall,
+                  runSpacing: sizes.gapSmall,
+                  children: [
+                    for (final c in cells) SizedBox(width: w, child: c),
+                  ],
+                );
+              },
+            ),
+            SizedBox(height: sizes.gapSmall * 2),
+            Segments<ColourModeDto>(
+              value: mode,
+              choices: const [
+                (ColourModeDto.day, 'colourChoice_day', 'Day'),
+                (ColourModeDto.dusk, 'colourChoice_dusk', 'Dusk'),
+                (ColourModeDto.night, 'colourChoice_night', 'Night'),
+              ],
+              onChanged: onSetMode,
+            ),
+            SizedBox(height: sizes.gapSmall),
+            if (showCharts) place(MenuPlace.charts, Icons.map, 'Charts'),
+            place(MenuPlace.marks, Icons.place, 'Marks'),
+            place(MenuPlace.routes, Icons.route, 'Routes'),
+            place(
+              MenuPlace.tracks,
+              Icons.timeline,
+              'Tracks',
+              dot: recording
+                  ? _dot(const Key('tracksDot'), scheme.error, sizes)
+                  : null,
+            ),
+            place(MenuPlace.settings, Icons.settings, 'Settings'),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _dot(Key key, Color colour, DhruvaSizes sizes) => Container(
+    key: key,
+    width: sizes.gapSmall * 1.5,
+    height: sizes.gapSmall * 1.5,
+    decoration: BoxDecoration(color: colour, shape: BoxShape.circle),
+  );
+}
