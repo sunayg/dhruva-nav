@@ -10,12 +10,14 @@
 //! the first time it is drawn. A chart that can no longer be opened (gone,
 //! damaged) is reported by name once ([`OpenFailures`]) and draws nothing.
 //!
-//! The list also keeps a fingerprint of each chart folder (issue #107):
-//! the name of every entry, and the size and modified time of every file
-//! in it, as OpenCPN's `ChartDatabase::DetectDirChange` does for a chart
-//! folder. A scan at start that finds a folder's fingerprint unchanged
-//! takes the folder's charts and errors from the list without looking at
-//! its files again.
+//! The list also keeps a fingerprint of each folder (issue #107): the
+//! name of every entry, and the size and modified time of every file in
+//! it. The idea is OpenCPN's `ChartDatabase::DetectDirChange`, which hashes
+//! the path, size and time of every file below a chart folder into one
+//! value per chart folder; here each folder has its own, so one changed
+//! file costs one folder. A scan at start that finds a folder's
+//! fingerprint unchanged takes the folder's charts and errors from the
+//! list without looking at its files again.
 //!
 //! The file is a magic, a version, a checksum and the list (postcard).
 //! A file that is missing, damaged, of another version or too large is not

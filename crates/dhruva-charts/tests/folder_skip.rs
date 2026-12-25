@@ -20,6 +20,7 @@ use dhruva_core::Bounds;
 use s57_writer::{BOYLAT_RCID, CellSpec, UpdateRecord, UpdateSpec, write_cell, write_update};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 fn bounds(s: f64, w: f64, n: f64, e: f64) -> Bounds {
@@ -465,4 +466,84 @@ fn a_cm93_set_is_always_opened_again() {
     let kinds: Vec<ChartKind> = rep.catalog.charts().iter().map(|c| c.kind).collect();
     assert_eq!(kinds.iter().filter(|k| **k == ChartKind::Cm93).count(), 1);
     assert!(rep.same_as_list);
+}
+
+/// A one-tile MBTiles pack (zoom 8 to 10) over `b`.
+fn pack(path: &Path, b: Bounds) {
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.execute_batch(
+        "CREATE TABLE metadata (name TEXT, value TEXT);
+         CREATE TABLE tiles (zoom_level INTEGER, tile_column INTEGER, tile_row INTEGER, tile_data BLOB);",
+    )
+    .unwrap();
+    let meta = [
+        ("name", "Pack".to_string()),
+        ("minzoom", "8".into()),
+        ("maxzoom", "10".into()),
+        (
+            "bounds",
+            format!("{},{},{},{}", b.west, b.south, b.east, b.north),
+        ),
+    ];
+    for (k, v) in meta {
+        db.execute(
+            "INSERT INTO metadata VALUES (?1, ?2)",
+            rusqlite::params![k, v],
+        )
+        .unwrap();
+    }
+    let img = image::RgbaImage::from_pixel(256, 256, image::Rgba([0, 255, 0, 255]));
+    let mut png = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    for z in 8..=10u32 {
+        let rows = (1u32 << z) - 1;
+        db.execute(
+            "INSERT INTO tiles VALUES (?1, 0, ?2, ?3)",
+            rusqlite::params![z, rows, png.get_ref().clone()],
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn drawing_charts_does_not_change_their_folders() {
+    // A pack is opened read-only and an ENC cell is prepared elsewhere:
+    // drawing them leaves no file behind that would make the folder look
+    // changed at the next start.
+    use dhruva_charts::TileRenderer;
+    use dhruva_charts::quilt::QuiltSettings;
+    use dhruva_core::{ColourMode, LatLon, TileId, lonlat_to_world_px};
+    let s = set();
+    pack(
+        &s.charts.join("kap/pack.mbtiles"),
+        bounds(-80.0, -179.0, 80.0, 179.0),
+    );
+    s.start();
+    let rep = s.start();
+    assert_eq!(rep.folders_read, 0);
+    let r = TileRenderer::new(Arc::new(rep.catalog), QuiltSettings::default());
+    let tile = |lat: f64, lon: f64, z: u8| {
+        let (x, y) = lonlat_to_world_px(LatLon { lat, lon }, z);
+        TileId {
+            z,
+            x: (x / 256.0) as u32,
+            y: (y / 256.0) as u32,
+        }
+    };
+    for t in [
+        tile(12.5, 62.5, 9),
+        tile(40.05, -73.95, 14),
+        tile(0.0, -179.0, 8),
+    ] {
+        let _ = r.render_png(t, ColourMode::Day);
+        let _ = r.vector_cells_for(t);
+    }
+    let (cells, _) = r.vector_cells_for(tile(40.05, -73.95, 14));
+    assert!(
+        cells.iter().any(|c| c.as_vector().is_some()),
+        "the cell opened"
+    );
+    drop(r);
+    let next = s.start();
+    assert_eq!(next.folders_read, 0, "nothing in the folders changed");
 }
