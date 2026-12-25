@@ -1605,6 +1605,19 @@ pub enum ViewCoverageKind {
     Nothing,
 }
 
+/// One band of the chart stack, top first: a run of folders drawn the same
+/// way. Vector bands (ENCs, CM93) come as draw lists; the rest as tiles.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChartBandDto {
+    pub vector: bool,
+}
+
+impl From<dhruva_engine::ChartBand> for ChartBandDto {
+    fn from(b: dhruva_engine::ChartBand) -> Self {
+        ChartBandDto { vector: b.vector }
+    }
+}
+
 /// A chart folder and its name.
 #[derive(Debug, Clone)]
 pub struct ChartFolderDto {
@@ -2213,6 +2226,66 @@ impl DhruvaEngine {
         Ok(self
             .engine
             .vector_tile(z, x, y, px_per_mm)?
+            .map(|b| b.as_ref().clone()))
+    }
+
+    /// The chart folders in the order they draw, top first.
+    #[frb(sync)]
+    pub fn chart_folder_order(&self) -> Vec<String> {
+        self.engine
+            .chart_folder_order()
+            .into_iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    /// Save a new folder order: `folders` is the moved list, the folders the
+    /// sheet shows, in their new order. A folder with no chart is
+    /// invalidInput and nothing changes.
+    pub fn set_chart_folder_order(&self, folders: Vec<String>) -> Result<(), BridgeError> {
+        let v: Vec<PathBuf> = folders.into_iter().map(PathBuf::from).collect();
+        Ok(self.engine.set_chart_folder_order(&v)?)
+    }
+
+    /// The bands of the chart stack, top first. Band `n` is the `band`
+    /// argument of the two tile calls below.
+    #[frb(sync)]
+    pub fn chart_bands(&self) -> Vec<ChartBandDto> {
+        self.engine
+            .chart_bands()
+            .into_iter()
+            .map(Into::into)
+            .collect()
+    }
+
+    /// PNG of one raster band for one tile, or null when it draws nothing
+    /// there. Async, like `render_tile`. A band out of range is invalidInput.
+    pub fn render_band_tile(
+        &self,
+        band: u32,
+        z: u8,
+        x: u32,
+        y: u32,
+        mode: ColourModeDto,
+    ) -> Result<Option<Vec<u8>>, BridgeError> {
+        Ok(self.engine.render_band_tile(band, z, x, y, mode.into())?)
+    }
+
+    /// The draw list of one vector band for one tile, or null when it draws
+    /// nothing there. Async, like `vector_tile`. A band out of range is
+    /// invalidInput.
+    pub fn vector_band_tile(
+        &self,
+        band: u32,
+        z: u8,
+        x: u32,
+        y: u32,
+        px_per_mm: f32,
+    ) -> Result<Option<Vec<u8>>, BridgeError> {
+        // One copy of the cached list, as `vector_tile`.
+        Ok(self
+            .engine
+            .vector_band_tile(band, z, x, y, px_per_mm)?
             .map(|b| b.as_ref().clone()))
     }
 
@@ -3906,6 +3979,45 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[test]
+    fn set_chart_folder_order_round_trips() {
+        let (e, dir) = open_test_engine();
+        let mut folders = vec![];
+        for n in ["a", "b"] {
+            let f = dir.join("charts").join(n);
+            std::fs::create_dir_all(&f).unwrap();
+            let db = rusqlite::Connection::open(f.join("p.mbtiles")).unwrap();
+            db.execute_batch(
+                "CREATE TABLE metadata (name TEXT, value TEXT);
+                 CREATE TABLE tiles (zoom_level INTEGER, tile_column INTEGER, tile_row INTEGER, tile_data BLOB);",
+            )
+            .unwrap();
+            folders.push(f.to_string_lossy().into_owned());
+        }
+        e.set_chart_dirs(folders.clone());
+        let before = e.chart_folder_order();
+        assert_eq!(before.len(), 2, "{before:?}");
+        let flipped: Vec<String> = before.iter().rev().cloned().collect();
+        e.set_chart_folder_order(flipped.clone()).unwrap();
+        assert_eq!(e.chart_folder_order(), flipped);
+        assert!(!e.chart_bands().is_empty());
+        // A folder with no chart is refused and nothing changes.
+        let bad = e.set_chart_folder_order(vec![
+            flipped[0].clone(),
+            dir.join("charts/nope").to_string_lossy().into_owned(),
+        ]);
+        assert_eq!(bad.unwrap_err().kind, BridgeErrorKind::InvalidInput);
+        assert_eq!(e.chart_folder_order(), flipped);
+        // A band out of range is refused by both tile calls.
+        let n = e.chart_bands().len() as u32;
+        let r = e.render_band_tile(n, 0, 0, 0, ColourModeDto::Day);
+        assert_eq!(r.unwrap_err().kind, BridgeErrorKind::InvalidInput);
+        let r = e.vector_band_tile(n, 0, 0, 0, 3.0);
+        assert_eq!(r.unwrap_err().kind, BridgeErrorKind::InvalidInput);
+        drop(e);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     fn open_test_engine() -> (DhruvaEngine, std::path::PathBuf) {
         // Under TMPDIR; callers remove the folder.
         let dir = tempfile::TempDir::new().unwrap().keep();
@@ -3935,6 +4047,8 @@ mod tests {
         call!("s52_settings", e.s52_settings());
         call!("s52_restore_error", e.s52_restore_error());
         call!("chart_dirs", e.chart_dirs());
+        call!("chart_folder_order", e.chart_folder_order());
+        call!("chart_bands", e.chart_bands());
         call!("charts", e.charts());
         call!("chart_errors", e.chart_errors());
         call!("active_chart_group", e.active_chart_group());

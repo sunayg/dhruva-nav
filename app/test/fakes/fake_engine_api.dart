@@ -318,6 +318,54 @@ class FakeEngineApi extends EngineApi {
     return Future.value(tilePng);
   }
 
+  /// The folder order as the "engine" holds it (top first), every
+  /// [setChartFolderOrder] call, and the bands [chartBands] returns
+  /// (default: raster, vector, raster, as today).
+  List<String> folderOrder = [];
+  final folderOrderCalls = <List<String>>[];
+  List<ChartBandDto> bands = const [
+    ChartBandDto(vector: false),
+    ChartBandDto(vector: true),
+    ChartBandDto(vector: false),
+  ];
+
+  /// Every band tile request: (band, z, x, y).
+  final bandTileRequests = <(int, int, int, int)>[];
+
+  @override
+  List<String> chartFolderOrder() => List.of(folderOrder);
+  @override
+  Future<void> setChartFolderOrder(List<String> folders) async {
+    folderOrderCalls.add(List.of(folders));
+    folderOrder = List.of(folders);
+  }
+
+  @override
+  List<ChartBandDto> chartBands() => List.of(bands);
+  @override
+  Future<Uint8List?> renderBandTile(
+    int band,
+    int z,
+    int x,
+    int y,
+    ColourModeDto mode,
+  ) {
+    bandTileRequests.add((band, z, x, y));
+    return Future.value(tilePng);
+  }
+
+  @override
+  Future<Uint8List?> vectorBandTile(
+    int band,
+    int z,
+    int x,
+    int y,
+    double pxPerMm,
+  ) {
+    bandTileRequests.add((band, z, x, y));
+    return Future.value(vectorTileBytes);
+  }
+
   /// Chart folders as the "engine" holds them, every [setChartDirs] call,
   /// and what the next scan finds.
   List<String> dirs = [];

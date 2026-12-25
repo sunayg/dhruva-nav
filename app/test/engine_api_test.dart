@@ -660,4 +660,19 @@ void main() {
     expect(kinds, contains(EngineEventKind.download));
     await sub.cancel();
   });
+
+  test('chart folder order: set, bands and band tiles', () async {
+    expect(api.chartBands().map((b) => b.vector), [false, true, false]);
+    expect(api.chartFolderOrder(), isEmpty);
+    await api.setChartFolderOrder(['/c/b', '/c/a']);
+    expect(api.folderOrderCalls, [
+      ['/c/b', '/c/a'],
+    ]);
+    expect(api.chartFolderOrder(), ['/c/b', '/c/a']);
+    final png = await api.renderBandTile(0, 3, 1, 2, ColourModeDto.day);
+    expect(png, FakeEngineApi.tilePng);
+    final list = await api.vectorBandTile(1, 3, 1, 2, 3.0);
+    expect(list, api.vectorTileBytes);
+    expect(api.bandTileRequests, [(0, 3, 1, 2), (1, 3, 1, 2)]);
+  });
 }

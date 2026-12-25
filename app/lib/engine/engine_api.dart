@@ -207,6 +207,38 @@ abstract class EngineApi {
   /// last chart on at the centre cannot go off (invalidInput).
   Future<void> setChartOn(String path, bool on, double lat, double lon);
 
+  /// The chart folders in the order they draw, top first.
+  List<String> chartFolderOrder();
+
+  /// Saves a new folder order. [folders] is the moved list: the folders the
+  /// sheet shows, in their new order. A folder with no chart is
+  /// invalidInput and nothing changes.
+  Future<void> setChartFolderOrder(List<String> folders);
+
+  /// The bands of the chart stack, top first: runs of folders drawn the same
+  /// way. The `band` of the two tile calls below indexes this list.
+  List<ChartBandDto> chartBands();
+
+  /// PNG of one raster band for one tile; null when it draws nothing there.
+  /// A band out of range is invalidInput.
+  Future<Uint8List?> renderBandTile(
+    int band,
+    int z,
+    int x,
+    int y,
+    ColourModeDto mode,
+  );
+
+  /// Draw list of one vector band for one tile; null when it draws nothing
+  /// there. A band out of range, or a tile off the world, is invalidInput.
+  Future<Uint8List?> vectorBandTile(
+    int band,
+    int z,
+    int x,
+    int y,
+    double pxPerMm,
+  );
+
   /// Switches every chart in [folder] on or off, saved, as [setChartOn].
   Future<void> setFolderOn(String folder, bool on, double lat, double lon);
 
@@ -574,6 +606,43 @@ class BridgeEngineApi extends EngineApi {
         message: 'tile $z/$x/$y is off the world',
       );
     }
+  }
+
+  @override
+  List<String> chartFolderOrder() => _engine.chartFolderOrder();
+
+  @override
+  Future<void> setChartFolderOrder(List<String> folders) =>
+      _engine.setChartFolderOrder(folders: folders);
+
+  @override
+  List<ChartBandDto> chartBands() => _engine.chartBands();
+
+  @override
+  Future<Uint8List?> renderBandTile(
+    int band,
+    int z,
+    int x,
+    int y,
+    ColourModeDto mode,
+  ) => _engine.renderBandTile(band: band, z: z, x: x, y: y, mode: mode);
+
+  @override
+  Future<Uint8List?> vectorBandTile(
+    int band,
+    int z,
+    int x,
+    int y,
+    double pxPerMm,
+  ) async {
+    _checkTile(z, x, y);
+    return _engine.vectorBandTile(
+      band: band,
+      z: z,
+      x: x,
+      y: y,
+      pxPerMm: pxPerMm,
+    );
   }
 
   @override

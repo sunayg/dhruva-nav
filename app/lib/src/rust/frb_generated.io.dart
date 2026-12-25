@@ -172,6 +172,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CellSummaryDto dco_decode_cell_summary_dto(dynamic raw);
 
   @protected
+  ChartBandDto dco_decode_chart_band_dto(dynamic raw);
+
+  @protected
   ChartErrorDto dco_decode_chart_error_dto(dynamic raw);
 
   @protected
@@ -287,6 +290,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<String> dco_decode_list_String(dynamic raw);
+
+  @protected
+  List<ChartBandDto> dco_decode_list_chart_band_dto(dynamic raw);
 
   @protected
   List<ChartErrorDto> dco_decode_list_chart_error_dto(dynamic raw);
@@ -829,6 +835,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CellSummaryDto sse_decode_cell_summary_dto(SseDeserializer deserializer);
 
   @protected
+  ChartBandDto sse_decode_chart_band_dto(SseDeserializer deserializer);
+
+  @protected
   ChartErrorDto sse_decode_chart_error_dto(SseDeserializer deserializer);
 
   @protected
@@ -958,6 +967,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<String> sse_decode_list_String(SseDeserializer deserializer);
+
+  @protected
+  List<ChartBandDto> sse_decode_list_chart_band_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   List<ChartErrorDto> sse_decode_list_chart_error_dto(
@@ -1662,6 +1676,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_chart_band_dto(ChartBandDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_chart_error_dto(ChartErrorDto self, SseSerializer serializer);
 
   @protected
@@ -1831,6 +1848,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_list_String(List<String> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_chart_band_dto(
+    List<ChartBandDto> self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_list_chart_error_dto(
