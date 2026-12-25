@@ -161,7 +161,7 @@ use dhruva_core::{
 };
 use dhruva_s52::{
     CacheKey, DRAW_LIST_CACHE_BYTES, DrawList, DrawListCache, Library, PickRequest, RasterClip,
-    S52Settings, VectorRequest, build_draw_list, pick, tile_zoom,
+    S52Settings, VectorRequest, build_draw_list_ranked, pick, tile_zoom,
 };
 use dhruva_s57::catalogue::{attribute_name, describe_value, object_class_name};
 use dhruva_s57::{
@@ -1807,6 +1807,10 @@ type LoadedCells = Vec<(PathBuf, Arc<PreparedCell>)>;
 /// What [`load_vector_cells`] found for a tile.
 struct Loaded {
     cells: LoadedCells,
+    /// The folder rank of each cell (parallel to `cells`) for a band's
+    /// tile, so a raster chart cuts only cells of folders below it; empty
+    /// for the whole map, where every raster chart may cut.
+    ranks: Vec<u32>,
     clip_out: Vec<RasterClip>,
     /// ENC cells that could not be loaded, with why (the list is not
     /// cached, and the chart is left out of the quilt).
@@ -1832,9 +1836,12 @@ fn load_vector_cells(
     let mut failed: Vec<(PathBuf, String)> = Vec::new();
     let mut cm93_bad: Cm93BadCells = Vec::new();
     let mut cells: LoadedCells = Vec::new();
+    let mut ranks: Vec<u32> = Vec::new();
     for s in &sources {
+        let rank = renderer.folder_rank(&s.info().path);
         if let Some(set) = s.as_cm93() {
             let got = set.cells_for(tile, renderer.detail());
+            ranks.extend(got.cells.iter().map(|_| rank));
             cells.extend(got.cells);
             for (cell, why) in got.newly_bad {
                 eprintln!("dhruva: CM93 cell skipped: {}: {why}", cell.display());
@@ -1851,15 +1858,22 @@ fn load_vector_cells(
         };
         let path = s.info().path.clone();
         match enc.prepared() {
-            Ok(cell) => cells.push((path, cell)),
+            Ok(cell) => {
+                cells.push((path, cell));
+                ranks.push(rank);
+            }
             Err(e) => {
                 eprintln!("dhruva: vector chart skipped: {e}");
                 failed.push((path, e.to_string()));
             }
         }
     }
+    if only.is_none() {
+        ranks.clear();
+    }
     Loaded {
         cells,
+        ranks,
         clip_out,
         failed,
         cm93_bad,
@@ -2793,6 +2807,7 @@ impl Engine {
         // Built with no lock held.
         let Loaded {
             cells,
+            ranks,
             clip_out,
             failed,
             cm93_bad,
@@ -2808,7 +2823,7 @@ impl Engine {
             };
             let refs: Vec<_> = cells.iter().map(|(_, c)| c.as_ref()).collect();
             let list = catch_unwind(AssertUnwindSafe(|| {
-                build_draw_list(&refs, &req, Library::builtin()).encode()
+                build_draw_list_ranked(&refs, &ranks, &req, Library::builtin()).encode()
             }))
             .map_err(|_| {
                 EngineError::Chart(format!("vector tile {z}/{x}/{y} could not be drawn"))
@@ -2873,6 +2888,7 @@ impl Engine {
             clip_out,
             failed,
             cm93_bad,
+            ..
         } = load_vector_cells(&renderer, tile, None);
         let found = if cells.is_empty() {
             nothing

@@ -19,7 +19,10 @@ mod portray;
 mod settings;
 mod tessellate;
 
-pub use build::{LOGICAL_PX_PER_MM, VectorRequest, build_draw_list, fill_alpha, view_scale};
+pub use build::{
+    LOGICAL_PX_PER_MM, VectorRequest, build_draw_list, build_draw_list_ranked, fill_alpha,
+    view_scale,
+};
 pub use cache::{
     CacheKey, DRAW_LIST_CACHE_BYTES, DRAW_LIST_CACHE_ENTRIES, DrawListCache, settings_hash,
 };

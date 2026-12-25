@@ -261,6 +261,7 @@ fn pick_under_finer_raster_is_empty() {
     let with_raster = |scale: u32| {
         let req = PickRequest {
             clip_out: vec![RasterClip {
+                rank: 0,
                 scale,
                 rings: vec![square(at, 0.01)],
             }],
@@ -275,6 +276,7 @@ fn pick_under_finer_raster_is_empty() {
     // Outside the finer raster the cell shows.
     let req = PickRequest {
         clip_out: vec![RasterClip {
+            rank: 0,
             scale: 10_000,
             rings: vec![square(ll(40.08, -73.95), 0.01)],
         }],
@@ -642,6 +644,7 @@ fn pick_under_kap_returns_nothing_from_cm93() {
     let with_raster = |scale: u32| {
         let req = PickRequest {
             clip_out: vec![RasterClip {
+                rank: 0,
                 scale,
                 rings: vec![square(at, 0.01)],
             }],

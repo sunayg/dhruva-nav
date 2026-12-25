@@ -1127,6 +1127,7 @@ fn scale_zero_cell_is_cut_by_finer_raster() {
         &[&w.cell],
         &VectorRequest {
             clip_out: vec![RasterClip {
+                rank: 0,
                 scale: 5_000_000,
                 rings: vec![ring],
             }],
@@ -1154,6 +1155,7 @@ fn raster_clip_out_cuts_only_coarser_cells() {
             &[&w.cell],
             &VectorRequest {
                 clip_out: vec![RasterClip {
+                    rank: 0,
                     scale,
                     rings: vec![ring.clone()],
                 }],
@@ -1221,6 +1223,7 @@ fn middle_kap_between_two_encs_leaves_no_hole() {
     let t = tile_at(ll(40.07, -73.93), 10);
     // The KAP (1:20 000) overlaps both cells.
     let kap = RasterClip {
+        rank: 0,
         scale: 20_000,
         rings: vec![square(ll(40.05, -73.95), 0.02)],
     };
@@ -4025,6 +4028,7 @@ fn kap_cuts_cm93_whatever_scale() {
     // A KAP of scale 1:1 000 000 over the left half.
     let req = VectorRequest {
         clip_out: vec![RasterClip {
+            rank: 0,
             scale: 1_000_000,
             rings: vec![unit_square(t, -2000.0, -2000.0, 2048.0, 6000.0)],
         }],
@@ -4074,6 +4078,7 @@ fn pack_rank_cuts_cm93_not_enc() {
     );
     let req = VectorRequest {
         clip_out: vec![RasterClip {
+            rank: 0,
             scale: PACK_OVER_CM93_RANK,
             rings: vec![unit_square(t, -2000.0, -2000.0, 6000.0, 6000.0)],
         }],

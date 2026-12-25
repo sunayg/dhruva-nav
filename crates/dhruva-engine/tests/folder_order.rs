@@ -336,7 +336,7 @@ fn enc_folder_above_kap_not_cut_by_kap_below() {
         let w = World::new();
         w.enc("enc");
         if with_kap {
-            // Coarser than the ENC cell, so only the order decides.
+            // Finer than the ENC cell, so only the order keeps it from cutting.
             w.kap("kap", 10_000);
         }
         let e = w.open();
@@ -363,6 +363,45 @@ fn enc_folder_above_kap_not_cut_by_kap_below() {
     // KAP folder dragged above the ENC: the KAP may cut it again.
     let cut = list(true, true);
     assert_ne!(cut, alone);
+}
+
+#[test]
+fn kap_cuts_cm93_of_its_folder_but_not_the_enc_folder_above() {
+    // `elsewhere`: the ENC is moved off the CM93 cell's tile, so the CM93
+    // set shows there; else the tile is the ENC's.
+    let list = |with_kap: bool, elsewhere: bool| {
+        let w = World::new();
+        let enc = w.folder("enc");
+        write_cell(
+            &enc.join("DH5TEST1.000"),
+            CellSpec {
+                shift_deg: if elsewhere { (0.0, 0.5) } else { (0.0, 0.0) },
+                ..CellSpec::default()
+            },
+        );
+        w.cm93("mix");
+        if with_kap {
+            // Finer than every cell: only the order decides who it cuts.
+            solid_kap(&w.folder("mix").join("a.kap"), 10_000);
+        }
+        let e = w.open();
+        // A saved order, so ranks are in force: the ENC folder on top.
+        set(&e, &w, &["enc", "mix"]);
+        // The ENC and the CM93 set share the top vector band.
+        assert_eq!(e.chart_bands()[0], VECTOR);
+        let t = if elsewhere {
+            tile_at(buoy_at(), 15)
+        } else {
+            tile_at(HERE, 16)
+        };
+        e.vector_band_tile(0, t.z, t.x, t.y, LOGICAL_PX_PER_MM)
+            .unwrap()
+            .expect("a list")
+    };
+    // The KAP is in the CM93 set's folder, so it cuts the set ...
+    assert_ne!(list(true, true), list(false, true));
+    // ... but never the ENC, whose folder is above it.
+    assert_eq!(list(true, false), list(false, false));
 }
 
 #[test]

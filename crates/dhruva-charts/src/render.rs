@@ -166,13 +166,19 @@ impl TileRenderer {
     }
 
     /// [`Self::vector_cells_for`] for the vector charts of one draw band
-    /// (`only`, by path). Everything is worked out over those cells alone:
-    /// the coarsest scale, whether a CM93 set is there, and which raster
-    /// charts cut them. A raster chart cuts only if it draws above the
-    /// band's cells or in their folder (its folder rank is not greater than
-    /// the lowest rank among them), so a KAP below an ENC or CM93 folder
-    /// never cuts it. With no saved order all ranks are equal and every
-    /// raster chart may cut, as without bands.
+    /// (`only`, by path). The coarsest scale, whether a CM93 set is there
+    /// and so which rasters cut are worked out over those cells alone. Each
+    /// clip carries its chart's folder rank, and the builder applies it per
+    /// cell (`build_draw_list_ranked`, with [`Self::folder_rank`] of each
+    /// cell): a KAP below a cell's folder never cuts it. With no saved
+    /// order all ranks are `u32::MAX` and every raster chart may cut, as
+    /// without bands.
+    /// The folder rank of the chart at `path` (0 is the top; `u32::MAX`
+    /// when it has none, as with no saved order).
+    pub fn folder_rank(&self, path: &std::path::Path) -> u32 {
+        self.quilt.rank_of(path)
+    }
+
     pub fn vector_cells_in_band(
         &self,
         tile: TileId,
@@ -192,11 +198,6 @@ impl TileRenderer {
             .filter(|c| is_vector(c) && only.is_none_or(|o| o.contains(&c.info().path)))
             .cloned()
             .collect();
-        let lowest_rank = cells
-            .iter()
-            .map(|c| self.quilt.rank_of(&c.info().path))
-            .min()
-            .unwrap_or(u32::MAX);
         let Some(coarsest) = cells.iter().map(|c| c.info().scale).max() else {
             return (Vec::new(), Vec::new());
         };
@@ -207,19 +208,18 @@ impl TileRenderer {
                 if is_vector(c) || c.info().kind == ChartKind::Basemap {
                     return None;
                 }
-                if only.is_some() && self.quilt.rank_of(&c.info().path) > lowest_rank {
-                    return None;
-                }
                 if is_pack(c) {
                     // A pack's bounds say little of where it has tiles, so
                     // it never cuts an ENC (ruling R22); it cuts CM93 only.
                     return has_cm93.then(|| RasterClip {
                         scale: PACK_OVER_CM93_RANK,
+                        rank: self.quilt.rank_of(&c.info().path),
                         rings: c.coverage(),
                     });
                 }
                 (c.info().scale < coarsest).then(|| RasterClip {
                     scale: c.info().scale,
+                    rank: self.quilt.rank_of(&c.info().path),
                     rings: c.coverage(),
                 })
             })

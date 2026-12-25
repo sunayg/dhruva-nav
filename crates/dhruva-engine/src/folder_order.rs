@@ -112,13 +112,13 @@ mod tests {
     fn ps(v: &[&str]) -> Vec<PathBuf> {
         v.iter().map(|s| p(s)).collect()
     }
-    /// `official` here means a KAP (`kap`) folder; `enc` is separate.
-    fn f(path: &str, overlay: bool, official: bool, cm93: bool, scale: u32) -> FolderFacts {
+    /// `kap`: the folder holds a KAP; ENC folders are made by hand.
+    fn f(path: &str, overlay: bool, kap: bool, cm93: bool, scale: u32) -> FolderFacts {
         FolderFacts {
             path: p(path),
             has_overlay_pack: overlay,
             has_enc: false,
-            has_kap: official,
+            has_kap: kap,
             has_cm93: cm93,
             best_scale: scale,
         }
