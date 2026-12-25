@@ -410,6 +410,25 @@ impl State {
                 && !matches!(j.phase(), JobPhase::Done | JobPhase::Failed(_))
         })
     }
+
+    /// A job for another pack that goes into the folder `dest_name` (the
+    /// other form of the region) is in the list, not finished.
+    fn other_form_listed(&self, source_id: &str, pack_id: &str, dest_name: &str) -> bool {
+        self.jobs.iter().any(|j| {
+            j.file.as_ref().is_some_and(|f| {
+                f.dest_name == dest_name
+                    && (f.record.source_id != source_id || f.record.pack_id != pack_id)
+            }) && !matches!(j.phase(), JobPhase::Done | JobPhase::Failed(_))
+        })
+    }
+}
+
+/// Why a second form of a region is refused while the first is listed.
+fn other_form_text(dest_name: &str) -> String {
+    format!(
+        "The other form of {dest_name} is already in Downloads. Wait until it is done, \
+         or cancel it first."
+    )
 }
 
 /// The download side of the engine. Lock order: `state` is a leaf, apart
@@ -1225,11 +1244,20 @@ impl Engine {
     /// `MeteredUpdate` (also when `set_metered(true)` was the last word).
     /// A pack whose folder exists (a new edition, or the other form of the
     /// region) replaces that folder whole when it is in place.
+    ///
+    /// While the other form of the region is in the list, not finished,
+    /// Download is refused with `Busy`: it would replace that one's folder
+    /// with no "Replace?" asked (#99).
     pub fn download_pack(&self, source_id: &str, pack_id: &str, metered: bool) -> Result<String> {
         {
+            let (src, pack) = self.find_pack(source_id, pack_id)?;
+            let dest_name = folder_name(&src, &pack)?;
             let st = lock(&self.inner.downloads.state);
             if st.listed(source_id, pack_id) {
                 return Err(EngineError::Busy(ALREADY_LISTED.into()));
+            }
+            if st.other_form_listed(source_id, pack_id, &dest_name) {
+                return Err(EngineError::Busy(other_form_text(&dest_name)));
             }
         }
         let update = self
@@ -1293,6 +1321,12 @@ impl Engine {
                 drop(st);
                 remove_dir(&dir);
                 return Err(EngineError::Busy(ALREADY_LISTED.into()));
+            }
+            if st.other_form_listed(source_id, pack_id, &file.dest_name) {
+                let text = other_form_text(&file.dest_name);
+                drop(st);
+                remove_dir(&dir);
+                return Err(EngineError::Busy(text));
             }
             st.jobs.push(Job {
                 id: id.clone(),

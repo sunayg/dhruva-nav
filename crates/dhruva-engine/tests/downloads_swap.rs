@@ -169,6 +169,58 @@ fn other_form_replaces_folder() {
 }
 
 #[test]
+fn other_form_queued_while_the_first_is_listed_is_refused() {
+    // Two forms of one region go into one folder. While the first is in
+    // Downloads, the second is refused: it would replace the first
+    // without a "Replace?" (#99).
+    let f = fx();
+    let (s, l, _) = both_forms(&f);
+    let e = f.open(&l);
+    let rx = e.subscribe();
+    let mut seen = Vec::new();
+    let want = format!(
+        "The other form of {BALTIC} is already in Downloads. Wait until it \
+         is done, or cancel it first."
+    );
+    let refused = |e: &Engine| match e.download_pack("osm-mbtiles", "baltic-mbtiles", false) {
+        Err(EngineError::Busy(m)) => assert_eq!(m, want),
+        other => panic!("{other:?}"),
+    };
+
+    // While the first downloads.
+    s.hold_plain_get_after(3000);
+    let id = e.download_pack("osm-kap", "baltic-kap", false).unwrap();
+    wait_job(&rx, &mut seen, &id, "progress", |j| {
+        j.phase == JobPhase::Downloading && j.done_bytes > 0
+    });
+    let before = s.requests();
+    refused(&e);
+    assert_eq!(s.requests(), before, "refused before any server call");
+    assert_eq!(e.downloads().len(), 1);
+
+    // While the first is paused.
+    e.pause_download(&id).unwrap();
+    s.release();
+    wait_job(&rx, &mut seen, &id, "Paused", |j| {
+        matches!(j.phase, JobPhase::Paused(_))
+    });
+    refused(&e);
+
+    // Once it is done, the other form may replace it (the app asks first).
+    e.resume_download(&id, false).unwrap();
+    wait_job(&rx, &mut seen, &id, "Done", |j| j.phase == JobPhase::Done);
+    let folder = f.lib.join(BALTIC);
+    assert_eq!(files_in(&folder), OLD_FILES);
+    let c = e.check_pack("osm-mbtiles", "baltic-mbtiles").unwrap();
+    assert_eq!(c.replaces.as_deref(), Some(BALTIC));
+    install(&e, "osm-mbtiles", "baltic-mbtiles");
+    assert_eq!(
+        files_in(&folder),
+        [".dhruva-import", "baltic-mbtiles.mbtiles"]
+    );
+}
+
+#[test]
 fn folder_not_made_by_a_download_is_kept() {
     let f = fx();
     let (s, l, _, _) = kap_fixture(&f);
