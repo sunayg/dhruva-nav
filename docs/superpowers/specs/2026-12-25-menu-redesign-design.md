@@ -29,10 +29,12 @@ puts them in a sidebar so the chart stays in view while you work.
 
 ## Non-goals
 
-- No new features beyond **Mark here** (below) and the anchor radius
-  preview circle. No change to what the engine does.
-- No new keyboard shortcuts. Keys 0–9 (chart groups) and Pause / Space
-  (MOB) stay as they are.
+- No new features beyond **Mark here** (below), the anchor radius
+  preview circle, and pack outlines on the main chart in Get charts
+  (wide). No change to what the engine does.
+- One new key only: **Esc** goes back one step in the sidebar (then
+  folds it). Keys 0–9 (chart groups) and Pause / Ctrl+Space (MOB) stay
+  as they are.
 - No automatic Day/Dusk/Night by sunrise and sunset (a possible later
   issue).
 - No change to the alarm screen, the MOB screen, the safety strips, the
@@ -42,7 +44,7 @@ puts them in a sidebar so the chart stays in view while you work.
 ## Anti-goals (failure even if it works)
 
 - Anything floats over the chart on a wide window other than the readout
-  box, the credit line and the chart's own marks.
+  box and the chart's own marks and symbols.
 - A toolbar of small icons, on any device.
 - MOB can't be seen or reached, on any screen, in any size, with the
   sidebar open, folded, or on any page.
@@ -114,6 +116,14 @@ puts them in a sidebar so the chart stays in view while you work.
 - The size setting (Auto / Comfortable / Compact) still sets the size of
   everything in both layouts. A tablet in Comfortable gets a touch-sized
   sidebar.
+- **Crossing the cut-off keeps what is open.** A place open in the
+  sidebar becomes the same place as a full page when the window narrows,
+  and the other way round. So a place's state lives outside the sidebar.
+- **Short, wide screens.** Today the safety strips move to a column on
+  the left when the screen is short (`stripsBeside`, keeping
+  `sideChartFloor` for the chart). If the strips' column, the sidebar
+  and `sideChartFloor` don't all fit, the sidebar folds by itself (MOB
+  and Centre stay in the folded strip). The strips never give way.
 
 ### 2. The chart screen, narrow (phone)
 
@@ -148,11 +158,24 @@ instrument strip:
   kept across restarts (builder's call if that turns out awkward).
 - The sidebar's width is a new `DhruvaSizes` field (about 300 px
   Compact, more in Comfortable). The chart gets the rest.
-- Tapping the chart while a place is open does what it does today (show
-  what's there, add a route point while editing). The sidebar stays.
+- MOB keeps its full size (`DhruvaSizes.mobButton`) in the sidebar and
+  in the folded strip.
+- **Everything that opens over the chart today opens in the sidebar on
+  wide** (my call, from the review): what's at a tapped point, the mark
+  sheet, the MOB mark sheet, the position panel, the tide panel, the
+  CM93 offset sheet, the GPX import preview, a route point's sheet, and
+  the pushed pages below a place (Download, chart import, group edit,
+  tide credits). Each opens as a place on top of whatever the sidebar
+  showed; ‹ returns to it. The tide panel's graph may need the sidebar to
+  widen while it is open (builder's call).
+- **Editing a route (wide):** the sidebar shows the route's name, its
+  point list with legs, **Undo point**, **Done** and **Cancel** (today's
+  `RouteEditBar`, moved). MOB and Centre stay at the top. Tapping the
+  chart adds a point, as today. Narrow keeps today's edit mode.
 - On a narrow window, anything the sidebar would show opens as today: the
-  menu as a bottom sheet, places as full pages (with the app's own MOB
-  button), the Charts sheet as a bottom sheet.
+  menu as a bottom sheet, places as full pages, the Charts sheet as a
+  bottom sheet. The app's own MOB button shows over every sheet and page,
+  as today (the mocks of the phone menu leave it out by mistake).
 
 ### 4. The menu — mocks `c1` (wide), `c2` (narrow)
 
@@ -162,18 +185,17 @@ Two groups, no headings: big labelled buttons above, a list below.
 
 | Button | Does | Notes |
 |---|---|---|
-| **Mark here** | Drops a mark at the boat's position now, named "Mark HH:MM" (24 h, local time) | An "Undo" message removes it. Disabled with a short reason when there is no position. |
-| **Start track** | Starts recording | Becomes **Stop track** (red) while recording |
+| **Mark here** | Drops a mark at the boat's position now, named "Mark 25 Dec 14:32" (date and 24 h local time) | The sheet closes, the mark shows on the chart, and an "Undo" message stays about 8 s. Disabled, with a short reason, when there is no fix or the fix is stale (the same rule as the GPS-off strip). |
+| **Start track** | Starts recording | Becomes **Stop track · recording** with a red dot while recording. Outlined like the other buttons: filled red is kept for MOB. |
 | **New route** | Goes straight to drawing a route on the chart | Same as today's "New route" |
 | **Colour: Day** | Switches to the next mode (Day → Dusk → Night → Day) | Label shows the current mode |
-| **Drop anchor** | Opens the Anchor place set to arm (section 8) | Only where the anchor watch is allowed. Reads **Anchor watch on** when armed and opens its status |
+| **Drop anchor** | Opens the Anchor place set to arm (section 8) | Linux: always shown; disabled with "Needs a boat GPS (Settings › GPS)" until this device is the Boat GPS. Android: hidden, as today. Reads **Anchor watch on** when armed and opens its status |
 
 **Places** (list rows with ›): **Charts** (wide only; narrow keeps its
 layers button), **Marks**, **Routes**, **Tracks**, **Settings**.
 
 The separate "Anchor" item of today's menu goes; the Drop anchor button
-is the way in. A Tracks row while recording says so ("Tracks ·
-recording" or a red dot; builder's call).
+is the way in. The Tracks row while recording shows a red dot.
 
 Taps on a phone: Mark here, track, new route, colour, anchor: 2 each.
 On a laptop: 1 click each, always visible.
@@ -190,18 +212,22 @@ A list of five rows, each with a grey line showing what is set now:
 | **Tides** | 2 tide files · metres | §5.4 |
 | **About** | Version 0.2.0 | §5.5 |
 
-Colour mode leaves Settings (it is in the menu). No page goes deeper than
-Settings › page › one more page.
+Colour mode leaves Settings (it is in the menu). Nothing new goes deeper
+than Settings › page › one more page; today's deeper pages (editing a
+group, tide credits) stay as they are.
 
 Fields save on their own (when you leave the box or press Enter); there
-are no Save buttons. A bad value turns the box red with a plain message
-saying how to fix it, and nothing is saved until it is fixed.
+are no Save buttons. A small "Saved" tick shows by the box for a moment.
+A bad value turns the box red with a plain message saying how to fix it,
+and nothing is saved until it is fixed. Leaving the page with a bad value
+keeps the old value and says so in a message.
 
 #### 5.1 Charts — mocks `f1`, `f2`
 
 1. **Get charts ›** (grey line "Download chart packs").
 2. **Folders** heading, one row per folder: name and chart count, **⋯**
-   with Remove (and Import on Android when access is lost). Below:
+   with Remove, Update (downloaded and imported sets, as today) and, on
+   Android when access is lost, Import. Below:
    **+ Add folder** (Linux) or **+ Add charts** (Android: folder or
    files). "Type a path instead" moves inside the add step.
 3. **Chart groups ›** (today's page).
@@ -273,12 +299,15 @@ The same pattern on all three:
 
 | Page | Top | Row grey line | Open row buttons | ⋯ |
 |---|---|---|---|---|
-| Marks | Search box with count | Position | Go to (wide) / Show on chart (narrow), Rename | Delete |
+| Marks | Search box with count; newest first | Position | Go to (wide) / Show on chart (narrow), Rename | Delete; on narrow also Go to |
 | Routes | **+ New route** | Length · points; FOLLOWING tag on the active one, which sits first | Follow / Stop following, Edit; the legs (bearing, distance) listed | Export, Delete |
 | Tracks | **Start track / Stop track** (red when recording) | Length · duration; RECORDING on the live one, which sits first | Show on chart / Hide, Export | Delete |
 
 Today's separate "Stop following" button at the top of Routes goes; Stop
-following is the open active route's main button.
+following is the open active route's main button, and the active route's
+row is open when the page opens. Deleting the followed route or the
+recording track first asks to stop it, and says so. Rename already
+exists in the mark sheet on the chart; the list just reaches it too.
 
 ### 7. Charts in the sidebar (wide) — mock `j1`
 
@@ -287,9 +316,15 @@ hint and a tick on the current one), the Tides switch, and "Charts here"
 with eye and drag handle per folder. Heading "Charts here" (the "· top
 draws over bottom" part can go; the drag handles say it). In the sidebar,
 "Charts here" refreshes when the chart stops moving, not only when it
-opens. Narrow windows keep the bottom sheet as it is.
+opens. As in today's sheet, when no chart covers the view, "All charts"
+says "No charts here" with a **Get charts** button. Narrow windows keep
+the bottom sheet as it is.
 
-### 8. Anchor — mocks `j2`, `j3` (wide only for now)
+### 8. Anchor — mocks `j2`, `j3`
+
+Only where the anchor watch is allowed (Linux today). Wide: a place in
+the sidebar. Narrow (a narrow Linux window): the same contents as a full
+page, without the preview circle being visible behind it.
 
 - **Not armed**: the radius slider with its value, **Drop anchor here**.
   While the Anchor place is open and not armed, a dashed circle of that
@@ -303,6 +338,23 @@ opens. Narrow windows keep the bottom sheet as it is.
 - Arming is still refused on any source other than the Boat GPS (engine
   rule, unchanged). The anchor strip on the chart still opens this place.
 
+### 8a. Get charts — mocks `j4` (wide), `j5` (narrow)
+
+- **Wide:** no map of its own. The packs' outlines are drawn on the main
+  chart while Get charts is open (dashed for packs not downloaded, solid
+  for downloaded). The sidebar lists the packs over the chart in view,
+  smallest first; pan the chart and the list follows. Each row: name,
+  format, size, and **Download** (or a progress bar and "Downloading",
+  or "Downloaded"). Tapping a row's name fits the chart to its outline.
+- **Narrow:** a map on top (today's pack map) and the same list under
+  it.
+- The three tabs (Map, List, Downloads) go. Progress shows in the rows;
+  "Check for updates" and "Refresh list" go to the **⋯**. A region with
+  more than one source opens its rows' choices in place (as the open rows
+  in section 6) instead of today's separate Download screen; the detail
+  is the builder's call.
+- The offline notice and errors show at the top of the list, as today.
+
 ### 9. Map data credit
 
 The OpenStreetMap Foundation's attribution guidelines
@@ -315,9 +367,11 @@ found (an (i) button or About).
   the credit text changes, then fades after five seconds or on the first
   pan or zoom. A small **(i)** button (≥ tap floor) stays in that corner
   and brings it back. "Not for primary navigation" stays part of the
-  credit text, as today.
+  credit text, as today, and fades with it (my call; it is always in
+  About).
 - **Wide**: the credit sits as one line at the bottom of the sidebar, and
-  never fades. When folded, the narrow rule applies.
+  never fades. When folded, the narrow rule applies. (So the credit
+  never floats over the chart on wide.)
 - About also lists the credits.
 - OpenSeaMap's own licence page could not be read (404); the builder
   should check its terms before shipping the fade.
@@ -325,8 +379,11 @@ found (an (i) button or About).
 ### 10. Night and sizes
 
 Every new panel, button, grid and page uses the theme's colours: red on
-black at Night, no white. The red Stop track and FOLLOWING tag use the
-theme's mob / boat colours, which are already red at Night. Every new
+black at Night, no white. At Night everything is red, so
+filled red stays for MOB only: Stop track is an outlined button with a
+red dot, and the FOLLOWING and RECORDING tags are outlined text. The
+builder adds Night mocks (or golden tests) for the menu and the list
+pages. Every new
 size goes into `DhruvaSizes` with a Compact and a Comfortable value.
 
 ## Taps, before and after (phone)
@@ -353,7 +410,6 @@ On a laptop every action is 1 click, and nothing covers the chart.
 - Icons (the mocks use placeholders).
 - Animations (sidebar fold, row open).
 - Whether the fold state is saved.
-- How the Tracks row shows recording.
 - Exact error messages for auto-saving boxes, in plain words.
 - Whether the Settings › Charts page scrolls inside the sidebar on short
   windows (it may; no scroll area inside another).
