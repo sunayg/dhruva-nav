@@ -63,6 +63,9 @@ pub struct QuiltSettings {
     pub group: Option<ChartGroup>,
     /// Charts the user hid from the quilt.
     pub hidden: HashSet<PathBuf>,
+    /// Folder rank of each chart: 0 draws on top. A chart not listed ranks
+    /// below every listed one.
+    pub rank: HashMap<PathBuf, u32>,
 }
 
 /// KAPs and ENCs: single-scale charts that quilt together (OpenCPN's
@@ -333,8 +336,13 @@ impl Quilt {
         &self.settings
     }
 
+    /// Folder rank of a chart (0 is the top); `u32::MAX` if it has none.
+    pub fn rank_of(&self, path: &Path) -> u32 {
+        self.settings.rank.get(path).copied().unwrap_or(u32::MAX)
+    }
+
     /// The charts to draw at zoom `z`, coarse (largest scale) first, base
-    /// maps ahead of everything, then CM93 sets. `candidates` are the charts that cover the
+    /// maps ahead of everything, then the rest by folder rank. `candidates` are the charts that cover the
     /// tile and can draw at `z` (`min_draw_zoom`).
     pub fn select(&self, candidates: &[Arc<dyn ChartSource>], z: u8) -> Vec<Arc<dyn ChartSource>> {
         let v = view_scale(z);
@@ -383,14 +391,29 @@ impl Quilt {
             .cloned()
             .collect();
         maps.sort_by_key(|c| std::cmp::Reverse(c.info().scale));
-        // CM93 sets come right after the base maps: under every other chart.
-        maps.extend(
+        // CM93 sets join the ranked sort (they still must be shown).
+        out.extend(
             candidates
                 .iter()
                 .filter(|c| c.info().kind == ChartKind::Cm93 && self.cm93.contains(&c.info().path))
                 .cloned(),
         );
-        out.sort_by_key(|c| std::cmp::Reverse(c.info().scale));
+        // Draw first to last: lowest folder (highest rank number) first;
+        // in a folder CM93, then packs, then KAP/ENC, coarse to fine.
+        // Stable, so equal keys keep their order.
+        let tier = |k: ChartKind| match k {
+            ChartKind::Cm93 => 0u8,
+            ChartKind::MbTiles => 1,
+            _ => 2,
+        };
+        out.sort_by_key(|c| {
+            let i = c.info();
+            (
+                std::cmp::Reverse(self.rank_of(&i.path)),
+                tier(i.kind),
+                std::cmp::Reverse(i.scale),
+            )
+        });
         maps.extend(out);
         maps
     }

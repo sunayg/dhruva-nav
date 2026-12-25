@@ -569,3 +569,108 @@ fn cm93_outside_group_not_selected() {
     let got = q.select(&drawable(&all, 10), 10);
     assert_eq!(paths(&got), vec![inside.info().path.clone()]);
 }
+
+// Folder rank: 0 draws on top; within a rank, CM93, packs, then KAP/ENC,
+// coarse to fine.
+
+fn ranked(all: &[Arc<dyn ChartSource>], ranks: &[(&Arc<dyn ChartSource>, u32)], z: u8) -> Quilt {
+    let _ = z;
+    Quilt::new(
+        all,
+        QuiltSettings {
+            rank: ranks
+                .iter()
+                .map(|(c, r)| (c.info().path.clone(), *r))
+                .collect(),
+            ..QuiltSettings::default()
+        },
+    )
+}
+
+#[test]
+fn select_default_rank_keeps_scale_order() {
+    let all = vec![bsb(10_000), bsb(80_000), pack(40_000, 3, 100)];
+    let q = quilt(&all, 0);
+    assert_eq!(q.rank_of(&all[0].info().path), u32::MAX);
+    let got = q.select(&drawable(&all, 15), 15);
+    assert_eq!(
+        paths(&got),
+        vec![
+            all[2].info().path.clone(),
+            all[1].info().path.clone(),
+            all[0].info().path.clone()
+        ]
+    );
+}
+
+#[test]
+fn select_orders_by_rank_then_detail() {
+    let a = bsb(10_000);
+    let b = bsb(80_000);
+    let p = pack(40_000, 3, 100);
+    let all = vec![a.clone(), b.clone(), p.clone()];
+    let q = ranked(&all, &[(&a, 1), (&b, 0), (&p, 2)], 15);
+    assert_eq!(q.rank_of(&b.info().path), 0);
+    let got = q.select(&drawable(&all, 15), 15);
+    assert_eq!(
+        paths(&got),
+        vec![
+            p.info().path.clone(),
+            a.info().path.clone(),
+            b.info().path.clone()
+        ]
+    );
+}
+
+#[test]
+fn select_keeps_base_maps_first() {
+    let base = basemap("base");
+    let a = bsb(10_000);
+    let all = vec![a.clone(), base.clone()];
+    let q = ranked(&all, &[(&a, 0), (&base, 5)], 12);
+    let got = q.select(&drawable(&all, 12), 12);
+    assert_eq!(got[0].info().kind, ChartKind::Basemap);
+}
+
+#[test]
+fn select_ranks_cm93_like_other_charts() {
+    let d = tempfile::tempdir().unwrap();
+    let k = bsb(20_000);
+    let c = cm93(&d, "set");
+    let all = vec![k.clone(), c.clone()];
+    let got = quilt(&all, 0).select(&drawable(&all, 12), 12);
+    assert_eq!(
+        paths(&got),
+        vec![c.info().path.clone(), k.info().path.clone()]
+    );
+    let q = ranked(&all, &[(&c, 0), (&k, 1)], 12);
+    let got = q.select(&drawable(&all, 12), 12);
+    assert_eq!(
+        paths(&got),
+        vec![k.info().path.clone(), c.info().path.clone()]
+    );
+}
+
+#[test]
+fn select_picks_same_charts_whatever_rank() {
+    let d = tempfile::tempdir().unwrap();
+    let all = vec![
+        basemap("base"),
+        bsb(20_000),
+        bsb(100_000),
+        pack(8_000, 3, 100),
+        cm93(&d, "set"),
+    ];
+    let ranks: Vec<(&Arc<dyn ChartSource>, u32)> = all
+        .iter()
+        .enumerate()
+        .map(|(i, c)| (c, (4 - i) as u32))
+        .collect();
+    for z in [8u8, 12, 15] {
+        let mut a = paths(&quilt(&all, 0).select(&drawable(&all, z), z));
+        let mut b = paths(&ranked(&all, &ranks, z).select(&drawable(&all, z), z));
+        a.sort();
+        b.sort();
+        assert_eq!(a, b, "z{z}");
+    }
+}
