@@ -10,10 +10,19 @@
 //! the first time it is drawn. A chart that can no longer be opened (gone,
 //! damaged) is reported by name once ([`OpenFailures`]) and draws nothing.
 //!
+//! The list also keeps a fingerprint of each chart folder (issue #107):
+//! the name of every entry, and the size and modified time of every file
+//! in it, as OpenCPN's `ChartDatabase::DetectDirChange` does for a chart
+//! folder. A scan at start that finds a folder's fingerprint unchanged
+//! takes the folder's charts and errors from the list without looking at
+//! its files again.
+//!
 //! The file is a magic, a version, a checksum and the list (postcard).
 //! A file that is missing, damaged, of another version or too large is not
-//! used: the scan then opens every chart, as with no list. It is written
-//! beside and renamed into place, so a kill leaves the old list or the new.
+//! used: the scan then opens every chart, as with no list. A list of
+//! version 1 (before folder fingerprints) is read without them. It is
+//! written beside and renamed into place, so a kill leaves the old list
+//! or the new.
 
 use crate::basemap_gshhs::GshhsBasemap;
 use crate::basemap_shp::ShapeBasemap;
@@ -31,14 +40,17 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 
 const MAGIC: &[u8; 8] = b"DHCLIST\0";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
+/// The version before folder fingerprints: still read.
+const VERSION_1: u32 = 1;
 /// Most charts a list holds by default; a scan with more saves no list.
 pub const LIST_MAX_ENTRIES: usize = 200_000;
 /// Most coverage points kept for one chart. A chart with more is listed
 /// without its coverage and opened when the quilt first needs it.
 const MAX_COVERAGE_POINTS: usize = 20_000;
-/// Most chart errors kept in the list.
-const MAX_ERRORS: usize = 2_000;
+/// Most chart errors kept in the list, and most kept with folder
+/// fingerprints.
+pub(crate) const MAX_ERRORS: usize = 2_000;
 /// A list file larger than this is not read.
 const MAX_FILE_BYTES: u64 = 512 << 20;
 
@@ -83,7 +95,7 @@ pub(crate) enum Opener {
 pub struct Record {
     pub(crate) path: PathBuf,
     name: String,
-    kind: ChartKind,
+    pub(crate) kind: ChartKind,
     bounds: Bounds,
     scale: u32,
     /// `None`: too many points to keep; the chart opens when asked.
@@ -187,6 +199,70 @@ impl Record {
     }
 }
 
+/// One folder as a scan found it (issue #107).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct FolderPrint {
+    /// The folder as the scan reached it (below the chart folder it was
+    /// given, links not resolved).
+    pub(crate) path: PathBuf,
+    /// [`Fingerprint`] of its entries.
+    pub(crate) print: u128,
+    /// The errors of the folder's own files (charts that failed to open,
+    /// update files, base maps), as the scan reported them, in order.
+    pub(crate) errors: Vec<(PathBuf, String)>,
+}
+
+/// A fingerprint of a folder's entries: FNV-1a, 128 bit, over each entry's
+/// name, and for a file its size and modified time. Entries must be added
+/// in the same order each time (by path).
+pub(crate) struct Fingerprint(u128);
+
+impl Fingerprint {
+    const PRIME: u128 = 0x0000_0000_0100_0000_0000_0000_0000_013b;
+
+    pub(crate) fn new() -> Fingerprint {
+        Fingerprint(0x6c62_272e_07bb_0142_62b8_2175_6295_c58d)
+    }
+
+    fn bytes(&mut self, b: &[u8]) {
+        for x in b {
+            self.0 = (self.0 ^ u128::from(*x)).wrapping_mul(Self::PRIME);
+        }
+    }
+
+    fn name(&mut self, name: &std::ffi::OsStr) {
+        let b = name.as_encoded_bytes();
+        self.bytes(&(b.len() as u64).to_le_bytes());
+        self.bytes(b);
+    }
+
+    /// A sub-folder: its name only (it has a fingerprint of its own).
+    pub(crate) fn add_dir(&mut self, name: &std::ffi::OsStr) {
+        self.name(name);
+        self.bytes(&[0]);
+    }
+
+    /// A file: name, size and modified time.
+    pub(crate) fn add_file(&mut self, name: &std::ffi::OsStr, meta: &fs::Metadata) {
+        self.name(name);
+        self.bytes(&[1]);
+        let st = FileStamp::of(meta);
+        self.bytes(&st.size.to_le_bytes());
+        self.bytes(&st.secs.to_le_bytes());
+        self.bytes(&st.nanos.to_le_bytes());
+    }
+
+    /// An entry that could not be looked at (a dangling link).
+    pub(crate) fn add_other(&mut self, name: &std::ffi::OsStr) {
+        self.name(name);
+        self.bytes(&[2]);
+    }
+
+    pub(crate) fn finish(self) -> u128 {
+        self.0
+    }
+}
+
 /// What is saved.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct ListFile {
@@ -195,6 +271,17 @@ pub(crate) struct ListFile {
     pub(crate) records: Vec<Record>,
     /// The scan's errors (file, message), at most [`MAX_ERRORS`].
     pub(crate) errors: Vec<(PathBuf, String)>,
+    /// Each folder the scan read in full or found unchanged. Empty when
+    /// there were too many to keep.
+    pub(crate) folders: Vec<FolderPrint>,
+}
+
+/// A list of version 1.
+#[derive(Serialize, Deserialize)]
+struct ListFileV1 {
+    dirs: Vec<PathBuf>,
+    records: Vec<Record>,
+    errors: Vec<(PathBuf, String)>,
 }
 
 /// FNV-1a, 64 bit: enough to tell a damaged file.
@@ -220,30 +307,49 @@ impl ListFile {
         let version = u32::from_le_bytes(bytes[8..12].try_into().ok()?);
         let sum = u64::from_le_bytes(bytes[12..20].try_into().ok()?);
         let body = &bytes[head..];
-        if version != VERSION || checksum(body) != sum {
+        if checksum(body) != sum {
             return None;
         }
-        postcard::from_bytes(body).ok()
+        match version {
+            VERSION => postcard::from_bytes(body).ok(),
+            VERSION_1 => {
+                let v1: ListFileV1 = postcard::from_bytes(body).ok()?;
+                Some(ListFile {
+                    dirs: v1.dirs,
+                    records: v1.records,
+                    errors: v1.errors,
+                    folders: Vec::new(),
+                })
+            }
+            _ => None,
+        }
     }
 
     /// Write the list to `path` (beside, then renamed). A failure only
     /// means the next start scans in full.
     pub(crate) fn write(&self, path: &Path) -> std::io::Result<()> {
         let body = postcard::to_stdvec(self).map_err(std::io::Error::other)?;
-        let mut bytes = Vec::with_capacity(body.len() + 20);
-        bytes.extend_from_slice(MAGIC);
-        bytes.extend_from_slice(&VERSION.to_le_bytes());
-        bytes.extend_from_slice(&checksum(&body).to_le_bytes());
-        bytes.extend_from_slice(&body);
-        let dir = path.parent().unwrap_or(Path::new("."));
-        fs::create_dir_all(dir)?;
-        let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-        tmp.write_all(&bytes)?;
-        tmp.as_file().sync_all()?;
-        tmp.persist(path).map_err(|e| e.error)?;
-        Ok(())
+        write_body(path, VERSION, &body)
     }
+}
 
+/// Write a list file of `version` holding `body`.
+fn write_body(path: &Path, version: u32, body: &[u8]) -> std::io::Result<()> {
+    let mut bytes = Vec::with_capacity(body.len() + 20);
+    bytes.extend_from_slice(MAGIC);
+    bytes.extend_from_slice(&version.to_le_bytes());
+    bytes.extend_from_slice(&checksum(body).to_le_bytes());
+    bytes.extend_from_slice(body);
+    let dir = path.parent().unwrap_or(Path::new("."));
+    fs::create_dir_all(dir)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    tmp.write_all(&bytes)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(path).map_err(|e| e.error)?;
+    Ok(())
+}
+
+impl ListFile {
     /// The errors to keep, at most [`MAX_ERRORS`].
     pub(crate) fn errors_of(errors: &[(PathBuf, ChartError)]) -> Vec<(PathBuf, String)> {
         errors
@@ -452,4 +558,33 @@ pub(crate) fn file_stamps(path: &Path, meta: &fs::Metadata) -> Option<Vec<(Strin
         out.extend(updates);
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_list_of_version_1_is_read_without_folders() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("charts.list");
+        let v1 = ListFileV1 {
+            dirs: vec![PathBuf::from("/charts")],
+            records: Vec::new(),
+            errors: vec![(PathBuf::from("/charts/bad.kap"), "bad".into())],
+        };
+        write_body(&path, VERSION_1, &postcard::to_stdvec(&v1).unwrap()).unwrap();
+        let read = ListFile::read(&path).expect("a version 1 list is read");
+        assert_eq!(read.dirs, v1.dirs);
+        assert_eq!(read.errors, v1.errors);
+        assert!(read.folders.is_empty());
+    }
+
+    #[test]
+    fn a_list_of_an_unknown_version_is_not_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("charts.list");
+        write_body(&path, VERSION + 1, b"").unwrap();
+        assert!(ListFile::read(&path).is_none());
+    }
 }

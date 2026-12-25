@@ -292,3 +292,67 @@ fn first_chart_within_a_second() {
         ms(worst)
     );
 }
+
+/// The scan that follows a start when nothing changed (issue #107): the
+/// set is scanned once to save the chart list, then
+/// `DHRUVA_TEST_WARM_RUNS` (default 3) more times as the start does
+/// (unchanged folders skipped), each timed, and once as "Rescan charts"
+/// does (every folder read). Set `DHRUVA_TEST_RESCAN=0` to leave the
+/// rescan out (for counting system calls of the start scan alone).
+#[test]
+#[ignore = "needs DHRUVA_TEST_CHARTS, DHRUVA_TEST_ENC or DHRUVA_TEST_CM93"]
+fn warm_scan_of_an_unchanged_set() {
+    let tmp = TempDir::new().unwrap();
+    let dirs = build_set(&tmp.path().join("charts"));
+    assert!(!dirs.is_empty(), "set at least one DHRUVA_TEST_* folder");
+    let data = tmp.path().join("data");
+    let rescan = ScanOptions {
+        list_file: Some(data.join("charts.list")),
+        ..ScanOptions::new(data.join("prepared"))
+    };
+    let start = ScanOptions {
+        skip_unchanged_folders: true,
+        ..rescan.clone()
+    };
+    let t = Instant::now();
+    let first = Catalog::scan_with_options(&dirs, &rescan);
+    eprintln!(
+        "first scan: {} ({} charts, {} errors, {} folders)",
+        ms(t.elapsed()),
+        first.catalog.charts().len(),
+        first.errors.len(),
+        first.folders_read
+    );
+    drop(first);
+    let runs: usize = std::env::var("DHRUVA_TEST_WARM_RUNS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(3);
+    let mut worst = Duration::ZERO;
+    for run in 1..=runs {
+        let t = Instant::now();
+        let rep = Catalog::scan_with_options(&dirs, &start);
+        worst = worst.max(t.elapsed());
+        eprintln!(
+            "start scan {run}: {} (opened {}, folders read {}, skipped {}, same as list: {})",
+            ms(t.elapsed()),
+            rep.opened,
+            rep.folders_read,
+            rep.folders_skipped,
+            rep.same_as_list
+        );
+        assert_eq!(rep.folders_read, 0, "nothing changed");
+        assert!(rep.same_as_list);
+    }
+    if std::env::var("DHRUVA_TEST_RESCAN").as_deref() != Ok("0") {
+        let t = Instant::now();
+        let rep = Catalog::scan_with_options(&dirs, &rescan);
+        eprintln!(
+            "rescan (every folder read): {} (opened {}, folders read {})",
+            ms(t.elapsed()),
+            rep.opened,
+            rep.folders_read
+        );
+    }
+    eprintln!("slowest start scan: {}", ms(worst));
+}

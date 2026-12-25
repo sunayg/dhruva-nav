@@ -923,3 +923,51 @@ fn catalog_skips_download_and_replaced() {
     assert!(rep.errors.is_empty(), "{:?}", rep.errors);
     assert_eq!(rep.catalog.charts().len(), 1);
 }
+
+fn one_kap_folder() -> (tempfile::TempDir, PathBuf) {
+    let tmp = tempfile::tempdir().unwrap();
+    let charts = tmp.path().join("charts");
+    fs::create_dir_all(charts.join("kap")).unwrap();
+    solid_kap(
+        &charts.join("kap/a.kap"),
+        Bounds {
+            south: 1.0,
+            west: 1.0,
+            north: 2.0,
+            east: 2.0,
+        },
+        [0, 0, 255],
+        50_000,
+    );
+    (tmp, charts)
+}
+
+#[test]
+fn a_link_back_up_the_tree_is_walked_once() {
+    let (_tmp, charts) = one_kap_folder();
+    std::os::unix::fs::symlink(&charts, charts.join("kap/loop")).unwrap();
+    let rep = scan(&charts);
+    assert_eq!(rep.catalog.charts().len(), 1);
+    assert!(rep.complete);
+}
+
+#[test]
+fn a_folder_linked_twice_is_walked_once() {
+    let (_tmp, charts) = one_kap_folder();
+    std::os::unix::fs::symlink(charts.join("kap"), charts.join("again")).unwrap();
+    let rep = scan(&charts);
+    let paths: Vec<PathBuf> = rep
+        .catalog
+        .charts()
+        .iter()
+        .map(|c| c.path.clone())
+        .collect();
+    assert_eq!(paths, vec![charts.join("again/a.kap")], "the first by name");
+}
+
+#[test]
+fn overlapping_chart_folders_list_each_chart_once() {
+    let (_tmp, charts) = one_kap_folder();
+    let rep = Catalog::scan(&[charts.clone(), charts.join("kap")]);
+    assert_eq!(rep.catalog.charts().len(), 1);
+}

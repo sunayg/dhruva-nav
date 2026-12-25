@@ -5949,7 +5949,12 @@ impl Inner {
     fn start_first_scan(self: &Arc<Inner>) {
         let dirs = lock(&self.charts).dirs.clone();
         let weak = Arc::downgrade(self);
-        let options = self.scan_options.clone();
+        // Only the start skips folders unchanged since the list was saved
+        // (issue #107); "Rescan charts" and every later scan read them all.
+        let options = ScanOptions {
+            skip_unchanged_folders: true,
+            ..self.scan_options.clone()
+        };
         let builtin_dir = self.builtin_dir.clone();
         let library = self.library_dirs.clone();
         let limited = lock(&self.charts).storage_limited;

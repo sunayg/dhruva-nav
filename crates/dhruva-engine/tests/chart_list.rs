@@ -358,3 +358,40 @@ fn rebuild_chart_list_prepares_enc_cells_again() {
         "a new prepared file, not the old one"
     );
 }
+
+#[test]
+fn the_start_skips_unchanged_folders_and_a_rescan_reads_them() {
+    // Issue #107. c.kap is damaged when the list is saved, then mended
+    // with its old size and time: the folder looks unchanged, so the
+    // start keeps what the list says (the error, by name). "Rescan
+    // charts" reads every folder and opens c.kap again.
+    let f = fixture();
+    let c = f.charts.join("c.kap");
+    solid_kap(&c, AREA, 80_000);
+    let good = std::fs::read(&c).unwrap();
+    let when = std::fs::metadata(&c).unwrap().modified().unwrap();
+    let set_time = |path: &Path| {
+        let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.set_modified(when).unwrap();
+    };
+    std::fs::write(&c, vec![0u8; good.len()]).unwrap();
+    set_time(&c);
+    {
+        let e = Engine::open(config(&f.data(), &f.clock)).unwrap();
+        assert!(e.wait_for_first_chart_scan(Duration::from_secs(10)));
+        e.set_chart_dirs(vec![f.charts.clone()]);
+        assert!(e.chart_errors().iter().any(|(p, _)| *p == c));
+    }
+    std::fs::write(&c, &good).unwrap();
+    set_time(&c);
+
+    let e = Engine::open(config(&f.data(), &f.clock)).unwrap();
+    assert!(e.wait_for_first_chart_scan(Duration::from_secs(10)));
+    assert_eq!(names(&e), ["a.kap", "b.kap"]);
+    let errors = e.chart_errors();
+    assert!(errors.iter().any(|(p, _)| *p == c), "{errors:?}");
+
+    let errs = e.set_chart_dirs(vec![f.charts.clone()]);
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(names(&e), ["a.kap", "b.kap", "c.kap"]);
+}

@@ -28,6 +28,10 @@ pub enum ChartError {
     /// The reader crashed (a bug in Dhruva); the chart is left out.
     #[error("chart reader failed: {0}")]
     Panicked(String),
+    /// An error of a file in a folder that has not changed since the chart
+    /// list was saved, as the scan that saved it reported it (issue #107).
+    #[error("{0}")]
+    Saved(String),
 }
 
 /// Run `f`, turning a panic into [`ChartError::Panicked`] so one bad chart
