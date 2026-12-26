@@ -25,6 +25,26 @@ class ChartStripsLink extends ChangeNotifier {
   /// The chart's strips now, in their order; none without a chart.
   List<Widget> strips() => _build?.call() ?? const [];
 
+  /// The full page on top of the chart now (set by the app), if any.
+  Route<dynamic>? top;
+
+  final _anchorPages = <Route<dynamic>>{};
+
+  /// The Anchor page shows the watch's own notices (sound may be on,
+  /// restore error, monitor lost, sound player) in its body; over it the
+  /// app leaves those out, so none is shown twice.
+  void anchorPageIn(Route<dynamic> route) {
+    if (_anchorPages.add(route)) changed();
+  }
+
+  void anchorPageOut(Route<dynamic> route) {
+    if (_anchorPages.remove(route)) changed();
+  }
+
+  /// The Anchor page is the full page on top: its strips' taps that open
+  /// it again do nothing.
+  bool get anchorOnTop => top != null && _anchorPages.contains(top);
+
   /// Something only the chart knows changed (a chart-only strip came or
   /// went). While the tree is building the app is told after the frame.
   void changed() {
@@ -43,9 +63,23 @@ class ChartStripsLink extends ChangeNotifier {
 
   bool _disposed = false;
 
+  /// The link for [context]; null outside the app (tests of one widget).
+  static ChartStripsLink? maybeOf(BuildContext context) =>
+      context.getInheritedWidgetOfExactType<ChartStripsScope>()?.link;
+
   @override
   void dispose() {
     _disposed = true;
     super.dispose();
   }
+}
+
+/// Gives the pages the app's [ChartStripsLink].
+class ChartStripsScope extends InheritedWidget {
+  const ChartStripsScope({super.key, required this.link, required super.child});
+
+  final ChartStripsLink link;
+
+  @override
+  bool updateShouldNotify(ChartStripsScope old) => link != old.link;
 }

@@ -13,6 +13,7 @@ import 'package:material_ui/material_ui.dart';
 import 'anchor/alarm_screen.dart';
 import 'alarm/alarm_hub.dart';
 import 'anchor/alarm_service.dart';
+import 'anchor/anchor_sheet.dart' show RestoreErrorBanner, SoundMayBeOnStrip;
 import 'anchor/anchor_watch.dart';
 import 'downloads/downloads_controller.dart';
 import 'downloads/network_state.dart';
@@ -141,7 +142,7 @@ class _DhruvaAppState extends State<DhruvaApp> {
 
   /// Which routes are open, so a place-by-hand never closes a dialog.
   late final _routes = () {
-    final watch = _RouteWatch(_mobLink);
+    final watch = _RouteWatch(_mobLink, _chartStrips);
     _mobLink.places.rootRoutes = () => watch.routes;
     return watch;
   }();
@@ -305,12 +306,16 @@ class _DhruvaAppState extends State<DhruvaApp> {
             final strip = _mob.stripShown;
             // Not over the full-screen alarm or MOB screen, which cover the
             // pages as they cover the chart's strips.
+            // (A page shows its own SIMULATOR banner; the Anchor page its
+            // own watch notices.)
             final lifted =
-                _routes.pageOverChart.value &&
+                _routes.pageOverChart.value != null &&
                     !mobFull &&
                     !_watch.showAlarmScreen
-                // (A page shows its own SIMULATOR banner.)
-                ? _chartStrips.strips()
+                ? [
+                    for (final s in _chartStrips.strips())
+                      if (!_chartStrips.anchorOnTop || !_anchorNotice(s)) s,
+                  ]
                 : const <Widget>[];
             final shown = error || strip || lifted.isNotEmpty;
             // On a short, wide screen the strip is a column beside the pages
@@ -354,9 +359,10 @@ class _DhruvaAppState extends State<DhruvaApp> {
                   ),
               ],
             );
-            // Above the pages the strips leave the page its header (with its
-            // MOB) and a row; past that they scroll.
-            final strips = beside
+            // Above a page the chart's strips leave the page its header
+            // (with its MOB) and a row; past that they scroll. The MOB strip
+            // alone keeps its whole height, as it always has.
+            final strips = beside || lifted.isEmpty
                 ? column
                 : ConstrainedBox(
                     constraints: BoxConstraints(
@@ -413,7 +419,13 @@ class _DhruvaAppState extends State<DhruvaApp> {
                     child: Stack(
                       children: [
                         if (child != null)
-                          MobScope(onPress: _mob.press, child: child),
+                          MobScope(
+                            onPress: _mob.press,
+                            child: ChartStripsScope(
+                              link: _chartStrips,
+                              child: child,
+                            ),
+                          ),
                         // Over a dialog, pop-up menu or sheet without its own
                         // MOB (they cover the MOB button): the one MOB, at
                         // the covered MOB's place (the sidebar's, the chart's
@@ -481,6 +493,13 @@ class _DhruvaAppState extends State<DhruvaApp> {
   );
 }
 
+/// A strip the Anchor page shows in its own body.
+bool _anchorNotice(Widget strip) =>
+    strip is SoundMayBeOnStrip ||
+    strip is RestoreErrorBanner ||
+    strip is MonitorLostStrip ||
+    strip is SoundPlayerStrip;
+
 /// The least height a page keeps under the strips above it: its own
 /// SIMULATOR banner, its header (with its MOB button) and one row.
 double pageFloorUnderStrips(DhruvaSizes sizes) =>
@@ -488,20 +507,24 @@ double pageFloorUnderStrips(DhruvaSizes sizes) =>
 
 /// Keeps the open routes, to tell whether a dialog is up.
 class _RouteWatch extends NavigatorObserver {
-  _RouteWatch(this._link);
+  _RouteWatch(this._link, this._strips);
 
   final SidebarMobLink _link;
+  final ChartStripsLink _strips;
   final _routes = <Route<dynamic>>[];
 
-  /// A full page (an opaque route) is on top of the chart, which is then
-  /// offstage: the app shows the chart's safety strips above it.
-  final pageOverChart = ValueNotifier<bool>(false);
+  /// The full page (an opaque route) on top of the chart, which is then
+  /// offstage: the app shows the chart's safety strips above it. Null on
+  /// the chart.
+  final pageOverChart = ValueNotifier<Route<dynamic>?>(null);
 
-  bool get _pageOver {
+  Route<dynamic>? get _pageOver {
     for (final r in _routes.reversed) {
-      if (r is TransitionRoute && r.opaque) return r != _routes.first;
+      if (r is TransitionRoute && r.opaque) {
+        return r == _routes.first ? null : r;
+      }
     }
-    return false;
+    return null;
   }
 
   bool get hasDialog => _routes.any((r) => r is RawDialogRoute);
@@ -531,7 +554,9 @@ class _RouteWatch extends NavigatorObserver {
         if (_link.dialogOpen.value != covered) {
           _link.dialogOpen.value = covered;
         }
-        pageOverChart.value = _pageOver;
+        final top = _pageOver;
+        _strips.top = top;
+        pageOverChart.value = top;
       } on FlutterError {
         // The app is gone.
       }

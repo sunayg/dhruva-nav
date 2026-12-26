@@ -8,6 +8,7 @@ import '../widgets/dhruva_page.dart';
 import 'alarm_service.dart' show alarmLimitation;
 import 'anchor_watch.dart';
 import '../theme.dart';
+import '../widgets/page_strips.dart';
 
 const boatGpsQuestion =
     'Is this device fixed on the boat? The anchor alarm only uses a device '
@@ -65,6 +66,23 @@ class _AnchorSheetState extends State<AnchorSheet> {
 
   AnchorWatch get _watch => widget.watch;
 
+  /// This page's route, told to the app so the strips above the page leave
+  /// out the notices this page shows itself (#124).
+  Route<dynamic>? _route;
+  ChartStripsLink? _strips;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final route = ModalRoute.of(context);
+    final strips = ChartStripsLink.maybeOf(context);
+    if (route == _route && strips == _strips) return;
+    if (_route case final r?) _strips?.anchorPageOut(r);
+    _route = route;
+    _strips = strips;
+    if (route != null) strips?.anchorPageIn(route);
+  }
+
   @override
   void initState() {
     super.initState();
@@ -88,6 +106,7 @@ class _AnchorSheetState extends State<AnchorSheet> {
 
   @override
   void dispose() {
+    if (_route case final r?) _strips?.anchorPageOut(r);
     _watch.removeListener(_syncPreview);
     _live--;
     final report = _report;

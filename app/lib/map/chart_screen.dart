@@ -1942,6 +1942,8 @@ class _ChartScreenState extends State<ChartScreen> {
   }
 
   void _openAnchor() {
+    // From a strip above the Anchor page: it is open already.
+    if (widget.strips?.anchorOnTop ?? false) return;
     unawaited(
       openPlace<void>(
         context,
@@ -2125,7 +2127,11 @@ class _ChartScreenState extends State<ChartScreen> {
     // Last: under every safety strip, which keep priority. In the side
     // column it is reached by scrolling.
     if (_dataStoreError case final err?)
-      DataStoreStrip(error: err, onStartNew: _startNewDataFile),
+      DataStoreStrip(
+        error: err,
+        onStartNew: _startNewDataFile,
+        dialogContext: () => context,
+      ),
   ];
 
   /// The chart-only strips' state the app was last told of.

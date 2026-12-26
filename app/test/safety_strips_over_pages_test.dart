@@ -143,6 +143,51 @@ void main() {
           await settleSome(tester);
           expect(find.byType(AnchorSheet), findsOneWidget);
           shownOnce(tester, _anchorStrip, 'anchor page');
+          // On the Anchor page a tap does not open it again.
+          await tester.tap(_anchorStrip);
+          await settleSome(tester);
+          expect(find.byType(AnchorSheet), findsOneWidget);
+        });
+
+        testWidgets('restore_error_once_on_the_anchor_page_$where', (
+          tester,
+        ) async {
+          api.restoreError = 'settings unreadable';
+          await pump(tester);
+          shownOnce(tester, _restore, 'chart');
+          await tester.tap(
+            find.descendant(of: _restore, matching: find.text('Re-arm')),
+          );
+          await settleSome(tester);
+          expect(find.byType(AnchorSheet), findsOneWidget);
+          // Over the full Anchor page, which shows the banner itself: one,
+          // not two. (In the sidebar the page sits beside the chart's own.)
+          if (size.width < 1000) shownOnce(tester, _restore, 'anchor page');
+        });
+
+        testWidgets('data_file_strip_over_a_page_asks_and_starts_$where', (
+          tester,
+        ) async {
+          await pump(tester);
+          await openPage(tester);
+          api.setDataStoreError(
+            const DataStoreErrorDto(
+              message: 'Marks, routes and tracks could not be opened.',
+              canStartNew: true,
+            ),
+          );
+          await settleSome(tester);
+          final strip = find.byKey(const Key('dataStoreStrip'));
+          expect(strip, findsOneWidget);
+          final button = find.byKey(const Key('dataStoreStartNew'));
+          await tester.ensureVisible(button);
+          await settleSome(tester);
+          await tester.tap(button);
+          await settleSome(tester);
+          expect(tester.takeException(), isNull);
+          await tester.tap(find.byKey(const Key('dataStoreConfirm')));
+          await settleSome(tester);
+          expect(api.startNewDataFileCalls, 1);
         });
 
         testWidgets('gps_lost_with_a_page_open_$where', (tester) async {
