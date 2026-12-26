@@ -104,9 +104,9 @@ impl From<EngineError> for BridgeError {
                 ImportError::Cancelled => BridgeErrorKind::ImportCancelled,
                 ImportError::NoRoom { .. } => BridgeErrorKind::ImportNoRoom,
                 ImportError::Io { .. } | ImportError::BadName(_) => BridgeErrorKind::ImportBadFile,
-                ImportError::Folder { .. } | ImportError::BadIndex(_) => {
-                    BridgeErrorKind::ImportFailed
-                }
+                ImportError::Folder { .. }
+                | ImportError::BadIndex(_)
+                | ImportError::OtherSource(_) => BridgeErrorKind::ImportFailed,
             },
             EngineError::ImportBusy => BridgeErrorKind::ImportBusy,
             EngineError::NoInternet => BridgeErrorKind::NoInternet,

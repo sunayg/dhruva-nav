@@ -25,10 +25,11 @@ pub fn is_work_dir(name: &str) -> bool {
         .any(|p| name.starts_with(p))
 }
 
-/// A path part that is safe to use: not empty, not `.` or `..`, no `/` or
-/// NUL, at most 255 bytes.
+/// A path part that is safe to use: not empty, not `.` or `..`, no `/`,
+/// `\` or NUL, at most 255 bytes. `\` is harmless on Linux and Android but
+/// is a folder separator elsewhere, so it is never part of a name.
 pub fn part_safe(p: &str) -> bool {
-    !p.is_empty() && p.len() <= 255 && p != "." && p != ".." && !p.contains(['/', '\0'])
+    !p.is_empty() && p.len() <= 255 && p != "." && p != ".." && !p.contains(['/', '\\', '\0'])
 }
 
 /// A part safe to use for a folder we make: also not one of our own names.
@@ -54,6 +55,8 @@ mod tests {
         assert!(!rel_ok("a//b"));
         assert!(!rel_ok("a/./b"));
         assert!(!rel_ok(""));
+        assert!(!rel_ok("a\\b.kap"));
+        assert!(!part_safe("\\"));
     }
 
     #[test]

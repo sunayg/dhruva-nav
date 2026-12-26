@@ -3352,10 +3352,13 @@ impl Engine {
     }
 
     /// Plan an import of single picked files into the folder
-    /// `Imported files` of `root`, next to files imported before. Otherwise
-    /// as `import_plan`.
+    /// `Imported files` of `root`, next to files imported before. Two
+    /// picked files with one name are both kept (see `import::plan_files`).
+    /// Otherwise as `import_plan`.
     pub fn import_files_plan(&self, root: &Path, entries: Vec<SourceEntry>) -> Result<ImportPlan> {
-        self.import_update_plan(root, import::FILES_FOLDER, "", entries)
+        self.inner.open_import(root, |root| {
+            import::plan_files(root, entries, import::free_bytes)
+        })
     }
 
     /// Copy file `index` of the open import `id` from `fd` (opened read

@@ -55,6 +55,10 @@ pub enum ImportError {
     /// `copy_file` was given an index outside the plan.
     #[error("no file {0} in this import")]
     BadIndex(usize),
+    /// An update of a set was given another folder than the one the set
+    /// was imported from. Holds the set's folder name.
+    #[error("{0} came from another folder. Pick the folder it was imported from.")]
+    OtherSource(String),
 }
 
 /// One file the picker found.
@@ -78,6 +82,9 @@ pub struct ImportPlan {
     pub staging: PathBuf,
     /// Files to copy.
     pub copy: Vec<SourceEntry>,
+    /// For each file in `copy`, its index in the entries the plan was
+    /// made from (the picked files), so the caller opens the right one.
+    pub sources: Vec<usize>,
     /// Files left alone: same size and time as the copy already there.
     pub skipped: usize,
     /// Total size of `copy`.
@@ -178,6 +185,12 @@ pub(crate) fn sync_tree(dir: &Path) -> io::Result<()> {
     File::open(dir)?.sync_all()
 }
 
+/// A modification time a provider did not give (0 or less): such a file
+/// never counts as unchanged, and no time is set on its copy.
+fn time_known(ms: i64) -> bool {
+    ms > 0
+}
+
 fn ms_of(t: SystemTime) -> i64 {
     match t.duration_since(UNIX_EPOCH) {
         Ok(d) => d.as_millis() as i64,
@@ -218,7 +231,7 @@ pub fn plan(
     if !part_ok(name) {
         return Err(ImportError::BadName(name.to_owned()));
     }
-    let (entries, own) = check_entries(entries)?;
+    let entries = check_entries(entries, false)?;
 
     let mut n = 1u32;
     let (dest, update) = loop {
@@ -235,7 +248,7 @@ pub fn plan(
             Ok(_) => n += 1,
         }
     };
-    build_plan(root, dest, update, source, entries, own, free)
+    build_plan(root, dest, update, source, entries, free)
 }
 
 /// Plan an update of the existing folder `<root>/<folder>`: only new or
@@ -249,10 +262,33 @@ pub fn plan_update(
     entries: Vec<SourceEntry>,
     free: impl Fn(&Path) -> io::Result<u64>,
 ) -> Result<ImportPlan, ImportError> {
+    let entries = check_entries(entries, false)?;
+    update_plan(root, folder, source, entries, free)
+}
+
+/// Plan an import of single picked files into [`FILES_FOLDER`], next to
+/// files imported before. Two picked files with the same name (from two
+/// folders) are both kept: the later ones get ` (2)`, ` (3)`, ... before
+/// the extension. Nothing is written.
+pub fn plan_files(
+    root: &Path,
+    entries: Vec<SourceEntry>,
+    free: impl Fn(&Path) -> io::Result<u64>,
+) -> Result<ImportPlan, ImportError> {
+    let entries = check_entries(entries, true)?;
+    update_plan(root, FILES_FOLDER, "", entries, free)
+}
+
+fn update_plan(
+    root: &Path,
+    folder: &str,
+    source: &str,
+    entries: Checked,
+    free: impl Fn(&Path) -> io::Result<u64>,
+) -> Result<ImportPlan, ImportError> {
     if !part_ok(folder) {
         return Err(ImportError::BadName(folder.to_owned()));
     }
-    let (entries, own) = check_entries(entries)?;
     let dest = root.join(folder);
     if fs::symlink_metadata(&dest).is_ok_and(|m| !m.is_dir()) {
         return Err(ImportError::Folder {
@@ -260,19 +296,50 @@ pub fn plan_update(
             source: io::Error::from(io::ErrorKind::AlreadyExists),
         });
     }
-    build_plan(root, dest, true, source, entries, own, free)
+    // Picking another folder by mistake must not merge it into the set.
+    // A folder with no record (a USB copy) or an empty source (the files
+    // folder) takes any pick.
+    if let Some(rec) = read_record(&dest)
+        && !rec.source.is_empty()
+        && !source.is_empty()
+        && rec.source != source
+    {
+        return Err(ImportError::OtherSource(folder.to_owned()));
+    }
+    build_plan(root, dest, true, source, entries, free)
+}
+
+/// Checked entries: the files to plan, each with its index in the
+/// picked list, and how many were dropped as our own names.
+struct Checked {
+    keep: Vec<(usize, SourceEntry)>,
+    own: usize,
 }
 
 /// Refuse unsafe names. Entries with one of our own names in their path
 /// (for example a folder copied out of another Charts folder) are dropped
-/// and counted. Returns the rest and that count.
-fn check_entries(entries: Vec<SourceEntry>) -> Result<(Vec<SourceEntry>, usize), ImportError> {
+/// and counted. Two entries at one path are refused, unless `number` is
+/// on: then the later ones are renamed (see [`numbered`]).
+fn check_entries(entries: Vec<SourceEntry>, number: bool) -> Result<Checked, ImportError> {
+    let mut taken: std::collections::HashSet<String> =
+        entries.iter().map(|e| e.rel_path.clone()).collect();
     let mut seen = std::collections::HashSet::new();
     let mut keep = Vec::new();
     let mut own = 0;
-    for e in entries {
-        if !rel_ok(&e.rel_path) || !seen.insert(e.rel_path.clone()) {
+    for (i, mut e) in entries.into_iter().enumerate() {
+        if !rel_ok(&e.rel_path) {
             return Err(ImportError::BadName(e.rel_path));
+        }
+        if !seen.insert(e.rel_path.clone()) {
+            if !number {
+                return Err(ImportError::BadName(e.rel_path));
+            }
+            let new = numbered(&e.rel_path, &taken);
+            if !rel_ok(&new) {
+                return Err(ImportError::BadName(e.rel_path));
+            }
+            taken.insert(new.clone());
+            e.rel_path = new;
         }
         if e.rel_path
             .split('/')
@@ -280,10 +347,27 @@ fn check_entries(entries: Vec<SourceEntry>) -> Result<(Vec<SourceEntry>, usize),
         {
             own += 1;
         } else {
-            keep.push(e);
+            keep.push((i, e));
         }
     }
-    Ok((keep, own))
+    Ok(Checked { keep, own })
+}
+
+/// The first `name (n).ext`, n from 2, that is not in `taken`. The number
+/// goes before the extension, so the chart readers still know the file.
+fn numbered(rel: &str, taken: &std::collections::HashSet<String>) -> String {
+    let (dir, name) = match rel.rfind('/') {
+        Some(i) => (&rel[..=i], &rel[i + 1..]),
+        None => ("", rel),
+    };
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 => (&name[..i], &name[i..]),
+        _ => (name, ""),
+    };
+    (2u64..)
+        .map(|n| format!("{dir}{stem} ({n}){ext}"))
+        .find(|c| !taken.contains(c))
+        .unwrap_or_default()
 }
 
 fn build_plan(
@@ -291,15 +375,16 @@ fn build_plan(
     dest: PathBuf,
     update: bool,
     source: &str,
-    entries: Vec<SourceEntry>,
-    own_skipped: usize,
+    entries: Checked,
     free: impl Fn(&Path) -> io::Result<u64>,
 ) -> Result<ImportPlan, ImportError> {
     let mut copy = Vec::new();
-    let mut skipped = own_skipped;
+    let mut sources = Vec::new();
+    let mut skipped = entries.own;
     let mut bytes = 0u64;
-    for e in entries {
+    for (i, e) in entries.keep {
         let same = update
+            && time_known(e.modified_ms)
             && fs::metadata(dest.join(&e.rel_path)).is_ok_and(|m| {
                 m.is_file()
                     && m.len() == e.size
@@ -310,6 +395,7 @@ fn build_plan(
         } else {
             bytes = bytes.saturating_add(e.size);
             copy.push(e);
+            sources.push(i);
         }
     }
 
@@ -323,6 +409,7 @@ fn build_plan(
         id,
         dest,
         copy,
+        sources,
         skipped,
         bytes,
         free_bytes,
@@ -443,7 +530,9 @@ fn copy_file_inner(
         // The source ended early or grew while we read it.
         return Err(io_err(io::ErrorKind::UnexpectedEof.into()));
     }
-    if let Ok(t) = u64::try_from(entry.modified_ms) {
+    if time_known(entry.modified_ms)
+        && let Ok(t) = u64::try_from(entry.modified_ms)
+    {
         // A time we cannot set only costs a re-copy on the next update.
         let _ = out.set_modified(UNIX_EPOCH + Duration::from_millis(t));
     }
@@ -465,6 +554,7 @@ pub fn commit(plan: &ImportPlan) -> Result<PathBuf, ImportError> {
         return commit_update(plan);
     }
     fs::create_dir_all(&plan.staging).map_err(folder("staging folder"))?;
+    check_staged(plan)?;
     let rec = Record {
         source: plan.source.clone(),
         imported_ms: now_ms(),
@@ -492,6 +582,21 @@ pub fn commit(plan: &ImportPlan) -> Result<PathBuf, ImportError> {
         }
     }
     Ok(plan.dest.clone())
+}
+
+/// Every file of the plan is in the staging folder, else an error naming
+/// the first one missing.
+fn check_staged(plan: &ImportPlan) -> Result<(), ImportError> {
+    for e in &plan.copy {
+        let ok = fs::symlink_metadata(plan.staging.join(&e.rel_path)).is_ok_and(|m| m.is_file());
+        if !ok {
+            return Err(ImportError::Io {
+                file: e.rel_path.clone(),
+                source: io::ErrorKind::NotFound.into(),
+            });
+        }
+    }
+    Ok(())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -535,17 +640,9 @@ fn commit_update_limited(plan: &ImportPlan, limit: usize) -> Result<PathBuf, Imp
         .filter(|n| part_ok(n))
         .ok_or_else(|| ImportError::BadName(plan.dest.display().to_string()))?;
     fs::create_dir_all(&plan.staging).map_err(folder("staging folder"))?;
-    // Every file must have been copied. Once MOVES exists a missing file
-    // means "already moved", so this is the last chance to tell.
-    for e in &plan.copy {
-        let ok = fs::symlink_metadata(plan.staging.join(&e.rel_path)).is_ok_and(|m| m.is_file());
-        if !ok {
-            return Err(ImportError::Io {
-                file: e.rel_path.clone(),
-                source: io::ErrorKind::NotFound.into(),
-            });
-        }
-    }
+    // Once MOVES exists a missing file means "already moved", so this is
+    // the last chance to tell.
+    check_staged(plan)?;
     if fs::symlink_metadata(&plan.dest).is_ok_and(|m| !m.is_dir()) {
         return Err(ImportError::Folder {
             what: plan.dest.display().to_string(),
@@ -591,21 +688,33 @@ fn commit_update_limited(plan: &ImportPlan, limit: usize) -> Result<PathBuf, Imp
         .staging
         .parent()
         .ok_or_else(|| ImportError::BadName(plan.staging.display().to_string()))?;
-    apply_moves(&plan.staging, root, dest_name, &moves, limit)
+    let blocked = apply_moves(&plan.staging, root, dest_name, &moves, limit)
         .map_err(folder("move into place"))?;
+    if let Some(file) = blocked.into_iter().next() {
+        // Everything else is in place and the staging folder is gone.
+        return Err(ImportError::Io {
+            file,
+            source: io::Error::other("a link or a file is where its folder belongs"),
+        });
+    }
     Ok(plan.dest.clone())
 }
 
 /// Rename each listed file from `staging` into `<root>/<dest_name>`, skipping
 /// files already moved, then remove the staging folder. Stops quietly after
 /// `limit` renames.
+///
+/// A file whose place is blocked (a link or a file where one of its
+/// folders belongs, or a folder at its own name) is left out, so the rest
+/// still goes in and a restart does not fail on it again. Returns those
+/// files.
 fn apply_moves(
     staging: &Path,
     root: &Path,
     dest_name: &str,
     moves: &[String],
     limit: usize,
-) -> io::Result<()> {
+) -> io::Result<Vec<String>> {
     let dest = root.join(dest_name);
     if fs::symlink_metadata(&dest).is_ok_and(|m| !m.is_dir()) {
         return Err(io::Error::other("destination is not a real folder"));
@@ -614,38 +723,43 @@ fn apply_moves(
         fs::create_dir(&dest)?;
     }
     let mut done = 0usize;
+    let mut blocked = Vec::new();
     for rel in moves {
         let from = staging.join(rel);
-        if !from.exists() {
+        if fs::symlink_metadata(&from).is_err() {
             continue; // moved before the restart
         }
         if done >= limit {
-            return Ok(());
+            return Ok(blocked);
         }
         let to = dest.join(rel);
-        make_real_dirs(&dest, rel)?;
+        if !make_real_dirs(&dest, rel)? || fs::symlink_metadata(&to).is_ok_and(|m| m.is_dir()) {
+            blocked.push(rel.clone());
+            continue;
+        }
         fs::rename(&from, &to)?;
         done += 1;
     }
     let _ = sync_tree(&dest);
     let _ = File::open(root).and_then(|d| d.sync_all());
-    fs::remove_dir_all(staging)
+    fs::remove_dir_all(staging)?;
+    Ok(blocked)
 }
 
-/// Make the folders for `rel` below `base`, one part at a time, refusing a
-/// link or a file where a folder belongs.
-fn make_real_dirs(base: &Path, rel: &str) -> io::Result<()> {
+/// Make the folders for `rel` below `base`, one part at a time. False when
+/// a link or a file is where a folder belongs (nothing is made through it).
+fn make_real_dirs(base: &Path, rel: &str) -> io::Result<bool> {
     let mut cur = base.to_path_buf();
     let parts: Vec<&str> = rel.split('/').collect();
     for part in &parts[..parts.len() - 1] {
         cur.push(part);
         match fs::symlink_metadata(&cur) {
             Ok(m) if m.is_dir() => {}
-            Ok(_) => return Err(io::Error::other("not a real folder")),
+            Ok(_) => return Ok(false),
             Err(_) => fs::create_dir(&cur)?,
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Read a complete `MOVES` list: the destination folder name and the files.
@@ -673,10 +787,23 @@ fn read_moves(staging: &Path) -> Option<(String, Vec<String>)> {
 /// the staging folder is gone.
 fn recover_staging(root: &Path, staging: &Path) -> bool {
     let done = match read_moves(staging) {
-        Some((dest, moves)) => apply_moves(staging, root, &dest, &moves, usize::MAX).is_ok(),
+        Some((dest, moves)) => match apply_moves(staging, root, &dest, &moves, usize::MAX) {
+            Ok(blocked) => {
+                report_blocked(&dest, &blocked);
+                true
+            }
+            Err(_) => false,
+        },
         None => fs::remove_dir_all(staging).is_ok(),
     };
     done && !staging.exists()
+}
+
+/// Name the files a roll-forward had to leave out.
+fn report_blocked(dest: &str, blocked: &[String]) {
+    for f in blocked {
+        eprintln!("dhruva: {dest}/{f} left out of the update: its folder is a link or a file");
+    }
 }
 
 /// Give up on the plan's staging folder. Never fails loudly, and only
@@ -751,7 +878,9 @@ pub fn list_stale(root: &Path) -> Vec<PathBuf> {
         match read_moves(&path) {
             Some((dest, moves)) => {
                 // If it cannot finish, the folder stays for the next start.
-                let _ = apply_moves(&path, root, &dest, &moves, usize::MAX);
+                if let Ok(blocked) = apply_moves(&path, root, &dest, &moves, usize::MAX) {
+                    report_blocked(&dest, &blocked);
+                }
             }
             None => left.push(path),
         }
