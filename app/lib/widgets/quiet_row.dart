@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import 'package:material_ui/material_ui.dart';
+
+import '../theme.dart';
+
+/// One button of an open [QuietRow]. [key] goes on the button (or, in the
+/// ⋯ menu, on the menu item) so tests and pages can find it.
+class QuietAction {
+  const QuietAction({
+    required this.key,
+    required this.label,
+    required this.onPressed,
+  });
+
+  final Key key;
+  final String label;
+  final VoidCallback onPressed;
+}
+
+/// A list row that is quiet while closed (title, an outlined tag, a grey
+/// detail line) and shows its buttons when open. Which row is open is the
+/// page's job: it passes [open] and flips it in [onTap].
+///
+/// Open: the [body], then [actions] (the first filled, the rest outlined),
+/// then a ⋯ menu holding [more] (only when there is something in it).
+class QuietRow extends StatelessWidget {
+  const QuietRow({
+    required Key key,
+    this.leading,
+    required this.title,
+    this.tag,
+    required this.detail,
+    required this.open,
+    required this.onTap,
+    this.body,
+    this.actions = const [],
+    this.more = const [],
+  }) : super(key: key);
+
+  final Widget? leading;
+  final String title;
+
+  /// A short label; drawn as outlined text, never filled.
+  final Widget? tag;
+  final String detail;
+  final bool open;
+  final VoidCallback onTap;
+  final Widget? body;
+  final List<QuietAction> actions;
+  final List<QuietAction> more;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final text = theme.textTheme;
+    final scheme = theme.colorScheme;
+    final sizes = DhruvaSizes.of(context);
+    final header = InkWell(
+      onTap: onTap,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(minHeight: sizes.sheetRow),
+        child: Padding(
+          padding: EdgeInsets.symmetric(
+            horizontal: sizes.gap,
+            vertical: sizes.gapSmall,
+          ),
+          child: Row(
+            children: [
+              if (leading != null) ...[leading!, SizedBox(width: sizes.gap)],
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            title,
+                            style: sizes.rowTitle(text),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        if (tag != null) ...[
+                          SizedBox(width: sizes.gapSmall),
+                          _Tag(child: tag!),
+                        ],
+                      ],
+                    ),
+                    Text(
+                      detail,
+                      style: sizes
+                          .rowDetail(text)
+                          ?.copyWith(color: scheme.onSurfaceVariant),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    final buttons = <Widget>[
+      for (var i = 0; i < actions.length; i++)
+        if (i == 0)
+          FilledButton(
+            key: actions[i].key,
+            style: FilledButton.styleFrom(minimumSize: sizes.rowButton),
+            onPressed: actions[i].onPressed,
+            child: Text(actions[i].label),
+          )
+        else
+          OutlinedButton(
+            key: actions[i].key,
+            style: OutlinedButton.styleFrom(minimumSize: sizes.rowButton),
+            onPressed: actions[i].onPressed,
+            child: Text(actions[i].label),
+          ),
+      if (more.isNotEmpty)
+        PopupMenuButton<QuietAction>(
+          tooltip: 'More',
+          icon: const Icon(Icons.more_horiz),
+          style: IconButton.styleFrom(minimumSize: Size.square(sizes.tapFloor)),
+          onSelected: (a) => a.onPressed(),
+          itemBuilder: (_) => [
+            for (final a in more)
+              PopupMenuItem<QuietAction>(
+                key: a.key,
+                value: a,
+                height: sizes.tapFloor,
+                child: Text(a.label),
+              ),
+          ],
+        ),
+    ];
+    return Material(
+      color: open
+          ? Color.alphaBlend(
+              scheme.primary.withValues(alpha: 0.08),
+              scheme.surface,
+            )
+          : const Color(0x00000000),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          header,
+          if (open)
+            Padding(
+              padding: EdgeInsets.fromLTRB(sizes.gap, 0, sizes.gap, sizes.gap),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (body != null) ...[body!, SizedBox(height: sizes.gap)],
+                  if (buttons.isNotEmpty)
+                    Wrap(
+                      spacing: sizes.gap,
+                      runSpacing: sizes.gapSmall,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: buttons,
+                    ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Outlined text, never a filled chip.
+class _Tag extends StatelessWidget {
+  const _Tag({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final sizes = DhruvaSizes.of(context);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        border: Border.all(color: theme.colorScheme.outline),
+        borderRadius: BorderRadius.circular(sizes.gapSmall),
+      ),
+      child: Padding(
+        padding: EdgeInsets.symmetric(
+          horizontal: sizes.gapSmall,
+          vertical: sizes.gapSmall / 4,
+        ),
+        child: DefaultTextStyle.merge(
+          style: theme.textTheme.labelMedium?.copyWith(
+            color: theme.colorScheme.primary,
+          ),
+          child: child,
+        ),
+      ),
+    );
+  }
+}
