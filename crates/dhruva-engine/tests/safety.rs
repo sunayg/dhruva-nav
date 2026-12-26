@@ -3166,15 +3166,16 @@ fn finished_route_is_no_longer_followed_and_stays_so_after_restart() {
 }
 
 #[test]
-fn finished_route_stays_dropped_when_its_delete_fails_and_the_app_is_killed() {
+fn finished_follow_left_in_the_file_is_dropped_at_open() {
     let (dir, clock, e, _r) = following_leg_one();
     e.fail_safety_writes(true);
     finish_trip(&e, &clock);
     assert_eq!(e.active_route_id(), None, "dropped in memory at once");
     let left = safety_value(&dir, "follow").expect("the delete failed");
     assert!(!left.contains("\"finished\":true"), "{left}");
-    // Killed before the tick's retry; meanwhile an older version (or this
-    // failure) left a finished follow in the file.
+    // Killed before the tick's retry. The file still holds the last
+    // unfinished state (restored and finished again at the next fix);
+    // an older version left a finished one, which open must drop.
     drop(e);
     let finished = left.replace("\"finished\":false", "\"finished\":true");
     assert_ne!(left, finished);
@@ -3342,4 +3343,68 @@ fn active_route_is_the_copy_that_is_followed() {
     assert_eq!(e.active_route(), Some(r));
     e.deactivate_route();
     assert_eq!(e.active_route(), None);
+}
+
+#[test]
+fn unedited_route_keeps_its_progress_across_a_restart_during_mob() {
+    // The suspended copy comes back from JSON, where a position may move
+    // by its last digit: that is not an edit (review of #141).
+    let (dir, clock, e) = setup();
+    let lats: Vec<f64> = (0..40)
+        .map(|i| 15.5 + f64::from(i) * 0.0123456789)
+        .collect();
+    let moved = lats.iter().any(|&lat| {
+        let back: f64 = serde_json::from_str(&serde_json::to_string(&lat).unwrap()).unwrap();
+        back != lat
+    });
+    assert!(moved, "the test needs a value that JSON moves");
+    let mut r = trip("Tapped run");
+    r.points = lats
+        .iter()
+        .enumerate()
+        .map(|(i, &lat)| dhruva_engine::Waypoint {
+            id: uuid::Uuid::new_v4(),
+            name: format!("P{i}"),
+            pos: at(lat),
+            sym: None,
+            note: None,
+            created: None,
+        })
+        .collect();
+    e.save_route(&r).unwrap();
+    e.activate_route(r.id).unwrap();
+    e.push_fix(fix_at(pos(), &clock));
+    e.push_fix(fix_at(at(lats[0]), &clock));
+    assert_eq!(e.follow_status().unwrap().next_name, "P1");
+    e.mark_mob();
+    drop(e);
+    let e = open(config(dir.path(), &clock));
+    assert!(e.wait_for_data_open(std::time::Duration::from_secs(10)));
+    // Saved again, unchanged, after the restart.
+    e.save_route(&e.get_route(r.id).unwrap()).unwrap();
+    e.clear_mob().unwrap();
+    e.resume_suspended_route().unwrap();
+    clock.advance(1);
+    e.push_fix(fix_at(at(lats[0] + 0.005), &clock));
+    assert_eq!(e.follow_status().unwrap().next_name, "P1");
+}
+
+#[test]
+fn renamed_route_during_mob_keeps_its_progress() {
+    let (_dir, clock, e, r) = following_leg_one();
+    e.mark_mob();
+    let mut renamed = r.clone();
+    renamed.name = "Evening run".into();
+    renamed.points[2].name = "Home".into();
+    e.save_route(&renamed).unwrap();
+    assert_eq!(
+        active(e.mob_state()).suspended_route.as_deref(),
+        Some("Evening run")
+    );
+    e.clear_mob().unwrap();
+    e.resume_suspended_route().unwrap();
+    assert_eq!(e.active_route(), Some(renamed));
+    clock.advance(1);
+    e.push_fix(fix_at(at(15.55), &clock));
+    assert_eq!(e.follow_status().unwrap().next_name, "B");
 }

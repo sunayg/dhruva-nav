@@ -7938,21 +7938,25 @@ fn restore_follow(safety: &mut SafetyStore, mob_active: bool) -> Result<FollowRe
     Ok(out)
 }
 
-/// The route a MOB suspended was saved with other points or name in main:
+/// The route a MOB suspended was saved in main. Other points or places:
 /// the suspended copy becomes the new route, followed from its first point
-/// as after any edit. Unchanged, the copy keeps its progress. Under `core`;
-/// a failed write is retried by the tick.
+/// as after any edit. Only names changed (or a position by its last digit,
+/// as a copy back from JSON can): the copy takes them and keeps its
+/// progress. Under `core`; a failed write is retried by the tick.
 fn refresh_suspended_route(inner: &Inner, r: &Route) {
     let mut core = lock_core(&inner.core);
-    let edited = core
-        .suspended
-        .as_ref()
-        .is_some_and(|f| f.route_id() == r.id && f.route() != r);
-    if !edited {
+    let Some(f) = core.suspended.as_mut() else {
+        return;
+    };
+    if f.route_id() != r.id || f.route() == r {
         return;
     }
+    if f.same_course(r) {
+        f.set_route(r.clone());
+    } else {
+        *f = RouteFollower::new(r.clone(), DEFAULT_ARRIVAL_RADIUS_NM);
+    }
     core.follow_touched = true;
-    core.suspended = Some(RouteFollower::new(r.clone(), DEFAULT_ARRIVAL_RADIUS_NM));
     reconcile_follow(&mut core, (inner.clock)());
     // The MOB view names the suspended route.
     let now = (inner.clock)();
