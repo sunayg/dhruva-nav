@@ -6,6 +6,7 @@
 library;
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -607,7 +608,33 @@ class _SidebarState extends State<Sidebar> {
       child: Material(
         color: colors.panel.withValues(alpha: 1),
         shape: Border(left: BorderSide(color: theme.colorScheme.onSurface)),
-        child: SafeArea(left: false, child: column),
+        child: SafeArea(
+          left: false,
+          // Big text and every strip up above a wide window can leave the
+          // sidebar only a sliver. It never breaks: it keeps the height of
+          // its top row (MOB first) and the rest is cut at the bottom, so
+          // MOB stays at the top in sight. No scrolling, which could take
+          // MOB out of view.
+          child: LayoutBuilder(
+            builder: (context, box) {
+              final floor =
+                  math.max(sizes.mobButton, sizes.bigButton) +
+                  2 * sizes.gapSmall +
+                  sizes.tapFloor;
+              final height = box.maxHeight.isFinite
+                  ? math.max(box.maxHeight, floor)
+                  : null;
+              return ClipRect(
+                child: OverflowBox(
+                  alignment: Alignment.topCenter,
+                  minHeight: height,
+                  maxHeight: height,
+                  child: column,
+                ),
+              );
+            },
+          ),
+        ),
       ),
     );
   }

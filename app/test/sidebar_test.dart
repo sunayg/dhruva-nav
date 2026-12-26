@@ -611,6 +611,58 @@ void main() {
     }
   }
 
+  // Big text with every strip up on a wide window not short enough for
+  // the strips to go beside the chart: the strips take nearly all the
+  // height above the chart and the sidebar. The sidebar is squeezed, never
+  // broken: no overflow, the strips whole, and one MOB to hold.
+  for (final ui in [UiSize.comfortable, UiSize.compact]) {
+    for (final linux in [false, true]) {
+      for (final height in const [
+        800.0,
+        760.0,
+        730.0,
+        720.0,
+        640.0,
+        600.0,
+        560.0,
+        500.0,
+      ]) {
+        testWidgets('tall_strips_squeeze_the_sidebar_${ui.name}'
+            '${linux ? '_linux' : ''}_${height.toInt()}', (tester) async {
+          tester.platformDispatcher.textScaleFactorTestValue = 2.0;
+          addTearDown(tester.platformDispatcher.clearAllTestValues);
+          api.boat = true;
+          api.config = const AnchorConfigDto(anchor: _boat, radiusM: 40);
+          api.anchor = _watching;
+          api.simulating.value = true;
+          final off = ValueNotifier<String?>('Location is off');
+          addTearDown(off.dispose);
+          await pump(
+            tester,
+            size: Size(1024, height),
+            ui: ui,
+            linux: linux,
+            gpsOff: off,
+          );
+          for (final open in [true, false]) {
+            if (!open) {
+              // Short enough to fold by itself: nothing more to see.
+              final fold = find.byKey(const Key('sidebarFold'));
+              if (fold.evaluate().isEmpty) break;
+              await tester.tap(fold);
+              await tester.pumpAndSettle();
+            }
+            expect(tester.takeException(), isNull, reason: 'open $open');
+            expect(find.text('SIMULATOR — not real GPS'), findsOneWidget);
+            expect(find.byKey(const Key('gpsOffBanner')), findsOneWidget);
+            expect(find.byKey(const Key('anchorStrip')), findsOneWidget);
+            expect(_mob.hitTestable(), findsOneWidget, reason: 'open $open');
+          }
+        });
+      }
+    }
+  }
+
   testWidgets('fold_state_survives_restart', (tester) async {
     final store = _Store();
     await pump(tester, store: store);
