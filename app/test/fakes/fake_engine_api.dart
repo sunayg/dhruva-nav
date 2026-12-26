@@ -1265,7 +1265,7 @@ class FakeEngineApi extends EngineApi {
     final all = [
       for (final w in waypoints)
         if (q.isEmpty || w.name.toLowerCase().contains(q)) w,
-    ]..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    ].reversed.toList(); // newest first, as the engine lists them
     return MarkListDto(
       marks: all.skip(offset).take(limit).toList(),
       total: all.length,
@@ -1370,6 +1370,9 @@ class FakeEngineApi extends EngineApi {
   /// Tracks by id, the one being recorded, and the calls made.
   final tracks = <String, TrackDto>{};
   final trackStartedMs = <String, int>{};
+
+  /// When a track ended, by id. Unset: the track has no end time.
+  final trackEndedMs = <String, int>{};
   String? recording;
   final startedTracks = <String>[];
   int stops = 0;
@@ -1711,6 +1714,7 @@ class FakeEngineApi extends EngineApi {
           id: t.id,
           name: t.name,
           startedMs: trackStartedMs[t.id] ?? 1766000000000,
+          endedMs: trackEndedMs[t.id],
           lengthNm: 2.5,
           points: t.points.length,
         ),

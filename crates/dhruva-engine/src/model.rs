@@ -53,6 +53,8 @@ pub struct TrackSummary {
     pub id: Uuid,
     pub name: String,
     pub started: DateTime<Utc>,
+    /// Time of the track's last point that has a time; `None` if none has.
+    pub ended: Option<DateTime<Utc>>,
     pub length_nm: f64,
     pub points: usize,
 }

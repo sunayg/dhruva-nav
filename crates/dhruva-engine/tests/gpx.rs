@@ -244,6 +244,26 @@ fn nothing_selected_imports_nothing_and_sends_no_event() {
 }
 
 #[test]
+fn an_imported_track_ends_at_its_last_timed_point_or_nowhere() {
+    let (dir, _clock, e) = setup();
+    let body = "<trk><name>Untimed</name><trkseg><trkpt lat=\"15\" lon=\"73\"/><trkpt lat=\"15.1\" lon=\"73\"/></trkseg></trk>\n\
+                <trk><name>Timed</name><trkseg>\
+                <trkpt lat=\"16\" lon=\"73\"><time>2026-05-01T10:00:00Z</time></trkpt>\
+                <trkpt lat=\"16.1\" lon=\"73\"><time>2026-05-01T10:42:00Z</time></trkpt>\
+                <trkpt lat=\"16.2\" lon=\"73\"/></trkseg></trk>";
+    let f = write_gpx(dir.path(), "ended.gpx", body);
+    e.gpx_import(&f, &sel_all(&e, &f)).unwrap();
+    let t = e.list_tracks().unwrap();
+    let untimed = t.iter().find(|t| t.name == "Untimed").unwrap();
+    assert_eq!(untimed.ended, None);
+    let timed = t.iter().find(|t| t.name == "Timed").unwrap();
+    assert_eq!(
+        timed.ended,
+        Some(Utc.with_ymd_and_hms(2026, 5, 1, 10, 42, 0).unwrap())
+    );
+}
+
+#[test]
 fn import_names_notes_and_bad_items() {
     let (dir, _clock, e) = setup();
     let body = "<wpt lat=\"15\" lon=\"73\"><desc>the desc</desc><cmt>the cmt</cmt><sym>anchor</sym><time>2026-05-01T10:00:00Z</time></wpt>\n\

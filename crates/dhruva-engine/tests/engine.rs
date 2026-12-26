@@ -324,6 +324,33 @@ fn track_records_while_moving() {
 }
 
 #[test]
+fn a_recorded_track_summary_says_when_it_ended() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = open(config(dir.path(), &clock));
+    let empty = e.start_track("Empty").unwrap();
+    e.stop_track().unwrap();
+    let id = e.start_track("Evening sail").unwrap();
+    e.set_simulator(Some(SimConfig {
+        start: start(),
+        sog_kn: 5.0,
+        cog_deg: 0.0,
+    }));
+    for _ in 0..60 {
+        clock.advance(1);
+        e.tick();
+    }
+    assert!(e.flush_tracks(std::time::Duration::from_secs(10)));
+    let last = e.get_track(id).unwrap().points.last().unwrap().time;
+    assert!(last.is_some());
+    let list = e.list_tracks().unwrap();
+    let got = list.iter().find(|t| t.id == id).unwrap();
+    assert_eq!(got.ended, last);
+    // A track with no points has no end.
+    assert_eq!(list.iter().find(|t| t.id == empty).unwrap().ended, None);
+}
+
+#[test]
 fn stationary_track_records_every_10s_and_survives_restart() {
     let dir = TempDir::new().unwrap();
     let clock = FakeClock::new();

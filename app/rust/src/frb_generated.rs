@@ -9302,12 +9302,14 @@ impl SseDecode for crate::api::TrackSummaryDto {
         let mut var_id = <String>::sse_decode(deserializer);
         let mut var_name = <String>::sse_decode(deserializer);
         let mut var_startedMs = <i64>::sse_decode(deserializer);
+        let mut var_endedMs = <Option<i64>>::sse_decode(deserializer);
         let mut var_lengthNm = <f64>::sse_decode(deserializer);
         let mut var_points = <u32>::sse_decode(deserializer);
         return crate::api::TrackSummaryDto {
             id: var_id,
             name: var_name,
             started_ms: var_startedMs,
+            ended_ms: var_endedMs,
             length_nm: var_lengthNm,
             points: var_points,
         };
@@ -11432,6 +11434,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::TrackSummaryDto {
             self.id.into_into_dart().into_dart(),
             self.name.into_into_dart().into_dart(),
             self.started_ms.into_into_dart().into_dart(),
+            self.ended_ms.into_into_dart().into_dart(),
             self.length_nm.into_into_dart().into_dart(),
             self.points.into_into_dart().into_dart(),
         ]
@@ -13348,6 +13351,7 @@ impl SseEncode for crate::api::TrackSummaryDto {
         <String>::sse_encode(self.id, serializer);
         <String>::sse_encode(self.name, serializer);
         <i64>::sse_encode(self.started_ms, serializer);
+        <Option<i64>>::sse_encode(self.ended_ms, serializer);
         <f64>::sse_encode(self.length_nm, serializer);
         <u32>::sse_encode(self.points, serializer);
     }

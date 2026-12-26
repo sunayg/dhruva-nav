@@ -3274,6 +3274,7 @@ class TrackSummaryDto {
   final String id;
   final String name;
   final PlatformInt64 startedMs;
+  final PlatformInt64? endedMs;
   final double lengthNm;
   final int points;
 
@@ -3281,6 +3282,7 @@ class TrackSummaryDto {
     required this.id,
     required this.name,
     required this.startedMs,
+    this.endedMs,
     required this.lengthNm,
     required this.points,
   });
@@ -3290,6 +3292,7 @@ class TrackSummaryDto {
       id.hashCode ^
       name.hashCode ^
       startedMs.hashCode ^
+      endedMs.hashCode ^
       lengthNm.hashCode ^
       points.hashCode;
 
@@ -3301,6 +3304,7 @@ class TrackSummaryDto {
           id == other.id &&
           name == other.name &&
           startedMs == other.startedMs &&
+          endedMs == other.endedMs &&
           lengthNm == other.lengthNm &&
           points == other.points;
 }
