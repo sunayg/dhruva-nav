@@ -4,6 +4,8 @@ import 'package:dhruva/alarm/alarm_hub.dart' show AlarmKind;
 import 'package:dhruva/anchor/alarm_service.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_foreground_task/flutter_foreground_task.dart'
+    show FlutterForegroundTask;
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -54,6 +56,10 @@ void main() {
     const channel = MethodChannel('org.dhruvanav.dhruva/alarm_volume');
     late List<MethodCall> calls;
     Object? Function(MethodCall call)? answer;
+    List<Object?> guardWrites() => [
+      for (final c in calls)
+        if (c.method == 'setWatchGuard') c.arguments,
+    ];
 
     setUp(() {
       calls = [];
@@ -94,17 +100,23 @@ void main() {
       late List<MethodCall> noteCalls;
       late bool startFails;
       late bool running;
+      late List<String> fgtCalls;
 
       setUp(() {
         noteCalls = [];
+        fgtCalls = [];
         startFails = false;
         running = false;
         final m =
             TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
         m.setMockMethodCallHandler(fgt, (call) async {
+          fgtCalls.add(call.method);
           switch (call.method) {
             case 'isRunningService':
               return running;
+            case 'stopService':
+              running = false;
+              return null;
             case 'startService':
               if (startFails) {
                 throw PlatformException(code: 'refused');
@@ -134,6 +146,127 @@ void main() {
                 (c.arguments is Map && (c.arguments as Map)['id'] == 4102)),
       );
 
+      bool shown4102() => noteCalls.any((c) => c.method == 'show');
+
+      group('GPS only', () {
+        test('gps_only_uses_no_wake_lock_and_stops_with_task', () async {
+          final s = AndroidAlarmService();
+          await s.setWatching({}, recording: true);
+          expect(await s.start(), isNull);
+          final o = FlutterForegroundTask.foregroundTaskOptions!;
+          expect(o.allowWakeLock, isFalse);
+          expect(o.stopWithTask, isTrue);
+          expect(o.allowAutoRestart, isFalse);
+          await s.stop();
+        });
+
+        test('alarm_kind_uses_wake_lock_and_survives_the_task', () async {
+          final s = AndroidAlarmService();
+          await s.setWatching({AlarmKind.mob});
+          expect(await s.start(), isNull);
+          final o = FlutterForegroundTask.foregroundTaskOptions!;
+          expect(o.allowWakeLock, isTrue);
+          expect(o.stopWithTask, isFalse);
+          expect(o.allowAutoRestart, isTrue);
+          await s.stop();
+        });
+
+        test('mob_joins_gps_only_restarts_with_alarm_options', () async {
+          final s = AndroidAlarmService();
+          await s.setWatching({}, recording: true);
+          await s.start();
+          expect(fgtCalls, isNot(contains('restartService')));
+          await s.setWatching({AlarmKind.mob}, recording: true);
+          expect(fgtCalls, contains('restartService'));
+          final o = FlutterForegroundTask.foregroundTaskOptions!;
+          expect(o.allowWakeLock, isTrue);
+          expect(o.stopWithTask, isFalse);
+          expect(o.allowAutoRestart, isTrue);
+          await s.stop();
+        });
+
+        test('last_alarm_kind_leaving_goes_back_to_gps_only', () async {
+          final s = AndroidAlarmService();
+          await s.setWatching({AlarmKind.anchor}, recording: true);
+          await s.start();
+          fgtCalls.clear();
+          await s.setWatching({}, recording: true);
+          expect(fgtCalls, contains('restartService'));
+          final o = FlutterForegroundTask.foregroundTaskOptions!;
+          expect(o.allowWakeLock, isFalse);
+          expect(o.stopWithTask, isTrue);
+          expect(o.allowAutoRestart, isFalse);
+          await s.stop();
+        });
+
+        test('same_mode_change_does_not_restart', () async {
+          final s = AndroidAlarmService();
+          await s.setWatching({}, recording: true);
+          await s.start();
+          await s.setWatching({}, recording: true, following: true);
+          expect(fgtCalls, isNot(contains('restartService')));
+          await s.stop();
+        });
+
+        test('gps_only_start_never_writes_an_alarm_guard', () async {
+          // WatchGuard (boot and restart) acts only on stored alarm kinds.
+          final s = AndroidAlarmService();
+          await s.setWatching({}, recording: true);
+          await s.start();
+          expect(guardWrites(), everyElement(isEmpty));
+          await s.stop();
+        });
+
+        test('gps_only_watchdog_is_silent', () async {
+          var now = Duration.zero;
+          final h = WatchdogHandler(elapsed: () => now);
+          h.onReceiveData(heartbeatMessage({}));
+          now = const Duration(seconds: 31);
+          h.onRepeatEvent(DateTime.now());
+          await pumpEventQueue();
+          expect(shown4102(), isFalse, reason: 'no warning for a track');
+        });
+
+        test('gps_only_service_stops_when_app_gone', () async {
+          running = true;
+          var now = Duration.zero;
+          final h = WatchdogHandler(elapsed: () => now);
+          h.onReceiveData(heartbeatMessage({}));
+          now = const Duration(seconds: 31);
+          h.onRepeatEvent(DateTime.now());
+          await pumpEventQueue();
+          expect(fgtCalls, contains('stopService'));
+          expect(running, isFalse);
+        });
+
+        test('alarm_watchdog_still_warns_and_never_stops', () async {
+          // Failure path: with an alarm kind watched, a dead app is
+          // warned about, not silently stopped.
+          running = true;
+          var now = Duration.zero;
+          final h = WatchdogHandler(elapsed: () => now);
+          h.onReceiveData(heartbeatMessage({AlarmKind.mob}));
+          now = const Duration(seconds: 31);
+          h.onRepeatEvent(DateTime.now());
+          await pumpEventQueue();
+          expect(shown4102(), isTrue);
+          expect(fgtCalls, isNot(contains('stopService')));
+          expect(running, isTrue);
+        });
+
+        test('watchdog_with_no_heartbeat_yet_still_warns', () async {
+          // A service restarted by Android before any heartbeat: warn.
+          running = true;
+          var now = Duration.zero;
+          final h = WatchdogHandler(elapsed: () => now);
+          now = const Duration(seconds: 31);
+          h.onRepeatEvent(DateTime.now());
+          await pumpEventQueue();
+          expect(shown4102(), isTrue);
+          expect(fgtCalls, isNot(contains('stopService')));
+        });
+      });
+
       test('failed_start_leaves_the_resume_alarm_up', () async {
         startFails = true;
         final s = AndroidAlarmService();
@@ -154,6 +287,43 @@ void main() {
       answer = (_) => throw PlatformException(code: 'x');
       await AndroidAlarmService().setWatching({AlarmKind.anchor});
     });
+  });
+
+  test('gps_only_notification_texts', () {
+    expect(watchingTitle({}, recording: true), 'Recording track');
+    expect(
+      watchingBody({}, recording: true),
+      'Dhruva is recording your track. Tap to open.',
+    );
+    expect(watchingTitle({}, following: true), 'Following route');
+    expect(
+      watchingBody({}, following: true),
+      'Dhruva is following your route. Tap to open.',
+    );
+    expect(
+      watchingTitle({}, recording: true, following: true),
+      'Recording track and following route',
+    );
+    expect(
+      watchingBody({}, recording: true, following: true),
+      'Dhruva is recording your track and following your route. '
+      'Tap to open.',
+    );
+  });
+
+  test('alarm_kinds_win_over_gps_texts', () {
+    expect(
+      watchingTitle({AlarmKind.mob}, recording: true, following: true),
+      'MOB watch on',
+    );
+    expect(
+      watchingBody({AlarmKind.anchor}, recording: true),
+      'Dhruva is watching the anchor. Tap to open.',
+    );
+    expect(
+      watchingBody({AlarmKind.mob, AlarmKind.anchor}, following: true),
+      'Dhruva is watching for man overboard and the anchor. Tap to open.',
+    );
   });
 
   test('stop_tap_kind_reads_the_alarm_notification_ids', () {

@@ -222,6 +222,7 @@ class _BootAppState extends State<BootApp> {
         return DhruvaApp(
           api: started.api,
           gpsOff: started.gps.off,
+          deviceGps: started.gps,
           initialMode: started.mode,
           modeStore: started.modeStore,
           initialSize: started.ui.size,

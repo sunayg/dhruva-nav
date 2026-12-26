@@ -63,11 +63,7 @@ class AlarmHub extends ChangeNotifier {
   /// (nothing, at start-up). The platform keeps a copy to sound by when
   /// the app is gone; this replaces a copy left from an earlier run.
   void confirmWatching() {
-    unawaited(
-      service.setWatching({..._active}).catchError((Object e) {
-        debugPrint('Alarm hub: telling the service what it watches: $e');
-      }),
-    );
+    _tellService();
   }
 
   /// Why the alarm sound cannot play (no sound player on Linux), checked
@@ -89,19 +85,48 @@ class AlarmHub extends ChangeNotifier {
 
   bool _disposed = false;
 
-  /// The service runs while any kind is active or holds the sound: an
-  /// alarm that sounds must keep the process alive.
-  bool get _anyActive => _active.isNotEmpty || _holds.isNotEmpty;
+  /// A track is recorded or a route followed (the engine says so, through
+  /// [setKeepGps]): the GPS must keep running with the screen off.
+  bool _recording = false;
+  bool _following = false;
+
+  /// The kinds the service is told about: those active, and those that
+  /// hold the sound (an alarm that sounds is watched too).
+  Set<AlarmKind> get _watched => {..._active, ..._holds.keys};
+
+  /// The service runs while any kind is active or holds the sound (an
+  /// alarm that sounds must keep the process alive), or while the GPS must
+  /// keep running. It is one service for all of these, never two.
+  bool get _anyActive =>
+      _active.isNotEmpty || _holds.isNotEmpty || _recording || _following;
+
+  /// Tell the service what it is for now.
+  void _tellService() {
+    unawaited(
+      service
+          .setWatching(_watched, recording: _recording, following: _following)
+          .catchError((Object e) {
+            debugPrint('Alarm hub: telling the service what it watches: $e');
+          }),
+    );
+  }
+
+  /// Keep the GPS running with the screen off while a track records or a
+  /// route is followed (the engine's request). The alarm kinds share the
+  /// same service: it stays on while either needs it.
+  void setKeepGps({required bool recording, required bool following}) {
+    if (recording == _recording && following == _following) return;
+    _recording = recording;
+    _following = following;
+    _tellService();
+    _syncService();
+  }
 
   /// The background service runs while any kind is active.
   void setActive(AlarmKind kind, bool active) {
     final changed = active ? _active.add(kind) : _active.remove(kind);
     if (changed) {
-      unawaited(
-        service.setWatching({..._active}).catchError((Object e) {
-          debugPrint('Alarm hub: telling the service what it watches: $e');
-        }),
-      );
+      _tellService();
     }
     _syncService();
   }
@@ -153,11 +178,7 @@ class AlarmHub extends ChangeNotifier {
         if (err == null) {
           // A restarted service keeps its old notification: say again what
           // it is for now.
-          unawaited(
-            service.setWatching({..._active}).catchError((Object e) {
-              debugPrint('Alarm hub: telling the service what it watches: $e');
-            }),
-          );
+          _tellService();
         }
         if (err != serviceError ||
             warning != notificationWarning ||
@@ -332,6 +353,8 @@ class AlarmHub extends ChangeNotifier {
     } finally {
       // Not if the kind sounded again meanwhile: its notification is new.
       if (!holds(kind)) unawaited(service.clearAlarm(kind));
+      // A kind that only held the sound was watched through it.
+      if (!holds(kind) && !_active.contains(kind)) _tellService();
       _syncService(); // nothing holds the sound now: the service may stop
     }
   }
