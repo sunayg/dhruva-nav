@@ -13,6 +13,28 @@ fix to fix, and the course is close to random at low speed. The app drops
 the course below 0.3 kn per fix (`app/lib/gps/device_gps.dart:47,158`),
 but the course still flickers at 0.3 to 1 kn, and SOG is never smoothed.
 
+## How often the phone sends a fix
+
+Kinetic Skipper gets 1 fix a second on the watch. Dhruva gets far fewer
+today. The app asks for fixes with a plain `LocationSettings`
+(`app/lib/gps/device_gps.dart:82–88`), which sends no interval. The
+Android plugin then uses 5000 ms (`geolocator_android` 5.3.1,
+`LocationOptions.java:66`):
+- Android 13 and up: at most 1 fix every 5 s
+  (`FusedLocationClient.java:106–107`, interval and minimum both 5 s);
+- older Android: every 5 s, sometimes every 2.5 s (`:125–126`).
+
+So on screen speed and course jump once every few seconds, and a 4 s
+average would have almost nothing to average. Part of the fix:
+- **Ask for 1 Hz** on Android: `AndroidSettings(intervalDuration: 1 s)`
+  in `device_gps.dart`. This is input set-up, not logic, so it stays in
+  Dart. 1 Hz GPS is normal for a chart plotter; the screen is on anyway.
+- **The average works on time, not fix count** (below), so it gives the
+  same lag at 1 Hz, 5 Hz or an uneven rate. Linux (geoclue) and later
+  NMEA sources send at their own rate.
+- On the first sail after the change, check the real rate (the time
+  between fixes) on the test phone.
+
 ## What others do
 
 **Kinetic Skipper** (the Zepp watch app, `sensors/motion-calculator.js`,
@@ -189,7 +211,8 @@ Seeded noise, 1 Hz unless said:
    never panics.
 
 App: a widget test that the instrument strip shows `Motion` values, in
-Compact and Comfortable.
+Compact and Comfortable, and a unit test that the Android position stream
+asks for a 1 s interval.
 
 ## For the user to decide
 
