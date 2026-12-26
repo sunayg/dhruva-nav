@@ -147,8 +147,7 @@ void main() {
   final importButton = find.byKey(const Key('importGpxButton'));
   final exportButton = find.byKey(const Key('exportGpxButton'));
 
-  /// Marks has the GPX actions in its header ⋯; Routes and Tracks still
-  /// have buttons. Opens the menu when there is one.
+  /// Marks, Routes and Tracks have the GPX actions in the header ⋯.
   Future<void> openGpxMenu(WidgetTester tester) async {
     final menu = find.byKey(const Key('pageMenu'));
     if (menu.evaluate().isNotEmpty && importButton.evaluate().isEmpty) {
@@ -201,7 +200,7 @@ void main() {
               reason: label,
             );
             expect(exportButton, findsOneWidget, reason: label);
-            if (label == 'Marks') {
+            {
               await tester.tapAt(const Offset(2, 2));
               await tester.pumpAndSettle();
             }
@@ -659,6 +658,8 @@ void main() {
           );
           await app(tester);
           await openMenuItem(tester, 'Tracks');
+          await tester.tap(find.byKey(const Key('trackRow_t1')));
+          await tester.pumpAndSettle();
           await tester.tap(find.byKey(const Key('export_t1')));
           await tester.pumpAndSettle();
           final (sel, path) = api.gpxExports.single;

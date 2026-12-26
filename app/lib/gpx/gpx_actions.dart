@@ -503,63 +503,6 @@ Future<bool> _confirmBigExport(
   return ok ?? false;
 }
 
-/// The Import GPX and Export buttons of the Marks, Routes and Tracks
-/// pages. [export] says what Export writes; [exportName] names the file.
-class GpxButtons extends StatelessWidget {
-  const GpxButtons({
-    super.key,
-    required this.api,
-    required this.files,
-    required this.export,
-    required this.exportName,
-    this.onShowBounds,
-  });
-
-  final EngineApi api;
-  final GpxFiles files;
-  final ExportSelectionDto export;
-  final String exportName;
-  final ValueChanged<BoundsDto>? onShowBounds;
-
-  @override
-  Widget build(BuildContext context) {
-    final sizes = DhruvaSizes.of(context);
-    final style = OutlinedButton.styleFrom(minimumSize: Size(0, sizes.button));
-    return Wrap(
-      spacing: sizes.gapSmall,
-      runSpacing: sizes.gapSmall,
-      children: [
-        OutlinedButton.icon(
-          key: const Key('importGpxButton'),
-          style: style,
-          onPressed: () =>
-              importGpx(context, api: api, files: files, onShow: onShowBounds),
-          icon: const Icon(Icons.file_download),
-          label: const Text('Import GPX'),
-        ),
-        ValueListenableBuilder<bool>(
-          valueListenable: gpxExportBusy,
-          builder: (context, busy, _) => OutlinedButton.icon(
-            key: const Key('exportGpxButton'),
-            style: style,
-            onPressed: busy
-                ? null
-                : () => exportGpx(
-                    context,
-                    api: api,
-                    files: files,
-                    sel: export,
-                    fileName: gpxExportName(exportName),
-                  ),
-            icon: const Icon(Icons.file_upload),
-            label: const Text('Export'),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
 /// The ⋯ in a page header holding "Import GPX" and "Export all", for the
 /// Marks, Routes and Tracks pages (a [DhruvaPage] action). [export] says
 /// what Export writes; [exportName] names the file.

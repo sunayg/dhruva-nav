@@ -6,12 +6,23 @@ import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
 import '../gpx/gpx_actions.dart';
-import '../engine/ids.dart';
+import '../layout/sidebar.dart';
+import '../map/bounds.dart';
 import '../widgets/dhruva_page.dart';
 import '../widgets/instrument_strip.dart';
 import '../theme.dart';
+import '../widgets/quiet_row.dart';
 
-/// Recorded tracks: name, start, length; show on the chart; delete.
+/// "42 min", "4 h 10 min"; under a minute is "0 min".
+String durationText(int ms) {
+  final min = ms < 0 ? 0 : ms ~/ 60000;
+  if (min < 60) return '$min min';
+  return '${min ~/ 60} h ${min % 60} min';
+}
+
+/// Recorded tracks as quiet rows: name, length and time; a row opens to its
+/// buttons (Show on chart, Export; Delete under ⋯). The top button starts
+/// and stops recording; the track being recorded sits first, tagged.
 class TracksScreen extends StatefulWidget {
   const TracksScreen({
     super.key,
@@ -20,8 +31,10 @@ class TracksScreen extends StatefulWidget {
     required this.onShow,
     required this.onHide,
     required this.onDeleted,
+    required this.onToggleTrack,
     this.files,
     this.onShowBounds,
+    this.onPreview,
   });
 
   /// The files GPX needs; the real ones when null.
@@ -30,13 +43,22 @@ class TracksScreen extends StatefulWidget {
   /// Show the imported items on the chart.
   final ValueChanged<BoundsDto>? onShowBounds;
 
+  /// Move the chart to a track without closing the page.
+  final ValueChanged<BoundsDto>? onPreview;
+
   final EngineApi api;
 
-  /// The track now drawn on the chart, if any.
+  /// The track drawn on the chart when the page opens; the page tracks it
+  /// after that.
   final String? shownId;
+
+  /// Draw the track. Narrow: the chart closes the page.
   final void Function(TrackDto track) onShow;
   final VoidCallback onHide;
   final void Function(String id) onDeleted;
+
+  /// Start or stop recording (the chart's own toggle).
+  final FutureOr<void> Function() onToggleTrack;
 
   @override
   State<TracksScreen> createState() => _TracksScreenState();
@@ -44,14 +66,22 @@ class TracksScreen extends StatefulWidget {
 
 class _TracksScreenState extends State<TracksScreen> {
   List<TrackSummaryDto> _tracks = const [];
+  String? _recording;
+  String? _shownId;
+  String? _open;
   String? _error;
 
   StreamSubscription<EngineEventDto>? _sub;
   late final GpxFiles _files = widget.files ?? const DefaultGpxFiles();
 
+  /// In the sidebar the chart stays in view; as a full page it does not.
+  bool _inSidebar(BuildContext context) =>
+      SidebarScope.maybeOf(context) != null;
+
   @override
   void initState() {
     super.initState();
+    _shownId = widget.shownId;
     // Subscribe first, then read: a change in between arrives as an event.
     // An import adds tracks while this page is open.
     _sub = widget.api.events().listen((e) {
@@ -68,6 +98,14 @@ class _TracksScreenState extends State<TracksScreen> {
 
   int _readSeq = 0;
 
+  String? _readRecording() {
+    try {
+      return widget.api.recordingTrack();
+    } on BridgeError {
+      return null;
+    }
+  }
+
   /// An unreadable list is told on the page, never a red screen.
   Future<void> _read() async {
     // Only the newest reply counts: an older one that arrives late is dropped.
@@ -77,6 +115,7 @@ class _TracksScreenState extends State<TracksScreen> {
       if (!mounted || mine != _readSeq) return;
       setState(() {
         _tracks = tracks;
+        _recording = _readRecording();
         _error = null;
       });
     } catch (e) {
@@ -85,18 +124,88 @@ class _TracksScreenState extends State<TracksScreen> {
     }
   }
 
+  /// The rows: the recording track first.
+  List<TrackSummaryDto> get _rows {
+    final rec = _recording;
+    if (rec == null) return _tracks;
+    return [
+      ..._tracks.where((t) => t.id == rec),
+      ..._tracks.where((t) => t.id != rec),
+    ];
+  }
+
+  Future<void> _toggle() async {
+    await widget.onToggleTrack();
+    if (!mounted) return;
+    setState(() => _recording = _readRecording());
+    await _read();
+  }
+
+  /// Draw the track and move the chart to it.
+  Future<void> _draw(String id, {required bool preview}) async {
+    try {
+      final track = await widget.api.getTrack(id);
+      if (!mounted) return;
+      setState(() => _shownId = id);
+      if (preview && track.points.isNotEmpty) {
+        widget.onPreview?.call(
+          boundsOfPoints([for (final p in track.points) p.pos]),
+        );
+      }
+      widget.onShow(track);
+    } on BridgeError catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    }
+  }
+
+  void _hide() {
+    setState(() => _shownId = null);
+    widget.onHide();
+  }
+
+  Future<void> _tap(TrackSummaryDto t) async {
+    if (_open == t.id) {
+      setState(() => _open = null);
+      return;
+    }
+    setState(() => _open = t.id);
+    if (_inSidebar(context) && _shownId != t.id) {
+      await _draw(t.id, preview: true);
+    } else if (_inSidebar(context)) {
+      // Already drawn: only move the chart to it.
+      try {
+        final track = await widget.api.getTrack(t.id);
+        if (mounted && track.points.isNotEmpty) {
+          widget.onPreview?.call(
+            boundsOfPoints([for (final p in track.points) p.pos]),
+          );
+        }
+      } on BridgeError catch (e) {
+        if (mounted) setState(() => _error = e.message);
+      }
+    }
+  }
+
   Future<void> _delete(TrackSummaryDto t) async {
+    final recording = t.id == _recording;
     final ok = await confirmDelete(
       context,
       title: 'Delete track?',
-      body: '"${t.name}" will be deleted. This cannot be undone.',
+      body: recording
+          ? 'Stop recording and delete ${t.name}?'
+          : '"${t.name}" will be deleted. This cannot be undone.',
     );
     if (!ok || !mounted) return;
     try {
+      // The engine stops the recording first; then the track goes.
+      if (recording) widget.api.stopTrack();
       // A big track takes a while: the call is async, so the page and the
       // MOB hold stay alive meanwhile.
       await widget.api.deleteTrack(t.id);
+      if (_shownId == t.id) _shownId = null;
+      if (_open == t.id) _open = null;
       widget.onDeleted(t.id);
+      if (mounted) setState(() => _recording = _readRecording());
       await _read();
     } on BridgeError catch (e) {
       if (mounted) setState(() => _error = e.message);
@@ -106,115 +215,112 @@ class _TracksScreenState extends State<TracksScreen> {
   @override
   Widget build(BuildContext context) {
     final text = Theme.of(context).textTheme;
+    final scheme = Theme.of(context).colorScheme;
+    final sizes = DhruvaSizes.of(context);
+    final recording = _recording != null;
     final top = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: EdgeInsets.fromLTRB(
-            DhruvaSizes.of(context).pagePad,
-            DhruvaSizes.of(context).pagePad,
-            DhruvaSizes.of(context).pagePad,
-            0,
-          ),
-          child: Align(
-            alignment: Alignment.centerLeft,
-            child: GpxButtons(
-              api: widget.api,
-              files: _files,
-              onShowBounds: widget.onShowBounds,
-              exportName: 'tracks',
-              export: const ExportSelectionDto(
-                waypoints: [],
-                routes: [],
-                tracks: null,
-              ),
+          padding: EdgeInsets.all(sizes.pagePad),
+          child: OutlinedButton(
+            key: const Key('trackToggleButton'),
+            style: OutlinedButton.styleFrom(minimumSize: Size(0, sizes.button)),
+            onPressed: _toggle,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (recording) ...[
+                  Container(
+                    key: const Key('recordingDot'),
+                    width: sizes.gap,
+                    height: sizes.gap,
+                    decoration: BoxDecoration(
+                      color: scheme.error,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                  SizedBox(width: sizes.gap),
+                ],
+                Text(recording ? 'Stop track · recording' : 'Start track'),
+              ],
             ),
           ),
         ),
         if (_error != null)
           Padding(
-            padding: const EdgeInsets.all(16),
+            padding: EdgeInsets.symmetric(horizontal: sizes.pagePad),
             child: Text(_error!, style: text.titleMedium),
           ),
       ],
     );
+    final rows = _rows;
     return DhruvaPage(
       api: widget.api,
       title: 'Tracks',
+      actions: [
+        GpxMenuButton(
+          api: widget.api,
+          files: _files,
+          onShowBounds: widget.onShowBounds,
+          exportName: 'tracks',
+          export: const ExportSelectionDto(
+            waypoints: [],
+            routes: [],
+            tracks: null,
+          ),
+        ),
+      ],
       child: TopThenList(
         top: top,
         empty: Text('No tracks yet', style: text.titleLarge),
-        padding: const EdgeInsets.all(12),
-        itemCount: _tracks.length,
-        separatorBuilder: (_, _) => const Divider(height: 24),
+        padding: EdgeInsets.symmetric(horizontal: sizes.pagePad),
+        itemCount: rows.length,
+        separatorBuilder: (_, _) => const Divider(),
         itemBuilder: (context, i) {
-          final t = _tracks[i];
-          final shown = t.id == widget.shownId;
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(t.name, style: text.titleLarge),
-              Text(
-                '${dateTimeStamp(DateTime.fromMillisecondsSinceEpoch(t.startedMs.toInt()))}'
-                ' · ${InstrumentStrip.distance(t.lengthNm)} nm',
-                style: text.titleMedium,
+          final t = rows[i];
+          final shown = t.id == _shownId;
+          final wide = _inSidebar(context);
+          final ended = t.endedMs;
+          final detail =
+              '${InstrumentStrip.distance(t.lengthNm)} nm'
+              '${ended == null ? '' : ' · ${durationText((ended - t.startedMs).toInt())}'}';
+          return QuietRow(
+            key: Key('trackRow_${t.id}'),
+            title: t.name,
+            tag: t.id == _recording ? const Text('RECORDING') : null,
+            detail: detail,
+            open: _open == t.id,
+            onTap: () => _tap(t),
+            actions: [
+              QuietAction(
+                key: Key('show_${t.id}'),
+                label: wide
+                    ? (shown ? 'Hide' : 'Show')
+                    : (shown ? 'Hide on chart' : 'Show on chart'),
+                onPressed: shown ? _hide : () => _draw(t.id, preview: true),
               ),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  FilledButton(
-                    key: Key('show_${t.id}'),
-                    style: FilledButton.styleFrom(
-                      minimumSize: Size(
-                        140,
-                        DhruvaSizes.of(context).smallButton,
-                      ),
-                    ),
-                    onPressed: () async {
-                      if (shown) {
-                        widget.onHide();
-                      } else {
-                        try {
-                          final track = await widget.api.getTrack(t.id);
-                          if (mounted) widget.onShow(track);
-                        } on BridgeError catch (e) {
-                          if (mounted) {
-                            setState(() => _error = e.message);
-                          }
-                        }
-                      }
-                    },
-                    child: Text(shown ? 'Hide on chart' : 'Show on chart'),
+              QuietAction(
+                key: Key('export_${t.id}'),
+                label: 'Export',
+                onPressed: () => exportGpx(
+                  context,
+                  api: widget.api,
+                  files: _files,
+                  sel: ExportSelectionDto(
+                    waypoints: const [],
+                    routes: const [],
+                    tracks: [t.id],
                   ),
-                  OutlinedButton(
-                    key: Key('export_${t.id}'),
-                    style: OutlinedButton.styleFrom(
-                      minimumSize: DhruvaSizes.of(context).rowButton,
-                    ),
-                    onPressed: () => exportGpx(
-                      context,
-                      api: widget.api,
-                      files: _files,
-                      sel: ExportSelectionDto(
-                        waypoints: const [],
-                        routes: const [],
-                        tracks: [t.id],
-                      ),
-                      fileName: gpxExportName(t.name),
-                    ),
-                    child: const Text('Export'),
-                  ),
-                  OutlinedButton(
-                    key: Key('delete_${t.id}'),
-                    style: OutlinedButton.styleFrom(
-                      minimumSize: DhruvaSizes.of(context).rowButton,
-                    ),
-                    onPressed: () => _delete(t),
-                    child: const Text('Delete'),
-                  ),
-                ],
+                  fileName: gpxExportName(t.name),
+                ),
+              ),
+            ],
+            more: [
+              QuietAction(
+                key: Key('delete_${t.id}'),
+                label: 'Delete',
+                onPressed: () => _delete(t),
               ),
             ],
           );

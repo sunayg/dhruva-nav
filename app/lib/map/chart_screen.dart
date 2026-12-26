@@ -2044,13 +2044,16 @@ class _ChartScreenState extends State<ChartScreen> {
           onShowBounds: _showBounds,
           api: widget.api,
           shownId: _shownTrack?.id,
+          onToggleTrack: _toggleRecording,
+          onPreview: _fitBounds,
           onShow: (track) {
             setState(() => _shownTrack = track);
-            Navigator.of(page).pop();
+            // Narrow: back to the chart. Wide: the list stays.
+            if (SidebarScope.maybeOf(page) == null) Navigator.of(page).pop();
           },
           onHide: () {
             setState(() => _shownTrack = null);
-            Navigator.of(page).pop();
+            if (SidebarScope.maybeOf(page) == null) Navigator.of(page).pop();
           },
           onDeleted: (id) {
             if (_shownTrack?.id == id) setState(() => _shownTrack = null);

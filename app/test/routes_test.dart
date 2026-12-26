@@ -514,6 +514,15 @@ void main() {
     await openMenuItem(tester, 'Tracks');
 
     expect(find.text('Morning'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('trackRow_t1')));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(
+        of: find.byKey(const Key('trackRow_t1')),
+        matching: find.byTooltip('More'),
+      ),
+    );
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('delete_t1')));
     await tester.pumpAndSettle();
     expect(api.deletedTracks, isEmpty);
@@ -535,6 +544,8 @@ void main() {
     );
     await pumpApp(tester);
     await openMenuItem(tester, 'Tracks');
+    await tester.tap(find.byKey(const Key('trackRow_t1')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('show_t1')));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);

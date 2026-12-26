@@ -505,6 +505,15 @@ void main() {
       api.deleteTrackGate = Completer<void>();
       await pumpApp(tester);
       await openMenuItem(tester, 'Tracks');
+      await tester.tap(find.byKey(const Key('trackRow_t1')));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(const Key('trackRow_t1')),
+          matching: find.byTooltip('More'),
+        ),
+      );
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('delete_t1')));
       await tester.pumpAndSettle();
       // The call returns control at once: the UI isolate is never held.
@@ -525,6 +534,8 @@ void main() {
       api.getTrackGate = Completer<void>();
       await pumpApp(tester);
       await openMenuItem(tester, 'Tracks');
+      await tester.tap(find.byKey(const Key('trackRow_t1')));
+      await tester.pumpAndSettle();
       final held = Stopwatch()..start();
       await tester.tap(find.byKey(const Key('show_t1')));
       await tester.pump(const Duration(milliseconds: 100));

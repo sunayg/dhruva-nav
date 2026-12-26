@@ -1382,6 +1382,9 @@ class FakeEngineApi extends EngineApi {
   final startedTracks = <String>[];
   int stops = 0;
   final deletedTracks = <String>[];
+
+  /// 'stop' and 'delete' track calls, in the order they came.
+  final trackCalls = <String>[];
   // Man overboard.
   MobStateDto mob = const MobStateDto(
     active: false,
@@ -1690,6 +1693,7 @@ class FakeEngineApi extends EngineApi {
   @override
   void stopTrack() {
     if (failStopTrack != null) throw failStopTrack!;
+    trackCalls.add('stop');
     stops++;
     recording = null;
   }
@@ -1733,6 +1737,7 @@ class FakeEngineApi extends EngineApi {
   @override
   Future<void> deleteTrack(String id) async {
     deletedTracks.add(id);
+    trackCalls.add('delete');
     if (deleteTrackGate != null) await deleteTrackGate!.future;
     tracks.remove(id);
   }
