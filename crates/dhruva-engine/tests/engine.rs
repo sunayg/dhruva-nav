@@ -4884,3 +4884,38 @@ fn last_motion_matches_last_event() {
     let (_, shown) = last_fix_event(&rx);
     assert_eq!(e.last_motion(), shown);
 }
+
+#[test]
+fn mob_guidance_stays_raw_when_its_fix_is_not_the_one_shown() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = open(config(dir.path(), &clock));
+    e.push_fix(moving_fix(start(), 5.0, 90.0, &clock));
+    e.set_simulator(Some(SimConfig {
+        start: start(),
+        sog_kn: 6.0,
+        cog_deg: 270.0,
+    }));
+    e.mark_mob();
+    // The simulator fix is shown and smoothed (course 270).
+    clock.advance(1);
+    e.tick();
+    assert_eq!(e.last_fix().unwrap().source, FixSource::Simulator);
+    // A device fix latches the simulator out of the MOB path: guidance now
+    // comes from the device, while the simulator stays on screen.
+    clock.advance(1);
+    e.push_fix(moving_fix(
+        dhruva_core::destination(start(), 0.0, 0.01),
+        3.0,
+        45.0,
+        &clock,
+    ));
+    assert_eq!(e.last_fix().unwrap().source, FixSource::Simulator);
+    let MobState::Active(a) = e.mob_state() else {
+        panic!("MOB not active");
+    };
+    let g = a.guidance.unwrap();
+    assert_eq!(g.source, FixSource::Device);
+    assert_eq!(g.cog_deg, Some(45.0));
+    assert_eq!(g.sog_kn, Some(3.0));
+}
