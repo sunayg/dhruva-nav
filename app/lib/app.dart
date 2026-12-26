@@ -329,36 +329,46 @@ class _DhruvaAppState extends State<DhruvaApp> {
               onPlaceByHand: _placeByHand,
               beside: beside,
             );
-            final column = Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                // A failed press with no MOB up yet; once a MOB is up the
-                // error is the strip's own line.
-                if (error && !strip) MobErrorStrip(why: _mob.error!),
-                if (strip)
-                  // Beside the pages the strip gets at most the column's height
-                  // and scrolls its lower lines if they do not fit.
-                  beside
-                      ? Flexible(child: mobStrip(beside: true))
-                      : mobStrip(beside: false),
-                // The chart's strips, over a page: they scroll, with a cue,
-                // in the room the MOB strip and the page's floor leave.
-                // Never cut.
-                if (lifted.isNotEmpty)
-                  Flexible(
-                    child: ScrollWithCue(
-                      key: const Key('pageStrips'),
-                      shrinkWrap: !beside,
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: lifted,
-                      ),
+            final liftedStrips = lifted.isEmpty
+                ? null
+                : ScrollWithCue(
+                    key: const Key('pageStrips'),
+                    shrinkWrap: !beside,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: lifted,
                     ),
-                  ),
-              ],
-            );
+                  );
+            final mobFirst = beside && strip && liftedStrips != null;
+            final column = mobFirst
+                // Beside the page the MOB strip comes first: its numbers stay
+                // whole, and the chart's strips scroll in what is left (a
+                // slice is always kept for them).
+                ? PriorityColumn(
+                    first: mobStrip(beside: true),
+                    second: liftedStrips,
+                    secondFloor: 2 * sizes.tapFloor,
+                  )
+                : Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      // A failed press with no MOB up yet; once a MOB is up the
+                      // error is the strip's own line.
+                      if (error && !strip) MobErrorStrip(why: _mob.error!),
+                      if (strip)
+                        // Beside the pages the strip gets at most the column's height
+                        // and scrolls its lower lines if they do not fit.
+                        beside
+                            ? Flexible(child: mobStrip(beside: true))
+                            : mobStrip(beside: false),
+                      // The chart's strips, over a page: they scroll, with a cue,
+                      // in the room the MOB strip and the page's floor leave.
+                      // Never cut.
+                      if (liftedStrips != null) Flexible(child: liftedStrips),
+                    ],
+                  );
             // Above a page the chart's strips leave the page its header
             // (with its MOB) and a row; past that they scroll. The MOB strip
             // alone keeps its whole height, as it always has.

@@ -21,6 +21,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'fakes/fake_alarm.dart';
 import 'fakes/fake_engine_api.dart';
+import 'helpers/strips_beside.dart';
 
 const _boat = LatLonDto(lat: 18.9, lon: 72.8);
 
@@ -260,6 +261,32 @@ void main() {
             find.byKey(const Key('backButton')).hitTestable(),
             findsWidgets,
           );
+        });
+
+        // CI #150: on a phone on its side the MOB strip came second to the
+        // lifted strips (half the column each) and overflowed.
+        testWidgets('mob_and_strips_over_a_page_$where', (tester) async {
+          await stripsBesideUp(
+            tester,
+            api,
+            monitorLost: false,
+            pump: () => pump(tester),
+          );
+          await openPage(tester);
+          expect(tester.takeException(), isNull);
+          expect(
+            find.byKey(const Key('mobStrip')).hitTestable(),
+            findsOneWidget,
+          );
+          expect(_anchorStrip, findsOneWidget);
+          expect(_mob.hitTestable(), findsOneWidget);
+          // The lifted strips keep some room: at least the first in view.
+          if (size.width < 1000) {
+            expect(
+              find.byKey(const Key('pageStrips')).hitTestable(),
+              findsOneWidget,
+            );
+          }
         });
 
         testWidgets('alarm_over_a_page_stays_full_size_$where', (tester) async {
