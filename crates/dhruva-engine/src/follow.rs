@@ -109,6 +109,30 @@ impl RouteFollower {
         &self.route.name
     }
 
+    /// The route as this follower has it (a copy taken at activation).
+    pub fn route(&self) -> &Route {
+        &self.route
+    }
+
+    /// `r` has the same points in the same places as the followed route
+    /// (to 1e-9°: a copy back from JSON may move a position by its last
+    /// digit). Names and notes may differ.
+    pub fn same_course(&self, r: &Route) -> bool {
+        const TOL_DEG: f64 = 1e-9;
+        r.id == self.route.id
+            && r.points.len() == self.route.points.len()
+            && r.points.iter().zip(&self.route.points).all(|(a, b)| {
+                (a.pos.lat - b.pos.lat).abs() <= TOL_DEG && (a.pos.lon - b.pos.lon).abs() <= TOL_DEG
+            })
+    }
+
+    /// Take `r`'s names and positions, keeping the progress. Only for a
+    /// route with the same course (see `same_course`).
+    pub fn set_route(&mut self, r: Route) {
+        debug_assert!(self.same_course(&r));
+        self.route = r;
+    }
+
     pub fn update(&mut self, fix: &PositionFix) -> FollowStatus {
         let pos = fix.pos;
         let n = self.route.points.len();

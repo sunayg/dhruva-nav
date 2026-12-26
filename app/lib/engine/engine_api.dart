@@ -378,6 +378,11 @@ abstract class EngineApi {
   FollowStatusDto? followStatus();
   String? activeRouteId();
 
+  /// The followed route as the engine has it: its own copy, with the
+  /// points it follows (they can differ from [getRoute]'s). Async: a route
+  /// can be big.
+  Future<RouteDto?> activeRoute();
+
   // Man overboard. Every call is sync, so a press is never queued behind
   // an async call.
   /// Press MOB. Never throws: a failed save shows in `saveError`.
@@ -928,6 +933,8 @@ class BridgeEngineApi extends EngineApi {
   FollowStatusDto? followStatus() => _engine.followStatus();
   @override
   String? activeRouteId() => _engine.activeRouteId();
+  @override
+  Future<RouteDto?> activeRoute() => _engine.activeRoute();
 
   @override
   MobStateDto markMob() => _engine.markMob();

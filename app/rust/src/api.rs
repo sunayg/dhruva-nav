@@ -3339,6 +3339,12 @@ impl DhruvaEngine {
         self.engine.active_route_id().map(|id| id.to_string())
     }
 
+    /// The engine's own copy of the followed route (not read from main):
+    /// the points it follows. Not sync: a route can be big.
+    pub fn active_route(&self) -> Option<RouteDto> {
+        self.engine.active_route().map(Into::into)
+    }
+
     #[frb(sync)]
     pub fn follow_status(&self) -> Option<FollowStatusDto> {
         self.engine.follow_status().map(Into::into)

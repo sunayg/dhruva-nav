@@ -1368,6 +1368,122 @@ void main() {
         expect(stopLabel(), findsOneWidget);
         expect(find.byKey(const Key('routePoint0')), findsOneWidget);
       });
+
+      // #141: after a MOB the chart shows the route the engine follows
+      // again, with the engine's points.
+      Future<void> mobThenResume(
+        WidgetTester tester, {
+        RouteDto? editTo,
+      }) async {
+        await followR1(tester);
+        api.markMob();
+        await tester.pumpAndSettle();
+        // Suspended: nothing is followed or drawn.
+        expect(api.activeId, isNull);
+        expect(find.byKey(const Key('routePoint0')), findsNothing);
+        if (editTo != null) await api.saveRoute(editTo);
+        await api.clearMob();
+        await tester.pumpAndSettle();
+        api.resumeSuspendedRoute();
+        await tester.pumpAndSettle();
+      }
+
+      testWidgets('route_resumed_after_mob_is_drawn_again_$where', (
+        tester,
+      ) async {
+        await mobThenResume(tester);
+        expect(api.activeId, 'r1');
+        expect(find.byKey(const Key('routePoint0')), findsOneWidget);
+        expect(find.byKey(const Key('routePoint1')), findsOneWidget);
+        // The followed route's row is open, with its Stop following.
+        await openMenuItem(tester, 'Routes');
+        expect(stopLabel(), findsOneWidget);
+      });
+
+      testWidgets(
+        'route_edited_during_mob_resumes_with_its_new_points_$where',
+        (tester) async {
+          final edited = RouteDto(
+            id: 'r1',
+            name: 'Harbour',
+            points: [...twoPoints().points, wp('c', 'WP3', 18.95, 72.75)],
+          );
+          await mobThenResume(tester, editTo: edited);
+          expect(api.followedCopy!.points, hasLength(3));
+          for (final i in [0, 1, 2]) {
+            expect(find.byKey(Key('routePoint$i')), findsOneWidget);
+          }
+        },
+      );
+
+      testWidgets('route_followed_from_the_engine_copy_is_drawn_$where', (
+        tester,
+      ) async {
+        // The data file lost the route during the MOB: the engine resumes
+        // its own copy, and the chart draws that, not nothing.
+        await followR1(tester);
+        api.markMob();
+        await tester.pumpAndSettle();
+        api.routes.remove('r1');
+        await api.clearMob();
+        await tester.pumpAndSettle();
+        api.resumeSuspendedRoute();
+        await tester.pumpAndSettle();
+        expect(api.activeId, 'r1');
+        expect(find.byKey(const Key('routePoint1')), findsOneWidget);
+      });
+
+      testWidgets('refused_resume_draws_nothing_$where', (tester) async {
+        await followR1(tester);
+        api.markMob();
+        await tester.pumpAndSettle();
+        await api.clearMob();
+        await tester.pumpAndSettle();
+        api.failResume = _storeError;
+        expect(api.resumeSuspendedRoute, throwsA(isA<BridgeError>()));
+        await tester.pumpAndSettle();
+        expect(api.activeId, isNull);
+        expect(find.byKey(const Key('routePoint0')), findsNothing);
+      });
+
+      testWidgets('unreadable_engine_route_keeps_the_line_$where', (
+        tester,
+      ) async {
+        // Resumed, but the engine's copy cannot be read: the line drawn
+        // stays rather than hide a followed route.
+        await followR1(tester);
+        api.failActiveRoute = _storeError;
+        api.activeId = 'r1';
+        api.emit(const EngineEventDto(kind: EngineEventKind.follow));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('routePoint0')), findsOneWidget);
+      });
+
+      // #142: the arrival at the last point ends following on the chart.
+      testWidgets('finished_route_is_cleared_$where', (tester) async {
+        await followR1(tester);
+        api.activeId = null; // the engine drops a finished route
+        api.followedCopy = null;
+        api.emit(
+          const EngineEventDto(
+            kind: EngineEventKind.follow,
+            follow: FollowStatusDto(
+              nextIndex: 1,
+              nextName: 'WP2',
+              dtwNm: 0,
+              btwDeg: 0,
+              xteNm: 0,
+              finished: true,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('routePoint0')), findsNothing);
+        await openMenuItem(tester, 'Routes');
+        await tapRoute(tester, 'r1');
+        expect(find.byKey(const Key('activate_r1')), findsOneWidget);
+        expect(stopLabel(), findsNothing);
+      });
     }
   }
 }
