@@ -201,6 +201,13 @@ jobs:
             sleep $((attempt * 30))
           done
           exit 1
+      # The merged manifest in the APK (plugins and libraries included)
+      # asks for no storage access; android_manifest_test.dart checks only
+      # the app's own source manifest (issue #90).
+      - name: APK asks for no storage access
+        run: |
+          ../scripts/test_check_apk_storage.sh
+          ../scripts/check_apk_storage.sh build/app/outputs/flutter-apk/app-debug.apk
       # The Kotlin side's plain JVM tests (android/app/src/test), e.g. the
       # watch guard that sounds when the app is gone. Reuses the build above.
       - name: Kotlin unit tests
