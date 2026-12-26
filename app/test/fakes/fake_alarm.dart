@@ -31,6 +31,9 @@ class FakeAlarmService implements AlarmService {
   /// Every [setWatching] call, in order.
   final watching = <Set<AlarmKind>>[];
 
+  /// When set, [setWatching] throws it.
+  Object? failWatching;
+
   /// The GPS flags of every [setWatching] call, in order.
   final gpsKept = <({bool recording, bool following})>[];
   bool running = false;
@@ -88,6 +91,8 @@ class FakeAlarmService implements AlarmService {
     bool recording = false,
     bool following = false,
   }) async {
+    final fail = failWatching;
+    if (fail != null) throw fail;
     watching.add({...kinds});
     gpsKept.add((recording: recording, following: following));
     events.add('watching:${kinds.map((k) => k.name).join(',')}');

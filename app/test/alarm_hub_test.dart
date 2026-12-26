@@ -78,6 +78,25 @@ void main() {
     expect(service.watching.last, isEmpty);
   });
 
+  test('a_settings_change_the_service_cannot_make_is_told', () async {
+    // Failure path: a MOB watch that did not get its options is not
+    // protected in the background; the crew must see it.
+    hub.setKeepGps(recording: true, following: false);
+    await pumpEventQueue();
+    service.failWatching = const ServiceChangeFailed('could not change');
+    var told = 0;
+    hub.addListener(() => told++);
+    hub.setActive(AlarmKind.mob, true);
+    await pumpEventQueue();
+    expect(hub.serviceError, 'could not change');
+    expect(told, greaterThan(0));
+    // A later call that works clears it.
+    service.failWatching = null;
+    hub.setKeepGps(recording: true, following: true);
+    await pumpEventQueue();
+    expect(hub.serviceError, isNull);
+  });
+
   test('keep_gps_that_fails_to_start_is_told', () async {
     // Failure path: the service must not start; the hub says why.
     service.startError = 'refused';

@@ -100,14 +100,36 @@ class AlarmHub extends ChangeNotifier {
   bool get _anyActive =>
       _active.isNotEmpty || _holds.isNotEmpty || _recording || _following;
 
-  /// Tell the service what it is for now.
+  /// The service's own words for the last settings change it could not
+  /// make, while it is shown in [serviceError].
+  String? _changeError;
+
+  /// Tell the service what it is for now. A settings change it cannot make
+  /// is shown as [serviceError] until a later call works.
   void _tellService() {
     unawaited(
       service
           .setWatching(_watched, recording: _recording, following: _following)
-          .catchError((Object e) {
-            debugPrint('Alarm hub: telling the service what it watches: $e');
-          }),
+          .then(
+            (_) {
+              final failed = _changeError;
+              if (failed == null) return;
+              _changeError = null;
+              if (serviceError == failed) {
+                serviceError = null;
+                _notify();
+              }
+            },
+            onError: (Object e) {
+              debugPrint('Alarm hub: telling the service what it watches: $e');
+              if (e is! ServiceChangeFailed) return;
+              _changeError = e.message;
+              if (serviceError != e.message) {
+                serviceError = e.message;
+                _notify();
+              }
+            },
+          ),
     );
   }
 

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import 'dart:async';
+
 import 'package:dhruva/alarm/alarm_hub.dart' show AlarmKind;
 import 'package:dhruva/anchor/alarm_service.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
@@ -101,16 +103,33 @@ void main() {
       late bool startFails;
       late bool running;
       late List<String> fgtCalls;
+      late List<Map<Object?, Object?>> optionUpdates;
+      late bool failUpdate;
+      late bool failRestart;
+      Completer<void>? holdStartService;
 
       setUp(() {
         noteCalls = [];
         fgtCalls = [];
+        optionUpdates = [];
+        failUpdate = false;
+        failRestart = false;
+        holdStartService = null;
         startFails = false;
         running = false;
         final m =
             TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
         m.setMockMethodCallHandler(fgt, (call) async {
           fgtCalls.add(call.method);
+          // updateService with options is what reaches the native service.
+          if (call.method == 'updateService') {
+            final args = call.arguments as Map<Object?, Object?>;
+            if (failUpdate) throw PlatformException(code: 'refused');
+            if (args.containsKey('allowWakeLock')) optionUpdates.add(args);
+          }
+          if (call.method == 'restartService' && failRestart) {
+            throw PlatformException(code: 'refused');
+          }
           switch (call.method) {
             case 'isRunningService':
               return running;
@@ -118,6 +137,8 @@ void main() {
               running = false;
               return null;
             case 'startService':
+              final hold = holdStartService;
+              if (hold != null) await hold.future;
               if (startFails) {
                 throw PlatformException(code: 'refused');
               }
@@ -182,6 +203,16 @@ void main() {
           expect(o.allowWakeLock, isTrue);
           expect(o.stopWithTask, isFalse);
           expect(o.allowAutoRestart, isTrue);
+          // The native service reads its options from updateService.
+          expect(optionUpdates, hasLength(1));
+          expect(optionUpdates.single['allowWakeLock'], isTrue);
+          expect(optionUpdates.single['allowAutoRestart'], isTrue);
+          expect(optionUpdates.single['stopWithTask'], isFalse);
+          expect(
+            fgtCalls.lastIndexOf('restartService'),
+            greaterThan(fgtCalls.indexOf('updateService')),
+            reason: 'options first, then the restart',
+          );
           await s.stop();
         });
 
@@ -196,6 +227,10 @@ void main() {
           expect(o.allowWakeLock, isFalse);
           expect(o.stopWithTask, isTrue);
           expect(o.allowAutoRestart, isFalse);
+          expect(optionUpdates, hasLength(1));
+          expect(optionUpdates.single['allowWakeLock'], isFalse);
+          expect(optionUpdates.single['allowAutoRestart'], isFalse);
+          expect(optionUpdates.single['stopWithTask'], isTrue);
           await s.stop();
         });
 
@@ -205,6 +240,88 @@ void main() {
           await s.start();
           await s.setWatching({}, recording: true, following: true);
           expect(fgtCalls, isNot(contains('restartService')));
+          expect(optionUpdates, isEmpty);
+          await s.stop();
+        });
+
+        test(
+          'service_left_from_an_earlier_run_gets_this_runs_options',
+          () async {
+            running = true; // left by an earlier run, maybe in GPS-only mode
+            final s = AndroidAlarmService();
+            await s.setWatching({AlarmKind.mob});
+            expect(await s.start(), isNull);
+            expect(optionUpdates, hasLength(1));
+            expect(optionUpdates.single['allowWakeLock'], isTrue);
+            expect(optionUpdates.single['allowAutoRestart'], isTrue);
+            expect(optionUpdates.single['stopWithTask'], isFalse);
+            expect(fgtCalls, contains('restartService'));
+            await s.stop();
+          },
+        );
+
+        test('alarm_joining_during_a_gps_only_start_is_applied', () async {
+          final s = AndroidAlarmService();
+          await s.setWatching({}, recording: true);
+          holdStartService = Completer<void>();
+          final starting = s.start();
+          await pumpEventQueue();
+          // MOB pressed while the GPS-only start is still running.
+          await s.setWatching({AlarmKind.mob}, recording: true);
+          expect(optionUpdates, isEmpty, reason: 'not started yet');
+          holdStartService!.complete();
+          expect(await starting, isNull);
+          expect(optionUpdates, hasLength(1));
+          expect(optionUpdates.single['allowWakeLock'], isTrue);
+          expect(optionUpdates.single['stopWithTask'], isFalse);
+          expect(optionUpdates.single['allowAutoRestart'], isTrue);
+          expect(fgtCalls, contains('restartService'));
+          await s.stop();
+        });
+
+        test('failed_mode_change_during_start_is_reported', () async {
+          final s = AndroidAlarmService();
+          await s.setWatching({}, recording: true);
+          holdStartService = Completer<void>();
+          final starting = s.start();
+          await pumpEventQueue();
+          await s.setWatching({AlarmKind.mob}, recording: true);
+          failUpdate = true;
+          holdStartService!.complete();
+          expect(await starting, contains('could not change its settings'));
+          await s.stop();
+        });
+
+        test('failed_mode_change_is_reported_and_tried_again', () async {
+          final s = AndroidAlarmService();
+          await s.setWatching({}, recording: true);
+          await s.start();
+          failUpdate = true;
+          await expectLater(
+            s.setWatching({AlarmKind.mob}, recording: true),
+            throwsA(isA<ServiceChangeFailed>()),
+          );
+          // The next call tries the change again and now works.
+          failUpdate = false;
+          await s.setWatching({AlarmKind.mob}, recording: true);
+          expect(optionUpdates, hasLength(1));
+          expect(optionUpdates.single['stopWithTask'], isFalse);
+          await s.stop();
+        });
+
+        test('failed_restart_is_reported_and_tried_again', () async {
+          final s = AndroidAlarmService();
+          await s.setWatching({AlarmKind.mob});
+          await s.start();
+          failRestart = true;
+          await expectLater(
+            s.setWatching({}, recording: true),
+            throwsA(isA<ServiceChangeFailed>()),
+          );
+          failRestart = false;
+          fgtCalls.clear();
+          await s.setWatching({}, recording: true);
+          expect(fgtCalls, contains('restartService'));
           await s.stop();
         });
 
