@@ -5,6 +5,7 @@
 // and pressed, and the strips and the one MOB button are not covered.
 
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
@@ -294,6 +295,7 @@ void main() {
           files: const [
             SourceEntryDto(relPath: 'a.kap', size: 1, modifiedMs: 1),
           ],
+          sources: Uint32List.fromList([0]),
           skipped: 0,
           bytes: BigInt.from(1400000000),
           freeBytes: BigInt.from(5000000000),

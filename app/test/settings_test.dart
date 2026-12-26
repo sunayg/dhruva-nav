@@ -171,7 +171,11 @@ void main() {
       chart('one', ChartKindDto.bsb),
     ];
     api.chartErrorList = [
-      const ChartErrorDto(path: '/c/bad.kap', message: 'bad header'),
+      const ChartErrorDto(
+        path: '/c/bad.kap',
+        message: 'bad header',
+        noAccess: false,
+      ),
     ];
     api.emit(const EngineEventDto(kind: EngineEventKind.chartsChanged));
     await tester.pump(const Duration(milliseconds: 100));
@@ -183,8 +187,16 @@ void main() {
   testWidgets('chart_errors_are_listed_by_file', (tester) async {
     api.chartList = [chart('one', ChartKindDto.bsb)];
     api.chartErrorList = [
-      const ChartErrorDto(path: '/c/bad.kap', message: 'bad header'),
-      const ChartErrorDto(path: '/c/odd.mbtiles', message: 'not a database'),
+      const ChartErrorDto(
+        path: '/c/bad.kap',
+        message: 'bad header',
+        noAccess: false,
+      ),
+      const ChartErrorDto(
+        path: '/c/odd.mbtiles',
+        message: 'not a database',
+        noAccess: false,
+      ),
     ];
     platform.picked = '/c';
     await pumpSettings(tester);
@@ -205,7 +217,11 @@ void main() {
     ) async {
       api.dirs = ['/a'];
       api.chartErrorList = [
-        const ChartErrorDto(path: '/a/bad.kap', message: 'bad header'),
+        const ChartErrorDto(
+          path: '/a/bad.kap',
+          message: 'bad header',
+          noAccess: false,
+        ),
       ];
       await pumpSettings(tester, density: density);
       final button = find.byKey(const Key('rebuildChartListButton'));

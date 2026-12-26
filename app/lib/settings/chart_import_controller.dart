@@ -179,7 +179,6 @@ class ChartImportController extends ChangeNotifier {
   String? _root;
   String? _treeUri;
   List<PickedFile> _picked = const [];
-  Map<String, String> _docUris = const {};
   bool _cancelRequested = false;
   bool _committing = false;
   StreamSubscription<EngineEventDto>? _progress;
@@ -268,7 +267,6 @@ class ChartImportController extends ChangeNotifier {
           modifiedMs: f.modifiedMs,
         ),
     ];
-    _docUris = {for (final f in _picked) f.relPath: f.docUri};
     final root = _root!;
     final plan = switch (_request!) {
       ImportFiles() => await api.importFilesPlan(root, entries),
@@ -333,9 +331,16 @@ class ChartImportController extends ChangeNotifier {
         current = entry.relPath;
         _currentFile = entry.relPath;
         notifyListeners();
+        // The plan says which picked file each of its files is: two
+        // picked files may share a name (the engine numbers the second).
+        final src = i < plan.sources.length ? plan.sources[i] : -1;
+        if (src < 0 || src >= _picked.length) {
+          failed.add(entry.relPath);
+          throw _Stop('${entry.relPath}: not one of the picked files');
+        }
         final int fd;
         try {
-          fd = await platform.openFd(_docUris[entry.relPath] ?? entry.relPath);
+          fd = await platform.openFd(_picked[src].docUri);
         } catch (e) {
           failed.add(entry.relPath);
           throw _Stop('${entry.relPath}: ${_words(e)}');
@@ -467,7 +472,6 @@ class ChartImportController extends ChangeNotifier {
     _sourceName = null;
     _treeUri = null;
     _picked = const [];
-    _docUris = const {};
     _bytesDone = 0;
     _bytesTotal = 0;
     _currentFile = '';

@@ -75,6 +75,7 @@ class FakeEngineApi extends EngineApi {
     id: 'imp1',
     dest: '/charts/Maps',
     files: const [],
+    sources: Uint32List(0),
     skipped: 0,
     bytes: BigInt.zero,
     freeBytes: BigInt.from(8000000000),
@@ -423,6 +424,8 @@ class FakeEngineApi extends EngineApi {
     if (failSetChartDirs != null) throw failSetChartDirs!;
     setChartDirsCalls.add(List.of(d));
     dirs = List.of(d);
+    // As the engine: a rescan ends with ChartsChanged.
+    _chartsChanged();
     return chartErrorList;
   }
 

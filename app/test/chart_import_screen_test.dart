@@ -4,6 +4,8 @@
 // Day and Night, and once with Linux density.
 
 import 'dart:async';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/settings/chart_import_controller.dart';
@@ -12,6 +14,7 @@ import 'package:dhruva/settings/chart_import_screen.dart';
 import 'package:dhruva/theme.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -33,6 +36,7 @@ ImportPlanDto _plan({
     for (var i = 0; i < files; i++)
       SourceEntryDto(relPath: 'f$i.kap', size: bytes ~/ files, modifiedMs: 1),
   ],
+  sources: Uint32List.fromList([for (var i = 0; i < files; i++) i]),
   skipped: 0,
   bytes: BigInt.from(bytes),
   freeBytes: BigInt.from(free),
@@ -88,16 +92,21 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
-      MaterialApp(
-        theme: DhruvaTheme.of(mode, density: density),
-        home: Builder(
-          builder: (context) => Scaffold(
-            body: TextButton(
-              key: const Key('open'),
-              onPressed: () =>
-                  Navigator.of(context)
-                      .push(MaterialPageRoute<void>(builder: page)),
-              child: const Text('open'),
+      RepaintBoundary(
+        key: const Key('screen'),
+        child: MaterialApp(
+          // The debug banner is not the app's own.
+          debugShowCheckedModeBanner: false,
+          theme: DhruvaTheme.of(mode, density: density),
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                key: const Key('open'),
+                onPressed: () =>
+                    Navigator.of(context)
+                        .push(MaterialPageRoute<void>(builder: page)),
+                child: const Text('open'),
+              ),
             ),
           ),
         ),
@@ -142,19 +151,31 @@ void main() {
   Future<void> pumpProgressLater(WidgetTester tester) =>
       pumpProgress(tester, UiDensity.comfortable, ColourModeDto.day);
 
-  /// Text that is white or near white (never in Night).
-  void expectNoWhiteText(WidgetTester tester) {
-    for (final e in find.byType(Text).evaluate()) {
-      final w = e.widget as Text;
-      final style = DefaultTextStyle.of(e).style.merge(w.style);
-      final c = style.color;
-      if (c == null) continue;
-      expect(
-        c.r > 0.94 && c.g > 0.94 && c.b > 0.94,
-        isFalse,
-        reason: 'white text "${w.data}" in Night',
+  /// No pixel on screen is white or near white (never in Night): text,
+  /// icons, bars, lines and backgrounds alike. Reads the drawn frame.
+  Future<void> expectNoWhite(WidgetTester tester) async {
+    await tester.pump();
+    final boundary = tester.renderObject<RenderRepaintBoundary>(
+      find.byKey(const Key('screen')),
+    );
+    final px = await tester.runAsync(() async {
+      final img = await boundary.toImage();
+      final data = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
+      img.dispose();
+      return data!;
+    });
+    var white = 0;
+    for (var i = 0; i + 3 < px!.lengthInBytes; i += 4) {
+      final (r, g, b) = (
+        px.getUint8(i),
+        px.getUint8(i + 1),
+        px.getUint8(i + 2),
       );
+      if (r > 240 && g > 240 && b > 240) {
+        white++;
+      }
     }
+    expect(white, 0, reason: '$white white pixels in Night');
   }
 
   for (final (density, mode) in variants) {
@@ -167,7 +188,7 @@ void main() {
         // 5 GB free, 1.4 GB used: 3.6 GB left after.
         expect(find.text('3.6 GB'), findsOneWidget);
         expect(find.widgetWithText(FilledButton, 'Import'), findsOneWidget);
-        if (mode == ColourModeDto.night) expectNoWhiteText(tester);
+        if (mode == ColourModeDto.night) await expectNoWhite(tester);
       });
 
       testWidgets('check_says_originals_stay', (tester) async {
@@ -222,7 +243,7 @@ void main() {
         // 100 MB/s, 1000 MB left: 10 s.
         expect(find.text('Less than a minute left'), findsOneWidget);
         expect(find.byKey(const Key('importCancelButton')), findsOneWidget);
-        if (mode == ColourModeDto.night) expectNoWhiteText(tester);
+        if (mode == ColourModeDto.night) await expectNoWhite(tester);
         gate.complete();
         await tester.pumpAndSettle();
       });
@@ -250,7 +271,7 @@ void main() {
           find.text('Nothing from this import was added.'),
           findsOneWidget,
         );
-        if (mode == ColourModeDto.night) expectNoWhiteText(tester);
+        if (mode == ColourModeDto.night) await expectNoWhite(tester);
       });
 
       testWidgets('leaving_progress_keeps_import_running', (tester) async {
@@ -284,7 +305,7 @@ void main() {
           find.text('Nothing from this import was added.'),
           findsOneWidget,
         );
-        if (mode == ColourModeDto.night) expectNoWhiteText(tester);
+        if (mode == ColourModeDto.night) await expectNoWhite(tester);
       });
     });
   }

@@ -7164,9 +7164,11 @@ impl SseDecode for crate::api::ChartErrorDto {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_path = <String>::sse_decode(deserializer);
         let mut var_message = <String>::sse_decode(deserializer);
+        let mut var_noAccess = <bool>::sse_decode(deserializer);
         return crate::api::ChartErrorDto {
             path: var_path,
             message: var_message,
+            no_access: var_noAccess,
         };
     }
 }
@@ -7668,6 +7670,7 @@ impl SseDecode for crate::api::ImportPlanDto {
         let mut var_id = <String>::sse_decode(deserializer);
         let mut var_dest = <String>::sse_decode(deserializer);
         let mut var_files = <Vec<crate::api::SourceEntryDto>>::sse_decode(deserializer);
+        let mut var_sources = <Vec<u32>>::sse_decode(deserializer);
         let mut var_skipped = <u32>::sse_decode(deserializer);
         let mut var_bytes = <u64>::sse_decode(deserializer);
         let mut var_freeBytes = <u64>::sse_decode(deserializer);
@@ -7678,6 +7681,7 @@ impl SseDecode for crate::api::ImportPlanDto {
             id: var_id,
             dest: var_dest,
             files: var_files,
+            sources: var_sources,
             skipped: var_skipped,
             bytes: var_bytes,
             free_bytes: var_freeBytes,
@@ -9931,6 +9935,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::ChartErrorDto {
         [
             self.path.into_into_dart().into_dart(),
             self.message.into_into_dart().into_dart(),
+            self.no_access.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -10461,6 +10466,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::ImportPlanDto {
             self.id.into_into_dart().into_dart(),
             self.dest.into_into_dart().into_dart(),
             self.files.into_into_dart().into_dart(),
+            self.sources.into_into_dart().into_dart(),
             self.skipped.into_into_dart().into_dart(),
             self.bytes.into_into_dart().into_dart(),
             self.free_bytes.into_into_dart().into_dart(),
@@ -11701,6 +11707,7 @@ impl SseEncode for crate::api::ChartErrorDto {
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <String>::sse_encode(self.path, serializer);
         <String>::sse_encode(self.message, serializer);
+        <bool>::sse_encode(self.no_access, serializer);
     }
 }
 
@@ -12090,6 +12097,7 @@ impl SseEncode for crate::api::ImportPlanDto {
         <String>::sse_encode(self.id, serializer);
         <String>::sse_encode(self.dest, serializer);
         <Vec<crate::api::SourceEntryDto>>::sse_encode(self.files, serializer);
+        <Vec<u32>>::sse_encode(self.sources, serializer);
         <u32>::sse_encode(self.skipped, serializer);
         <u64>::sse_encode(self.bytes, serializer);
         <u64>::sse_encode(self.free_bytes, serializer);

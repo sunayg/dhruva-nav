@@ -878,10 +878,19 @@ class ChartErrorDto {
   final String path;
   final String message;
 
-  const ChartErrorDto({required this.path, required this.message});
+  /// A saved folder the platform does not let the app read (a v0.1.0
+  /// folder on Android 11 or later), not a broken file. The app offers
+  /// to import it instead.
+  final bool noAccess;
+
+  const ChartErrorDto({
+    required this.path,
+    required this.message,
+    required this.noAccess,
+  });
 
   @override
-  int get hashCode => path.hashCode ^ message.hashCode;
+  int get hashCode => path.hashCode ^ message.hashCode ^ noAccess.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -889,7 +898,8 @@ class ChartErrorDto {
       other is ChartErrorDto &&
           runtimeType == other.runtimeType &&
           path == other.path &&
-          message == other.message;
+          message == other.message &&
+          noAccess == other.noAccess;
 }
 
 /// A chart folder and its name.
@@ -1696,8 +1706,14 @@ class ImportPlanDto {
   /// The folder the set will be in.
   final String dest;
 
-  /// Files to copy, in the order `import_file` takes them by index.
+  /// Files to copy, in the order `import_file` takes them by index. A
+  /// file's `rel_path` may differ from the one given (two picked files
+  /// with one name: see `sources`).
   final List<SourceEntryDto> files;
+
+  /// For each of `files`, its index in the entries the plan was made
+  /// from: open that picked file for it.
+  final Uint32List sources;
 
   /// Files left alone (unchanged since the last import).
   final int skipped;
@@ -1716,6 +1732,7 @@ class ImportPlanDto {
     required this.id,
     required this.dest,
     required this.files,
+    required this.sources,
     required this.skipped,
     required this.bytes,
     required this.freeBytes,
@@ -1729,6 +1746,7 @@ class ImportPlanDto {
       id.hashCode ^
       dest.hashCode ^
       files.hashCode ^
+      sources.hashCode ^
       skipped.hashCode ^
       bytes.hashCode ^
       freeBytes.hashCode ^
@@ -1744,6 +1762,7 @@ class ImportPlanDto {
           id == other.id &&
           dest == other.dest &&
           files == other.files &&
+          sources == other.sources &&
           skipped == other.skipped &&
           bytes == other.bytes &&
           freeBytes == other.freeBytes &&
