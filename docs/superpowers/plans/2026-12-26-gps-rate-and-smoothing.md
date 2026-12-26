@@ -8,7 +8,7 @@
 
 **Tech Stack:** Rust (`dhruva-engine`, `app/rust` flutter_rust_bridge), Kotlin (`LocationManager`, EventChannel), Flutter (`geolocator` stays for permission and Linux, `flutter_foreground_task`).
 
-**Spec:** `docs/superpowers/specs/2026-12-26-smooth-sog-cog-design.md` and `docs/superpowers/specs/2026-12-26-gps-rate-design.md` (both approved 2026-12-26). Release 0 scope only: no Racing/Coastal/Passage picker, no near-waypoint rule (5 s is already the off-screen rate), no "1 s on outside power" setting.
+**Spec:** `docs/superpowers/specs/2026-12-26-smooth-sog-cog-design.md` and `docs/superpowers/specs/2026-12-26-gps-rate-design.md` (both approved 2026-12-26). Release 0 scope only. Later, not here: the modes (#153), the near-waypoint rule (#154), Passage slower than 20 s with MOB dead reckoning (#155), "1 s on outside power" (#156), speed and course from positions (#157).
 
 ## Global Constraints
 
