@@ -45,16 +45,16 @@ safety logic (MOB), so it lives in Rust.
 
 ### Where the modes apply
 
-- **Phones and tablets (Android):** the mode always applies, on battery
-  and on a charger (user, 2026-12-26). A phone on a charger keeps its
-  mode's rate.
-- **Linux and embedded devices:** on outside power (a laptop plugged
-  in, a box on the boat's 12 V), 1 s always; the mode is not used. A
-  laptop on its own battery uses the mode. The app reports "on battery"
-  or "on power" from `/sys/class/power_supply`; if it cannot tell, it
-  counts as on power.
-- A GPS that sets its own rate (a USB or NMEA receiver, later) is not
-  asked at all.
+The mode applies on every device, on battery and on outside power:
+phones, tablets, laptops and Linux or embedded boxes on the boat's 12 V
+(user, 2026-12-26). A GPS that sets its own rate (a USB or NMEA receiver,
+later) is not asked at all.
+
+Later (not now): an advanced setting, "1 s on outside power", off by
+default. When on, a device on a charger or on boat power asks for 1 s
+whatever the mode. It needs the power source from the app (Android
+`BatteryManager`, Linux `/sys/class/power_supply`; unknown counts as on
+battery, so the mode's rate holds).
 
 ### Modes
 
@@ -132,7 +132,7 @@ Dhruva, as Strava, OsmAnd and others do.
 - **Track:** a point at most every 10 s or 10 m (`engine.rs:358–360`); at
   20 s the track is coarser, which is fine offshore.
 - **Smoothing (#151):** works on time, so it is right at any rate.
-- **Linux and embedded:** on outside power, 1 s always (see "Where
+- **Linux and embedded:** the mode applies, as on phones (see "Where
   the modes apply").
 
 ## Tests
@@ -181,5 +181,6 @@ test: the result would hold for one phone only.
    are Sev 2, with 5 s (Coastal) whenever the screen is off. The modes would follow as a 0.x feature (a minor version).
 5. **Notification text** for the location service.
 
-Decided: a phone on a charger keeps its mode's rate (user,
-2026-12-26).
+Decided (user, 2026-12-26): the mode applies on every device, charger
+or boat power included. A "1 s on outside power" switch can come later
+as an advanced setting.
