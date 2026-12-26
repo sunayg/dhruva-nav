@@ -11,6 +11,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
+import '../layout/places.dart';
 import '../theme.dart';
 import '../widgets/dhruva_page.dart';
 import 'chart_import_controller.dart';
@@ -60,9 +61,9 @@ class _ChartImportCheckScreenState extends State<ChartImportCheckScreen> {
         // One at a time: show the one that is running.
         unawaited(
           Navigator.of(context).pushReplacement(
-            MaterialPageRoute<void>(
-              builder: (_) =>
-                  ChartImportProgressScreen(api: widget.api, controller: _c),
+            nextStepRoute<void>(
+              context,
+              (_) => ChartImportProgressScreen(api: widget.api, controller: _c),
             ),
           ),
         );
@@ -92,9 +93,9 @@ class _ChartImportCheckScreenState extends State<ChartImportCheckScreen> {
     unawaited(_c.begin());
     unawaited(
       Navigator.of(context).pushReplacement(
-        MaterialPageRoute<void>(
-          builder: (_) =>
-              ChartImportProgressScreen(api: widget.api, controller: _c),
+        nextStepRoute<void>(
+          context,
+          (_) => ChartImportProgressScreen(api: widget.api, controller: _c),
         ),
       ),
     );
