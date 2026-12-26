@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import '../engine/engine_api.dart';
 import '../gpx/gpx_actions.dart';
 import '../layout/sidebar.dart';
+import '../map/bounds.dart';
 import '../settings/ui_prefs.dart';
 import '../widgets/dhruva_page.dart';
 import '../widgets/instrument_strip.dart';
@@ -91,19 +92,6 @@ class _RoutesScreenState extends State<RoutesScreen> {
   bool _inSidebar(BuildContext context) =>
       SidebarScope.maybeOf(context) != null;
 
-  BoundsDto _bounds(RouteDto route) {
-    final p = route.points;
-    var south = p.first.pos.lat, north = south;
-    var west = p.first.pos.lon, east = west;
-    for (final w in p) {
-      if (w.pos.lat < south) south = w.pos.lat;
-      if (w.pos.lat > north) north = w.pos.lat;
-      if (w.pos.lon < west) west = w.pos.lon;
-      if (w.pos.lon > east) east = w.pos.lon;
-    }
-    return BoundsDto(south: south, west: west, north: north, east: east);
-  }
-
   Future<void> _tap(RouteSummaryDto r) async {
     if (_open == r.id) {
       setState(() => _open = null);
@@ -122,7 +110,9 @@ class _RoutesScreenState extends State<RoutesScreen> {
         _error = null;
       });
       if (preview && route.points.isNotEmpty) {
-        widget.onPreview?.call(_bounds(route));
+        widget.onPreview?.call(
+          boundsOfPoints([for (final w in route.points) w.pos]),
+        );
       }
     } catch (e) {
       if (mounted) {
@@ -169,10 +159,10 @@ class _RoutesScreenState extends State<RoutesScreen> {
 
   /// The rows: the followed route first, then the loaded ones.
   List<RouteSummaryDto> get _rows {
-    final id = _activeId;
+    // Stopping keeps the row listed (without its tag) until the next reload.
     final pinned = _pinned;
-    if (id == null || pinned == null || pinned.id != id) return _routes;
-    return [pinned, ..._routes.where((r) => r.id != id)];
+    if (pinned == null) return _routes;
+    return [pinned, ..._routes.where((r) => r.id != pinned.id)];
   }
 
   Widget _legs(TextTheme text) {
@@ -301,14 +291,18 @@ class _RoutesScreenState extends State<RoutesScreen> {
     widget.onActivate(route);
   });
 
-  void _stop() {
+  /// Stop following; the page stays as it is.
+  void _stopOnly() {
     widget.onStopFollowing();
-    if (mounted) {
-      setState(() {
-        _activeId = null;
-        _pinned = null;
-      });
-    }
+    if (mounted) setState(() => _activeId = null);
+  }
+
+  /// The Stop following button: narrow goes back to the chart, as Follow
+  /// does; the sidebar list stays.
+  void _stop() {
+    final close = !_inSidebar(context);
+    _stopOnly();
+    if (close) Navigator.of(context).pop();
   }
 
   Future<void> _delete(RouteSummaryDto r) async {
@@ -322,7 +316,7 @@ class _RoutesScreenState extends State<RoutesScreen> {
     );
     if (!ok || !mounted) return;
     await _run(() async {
-      if (active) _stop();
+      if (active) _stopOnly();
       await widget.api.deleteRoute(r.id);
       widget.onRouteDeleted(r.id);
       if (_open == r.id) _open = null;

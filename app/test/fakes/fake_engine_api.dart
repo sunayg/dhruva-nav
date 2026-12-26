@@ -1283,6 +1283,9 @@ class FakeEngineApi extends EngineApi {
   final savedRoutes = <RouteDto>[];
   final deletedRoutes = <String>[];
   final activated = <String>[];
+
+  /// 'deactivate' and 'delete' calls, in the order they came.
+  final routeCalls = <String>[];
   int deactivations = 0;
   @override
   Future<void> saveRoute(RouteDto r) async {
@@ -1323,6 +1326,7 @@ class FakeEngineApi extends EngineApi {
 
   @override
   Future<void> deleteRoute(String id) async {
+    routeCalls.add('delete');
     deletedRoutes.add(id);
     routes.remove(id);
     // Like the engine: deleting the followed route stops following it.
@@ -1355,6 +1359,7 @@ class FakeEngineApi extends EngineApi {
 
   @override
   void deactivateRoute() {
+    routeCalls.add('deactivate');
     deactivations++;
     activeId = null;
     followedCopy = null;

@@ -4,6 +4,7 @@ import 'dart:async';
 
 import 'package:dhruva/app.dart';
 import 'package:dhruva/layout/wide.dart';
+import 'package:dhruva/map/bounds.dart';
 import 'package:dhruva/routes/routes_screen.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/map/overlays.dart';
@@ -612,8 +613,9 @@ void main() {
     await routeMore(tester, 'r1', 'delete');
     await tester.tap(find.byKey(const Key('confirmDeleteButton')));
     await tester.pumpAndSettle();
-    // Deleting the followed route closes the page to the chart.
-    expect(find.byKey(const Key('newRouteButton')), findsNothing);
+    // The list stays, as after any delete.
+    await tester.tap(find.byKey(const Key('backButton')));
+    await tester.pumpAndSettle();
 
     // The engine stops following a deleted route itself; its follow event
     // reaches the chart while the delete is awaited, so the chart needs no
@@ -799,6 +801,94 @@ void main() {
     expect(api.deletedRoutes, ['r1']);
     expect(api.activeId, isNull);
     expect(api.routes, isEmpty);
+    // The stop comes first, once; then the delete.
+    expect(api.deactivations, 1);
+    expect(api.routeCalls, ['deactivate', 'delete']);
+    // The sailor asked to delete, not to leave: the list is still there.
+    expect(find.byKey(const Key('newRouteButton')), findsOneWidget);
+  });
+
+  testWidgets('stop_keeps_a_pinned_row_listed_until_reload', (tester) async {
+    // More routes than one page, the followed one beyond it.
+    for (var i = 0; i < routesPageSize + 5; i++) {
+      api.routes['q$i'] = RouteDto(id: 'q$i', name: 'Q$i', points: const []);
+    }
+    api.routes['z'] = RouteDto(
+      id: 'z',
+      name: 'Zulu',
+      points: [wp('a', 'WP1', 18.9, 72.8), wp('b', 'WP2', 19.0, 72.7)],
+    );
+    api.activeId = 'z';
+    final map = MapController();
+    addTearDown(map.dispose);
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      DhruvaApp(initialChartView: testView, api: api, mapController: map),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.ensureVisible(find.byKey(const Key('menuPlace_routes')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('menuPlace_routes')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('routeRow_z')), findsOneWidget);
+    expect(find.text('FOLLOWING'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('activate_z')));
+    await tester.pumpAndSettle();
+    expect(api.activeId, isNull);
+    expect(find.byKey(const Key('routeRow_z')), findsOneWidget);
+    expect(find.text('FOLLOWING'), findsNothing);
+    expect(find.text('Follow'), findsOneWidget);
+  });
+
+  testWidgets('narrow_stop_closes_to_the_chart', (tester) async {
+    api.routes['r1'] = twoPoints();
+    api.activeId = 'r1';
+    await pumpApp(tester);
+    await openMenuItem(tester, 'Routes');
+    await tester.tap(find.byKey(const Key('activate_r1')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('newRouteButton')), findsNothing);
+  });
+
+  testWidgets('wide_preview_across_the_date_line_takes_the_short_way', (
+    tester,
+  ) async {
+    api.routes['r1'] = RouteDto(
+      id: 'r1',
+      name: 'Fiji',
+      points: [wp('a', 'A', -17.0, 179.0), wp('b', 'B', -17.0, -179.0)],
+    );
+    final map = MapController();
+    addTearDown(map.dispose);
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      DhruvaApp(initialChartView: testView, api: api, mapController: map),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.ensureVisible(find.byKey(const Key('menuPlace_routes')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('menuPlace_routes')));
+    await tester.pumpAndSettle();
+    await tapRoute(tester, 'r1');
+    final lon = map.camera.center.longitude;
+    expect(lon.abs(), greaterThan(178), reason: 'around 180, not around 0');
+    expect(map.camera.zoom, greaterThan(5));
+  });
+
+  test('bounds_of_points_takes_the_shorter_longitude_span', () {
+    LatLonDto p(double lat, double lon) => LatLonDto(lat: lat, lon: lon);
+    final one = boundsOfPoints([p(10, 20)]);
+    expect([one.south, one.west, one.north, one.east], [10, 20, 10, 20]);
+    final plain = boundsOfPoints([p(1, 10), p(5, 30), p(3, 20)]);
+    expect([plain.south, plain.west, plain.north, plain.east], [1, 10, 5, 30]);
+    final across = boundsOfPoints([p(-17, 179), p(-16, -179), p(-18, 180)]);
+    expect([across.south, across.north], [-18, -16]);
+    expect(across.west, 179);
+    expect(across.east, -179);
   });
 
   testWidgets('a_plain_route_asks_as_before', (tester) async {

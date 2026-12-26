@@ -2027,8 +2027,8 @@ class _ChartScreenState extends State<ChartScreen> {
           },
           onRouteDeleted: _routeDeleted,
           onStopFollowing: () {
+            // The page closes itself (or stays) as its own button decides.
             _stopFollowing();
-            if (SidebarScope.maybeOf(page) == null) Navigator.of(page).pop();
           },
         ),
       ),

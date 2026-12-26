@@ -152,7 +152,12 @@ void main() {
         await pump(tester, _wide);
         await open(tester, true, 'routes');
         await tapKey(tester, 'routeRow_r1');
-        await tester.tap(find.byTooltip('More').last);
+        await tester.tap(
+          find.descendant(
+            of: find.byKey(const Key('routeRow_r1')),
+            matching: find.byTooltip('More'),
+          ),
+        );
         await settleSome(tester);
         await tapKey(tester, 'delete_r1');
         expect(find.text('Delete route?'), findsOneWidget);
