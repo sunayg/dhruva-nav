@@ -176,6 +176,7 @@ use crate::data_slot::{
 use crate::error::EngineError;
 use crate::folder_order::{FolderFacts, effective_order, merge_moved};
 use crate::follow::{DEFAULT_ARRIVAL_RADIUS_NM, FollowStatus, RouteFollower};
+use crate::gps_rate::{FixIntervalMeter, GpsRequest, gps_request};
 use crate::import::{self, ImportPlan, SourceEntry};
 use crate::mob::{
     LastKnown, MOB_FIX_MAX_AGE, MobMark, MobState, MobWatch, PressContext, SavedMob, merge_marks,
@@ -467,6 +468,8 @@ pub enum EngineEvent {
     /// A chart download job: on every phase change, and at most every
     /// 250 ms while it downloads.
     Download(crate::downloads::DownloadJob),
+    /// What the GPS source should do: on every change.
+    GpsRequest(GpsRequest),
 }
 
 /// Test hook: runs inside a chart install while `charts` is held.
@@ -595,6 +598,12 @@ struct Core {
     /// Smooths speed and course of the displayed fixes, for display and the
     /// route ETA only. Raw fixes still feed the anchor watch, MOB and track.
     motion: MotionSmoother,
+    /// The app is on screen (starts true).
+    app_visible: bool,
+    /// Last GPS request sent as an event.
+    gps_sent: Option<GpsRequest>,
+    /// Time between device fixes.
+    fix_meter: FixIntervalMeter,
     /// When `last_fix` was received (the engine's clock).
     last_fix_at: Option<DateTime<Utc>>,
     /// The latest fix from a device (not the simulator) and when it was
@@ -2383,6 +2392,9 @@ impl Engine {
                 anchor_sent,
                 last_fix: None,
                 motion: MotionSmoother::new(),
+                app_visible: true,
+                gps_sent: None,
+                fix_meter: FixIntervalMeter::new(),
                 last_fix_at: None,
                 last_device_fix: None,
                 clock_seen: opened_at,
@@ -4490,6 +4502,26 @@ impl Engine {
         }
     }
 
+    /// The app is on screen (`true`) or not. Off screen the GPS is read
+    /// less often unless a MOB or the anchor watch needs it.
+    pub fn set_app_visible(&self, visible: bool) {
+        let mut core = lock_core(&self.inner.core);
+        core.app_visible = visible;
+        self.inner.send_gps_request(&mut core);
+    }
+
+    /// What the GPS source should do now.
+    pub fn gps_request(&self) -> GpsRequest {
+        let core = lock_core(&self.inner.core);
+        self.inner.gps_request_of(&core)
+    }
+
+    /// The median time between device fixes, in seconds (`None` until two
+    /// gaps are known). Simulator fixes do not count.
+    pub fn fix_interval_s(&self) -> Option<f64> {
+        lock_core(&self.inner.core).fix_meter.median_s()
+    }
+
     pub fn last_fix(&self) -> Option<PositionFix> {
         lock_core(&self.inner.core).last_fix.clone()
     }
@@ -4817,6 +4849,7 @@ impl Engine {
             core.follow_last = None;
             self.inner.emit(EngineEvent::Follow(None));
         }
+        self.inner.send_gps_request(&mut core);
         if suspended {
             core.suspended = None;
         }
@@ -4840,6 +4873,7 @@ impl Engine {
         core.follow_last = None;
         save_follow(&mut core, (self.inner.clock)());
         self.inner.emit(EngineEvent::Follow(None));
+        self.inner.send_gps_request(&mut core);
         Ok(())
     }
 
@@ -5102,6 +5136,7 @@ impl Engine {
         core.follow_status = None;
         resume_saved_follow(&mut core, (self.inner.clock)());
         self.inner.emit(EngineEvent::Follow(None));
+        self.inner.send_gps_request(&mut core);
         Ok(())
     }
 
@@ -5209,6 +5244,7 @@ impl Engine {
         core.follow_last = None;
         reconcile_follow(&mut core, (self.inner.clock)());
         self.inner.emit(EngineEvent::Follow(None));
+        self.inner.send_gps_request(&mut core);
     }
 
     /// Id of the route being followed, if any. A copy of the route is kept
@@ -5268,6 +5304,7 @@ impl Engine {
                     name: name.to_string(),
                     started: (self.inner.clock)(),
                 });
+                self.inner.send_gps_request(&mut core);
                 return Ok(id);
             }
         }
@@ -5290,6 +5327,7 @@ impl Engine {
         let mut core = lock_core(&self.inner.core);
         core.recording = None;
         self.inner.tracks.push(TrackOp::Stop);
+        self.inner.send_gps_request(&mut core);
         Ok(())
     }
 
@@ -5324,6 +5362,7 @@ impl Engine {
             if core.recording.as_ref().is_some_and(|r| r.id == id) {
                 core.recording = None;
                 self.inner.tracks.push(TrackOp::Stop);
+                self.inner.send_gps_request(&mut core);
             }
         }
         let mut batch = crate::store::Batcher::new(crate::store::DELETE_CHUNK);
@@ -6278,6 +6317,7 @@ impl Inner {
                     core.recording_deferred = Some(id);
                 }
             }
+            self.send_gps_request(&mut core);
         }
         if notice {
             lock(&self.data_state).notice = Some(MISSING_NOTICE.to_string());
@@ -6722,6 +6762,7 @@ impl Inner {
         c.safety = SafetySlot::Open(store);
         self.send_anchor(&mut core, false);
         self.send_mob(&mut core, now, false);
+        self.send_gps_request(&mut core);
         drop(core);
         if check_route {
             check_followed_route_exists(self);
@@ -7256,6 +7297,7 @@ impl Inner {
             reconcile_follow(&mut core, now);
         }
         track_gone(&mut core, &self.tracks);
+        self.send_gps_request(&mut core);
     }
 
     fn handle_fix(
@@ -7278,6 +7320,7 @@ impl Inner {
             core.sim_latched_out = true;
             core.device_since_sim_start = true;
             core.last_device_fix = Some((fix.clone(), now));
+            core.fix_meter.on_fix(now);
         }
 
         // Anchor path: see the module docs.
@@ -7352,6 +7395,7 @@ impl Inner {
                 core.follow_status = Some(st.clone());
             }
             self.emit(EngineEvent::Follow(Some(st)));
+            self.send_gps_request(core);
         }
         save_follow(core, now);
         record_track_point(core, &self.tracks, &fix);
@@ -7610,6 +7654,27 @@ impl Inner {
             core.mob_sent = st.clone();
             self.emit(EngineEvent::Mob(st));
         }
+        self.send_gps_request(core);
+    }
+
+    /// The GPS request for the current state.
+    fn gps_request_of(&self, core: &Core) -> GpsRequest {
+        gps_request(
+            core.app_visible,
+            core.mob.is_active(),
+            core.anchor.state() != AnchorState::Disarmed,
+            core.recording.is_some(),
+            core.follower.is_some(),
+        )
+    }
+
+    /// Send the GPS request if it differs from the last one sent.
+    fn send_gps_request(&self, core: &mut Core) {
+        let req = self.gps_request_of(core);
+        if core.gps_sent != Some(req) {
+            core.gps_sent = Some(req);
+            self.emit(EngineEvent::GpsRequest(req));
+        }
     }
 
     /// Send the anchor state if it, or its restore error, changed since
@@ -7622,6 +7687,7 @@ impl Inner {
             core.anchor_sent = st.clone();
             self.emit(EngineEvent::Anchor(st));
         }
+        self.send_gps_request(core);
     }
 
     pub(crate) fn emit(&self, ev: EngineEvent) {

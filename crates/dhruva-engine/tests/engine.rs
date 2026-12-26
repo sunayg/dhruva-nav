@@ -4919,3 +4919,160 @@ fn mob_guidance_stays_raw_when_its_fix_is_not_the_one_shown() {
     assert_eq!(g.cog_deg, Some(45.0));
     assert_eq!(g.sog_kn, Some(3.0));
 }
+
+// GPS rate (#152).
+
+fn gps_requests(rx: &Receiver<EngineEvent>) -> Vec<dhruva_engine::GpsRequest> {
+    drain(rx)
+        .into_iter()
+        .filter_map(|ev| match ev {
+            EngineEvent::GpsRequest(r) => Some(r),
+            _ => None,
+        })
+        .collect()
+}
+
+fn gps_test_route() -> dhruva_engine::Route {
+    use dhruva_engine::{Route, Waypoint};
+    let wp = |name: &str, lat: f64| Waypoint {
+        id: uuid::Uuid::new_v4(),
+        name: name.into(),
+        pos: LatLon { lat, lon: 73.8 },
+        sym: None,
+        note: None,
+        created: None,
+    };
+    Route {
+        id: uuid::Uuid::new_v4(),
+        name: "North".into(),
+        points: vec![wp("A", 15.5), wp("B", 15.6)],
+    }
+}
+
+#[test]
+fn hidden_app_asks_5s_and_shown_asks_1s() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = open(config(dir.path(), &clock));
+    assert_eq!(e.gps_request().interval_ms, 1000);
+    let rx = e.subscribe();
+    e.set_app_visible(false);
+    let got = gps_requests(&rx);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].interval_ms, 5000);
+    e.set_app_visible(true);
+    let got = gps_requests(&rx);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].interval_ms, 1000);
+    // No change: no event.
+    e.set_app_visible(true);
+    assert!(gps_requests(&rx).is_empty());
+}
+
+#[test]
+fn mob_press_asks_1s_at_once_while_hidden() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = open(config(dir.path(), &clock));
+    e.set_app_visible(false);
+    e.push_fix(fix_at(start(), &clock));
+    let rx = e.subscribe();
+    e.mark_mob();
+    let got = gps_requests(&rx);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].interval_ms, 1000);
+    e.clear_mob().unwrap();
+    let got = gps_requests(&rx);
+    assert_eq!(got.last().map(|r| r.interval_ms), Some(5000), "{got:?}");
+}
+
+/// Failure path: a hidden app with a slow GPS must still raise the MOB's
+/// GPS-lost cause at 30 s.
+#[test]
+fn mob_hidden_gps_lost_still_sounds_at_30s() {
+    use dhruva_engine::MobCause;
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = open(config(dir.path(), &clock));
+    e.set_app_visible(false);
+    clock.advance(1);
+    e.push_fix(fix_at(start(), &clock));
+    e.mark_mob();
+    let lost = |e: &Engine| match e.mob_state() {
+        MobState::Active(a) => a
+            .causes
+            .iter()
+            .any(|c| matches!(c.cause, MobCause::GpsLost { .. })),
+        MobState::Inactive => panic!("MOB ended"),
+    };
+    for _ in 0..20 {
+        clock.advance(1);
+        e.tick();
+    }
+    assert!(!lost(&e));
+    for _ in 0..12 {
+        clock.advance(1);
+        e.tick();
+    }
+    assert!(lost(&e), "{:?}", e.mob_state());
+}
+
+#[test]
+fn track_and_route_set_flags() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = open(config(dir.path(), &clock));
+    let rx = e.subscribe();
+    e.start_track("Sail").unwrap();
+    let got = gps_requests(&rx);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(got[0].recording && !got[0].following);
+    let r = gps_test_route();
+    e.save_route(&r).unwrap();
+    e.activate_route(r.id).unwrap();
+    let got = gps_requests(&rx);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(got[0].recording && got[0].following);
+    e.stop_track().unwrap();
+    let got = gps_requests(&rx);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(!got[0].recording && got[0].following);
+    e.deactivate_route();
+    let got = gps_requests(&rx);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(!got[0].recording && !got[0].following);
+}
+
+#[test]
+fn restored_recording_sets_flag_on_start() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    {
+        let e = open(config(dir.path(), &clock));
+        e.start_track("Sail").unwrap();
+        assert!(e.gps_request().recording);
+    }
+    // The app was killed while recording and is opened again.
+    let e = open(config(dir.path(), &clock));
+    assert!(e.recording_track().is_some());
+    let r = e.gps_request();
+    assert!(r.recording, "{r:?}");
+    assert!(!r.following);
+}
+
+#[test]
+fn fix_interval_from_device_fixes_only() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = open(config(dir.path(), &clock));
+    assert_eq!(e.fix_interval_s(), None);
+    e.set_simulator(parked_sim(start()));
+    for _ in 0..10 {
+        clock.advance(1);
+        e.tick();
+        if clock.now().timestamp() % 2 == 0 {
+            e.push_fix(device_fix_east(1.0, &clock));
+        }
+    }
+    assert_eq!(e.fix_interval_s(), Some(2.0));
+}

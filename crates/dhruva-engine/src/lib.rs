@@ -8,6 +8,7 @@ pub mod engine;
 pub mod error;
 mod folder_order;
 pub mod follow;
+pub mod gps_rate;
 pub mod gpx;
 pub mod import;
 pub mod mob;
@@ -41,6 +42,7 @@ pub use engine::{
 pub use engine::{InstallPause, OpenHooks, TickStage};
 pub use error::EngineError;
 pub use follow::{FollowStatus, RouteFollower};
+pub use gps_rate::{FixIntervalMeter, GpsRequest};
 pub use gpx::{ExportSelection, GpxImportReport, GpxPreview, GpxSelection, PreviewItem};
 pub use mob::{CauseState, Guidance, MarkOrigin, MobActive, MobCause, MobMark, MobState, SavedMob};
 pub use model::{

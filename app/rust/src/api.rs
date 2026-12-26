@@ -1436,6 +1436,8 @@ impl From<EngineEvent> for EngineEventDto {
                 d.mob = Some(s.into());
             }
             EngineEvent::ChartsChanged => {}
+            // The app learns of the GPS request in a later task.
+            EngineEvent::GpsRequest(_) => {}
             EngineEvent::ImportProgress {
                 id,
                 bytes_done,
