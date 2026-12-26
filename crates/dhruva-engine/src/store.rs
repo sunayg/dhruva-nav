@@ -895,7 +895,7 @@ impl Store {
         let mut stmt = self.conn.prepare(
             "SELECT id, name, lat, lon, sym, note, created FROM waypoints
              WHERE import_id IS NULL AND (?1 IS NULL OR name LIKE ?1 ESCAPE '\\')
-             ORDER BY name COLLATE NOCASE, rowid LIMIT ?2 OFFSET ?3",
+             ORDER BY rowid DESC LIMIT ?2 OFFSET ?3",
         )?;
         let rows = stmt.query_map(params![pattern, limit as i64, offset as i64], |r| {
             waypoint_row(r)

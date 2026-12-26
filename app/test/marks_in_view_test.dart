@@ -417,7 +417,8 @@ void main() {
       await pumpApp(tester);
       await openMenuItem(tester, 'Marks');
       expect(api.listMarksPageCalls.first, (0, 100, null));
-      expect(find.text('Mark 000000'), findsOneWidget);
+      // Newest first: the last one added is at the top.
+      expect(find.text('Mark 099999'), findsOneWidget);
       expect(find.textContaining('100,000'), findsOneWidget);
       // Scrolling to the end loads the next hundred.
       await tester.fling(

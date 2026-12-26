@@ -1338,7 +1338,7 @@ fn marks_in_box_leaves_out_hidden_import_rows() {
 }
 
 #[test]
-fn marks_page_sorts_by_name_and_searches_in_sql() {
+fn marks_page_lists_newest_first() {
     let dir = TempDir::new().unwrap();
     let e = real_clock_engine(&dir);
     for n in [
@@ -1348,11 +1348,15 @@ fn marks_page_sorts_by_name_and_searches_in_sql() {
     }
     let (p, total) = e.list_marks_page(0, 3, None).unwrap();
     assert_eq!(total, 7);
-    assert_eq!(names(&p), ["50% off", "a_b", "Apple"]);
+    assert_eq!(names(&p), ["Apricot", "axb", "a_b"]);
+    // Paging stays stable: the next page carries on where this one ended.
     let (p, _) = e.list_marks_page(3, 3, None).unwrap();
-    assert_eq!(names(&p), ["Apricot", "axb", "banana"]);
+    assert_eq!(names(&p), ["50% off", "cherry", "Apple"]);
+    let (p, _) = e.list_marks_page(6, 3, None).unwrap();
+    assert_eq!(names(&p), ["banana"]);
+    // The query filters, and the matches are newest first too.
     let (p, total) = e.list_marks_page(0, 10, Some("AP")).unwrap();
-    assert_eq!(names(&p), ["Apple", "Apricot"]);
+    assert_eq!(names(&p), ["Apricot", "Apple"]);
     assert_eq!(total, 2);
     // LIKE wildcards in the query are plain characters.
     let (p, total) = e.list_marks_page(0, 10, Some("a_b")).unwrap();
