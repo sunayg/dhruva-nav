@@ -43,9 +43,20 @@ as an event; `DeviceGps` re-subscribes with
 `AndroidSettings(intervalDuration: …)` when it changes. The rule is
 safety logic (MOB), so it lives in Rust.
 
+### On battery only
+
+Saving GPS power matters only on battery. On outside power (a phone on
+a charger, a laptop plugged in, a Linux or embedded box on the boat's
+12 V) Dhruva always asks for 1 s, and the mode is not used. The rule is
+the power source, not the platform: a laptop on its own battery saves
+like a phone. The app reports "on battery" or "on power" to the engine
+(Android `BatteryManager`; Linux `/sys/class/power_supply`); if it
+cannot tell, it counts as on power and asks for 1 s. A GPS that sets
+its own rate (a USB or NMEA receiver, later) is not asked at all.
+
 ### Modes
 
-One choice in GPS settings, in sailing words:
+One choice in GPS settings, in sailing words, used only on battery:
 
 | Mode | Screen off | Meant for |
 |---|---|---|
@@ -119,7 +130,8 @@ Dhruva, as Strava, OsmAnd and others do.
 - **Track:** a point at most every 10 s or 10 m (`engine.rs:358–360`); at
   20 s the track is coarser, which is fine offshore.
 - **Smoothing (#151):** works on time, so it is right at any rate.
-- **Linux:** usually on boat power; asks for 1 s always.
+- **Linux and embedded:** on outside power, 1 s always (see "On
+  battery only").
 
 ## Tests
 
@@ -166,3 +178,5 @@ test: the result would hold for one phone only.
    on 1 s, MOB 1 s and the measured rate in Release 0, as #151 and #152
    are Sev 2, with 5 s (Coastal) whenever the screen is off. The modes would follow as a 0.x feature (a minor version).
 5. **Notification text** for the location service.
+6. **Plugged in = 1 s** (proposed), even for a phone on a charger; or
+   keep the mode's rate on power too.
