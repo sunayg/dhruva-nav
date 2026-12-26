@@ -4,6 +4,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
 
 import '../engine/engine_api.dart';
@@ -20,8 +21,9 @@ class DeviceGps {
 
   final EngineApi api;
 
-  /// A new position stream on each call.
-  final Stream<Position> Function()? positions;
+  /// A new position stream on each call, asked to deliver a fix about
+  /// every `interval`.
+  final Stream<Position> Function(Duration interval)? positions;
 
   /// Null when location may be used, else why not. Asked once, at
   /// [start]: never again from the retry loop.
@@ -34,6 +36,13 @@ class DeviceGps {
   StreamSubscription<Position>? _sub;
   Timer? _retry;
   bool _stopped = false;
+
+  /// True from the moment [start] has permission until [stop].
+  bool _active = false;
+
+  /// The fix interval the engine asked for; 1 s until it says otherwise.
+  Duration _interval = defaultInterval;
+  static const defaultInterval = Duration(seconds: 1);
 
   /// The wait before the next subscription: doubles after each failure up
   /// to [maxBackOff], back to [minBackOff] after a fix.
@@ -63,6 +72,22 @@ class DeviceGps {
       off.value = refused;
       return;
     }
+    _active = true;
+    _subscribe();
+  }
+
+  /// Ask for a fix about every [interval] (the engine picks it). A new
+  /// interval drops the current stream and takes a new one; a pending
+  /// retry is replaced by that subscription, never added to it. Before
+  /// [start] the interval is only remembered.
+  void setInterval(Duration interval) {
+    if (interval == _interval) return;
+    _interval = interval;
+    if (!_active || _stopped) return;
+    final old = _sub;
+    _sub = null;
+    unawaited(old?.cancel());
+    _retry?.cancel();
     _subscribe();
   }
 
@@ -79,7 +104,56 @@ class DeviceGps {
     };
   }
 
-  static Stream<Position> _geolocatorPositions() =>
+  static const _channel = EventChannel('org.dhruvanav.dhruva/gps');
+
+  /// Android's plain GPS provider, read by `GpsSource.kt` (geolocator
+  /// would use the fused provider, which mixes in phone sensors). Errors
+  /// are mapped to the exceptions [_offText] knows.
+  static Stream<Position> _androidGpsPositions(Duration interval) => _channel
+      .receiveBroadcastStream({'intervalMs': interval.inMilliseconds})
+      .transform(
+        StreamTransformer<dynamic, Position>.fromHandlers(
+          handleData: (m, sink) =>
+              sink.add(positionFromMap(Map<Object?, Object?>.from(m as Map))),
+          handleError: (e, st, sink) {
+            if (e is PlatformException) {
+              if (e.code == 'disabled') {
+                sink.addError(const LocationServiceDisabledException(), st);
+                return;
+              }
+              if (e.code == 'permission') {
+                sink.addError(const PermissionDeniedException('denied'), st);
+                return;
+              }
+            }
+            sink.addError(e, st);
+          },
+        ),
+      );
+
+  /// A map from `GpsSource.fixMap` as a position. -1.0 (unknown) stays
+  /// -1.0: [toFix] turns it into null.
+  @visibleForTesting
+  static Position positionFromMap(Map<Object?, Object?> m) {
+    double d(String k) => (m[k] as num).toDouble();
+    return Position(
+      latitude: d('lat'),
+      longitude: d('lon'),
+      timestamp: DateTime.fromMillisecondsSinceEpoch(
+        (m['timeMs'] as num).toInt(),
+        isUtc: true,
+      ),
+      accuracy: d('accuracyM'),
+      altitude: 0,
+      altitudeAccuracy: 0,
+      heading: d('bearingDeg'),
+      headingAccuracy: 0,
+      speed: d('speedMs'),
+      speedAccuracy: 0,
+    );
+  }
+
+  static Stream<Position> _geolocatorPositions(Duration interval) =>
       Geolocator.getPositionStream(
         locationSettings: const LocationSettings(
           accuracy: LocationAccuracy.best,
@@ -91,7 +165,12 @@ class DeviceGps {
     _retry = null;
     if (_stopped) return;
     try {
-      _sub = (positions ?? _geolocatorPositions)().listen(
+      final source =
+          positions ??
+          (defaultTargetPlatform == TargetPlatform.android
+              ? _androidGpsPositions
+              : _geolocatorPositions);
+      _sub = source(_interval).listen(
         _onPosition,
         onError: (Object e) => _lost(_offText(e)),
         onDone: () => _lost('The device GPS stopped sending positions'),
@@ -140,6 +219,7 @@ class DeviceGps {
 
   Future<void> stop() async {
     _stopped = true;
+    _active = false;
     _retry?.cancel();
     _retry = null;
     await _sub?.cancel();

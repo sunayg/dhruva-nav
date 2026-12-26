@@ -13,6 +13,7 @@ import android.provider.OpenableColumns
 import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.util.concurrent.CountDownLatch
@@ -68,6 +69,7 @@ class MainActivity : FlutterActivity() {
     private var openFileChannel: MethodChannel? = null
     private var chartImport: ChartImport? = null
     private var networkInfo: NetworkInfo? = null
+    private var gpsSource: GpsSource? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // The app's engine runs from here: the watch guard stays quiet.
@@ -157,6 +159,8 @@ class MainActivity : FlutterActivity() {
         ChartDownloadService.listener = null
         networkInfo?.stop()
         networkInfo = null
+        gpsSource?.onCancel(null)
+        gpsSource = null
         if (isFinishing) ChartDownloadService.stop(this)
         chartImport?.dispose()
         // A file nobody took: let go of its descriptor.
@@ -250,6 +254,12 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         // Chart import (issue #81): lists a picked folder, opens files.
         chartImport = ChartImport(this, flutterEngine.dartExecutor.binaryMessenger)
+        // Used by lib/gps/device_gps.dart: the plain GPS provider's fixes
+        // at the interval Dart asks for (issue #152).
+        val gps = GpsSource(this)
+        gpsSource = gps
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, GpsSource.CHANNEL)
+            .setStreamHandler(gps)
         // Used by lib/gpx/gpx_actions.dart (OpenedGpx): "take" copies the
         // file opened with Dhruva to the cache and gives its path (null if
         // none). "opened" tells Dart a new file arrived while it runs.
