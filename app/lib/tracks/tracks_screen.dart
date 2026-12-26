@@ -32,6 +32,7 @@ class TracksScreen extends StatefulWidget {
     required this.onHide,
     required this.onDeleted,
     required this.onToggleTrack,
+    this.changes,
     this.files,
     this.onShowBounds,
     this.onPreview,
@@ -60,6 +61,9 @@ class TracksScreen extends StatefulWidget {
   /// Start or stop recording (the chart's own toggle).
   final FutureOr<void> Function() onToggleTrack;
 
+  /// Ticks when recording may have started or stopped elsewhere.
+  final Listenable? changes;
+
   @override
   State<TracksScreen> createState() => _TracksScreenState();
 }
@@ -87,11 +91,23 @@ class _TracksScreenState extends State<TracksScreen> {
     _sub = widget.api.events().listen((e) {
       if (e.kind == EngineEventKind.dataChanged && mounted) _read();
     });
+    widget.changes?.addListener(_recordingMayHaveChanged);
+    _read();
+  }
+
+  /// Recording started or stopped elsewhere: follow it. The list is read
+  /// again only when the recorded track changed.
+  void _recordingMayHaveChanged() {
+    if (!mounted) return;
+    final now = _readRecording();
+    if (now == _recording) return;
+    setState(() => _recording = now);
     _read();
   }
 
   @override
   void dispose() {
+    widget.changes?.removeListener(_recordingMayHaveChanged);
     _sub?.cancel();
     super.dispose();
   }
@@ -142,10 +158,14 @@ class _TracksScreenState extends State<TracksScreen> {
   }
 
   /// Draw the track and move the chart to it.
+  int _drawSeq = 0;
+
   Future<void> _draw(String id, {required bool preview}) async {
+    // Only the newest request counts: a slow earlier one is dropped.
+    final mine = ++_drawSeq;
     try {
       final track = await widget.api.getTrack(id);
-      if (!mounted) return;
+      if (!mounted || mine != _drawSeq) return;
       setState(() => _shownId = id);
       if (preview && track.points.isNotEmpty) {
         widget.onPreview?.call(
@@ -197,8 +217,8 @@ class _TracksScreenState extends State<TracksScreen> {
     );
     if (!ok || !mounted) return;
     try {
-      // The engine stops the recording first; then the track goes.
-      if (recording) widget.api.stopTrack();
+      // The engine stops a recording itself, only once the delete has
+      // begun: a failed delete keeps the recording.
       // A big track takes a while: the call is async, so the page and the
       // MOB hold stay alive meanwhile.
       await widget.api.deleteTrack(t.id);

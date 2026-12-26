@@ -2045,6 +2045,7 @@ class _ChartScreenState extends State<ChartScreen> {
           api: widget.api,
           shownId: _shownTrack?.id,
           onToggleTrack: _toggleRecording,
+          changes: _menuTick,
           onPreview: _fitBounds,
           onShow: (track) {
             setState(() => _shownTrack = track);
@@ -2057,6 +2058,8 @@ class _ChartScreenState extends State<ChartScreen> {
           },
           onDeleted: (id) {
             if (_shownTrack?.id == id) setState(() => _shownTrack = null);
+            // Deleting the recorded track stops it: the menu follows.
+            _menuTick.value++;
           },
         ),
       ),

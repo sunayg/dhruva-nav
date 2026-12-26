@@ -1706,9 +1706,16 @@ class FakeEngineApi extends EngineApi {
   Completer<void>? getTrackGate;
   Completer<void>? deleteTrackGate;
 
+  /// When set, [deleteTrack] throws it after the call is logged.
+  BridgeError? failDeleteTrack;
+
+  /// [getTrack] for these ids waits for the gate.
+  final getTrackGates = <String, Completer<void>>{};
+
   @override
   Future<TrackDto> getTrack(String id) async {
     if (getTrackGate != null) await getTrackGate!.future;
+    if (getTrackGates[id] != null) await getTrackGates[id]!.future;
     return tracks[id] ??
         (throw const BridgeError(kind: BridgeErrorKind.notFound, message: ''));
   }
@@ -1739,6 +1746,12 @@ class FakeEngineApi extends EngineApi {
     deletedTracks.add(id);
     trackCalls.add('delete');
     if (deleteTrackGate != null) await deleteTrackGate!.future;
+    if (failDeleteTrack != null) throw failDeleteTrack!;
+    // As the engine does: deleting the recorded track stops the recording.
+    if (recording == id) {
+      recording = null;
+      stops++;
+    }
     tracks.remove(id);
   }
 

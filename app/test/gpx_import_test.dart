@@ -200,10 +200,8 @@ void main() {
               reason: label,
             );
             expect(exportButton, findsOneWidget, reason: label);
-            {
-              await tester.tapAt(const Offset(2, 2));
-              await tester.pumpAndSettle();
-            }
+            await tester.tapAt(const Offset(2, 2));
+            await tester.pumpAndSettle();
             await tester.tap(find.byKey(const Key('backButton')));
             await tester.pumpAndSettle();
           }

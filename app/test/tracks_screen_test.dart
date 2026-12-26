@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import 'dart:async';
+
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/layout/wide.dart';
@@ -144,10 +146,100 @@ void main() {
     await rowMore(tester, 'rec0', 'delete');
     await tester.tap(find.byKey(const Key('confirmDeleteButton')));
     await tester.pumpAndSettle();
-    expect(api.trackCalls, ['stop', 'delete']);
+    expect(api.trackCalls, ['delete']);
+    expect(api.recording, isNull);
     expect(find.byKey(const Key('trackToggleButton')), findsOneWidget);
     expect(find.text('Start track'), findsOneWidget);
     expect(find.byKey(const Key('trackRow_rec0')), findsNothing);
+  });
+
+  testWidgets('failed_delete_of_recording_keeps_it_recording', (tester) async {
+    api.tracks['rec0'] = track('rec0', 'Now');
+    api.recording = 'rec0';
+    api.failDeleteTrack = const BridgeError(
+      kind: BridgeErrorKind.store,
+      message: 'file busy',
+    );
+    await pumpApp(tester);
+    await openTracks(tester);
+    await tapRow(tester, 'rec0');
+    await rowMore(tester, 'rec0', 'delete');
+    await tester.tap(find.byKey(const Key('confirmDeleteButton')));
+    await tester.pumpAndSettle();
+    expect(api.recording, 'rec0');
+    expect(api.stops, 0);
+    expect(find.text('file busy'), findsOneWidget);
+    expect(find.byKey(const Key('trackRow_rec0')), findsOneWidget);
+    expect(find.text('Stop track · recording'), findsOneWidget);
+  });
+
+  testWidgets('changes_tick_follows_recording', (tester) async {
+    api.tracks['t1'] = track('t1', 'Morning');
+    final tick = ValueNotifier<int>(0);
+    addTearDown(tick.dispose);
+    tester.view.physicalSize = const Size(800, 1200);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: DhruvaTheme.of(
+          ColourModeDto.day,
+          density: UiDensity.comfortable,
+        ),
+        home: TracksScreen(
+          api: api,
+          shownId: null,
+          changes: tick,
+          onToggleTrack: () {},
+          onShow: (_) {},
+          onHide: () {},
+          onDeleted: (_) {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Start track'), findsOneWidget);
+    expect(find.text('RECORDING'), findsNothing);
+    api.recording = 't1';
+    tick.value++;
+    await tester.pumpAndSettle();
+    expect(find.text('Stop track · recording'), findsOneWidget);
+    expect(find.text('RECORDING'), findsOneWidget);
+    api.recording = null;
+    tick.value++;
+    await tester.pumpAndSettle();
+    expect(find.text('Start track'), findsOneWidget);
+    expect(find.text('RECORDING'), findsNothing);
+  });
+
+  testWidgets('quick_sidebar_taps_draw_the_later_track', (tester) async {
+    api.tracks['t1'] = track('t1', 'First');
+    api.tracks['t2'] = track('t2', 'Second', [(10.0, 60.0), (10.1, 60.1)]);
+    api.getTrackGates['t1'] = Completer<void>();
+    await pumpApp(tester, size: const Size(1280, 800));
+    await openTracksWide(tester);
+    await tester.tap(
+      find
+          .descendant(
+            of: find.byKey(const Key('trackRow_t1')),
+            matching: find.byType(InkWell),
+          )
+          .first,
+    );
+    await tester.pump();
+    await tapRow(tester, 't2');
+    // The earlier, slower reply arrives last.
+    api.getTrackGates['t1']!.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('Hide'), findsOneWidget);
+    // Row t2 is the shown one: its button reads Hide, t1's reads Show.
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('show_t2')),
+        matching: find.text('Hide'),
+      ),
+      findsOneWidget,
+    );
   });
 
   testWidgets('delete_plain_track_asks_as_before', (tester) async {
