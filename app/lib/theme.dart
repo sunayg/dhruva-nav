@@ -195,6 +195,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.dashOff,
     required this.editCancelWidth,
     required this.editDoneWidth,
+    required this.editTextMaxScreenFraction,
   });
 
   static const comfortable = DhruvaSizes._(
@@ -273,6 +274,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     dashOff: 8,
     editCancelWidth: 110,
     editDoneWidth: 140,
+    editTextMaxScreenFraction: 0.2,
   );
 
   static const compact = DhruvaSizes._(
@@ -351,6 +353,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     dashOff: 6,
     editCancelWidth: 110,
     editDoneWidth: 140,
+    editTextMaxScreenFraction: 0.2,
   );
 
   static DhruvaSizes forDensity(UiDensity d) => switch (d) {
@@ -547,6 +550,10 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// minimum widths.
   final double editCancelWidth;
   final double editDoneWidth;
+
+  /// The most of the screen's height the edit bar's text above those
+  /// buttons takes; more (large text) scrolls, so the chart keeps its room.
+  final double editTextMaxScreenFraction;
 
   /// A dialog button's minimum size.
   Size get dialogButton => Size(buttonMinWidth, button);

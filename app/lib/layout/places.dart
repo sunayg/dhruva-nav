@@ -32,9 +32,10 @@ class PlaceRoute<T> extends MaterialPageRoute<T> {
   /// of moving.
   final bool sheet;
 
-  /// A page that crossed the wide/narrow cut-off opens and closes without
-  /// the slide, so its header's MOB is there in the first frame: the MOB
-  /// that was on the chart goes away at once, and one must always be left.
+  /// A page that crossed the wide/narrow cut-off, or any full page on the
+  /// app's Navigator, opens and closes without the slide, so its header's
+  /// MOB is there in the first frame: the MOB that was on the chart goes
+  /// away at once, and one must always be left.
   final bool instant;
 
   @override
@@ -151,6 +152,11 @@ bool opensInSidebar(BuildContext context) => _sidebarFor(context) != null;
 /// place pops with.
 ///
 /// [instant] is for a page that crossed the wide/narrow cut-off: no slide.
+/// A full page on the app's Navigator never slides either (#128): while it
+/// slid in, its header's MOB was off screen or not drawn yet, and the MOB
+/// under it already hidden, so for a moment there was none to press. In the
+/// sidebar the MOB is the sidebar's own, outside the page, so pages there
+/// still slide.
 Future<T?> openPlace<T>(
   BuildContext context,
   WidgetBuilder builder, {
@@ -161,7 +167,30 @@ Future<T?> openPlace<T>(
     return side.push(PlaceRoute<T>(place: builder, instant: instant));
   }
   return Navigator.of(context)
-      .push(PlaceRoute<T>(place: builder, instant: instant));
+      .push(PlaceRoute<T>(place: builder, instant: true));
+}
+
+/// The route for a page that takes the place of the page at [context] (the
+/// next step of a flow). On the app's Navigator it comes without the slide,
+/// as in [openPlace]; in the sidebar it slides.
+PageRoute<T> nextStepRoute<T>(BuildContext context, WidgetBuilder builder) =>
+    _StepRoute<T>(
+      builder: builder,
+      still: SidebarScope.maybeOf(context) == null,
+    );
+
+class _StepRoute<T> extends MaterialPageRoute<T> {
+  _StepRoute({required super.builder, required this.still});
+
+  final bool still;
+
+  @override
+  Duration get transitionDuration =>
+      still ? Duration.zero : super.transitionDuration;
+
+  @override
+  Duration get reverseTransitionDuration =>
+      still ? Duration.zero : super.reverseTransitionDuration;
 }
 
 /// Opens a sheet's content in the sidebar, under a ‹ header; null (and

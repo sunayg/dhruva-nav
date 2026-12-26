@@ -221,57 +221,84 @@ class _RouteEditBarState extends State<RouteEditBar> {
         widget.inSidebar ? _column(context) : _row(context),
   );
 
+  /// Under the chart: the point count and the last leg across the top,
+  /// Cancel and Done under them. The text has the bar's whole width, so on
+  /// a phone it stays on one line and the chart keeps its room (#129).
   Widget _row(BuildContext context) {
     final sizes = DhruvaSizes.of(context);
+    final text = Theme.of(context).textTheme;
+    final undo = widget.onUndoPoint == null ? null : _undo(context);
     return Material(
       color: Theme.of(context).scaffoldBackgroundColor,
       child: SafeArea(
         top: false,
         child: Padding(
           padding: EdgeInsets.all(sizes.gap),
-          child: Row(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              OutlinedButton(
-                key: const Key('cancelEditButton'),
-                style: OutlinedButton.styleFrom(
-                  minimumSize: Size(sizes.editCancelWidth, sizes.button),
+              // Large text scrolls here rather than squeeze the chart.
+              ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight:
+                      MediaQuery.sizeOf(context).height *
+                      sizes.editTextMaxScreenFraction,
                 ),
-                onPressed: widget.onCancel,
-                child: const Text('Cancel'),
-              ),
-              if (widget.onUndoPoint != null) ...[
-                SizedBox(width: sizes.gapSmall),
-                _undo(context),
-              ],
-              Expanded(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      edit.points.isEmpty
-                          ? 'Tap the chart to add points'
-                          : '${edit.points.length} points',
-                      textAlign: TextAlign.center,
-                      style: Theme.of(context).textTheme.titleLarge,
-                    ),
-                    if (legText() case final leg?)
+                child: SingleChildScrollView(
+                  primary: false,
+                  // The count and the leg side by side when they fit.
+                  child: Wrap(
+                    alignment: WrapAlignment.center,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: sizes.gap,
+                    children: [
                       Text(
-                        leg,
-                        key: const Key('legBearing'),
+                        edit.points.isEmpty
+                            ? 'Tap the chart to add points'
+                            : '${edit.points.length} points',
                         textAlign: TextAlign.center,
-                        style: Theme.of(context).textTheme.titleMedium,
+                        style: text.titleLarge,
                       ),
-                  ],
+                      if (legText() case final leg?)
+                        Text(
+                          leg,
+                          key: const Key('legBearing'),
+                          textAlign: TextAlign.center,
+                          style: text.titleMedium,
+                        ),
+                    ],
+                  ),
                 ),
               ),
-              FilledButton(
-                key: const Key('doneButton'),
-                style: FilledButton.styleFrom(
-                  minimumSize: Size(sizes.editDoneWidth, sizes.bigButton),
-                  textStyle: Theme.of(context).textTheme.headlineSmall,
-                ),
-                onPressed: edit.points.isEmpty ? null : widget.onDone,
-                child: const Text('Done'),
+              SizedBox(height: sizes.gapSmall),
+              // Cancel at the left, Done at the right; with large text they
+              // go one under the other, Done still at the right.
+              OverflowBar(
+                alignment: MainAxisAlignment.spaceBetween,
+                overflowAlignment: OverflowBarAlignment.end,
+                spacing: sizes.gapSmall,
+                overflowSpacing: sizes.gapSmall,
+                children: [
+                  OutlinedButton(
+                    key: const Key('cancelEditButton'),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: Size(sizes.editCancelWidth, sizes.button),
+                    ),
+                    onPressed: widget.onCancel,
+                    child: const Text('Cancel'),
+                  ),
+                  ?undo,
+                  FilledButton(
+                    key: const Key('doneButton'),
+                    style: FilledButton.styleFrom(
+                      minimumSize: Size(sizes.editDoneWidth, sizes.bigButton),
+                      textStyle: text.headlineSmall,
+                    ),
+                    onPressed: edit.points.isEmpty ? null : widget.onDone,
+                    child: const Text('Done'),
+                  ),
+                ],
               ),
             ],
           ),
