@@ -45,9 +45,13 @@ class DeviceGps {
   static const defaultInterval = Duration(seconds: 1);
 
   /// The wait before the next subscription: doubles after each failure up
-  /// to [maxBackOff], back to [minBackOff] after a fix.
+  /// to [maxBackOff], back to [minBackOff] after a fix. The cap is low so
+  /// fixes come back within a few seconds once location is on again,
+  /// however long it was off (#162): nothing tells this feed when that
+  /// happens. A retry while location is off is cheap (the source fails at
+  /// once).
   static const minBackOff = Duration(seconds: 1);
-  static const maxBackOff = Duration(seconds: 60);
+  static const maxBackOff = Duration(seconds: 4);
   Duration _backOff = minBackOff;
 
   static const _knotsPerMs = 3600 / 1852;
@@ -195,7 +199,10 @@ class DeviceGps {
   /// double every fix after a resubscribe) and take it again later.
   void _lost(String why) {
     if (_stopped) return;
-    debugPrint('Device GPS: $why; retrying in ${_backOff.inSeconds} s');
+    // Retries come every few seconds: log only a new reason.
+    if (off.value != why) {
+      debugPrint('Device GPS: $why; retrying every few seconds');
+    }
     off.value = why;
     final old = _sub;
     _sub = null;
