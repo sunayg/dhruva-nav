@@ -1,6 +1,9 @@
 # GPS rate and running with the screen off — design
 
-Date: 2026-12-26. Status: draft, waiting for the user. Issues #151
+Date: 2026-12-26. Status: approved by the user (2026-12-26), every proposal as written.
+Release 0 builds: the plain GPS source, the screen-off location service,
+1 s on screen, 1 s on a MOB, 5 s otherwise, and the measured rate. The
+modes (Racing / Coastal / Passage) follow as a 0.x feature. Issues #151
 (speed and course), #152 (track and route following stop with the screen
 off).
 

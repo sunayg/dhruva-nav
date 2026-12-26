@@ -1,6 +1,8 @@
 # Smooth speed and course on screen — design
 
-Date: 2026-12-26. Status: draft, waiting for the user. Issue #151
+Date: 2026-12-26. Status: approved by the user (2026-12-26), every proposal as written:
+ETA and MOB guidance use the smoothed values, "--" below 0.5 kn, no
+setting, tau 4 s. Issue #151
 (Sev 2, Release 0).
 
 ## The problem
