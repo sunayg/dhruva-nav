@@ -378,24 +378,31 @@ Future<AndroidFlutterLocalNotificationsPlugin> _notifications({
   return n;
 }
 
-/// The service's options for a mode. An alarm watch keeps running if the
-/// app is swiped away, so the watchdog can sound (see [WatchdogHandler]);
-/// GPS alone holds no wake lock and is never brought back after a kill.
+/// The service's options for a mode. Only `allowAutoRestart` differs: an
+/// alarm watch is brought back after a kill (its watchdog must sound); GPS
+/// alone is not. Both keep the wake lock, so the tick, the watchdog and the
+/// fixes run with the screen off.
 ///
 /// `stopWithTask` is never true: the plugin then stops the service as soon
-/// as no activity is resumed (screen off, app in the background), which
-/// would end the very GPS keep-alive this is for, and later any alarm
-/// service too. A GPS-only service left after a swipe is stopped by the
-/// watchdog instead (see [WatchdogHandler]).
+/// as no activity is resumed (TrackVisibilityUtils: screen off, app in the
+/// background), which would end the very GPS keep-alive this is for, and
+/// later any alarm service too. A GPS-only service can still come back
+/// after a kill (sticky restart, restart alarm on task removal); its
+/// watchdog then stops it, using the guard copy (see [WatchdogHandler]), and
+/// also stops it when the app is swiped away.
 ///
-/// Every `updateService` call must carry these too: the native side drops
-/// `stopWithTask` when an update leaves it out.
+/// A mode change is one `updateService` carrying these: the native service
+/// reloads its options from them at every command. It must not be followed
+/// by a restart (the last writer wins on the action, and a restart turned
+/// into an update would not take the wake lock). Every other `updateService`
+/// call carries them too: the native side drops `stopWithTask` when an
+/// update leaves it out.
 ForegroundTaskOptions serviceOptions({required bool gpsOnly}) =>
     ForegroundTaskOptions(
       eventAction: ForegroundTaskEventAction.repeat(
         _heartbeatEvery.inMilliseconds,
       ),
-      allowWakeLock: !gpsOnly,
+      allowWakeLock: true,
       allowAutoRestart: !gpsOnly,
       stopWithTask: false,
     );
@@ -502,23 +509,18 @@ class AndroidAlarmService implements AlarmService {
     );
   }
 
-  /// Make the RUNNING service use [gpsOnly]'s options: send them to the
-  /// native side, then restart it so the wake lock is taken or dropped
-  /// again. Null on success (and only then is the mode remembered, so a
-  /// failed change is tried again), else why not.
+  /// Make the RUNNING service use [gpsOnly]'s options and text: one
+  /// `updateService`, no restart. Null on success (and only then is the mode
+  /// remembered, so a failed change is tried again), else why not.
   Future<String?> _applyMode(bool gpsOnly) async {
     try {
       _init(gpsOnly);
       final sent = await FlutterForegroundTask.updateService(
         foregroundTaskOptions: serviceOptions(gpsOnly: gpsOnly),
+        notificationTitle: _title(),
+        notificationText: _body(),
       ).timeout(_platformCallTimeout);
       if (sent is ServiceRequestFailure) return _changeFailed(sent.error);
-      final restarted = await FlutterForegroundTask.restartService().timeout(
-        _platformCallTimeout,
-      );
-      if (restarted is ServiceRequestFailure) {
-        return _changeFailed(restarted.error);
-      }
       _startedGpsOnly = gpsOnly;
       return null;
     } catch (e) {
@@ -565,8 +567,7 @@ class AndroidAlarmService implements AlarmService {
       final ServiceRequestResult result;
       if (await FlutterForegroundTask.isRunningService) {
         // Left from an earlier run of the app: its native options may be
-        // the other mode's. Send ours and restart it, so its watchdog
-        // starts afresh.
+        // the other mode's. Send ours (no restart).
         final err = await _applyMode(gpsOnly);
         if (err != null) return err;
         result = const ServiceRequestSuccess();
@@ -651,8 +652,7 @@ class AndroidAlarmService implements AlarmService {
     await _writeWatchGuard(kinds);
     if (_beat == null || (kinds.isEmpty && !recording && !following)) return;
     // A running service set up for the other mode (an alarm kind joined
-    // GPS alone, or the last one left) gets the new options and a restart:
-    // the two modes differ in wake lock, stop-with-task and auto-restart.
+    // GPS alone, or the last one left) gets the new options, in one update.
     String? failure;
     failure = await _settle();
     // The next heartbeat tells the watchdog; the notification now.

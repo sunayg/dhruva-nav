@@ -106,9 +106,7 @@ void main() {
       late List<String> fgtCalls;
       late List<Map<Object?, Object?>> optionUpdates;
       late bool failUpdate;
-      late bool failRestart;
       Completer<void>? holdStartService;
-      Completer<void>? holdRestart;
       Completer<void>? holdUpdate;
 
       /// Every stopWithTask value any start or update sent.
@@ -138,9 +136,7 @@ void main() {
         fgtCalls = [];
         optionUpdates = [];
         failUpdate = false;
-        failRestart = false;
         holdStartService = null;
-        holdRestart = null;
         holdUpdate = null;
         sentStopWithTask = [];
         native = {};
@@ -153,26 +149,21 @@ void main() {
           // updateService with options is what reaches the native service.
           if (call.method == 'updateService') {
             final args = call.arguments as Map<Object?, Object?>;
+            // A mode change is an update that changes the options the native
+            // service holds; other updates repeat them with new text.
+            final changes =
+                args['allowAutoRestart'] != native['allowAutoRestart'];
             final held = holdUpdate;
-            if (held != null && args['notificationContentTitle'] == null) {
+            if (held != null && changes) {
+              holdUpdate = null; // held once
               await held.future;
             }
             if (failUpdate) throw PlatformException(code: 'refused');
-            // A mode change sends options alone; notification updates carry
-            // them along with the text.
-            if (args['notificationContentTitle'] == null) {
-              optionUpdates.add(args);
-            }
+            if (changes) optionUpdates.add(args);
             writeNative(args);
           }
           if (call.method == 'startService') {
             writeNative(call.arguments as Map<Object?, Object?>);
-          }
-          if (call.method == 'restartService') {
-            final hold = holdRestart;
-            holdRestart = null; // held once
-            if (hold != null) await hold.future;
-            if (failRestart) throw PlatformException(code: 'refused');
           }
           switch (call.method) {
             case 'isRunningService':
@@ -234,12 +225,12 @@ void main() {
       bool shown4102() => noteCalls.any((c) => c.method == 'show');
 
       group('GPS only', () {
-        test('gps_only_uses_no_wake_lock_and_never_stops_with_task', () async {
+        test('gps_only_keeps_wake_lock_and_never_stops_with_task', () async {
           final s = AndroidAlarmService();
           await s.setWatching({}, recording: true);
           expect(await s.start(), isNull);
           final o = FlutterForegroundTask.foregroundTaskOptions!;
-          expect(o.allowWakeLock, isFalse);
+          expect(o.allowWakeLock, isTrue, reason: 'fixes with the screen off');
           expect(o.stopWithTask, isFalse, reason: 'it would end the service');
           expect(o.allowAutoRestart, isFalse);
           await s.stop();
@@ -256,13 +247,11 @@ void main() {
           await s.stop();
         });
 
-        test('mob_joins_gps_only_restarts_with_alarm_options', () async {
+        test('mob_joins_gps_only_changes_options_without_restart', () async {
           final s = AndroidAlarmService();
           await s.setWatching({}, recording: true);
           await s.start();
-          expect(fgtCalls, isNot(contains('restartService')));
           await s.setWatching({AlarmKind.mob}, recording: true);
-          expect(fgtCalls, contains('restartService'));
           final o = FlutterForegroundTask.foregroundTaskOptions!;
           expect(o.allowWakeLock, isTrue);
           expect(o.stopWithTask, isFalse);
@@ -272,11 +261,7 @@ void main() {
           expect(optionUpdates.single['allowWakeLock'], isTrue);
           expect(optionUpdates.single['allowAutoRestart'], isTrue);
           expect(optionUpdates.single['stopWithTask'], isFalse);
-          expect(
-            fgtCalls.lastIndexOf('restartService'),
-            greaterThan(fgtCalls.indexOf('updateService')),
-            reason: 'options first, then the restart',
-          );
+          expect(native['allowAutoRestart'], isTrue);
           await s.stop();
         });
 
@@ -284,17 +269,36 @@ void main() {
           final s = AndroidAlarmService();
           await s.setWatching({AlarmKind.anchor}, recording: true);
           await s.start();
-          fgtCalls.clear();
           await s.setWatching({}, recording: true);
-          expect(fgtCalls, contains('restartService'));
           final o = FlutterForegroundTask.foregroundTaskOptions!;
-          expect(o.allowWakeLock, isFalse);
+          expect(o.allowWakeLock, isTrue);
           expect(o.stopWithTask, isFalse, reason: 'it would end the service');
           expect(o.allowAutoRestart, isFalse);
           expect(optionUpdates, hasLength(1));
-          expect(optionUpdates.single['allowWakeLock'], isFalse);
+          expect(optionUpdates.single['allowWakeLock'], isTrue);
           expect(optionUpdates.single['allowAutoRestart'], isFalse);
           expect(optionUpdates.single['stopWithTask'], isFalse);
+          await s.stop();
+        });
+
+        test('mode_change_never_restarts_the_service', () async {
+          // The last writer wins on the native action: a restart followed
+          // by a text update would become an update and skip the wake lock.
+          final s = AndroidAlarmService();
+          await s.setWatching({}, recording: true);
+          await s.start();
+          await s.setWatching({AlarmKind.mob}, recording: true); // to alarm
+          await s.setWatching({}, recording: true); // and back
+          expect(fgtCalls, isNot(contains('restartService')));
+          expect(optionUpdates, hasLength(2));
+          // The options and the notification go in one update.
+          expect(optionUpdates[0]['allowAutoRestart'], isTrue);
+          expect(optionUpdates[0]['notificationContentTitle'], 'MOB watch on');
+          expect(optionUpdates[1]['allowAutoRestart'], isFalse);
+          expect(
+            optionUpdates[1]['notificationContentTitle'],
+            'Recording track',
+          );
           await s.stop();
         });
 
@@ -315,7 +319,7 @@ void main() {
           await s.start();
           await s.setWatching({}, recording: true, following: true);
           expect(native['stopWithTask'], isFalse, reason: 'GPS only');
-          expect(native['allowWakeLock'], isFalse);
+          expect(native['allowAutoRestart'], isFalse);
           await s.setWatching({AlarmKind.mob}, recording: true);
           expect(native['stopWithTask'], isFalse);
           expect(native['allowWakeLock'], isTrue);
@@ -338,22 +342,21 @@ void main() {
 
         test('opposite_change_during_a_mode_change_is_not_lost', () async {
           // A: the last alarm kind leaves (GPS only). B: one comes back
-          // while A's restart is still in flight.
+          // while A's update is still in flight.
           final s = AndroidAlarmService();
           await s.setWatching({AlarmKind.mob}, recording: true);
           await s.start();
           optionUpdates.clear();
-          holdRestart = Completer<void>();
-          final hold = holdRestart!;
+          final hold = holdUpdate = Completer<void>();
           final a = s.setWatching({}, recording: true);
-          await until(() => fgtCalls.contains('restartService'));
+          await until(() => holdUpdate == null); // A's update is held
           final b = s.setWatching({AlarmKind.mob}, recording: true);
           await pumpEventQueue();
           hold.complete();
           await Future.wait([a, b]);
-          expect(optionUpdates.first['allowWakeLock'], isFalse);
+          expect(optionUpdates.first['allowAutoRestart'], isFalse);
+          expect(optionUpdates.last['allowAutoRestart'], isTrue);
           expect(optionUpdates.last['stopWithTask'], isFalse);
-          expect(optionUpdates.last['allowWakeLock'], isTrue);
           expect(native['stopWithTask'], isFalse, reason: 'MOB is watched');
           expect(native['allowAutoRestart'], isTrue);
           await s.stop();
@@ -368,12 +371,14 @@ void main() {
           await s.setWatching({AlarmKind.mob}, recording: true); // to alarm
           await s.setWatching({AlarmKind.mob});
           await s.setWatching({}, recording: true); // back to GPS only
-          failRestart = true;
+          failUpdate = true;
           await expectLater(
             s.setWatching({AlarmKind.anchor}, recording: true),
             throwsA(isA<ServiceChangeFailed>()),
           );
-          failRestart = false;
+          failUpdate = false;
+          await s.setWatching({AlarmKind.anchor}, recording: true);
+          await s.setWatching({}, recording: true);
           failUpdate = true;
           await expectLater(
             s.setWatching({AlarmKind.mob}, recording: true),
@@ -384,24 +389,7 @@ void main() {
           await s.stop();
           expect(sentStopWithTask, isNotEmpty);
           expect(sentStopWithTask, everyElement(isFalse));
-          expect(native.containsValue(true), isFalse);
-        });
-
-        test('failed_restart_leaves_the_alarm_options_native', () async {
-          final s = AndroidAlarmService();
-          await s.setWatching({}, recording: true);
-          await s.start();
-          failRestart = true;
-          await expectLater(
-            s.setWatching({AlarmKind.mob}, recording: true),
-            throwsA(isA<ServiceChangeFailed>()),
-          );
-          // The notification update after the failure sends the wanted
-          // (alarm) mode: a MOB watch is never left on GPS-only options.
-          expect(native['allowAutoRestart'], isTrue);
-          expect(native['stopWithTask'], isFalse);
-          expect(native['allowWakeLock'], isTrue);
-          await s.stop();
+          expect(native['stopWithTask'], isNot(true));
         });
 
         test('restarted_gps_only_service_stops_silently', () async {
@@ -505,7 +493,7 @@ void main() {
             expect(optionUpdates.single['allowWakeLock'], isTrue);
             expect(optionUpdates.single['allowAutoRestart'], isTrue);
             expect(optionUpdates.single['stopWithTask'], isFalse);
-            expect(fgtCalls, contains('restartService'));
+            expect(fgtCalls, isNot(contains('restartService')));
             await s.stop();
           },
         );
@@ -525,7 +513,7 @@ void main() {
           expect(optionUpdates.single['allowWakeLock'], isTrue);
           expect(optionUpdates.single['stopWithTask'], isFalse);
           expect(optionUpdates.single['allowAutoRestart'], isTrue);
-          expect(fgtCalls, contains('restartService'));
+          expect(fgtCalls, isNot(contains('restartService')));
           await s.stop();
         });
 
@@ -556,22 +544,6 @@ void main() {
           await s.setWatching({AlarmKind.mob}, recording: true);
           expect(optionUpdates, hasLength(1));
           expect(optionUpdates.single['stopWithTask'], isFalse);
-          await s.stop();
-        });
-
-        test('failed_restart_is_reported_and_tried_again', () async {
-          final s = AndroidAlarmService();
-          await s.setWatching({AlarmKind.mob});
-          await s.start();
-          failRestart = true;
-          await expectLater(
-            s.setWatching({}, recording: true),
-            throwsA(isA<ServiceChangeFailed>()),
-          );
-          failRestart = false;
-          fgtCalls.clear();
-          await s.setWatching({}, recording: true);
-          expect(fgtCalls, contains('restartService'));
           await s.stop();
         });
 

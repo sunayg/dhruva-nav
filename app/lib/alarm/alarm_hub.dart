@@ -171,7 +171,8 @@ class AlarmHub extends ChangeNotifier {
       if (_anyActive) {
         _serviceOn = true;
         // Outside the chain: a permission dialog may never be answered.
-        unawaited(_askNotifications());
+        // Not for GPS alone: there is no alarm to show.
+        if (_watched.isNotEmpty) unawaited(_askNotifications());
         String? err;
         final start = service.start();
         try {
@@ -195,7 +196,9 @@ class AlarmHub extends ChangeNotifier {
           debugPrint('Alarm hub: notification check failed: $e');
           warning = notificationWarning;
         }
-        final sound = await _soundCheck();
+        // No alarm kind (GPS only): no sound is needed, so nothing to warn
+        // about (a computer without a sound player records a track fine).
+        final sound = _watched.isEmpty ? null : await _soundCheck();
         if (!_anyActive) continue; // stopped meanwhile: the stop clears these
         if (err == null) {
           // A restarted service keeps its old notification: say again what

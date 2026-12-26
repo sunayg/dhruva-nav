@@ -97,6 +97,26 @@ void main() {
     expect(hub.serviceError, isNull);
   });
 
+  test('gps_only_start_skips_the_sound_check_and_permission_ask', () async {
+    // A track on a computer with no sound player must not warn about it.
+    player.soundWarning = noSoundPlayerText;
+    hub.setKeepGps(recording: true, following: false);
+    await pumpEventQueue();
+    expect(service.running, isTrue);
+    expect(player.checks, 0);
+    expect(hub.soundPlayerWarning, isNull);
+    expect(service.permissionRequests, 0);
+  });
+
+  test('alarm_kind_start_still_checks_the_sound', () async {
+    player.soundWarning = noSoundPlayerText;
+    hub.setActive(AlarmKind.mob, true);
+    await pumpEventQueue();
+    expect(player.checks, 1);
+    expect(hub.soundPlayerWarning, noSoundPlayerText);
+    expect(service.permissionRequests, 1);
+  });
+
   test('keep_gps_that_fails_to_start_is_told', () async {
     // Failure path: the service must not start; the hub says why.
     service.startError = 'refused';

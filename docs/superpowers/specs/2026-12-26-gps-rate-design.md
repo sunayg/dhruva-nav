@@ -154,6 +154,13 @@ The app starts it while open, so no "all the time" location permission
 is needed. When none of these is on, nothing runs with the screen off,
 and the GPS stops: no battery is used for a chart nobody looks at.
 
+The service keeps its wake lock, never sets `stopWithTask` (the plugin
+would stop the service at screen-off), and is not restarted by Android
+when only a track or route needs it. If the app is swiped away, the
+watchdog stops a GPS-only service, so no notification claims a recording
+that no longer happens. A mode change (an alarm kind joins or leaves) is
+one settings update, never a restart.
+
 A short help line tells users to turn off battery optimisation for
 Dhruva, as Strava, OsmAnd and others do.
 

@@ -268,17 +268,18 @@ Notification text (alarm kinds win; exact copy):
 
 The watchdog warns only for alarm kinds: with no alarm kind watched (GPS only), the heartbeat carries no kinds and `_WatchdogHandler` stays silent; `WatchGuard.write` gets the empty set.
 
-Service lifetime for GPS only (no alarm kind). Today the service is set up for alarms (`alarm_service.dart:386–403`: `allowWakeLock: true`, `allowAutoRestart: true`, `stopWithTask: false`) so the MOB watchdog can sound after the app is swiped away. A track-only service must not outlive the app: its notification would say "recording" while nothing records (wrong information, Sev 2).
-- GPS-only start: `FlutterForegroundTask.init` with `stopWithTask: true`, `allowAutoRestart: false`, `allowWakeLock: false`.
-- Safety net: when heartbeats stop and no alarm kind is watched, the watchdog stops the service instead of warning.
-- An alarm kind joining a running GPS-only service: `init` again with today's alarm options and `restartService()`; the last alarm kind leaving while GPS is still kept: back to the GPS-only options the same way.
+Service lifetime for GPS only (no alarm kind). The alarm service is set up with `allowWakeLock: true`, `allowAutoRestart: true`, `stopWithTask: false` so the MOB watchdog can sound after the app is swiped away. A track-only service must not claim a recording that no longer happens (wrong information, Sev 2).
+- GPS-only options: wake lock kept (`allowWakeLock: true`), `allowAutoRestart: false`, `stopWithTask` never true: the plugin's TrackVisibilityUtils stops the service at screen-off when it is. Only `allowAutoRestart` differs from the alarm options.
+- After a swipe the GPS-only service keeps running; the watchdog stops it when heartbeats stop and the last heartbeat had no alarm kind. A watchdog with no heartbeat yet (a restart) reads the guard copy: empty stops it, anything else warns.
+- A mode change (an alarm kind joins, or the last one leaves) is one `updateService` with the new options and notification text. No `restartService()`: the last writer wins on the action, so a restart could become an update and skip the wake lock.
+- Every `updateService` carries the options (the plugin drops `stopWithTask` from an update without it). A failed change is reported through the hub and tried again.
 - `WatchGuard` (boot and restart path) never brings back a GPS-only service: it acts only on stored alarm kinds, which are empty here.
-- No wake lock while GPS only: location callbacks on a location foreground service should still reach the app with the CPU asleep between fixes, but this is checked on the phone (Task 8). If fixes stop with the screen off, set `allowWakeLock: true` for GPS only too and note the battery cost in the PR; the 5 s saving then is smaller.
+- The hub skips the sound check and the notification-permission ask when no alarm kind is watched.
 
 - [ ] **Step 1: Write the failing tests.**
   - `gps_link_test.dart`: `applies_initial_request`, `event_sets_interval_and_keep_gps`, `dispose_stops_listening` (with `FakeEngineApi`, a fake `DeviceGps` positions source, `FakeAlarm` service).
   - `alarm_hub_test.dart`: `keep_gps_starts_and_stops_service`; `alarm_and_gps_share_one_service` (MOB active and recording, MOB ends → service still on; recording stops → off).
-  - `alarm_service_test.dart`: the four notification texts above; `gps_only_watchdog_is_silent` (Review Focus 4: heartbeats stop with no alarm kind → no warning notification, no alarm); `gps_only_service_stops_when_app_gone` (heartbeats stop, no alarm kind → the service is stopped); `gps_only_uses_no_wake_lock_and_stops_with_task` (the options passed to `init`); `mob_joins_gps_only_restarts_with_alarm_options`.
+  - `alarm_service_test.dart`: the four notification texts above; `gps_only_watchdog_is_silent` (Review Focus 4: heartbeats stop with no alarm kind → no warning notification, no alarm); `gps_only_service_stops_when_app_gone` (heartbeats stop, no alarm kind → the service is stopped); `gps_only_keeps_wake_lock_and_never_stops_with_task` (the options passed to `init`); `mob_joins_gps_only_changes_options_without_restart`; `mode_change_never_restarts_the_service`.
   - a widget test that hiding and showing the app calls `setAppVisible(false)` then `(true)`.
 - [ ] **Step 2: Run, expect FAIL** (`flutter test -j 1` per file).
 - [ ] **Step 3: Implement**; wire `GpsLink` in `main.dart` after `DeviceGps` and the hub exist.
