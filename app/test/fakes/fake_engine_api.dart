@@ -39,15 +39,26 @@ class FakeEngineApi extends EngineApi {
     _events.add(e);
   }
 
-  void emitFix(PositionFixDto f, {VariationDto? var_, double? cogMagDeg}) =>
-      emit(
-        EngineEventDto(
-          kind: EngineEventKind.fix,
-          fix: f,
-          var_: var_,
-          cogMagDeg: cogMagDeg,
-        ),
-      );
+  void emitFix(
+    PositionFixDto f, {
+    VariationDto? var_,
+    double? cogMagDeg,
+    MotionDto? shown,
+  }) => emit(
+    EngineEventDto(
+      kind: EngineEventKind.fix,
+      fix: f,
+      var_: var_,
+      cogMagDeg: cogMagDeg,
+      shown: shown,
+    ),
+  );
+
+  /// Change what the GPS source should do and send the event.
+  void emitGpsRequest(GpsRequestDto r) {
+    gpsReq = r;
+    emit(EngineEventDto(kind: EngineEventKind.gpsRequest, gpsRequest: r));
+  }
 
   /// End the event stream. A second call does nothing (its future would
   /// wait on a fake clock that has stopped).
@@ -946,6 +957,34 @@ class FakeEngineApi extends EngineApi {
     calls.add('lastFix');
     return fix;
   }
+
+  /// What [lastMotion] returns.
+  MotionDto motion = const MotionDto();
+
+  /// What [gpsRequest] returns.
+  GpsRequestDto gpsReq = const GpsRequestDto(
+    intervalMs: 1000,
+    recording: false,
+    following: false,
+  );
+
+  /// What [fixIntervalS] returns.
+  double? fixInterval;
+
+  /// Every value [setAppVisible] was called with, in order.
+  final List<bool> visibleCalls = [];
+
+  @override
+  MotionDto lastMotion() => motion;
+
+  @override
+  void setAppVisible(bool visible) => visibleCalls.add(visible);
+
+  @override
+  GpsRequestDto gpsRequest() => gpsReq;
+
+  @override
+  double? fixIntervalS() => fixInterval;
 
   /// Whether this device may run the anchor watch (false: a phone or
   /// tablet).

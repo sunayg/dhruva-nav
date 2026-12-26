@@ -1344,6 +1344,48 @@ pub enum EngineEventKind {
     DataStore,
     /// A chart download job changed. `download` is the job as it is now.
     Download,
+    /// What the GPS source should do changed. `gps_request` is set.
+    GpsRequest,
+}
+
+/// Smoothed speed and course, for display only.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct MotionDto {
+    pub sog_kn: Option<f64>,
+    /// `None` while the course is hidden (slow or no course yet).
+    pub cog_deg: Option<f64>,
+    /// The last course that was shown, kept while the course is hidden.
+    pub last_cog_deg: Option<f64>,
+}
+
+impl From<dhruva_engine::motion::Motion> for MotionDto {
+    fn from(m: dhruva_engine::motion::Motion) -> Self {
+        MotionDto {
+            sog_kn: m.sog_kn,
+            cog_deg: m.cog_deg,
+            last_cog_deg: m.last_cog_deg,
+        }
+    }
+}
+
+/// What the GPS source should do now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GpsRequestDto {
+    pub interval_ms: u32,
+    /// A track is recording: keep the GPS running with the screen off.
+    pub recording: bool,
+    /// A route is followed: keep the GPS running with the screen off.
+    pub following: bool,
+}
+
+impl From<dhruva_engine::GpsRequest> for GpsRequestDto {
+    fn from(r: dhruva_engine::GpsRequest) -> Self {
+        GpsRequestDto {
+            interval_ms: r.interval_ms,
+            recording: r.recording,
+            following: r.following,
+        }
+    }
 }
 
 /// Why the main data file (marks, routes, tracks) cannot be used.
@@ -1377,6 +1419,8 @@ pub struct EngineEventDto {
     /// The fix's course as a magnetic bearing (Fix only; `None` with no
     /// course, no variation or in the blackout zone).
     pub cog_mag_deg: Option<f64>,
+    /// The smoothed speed and course to show (Fix only).
+    pub shown: Option<MotionDto>,
     /// The MOB state (Mob only).
     pub mob: Option<MobStateDto>,
     /// The data file problem, if any (DataStore only).
@@ -1385,6 +1429,8 @@ pub struct EngineEventDto {
     pub import_progress: Option<ImportProgressDto>,
     /// The download job that changed (Download only).
     pub download: Option<DownloadJobDto>,
+    /// What the GPS source should do (GpsRequest only).
+    pub gps_request: Option<GpsRequestDto>,
 }
 
 /// Bytes copied so far in the open import `id`.
@@ -1404,24 +1450,25 @@ impl From<EngineEvent> for EngineEventDto {
             follow: None,
             var: None,
             cog_mag_deg: None,
+            shown: None,
             mob: None,
             data_store: None,
             import_progress: None,
             download: None,
+            gps_request: None,
         };
         match e {
-            EngineEvent::Fix {
-                fix: f,
-                var,
-                shown: _,
-            } => {
+            EngineEvent::Fix { fix: f, var, shown } => {
                 d.kind = EngineEventKind::Fix;
-                d.cog_mag_deg = match (&var, f.cog_deg) {
+                // The strip shows the smoothed course, so the magnetic
+                // course comes from it too.
+                d.cog_mag_deg = match (&var, shown.cog_deg) {
                     (Some(v), Some(c)) => v.to_magnetic(c),
                     _ => None,
                 };
                 d.var = var.map(Into::into);
                 d.fix = Some(f.into());
+                d.shown = Some(shown.into());
             }
             EngineEvent::Anchor(s) => {
                 d.kind = EngineEventKind::Anchor;
@@ -1436,8 +1483,10 @@ impl From<EngineEvent> for EngineEventDto {
                 d.mob = Some(s.into());
             }
             EngineEvent::ChartsChanged => {}
-            // The app learns of the GPS request in a later task.
-            EngineEvent::GpsRequest(_) => {}
+            EngineEvent::GpsRequest(r) => {
+                d.kind = EngineEventKind::GpsRequest;
+                d.gps_request = Some(r.into());
+            }
             EngineEvent::ImportProgress {
                 id,
                 bytes_done,
@@ -2753,6 +2802,30 @@ impl DhruvaEngine {
         self.engine.last_fix().map(Into::into)
     }
 
+    /// The smoothed speed and course shown with the last fix.
+    #[frb(sync)]
+    pub fn last_motion(&self) -> MotionDto {
+        self.engine.last_motion().into()
+    }
+
+    /// The app is on screen (`true`) or not.
+    #[frb(sync)]
+    pub fn set_app_visible(&self, visible: bool) {
+        self.engine.set_app_visible(visible);
+    }
+
+    /// What the GPS source should do now.
+    #[frb(sync)]
+    pub fn gps_request(&self) -> GpsRequestDto {
+        self.engine.gps_request().into()
+    }
+
+    /// Median seconds between device fixes (`None` until known).
+    #[frb(sync)]
+    pub fn fix_interval_s(&self) -> Option<f64> {
+        self.engine.fix_interval_s()
+    }
+
     // Boat GPS.
 
     #[frb(sync)]
@@ -3812,10 +3885,15 @@ mod tests {
             time: DateTime::from_timestamp(1_800_000_000, 0).unwrap(),
             source: FixSource::Device,
         };
+        let shown = dhruva_engine::motion::Motion {
+            sog_kn: Some(5.0),
+            cog_deg: Some(358.0),
+            last_cog_deg: Some(358.0),
+        };
         let d = EngineEventDto::from(EngineEvent::Fix {
             fix: fix.clone(),
             var: Some(var_of(5.0, MagZone::Normal)),
-            shown: Default::default(),
+            shown,
         });
         assert_eq!(d.cog_mag_deg, Some(3.0));
         assert!(d.var.is_some());
@@ -3832,6 +3910,55 @@ mod tests {
         });
         assert_eq!(d.cog_mag_deg, None);
         assert!(d.var.is_none());
+    }
+
+    #[test]
+    fn fix_event_dto_has_shown_motion_and_magnetic_from_it() {
+        // Raw course 80, shown (smoothed) course 100, var_deg -10 (the
+        // engine's `to_magnetic` is true + var_deg): the magnetic course
+        // comes from the shown one, not the raw one (which would give 70).
+        let fix = PositionFix {
+            pos: LatLon {
+                lat: 50.0,
+                lon: 0.0,
+            },
+            sog_kn: Some(5.0),
+            cog_deg: Some(80.0),
+            accuracy_m: None,
+            time: DateTime::from_timestamp(1_800_000_000, 0).unwrap(),
+            source: FixSource::Device,
+        };
+        let shown = dhruva_engine::motion::Motion {
+            sog_kn: Some(4.5),
+            cog_deg: Some(100.0),
+            last_cog_deg: Some(100.0),
+        };
+        let d = EngineEventDto::from(EngineEvent::Fix {
+            fix,
+            var: Some(var_of(-10.0, MagZone::Normal)),
+            shown,
+        });
+        assert_eq!(d.cog_mag_deg, Some(90.0));
+        let m = d.shown.unwrap();
+        assert_eq!(m.sog_kn, Some(4.5));
+        assert_eq!(m.cog_deg, Some(100.0));
+        assert_eq!(m.last_cog_deg, Some(100.0));
+        assert!(d.gps_request.is_none());
+    }
+
+    #[test]
+    fn gps_request_event_dto() {
+        let d = EngineEventDto::from(EngineEvent::GpsRequest(dhruva_engine::GpsRequest {
+            interval_ms: 5000,
+            recording: true,
+            following: false,
+        }));
+        assert_eq!(d.kind, EngineEventKind::GpsRequest);
+        let r = d.gps_request.unwrap();
+        assert_eq!(r.interval_ms, 5000);
+        assert!(r.recording);
+        assert!(!r.following);
+        assert!(d.fix.is_none() && d.shown.is_none());
     }
 
     fn t(secs: i64) -> DateTime<Utc> {

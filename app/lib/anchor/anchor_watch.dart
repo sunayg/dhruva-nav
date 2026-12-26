@@ -412,6 +412,8 @@ class AnchorWatch extends ChangeNotifier {
       case EngineEventKind.mob:
       // Chart downloads never touch the anchor watch.
       case EngineEventKind.download:
+      // The GPS source applies the request, not the anchor watch.
+      case EngineEventKind.gpsRequest:
         break;
     }
   }

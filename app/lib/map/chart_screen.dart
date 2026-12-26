@@ -995,6 +995,9 @@ class _ChartScreenState extends State<ChartScreen> {
       case EngineEventKind.download:
         // Shown by the import and download screens, not here.
         break;
+      case EngineEventKind.gpsRequest:
+        // Applied by the GPS source, not this screen.
+        break;
     }
   }
 
