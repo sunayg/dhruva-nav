@@ -1350,6 +1350,11 @@ class FakeEngineApi extends EngineApi {
   BridgeError? failStopTrack;
   BridgeError? failActivate;
   BridgeError? failListWaypoints;
+
+  /// When set, [deactivateRoute] throws it and following goes on. The
+  /// real call cannot fail today; the app must still show what the engine
+  /// reports, not what it asked for.
+  BridgeError? failDeactivate;
   @override
   Future<void> activateRoute(String id) async {
     if (failActivate != null) throw failActivate!;
@@ -1365,6 +1370,7 @@ class FakeEngineApi extends EngineApi {
   void deactivateRoute() {
     routeCalls.add('deactivate');
     deactivations++;
+    if (failDeactivate != null) throw failDeactivate!;
     activeId = null;
     followedCopy = null;
     follow = null;

@@ -314,10 +314,12 @@ class _RoutesScreenState extends State<RoutesScreen> {
     widget.onActivate(route);
   });
 
-  /// Stop following; the page stays as it is.
+  /// Stop following; the page stays as it is. It then shows what the
+  /// chart reports: a refused stop keeps the route followed.
   void _stopOnly() {
     widget.onStopFollowing();
-    if (mounted) setState(() => _activeId = null);
+    final read = widget.readActiveId;
+    if (mounted) setState(() => _activeId = read?.call());
   }
 
   /// The Stop following button: narrow goes back to the chart, as Follow
