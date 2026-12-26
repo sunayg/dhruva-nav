@@ -39,9 +39,41 @@ kill these services.
 The engine decides the rate it wants; the app only asks Android for it.
 The engine gets the inputs it needs from the app (whether Dhruva is on screen) and
 already knows the rest (MOB, route, speed). It sends the wanted interval
-as an event; `DeviceGps` re-subscribes with
-`AndroidSettings(intervalDuration: …)` when it changes. The rule is
+as an event; `DeviceGps` asks the location source for the new interval
+when it changes (see "Which location source"). The rule is
 safety logic (MOB), so it lives in Rust.
+
+### Which location source (Android)
+
+Use Android's plain GPS provider (`LocationManager.GPS_PROVIDER`), not a
+fused one (user, 2026-12-26).
+
+- Today the `geolocator` plugin uses Google's fused location service
+  whenever Google Play services is on the phone
+  (`geolocator_android` 5.3.1, `GeolocationManager.java:80`). In
+  high-accuracy mode it mixes GPS, Wi-Fi, cell "along with various
+  sensors" (Android battery guide). Google does not say how the
+  accelerometer and gyroscope feed speed and bearing. That mixing is
+  tuned for walking and driving, not a boat rolling in a seaway, and it
+  may smooth on its own, under ours.
+- The plain GPS provider gives the chip's own position, Doppler speed and
+  course: one source, the same on every phone, with or without Play
+  services (F-Droid phones), and no network. Our smoothing (#151) is then
+  the only smoothing. OpenTracks does the same
+  (`LOCATION_PROVIDER = LocationManager.GPS_PROVIDER`, `GpsManager.java:34`).
+- The plugin cannot do this on Android 12 and up: its
+  `forceLocationManager` option still picks Android's own fused provider
+  first when there is one (`LocationManagerClient.java:78–96`). So
+  Dhruva gets a small Kotlin location source of its own, next to the
+  existing native code (`ChartDownloadService.kt`): `requestLocationUpdates`
+  on `GPS_PROVIDER` with the interval the engine asks for, passing each
+  fix's time, position, speed, bearing and accuracy to `DeviceGps`
+  (`hasSpeed()`/`hasBearing()` false become unknown). `DeviceGps` keeps
+  its job (permission, retry, the 0.3 kn course rule).
+- Cost: a slower first fix (no Wi-Fi or cell help) and no fix indoors or
+  below deck far from a window. Neither matters on deck. A first fix
+  still comes from the GPS alone, offline.
+- Linux keeps its current source.
 
 ### Where the modes apply
 
@@ -154,7 +186,10 @@ Engine (Rust, written first):
    last fixes; a gap does not break it.
 
 App:
-- `DeviceGps` re-subscribes with the new interval when the engine asks;
+- The Kotlin GPS source: a unit test that it asks for `GPS_PROVIDER`
+  (never a fused or network provider) at the engine's interval, and that
+  a location without speed or bearing gives unknown values, not 0.
+- `DeviceGps` asks for the new interval when the engine asks;
   a widget test for the mode choice and the measured rate, in Compact
   and Comfortable.
 - The location service starts when a track records or a route is
@@ -184,3 +219,6 @@ test: the result would hold for one phone only.
 Decided (user, 2026-12-26): the mode applies on every device, charger
 or boat power included. A "1 s on outside power" switch can come later
 as an advanced setting.
+
+Decided (user, 2026-12-26): on Android, Dhruva reads the plain GPS
+provider, not Google's fused location service.
