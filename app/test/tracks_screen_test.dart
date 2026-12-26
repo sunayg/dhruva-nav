@@ -15,6 +15,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'fakes/fake_engine_api.dart';
+import 'fakes/night_buttons.dart';
 import 'fakes/test_view.dart';
 
 TrackDto track(String id, String name, [List<(double, double)>? pts]) =>
@@ -410,6 +411,11 @@ void main() {
         await tester.pump(const Duration(milliseconds: 100));
         await openTracks(tester);
         await tapRow(tester, 't1');
+        expectOnlyMobFilledAtNight(
+          tester,
+          find.byType(TracksScreen),
+          night: mode == ColourModeDto.night,
+        );
         for (final k in [
           'trackToggleButton',
           'show_t1',

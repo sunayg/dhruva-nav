@@ -143,12 +143,29 @@ void main() {
     expect(find.byTooltip('More'), findsNothing);
   });
 
-  testWidgets('first_action_is_filled', (tester) async {
-    await tester.pumpWidget(host(open: true, actions: acts()));
-    expect(find.byKey(const Key('go')), findsOneWidget);
-    expect(tester.widget(find.byKey(const Key('go'))), isA<FilledButton>());
-    expect(tester.widget(find.byKey(const Key('edit'))), isA<OutlinedButton>());
-  });
+  for (final mode in ColourModeDto.values) {
+    testWidgets('first_action_is_filled_except_at_night_${mode.name}', (
+      tester,
+    ) async {
+      await tester.pumpWidget(host(open: true, mode: mode, actions: acts()));
+      final go = find.byKey(const Key('go'));
+      expect(go, findsOneWidget);
+      final night = mode == ColourModeDto.night;
+      // At Night filled red is for MOB only: the main button is outlined.
+      expect(
+        find.descendant(of: go, matching: find.byType(FilledButton)),
+        night ? findsNothing : findsOneWidget,
+      );
+      expect(
+        find.descendant(of: go, matching: find.byType(OutlinedButton)),
+        night ? findsOneWidget : findsNothing,
+      );
+      expect(
+        tester.widget(find.byKey(const Key('edit'))),
+        isA<OutlinedButton>(),
+      );
+    });
+  }
 
   for (final linux in [false, true]) {
     for (final density in UiDensity.values) {

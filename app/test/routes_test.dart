@@ -19,6 +19,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'fakes/fake_engine_api.dart';
+import 'fakes/night_buttons.dart';
 import 'fakes/test_view.dart';
 
 WaypointDto wp(String id, String name, double lat, double lon) => WaypointDto(
@@ -1082,6 +1083,11 @@ void main() {
         );
         await tester.pump(const Duration(milliseconds: 100));
         await openMenuItem(tester, 'Routes');
+        expectOnlyMobFilledAtNight(
+          tester,
+          find.byType(RoutesScreen),
+          night: mode == ColourModeDto.night,
+        );
         for (final k in ['activate_r1', 'edit_r1', 'pageMenu']) {
           final size = tester.getSize(find.byKey(Key(k)));
           expect(size.height, greaterThanOrEqualTo(min), reason: k);

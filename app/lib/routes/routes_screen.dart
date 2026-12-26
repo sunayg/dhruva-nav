@@ -358,9 +358,9 @@ class _RoutesScreenState extends State<RoutesScreen> {
       children: [
         Padding(
           padding: EdgeInsets.all(sizes.pagePad),
-          child: FilledButton.icon(
+          child: MainButton(
             key: const Key('newRouteButton'),
-            style: FilledButton.styleFrom(minimumSize: Size(0, sizes.button)),
+            minimumSize: Size(0, sizes.button),
             onPressed: widget.onNew,
             icon: const Icon(Icons.add),
             label: const Text('New route'),

@@ -18,6 +18,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'fakes/fake_engine_api.dart';
+import 'fakes/night_buttons.dart';
 import 'fakes/test_view.dart';
 import 'fakes/fake_gpx_files.dart';
 
@@ -317,6 +318,18 @@ void main() {
           );
         }
 
+        testWidgets('only_mob_is_filled_at_night', (tester) async {
+          api.waypoints.addAll([_anchorage, _fuel]);
+          await pumpApp(tester, run, mode);
+          await openMarks(tester);
+          await tapRow(tester, 'Anchorage');
+          expectOnlyMobFilledAtNight(
+            tester,
+            find.byType(MarksScreen),
+            night: mode == ColourModeDto.night,
+          );
+        });
+
         if (mode == ColourModeDto.night) {
           testWidgets('open_row_has_no_white_in_night', (tester) async {
             api.waypoints.addAll([_anchorage, _fuel]);
@@ -414,8 +427,13 @@ void main() {
           expect(find.byKey(const Key('goTo_m2')), findsOneWidget);
           expect(find.byKey(const Key('showOnChart_m2')), findsNothing);
           expect(
-            tester.widget(find.byKey(const Key('goTo_m2'))),
-            isA<FilledButton>(),
+            find.descendant(
+              of: find.byKey(const Key('goTo_m2')),
+              matching: find.byType(
+                mode == ColourModeDto.night ? OutlinedButton : FilledButton,
+              ),
+            ),
+            findsOneWidget,
           );
           expect(find.byKey(const Key('markRow_m1')), findsOneWidget);
         });

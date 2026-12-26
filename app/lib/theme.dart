@@ -36,6 +36,7 @@ class DhruvaColors extends ThemeExtension<DhruvaColors> {
     required this.tideMarker,
     required this.tideMarkerOutline,
     required this.currentMarker,
+    this.filledButtons = true,
   });
 
   /// Boat icon fill and outline.
@@ -72,6 +73,10 @@ class DhruvaColors extends ThemeExtension<DhruvaColors> {
   final Color tideMarker;
   final Color tideMarkerOutline;
   final Color currentMarker;
+
+  /// Main buttons are filled. False at Night, where filled red is for
+  /// MOB only, so a main button is outlined instead.
+  final bool filledButtons;
 
   @override
   DhruvaColors copyWith() => this;
@@ -110,6 +115,7 @@ class DhruvaColors extends ThemeExtension<DhruvaColors> {
         t,
       )!,
       currentMarker: Color.lerp(currentMarker, other.currentMarker, t)!,
+      filledButtons: t < 0.5 ? filledButtons : other.filledButtons,
     );
   }
 }
@@ -671,6 +677,7 @@ abstract final class DhruvaTheme {
         tideMarker: nightRed,
         tideMarkerOutline: _black,
         currentMarker: nightRed,
+        filledButtons: false,
       ),
     ),
   };

@@ -108,11 +108,11 @@ class QuietRow extends StatelessWidget {
     final buttons = <Widget>[
       for (var i = 0; i < actions.length; i++)
         if (i == 0)
-          FilledButton(
+          MainButton(
             key: actions[i].key,
-            style: FilledButton.styleFrom(minimumSize: sizes.rowButton),
+            minimumSize: sizes.rowButton,
             onPressed: actions[i].onPressed,
-            child: Text(actions[i].label),
+            label: Text(actions[i].label),
           )
         else
           OutlinedButton(
@@ -201,5 +201,49 @@ class _Tag extends StatelessWidget {
         ),
       ),
     );
+  }
+}
+
+/// A page's main button: filled in Day and Dusk, outlined at Night, where
+/// filled red is for MOB only.
+class MainButton extends StatelessWidget {
+  const MainButton({
+    super.key,
+    required this.onPressed,
+    required this.label,
+    required this.minimumSize,
+    this.icon,
+  });
+
+  final VoidCallback? onPressed;
+  final Widget label;
+  final Widget? icon;
+  final Size minimumSize;
+
+  @override
+  Widget build(BuildContext context) {
+    final filled =
+        Theme.of(context).extension<DhruvaColors>()?.filledButtons ?? true;
+    final icon = this.icon;
+    if (filled) {
+      final style = FilledButton.styleFrom(minimumSize: minimumSize);
+      return icon == null
+          ? FilledButton(style: style, onPressed: onPressed, child: label)
+          : FilledButton.icon(
+              style: style,
+              onPressed: onPressed,
+              icon: icon,
+              label: label,
+            );
+    }
+    final style = OutlinedButton.styleFrom(minimumSize: minimumSize);
+    return icon == null
+        ? OutlinedButton(style: style, onPressed: onPressed, child: label)
+        : OutlinedButton.icon(
+            style: style,
+            onPressed: onPressed,
+            icon: icon,
+            label: label,
+          );
   }
 }
