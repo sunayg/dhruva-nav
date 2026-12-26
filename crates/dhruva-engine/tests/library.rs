@@ -368,6 +368,7 @@ fn cancel_works_while_a_file_is_copying() {
         "{res:?}"
     );
     e.import_abort(&p.id);
+    assert!(e.wait_for_import_deletes(Duration::from_secs(10)));
     assert!(fs::read_dir(&f.lib).unwrap().next().is_none());
     assert_eq!(nc(&e), 0);
 }
@@ -401,6 +402,7 @@ fn commit_and_abort_wait_for_a_running_copy() {
         assert!(h.join().unwrap().is_err());
     });
     e.import_abort(&p.id);
+    assert!(e.wait_for_import_deletes(Duration::from_secs(10)));
     assert!(fs::read_dir(&f.lib).unwrap().next().is_none());
 }
 
@@ -419,6 +421,7 @@ fn failed_copy_leaves_nothing_in_the_catalog() {
     );
     e.import_abort(&p.id);
     assert_eq!(nc(&e), 0);
+    assert!(e.wait_for_import_deletes(Duration::from_secs(10)));
     assert!(fs::read_dir(&f.lib).unwrap().next().is_none());
 }
 
@@ -622,6 +625,7 @@ fn abort_open_clears_an_open_import() {
         .unwrap();
     assert!(p.staging.exists());
     e.import_abort_open();
+    assert!(e.wait_for_import_deletes(Duration::from_secs(10)));
     assert!(!p.staging.exists());
     assert!(fs::read_dir(&f.lib).unwrap().next().is_none());
     e.import_plan(&f.lib, "B", SRC, entries).unwrap();
@@ -654,6 +658,7 @@ fn abort_open_cancels_a_running_copy() {
         ));
     });
     e.import_abort_open();
+    assert!(e.wait_for_import_deletes(Duration::from_secs(10)));
     assert!(fs::read_dir(&f.lib).unwrap().next().is_none());
     e.import_plan(&f.lib, "B", SRC, entries).unwrap();
 }
@@ -767,4 +772,161 @@ fn removed_library_set_drops_its_auto_group_on_a_limited_platform() {
         })
     );
     assert_eq!(e.active_chart_group(), None);
+}
+
+// ---- Follow-ups from #81 (issue #90) ----
+
+#[test]
+fn copying_a_file_again_does_not_count_it_twice() {
+    let f = fx();
+    let e = open(f.cfg());
+    let rx = e.subscribe();
+    let (src, entries) = f.source(2);
+    let p = e.import_plan(&f.lib, "P", SRC, entries.clone()).unwrap();
+    let size0 = entries[0].size;
+    let c0 = || File::open(src.join(&entries[0].rel_path)).unwrap();
+    e.import_file(&p.id, 0, c0()).unwrap();
+    e.import_file(&p.id, 0, c0()).unwrap();
+    let prog: Vec<u64> = rx
+        .try_iter()
+        .filter_map(|ev| match ev {
+            EngineEvent::ImportProgress { bytes_done, .. } => Some(bytes_done),
+            _ => None,
+        })
+        .collect();
+    assert!(prog.iter().all(|&b| b <= size0), "{prog:?}");
+    // The plan ends only when the other file is in too.
+    e.import_file(
+        &p.id,
+        1,
+        File::open(src.join(&entries[1].rel_path)).unwrap(),
+    )
+    .unwrap();
+    let last = rx
+        .try_iter()
+        .filter_map(|ev| match ev {
+            EngineEvent::ImportProgress { bytes_done, .. } => Some(bytes_done),
+            _ => None,
+        })
+        .last();
+    assert_eq!(last, Some(p.bytes));
+    e.import_abort(&p.id);
+}
+
+#[test]
+fn abort_of_a_new_import_returns_before_its_files_are_deleted() {
+    let f = fx();
+    let e = open(f.cfg());
+    let (src, entries) = f.source(2);
+    let p = e.import_plan(&f.lib, "Big", SRC, entries.clone()).unwrap();
+    copy_all(&e, &p.id, &src, &entries);
+    e.hold_import_deletes(true);
+    // Returns at once, though the delete is held.
+    e.import_abort(&p.id);
+    assert!(p.staging.exists());
+    // The next import may start meanwhile.
+    let (_, more) = f.source(1);
+    let next = e.import_plan(&f.lib, "Next", SRC, more).unwrap();
+    e.hold_import_deletes(false);
+    assert!(e.wait_for_import_deletes(Duration::from_secs(10)));
+    assert!(!p.staging.exists());
+    assert!(!f.lib.join("Big").exists());
+    e.import_abort(&next.id);
+    assert!(e.wait_for_import_deletes(Duration::from_secs(10)));
+    assert!(fs::read_dir(&f.lib).unwrap().next().is_none());
+}
+
+#[test]
+fn a_rolled_forward_update_is_finished_by_the_first_scan() {
+    let f = fx();
+    let e = open(f.cfg());
+    let dest = import_set(&e, &f, "Set", 1);
+    drop(e);
+    // An update killed after its move list was written.
+    let new = vec![SourceEntry {
+        rel_path: "c0.kap".into(),
+        size: 5,
+        modified_ms: 1_700_000_000_001,
+    }];
+    let p = dhruva_engine::import::plan_update(&f.lib, "Set", SRC, new.clone(), |_| Ok(1 << 40))
+        .unwrap();
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    dhruva_engine::import::copy_file(&p, 0, &b"12345"[..], &cancel, &mut |_| {}).unwrap();
+    dhruva_engine::import::commit_update_partial(&p, 0).unwrap();
+    let e = Engine::open(f.cfg()).unwrap();
+    assert!(e.wait_for_first_chart_scan(Duration::from_secs(10)));
+    assert_eq!(fs::read(dest.join("c0.kap")).unwrap(), b"12345");
+    assert!(!p.staging.exists());
+}
+
+/// Remember the Charts folders, and name one Android no longer gives (an
+/// SD card that is out): its automatic group waits for it.
+#[test]
+fn a_charts_folder_on_a_card_that_is_out_is_named_and_keeps_its_group() {
+    let f = fx();
+    let card = f.dir.path().join("card");
+    let card_lib = card.join("Charts");
+    let with_card = || {
+        let mut c = f.cfg();
+        c.storage_limited = true;
+        c.library_dirs.push(card_lib.clone());
+        c
+    };
+    let without_card = || {
+        let mut c = f.cfg();
+        c.storage_limited = true;
+        c
+    };
+    fs::create_dir_all(card_lib.join("Set")).unwrap();
+    kap(&card_lib.join("Set/a.kap"), 70.0);
+    let e = open(with_card());
+    assert_eq!(nc(&e), 1);
+    let id = dhruva_charts::auto_groups::auto_group_id(&card_lib.join("Set"));
+    e.set_active_chart_group(Some(&id)).unwrap();
+    drop(e);
+
+    // The card is out: Android gives only the first folder.
+    let out = f.dir.path().join("card-out");
+    fs::rename(&card, &out).unwrap();
+    let e = open(without_card());
+    assert_eq!(nc(&e), 0);
+    let errs = e.chart_errors();
+    let msg = error_for(&errs, &card_lib).unwrap_or_else(|| panic!("{errs:?}"));
+    assert!(msg.contains(&card_lib.display().to_string()), "{msg}");
+    assert!(
+        !msg.starts_with(dhruva_engine::NO_ACCESS_PREFIX),
+        "not a v0.1.0 folder: {msg}"
+    );
+    // Put aside, not dropped.
+    assert_eq!(e.active_chart_group(), None);
+    assert!(
+        matches!(e.take_group_notice(), Some(GroupNotice::Unreadable { .. })),
+        "the group waits for the card"
+    );
+    // A rescan still names it.
+    let errs = e.set_chart_dirs(vec![]);
+    assert!(error_for(&errs, &card_lib).is_some(), "{errs:?}");
+    assert!(e.chart_dirs().is_empty());
+    drop(e);
+
+    // The card is back: so is the group.
+    fs::rename(&out, &card).unwrap();
+    let e = open(with_card());
+    assert_eq!(nc(&e), 1);
+    assert_eq!(e.active_chart_group(), Some(id.clone()));
+    assert!(error_for(&e.chart_errors(), &card_lib).is_none());
+    drop(e);
+
+    // Out for longer than a month, the folder is forgotten.
+    fs::rename(&card, &out).unwrap();
+    let e = open(without_card());
+    assert!(error_for(&e.chart_errors(), &card_lib).is_some());
+    drop(e);
+    f.clock.advance(31 * 24 * 3600);
+    let e = open(without_card());
+    assert!(error_for(&e.chart_errors(), &card_lib).is_none());
+    assert!(matches!(
+        e.take_group_notice(),
+        Some(GroupNotice::Gone { .. })
+    ));
 }

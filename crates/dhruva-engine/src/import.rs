@@ -688,7 +688,7 @@ fn commit_update_limited(plan: &ImportPlan, limit: usize) -> Result<PathBuf, Imp
         .staging
         .parent()
         .ok_or_else(|| ImportError::BadName(plan.staging.display().to_string()))?;
-    let blocked = apply_moves(&plan.staging, root, dest_name, &moves, limit)
+    let blocked = apply_moves(&plan.staging, root, dest_name, &moves, limit, true)
         .map_err(folder("move into place"))?;
     if let Some(file) = blocked.into_iter().next() {
         // Everything else is in place and the staging folder is gone.
@@ -708,12 +708,17 @@ fn commit_update_limited(plan: &ImportPlan, limit: usize) -> Result<PathBuf, Imp
 /// folders belongs, or a folder at its own name) is left out, so the rest
 /// still goes in and a restart does not fail on it again. Returns those
 /// files.
+///
+/// With `finish` off only the renames are done: syncing and removing the
+/// staging folder (slow on a phone) are left for a later call, so the
+/// list stays until the moves are durable.
 fn apply_moves(
     staging: &Path,
     root: &Path,
     dest_name: &str,
     moves: &[String],
     limit: usize,
+    finish: bool,
 ) -> io::Result<Vec<String>> {
     let dest = root.join(dest_name);
     if fs::symlink_metadata(&dest).is_ok_and(|m| !m.is_dir()) {
@@ -739,6 +744,9 @@ fn apply_moves(
         }
         fs::rename(&from, &to)?;
         done += 1;
+    }
+    if !finish {
+        return Ok(blocked);
     }
     let _ = sync_tree(&dest);
     let _ = File::open(root).and_then(|d| d.sync_all());
@@ -787,7 +795,7 @@ fn read_moves(staging: &Path) -> Option<(String, Vec<String>)> {
 /// the staging folder is gone.
 fn recover_staging(root: &Path, staging: &Path) -> bool {
     let done = match read_moves(staging) {
-        Some((dest, moves)) => match apply_moves(staging, root, &dest, &moves, usize::MAX) {
+        Some((dest, moves)) => match apply_moves(staging, root, &dest, &moves, usize::MAX, true) {
             Ok(blocked) => {
                 report_blocked(&dest, &blocked);
                 true
@@ -855,11 +863,12 @@ pub fn clean_stale(root: &Path) -> Vec<PathBuf> {
 }
 
 /// Start-up half of [`clean_stale`], cheap enough to run before `open`
-/// returns: finish every staging folder with a complete `MOVES` list
-/// (renames only) and return the staging folders left over, untouched.
-/// One `read_dir`. The caller deletes exactly these with [`remove_stale`],
-/// later and off the main thread; a folder made after this call (a new
-/// import) is never in the list.
+/// returns: roll every staging folder with a complete `MOVES` list forward
+/// (renames only, no sync) so the first scan sees the update whole, and
+/// return every staging folder. One `read_dir`. The caller finishes exactly
+/// these with [`remove_stale`], later and off the main thread (it syncs the
+/// moves, then deletes); a folder made after this call (a new import) is
+/// never in the list.
 pub fn list_stale(root: &Path) -> Vec<PathBuf> {
     let Ok(rd) = fs::read_dir(root) else {
         return Vec::new();
@@ -875,29 +884,36 @@ pub fn list_stale(root: &Path) -> Vec<PathBuf> {
             continue;
         }
         let path = ent.path();
-        match read_moves(&path) {
-            Some((dest, moves)) => {
-                // If it cannot finish, the folder stays for the next start.
-                if let Ok(blocked) = apply_moves(&path, root, &dest, &moves, usize::MAX) {
-                    report_blocked(&dest, &blocked);
-                }
-            }
-            None => left.push(path),
+        if let Some((dest, moves)) = read_moves(&path) {
+            // If a rename fails, the folder stays for the next start;
+            // `remove_stale` tries once more.
+            let _ = apply_moves(&path, root, &dest, &moves, usize::MAX, false);
         }
+        left.push(path);
     }
     left
 }
 
-/// Delete the staging folders `list_stale` returned. Anything not named
-/// like a staging folder is left alone. Never fails loudly.
+/// Finish the staging folders `list_stale` returned: one with a complete
+/// `MOVES` list is rolled forward and synced, then removed (it stays if
+/// that fails, for the next start); any other is deleted. Anything not
+/// named like a staging folder is left alone. Never fails loudly.
 pub fn remove_stale(dirs: &[PathBuf]) {
     for d in dirs {
         let ok = d
             .file_name()
             .and_then(|n| n.to_str())
             .is_some_and(|n| n.starts_with(STAGING_PREFIX));
-        if ok {
-            let _ = fs::remove_dir_all(d);
+        if !ok {
+            continue;
+        }
+        match d.parent() {
+            Some(root) => {
+                recover_staging(root, d);
+            }
+            None => {
+                let _ = fs::remove_dir_all(d);
+            }
         }
     }
 }

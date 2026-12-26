@@ -33,8 +33,8 @@ pub use downloads::{
 };
 pub use engine::{
     CellSummary, ChartBand, ChartHere, ChartHereState, ChartObject, Clock, Cm93AreaInfo, Engine,
-    EngineConfig, EngineEvent, GroupNotice, MobClearReport, ObjectAttribute, ObjectsAt, S52Symbol,
-    ViewArea, ViewCoverage,
+    EngineConfig, EngineEvent, GroupNotice, MobClearReport, NO_ACCESS_PREFIX, ObjectAttribute,
+    ObjectsAt, S52Symbol, ViewArea, ViewCoverage,
 };
 #[doc(hidden)]
 pub use engine::{InstallPause, OpenHooks, TickStage};

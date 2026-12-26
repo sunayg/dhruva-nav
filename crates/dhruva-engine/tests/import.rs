@@ -855,18 +855,26 @@ fn list_stale_rolls_forward_but_only_lists_the_rest() {
     let dead = d.path().join(".importing-dead");
     fs::create_dir_all(dead.join("sub")).unwrap();
     fs::write(dead.join("sub/x.kap"), b"half").unwrap();
-    let listed = list_stale(d.path());
-    // The finished list is rolled forward and gone; the other is only named.
-    assert_eq!(listed, std::slice::from_ref(&dead));
+    let mut listed = list_stale(d.path());
+    listed.sort();
+    // The finished list is rolled forward (renames only); syncing and
+    // removing its staging folder is left to the scan thread, with the
+    // other folder, which is only named.
+    let mut want = vec![dead.clone(), p.staging.clone()];
+    want.sort();
+    assert_eq!(listed, want);
     assert!(dead.join("sub/x.kap").exists());
-    assert!(!p.staging.exists());
+    assert!(p.staging.join("MOVES").exists());
     assert_eq!(fs::read(dest.join("a.kap")).unwrap(), vec![9u8; 12]);
     // A folder that appears after the listing is not in it, so it is safe.
     let live = d.path().join(".importing-live");
     fs::create_dir(&live).unwrap();
     remove_stale(&listed);
     assert!(!dead.exists());
+    assert!(!p.staging.exists());
     assert!(live.exists());
+    assert_eq!(fs::read(dest.join("a.kap")).unwrap(), vec![9u8; 12]);
+    assert_eq!(names(&dest), [".dhruva-import", "a.kap"]);
     // Only staging names are ever removed.
     remove_stale(&[d.path().join("Set")]);
     assert!(dest.exists());
