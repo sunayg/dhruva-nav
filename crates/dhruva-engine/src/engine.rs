@@ -4721,8 +4721,15 @@ impl Engine {
         lock_data(&self.inner.data).store()?.delete_waypoint(id)
     }
 
+    /// Save a route. The followed route is not changed (the app activates
+    /// it again), but the route a MOB suspended takes the new points: it
+    /// cannot be activated during the MOB, and its resume must follow
+    /// what the chart shows (issue #141).
     pub fn save_route(&self, r: &Route) -> Result<()> {
-        lock_data(&self.inner.data).store()?.save_route(r)
+        lock_data(&self.inner.data).store()?.save_route(r)?;
+        // `data` is let go before `core` is taken.
+        refresh_suspended_route(&self.inner, r);
+        Ok(())
     }
 
     /// Reads on the second connection: `core` is not held.
@@ -5194,6 +5201,17 @@ impl Engine {
             .follower
             .as_ref()
             .map(RouteFollower::route_id)
+    }
+
+    /// The route being followed, as the engine has it: its own copy, which
+    /// can differ from main (a refused re-activation after an edit) or be
+    /// gone from it. The chart draws this, so it shows the points that are
+    /// followed. Under `core` only.
+    pub fn active_route(&self) -> Option<Route> {
+        lock_core(&self.inner.core)
+            .follower
+            .as_ref()
+            .map(|f| f.route().clone())
     }
 
     /// A note about a followed route that came back after a restart, until
@@ -6674,7 +6692,7 @@ impl Inner {
         if let Some(f) = follow
             && (f.follower.is_some() || f.suspended.is_some() || f.note.is_some())
         {
-            check_route = f.follower.is_some();
+            check_route = f.follower.is_some() || f.suspended.is_some();
             c.follower = f.follower;
             c.suspended = f.suspended;
             c.follow_note = f.note;
@@ -7295,7 +7313,19 @@ impl Inner {
         if let Some(f) = core.follower.as_mut() {
             let mut st = f.update(&fix);
             st.var = var;
-            core.follow_status = Some(st.clone());
+            if st.finished {
+                // Arrived at the last point: following ends here, in memory
+                // and in the safety file, so a restart does not bring the
+                // route back (issue #142). The arrival is sent once.
+                core.follow_touched = true;
+                core.follower = None;
+                core.follow_status = None;
+                core.follow_note = None;
+                core.follow_last = None;
+                reconcile_follow(core, now);
+            } else {
+                core.follow_status = Some(st.clone());
+            }
             self.emit(EngineEvent::Follow(Some(st)));
         }
         save_follow(core, now);
@@ -7843,6 +7873,30 @@ fn restore_follow(safety: &mut SafetyStore, mob_active: bool) -> Result<FollowRe
         }
         f
     }
+    let mut saved_suspended = safety.get(KEY_FOLLOW_SUSPENDED)?;
+    let mut saved_follow = safety.get(KEY_FOLLOW)?;
+    // A finished route is not followed any more (issue #142): one saved
+    // by an older version goes from the file. If that delete fails it is
+    // still not followed, and the next open tries again.
+    let mut finished: Vec<&str> = Vec::new();
+    for (key, json) in [
+        (KEY_FOLLOW_SUSPENDED, &mut saved_suspended),
+        (KEY_FOLLOW, &mut saved_follow),
+    ] {
+        if json
+            .as_deref()
+            .and_then(|j| serde_json::from_str::<crate::follow::SavedFollow>(j).ok())
+            .is_some_and(|f| f.finished)
+        {
+            *json = None;
+            finished.push(key);
+        }
+    }
+    if !finished.is_empty()
+        && let Err(e) = safety.write(&[], &finished)
+    {
+        eprintln!("dhruva: could not forget the finished route: {e}");
+    }
     let mut out = FollowRestore {
         follower: None,
         suspended: None,
@@ -7850,13 +7904,13 @@ fn restore_follow(safety: &mut SafetyStore, mob_active: bool) -> Result<FollowRe
         last: None,
     };
     let mut unreadable = false;
-    if let Some(json) = safety.get(KEY_FOLLOW_SUSPENDED)? {
+    if let Some(json) = saved_suspended {
         match parse(KEY_FOLLOW_SUSPENDED, &json) {
             Some(f) => out.suspended = Some(f),
             None => unreadable = true,
         }
     }
-    if let Some(json) = safety.get(KEY_FOLLOW)? {
+    if let Some(json) = saved_follow {
         match parse(KEY_FOLLOW, &json) {
             Some(f) if mob_active => {
                 if out.suspended.is_none() && !unreadable {
@@ -7884,10 +7938,50 @@ fn restore_follow(safety: &mut SafetyStore, mob_active: bool) -> Result<FollowRe
     Ok(out)
 }
 
+/// The route a MOB suspended was saved with other points or name in main:
+/// the suspended copy becomes the new route, followed from its first point
+/// as after any edit. Unchanged, the copy keeps its progress. Under `core`;
+/// a failed write is retried by the tick.
+fn refresh_suspended_route(inner: &Inner, r: &Route) {
+    let mut core = lock_core(&inner.core);
+    let edited = core
+        .suspended
+        .as_ref()
+        .is_some_and(|f| f.route_id() == r.id && f.route() != r);
+    if !edited {
+        return;
+    }
+    core.follow_touched = true;
+    core.suspended = Some(RouteFollower::new(r.clone(), DEFAULT_ARRIVAL_RADIUS_NM));
+    reconcile_follow(&mut core, (inner.clock)());
+    // The MOB view names the suspended route.
+    let now = (inner.clock)();
+    inner.send_mob(&mut core, now, false);
+}
+
+/// After main is open: the route a MOB suspended takes the points main has
+/// for it, in case it was edited during the MOB and the safety file missed
+/// the change (a failed write, then a kill). Gone from main or unreadable,
+/// the copy is kept.
+fn check_suspended_route(inner: &Inner) {
+    let Some(id) = lock_core(&inner.core)
+        .suspended
+        .as_ref()
+        .map(RouteFollower::route_id)
+    else {
+        return;
+    };
+    let route = lock_data(&inner.data).store().and_then(|s| s.get_route(id));
+    if let Ok(r) = route {
+        refresh_suspended_route(inner, &r);
+    }
+}
+
 /// After main is open: a followed route that is gone from main is still
 /// followed from the saved copy, and the note says so. Main is read with
 /// `core` not held. A read error changes nothing.
 fn check_followed_route_exists(inner: &Inner) {
+    check_suspended_route(inner);
     let Some(id) = lock_core(&inner.core)
         .follower
         .as_ref()

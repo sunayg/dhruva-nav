@@ -515,6 +515,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PositionFixDto? dco_decode_opt_box_autoadd_position_fix_dto(dynamic raw);
 
   @protected
+  RouteDto? dco_decode_opt_box_autoadd_route_dto(dynamic raw);
+
+  @protected
   SimConfigDto? dco_decode_opt_box_autoadd_sim_config_dto(dynamic raw);
 
   @protected
@@ -1283,6 +1286,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PositionFixDto? sse_decode_opt_box_autoadd_position_fix_dto(
     SseDeserializer deserializer,
   );
+
+  @protected
+  RouteDto? sse_decode_opt_box_autoadd_route_dto(SseDeserializer deserializer);
 
   @protected
   SimConfigDto? sse_decode_opt_box_autoadd_sim_config_dto(
@@ -2257,6 +2263,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_position_fix_dto(
     PositionFixDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_route_dto(
+    RouteDto? self,
     SseSerializer serializer,
   );
 

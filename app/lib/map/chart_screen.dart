@@ -245,9 +245,14 @@ class _ChartScreenState extends State<ChartScreen> {
   String? _s52RestoreError;
   DataStoreErrorDto? _dataStoreError;
 
-  /// The route being followed, drawn thick. Set when the user activates a
+  /// The route being followed, drawn thick: the engine's own copy, so the
+  /// line shows the points it follows. Set when the user activates a
   /// route; cleared when following stops or the route is finished.
   RouteDto? _activeRoute;
+
+  /// Counts reads of the followed route and changes to it: a read that
+  /// finishes after a newer one (or a change) is dropped.
+  int _routeRead = 0;
 
   /// The chart groups in order and the active one (null: all charts).
   List<ChartGroupDto> _groups = const [];
@@ -435,18 +440,26 @@ class _ChartScreenState extends State<ChartScreen> {
     unawaited(_readActiveRoute());
   }
 
-  /// The route the engine follows, read in the background (a route can be
-  /// big). A change that came meanwhile wins.
+  /// The route the engine follows, as the engine has it (not as the data
+  /// file has it: after a refused re-activation, or a route deleted behind
+  /// its back, the engine follows its own copy). Read in the background (a
+  /// route can be big); a newer read or change that came meanwhile wins.
+  /// If it cannot be read, the line drawn stays.
   Future<void> _readActiveRoute() async {
+    final read = ++_routeRead;
     try {
-      final id = widget.api.activeRouteId();
-      if (id == null) return;
-      final route = await widget.api.getRoute(id);
-      if (!mounted || (_activeRoute != null && _activeRoute?.id != id)) return;
+      final route = await widget.api.activeRoute();
+      if (!mounted || read != _routeRead) return;
       setState(() => _activeRoute = route);
     } on BridgeError {
-      if (mounted) setState(() => _activeRoute = null);
+      return;
     }
+  }
+
+  /// Draw [route] as followed now (the user just activated it).
+  void _setFollowed(RouteDto route) {
+    _routeRead++;
+    setState(() => _activeRoute = route);
   }
 
   /// The variation and magnetic course for the last fix, read once at the
@@ -931,14 +944,15 @@ class _ChartScreenState extends State<ChartScreen> {
       case EngineEventKind.follow:
         setState(() {
           _follow = e.follow;
+          // Arrived: the engine has stopped following.
           if (e.follow?.finished ?? false) {
-            _activeRoute = null;
-          } else if (e.follow == null && !_stillFollowed()) {
-            // No status: activation (still followed) or the engine
-            // stopped following, e.g. the route was deleted.
+            _routeRead++;
             _activeRoute = null;
           }
         });
+        // No status: following started, stopped or came back (after a
+        // MOB, maybe with new points). Show what the engine follows now.
+        if (e.follow == null) _showFollowed();
         // After the state is set: the Routes page reads it.
         _menuTick.value++;
       case EngineEventKind.anchor:
@@ -1140,17 +1154,6 @@ class _ChartScreenState extends State<ChartScreen> {
     } catch (e) {
       // Unknown: say so rather than stay silent.
       _s52RestoreError = errorText(e);
-    }
-  }
-
-  /// The engine still follows the route drawn as active.
-  bool _stillFollowed() {
-    final drawn = _activeRoute;
-    if (drawn == null) return false;
-    try {
-      return widget.api.activeRouteId() == drawn.id;
-    } catch (_) {
-      return true; // unknown: keep the line rather than hide a route
     }
   }
 
@@ -1519,7 +1522,7 @@ class _ChartScreenState extends State<ChartScreen> {
       await _tryAsync(() => widget.api.deleteRoute(route.id));
       return;
     }
-    setState(() => _activeRoute = route);
+    _setFollowed(route);
   }
 
   // Routes.
@@ -1640,6 +1643,7 @@ class _ChartScreenState extends State<ChartScreen> {
       stillActive = false;
     }
     if (!mounted) return;
+    if (stillActive) _routeRead++;
     setState(() {
       _edit = null;
       if (stillActive) _activeRoute = route;
@@ -1705,9 +1709,10 @@ class _ChartScreenState extends State<ChartScreen> {
     _showFollowed();
   }
 
-  /// After a call that may have stopped following: show the route the
-  /// engine follows now, not the one the call meant to leave. If the
-  /// engine cannot be read, keep the line rather than hide a route.
+  /// After a call or event that may have changed following: show the
+  /// route the engine follows now, with its points, not the one the call
+  /// meant to leave. If the engine cannot be read, keep the line rather
+  /// than hide a route.
   void _showFollowed() {
     final String? id;
     try {
@@ -1715,13 +1720,17 @@ class _ChartScreenState extends State<ChartScreen> {
     } on BridgeError {
       return;
     }
-    if (!mounted || id == _activeRoute?.id) return;
-    setState(() {
-      _activeRoute = null;
-      _follow = null;
-    });
-    _menuTick.value++;
-    // Another route than the one drawn: read it.
+    if (!mounted) return;
+    if (id != _activeRoute?.id) {
+      _routeRead++;
+      setState(() {
+        _activeRoute = null;
+        _follow = null;
+      });
+      _menuTick.value++;
+    }
+    // The same route can come back with other points (edited during a
+    // MOB): read the engine's copy whenever something is followed.
     if (id != null) unawaited(_readActiveRoute());
   }
 
@@ -2035,7 +2044,7 @@ class _ChartScreenState extends State<ChartScreen> {
           activeId: _activeRoute?.id,
           onPreview: _fitBounds,
           onActivate: (route) {
-            setState(() => _activeRoute = route);
+            _setFollowed(route);
             _menuTick.value++;
             // Narrow: back to the chart. Wide: the list stays.
             if (SidebarScope.maybeOf(page) == null) Navigator.of(page).pop();

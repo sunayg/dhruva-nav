@@ -3124,3 +3124,222 @@ fn folder_order_does_not_change_route_or_anchor() {
     assert!(plain_state.is_alarm(), "{plain_state:?}");
     assert!(moved_state.is_alarm(), "{moved_state:?}");
 }
+
+/// Follow `trip` to its end: the last fix arrives at C.
+fn finish_trip(e: &Engine, clock: &FakeClock) {
+    for lat in [15.6, 15.7] {
+        clock.advance(1);
+        e.push_fix(fix_at(at(lat), clock));
+    }
+}
+
+#[test]
+fn finished_route_is_no_longer_followed_and_stays_so_after_restart() {
+    // Issue #142: the follower stayed after the last point, was saved as
+    // `finished` and came back as followed after a restart.
+    let (dir, clock, e, r) = following_leg_one();
+    let events = e.subscribe();
+    finish_trip(&e, &clock);
+    let finished: Vec<_> = events
+        .try_iter()
+        .filter_map(|ev| match ev {
+            dhruva_engine::EngineEvent::Follow(Some(st)) if st.finished => Some(st),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(finished.len(), 1, "the arrival is sent once");
+    assert_eq!(e.active_route_id(), None);
+    assert_eq!(e.follow_status(), None);
+    assert_eq!(safety_value(&dir, "follow"), None);
+    // Later fixes and a MOB press find no route.
+    clock.advance(1);
+    e.push_fix(fix_at(at(15.8), &clock));
+    assert_eq!(e.follow_status(), None);
+    assert_eq!(active(e.mark_mob()).suspended_route, None);
+    e.clear_mob().unwrap();
+    drop(e);
+    let e = open(config(dir.path(), &clock));
+    assert_eq!(e.active_route_id(), None);
+    assert_eq!(e.follow_note(), None);
+    // The route itself is kept.
+    assert_eq!(e.get_route(r.id).unwrap(), r);
+}
+
+#[test]
+fn finished_route_stays_dropped_when_its_delete_fails_and_the_app_is_killed() {
+    let (dir, clock, e, _r) = following_leg_one();
+    e.fail_safety_writes(true);
+    finish_trip(&e, &clock);
+    assert_eq!(e.active_route_id(), None, "dropped in memory at once");
+    let left = safety_value(&dir, "follow").expect("the delete failed");
+    assert!(!left.contains("\"finished\":true"), "{left}");
+    // Killed before the tick's retry; meanwhile an older version (or this
+    // failure) left a finished follow in the file.
+    drop(e);
+    let finished = left.replace("\"finished\":false", "\"finished\":true");
+    assert_ne!(left, finished);
+    Connection::open(safety_path(&dir))
+        .unwrap()
+        .execute(
+            "UPDATE state SET value = ?1 WHERE key = 'follow'",
+            [&finished],
+        )
+        .unwrap();
+    let e = open(config(dir.path(), &clock));
+    assert_eq!(
+        e.active_route_id(),
+        None,
+        "a finished route is not restored"
+    );
+    assert_eq!(e.follow_note(), None);
+    assert_eq!(safety_value(&dir, "follow"), None, "and it is forgotten");
+}
+
+#[test]
+fn finished_suspended_route_is_not_offered_after_restart() {
+    // A file from an older version: the MOB suspended a finished route.
+    let (dir, clock, e, _r) = following_leg_one();
+    e.mark_mob();
+    drop(e);
+    let saved = safety_value(&dir, "follow_suspended").unwrap();
+    let finished = saved.replace("\"finished\":false", "\"finished\":true");
+    assert_ne!(saved, finished);
+    Connection::open(safety_path(&dir))
+        .unwrap()
+        .execute(
+            "UPDATE state SET value = ?1 WHERE key = 'follow_suspended'",
+            [&finished],
+        )
+        .unwrap();
+    let e = open(config(dir.path(), &clock));
+    assert_eq!(active(e.mob_state()).suspended_route, None);
+    assert_eq!(e.clear_mob().unwrap().resume_route, None);
+    assert_eq!(safety_value(&dir, "follow_suspended"), None);
+}
+
+#[test]
+fn route_edited_during_mob_resumes_with_its_new_points() {
+    // Issue #141: the resume used the copy taken at the press.
+    let (dir, clock, e, r) = following_leg_one();
+    e.mark_mob();
+    let mut edited = r.clone();
+    edited.points[1].pos = at(16.5);
+    edited.points[1].name = "Z".into();
+    e.save_route(&edited).unwrap();
+    e.clear_mob().unwrap();
+    e.resume_suspended_route().unwrap();
+    assert_eq!(e.active_route_id(), Some(r.id));
+    let saved = safety_value(&dir, "follow").unwrap();
+    assert!(saved.contains("\"Z\""), "{saved}");
+    assert_eq!(safety_value(&dir, "follow_suspended"), None);
+    // New points, followed from the first one as after any edit.
+    expect_new_points(&e, &clock);
+}
+
+/// After a resume of the edited `trip`: A first, then Z at 16.5.
+fn expect_new_points(e: &Engine, clock: &FakeClock) {
+    clock.advance(1);
+    e.push_fix(fix_at(at(15.45), clock));
+    assert_eq!(e.follow_status().unwrap().next_name, "A");
+    clock.advance(1);
+    e.push_fix(fix_at(at(15.5), clock));
+    let st = e.follow_status().unwrap();
+    assert_eq!((st.next_index, st.next_name.as_str()), (1, "Z"));
+    assert!((st.dtw_nm - 60.0).abs() < 1.0, "{}", st.dtw_nm);
+}
+
+#[test]
+fn route_edited_during_mob_resumes_with_its_new_points_after_restart() {
+    let (dir, clock, e, r) = following_leg_one();
+    e.mark_mob();
+    drop(e);
+    let e = open(config(dir.path(), &clock));
+    let mut edited = r.clone();
+    edited.points.truncate(2);
+    edited.points[1].pos = at(16.5);
+    edited.points[1].name = "Z".into();
+    e.save_route(&edited).unwrap();
+    e.clear_mob().unwrap();
+    e.resume_suspended_route().unwrap();
+    expect_new_points(&e, &clock);
+}
+
+#[test]
+fn unedited_route_resumes_where_it_was() {
+    let (_dir, clock, e, r) = following_leg_one();
+    e.mark_mob();
+    // Saved again, unchanged (e.g. edit mode opened and closed).
+    e.save_route(&r).unwrap();
+    e.clear_mob().unwrap();
+    e.resume_suspended_route().unwrap();
+    clock.advance(1);
+    e.push_fix(fix_at(at(15.55), &clock));
+    assert_eq!(e.follow_status().unwrap().next_name, "B");
+}
+
+#[test]
+fn route_gone_from_main_resumes_from_the_saved_copy() {
+    // Main lost the route behind the engine's back (another program, a
+    // restored backup): the copy is all there is, so it is followed.
+    let (dir, clock, e, r) = following_leg_one();
+    e.mark_mob();
+    drop(e);
+    let c = Connection::open(main_path(&dir)).unwrap();
+    c.execute("DELETE FROM route_points", []).unwrap();
+    c.execute("DELETE FROM routes", []).unwrap();
+    drop(c);
+    let e = open(config(dir.path(), &clock));
+    e.clear_mob().unwrap();
+    e.resume_suspended_route().unwrap();
+    assert_eq!(e.active_route_id(), Some(r.id));
+    clock.advance(1);
+    e.push_fix(fix_at(at(15.55), &clock));
+    assert_eq!(e.follow_status().unwrap().next_name, "B");
+}
+
+#[test]
+fn route_edited_during_mob_while_the_safety_file_fails_resumes_new_after_a_kill() {
+    // The edit reached main but not the safety file, then the app died:
+    // the open takes main's points for the suspended route.
+    let (dir, clock, e, r) = following_leg_one();
+    e.mark_mob();
+    e.fail_safety_writes(true);
+    let mut edited = r.clone();
+    edited.points[1].pos = at(16.5);
+    edited.points[1].name = "Z".into();
+    e.save_route(&edited).unwrap();
+    let left = safety_value(&dir, "follow_suspended").unwrap();
+    assert!(left.contains("\"B\""), "the write failed: {left}");
+    drop(e);
+    let e = open(config(dir.path(), &clock));
+    assert!(e.wait_for_data_open(std::time::Duration::from_secs(10)));
+    e.clear_mob().unwrap();
+    e.resume_suspended_route().unwrap();
+    expect_new_points(&e, &clock);
+}
+
+#[test]
+fn active_route_is_the_copy_that_is_followed() {
+    let (dir, clock, e, r) = following_leg_one();
+    // Edited in main but not activated again: the old points are followed.
+    let mut edited = r.clone();
+    edited.points[1].name = "Z".into();
+    e.save_route(&edited).unwrap();
+    assert_eq!(e.active_route(), Some(r.clone()));
+    // Gone from main after a restart: still the copy.
+    drop(e);
+    let c = Connection::open(main_path(&dir)).unwrap();
+    c.execute("DELETE FROM route_points", []).unwrap();
+    c.execute("DELETE FROM routes", []).unwrap();
+    drop(c);
+    let e = open(config(dir.path(), &clock));
+    assert_eq!(e.active_route(), Some(r.clone()));
+    // Suspended by a MOB: nothing is followed.
+    e.mark_mob();
+    assert_eq!(e.active_route(), None);
+    e.clear_mob().unwrap();
+    e.resume_suspended_route().unwrap();
+    assert_eq!(e.active_route(), Some(r));
+    e.deactivate_route();
+    assert_eq!(e.active_route(), None);
+}

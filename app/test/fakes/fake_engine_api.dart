@@ -1340,6 +1340,7 @@ class FakeEngineApi extends EngineApi {
       follow = null;
       emit(const EngineEventDto(kind: EngineEventKind.follow));
     }
+    if (suspendedId == id) suspendedId = null;
   }
 
   /// When set, [deleteRoute] throws it, before anything stops or goes.
@@ -1382,6 +1383,24 @@ class FakeEngineApi extends EngineApi {
 
   @override
   String? activeRouteId() => activeId;
+
+  /// When set, [activeRoute] throws it.
+  BridgeError? failActiveRoute;
+
+  /// Every [activeRoute] call.
+  int activeRouteReads = 0;
+  @override
+  Future<RouteDto?> activeRoute() async {
+    activeRouteReads++;
+    if (failActiveRoute != null) throw failActiveRoute!;
+    final id = activeId;
+    if (id == null) return null;
+    return followedCopy ?? routes[id];
+  }
+
+  /// The route the MOB suspended (its id and copy), like the engine's.
+  String? suspendedId;
+  RouteDto? suspendedCopy;
   @override
   FollowStatusDto? followStatus() => follow;
 
@@ -1484,6 +1503,15 @@ class FakeEngineApi extends EngineApi {
               const MobCauseDto(kind: MobCauseKind.press, acknowledged: false),
           ]
         : const [MobCauseDto(kind: MobCauseKind.press, acknowledged: false)];
+    // Like the engine: the first press suspends the followed route.
+    final suspend = !mob.active ? activeId : null;
+    if (suspend != null) {
+      suspendedId = suspend;
+      suspendedCopy = followedCopy ?? routes[suspend];
+      activeId = null;
+      followedCopy = null;
+      follow = null;
+    }
     emitMob(
       MobStateDto(
         active: true,
@@ -1495,9 +1523,14 @@ class FakeEngineApi extends EngineApi {
         tickSeq: mob.tickSeq,
         restored: mob.restored,
         simulatorNote: mob.simulatorNote,
-        suspendedRoute: mob.suspendedRoute,
+        suspendedRoute: suspend != null
+            ? routes[suspend]?.name ?? suspend
+            : mob.suspendedRoute,
       ),
     );
+    if (suspend != null) {
+      emit(const EngineEventDto(kind: EngineEventKind.follow));
+    }
     return mob;
   }
 
@@ -1691,10 +1724,29 @@ class FakeEngineApi extends EngineApi {
     );
   }
 
+  /// When set, [resumeSuspendedRoute] throws it and nothing is followed.
+  BridgeError? failResume;
+
+  /// Like the engine: the suspended route is followed again, with the
+  /// points it has now (an edit during the MOB reached the engine's copy).
   @override
-  void resumeSuspendedRoute() => mobCalls.add('resumeSuspendedRoute');
+  void resumeSuspendedRoute() {
+    mobCalls.add('resumeSuspendedRoute');
+    if (failResume != null) throw failResume!;
+    final id = suspendedId;
+    if (id == null) return;
+    suspendedId = null;
+    activeId = id;
+    followedCopy = routes[id] ?? suspendedCopy;
+    follow = null;
+    emit(const EngineEventDto(kind: EngineEventKind.follow));
+  }
+
   @override
-  void discardSuspendedRoute() => mobCalls.add('discardSuspendedRoute');
+  void discardSuspendedRoute() {
+    mobCalls.add('discardSuspendedRoute');
+    suspendedId = null;
+  }
 
   @override
   Future<String> startTrack(String name) async {

@@ -20,6 +20,10 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   String? activeChartGroup();
 
+  /// The engine's own copy of the followed route (not read from main):
+  /// the points it follows. Not sync: a route can be big.
+  Future<RouteDto?> activeRoute();
+
   String? activeRouteId();
 
   /// Copy tide files into the data folder and load them. Async: it

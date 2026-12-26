@@ -109,6 +109,11 @@ impl RouteFollower {
         &self.route.name
     }
 
+    /// The route as this follower has it (a copy taken at activation).
+    pub fn route(&self) -> &Route {
+        &self.route
+    }
+
     pub fn update(&mut self, fix: &PositionFix) -> FollowStatus {
         let pos = fix.pos;
         let n = self.route.points.len();
