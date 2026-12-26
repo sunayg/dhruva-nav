@@ -25,15 +25,29 @@ Android plugin then uses 5000 ms (`geolocator_android` 5.3.1,
 - older Android: every 5 s, sometimes every 2.5 s (`:125–126`).
 
 So on screen speed and course jump once every few seconds, and a 4 s
-average would have almost nothing to average. Part of the fix:
-- **Ask for 1 Hz** on Android: `AndroidSettings(intervalDuration: 1 s)`
-  in `device_gps.dart`. This is input set-up, not logic, so it stays in
-  Dart. 1 Hz GPS is normal for a chart plotter; the screen is on anyway.
-- **The average works on time, not fix count** (below), so it gives the
-  same lag at 1 Hz, 5 Hz or an uneven rate. Linux (geoclue) and later
-  NMEA sources send at their own rate.
-- On the first sail after the change, check the real rate (the time
-  between fixes) on the test phone.
+average would have almost nothing to average. The average works on time,
+not fix count (below), so it gives the same lag at any rate. The rate to
+ask for is **open** (user, 2026-12-26: balance battery against real need;
+no need for 1 s when only looking at the chart). What is known so far:
+- No device reports its top rate to an app. Android's
+  `GnssCapabilities` only says yes/no to features; gpsd reports
+  `cycle`/`mincycle`, but that is for NMEA later. The way to know is to
+  ask and time the fixes that arrive.
+- Google's Navigation SDK guide says the screen is the main battery
+  cost of a navigation app, location updates less so.
+- The GNSS chip already duty-cycles within each second, so 5 s may save
+  less than it seems. No measured 1 s vs 5 s figure was found.
+- 5 s at 6 kn moves the boat icon about 15 m per jump.
+
+Options:
+1. 1 s always while the app runs.
+2. 1 s while moving (smoothed SOG over 0.5 kn), following a route or in
+   a MOB; 5 s at rest. The rule would live in the engine, which tells
+   the app the rate to ask for.
+3. A setting.
+
+Before choosing: measure on a real phone, screen on, one hour at 1 s and
+one at 5 s, and compare the battery used.
 
 ## What others do
 
@@ -212,7 +226,7 @@ Seeded noise, 1 Hz unless said:
 
 App: a widget test that the instrument strip shows `Motion` values, in
 Compact and Comfortable, and a unit test that the Android position stream
-asks for a 1 s interval.
+asks for the chosen interval.
 
 ## For the user to decide
 
@@ -228,7 +242,8 @@ asks for a 1 s interval.
 3. **Low speed:** "--" (proposed) or the last course greyed out.
 4. **Setting:** none for Release 0 (proposed), or a smoothing choice in
    GPS settings now.
-5. **Time constant:** 4 s (proposed). Shorter is livelier, longer is
+5. **Fix rate:** see "How often the phone sends a fix"; measure first.
+6. **Time constant:** 4 s (proposed). Shorter is livelier, longer is
    calmer.
 
 Out of scope: speed and course worked out from positions for sources
