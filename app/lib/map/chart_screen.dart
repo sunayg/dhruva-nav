@@ -1945,6 +1945,7 @@ class _ChartScreenState extends State<ChartScreen> {
           files: _gpx,
           onShowBounds: _showBounds,
           onPreview: _fitBounds,
+          onChanged: _reloadMarks,
           onGoTo: (mark) {
             // Narrow: back to the chart. Wide: the list stays.
             if (SidebarScope.maybeOf(page) == null) Navigator.of(page).pop();

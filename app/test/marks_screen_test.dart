@@ -523,6 +523,41 @@ void main() {
           });
         }
 
+        testWidgets('wide_rename_and_delete_update_the_chart_at_once', (
+          tester,
+        ) async {
+          api.waypoints.addAll([_anchorage, _fuel]);
+          final map = MapController();
+          addTearDown(map.dispose);
+          await pumpApp(
+            tester,
+            run,
+            mode,
+            map: map,
+            size: const Size(1280, 800),
+          );
+          await openMarks(tester);
+          Finder onChart(Finder f) =>
+              find.descendant(of: find.byType(MarksLayer), matching: f);
+          // Rename: the chart's label changes with the page still open.
+          await tapRow(tester, 'Anchorage');
+          await tester.tap(find.byKey(const Key('rename_m1')));
+          await tester.pumpAndSettle();
+          await tester.enterText(find.byKey(const Key('nameField')), 'Berth');
+          await tester.tap(find.byKey(const Key('okButton')));
+          await tester.pumpAndSettle();
+          expect(find.byKey(const Key('marksSearch')), findsOneWidget);
+          expect(onChart(find.text('Berth')), findsOneWidget);
+          expect(onChart(find.text('Anchorage')), findsNothing);
+          // Delete: the mark leaves the chart.
+          expect(find.byKey(const Key('mark_m1')), findsOneWidget);
+          await deleteVia(tester, 'Berth', 'm1');
+          await tester.tap(find.byKey(const Key('confirmDeleteButton')));
+          await tester.pumpAndSettle();
+          expect(find.byKey(const Key('marksSearch')), findsOneWidget);
+          expect(find.byKey(const Key('mark_m1')), findsNothing);
+        });
+
         testWidgets('delete_asks', (tester) async {
           api.waypoints.addAll([_anchorage, _fuel]);
           await pumpApp(tester, run, mode);

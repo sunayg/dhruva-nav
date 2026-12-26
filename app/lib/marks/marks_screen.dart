@@ -23,6 +23,7 @@ class MarksScreen extends StatefulWidget {
     this.onShowBounds,
     this.onGoTo,
     this.onPreview,
+    this.onChanged,
   });
 
   final EngineApi api;
@@ -39,6 +40,9 @@ class MarksScreen extends StatefulWidget {
 
   /// Wide: move the chart to a mark without closing the page.
   final ValueChanged<BoundsDto>? onPreview;
+
+  /// A mark was renamed or deleted here: the chart redraws its marks.
+  final VoidCallback? onChanged;
 
   @override
   State<MarksScreen> createState() => _MarksScreenState();
@@ -176,6 +180,7 @@ class _MarksScreenState extends State<MarksScreen> {
           createdMs: m.createdMs,
         ),
       );
+      widget.onChanged?.call();
       await _reload();
     } on BridgeError catch (e) {
       if (mounted) setState(() => _error = e.message);
@@ -192,6 +197,7 @@ class _MarksScreenState extends State<MarksScreen> {
     try {
       await widget.api.deleteWaypoint(m.id);
       if (_openId == m.id) _openId = null;
+      widget.onChanged?.call();
       await _reload();
     } on BridgeError catch (e) {
       if (mounted) setState(() => _error = e.message);
