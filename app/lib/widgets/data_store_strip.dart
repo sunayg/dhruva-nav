@@ -14,10 +14,16 @@ class DataStoreStrip extends StatelessWidget {
     super.key,
     required this.error,
     required this.onStartNew,
+    this.dialogContext,
   });
 
   final DataStoreErrorDto error;
   final VoidCallback onStartNew;
+
+  /// Where the confirm dialog opens from (one below the app's Navigator);
+  /// the strip's own context when null. The copy above a page sits over
+  /// the Navigator, so it asks the chart's (#124).
+  final BuildContext Function()? dialogContext;
 
   static const buttonText = 'Start a new data file';
   static const confirmText =
@@ -25,7 +31,7 @@ class DataStoreStrip extends StatelessWidget {
 
   Future<void> _ask(BuildContext context) async {
     final ok = await showDialog<bool>(
-      context: context,
+      context: dialogContext?.call() ?? context,
       builder: (dialog) => AlertDialog(
         content: const Text(confirmText),
         actions: [
