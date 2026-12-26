@@ -134,6 +134,7 @@ void main() {
         );
         await pump(tester);
         await tapKey(tester, 'menuPlace_marks');
+        await tapKey(tester, 'pageMenu');
         await tapKey(tester, 'importGpxButton');
         await tapKey(tester, 'importButton');
         expect(find.byKey(const Key('importProgress')), findsOneWidget);

@@ -56,47 +56,51 @@ class QuietRow extends StatelessWidget {
     final text = theme.textTheme;
     final scheme = theme.colorScheme;
     final sizes = DhruvaSizes.of(context);
-    final header = InkWell(
-      onTap: onTap,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(minHeight: sizes.sheetRow),
-        child: Padding(
-          padding: EdgeInsets.symmetric(
-            horizontal: sizes.gap,
-            vertical: sizes.gapSmall,
-          ),
-          child: Row(
-            children: [
-              if (leading != null) ...[leading!, SizedBox(width: sizes.gap)],
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Flexible(
-                          child: Text(
-                            title,
-                            style: sizes.rowTitle(text),
-                            overflow: TextOverflow.ellipsis,
+    final header = Semantics(
+      button: true,
+      expanded: open,
+      child: InkWell(
+        onTap: onTap,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minHeight: sizes.sheetRow),
+          child: Padding(
+            padding: EdgeInsets.symmetric(
+              horizontal: sizes.gap,
+              vertical: sizes.gapSmall,
+            ),
+            child: Row(
+              children: [
+                if (leading != null) ...[leading!, SizedBox(width: sizes.gap)],
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              title,
+                              style: sizes.rowTitle(text),
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           ),
-                        ),
-                        if (tag != null) ...[
-                          SizedBox(width: sizes.gapSmall),
-                          _Tag(child: tag!),
+                          if (tag != null) ...[
+                            SizedBox(width: sizes.gapSmall),
+                            _Tag(child: tag!),
+                          ],
                         ],
-                      ],
-                    ),
-                    Text(
-                      detail,
-                      style: sizes
-                          .rowDetail(text)
-                          ?.copyWith(color: scheme.onSurfaceVariant),
-                    ),
-                  ],
+                      ),
+                      Text(
+                        detail,
+                        style: sizes
+                            .rowDetail(text)
+                            ?.copyWith(color: scheme.onSurfaceVariant),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),

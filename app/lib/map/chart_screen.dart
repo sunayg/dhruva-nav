@@ -1944,6 +1944,12 @@ class _ChartScreenState extends State<ChartScreen> {
           api: widget.api,
           files: _gpx,
           onShowBounds: _showBounds,
+          onPreview: _fitBounds,
+          onGoTo: (mark) {
+            // Narrow: back to the chart. Wide: the list stays.
+            if (!isWide(context)) Navigator.of(page).pop();
+            unawaited(_goTo(mark));
+          },
         ),
       ).then((_) {
         // Marks may have been deleted there (the engine sends no event).
@@ -1974,6 +1980,12 @@ class _ChartScreenState extends State<ChartScreen> {
 
   void _fitBounds(BoundsDto b) {
     if (!_mapReady) return;
+    if (b.south == b.north && b.west == b.east) {
+      // A point: centre on it and keep the zoom.
+      setState(() => _following = false);
+      _map.move(LatLng(b.south, b.west), _map.camera.zoom);
+      return;
+    }
     final span = b.west <= b.east ? b.east - b.west : b.east - b.west + 360;
     final centreLon = ((b.west + span / 2 + 180) % 360 + 360) % 360 - 180;
     final fit = CameraFit.bounds(

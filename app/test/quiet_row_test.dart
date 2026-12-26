@@ -123,6 +123,21 @@ void main() {
     expect(calls, ['delete', 'go']);
   });
 
+  for (final open in [false, true]) {
+    testWidgets('header_is_a_button_that_says_if_open_$open', (tester) async {
+      await tester.pumpWidget(host(open: open));
+      final header = tester.widget<Semantics>(
+        find.descendant(
+          of: find.byKey(const Key('row')),
+          matching: find.byWidgetPredicate(
+            (w) => w is Semantics && w.properties.button == true,
+          ),
+        ),
+      );
+      expect(header.properties.expanded, open);
+    });
+  }
+
   testWidgets('no_more_menu_when_nothing_in_it', (tester) async {
     await tester.pumpWidget(host(open: true, actions: acts()));
     expect(find.byTooltip('More'), findsNothing);

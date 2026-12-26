@@ -560,6 +560,71 @@ class GpxButtons extends StatelessWidget {
   }
 }
 
+/// The ⋯ in a page header holding "Import GPX" and "Export all", for the
+/// Marks, Routes and Tracks pages (a [DhruvaPage] action). [export] says
+/// what Export writes; [exportName] names the file.
+class GpxMenuButton extends StatelessWidget {
+  const GpxMenuButton({
+    super.key,
+    required this.api,
+    required this.files,
+    required this.export,
+    required this.exportName,
+    this.onShowBounds,
+  });
+
+  final EngineApi api;
+  final GpxFiles files;
+  final ExportSelectionDto export;
+  final String exportName;
+  final ValueChanged<BoundsDto>? onShowBounds;
+
+  @override
+  Widget build(BuildContext context) {
+    final sizes = DhruvaSizes.of(context);
+    return ValueListenableBuilder<bool>(
+      valueListenable: gpxExportBusy,
+      builder: (context, busy, _) => PopupMenuButton<String>(
+        key: const Key('pageMenu'),
+        tooltip: 'More',
+        icon: const Icon(Icons.more_horiz),
+        style: IconButton.styleFrom(
+          minimumSize: Size.square(sizes.button),
+          fixedSize: Size.square(sizes.button),
+        ),
+        onSelected: (v) {
+          if (v == 'import') {
+            importGpx(context, api: api, files: files, onShow: onShowBounds);
+          } else {
+            exportGpx(
+              context,
+              api: api,
+              files: files,
+              sel: export,
+              fileName: gpxExportName(exportName),
+            );
+          }
+        },
+        itemBuilder: (_) => [
+          PopupMenuItem<String>(
+            key: const Key('importGpxButton'),
+            value: 'import',
+            height: sizes.tapFloor,
+            child: const Text('Import GPX'),
+          ),
+          PopupMenuItem<String>(
+            key: const Key('exportGpxButton'),
+            value: 'export',
+            enabled: !busy,
+            height: sizes.tapFloor,
+            child: const Text('Export all'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 /// A GPX file opened from outside: its cache path, or why it failed.
 class OpenedFile {
   const OpenedFile.path(String this.path) : error = null;
