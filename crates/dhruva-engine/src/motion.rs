@@ -229,29 +229,39 @@ mod tests {
 
     #[test]
     fn noisy_steady_course_is_calm() {
-        // Seed picked so the worst of 290 fixes stays inside 10°: with ±20°
-        // noise and tau 4 s the spread is about 4°, so other seeds reach 12°.
-        let mut rng = Lcg(7);
-        let mut s = MotionSmoother::new();
-        let mut raw_prev = 90.0;
-        let mut shown_prev = 90.0;
-        let (mut raw_sum, mut shown_sum, mut n) = (0.0, 0.0, 0);
-        for i in 0..300 {
-            let raw = 90.0 + rng.spread(20.0);
-            let m = s.update(&fix(i, 6.0 + rng.spread(0.5), raw));
-            let shown = m.cog_deg.expect("course shown at 6 kn");
-            if i >= 10 {
-                assert!(dist(shown, 90.0) < 10.0, "fix {i}: cog {shown}");
-                assert!((m.sog_kn.unwrap() - 6.0).abs() < 0.3, "fix {i}");
-                raw_sum += dist(raw, raw_prev);
-                shown_sum += dist(shown, shown_prev);
-                n += 1;
+        for seed in 1..=10 {
+            let mut rng = Lcg(seed);
+            let mut s = MotionSmoother::new();
+            let mut raw_prev = 90.0;
+            let mut shown_prev = 90.0;
+            let (mut raw_sum, mut shown_sum, mut err_sum, mut n) = (0.0, 0.0, 0.0, 0);
+            for i in 0..300 {
+                let raw = 90.0 + rng.spread(20.0);
+                let m = s.update(&fix(i, 6.0 + rng.spread(0.5), raw));
+                let shown = m.cog_deg.expect("course shown at 6 kn");
+                if i >= 10 {
+                    assert!(dist(shown, 90.0) < 15.0, "seed {seed} fix {i}: cog {shown}");
+                    assert!(
+                        (m.sog_kn.unwrap() - 6.0).abs() < 0.4,
+                        "seed {seed} fix {i}: sog {:?}",
+                        m.sog_kn
+                    );
+                    raw_sum += dist(raw, raw_prev);
+                    shown_sum += dist(shown, shown_prev);
+                    err_sum += dist(shown, 90.0);
+                    n += 1;
+                }
+                raw_prev = raw;
+                shown_prev = shown;
             }
-            raw_prev = raw;
-            shown_prev = shown;
+            let n = n as f64;
+            let (raw_mean, shown_mean) = (raw_sum / n, shown_sum / n);
+            assert!(
+                shown_mean < raw_mean / 3.0,
+                "seed {seed}: {shown_mean} vs {raw_mean}"
+            );
+            assert!(err_sum / n < 5.0, "seed {seed}: mean error {}", err_sum / n);
         }
-        let (raw_mean, shown_mean) = (raw_sum / n as f64, shown_sum / n as f64);
-        assert!(shown_mean < raw_mean / 3.0, "{shown_mean} vs {raw_mean}");
     }
 
     #[test]
@@ -340,11 +350,13 @@ mod tests {
 
     #[test]
     fn noise_never_triggers_catch_up() {
-        let mut rng = Lcg(7);
-        let mut s = MotionSmoother::new();
-        for i in 0..300 {
-            s.update(&fix(i, 6.0 + rng.spread(0.5), 90.0 + rng.spread(20.0)));
-            assert!(!s.turning(), "turning at fix {i}");
+        for seed in 1..=10 {
+            let mut rng = Lcg(seed);
+            let mut s = MotionSmoother::new();
+            for i in 0..300 {
+                s.update(&fix(i, 6.0 + rng.spread(0.5), 90.0 + rng.spread(20.0)));
+                assert!(!s.turning(), "seed {seed}: turning at fix {i}");
+            }
         }
     }
 
