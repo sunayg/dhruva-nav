@@ -13,6 +13,8 @@ import 'package:material_ui/material_ui.dart';
 import 'anchor/alarm_screen.dart';
 import 'alarm/alarm_hub.dart';
 import 'anchor/alarm_service.dart';
+import 'gps/device_gps.dart';
+import 'gps/gps_link.dart';
 import 'anchor/anchor_sheet.dart' show RestoreErrorBanner, SoundMayBeOnStrip;
 import 'anchor/anchor_watch.dart';
 import 'downloads/downloads_controller.dart';
@@ -46,6 +48,7 @@ class DhruvaApp extends StatefulWidget {
     this.alarmService,
     this.alarmPlayer,
     this.gpsOff,
+    this.deviceGps,
     this.initialMode = ColourModeDto.day,
     this.modeStore,
     this.initialSize = UiSize.auto,
@@ -113,6 +116,11 @@ class DhruvaApp extends StatefulWidget {
   /// Why the device GPS is off, if it is (DeviceGps.off); shown on the
   /// chart. Null in tests that do not use it.
   final ValueListenable<String?>? gpsOff;
+
+  /// The device GPS, so the engine's request (interval, keep running with
+  /// the screen off) can be applied to it. Null in tests that do not use
+  /// it.
+  final DeviceGps? deviceGps;
   final AlarmService? alarmService;
   final AlarmPlayer? alarmPlayer;
   final MapController? mapController;
@@ -180,8 +188,12 @@ class _DhruvaAppState extends State<DhruvaApp> {
     // gone) may be left from an earlier run: replace it, but only once
     // both states were read. A watch that may be on keeps the old copy.
     if (_watch.stateRead && _mob.stateRead) _hub.confirmWatching();
+    final gps = widget.deviceGps;
+    if (gps != null) _gpsLink = GpsLink(widget.api, gps, _hub)..start();
     _lifecycle = AppLifecycleListener(
       onResume: () => unawaited(_hub.recheckWarnings()),
+      onShow: () => widget.api.setAppVisible(true),
+      onHide: () => widget.api.setAppVisible(false),
     );
     HardwareKeyboard.instance.addHandler(_mob.handleKey);
   }
@@ -190,9 +202,12 @@ class _DhruvaAppState extends State<DhruvaApp> {
   /// may have been turned on (or off).
   late final AppLifecycleListener _lifecycle;
 
+  GpsLink? _gpsLink;
+
   @override
   void dispose() {
     _lifecycle.dispose();
+    _gpsLink?.dispose();
     HardwareKeyboard.instance.removeHandler(_mob.handleKey);
     _mob.dispose();
     _watch.dispose();

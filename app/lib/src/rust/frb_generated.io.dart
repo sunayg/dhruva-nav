@@ -109,6 +109,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FollowStatusDto dco_decode_box_autoadd_follow_status_dto(dynamic raw);
 
   @protected
+  GpsRequestDto dco_decode_box_autoadd_gps_request_dto(dynamic raw);
+
+  @protected
   GpxSelectionDto dco_decode_box_autoadd_gpx_selection_dto(dynamic raw);
 
   @protected
@@ -131,6 +134,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   MobStateDto dco_decode_box_autoadd_mob_state_dto(dynamic raw);
+
+  @protected
+  MotionDto dco_decode_box_autoadd_motion_dto(dynamic raw);
 
   @protected
   NoRoomDto dco_decode_box_autoadd_no_room_dto(dynamic raw);
@@ -239,6 +245,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FollowStatusDto dco_decode_follow_status_dto(dynamic raw);
+
+  @protected
+  GpsRequestDto dco_decode_gps_request_dto(dynamic raw);
 
   @protected
   GpxExportCheckDto dco_decode_gpx_export_check_dto(dynamic raw);
@@ -433,6 +442,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ModelInfoDto dco_decode_model_info_dto(dynamic raw);
 
   @protected
+  MotionDto dco_decode_motion_dto(dynamic raw);
+
+  @protected
   NoRoomDto dco_decode_no_room_dto(dynamic raw);
 
   @protected
@@ -480,6 +492,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FollowStatusDto? dco_decode_opt_box_autoadd_follow_status_dto(dynamic raw);
 
   @protected
+  GpsRequestDto? dco_decode_opt_box_autoadd_gps_request_dto(dynamic raw);
+
+  @protected
   GroupNoticeDto? dco_decode_opt_box_autoadd_group_notice_dto(dynamic raw);
 
   @protected
@@ -501,6 +516,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   MobStateDto? dco_decode_opt_box_autoadd_mob_state_dto(dynamic raw);
+
+  @protected
+  MotionDto? dco_decode_opt_box_autoadd_motion_dto(dynamic raw);
 
   @protected
   NoRoomDto? dco_decode_opt_box_autoadd_no_room_dto(dynamic raw);
@@ -762,6 +780,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  GpsRequestDto sse_decode_box_autoadd_gps_request_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   GpxSelectionDto sse_decode_box_autoadd_gpx_selection_dto(
     SseDeserializer deserializer,
   );
@@ -796,6 +819,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MobStateDto sse_decode_box_autoadd_mob_state_dto(
     SseDeserializer deserializer,
   );
+
+  @protected
+  MotionDto sse_decode_box_autoadd_motion_dto(SseDeserializer deserializer);
 
   @protected
   NoRoomDto sse_decode_box_autoadd_no_room_dto(SseDeserializer deserializer);
@@ -922,6 +948,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FollowStatusDto sse_decode_follow_status_dto(SseDeserializer deserializer);
+
+  @protected
+  GpsRequestDto sse_decode_gps_request_dto(SseDeserializer deserializer);
 
   @protected
   GpxExportCheckDto sse_decode_gpx_export_check_dto(
@@ -1170,6 +1199,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ModelInfoDto sse_decode_model_info_dto(SseDeserializer deserializer);
 
   @protected
+  MotionDto sse_decode_motion_dto(SseDeserializer deserializer);
+
+  @protected
   NoRoomDto sse_decode_no_room_dto(SseDeserializer deserializer);
 
   @protected
@@ -1235,6 +1267,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  GpsRequestDto? sse_decode_opt_box_autoadd_gps_request_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   GroupNoticeDto? sse_decode_opt_box_autoadd_group_notice_dto(
     SseDeserializer deserializer,
   );
@@ -1264,6 +1301,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   MobStateDto? sse_decode_opt_box_autoadd_mob_state_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  MotionDto? sse_decode_opt_box_autoadd_motion_dto(
     SseDeserializer deserializer,
   );
 
@@ -1580,6 +1622,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_gps_request_dto(
+    GpsRequestDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_gpx_selection_dto(
     GpxSelectionDto self,
     SseSerializer serializer,
@@ -1624,6 +1672,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_mob_state_dto(
     MobStateDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_motion_dto(
+    MotionDto self,
     SseSerializer serializer,
   );
 
@@ -1797,6 +1851,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     FollowStatusDto self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_gps_request_dto(GpsRequestDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_gpx_export_check_dto(
@@ -2126,6 +2183,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_model_info_dto(ModelInfoDto self, SseSerializer serializer);
 
   @protected
+  void sse_encode_motion_dto(MotionDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_no_room_dto(NoRoomDto self, SseSerializer serializer);
 
   @protected
@@ -2201,6 +2261,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_gps_request_dto(
+    GpsRequestDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_group_notice_dto(
     GroupNoticeDto? self,
     SseSerializer serializer,
@@ -2239,6 +2305,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_mob_state_dto(
     MobStateDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_motion_dto(
+    MotionDto? self,
     SseSerializer serializer,
   );
 

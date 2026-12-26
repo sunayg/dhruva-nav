@@ -302,6 +302,18 @@ abstract class EngineApi {
   void setSimulator(SimConfigDto? cfg);
   PositionFixDto? lastFix();
 
+  /// The smoothed speed and course shown with the last fix.
+  MotionDto lastMotion();
+
+  /// The app is on screen (`true`) or not.
+  void setAppVisible(bool visible);
+
+  /// What the GPS source should do now.
+  GpsRequestDto gpsRequest();
+
+  /// Median seconds between device fixes (null until known).
+  double? fixIntervalS();
+
   // Boat GPS.
   /// False on a phone or tablet: its own GPS is carried, so it never runs
   /// the anchor watch.
@@ -851,6 +863,18 @@ class BridgeEngineApi extends EngineApi {
 
   @override
   PositionFixDto? lastFix() => _engine.lastFix();
+
+  @override
+  MotionDto lastMotion() => _engine.lastMotion();
+
+  @override
+  void setAppVisible(bool visible) => _engine.setAppVisible(visible: visible);
+
+  @override
+  GpsRequestDto gpsRequest() => _engine.gpsRequest();
+
+  @override
+  double? fixIntervalS() => _engine.fixIntervalS();
 
   @override
   bool anchorAllowed() => _engine.anchorAllowed();

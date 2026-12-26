@@ -175,7 +175,7 @@ fn fix_event_carries_var_at_boat() {
     let got = drain(&rx)
         .into_iter()
         .find_map(|ev| match ev {
-            EngineEvent::Fix { fix, var } => Some((fix, var)),
+            EngineEvent::Fix { fix, var, .. } => Some((fix, var)),
             _ => None,
         })
         .expect("a Fix event");

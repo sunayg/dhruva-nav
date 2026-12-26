@@ -18,7 +18,7 @@ use dhruva_charts::ChartKind;
 use dhruva_core::{Bounds, ColourMode, LatLon};
 use dhruva_engine::{
     AnchorConfig, AnchorState, ChartHereState, Engine, EngineConfig, EngineError, EngineEvent,
-    FixSource, OpenHooks, PositionFix, SimConfig, ViewArea, ViewCoverage,
+    FixSource, MobState, OpenHooks, PositionFix, SimConfig, ViewArea, ViewCoverage, motion::Motion,
 };
 use tempfile::TempDir;
 
@@ -4754,4 +4754,325 @@ fn fixed_device_keeps_the_anchor_watch() {
         e.anchor_state(),
         AnchorState::GpsLost { .. } | AnchorState::Watching { .. }
     ));
+}
+
+// Smoothed motion (#151): shown beside the raw fix.
+
+fn moving_fix(pos: LatLon, sog: f64, cog: f64, clock: &FakeClock) -> PositionFix {
+    PositionFix {
+        sog_kn: Some(sog),
+        cog_deg: Some(cog),
+        ..fix_at(pos, clock)
+    }
+}
+
+fn last_fix_event(rx: &Receiver<EngineEvent>) -> (PositionFix, Motion) {
+    drain(rx)
+        .into_iter()
+        .rev()
+        .find_map(|ev| match ev {
+            EngineEvent::Fix { fix, shown, .. } => Some((fix, shown)),
+            _ => None,
+        })
+        .expect("a Fix event")
+}
+
+#[test]
+fn fix_event_carries_raw_fix_and_smoothed_motion() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = open(config(dir.path(), &clock));
+    let rx = e.subscribe();
+    e.push_fix(moving_fix(start(), 6.0, 90.0, &clock));
+    drain(&rx);
+    clock.advance(1);
+    e.push_fix(moving_fix(start(), 6.0, 110.0, &clock));
+    let (fix, shown) = last_fix_event(&rx);
+    assert_eq!(fix.cog_deg, Some(110.0));
+    let c = shown.cog_deg.unwrap();
+    assert!(c > 90.0 && c < 110.0, "{c}");
+}
+
+#[test]
+fn raw_fixes_still_feed_track_mob_and_follow() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = open(config(dir.path(), &clock));
+    let id = e.start_track("Noisy").unwrap();
+    let mut pushed = vec![];
+    for i in 0..8 {
+        clock.advance(2);
+        let pos = dhruva_core::destination(start(), 0.0, 0.01 * f64::from(i + 1));
+        let cog = if i % 2 == 0 { 20.0 } else { 340.0 };
+        pushed.push(pos);
+        e.push_fix(moving_fix(pos, 6.0, cog, &clock));
+    }
+    assert!(e.flush_tracks(std::time::Duration::from_secs(5)));
+    let t = e.get_track(id).unwrap();
+    assert!(t.points.len() >= 2, "points={}", t.points.len());
+    for p in &t.points {
+        assert!(
+            pushed.contains(&p.pos),
+            "{:?} is not a pushed position",
+            p.pos
+        );
+    }
+    // A MOB press marks the raw fix position.
+    let last = *pushed.last().unwrap();
+    let MobState::Active(a) = e.mark_mob() else {
+        panic!("MOB not active");
+    };
+    assert_eq!(a.marks[0].pos, Some(last));
+}
+
+#[test]
+fn mob_guidance_uses_smoothed_course() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = open(config(dir.path(), &clock));
+    e.push_fix(moving_fix(start(), 5.0, 90.0, &clock));
+    e.mark_mob();
+    let mut last = start();
+    for i in 0..20 {
+        clock.advance(1);
+        last = dhruva_core::destination(start(), 90.0, 0.002 * f64::from(i + 1));
+        let cog = if i % 2 == 0 { 80.0 } else { 100.0 };
+        e.push_fix(moving_fix(last, 5.0, cog, &clock));
+    }
+    let MobState::Active(a) = e.mob_state() else {
+        panic!("MOB not active");
+    };
+    let g = a.guidance.unwrap();
+    let c = g.cog_deg.unwrap();
+    assert!((c - 90.0).abs() < 5.0, "{c}");
+    let mark = a.marks[0].pos.unwrap();
+    assert!((g.bearing_deg - dhruva_core::bearing_deg(last, mark)).abs() < 1e-9);
+    assert_eq!(g.boat, last);
+}
+
+#[test]
+fn simulator_start_resets_motion() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = open(config(dir.path(), &clock));
+    let rx = e.subscribe();
+    e.push_fix(moving_fix(start(), 6.0, 90.0, &clock));
+    drain(&rx);
+    e.set_simulator(Some(SimConfig {
+        start: start(),
+        sog_kn: 6.0,
+        cog_deg: 270.0,
+    }));
+    clock.advance(1);
+    e.tick();
+    let (fix, shown) = last_fix_event(&rx);
+    assert_eq!(fix.source, FixSource::Simulator);
+    assert_eq!(shown.cog_deg, Some(270.0));
+}
+
+#[test]
+fn last_motion_matches_last_event() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = open(config(dir.path(), &clock));
+    assert_eq!(e.last_motion(), Motion::default());
+    let rx = e.subscribe();
+    for cog in [90.0, 110.0, 130.0] {
+        clock.advance(1);
+        e.push_fix(moving_fix(start(), 6.0, cog, &clock));
+    }
+    let (_, shown) = last_fix_event(&rx);
+    assert_eq!(e.last_motion(), shown);
+}
+
+#[test]
+fn mob_guidance_stays_raw_when_its_fix_is_not_the_one_shown() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = open(config(dir.path(), &clock));
+    e.push_fix(moving_fix(start(), 5.0, 90.0, &clock));
+    e.set_simulator(Some(SimConfig {
+        start: start(),
+        sog_kn: 6.0,
+        cog_deg: 270.0,
+    }));
+    e.mark_mob();
+    // The simulator fix is shown and smoothed (course 270).
+    clock.advance(1);
+    e.tick();
+    assert_eq!(e.last_fix().unwrap().source, FixSource::Simulator);
+    // A device fix latches the simulator out of the MOB path: guidance now
+    // comes from the device, while the simulator stays on screen.
+    clock.advance(1);
+    e.push_fix(moving_fix(
+        dhruva_core::destination(start(), 0.0, 0.01),
+        3.0,
+        45.0,
+        &clock,
+    ));
+    assert_eq!(e.last_fix().unwrap().source, FixSource::Simulator);
+    let MobState::Active(a) = e.mob_state() else {
+        panic!("MOB not active");
+    };
+    let g = a.guidance.unwrap();
+    assert_eq!(g.source, FixSource::Device);
+    assert_eq!(g.cog_deg, Some(45.0));
+    assert_eq!(g.sog_kn, Some(3.0));
+}
+
+// GPS rate (#152).
+
+fn gps_requests(rx: &Receiver<EngineEvent>) -> Vec<dhruva_engine::GpsRequest> {
+    drain(rx)
+        .into_iter()
+        .filter_map(|ev| match ev {
+            EngineEvent::GpsRequest(r) => Some(r),
+            _ => None,
+        })
+        .collect()
+}
+
+fn gps_test_route() -> dhruva_engine::Route {
+    use dhruva_engine::{Route, Waypoint};
+    let wp = |name: &str, lat: f64| Waypoint {
+        id: uuid::Uuid::new_v4(),
+        name: name.into(),
+        pos: LatLon { lat, lon: 73.8 },
+        sym: None,
+        note: None,
+        created: None,
+    };
+    Route {
+        id: uuid::Uuid::new_v4(),
+        name: "North".into(),
+        points: vec![wp("A", 15.5), wp("B", 15.6)],
+    }
+}
+
+#[test]
+fn hidden_app_asks_5s_and_shown_asks_1s() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = open(config(dir.path(), &clock));
+    assert_eq!(e.gps_request().interval_ms, 1000);
+    let rx = e.subscribe();
+    e.set_app_visible(false);
+    let got = gps_requests(&rx);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].interval_ms, 5000);
+    e.set_app_visible(true);
+    let got = gps_requests(&rx);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].interval_ms, 1000);
+    // No change: no event.
+    e.set_app_visible(true);
+    assert!(gps_requests(&rx).is_empty());
+}
+
+#[test]
+fn mob_press_asks_1s_at_once_while_hidden() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = open(config(dir.path(), &clock));
+    e.set_app_visible(false);
+    e.push_fix(fix_at(start(), &clock));
+    let rx = e.subscribe();
+    e.mark_mob();
+    let got = gps_requests(&rx);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].interval_ms, 1000);
+    e.clear_mob().unwrap();
+    let got = gps_requests(&rx);
+    assert_eq!(got.last().map(|r| r.interval_ms), Some(5000), "{got:?}");
+}
+
+/// Failure path: a hidden app with a slow GPS must still raise the MOB's
+/// GPS-lost cause at 30 s.
+#[test]
+fn mob_hidden_gps_lost_still_sounds_at_30s() {
+    use dhruva_engine::MobCause;
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = open(config(dir.path(), &clock));
+    e.set_app_visible(false);
+    clock.advance(1);
+    e.push_fix(fix_at(start(), &clock));
+    e.mark_mob();
+    let lost = |e: &Engine| match e.mob_state() {
+        MobState::Active(a) => a
+            .causes
+            .iter()
+            .any(|c| matches!(c.cause, MobCause::GpsLost { .. })),
+        MobState::Inactive => panic!("MOB ended"),
+    };
+    for _ in 0..20 {
+        clock.advance(1);
+        e.tick();
+    }
+    assert!(!lost(&e));
+    for _ in 0..12 {
+        clock.advance(1);
+        e.tick();
+    }
+    assert!(lost(&e), "{:?}", e.mob_state());
+}
+
+#[test]
+fn track_and_route_set_flags() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = open(config(dir.path(), &clock));
+    let rx = e.subscribe();
+    e.start_track("Sail").unwrap();
+    let got = gps_requests(&rx);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(got[0].recording && !got[0].following);
+    let r = gps_test_route();
+    e.save_route(&r).unwrap();
+    e.activate_route(r.id).unwrap();
+    let got = gps_requests(&rx);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(got[0].recording && got[0].following);
+    e.stop_track().unwrap();
+    let got = gps_requests(&rx);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(!got[0].recording && got[0].following);
+    e.deactivate_route();
+    let got = gps_requests(&rx);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(!got[0].recording && !got[0].following);
+}
+
+#[test]
+fn restored_recording_sets_flag_on_start() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    {
+        let e = open(config(dir.path(), &clock));
+        e.start_track("Sail").unwrap();
+        assert!(e.gps_request().recording);
+    }
+    // The app was killed while recording and is opened again.
+    let e = open(config(dir.path(), &clock));
+    assert!(e.recording_track().is_some());
+    let r = e.gps_request();
+    assert!(r.recording, "{r:?}");
+    assert!(!r.following);
+}
+
+#[test]
+fn fix_interval_from_device_fixes_only() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = open(config(dir.path(), &clock));
+    assert_eq!(e.fix_interval_s(), None);
+    e.set_simulator(parked_sim(start()));
+    for _ in 0..10 {
+        clock.advance(1);
+        e.tick();
+        if clock.now().timestamp() % 2 == 0 {
+            e.push_fix(device_fix_east(1.0, &clock));
+        }
+    }
+    assert_eq!(e.fix_interval_s(), Some(2.0));
 }

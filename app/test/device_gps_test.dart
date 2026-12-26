@@ -4,6 +4,7 @@ import 'dart:async';
 
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/gps/device_gps.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:geolocator/geolocator.dart';
 
@@ -44,6 +45,36 @@ void main() {
     expect(f.accuracyM, isNull);
   });
 
+  test('position_from_map_keeps_minus_one_as_unknown', () {
+    // Shaped like GpsSource.fixMap: int time, -1.0 for unknown values.
+    final p = DeviceGps.positionFromMap({
+      'timeMs': 1766000000000,
+      'lat': 18.92,
+      'lon': 72.83,
+      'speedMs': -1.0,
+      'bearingDeg': 123.0,
+      'accuracyM': -1.0,
+    });
+    expect(p.heading, 123.0);
+    expect(p.timestamp.millisecondsSinceEpoch, 1766000000000);
+    final f = DeviceGps.toFix(p);
+    expect(f.sogKn, isNull);
+    expect(f.cogDeg, isNull, reason: 'no speed: course unknown');
+    expect(f.accuracyM, isNull);
+    final moving = DeviceGps.toFix(
+      DeviceGps.positionFromMap({
+        'timeMs': 1766000000000,
+        'lat': 18.92,
+        'lon': 72.83,
+        'speedMs': 3.0,
+        'bearingDeg': 123.0,
+        'accuracyM': 4.0,
+      }),
+    );
+    expect(moving.cogDeg, 123.0);
+    expect(moving.accuracyM, 4.0);
+  });
+
   test('device_fix_course_known_only_when_moving', () {
     // Moving at 5 kn due north, no bearing accuracy reported: COG 000°.
     final north = DeviceGps.toFix(
@@ -59,15 +90,18 @@ void main() {
   group('feed', () {
     late FakeEngineApi api;
     late List<StreamController<Position>> feeds;
+    late List<Duration> intervals;
     late DeviceGps gps;
 
     setUp(() {
       api = FakeEngineApi();
       feeds = [];
+      intervals = [];
       gps = DeviceGps(
         api,
         permission: () async => null,
-        positions: () {
+        positions: (interval) {
+          intervals.add(interval);
           final c = StreamController<Position>();
           feeds.add(c);
           return c.stream;
@@ -128,13 +162,73 @@ void main() {
       expect(feeds, hasLength(2));
     });
 
+    testWidgets('set_interval_resubscribes_with_new_interval', (tester) async {
+      await gps.start();
+      var cancelled = false;
+      feeds.last.onCancel = () => cancelled = true;
+      gps.setInterval(const Duration(seconds: 5));
+      await tester.pump();
+      expect(intervals, [
+        const Duration(seconds: 1),
+        const Duration(seconds: 5),
+      ]);
+      expect(cancelled, isTrue, reason: 'the first stream is let go');
+      feeds.last.add(pos());
+      await tester.pump();
+      expect(api.pushed, hasLength(1));
+    });
+
+    testWidgets('same_interval_does_nothing', (tester) async {
+      await gps.start();
+      gps.setInterval(const Duration(seconds: 1));
+      await tester.pump();
+      expect(intervals, [const Duration(seconds: 1)]);
+      expect(feeds, hasLength(1));
+    });
+
+    testWidgets('interval_change_during_retry_gives_one_stream', (
+      tester,
+    ) async {
+      await gps.start();
+      feeds.last.addError(const LocationServiceDisabledException());
+      await tester.pump();
+      expect(feeds, hasLength(1), reason: 'waiting to retry');
+      gps.setInterval(const Duration(seconds: 5));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 70));
+      final live = feeds.where((c) => c.hasListener).toList();
+      expect(live, hasLength(1), reason: 'one stream after the retry');
+      expect(intervals.last, const Duration(seconds: 5));
+      live.single.add(pos());
+      await tester.pump();
+      expect(api.pushed, hasLength(1));
+    });
+
+    testWidgets('precise_location_off_says_so_and_retries', (tester) async {
+      await gps.start();
+      feeds.last.addError(PlatformException(code: 'precise'));
+      await tester.pump();
+      expect(
+        gps.off.value,
+        'Precise location is off: turn it on for Dhruva in Android settings',
+      );
+      await tester.pump(const Duration(seconds: 1));
+      expect(feeds, hasLength(2), reason: 'still retries');
+    });
+
+    testWidgets('interval_change_before_start_is_remembered', (tester) async {
+      gps.setInterval(const Duration(seconds: 5));
+      await gps.start();
+      expect(intervals, [const Duration(seconds: 5)]);
+    });
+
     testWidgets('permission_refused_says_so_and_does_not_retry', (
       tester,
     ) async {
       gps = DeviceGps(
         api,
         permission: () async => 'Location permission refused',
-        positions: () {
+        positions: (interval) {
           final c = StreamController<Position>();
           feeds.add(c);
           return c.stream;

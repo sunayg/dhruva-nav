@@ -8,7 +8,7 @@ import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `adjusted_areas_of`, `chart_errors`, `export_check`, `forward_events`, `from_engine`, `from_ms`, `invalid`, `known_accuracy`, `new`, `parse_id`, `source_entries`, `sources_dto`, `tile_dto`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`, `try_from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`, `try_from`
 
 /// A fresh id (UUID v4 string) for a new chart group. Ids are made here
 /// because the Dart side has no uuid dependency.
@@ -146,6 +146,9 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// no event would ever arrive: the anchor watch is unmonitored).
   Stream<EngineEventDto> events();
 
+  /// Median seconds between device fixes (`None` until known).
+  double? fixIntervalS();
+
   /// A note about a followed route that came back after a restart.
   String? followNote();
 
@@ -154,6 +157,9 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   Future<RouteDto> getRoute({required String id});
 
   Future<TrackDto> getTrack({required String id});
+
+  /// What the GPS source should do now.
+  GpsRequestDto gpsRequest();
 
   /// Write `sel` as GPX 1.1 to `path`. Returns how many marks or points
   /// were left out because their position could not be written.
@@ -243,6 +249,9 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   Future<List<InstalledPackDto>> installedPacks();
 
   PositionFixDto? lastFix();
+
+  /// The smoothed speed and course shown with the last fix.
+  MotionDto lastMotion();
 
   /// Every chart set in the library folders.
   Future<List<LibrarySetDto>> librarySets();
@@ -487,6 +496,9 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   /// `None` is all charts; an unknown id is InvalidInput.
   Future<void> setActiveChartGroup({String? id});
+
+  /// The app is on screen (`true`) or not.
+  void setAppVisible({required bool visible});
 
   Future<void> setAutoChartGroupsOn({required bool on_});
 
@@ -1358,6 +1370,9 @@ class EngineEventDto {
   /// course, no variation or in the blackout zone).
   final double? cogMagDeg;
 
+  /// The smoothed speed and course to show (Fix only).
+  final MotionDto? shown;
+
   /// The MOB state (Mob only).
   final MobStateDto? mob;
 
@@ -1370,6 +1385,9 @@ class EngineEventDto {
   /// The download job that changed (Download only).
   final DownloadJobDto? download;
 
+  /// What the GPS source should do (GpsRequest only).
+  final GpsRequestDto? gpsRequest;
+
   const EngineEventDto({
     required this.kind,
     this.fix,
@@ -1377,10 +1395,12 @@ class EngineEventDto {
     this.follow,
     this.var_,
     this.cogMagDeg,
+    this.shown,
     this.mob,
     this.dataStore,
     this.importProgress,
     this.download,
+    this.gpsRequest,
   });
 
   @override
@@ -1391,10 +1411,12 @@ class EngineEventDto {
       follow.hashCode ^
       var_.hashCode ^
       cogMagDeg.hashCode ^
+      shown.hashCode ^
       mob.hashCode ^
       dataStore.hashCode ^
       importProgress.hashCode ^
-      download.hashCode;
+      download.hashCode ^
+      gpsRequest.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1407,10 +1429,12 @@ class EngineEventDto {
           follow == other.follow &&
           var_ == other.var_ &&
           cogMagDeg == other.cogMagDeg &&
+          shown == other.shown &&
           mob == other.mob &&
           dataStore == other.dataStore &&
           importProgress == other.importProgress &&
-          download == other.download;
+          download == other.download &&
+          gpsRequest == other.gpsRequest;
 }
 
 enum EngineEventKind {
@@ -1441,6 +1465,9 @@ enum EngineEventKind {
 
   /// A chart download job changed. `download` is the job as it is now.
   download,
+
+  /// What the GPS source should do changed. `gps_request` is set.
+  gpsRequest,
 }
 
 /// What to export. `None` means all of that kind.
@@ -1520,6 +1547,36 @@ class FollowStatusDto {
           finished == other.finished &&
           btwMagDeg == other.btwMagDeg &&
           var_ == other.var_;
+}
+
+/// What the GPS source should do now.
+class GpsRequestDto {
+  final int intervalMs;
+
+  /// A track is recording: keep the GPS running with the screen off.
+  final bool recording;
+
+  /// A route is followed: keep the GPS running with the screen off.
+  final bool following;
+
+  const GpsRequestDto({
+    required this.intervalMs,
+    required this.recording,
+    required this.following,
+  });
+
+  @override
+  int get hashCode =>
+      intervalMs.hashCode ^ recording.hashCode ^ following.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is GpsRequestDto &&
+          runtimeType == other.runtimeType &&
+          intervalMs == other.intervalMs &&
+          recording == other.recording &&
+          following == other.following;
 }
 
 /// How big an export would be, and whether Dhruva could read it back.
@@ -2288,6 +2345,34 @@ class ModelInfoDto {
           validToYear == other.validToYear &&
           fromFile == other.fromFile &&
           fileError == other.fileError;
+}
+
+/// Smoothed speed and course, for display only.
+class MotionDto {
+  final double? sogKn;
+
+  /// `None` while the course is hidden (slow or no course yet).
+  final double? cogDeg;
+
+  /// The last course that was shown, kept while the course is hidden.
+  final double? lastCogDeg;
+
+  const MotionDto({this.sogKn, this.cogDeg, this.lastCogDeg});
+
+  static Future<MotionDto> default_() =>
+      RustLib.instance.api.crateApiMotionDtoDefault();
+
+  @override
+  int get hashCode => sogKn.hashCode ^ cogDeg.hashCode ^ lastCogDeg.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MotionDto &&
+          runtimeType == other.runtimeType &&
+          sogKn == other.sogKn &&
+          cogDeg == other.cogDeg &&
+          lastCogDeg == other.lastCogDeg;
 }
 
 /// How much room a job paused for space needs: bytes left to download,

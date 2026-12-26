@@ -211,6 +211,10 @@ class _ChartScreenState extends State<ChartScreen> {
 
   PositionFixDto? _fix;
 
+  /// The smoothed speed and course the engine shows. Null until the engine
+  /// has said: the strip and the boat then use the raw fix.
+  MotionDto? _shown;
+
   /// The radius being set on the anchor sheet (metres), drawn around the
   /// boat. Display only.
   final _anchorPreview = ValueNotifier<double?>(null);
@@ -441,6 +445,7 @@ class _ChartScreenState extends State<ChartScreen> {
     _readS52RestoreError();
     _readDataStoreError();
     _fix = widget.api.lastFix();
+    _shown = _motionOrNull(widget.api.lastMotion());
     _follow = widget.api.followStatus();
     _readMagnetic();
     // Not through [_try]: no snackbar is possible before the first build.
@@ -469,6 +474,13 @@ class _ChartScreenState extends State<ChartScreen> {
     setState(() => _activeRoute = route);
   }
 
+  /// An engine motion with nothing in it (no fix yet) counts as none.
+  static MotionDto? _motionOrNull(MotionDto m) =>
+      m.sogKn == null && m.cogDeg == null && m.lastCogDeg == null ? null : m;
+
+  /// The course the boat icon points at.
+  double? get _boatCogDeg => _shown != null ? _shown!.lastCogDeg : _fix?.cogDeg;
+
   /// The variation and magnetic course for the last fix, read once at the
   /// start; fix events then bring them.
   void _readMagnetic() {
@@ -477,7 +489,7 @@ class _ChartScreenState extends State<ChartScreen> {
       final f = _fix;
       if (f == null) return;
       _var = widget.api.variationAt(f.pos.lat, f.pos.lon);
-      final cog = f.cogDeg;
+      final cog = _shown != null ? _shown!.cogDeg : f.cogDeg;
       _cogMag = cog == null
           ? null
           : widget.api.magneticBearing(f.pos.lat, f.pos.lon, cog);
@@ -945,6 +957,7 @@ class _ChartScreenState extends State<ChartScreen> {
         if (f == null) return;
         setState(() {
           _fix = f;
+          _shown = e.shown;
           _var = e.var_;
           _cogMag = e.cogMagDeg;
         });
@@ -994,6 +1007,9 @@ class _ChartScreenState extends State<ChartScreen> {
       case EngineEventKind.importProgress:
       case EngineEventKind.download:
         // Shown by the import and download screens, not here.
+        break;
+      case EngineEventKind.gpsRequest:
+        // Applied by the GPS source, not this screen.
         break;
     }
   }
@@ -2187,6 +2203,7 @@ class _ChartScreenState extends State<ChartScreen> {
                 builder: (context, folded, _) => _withBearings(
                   (mode) => InstrumentStrip(
                     fix: _fix,
+                    shown: _shown,
                     follow: _follow,
                     folded: folded,
                     onFoldChanged: widget.onSetFolded,
@@ -2368,7 +2385,7 @@ class _ChartScreenState extends State<ChartScreen> {
                                     onTapPoint: _tapEditPoint,
                                   ),
                                 ),
-                              BoatLayer(fix: _fix),
+                              BoatLayer(fix: _fix, cogDeg: _boatCogDeg),
                             ],
                           ),
                         ),

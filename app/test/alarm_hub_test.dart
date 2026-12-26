@@ -29,6 +29,98 @@ void main() {
   });
   tearDown(() => hub.dispose());
 
+  test('keep_gps_starts_and_stops_service', () async {
+    hub.setKeepGps(recording: true, following: false);
+    await pumpEventQueue();
+    expect(service.running, isTrue);
+    expect(service.starts, 1);
+    expect(service.gpsKept.last, (recording: true, following: false));
+    expect(service.watching.last, isEmpty, reason: 'no alarm kind');
+
+    hub.setKeepGps(recording: true, following: true);
+    await pumpEventQueue();
+    expect(service.starts, 1, reason: 'the same service');
+    expect(service.gpsKept.last, (recording: true, following: true));
+
+    hub.setKeepGps(recording: false, following: false);
+    await pumpEventQueue();
+    expect(service.running, isFalse);
+    expect(service.stops, 1);
+  });
+
+  test('alarm_and_gps_share_one_service', () async {
+    hub.setActive(AlarmKind.mob, true);
+    hub.setKeepGps(recording: true, following: false); // MOB's own track
+    await pumpEventQueue();
+    expect(service.starts, 1);
+    hub.setActive(AlarmKind.mob, false);
+    await pumpEventQueue();
+    expect(service.running, isTrue, reason: 'the track still records');
+    expect(service.stops, 0);
+    expect(service.watching.last, isEmpty);
+    expect(service.gpsKept.last, (recording: true, following: false));
+    hub.setKeepGps(recording: false, following: false);
+    await pumpEventQueue();
+    expect(service.running, isFalse);
+    expect(service.starts, 1, reason: 'never a second service');
+    expect(service.stops, 1);
+  });
+
+  test('gps_joining_a_running_alarm_service_starts_nothing_new', () async {
+    hub.setActive(AlarmKind.anchor, true);
+    await pumpEventQueue();
+    hub.setKeepGps(recording: true, following: false);
+    await pumpEventQueue();
+    expect(service.starts, 1);
+    hub.setActive(AlarmKind.anchor, false);
+    await pumpEventQueue();
+    expect(service.running, isTrue);
+    expect(service.watching.last, isEmpty);
+  });
+
+  test('a_settings_change_the_service_cannot_make_is_told', () async {
+    // Failure path: a MOB watch that did not get its options is not
+    // protected in the background; the crew must see it.
+    hub.setKeepGps(recording: true, following: false);
+    await pumpEventQueue();
+    service.failWatching = const ServiceChangeFailed('could not change');
+    var told = 0;
+    hub.addListener(() => told++);
+    hub.setActive(AlarmKind.mob, true);
+    await pumpEventQueue();
+    expect(hub.serviceError, 'could not change');
+    expect(told, greaterThan(0));
+    // A later call that works clears it.
+    service.failWatching = null;
+    hub.setKeepGps(recording: true, following: true);
+    await pumpEventQueue();
+    expect(hub.serviceError, isNull);
+  });
+
+  test('mob_joining_a_gps_only_service_still_has_the_sound_warning', () async {
+    // The sound and permission checks run when the service starts, so they
+    // must run for a track too: an alarm kind may join later.
+    player.soundWarning = noSoundPlayerText;
+    hub.setKeepGps(recording: true, following: false);
+    await pumpEventQueue();
+    expect(service.starts, 1);
+    expect(player.checks, 1);
+    expect(service.permissionRequests, 1);
+    hub.setActive(AlarmKind.mob, true);
+    await pumpEventQueue();
+    expect(service.starts, 1, reason: 'the same service');
+    expect(hub.soundPlayerWarning, noSoundPlayerText);
+  });
+
+  test('keep_gps_that_fails_to_start_is_told', () async {
+    // Failure path: the service must not start; the hub says why.
+    service.startError = 'refused';
+    hub.setKeepGps(recording: true, following: false);
+    await pumpEventQueue();
+    expect(hub.serviceError, 'refused');
+    expect(service.running, isFalse);
+  });
+
   test('anchor_disarmed_during_mob_keeps_service_up', () async {
     hub.setActive(AlarmKind.anchor, true);
     hub.setActive(AlarmKind.mob, true);

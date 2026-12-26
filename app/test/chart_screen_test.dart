@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import 'dart:math' as math;
+
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/map/map_buttons.dart';
@@ -54,6 +56,34 @@ void main() {
     expect(find.text('6.2'), findsOneWidget);
     expect(find.text('045'), findsOneWidget);
     expect(find.text('COG °T'), findsOneWidget);
+  });
+
+  testWidgets('boat_keeps_last_course_when_course_blank', (tester) async {
+    await pumpApp(tester);
+    api.emitFix(
+      fixAt(18.92, 72.83, sog: 0.3, cog: 200),
+      shown: const MotionDto(sogKn: 0.3, lastCogDeg: 45),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+
+    final boat = tester.widget<Transform>(find.byKey(const Key('boat')));
+    final angle = math.atan2(
+      boat.transform.entry(1, 0),
+      boat.transform.entry(0, 0),
+    );
+    expect(angle, closeTo(45 * math.pi / 180, 1e-6));
+    expect(find.text('---'), findsOneWidget);
+  });
+
+  testWidgets('strip_shows_smoothed_values_from_fix_event', (tester) async {
+    await pumpApp(tester);
+    api.emitFix(
+      fixAt(18.92, 72.83, sog: 7.0, cog: 100),
+      shown: const MotionDto(sogKn: 6.2, cogDeg: 95, lastCogDeg: 95),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('6.2'), findsOneWidget);
+    expect(find.text('095'), findsOneWidget);
   });
 
   testWidgets('night_mode_uses_red_on_black', (tester) async {

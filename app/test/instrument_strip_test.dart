@@ -28,6 +28,7 @@ void main() {
     bool folded = false,
     FollowStatusDto? follow,
     PositionFixDto? fix,
+    MotionDto? shown,
     BearingMode bearings = BearingMode.trueOnly,
     double? cogMagDeg,
     VariationDto? variation,
@@ -41,6 +42,7 @@ void main() {
             alignment: Alignment.bottomCenter,
             child: InstrumentStrip(
               fix: fix,
+              shown: shown,
               follow: follow,
               bearings: bearings,
               cogMagDeg: cogMagDeg,
@@ -171,6 +173,50 @@ void main() {
       );
       expect(tester.takeException(), isNull);
     });
+
+    for (final d in UiDensity.values) {
+      testWidgets('shows_smoothed_values_not_raw_${d.name}_$where', (
+        tester,
+      ) async {
+        platform(linux);
+        await pumpStrip(
+          tester,
+          density: d,
+          fix: const PositionFixDto(
+            pos: LatLonDto(lat: 10, lon: 70),
+            sogKn: 7.0,
+            cogDeg: 100,
+            accuracyM: 5,
+            timeMs: 0,
+            source: FixSourceDto.device,
+          ),
+          shown: const MotionDto(sogKn: 6.2, cogDeg: 95, lastCogDeg: 95),
+        );
+        expect(find.text('6.2'), findsOneWidget);
+        expect(find.text('095'), findsOneWidget);
+        expect(find.text('7.0'), findsNothing);
+        expect(find.text('100'), findsNothing);
+      });
+
+      testWidgets('blank_course_shows_dashes_${d.name}_$where', (tester) async {
+        platform(linux);
+        await pumpStrip(
+          tester,
+          density: d,
+          fix: const PositionFixDto(
+            pos: LatLonDto(lat: 10, lon: 70),
+            sogKn: 0.3,
+            cogDeg: 100,
+            accuracyM: 5,
+            timeMs: 0,
+            source: FixSourceDto.device,
+          ),
+          shown: const MotionDto(sogKn: 0.3, lastCogDeg: 95),
+        );
+        expect(find.text('---'), findsOneWidget);
+        expect(find.text('0.3'), findsOneWidget);
+      });
+    }
 
     testWidgets('compact_both_puts_M_in_the_label_$where', (tester) async {
       platform(linux);

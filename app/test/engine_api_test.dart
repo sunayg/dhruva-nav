@@ -147,6 +147,51 @@ void main() {
   // has no test here: BridgeEngineApi needs a DhruvaEngine, which needs the
   // native library that unit tests cannot load.
 
+  test('motion and GPS request calls: fake keeps and returns them', () async {
+    // BridgeEngineApi forwards these four one to one; it cannot be built
+    // here (native library), so the fake is what the widgets see.
+    expect(api.lastMotion(), const MotionDto());
+    expect(api.gpsRequest().intervalMs, 1000);
+    expect(api.gpsRequest().recording, isFalse);
+    expect(api.gpsRequest().following, isFalse);
+    expect(api.fixIntervalS(), isNull);
+
+    api.motion = const MotionDto(sogKn: 4.5, cogDeg: 100, lastCogDeg: 100);
+    api.fixInterval = 1.0;
+    expect(api.lastMotion().sogKn, 4.5);
+    expect(api.lastMotion().cogDeg, 100);
+    expect(api.fixIntervalS(), 1.0);
+
+    api.setAppVisible(false);
+    api.setAppVisible(true);
+    expect(api.visibleCalls, [false, true]);
+
+    api.emitGpsRequest(
+      const GpsRequestDto(intervalMs: 5000, recording: true, following: false),
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(kinds, [EngineEventKind.gpsRequest]);
+    expect(api.gpsRequest().intervalMs, 5000);
+    expect(api.gpsRequest().recording, isTrue);
+  });
+
+  test('emitFix can carry the shown motion', () async {
+    final events = <EngineEventDto>[];
+    api.events().listen(events.add);
+    api.emitFix(
+      PositionFixDto(
+        pos: const LatLonDto(lat: 50, lon: 0),
+        sogKn: 5,
+        cogDeg: 80,
+        timeMs: 1,
+        source: FixSourceDto.device,
+      ),
+      shown: const MotionDto(sogKn: 4.5, cogDeg: 100, lastCogDeg: 100),
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(events.single.shown?.cogDeg, 100);
+  });
+
   test('fake vector tile is the draw list fixture', () async {
     final ppm = logicalPxPerMm();
     final bytes = await api.vectorTile(16, 19300, 24630, ppm);
