@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import 'dart:async';
+import 'dart:io';
 
 import 'package:dhruva/alarm/alarm_hub.dart' show AlarmKind;
 import 'package:dhruva/anchor/alarm_service.dart';
@@ -108,6 +109,10 @@ void main() {
       late bool failRestart;
       Completer<void>? holdStartService;
       Completer<void>? holdRestart;
+      Completer<void>? holdUpdate;
+
+      /// Every stopWithTask value any start or update sent.
+      late List<Object?> sentStopWithTask;
 
       /// What the native service keeps in its preferences: like the plugin
       /// (ForegroundTaskOptions.updateData), an update or start that leaves
@@ -115,6 +120,9 @@ void main() {
       late Map<String, Object?> native;
 
       void writeNative(Map<Object?, Object?> args) {
+        if (args.containsKey('stopWithTask')) {
+          sentStopWithTask.add(args['stopWithTask']);
+        }
         for (final k in ['allowWakeLock', 'allowAutoRestart']) {
           if (args[k] != null) native[k] = args[k];
         }
@@ -133,6 +141,8 @@ void main() {
         failRestart = false;
         holdStartService = null;
         holdRestart = null;
+        holdUpdate = null;
+        sentStopWithTask = [];
         native = {};
         startFails = false;
         running = false;
@@ -143,6 +153,10 @@ void main() {
           // updateService with options is what reaches the native service.
           if (call.method == 'updateService') {
             final args = call.arguments as Map<Object?, Object?>;
+            final held = holdUpdate;
+            if (held != null && args['notificationContentTitle'] == null) {
+              await held.future;
+            }
             if (failUpdate) throw PlatformException(code: 'refused');
             // A mode change sends options alone; notification updates carry
             // them along with the text.
@@ -197,16 +211,36 @@ void main() {
                 (c.arguments is Map && (c.arguments as Map)['id'] == 4102)),
       );
 
+      late Directory guardDir;
+      setUp(() {
+        // The watchdog's copy of the watch guard, in a scratch folder.
+        guardDir = Directory(
+          '${Platform.environment['HOME']}/.cache/dhruva-scratch/t6-guard',
+        )..createSync(recursive: true);
+        final f = File('${guardDir.path}/watch_guard_kinds');
+        if (f.existsSync()) f.deleteSync();
+        watchGuardFile = () async => f;
+      });
+
+      /// Wait (real time) until [done]: the guard copy is written to a real
+      /// file first, so the service calls come a little later.
+      Future<void> until(bool Function() done) async {
+        for (var i = 0; i < 400 && !done(); i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+        expect(done(), isTrue, reason: 'gave up waiting');
+      }
+
       bool shown4102() => noteCalls.any((c) => c.method == 'show');
 
       group('GPS only', () {
-        test('gps_only_uses_no_wake_lock_and_stops_with_task', () async {
+        test('gps_only_uses_no_wake_lock_and_never_stops_with_task', () async {
           final s = AndroidAlarmService();
           await s.setWatching({}, recording: true);
           expect(await s.start(), isNull);
           final o = FlutterForegroundTask.foregroundTaskOptions!;
           expect(o.allowWakeLock, isFalse);
-          expect(o.stopWithTask, isTrue);
+          expect(o.stopWithTask, isFalse, reason: 'it would end the service');
           expect(o.allowAutoRestart, isFalse);
           await s.stop();
         });
@@ -255,12 +289,12 @@ void main() {
           expect(fgtCalls, contains('restartService'));
           final o = FlutterForegroundTask.foregroundTaskOptions!;
           expect(o.allowWakeLock, isFalse);
-          expect(o.stopWithTask, isTrue);
+          expect(o.stopWithTask, isFalse, reason: 'it would end the service');
           expect(o.allowAutoRestart, isFalse);
           expect(optionUpdates, hasLength(1));
           expect(optionUpdates.single['allowWakeLock'], isFalse);
           expect(optionUpdates.single['allowAutoRestart'], isFalse);
-          expect(optionUpdates.single['stopWithTask'], isTrue);
+          expect(optionUpdates.single['stopWithTask'], isFalse);
           await s.stop();
         });
 
@@ -280,7 +314,8 @@ void main() {
           await s.setWatching({}, recording: true);
           await s.start();
           await s.setWatching({}, recording: true, following: true);
-          expect(native['stopWithTask'], isTrue, reason: 'GPS only');
+          expect(native['stopWithTask'], isFalse, reason: 'GPS only');
+          expect(native['allowWakeLock'], isFalse);
           await s.setWatching({AlarmKind.mob}, recording: true);
           expect(native['stopWithTask'], isFalse);
           expect(native['allowWakeLock'], isTrue);
@@ -311,16 +346,151 @@ void main() {
           holdRestart = Completer<void>();
           final hold = holdRestart!;
           final a = s.setWatching({}, recording: true);
-          await pumpEventQueue();
+          await until(() => fgtCalls.contains('restartService'));
           final b = s.setWatching({AlarmKind.mob}, recording: true);
           await pumpEventQueue();
           hold.complete();
           await Future.wait([a, b]);
-          expect(optionUpdates.first['stopWithTask'], isTrue);
+          expect(optionUpdates.first['allowWakeLock'], isFalse);
           expect(optionUpdates.last['stopWithTask'], isFalse);
           expect(optionUpdates.last['allowWakeLock'], isTrue);
           expect(native['stopWithTask'], isFalse, reason: 'MOB is watched');
           expect(native['allowAutoRestart'], isTrue);
+          await s.stop();
+        });
+
+        test('no_path_ever_sends_stop_with_task_true', () async {
+          // The plugin stops a service with stopWithTask at screen-off.
+          final s = AndroidAlarmService();
+          await s.setWatching({}, recording: true);
+          await s.start(); // GPS-only start
+          await s.setWatching({}, recording: true, following: true);
+          await s.setWatching({AlarmKind.mob}, recording: true); // to alarm
+          await s.setWatching({AlarmKind.mob});
+          await s.setWatching({}, recording: true); // back to GPS only
+          failRestart = true;
+          await expectLater(
+            s.setWatching({AlarmKind.anchor}, recording: true),
+            throwsA(isA<ServiceChangeFailed>()),
+          );
+          failRestart = false;
+          failUpdate = true;
+          await expectLater(
+            s.setWatching({AlarmKind.mob}, recording: true),
+            throwsA(isA<ServiceChangeFailed>()),
+          );
+          failUpdate = false;
+          await s.setWatching({}, recording: true);
+          await s.stop();
+          expect(sentStopWithTask, isNotEmpty);
+          expect(sentStopWithTask, everyElement(isFalse));
+          expect(native.containsValue(true), isFalse);
+        });
+
+        test('failed_restart_leaves_the_alarm_options_native', () async {
+          final s = AndroidAlarmService();
+          await s.setWatching({}, recording: true);
+          await s.start();
+          failRestart = true;
+          await expectLater(
+            s.setWatching({AlarmKind.mob}, recording: true),
+            throwsA(isA<ServiceChangeFailed>()),
+          );
+          // The notification update after the failure sends the wanted
+          // (alarm) mode: a MOB watch is never left on GPS-only options.
+          expect(native['allowAutoRestart'], isTrue);
+          expect(native['stopWithTask'], isFalse);
+          expect(native['allowWakeLock'], isTrue);
+          await s.stop();
+        });
+
+        test('restarted_gps_only_service_stops_silently', () async {
+          running = true;
+          var now = Duration.zero;
+          final h = WatchdogHandler(
+            elapsed: () => now,
+            readGuard: () async => <AlarmKind>{},
+          );
+          now = const Duration(seconds: 31);
+          h.onRepeatEvent(DateTime.now());
+          await pumpEventQueue();
+          expect(fgtCalls, contains('stopService'));
+          expect(shown4102(), isFalse);
+        });
+
+        test('restarted_alarm_service_still_warns', () async {
+          running = true;
+          var now = Duration.zero;
+          final h = WatchdogHandler(
+            elapsed: () => now,
+            readGuard: () async => {AlarmKind.mob},
+          );
+          now = const Duration(seconds: 31);
+          h.onRepeatEvent(DateTime.now());
+          await pumpEventQueue();
+          expect(shown4102(), isTrue);
+          expect(fgtCalls, isNot(contains('stopService')));
+        });
+
+        test('unreadable_guard_still_warns', () async {
+          running = true;
+          var now = Duration.zero;
+          final h = WatchdogHandler(
+            elapsed: () => now,
+            readGuard: () async => throw const FileSystemException('gone'),
+          );
+          now = const Duration(seconds: 31);
+          h.onRepeatEvent(DateTime.now());
+          await pumpEventQueue();
+          expect(shown4102(), isTrue);
+          expect(fgtCalls, isNot(contains('stopService')));
+        });
+
+        test('missing_guard_file_still_warns', () async {
+          running = true;
+          var now = Duration.zero;
+          final h = WatchdogHandler(elapsed: () => now); // the real read
+          now = const Duration(seconds: 31);
+          h.onRepeatEvent(DateTime.now());
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+          expect(shown4102(), isTrue);
+          expect(fgtCalls, isNot(contains('stopService')));
+        });
+
+        test('guard_copy_is_written_before_the_service_starts', () async {
+          final s = AndroidAlarmService();
+          final f = await watchGuardFile();
+          holdStartService = Completer<void>();
+          final starting = s.setWatching({AlarmKind.mob}).then((_) {
+            return s.start();
+          });
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+          expect(f.readAsStringSync(), 'mob', reason: 'before startService');
+          holdStartService!.complete();
+          await starting;
+          expect(await readWatchGuardKinds(), {AlarmKind.mob});
+          await s.stop();
+          expect(await readWatchGuardKinds(), isEmpty);
+        });
+
+        testWidgets('a_hung_platform_call_is_a_failure_not_a_block', (
+          tester,
+        ) async {
+          watchGuardFile = () async => throw const FileSystemException('x');
+          final s = AndroidAlarmService();
+          await s.setWatching({}, recording: true);
+          await s.start();
+          holdUpdate = Completer<void>(); // never answers
+          final hung = expectLater(
+            s.setWatching({AlarmKind.mob}, recording: true),
+            throwsA(isA<ServiceChangeFailed>()),
+          );
+          await tester.pump(const Duration(seconds: 11));
+          await hung;
+          // The next call is not blocked behind the hung one.
+          holdUpdate = null;
+          await s.setWatching({AlarmKind.mob}, recording: true);
+          expect(native['allowWakeLock'], isTrue);
           await s.stop();
         });
 
@@ -345,7 +515,7 @@ void main() {
           await s.setWatching({}, recording: true);
           holdStartService = Completer<void>();
           final starting = s.start();
-          await pumpEventQueue();
+          await until(() => fgtCalls.contains('startService'));
           // MOB pressed while the GPS-only start is still running.
           await s.setWatching({AlarmKind.mob}, recording: true);
           expect(optionUpdates, isEmpty, reason: 'not started yet');
@@ -364,7 +534,7 @@ void main() {
           await s.setWatching({}, recording: true);
           holdStartService = Completer<void>();
           final starting = s.start();
-          await pumpEventQueue();
+          await until(() => fgtCalls.contains('startService'));
           await s.setWatching({AlarmKind.mob}, recording: true);
           failUpdate = true;
           holdStartService!.complete();
