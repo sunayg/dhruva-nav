@@ -148,111 +148,105 @@ class _MarksScreenState extends State<MarksScreen> {
   Widget build(BuildContext context) {
     final text = Theme.of(context).textTheme;
     final sizes = DhruvaSizes.of(context);
+    final top = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: EdgeInsets.all(sizes.pagePad),
+          child: GpxButtons(
+            api: widget.api,
+            files: _files,
+            onShowBounds: widget.onShowBounds,
+            exportName: 'marks',
+            export: const ExportSelectionDto(
+              waypoints: null,
+              routes: [],
+              tracks: [],
+            ),
+          ),
+        ),
+        if (_error != null)
+          Padding(
+            padding: EdgeInsets.symmetric(horizontal: sizes.pagePad),
+            child: Text(_error!, style: text.titleMedium),
+          ),
+        Padding(
+          padding: EdgeInsets.symmetric(horizontal: sizes.pagePad),
+          child: Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  key: const Key('marksSearch'),
+                  onChanged: _onSearch,
+                  decoration: const InputDecoration(
+                    hintText: 'Search by name',
+                    prefixIcon: Icon(Icons.search),
+                  ),
+                ),
+              ),
+              SizedBox(width: sizes.gap),
+              Text(
+                _query.isEmpty
+                    ? '${groupThousands(_total)} marks'
+                    : '${groupThousands(_total)} found',
+                key: const Key('marksTotal'),
+                style: text.titleMedium,
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
     return DhruvaPage(
       api: widget.api,
       title: 'Marks',
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Padding(
-            padding: EdgeInsets.all(sizes.pagePad),
-            child: GpxButtons(
-              api: widget.api,
-              files: _files,
-              onShowBounds: widget.onShowBounds,
-              exportName: 'marks',
-              export: const ExportSelectionDto(
-                waypoints: null,
-                routes: [],
-                tracks: [],
-              ),
-            ),
-          ),
-          if (_error != null)
-            Padding(
-              padding: EdgeInsets.symmetric(horizontal: sizes.pagePad),
-              child: Text(_error!, style: text.titleMedium),
-            ),
-          Padding(
-            padding: EdgeInsets.symmetric(horizontal: sizes.pagePad),
+      child: TopThenList(
+        top: top,
+        empty: Text(
+          _query.isEmpty ? 'No marks yet' : 'No marks found',
+          style: text.titleLarge,
+        ),
+        controller: _scroll,
+        padding: EdgeInsets.all(sizes.pagePad),
+        itemCount: _marks.length,
+        separatorBuilder: (_, _) => const Divider(),
+        itemBuilder: (context, i) {
+          final m = _marks[i];
+          return ConstrainedBox(
+            key: Key('markRow_${m.id}'),
+            constraints: BoxConstraints(minHeight: sizes.sheetRow),
             child: Row(
               children: [
+                MarkSymbolIcon(
+                  sym: m.sym,
+                  size: sizes.icon,
+                  color: Theme.of(context).colorScheme.primary,
+                ),
+                SizedBox(width: sizes.gap),
                 Expanded(
-                  child: TextField(
-                    key: const Key('marksSearch'),
-                    onChanged: _onSearch,
-                    decoration: const InputDecoration(
-                      hintText: 'Search by name',
-                      prefixIcon: Icon(Icons.search),
-                    ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(m.name, style: sizes.rowTitle(text)),
+                      Text(
+                        '${formatLat(m.pos.lat)} '
+                        '${formatLon(m.pos.lon)}',
+                        style: sizes.rowDetail(text),
+                      ),
+                    ],
                   ),
                 ),
                 SizedBox(width: sizes.gap),
-                Text(
-                  _query.isEmpty
-                      ? '${groupThousands(_total)} marks'
-                      : '${groupThousands(_total)} found',
-                  key: const Key('marksTotal'),
-                  style: text.titleMedium,
+                OutlinedButton(
+                  key: Key('delete_${m.id}'),
+                  style: OutlinedButton.styleFrom(minimumSize: sizes.rowButton),
+                  onPressed: () => _delete(m),
+                  child: const Text('Delete'),
                 ),
               ],
             ),
-          ),
-          Expanded(
-            child: _marks.isEmpty
-                ? Center(
-                    child: Text(
-                      _query.isEmpty ? 'No marks yet' : 'No marks found',
-                      style: text.titleLarge,
-                    ),
-                  )
-                : ListView.separated(
-                    controller: _scroll,
-                    padding: EdgeInsets.all(sizes.pagePad),
-                    itemCount: _marks.length,
-                    separatorBuilder: (_, _) => const Divider(),
-                    itemBuilder: (context, i) {
-                      final m = _marks[i];
-                      return ConstrainedBox(
-                        key: Key('markRow_${m.id}'),
-                        constraints: BoxConstraints(minHeight: sizes.sheetRow),
-                        child: Row(
-                          children: [
-                            MarkSymbolIcon(
-                              sym: m.sym,
-                              size: sizes.icon,
-                              color: Theme.of(context).colorScheme.primary,
-                            ),
-                            SizedBox(width: sizes.gap),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(m.name, style: sizes.rowTitle(text)),
-                                  Text(
-                                    '${formatLat(m.pos.lat)} '
-                                    '${formatLon(m.pos.lon)}',
-                                    style: sizes.rowDetail(text),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            SizedBox(width: sizes.gap),
-                            OutlinedButton(
-                              key: Key('delete_${m.id}'),
-                              style: OutlinedButton.styleFrom(
-                                minimumSize: sizes.rowButton,
-                              ),
-                              onPressed: () => _delete(m),
-                              child: const Text('Delete'),
-                            ),
-                          ],
-                        ),
-                      );
-                    },
-                  ),
-          ),
-        ],
+          );
+        },
       ),
     );
   }

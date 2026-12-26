@@ -10,6 +10,8 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart' show LatLng;
 import 'package:material_ui/material_ui.dart';
 
+import '../downloads/downloads_controller.dart' show crossingParts, outlineOf;
+import '../downloads/get_charts_screen.dart' show PackOutline;
 import '../engine/engine_api.dart';
 import 'mark_symbols.dart';
 import '../mob/mob_symbol.dart';
@@ -511,6 +513,75 @@ List<Widget> anchorLayers(
       ],
     ),
   ];
+}
+
+/// A dashed circle of [radiusM] metres around [boat]: the anchor radius
+/// being chosen. Display only; the theme's accent (red at night).
+Widget anchorPreviewLayer(BuildContext context, LatLng boat, double radiusM) {
+  final sizes = DhruvaSizes.of(context);
+  const steps = 72;
+  const earthM = 3440.065 * 1852; // design: Earth radius 3440.065 nm
+  final lat = boat.latitudeInRad;
+  final lon = boat.longitudeInRad;
+  final d = radiusM / earthM;
+  final points = <LatLng>[];
+  for (var i = 0; i <= steps; i++) {
+    final b = 2 * math.pi * i / steps;
+    final lat2 = math.asin(
+      math.sin(lat) * math.cos(d) + math.cos(lat) * math.sin(d) * math.cos(b),
+    );
+    final lon2 =
+        lon +
+        math.atan2(
+          math.sin(b) * math.sin(d) * math.cos(lat),
+          math.cos(d) - math.sin(lat) * math.sin(lat2),
+        );
+    points.add(LatLng(lat2 * 180 / math.pi, lon2 * 180 / math.pi));
+  }
+  return PolylineLayer(
+    key: const Key('anchorPreview'),
+    polylines: [
+      Polyline(
+        points: points,
+        strokeWidth: sizes.outlineWidth,
+        color: Theme.of(context).colorScheme.primary,
+        pattern: StrokePattern.dashed(segments: [sizes.dashOn, sizes.dashOff]),
+      ),
+    ],
+  );
+}
+
+/// The boxes of the packs Get charts lists, drawn on the chart while it is
+/// open beside it: dashed where nothing is downloaded, solid where it is.
+/// A box across 180° is drawn as its two halves. Display only; the theme's
+/// accent (red at night).
+Widget packOutlinesLayer(BuildContext context, List<PackOutline> outlines) {
+  if (outlines.isEmpty) return const SizedBox.shrink();
+  final colour = Theme.of(context).colorScheme.primary;
+  final sizes = DhruvaSizes.of(context);
+  final width = sizes.packOutline;
+  final lines = <Polyline>[];
+  for (final o in outlines) {
+    final box = o.box;
+    final rings = box.westDeg > box.eastDeg
+        ? crossingParts(box)
+        : [
+            [...outlineOf(box), outlineOf(box).first],
+          ];
+    for (final ring in rings) {
+      lines.add(
+        Polyline(
+          points: ring,
+          strokeWidth: width,
+          color: colour,
+          pattern: o.downloaded
+              ? const StrokePattern.solid()
+              : StrokePattern.dashed(segments: [sizes.dashOn, sizes.dashOff]),
+        ),
+      );
+    }
+  }
+  return PolylineLayer(key: const Key('chartPackOutlines'), polylines: lines);
 }
 
 /// The MOB marks, each with a ring, and a line from the boat to the target.

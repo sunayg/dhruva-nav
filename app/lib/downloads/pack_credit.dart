@@ -7,6 +7,8 @@
 /// call.
 library;
 
+import 'dart:async';
+
 import 'package:flutter_map/flutter_map.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -122,6 +124,98 @@ class CreditLine extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// The credit on a phone, or beside a folded sidebar: shown at first and
+/// whenever [text] changes, gone after 5 s or at the first [mapMoved] (a
+/// pan or zoom by the user). The (i) stays in the corner and shows it again.
+/// Nothing at all while [text] is null.
+class FadingCredit extends StatefulWidget {
+  const FadingCredit({super.key, required this.text, required this.mapMoved});
+
+  final String? text;
+  final Stream<void> mapMoved;
+
+  static const shownFor = Duration(seconds: 5);
+
+  @override
+  State<FadingCredit> createState() => _FadingCreditState();
+}
+
+class _FadingCreditState extends State<FadingCredit> {
+  bool _shown = true;
+  Timer? _timer;
+  StreamSubscription<void>? _moves;
+
+  @override
+  void initState() {
+    super.initState();
+    _listen();
+    _show();
+  }
+
+  @override
+  void didUpdateWidget(FadingCredit old) {
+    super.didUpdateWidget(old);
+    if (old.mapMoved != widget.mapMoved) _listen();
+    if (old.text != widget.text) _show();
+  }
+
+  void _listen() {
+    _moves?.cancel();
+    _moves = widget.mapMoved.listen((_) => _hide());
+  }
+
+  void _show() {
+    _timer?.cancel();
+    _timer = widget.text == null ? null : Timer(FadingCredit.shownFor, _hide);
+    _shown = true;
+  }
+
+  void _hide() {
+    _timer?.cancel();
+    _timer = null;
+    if (mounted && _shown) setState(() => _shown = false);
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    _moves?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final text = widget.text;
+    if (text == null) return const SizedBox.shrink();
+    final sizes = DhruvaSizes.of(context);
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        IconButton(
+          key: const Key('creditInfo'),
+          onPressed: () => setState(_show),
+          constraints: BoxConstraints.tightFor(
+            width: sizes.tapFloor,
+            height: sizes.tapFloor,
+          ),
+          padding: EdgeInsets.zero,
+          color: Theme.of(context).colorScheme.onSurface,
+          icon: const Icon(Icons.info_outline),
+        ),
+        Flexible(
+          child: AnimatedSwitcher(
+            duration: const Duration(milliseconds: 300),
+            child: _shown
+                ? CreditLine(text: text)
+                : const SizedBox.shrink(key: Key('creditHidden')),
+          ),
+        ),
+      ],
     );
   }
 }

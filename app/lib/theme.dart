@@ -153,6 +153,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.gapLarge,
     required this.noteBorder,
     required this.mobButton,
+    required this.sidebarWidth,
+    required this.sidebarFoldedWidth,
     required this.alarmButton,
     required this.mobNumeral,
     required this.mobArrow,
@@ -184,10 +186,15 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.sideStripsBelow,
     required this.sideChartMin,
     required this.sideChartFloor,
+    required this.sidebarShortBelow,
     required this.instrumentFloor,
     required this.packOutline,
     required this.packOutlineSelected,
     required this.mapPreviewHeight,
+    required this.dashOn,
+    required this.dashOff,
+    required this.editCancelWidth,
+    required this.editDoneWidth,
   });
 
   static const comfortable = DhruvaSizes._(
@@ -224,6 +231,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     gapLarge: 16,
     noteBorder: 3,
     mobButton: 64,
+    sidebarWidth: 360,
+    sidebarFoldedWidth: 96,
     alarmButton: 56,
     mobNumeral: 64,
     mobArrow: 200,
@@ -255,10 +264,15 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     sideStripsBelow: 560,
     sideChartMin: 280,
     sideChartFloor: 160,
+    sidebarShortBelow: 560,
     instrumentFloor: 80,
     packOutline: 2,
     packOutlineSelected: 4,
     mapPreviewHeight: 280,
+    dashOn: 12,
+    dashOff: 8,
+    editCancelWidth: 110,
+    editDoneWidth: 140,
   );
 
   static const compact = DhruvaSizes._(
@@ -295,6 +309,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     gapLarge: 12,
     noteBorder: 2,
     mobButton: 48,
+    sidebarWidth: 300,
+    sidebarFoldedWidth: 76,
     alarmButton: 56,
     mobNumeral: 48,
     mobArrow: 140,
@@ -326,10 +342,15 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     sideStripsBelow: 480,
     sideChartMin: 240,
     sideChartFloor: 128,
+    sidebarShortBelow: 480,
     instrumentFloor: 72,
     packOutline: 1.5,
     packOutlineSelected: 3,
     mapPreviewHeight: 220,
+    dashOn: 9,
+    dashOff: 6,
+    editCancelWidth: 110,
+    editDoneWidth: 140,
   );
 
   static DhruvaSizes forDensity(UiDensity d) => switch (d) {
@@ -420,6 +441,10 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// The man-overboard button: round, and its whole area is the hold target.
   final double mobButton;
 
+  /// Width of the sidebar on a wide window, and folded to icons.
+  final double sidebarWidth;
+  final double sidebarFoldedWidth;
+
   /// The main button of an alarm screen (MOB Silence): 56 in both sizes.
   final double alarmButton;
 
@@ -497,6 +522,10 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   final double sideChartMin;
   final double sideChartFloor;
 
+  /// A sidebar shorter than this (a tablet on its side) puts Fold beside
+  /// MOB and Centre, to leave the place the room.
+  final double sidebarShortBelow;
+
   /// The least height the instrument strip keeps (its first row of
   /// numbers, whole, with no cue over it) when the safety strips want more room than the screen has.
   /// The strips come first: the instruments then scroll in what is left.
@@ -508,6 +537,16 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   final double packOutline;
   final double packOutlineSelected;
   final double mapPreviewHeight;
+
+  /// Dashed lines drawn on the chart (the anchor radius preview, the outline
+  /// of a pack not downloaded): the dash and the gap.
+  final double dashOn;
+  final double dashOff;
+
+  /// The route edit bar on the chart's foot: its Cancel and Done buttons'
+  /// minimum widths.
+  final double editCancelWidth;
+  final double editDoneWidth;
 
   /// A dialog button's minimum size.
   Size get dialogButton => Size(buttonMinWidth, button);

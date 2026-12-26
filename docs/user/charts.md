@@ -30,12 +30,12 @@ Open it from **Menu → Settings → Charts → Get charts**, or from
 the chart sheet's **Get charts** button when no chart covers the map.
 
 Dhruva uses the internet only here, and only when you tap: **Refresh
-list**, opening a pack (to check its size), **Download**, **Resume** and
-**Check for updates**. Nothing downloads at start-up or on its own.
+list** (under **⋯**), opening a pack (to check its size), **Download**, **Resume** and
+**Check for updates** (also under **⋯**). Nothing downloads at start-up or on its own.
 Alarms, the anchor watch, MOB, route following and the chart all work
 with no internet.
 
-**Sources.** The list of sources is built in; **Refresh list** fetches a
+**Sources.** The list of sources is built in; **Refresh list**, under **⋯**, fetches a
 newer one from the Dhruva project. Release 0 offers:
 
 - **OpenSeaMap** raster charts, by region, as KAP bundles or as one
@@ -48,20 +48,25 @@ newer one from the Dhruva project. Release 0 offers:
 **Labels.** Every pack shows **Official** or **Not official**, and
 **Planning only** where the source says so. Charts that are not official
 cannot replace official charts. The Download screen also shows the
-licence and the publisher's credit; the credit shows on the chart while
-those charts are on screen.
+licence and the publisher's credit. The credit shows on the chart while
+those charts are on screen. On a phone it fades after five seconds or
+when you move the chart; tap **(i)** in the corner to see it again. On a
+laptop it sits at the foot of the sidebar.
 
 **Downloading.**
 
-1. In **Get charts**, pick a region on the **Map** tab or in the
-   **List** tab.
-2. Its Download screen shows the download size, the size on the device
-   after unpacking, the free space, the licence and where it is saved
-   (**Saved to**). It needs room for the download and the unpacked charts
-   at once, plus a margin.
-3. Tap **Download**. The **Downloads** tab shows progress, with
-   **Pause** and **Cancel**. One download runs at a time; others wait
-   their turn.
+1. In **Get charts**, find your area: on a phone, pan the small map at
+   the top; on a laptop, pan the chart itself. The list shows the packs
+   there, smallest first.
+2. Tap **Download** on a row. A region with more than one source opens
+   its choices in the row.
+3. Progress shows in the row, with **Pause** and **Cancel**. One download
+   runs at a time; others wait their turn.
+
+Before it starts, the Download screen shows the download size, the size
+on the device after unpacking, the free space, the licence and where it
+is saved (**Saved to**). It needs room for the download and the unpacked
+charts at once, plus a margin.
 
 When it ends, the charts are checked, unpacked and shown on the chart at
 once. A paused download keeps what it has: tap **Resume** to go on, or
@@ -80,7 +85,7 @@ never use mobile data: their button reads **Update on Wi-Fi**. On Linux
 Dhruva asks NetworkManager; if it cannot tell, updates wait as if on
 mobile data.
 
-**Updates.** Tap **Check for updates** to compare your packs with the
+**Updates.** Tap **Check for updates**, under **⋯**, to compare your packs with the
 server. A newer pack downloads beside the old one and replaces it in one
 step; your old charts stay in use until then.
 
@@ -145,8 +150,8 @@ with the reason. See [Troubleshooting](troubleshooting.md#a-chart-file-failed).
 
 ## Choosing what shows
 
-Tap the **chart group button** on the chart (it shows the group's name,
-or `All charts`). One sheet holds every choice:
+Tap the **chart group button** on the chart (the layers icon; it carries
+a small mark while any chart is off). One sheet holds every choice:
 
 - **Groups.** `All charts`, then your own groups, then one group per chart
   folder under `From chart folders`. On a computer, keys 0–9 pick them:

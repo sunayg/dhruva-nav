@@ -10,7 +10,8 @@
 The MOB button is the round red button with the MOB symbol. It is the
 first of the buttons on the chart and it never hides. Pages opened over
 the chart carry it in their header, and the anchor alarm screen has it at
-the bottom.
+the bottom. On a laptop it is at the top of the sidebar. There is always
+exactly one MOB button, also over a dialog or a menu.
 
 **Press and hold it for 1 second.** A ring fills round the edge while you
 hold. Letting go early does nothing, so a brush of the hand cannot set it

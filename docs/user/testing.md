@@ -2,7 +2,7 @@
 
 # Testing Dhruva: a guide for testers
 
-Thank you for testing Dhruva, a free chart plotter for sailors. This is
+Thank you for testing Dhruva, an open-source chart plotter for sailors. This is
 the Android closed test on Google Play. You need an Android phone or
 tablet (Android 8 or newer).
 
@@ -45,9 +45,9 @@ You can add charts in three ways. Details are in
 [Charts](charts.md).
 
 1. **Download in Dhruva.** Open **Menu → Settings → Charts →
-   Get charts**. Pick your area on the **Map** tab or in the **List**
-   tab: OpenSeaMap or NOAA. Check the sizes on its screen and tap
-   **Download**. Follow it in the **Downloads** tab; when it is done, tap
+   Get charts**. Find your area (pan the small map on a phone, or the chart
+   on a laptop): OpenSeaMap or NOAA. The list shows the packs there. Tap
+   **Download** on a row and follow it in the row; when it is done, tap
    **Details**, then **Show on chart**. This is the only time Dhruva
    uses the internet. Big files: use Wi-Fi.
 2. **Import from files.** If you already have chart files on the phone,

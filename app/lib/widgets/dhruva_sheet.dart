@@ -2,6 +2,8 @@
 
 import 'package:material_ui/material_ui.dart';
 
+import '../layout/places.dart';
+import '../layout/sidebar.dart';
 import '../mob/mob_scope.dart';
 import '../theme.dart';
 import 'side_strips.dart';
@@ -21,6 +23,31 @@ Future<T?> showDhruvaSheet<T>({
 
   /// False holds the sheet open against a drag (no drag handle then).
   bool enableDrag = true,
+}) {
+  // Wide window: the sheet's content opens in the sidebar, under a ‹.
+  final inSidebar = openSheetInSidebar<T>(
+    context,
+    builder,
+    bodyScrolls: bodyScrolls,
+  );
+  if (inSidebar != null) return inSidebar;
+  return _showSheet<T>(
+    context: context,
+    builder: builder,
+    isScrollControlled: isScrollControlled,
+    constraints: constraints,
+    bodyScrolls: bodyScrolls,
+    enableDrag: enableDrag,
+  );
+}
+
+Future<T?> _showSheet<T>({
+  required BuildContext context,
+  required WidgetBuilder builder,
+  required bool isScrollControlled,
+  required BoxConstraints? constraints,
+  required bool bodyScrolls,
+  required bool enableDrag,
 }) => showBesideStrips<T>(
   context: context,
   showDragHandle: enableDrag,
@@ -31,7 +58,8 @@ Future<T?> showDhruvaSheet<T>({
     mainAxisSize: MainAxisSize.min,
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
-      if (MobScope.maybeOf(sheet) != null)
+      if (MobScope.maybeOf(sheet) != null &&
+          SidebarScope.maybeOf(sheet) == null)
         Padding(
           padding: EdgeInsets.only(
             right: DhruvaSizes.of(sheet).gap,
@@ -53,7 +81,8 @@ Future<T?> showDhruvaSheet<T>({
 
 /// [showModalBottomSheet], but clear of the chart page's strip column when
 /// the strips are beside the chart (see [SideStripsInset]): the sheet
-/// starts right of it, so the strips stay in view.
+/// starts right of it, so the strips stay in view. The sheet draws its own
+/// MOB button, so the app draws none over it (see [sheetWithMobRoute]).
 Future<T?> showBesideStrips<T>({
   required BuildContext context,
   required WidgetBuilder builder,
@@ -66,6 +95,7 @@ Future<T?> showBesideStrips<T>({
   if (inset <= 0) {
     return showModalBottomSheet<T>(
       context: context,
+      routeSettings: const RouteSettings(name: sheetWithMobRoute),
       showDragHandle: showDragHandle,
       enableDrag: enableDrag,
       isScrollControlled: isScrollControlled,
@@ -84,6 +114,7 @@ Future<T?> showBesideStrips<T>({
   final c = constraints ?? const BoxConstraints();
   return showModalBottomSheet<T>(
     context: context,
+    routeSettings: const RouteSettings(name: sheetWithMobRoute),
     showDragHandle: false,
     enableDrag: enableDrag,
     isScrollControlled: isScrollControlled,

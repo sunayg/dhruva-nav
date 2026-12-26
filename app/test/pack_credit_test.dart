@@ -4,10 +4,13 @@
 // with a chart in view, bottom-left, small. Compact and Comfortable, Day,
 // Dusk and Night, and as Linux.
 
+import 'dart:async';
+
 import 'package:dhruva/app.dart';
 import 'package:dhruva/downloads/pack_credit.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
+import 'package:dhruva/theme.dart';
 import 'package:dhruva/tides/tide_prefs.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_map/flutter_map.dart';
@@ -293,6 +296,36 @@ void main() {
           expect(find.byKey(const Key('creditLine')), findsNothing);
         });
 
+        testWidgets('wide_credit_line_is_in_the_sidebar_$where', (
+          tester,
+        ) async {
+          linuxIf(linux);
+          api.installed = [pack('/c/OpenSeaMap Baltic', osm)];
+          api.chartList = [chart('/c/OpenSeaMap Baltic/a.kap')];
+          await pumpApp(
+            tester,
+            mode: mode,
+            ui: ui,
+            size: const Size(1280, 800),
+          );
+          final bar = find.byKey(const Key('sidebar'));
+          expect(bar, findsOneWidget);
+          final line = find.descendant(
+            of: bar,
+            matching: find.byKey(const Key('creditLine')),
+          );
+          expect(line, findsOneWidget);
+          final text = find.text('$osm · Not for primary navigation');
+          expect(text, findsOneWidget);
+          // Whole inside the sidebar, and only one credit line on screen.
+          final r = tester.getRect(line);
+          final b = tester.getRect(bar);
+          expect(b.contains(r.topLeft), isTrue);
+          expect(b.contains(r.bottomRight - const Offset(0.1, 0.1)), isTrue);
+          expect(find.byKey(const Key('creditLine')), findsOneWidget);
+          if (mode == ColourModeDto.night) expectNoWhite(tester, line);
+        });
+
         testWidgets('no_credit_line_without_pack_$where', (tester) async {
           linuxIf(linux);
           // Charts in view, but not from a download.
@@ -319,4 +352,300 @@ void main() {
       }
     }
   }
+
+  // The credit on a phone: shown at first and when it changes, gone after
+  // 5 s or on the first pan, and an (i) brings it back.
+  group('FadingCredit', () {
+    const credit = '$osm · Not for primary navigation';
+    for (final linux in [false, true]) {
+      for (final density in densities) {
+        final where = '${density.name}_${linux ? 'linux' : 'default'}';
+
+        Future<StreamController<void>> pumpFading(
+          WidgetTester tester,
+          ValueNotifier<String?> text, {
+          ColourModeDto mode = ColourModeDto.day,
+        }) async {
+          linuxIf(linux);
+          final moved = StreamController<void>.broadcast();
+          addTearDown(moved.close);
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: DhruvaTheme.of(mode, density: density),
+              home: Scaffold(
+                body: ValueListenableBuilder<String?>(
+                  valueListenable: text,
+                  builder: (_, t, _) =>
+                      FadingCredit(text: t, mapMoved: moved.stream),
+                ),
+              ),
+            ),
+          );
+          return moved;
+        }
+
+        testWidgets('credit_fades_after_5s_$where', (tester) async {
+          final text = ValueNotifier<String?>(credit);
+          await pumpFading(tester, text);
+          expect(find.byKey(const Key('creditLine')), findsOneWidget);
+          await tester.pump(const Duration(seconds: 4));
+          expect(find.byKey(const Key('creditLine')), findsOneWidget);
+          await tester.pump(const Duration(seconds: 1));
+          await tester.pump(const Duration(seconds: 1));
+          expect(find.byKey(const Key('creditLine')), findsNothing);
+          // The (i) stays.
+          expect(find.byKey(const Key('creditInfo')), findsOneWidget);
+        });
+
+        testWidgets('credit_fades_on_pan_$where', (tester) async {
+          final text = ValueNotifier<String?>(credit);
+          final moved = await pumpFading(tester, text);
+          expect(find.byKey(const Key('creditLine')), findsOneWidget);
+          moved.add(null);
+          await tester.pump();
+          await tester.pump(const Duration(seconds: 1));
+          expect(find.byKey(const Key('creditLine')), findsNothing);
+          expect(find.byKey(const Key('creditInfo')), findsOneWidget);
+        });
+
+        testWidgets('info_brings_credit_back_$where', (tester) async {
+          final text = ValueNotifier<String?>(credit);
+          await pumpFading(tester, text);
+          await tester.pump(const Duration(seconds: 6));
+          await tester.pump(const Duration(seconds: 1));
+          expect(find.byKey(const Key('creditLine')), findsNothing);
+          await tester.tap(find.byKey(const Key('creditInfo')));
+          await tester.pump();
+          await tester.pump(const Duration(seconds: 1));
+          expect(find.byKey(const Key('creditLine')), findsOneWidget);
+          // And it fades again after 5 s.
+          await tester.pump(const Duration(seconds: 5));
+          await tester.pump(const Duration(seconds: 1));
+          expect(find.byKey(const Key('creditLine')), findsNothing);
+        });
+
+        testWidgets('credit_shows_again_when_text_changes_$where', (
+          tester,
+        ) async {
+          final text = ValueNotifier<String?>(credit);
+          await pumpFading(tester, text);
+          await tester.pump(const Duration(seconds: 6));
+          await tester.pump(const Duration(seconds: 1));
+          expect(find.byKey(const Key('creditLine')), findsNothing);
+          text.value = 'NOAA · Not for primary navigation';
+          await tester.pump();
+          await tester.pump(const Duration(seconds: 1));
+          expect(
+            find.text('NOAA · Not for primary navigation'),
+            findsOneWidget,
+          );
+          // No credit in view: nothing, not even the (i).
+          text.value = null;
+          await tester.pump(const Duration(seconds: 1));
+          expect(find.byKey(const Key('creditLine')), findsNothing);
+          expect(find.byKey(const Key('creditInfo')), findsNothing);
+        });
+
+        testWidgets('info_button_is_tap_sized_$where', (tester) async {
+          final text = ValueNotifier<String?>(credit);
+          await pumpFading(tester, text);
+          final size = tester.getSize(find.byKey(const Key('creditInfo')));
+          final floor = DhruvaSizes.of(
+            tester.element(find.byKey(const Key('creditInfo'))),
+          ).tapFloor;
+          expect(size.width, greaterThanOrEqualTo(floor));
+          expect(size.height, greaterThanOrEqualTo(floor));
+        });
+
+        testWidgets('night_credit_has_no_white_$where', (tester) async {
+          final text = ValueNotifier<String?>(credit);
+          await pumpFading(tester, text, mode: ColourModeDto.night);
+          expectNoWhite(tester, find.byKey(const Key('creditLine')));
+          expectNoWhite(tester, find.byKey(const Key('creditInfo')));
+        });
+      }
+    }
+  });
+
+  // On a phone, in the whole app: a hand moving the chart fades the credit;
+  // the chart following the boat does not.
+  for (final linux in [false, true]) {
+    for (final ui in [UiSize.comfortable, UiSize.compact]) {
+      final where = '${ui.name}_${linux ? 'linux' : 'default'}';
+
+      testWidgets('real_pan_fades_the_credit_on_a_phone_$where', (
+        tester,
+      ) async {
+        linuxIf(linux);
+        api.installed = [pack('/c/OpenSeaMap Baltic', osm)];
+        api.chartList = [chart('/c/OpenSeaMap Baltic/a.kap')];
+        await pumpApp(
+          tester,
+          mode: ColourModeDto.day,
+          ui: ui,
+          size: const Size(360, 640),
+        );
+        expect(find.byKey(const Key('creditLine')), findsOneWidget);
+        await tester.drag(find.byType(FlutterMap), const Offset(30, 20));
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 1));
+        expect(find.byKey(const Key('creditLine')), findsNothing);
+        expect(find.byKey(const Key('creditInfo')), findsOneWidget);
+      });
+
+      testWidgets('following_the_boat_does_not_fade_the_credit_$where', (
+        tester,
+      ) async {
+        linuxIf(linux);
+        api.installed = [pack('/c/OpenSeaMap Baltic', osm)];
+        api.chartList = [chart('/c/OpenSeaMap Baltic/a.kap')];
+        final map = await pumpApp(
+          tester,
+          mode: ColourModeDto.day,
+          ui: ui,
+          size: const Size(360, 640),
+        );
+        final before = map.camera.center;
+        api.emitFix(
+          const PositionFixDto(
+            pos: LatLonDto(lat: 19.0, lon: 73.0),
+            sogKn: 5,
+            cogDeg: 90,
+            accuracyM: 5,
+            timeMs: 1766000000000,
+            source: FixSourceDto.device,
+          ),
+        );
+        for (var i = 0; i < 10; i++) {
+          await tester.pump(const Duration(milliseconds: 200));
+        }
+        expect(map.camera.center, isNot(before), reason: 'the chart followed');
+        // Two seconds in: still showing, the fade is five.
+        expect(find.byKey(const Key('creditLine')), findsOneWidget);
+      });
+    }
+  }
+
+  // On a phone the (i) sits at the bottom left and never reaches the MOB
+  // button, the map buttons or a safety strip beside the chart.
+  for (final (w, h) in [(360.0, 640.0), (640.0, 360.0)]) {
+    for (final linux in [false, true]) {
+      for (final ui in [UiSize.comfortable, UiSize.compact]) {
+        final where =
+            '${w.toInt()}x${h.toInt()}_${ui.name}_'
+            '${linux ? 'linux' : 'default'}';
+        testWidgets('info_button_is_tap_sized_and_clear_of_mob_and_strips_'
+            '$where', (tester) async {
+          linuxIf(linux);
+          api.installed = [pack('/c/OpenSeaMap Baltic', osm)];
+          api.chartList = [chart('/c/OpenSeaMap Baltic/a.kap')];
+          final off = ValueNotifier<String?>(
+            'Location is turned off on this device',
+          );
+          tester.view.physicalSize = Size(w, h);
+          tester.view.devicePixelRatio = 1;
+          addTearDown(tester.view.reset);
+          await tester.pumpWidget(
+            DhruvaApp(
+              initialChartView: testView,
+              api: api,
+              gpsOff: off,
+              tidePrefs: TidePrefsController(store: _MemStore()),
+              initialSize: ui,
+            ),
+          );
+          for (var i = 0; i < 3; i++) {
+            await tester.pump(const Duration(milliseconds: 100));
+          }
+          final info = find.byKey(const Key('creditInfo'));
+          expect(info, findsOneWidget);
+          final r = tester.getRect(info);
+          final floor = DhruvaSizes.of(tester.element(info)).tapFloor;
+          expect(r.width, greaterThanOrEqualTo(floor));
+          expect(r.height, greaterThanOrEqualTo(floor));
+          expect((Offset.zero & Size(w, h)).contains(r.topLeft), isTrue);
+          expect(
+            (Offset.zero & Size(w, h)).contains(
+              r.bottomRight - const Offset(0.1, 0.1),
+            ),
+            isTrue,
+          );
+          for (final k in [
+            'mobButton',
+            'groupButton',
+            'menuButton',
+            'centreButton',
+            'gpsOffBanner',
+          ]) {
+            final b = find.byKey(Key(k));
+            expect(b, findsOneWidget, reason: k);
+            expect(
+              tester.getRect(b).overlaps(r),
+              isFalse,
+              reason: '$k ${tester.getRect(b)} covers $r',
+            );
+          }
+          // The credit, once it fades, leaves the (i) where it was.
+          await tester.pump(const Duration(seconds: 6));
+          await tester.pump(const Duration(seconds: 1));
+          expect(find.byKey(const Key('creditLine')), findsNothing);
+          expect(tester.getRect(info), r);
+        });
+      }
+    }
+  }
+
+  // Folded, the sidebar gives up the credit: the narrow rule applies.
+  testWidgets('folded_sidebar_credit_fades_over_the_chart', (tester) async {
+    api.installed = [pack('/c/OpenSeaMap Baltic', osm)];
+    api.chartList = [chart('/c/OpenSeaMap Baltic/a.kap')];
+    await pumpApp(
+      tester,
+      mode: ColourModeDto.day,
+      ui: UiSize.comfortable,
+      size: const Size(1280, 800),
+    );
+    expect(find.byKey(const Key('creditInfo')), findsNothing);
+    await tester.tap(find.byKey(const Key('sidebarFold')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.byKey(const Key('creditLine')), findsOneWidget);
+    expect(find.byKey(const Key('creditInfo')), findsOneWidget);
+    await tester.pump(const Duration(seconds: 6));
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.byKey(const Key('creditLine')), findsNothing);
+    // Unfolded again: in the sidebar for good.
+    await tester.tap(find.byKey(const Key('sidebarOpen')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.byKey(const Key('creditInfo')), findsNothing);
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('sidebar')),
+        matching: find.byKey(const Key('creditLine')),
+      ),
+      findsOneWidget,
+    );
+  });
+
+  // On a wide window the credit sits in the sidebar and never fades.
+  testWidgets('wide_credit_in_sidebar_never_fades', (tester) async {
+    api.installed = [pack('/c/OpenSeaMap Baltic', osm)];
+    api.chartList = [chart('/c/OpenSeaMap Baltic/a.kap')];
+    await pumpApp(
+      tester,
+      mode: ColourModeDto.day,
+      ui: UiSize.comfortable,
+      size: const Size(1280, 800),
+    );
+    final line = find.descendant(
+      of: find.byKey(const Key('sidebar')),
+      matching: find.byKey(const Key('creditLine')),
+    );
+    expect(line, findsOneWidget);
+    await tester.drag(find.byType(FlutterMap), const Offset(40, 30));
+    await tester.pump(const Duration(seconds: 10));
+    expect(line, findsOneWidget);
+    expect(find.byKey(const Key('creditInfo')), findsNothing);
+  });
 }

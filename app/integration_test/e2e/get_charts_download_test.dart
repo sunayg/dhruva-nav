@@ -17,11 +17,12 @@ void main() {
   e2eTest('get-charts-download', firstScanHoldS: _holdS, (s) async {
     final t = s.tester;
     await s.step('open Get charts', () async {
+      // The list is of the packs over the chart's view: look at the pack.
+      await s.moveMap(packCentre, 8);
       await s.openSettingsPage('charts');
       await s.scrollSettingsTo(find.byKey(const Key('getChartsButton')));
       await s.tapKey('getChartsButton');
-      await s.tapKey('tabList');
-      await s.tapKey(packRegionKey);
+      await s.tapKey(packDownloadKey);
     });
     late DateTime tapped;
     await s.step('start the download', () async {

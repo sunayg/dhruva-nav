@@ -17,10 +17,19 @@
 In every size, buttons stay big enough to hit, the instrument numbers
 stay large, and the safety strips and alarm screens never shrink or hide.
 
+## On a laptop
+
+A window wide enough (a laptop, a tablet held sideways) shows the chart
+with a sidebar on the right. MOB and **Centre on boat** are at its top.
+Below them is the menu, or the page you opened from it; **‹** goes back.
+**Fold the sidebar** shrinks it to a thin strip with MOB and Centre; your
+choice is kept. On a short screen the sidebar folds by itself so the
+safety strips keep their room. A phone held sideways keeps the phone
+layout.
+
 ## Day, Dusk and Night
 
-Tap the colour button on the chart to go Day → Dusk → Night → Day, or
-pick **Day**, **Dusk** or **Night** in the menu.
+Pick **Day**, **Dusk** or **Night** in the menu.
 
 - **Day**: bright, for sunlight.
 - **Dusk**: darker.

@@ -9,6 +9,7 @@ library;
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter_map/flutter_map.dart' show LatLngBounds;
 import 'package:latlong2/latlong.dart';
 
 import '../engine/engine_api.dart';
@@ -342,6 +343,23 @@ bool boxContains(PackBoxDto box, LatLng p) {
   return box.westDeg <= box.eastDeg
       ? lon >= box.westDeg && lon <= box.eastDeg
       : lon >= box.westDeg || lon <= box.eastDeg;
+}
+
+/// Whether [box] and the [view] share any ground. A box across 180° is two
+/// boxes; a view may reach past ±180° (a zoomed-out chart), so it is tried
+/// one turn each way too.
+bool boxIntersects(PackBoxDto box, LatLngBounds view) {
+  if (box.northDeg < view.south || box.southDeg > view.north) return false;
+  if (view.east - view.west >= 360) return true;
+  final parts = box.westDeg <= box.eastDeg
+      ? [(box.westDeg, box.eastDeg)]
+      : [(box.westDeg, 180.0), (-180.0, box.eastDeg)];
+  for (final (w, e) in parts) {
+    for (final turn in const [-360.0, 0.0, 360.0]) {
+      if (view.west + turn <= e && view.east + turn >= w) return true;
+    }
+  }
+  return false;
 }
 
 /// The regions that cover [p], smallest download first.

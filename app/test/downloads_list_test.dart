@@ -140,7 +140,6 @@ void main() {
           network: network,
           mode: ValueNotifier(mode),
           centre: const LatLng(60, 20),
-          initialTab: GetChartsTab.downloads,
           onShowOnChart: onShow,
         ),
       ),
@@ -429,8 +428,11 @@ void main() {
         );
         expect(find.text('OpenSeaMap Baltic · done'), findsOneWidget);
         expect(find.text('300 charts added'), findsOneWidget);
-        // Done jobs are not counted in the tab.
-        expect(find.text('Downloads'), findsOneWidget);
+        // The pack's row says so too.
+        expect(
+          find.byKey(const Key('rowStatus_OpenSeaMap|baltic')),
+          findsOneWidget,
+        );
         await tester.tap(find.byKey(const Key('detailsd')));
         await tester.pumpAndSettle();
         expect(find.byType(DownloadResultScreen), findsOneWidget);
@@ -501,7 +503,7 @@ void main() {
         expect(find.byKey(const Key('cancelr')), findsOneWidget);
         expectTapFloor(tester, density);
         if (mode == ColourModeDto.night) {
-          expectNoWhite(tester, find.byType(DownloadsList));
+          expectNoWhite(tester, find.byType(GetChartsScreen));
         }
       });
 
@@ -520,7 +522,7 @@ void main() {
         expect(find.byKey(const Key('resumen')), findsOneWidget);
         expectTapFloor(tester, density);
         if (mode == ColourModeDto.night) {
-          expectNoWhite(tester, find.byType(DownloadsList));
+          expectNoWhite(tester, find.byType(GetChartsScreen));
         }
       });
 
@@ -875,7 +877,7 @@ void main() {
               ],
             ),
         ];
-        // Nothing installed yet: the list tab's bar offers Refresh list.
+        // Nothing installed yet: the menu offers Refresh list only.
         api.installed = [];
         api.downloadErrors['refreshChartSources'] = const BridgeError(
           kind: BridgeErrorKind.noInternet,
@@ -890,13 +892,16 @@ void main() {
               api: api,
               controller: controller,
               network: network,
-              initialTab: GetChartsTab.list,
+              // Adria and Europa1 are under the cross.
+              centre: const LatLng(42, 16),
             ),
           ),
         );
         await settle(tester);
+        await tester.tap(find.byKey(const Key('moreButton')));
+        await tester.pumpAndSettle();
         await tester.tap(find.byKey(const Key('refreshListButton')));
-        await settle(tester);
+        await tester.pumpAndSettle();
         expect(
           find.text(
             'No internet. Showing the saved list (from 23 Dec 2026). Your '
@@ -904,13 +909,6 @@ void main() {
           ),
           findsOneWidget,
         );
-        // A pack's kind in place of its edition (mock B).
-        await tester.scrollUntilVisible(
-          find.text('S-57 · state pack'),
-          200,
-          scrollable: find.byType(Scrollable).last,
-        );
-        expect(find.text('S-57 · state pack'), findsOneWidget);
         // A download that finishes while the list is open marks its row.
         api.installed = [installed('baltic-kap'), installed('adria-kap')];
         api.emitDownload(
@@ -930,14 +928,11 @@ void main() {
           findsOneWidget,
         );
         // With a downloaded pack: Check for updates as well as Refresh
-        // list (design §1; where they sit: the "list header" tests).
+        // list, in the ⋯ menu.
+        await tester.tap(find.byKey(const Key('moreButton')));
+        await tester.pumpAndSettle();
         expect(find.byKey(const Key('refreshListButton')), findsOneWidget);
         final open = find.byKey(const Key('openUpdatesButton'));
-        // Above the tabs.
-        expect(
-          tester.getCenter(open).dy,
-          lessThan(tester.getCenter(find.byKey(const Key('tabList'))).dy),
-        );
         expect(tester.getSize(open).height, greaterThanOrEqualTo(40));
         await tester.tap(open);
         await tester.pumpAndSettle();
@@ -964,10 +959,10 @@ void main() {
     }
   });
 
-  group('list header', () {
+  group('page menu', () {
     for (final (density, linux) in variants) {
       for (final width in [360.0, 1024.0]) {
-        testWidgets('both_buttons_${width.toInt()}_${density.name}', (
+        testWidgets('more_button_${width.toInt()}_${density.name}', (
           tester,
         ) async {
           api.installed = [installed('baltic-kap')];
@@ -980,39 +975,155 @@ void main() {
                 api: api,
                 controller: controller,
                 network: network,
-                initialTab: GetChartsTab.list,
               ),
             ),
           );
           await settle(tester);
           final floor = DhruvaSizes.forDensity(density).tapFloor;
           final title = tester.getRect(find.text('Get charts'));
-          for (final k in ['refreshListButton', 'openUpdatesButton']) {
-            final b = find.byKey(Key(k));
-            expect(b, findsOneWidget, reason: k);
-            final r = tester.getRect(b);
-            expect(r.width, greaterThanOrEqualTo(floor), reason: k);
-            expect(r.height, greaterThanOrEqualTo(floor), reason: k);
-            expect(r.right, lessThanOrEqualTo(width), reason: k);
-            expect(r.overlaps(title), isFalse, reason: k);
-            if (width == 1024) {
-              // Room enough: both sit in the header, beside the title.
-              expect(r.center.dy, closeTo(title.center.dy, 2), reason: k);
-            }
-          }
-          // Never one over the other.
-          expect(
-            tester
-                .getRect(find.byKey(const Key('refreshListButton')))
-                .overlaps(
-                  tester.getRect(find.byKey(const Key('openUpdatesButton'))),
-                ),
-            isFalse,
-          );
+          final more = find.byKey(const Key('moreButton'));
+          final r = tester.getRect(more);
+          expect(r.width, greaterThanOrEqualTo(floor));
+          expect(r.height, greaterThanOrEqualTo(floor));
+          expect(r.right, lessThanOrEqualTo(width));
+          expect(r.overlaps(title), isFalse);
+          expect(r.center.dy, closeTo(title.center.dy, 2));
           // The title keeps its room: one line, not squeezed.
           expect(title.width, greaterThan(60));
+          // Both entries are whole and at least the floor high.
+          await tester.tap(more);
+          await tester.pumpAndSettle();
+          for (final k in ['refreshListButton', 'openUpdatesButton']) {
+            final b = tester.getRect(find.byKey(Key(k)));
+            expect(b.height, greaterThanOrEqualTo(floor), reason: k);
+            expect(b.left, greaterThanOrEqualTo(0), reason: k);
+            expect(b.right, lessThanOrEqualTo(width), reason: k);
+          }
         });
       }
+    }
+  });
+
+  // Running downloads stay on the page whatever the chart shows, and a job
+  // whose pack the list does not know still has its controls.
+  group('jobs stay listed', () {
+    for (final (density, linux) in variants) {
+      testWidgets('job_stays_when_its_region_is_out_of_view_${density.name}', (
+        tester,
+      ) async {
+        api.jobs = [
+          job('a', JobPhaseDto.downloading),
+          job('d', JobPhaseDto.done, packId: 'adria-kap', name: 'Adria'),
+        ];
+        linuxIf(linux);
+        sizeView(tester, const Size(500, 2000));
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: DhruvaTheme.of(ColourModeDto.day, density: density),
+            home: GetChartsScreen(
+              api: api,
+              controller: controller,
+              network: network,
+              // The Pacific: Baltic and Adria are far away.
+              centre: const LatLng(-40, -150),
+            ),
+          ),
+        );
+        await settle(tester);
+        // The running one is on the page, in its own row.
+        expect(find.byKey(const Key('region_OpenSeaMap|baltic')), findsOne);
+        expect(find.byKey(const Key('job_a')), findsOneWidget);
+        expect(find.byKey(const Key('pausea')), findsOneWidget);
+        // A finished one goes with its row when the row is out of view.
+        expect(find.byKey(const Key('region_OpenSeaMap|adria')), findsNothing);
+        expect(find.byKey(const Key('job_d')), findsNothing);
+      });
+
+      testWidgets('job_of_an_unknown_pack_is_listed_${density.name}', (
+        tester,
+      ) async {
+        api.jobs = [
+          job('x', JobPhaseDto.paused, sourceId: 'gone', packId: 'gone-kap'),
+        ];
+        linuxIf(linux);
+        sizeView(tester, const Size(500, 2000));
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: DhruvaTheme.of(ColourModeDto.day, density: density),
+            home: GetChartsScreen(
+              api: api,
+              controller: controller,
+              network: network,
+              centre: const LatLng(60, 20),
+            ),
+          ),
+        );
+        await settle(tester);
+        expect(find.byKey(const Key('job_x')), findsOneWidget);
+        expect(find.byKey(const Key('resumex')), findsOneWidget);
+      });
+
+      testWidgets('state_pack_kind_replaces_the_edition_${density.name}', (
+        tester,
+      ) async {
+        api.sources = [
+          for (final s in fixtureSources())
+            SourceDto(
+              id: s.id,
+              name: s.name,
+              publisher: s.publisher,
+              home: s.home,
+              format: s.format,
+              official: s.official,
+              planningOnly: s.planningOnly,
+              licence: s.licence,
+              licenceUrl: s.licenceUrl,
+              attribution: s.attribution,
+              warning: s.warning,
+              needsReader: s.needsReader,
+              packs: [
+                for (final p in s.packs)
+                  s.id == 'noaa-enc'
+                      ? PackDto(
+                          id: p.id,
+                          name: p.name,
+                          bytes: p.bytes,
+                          unpackedBytes: p.unpackedBytes,
+                          edition: p.edition,
+                          bbox: p.bbox,
+                          bboxApprox: p.bboxApprox,
+                          region: p.region,
+                          kind: 'state pack',
+                        )
+                      : p,
+              ],
+            ),
+        ];
+        linuxIf(linux);
+        sizeView(tester, const Size(500, 2000));
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: DhruvaTheme.of(ColourModeDto.day, density: density),
+            home: GetChartsScreen(
+              api: api,
+              controller: controller,
+              network: network,
+              centre: const LatLng(37, -120),
+            ),
+          ),
+        );
+        await settle(tester);
+        final row = find.byKey(const Key('region_noaa-enc|california'));
+        expect(
+          find.descendant(of: row, matching: find.text('state pack')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: row, matching: find.text('S-57')),
+          findsOneWidget,
+        );
+        expect(find.text('2026-11-30'), findsNothing);
+      });
     }
   });
 

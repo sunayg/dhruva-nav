@@ -5,6 +5,7 @@ import 'package:latlong2/latlong.dart';
 
 import '../anchor/anchor_watch.dart';
 import '../downloads/downloads_controller.dart';
+import '../downloads/get_charts_screen.dart' show ChartLink;
 import '../downloads/network_state.dart';
 import '../engine/engine_api.dart';
 import '../tides/tide_prefs.dart';
@@ -30,6 +31,7 @@ class SettingsDeps {
     this.downloads,
     this.network,
     this.onShowOnChart,
+    this.chart,
   });
 
   final EngineApi api;
@@ -63,4 +65,8 @@ class SettingsDeps {
 
   /// Move the chart to a pack's area (Get charts' "Show on chart").
   final void Function(PackBoxDto area)? onShowOnChart;
+
+  /// Get charts beside the chart: its view, and where to draw outlines.
+  /// Asked for when Get charts opens, so the view is the current one.
+  final ChartLink Function()? chart;
 }

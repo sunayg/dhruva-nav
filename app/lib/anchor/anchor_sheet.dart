@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import 'package:flutter/scheduler.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
@@ -30,6 +31,7 @@ class AnchorSheet extends StatefulWidget {
     required this.api,
     required this.watch,
     this.limitation,
+    this.onPreviewRadius,
   });
 
   final EngineApi api;
@@ -38,18 +40,92 @@ class AnchorSheet extends StatefulWidget {
   /// What this platform cannot do in the background; see [alarmLimitation].
   final String? limitation;
 
+  /// The slider's radius in metres while the sheet is open and the watch
+  /// is not armed; null when it closes or arms. Display only: the chart
+  /// draws a dashed circle from it. Never arms or saves anything.
+  final ValueChanged<double?>? onPreviewRadius;
+
   @override
   State<AnchorSheet> createState() => _AnchorSheetState();
 }
 
 class _AnchorSheetState extends State<AnchorSheet> {
+  /// Sheets alive now. When the window crosses the width cut-off the place
+  /// is built anew: the old one's "gone" must not undo the new one's radius.
+  static int _live = 0;
+
   double _radius = defaultRadiusM;
   String? _error;
 
+  /// The person has not tried to arm since the slider last moved: a refused
+  /// arm takes the preview away until the slider moves again.
+  bool _previewOn = true;
+  double? _sent;
+  ValueChanged<double?>? _report;
+
   AnchorWatch get _watch => widget.watch;
 
+  @override
+  void initState() {
+    super.initState();
+    _live++;
+    _report = widget.onPreviewRadius;
+    _watch.addListener(_syncPreview);
+  }
+
+  @override
+  void didUpdateWidget(AnchorSheet old) {
+    super.didUpdateWidget(old);
+    if (old.watch != widget.watch) {
+      old.watch.removeListener(_syncPreview);
+      widget.watch.addListener(_syncPreview);
+    }
+    if (old.onPreviewRadius != widget.onPreviewRadius) {
+      _report = widget.onPreviewRadius;
+      _sent = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    _watch.removeListener(_syncPreview);
+    _live--;
+    final report = _report;
+    if (report != null && _sent != null) {
+      // After this frame, and only if no newer sheet took over.
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        if (_live == 0) report(null);
+      });
+    }
+    super.dispose();
+  }
+
+  /// Tells the chart what to draw. Straight away from an event; after the
+  /// frame when called while building.
+  void _syncPreview() {
+    final want = !_watch.armed && _watch.allowedHere && _previewOn
+        ? _radius
+        : null;
+    if (want == _sent) return;
+    _sent = want;
+    void send() {
+      if (mounted && _sent == want) _report?.call(want);
+    }
+
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      SchedulerBinding.instance.addPostFrameCallback((_) => send());
+    } else {
+      send();
+    }
+  }
+
   Future<void> _drop() async {
-    setState(() => _error = null);
+    setState(() {
+      _error = null;
+      _previewOn = false;
+    });
+    _syncPreview();
     bool? boat;
     try {
       boat = widget.api.boatGps();
@@ -130,6 +206,7 @@ class _AnchorSheetState extends State<AnchorSheet> {
   );
 
   Widget _body(BuildContext context) {
+    _syncPreview();
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final armed = _watch.armed;
@@ -190,7 +267,11 @@ class _AnchorSheetState extends State<AnchorSheet> {
                 divisions: ((maxRadiusM - minRadiusM) / 5).round(),
                 value: _radius,
                 label: '${_radius.round()} m',
-                onChanged: (v) => setState(() => _radius = v),
+                onChanged: (v) => setState(() {
+                  _radius = v;
+                  _previewOn = true;
+                  _syncPreview();
+                }),
               ),
             ),
           const SizedBox(height: 16),

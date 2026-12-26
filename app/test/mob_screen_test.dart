@@ -1963,10 +1963,21 @@ void main() {
           await tester.tap(find.byKey(const Key('instrumentsFolded')));
           await tester.pump(const Duration(milliseconds: 400));
         }
-        // A modal sheet.
-        await tester.tap(find.byKey(const Key('menuButton')));
-        await tester.pumpAndSettle();
-        expectButtonOverlapsNothing(tester, 'menu sheet');
+        // A modal sheet on a narrow window. A wide one has the menu in the
+        // sidebar: its MOB is the one to keep clear (the first check above
+        // already did), then a sheet from the Charts row.
+        if (find.byKey(const Key('menuButton')).evaluate().isNotEmpty) {
+          await tester.tap(find.byKey(const Key('menuButton')));
+          await tester.pumpAndSettle();
+          expectButtonOverlapsNothing(tester, 'menu sheet');
+        } else {
+          await tester.tap(find.byKey(const Key('menuPlace_charts')));
+          await tester.pumpAndSettle();
+          expectButtonOverlapsNothing(tester, 'charts sheet in the sidebar');
+          // The sheet is in the sidebar now: ‹ closes it.
+          await tester.tap(find.byKey(const Key('backButton')));
+          await tester.pumpAndSettle();
+        }
         // A pushed page.
         await tester.tap(find.text('Settings'));
         await tester.pumpAndSettle();

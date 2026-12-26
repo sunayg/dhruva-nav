@@ -106,127 +106,119 @@ class _TracksScreenState extends State<TracksScreen> {
   @override
   Widget build(BuildContext context) {
     final text = Theme.of(context).textTheme;
-    return DhruvaPage(
-      api: widget.api,
-      title: 'Tracks',
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Padding(
-            padding: EdgeInsets.fromLTRB(
-              DhruvaSizes.of(context).pagePad,
-              DhruvaSizes.of(context).pagePad,
-              DhruvaSizes.of(context).pagePad,
-              0,
-            ),
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: GpxButtons(
-                api: widget.api,
-                files: _files,
-                onShowBounds: widget.onShowBounds,
-                exportName: 'tracks',
-                export: const ExportSelectionDto(
-                  waypoints: [],
-                  routes: [],
-                  tracks: null,
-                ),
+    final top = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: EdgeInsets.fromLTRB(
+            DhruvaSizes.of(context).pagePad,
+            DhruvaSizes.of(context).pagePad,
+            DhruvaSizes.of(context).pagePad,
+            0,
+          ),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: GpxButtons(
+              api: widget.api,
+              files: _files,
+              onShowBounds: widget.onShowBounds,
+              exportName: 'tracks',
+              export: const ExportSelectionDto(
+                waypoints: [],
+                routes: [],
+                tracks: null,
               ),
             ),
           ),
-          if (_error != null)
-            Padding(
-              padding: const EdgeInsets.all(16),
-              child: Text(_error!, style: text.titleMedium),
-            ),
-          Expanded(
-            child: _tracks.isEmpty
-                ? Center(child: Text('No tracks yet', style: text.titleLarge))
-                : ListView.separated(
-                    padding: const EdgeInsets.all(12),
-                    itemCount: _tracks.length,
-                    separatorBuilder: (_, _) => const Divider(height: 24),
-                    itemBuilder: (context, i) {
-                      final t = _tracks[i];
-                      final shown = t.id == widget.shownId;
-                      return Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(t.name, style: text.titleLarge),
-                          Text(
-                            '${dateTimeStamp(DateTime.fromMillisecondsSinceEpoch(t.startedMs.toInt()))}'
-                            ' · ${InstrumentStrip.distance(t.lengthNm)} nm',
-                            style: text.titleMedium,
-                          ),
-                          const SizedBox(height: 8),
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 8,
-                            children: [
-                              FilledButton(
-                                key: Key('show_${t.id}'),
-                                style: FilledButton.styleFrom(
-                                  minimumSize: Size(
-                                    140,
-                                    DhruvaSizes.of(context).smallButton,
-                                  ),
-                                ),
-                                onPressed: () async {
-                                  if (shown) {
-                                    widget.onHide();
-                                  } else {
-                                    try {
-                                      final track = await widget.api.getTrack(
-                                        t.id,
-                                      );
-                                      if (mounted) widget.onShow(track);
-                                    } on BridgeError catch (e) {
-                                      if (mounted) {
-                                        setState(() => _error = e.message);
-                                      }
-                                    }
-                                  }
-                                },
-                                child: Text(
-                                  shown ? 'Hide on chart' : 'Show on chart',
-                                ),
-                              ),
-                              OutlinedButton(
-                                key: Key('export_${t.id}'),
-                                style: OutlinedButton.styleFrom(
-                                  minimumSize: DhruvaSizes.of(context)
-                                      .rowButton,
-                                ),
-                                onPressed: () => exportGpx(
-                                  context,
-                                  api: widget.api,
-                                  files: _files,
-                                  sel: ExportSelectionDto(
-                                    waypoints: const [],
-                                    routes: const [],
-                                    tracks: [t.id],
-                                  ),
-                                  fileName: gpxExportName(t.name),
-                                ),
-                                child: const Text('Export'),
-                              ),
-                              OutlinedButton(
-                                key: Key('delete_${t.id}'),
-                                style: OutlinedButton.styleFrom(
-                                  minimumSize: DhruvaSizes.of(context)
-                                      .rowButton,
-                                ),
-                                onPressed: () => _delete(t),
-                                child: const Text('Delete'),
-                              ),
-                            ],
-                          ),
-                        ],
-                      );
-                    },
-                  ),
+        ),
+        if (_error != null)
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Text(_error!, style: text.titleMedium),
           ),
-        ],
+      ],
+    );
+    return DhruvaPage(
+      api: widget.api,
+      title: 'Tracks',
+      child: TopThenList(
+        top: top,
+        empty: Text('No tracks yet', style: text.titleLarge),
+        padding: const EdgeInsets.all(12),
+        itemCount: _tracks.length,
+        separatorBuilder: (_, _) => const Divider(height: 24),
+        itemBuilder: (context, i) {
+          final t = _tracks[i];
+          final shown = t.id == widget.shownId;
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(t.name, style: text.titleLarge),
+              Text(
+                '${dateTimeStamp(DateTime.fromMillisecondsSinceEpoch(t.startedMs.toInt()))}'
+                ' · ${InstrumentStrip.distance(t.lengthNm)} nm',
+                style: text.titleMedium,
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  FilledButton(
+                    key: Key('show_${t.id}'),
+                    style: FilledButton.styleFrom(
+                      minimumSize: Size(
+                        140,
+                        DhruvaSizes.of(context).smallButton,
+                      ),
+                    ),
+                    onPressed: () async {
+                      if (shown) {
+                        widget.onHide();
+                      } else {
+                        try {
+                          final track = await widget.api.getTrack(t.id);
+                          if (mounted) widget.onShow(track);
+                        } on BridgeError catch (e) {
+                          if (mounted) {
+                            setState(() => _error = e.message);
+                          }
+                        }
+                      }
+                    },
+                    child: Text(shown ? 'Hide on chart' : 'Show on chart'),
+                  ),
+                  OutlinedButton(
+                    key: Key('export_${t.id}'),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: DhruvaSizes.of(context).rowButton,
+                    ),
+                    onPressed: () => exportGpx(
+                      context,
+                      api: widget.api,
+                      files: _files,
+                      sel: ExportSelectionDto(
+                        waypoints: const [],
+                        routes: const [],
+                        tracks: [t.id],
+                      ),
+                      fileName: gpxExportName(t.name),
+                    ),
+                    child: const Text('Export'),
+                  ),
+                  OutlinedButton(
+                    key: Key('delete_${t.id}'),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: DhruvaSizes.of(context).rowButton,
+                    ),
+                    onPressed: () => _delete(t),
+                    child: const Text('Delete'),
+                  ),
+                ],
+              ),
+            ],
+          );
+        },
       ),
     );
   }

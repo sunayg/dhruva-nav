@@ -3,6 +3,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
+import '../layout/sidebar.dart';
 import '../mob/mob_scope.dart';
 import 'simulator_banner.dart';
 import '../theme.dart';
@@ -24,7 +25,60 @@ class DhruvaPage extends StatelessWidget {
   final List<Widget> actions;
 
   @override
-  Widget build(BuildContext context) => Scaffold(
+  Widget build(BuildContext context) {
+    if (SidebarScope.maybeOf(context) != null) return _sidebarPage(context);
+    return _fullPage(context);
+  }
+
+  /// In the sidebar: ‹, the title and the actions, then the page. The
+  /// SIMULATOR banner and the MOB button are the window's own, above the
+  /// chart and at the top of the sidebar; no scaffold chrome.
+  Widget _sidebarPage(BuildContext context) {
+    final sizes = DhruvaSizes.of(context);
+    return Material(
+      color: Colors.transparent,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: EdgeInsets.fromLTRB(
+              sizes.pageHeaderPad,
+              sizes.pageHeaderPad,
+              sizes.pageHeaderPad,
+              0,
+            ),
+            child: Row(
+              children: [
+                IconButton(
+                  key: const Key('backButton'),
+                  tooltip: 'Back',
+                  constraints: BoxConstraints.tightFor(
+                    width: sizes.button,
+                    height: sizes.button,
+                  ),
+                  onPressed: () => Navigator.of(context).maybePop(),
+                  icon: const Icon(Icons.chevron_left),
+                ),
+                SizedBox(width: sizes.pageHeaderPad),
+                Expanded(
+                  child: Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: sizes.pageTitle(Theme.of(context).textTheme),
+                  ),
+                ),
+                ...actions,
+              ],
+            ),
+          ),
+          Expanded(child: child),
+        ],
+      ),
+    );
+  }
+
+  Widget _fullPage(BuildContext context) => Scaffold(
     backgroundColor: Theme.of(context).scaffoldBackgroundColor,
     body: Column(
       children: [
@@ -182,4 +236,73 @@ class _AskTextDialogState extends State<_AskTextDialog> {
       ),
     ],
   );
+}
+
+/// A page body of a top part (buttons, search) over a list. In the sidebar
+/// the top scrolls away with the list, so on a short window the list keeps
+/// the room; elsewhere the top stays fixed above it, as ever.
+class TopThenList extends StatelessWidget {
+  const TopThenList({
+    super.key,
+    required this.top,
+    required this.itemCount,
+    required this.itemBuilder,
+    required this.separatorBuilder,
+    this.empty,
+    this.controller,
+    this.padding = EdgeInsets.zero,
+  });
+
+  /// The part over the list.
+  final Widget top;
+  final int itemCount;
+  final IndexedWidgetBuilder itemBuilder;
+  final IndexedWidgetBuilder separatorBuilder;
+  final ScrollController? controller;
+  final EdgeInsets padding;
+
+  /// Shown under [top] when [itemCount] is 0. The tree keeps one shape
+  /// either way, so a search field in [top] keeps its text and focus.
+  final Widget? empty;
+
+  @override
+  Widget build(BuildContext context) {
+    final showEmpty = itemCount == 0 && empty != null;
+    if (SidebarScope.maybeOf(context) == null) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          top,
+          Expanded(
+            child: showEmpty
+                ? Center(child: empty)
+                : ListView.separated(
+                    controller: controller,
+                    padding: padding,
+                    itemCount: itemCount,
+                    itemBuilder: itemBuilder,
+                    separatorBuilder: separatorBuilder,
+                  ),
+          ),
+        ],
+      );
+    }
+    return CustomScrollView(
+      controller: controller,
+      slivers: [
+        SliverToBoxAdapter(child: top),
+        if (showEmpty)
+          SliverFillRemaining(hasScrollBody: false, child: Center(child: empty))
+        else
+          SliverPadding(
+            padding: padding,
+            sliver: SliverList.separated(
+              itemCount: itemCount,
+              itemBuilder: itemBuilder,
+              separatorBuilder: separatorBuilder,
+            ),
+          ),
+      ],
+    );
+  }
 }

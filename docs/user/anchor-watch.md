@@ -58,7 +58,10 @@ alarm sounds after 30 seconds.
 
 1. Open **Menu → Anchor**.
 2. Set the **Radius** with the slider: 10 to 300 m, 40 m to start with.
-   Allow for your scope and swinging room.
+   Allow for your scope and swinging room. While you set it, a dashed
+   circle of that radius shows round the boat on the chart, where the chart
+   is beside the page (on a laptop). On a phone the page covers the chart.
+   The circle turns solid when the watch is on.
 3. Tap **Drop anchor here** when the boat is over the anchor.
 
 The anchor goes at the boat's current position. Dhruva needs a GPS

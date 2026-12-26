@@ -1,31 +1,32 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/// Get charts: pick a region on the map or in the list, then open its
-/// Download screen. The third tab shows the downloads. Nothing here uses
-/// the network except "Refresh list", and only when tapped.
+/// Get charts: one list of the packs over the chart's view, smallest first.
+/// Each row says what it is and offers Download, or shows the download.
+/// Narrow, a map sits over the list; wide (in the sidebar) the chart is the
+/// map and the page draws the pack outlines on it. Nothing here uses the
+/// network except "Refresh list", and only when tapped.
 library;
 
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter_map/flutter_map.dart' show LatLngBounds;
 import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
+import '../layout/places.dart';
+import '../layout/sidebar.dart';
 import '../settings/chart_import_controller.dart' show formatBytes;
-import '../mob/mob_scope.dart';
 import '../theme.dart';
 import '../widgets/dhruva_page.dart';
 import 'download_screen.dart';
 import 'download_widgets.dart';
-import '../widgets/segments.dart';
-import 'downloads_list.dart';
 import 'downloads_controller.dart';
+import 'downloads_list.dart';
 import 'network_state.dart';
 import 'pack_map.dart';
 import 'updates_list.dart';
-
-enum GetChartsTab { map, list, downloads }
 
 const offlineLine =
     'No internet. Showing the saved list. Your charts, alarms and routes '
@@ -38,6 +39,49 @@ String offlineText(String? listDate) => listDate == null
           '${formatEdition(listDate)}). Your charts, alarms and routes work '
           'as usual.';
 
+/// A pack's box on the chart while Get charts is open beside it: dashed
+/// when nothing of it is downloaded, solid when it is.
+@immutable
+class PackOutline {
+  const PackOutline(this.box, {required this.downloaded});
+
+  final PackBoxDto box;
+  final bool downloaded;
+
+  @override
+  bool operator ==(Object other) =>
+      other is PackOutline &&
+      other.downloaded == downloaded &&
+      other.box.westDeg == box.westDeg &&
+      other.box.southDeg == box.southDeg &&
+      other.box.eastDeg == box.eastDeg &&
+      other.box.northDeg == box.northDeg;
+
+  @override
+  int get hashCode => Object.hash(
+    downloaded,
+    box.westDeg,
+    box.southDeg,
+    box.eastDeg,
+    box.northDeg,
+  );
+}
+
+/// What Get charts and the chart tell each other when the page is beside
+/// the chart: the chart's view (once it has been still), the outlines to
+/// draw, and "fit the chart to this box".
+class ChartLink {
+  const ChartLink({
+    required this.view,
+    required this.onOutlines,
+    required this.onFit,
+  });
+
+  final ValueListenable<LatLngBounds> view;
+  final ValueChanged<List<PackOutline>> onOutlines;
+  final ValueChanged<PackBoxDto> onFit;
+}
+
 /// Open Get charts over the current page.
 Future<void> openGetCharts(
   BuildContext context, {
@@ -47,16 +91,19 @@ Future<void> openGetCharts(
   ValueListenable<ColourModeDto>? mode,
   LatLng? centre,
   void Function(PackBoxDto area)? onShowOnChart,
-}) => Navigator.of(context).push(
-  MaterialPageRoute<void>(
-    builder: (_) => GetChartsScreen(
-      api: api,
-      controller: downloads,
-      network: network,
-      mode: mode,
-      centre: centre,
-      onShowOnChart: onShowOnChart,
-    ),
+  ChartLink? chart,
+}) => openPlace<void>(
+  context,
+  (_) => GetChartsScreen(
+    api: api,
+    controller: downloads,
+    network: network,
+    mode: mode,
+    centre: centre,
+    onShowOnChart: onShowOnChart,
+    view: chart?.view,
+    onOutlines: chart?.onOutlines,
+    onFit: chart?.onFit,
   ),
 );
 
@@ -68,8 +115,10 @@ class GetChartsScreen extends StatefulWidget {
     required this.network,
     this.mode,
     this.centre,
-    this.initialTab = GetChartsTab.map,
     this.onShowOnChart,
+    this.view,
+    this.onOutlines,
+    this.onFit,
   });
 
   final EngineApi api;
@@ -81,18 +130,37 @@ class GetChartsScreen extends StatefulWidget {
 
   /// Where the map opens (the chart's centre); the Atlantic when null.
   final LatLng? centre;
-  final GetChartsTab initialTab;
 
   /// Move the chart to a pack's area ("Show on chart" of a finished
   /// download). The chart screen closes the pages above it.
   final void Function(PackBoxDto area)? onShowOnChart;
 
+  /// In the sidebar: what the chart shows now (after it has been still),
+  /// the outlines to draw on the chart (empty when the page goes) and
+  /// "fit the chart to this box" (the page stays open).
+  final ValueListenable<LatLngBounds>? view;
+  final ValueChanged<List<PackOutline>>? onOutlines;
+  final ValueChanged<PackBoxDto>? onFit;
+
   @override
   State<GetChartsScreen> createState() => _GetChartsScreenState();
 }
 
+enum _More { updates, refresh }
+
 class _GetChartsScreenState extends State<GetChartsScreen> {
-  late GetChartsTab _tab = widget.initialTab;
+  /// Pages that draw outlines on the chart, alive now. When the window
+  /// crosses the width cut-off the page is built anew: the old one's
+  /// "gone" must not undo the new one's outlines.
+  static int _live = 0;
+
+  /// The page is in the sidebar (beside the chart), not a full page.
+  bool _side = false;
+  bool _counted = false;
+  List<PackOutline> _sent = const [];
+
+  /// Regions whose choices are open in place.
+  final _open = <String>{};
 
   /// Used only when no mode was given.
   late final ValueNotifier<ColourModeDto>? _ownMode = widget.mode == null
@@ -117,6 +185,7 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
   void initState() {
     super.initState();
     widget.controller.addListener(_changed);
+    widget.view?.addListener(_viewMoved);
     unawaited(widget.controller.load());
     unawaited(_loadLocal());
     unawaited(_readNetwork());
@@ -126,11 +195,45 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _side = SidebarScope.maybeOf(context) != null;
+    if (_side && widget.onOutlines != null && !_counted) {
+      _counted = true;
+      _live++;
+    }
+  }
+
+  @override
+  void didUpdateWidget(GetChartsScreen old) {
+    super.didUpdateWidget(old);
+    if (old.view != widget.view) {
+      old.view?.removeListener(_viewMoved);
+      widget.view?.addListener(_viewMoved);
+    }
+  }
+
+  @override
   void dispose() {
     widget.controller.removeListener(_changed);
+    widget.view?.removeListener(_viewMoved);
     unawaited(_netSub?.cancel());
     _ownMode?.dispose();
+    if (_counted) {
+      _live--;
+      final report = widget.onOutlines;
+      if (report != null && _sent.isNotEmpty) {
+        // After this frame, and only if no newer page took over.
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (_live == 0) report(const []);
+        });
+      }
+    }
     super.dispose();
+  }
+
+  void _viewMoved() {
+    if (mounted) setState(() {});
   }
 
   /// Jobs seen done, so a finished download reads the packs again once.
@@ -201,254 +304,293 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
     }
   }
 
-  Future<void> _open(ChartRegion region) async {
-    final started = await Navigator.of(context).push<String>(
-      MaterialPageRoute<String>(
-        builder: (_) => DownloadScreen(
-          api: widget.api,
-          controller: widget.controller,
-          network: widget.network,
-          region: region,
+  /// The Download screen of one form of [region]: it checks the size and
+  /// room, and asks about mobile data and replacing, as ever.
+  Future<void> _openForm(ChartRegion region, ChartForm form) async {
+    await openPlace<String>(
+      context,
+      (_) => DownloadScreen(
+        api: widget.api,
+        controller: widget.controller,
+        network: widget.network,
+        region: ChartRegion(
+          key: region.key,
+          title: region.title,
+          forms: [form],
         ),
       ),
     );
-    if (started != null && mounted) {
-      setState(() => _tab = GetChartsTab.downloads);
+    if (mounted) setState(() => _open.remove(region.key));
+  }
+
+  /// Download on a row: one source goes to its Download screen; several
+  /// open in place to choose one.
+  void _download(ChartRegion region) {
+    if (region.forms.length == 1) {
+      unawaited(_openForm(region, region.forms.first));
+    } else {
+      setState(() {
+        if (!_open.add(region.key)) _open.remove(region.key);
+      });
     }
   }
 
-  void _openFirst(List<ChartRegion> here) {
-    if (here.isNotEmpty) unawaited(_open(here.first));
+  void _tapMap(List<ChartRegion> here) {
+    if (here.isEmpty) return;
+    final r = here.first;
+    if (_phaseOf(r) == null && _downloadedLine(r) == null) _download(r);
+  }
+
+  // ---- The jobs of a region ----
+
+  List<DownloadJobDto> _jobsOf(ChartRegion r) => [
+    for (final j in widget.controller.jobs)
+      if (r.forms.any(
+        (f) => f.source.id == j.sourceId && f.pack.id == j.packId,
+      ))
+        j,
+  ];
+
+  /// The job that is not finished (the row's state), if any.
+  DownloadJobDto? _activeOf(ChartRegion r) =>
+      _jobsOf(r).where((j) => j.phase != JobPhaseDto.done).firstOrNull;
+
+  JobPhaseDto? _phaseOf(ChartRegion r) => _activeOf(r)?.phase;
+
+  // ---- What is listed ----
+
+  bool _inView(ChartRegion r) {
+    final b = r.bbox;
+    if (b == null) return false;
+    if (_side) {
+      final v = widget.view?.value;
+      return v == null || boxIntersects(b, v);
+    }
+    return boxContains(b, _centre);
+  }
+
+  /// The regions over the view (or under the cross), smallest first, then
+  /// those with no box; a region being downloaded stays whatever the view.
+  List<ChartRegion> _listed() {
+    final located = <ChartRegion>[];
+    final unlocated = <ChartRegion>[];
+    for (final r in _regions) {
+      if (r.bbox == null) {
+        unlocated.add(r);
+      } else if (_inView(r) || _activeOf(r) != null) {
+        located.add(r);
+      }
+    }
+    int bySize(ChartRegion a, ChartRegion b) => a.bytes.compareTo(b.bytes);
+    return [...located..sort(bySize), ...unlocated..sort(bySize)];
+  }
+
+  /// Tells the chart what to draw, after the frame.
+  void _reportOutlines(List<ChartRegion> listed) {
+    final report = widget.onOutlines;
+    if (!_side || report == null) return;
+    final want = [
+      for (final r in listed)
+        if (r.bbox != null && _inView(r))
+          PackOutline(r.bbox!, downloaded: _downloadedLine(r) != null),
+    ];
+    if (listEquals(want, _sent)) return;
+    _sent = want;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && listEquals(_sent, want)) report(want);
+    });
   }
 
   @override
   Widget build(BuildContext context) {
     final sizes = DhruvaSizes.of(context);
-    final n = widget.controller.activeCount;
-    // Refresh list always; on the List tab with packs installed, Check for
-    // updates too (design §1). In the header when both fit beside the
-    // title, else on a line of their own under it, wrapping if need be.
-    final updates = _tab == GetChartsTab.list && _installed.isNotEmpty;
-    Widget textButton(Key key, String label, VoidCallback? onPressed) =>
-        TextButton(
-          key: key,
-          style: TextButton.styleFrom(
-            minimumSize: Size(sizes.buttonMinWidth, sizes.button),
-            padding: EdgeInsets.symmetric(horizontal: sizes.textButtonPadH),
+    final theme = Theme.of(context);
+    final listed = _listed();
+    _reportOutlines(listed);
+
+    // The jobs no listed pack knows (the list is not loaded, or changed):
+    // they stay on the page, first.
+    final known = {
+      for (final r in _regions)
+        for (final f in r.forms) f.key,
+    };
+    final orphans = [
+      for (final j in widget.controller.jobs)
+        if (!known.contains('${j.sourceId}/${j.packId}')) j,
+    ];
+    final running = widget.controller.jobs
+        .where(
+          (j) => switch (j.phase) {
+            JobPhaseDto.downloading ||
+            JobPhaseDto.unpacking ||
+            JobPhaseDto.committing => true,
+            _ => false,
+          },
+        )
+        .firstOrNull;
+    Widget card(DownloadJobDto j) => JobCard(
+      key: ValueKey('card_${j.id}'),
+      job: j,
+      running: running,
+      api: widget.api,
+      controller: widget.controller,
+      sources: _sources,
+      metered: _metered,
+      onError: (e) => setState(() => _actionError = e),
+      onShowOnChart: widget.onShowOnChart,
+    );
+
+    final items = <Widget>[
+      for (final j in orphans) card(j),
+      if (listed.isEmpty)
+        Padding(
+          padding: EdgeInsets.symmetric(
+            horizontal: sizes.pagePad,
+            vertical: sizes.gap,
           ),
-          onPressed: onPressed,
-          child: Text(label),
-        );
-    final buttons = [
-      if (updates)
-        textButton(
-          const Key('openUpdatesButton'),
-          'Check for updates',
-          () => openUpdates(
-            context,
-            api: widget.api,
-            downloads: widget.controller,
-            network: widget.network,
+          child: Text(
+            _side
+                ? 'No packs in view. Pan the chart to your waters.'
+                : 'No packs here. Pan the map to your waters.',
+            key: const Key('noPacksHere'),
+            style: theme.textTheme.bodyLarge,
           ),
         ),
-      textButton(
-        const Key('refreshListButton'),
-        'Refresh list',
-        _refreshing ? null : _refresh,
-      ),
+      for (final r in listed)
+        _RegionTile(
+          key: Key('region_${r.key}'),
+          region: r,
+          downloaded: _downloadedLine(r),
+          newer: _newer(r),
+          phase: _phaseOf(r),
+          hasJob: _jobsOf(r).isNotEmpty,
+          open: _open.contains(r.key),
+          onFit: () {
+            final b = r.bbox;
+            if (b != null) widget.onFit?.call(b);
+          },
+          onDownload: () => _download(r),
+          onChoose: (f) => unawaited(_openForm(r, f)),
+          jobs: [for (final j in _jobsOf(r)) card(j)],
+        ),
+      ..._unavailableRows(context),
+      if (_refreshNote != null)
+        Padding(
+          padding: EdgeInsets.all(sizes.pagePad),
+          child: Text(
+            _refreshNote!,
+            key: const Key('refreshNote'),
+            style: theme.textTheme.bodyMedium,
+          ),
+        ),
     ];
-    final fits =
-        !updates ||
-        _headerFits(context, sizes, const [
-          'Check for updates',
-          'Refresh list',
-        ]);
+
+    final mapHeight = [
+      sizes.mapPreviewHeight,
+      MediaQuery.sizeOf(context).height * 0.3,
+    ].reduce((a, b) => a < b ? a : b);
+    final top = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (!_side)
+          SizedBox(
+            key: const Key('packMapBox'),
+            height: mapHeight,
+            child: PackMap(
+              api: widget.api,
+              mode: _mode,
+              regions: _regions,
+              selectedKey: regionsAt(_regions, _centre).firstOrNull?.key,
+              initialCentre: _centre,
+              onCentre: (c) {
+                // The map moves while it builds: tell the list after.
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (mounted && c != _centre) setState(() => _centre = c);
+                });
+              },
+              onTapRegions: _tapMap,
+            ),
+          ),
+        if (_offline)
+          Padding(
+            padding: EdgeInsets.symmetric(horizontal: sizes.pagePad),
+            child: Notice(
+              key: const Key('offlineNotice'),
+              child: Text(
+                offlineText(
+                  _sources.map((s) => s.listDate).nonNulls.firstOrNull,
+                ),
+              ),
+            ),
+          ),
+        if (_actionError != null)
+          Padding(
+            padding: EdgeInsets.symmetric(horizontal: sizes.pagePad),
+            child: Notice(
+              key: const Key('actionError'),
+              child: Text(_actionError!),
+            ),
+          ),
+      ],
+    );
+
     return DhruvaPage(
       api: widget.api,
       title: 'Get charts',
-      actions: fits ? buttons : const [],
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (!fits)
-            Padding(
-              padding: EdgeInsets.symmetric(horizontal: sizes.pagePad),
-              child: Wrap(
-                key: const Key('headerButtons'),
-                alignment: WrapAlignment.end,
-                spacing: sizes.gapSmall,
-                runSpacing: sizes.shortGap,
-                children: buttons,
-              ),
-            ),
-          Padding(
-            padding: EdgeInsets.symmetric(
-              horizontal: sizes.pagePad,
-              vertical: sizes.gapSmall,
-            ),
-            child: Segments<GetChartsTab>(
-              value: _tab,
-              onChanged: (t) => setState(() => _tab = t),
-              choices: [
-                (GetChartsTab.map, 'tabMap', 'Map'),
-                (GetChartsTab.list, 'tabList', 'List'),
-                (
-                  GetChartsTab.downloads,
-                  'tabDownloads',
-                  n > 0 ? 'Downloads ($n)' : 'Downloads',
-                ),
-              ],
-            ),
-          ),
-          if (_offline)
-            Padding(
-              padding: EdgeInsets.symmetric(horizontal: sizes.pagePad),
-              child: Notice(
-                key: const Key('offlineNotice'),
-                child: Text(
-                  offlineText(
-                    _sources.map((s) => s.listDate).nonNulls.firstOrNull,
-                  ),
-                ),
-              ),
-            ),
-          if (_actionError != null)
-            Padding(
-              padding: EdgeInsets.symmetric(horizontal: sizes.pagePad),
-              child: Notice(
-                key: const Key('actionError'),
-                child: Text(_actionError!),
-              ),
-            ),
-          Expanded(
-            child: switch (_tab) {
-              GetChartsTab.map => _mapTab(context),
-              GetChartsTab.list => _listTab(context),
-              GetChartsTab.downloads => _downloadsTab(context),
-            },
-          ),
-        ],
+      actions: [_moreMenu(sizes)],
+      child: TopThenList(
+        key: const Key('regionList'),
+        top: top,
+        itemCount: items.length,
+        itemBuilder: (_, i) => items[i],
+        separatorBuilder: (_, _) => const SizedBox.shrink(),
       ),
     );
   }
 
-  // ---- Map ----
-
-  Widget _mapTab(BuildContext context) {
-    final sizes = DhruvaSizes.of(context);
-    final theme = Theme.of(context);
-    final here = regionsAt(_regions, _centre);
-    return LayoutBuilder(
-      builder: (context, box) {
-        final height = box.maxHeight * 0.5 < sizes.mapPreviewHeight
-            ? box.maxHeight * 0.5
-            : sizes.mapPreviewHeight;
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            SizedBox(
-              key: const Key('packMapBox'),
-              height: height,
-              child: PackMap(
+  /// The page's ⋯: Check for updates (with packs downloaded) and Refresh
+  /// list.
+  Widget _moreMenu(DhruvaSizes sizes) => SizedBox(
+    width: sizes.button,
+    height: sizes.button,
+    child: PopupMenuButton<_More>(
+      key: const Key('moreButton'),
+      tooltip: 'More',
+      padding: EdgeInsets.zero,
+      icon: const Icon(Icons.more_horiz),
+      onSelected: (a) {
+        switch (a) {
+          case _More.updates:
+            unawaited(
+              openUpdates(
+                context,
                 api: widget.api,
-                mode: _mode,
-                regions: _regions,
-                selectedKey: here.isEmpty ? null : here.first.key,
-                initialCentre: _centre,
-                onCentre: (c) {
-                  // The map moves while it builds: tell the list after.
-                  WidgetsBinding.instance.addPostFrameCallback((_) {
-                    if (mounted && c != _centre) setState(() => _centre = c);
-                  });
-                },
-                onTapRegions: _openFirst,
+                downloads: widget.controller,
+                network: widget.network,
               ),
-            ),
-            Padding(
-              padding: EdgeInsets.fromLTRB(
-                sizes.pagePad,
-                sizes.gap,
-                sizes.pagePad,
-                sizes.gapSmall,
-              ),
-              child: Text(
-                'Packs here · smallest first',
-                style: theme.textTheme.titleSmall,
-              ),
-            ),
-            Expanded(
-              child: here.isEmpty
-                  ? Padding(
-                      padding: EdgeInsets.symmetric(horizontal: sizes.pagePad),
-                      child: Text(
-                        'No packs here. Pan the map to your waters.',
-                        key: const Key('noPacksHere'),
-                        style: theme.textTheme.bodyLarge,
-                      ),
-                    )
-                  : ListView(
-                      children: [
-                        for (final r in here)
-                          _RegionRow(
-                            key: Key('here_${r.key}'),
-                            region: r,
-                            downloaded: _downloadedLine(r),
-                            newer: _newer(r),
-                            chips: true,
-                            onTap: () => _open(r),
-                          ),
-                      ],
-                    ),
-            ),
-          ],
-        );
+            );
+          case _More.refresh:
+            unawaited(_refresh());
+        }
       },
-    );
-  }
-
-  /// Whether text buttons with [labels] fit in the page header beside
-  /// the back button, the title and the MOB button, at this text size.
-  /// Measured from the real text; generous, so a near miss goes to the
-  /// line below rather than squeezing the title.
-  static bool _headerFits(
-    BuildContext context,
-    DhruvaSizes sizes,
-    List<String> labels,
-  ) {
-    final theme = Theme.of(context);
-    final scaler = MediaQuery.textScalerOf(context);
-    double textWidth(String text, TextStyle? style) {
-      final p = TextPainter(
-        text: TextSpan(text: text, style: style),
-        textDirection: TextDirection.ltr,
-        textScaler: scaler,
-        maxLines: 1,
-      )..layout();
-      final w = p.width;
-      p.dispose();
-      return w;
-    }
-
-    final media = MediaQuery.of(context);
-    final room = media.size.width - media.padding.left - media.padding.right;
-    // As [DhruvaPage] lays out its header: side padding, Back and its
-    // gap, then the MOB button (when there is one), plus a margin.
-    final mob = MobScope.maybeOf(context) == null ? 0.0 : sizes.mobButton;
-    final fixed =
-        2 * sizes.pageHeaderPad +
-        sizes.button +
-        sizes.pageHeaderPad +
-        mob +
-        sizes.gap;
-    final title = textWidth('Get charts', sizes.pageTitle(theme.textTheme));
-    var buttons = 0.0;
-    for (final l in labels) {
-      final w =
-          textWidth(l, theme.textTheme.labelLarge) + 2 * sizes.textButtonPadH;
-      buttons += w < sizes.buttonMinWidth ? sizes.buttonMinWidth : w;
-    }
-    return fixed + title + buttons <= room;
-  }
+      itemBuilder: (_) => [
+        if (_installed.isNotEmpty)
+          PopupMenuItem<_More>(
+            key: const Key('openUpdatesButton'),
+            value: _More.updates,
+            height: sizes.button,
+            child: const Text('Check for updates'),
+          ),
+        PopupMenuItem<_More>(
+          key: const Key('refreshListButton'),
+          value: _More.refresh,
+          enabled: !_refreshing,
+          height: sizes.button,
+          child: const Text('Refresh list'),
+        ),
+      ],
+    ),
+  );
 
   // ---- List ----
 
@@ -466,81 +608,12 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
     return edition == null ? 'Downloaded' : 'Downloaded · $edition';
   }
 
-  Widget _listTab(BuildContext context) {
+  /// Sources that need a newer Dhruva, last.
+  List<Widget> _unavailableRows(BuildContext context) {
     final sizes = DhruvaSizes.of(context);
     final theme = Theme.of(context);
-    final sections = <Widget>[];
-    // One section per source; a region found in two sources is in the
-    // first one only.
-    final bySource = <String, List<ChartRegion>>{};
-    for (final r in _regions) {
-      (bySource[r.source.id] ??= []).add(r);
-    }
-    final sources = <SourceDto>[];
-    for (final r in _regions) {
-      if (!sources.any((s) => s.id == r.source.id)) sources.add(r.source);
-    }
-    for (final s in sources) {
-      final rows = [
-        ...bySource[s.id]!,
-      ]..sort((a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()));
-      final host = Uri.tryParse(s.home)?.host ?? '';
-      sections.add(
-        Padding(
-          key: Key('section_${s.id}'),
-          padding: EdgeInsets.fromLTRB(
-            sizes.pagePad,
-            sizes.gap,
-            sizes.pagePad,
-            0,
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                '${s.name} · '
-                '${s.official ? 'official (${s.publisher})' : 'not official'}'
-                '${s.planningOnly ? ' · planning only' : ''}',
-                style: theme.textTheme.titleSmall,
-              ),
-              Text(
-                host.isEmpty ? s.licence : '${s.licence} · from $host',
-                style: theme.textTheme.bodyMedium,
-              ),
-            ],
-          ),
-        ),
-      );
-      for (final r in rows) {
-        sections.add(
-          _RegionRow(
-            key: Key('region_${r.key}'),
-            region: r,
-            downloaded: _downloadedLine(r),
-            newer: _newer(r),
-            onTap: () => _open(r),
-          ),
-        );
-      }
-    }
-    for (final s in _unavailable) {
-      sections.add(
-        Padding(
-          padding: EdgeInsets.fromLTRB(
-            sizes.pagePad,
-            sizes.gap,
-            sizes.pagePad,
-            0,
-          ),
-          child: Text(
-            s.name,
-            style: theme.textTheme.titleSmall?.copyWith(
-              color: theme.disabledColor,
-            ),
-          ),
-        ),
-      );
-      sections.add(
+    return [
+      for (final s in _unavailable)
         Padding(
           key: Key('unavailable_${s.id}'),
           padding: EdgeInsets.symmetric(
@@ -550,6 +623,12 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              Text(
+                s.name,
+                style: theme.textTheme.titleSmall?.copyWith(
+                  color: theme.disabledColor,
+                ),
+              ),
               Text(
                 'Needs a newer Dhruva',
                 style: theme.textTheme.titleMedium?.copyWith(
@@ -565,52 +644,34 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
             ],
           ),
         ),
-      );
-    }
-    if (_refreshNote != null) {
-      sections.add(
-        Padding(
-          padding: EdgeInsets.all(sizes.pagePad),
-          child: Text(
-            _refreshNote!,
-            key: const Key('refreshNote'),
-            style: theme.textTheme.bodyMedium,
-          ),
-        ),
-      );
-    }
-    return ListView(key: const Key('regionList'), children: sections);
+    ];
   }
-
-  static String _formatName(SourceFormatDto f) => switch (f) {
-    SourceFormatDto.kap => 'KAP',
-    SourceFormatDto.mbtiles => 'MBTiles',
-    SourceFormatDto.s57 => 'S-57',
-    SourceFormatDto.shapefile => 'shapefile',
-    SourceFormatDto.pmtiles => 'vector PMTiles',
-  };
-
-  // ---- Downloads ----
-
-  Widget _downloadsTab(BuildContext context) => DownloadsList(
-    api: widget.api,
-    controller: widget.controller,
-    sources: _sources,
-    metered: _metered,
-    onError: (e) => setState(() => _actionError = e),
-    onShowOnChart: widget.onShowOnChart,
-  );
 }
 
-/// One region: its name, labels, edition or "Downloaded", and the size.
-class _RegionRow extends StatelessWidget {
-  const _RegionRow({
+String _formatName(SourceFormatDto f) => switch (f) {
+  SourceFormatDto.kap => 'KAP',
+  SourceFormatDto.mbtiles => 'MBTiles',
+  SourceFormatDto.s57 => 'S-57',
+  SourceFormatDto.shapefile => 'Shapefile',
+  SourceFormatDto.pmtiles => 'PMTiles',
+};
+
+/// One pack of the list: its name (a tap fits the chart to it), labels,
+/// size, and Download, or what the download is doing; its choices when
+/// opened in place, and its jobs under it.
+class _RegionTile extends StatelessWidget {
+  const _RegionTile({
     super.key,
     required this.region,
     required this.downloaded,
-    required this.onTap,
+    required this.phase,
+    required this.hasJob,
+    required this.open,
+    required this.onFit,
+    required this.onDownload,
+    required this.onChoose,
+    required this.jobs,
     this.newer = false,
-    this.chips = false,
   });
 
   final ChartRegion region;
@@ -620,11 +681,35 @@ class _RegionRow extends StatelessWidget {
 
   /// The server has a newer file: the line is drawn as a caution.
   final bool newer;
-  final VoidCallback onTap;
 
-  /// Show the source's labels (the map list; the list tab has them in
-  /// its section header).
-  final bool chips;
+  /// The phase of the job that is not finished, if there is one.
+  final JobPhaseDto? phase;
+
+  /// A job (finished or not) is shown under the row.
+  final bool hasJob;
+  final bool open;
+  final VoidCallback onFit;
+  final VoidCallback onDownload;
+  final ValueChanged<ChartForm> onChoose;
+  final List<Widget> jobs;
+
+  /// What the right side says in place of Download, or null.
+  String? get _status {
+    final p = phase;
+    if (p != null) {
+      return switch (p) {
+        JobPhaseDto.queued => 'Waiting',
+        JobPhaseDto.downloading ||
+        JobPhaseDto.unpacking ||
+        JobPhaseDto.committing => 'Downloading',
+        JobPhaseDto.paused => 'Paused',
+        JobPhaseDto.failed => 'Failed',
+        JobPhaseDto.done => 'Downloaded',
+      };
+    }
+    if (downloaded != null || hasJob) return 'Downloaded';
+    return null;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -632,74 +717,129 @@ class _RegionRow extends StatelessWidget {
     final theme = Theme.of(context);
     final s = region.source;
     final edition = region.edition;
-    final kind = switch (s.format) {
-      SourceFormatDto.s57 => 'S-57',
-      SourceFormatDto.shapefile => 'Shapefile',
-      SourceFormatDto.pmtiles => 'PMTiles',
-      _ => null,
-    };
     // A pack with a kind ("state pack") says that in place of its edition.
     final packKind = region.forms.first.pack.kind;
-    final status = [
-      ?kind,
-      if (downloaded != null)
-        downloaded!
-      else if (packKind != null)
-        packKind
-      else
-        ?edition,
-    ].join(' · ');
+    final status = downloaded ?? packKind ?? edition;
     final warning =
         theme.extension<DhruvaColors>()?.warning ?? theme.colorScheme.error;
-    return InkWell(
-      onTap: onTap,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(minHeight: sizes.tile),
-        child: Padding(
-          padding: EdgeInsets.symmetric(
-            horizontal: sizes.pagePad,
-            vertical: sizes.rowPadV,
-          ),
-          child: Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(region.title, style: theme.textTheme.titleMedium),
-                    if (chips || status.isNotEmpty)
-                      Wrap(
-                        spacing: sizes.gapSmall,
-                        runSpacing: sizes.shortGap,
-                        crossAxisAlignment: WrapCrossAlignment.center,
+    final word = _status;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ConstrainedBox(
+          constraints: BoxConstraints(minHeight: sizes.tile),
+          child: Padding(
+            padding: EdgeInsets.symmetric(
+              horizontal: sizes.pagePad,
+              vertical: sizes.rowPadV,
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: InkWell(
+                    key: Key('rowName_${region.key}'),
+                    onTap: onFit,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(minHeight: sizes.tile),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          if (chips) ChartChip(s.publisher),
-                          if (chips && s.planningOnly)
-                            const ChartChip('Planning only', caution: true),
-                          if (status.isNotEmpty)
-                            Text(
-                              status,
-                              style: newer
-                                  ? theme.textTheme.bodyMedium?.copyWith(
-                                      color: warning,
-                                      fontWeight: FontWeight.w600,
-                                    )
-                                  : theme.textTheme.bodyMedium,
-                            ),
+                          Text(
+                            region.title,
+                            style: theme.textTheme.titleMedium,
+                          ),
+                          Wrap(
+                            spacing: sizes.gapSmall,
+                            runSpacing: sizes.shortGap,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              ChartChip(
+                                {
+                                  for (final f in region.forms)
+                                    _formatName(f.source.format),
+                                }.join(' · '),
+                              ),
+                              if (s.planningOnly)
+                                const ChartChip('Planning only', caution: true),
+                              if (status != null)
+                                Text(
+                                  status,
+                                  style: newer
+                                      ? theme.textTheme.bodyMedium?.copyWith(
+                                          color: warning,
+                                          fontWeight: FontWeight.w600,
+                                        )
+                                      : theme.textTheme.bodyMedium,
+                                ),
+                              Text(
+                                formatBytes(region.bytes.toInt()),
+                                style: theme.textTheme.titleSmall,
+                              ),
+                            ],
+                          ),
                         ],
                       ),
-                  ],
+                    ),
+                  ),
                 ),
-              ),
-              SizedBox(width: sizes.gap),
-              Text(
-                formatBytes(region.bytes.toInt()),
-                style: theme.textTheme.titleMedium,
-              ),
-            ],
+                SizedBox(width: sizes.gap),
+                if (word != null)
+                  Text(
+                    word,
+                    key: Key('rowStatus_${region.key}'),
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      color: phase == JobPhaseDto.failed ? warning : null,
+                    ),
+                  )
+                else
+                  downloadButton(
+                    context,
+                    key: Key('downloadRegion_${region.key}'),
+                    label: 'Download',
+                    filled: !open,
+                    onPressed: onDownload,
+                  ),
+              ],
+            ),
           ),
         ),
-      ),
+        if (open && word == null)
+          for (final f in region.forms)
+            Padding(
+              key: Key('choice_${f.key}'),
+              padding: EdgeInsets.fromLTRB(
+                sizes.pagePad * 2,
+                sizes.gapSmall,
+                sizes.pagePad,
+                sizes.gapSmall,
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(f.label, style: theme.textTheme.titleSmall),
+                        Text(
+                          formatBytes(f.pack.bytes.toInt()),
+                          style: theme.textTheme.bodyMedium,
+                        ),
+                      ],
+                    ),
+                  ),
+                  SizedBox(width: sizes.gap),
+                  downloadButton(
+                    context,
+                    key: Key('downloadForm_${f.key}'),
+                    label: 'Download',
+                    onPressed: () => onChoose(f),
+                  ),
+                ],
+              ),
+            ),
+        ...jobs,
+      ],
     );
   }
 }

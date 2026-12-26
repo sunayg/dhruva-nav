@@ -2,11 +2,14 @@
 
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
+import 'package:dhruva/map/chart_sheet.dart';
+import 'package:dhruva/theme.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/tides/tide_prefs.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -202,6 +205,142 @@ void main() {
   }
 
   const sizes = [UiSize.comfortable, UiSize.compact];
+
+  // The Charts place in the sidebar: the same panel, fed by the chart's
+  // camera, with its choices handed to the host.
+  {
+    MapCamera cam(double lat, double lon) => MapCamera(
+      crs: const Epsg3857(),
+      center: LatLng(lat, lon),
+      zoom: 10,
+      rotation: 0,
+      nonRotatedSize: const Size(800, 600),
+      size: const Size(800, 600),
+    );
+
+    Future<ValueNotifier<MapCamera>> pumpPanel(
+      WidgetTester tester, {
+      ValueChanged<String?>? onGroup,
+      VoidCallback? onGetCharts,
+      String? active,
+      UiSize ui = UiSize.comfortable,
+    }) async {
+      tester.view.physicalSize = const Size(400, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final camera = ValueNotifier(cam(18.9, 72.8));
+      addTearDown(camera.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: DhruvaTheme.of(
+            ColourModeDto.day,
+            density: ui == UiSize.compact
+                ? UiDensity.compact
+                : UiDensity.comfortable,
+          ),
+          home: Scaffold(
+            body: ChartsPanel(
+              api: api,
+              active: active,
+              camera: camera,
+              tidePrefs: prefs,
+              onGroup: onGroup ?? (_) {},
+              onGetCharts: onGetCharts,
+            ),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 50));
+      return camera;
+    }
+
+    for (final ui in sizes) {
+      testWidgets('charts_place_refreshes_after_pan_${ui.name}', (
+        tester,
+      ) async {
+        final camera = await pumpPanel(tester, ui: ui);
+        expect(api.hereArgs, hasLength(1));
+        expect(api.hereArgs.single.first, closeTo(18.9, 1e-9));
+
+        camera.value = cam(19.5, 73.1);
+        await tester.pump(const Duration(milliseconds: 299));
+        expect(api.hereArgs, hasLength(1), reason: 'still moving');
+
+        // Moving again starts the 300 ms over.
+        camera.value = cam(19.6, 73.2);
+        await tester.pump(const Duration(milliseconds: 299));
+        expect(api.hereArgs, hasLength(1));
+
+        await tester.pump(const Duration(milliseconds: 2));
+        expect(api.hereArgs, hasLength(2));
+        expect(api.hereArgs.last.first, closeTo(19.6, 1e-9));
+        expect(api.hereArgs.last[1], closeTo(73.2, 1e-9));
+        // Nothing more once it is still.
+        await tester.pump(const Duration(seconds: 1));
+        expect(api.hereArgs, hasLength(2));
+      });
+
+      testWidgets('charts_place_switches_group_${ui.name}', (tester) async {
+        final chosen = <String?>[];
+        await pumpPanel(tester, onGroup: chosen.add, active: 'g1', ui: ui);
+        expect(find.byKey(const Key('groupCurrent_g1')), findsOneWidget);
+        await tester.tap(find.byKey(const Key('groupChoice_g2')));
+        await tester.pump();
+        await tester.tap(find.byKey(const Key('groupChoice_all')));
+        await tester.pump();
+        expect(chosen, ['g2', null]);
+        // The place stays open, with the tick moved.
+        expect(find.byKey(const Key('groupSheet')), findsOneWidget);
+        expect(find.byKey(const Key('groupCurrent_all')), findsOneWidget);
+        expect(find.byKey(const Key('groupCurrent_g1')), findsNothing);
+      });
+
+      testWidgets('no_charts_here_offers_get_charts_${ui.name}', (
+        tester,
+      ) async {
+        var asked = 0;
+        await pumpPanel(tester, onGetCharts: () => asked++, ui: ui);
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(find.text('No charts here'), findsWidgets);
+        await tester.tap(find.byKey(const Key('getCharts_all')));
+        await tester.pump();
+        expect(asked, 1);
+      });
+
+      testWidgets('no_get_charts_without_a_handler_${ui.name}', (tester) async {
+        await pumpPanel(tester, ui: ui);
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(find.byKey(const Key('getCharts_all')), findsNothing);
+      });
+    }
+
+    testWidgets('wide_window_opens_charts_as_a_sidebar_place', (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        DhruvaApp(initialChartView: testView, api: api, tidePrefs: prefs),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.tap(find.byKey(const Key('menuPlace_charts')));
+      await tester.pumpAndSettle();
+      final side = find.byKey(const Key('sidebar'));
+      expect(
+        find.descendant(
+          of: side,
+          matching: find.byKey(const Key('groupSheet')),
+        ),
+        findsOneWidget,
+      );
+      expect(find.byType(BottomSheet), findsNothing);
+      // Picking a group switches it and keeps the place open.
+      await tester.tap(find.byKey(const Key('groupChoice_g2')));
+      await tester.pumpAndSettle();
+      expect(api.setCalls, ['g2']);
+      expect(find.byKey(const Key('groupSheet')), findsOneWidget);
+      expect(find.byKey(const Key('groupCurrent_g2')), findsOneWidget);
+    });
+  }
   double floor(UiSize ui) => ui == UiSize.compact ? 44 : 48;
 
   for (final ui in sizes) {
@@ -219,16 +358,16 @@ void main() {
       expect(auto, lessThan(overlays));
       expect(overlays, lessThan(tides));
       await tester.scrollUntilVisible(
-        find.text('Charts here · top draws over bottom'),
+        find.text('Charts here'),
         100,
         scrollable: find.descendant(
           of: sheet,
           matching: find.byType(Scrollable),
         ),
       );
-      expect(find.text('Charts here · top draws over bottom'), findsOneWidget);
+      expect(find.text('Charts here'), findsOneWidget);
       expect(
-        tester.getTopLeft(find.text('Charts here · top draws over bottom')).dy,
+        tester.getTopLeft(find.text('Charts here')).dy,
         greaterThan(tester.getTopLeft(find.text('Layers')).dy),
       );
     });
@@ -601,12 +740,11 @@ void main() {
       );
     });
 
-    testWidgets('heading_says_top_draws_over_bottom_${ui.name}', (
-      tester,
-    ) async {
+    testWidgets('heading_says_charts_here_${ui.name}', (tester) async {
       await pumpApp(tester, ui, size: const Size(800, 2400));
       await openSheet(tester);
-      expect(find.text('Charts here · top draws over bottom'), findsOneWidget);
+      expect(find.text('Charts here'), findsOneWidget);
+      expect(find.textContaining('top draws over bottom'), findsNothing);
     });
 
     testWidgets('night_folder_rows_have_no_white_${ui.name}', (tester) async {
