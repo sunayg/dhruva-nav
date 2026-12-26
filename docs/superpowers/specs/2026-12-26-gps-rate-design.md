@@ -84,12 +84,18 @@ so a sailor can see what the phone does.
   The MOB forces 1 s, so this holds. If the phone ignored that and kept
   20 s, fixes would still come inside 30 s. Any watch running at a slower
   rate would need a timeout of at least 3 fixes.
-- **Battery:** OsmAnd keeps the GPS on up to 15 s, so savings start only
-  above that. 20 s should save some; whether 1 or 5 minutes save much
-  more is unknown until measured.
+- **Battery:** no test will give one number: every phone, chip and
+  Android version differs, and screen, signal and temperature confound
+  it (user, 2026-12-26). So the rate is chosen on what is known, not
+  measured: fewer fixes never cost more, and OsmAnd keeps the GPS on up
+  to 15 s, so real savings start above that. 20 s should save some on
+  most phones; 1 or 5 minutes more, by an amount that varies by phone.
 
-Slower Passage rates (1 min, 5 min) can be added after the battery test,
-together with a MOB rule for a stale fix (decision 2).
+Slower Passage rates (1 min, 5 min) need a MOB rule for a stale fix
+first (decision 2). The press already asks for 1 s at once, so the mark
+waits only for the first fix after the press (seconds, not minutes);
+the rule would move that fix back along the course by the speed times
+the wait (dead reckoning), so the mark is where the press was.
 
 ### Running with the screen off (#152)
 
@@ -141,8 +147,8 @@ App:
   followed and stops when neither is on.
 
 On a phone (by hand): the #152 check (track with the screen locked for
-10 minutes), and the battery test: screen off with the service running,
-one hour each at 1 s, 5 s and 20 s, comparing the battery used.
+10 minutes), and that the measured rate follows the mode. No battery
+test: the result would hold for one phone only.
 
 ## For the user to decide
 
@@ -150,9 +156,10 @@ one hour each at 1 s, 5 s and 20 s, comparing the battery used.
    the default? Or fewer (say, one "Save battery" switch)? The choice is
    new UI: design it with the ui-simplicity skill when it is built.
 2. **Slower than 20 s:** 20 s stays under the 30 s MOB and GPS-lost
-   limits with room for late fixes. Slower rates: wait for the battery test (proposed), or add
-   1 and 5 minutes now with a MOB rule for a stale fix (for example,
-   place the mark by dead reckoning from the last fix).
+   limits with room for late fixes. Slower rates (1 min, 5 min) save
+   more on most phones, but need the MOB dead-reckoning rule above and
+   its failure-path tests. Proposed: 20 s now, slower rates with that
+   rule as a later 0.x feature.
 3. **Dhruva on screen = 1 s** in every mode (proposed), or the mode's
    rate.
 4. **Release 0:** proposed to ship the location service (#152), screen
