@@ -26,28 +26,11 @@ Android plugin then uses 5000 ms (`geolocator_android` 5.3.1,
 
 So on screen speed and course jump once every few seconds, and a 4 s
 average would have almost nothing to average. The average works on time,
-not fix count (below), so it gives the same lag at any rate. The rate to
-ask for is **open** (user, 2026-12-26: balance battery against real need;
-no need for 1 s when only looking at the chart). What is known so far:
-- No device reports its top rate to an app. Android's
-  `GnssCapabilities` only says yes/no to features; gpsd reports
-  `cycle`/`mincycle`, but that is for NMEA later. The way to know is to
-  ask and time the fixes that arrive.
-- Google's Navigation SDK guide says the screen is the main battery
-  cost of a navigation app, location updates less so.
-- The GNSS chip already duty-cycles within each second, so 5 s may save
-  less than it seems. No measured 1 s vs 5 s figure was found.
-- 5 s at 6 kn moves the boat icon about 15 m per jump.
-
-Options:
-1. 1 s always while the app runs.
-2. 1 s while moving (smoothed SOG over 0.5 kn), following a route or in
-   a MOB; 5 s at rest. The rule would live in the engine, which tells
-   the app the rate to ask for.
-3. A setting.
-
-Before choosing: measure on a real phone, screen on, one hour at 1 s and
-one at 5 s, and compare the battery used.
+not fix count (below), so it gives the same lag at any rate. The rate
+itself is designed in `2026-12-26-gps-rate-design.md`: 1 s whenever
+Dhruva is on screen. At slower rates with the screen off, the 10 s gap
+rule below means nothing is smoothed then; that is harmless, as nobody
+sees it.
 
 ## What others do
 
@@ -242,7 +225,7 @@ asks for the chosen interval.
 3. **Low speed:** "--" (proposed) or the last course greyed out.
 4. **Setting:** none for Release 0 (proposed), or a smoothing choice in
    GPS settings now.
-5. **Fix rate:** see "How often the phone sends a fix"; measure first.
+5. **Fix rate:** see `2026-12-26-gps-rate-design.md`.
 6. **Time constant:** 4 s (proposed). Shorter is livelier, longer is
    calmer.
 

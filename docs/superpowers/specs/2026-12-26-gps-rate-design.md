@@ -37,7 +37,7 @@ kill these services.
 ### Who decides
 
 The engine decides the rate it wants; the app only asks Android for it.
-The engine gets the inputs it needs from the app (screen on or off) and
+The engine gets the inputs it needs from the app (whether Dhruva is on screen) and
 already knows the rest (MOB, route, speed). It sends the wanted interval
 as an event; `DeviceGps` re-subscribes with
 `AndroidSettings(intervalDuration: …)` when it changes. The rule is
@@ -51,12 +51,14 @@ One choice in GPS settings, in sailing words:
 |---|---|---|
 | Racing | 1 s | racing, harbour, close quarters |
 | Coastal (default) | 5 s | day sailing along a coast |
-| Passage | 30 s | long legs offshore |
+| Passage | 20 s | long legs offshore |
 
 Rules on top of the mode, in this order (the fastest one wins):
 1. **MOB active:** 1 s, whatever the mode. On a press the engine asks
    for 1 s at once.
-2. **Screen on:** 1 s. The screen costs more than the GPS, and the chart
+2. **Dhruva on screen** (the app is visible, not only the screen lit
+   with another app): 1 s. The app tells the engine when it is shown or
+   hidden; the engine decides. The screen costs more than the GPS, and the chart
    and instruments should update briskly (and #151's smoothing needs
    about one fix a second).
 3. **Near the next waypoint** while following a route: 5 s when it is
@@ -68,20 +70,22 @@ Android treats an interval as a wish. The engine measures the real time
 between fixes and shows it on the GPS settings page ("a fix every 1.0 s"),
 so a sailor can see what the phone does.
 
-### Why 30 s for Passage, not minutes
+### Why 20 s for Passage, not minutes
 
 - **MOB:** a press uses the last device fix if it is at most 30 s old
   (`MOB_FIX_MAX_AGE`, `crates/dhruva-engine/src/mob.rs:247–257`).
   Otherwise the mark waits, showing the last known position, until the
-  next fix. At 30 s the last fix is always fresh enough, so the mark is
-  placed at once. At 5 minutes it could be 0.5 nm off or arrive late.
+  next fix. Android treats the interval as a wish, so fixes asked for
+  every 30 s can come 31–35 s apart, and a press just before the next fix
+  would leave the mark waiting. 20 s keeps the last fix fresh with room
+  for that. At 5 minutes the mark could be 0.5 nm off or arrive late.
 - **GPS lost:** the MOB and anchor timers raise "GPS lost" after 30 s
   without a fix (`SIGNAL_TIMEOUT`, `crates/dhruva-engine/src/signal.rs:18`).
-  The MOB forces 1 s, so this holds. Any watch running at the mode's rate
-  would need a timeout of at least 3 fixes; with a 30 s rate, the
-  existing 30 s would alarm falsely.
+  The MOB forces 1 s, so this holds. If the phone ignored that and kept
+  20 s, fixes would still come inside 30 s. Any watch running at a slower
+  rate would need a timeout of at least 3 fixes.
 - **Battery:** OsmAnd keeps the GPS on up to 15 s, so savings start only
-  above that. 30 s should save some; whether 1 or 5 minutes save much
+  above that. 20 s should save some; whether 1 or 5 minutes save much
   more is unknown until measured.
 
 Slower Passage rates (1 min, 5 min) can be added after the battery test,
@@ -107,22 +111,26 @@ Dhruva, as Strava, OsmAnd and others do.
   passes it along the leg (`crates/dhruva-engine/src/follow.rs:156–157`),
   so a slow rate makes arrival late, never missed.
 - **Track:** a point at most every 10 s or 10 m (`engine.rs:358–360`); at
-  30 s the track is coarser, which is fine offshore.
+  20 s the track is coarser, which is fine offshore.
 - **Smoothing (#151):** works on time, so it is right at any rate.
 - **Linux:** usually on boat power; asks for 1 s always.
 
 ## Tests
 
 Engine (Rust, written first):
-1. Each mode with the screen off gives its rate; screen on gives 1 s.
+1. Each mode with the screen off gives its rate; Dhruva on screen gives 1 s.
 2. A MOB press gives 1 s at once, in every mode, and the rate stays 1 s
    until the MOB ends.
 3. Near a waypoint (0.5 nm, or 5 minutes at the current speed) gives 5 s
-   in Passage; leaving it goes back to 30 s.
+   in Passage; leaving it goes back to 20 s.
 4. Failure path: in Passage with the screen off, a MOB press with the
-   last fix 25 s old places the mark at once; the GPS stops after the
+   last fix 19 s old places the mark at once; the GPS stops after the
    press, and "GPS lost" still sounds at 30 s.
-5. The measured interval: uneven fixes give the median time between the
+5. Failure path: the phone sends Passage fixes 33 s apart (late). A MOB
+   press just before the next fix leaves the mark waiting with the last
+   known position, and the next fix fills it; the measured rate shows
+   33 s.
+6. The measured interval: uneven fixes give the median time between the
    last fixes; a gap does not break it.
 
 App:
@@ -134,16 +142,19 @@ App:
 
 On a phone (by hand): the #152 check (track with the screen locked for
 10 minutes), and the battery test: screen off with the service running,
-one hour each at 1 s, 5 s and 30 s, comparing the battery used.
+one hour each at 1 s, 5 s and 20 s, comparing the battery used.
 
 ## For the user to decide
 
-1. **Modes:** Racing / Coastal / Passage with 1 s / 5 s / 30 s, Coastal
-   the default? Or fewer (say, one "Save battery" switch)?
-2. **Slower than 30 s:** wait for the battery test (proposed), or add
+1. **Modes:** Racing / Coastal / Passage with 1 s / 5 s / 20 s, Coastal
+   the default? Or fewer (say, one "Save battery" switch)? The choice is
+   new UI: design it with the ui-simplicity skill when it is built.
+2. **Slower than 20 s:** 20 s stays under the 30 s MOB and GPS-lost
+   limits with room for late fixes. Slower rates: wait for the battery test (proposed), or add
    1 and 5 minutes now with a MOB rule for a stale fix (for example,
    place the mark by dead reckoning from the last fix).
-3. **Screen on = 1 s** in every mode (proposed), or the mode's rate.
+3. **Dhruva on screen = 1 s** in every mode (proposed), or the mode's
+   rate.
 4. **Release 0:** proposed to ship the location service (#152), screen
    on 1 s, MOB 1 s and the measured rate in Release 0, as #151 and #152
    are Sev 2, with 5 s (Coastal) whenever the screen is off. The modes would follow as a 0.x feature (a minor version).
