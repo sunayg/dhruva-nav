@@ -2681,6 +2681,8 @@ class _SafetyStripsState extends State<_SafetyStrips> {
         floor: _floor ?? sizes.instrumentFloor,
         minInstruments: sizes.gapSmall + MediaQuery.paddingOf(context).bottom,
         pageMin: _mobRoom(sizes),
+        // On a wide window the sidebar, with its MOB, is in the page.
+        pageMinBelow: isWide(context) ? sidebarFloor(sizes) : 0,
         tallest: (_tallest ?? 0) + stripsPad,
         hasStrips: strips.isNotEmpty,
       ),
@@ -2754,6 +2756,7 @@ class _SafetyLayout extends MultiChildLayoutDelegate {
     required this.floor,
     required this.minInstruments,
     required this.pageMin,
+    required this.pageMinBelow,
     required this.tallest,
     required this.hasStrips,
   });
@@ -2764,6 +2767,11 @@ class _SafetyLayout extends MultiChildLayoutDelegate {
 
   /// Beside the chart: the least height the page keeps for its buttons.
   final double pageMin;
+
+  /// Strips across the top: the least height the page keeps under them
+  /// (on a wide window, the sidebar's top row with MOB). The strips and the
+  /// instruments scroll in what is left.
+  final double pageMinBelow;
   final double tallest;
   final bool hasStrips;
 
@@ -2773,10 +2781,11 @@ class _SafetyLayout extends MultiChildLayoutDelegate {
     final h = size.height;
     // The strips win, but leave a sliver (and the bottom inset) for the
     // instruments, so they are still there to scroll to.
+    final keep = beside ? 0.0 : pageMinBelow;
     final stripRoom = hasStrips
         ? math.max(
             0.0,
-            math.min(h - minInstruments, math.max(h - floor, tallest)),
+            math.min(h - minInstruments - keep, math.max(h - floor, tallest)),
           )
         : 0.0;
     final t = layoutChild(
@@ -2796,7 +2805,7 @@ class _SafetyLayout extends MultiChildLayoutDelegate {
           0,
           beside
               ? math.min(h - t.height, math.max(floor, h - t.height - pageMin))
-              : h - t.height,
+              : h - t.height - keep,
         ),
       ),
     );
@@ -2818,6 +2827,7 @@ class _SafetyLayout extends MultiChildLayoutDelegate {
       floor != old.floor ||
       minInstruments != old.minInstruments ||
       pageMin != old.pageMin ||
+      pageMinBelow != old.pageMinBelow ||
       tallest != old.tallest ||
       hasStrips != old.hasStrips;
 }

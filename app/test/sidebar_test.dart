@@ -10,6 +10,7 @@ import 'dart:io';
 import 'package:dhruva/app.dart';
 import 'package:dhruva/downloads/get_charts_screen.dart';
 import 'package:dhruva/engine/engine_api.dart';
+import 'package:dhruva/layout/sidebar.dart' show sidebarFloor;
 import 'package:dhruva/map/chart_screen.dart';
 import 'package:dhruva/map/map_buttons.dart';
 import 'package:dhruva/mob/mob_watch.dart' show mobHoldDuration;
@@ -613,23 +614,30 @@ void main() {
 
   // Big text with every strip up on a wide window not short enough for
   // the strips to go beside the chart: the strips take nearly all the
-  // height above the chart and the sidebar. The sidebar is squeezed, never
-  // broken: no overflow, the strips whole, and one MOB to hold.
+  // height above the chart and the sidebar. The sidebar keeps its floor
+  // (the strips and instruments scroll instead): no overflow, every strip
+  // there, and one whole MOB to hold. Text x3.5 makes the strips taller
+  // than the window on any machine (at x2 how tall they get differs
+  // between machines: CI squeezed the sidebar to nothing).
   for (final ui in [UiSize.comfortable, UiSize.compact]) {
     for (final linux in [false, true]) {
-      for (final height in const [
-        800.0,
-        760.0,
-        730.0,
-        720.0,
-        640.0,
-        600.0,
-        560.0,
-        500.0,
+      for (final (scale, height) in const [
+        (2.0, 800.0),
+        (2.0, 760.0),
+        (2.0, 730.0),
+        (2.0, 720.0),
+        (2.0, 640.0),
+        (2.0, 600.0),
+        (2.0, 560.0),
+        (2.0, 500.0),
+        (3.5, 800.0),
+        (3.5, 720.0),
       ]) {
         testWidgets('tall_strips_squeeze_the_sidebar_${ui.name}'
-            '${linux ? '_linux' : ''}_${height.toInt()}', (tester) async {
-          tester.platformDispatcher.textScaleFactorTestValue = 2.0;
+            '${linux ? '_linux' : ''}_x${scale}_${height.toInt()}', (
+          tester,
+        ) async {
+          tester.platformDispatcher.textScaleFactorTestValue = scale;
           addTearDown(tester.platformDispatcher.clearAllTestValues);
           api.boat = true;
           api.config = const AnchorConfigDto(anchor: _boat, radiusM: 40);
@@ -656,7 +664,24 @@ void main() {
             expect(find.text('SIMULATOR — not real GPS'), findsOneWidget);
             expect(find.byKey(const Key('gpsOffBanner')), findsOneWidget);
             expect(find.byKey(const Key('anchorStrip')), findsOneWidget);
-            expect(_mob.hitTestable(), findsOneWidget, reason: 'open $open');
+            // The whole MOB in the sidebar, which keeps its floor.
+            final bar = tester.getRect(_sidebar);
+            final mob = tester.getRect(_mob);
+            final why =
+                'open $open: sidebar $bar, MOB $mob, window '
+                '${tester.view.physicalSize}, strips '
+                '${tester.getRect(find.byKey(const Key('topStrips')).evaluate().isEmpty ? find.byKey(const Key('sideStrips')) : find.byKey(const Key('topStrips')))}';
+            expect(
+              bar.height,
+              greaterThanOrEqualTo(sidebarFloor(sizes(tester)) - 0.5),
+              reason: why,
+            );
+            expect(
+              mob.top >= bar.top - 0.5 && mob.bottom <= bar.bottom + 0.5,
+              isTrue,
+              reason: why,
+            );
+            expect(_mob.hitTestable(), findsOneWidget, reason: why);
           }
         });
       }

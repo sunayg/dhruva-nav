@@ -258,6 +258,14 @@ class DialogMob extends StatelessWidget {
   );
 }
 
+/// The least height the sidebar keeps: its top row (MOB first) and a
+/// little room under it. The chart page gives it this much even when big
+/// text makes the safety strips above it tall.
+double sidebarFloor(DhruvaSizes sizes) =>
+    math.max(sizes.mobButton, sizes.bigButton) +
+    2 * sizes.gapSmall +
+    sizes.tapFloor;
+
 class Sidebar extends StatefulWidget {
   const Sidebar({
     super.key,
@@ -617,10 +625,7 @@ class _SidebarState extends State<Sidebar> {
           // MOB out of view.
           child: LayoutBuilder(
             builder: (context, box) {
-              final floor =
-                  math.max(sizes.mobButton, sizes.bigButton) +
-                  2 * sizes.gapSmall +
-                  sizes.tapFloor;
+              final floor = sidebarFloor(sizes);
               final height = box.maxHeight.isFinite
                   ? math.max(box.maxHeight, floor)
                   : null;
