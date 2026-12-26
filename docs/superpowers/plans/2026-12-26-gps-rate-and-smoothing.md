@@ -29,7 +29,7 @@
 1. A fix that has speed but no bearing at 3 kn: the shown course keeps its last value, never jumps to 0° or north. Test in Task 1.
 2. The phone clock or GPS time steps back (fix time older than the last): the smoother starts fresh and never panics or shows NaN. Test in Task 1.
 3. The interval changes while the GPS stream has just failed and is waiting to retry: one stream only after the retry, no doubled fixes. Test in Task 5.
-4. The GPS-only service (track, no alarm) is killed by the phone: no "MOB watch" or "anchor watch" warning sounds or shows. Test in Task 6.
+4. The GPS-only service (track, no alarm) when the app is swiped away or killed: no "MOB watch" or "anchor watch" warning, and no service left claiming to record. Tests in Task 6.
 5. The app is reopened after Android killed it while recording: the recording state comes back from the store and the engine asks for the service again on the first request. Test in Task 3.
 
 ---
@@ -152,7 +152,8 @@ Wiring:
   pub const ON_SCREEN_INTERVAL_MS: u32 = 1000;
   pub const MOB_INTERVAL_MS: u32 = 1000;
   pub const OFF_SCREEN_INTERVAL_MS: u32 = 5000;
-  pub fn gps_request(app_visible: bool, mob_active: bool, recording: bool, following: bool) -> GpsRequest;
+  pub const ANCHOR_INTERVAL_MS: u32 = 1000;
+  pub fn gps_request(app_visible: bool, mob_active: bool, anchor_armed: bool, recording: bool, following: bool) -> GpsRequest;
   pub struct FixIntervalMeter { /* last 11 receive times */ }
   impl FixIntervalMeter {
       pub fn on_fix(&mut self, received_at: DateTime<Utc>);
@@ -169,12 +170,12 @@ Wiring:
 
 Wiring:
 - `Core` gains `app_visible: bool` (starts `true`), `gps_sent: Option<GpsRequest>`, `fix_meter: FixIntervalMeter`.
-- `fn send_gps_request(&self, core: &mut Core)`: compute from `core.app_visible`, `core.mob.is_active()`, `core.recording.is_some()`, `core.follower.is_some()`; emit `EngineEvent::GpsRequest` if it differs from `gps_sent`. Call it from `set_app_visible`, at the end of `send_mob`, and after every assignment to `core.recording` or `core.follower` (today at `engine.rs` lines near 4797, 4820, 5084, 5189, 5248, 5274, 5308, 6249, 7321, 7343, 8172; grep `core.recording =` and `core.follower =`), and once after the store is restored at start-up.
+- `fn send_gps_request(&self, core: &mut Core)`: compute from `core.app_visible`, `core.mob.is_active()`, whether the anchor watch is armed (`core.anchor` state not disarmed), `core.recording.is_some()`, `core.follower.is_some()`; emit `EngineEvent::GpsRequest` if it differs from `gps_sent`. Call it from `set_app_visible`, at the end of `send_mob` and `send_anchor`, and after every assignment to `core.recording` or `core.follower` (today at `engine.rs` lines near 4797, 4820, 5084, 5189, 5248, 5274, 5308, 6249, 7321, 7343, 8172; grep `core.recording =` and `core.follower =`), and once after the store is restored at start-up.
 - The meter takes device fixes only (`!simulated`), with the engine's receive time `now`; a gap over 120 s resets it.
 
 - [ ] **Step 1: Write the failing tests.**
   `gps_rate.rs`:
-  - `on_screen_is_1s`, `mob_is_1s_off_screen`, `off_screen_is_5s`, `flags_pass_through`.
+  - `on_screen_is_1s`, `mob_is_1s_off_screen`, `anchor_armed_is_1s_off_screen` (the anchor watch is hidden on Android today, but the rule must hold when it comes), `off_screen_is_5s`, `flags_pass_through`.
   - `median_of_uneven_gaps` (gaps 1, 1, 5, 1, 1 → 1.0), `two_gaps_needed`, `big_gap_resets` (gap 130 s → `None` until two new gaps).
   `tests/engine.rs`:
   - `hidden_app_asks_5s_and_shown_asks_1s`: `set_app_visible(false)` → event with 5000; `true` → 1000.
@@ -267,10 +268,17 @@ Notification text (alarm kinds win; exact copy):
 
 The watchdog warns only for alarm kinds: with no alarm kind watched (GPS only), the heartbeat carries no kinds and `_WatchdogHandler` stays silent; `WatchGuard.write` gets the empty set.
 
+Service lifetime for GPS only (no alarm kind). Today the service is set up for alarms (`alarm_service.dart:386–403`: `allowWakeLock: true`, `allowAutoRestart: true`, `stopWithTask: false`) so the MOB watchdog can sound after the app is swiped away. A track-only service must not outlive the app: its notification would say "recording" while nothing records (wrong information, Sev 2).
+- GPS-only start: `FlutterForegroundTask.init` with `stopWithTask: true`, `allowAutoRestart: false`, `allowWakeLock: false`.
+- Safety net: when heartbeats stop and no alarm kind is watched, the watchdog stops the service instead of warning.
+- An alarm kind joining a running GPS-only service: `init` again with today's alarm options and `restartService()`; the last alarm kind leaving while GPS is still kept: back to the GPS-only options the same way.
+- `WatchGuard` (boot and restart path) never brings back a GPS-only service: it acts only on stored alarm kinds, which are empty here.
+- No wake lock while GPS only: location callbacks on a location foreground service should still reach the app with the CPU asleep between fixes, but this is checked on the phone (Task 8). If fixes stop with the screen off, set `allowWakeLock: true` for GPS only too and note the battery cost in the PR; the 5 s saving then is smaller.
+
 - [ ] **Step 1: Write the failing tests.**
   - `gps_link_test.dart`: `applies_initial_request`, `event_sets_interval_and_keep_gps`, `dispose_stops_listening` (with `FakeEngineApi`, a fake `DeviceGps` positions source, `FakeAlarm` service).
   - `alarm_hub_test.dart`: `keep_gps_starts_and_stops_service`; `alarm_and_gps_share_one_service` (MOB active and recording, MOB ends → service still on; recording stops → off).
-  - `alarm_service_test.dart`: the four notification texts above; `gps_only_watchdog_is_silent` (Review Focus 4: heartbeats stop with no alarm kind → no warning notification, no alarm).
+  - `alarm_service_test.dart`: the four notification texts above; `gps_only_watchdog_is_silent` (Review Focus 4: heartbeats stop with no alarm kind → no warning notification, no alarm); `gps_only_service_stops_when_app_gone` (heartbeats stop, no alarm kind → the service is stopped); `gps_only_uses_no_wake_lock_and_stops_with_task` (the options passed to `init`); `mob_joins_gps_only_restarts_with_alarm_options`.
   - a widget test that hiding and showing the app calls `setAppVisible(false)` then `(true)`.
 - [ ] **Step 2: Run, expect FAIL** (`flutter test -j 1` per file).
 - [ ] **Step 3: Implement**; wire `GpsLink` in `main.dart` after `DeviceGps` and the hub exist.
@@ -302,4 +310,4 @@ The watchdog warns only for alarm kinds: with no alarm kind watched (GPS only), 
 - [ ] **Step 1:** `cargo fmt --check`, `cargo clippy --workspace -- -D warnings`, `cargo test -p dhruva-engine`, `flutter analyze`. The full Flutter suite and the APK build run in CI on the PR.
 - [ ] **Step 2:** Update both specs' "What uses which values" if anything moved during the build (only if it did).
 - [ ] **Step 3:** Push and open one PR into `main` closing #151 and #152 (when the user says to push). Bind it and set the CI monitor.
-- [ ] **Step 4:** Hand the user the phone checks (not automatable): a 10-minute walk with a track recording and the screen locked (no gap, notification shown); the GPS page shows about 1 s with the app open and about 5 s after it was hidden; speed and course calm on the water.
+- [ ] **Step 4:** Hand the user the phone checks (not automatable): a 10-minute walk with a track recording and the screen locked (no gap, notification shown; if there is a gap, see Task 6's wake-lock note); swipe the app away while recording (the notification goes); the GPS page shows about 1 s with the app open and about 5 s after it was hidden; speed and course calm on the water.
