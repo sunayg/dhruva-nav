@@ -939,6 +939,8 @@ class _ChartScreenState extends State<ChartScreen> {
             _activeRoute = null;
           }
         });
+        // After the state is set: the Routes page reads it.
+        _menuTick.value++;
       case EngineEventKind.anchor:
         // Followed by AnchorWatch; this screen listens to that.
         break;
@@ -1698,16 +1700,22 @@ class _ChartScreenState extends State<ChartScreen> {
 
   void _stopFollowing() {
     _try(widget.api.deactivateRoute);
+    _clearFollowing();
+  }
+
+  void _clearFollowing() {
     setState(() {
       _activeRoute = null;
       _follow = null;
     });
+    _menuTick.value++;
   }
 
-  /// A route was deleted from the list: stop following it if active.
+  /// A route was deleted from the list. The engine has already stopped
+  /// following it, so only the chart's own state is cleared.
   void _routeDeleted(String id) {
     if (_activeRoute?.id != id) return;
-    _stopFollowing();
+    _clearFollowing();
   }
 
   // Tracks.
@@ -2014,6 +2022,7 @@ class _ChartScreenState extends State<ChartScreen> {
           onPreview: _fitBounds,
           onActivate: (route) {
             setState(() => _activeRoute = route);
+            _menuTick.value++;
             // Narrow: back to the chart. Wide: the list stays.
             if (SidebarScope.maybeOf(page) == null) Navigator.of(page).pop();
           },
@@ -2026,6 +2035,8 @@ class _ChartScreenState extends State<ChartScreen> {
             _startEdit();
           },
           onRouteDeleted: _routeDeleted,
+          changes: _menuTick,
+          readActiveId: () => _activeRoute?.id,
           onStopFollowing: () {
             // The page closes itself (or stays) as its own button decides.
             _stopFollowing();
@@ -2046,6 +2057,7 @@ class _ChartScreenState extends State<ChartScreen> {
           shownId: _shownTrack?.id,
           onToggleTrack: _toggleRecording,
           changes: _menuTick,
+          onRecordingMaybeChanged: () => _menuTick.value++,
           onPreview: _fitBounds,
           onShow: (track) {
             setState(() => _shownTrack = track);

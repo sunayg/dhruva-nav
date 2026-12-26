@@ -33,6 +33,7 @@ class TracksScreen extends StatefulWidget {
     required this.onDeleted,
     required this.onToggleTrack,
     this.changes,
+    this.onRecordingMaybeChanged,
     this.files,
     this.onShowBounds,
     this.onPreview,
@@ -63,6 +64,9 @@ class TracksScreen extends StatefulWidget {
 
   /// Ticks when recording may have started or stopped elsewhere.
   final Listenable? changes;
+
+  /// Told after a failed delete: the recording may have stopped anyway.
+  final VoidCallback? onRecordingMaybeChanged;
 
   @override
   State<TracksScreen> createState() => _TracksScreenState();
@@ -228,7 +232,14 @@ class _TracksScreenState extends State<TracksScreen> {
       if (mounted) setState(() => _recording = _readRecording());
       await _read();
     } on BridgeError catch (e) {
-      if (mounted) setState(() => _error = e.message);
+      // A failure after the engine stopped the recording: show the truth.
+      if (mounted) {
+        setState(() {
+          _error = e.message;
+          _recording = _readRecording();
+        });
+      }
+      widget.onRecordingMaybeChanged?.call();
     }
   }
 

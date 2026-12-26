@@ -1328,6 +1328,7 @@ class FakeEngineApi extends EngineApi {
   Future<void> deleteRoute(String id) async {
     routeCalls.add('delete');
     deletedRoutes.add(id);
+    if (failDeleteRoute != null) throw failDeleteRoute!;
     routes.remove(id);
     // Like the engine: deleting the followed route stops following it.
     if (activeId == id) {
@@ -1337,6 +1338,9 @@ class FakeEngineApi extends EngineApi {
       emit(const EngineEventDto(kind: EngineEventKind.follow));
     }
   }
+
+  /// When set, [deleteRoute] throws it, before anything stops or goes.
+  BridgeError? failDeleteRoute;
 
   /// The route the fake "engine" follows (a copy, like the real one).
   String? activeId;
@@ -1709,6 +1713,9 @@ class FakeEngineApi extends EngineApi {
   /// When set, [deleteTrack] throws it after the call is logged.
   BridgeError? failDeleteTrack;
 
+  /// With [failDeleteTrack]: the recording is stopped before the throw.
+  bool failDeleteTrackAfterStop = false;
+
   /// [getTrack] for these ids waits for the gate.
   final getTrackGates = <String, Completer<void>>{};
 
@@ -1746,7 +1753,14 @@ class FakeEngineApi extends EngineApi {
     deletedTracks.add(id);
     trackCalls.add('delete');
     if (deleteTrackGate != null) await deleteTrackGate!.future;
-    if (failDeleteTrack != null) throw failDeleteTrack!;
+    if (failDeleteTrack != null) {
+      // A late failure: the engine had already stopped the recording.
+      if (failDeleteTrackAfterStop && recording == id) {
+        recording = null;
+        stops++;
+      }
+      throw failDeleteTrack!;
+    }
     // As the engine does: deleting the recorded track stops the recording.
     if (recording == id) {
       recording = null;

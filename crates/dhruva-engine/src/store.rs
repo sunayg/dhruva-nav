@@ -1218,7 +1218,8 @@ impl Store {
 
     /// Time of the last point that has a time. New points come after old
     /// ones, so look in `track_points2` first, then `track_points`. One
-    /// indexed lookup each (`(track_id, seq)`), no walk.
+    /// indexed lookup each (`(track_id, seq)`); points without a time are walked
+    /// back past, to the start of the track if none has one.
     fn track_ended(&self, key: &str) -> Result<Option<DateTime<Utc>>> {
         for table in TRACK_TABLES_NEWEST_FIRST {
             let t: Option<String> = self

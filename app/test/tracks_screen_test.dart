@@ -173,6 +173,26 @@ void main() {
     expect(find.text('Stop track · recording'), findsOneWidget);
   });
 
+  testWidgets('late_failed_delete_shows_recording_stopped', (tester) async {
+    api.tracks['rec0'] = track('rec0', 'Now');
+    api.recording = 'rec0';
+    api.failDeleteTrack = const BridgeError(
+      kind: BridgeErrorKind.store,
+      message: 'file busy',
+    );
+    api.failDeleteTrackAfterStop = true;
+    await pumpApp(tester);
+    await openTracks(tester);
+    await tapRow(tester, 'rec0');
+    await rowMore(tester, 'rec0', 'delete');
+    await tester.tap(find.byKey(const Key('confirmDeleteButton')));
+    await tester.pumpAndSettle();
+    expect(api.recording, isNull);
+    expect(find.text('file busy'), findsOneWidget);
+    expect(find.text('RECORDING'), findsNothing);
+    expect(find.text('Start track'), findsOneWidget);
+  });
+
   testWidgets('changes_tick_follows_recording', (tester) async {
     api.tracks['t1'] = track('t1', 'Morning');
     final tick = ValueNotifier<int>(0);

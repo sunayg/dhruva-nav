@@ -29,6 +29,8 @@ class RoutesScreen extends StatefulWidget {
     required this.onNew,
     required this.onStopFollowing,
     required this.onRouteDeleted,
+    this.changes,
+    this.readActiveId,
     this.bearings,
     this.files,
     this.onShowBounds,
@@ -43,6 +45,14 @@ class RoutesScreen extends StatefulWidget {
 
   /// Wide: move the chart to a route without closing the page.
   final ValueChanged<BoundsDto>? onPreview;
+
+  /// Ticks when the chart's follow state may have changed (arrival, Stop
+  /// from the chart); the page then asks [readActiveId] again.
+  final Listenable? changes;
+
+  /// The route the chart is following now; the page keeps its own
+  /// idea of it when null.
+  final String? Function()? readActiveId;
 
   /// True, magnetic or both for the leg bearings; True when null.
   final ValueListenable<BearingMode>? bearings;
@@ -216,10 +226,22 @@ class _RoutesScreenState extends State<RoutesScreen> {
     _sub = widget.api.events().listen((e) {
       if (e.kind == EngineEventKind.dataChanged && mounted) _reload();
     });
+    widget.changes?.addListener(_followMayHaveChanged);
     _scroll.addListener(() {
       if (_scroll.position.extentAfter < 400) _loadMore();
     });
     _start();
+  }
+
+  /// Following started, stopped or ended elsewhere: the list follows.
+  void _followMayHaveChanged() {
+    final read = widget.readActiveId;
+    if (!mounted || read == null) return;
+    final now = read();
+    if (now == _activeId) return;
+    setState(() => _activeId = now);
+    // A stopped route stays listed until the next reload, as after Stop.
+    if (now != null) unawaited(_pin());
   }
 
   /// The first read; the followed route is then open, without a preview.
@@ -231,6 +253,7 @@ class _RoutesScreenState extends State<RoutesScreen> {
 
   @override
   void dispose() {
+    widget.changes?.removeListener(_followMayHaveChanged);
     _sub?.cancel();
     _scroll.dispose();
     super.dispose();
@@ -316,8 +339,10 @@ class _RoutesScreenState extends State<RoutesScreen> {
     );
     if (!ok || !mounted) return;
     await _run(() async {
-      if (active) _stopOnly();
+      // The engine stops following itself, and only when the delete will
+      // go ahead: a failed delete keeps the route followed.
       await widget.api.deleteRoute(r.id);
+      if (active && mounted) setState(() => _activeId = null);
       widget.onRouteDeleted(r.id);
       if (_open == r.id) _open = null;
       if (mounted) await _reload();

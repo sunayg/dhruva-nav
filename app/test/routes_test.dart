@@ -805,18 +805,80 @@ void main() {
     expect(api.deactivations, 0);
     expect(api.activeId, 'r1');
     expect(find.text('FOLLOWING'), findsOneWidget);
-    // Yes: stops following, then deletes.
+    // Yes: the engine stops following and deletes; Dart does not.
     await routeMore(tester, 'r1', 'delete');
     await tester.tap(find.byKey(const Key('confirmDeleteButton')));
     await tester.pumpAndSettle();
     expect(api.deletedRoutes, ['r1']);
     expect(api.activeId, isNull);
     expect(api.routes, isEmpty);
-    // The stop comes first, once; then the delete.
-    expect(api.deactivations, 1);
-    expect(api.routeCalls, ['deactivate', 'delete']);
+    // Only the delete is asked of the engine; it stops following itself.
+    expect(api.deactivations, 0);
+    expect(api.routeCalls, ['delete']);
     // The sailor asked to delete, not to leave: the list is still there.
     expect(find.byKey(const Key('newRouteButton')), findsOneWidget);
+  });
+
+  testWidgets('failed_delete_of_active_keeps_following', (tester) async {
+    api.routes['r1'] = twoPoints();
+    api.activeId = 'r1';
+    api.failDeleteRoute = const BridgeError(
+      kind: BridgeErrorKind.store,
+      message: 'file busy',
+    );
+    await pumpApp(tester);
+    await openMenuItem(tester, 'Routes');
+    await routeMore(tester, 'r1', 'delete');
+    await tester.tap(find.byKey(const Key('confirmDeleteButton')));
+    await tester.pumpAndSettle();
+    expect(api.deactivations, 0);
+    expect(api.activeId, 'r1');
+    expect(find.text('FOLLOWING'), findsOneWidget);
+    expect(find.text('file busy'), findsOneWidget);
+    expect(find.byKey(const Key('newRouteButton')), findsOneWidget);
+    expect(find.byKey(const Key('routeRow_r1')), findsOneWidget);
+  });
+
+  testWidgets('changes_tick_follows_active_route', (tester) async {
+    api.routes['r1'] = twoPoints();
+    api.activeId = 'r1';
+    String? now = 'r1';
+    final tick = ValueNotifier<int>(0);
+    addTearDown(tick.dispose);
+    tester.view.physicalSize = const Size(800, 1200);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: DhruvaTheme.of(
+          ColourModeDto.day,
+          density: UiDensity.comfortable,
+        ),
+        home: RoutesScreen(
+          api: api,
+          activeId: 'r1',
+          changes: tick,
+          readActiveId: () => now,
+          onActivate: (_) {},
+          onEdit: (_) {},
+          onNew: () {},
+          onStopFollowing: () {},
+          onRouteDeleted: (_) {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('FOLLOWING'), findsOneWidget);
+    // Stopped on the chart, or arrived: the list follows.
+    now = null;
+    tick.value++;
+    await tester.pumpAndSettle();
+    expect(find.text('FOLLOWING'), findsNothing);
+    // Followed again from elsewhere.
+    now = 'r1';
+    tick.value++;
+    await tester.pumpAndSettle();
+    expect(find.text('FOLLOWING'), findsOneWidget);
   });
 
   testWidgets('stop_keeps_a_pinned_row_listed_until_reload', (tester) async {
