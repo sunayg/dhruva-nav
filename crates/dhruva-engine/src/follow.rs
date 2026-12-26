@@ -133,7 +133,9 @@ impl RouteFollower {
         self.route = r;
     }
 
-    pub fn update(&mut self, fix: &PositionFix) -> FollowStatus {
+    /// `eta_sog_kn` is the speed the ETA uses (the smoothed one); the rest
+    /// follows the raw fix.
+    pub fn update(&mut self, fix: &PositionFix, eta_sog_kn: Option<f64>) -> FollowStatus {
         let pos = fix.pos;
         let n = self.route.points.len();
         if n == 0 {
@@ -175,7 +177,7 @@ impl RouteFollower {
         } else {
             0.0
         };
-        let eta = match fix.sog_kn {
+        let eta = match eta_sog_kn {
             Some(sog) if sog > 0.1 && !self.finished => {
                 let ms = (dtw_nm / sog * 3_600_000.0).round() as i64;
                 Some(fix.time + Duration::milliseconds(ms))
@@ -245,8 +247,8 @@ mod tests {
     fn saved_round_trip_mid_route() {
         let r = route(&[("A", north(1.0)), ("B", north(2.0)), ("C", north(3.0))]);
         let mut f = RouteFollower::new(r, 0.05);
-        f.update(&fix(O, Some(5.0)));
-        f.update(&fix(north(1.0), Some(5.0)));
+        f.update(&fix(O, Some(5.0)), Some(5.0));
+        f.update(&fix(north(1.0), Some(5.0)), Some(5.0));
         let json = serde_json::to_string(&f.saved()).unwrap();
         let back: SavedFollow = serde_json::from_str(&json).unwrap();
         let mut g = RouteFollower::from_saved(back).unwrap();
@@ -256,24 +258,24 @@ mod tests {
         assert_eq!(a.route.points.len(), b.route.points.len());
         assert_eq!(a.route.id, b.route.id);
         // Both go on the same way from the same fix.
-        let a = f.update(&fix(north(1.5), Some(5.0)));
-        let b = g.update(&fix(north(1.5), Some(5.0)));
+        let a = f.update(&fix(north(1.5), Some(5.0)), Some(5.0));
+        let b = g.update(&fix(north(1.5), Some(5.0)), Some(5.0));
         assert_eq!((a.next_index, a.finished), (b.next_index, b.finished));
         assert!((a.dtw_nm - b.dtw_nm).abs() < 1e-9);
         assert_eq!(b.next_index, 1);
         // A finished follower stays finished.
         let mut h = RouteFollower::new(route(&[("A", north(1.0))]), 0.05);
-        h.update(&fix(O, Some(5.0)));
-        h.update(&fix(north(1.0), Some(5.0)));
+        h.update(&fix(O, Some(5.0)), Some(5.0));
+        h.update(&fix(north(1.0), Some(5.0)), Some(5.0));
         assert!(h.saved().finished);
         let mut h2 = RouteFollower::from_saved(h.saved()).unwrap();
-        assert!(h2.update(&fix(north(0.5), Some(5.0))).finished);
+        assert!(h2.update(&fix(north(0.5), Some(5.0)), Some(5.0)).finished);
     }
 
     #[test]
     fn from_saved_rejects_bad() {
         let mut f = RouteFollower::new(route(&[("A", north(1.0)), ("B", north(2.0))]), 0.05);
-        f.update(&fix(O, Some(5.0)));
+        f.update(&fix(O, Some(5.0)), Some(5.0));
         let good = f.saved();
         assert!(RouteFollower::from_saved(good.clone()).is_some());
         let bad = |edit: &dyn Fn(&mut SavedFollow)| {
@@ -309,10 +311,10 @@ mod tests {
     #[test]
     fn follower_advances_inside_radius() {
         let mut f = RouteFollower::new(route(&[("A", north(1.0)), ("B", north(2.0))]), 0.05);
-        let s = f.update(&fix(O, Some(5.0)));
+        let s = f.update(&fix(O, Some(5.0)), Some(5.0));
         assert_eq!((s.next_index, s.next_name.as_str()), (0, "A"));
         assert!((s.dtw_nm - 1.0).abs() < 0.001);
-        let s = f.update(&fix(north(0.97), Some(5.0)));
+        let s = f.update(&fix(north(0.97), Some(5.0)), Some(5.0));
         assert_eq!((s.next_index, s.next_name.as_str()), (1, "B"));
         assert!(!s.finished);
     }
@@ -320,8 +322,11 @@ mod tests {
     #[test]
     fn follower_does_not_advance_outside_radius() {
         let mut f = RouteFollower::new(route(&[("A", north(1.0)), ("B", north(2.0))]), 0.05);
-        f.update(&fix(O, Some(5.0)));
-        assert_eq!(f.update(&fix(north(0.9), Some(5.0))).next_index, 0);
+        f.update(&fix(O, Some(5.0)), Some(5.0));
+        assert_eq!(
+            f.update(&fix(north(0.9), Some(5.0)), Some(5.0)).next_index,
+            0
+        );
     }
 
     #[test]
@@ -329,50 +334,63 @@ mod tests {
         // Leg O -> A (1 nm north). Boat passes 0.2 nm east of A, outside the radius.
         let a = north(1.0);
         let mut f = RouteFollower::new(route(&[("A", a), ("B", north(2.0))]), 0.05);
-        f.update(&fix(O, Some(5.0)));
+        f.update(&fix(O, Some(5.0)), Some(5.0));
         let abeam = destination(north(0.5), 90.0, 0.2);
-        assert_eq!(f.update(&fix(abeam, Some(5.0))).next_index, 0);
+        assert_eq!(f.update(&fix(abeam, Some(5.0)), Some(5.0)).next_index, 0);
         let beyond = destination(north(1.1), 90.0, 0.2);
-        assert_eq!(f.update(&fix(beyond, Some(5.0))).next_index, 1);
+        assert_eq!(f.update(&fix(beyond, Some(5.0)), Some(5.0)).next_index, 1);
     }
 
     #[test]
     fn follower_finishes_at_last_point() {
         let mut f = RouteFollower::new(route(&[("A", north(1.0)), ("B", north(2.0))]), 0.05);
-        f.update(&fix(O, Some(5.0)));
-        f.update(&fix(north(1.0), Some(5.0)));
-        let s = f.update(&fix(north(2.0), Some(5.0)));
+        f.update(&fix(O, Some(5.0)), Some(5.0));
+        f.update(&fix(north(1.0), Some(5.0)), Some(5.0));
+        let s = f.update(&fix(north(2.0), Some(5.0)), Some(5.0));
         assert!(s.finished);
         assert_eq!(s.next_index, 1);
         assert_eq!(s.eta, None);
         // Stays finished, even if the boat drifts away.
-        assert!(f.update(&fix(north(1.5), Some(5.0))).finished);
+        assert!(f.update(&fix(north(1.5), Some(5.0)), Some(5.0)).finished);
     }
 
     #[test]
     fn xte_sign_matches_side() {
         let mut f = RouteFollower::new(route(&[("A", north(2.0))]), 0.05);
-        f.update(&fix(O, Some(5.0)));
+        f.update(&fix(O, Some(5.0)), Some(5.0));
         // Heading north, east is starboard (right): positive.
-        let right = f.update(&fix(destination(north(1.0), 90.0, 0.1), Some(5.0)));
+        let right = f.update(
+            &fix(destination(north(1.0), 90.0, 0.1), Some(5.0)),
+            Some(5.0),
+        );
         assert!((right.xte_nm - 0.1).abs() < 0.001, "{}", right.xte_nm);
-        let left = f.update(&fix(destination(north(1.0), 270.0, 0.1), Some(5.0)));
+        let left = f.update(
+            &fix(destination(north(1.0), 270.0, 0.1), Some(5.0)),
+            Some(5.0),
+        );
         assert!((left.xte_nm + 0.1).abs() < 0.001, "{}", left.xte_nm);
     }
 
     #[test]
     fn eta_none_when_stopped() {
         let mut f = RouteFollower::new(route(&[("A", north(3.0))]), 0.05);
-        assert_eq!(f.update(&fix(O, Some(0.05))).eta, None);
-        assert_eq!(f.update(&fix(O, None)).eta, None);
-        let s = f.update(&fix(O, Some(6.0)));
+        assert_eq!(f.update(&fix(O, Some(0.05)), Some(0.05)).eta, None);
+        assert_eq!(f.update(&fix(O, None), None).eta, None);
+        let s = f.update(&fix(O, Some(6.0)), Some(6.0));
         assert_eq!(s.eta, Some(t0() + Duration::minutes(30)));
+    }
+
+    #[test]
+    fn eta_uses_given_speed_not_fix_speed() {
+        let mut f = RouteFollower::new(route(&[("A", north(3.0))]), 0.05);
+        let s = f.update(&fix(O, Some(2.0)), Some(4.0));
+        assert_eq!(s.eta, Some(t0() + Duration::minutes(45)));
     }
 
     #[test]
     fn empty_route_is_finished_immediately() {
         let mut f = RouteFollower::new(route(&[]), 0.05);
-        let s = f.update(&fix(O, Some(5.0)));
+        let s = f.update(&fix(O, Some(5.0)), Some(5.0));
         assert!(s.finished);
         assert_eq!((s.next_index, s.next_name.as_str(), s.eta), (0, "", None));
         assert!(s.dtw_nm == 0.0 && s.btw_deg == 0.0 && s.xte_nm == 0.0);
@@ -381,8 +399,8 @@ mod tests {
     #[test]
     fn single_point_route_finishes_on_arrival() {
         let mut f = RouteFollower::new(route(&[("A", north(1.0))]), 0.05);
-        assert!(!f.update(&fix(O, Some(5.0))).finished);
-        assert!(f.update(&fix(north(1.0), Some(5.0))).finished);
+        assert!(!f.update(&fix(O, Some(5.0)), Some(5.0)).finished);
+        assert!(f.update(&fix(north(1.0), Some(5.0)), Some(5.0)).finished);
     }
 
     #[test]
@@ -391,13 +409,13 @@ mod tests {
             route(&[("A", north(1.0)), ("A2", north(1.0)), ("B", north(2.0))]),
             0.05,
         );
-        f.update(&fix(O, Some(5.0)));
-        let s = f.update(&fix(north(1.0), Some(5.0)));
+        f.update(&fix(O, Some(5.0)), Some(5.0));
+        let s = f.update(&fix(north(1.0), Some(5.0)), Some(5.0));
         assert_eq!(s.next_index, 2);
         assert!(s.dtw_nm.is_finite() && s.btw_deg.is_finite() && s.xte_nm.is_finite());
         // Boat starting exactly on a zero-length first leg.
         let mut g = RouteFollower::new(route(&[("A", O), ("B", north(1.0))]), 0.05);
-        let s = g.update(&fix(O, Some(5.0)));
+        let s = g.update(&fix(O, Some(5.0)), Some(5.0));
         assert_eq!(s.next_index, 1);
         assert!(s.xte_nm.is_finite());
     }

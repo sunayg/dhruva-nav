@@ -1410,7 +1410,11 @@ impl From<EngineEvent> for EngineEventDto {
             download: None,
         };
         match e {
-            EngineEvent::Fix { fix: f, var } => {
+            EngineEvent::Fix {
+                fix: f,
+                var,
+                shown: _,
+            } => {
                 d.kind = EngineEventKind::Fix;
                 d.cog_mag_deg = match (&var, f.cog_deg) {
                     (Some(v), Some(c)) => v.to_magnetic(c),
@@ -3809,15 +3813,21 @@ mod tests {
         let d = EngineEventDto::from(EngineEvent::Fix {
             fix: fix.clone(),
             var: Some(var_of(5.0, MagZone::Normal)),
+            shown: Default::default(),
         });
         assert_eq!(d.cog_mag_deg, Some(3.0));
         assert!(d.var.is_some());
         let d = EngineEventDto::from(EngineEvent::Fix {
             fix: fix.clone(),
             var: Some(var_of(5.0, MagZone::Blackout)),
+            shown: Default::default(),
         });
         assert_eq!(d.cog_mag_deg, None);
-        let d = EngineEventDto::from(EngineEvent::Fix { fix, var: None });
+        let d = EngineEventDto::from(EngineEvent::Fix {
+            fix,
+            var: None,
+            shown: Default::default(),
+        });
         assert_eq!(d.cog_mag_deg, None);
         assert!(d.var.is_none());
     }

@@ -18,7 +18,7 @@ use dhruva_charts::ChartKind;
 use dhruva_core::{Bounds, ColourMode, LatLon};
 use dhruva_engine::{
     AnchorConfig, AnchorState, ChartHereState, Engine, EngineConfig, EngineError, EngineEvent,
-    FixSource, OpenHooks, PositionFix, SimConfig, ViewArea, ViewCoverage,
+    FixSource, MobState, OpenHooks, PositionFix, SimConfig, ViewArea, ViewCoverage, motion::Motion,
 };
 use tempfile::TempDir;
 
@@ -4754,4 +4754,133 @@ fn fixed_device_keeps_the_anchor_watch() {
         e.anchor_state(),
         AnchorState::GpsLost { .. } | AnchorState::Watching { .. }
     ));
+}
+
+// Smoothed motion (#151): shown beside the raw fix.
+
+fn moving_fix(pos: LatLon, sog: f64, cog: f64, clock: &FakeClock) -> PositionFix {
+    PositionFix {
+        sog_kn: Some(sog),
+        cog_deg: Some(cog),
+        ..fix_at(pos, clock)
+    }
+}
+
+fn last_fix_event(rx: &Receiver<EngineEvent>) -> (PositionFix, Motion) {
+    drain(rx)
+        .into_iter()
+        .rev()
+        .find_map(|ev| match ev {
+            EngineEvent::Fix { fix, shown, .. } => Some((fix, shown)),
+            _ => None,
+        })
+        .expect("a Fix event")
+}
+
+#[test]
+fn fix_event_carries_raw_fix_and_smoothed_motion() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = open(config(dir.path(), &clock));
+    let rx = e.subscribe();
+    e.push_fix(moving_fix(start(), 6.0, 90.0, &clock));
+    drain(&rx);
+    clock.advance(1);
+    e.push_fix(moving_fix(start(), 6.0, 110.0, &clock));
+    let (fix, shown) = last_fix_event(&rx);
+    assert_eq!(fix.cog_deg, Some(110.0));
+    let c = shown.cog_deg.unwrap();
+    assert!(c > 90.0 && c < 110.0, "{c}");
+}
+
+#[test]
+fn raw_fixes_still_feed_track_mob_and_follow() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = open(config(dir.path(), &clock));
+    let id = e.start_track("Noisy").unwrap();
+    let mut pushed = vec![];
+    for i in 0..8 {
+        clock.advance(2);
+        let pos = dhruva_core::destination(start(), 0.0, 0.01 * f64::from(i + 1));
+        let cog = if i % 2 == 0 { 20.0 } else { 340.0 };
+        pushed.push(pos);
+        e.push_fix(moving_fix(pos, 6.0, cog, &clock));
+    }
+    assert!(e.flush_tracks(std::time::Duration::from_secs(5)));
+    let t = e.get_track(id).unwrap();
+    assert!(t.points.len() >= 2, "points={}", t.points.len());
+    for p in &t.points {
+        assert!(
+            pushed.contains(&p.pos),
+            "{:?} is not a pushed position",
+            p.pos
+        );
+    }
+    // A MOB press marks the raw fix position.
+    let last = *pushed.last().unwrap();
+    let MobState::Active(a) = e.mark_mob() else {
+        panic!("MOB not active");
+    };
+    assert_eq!(a.marks[0].pos, Some(last));
+}
+
+#[test]
+fn mob_guidance_uses_smoothed_course() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = open(config(dir.path(), &clock));
+    e.push_fix(moving_fix(start(), 5.0, 90.0, &clock));
+    e.mark_mob();
+    let mut last = start();
+    for i in 0..20 {
+        clock.advance(1);
+        last = dhruva_core::destination(start(), 90.0, 0.002 * f64::from(i + 1));
+        let cog = if i % 2 == 0 { 80.0 } else { 100.0 };
+        e.push_fix(moving_fix(last, 5.0, cog, &clock));
+    }
+    let MobState::Active(a) = e.mob_state() else {
+        panic!("MOB not active");
+    };
+    let g = a.guidance.unwrap();
+    let c = g.cog_deg.unwrap();
+    assert!((c - 90.0).abs() < 5.0, "{c}");
+    let mark = a.marks[0].pos.unwrap();
+    assert!((g.bearing_deg - dhruva_core::bearing_deg(last, mark)).abs() < 1e-9);
+    assert_eq!(g.boat, last);
+}
+
+#[test]
+fn simulator_start_resets_motion() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = open(config(dir.path(), &clock));
+    let rx = e.subscribe();
+    e.push_fix(moving_fix(start(), 6.0, 90.0, &clock));
+    drain(&rx);
+    e.set_simulator(Some(SimConfig {
+        start: start(),
+        sog_kn: 6.0,
+        cog_deg: 270.0,
+    }));
+    clock.advance(1);
+    e.tick();
+    let (fix, shown) = last_fix_event(&rx);
+    assert_eq!(fix.source, FixSource::Simulator);
+    assert_eq!(shown.cog_deg, Some(270.0));
+}
+
+#[test]
+fn last_motion_matches_last_event() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = open(config(dir.path(), &clock));
+    assert_eq!(e.last_motion(), Motion::default());
+    let rx = e.subscribe();
+    for cog in [90.0, 110.0, 130.0] {
+        clock.advance(1);
+        e.push_fix(moving_fix(start(), 6.0, cog, &clock));
+    }
+    let (_, shown) = last_fix_event(&rx);
+    assert_eq!(e.last_motion(), shown);
 }

@@ -182,6 +182,7 @@ use crate::mob::{
 };
 use crate::mob_sidecar;
 use crate::model::{Route, RouteSummary, Track, TrackPoint, TrackSummary, Waypoint};
+use crate::motion::{Motion, MotionSmoother};
 use crate::position::{FixSource, PositionFix, SimConfig, Simulator};
 use crate::safety_split::split;
 use crate::safety_store::{
@@ -435,9 +436,13 @@ pub enum GroupNotice {
 #[derive(Debug, Clone, PartialEq)]
 pub enum EngineEvent {
     /// A fix, with the variation at the boat (`None` for a bad position).
+    ///
+    /// `fix` is the raw fix. `shown` is the smoothed speed and course for
+    /// display only.
     Fix {
         fix: PositionFix,
         var: Option<Variation>,
+        shown: Motion,
     },
     Anchor(AnchorState),
     Follow(Option<FollowStatus>),
@@ -587,6 +592,9 @@ struct Core {
     /// Last anchor state sent as an event.
     anchor_sent: AnchorState,
     last_fix: Option<PositionFix>,
+    /// Smooths speed and course of the displayed fixes, for display and the
+    /// route ETA only. Raw fixes still feed the anchor watch, MOB and track.
+    motion: MotionSmoother,
     /// When `last_fix` was received (the engine's clock).
     last_fix_at: Option<DateTime<Utc>>,
     /// The latest fix from a device (not the simulator) and when it was
@@ -2374,6 +2382,7 @@ impl Engine {
                 anchor,
                 anchor_sent,
                 last_fix: None,
+                motion: MotionSmoother::new(),
                 last_fix_at: None,
                 last_device_fix: None,
                 clock_seen: opened_at,
@@ -4463,6 +4472,9 @@ impl Engine {
         let mut core = lock_core(&self.inner.core);
         let was_off = core.sim.is_none();
         core.sim = cfg.map(|c| Simulator::new(c, now));
+        if was_off != core.sim.is_none() {
+            core.motion.reset();
+        }
         if was_off && core.sim.is_some() {
             core.sim_latched_out = false;
             core.device_since_sim_start = false;
@@ -4480,6 +4492,11 @@ impl Engine {
 
     pub fn last_fix(&self) -> Option<PositionFix> {
         lock_core(&self.inner.core).last_fix.clone()
+    }
+
+    /// The smoothed speed and course shown with the last displayed fix.
+    pub fn last_motion(&self) -> Motion {
+        lock_core(&self.inner.core).motion.current()
     }
 
     // Magnetic variation.
@@ -7250,6 +7267,13 @@ impl Inner {
     ) {
         core.rebase(now);
         let simulated = fix.source == FixSource::Simulator;
+        // Smoothed motion, before the MOB path so `mob_view` sees it. Only
+        // for a fix that will be displayed.
+        let shown = if core.sim.is_some() == simulated {
+            Some(core.motion.update(&fix))
+        } else {
+            None
+        };
         if !simulated {
             core.sim_latched_out = true;
             core.device_since_sim_start = true;
@@ -7295,14 +7319,15 @@ impl Inner {
         }
 
         // Display and navigation: simulator fixes only while it runs.
-        if core.sim.is_some() != simulated {
+        let Some(shown) = shown else {
             return;
-        }
+        };
         core.last_fix = Some(fix.clone());
         core.last_fix_at = Some(now);
         self.emit(EngineEvent::Fix {
             fix: fix.clone(),
             var: var.clone(),
+            shown,
         });
 
         // During a MOB the follower is suspended and the track takes the
@@ -7311,7 +7336,7 @@ impl Inner {
             return;
         }
         if let Some(f) = core.follower.as_mut() {
-            let mut st = f.update(&fix);
+            let mut st = f.update(&fix, shown.sog_kn);
             st.var = var;
             if st.finished {
                 // Arrived at the last point: following ends here, in memory
@@ -7551,6 +7576,16 @@ impl Inner {
             {
                 g.bearing_mag_deg = v.to_magnetic(g.bearing_deg);
                 g.var = Some(v.clone());
+            }
+            // Speed and course over ground are the smoothed ones, when the
+            // guidance comes from the fix on display. Boat, distance and
+            // bearing stay raw.
+            if let Some(g) = a.guidance.as_mut()
+                && core.last_fix.as_ref().is_some_and(|f| f.source == g.source)
+            {
+                let m = core.motion.current();
+                g.cog_deg = m.cog_deg;
+                g.sog_kn = m.sog_kn;
             }
             a.simulator_note = core.sim.is_some()
                 && core
