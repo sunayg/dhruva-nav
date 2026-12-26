@@ -97,24 +97,19 @@ void main() {
     expect(hub.serviceError, isNull);
   });
 
-  test('gps_only_start_skips_the_sound_check_and_permission_ask', () async {
-    // A track on a computer with no sound player must not warn about it.
+  test('mob_joining_a_gps_only_service_still_has_the_sound_warning', () async {
+    // The sound and permission checks run when the service starts, so they
+    // must run for a track too: an alarm kind may join later.
     player.soundWarning = noSoundPlayerText;
     hub.setKeepGps(recording: true, following: false);
     await pumpEventQueue();
-    expect(service.running, isTrue);
-    expect(player.checks, 0);
-    expect(hub.soundPlayerWarning, isNull);
-    expect(service.permissionRequests, 0);
-  });
-
-  test('alarm_kind_start_still_checks_the_sound', () async {
-    player.soundWarning = noSoundPlayerText;
+    expect(service.starts, 1);
+    expect(player.checks, 1);
+    expect(service.permissionRequests, 1);
     hub.setActive(AlarmKind.mob, true);
     await pumpEventQueue();
-    expect(player.checks, 1);
+    expect(service.starts, 1, reason: 'the same service');
     expect(hub.soundPlayerWarning, noSoundPlayerText);
-    expect(service.permissionRequests, 1);
   });
 
   test('keep_gps_that_fails_to_start_is_told', () async {
