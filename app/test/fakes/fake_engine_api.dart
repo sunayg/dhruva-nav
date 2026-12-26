@@ -75,6 +75,7 @@ class FakeEngineApi extends EngineApi {
     id: 'imp1',
     dest: '/charts/Maps',
     files: const [],
+    sources: Uint32List(0),
     skipped: 0,
     bytes: BigInt.zero,
     freeBytes: BigInt.from(8000000000),
@@ -423,6 +424,8 @@ class FakeEngineApi extends EngineApi {
     if (failSetChartDirs != null) throw failSetChartDirs!;
     setChartDirsCalls.add(List.of(d));
     dirs = List.of(d);
+    // As the engine: a rescan ends with ChartsChanged.
+    _chartsChanged();
     return chartErrorList;
   }
 
@@ -1350,6 +1353,11 @@ class FakeEngineApi extends EngineApi {
   BridgeError? failStopTrack;
   BridgeError? failActivate;
   BridgeError? failListWaypoints;
+
+  /// When set, [deactivateRoute] throws it and following goes on. The
+  /// real call cannot fail today; the app must still show what the engine
+  /// reports, not what it asked for.
+  BridgeError? failDeactivate;
   @override
   Future<void> activateRoute(String id) async {
     if (failActivate != null) throw failActivate!;
@@ -1365,6 +1373,7 @@ class FakeEngineApi extends EngineApi {
   void deactivateRoute() {
     routeCalls.add('deactivate');
     deactivations++;
+    if (failDeactivate != null) throw failDeactivate!;
     activeId = null;
     followedCopy = null;
     follow = null;

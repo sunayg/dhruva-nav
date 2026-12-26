@@ -17,9 +17,9 @@ use dhruva_engine::{
     AnchorConfig, AnchorState, CellSummary, ChartHere, ChartHereState, ChartObject, Cm93AreaInfo,
     DataStoreError, DoneCounts, DownloadJob, Engine, EngineConfig, EngineError, EngineEvent,
     FixSource, FollowStatus, GroupNotice, InstalledPack, JobPhase, MarkItem, MarkView, MobCause,
-    MobClearReport, MobMark, MobState, ModelInfo, ModelSource, ObjectAttribute, ObjectsAt,
-    PackCheck, PauseWhy, PositionFix, Prim, Route, RouteSummary, SimConfig, Track, TrackPoint,
-    TrackSummary, Variation, VariationSource, ViewArea, ViewCoverage, Waypoint,
+    MobClearReport, MobMark, MobState, ModelInfo, ModelSource, NO_ACCESS_PREFIX, ObjectAttribute,
+    ObjectsAt, PackCheck, PauseWhy, PositionFix, Prim, Route, RouteSummary, SimConfig, Track,
+    TrackPoint, TrackSummary, Variation, VariationSource, ViewArea, ViewCoverage, Waypoint,
 };
 use dhruva_s52::{DisplayCategory, S52Settings};
 use flutter_rust_bridge::frb;
@@ -104,9 +104,9 @@ impl From<EngineError> for BridgeError {
                 ImportError::Cancelled => BridgeErrorKind::ImportCancelled,
                 ImportError::NoRoom { .. } => BridgeErrorKind::ImportNoRoom,
                 ImportError::Io { .. } | ImportError::BadName(_) => BridgeErrorKind::ImportBadFile,
-                ImportError::Folder { .. } | ImportError::BadIndex(_) => {
-                    BridgeErrorKind::ImportFailed
-                }
+                ImportError::Folder { .. }
+                | ImportError::BadIndex(_)
+                | ImportError::OtherSource(_) => BridgeErrorKind::ImportFailed,
             },
             EngineError::ImportBusy => BridgeErrorKind::ImportBusy,
             EngineError::NoInternet => BridgeErrorKind::NoInternet,
@@ -760,12 +760,17 @@ impl From<ObjectsAt> for ObjectsAtDto {
 pub struct ChartErrorDto {
     pub path: String,
     pub message: String,
+    /// A saved folder the platform does not let the app read (a v0.1.0
+    /// folder on Android 11 or later), not a broken file. The app offers
+    /// to import it instead.
+    pub no_access: bool,
 }
 
 fn chart_errors(v: Vec<(PathBuf, String)>) -> Vec<ChartErrorDto> {
     v.into_iter()
         .map(|(p, message)| ChartErrorDto {
             path: p.to_string_lossy().into_owned(),
+            no_access: message.starts_with(NO_ACCESS_PREFIX),
             message,
         })
         .collect()
@@ -1776,8 +1781,13 @@ pub struct ImportPlanDto {
     pub id: String,
     /// The folder the set will be in.
     pub dest: String,
-    /// Files to copy, in the order `import_file` takes them by index.
+    /// Files to copy, in the order `import_file` takes them by index. A
+    /// file's `rel_path` may differ from the one given (two picked files
+    /// with one name: see `sources`).
     pub files: Vec<SourceEntryDto>,
+    /// For each of `files`, its index in the entries the plan was made
+    /// from: open that picked file for it.
+    pub sources: Vec<u32>,
     /// Files left alone (unchanged since the last import).
     pub skipped: u32,
     pub bytes: u64,
@@ -1803,6 +1813,11 @@ impl From<ImportPlan> for ImportPlanDto {
             id: p.id,
             dest: p.dest.to_string_lossy().into_owned(),
             files: p.copy.into_iter().map(Into::into).collect(),
+            sources: p
+                .sources
+                .into_iter()
+                .map(|i| u32::try_from(i).unwrap_or(u32::MAX))
+                .collect(),
             skipped: u32::try_from(p.skipped).unwrap_or(u32::MAX),
             bytes: p.bytes,
             free_bytes: p.free_bytes,
@@ -4694,6 +4709,36 @@ mod tests {
     }
 
     #[test]
+    fn no_access_is_a_flag_not_a_text_match_in_dart() {
+        let v = chart_errors(vec![
+            (
+                PathBuf::from("/sd/Charts"),
+                format!("{NO_ACCESS_PREFIX}/sd/Charts"),
+            ),
+            (PathBuf::from("/c/a.kap"), "bad header".into()),
+        ]);
+        assert!(v[0].no_access);
+        assert!(!v[1].no_access);
+    }
+
+    #[test]
+    fn a_plan_says_which_picked_file_each_file_is() {
+        let d = tempfile::tempdir().unwrap();
+        let e = |n: &str| SourceEntry {
+            rel_path: n.into(),
+            size: 1,
+            modified_ms: 1,
+        };
+        let p = dhruva_engine::import::plan_files(d.path(), vec![e("a.kap"), e("a.kap")], |_| {
+            Ok(1 << 40)
+        })
+        .unwrap();
+        let dto = ImportPlanDto::from(p);
+        assert_eq!(dto.sources, [0, 1]);
+        assert_eq!(dto.files[1].rel_path, "a (2).kap");
+    }
+
+    #[test]
     fn import_progress_reaches_the_event_dto() {
         let d = EngineEventDto::from(EngineEvent::ImportProgress {
             id: "x".into(),
@@ -4792,6 +4837,7 @@ mod tests {
             dest: PathBuf::from("/x"),
             staging: PathBuf::from("/y"),
             copy: vec![],
+            sources: vec![],
             skipped: 2,
             bytes: 1_000_000_000,
             free_bytes: 900_000_000,

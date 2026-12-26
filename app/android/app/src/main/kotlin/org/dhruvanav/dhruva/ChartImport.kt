@@ -20,13 +20,21 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
+ * Why a document could not be opened, without its name: Dart puts the
+ * file's path in front, so the name would show twice.
+ */
+internal fun openFailedMessage(e: Exception): String =
+    e.message?.takeIf { it.isNotBlank() } ?: "could not be opened"
+
+/**
  * Channel `org.dhruvanav.dhruva/chart_import` (lib/charts/...): lists a
  * folder the user picked and opens its files. Nothing is decided here:
  * Rust plans, checks space, copies and moves into place. Every file is
  * opened read-only, so the user's own files are never written.
  *
  * Errors come back as `result.error(code, message, null)`; the message
- * starts with the name of the file or folder that failed.
+ * starts with the name of the file or folder that failed, except for
+ * `openFd`, whose caller adds the file's path itself.
  */
 class ChartImport(
     private val activity: Activity,
@@ -317,8 +325,7 @@ class ChartImport(
                 val fd = pfd.detachFd()
                 reply { result.success(fd) }
             } catch (e: Exception) {
-                val name = Uri.parse(docUri).lastPathSegment?.substringAfterLast('/') ?: docUri
-                reply { result.error("open_failed", "$name: ${e.message}", null) }
+                reply { result.error("open_failed", openFailedMessage(e), null) }
             }
         }
     }

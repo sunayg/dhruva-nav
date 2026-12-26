@@ -6053,11 +6053,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ChartErrorDto dco_decode_chart_error_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 2)
-      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    if (arr.length != 3)
+      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
     return ChartErrorDto(
       path: dco_decode_String(arr[0]),
       message: dco_decode_String(arr[1]),
+      noAccess: dco_decode_bool(arr[2]),
     );
   }
 
@@ -6425,18 +6426,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ImportPlanDto dco_decode_import_plan_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 9)
-      throw Exception('unexpected arr length: expect 9 but see ${arr.length}');
+    if (arr.length != 10)
+      throw Exception('unexpected arr length: expect 10 but see ${arr.length}');
     return ImportPlanDto(
       id: dco_decode_String(arr[0]),
       dest: dco_decode_String(arr[1]),
       files: dco_decode_list_source_entry_dto(arr[2]),
-      skipped: dco_decode_u_32(arr[3]),
-      bytes: dco_decode_u_64(arr[4]),
-      freeBytes: dco_decode_u_64(arr[5]),
-      needsBytes: dco_decode_u_64(arr[6]),
-      fits: dco_decode_bool(arr[7]),
-      update: dco_decode_bool(arr[8]),
+      sources: dco_decode_list_prim_u_32_strict(arr[3]),
+      skipped: dco_decode_u_32(arr[4]),
+      bytes: dco_decode_u_64(arr[5]),
+      freeBytes: dco_decode_u_64(arr[6]),
+      needsBytes: dco_decode_u_64(arr[7]),
+      fits: dco_decode_bool(arr[8]),
+      update: dco_decode_bool(arr[9]),
     );
   }
 
@@ -8012,7 +8014,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_path = sse_decode_String(deserializer);
     var var_message = sse_decode_String(deserializer);
-    return ChartErrorDto(path: var_path, message: var_message);
+    var var_noAccess = sse_decode_bool(deserializer);
+    return ChartErrorDto(
+      path: var_path,
+      message: var_message,
+      noAccess: var_noAccess,
+    );
   }
 
   @protected
@@ -8441,6 +8448,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_id = sse_decode_String(deserializer);
     var var_dest = sse_decode_String(deserializer);
     var var_files = sse_decode_list_source_entry_dto(deserializer);
+    var var_sources = sse_decode_list_prim_u_32_strict(deserializer);
     var var_skipped = sse_decode_u_32(deserializer);
     var var_bytes = sse_decode_u_64(deserializer);
     var var_freeBytes = sse_decode_u_64(deserializer);
@@ -8451,6 +8459,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       id: var_id,
       dest: var_dest,
       files: var_files,
+      sources: var_sources,
       skipped: var_skipped,
       bytes: var_bytes,
       freeBytes: var_freeBytes,
@@ -10588,6 +10597,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_String(self.path, serializer);
     sse_encode_String(self.message, serializer);
+    sse_encode_bool(self.noAccess, serializer);
   }
 
   @protected
@@ -10932,6 +10942,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.id, serializer);
     sse_encode_String(self.dest, serializer);
     sse_encode_list_source_entry_dto(self.files, serializer);
+    sse_encode_list_prim_u_32_strict(self.sources, serializer);
     sse_encode_u_32(self.skipped, serializer);
     sse_encode_u_64(self.bytes, serializer);
     sse_encode_u_64(self.freeBytes, serializer);

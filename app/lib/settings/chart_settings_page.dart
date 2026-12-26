@@ -330,11 +330,23 @@ class _ChartSettingsPageState extends State<ChartSettingsPage> {
   }
 
   /// A saved v0.1.0 folder the app can no longer read: drop it from the
-  /// saved list. Nothing is deleted on disk.
-  Future<void> _forgetFolder(String dir) => _applyDirs([
-    for (final d in _dirs)
-      if (d != dir) d,
-  ]);
+  /// saved list. Asks first, as Linux does: its charts leave the chart.
+  /// Nothing is deleted on disk.
+  Future<void> _forgetFolder(String dir) async {
+    final ok = await confirmDelete(
+      context,
+      title: 'Remove chart folder?',
+      body:
+          'Charts in "$dir" will no longer be shown. The files themselves '
+          'are not deleted.',
+      confirmLabel: 'Remove',
+    );
+    if (!ok || !mounted) return;
+    await _applyDirs([
+      for (final d in _dirs)
+        if (d != dir) d,
+    ]);
+  }
 
   /// Asks first: every chart is opened again, which takes a while with a
   /// large chart set.
@@ -600,8 +612,7 @@ class _ChartSettingsPageState extends State<ChartSettingsPage> {
     ];
   }
 
-  static bool _noAccess(ChartErrorDto e) =>
-      e.message.startsWith('No access to');
+  static bool _noAccess(ChartErrorDto e) => e.noAccess;
 
   /// The source id of a set a download made (`download:source/pack`).
   static String? _downloadSource(LibrarySetDto set) {

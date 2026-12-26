@@ -1642,8 +1642,10 @@ class _ChartScreenState extends State<ChartScreen> {
     if (!mounted) return;
     setState(() {
       _edit = null;
-      if (wasActive) _activeRoute = stillActive ? route : null;
+      if (stillActive) _activeRoute = route;
     });
+    // Refused: the engine may still follow its copy of the old points.
+    if (wasActive && !stillActive) _showFollowed();
     edit.dispose();
     _say('${route.name} saved');
   }
@@ -1700,22 +1702,34 @@ class _ChartScreenState extends State<ChartScreen> {
 
   void _stopFollowing() {
     _try(widget.api.deactivateRoute);
-    _clearFollowing();
+    _showFollowed();
   }
 
-  void _clearFollowing() {
+  /// After a call that may have stopped following: show the route the
+  /// engine follows now, not the one the call meant to leave. If the
+  /// engine cannot be read, keep the line rather than hide a route.
+  void _showFollowed() {
+    final String? id;
+    try {
+      id = widget.api.activeRouteId();
+    } on BridgeError {
+      return;
+    }
+    if (!mounted || id == _activeRoute?.id) return;
     setState(() {
       _activeRoute = null;
       _follow = null;
     });
     _menuTick.value++;
+    // Another route than the one drawn: read it.
+    if (id != null) unawaited(_readActiveRoute());
   }
 
   /// A route was deleted from the list. The engine has already stopped
-  /// following it, so only the chart's own state is cleared.
+  /// following it: show what it follows now.
   void _routeDeleted(String id) {
     if (_activeRoute?.id != id) return;
-    _clearFollowing();
+    _showFollowed();
   }
 
   // Tracks.

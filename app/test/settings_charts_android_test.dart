@@ -5,6 +5,7 @@
 // Linux density. Linux keeps its folder buttons.
 
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:dhruva/alarm/alarm_hub.dart';
 import 'package:dhruva/anchor/anchor_watch.dart';
@@ -112,6 +113,7 @@ void main() {
           ChartErrorDto(
             path: '/storage/emulated/0/Charts',
             message: 'No access to /storage/emulated/0/Charts',
+            noAccess: true,
           ),
         ];
         await pump(tester, d, m);
@@ -126,7 +128,10 @@ void main() {
         expect(find.text('800 MB'), findsOneWidget);
         expect(find.textContaining('failed'), findsNothing);
         await see(tester, find.byKey(const Key('usbLine')));
-        expect(find.textContaining('/data/Charts'), findsWidgets);
+        expect(
+          tester.widget<Text>(find.byKey(const Key('usbLine'))).data,
+          'To add charts by USB, copy them into /data/Charts, then rescan.',
+        );
         await see(tester, find.byKey(const Key('rescanButton')));
         expect(find.text('Rescan charts'), findsOneWidget);
         await see(tester, find.text(uninstallLine));
@@ -178,6 +183,7 @@ void main() {
         ChartErrorDto(
           path: '/storage/emulated/0/Charts',
           message: 'No access to /storage/emulated/0/Charts',
+          noAccess: true,
         ),
       ];
       await pump(tester, d, m);
@@ -204,13 +210,77 @@ void main() {
       tester.state<NavigatorState>(find.byType(Navigator).first).pop();
       await tester.pumpAndSettle();
 
-      // Remove: only the saved list changes; no charts are deleted.
+      // Remove asks first, saying nothing is deleted.
       await tapFolderMenu(tester, 'oldFolderMenu0', 'removeOldFolder0');
-      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pumpAndSettle();
+      final dialog = find.byType(AlertDialog);
+      expect(
+        find.descendant(
+          of: dialog,
+          matching: find.textContaining('files themselves are not deleted'),
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const Key('cancelButton')));
+      await tester.pumpAndSettle();
+      expect(api.setChartDirsCalls, isEmpty);
+
+      // Yes: only the saved list changes; no charts are deleted.
+      await tapFolderMenu(tester, 'oldFolderMenu0', 'removeOldFolder0');
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('confirmDeleteButton')));
+      await tester.pumpAndSettle();
       expect(api.setChartDirsCalls, [
         ['/storage/AAAA-BBBB/Maps'],
       ]);
       expect(api.sets, isEmpty);
+    });
+
+    testWidgets('no_access_rows_come_from_the_flag $tag', (tester) async {
+      api.dirs = ['/storage/emulated/0/Charts', '/storage/AAAA-BBBB/Maps'];
+      api.chartErrorList = const [
+        // The engine's words may change; the flag decides.
+        ChartErrorDto(
+          path: '/storage/emulated/0/Charts',
+          message: 'Android does not let Dhruva read this folder',
+          noAccess: true,
+        ),
+        ChartErrorDto(
+          path: '/storage/AAAA-BBBB/Maps/No access to.kap',
+          message: 'No access to the header',
+          noAccess: false,
+        ),
+      ];
+      await pump(tester, d, m);
+      expect(
+        find.text('No access to /storage/emulated/0/Charts'),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('oldFolderRow0')), findsOneWidget);
+      expect(find.byKey(const Key('oldFolderRow1')), findsNothing);
+      await see(tester, find.text('No access to the header'));
+      expect(find.text('1 file failed'), findsOneWidget);
+    });
+
+    testWidgets('a_charts_folder_on_a_card_that_is_out_is_named $tag', (
+      tester,
+    ) async {
+      const card =
+          '/storage/AAAA-BBBB/Android/data/org.dhruvanav.dhruva/files/'
+          'Charts';
+      api.chartErrorList = const [
+        ChartErrorDto(
+          path: card,
+          message:
+              'Cannot find $card. If it is on a memory card, put the card '
+              'back in.',
+          noAccess: false,
+        ),
+      ];
+      await pump(tester, d, m);
+      await see(tester, find.textContaining('put the card back in'));
+      expect(find.textContaining('put the card back in'), findsOneWidget);
+      expect(find.byKey(const Key('oldFolderRow0')), findsNothing);
     });
 
     testWidgets('remove_set_asks_first_with_space $tag', (tester) async {
@@ -278,6 +348,7 @@ void main() {
         id: 'imp1',
         dest: '/data/Charts/Maps',
         files: const [SourceEntryDto(relPath: 'a.kap', size: 1, modifiedMs: 1)],
+        sources: Uint32List.fromList([0]),
         skipped: 0,
         bytes: BigInt.from(1400000000),
         freeBytes: BigInt.from(5000000000),
@@ -336,6 +407,7 @@ void main() {
         ChartErrorDto(
           path: '/storage/emulated/0/Charts',
           message: 'No access to /storage/emulated/0/Charts',
+          noAccess: true,
         ),
       ];
       await pump(tester, density, ColourModeDto.day);

@@ -1267,9 +1267,116 @@ void main() {
           contains('—°M'),
         );
       });
+
+      // #138: after a stop the chart shows what the engine follows.
+      Future<void> followR1(WidgetTester tester) async {
+        api.routes['r1'] = twoPoints();
+        await pumpLegs(tester, BearingMode.trueOnly);
+        await openMenuItem(tester, 'Routes');
+        await tapRoute(tester, 'r1');
+        await tester.tap(find.byKey(const Key('activate_r1')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('routePoint0')), findsOneWidget);
+      }
+
+      /// Open Routes (the followed route is open already) and press its
+      /// Stop following; narrow goes back to the chart.
+      Future<void> pressStop(WidgetTester tester) async {
+        await openMenuItem(tester, 'Routes');
+        expect(stopLabel(), findsOneWidget);
+        await tester.tap(find.byKey(const Key('activate_r1')));
+        await tester.pumpAndSettle();
+      }
+
+      testWidgets('stop_following_clears_the_route_$where', (tester) async {
+        await followR1(tester);
+        await pressStop(tester);
+
+        expect(api.activeId, isNull);
+        expect(find.byKey(const Key('routePoint0')), findsNothing);
+        await openMenuItem(tester, 'Routes');
+        await tapRoute(tester, 'r1');
+        expect(stopLabel(), findsNothing);
+      });
+
+      testWidgets('refused_stop_keeps_the_followed_route_$where', (
+        tester,
+      ) async {
+        await followR1(tester);
+        api.failDeactivate = _storeError;
+        await pressStop(tester);
+
+        expect(find.text('database locked'), findsOneWidget);
+        expect(api.activeId, 'r1');
+        expect(find.byKey(const Key('routePoint0')), findsOneWidget);
+        await openMenuItem(tester, 'Routes');
+        expect(stopLabel(), findsOneWidget);
+      });
+
+      testWidgets(
+        'refused_reactivation_after_edit_keeps_the_old_route_$where',
+        (tester) async {
+          await followR1(tester);
+          await openMenuItem(tester, 'Routes');
+          await tester.tap(find.byKey(const Key('edit_r1')));
+          await tester.pumpAndSettle();
+          final c = tester.getCenter(find.byType(FlutterMap));
+          await tapChart(tester, c + const Offset(0, 200));
+          api.failActivate = _storeError;
+          await tester.tap(find.byKey(const Key('doneButton')));
+          await tester.pumpAndSettle();
+
+          // The engine still follows its copy of the old two points.
+          expect(api.activeId, 'r1');
+          expect(api.followedCopy!.points, hasLength(2));
+          expect(find.byKey(const Key('routePoint0')), findsOneWidget);
+          expect(find.byKey(const Key('routePoint2')), findsNothing);
+          await openMenuItem(tester, 'Routes');
+          expect(stopLabel(), findsOneWidget);
+        },
+      );
+
+      // Wide: the list stays open after Stop and must show the engine's
+      // answer too.
+      testWidgets('refused_stop_in_the_sidebar_keeps_stop_following_$where', (
+        tester,
+      ) async {
+        if (linux) {
+          debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+          addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        }
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        api.routes['r1'] = twoPoints();
+        api.activeId = 'r1';
+        await tester.pumpWidget(
+          DhruvaApp(initialChartView: testView, api: api, initialSize: size),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+        final routes = find.byKey(const Key('menuPlace_routes'));
+        await tester.ensureVisible(routes);
+        await tester.pumpAndSettle();
+        await tester.tap(routes);
+        await tester.pumpAndSettle();
+        expect(stopLabel(), findsOneWidget);
+
+        api.failDeactivate = _storeError;
+        await tester.tap(find.byKey(const Key('activate_r1')));
+        await tester.pumpAndSettle();
+        expect(api.activeId, 'r1');
+        expect(stopLabel(), findsOneWidget);
+        expect(find.byKey(const Key('routePoint0')), findsOneWidget);
+      });
     }
   }
 }
+
+/// The followed route's Stop following button, on its open row.
+Finder stopLabel() => find.descendant(
+  of: find.byKey(const Key('activate_r1')),
+  matching: find.text('Stop following'),
+);
 
 const _storeError = BridgeError(
   kind: BridgeErrorKind.store,

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/settings/chart_import_controller.dart';
@@ -25,6 +26,7 @@ ImportPlanDto _plan(List<PickedFile> fs, {bool fits = true, int free = 9000}) =>
             modifiedMs: f.modifiedMs,
           ),
       ],
+      sources: Uint32List.fromList([for (var i = 0; i < fs.length; i++) i]),
       skipped: 0,
       bytes: BigInt.from(fs.fold<int>(0, (a, f) => a + f.size)),
       freeBytes: BigInt.from(free),
@@ -254,6 +256,60 @@ void main() {
     expect(platform.calls.first, 'pickTree content://tree/maps');
     expect(api.importCalls[1], 'importUpdatePlan /data/Charts Maps');
   });
+
+  test('two picked files with one name each open their own file', () async {
+    platform.files = const [
+      PickedFile(relPath: 'a.kap', docUri: 'doc://one', size: 5, modifiedMs: 1),
+      PickedFile(relPath: 'a.kap', docUri: 'doc://two', size: 6, modifiedMs: 1),
+    ];
+    // The engine numbers the second; `sources` says which pick each is.
+    api.nextPlan = ImportPlanDto(
+      id: 'imp1',
+      dest: '/data/Charts/Imported files',
+      files: const [
+        SourceEntryDto(relPath: 'a.kap', size: 5, modifiedMs: 1),
+        SourceEntryDto(relPath: 'a (2).kap', size: 6, modifiedMs: 1),
+      ],
+      sources: Uint32List.fromList([0, 1]),
+      skipped: 0,
+      bytes: BigInt.from(11),
+      freeBytes: BigInt.from(9000),
+      needsBytes: BigInt.zero,
+      fits: true,
+      update: false,
+    );
+    await c.prepare(const ImportFiles());
+    await c.begin();
+    expect(c.state, ChartImportState.done);
+    expect(platform.calls.where((x) => x.startsWith('openFd')), [
+      'openFd doc://one',
+      'openFd doc://two',
+    ]);
+  });
+
+  test(
+    'a planned file that is not one of the picks stops the import',
+    () async {
+      api.nextPlan = ImportPlanDto(
+        id: 'imp1',
+        dest: '/data/Charts/Maps',
+        files: const [SourceEntryDto(relPath: 'a.kap', size: 1, modifiedMs: 1)],
+        sources: Uint32List.fromList([7]),
+        skipped: 0,
+        bytes: BigInt.one,
+        freeBytes: BigInt.from(9000),
+        needsBytes: BigInt.zero,
+        fits: true,
+        update: false,
+      );
+      await c.prepare(const ImportFolder());
+      await c.begin();
+      expect(c.state, ChartImportState.failed);
+      expect(c.result!.failedFiles, ['a.kap']);
+      expect(platform.calls.where((x) => x.startsWith('openFd')), isEmpty);
+      expect(api.importCalls, contains('importAbort'));
+    },
+  );
 
   test('single files go to the files plan', () async {
     platform.files = [_f('x.kap', 5)];

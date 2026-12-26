@@ -9,7 +9,7 @@ use dhruva_core::{Bounds, TileId, tile_bounds};
 use dhruva_engine::import::{
     FILES_FOLDER, ImportError, ImportPlan, SourceEntry, abort, clean_stale, commit,
     commit_update_partial, copy_file, copy_stream, free_bytes, list_stale, margin_bytes, plan,
-    plan_update, remove_stale,
+    plan_files, plan_update, remove_stale,
 };
 use std::fs;
 use std::io::{self, Cursor, Read, Write};
@@ -855,18 +855,26 @@ fn list_stale_rolls_forward_but_only_lists_the_rest() {
     let dead = d.path().join(".importing-dead");
     fs::create_dir_all(dead.join("sub")).unwrap();
     fs::write(dead.join("sub/x.kap"), b"half").unwrap();
-    let listed = list_stale(d.path());
-    // The finished list is rolled forward and gone; the other is only named.
-    assert_eq!(listed, std::slice::from_ref(&dead));
+    let mut listed = list_stale(d.path());
+    listed.sort();
+    // The finished list is rolled forward (renames only); syncing and
+    // removing its staging folder is left to the scan thread, with the
+    // other folder, which is only named.
+    let mut want = vec![dead.clone(), p.staging.clone()];
+    want.sort();
+    assert_eq!(listed, want);
     assert!(dead.join("sub/x.kap").exists());
-    assert!(!p.staging.exists());
+    assert!(p.staging.join("MOVES").exists());
     assert_eq!(fs::read(dest.join("a.kap")).unwrap(), vec![9u8; 12]);
     // A folder that appears after the listing is not in it, so it is safe.
     let live = d.path().join(".importing-live");
     fs::create_dir(&live).unwrap();
     remove_stale(&listed);
     assert!(!dead.exists());
+    assert!(!p.staging.exists());
     assert!(live.exists());
+    assert_eq!(fs::read(dest.join("a.kap")).unwrap(), vec![9u8; 12]);
+    assert_eq!(names(&dest), [".dhruva-import", "a.kap"]);
     // Only staging names are ever removed.
     remove_stale(&[d.path().join("Set")]);
     assert!(dest.exists());
@@ -994,16 +1002,21 @@ fn update_refuses_bad_folder_names() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn failed_move_then_abort_still_ends_all_new() {
+    use std::os::unix::fs::PermissionsExt;
     let d = tempfile::tempdir().unwrap();
     let (_, dest) = import_all(d.path(), "Set", &[("a.kap", vec![1u8; 10])]);
-    // Something in the way of the second rename (a folder named b.kap).
-    fs::create_dir(dest.join("b.kap")).unwrap();
-    fs::write(dest.join("b.kap/x"), b"x").unwrap();
+    // The second rename fails: its folder cannot be written for now.
+    fs::create_dir(dest.join("sub")).unwrap();
+    fs::set_permissions(dest.join("sub"), fs::Permissions::from_mode(0o555)).unwrap();
+    if fs::write(dest.join("sub/probe"), b"x").is_ok() {
+        return; // running as root: nothing can be made read-only
+    }
     let new = [
         ("a.kap", vec![2u8; 11]),
-        ("b.kap", vec![2u8; 11]),
+        ("sub/b.kap", vec![2u8; 11]),
         ("c.kap", vec![2u8; 11]),
     ];
     let p = plan_update(d.path(), "Set", SRC, entries_of(&new, T0), plenty).unwrap();
@@ -1015,7 +1028,7 @@ fn failed_move_then_abort_still_ends_all_new() {
     assert!(p.staging.exists());
     assert!(p.staging.join("c.kap").exists());
     // The cause goes away; the next start finishes the update.
-    fs::remove_dir_all(dest.join("b.kap")).unwrap();
+    fs::set_permissions(dest.join("sub"), fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(clean_stale(d.path()), std::slice::from_ref(&p.staging));
     for (rel, bytes) in &new {
         assert_eq!(&fs::read(dest.join(rel)).unwrap(), bytes, "{rel}");
@@ -1083,5 +1096,239 @@ fn update_refuses_to_move_through_a_symlink() {
     let linked = root.join("Linked");
     symlink(&elsewhere, &linked).unwrap();
     assert!(plan_update(&root, "Linked", SRC, vec![], plenty).is_err());
+    assert!(names(&elsewhere).is_empty());
+}
+
+// ---- Follow-ups from #81 (issue #90) ----
+
+#[test]
+fn commit_of_a_new_import_with_a_file_never_copied_writes_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let files = [("a.kap", vec![1u8; 10]), ("sub/b.kap", vec![2u8; 11])];
+    let p = plan(d.path(), "Set", SRC, entries_of(&files, T0), plenty).unwrap();
+    let cancel = AtomicBool::new(false);
+    // Only the first file is copied.
+    copy_file(&p, 0, Cursor::new(files[0].1.clone()), &cancel, &mut |_| {}).unwrap();
+    match commit(&p) {
+        Err(ImportError::Io { file, .. }) => assert_eq!(file, "sub/b.kap"),
+        other => panic!("{other:?}"),
+    }
+    assert!(!p.dest.exists());
+    abort(&p);
+    assert!(names(d.path()).is_empty());
+}
+
+#[test]
+fn unknown_time_is_never_the_same_file() {
+    let d = tempfile::tempdir().unwrap();
+    // A provider that gives no time sends 0.
+    let old = [("a.kap", vec![1u8; 10])];
+    let p = plan(d.path(), "Set", SRC, entries_of(&old, 0), plenty).unwrap();
+    copy_all(&p, &old);
+    let dest = commit(&p).unwrap();
+    // Same size, new content, still no time: it is copied again.
+    let new = [("a.kap", vec![2u8; 10])];
+    let p = plan(d.path(), "Set", SRC, entries_of(&new, 0), plenty).unwrap();
+    assert!(p.update);
+    assert_eq!(p.skipped, 0);
+    assert_eq!(p.copy.len(), 1);
+    copy_all(&p, &new);
+    commit(&p).unwrap();
+    assert_eq!(fs::read(dest.join("a.kap")).unwrap(), vec![2u8; 10]);
+    // A negative time is unknown too.
+    let p = plan(d.path(), "Set", SRC, entries_of(&new, -1), plenty).unwrap();
+    assert_eq!(p.skipped, 0);
+    abort(&p);
+}
+
+#[test]
+fn backslash_is_refused_in_names() {
+    let d = tempfile::tempdir().unwrap();
+    for bad in ["a\\b.kap", "sub\\..\\x/a.kap", "\\"] {
+        let r = plan(d.path(), "ok", SRC, vec![entry(bad, 1, 1)], plenty);
+        assert!(matches!(r, Err(ImportError::BadName(_))), "{bad:?}: {r:?}");
+    }
+    let r = plan(d.path(), "a\\b", SRC, vec![], plenty);
+    assert!(matches!(r, Err(ImportError::BadName(_))), "{r:?}");
+    let r = plan_update(d.path(), "a\\b", SRC, vec![], plenty);
+    assert!(matches!(r, Err(ImportError::BadName(_))), "{r:?}");
+}
+
+#[test]
+fn update_from_another_folder_is_refused() {
+    let d = tempfile::tempdir().unwrap();
+    let (_, dest) = import_all(d.path(), "Set", &[("a.kap", vec![1u8; 10])]);
+    let other = [("b.kap", vec![2u8; 5])];
+    let r = plan_update(
+        d.path(),
+        "Set",
+        "content://tree/other",
+        entries_of(&other, T0),
+        plenty,
+    );
+    match r {
+        Err(e @ ImportError::OtherSource(_)) => {
+            assert!(e.to_string().contains("Set"), "{e}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(names(&dest), [".dhruva-import", "a.kap"]);
+    // The set's own folder still updates.
+    let p = plan_update(d.path(), "Set", SRC, entries_of(&other, T0), plenty).unwrap();
+    abort(&p);
+    // A folder with no record (a USB copy) and the files folder, whose
+    // source is empty, take any pick.
+    fs::create_dir(d.path().join("Usb")).unwrap();
+    let p = plan_update(d.path(), "Usb", SRC, entries_of(&other, T0), plenty).unwrap();
+    abort(&p);
+    let p = plan_update(d.path(), FILES_FOLDER, "", entries_of(&other, T0), plenty).unwrap();
+    copy_all(&p, &other);
+    commit(&p).unwrap();
+    let p = plan_update(d.path(), FILES_FOLDER, "", entries_of(&other, T0), plenty).unwrap();
+    abort(&p);
+}
+
+#[test]
+fn files_with_the_same_name_get_a_number() {
+    let d = tempfile::tempdir().unwrap();
+    let entries = vec![
+        entry("a.kap", 3, T0),
+        entry("a.kap", 4, T0),
+        entry("b.mbtiles", 5, T0),
+        entry("a.kap", 6, T0),
+        entry("a (2).kap", 7, T0),
+        entry("README", 1, T0),
+        entry("README", 2, T0),
+    ];
+    let p = plan_files(d.path(), entries, plenty).unwrap();
+    let got: Vec<(&str, u64)> = p
+        .copy
+        .iter()
+        .map(|e| (e.rel_path.as_str(), e.size))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("a.kap", 3),
+            ("a (3).kap", 4),
+            ("b.mbtiles", 5),
+            ("a (4).kap", 6),
+            ("a (2).kap", 7),
+            ("README", 1),
+            ("README (2)", 2),
+        ]
+    );
+    // Each file of the plan says which picked file it is.
+    assert_eq!(p.sources, [0, 1, 2, 3, 4, 5, 6]);
+    assert_eq!(p.dest, d.path().join(FILES_FOLDER));
+    // Names that differ only in case are one file on Android's storage.
+    let p = plan_files(
+        d.path(),
+        vec![
+            entry("A.KAP", 1, T0),
+            entry("a.kap", 2, T0),
+            entry("a (2).KAP", 3, T0),
+        ],
+        plenty,
+    )
+    .unwrap();
+    let got: Vec<&str> = p.copy.iter().map(|e| e.rel_path.as_str()).collect();
+    assert_eq!(got, ["A.KAP", "a (3).kap", "a (2).KAP"]);
+    let r = plan(
+        d.path(),
+        "Set",
+        SRC,
+        vec![entry("sub/A.kap", 1, T0), entry("SUB/a.KAP", 2, T0)],
+        plenty,
+    );
+    assert!(matches!(r, Err(ImportError::BadName(_))), "{r:?}");
+    // A folder import still refuses two files at one path.
+    let r = plan(
+        d.path(),
+        "Set",
+        SRC,
+        vec![entry("a.kap", 1, T0), entry("a.kap", 2, T0)],
+        plenty,
+    );
+    assert!(matches!(r, Err(ImportError::BadName(_))), "{r:?}");
+}
+
+#[test]
+fn plan_sources_skip_unchanged_files() {
+    let d = tempfile::tempdir().unwrap();
+    let files = [("a.kap", vec![1u8; 10]), ("b.kap", vec![2u8; 20])];
+    import_all(d.path(), "Set", &files);
+    let p = plan(
+        d.path(),
+        "Set",
+        SRC,
+        vec![entry("a.kap", 10, T0), entry("b.kap", 21, T0)],
+        plenty,
+    )
+    .unwrap();
+    assert_eq!(p.copy.len(), 1);
+    assert_eq!(p.sources, [1]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_blocked_subfolder_skips_that_file_only() {
+    use std::os::unix::fs::symlink;
+    let outer = tempfile::tempdir().unwrap();
+    let root = outer.path().join("Charts");
+    fs::create_dir(&root).unwrap();
+    let elsewhere = outer.path().join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    let (_, dest) = import_all(&root, "Set", &[("a.kap", vec![1u8; 10])]);
+    let new = [
+        ("a.kap", vec![3u8; 12]),
+        ("sub/b.kap", vec![2u8; 5]),
+        ("file/c.kap", vec![4u8; 5]),
+        ("d.kap", vec![5u8; 5]),
+    ];
+    let p = plan_update(&root, "Set", SRC, entries_of(&new, T0), plenty).unwrap();
+    copy_all(&p, &new);
+    // Killed after the move list is written, before any move...
+    commit_update_partial(&p, 0).unwrap();
+    // ...and a link and a file appear where the subfolders belong.
+    symlink(&elsewhere, dest.join("sub")).unwrap();
+    fs::write(dest.join("file"), b"x").unwrap();
+    // A folder where a file goes.
+    fs::create_dir(dest.join("d.kap")).unwrap();
+    // The next start finishes the rest and does not try again forever.
+    clean_stale(&root);
+    assert!(!p.staging.exists());
+    assert_eq!(fs::read(dest.join("a.kap")).unwrap(), vec![3u8; 12]);
+    assert!(names(&elsewhere).is_empty());
+    assert_eq!(fs::read(dest.join("file")).unwrap(), b"x");
+    assert!(dest.join("d.kap").is_dir());
+    assert_eq!(names(&root), ["Set"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_blocked_subfolder_in_commit_names_the_file() {
+    use std::os::unix::fs::symlink;
+    let outer = tempfile::tempdir().unwrap();
+    let root = outer.path().join("Charts");
+    fs::create_dir(&root).unwrap();
+    let elsewhere = outer.path().join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    let (_, dest) = import_all(&root, "Set", &[("a.kap", vec![1u8; 10])]);
+    symlink(&elsewhere, dest.join("sub")).unwrap();
+    let new = [("a.kap", vec![3u8; 12]), ("sub/b.kap", vec![2u8; 5])];
+    let p = plan_update(&root, "Set", SRC, entries_of(&new, T0), plenty).unwrap();
+    copy_all(&p, &new);
+    match commit(&p) {
+        Err(ImportError::Io { file, .. }) => assert_eq!(file, "sub/b.kap"),
+        other => panic!("{other:?}"),
+    }
+    // Refused before the move list: nothing changed, nothing to retry.
+    assert_eq!(fs::read(dest.join("a.kap")).unwrap(), vec![1u8; 10]);
+    assert!(!p.staging.join("MOVES").exists());
+    assert!(names(&elsewhere).is_empty());
+    abort(&p);
+    assert!(!p.staging.exists());
+    assert_eq!(fs::read(dest.join("a.kap")).unwrap(), vec![1u8; 10]);
     assert!(names(&elsewhere).is_empty());
 }

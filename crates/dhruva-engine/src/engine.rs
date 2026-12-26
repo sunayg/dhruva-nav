@@ -304,6 +304,18 @@ const MAX_ZOOM: u8 = 22;
 /// The least time between two `ImportProgress` events.
 const IMPORT_PROGRESS_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
 const KEY_CHART_DIRS: &str = "chart_dirs";
+/// The Charts folders the platform gave, with when each was last given
+/// (JSON list of `KnownLibrary`). One it no longer gives (an SD card that
+/// is out) is named as unreadable until it comes back or is forgotten.
+const KEY_LIBRARY_KNOWN: &str = "library_dirs_known";
+/// The most Charts folders remembered.
+const LIBRARY_KNOWN_MAX: usize = 8;
+/// A Charts folder not given for this long is forgotten (a card lost for
+/// good must not be named forever).
+const LIBRARY_FORGET_MS: i64 = 30 * 24 * 3600 * 1000;
+/// Start of the message for a saved folder the platform does not let the
+/// app read (a v0.1.0 folder on Android 11+).
+pub const NO_ACCESS_PREFIX: &str = "No access to ";
 const KEY_GROUP_ACTIVE: &str = "chart_group_active";
 /// "true" / "false": automatic groups per chart folder (missing: on).
 const KEY_GROUPS_AUTO: &str = "chart_groups_auto";
@@ -795,6 +807,9 @@ struct Charts {
     storage_limited: bool,
     /// The app's own Charts folders: always readable, so never "limited".
     library: Vec<PathBuf>,
+    /// Charts folders the platform gave before but not now (an SD card
+    /// that is out): each scan names them as unreadable.
+    library_out: Vec<PathBuf>,
     /// The saved automatic group that is not active because its folder
     /// could not be read. Made active again by the next scan that has it.
     /// Cleared by any pick.
@@ -1570,6 +1585,8 @@ pub(crate) struct Inner {
     /// The one open import, if any. Held only for a moment: never during
     /// a copy, so `import_cancel` works while `import_file` runs.
     import: Mutex<Option<OpenImport>>,
+    /// Deletes of aborted new imports (see `Inner::delete_aborted`).
+    import_deletes: Arc<ImportDeletes>,
     /// Held for a whole load or remove of the magnetic model file, so the
     /// file and the model in use stay together. Never taken while `core`
     /// is held.
@@ -1798,10 +1815,89 @@ fn scan_library(
             scanned.errors.retain(|(p, _)| normalise(p) != n);
             scanned
                 .errors
-                .push((d.clone(), format!("No access to {}", d.display())));
+                .push((d.clone(), format!("{NO_ACCESS_PREFIX}{}", d.display())));
         }
     }
     scanned
+}
+
+/// Name the Charts folders that are out (see `Charts::library_out`) as
+/// unreadable: never scanned (a card's empty mount point must not look
+/// like a folder with no charts), so the scan is incomplete, its prepared
+/// cells stay and an automatic group there waits for it.
+fn add_library_out(scanned: &mut Scanned, out: &[PathBuf]) {
+    for o in out {
+        scanned.errors.retain(|(p, _)| p != o);
+        scanned.errors.push((
+            o.clone(),
+            format!(
+                "Cannot find {}. If it is on a memory card, put the card back in.",
+                o.display()
+            ),
+        ));
+        if !scanned.unreadable.contains(o) {
+            scanned.unreadable.push(o.clone());
+        }
+        scanned.complete = false;
+    }
+}
+
+/// One remembered Charts folder (`KEY_LIBRARY_KNOWN`).
+#[derive(serde::Serialize, serde::Deserialize, Clone, PartialEq, Debug)]
+struct KnownLibrary {
+    path: PathBuf,
+    /// When the platform last gave it, ms since 1970 UTC.
+    seen_ms: i64,
+}
+
+/// Remember the Charts folders given now and return those given before
+/// but not now, unless not given for `LIBRARY_FORGET_MS`. Bounded by
+/// `LIBRARY_KNOWN_MAX`. A store that cannot be read or written only costs
+/// the naming.
+fn remember_library(store: &Store, current: &[PathBuf], now_ms: i64) -> Vec<PathBuf> {
+    let known: Vec<KnownLibrary> = match store.get_setting(KEY_LIBRARY_KNOWN) {
+        Ok(Some(json)) => serde_json::from_str(&json).unwrap_or_else(|e| {
+            eprintln!("dhruva: stored Charts folders are unreadable ({e}): {json}");
+            Vec::new()
+        }),
+        Ok(None) => Vec::new(),
+        Err(e) => {
+            eprintln!("dhruva: stored Charts folders could not be read: {e}");
+            Vec::new()
+        }
+    };
+    let mut next: Vec<KnownLibrary> = Vec::new();
+    for p in current {
+        if !next.iter().any(|k| normalise(&k.path) == normalise(p)) {
+            next.push(KnownLibrary {
+                path: p.clone(),
+                seen_ms: now_ms,
+            });
+        }
+    }
+    let mut out = Vec::new();
+    for k in known {
+        let given = next
+            .iter()
+            .any(|n| normalise(&n.path) == normalise(&k.path));
+        if given || now_ms.saturating_sub(k.seen_ms) > LIBRARY_FORGET_MS {
+            continue;
+        }
+        if next.len() >= LIBRARY_KNOWN_MAX {
+            break;
+        }
+        out.push(k.path.clone());
+        next.push(k);
+    }
+    match serde_json::to_string(&next) {
+        Ok(json) => {
+            if let Err(e) = store.set_setting(KEY_LIBRARY_KNOWN, &json) {
+                eprintln!("dhruva: could not save the Charts folders: {e}");
+            }
+        }
+        Err(e) => eprintln!("dhruva: could not save the Charts folders: {e}"),
+    }
+    out
 }
 
 /// Delete the prepared cells (`.dpc`) in `options.prepared_dir` that no
@@ -2348,6 +2444,7 @@ impl Engine {
                 auto: Vec::new(),
                 storage_limited: cfg.storage_limited,
                 library: library_dirs.clone(),
+                library_out: Vec::new(),
                 pending_auto: None,
                 notice: None,
                 hidden,
@@ -2377,6 +2474,7 @@ impl Engine {
             stale_staging: Mutex::new(stale_staging),
             progress_at: Mutex::new(None),
             import: Mutex::new(None),
+            import_deletes: Arc::new(ImportDeletes::default()),
             model_files: Mutex::new(()),
             subscribers: Mutex::new(Vec::new()),
             tick_panic: Mutex::new(None),
@@ -3352,10 +3450,13 @@ impl Engine {
     }
 
     /// Plan an import of single picked files into the folder
-    /// `Imported files` of `root`, next to files imported before. Otherwise
-    /// as `import_plan`.
+    /// `Imported files` of `root`, next to files imported before. Two
+    /// picked files with one name are both kept (see `import::plan_files`).
+    /// Otherwise as `import_plan`.
     pub fn import_files_plan(&self, root: &Path, entries: Vec<SourceEntry>) -> Result<ImportPlan> {
-        self.import_update_plan(root, import::FILES_FOLDER, "", entries)
+        self.inner.open_import(root, |root| {
+            import::plan_files(root, entries, import::free_bytes)
+        })
     }
 
     /// Copy file `index` of the open import `id` from `fd` (opened read
@@ -3383,7 +3484,7 @@ impl Engine {
     /// `ChartsChanged`. Returns the final folder. Refused while a file is
     /// copying. On error the import stays open for `import_abort`.
     pub fn import_commit(&self, id: &str) -> Result<PathBuf> {
-        let (plan, _, _) = self.inner.begin_step(id)?;
+        let (plan, _) = self.inner.begin_step(id)?;
         // The first scan does not hold `rescan`: let it end, so it cannot
         // walk an update that is moving files.
         self.inner.wait_first_scan();
@@ -3422,23 +3523,48 @@ impl Engine {
             }
             drop(g);
             match self.inner.begin_step(id) {
-                Ok((p, _, _)) => p,
+                Ok((p, _)) => p,
                 Err(_) => return,
             }
         };
-        // Scans skip staging folders: only an update, which may be moving
-        // files into the library, must not meet the first scan.
-        if plan.update {
-            self.inner.wait_first_scan();
+        if !plan.update {
+            // Scans skip staging folders, and a new import has moved
+            // nothing: free the slot now and delete its copy (maybe
+            // gigabytes) off this thread, holding no lock, so the app
+            // leaves "copying" at once. A kill mid-delete leaves a staging
+            // folder the next start deletes.
+            *lock(&self.inner.import) = None;
+            self.inner.delete_aborted(plan);
+            return;
         }
+        // An update may be moving files into the library: it must not meet
+        // the first scan or another scan.
+        self.inner.wait_first_scan();
         {
             let _rescan = lock(&self.inner.rescan);
             import::abort(&plan);
         }
         *lock(&self.inner.import) = None;
-        if plan.update {
-            self.inner.rescan_library();
-        }
+        self.inner.rescan_library();
+    }
+
+    /// Test hook: while `on`, deletes of aborted imports wait.
+    #[doc(hidden)]
+    pub fn hold_import_deletes(&self, on: bool) {
+        let d = &self.inner.import_deletes;
+        lock(&d.state).0 = on;
+        d.cv.notify_all();
+    }
+
+    /// Test hook: wait up to `timeout` until no delete of an aborted
+    /// import is running. True if none is.
+    #[doc(hidden)]
+    pub fn wait_for_import_deletes(&self, timeout: std::time::Duration) -> bool {
+        let d = &self.inner.import_deletes;
+        let (g, _) =
+            d.cv.wait_timeout_while(lock(&d.state), timeout, |s| s.1 > 0)
+                .unwrap_or_else(|e| e.into_inner());
+        g.1 == 0
     }
 
     /// Abort whatever import is open, if any (the app calls this when the
@@ -5344,10 +5470,34 @@ struct OpenImport {
     plan: Arc<ImportPlan>,
     /// Outside any lock while a file copies, so a cancel gets through.
     cancel: Arc<AtomicBool>,
-    /// Bytes of the files copied so far, whole plan.
-    done: Arc<AtomicU64>,
+    /// Which files of the plan are copied (one per file of the plan). A
+    /// file copied again counts once.
+    copied: Vec<bool>,
     /// A copy, commit or abort is running.
     busy: bool,
+}
+
+impl OpenImport {
+    /// Bytes of the files copied so far, file `except` left out.
+    fn copied_bytes(&self, except: usize) -> u64 {
+        self.plan
+            .copy
+            .iter()
+            .zip(&self.copied)
+            .enumerate()
+            .filter(|(i, (_, c))| **c && *i != except)
+            .map(|(_, (e, _))| e.size)
+            .fold(0u64, u64::saturating_add)
+    }
+}
+
+/// Deletes of aborted imports, run off the caller's thread. Tests can hold
+/// them, and wait for them.
+#[derive(Default)]
+struct ImportDeletes {
+    /// (held by a test, deletes running).
+    state: Mutex<(bool, usize)>,
+    cv: Condvar,
 }
 
 /// Bytes of the files below `dir` (links are not followed).
@@ -5371,6 +5521,7 @@ fn first_scan(
     weak: Weak<Inner>,
     dirs: Vec<PathBuf>,
     library: Vec<PathBuf>,
+    library_out: Vec<PathBuf>,
     storage_limited: bool,
     options: ScanOptions,
     builtin_dir: PathBuf,
@@ -5396,6 +5547,7 @@ fn first_scan(
         crate::downloads::remove_later(later);
     }
     let mut scanned = scan_library(&dirs, &library, storage_limited, &options, &builtin_dir);
+    add_library_out(&mut scanned, &library_out);
     let Some(inner) = weak.upgrade() else { return };
     // Nothing changed since the list was saved, errors included: the
     // charts shown are the charts, and stay (with their open files and
@@ -6006,7 +6158,10 @@ impl Inner {
         };
         let builtin_dir = self.builtin_dir.clone();
         let library = self.library_dirs.clone();
-        let limited = lock(&self.charts).storage_limited;
+        let (limited, library_out) = {
+            let c = lock(&self.charts);
+            (c.storage_limited, c.library_out.clone())
+        };
         let panic_hook = self.first_scan_panics;
         let stale = std::mem::take(&mut *lock(&self.stale_staging));
         let spawned = std::thread::Builder::new()
@@ -6016,6 +6171,7 @@ impl Inner {
                     weak,
                     dirs,
                     library,
+                    library_out,
                     limited,
                     options,
                     builtin_dir,
@@ -6040,6 +6196,11 @@ impl Inner {
     /// `first_try_done`); a later one rescans, with the settings main holds.
     fn install_main(self: &Arc<Inner>, store: Store, notice: bool, first: bool) {
         let settings = read_main_settings(&store);
+        let library_out = remember_library(
+            &store,
+            &self.library_dirs,
+            (self.clock)().timestamp_millis(),
+        );
         // `data` is held while the settings apply, so a setter cannot be
         // overwritten by an older stored value.
         let data = lock_data(&self.data);
@@ -6050,6 +6211,7 @@ impl Inner {
             c.off = settings.off;
             c.folder_names = settings.folder_names;
             c.folder_order = settings.folder_order;
+            c.library_out = library_out;
             c.auto_on = settings.auto_on;
             c.group = settings.group;
             c.name_auto_groups();
@@ -6699,9 +6861,9 @@ impl Inner {
         let plan = make(root)?;
         *lock(&self.progress_at) = None;
         *slot = Some(OpenImport {
+            copied: vec![false; plan.copy.len()],
             plan: Arc::new(plan.clone()),
             cancel: Arc::new(AtomicBool::new(false)),
-            done: Arc::new(AtomicU64::new(0)),
             busy: false,
         });
         Ok(plan)
@@ -6709,7 +6871,7 @@ impl Inner {
 
     /// Mark import `id` busy (a copy, commit or abort is running) and give
     /// its plan. Refused while it is busy already.
-    fn begin_step(&self, id: &str) -> Result<(Arc<ImportPlan>, Arc<AtomicBool>, Arc<AtomicU64>)> {
+    fn begin_step(&self, id: &str) -> Result<(Arc<ImportPlan>, Arc<AtomicBool>)> {
         let mut g = lock(&self.import);
         let o = g
             .as_mut()
@@ -6721,7 +6883,7 @@ impl Inner {
             ));
         }
         o.busy = true;
-        Ok((o.plan.clone(), o.cancel.clone(), o.done.clone()))
+        Ok((o.plan.clone(), o.cancel.clone()))
     }
 
     /// The first chart scan after open has ended.
@@ -6739,6 +6901,33 @@ impl Inner {
         );
     }
 
+    /// Delete the staging folder of an aborted new import on a thread of
+    /// its own (here if no thread can be made).
+    fn delete_aborted(&self, plan: Arc<ImportPlan>) {
+        let deletes = self.import_deletes.clone();
+        lock(&deletes.state).1 += 1;
+        let run = move || {
+            {
+                let d = &deletes;
+                drop(
+                    d.cv.wait_while(lock(&d.state), |s| s.0)
+                        .unwrap_or_else(|e| e.into_inner()),
+                );
+            }
+            import::abort(&plan);
+            lock(&deletes.state).1 -= 1;
+            deletes.cv.notify_all();
+        };
+        let spare = run.clone();
+        if std::thread::Builder::new()
+            .name("dhruva-import-delete".into())
+            .spawn(run)
+            .is_err()
+        {
+            spare();
+        }
+    }
+
     fn end_step(&self, id: &str) {
         if let Some(o) = lock(&self.import).as_mut().filter(|o| o.plan.id == id) {
             o.busy = false;
@@ -6752,10 +6941,13 @@ impl Inner {
                 self.0.end_step(self.1);
             }
         }
-        let (plan, cancel, done) = self.begin_step(id)?;
+        let (plan, cancel) = self.begin_step(id)?;
         let _step = Step(self, id);
         let total = plan.bytes;
-        let base = done.load(Ordering::Relaxed);
+        let base = lock(&self.import)
+            .as_ref()
+            .filter(|o| o.plan.id == id)
+            .map_or(0, |o| o.copied_bytes(index));
         // At most one event per 250 ms across all files, and always one
         // when the last byte of the plan is in.
         let send = |bytes_done: u64, last: bool| {
@@ -6775,8 +6967,19 @@ impl Inner {
         };
         import::copy_file(&plan, index, fd, &cancel, &mut |n| send(base + n, false))?;
         let size = plan.copy.get(index).map_or(0, |e| e.size);
-        done.store(base + size, Ordering::Relaxed);
-        send(base + size, base + size >= total);
+        let all = {
+            let mut g = lock(&self.import);
+            match g.as_mut().filter(|o| o.plan.id == id) {
+                Some(o) => {
+                    if let Some(c) = o.copied.get_mut(index) {
+                        *c = true;
+                    }
+                    o.copied.iter().all(|c| *c)
+                }
+                None => false,
+            }
+        };
+        send(base.saturating_add(size), all);
         Ok(())
     }
 
@@ -6857,14 +7060,18 @@ impl Inner {
         } else {
             &self.scan_options
         };
-        let limited = lock(&self.charts).storage_limited;
-        let scanned = scan_library(
+        let (limited, library_out) = {
+            let c = lock(&self.charts);
+            (c.storage_limited, c.library_out.clone())
+        };
+        let mut scanned = scan_library(
             &dirs,
             &self.library_dirs,
             limited,
             options,
             &self.builtin_dir,
         );
+        add_library_out(&mut scanned, &library_out);
         errors.extend(scanned.errors.iter().cloned());
         self.apply_cm93_offsets(&scanned.catalog);
         let pause = lock(&self.install_pause).clone();
