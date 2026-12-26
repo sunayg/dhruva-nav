@@ -3861,7 +3861,7 @@ mod tests {
     #[test]
     fn follow_dto_has_magnetic_btw() {
         let d = FollowStatusDto::from(follow(358.0, Some(var_of(5.0, MagZone::Normal))));
-        assert_eq!(d.btw_mag_deg, Some(3.0));
+        assert_eq!(d.btw_mag_deg, Some(353.0));
         assert_eq!(d.var.unwrap().var_deg, 5.0);
         let d = FollowStatusDto::from(follow(358.0, Some(var_of(5.0, MagZone::Blackout))));
         assert_eq!(d.btw_mag_deg, None);
@@ -3895,7 +3895,7 @@ mod tests {
             var: Some(var_of(5.0, MagZone::Normal)),
             shown,
         });
-        assert_eq!(d.cog_mag_deg, Some(3.0));
+        assert_eq!(d.cog_mag_deg, Some(353.0));
         assert!(d.var.is_some());
         let d = EngineEventDto::from(EngineEvent::Fix {
             fix: fix.clone(),
@@ -3914,9 +3914,9 @@ mod tests {
 
     #[test]
     fn fix_event_dto_has_shown_motion_and_magnetic_from_it() {
-        // Raw course 80, shown (smoothed) course 100, var_deg -10 (the
-        // engine's `to_magnetic` is true + var_deg): the magnetic course
-        // comes from the shown one, not the raw one (which would give 70).
+        // Raw course 80, shown (smoothed) course 100, variation 10 E: the
+        // magnetic course comes from the shown one (100 - 10 = 90), not the
+        // raw one (which would give 70).
         let fix = PositionFix {
             pos: LatLon {
                 lat: 50.0,
@@ -3935,7 +3935,7 @@ mod tests {
         };
         let d = EngineEventDto::from(EngineEvent::Fix {
             fix,
-            var: Some(var_of(-10.0, MagZone::Normal)),
+            var: Some(var_of(10.0, MagZone::Normal)),
             shown,
         });
         assert_eq!(d.cog_mag_deg, Some(90.0));
@@ -4458,13 +4458,13 @@ mod tests {
         let (e, dir) = open_test_engine();
         let v = e.variation_at(50.0, 0.0).var_deg;
         let m = e.magnetic_bearing(50.0, 0.0, 10.0).unwrap();
-        assert!((m - (10.0 + v).rem_euclid(360.0)).abs() < 1e-9);
+        assert!((m - (10.0 - v).rem_euclid(360.0)).abs() < 1e-9);
         // Near the north magnetic pole there is no magnetic bearing.
         assert_eq!(e.variation_at(85.8, 139.0).zone, MagZoneDto::Blackout);
         assert_eq!(e.magnetic_bearing(85.8, 139.0, 10.0), None);
         // A manual value is shown even there.
         e.set_manual_variation(Some(3.0)).unwrap();
-        assert_eq!(e.magnetic_bearing(85.8, 139.0, 10.0), Some(13.0));
+        assert_eq!(e.magnetic_bearing(85.8, 139.0, 10.0), Some(7.0));
         drop(e);
         let _ = std::fs::remove_dir_all(dir);
     }

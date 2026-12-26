@@ -1062,7 +1062,8 @@ class FakeEngineApi extends EngineApi {
     magneticBearingCalls.add((lat, lon, trueDeg));
     final v = variationAt(lat, lon);
     if (v.zone == MagZoneDto.blackout && !v.manual) return null;
-    return (trueDeg + v.varDeg) % 360;
+    // East is least: magnetic = true - east variation, as the engine.
+    return (trueDeg - v.varDeg) % 360;
   }
 
   @override

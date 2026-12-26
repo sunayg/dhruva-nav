@@ -156,12 +156,15 @@ fn var(var_deg: f64, zone: MagZone, manual: bool) -> Variation {
 #[test]
 fn to_magnetic_wraps() {
     let east = var(5.0, MagZone::Normal, false);
-    assert!((east.to_magnetic(358.0).unwrap() - 3.0).abs() < 1e-9);
+    // East is least: magnetic = true - east variation.
+    assert!((east.to_magnetic(358.0).unwrap() - 353.0).abs() < 1e-9);
+    assert!((east.to_magnetic(3.0).unwrap() - 358.0).abs() < 1e-9);
     let west = var(-5.0, MagZone::Normal, false);
-    assert!((west.to_magnetic(2.0).unwrap() - 357.0).abs() < 1e-9);
+    assert!((west.to_magnetic(2.0).unwrap() - 7.0).abs() < 1e-9);
+    assert!((west.to_magnetic(357.0).unwrap() - 2.0).abs() < 1e-9);
     assert_eq!(var(5.0, MagZone::Blackout, false).to_magnetic(10.0), None);
     let m = var(5.0, MagZone::Blackout, true).to_magnetic(10.0).unwrap();
-    assert!((m - 15.0).abs() < 1e-9);
+    assert!((m - 5.0).abs() < 1e-9);
 }
 
 #[test]
