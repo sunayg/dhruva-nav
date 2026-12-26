@@ -107,6 +107,23 @@ void main() {
       late bool failUpdate;
       late bool failRestart;
       Completer<void>? holdStartService;
+      Completer<void>? holdRestart;
+
+      /// What the native service keeps in its preferences: like the plugin
+      /// (ForegroundTaskOptions.updateData), an update or start that leaves
+      /// out a key removes it (stopWithTask).
+      late Map<String, Object?> native;
+
+      void writeNative(Map<Object?, Object?> args) {
+        for (final k in ['allowWakeLock', 'allowAutoRestart']) {
+          if (args[k] != null) native[k] = args[k];
+        }
+        if (args['stopWithTask'] != null) {
+          native['stopWithTask'] = args['stopWithTask'];
+        } else {
+          native.remove('stopWithTask');
+        }
+      }
 
       setUp(() {
         noteCalls = [];
@@ -115,6 +132,8 @@ void main() {
         failUpdate = false;
         failRestart = false;
         holdStartService = null;
+        holdRestart = null;
+        native = {};
         startFails = false;
         running = false;
         final m =
@@ -125,10 +144,21 @@ void main() {
           if (call.method == 'updateService') {
             final args = call.arguments as Map<Object?, Object?>;
             if (failUpdate) throw PlatformException(code: 'refused');
-            if (args.containsKey('allowWakeLock')) optionUpdates.add(args);
+            // A mode change sends options alone; notification updates carry
+            // them along with the text.
+            if (args['notificationContentTitle'] == null) {
+              optionUpdates.add(args);
+            }
+            writeNative(args);
           }
-          if (call.method == 'restartService' && failRestart) {
-            throw PlatformException(code: 'refused');
+          if (call.method == 'startService') {
+            writeNative(call.arguments as Map<Object?, Object?>);
+          }
+          if (call.method == 'restartService') {
+            final hold = holdRestart;
+            holdRestart = null; // held once
+            if (hold != null) await hold.future;
+            if (failRestart) throw PlatformException(code: 'refused');
           }
           switch (call.method) {
             case 'isRunningService':
@@ -241,6 +271,56 @@ void main() {
           await s.setWatching({}, recording: true, following: true);
           expect(fgtCalls, isNot(contains('restartService')));
           expect(optionUpdates, isEmpty);
+          await s.stop();
+        });
+
+        test('notification_updates_keep_the_native_options', () async {
+          // The plugin drops stopWithTask from an update that omits it.
+          final s = AndroidAlarmService();
+          await s.setWatching({}, recording: true);
+          await s.start();
+          await s.setWatching({}, recording: true, following: true);
+          expect(native['stopWithTask'], isTrue, reason: 'GPS only');
+          await s.setWatching({AlarmKind.mob}, recording: true);
+          expect(native['stopWithTask'], isFalse);
+          expect(native['allowWakeLock'], isTrue);
+          await s.setWatching({AlarmKind.mob}, recording: false);
+          expect(native['stopWithTask'], isFalse, reason: 'alarm mode');
+          await s.stop();
+        });
+
+        test('watchdog_warning_keeps_the_alarm_options', () async {
+          running = true;
+          var now = Duration.zero;
+          final h = WatchdogHandler(elapsed: () => now);
+          h.onReceiveData(heartbeatMessage({AlarmKind.mob}));
+          now = const Duration(seconds: 31);
+          h.onRepeatEvent(DateTime.now());
+          await pumpEventQueue();
+          expect(native['stopWithTask'], isFalse);
+          expect(native['allowWakeLock'], isTrue);
+        });
+
+        test('opposite_change_during_a_mode_change_is_not_lost', () async {
+          // A: the last alarm kind leaves (GPS only). B: one comes back
+          // while A's restart is still in flight.
+          final s = AndroidAlarmService();
+          await s.setWatching({AlarmKind.mob}, recording: true);
+          await s.start();
+          optionUpdates.clear();
+          holdRestart = Completer<void>();
+          final hold = holdRestart!;
+          final a = s.setWatching({}, recording: true);
+          await pumpEventQueue();
+          final b = s.setWatching({AlarmKind.mob}, recording: true);
+          await pumpEventQueue();
+          hold.complete();
+          await Future.wait([a, b]);
+          expect(optionUpdates.first['stopWithTask'], isTrue);
+          expect(optionUpdates.last['stopWithTask'], isFalse);
+          expect(optionUpdates.last['allowWakeLock'], isTrue);
+          expect(native['stopWithTask'], isFalse, reason: 'MOB is watched');
+          expect(native['allowAutoRestart'], isTrue);
           await s.stop();
         });
 

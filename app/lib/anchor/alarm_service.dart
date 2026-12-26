@@ -377,6 +377,23 @@ Future<AndroidFlutterLocalNotificationsPlugin> _notifications({
   return n;
 }
 
+/// The service's options for a mode. An alarm watch keeps running if the
+/// app is swiped away, so the watchdog can sound (see [WatchdogHandler]);
+/// GPS alone ends with the app, holds no wake lock, and is never brought
+/// back after a kill.
+///
+/// Every `updateService` call must carry these too: the native side drops
+/// `stopWithTask` when an update leaves it out.
+ForegroundTaskOptions serviceOptions({required bool gpsOnly}) =>
+    ForegroundTaskOptions(
+      eventAction: ForegroundTaskEventAction.repeat(
+        _heartbeatEvery.inMilliseconds,
+      ),
+      allowWakeLock: !gpsOnly,
+      allowAutoRestart: !gpsOnly,
+      stopWithTask: gpsOnly,
+    );
+
 /// A `location` foreground service with a persistent "Anchor watch on"
 /// notification and a wake lock, plus the full-screen alarm notification.
 class AndroidAlarmService implements AlarmService {
@@ -423,19 +440,6 @@ class AndroidAlarmService implements AlarmService {
     }
   }
 
-  /// The service's options for a mode. An alarm watch keeps running if the
-  /// app is swiped away, so the watchdog can sound (see [WatchdogHandler]);
-  /// GPS alone ends with the app, holds no wake lock, and is never brought
-  /// back after a kill.
-  ForegroundTaskOptions _options(bool gpsOnly) => ForegroundTaskOptions(
-    eventAction: ForegroundTaskEventAction.repeat(
-      _heartbeatEvery.inMilliseconds,
-    ),
-    allowWakeLock: !gpsOnly,
-    allowAutoRestart: !gpsOnly,
-    stopWithTask: gpsOnly,
-  );
-
   /// Set the plugin's options for [gpsOnly]. This only sets Dart fields: the
   /// native service reads its options from what `startService` or
   /// `updateService` last sent (see [_applyMode]).
@@ -448,7 +452,7 @@ class AndroidAlarmService implements AlarmService {
         onlyAlertOnce: true,
       ),
       iosNotificationOptions: const IOSNotificationOptions(),
-      foregroundTaskOptions: _options(gpsOnly),
+      foregroundTaskOptions: serviceOptions(gpsOnly: gpsOnly),
     );
   }
 
@@ -460,7 +464,7 @@ class AndroidAlarmService implements AlarmService {
     try {
       _init(gpsOnly);
       final sent = await FlutterForegroundTask.updateService(
-        foregroundTaskOptions: _options(gpsOnly),
+        foregroundTaskOptions: serviceOptions(gpsOnly: gpsOnly),
       );
       if (sent is ServiceRequestFailure) return _changeFailed(sent.error);
       final restarted = await FlutterForegroundTask.restartService();
@@ -472,6 +476,25 @@ class AndroidAlarmService implements AlarmService {
     } catch (e) {
       return _changeFailed(e);
     }
+  }
+
+  /// The mode change in flight, shared by every caller: two never run at
+  /// once.
+  Future<String?>? _applying;
+
+  /// Bring the running service to the mode the hub wants now. A change made
+  /// while another is in flight is seen when that one ends: the loop looks
+  /// again, so the service never stays in a mode nobody wants any more.
+  /// Null when settled (or the service is not running), else why not.
+  Future<String?> _settle() async {
+    for (var i = 0; i < 4; i++) {
+      final started = _startedGpsOnly;
+      if (started == null || started == _gpsOnly) return null;
+      final err = await (_applying ??= _applyMode(_gpsOnly)
+          .whenComplete(() => _applying = null));
+      if (err != null) return err;
+    }
+    return null;
   }
 
   String _changeFailed(Object? why) =>
@@ -532,7 +555,7 @@ class AndroidAlarmService implements AlarmService {
       // An alarm kind that joined (or left) while the start ran: the
       // service started in the other mode.
       if (_gpsOnly != gpsOnly) {
-        final err = await _applyMode(_gpsOnly);
+        final err = await _settle();
         if (err != null) return err;
         FlutterForegroundTask.sendDataToTask(heartbeatMessage(_kinds));
         await _updateNotification();
@@ -580,9 +603,7 @@ class AndroidAlarmService implements AlarmService {
     // GPS alone, or the last one left) gets the new options and a restart:
     // the two modes differ in wake lock, stop-with-task and auto-restart.
     String? failure;
-    if (_startedGpsOnly != null && _startedGpsOnly != _gpsOnly) {
-      failure = await _applyMode(_gpsOnly);
-    }
+    failure = await _settle();
     // The next heartbeat tells the watchdog; the notification now.
     try {
       FlutterForegroundTask.sendDataToTask(heartbeatMessage(_kinds));
@@ -596,7 +617,14 @@ class AndroidAlarmService implements AlarmService {
 
   Future<void> _updateNotification() async {
     try {
+      // After a mode change in flight: an update with the old options must
+      // not land after the new ones.
+      await _applying;
       await FlutterForegroundTask.updateService(
+        // The options the native service has now, or it drops stopWithTask.
+        foregroundTaskOptions: serviceOptions(
+          gpsOnly: _startedGpsOnly ?? _gpsOnly,
+        ),
         notificationTitle: _title(),
         notificationText: _body(),
       );
@@ -782,6 +810,8 @@ class WatchdogHandler extends TaskHandler {
       );
       FlutterForegroundTask.wakeUpScreen();
       await FlutterForegroundTask.updateService(
+        // The watchdog warns only for an alarm watch: its options.
+        foregroundTaskOptions: serviceOptions(gpsOnly: false),
         notificationTitle: text.title,
         notificationText: text.serviceBody,
       );
