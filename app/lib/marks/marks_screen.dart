@@ -6,7 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
 import '../gpx/gpx_actions.dart';
-import '../layout/wide.dart';
+import '../layout/sidebar.dart';
 import '../map/mark_symbols.dart';
 import '../theme.dart';
 import '../widgets/dhruva_page.dart';
@@ -151,10 +151,15 @@ class _MarksScreenState extends State<MarksScreen> {
     east: m.pos.lon,
   );
 
+  /// In the sidebar the chart stays in view; as a full page it does not
+  /// (also on a wide window whose sidebar is too narrow).
+  bool _inSidebar(BuildContext context) =>
+      SidebarScope.maybeOf(context) != null;
+
   void _tap(WaypointDto m) {
     final opening = _openId != m.id;
     setState(() => _openId = opening ? m.id : null);
-    if (opening && isWide(context)) widget.onPreview?.call(_point(m));
+    if (opening && _inSidebar(context)) widget.onPreview?.call(_point(m));
   }
 
   Future<void> _rename(WaypointDto m) async {
@@ -260,7 +265,7 @@ class _MarksScreenState extends State<MarksScreen> {
         separatorBuilder: (_, _) => const Divider(),
         itemBuilder: (context, i) {
           final m = _marks[i];
-          final wide = isWide(context);
+          final wide = _inSidebar(context);
           final goTo = QuietAction(
             key: Key('goTo_${m.id}'),
             label: 'Go to',

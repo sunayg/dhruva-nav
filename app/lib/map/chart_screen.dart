@@ -1947,7 +1947,7 @@ class _ChartScreenState extends State<ChartScreen> {
           onPreview: _fitBounds,
           onGoTo: (mark) {
             // Narrow: back to the chart. Wide: the list stays.
-            if (!isWide(context)) Navigator.of(page).pop();
+            if (SidebarScope.maybeOf(page) == null) Navigator.of(page).pop();
             unawaited(_goTo(mark));
           },
         ),
@@ -1981,9 +1981,9 @@ class _ChartScreenState extends State<ChartScreen> {
   void _fitBounds(BoundsDto b) {
     if (!_mapReady) return;
     if (b.south == b.north && b.west == b.east) {
-      // A point: centre on it and keep the zoom.
+      // A point: centre on it; zoom in to 12 if further out, never out.
       setState(() => _following = false);
-      _map.move(LatLng(b.south, b.west), _map.camera.zoom);
+      _map.move(LatLng(b.south, b.west), math.max(_map.camera.zoom, 12));
       return;
     }
     final span = b.west <= b.east ? b.east - b.west : b.east - b.west + 360;

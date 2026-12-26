@@ -7,6 +7,7 @@ import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/map/mark_symbols.dart';
 import 'package:dhruva/marks/marks_screen.dart';
 import 'package:dhruva/map/overlays.dart';
+import 'package:dhruva/layout/wide.dart';
 import 'package:dhruva/mob/mob_symbol.dart';
 import 'package:dhruva/theme.dart';
 import 'package:flutter_map/flutter_map.dart';
@@ -406,7 +407,8 @@ void main() {
           await tapRow(tester, 'Fuel dock');
           expect(map.camera.center.latitude, closeTo(18.95, 1e-6));
           expect(map.camera.center.longitude, closeTo(72.84, 1e-6));
-          expect(map.camera.zoom, zoom, reason: 'a point keeps the zoom');
+          expect(zoom, lessThan(12));
+          expect(map.camera.zoom, 12, reason: 'a point zooms in to 12');
           // The list stays, with the row open and Go to first.
           expect(find.byKey(const Key('marksSearch')), findsOneWidget);
           expect(find.byKey(const Key('goTo_m2')), findsOneWidget);
@@ -435,6 +437,58 @@ void main() {
           expect(map.camera.center.longitude, closeTo(72.84, 1e-6));
         });
 
+        for (final (from, to) in [(3.0, 12.0), (15.0, 15.0)]) {
+          testWidgets('a_point_zooms_in_but_never_out_from_${from.toInt()}', (
+            tester,
+          ) async {
+            api.waypoints.addAll([_anchorage, _fuel]);
+            final map = MapController();
+            addTearDown(map.dispose);
+            await pumpApp(tester, run, mode, map: map);
+            map.move(const LatLng(20, 70), from);
+            await tester.pump();
+            await openMarks(tester);
+            await tapRow(tester, 'Fuel dock');
+            await tester.tap(find.byKey(const Key('showOnChart_m2')));
+            await tester.pumpAndSettle();
+            expect(map.camera.center.latitude, closeTo(18.95, 1e-6));
+            expect(map.camera.zoom, to);
+          });
+        }
+
+        testWidgets('wide_window_but_page_not_in_sidebar_acts_narrow', (
+          tester,
+        ) async {
+          // A wide window whose sidebar is too narrow: the page is a full
+          // page over the chart, so it must act as a narrow one.
+          api.waypoints.add(_fuel);
+          final calls = <String>[];
+          tester.view.physicalSize = const Size(1280, 800);
+          tester.view.devicePixelRatio = 1;
+          addTearDown(tester.view.reset);
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: DhruvaTheme.of(mode, density: UiDensity.comfortable),
+              home: WideScope(
+                child: MarksScreen(
+                  api: api,
+                  files: files,
+                  onPreview: (_) => calls.add('preview'),
+                  onShowBounds: (_) => calls.add('show'),
+                  onGoTo: (_) => calls.add('goto'),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Fuel dock'));
+          await tester.pumpAndSettle();
+          expect(calls, isEmpty, reason: 'a row tap moves no hidden chart');
+          expect(find.byKey(const Key('goTo_m2')), findsNothing);
+          await tester.tap(find.byKey(const Key('showOnChart_m2')));
+          expect(calls, ['show']);
+        });
+
         for (final wide in [false, true]) {
           testWidgets('rename_saves_new_name_${wide ? 'wide' : 'narrow'}', (
             tester,
@@ -459,8 +513,13 @@ void main() {
             expect(saved.name, 'Berth');
             expect(saved.pos, _anchorage.pos);
             expect(saved.sym, 'anchor');
-            expect(find.text('Berth'), findsWidgets);
-            expect(find.text('Anchorage'), findsNothing);
+            // The page's rows (the chart redraws its labels when it is shown).
+            Finder onPage(String t) => find.descendant(
+              of: find.byType(MarksScreen),
+              matching: find.text(t),
+            );
+            expect(onPage('Berth'), findsOneWidget);
+            expect(onPage('Anchorage'), findsNothing);
           });
         }
 
