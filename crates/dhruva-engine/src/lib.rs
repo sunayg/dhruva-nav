@@ -13,6 +13,7 @@ pub mod import;
 pub mod mob;
 mod mob_sidecar;
 pub mod model;
+pub mod motion;
 pub mod position;
 mod safety_split;
 mod safety_store;
