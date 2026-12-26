@@ -895,7 +895,7 @@ impl Store {
         let mut stmt = self.conn.prepare(
             "SELECT id, name, lat, lon, sym, note, created FROM waypoints
              WHERE import_id IS NULL AND (?1 IS NULL OR name LIKE ?1 ESCAPE '\\')
-             ORDER BY name COLLATE NOCASE, rowid LIMIT ?2 OFFSET ?3",
+             ORDER BY rowid DESC LIMIT ?2 OFFSET ?3",
         )?;
         let rows = stmt.query_map(params![pattern, limit as i64, offset as i64], |r| {
             waypoint_row(r)
@@ -1208,11 +1208,37 @@ impl Store {
                 id: parse_uuid(&key)?,
                 name,
                 started: parse_time(&started)?,
+                ended: self.track_ended(&key)?,
                 length_nm,
                 points: points.max(0) as usize,
             });
         }
         Ok(out)
+    }
+
+    /// Time of the last point that has a time. New points come after old
+    /// ones, so look in `track_points2` first, then `track_points`. One
+    /// indexed lookup each (`(track_id, seq)`); points without a time are walked
+    /// back past, to the start of the track if none has one.
+    fn track_ended(&self, key: &str) -> Result<Option<DateTime<Utc>>> {
+        for table in TRACK_TABLES_NEWEST_FIRST {
+            let t: Option<String> = self
+                .conn
+                .query_row(
+                    &format!(
+                        "SELECT time FROM {table}
+                         WHERE track_id = ?1 AND time IS NOT NULL
+                         ORDER BY seq DESC LIMIT 1"
+                    ),
+                    [key],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(t) = t {
+                return Ok(Some(parse_time(&t)?));
+            }
+        }
+        Ok(None)
     }
 
     /// Length, count and last point of a track's points after `after_seq`,
@@ -1813,6 +1839,8 @@ mod tests {
         let list = s.list_tracks().unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].points, 3);
+        // The end comes from the old table's last point.
+        assert_eq!(list[0].ended, track_pts(3).last().unwrap().time);
         assert!(
             (list[0].length_nm - 2.0).abs() < 0.01,
             "{}",

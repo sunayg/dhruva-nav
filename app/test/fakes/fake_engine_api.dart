@@ -1265,7 +1265,7 @@ class FakeEngineApi extends EngineApi {
     final all = [
       for (final w in waypoints)
         if (q.isEmpty || w.name.toLowerCase().contains(q)) w,
-    ]..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    ].reversed.toList(); // newest first, as the engine lists them
     return MarkListDto(
       marks: all.skip(offset).take(limit).toList(),
       total: all.length,
@@ -1283,6 +1283,9 @@ class FakeEngineApi extends EngineApi {
   final savedRoutes = <RouteDto>[];
   final deletedRoutes = <String>[];
   final activated = <String>[];
+
+  /// 'deactivate' and 'delete' calls, in the order they came.
+  final routeCalls = <String>[];
   int deactivations = 0;
   @override
   Future<void> saveRoute(RouteDto r) async {
@@ -1323,7 +1326,9 @@ class FakeEngineApi extends EngineApi {
 
   @override
   Future<void> deleteRoute(String id) async {
+    routeCalls.add('delete');
     deletedRoutes.add(id);
+    if (failDeleteRoute != null) throw failDeleteRoute!;
     routes.remove(id);
     // Like the engine: deleting the followed route stops following it.
     if (activeId == id) {
@@ -1333,6 +1338,9 @@ class FakeEngineApi extends EngineApi {
       emit(const EngineEventDto(kind: EngineEventKind.follow));
     }
   }
+
+  /// When set, [deleteRoute] throws it, before anything stops or goes.
+  BridgeError? failDeleteRoute;
 
   /// The route the fake "engine" follows (a copy, like the real one).
   String? activeId;
@@ -1355,6 +1363,7 @@ class FakeEngineApi extends EngineApi {
 
   @override
   void deactivateRoute() {
+    routeCalls.add('deactivate');
     deactivations++;
     activeId = null;
     followedCopy = null;
@@ -1370,10 +1379,16 @@ class FakeEngineApi extends EngineApi {
   /// Tracks by id, the one being recorded, and the calls made.
   final tracks = <String, TrackDto>{};
   final trackStartedMs = <String, int>{};
+
+  /// When a track ended, by id. Unset: the track has no end time.
+  final trackEndedMs = <String, int>{};
   String? recording;
   final startedTracks = <String>[];
   int stops = 0;
   final deletedTracks = <String>[];
+
+  /// 'stop' and 'delete' track calls, in the order they came.
+  final trackCalls = <String>[];
   // Man overboard.
   MobStateDto mob = const MobStateDto(
     active: false,
@@ -1682,6 +1697,7 @@ class FakeEngineApi extends EngineApi {
   @override
   void stopTrack() {
     if (failStopTrack != null) throw failStopTrack!;
+    trackCalls.add('stop');
     stops++;
     recording = null;
   }
@@ -1694,9 +1710,19 @@ class FakeEngineApi extends EngineApi {
   Completer<void>? getTrackGate;
   Completer<void>? deleteTrackGate;
 
+  /// When set, [deleteTrack] throws it after the call is logged.
+  BridgeError? failDeleteTrack;
+
+  /// With [failDeleteTrack]: the recording is stopped before the throw.
+  bool failDeleteTrackAfterStop = false;
+
+  /// [getTrack] for these ids waits for the gate.
+  final getTrackGates = <String, Completer<void>>{};
+
   @override
   Future<TrackDto> getTrack(String id) async {
     if (getTrackGate != null) await getTrackGate!.future;
+    if (getTrackGates[id] != null) await getTrackGates[id]!.future;
     return tracks[id] ??
         (throw const BridgeError(kind: BridgeErrorKind.notFound, message: ''));
   }
@@ -1711,6 +1737,7 @@ class FakeEngineApi extends EngineApi {
           id: t.id,
           name: t.name,
           startedMs: trackStartedMs[t.id] ?? 1766000000000,
+          endedMs: trackEndedMs[t.id],
           lengthNm: 2.5,
           points: t.points.length,
         ),
@@ -1724,7 +1751,21 @@ class FakeEngineApi extends EngineApi {
   @override
   Future<void> deleteTrack(String id) async {
     deletedTracks.add(id);
+    trackCalls.add('delete');
     if (deleteTrackGate != null) await deleteTrackGate!.future;
+    if (failDeleteTrack != null) {
+      // A late failure: the engine had already stopped the recording.
+      if (failDeleteTrackAfterStop && recording == id) {
+        recording = null;
+        stops++;
+      }
+      throw failDeleteTrack!;
+    }
+    // As the engine does: deleting the recorded track stops the recording.
+    if (recording == id) {
+      recording = null;
+      stops++;
+    }
     tracks.remove(id);
   }
 

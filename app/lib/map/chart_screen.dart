@@ -939,6 +939,8 @@ class _ChartScreenState extends State<ChartScreen> {
             _activeRoute = null;
           }
         });
+        // After the state is set: the Routes page reads it.
+        _menuTick.value++;
       case EngineEventKind.anchor:
         // Followed by AnchorWatch; this screen listens to that.
         break;
@@ -1698,16 +1700,22 @@ class _ChartScreenState extends State<ChartScreen> {
 
   void _stopFollowing() {
     _try(widget.api.deactivateRoute);
+    _clearFollowing();
+  }
+
+  void _clearFollowing() {
     setState(() {
       _activeRoute = null;
       _follow = null;
     });
+    _menuTick.value++;
   }
 
-  /// A route was deleted from the list: stop following it if active.
+  /// A route was deleted from the list. The engine has already stopped
+  /// following it, so only the chart's own state is cleared.
   void _routeDeleted(String id) {
     if (_activeRoute?.id != id) return;
-    _stopFollowing();
+    _clearFollowing();
   }
 
   // Tracks.
@@ -1944,6 +1952,13 @@ class _ChartScreenState extends State<ChartScreen> {
           api: widget.api,
           files: _gpx,
           onShowBounds: _showBounds,
+          onPreview: _fitBounds,
+          onChanged: _reloadMarks,
+          onGoTo: (mark) {
+            // Narrow: back to the chart. Wide: the list stays.
+            if (SidebarScope.maybeOf(page) == null) Navigator.of(page).pop();
+            unawaited(_goTo(mark));
+          },
         ),
       ).then((_) {
         // Marks may have been deleted there (the engine sends no event).
@@ -1974,6 +1989,12 @@ class _ChartScreenState extends State<ChartScreen> {
 
   void _fitBounds(BoundsDto b) {
     if (!_mapReady) return;
+    if (b.south == b.north && b.west == b.east) {
+      // A point: centre on it; zoom in to 12 if further out, never out.
+      setState(() => _following = false);
+      _map.move(LatLng(b.south, b.west), math.max(_map.camera.zoom, 12));
+      return;
+    }
     final span = b.west <= b.east ? b.east - b.west : b.east - b.west + 360;
     final centreLon = ((b.west + span / 2 + 180) % 360 + 360) % 360 - 180;
     final fit = CameraFit.bounds(
@@ -1998,9 +2019,12 @@ class _ChartScreenState extends State<ChartScreen> {
           api: widget.api,
           bearings: widget.bearingsListenable,
           activeId: _activeRoute?.id,
+          onPreview: _fitBounds,
           onActivate: (route) {
             setState(() => _activeRoute = route);
-            Navigator.of(page).pop();
+            _menuTick.value++;
+            // Narrow: back to the chart. Wide: the list stays.
+            if (SidebarScope.maybeOf(page) == null) Navigator.of(page).pop();
           },
           onEdit: (route) {
             Navigator.of(page).pop();
@@ -2011,9 +2035,11 @@ class _ChartScreenState extends State<ChartScreen> {
             _startEdit();
           },
           onRouteDeleted: _routeDeleted,
+          changes: _menuTick,
+          readActiveId: () => _activeRoute?.id,
           onStopFollowing: () {
+            // The page closes itself (or stays) as its own button decides.
             _stopFollowing();
-            Navigator.of(page).pop();
           },
         ),
       ),
@@ -2029,16 +2055,23 @@ class _ChartScreenState extends State<ChartScreen> {
           onShowBounds: _showBounds,
           api: widget.api,
           shownId: _shownTrack?.id,
+          onToggleTrack: _toggleRecording,
+          changes: _menuTick,
+          onRecordingMaybeChanged: () => _menuTick.value++,
+          onPreview: _fitBounds,
           onShow: (track) {
             setState(() => _shownTrack = track);
-            Navigator.of(page).pop();
+            // Narrow: back to the chart. Wide: the list stays.
+            if (SidebarScope.maybeOf(page) == null) Navigator.of(page).pop();
           },
           onHide: () {
             setState(() => _shownTrack = null);
-            Navigator.of(page).pop();
+            if (SidebarScope.maybeOf(page) == null) Navigator.of(page).pop();
           },
           onDeleted: (id) {
             if (_shownTrack?.id == id) setState(() => _shownTrack = null);
+            // Deleting the recorded track stops it: the menu follows.
+            _menuTick.value++;
           },
         ),
       ),

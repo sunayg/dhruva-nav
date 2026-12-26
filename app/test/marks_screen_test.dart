@@ -5,7 +5,9 @@ import 'dart:math' as math;
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/map/mark_symbols.dart';
+import 'package:dhruva/marks/marks_screen.dart';
 import 'package:dhruva/map/overlays.dart';
+import 'package:dhruva/layout/wide.dart';
 import 'package:dhruva/mob/mob_symbol.dart';
 import 'package:dhruva/theme.dart';
 import 'package:flutter_map/flutter_map.dart';
@@ -16,6 +18,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'fakes/fake_engine_api.dart';
+import 'fakes/night_buttons.dart';
 import 'fakes/test_view.dart';
 import 'fakes/fake_gpx_files.dart';
 
@@ -159,6 +162,29 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  /// Tap a row's name: opens it (or closes it).
+  Future<void> tapRow(WidgetTester tester, String name) async {
+    await tester.tap(find.text(name));
+    await tester.pumpAndSettle();
+  }
+
+  /// Open the row, then Delete from its ⋯ menu.
+  Future<void> deleteVia(WidgetTester tester, String name, String id) async {
+    final delete = find.byKey(Key('delete_$id'));
+    if (find.byKey(Key('rename_$id')).evaluate().isEmpty) {
+      await tapRow(tester, name);
+    }
+    await tester.tap(
+      find.descendant(
+        of: find.byKey(Key('markRow_$id')),
+        matching: find.byTooltip('More'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(delete);
+    await tester.pumpAndSettle();
+  }
+
   for (final run in _Run.values) {
     for (final mode in [ColourModeDto.day, ColourModeDto.night]) {
       group('marks (${run.name}, ${mode.name})', () {
@@ -172,16 +198,14 @@ void main() {
           expect(find.text('Fuel dock'), findsOneWidget);
           expect(find.textContaining('18°55.20′ N'), findsWidgets);
           // Cancel keeps it.
-          await tester.tap(find.byKey(const Key('delete_m1')));
-          await tester.pumpAndSettle();
+          await deleteVia(tester, 'Anchorage', 'm1');
           expect(find.byType(AlertDialog), findsOneWidget);
           await tester.tap(find.byKey(const Key('cancelButton')));
           await tester.pumpAndSettle();
           expect(api.deletedWaypoints, isEmpty);
           expect(find.text('Anchorage'), findsOneWidget);
           // Confirm deletes it, and only it.
-          await tester.tap(find.byKey(const Key('delete_m1')));
-          await tester.pumpAndSettle();
+          await deleteVia(tester, 'Anchorage', 'm1');
           await tester.tap(find.byKey(const Key('confirmDeleteButton')));
           await tester.pumpAndSettle();
           expect(api.deletedWaypoints, ['m1']);
@@ -244,16 +268,396 @@ void main() {
           expect(find.text('Anchorage'), findsOneWidget);
         });
 
-        testWidgets('marks_page_buttons_are_big_enough', (tester) async {
-          api.waypoints.add(_anchorage);
+        for (final wide in [false, true]) {
+          testWidgets(
+            'marks_page_buttons_are_big_enough_${wide ? 'wide' : 'narrow'}',
+            (tester) async {
+              api.waypoints.add(_anchorage);
+              await pumpApp(
+                tester,
+                run,
+                mode,
+                size: wide ? const Size(1280, 800) : const Size(800, 1200),
+              );
+              await openMarks(tester);
+              await tapRow(tester, 'Anchorage');
+              final keys = [
+                'pageMenu',
+                wide ? 'goTo_m1' : 'showOnChart_m1',
+                'rename_m1',
+              ];
+              for (final k in keys) {
+                final size = tester.getSize(find.byKey(Key(k)));
+                expect(size.height, greaterThanOrEqualTo(minTarget), reason: k);
+                expect(size.width, greaterThanOrEqualTo(minTarget), reason: k);
+              }
+              final more = tester.getSize(
+                find.descendant(
+                  of: find.byKey(const Key('markRow_m1')),
+                  matching: find.byTooltip('More'),
+                ),
+              );
+              expect(more.height, greaterThanOrEqualTo(minTarget));
+              expect(more.width, greaterThanOrEqualTo(minTarget));
+              await tester.tap(
+                find.descendant(
+                  of: find.byKey(const Key('markRow_m1')),
+                  matching: find.byTooltip('More'),
+                ),
+              );
+              await tester.pumpAndSettle();
+              for (final k in ['delete_m1', if (!wide) 'goTo_m1']) {
+                expect(
+                  tester.getSize(find.byKey(Key(k))).height,
+                  greaterThanOrEqualTo(minTarget),
+                  reason: k,
+                );
+              }
+              expect(tester.takeException(), isNull);
+            },
+          );
+        }
+
+        testWidgets('only_mob_is_filled_at_night', (tester) async {
+          api.waypoints.addAll([_anchorage, _fuel]);
           await pumpApp(tester, run, mode);
           await openMarks(tester);
-          for (final k in ['delete_m1', 'importGpxButton', 'exportGpxButton']) {
-            final size = tester.getSize(find.byKey(Key(k)));
-            expect(size.height, greaterThanOrEqualTo(minTarget), reason: k);
-            expect(size.width, greaterThanOrEqualTo(minTarget), reason: k);
-          }
+          await tapRow(tester, 'Anchorage');
+          expectOnlyMobFilledAtNight(
+            tester,
+            find.byType(MarksScreen),
+            night: mode == ColourModeDto.night,
+          );
         });
+
+        if (mode == ColourModeDto.night) {
+          testWidgets('open_row_has_no_white_in_night', (tester) async {
+            api.waypoints.addAll([_anchorage, _fuel]);
+            await pumpApp(tester, run, mode);
+            await openMarks(tester);
+            await tapRow(tester, 'Anchorage');
+            await tester.tap(
+              find.descendant(
+                of: find.byKey(const Key('markRow_m1')),
+                matching: find.byTooltip('More'),
+              ),
+            );
+            await tester.pumpAndSettle();
+            final white = <String>[];
+            void walk(Element e) {
+              final w = e.widget;
+              void check(Color? c, String what) {
+                if (c != null &&
+                    c.a > 0 &&
+                    c.r > 0.5 &&
+                    c.g > 0.5 &&
+                    c.b > 0.5) {
+                  white.add('$what $c');
+                }
+              }
+
+              if (w is Material) check(w.color, 'Material');
+              if (w is DecoratedBox && w.decoration is BoxDecoration) {
+                check((w.decoration as BoxDecoration).color, 'Box');
+              }
+              if (w is RichText) check(w.text.style?.color, 'Text');
+              if (w is Icon) check(w.color ?? IconTheme.of(e).color, 'Icon');
+              e.visitChildren(walk);
+            }
+
+            tester.element(find.byType(MarksScreen)).visitChildren(walk);
+            // The pop-up menu is in the overlay.
+            final menu = find
+                .ancestor(
+                  of: find.byKey(const Key('delete_m1')),
+                  matching: find.byType(Material),
+                )
+                .first;
+            walk(tester.element(menu));
+            expect(white, isEmpty);
+          });
+        }
+
+        testWidgets('rows_closed_until_tapped', (tester) async {
+          api.waypoints.addAll([_anchorage, _fuel]);
+          await pumpApp(tester, run, mode);
+          await openMarks(tester);
+          for (final k in ['goTo', 'showOnChart', 'rename']) {
+            expect(find.byKey(Key('${k}_m1')), findsNothing, reason: k);
+          }
+          expect(
+            find.descendant(
+              of: find.byKey(const Key('markRow_m1')),
+              matching: find.byTooltip('More'),
+            ),
+            findsNothing,
+          );
+          await tapRow(tester, 'Anchorage');
+          expect(find.byKey(const Key('showOnChart_m1')), findsOneWidget);
+          expect(find.byKey(const Key('rename_m1')), findsOneWidget);
+          // One open at a time.
+          await tapRow(tester, 'Fuel dock');
+          expect(find.byKey(const Key('rename_m1')), findsNothing);
+          expect(find.byKey(const Key('rename_m2')), findsOneWidget);
+          // The open one closes on a second tap.
+          await tapRow(tester, 'Fuel dock');
+          expect(find.byKey(const Key('rename_m2')), findsNothing);
+        });
+
+        testWidgets('wide_tap_previews_and_keeps_list', (tester) async {
+          api.waypoints.addAll([_anchorage, _fuel]);
+          final map = MapController();
+          addTearDown(map.dispose);
+          await pumpApp(
+            tester,
+            run,
+            mode,
+            map: map,
+            size: const Size(1280, 800),
+          );
+          await openMarks(tester);
+          final zoom = map.camera.zoom;
+          await tapRow(tester, 'Fuel dock');
+          expect(map.camera.center.latitude, closeTo(18.95, 1e-6));
+          expect(map.camera.center.longitude, closeTo(72.84, 1e-6));
+          expect(zoom, lessThan(12));
+          expect(map.camera.zoom, 12, reason: 'a point zooms in to 12');
+          // The list stays, with the row open and Go to first.
+          expect(find.byKey(const Key('marksSearch')), findsOneWidget);
+          expect(find.byKey(const Key('goTo_m2')), findsOneWidget);
+          expect(find.byKey(const Key('showOnChart_m2')), findsNothing);
+          expect(
+            find.descendant(
+              of: find.byKey(const Key('goTo_m2')),
+              matching: find.byType(
+                mode == ColourModeDto.night ? OutlinedButton : FilledButton,
+              ),
+            ),
+            findsOneWidget,
+          );
+          expect(find.byKey(const Key('markRow_m1')), findsOneWidget);
+        });
+
+        testWidgets('narrow_show_on_chart_closes_page', (tester) async {
+          api.waypoints.addAll([_anchorage, _fuel]);
+          final map = MapController();
+          addTearDown(map.dispose);
+          await pumpApp(tester, run, mode, map: map);
+          await openMarks(tester);
+          // Narrow: a tap on a row does not move the chart.
+          await tapRow(tester, 'Fuel dock');
+          expect(map.camera.center.latitude, closeTo(18.92, 1e-6));
+          expect(find.byKey(const Key('goTo_m2')), findsNothing);
+          await tester.tap(find.byKey(const Key('showOnChart_m2')));
+          await tester.pumpAndSettle();
+          expect(find.byKey(const Key('marksSearch')), findsNothing);
+          expect(map.camera.center.latitude, closeTo(18.95, 1e-6));
+          expect(map.camera.center.longitude, closeTo(72.84, 1e-6));
+        });
+
+        for (final (from, to) in [(3.0, 12.0), (15.0, 15.0)]) {
+          testWidgets('a_point_zooms_in_but_never_out_from_${from.toInt()}', (
+            tester,
+          ) async {
+            api.waypoints.addAll([_anchorage, _fuel]);
+            final map = MapController();
+            addTearDown(map.dispose);
+            await pumpApp(tester, run, mode, map: map);
+            map.move(const LatLng(20, 70), from);
+            await tester.pump();
+            await openMarks(tester);
+            await tapRow(tester, 'Fuel dock');
+            await tester.tap(find.byKey(const Key('showOnChart_m2')));
+            await tester.pumpAndSettle();
+            expect(map.camera.center.latitude, closeTo(18.95, 1e-6));
+            expect(map.camera.zoom, to);
+          });
+        }
+
+        testWidgets('wide_window_but_page_not_in_sidebar_acts_narrow', (
+          tester,
+        ) async {
+          // A wide window whose sidebar is too narrow: the page is a full
+          // page over the chart, so it must act as a narrow one.
+          api.waypoints.add(_fuel);
+          final calls = <String>[];
+          tester.view.physicalSize = const Size(1280, 800);
+          tester.view.devicePixelRatio = 1;
+          addTearDown(tester.view.reset);
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: DhruvaTheme.of(mode, density: UiDensity.comfortable),
+              home: WideScope(
+                child: MarksScreen(
+                  api: api,
+                  files: files,
+                  onPreview: (_) => calls.add('preview'),
+                  onShowBounds: (_) => calls.add('show'),
+                  onGoTo: (_) => calls.add('goto'),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Fuel dock'));
+          await tester.pumpAndSettle();
+          expect(calls, isEmpty, reason: 'a row tap moves no hidden chart');
+          expect(find.byKey(const Key('goTo_m2')), findsNothing);
+          await tester.tap(find.byKey(const Key('showOnChart_m2')));
+          expect(calls, ['show']);
+        });
+
+        for (final wide in [false, true]) {
+          testWidgets('rename_saves_new_name_${wide ? 'wide' : 'narrow'}', (
+            tester,
+          ) async {
+            api.waypoints.addAll([_anchorage, _fuel]);
+            await pumpApp(
+              tester,
+              run,
+              mode,
+              size: wide ? const Size(1280, 800) : const Size(800, 1200),
+            );
+            await openMarks(tester);
+            await tapRow(tester, 'Anchorage');
+            await tester.tap(find.byKey(const Key('rename_m1')));
+            await tester.pumpAndSettle();
+            expect(find.text('Rename mark'), findsOneWidget);
+            await tester.enterText(find.byKey(const Key('nameField')), 'Berth');
+            await tester.tap(find.byKey(const Key('okButton')));
+            await tester.pumpAndSettle();
+            final saved = api.savedWaypoints.single;
+            expect(saved.id, 'm1');
+            expect(saved.name, 'Berth');
+            expect(saved.pos, _anchorage.pos);
+            expect(saved.sym, 'anchor');
+            // The page's rows (the chart redraws its labels when it is shown).
+            Finder onPage(String t) => find.descendant(
+              of: find.byType(MarksScreen),
+              matching: find.text(t),
+            );
+            expect(onPage('Berth'), findsOneWidget);
+            expect(onPage('Anchorage'), findsNothing);
+          });
+        }
+
+        testWidgets('wide_rename_and_delete_update_the_chart_at_once', (
+          tester,
+        ) async {
+          api.waypoints.addAll([_anchorage, _fuel]);
+          final map = MapController();
+          addTearDown(map.dispose);
+          await pumpApp(
+            tester,
+            run,
+            mode,
+            map: map,
+            size: const Size(1280, 800),
+          );
+          await openMarks(tester);
+          Finder onChart(Finder f) =>
+              find.descendant(of: find.byType(MarksLayer), matching: f);
+          // Rename: the chart's label changes with the page still open.
+          await tapRow(tester, 'Anchorage');
+          await tester.tap(find.byKey(const Key('rename_m1')));
+          await tester.pumpAndSettle();
+          await tester.enterText(find.byKey(const Key('nameField')), 'Berth');
+          await tester.tap(find.byKey(const Key('okButton')));
+          await tester.pumpAndSettle();
+          expect(find.byKey(const Key('marksSearch')), findsOneWidget);
+          expect(onChart(find.text('Berth')), findsOneWidget);
+          expect(onChart(find.text('Anchorage')), findsNothing);
+          // Delete: the mark leaves the chart.
+          expect(find.byKey(const Key('mark_m1')), findsOneWidget);
+          await deleteVia(tester, 'Berth', 'm1');
+          await tester.tap(find.byKey(const Key('confirmDeleteButton')));
+          await tester.pumpAndSettle();
+          expect(find.byKey(const Key('marksSearch')), findsOneWidget);
+          expect(find.byKey(const Key('mark_m1')), findsNothing);
+        });
+
+        testWidgets('delete_asks', (tester) async {
+          api.waypoints.addAll([_anchorage, _fuel]);
+          await pumpApp(tester, run, mode);
+          await openMarks(tester);
+          await deleteVia(tester, 'Anchorage', 'm1');
+          expect(find.text('Delete mark?'), findsOneWidget);
+          expect(api.deletedWaypoints, isEmpty);
+          await tester.tap(find.byKey(const Key('cancelButton')));
+          await tester.pumpAndSettle();
+          expect(api.deletedWaypoints, isEmpty);
+          expect(find.text('Anchorage'), findsOneWidget);
+        });
+
+        testWidgets('import_export_in_header_menu', (tester) async {
+          await pumpApp(tester, run, mode);
+          await openMarks(tester);
+          expect(find.byKey(const Key('importGpxButton')), findsNothing);
+          expect(find.byKey(const Key('exportGpxButton')), findsNothing);
+          await tester.tap(find.byKey(const Key('pageMenu')));
+          await tester.pumpAndSettle();
+          expect(find.text('Import GPX'), findsOneWidget);
+          expect(find.text('Export all'), findsOneWidget);
+          await tester.tap(find.byKey(const Key('exportGpxButton')));
+          await tester.pumpAndSettle();
+          final (sel, path) = api.gpxExports.single;
+          expect(sel.waypoints, isNull);
+          expect(path, endsWith('dhruva-marks.gpx'));
+          await tester.tap(find.byKey(const Key('pageMenu')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const Key('importGpxButton')));
+          await tester.pumpAndSettle();
+          expect(files.calls, contains('pick'));
+        });
+
+        for (final wide in [false, true]) {
+          testWidgets(
+            'go_to_${wide ? 'is_main_on_wide' : 'in_more_on_narrow'}',
+            (tester) async {
+              api.waypoints.addAll([_anchorage, _fuel]);
+              await pumpApp(
+                tester,
+                run,
+                mode,
+                size: wide ? const Size(1280, 800) : const Size(800, 1200),
+              );
+              api.emitFix(
+                const PositionFixDto(
+                  pos: LatLonDto(lat: 18.9, lon: 72.8),
+                  sogKn: 0,
+                  accuracyM: 5,
+                  timeMs: 1766000000000,
+                  source: FixSourceDto.device,
+                ),
+              );
+              await tester.pump(const Duration(milliseconds: 100));
+              await openMarks(tester);
+              await tapRow(tester, 'Fuel dock');
+              if (wide) {
+                await tester.tap(find.byKey(const Key('goTo_m2')));
+              } else {
+                expect(find.byKey(const Key('goTo_m2')), findsNothing);
+                await tester.tap(
+                  find.descendant(
+                    of: find.byKey(const Key('markRow_m2')),
+                    matching: find.byTooltip('More'),
+                  ),
+                );
+                await tester.pumpAndSettle();
+                expect(find.byKey(const Key('delete_m2')), findsOneWidget);
+                await tester.tap(find.byKey(const Key('goTo_m2')));
+              }
+              await tester.pumpAndSettle();
+              expect(api.savedRoutes.single.name, 'Go to Fuel dock');
+              expect(api.activated, [api.savedRoutes.single.id]);
+              // Narrow closes to the chart; wide keeps the list.
+              expect(
+                find.byKey(const Key('marksSearch')),
+                wide ? findsOneWidget : findsNothing,
+              );
+            },
+          );
+        }
 
         testWidgets('chart_draws_marks_by_symbol', (tester) async {
           api.waypoints.addAll([_anchorage, _fuel, _mob]);

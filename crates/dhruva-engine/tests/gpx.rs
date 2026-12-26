@@ -244,6 +244,26 @@ fn nothing_selected_imports_nothing_and_sends_no_event() {
 }
 
 #[test]
+fn an_imported_track_ends_at_its_last_timed_point_or_nowhere() {
+    let (dir, _clock, e) = setup();
+    let body = "<trk><name>Untimed</name><trkseg><trkpt lat=\"15\" lon=\"73\"/><trkpt lat=\"15.1\" lon=\"73\"/></trkseg></trk>\n\
+                <trk><name>Timed</name><trkseg>\
+                <trkpt lat=\"16\" lon=\"73\"><time>2026-05-01T10:00:00Z</time></trkpt>\
+                <trkpt lat=\"16.1\" lon=\"73\"><time>2026-05-01T10:42:00Z</time></trkpt>\
+                <trkpt lat=\"16.2\" lon=\"73\"/></trkseg></trk>";
+    let f = write_gpx(dir.path(), "ended.gpx", body);
+    e.gpx_import(&f, &sel_all(&e, &f)).unwrap();
+    let t = e.list_tracks().unwrap();
+    let untimed = t.iter().find(|t| t.name == "Untimed").unwrap();
+    assert_eq!(untimed.ended, None);
+    let timed = t.iter().find(|t| t.name == "Timed").unwrap();
+    assert_eq!(
+        timed.ended,
+        Some(Utc.with_ymd_and_hms(2026, 5, 1, 10, 42, 0).unwrap())
+    );
+}
+
+#[test]
 fn import_names_notes_and_bad_items() {
     let (dir, _clock, e) = setup();
     let body = "<wpt lat=\"15\" lon=\"73\"><desc>the desc</desc><cmt>the cmt</cmt><sym>anchor</sym><time>2026-05-01T10:00:00Z</time></wpt>\n\
@@ -1338,7 +1358,7 @@ fn marks_in_box_leaves_out_hidden_import_rows() {
 }
 
 #[test]
-fn marks_page_sorts_by_name_and_searches_in_sql() {
+fn marks_page_lists_newest_first() {
     let dir = TempDir::new().unwrap();
     let e = real_clock_engine(&dir);
     for n in [
@@ -1348,11 +1368,15 @@ fn marks_page_sorts_by_name_and_searches_in_sql() {
     }
     let (p, total) = e.list_marks_page(0, 3, None).unwrap();
     assert_eq!(total, 7);
-    assert_eq!(names(&p), ["50% off", "a_b", "Apple"]);
+    assert_eq!(names(&p), ["Apricot", "axb", "a_b"]);
+    // Paging stays stable: the next page carries on where this one ended.
     let (p, _) = e.list_marks_page(3, 3, None).unwrap();
-    assert_eq!(names(&p), ["Apricot", "axb", "banana"]);
+    assert_eq!(names(&p), ["50% off", "cherry", "Apple"]);
+    let (p, _) = e.list_marks_page(6, 3, None).unwrap();
+    assert_eq!(names(&p), ["banana"]);
+    // The query filters, and the matches are newest first too.
     let (p, total) = e.list_marks_page(0, 10, Some("AP")).unwrap();
-    assert_eq!(names(&p), ["Apple", "Apricot"]);
+    assert_eq!(names(&p), ["Apricot", "Apple"]);
     assert_eq!(total, 2);
     // LIKE wildcards in the query are plain characters.
     let (p, total) = e.list_marks_page(0, 10, Some("a_b")).unwrap();

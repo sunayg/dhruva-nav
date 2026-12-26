@@ -96,6 +96,19 @@ Every screen, tool and control must work in both Compact and Comfortable.
 - Any change near the anchor alarm needs a test for the failure path, not
   only the happy path.
 
+## Bug severity
+Every bug issue gets one label. Features get none.
+- `sev 1: safety`: an alarm, MOB, GPS loss or route following fails in
+  normal use. Blocks a release; fix it first, with a failure-path test.
+- `sev 2: broken`: a normal task fails or the app shows wrong
+  information. Blocks a release.
+- `sev 3: polish`: extreme setups (huge text, split screen, tiny
+  windows), gaps of a few milliseconds, flaky tests, looks. No milestone;
+  fix it only when there's time.
+
+A review finding blocks a merge only if it is Sev 1 or 2. File Sev 3
+findings as issues with the label, and merge.
+
 ## Code and tests
 - Licence GPL-3.0-or-later. Every source file starts with an SPDX header
   (`SPDX-License-Identifier: GPL-3.0-or-later`). OpenCPN code (GPLv2+) may

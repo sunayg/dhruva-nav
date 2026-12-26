@@ -147,10 +147,29 @@ void main() {
   final importButton = find.byKey(const Key('importGpxButton'));
   final exportButton = find.byKey(const Key('exportGpxButton'));
 
+  /// Marks, Routes and Tracks have the GPX actions in the header ⋯.
+  Future<void> openGpxMenu(WidgetTester tester) async {
+    final menu = find.byKey(const Key('pageMenu'));
+    if (menu.evaluate().isNotEmpty && importButton.evaluate().isEmpty) {
+      await tester.tap(menu);
+      await tester.pumpAndSettle();
+    }
+  }
+
+  Future<void> tapImport(WidgetTester tester) async {
+    await openGpxMenu(tester);
+    await tester.tap(importButton);
+  }
+
+  Future<void> tapExport(WidgetTester tester, {bool warn = true}) async {
+    await openGpxMenu(tester);
+    await tester.tap(exportButton, warnIfMissed: warn);
+  }
+
   /// Marks page, Import GPX, until the preview is up.
   Future<void> openPreview(WidgetTester tester) async {
     await openMenuItem(tester, 'Marks');
-    await tester.tap(importButton);
+    await tapImport(tester);
     await tester.pumpAndSettle();
   }
 
@@ -173,6 +192,7 @@ void main() {
           ]) {
             await openMenuItem(tester, label);
             expect(find.text(page), findsWidgets);
+            await openGpxMenu(tester);
             expect(importButton, findsOneWidget, reason: label);
             expect(
               tester.getSize(importButton).height,
@@ -180,6 +200,8 @@ void main() {
               reason: label,
             );
             expect(exportButton, findsOneWidget, reason: label);
+            await tester.tapAt(const Offset(2, 2));
+            await tester.pumpAndSettle();
             await tester.tap(find.byKey(const Key('backButton')));
             await tester.pumpAndSettle();
           }
@@ -448,7 +470,7 @@ void main() {
           await tester.pumpAndSettle();
           expect(files.deleted, isEmpty);
           // Nor on cancel, nor after a bad file.
-          await tester.tap(importButton);
+          await tapImport(tester);
           await tester.pumpAndSettle();
           await tester.tap(find.byKey(const Key('cancelImportButton')));
           await tester.pumpAndSettle();
@@ -457,7 +479,7 @@ void main() {
             kind: BridgeErrorKind.badFile,
             message: 'trip.gpx: not a GPX file',
           );
-          await tester.tap(importButton);
+          await tapImport(tester);
           await tester.pumpAndSettle();
           await tester.tap(find.byKey(const Key('cancelImportButton')));
           await tester.pumpAndSettle();
@@ -588,7 +610,7 @@ void main() {
           api.gpxPointCount = 2000001;
           await app(tester);
           await openMenuItem(tester, 'Tracks');
-          await tester.tap(exportButton);
+          await tapExport(tester);
           await tester.pumpAndSettle();
           expect(find.byType(AlertDialog), findsOneWidget);
           expect(find.textContaining('2,000,001'), findsOneWidget);
@@ -598,7 +620,7 @@ void main() {
           await tester.pumpAndSettle();
           expect(api.gpxExports, isEmpty);
           // "Export anyway" goes on.
-          await tester.tap(exportButton);
+          await tapExport(tester);
           await tester.pumpAndSettle();
           await tester.tap(find.byKey(const Key('exportAnywayButton')));
           await tester.pumpAndSettle();
@@ -611,7 +633,7 @@ void main() {
           api.gpxPointCount = 2000000;
           await app(tester);
           await openMenuItem(tester, 'Tracks');
-          await tester.tap(exportButton);
+          await tapExport(tester);
           await tester.pumpAndSettle();
           expect(find.byType(AlertDialog), findsNothing);
           final (sel, path) = api.gpxExports.single;
@@ -634,6 +656,8 @@ void main() {
           );
           await app(tester);
           await openMenuItem(tester, 'Tracks');
+          await tester.tap(find.byKey(const Key('trackRow_t1')));
+          await tester.pumpAndSettle();
           await tester.tap(find.byKey(const Key('export_t1')));
           await tester.pumpAndSettle();
           final (sel, path) = api.gpxExports.single;
@@ -649,22 +673,26 @@ void main() {
           api.gpxExportGate = Completer<void>();
           await app(tester);
           await openMenuItem(tester, 'Marks');
-          await tester.tap(exportButton);
-          await tester.pump(const Duration(milliseconds: 100));
-          await tester.tap(exportButton, warnIfMissed: false);
+          await tapExport(tester);
+          // The menu closes, then the export starts.
+          await tester.pumpAndSettle();
+          await tapExport(tester, warn: false);
           await tester.pump(const Duration(milliseconds: 100));
           expect(api.gpxExports, hasLength(1));
           expect(files.calls.where((c) => c == 'exportPath'), hasLength(1));
+          await openGpxMenu(tester);
           expect(
-            tester.widget<OutlinedButton>(exportButton).onPressed,
-            isNull,
-            reason: 'the button is off while an export runs',
+            tester.widget<PopupMenuItem<String>>(exportButton).enabled,
+            isFalse,
+            reason: 'the item is off while an export runs',
           );
+          await tester.tapAt(const Offset(2, 2));
+          await tester.pumpAndSettle();
           api.gpxExportGate!.complete();
           await tester.pumpAndSettle();
           expect(files.saved, hasLength(1));
           // Done: Export works again, with a new temp path.
-          await tester.tap(exportButton);
+          await tapExport(tester);
           await tester.pumpAndSettle();
           expect(api.gpxExports, hasLength(2));
           expect(api.gpxExports[0].$2, isNot(api.gpxExports[1].$2));
@@ -674,7 +702,7 @@ void main() {
           api.gpxExportSkipped = 2;
           await app(tester);
           await openMenuItem(tester, 'Marks');
-          await tester.tap(exportButton);
+          await tapExport(tester);
           await tester.pumpAndSettle();
           expect(
             find.textContaining('2 positions could not be written'),
@@ -692,7 +720,7 @@ void main() {
           files.saves = false;
           await app(tester);
           await openMenuItem(tester, 'Marks');
-          await tester.tap(exportButton);
+          await tapExport(tester);
           await tester.pumpAndSettle();
           expect(find.byType(SnackBar), findsNothing);
           expect(files.deleted, ['/cache/gpx-export/e1/dhruva-marks.gpx']);
@@ -705,7 +733,7 @@ void main() {
           );
           await app(tester);
           await openMenuItem(tester, 'Marks');
-          await tester.tap(exportButton);
+          await tapExport(tester);
           await tester.pumpAndSettle();
           expect(find.textContaining('disk full'), findsOneWidget);
           expect(files.saved, isEmpty);

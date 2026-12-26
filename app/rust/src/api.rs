@@ -950,6 +950,7 @@ pub struct TrackSummaryDto {
     pub id: String,
     pub name: String,
     pub started_ms: i64,
+    pub ended_ms: Option<i64>,
     pub length_nm: f64,
     pub points: u32,
 }
@@ -960,6 +961,7 @@ impl From<TrackSummary> for TrackSummaryDto {
             id: t.id.to_string(),
             name: t.name,
             started_ms: t.started.timestamp_millis(),
+            ended_ms: t.ended.map(|e| e.timestamp_millis()),
             length_nm: t.length_nm,
             points: u32::try_from(t.points).unwrap_or(u32::MAX),
         }

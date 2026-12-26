@@ -1117,6 +1117,8 @@ void main() {
           await tester.tap(find.text('Marks'));
           await tester.pumpAndSettle();
           expect(button, findsOneWidget, reason: 'Marks page');
+          await tester.tap(find.byKey(const Key('pageMenu')));
+          await tester.pumpAndSettle();
           await tester.tap(find.byKey(const Key('importGpxButton')));
           await tester.pumpAndSettle();
           expect(
