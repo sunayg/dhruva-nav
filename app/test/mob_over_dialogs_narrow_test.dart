@@ -140,6 +140,10 @@ void main() {
           await openPlace(tester, 'routes');
           expect(find.text('Harbour'), findsOneWidget);
           expect(_mob.hitTestable(), findsOneWidget, reason: 'page alone');
+          await tester.tap(find.byKey(const Key('routeRow_r1')));
+          await settleSome(tester);
+          await tester.tap(find.byTooltip('More').last);
+          await settleSome(tester);
           await tester.tap(find.byKey(const Key('delete_r1')));
           await settleSome(tester);
           expect(find.text('Delete route?'), findsOneWidget);
@@ -265,6 +269,10 @@ void main() {
                 points: [WaypointDto(id: 'a', name: 'WP1', pos: _boat)],
               );
               await openPlace(tester, 'routes');
+              await tester.tap(find.byKey(const Key('routeRow_r1')));
+              await settleSome(tester);
+              await tester.tap(find.byTooltip('More').last);
+              await settleSome(tester);
               await tester.tap(find.byKey(const Key('delete_r1')));
             } else {
               openConfirm(chartContext(tester));

@@ -2011,9 +2011,11 @@ class _ChartScreenState extends State<ChartScreen> {
           api: widget.api,
           bearings: widget.bearingsListenable,
           activeId: _activeRoute?.id,
+          onPreview: _fitBounds,
           onActivate: (route) {
             setState(() => _activeRoute = route);
-            Navigator.of(page).pop();
+            // Narrow: back to the chart. Wide: the list stays.
+            if (SidebarScope.maybeOf(page) == null) Navigator.of(page).pop();
           },
           onEdit: (route) {
             Navigator.of(page).pop();
@@ -2026,7 +2028,7 @@ class _ChartScreenState extends State<ChartScreen> {
           onRouteDeleted: _routeDeleted,
           onStopFollowing: () {
             _stopFollowing();
-            Navigator.of(page).pop();
+            if (SidebarScope.maybeOf(page) == null) Navigator.of(page).pop();
           },
         ),
       ),

@@ -7,14 +7,17 @@ import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
 import '../gpx/gpx_actions.dart';
+import '../layout/sidebar.dart';
 import '../settings/ui_prefs.dart';
 import '../widgets/dhruva_page.dart';
 import '../widgets/instrument_strip.dart';
 import '../theme.dart';
+import '../widgets/quiet_row.dart';
 import 'leg_text.dart';
 
-/// Saved routes: name, length, points, and Activate / Edit / Delete.
-/// Activating or editing returns to the chart through the callbacks.
+/// Saved routes as quiet rows: name, length and points; a row opens to its
+/// legs and buttons (Follow, Edit; Export and Delete under ⋯). The route
+/// being followed sits first, tagged, and is open when the page opens.
 class RoutesScreen extends StatefulWidget {
   const RoutesScreen({
     super.key,
@@ -28,6 +31,7 @@ class RoutesScreen extends StatefulWidget {
     this.bearings,
     this.files,
     this.onShowBounds,
+    this.onPreview,
   });
 
   /// The files GPX needs; the real ones when null.
@@ -36,12 +40,16 @@ class RoutesScreen extends StatefulWidget {
   /// Show the imported items on the chart.
   final ValueChanged<BoundsDto>? onShowBounds;
 
+  /// Wide: move the chart to a route without closing the page.
+  final ValueChanged<BoundsDto>? onPreview;
+
   /// True, magnetic or both for the leg bearings; True when null.
   final ValueListenable<BearingMode>? bearings;
 
   final EngineApi api;
 
-  /// The route being followed, if known.
+  /// The route being followed when the page opens; the page tracks it
+  /// after that.
   final String? activeId;
   final void Function(RouteDto route) onActivate;
   final void Function(RouteDto route) onEdit;
@@ -72,11 +80,39 @@ class _RoutesScreenState extends State<RoutesScreen> {
   String? _open;
   RouteDto? _openRoute;
 
-  Future<void> _toggle(String id) async {
-    if (_open == id) {
+  /// The route being followed, tracked here after Follow and Stop.
+  String? _activeId;
+
+  /// The followed route's summary, kept even when it is not on a loaded
+  /// page; it is shown first and never repeated below.
+  RouteSummaryDto? _pinned;
+
+  /// In the sidebar the chart stays in view; as a full page it does not.
+  bool _inSidebar(BuildContext context) =>
+      SidebarScope.maybeOf(context) != null;
+
+  BoundsDto _bounds(RouteDto route) {
+    final p = route.points;
+    var south = p.first.pos.lat, north = south;
+    var west = p.first.pos.lon, east = west;
+    for (final w in p) {
+      if (w.pos.lat < south) south = w.pos.lat;
+      if (w.pos.lat > north) north = w.pos.lat;
+      if (w.pos.lon < west) west = w.pos.lon;
+      if (w.pos.lon > east) east = w.pos.lon;
+    }
+    return BoundsDto(south: south, west: west, north: north, east: east);
+  }
+
+  Future<void> _tap(RouteSummaryDto r) async {
+    if (_open == r.id) {
       setState(() => _open = null);
       return;
     }
+    await _openRow(r.id, preview: _inSidebar(context));
+  }
+
+  Future<void> _openRow(String id, {required bool preview}) async {
     try {
       final route = await widget.api.getRoute(id);
       if (!mounted) return;
@@ -85,9 +121,58 @@ class _RoutesScreenState extends State<RoutesScreen> {
         _openRoute = route;
         _error = null;
       });
+      if (preview && route.points.isNotEmpty) {
+        widget.onPreview?.call(_bounds(route));
+      }
     } catch (e) {
-      setState(() => _error = 'Could not read the route: ${errorText(e)}');
+      if (mounted) {
+        setState(() => _error = 'Could not read the route: ${errorText(e)}');
+      }
     }
+  }
+
+  /// Keep the followed route's summary for the list's first row.
+  Future<void> _pin() async {
+    final id = _activeId;
+    if (id == null) {
+      _pinned = null;
+      return;
+    }
+    for (final r in _routes) {
+      if (r.id == id) {
+        _pinned = r;
+        return;
+      }
+    }
+    if (_pinned?.id == id) return;
+    try {
+      final route = await widget.api.getRoute(id);
+      var nm = 0.0;
+      for (var i = 0; i + 1 < route.points.length; i++) {
+        nm += widget.api
+            .rangeBearing(route.points[i].pos, route.points[i + 1].pos)
+            .distanceNm;
+      }
+      if (!mounted || _activeId != id) return;
+      setState(
+        () => _pinned = RouteSummaryDto(
+          id: id,
+          name: route.name,
+          lengthNm: nm,
+          points: route.points.length,
+        ),
+      );
+    } catch (_) {
+      // The row simply is not pinned.
+    }
+  }
+
+  /// The rows: the followed route first, then the loaded ones.
+  List<RouteSummaryDto> get _rows {
+    final id = _activeId;
+    final pinned = _pinned;
+    if (id == null || pinned == null || pinned.id != id) return _routes;
+    return [pinned, ..._routes.where((r) => r.id != id)];
   }
 
   Widget _legs(TextTheme text) {
@@ -137,13 +222,21 @@ class _RoutesScreenState extends State<RoutesScreen> {
     super.initState();
     // Subscribe first, then read: a change in between arrives as an event.
     // An import adds routes while this page is open.
+    _activeId = widget.activeId;
     _sub = widget.api.events().listen((e) {
       if (e.kind == EngineEventKind.dataChanged && mounted) _reload();
     });
     _scroll.addListener(() {
       if (_scroll.position.extentAfter < 400) _loadMore();
     });
-    _reload();
+    _start();
+  }
+
+  /// The first read; the followed route is then open, without a preview.
+  Future<void> _start() async {
+    await _reload();
+    final id = _activeId;
+    if (id != null && mounted) await _openRow(id, preview: false);
   }
 
   @override
@@ -186,6 +279,7 @@ class _RoutesScreenState extends State<RoutesScreen> {
     } finally {
       if (generation == _generation) _loading = false;
     }
+    if (mounted && generation == _generation) await _pin();
   }
 
   Future<void> _run(FutureOr<void> Function() action) async {
@@ -197,183 +291,140 @@ class _RoutesScreenState extends State<RoutesScreen> {
     }
   }
 
+  Future<void> _follow(RouteSummaryDto r) => _run(() async {
+    final route = await widget.api.getRoute(r.id);
+    await widget.api.activateRoute(r.id);
+    if (mounted) {
+      setState(() => _activeId = r.id);
+      await _pin();
+    }
+    widget.onActivate(route);
+  });
+
+  void _stop() {
+    widget.onStopFollowing();
+    if (mounted) {
+      setState(() {
+        _activeId = null;
+        _pinned = null;
+      });
+    }
+  }
+
   Future<void> _delete(RouteSummaryDto r) async {
+    final active = r.id == _activeId;
     final ok = await confirmDelete(
       context,
       title: 'Delete route?',
-      body: '"${r.name}" will be deleted. This cannot be undone.',
+      body: active
+          ? 'Stop following and delete ${r.name}?'
+          : '"${r.name}" will be deleted. This cannot be undone.',
     );
     if (!ok || !mounted) return;
     await _run(() async {
+      if (active) _stop();
       await widget.api.deleteRoute(r.id);
       widget.onRouteDeleted(r.id);
-      await _reload();
+      if (_open == r.id) _open = null;
+      if (mounted) await _reload();
     });
   }
 
   @override
   Widget build(BuildContext context) {
     final text = Theme.of(context).textTheme;
+    final sizes = DhruvaSizes.of(context);
     final top = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: const EdgeInsets.all(12),
-          child: Row(
-            children: [
-              Expanded(
-                child: FilledButton.icon(
-                  key: const Key('newRouteButton'),
-                  style: FilledButton.styleFrom(
-                    minimumSize: Size(0, DhruvaSizes.of(context).button),
-                  ),
-                  onPressed: widget.onNew,
-                  icon: const Icon(Icons.add),
-                  label: const Text('New route'),
-                ),
-              ),
-              if (widget.activeId != null) ...[
-                const SizedBox(width: 12),
-                Expanded(
-                  child: OutlinedButton(
-                    key: const Key('stopFollowingButton'),
-                    style: OutlinedButton.styleFrom(
-                      minimumSize: Size(0, DhruvaSizes.of(context).button),
-                    ),
-                    onPressed: widget.onStopFollowing,
-                    child: const Text('Stop following'),
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
-        Padding(
-          padding: EdgeInsets.symmetric(
-            horizontal: DhruvaSizes.of(context).pagePad,
-          ),
-          child: Align(
-            alignment: Alignment.centerLeft,
-            child: GpxButtons(
-              api: widget.api,
-              files: _files,
-              onShowBounds: widget.onShowBounds,
-              exportName: 'routes',
-              export: const ExportSelectionDto(
-                waypoints: [],
-                routes: null,
-                tracks: [],
-              ),
-            ),
+          padding: EdgeInsets.all(sizes.pagePad),
+          child: FilledButton.icon(
+            key: const Key('newRouteButton'),
+            style: FilledButton.styleFrom(minimumSize: Size(0, sizes.button)),
+            onPressed: widget.onNew,
+            icon: const Icon(Icons.add),
+            label: const Text('New route'),
           ),
         ),
         if (_error != null)
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
+            padding: EdgeInsets.symmetric(horizontal: sizes.pagePad),
             child: Text(_error!, style: text.titleMedium),
           ),
       ],
     );
+    final rows = _rows;
     return DhruvaPage(
       api: widget.api,
       title: 'Routes',
+      actions: [
+        GpxMenuButton(
+          api: widget.api,
+          files: _files,
+          onShowBounds: widget.onShowBounds,
+          exportName: 'routes',
+          export: const ExportSelectionDto(
+            waypoints: [],
+            routes: null,
+            tracks: [],
+          ),
+        ),
+      ],
       child: TopThenList(
         top: top,
         empty: Text('No routes yet', style: text.titleLarge),
         controller: _scroll,
-        padding: const EdgeInsets.all(12),
-        itemCount: _routes.length,
-        separatorBuilder: (_, _) => const Divider(height: 24),
+        padding: EdgeInsets.symmetric(horizontal: sizes.pagePad),
+        itemCount: rows.length,
+        separatorBuilder: (_, _) => const Divider(),
         itemBuilder: (context, i) {
-          final r = _routes[i];
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              InkWell(
-                key: Key('routeRow_${r.id}'),
-                onTap: () => _toggle(r.id),
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(
-                    minHeight: DhruvaSizes.of(context).button,
-                  ),
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: Row(
-                      children: [
-                        Expanded(child: Text(r.name, style: text.titleLarge)),
-                        Icon(
-                          _open == r.id ? Icons.expand_less : Icons.expand_more,
-                        ),
-                      ],
-                    ),
-                  ),
+          final r = rows[i];
+          final active = r.id == _activeId;
+          return QuietRow(
+            key: Key('routeRow_${r.id}'),
+            title: r.name,
+            tag: active ? const Text('FOLLOWING') : null,
+            detail:
+                '${InstrumentStrip.distance(r.lengthNm)} nm · '
+                '${r.points} points',
+            open: _open == r.id && _openRoute?.id == r.id,
+            onTap: () => _tap(r),
+            body: _open == r.id ? _legs(text) : null,
+            actions: [
+              QuietAction(
+                key: Key('activate_${r.id}'),
+                label: active ? 'Stop following' : 'Follow',
+                onPressed: active ? _stop : () => _follow(r),
+              ),
+              QuietAction(
+                key: Key('edit_${r.id}'),
+                label: 'Edit',
+                onPressed: () => _run(
+                  () async => widget.onEdit(await widget.api.getRoute(r.id)),
                 ),
               ),
-              Text(
-                '${InstrumentStrip.distance(r.lengthNm)} nm · '
-                '${r.points} points'
-                '${r.id == widget.activeId ? ' · ACTIVE' : ''}',
-                style: text.titleMedium,
+            ],
+            more: [
+              QuietAction(
+                key: Key('export_${r.id}'),
+                label: 'Export',
+                onPressed: () => exportGpx(
+                  context,
+                  api: widget.api,
+                  files: _files,
+                  sel: ExportSelectionDto(
+                    waypoints: const [],
+                    routes: [r.id],
+                    tracks: const [],
+                  ),
+                  fileName: gpxExportName(r.name),
+                ),
               ),
-              if (_open == r.id) ...[
-                SizedBox(height: DhruvaSizes.of(context).gapSmall),
-                _legs(text),
-              ],
-              SizedBox(height: DhruvaSizes.of(context).gapSmall),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  FilledButton(
-                    key: Key('activate_${r.id}'),
-                    style: FilledButton.styleFrom(
-                      minimumSize: DhruvaSizes.of(context).rowButton,
-                    ),
-                    onPressed: () => _run(() async {
-                      final route = await widget.api.getRoute(r.id);
-                      await widget.api.activateRoute(r.id);
-                      widget.onActivate(route);
-                    }),
-                    child: const Text('Activate'),
-                  ),
-                  OutlinedButton(
-                    key: Key('edit_${r.id}'),
-                    style: OutlinedButton.styleFrom(
-                      minimumSize: DhruvaSizes.of(context).rowButton,
-                    ),
-                    onPressed: () => _run(
-                      () async =>
-                          widget.onEdit(await widget.api.getRoute(r.id)),
-                    ),
-                    child: const Text('Edit'),
-                  ),
-                  OutlinedButton(
-                    key: Key('export_${r.id}'),
-                    style: OutlinedButton.styleFrom(
-                      minimumSize: DhruvaSizes.of(context).rowButton,
-                    ),
-                    onPressed: () => exportGpx(
-                      context,
-                      api: widget.api,
-                      files: _files,
-                      sel: ExportSelectionDto(
-                        waypoints: const [],
-                        routes: [r.id],
-                        tracks: const [],
-                      ),
-                      fileName: gpxExportName(r.name),
-                    ),
-                    child: const Text('Export'),
-                  ),
-                  OutlinedButton(
-                    key: Key('delete_${r.id}'),
-                    style: OutlinedButton.styleFrom(
-                      minimumSize: DhruvaSizes.of(context).rowButton,
-                    ),
-                    onPressed: () => _delete(r),
-                    child: const Text('Delete'),
-                  ),
-                ],
+              QuietAction(
+                key: Key('delete_${r.id}'),
+                label: 'Delete',
+                onPressed: () => _delete(r),
               ),
             ],
           );

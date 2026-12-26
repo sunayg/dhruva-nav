@@ -1158,7 +1158,7 @@ void main() {
           await tester.tap(last);
           await settleSome(tester);
           expect(
-            find.descendant(of: last, matching: find.byIcon(Icons.expand_less)),
+            find.byKey(const Key('edit_r11')),
             findsOneWidget,
             reason: 'the route opened',
           );
