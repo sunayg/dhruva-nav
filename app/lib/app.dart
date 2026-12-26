@@ -32,6 +32,7 @@ import 'settings/settings_platform.dart';
 import 'settings/ui_prefs.dart';
 import 'theme.dart';
 import 'tides/tide_prefs.dart';
+import 'widgets/page_strips.dart';
 import 'widgets/side_strips.dart';
 
 /// The app once the engine is open. Owns the colour mode, since it sets
@@ -132,6 +133,9 @@ class _DhruvaAppState extends State<DhruvaApp> {
   /// The wide layout's MOB slot, and whether a dialog is open over it.
   final _mobLink = SidebarMobLink();
 
+  /// The chart's safety strips, drawn above a full page too (#124).
+  final _chartStrips = ChartStripsLink();
+
   /// Reaches the pages (pop back to the chart to pick a point).
   final _navKey = GlobalKey<NavigatorState>();
 
@@ -198,6 +202,8 @@ class _DhruvaAppState extends State<DhruvaApp> {
     _foldedNotifier.dispose();
     _sidebarFoldedNotifier.dispose();
     _mobLink.dispose();
+    _chartStrips.dispose();
+    _routes.pageOverChart.dispose();
     if (widget.downloads == null) _downloads.dispose();
     super.dispose();
   }
@@ -278,17 +284,35 @@ class _DhruvaAppState extends State<DhruvaApp> {
     navigatorObservers: [_routes],
     // The alarm screens, the MOB strip and the MOB button sit above every
     // page, sheet and dialog. The strip is a row above the pages (they move
-    // down); MOB comes before the anchor alarm.
+    // down); MOB comes before the anchor alarm. While a full page covers the
+    // chart, the chart's own safety strips come under the MOB strip, so no
+    // page hides them (#124); on the chart they stay in the chart's layout.
     builder: (context, child) => WideScope(
       child: SidebarMobLinkScope(
         link: _mobLink,
         child: ListenableBuilder(
-          listenable: _mob,
+          listenable: Listenable.merge([
+            _mob,
+            _watch,
+            widget.gpsOff,
+            widget.api.simulating,
+            _routes.pageOverChart,
+            _chartStrips,
+          ]),
           builder: (context, _) {
             final mobFull = _mob.active && _mob.showFullScreen;
             final error = _mob.error != null && !mobFull;
             final strip = _mob.stripShown;
-            final shown = error || strip;
+            // Not over the full-screen alarm or MOB screen, which cover the
+            // pages as they cover the chart's strips.
+            final lifted =
+                _routes.pageOverChart.value &&
+                    !mobFull &&
+                    !_watch.showAlarmScreen
+                // (A page shows its own SIMULATOR banner.)
+                ? _chartStrips.strips()
+                : const <Widget>[];
+            final shown = error || strip || lifted.isNotEmpty;
             // On a short, wide screen the strip is a column beside the pages
             // instead of a row above them, so it does not eat their height.
             final beside = stripsBeside(context);
@@ -300,7 +324,7 @@ class _DhruvaAppState extends State<DhruvaApp> {
               onPlaceByHand: _placeByHand,
               beside: beside,
             );
-            final strips = Column(
+            final column = Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -309,13 +333,42 @@ class _DhruvaAppState extends State<DhruvaApp> {
                 if (error && !strip) MobErrorStrip(why: _mob.error!),
                 if (strip)
                   // Beside the pages the strip gets at most the column's height
-                  // and scrolls its lower lines if they do not fit (Flexible
-                  // needs that bounded height; above the pages there is none).
+                  // and scrolls its lower lines if they do not fit.
                   beside
                       ? Flexible(child: mobStrip(beside: true))
                       : mobStrip(beside: false),
+                // The chart's strips, over a page: they scroll, with a cue,
+                // in the room the MOB strip and the page's floor leave.
+                // Never cut.
+                if (lifted.isNotEmpty)
+                  Flexible(
+                    child: ScrollWithCue(
+                      key: const Key('pageStrips'),
+                      shrinkWrap: !beside,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: lifted,
+                      ),
+                    ),
+                  ),
               ],
             );
+            // Above the pages the strips leave the page its header (with its
+            // MOB) and a row; past that they scroll.
+            final strips = beside
+                ? column
+                : ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxHeight: math.max(
+                        0,
+                        MediaQuery.sizeOf(context).height -
+                            MediaQuery.paddingOf(context).vertical -
+                            pageFloorUnderStrips(sizes),
+                      ),
+                    ),
+                    child: column,
+                  );
             // One Flex either way round, so turning the phone keeps the pages'
             // state.
             return Flex(
@@ -348,7 +401,10 @@ class _DhruvaAppState extends State<DhruvaApp> {
                     ),
                   )
                 else
-                  SafeArea(bottom: false, child: strips),
+                  ColoredBox(
+                    color: Theme.of(context).scaffoldBackgroundColor,
+                    child: SafeArea(bottom: false, child: strips),
+                  ),
                 Expanded(
                   child: MediaQuery.removePadding(
                     context: context,
@@ -419,10 +475,16 @@ class _DhruvaAppState extends State<DhruvaApp> {
         settingsPlatform: widget.settingsPlatform,
         downloads: _downloads,
         network: widget.networkState ?? const DefaultNetworkState(),
+        strips: _chartStrips,
       ),
     ),
   );
 }
+
+/// The least height a page keeps under the strips above it: its own
+/// SIMULATOR banner, its header (with its MOB button) and one row.
+double pageFloorUnderStrips(DhruvaSizes sizes) =>
+    sizes.bannerMin + sizes.button + 2 * sizes.pageHeaderPad + sizes.tapFloor;
 
 /// Keeps the open routes, to tell whether a dialog is up.
 class _RouteWatch extends NavigatorObserver {
@@ -430,6 +492,17 @@ class _RouteWatch extends NavigatorObserver {
 
   final SidebarMobLink _link;
   final _routes = <Route<dynamic>>[];
+
+  /// A full page (an opaque route) is on top of the chart, which is then
+  /// offstage: the app shows the chart's safety strips above it.
+  final pageOverChart = ValueNotifier<bool>(false);
+
+  bool get _pageOver {
+    for (final r in _routes.reversed) {
+      if (r is TransitionRoute && r.opaque) return r != _routes.first;
+    }
+    return false;
+  }
 
   bool get hasDialog => _routes.any((r) => r is RawDialogRoute);
 
@@ -458,6 +531,7 @@ class _RouteWatch extends NavigatorObserver {
         if (_link.dialogOpen.value != covered) {
           _link.dialogOpen.value = covered;
         }
+        pageOverChart.value = _pageOver;
       } on FlutterError {
         // The app is gone.
       }

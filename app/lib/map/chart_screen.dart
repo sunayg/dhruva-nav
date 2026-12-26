@@ -50,6 +50,7 @@ import '../widgets/data_store_strip.dart';
 import '../widgets/dhruva_page.dart';
 import '../widgets/instrument_strip.dart';
 import '../widgets/position_panel.dart';
+import '../widgets/page_strips.dart';
 import '../widgets/side_strips.dart';
 import '../widgets/simulator_banner.dart';
 import 'chart_objects_sheet.dart';
@@ -96,7 +97,12 @@ class ChartScreen extends StatefulWidget {
     this.chartImport,
     this.downloads,
     this.network,
+    this.strips,
   });
+
+  /// How the app shows the chart's safety strips above a full page (#124).
+  /// None in tests that build the chart alone.
+  final ChartStripsLink? strips;
 
   /// Where the chart opens when there is no fix: the place it was last
   /// looking at. The whole world when null (a first run).
@@ -420,6 +426,7 @@ class _ChartScreenState extends State<ChartScreen> {
     // (AnchorWatch, app-wide) reads its state the same way.
     _sub = widget.api.events().listen(_onEvent);
     _openedSub = widget.openedGpx?.listen(_importOpened);
+    widget.strips?.attach(_safetyStrips);
     _readState();
     _applySystemUi();
     // The one-off notices need a Scaffold, so they wait for the first frame.
@@ -888,6 +895,7 @@ class _ChartScreenState extends State<ChartScreen> {
 
   @override
   void dispose() {
+    widget.strips?.detach(_safetyStrips);
     HardwareKeyboard.instance.removeHandler(_onKey);
     _viewTimer?.cancel();
     _sub?.cancel();
@@ -2101,6 +2109,37 @@ class _ChartScreenState extends State<ChartScreen> {
     );
   }
 
+  /// The safety strips, in their order (the SIMULATOR banner goes above
+  /// them). The app shows the same ones above a full page (#124).
+  List<Widget> _safetyStrips() => [
+    if (widget.watch.soundMayBeOn) SoundMayBeOnStrip(watch: widget.watch),
+    if (widget.watch.soundPlayerWarning case final why?)
+      SoundPlayerStrip(text: why),
+    if (widget.gpsOff?.value case final why?) GpsOffBanner(why: why),
+    if (widget.watch.restoreError != null)
+      RestoreErrorBanner(watch: widget.watch, onOpen: _openAnchor),
+    if (_s52RestoreError != null) S52RestoreStrip(onOpen: _openVectorCharts),
+    if (widget.watch.monitorLost) const MonitorLostStrip(),
+    if (widget.watch.armed)
+      AnchorStrip(watch: widget.watch, onTap: _openAnchor),
+    // Last: under every safety strip, which keep priority. In the side
+    // column it is reached by scrolling.
+    if (_dataStoreError case final err?)
+      DataStoreStrip(error: err, onStartNew: _startNewDataFile),
+  ];
+
+  /// The chart-only strips' state the app was last told of.
+  (String?, DataStoreErrorDto?)? _toldStrips;
+
+  /// Tells the app when a strip only the chart knows of came or went, so
+  /// the copy above a page follows.
+  void _tellStrips() {
+    final now = (_s52RestoreError, _dataStoreError);
+    if (_toldStrips == now) return;
+    _toldStrips = now;
+    widget.strips?.changed();
+  }
+
   /// [build] with the Bearings choice; True when the app gives none.
   Widget _withBearings(Widget Function(BearingMode) build) {
     final l = widget.bearingsListenable;
@@ -2116,6 +2155,7 @@ class _ChartScreenState extends State<ChartScreen> {
     final theme = Theme.of(context);
     final wide = isWide(context);
     final initial = _startCentre;
+    _tellStrips();
     return PopScope(
       // Back is decided in _onBack, never by a canPop that could be stale.
       canPop: false,
@@ -2153,42 +2193,7 @@ class _ChartScreenState extends State<ChartScreen> {
                 ),
               ),
             ),
-            children: [
-              if (widget.watch.soundMayBeOn)
-                SoundMayBeOnStrip(watch: widget.watch),
-              if (widget.watch.soundPlayerWarning case final why?)
-                SoundPlayerStrip(text: why),
-              if (widget.gpsOff?.value case final why?) GpsOffBanner(why: why),
-              if (widget.watch.restoreError != null)
-                RestoreErrorBanner(watch: widget.watch, onOpen: _openAnchor),
-              if (_s52RestoreError != null)
-                S52RestoreStrip(onOpen: _openVectorCharts),
-              if (widget.watch.monitorLost)
-                Material(
-                  color: Theme.of(context).colorScheme.primary,
-                  child: Padding(
-                    padding: EdgeInsets.all(isShortScreen(context) ? 6 : 12),
-                    child: Text(
-                      monitorLostText,
-                      key: const Key('monitorLost'),
-                      style:
-                          (isShortScreen(context)
-                                  ? Theme.of(context).textTheme.titleMedium
-                                  : Theme.of(context).textTheme.titleLarge)
-                              ?.copyWith(
-                                color: Theme.of(context).colorScheme.onPrimary,
-                                fontWeight: FontWeight.w900,
-                              ),
-                    ),
-                  ),
-                ),
-              if (widget.watch.armed)
-                AnchorStrip(watch: widget.watch, onTap: _openAnchor),
-              // Last: under every safety strip, which keep priority. In the
-              // side column it is reached by scrolling.
-              if (_dataStoreError case final err?)
-                DataStoreStrip(error: err, onStartNew: _startNewDataFile),
-            ],
+            children: _safetyStrips(),
           ),
           child: _withSidebar(
             wide,
@@ -2886,6 +2891,33 @@ class _SafetyLayout extends MultiChildLayoutDelegate {
       pageMinBelow != old.pageMinBelow ||
       tallest != old.tallest ||
       hasStrips != old.hasStrips;
+}
+
+/// The engine's events ended: the watch is no longer being monitored.
+class MonitorLostStrip extends StatelessWidget {
+  const MonitorLostStrip({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final short = isShortScreen(context);
+    return Material(
+      color: theme.colorScheme.primary,
+      child: Padding(
+        padding: EdgeInsets.all(short ? 6 : 12),
+        child: Text(
+          monitorLostText,
+          key: const Key('monitorLost'),
+          style:
+              (short ? theme.textTheme.titleMedium : theme.textTheme.titleLarge)
+                  ?.copyWith(
+                    color: theme.colorScheme.onPrimary,
+                    fontWeight: FontWeight.w900,
+                  ),
+        ),
+      ),
+    );
+  }
 }
 
 /// The saved depth settings (shallow, safety, deep) could not be read, so
