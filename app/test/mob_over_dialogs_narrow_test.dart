@@ -276,12 +276,17 @@ void main() {
               await openPlace(tester, 'routes');
               await tester.tap(find.byKey(const Key('routeRow_r1')));
               await settleSome(tester);
-              await tester.tap(
-                find.descendant(
-                  of: find.byKey(const Key('routeRow_r1')),
-                  matching: find.byTooltip('More'),
-                ),
+              // The safety strips above the page (#124) leave the list less
+              // room: the open row's buttons may need a scroll.
+              final more = find.descendant(
+                of: find.byKey(const Key('routeRow_r1')),
+                matching: find.byTooltip('More'),
               );
+              await tester.ensureVisible(more);
+              await settleSome(tester);
+              await tester.tap(more);
+              await settleSome(tester);
+              await tester.ensureVisible(find.byKey(const Key('delete_r1')));
               await settleSome(tester);
               await tester.tap(find.byKey(const Key('delete_r1')));
             } else {
