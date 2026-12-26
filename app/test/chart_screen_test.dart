@@ -515,7 +515,7 @@ void main() {
         // And the magnetic bearing agrees with that Var.
         final m = RegExp(r'(\d{3})°T / (\d{3})°M').firstMatch(t)!;
         final diff = (int.parse(m.group(2)!) - int.parse(m.group(1)!)) % 360;
-        expect(diff, 340);
+        expect(diff, 20, reason: '20 W: magnetic is true + 20');
       });
     }
   }

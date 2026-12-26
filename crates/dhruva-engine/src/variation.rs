@@ -90,13 +90,14 @@ pub struct Variation {
 }
 
 impl Variation {
-    /// (true + var) wrapped to [0, 360); `None` in the blackout zone unless
-    /// the value is manual.
+    /// (true - var) wrapped to [0, 360), as `var_deg` is east positive
+    /// ("east is least"); `None` in the blackout zone unless the value is
+    /// manual.
     pub fn to_magnetic(&self, true_deg: f64) -> Option<f64> {
         if self.zone == MagZone::Blackout && !self.manual {
             return None;
         }
-        let m = (true_deg + self.var_deg).rem_euclid(360.0);
+        let m = (true_deg - self.var_deg).rem_euclid(360.0);
         // rem_euclid can return 360.0 for a tiny negative input.
         Some(if m >= 360.0 { 0.0 } else { m })
     }
