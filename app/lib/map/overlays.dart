@@ -24,9 +24,13 @@ LatLng toLatLng(LatLonDto p) => LatLng(p.lat, p.lon);
 /// The boat at [fix], pointing along its course over ground. The map is
 /// always north-up, so the icon turns by COG alone.
 class BoatLayer extends StatelessWidget {
-  const BoatLayer({super.key, required this.fix});
+  const BoatLayer({super.key, required this.fix, this.cogDeg});
 
   final PositionFixDto? fix;
+
+  /// The course to point the boat at: the last course shown, kept while
+  /// the course is hidden. Null: the boat points up.
+  final double? cogDeg;
 
   static const size = 44.0;
 
@@ -35,7 +39,7 @@ class BoatLayer extends StatelessWidget {
     final f = fix;
     if (f == null) return const SizedBox.shrink();
     final colors = Theme.of(context).extension<DhruvaColors>()!;
-    final cog = f.cogDeg;
+    final cog = cogDeg;
     return MarkerLayer(
       markers: [
         Marker(

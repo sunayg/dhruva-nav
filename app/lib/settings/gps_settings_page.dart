@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../anchor/anchor_sheet.dart' show anchorNotHereText, boatGpsQuestion;
@@ -13,6 +16,9 @@ import 'settings_widgets.dart';
 const boatGpsOffWhileArmed =
     'The anchor alarm is on. Turning this off will set off the GPS lost '
     'alarm. Turn off?';
+const batteryOptimisationLine =
+    'To keep tracks going with the screen off, turn off battery '
+    'optimisation for Dhruva in Android settings.';
 const simulatorWhileArmed =
     'The anchor alarm is on. It will keep using the real GPS once it has '
     'a fix.';
@@ -35,6 +41,10 @@ class _GpsSettingsPageState extends State<GpsSettingsPage> {
   bool _boat = false;
   String? _boatError;
 
+  /// The measured seconds between fixes; null until there are fixes.
+  double? _fixIntervalS;
+  StreamSubscription<EngineEventDto>? _events;
+
   /// The speed and course the simulator starts with (the last ones used).
   double _speedKn = 5;
   double _courseDeg = 0;
@@ -56,6 +66,26 @@ class _GpsSettingsPageState extends State<GpsSettingsPage> {
     } on BridgeError {
       _boat = false;
     }
+    _readInterval();
+    _events = _api.events().listen((e) {
+      if (e.kind == EngineEventKind.fix && mounted) {
+        setState(_readInterval);
+      }
+    });
+  }
+
+  void _readInterval() {
+    try {
+      _fixIntervalS = _api.fixIntervalS();
+    } on BridgeError {
+      _fixIntervalS = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    unawaited(_events?.cancel());
+    super.dispose();
   }
 
   @override
@@ -201,6 +231,22 @@ class _GpsSettingsPageState extends State<GpsSettingsPage> {
               style: theme.textTheme.titleMedium,
             ),
           if (_boatError != null) _notice(theme, _boatError!),
+          SizedBox(height: sizes.gapSmall),
+          Text(
+            _fixIntervalS == null
+                ? 'No fixes yet'
+                : 'A fix every ${_fixIntervalS!.toStringAsFixed(1)} s',
+            key: const Key('fixInterval'),
+            style: theme.textTheme.bodyLarge,
+          ),
+          if (defaultTargetPlatform == TargetPlatform.android) ...[
+            SizedBox(height: sizes.gapSmall),
+            Text(
+              batteryOptimisationLine,
+              key: const Key('batteryLine'),
+              style: theme.textTheme.bodyLarge,
+            ),
+          ],
           SizedBox(height: sizes.sectionGap),
           ..._simulator(theme),
         ],

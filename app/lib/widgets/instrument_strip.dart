@@ -15,6 +15,7 @@ class InstrumentStrip extends StatelessWidget {
   const InstrumentStrip({
     super.key,
     this.fix,
+    this.shown,
     this.follow,
     this.folded = false,
     this.onFoldChanged,
@@ -26,6 +27,10 @@ class InstrumentStrip extends StatelessWidget {
   });
 
   final PositionFixDto? fix;
+
+  /// The smoothed speed and course the engine shows. SOG and COG are read
+  /// from here, not from [fix]. Null (no engine value yet): the fix's own.
+  final MotionDto? shown;
   final FollowStatusDto? follow;
 
   /// True, magnetic or both. Every bearing label says °T or °M.
@@ -79,10 +84,12 @@ class InstrumentStrip extends StatelessWidget {
         onTap: () => onFoldChanged?.call(false),
       );
     }
+    final sogKn = shown != null ? shown!.sogKn : fix?.sogKn;
+    final cogDeg = shown != null ? shown!.cogDeg : fix?.cogDeg;
     final cells = <Widget>[
       _Cell(
         label: 'SOG',
-        value: sog(fix?.sogKn),
+        value: sog(sogKn),
         unit: 'kn',
         valueKey: const Key('sogValue'),
       ),
@@ -90,8 +97,8 @@ class InstrumentStrip extends StatelessWidget {
         sizes,
         'COG',
         'cog',
-        fix?.cogDeg,
-        fix?.cogDeg == null ? null : cogMagDeg,
+        cogDeg,
+        cogDeg == null ? null : cogMagDeg,
       ),
       if (following) ...[
         _Cell(label: 'DTW', value: distance(f.dtwNm), unit: 'nm'),

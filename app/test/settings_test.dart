@@ -526,6 +526,76 @@ void main() {
     }
   }
 
+  const batteryLine =
+      'To keep tracks going with the screen off, turn off battery '
+      'optimisation for Dhruva in Android settings.';
+  final testFix = PositionFixDto(
+    pos: const LatLonDto(lat: 11, lon: 71),
+    timeMs: 0,
+    source: FixSourceDto.device,
+  );
+
+  for (final linux in [false, true]) {
+    for (final d in UiDensity.values) {
+      testWidgets('shows_measured_fix_interval_${d.name}_$linux', (
+        tester,
+      ) async {
+        if (linux) {
+          debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+          addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        }
+        api.fixInterval = null;
+        await pumpSettings(tester, page: 'gps', density: d);
+        expect(find.text('No fixes yet'), findsOneWidget);
+        api.fixInterval = 1.0;
+        api.emitFix(testFix);
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(find.text('A fix every 1.0 s'), findsOneWidget);
+        expect(find.text('No fixes yet'), findsNothing);
+      });
+
+      testWidgets('shows_fix_interval_at_start_${d.name}_$linux', (
+        tester,
+      ) async {
+        if (linux) {
+          debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+          addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        }
+        api.fixInterval = 5.0;
+        await pumpSettings(tester, page: 'gps', density: d);
+        expect(find.text('A fix every 5.0 s'), findsOneWidget);
+      });
+    }
+  }
+
+  testWidgets('fix_interval_night_has_no_white', (tester) async {
+    api.fixInterval = 1.0;
+    await pumpSettings(tester, page: 'gps', theme: ColourModeDto.night);
+    expect(find.text('A fix every 1.0 s'), findsOneWidget);
+    expect(find.text(batteryLine), findsOneWidget);
+    const white = Color(0xFFFFFFFF);
+    final page = find.byKey(const Key('gpsSettingsPage'));
+    for (final t in tester.widgetList<RichText>(
+      find.descendant(of: page, matching: find.byType(RichText)),
+    )) {
+      expect(t.text.style?.color, isNot(white), reason: '${t.text}');
+    }
+  });
+
+  testWidgets('shows_battery_line_on_android_only', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    await pumpSettings(tester, page: 'gps');
+    expect(find.text(batteryLine), findsOneWidget);
+  });
+
+  testWidgets('no_battery_line_on_linux', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    await pumpSettings(tester, page: 'gps');
+    expect(find.text(batteryLine), findsNothing);
+  });
+
   testWidgets('gps_page_night_has_no_white', (tester) async {
     api.setSimulator(
       const SimConfigDto(
