@@ -1221,6 +1221,27 @@ fn files_with_the_same_name_get_a_number() {
     // Each file of the plan says which picked file it is.
     assert_eq!(p.sources, [0, 1, 2, 3, 4, 5, 6]);
     assert_eq!(p.dest, d.path().join(FILES_FOLDER));
+    // Names that differ only in case are one file on Android's storage.
+    let p = plan_files(
+        d.path(),
+        vec![
+            entry("A.KAP", 1, T0),
+            entry("a.kap", 2, T0),
+            entry("a (2).KAP", 3, T0),
+        ],
+        plenty,
+    )
+    .unwrap();
+    let got: Vec<&str> = p.copy.iter().map(|e| e.rel_path.as_str()).collect();
+    assert_eq!(got, ["A.KAP", "a (3).kap", "a (2).KAP"]);
+    let r = plan(
+        d.path(),
+        "Set",
+        SRC,
+        vec![entry("sub/A.kap", 1, T0), entry("SUB/a.KAP", 2, T0)],
+        plenty,
+    );
+    assert!(matches!(r, Err(ImportError::BadName(_))), "{r:?}");
     // A folder import still refuses two files at one path.
     let r = plan(
         d.path(),
@@ -1302,10 +1323,12 @@ fn a_blocked_subfolder_in_commit_names_the_file() {
         Err(ImportError::Io { file, .. }) => assert_eq!(file, "sub/b.kap"),
         other => panic!("{other:?}"),
     }
-    // The rest is in and nothing is left to retry.
-    assert_eq!(fs::read(dest.join("a.kap")).unwrap(), vec![3u8; 12]);
-    assert!(!p.staging.exists());
+    // Refused before the move list: nothing changed, nothing to retry.
+    assert_eq!(fs::read(dest.join("a.kap")).unwrap(), vec![1u8; 10]);
+    assert!(!p.staging.join("MOVES").exists());
     assert!(names(&elsewhere).is_empty());
     abort(&p);
+    assert!(!p.staging.exists());
+    assert_eq!(fs::read(dest.join("a.kap")).unwrap(), vec![1u8; 10]);
     assert!(names(&elsewhere).is_empty());
 }

@@ -321,8 +321,10 @@ struct Checked {
 /// and counted. Two entries at one path are refused, unless `number` is
 /// on: then the later ones are renamed (see [`numbered`]).
 fn check_entries(entries: Vec<SourceEntry>, number: bool) -> Result<Checked, ImportError> {
+    // Compared without case: the Charts folder on Android (and a FAT or
+    // exFAT card) is case-insensitive, so `A.KAP` and `a.kap` are one file.
     let mut taken: std::collections::HashSet<String> =
-        entries.iter().map(|e| e.rel_path.clone()).collect();
+        entries.iter().map(|e| e.rel_path.to_lowercase()).collect();
     let mut seen = std::collections::HashSet::new();
     let mut keep = Vec::new();
     let mut own = 0;
@@ -330,7 +332,7 @@ fn check_entries(entries: Vec<SourceEntry>, number: bool) -> Result<Checked, Imp
         if !rel_ok(&e.rel_path) {
             return Err(ImportError::BadName(e.rel_path));
         }
-        if !seen.insert(e.rel_path.clone()) {
+        if !seen.insert(e.rel_path.to_lowercase()) {
             if !number {
                 return Err(ImportError::BadName(e.rel_path));
             }
@@ -338,7 +340,8 @@ fn check_entries(entries: Vec<SourceEntry>, number: bool) -> Result<Checked, Imp
             if !rel_ok(&new) {
                 return Err(ImportError::BadName(e.rel_path));
             }
-            taken.insert(new.clone());
+            taken.insert(new.to_lowercase());
+            seen.insert(new.to_lowercase());
             e.rel_path = new;
         }
         if e.rel_path
@@ -366,7 +369,7 @@ fn numbered(rel: &str, taken: &std::collections::HashSet<String>) -> String {
     };
     (2u64..)
         .map(|n| format!("{dir}{stem} ({n}){ext}"))
-        .find(|c| !taken.contains(c))
+        .find(|c| !taken.contains(&c.to_lowercase()))
         .unwrap_or_default()
 }
 
@@ -649,6 +652,16 @@ fn commit_update_limited(plan: &ImportPlan, limit: usize) -> Result<PathBuf, Imp
             source: io::Error::other("not a folder"),
         });
     }
+    // A link or a file where a folder belongs, or a folder at a file's
+    // name: refuse now, with nothing changed (after MOVES it is too late).
+    for e in &plan.copy {
+        if place_blocked(&plan.dest, &e.rel_path) {
+            return Err(ImportError::Io {
+                file: e.rel_path.clone(),
+                source: io::Error::other("a link or a file is where its folder belongs"),
+            });
+        }
+    }
     let mut moves: Vec<String> = plan.copy.iter().map(|e| e.rel_path.clone()).collect();
     if !plan.dest.join(RECORD_NAME).exists() {
         let rec = Record {
@@ -752,6 +765,22 @@ fn apply_moves(
     let _ = File::open(root).and_then(|d| d.sync_all());
     fs::remove_dir_all(staging)?;
     Ok(blocked)
+}
+
+/// Something already below `base` is in the way of `rel`: a link or a file
+/// where one of its folders belongs, or a folder at its own name.
+fn place_blocked(base: &Path, rel: &str) -> bool {
+    let mut cur = base.to_path_buf();
+    let parts: Vec<&str> = rel.split('/').collect();
+    for part in &parts[..parts.len() - 1] {
+        cur.push(part);
+        match fs::symlink_metadata(&cur) {
+            Ok(m) if m.is_dir() => {}
+            Ok(_) => return true,
+            Err(_) => return false, // made by the move
+        }
+    }
+    fs::symlink_metadata(base.join(rel)).is_ok_and(|m| m.is_dir())
 }
 
 /// Make the folders for `rel` below `base`, one part at a time. False when
