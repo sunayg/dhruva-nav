@@ -214,6 +214,8 @@ class DeviceGps {
     LocationServiceDisabledException() =>
       'Location is turned off on this device',
     PermissionDeniedException() => 'Location permission refused',
+    PlatformException(code: 'precise') =>
+      'Precise location is off: turn it on for Dhruva in Android settings',
     _ => 'Device GPS error: $e',
   };
 

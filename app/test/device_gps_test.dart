@@ -4,6 +4,7 @@ import 'dart:async';
 
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/gps/device_gps.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:geolocator/geolocator.dart';
 
@@ -44,10 +45,34 @@ void main() {
     expect(f.accuracyM, isNull);
   });
 
-  test('minus_one_speed_and_bearing_are_unknown', () {
-    final f = DeviceGps.toFix(pos(speed: -1, heading: -1));
+  test('position_from_map_keeps_minus_one_as_unknown', () {
+    // Shaped like GpsSource.fixMap: int time, -1.0 for unknown values.
+    final p = DeviceGps.positionFromMap({
+      'timeMs': 1766000000000,
+      'lat': 18.92,
+      'lon': 72.83,
+      'speedMs': -1.0,
+      'bearingDeg': 123.0,
+      'accuracyM': -1.0,
+    });
+    expect(p.heading, 123.0);
+    expect(p.timestamp.millisecondsSinceEpoch, 1766000000000);
+    final f = DeviceGps.toFix(p);
     expect(f.sogKn, isNull);
-    expect(f.cogDeg, isNull);
+    expect(f.cogDeg, isNull, reason: 'no speed: course unknown');
+    expect(f.accuracyM, isNull);
+    final moving = DeviceGps.toFix(
+      DeviceGps.positionFromMap({
+        'timeMs': 1766000000000,
+        'lat': 18.92,
+        'lon': 72.83,
+        'speedMs': 3.0,
+        'bearingDeg': 123.0,
+        'accuracyM': 4.0,
+      }),
+    );
+    expect(moving.cogDeg, 123.0);
+    expect(moving.accuracyM, 4.0);
   });
 
   test('device_fix_course_known_only_when_moving', () {
@@ -177,6 +202,18 @@ void main() {
       live.single.add(pos());
       await tester.pump();
       expect(api.pushed, hasLength(1));
+    });
+
+    testWidgets('precise_location_off_says_so_and_retries', (tester) async {
+      await gps.start();
+      feeds.last.addError(PlatformException(code: 'precise'));
+      await tester.pump();
+      expect(
+        gps.off.value,
+        'Precise location is off: turn it on for Dhruva in Android settings',
+      );
+      await tester.pump(const Duration(seconds: 1));
+      expect(feeds, hasLength(2), reason: 'still retries');
     });
 
     testWidgets('interval_change_before_start_is_remembered', (tester) async {

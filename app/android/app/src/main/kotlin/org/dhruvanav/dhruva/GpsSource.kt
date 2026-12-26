@@ -2,8 +2,10 @@
 
 package org.dhruvanav.dhruva
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.pm.PackageManager
 import android.location.Location
 import android.location.LocationManager
 import androidx.core.content.ContextCompat
@@ -54,7 +56,16 @@ class GpsSource(context: Context) : EventChannel.StreamHandler {
             )
             listener = l
         } catch (e: SecurityException) {
-            events.error("permission", e.message ?: "Location permission refused", null)
+            // Android 12+: "approximate" location is a grant, but the GPS
+            // provider needs the precise one.
+            val fine = ContextCompat.checkSelfPermission(
+                app, Manifest.permission.ACCESS_FINE_LOCATION,
+            ) == PackageManager.PERMISSION_GRANTED
+            val coarse = ContextCompat.checkSelfPermission(
+                app, Manifest.permission.ACCESS_COARSE_LOCATION,
+            ) == PackageManager.PERMISSION_GRANTED
+            val code = if (!fine && coarse) "precise" else "permission"
+            events.error(code, e.message ?: "Location permission refused", null)
         } catch (e: Exception) {
             events.error("gps", e.message ?: e.javaClass.simpleName, null)
         }
