@@ -9,9 +9,17 @@
 //! store, like a plugin layer's. A layer that was never chosen is off, with
 //! the quantity's default look.
 //!
-//! A **look** is `barbs`, `arrows`, `isolines`, `shading` or `numbers`.
-//! This task builds `shading` (an RGBA PNG) and `numbers` (a draw list);
-//! until the others exist, a look that is not built is drawn as `numbers`.
+//! A **look** is `barbs`, `arrows`, `isolines` (`isolines_fine` is the same
+//! with lines every 2 hPa), `shading` or `numbers`. `shading` is an RGBA
+//! PNG; every other look is a draw list whose colour ids index the plugin
+//! palette ([`dhruva_s52::plugin_palette`]).
+//!
+//! Barbs and arrows sit on a lattice that is fixed on the world pixels, a
+//! fixed number of millimetres apart, so they do not jump at tile edges.
+//! A glyph is a line, and a painter cuts lines at the tile edge: so each
+//! tile draws every glyph that reaches into it, the same glyph from the
+//! same sample, and the parts meet. Text is not cut by the painter, so a
+//! label belongs to the one tile that holds its anchor.
 //!
 //! A **field tile** is made at the chart time, by sampling the field store
 //! (so a chart time between two steps is interpolated), on the plugin tile
@@ -23,6 +31,9 @@
 //! The chart time that is "now" follows the clock; so that every call does
 //! not make a new cache key, tiles at "now" are made for the minute.
 
+pub mod arrows;
+pub mod barbs;
+pub mod isolines;
 pub mod ramps;
 pub mod shading;
 
@@ -59,11 +70,14 @@ pub const NUMBERS_SPACING_MM: f32 = 20.0;
 /// Size of label text, in millimetres.
 const NUMBERS_TEXT_MM: f32 = 3.2;
 
-/// Most points of one `sample` call (the field store's limit is 10 000).
+/// Rows of the shading's blocks sampled at once.
 const SAMPLE_CHUNK_ROWS: usize = 78;
 
 /// The colour id of the `primary` role: the text colour.
 const TEXT_COLOUR: u16 = 0;
+
+/// Most points of one `sample` call (the field store's limit is 10 000).
+const SAMPLE_POINTS: usize = 8000;
 
 /// How a field layer is drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -71,6 +85,7 @@ pub enum FieldLook {
     Barbs,
     Arrows,
     Isolines,
+    IsolinesFine,
     Shading,
     Numbers,
 }
@@ -81,6 +96,7 @@ impl FieldLook {
             FieldLook::Barbs => "barbs",
             FieldLook::Arrows => "arrows",
             FieldLook::Isolines => "isolines",
+            FieldLook::IsolinesFine => "isolines_fine",
             FieldLook::Shading => "shading",
             FieldLook::Numbers => "numbers",
         }
@@ -91,15 +107,11 @@ impl FieldLook {
             "barbs" => FieldLook::Barbs,
             "arrows" => FieldLook::Arrows,
             "isolines" => FieldLook::Isolines,
+            "isolines_fine" => FieldLook::IsolinesFine,
             "shading" => FieldLook::Shading,
             "numbers" => FieldLook::Numbers,
             _ => return None,
         })
-    }
-
-    /// Is the look drawn yet? (Barbs, arrows and isolines are Task B3b.)
-    pub fn is_built(self) -> bool {
-        matches!(self, FieldLook::Shading | FieldLook::Numbers)
     }
 }
 
@@ -138,7 +150,7 @@ fn table_looks(q: FieldQuantity) -> Vec<FieldLook> {
     match q {
         Q::WindMps => vec![L::Barbs, L::Shading, L::Arrows, L::Numbers],
         Q::GustMps => vec![L::Shading, L::Numbers],
-        Q::PressureMslPa => vec![L::Isolines, L::Shading],
+        Q::PressureMslPa => vec![L::Isolines, L::IsolinesFine, L::Shading],
         Q::WaveHeightM => vec![L::Shading, L::Isolines, L::Numbers],
         Q::WaveDirMeanFromDeg | Q::WaveDirPeakFromDeg => vec![L::Arrows, L::Numbers],
         Q::WavePeriodMeanS | Q::WavePeriodPeakS => vec![L::Numbers],
@@ -364,6 +376,18 @@ struct Group {
     ids: Vec<(u8, String)>,
     areas: Vec<Bbox>,
     generation: u64,
+    /// The field this layer is drawn with besides its own: the wave period
+    /// that gives the length of a wave direction's arrows.
+    aux: Option<String>,
+}
+
+/// The period field a wave direction's arrows take their length from.
+fn period_partner(q: FieldQuantity) -> Option<FieldQuantity> {
+    match q {
+        FieldQuantity::WaveDirMeanFromDeg => Some(FieldQuantity::WavePeriodMeanS),
+        FieldQuantity::WaveDirPeakFromDeg => Some(FieldQuantity::WavePeriodPeakS),
+        _ => None,
+    }
 }
 
 fn level_text(l: FieldLevel) -> String {
@@ -419,13 +443,20 @@ impl Group {
         }
     }
 
-    fn touches(&self, tile: TileId) -> bool {
+    /// Does the field reach the tile? A tile of a drawn look also takes
+    /// what its neighbours' glyphs reach into it: half a tile more.
+    fn touches(&self, tile: TileId, grown: bool) -> bool {
         let b = tile_bounds(tile);
+        let (gx, gy) = if grown {
+            ((b.east - b.west) / 2.0, (b.north - b.south) / 2.0)
+        } else {
+            (0.0, 0.0)
+        };
         self.areas.iter().any(|a| {
-            a.south_deg < b.north
-                && a.north_deg > b.south
-                && a.west_deg < b.east
-                && a.east_deg > b.west
+            a.south_deg < b.north + gy
+                && a.north_deg > b.south - gy
+                && a.west_deg < b.east + gx
+                && a.east_deg > b.west - gx
         })
     }
 }
@@ -468,15 +499,34 @@ impl Engine {
                 ids: Vec::new(),
                 areas: Vec::new(),
                 generation: 0,
+                aux: None,
             });
             g.ids.push((meta.part, info.id.clone()));
             g.areas.push(info.area);
             g.generation = g.generation.wrapping_add(generation);
         }
+        for g in by.values_mut() {
+            g.ids.sort();
+        }
+        // Wave direction takes its arrows' length from the period of the
+        // same dataset: its tiles must be made again when that is replaced.
+        let aux: Vec<(String, String, u64)> = by
+            .values()
+            .filter_map(|g| {
+                let q = period_partner(g.quantity)?;
+                let p = by.get(&layer_id(&g.publisher, &g.dataset, q, g.level))?;
+                Some((g.id.clone(), p.ids.first()?.1.clone(), p.generation))
+            })
+            .collect();
+        for (id, field, generation) in aux {
+            if let Some(g) = by.get_mut(&id) {
+                g.aux = Some(field);
+                g.generation = g.generation.wrapping_add(generation.rotate_left(32));
+            }
+        }
         let entries: Vec<Entry> = by
             .into_values()
-            .map(|mut group| {
-                group.ids.sort();
+            .map(|group| {
                 let looks = looks_of(group.quantity);
                 let pref = m
                     .store()
@@ -593,7 +643,8 @@ impl Engine {
         else {
             return Ok(None);
         };
-        if !e.on || !e.group.in_range(at_ms) || !e.group.touches(tile) {
+        if !e.on || !e.group.in_range(at_ms) || !e.group.touches(tile, e.look != FieldLook::Shading)
+        {
             return Ok(None);
         }
         let ppm = sane_ppm(px_per_mm);
@@ -625,12 +676,14 @@ impl Engine {
         let ids: Vec<String> = e.group.ids.iter().map(|(_, id)| id.clone()).collect();
         let quantity = e.group.quantity;
         let look = e.look;
+        let aux = e.group.aux.clone();
         let job_key = key;
         let job = Box::new(move || {
             let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 render(
                     &store,
                     &ids,
+                    aux.as_deref(),
                     quantity,
                     look,
                     tile,
@@ -744,6 +797,7 @@ pub fn numbers_spacing_px(px_per_mm: f32) -> u32 {
 fn render(
     store: &FieldStore,
     ids: &[String],
+    aux: Option<&str>,
     q: FieldQuantity,
     look: FieldLook,
     tile: TileId,
@@ -757,11 +811,101 @@ fn render(
         return Ok(Vec::new());
     };
     let first = std::slice::from_ref(first);
+    let job = Job {
+        store,
+        ids: first,
+        q,
+        tile,
+        ppm,
+        at_ms,
+        deadline,
+    };
     match look {
         FieldLook::Shading => shaded(store, first, q, tile, mode, at_ms, deadline),
-        // Looks that are not built yet are numbers.
-        _ => numbers(store, first, q, tile, ppm, at_ms, deadline),
+        FieldLook::Numbers => numbers(store, first, q, tile, ppm, at_ms, deadline),
+        FieldLook::Barbs => barbs::tile(&job),
+        FieldLook::Arrows => arrows::tile(&job, aux, mode),
+        FieldLook::Isolines => isolines::tile(&job, isolines::Spacing::Standard),
+        FieldLook::IsolinesFine => isolines::tile(&job, isolines::Spacing::Fine),
     }
+}
+
+/// What a tile of a drawn look is made from.
+struct Job<'a> {
+    store: &'a FieldStore,
+    ids: &'a [String],
+    q: FieldQuantity,
+    tile: TileId,
+    ppm: f32,
+    at_ms: i64,
+    deadline: Instant,
+}
+
+impl Job<'_> {
+    /// The field's values at points (lat, lon), `comps` for each, in chunks
+    /// the store accepts; NaN where there is no data.
+    fn sample(&self, ids: &[String], points: &[(f64, f64)]) -> std::result::Result<Vec<f32>, Over> {
+        let comps = self.q.components();
+        let mut out = Vec::with_capacity(points.len() * comps);
+        for chunk in points.chunks(SAMPLE_POINTS) {
+            let got = self
+                .store
+                .sample(ids, chunk, self.at_ms)
+                .map_err(|_| Over::Failed)?;
+            let values = got.first().ok_or(Over::Failed)?;
+            if values.len() != chunk.len() * comps {
+                return Err(Over::Failed);
+            }
+            out.extend_from_slice(values);
+            self.check_time()?;
+        }
+        Ok(out)
+    }
+
+    fn check_time(&self) -> std::result::Result<(), Over> {
+        if Instant::now() >= self.deadline {
+            Err(Over::Time)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// Points of the lattice of `step` px that is fixed on the world: centres
+/// at `(k + ½) · step` that lie in the tile grown by `margin` px (half-open
+/// on the right and bottom), inside the world. As (world x, world y).
+fn lattice(tile: TileId, step: f64, margin: f64) -> Vec<(f64, f64)> {
+    let size = 256.0 * (1u64 << tile.z) as f64;
+    let (tx0, ty0) = (f64::from(tile.x) * 256.0, f64::from(tile.y) * 256.0);
+    let first = |t0: f64| (((t0 - margin) / step) - 0.5).ceil() as i64;
+    let mut out = Vec::new();
+    let mut ky = first(ty0);
+    while (ky as f64 + 0.5) * step < ty0 + 256.0 + margin {
+        let wy = (ky as f64 + 0.5) * step;
+        let mut kx = first(tx0);
+        while (kx as f64 + 0.5) * step < tx0 + 256.0 + margin {
+            let wx = (kx as f64 + 0.5) * step;
+            if (0.0..size).contains(&wx) && (0.0..size).contains(&wy) {
+                out.push((wx, wy));
+            }
+            kx += 1;
+        }
+        ky += 1;
+    }
+    out
+}
+
+/// A world pixel as a point of a tile's draw list (16 units to a pixel).
+fn tile_units(tile: TileId, wx: f64, wy: f64) -> [f32; 2] {
+    [
+        ((wx - f64::from(tile.x) * 256.0) * 16.0) as f32,
+        ((wy - f64::from(tile.y) * 256.0) * 16.0) as f32,
+    ]
+}
+
+/// The width of a thin line at `ppm`, in pixels.
+fn line_px(ppm: f32) -> f32 {
+    (0.35 * ppm).clamp(1.2, 4.0)
 }
 
 /// The display value of one sampled point: speed for a vector.
