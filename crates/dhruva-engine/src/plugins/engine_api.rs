@@ -374,19 +374,19 @@ impl Engine {
 
     /// The engine's wall clock in UTC milliseconds (a test's clock in
     /// tests): the chart time when it is not moved.
-    fn plugin_now_ms(&self) -> i64 {
+    pub(super) fn plugin_now_ms(&self) -> i64 {
         self.plugin_manager()
             .map_or(0, |m| m.shared.drafts.now().timestamp_millis())
     }
 
-    /// [`plugin_layers`](Self::plugin_layers) for a chart time: `None` is
-    /// now. A time-based layer's `time_state` is the one at that time. (The
-    /// chart time itself is stage 5's: the app passes `None` until then.)
+    /// [`plugin_layers`](Self::plugin_layers) for a time: `None` is the chart
+    /// time ([`Engine::chart_time`]). A time-based layer's `time_state` is
+    /// the one at that time.
     pub fn plugin_layers_at(&self, chart_time_ms: Option<i64>) -> Vec<PluginLayerInfo> {
         let Some(m) = self.plugin_manager() else {
             return Vec::new();
         };
-        let at_ms = chart_time_ms.unwrap_or_else(|| self.plugin_now_ms());
+        let at_ms = self.chart_ms_or(chart_time_ms);
         let states = super::lock(&m.shared.states).clone();
         m.shared
             .layers
@@ -434,8 +434,8 @@ impl Engine {
         self.plugin_layer_tile_at(plugin, layer, z, x, y, px_per_mm, None)
     }
 
-    /// [`plugin_layer_tile`](Self::plugin_layer_tile) at a chart time:
-    /// `None` is now. A time-based layer draws only the features whose
+    /// [`plugin_layer_tile`](Self::plugin_layer_tile) at a time: `None` is
+    /// the chart time. A time-based layer draws only the features whose
     /// range holds that time.
     #[allow(clippy::too_many_arguments)]
     pub fn plugin_layer_tile_at(
@@ -451,7 +451,7 @@ impl Engine {
         let night = self
             .plugin_manager()
             .is_some_and(|m| m.shared.layers.night());
-        let at_ms = chart_time_ms.unwrap_or_else(|| self.plugin_now_ms());
+        let at_ms = self.chart_ms_or(chart_time_ms);
         self.plugin_layer_tile_mode(plugin, layer, z, x, y, px_per_mm, night, at_ms)
     }
 
@@ -567,7 +567,7 @@ impl Engine {
         let png = self.render_tile_with_vectors(z, x, y, mode, px_per_mm)?;
         let night = mode == dhruva_core::ColourMode::Night;
         let mut lists = Vec::new();
-        let at_ms = self.plugin_now_ms();
+        let at_ms = self.chart_ms_or(None);
         for l in self.plugin_layers() {
             if let Some(b) =
                 self.plugin_layer_tile_mode(&l.plugin, &l.layer, z, x, y, px_per_mm, night, at_ms)?

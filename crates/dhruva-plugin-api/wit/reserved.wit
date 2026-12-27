@@ -204,9 +204,9 @@ interface chart-query {
 
 /// Chart time events (the time bar, stage 5). A new interface, so the
 /// stage 4 `event` variant does not change.
-@unstable(feature = chart-time)
+@since(version = 0.1.0)
 interface time-events {
-    @unstable(feature = chart-time)
+    @since(version = 0.1.0)
     variant time-event {
         /// The chart time the person chose, in UTC.
         chart-time-changed(s64),
@@ -218,6 +218,22 @@ interface time-events {
         /// id).
         field-replaced(string),
     }
+}
+
+/// What a plugin exports to be told of chart time and of its fields. The
+/// export is optional: a plugin that wants the `chart-time` or
+/// `fields-changed` event kinds must have it (the host refuses to load it
+/// otherwise); one that wants neither need not. Calls are one at a time
+/// with the others, quick and with the same deadline as `on-event`. The
+/// frozen `guest` interface does not change.
+@since(version = 0.1.0)
+interface time-guest {
+    use time-events.{time-event};
+
+    /// Chart-time changes come as the latest only (a plugin that was slow
+    /// is told the time as it is now, not every step on the way). A
+    /// `field-dropped` or `field-replaced` is never skipped.
+    on-time-event: func(e: time-event);
 }
 
 /// Draft kinds for stage 6 (activate a route, arm the anchor). They are

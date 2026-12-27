@@ -13,7 +13,7 @@ use dhruva_plugin_protocol::{
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use wasmtime::component::{Component, Linker, ResourceTable};
+use wasmtime::component::{Component, Linker, ResourceTable, Val};
 use wasmtime::{Config, Engine, OptLevel, Store, Trap, UpdateDeadline};
 use wasmtime_wasi::WasiCtx;
 
@@ -36,7 +36,14 @@ pub struct Runtime {
 pub struct Instance {
     store: Store<PluginState>,
     guest: bindings::Plugin,
+    /// `time-guest.on-time-event`, if the component exports it. It is found
+    /// by name when the component is loaded: the host's world (`plugin`)
+    /// does not list it, so a component without it still links.
+    time: Option<wasmtime::component::Func>,
 }
+
+/// The name of the optional export, with the interface's package version.
+const TIME_GUEST: &str = "dhruva:plugin/time-guest@0.1.0";
 
 /// A plugin the host knows about. The instance is `None` while loading and
 /// after a fault.
@@ -247,7 +254,15 @@ impl Runtime {
                     plain("the plugin does not fit the host", e)
                 }
             })?;
-        let guest = pre.instantiate(&mut store).map_err(|e| finish(&store, e))?;
+        let instance = pre
+            .instance_pre()
+            .instantiate(&mut store)
+            .map_err(|e| finish(&store, e))?;
+        let guest = bindings::Plugin::new(&mut store, &instance).map_err(|e| finish(&store, e))?;
+        let time = instance
+            .get_export_index(&mut store, None, TIME_GUEST)
+            .and_then(|i| instance.get_export_index(&mut store, Some(&i), "on-time-event"))
+            .and_then(|i| instance.get_func(&mut store, i));
         let ctx = w::InitContext {
             api_version: API_VERSION.to_string(),
             settings_json: args.settings_json,
@@ -266,7 +281,20 @@ impl Runtime {
         end_call(&mut store);
         let offers: p::Offers = offers.into();
         caps::check_offers(&offers).map_err(LoadError::Plain)?;
-        *lock(&entry.inst) = Some(Instance { store, guest });
+        // The two kinds that arrive as `on-time-event` need the export:
+        // naming it now is better than a plugin that never hears.
+        let wants_time = offers
+            .wants
+            .iter()
+            .any(|k| matches!(k, p::EventKind::ChartTime | p::EventKind::FieldsChanged));
+        if wants_time && time.is_none() {
+            return Err(LoadError::Plain(
+                "this plugin asks for chart-time or fields-changed events but does not export \
+                 time-guest (build it with a newer SDK)"
+                    .to_string(),
+            ));
+        }
+        *lock(&entry.inst) = Some(Instance { store, guest, time });
         Ok((offers, fresh))
     }
 
@@ -327,7 +355,7 @@ impl Runtime {
             entry.limits.quick_ms
         };
         let quick = Some(Duration::from_millis(u64::from(quick_ms)));
-        let Instance { store, guest } = inst;
+        let Instance { store, guest, time } = inst;
         let g = guest.dhruva_plugin_guest();
 
         let result: wasmtime::Result<Result<CallOutput, String>> = match call {
@@ -337,6 +365,14 @@ impl Runtime {
                 g.call_on_event(&mut *store, &e.into())
                     .map(|()| Ok(CallOutput::Done))
             }
+            Call::TimeEvent(e) => match time {
+                Some(f) => {
+                    begin_call(store, &self.host, quick, None);
+                    f.call(&mut *store, &[time_val(&e)], &mut [])
+                        .map(|()| Ok(CallOutput::Done))
+                }
+                None => Ok(Err("the plugin does not export time-guest".into())),
+            },
             Call::Ui {
                 panel,
                 node,
@@ -469,6 +505,19 @@ fn classify(e: &wasmtime::Error, hit_memory_cap: bool, cap_bytes: u64) -> (Fault
         format!("{head}: {first}")
     };
     (kind, caps::truncate_chars(&text, MAX_TEXT_CHARS))
+}
+
+/// A `time-event` as a dynamic value (the host's world has no typed binding
+/// for the optional export).
+fn time_val(e: &p::TimeEvent) -> Val {
+    let case =
+        |name: &str, payload: Option<Val>| Val::Variant(name.to_string(), payload.map(Box::new));
+    match e {
+        p::TimeEvent::ChartTimeChanged(ms) => case("chart-time-changed", Some(Val::S64(*ms))),
+        p::TimeEvent::ChartTimeNow => case("chart-time-now", None),
+        p::TimeEvent::FieldDropped(id) => case("field-dropped", Some(Val::String(id.clone()))),
+        p::TimeEvent::FieldReplaced(id) => case("field-replaced", Some(Val::String(id.clone()))),
+    }
 }
 
 #[cfg(test)]

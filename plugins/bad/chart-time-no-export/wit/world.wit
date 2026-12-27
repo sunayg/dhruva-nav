@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+// The plain plugin world: `guest` is exported, `time-guest` is not.
+package dhruva:chart-time-no-export-test;
+
+world chart-time-no-export {
+    include dhruva:plugin/plugin@0.1.0;
+}

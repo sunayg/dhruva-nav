@@ -36,6 +36,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "chart-time-no-export"
+version = "0.1.0"
+dependencies = [
+ "wit-bindgen",
+]
+
+[[package]]
 name = "deep-panel"
 version = "0.1.0"
 dependencies = [

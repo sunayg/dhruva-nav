@@ -12,22 +12,59 @@
 //! impl Guest for MyPlugin { /* init, on_event, on_ui, run_command, run_job */ }
 //! dhruva_plugin_sdk::export_plugin!(MyPlugin);
 //! ```
+//!
+//! # Chart time and field events
+//!
+//! A plugin that asks for the `chart-time` or `fields-changed` event kinds
+//! (in `wants`) is told of them through a second export, `time-guest`, one
+//! call: `on_time_event`. [`export_plugin!`] gives your plugin one that does
+//! nothing, so a plugin that does not care writes nothing more. To act on
+//! the events, implement [`TimeGuest`] and export with
+//! [`export_plugin_with_time!`] instead:
+//!
+//! ```ignore
+//! impl TimeGuest for MyPlugin {
+//!     fn on_time_event(e: TimeEvent) { /* ChartTimeChanged(ms), ChartTimeNow,
+//!                                          FieldDropped(id), FieldReplaced(id) */ }
+//! }
+//! dhruva_plugin_sdk::export_plugin_with_time!(MyPlugin);
+//! ```
+//!
+//! Chart-time changes arrive as the latest only; a dropped or replaced field
+//! is never skipped. A plugin that wants those kinds but has no `time-guest`
+//! export is refused at load.
 
 wit_bindgen::generate!({
-    world: "plugin",
+    world: "plugin-timed",
     path: "../dhruva-plugin-api/wit",
     pub_export_macro: true,
-    export_macro_name: "export_plugin",
+    export_macro_name: "export_plugin_with_time",
     default_bindings_module: "dhruva_plugin_sdk",
 });
 
 pub use exports::dhruva::plugin::guest::Guest;
+pub use exports::dhruva::plugin::time_guest::Guest as TimeGuest;
+
+/// Export your plugin (it implements [`Guest`]). It also exports `time-guest`
+/// with a handler that does nothing; use [`export_plugin_with_time!`] to act
+/// on chart-time and field events.
+#[macro_export]
+macro_rules! export_plugin {
+    ($ty:ident) => {
+        impl $crate::TimeGuest for $ty {
+            fn on_time_event(_e: $crate::dhruva::plugin::time_events::TimeEvent) {}
+        }
+        $crate::export_plugin_with_time!($ty);
+    };
+}
 
 pub mod fields;
 pub mod storage;
 
 /// Everything a plugin usually needs.
 pub mod prelude {
+    pub use crate::TimeGuest;
+    pub use crate::dhruva::plugin::time_events::TimeEvent;
     pub use crate::dhruva::plugin::types::*;
     pub use crate::dhruva::plugin::{
         drafts, fields, files, jobs, layers, log, nav, net, notices, route_drafts, routes,

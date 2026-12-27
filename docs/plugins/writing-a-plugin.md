@@ -135,9 +135,21 @@ in its own module so you can unit-test it on the host:
 | `on-ui(panel, node, action)` | the user presses, toggles or types in your panel | react |
 | `run-command(name, args)` | the app or a panel runs a command you offered | short work |
 | `run-job(job, name, args)` | a long job | check `jobs::is_cancelled` now and then |
+| `on-time-event(e)` (optional export `time-guest`) | the chart time moved, or a field you read was replaced or dropped | `ChartTimeChanged(ms)`, `ChartTimeNow`, `FieldReplaced(id)`, `FieldDropped(id)` |
 
 Calls to a plugin run one at a time. `init` and the other calls have
 deadlines (see Limits).
+
+**Chart time and fields.** Ask for the `ChartTime` or `FieldsChanged` kind in
+`wants` and the engine tells you through `on-time-event`. The SDK exports a
+handler that does nothing, so you only write one if you care: implement
+`TimeGuest` and export with `dhruva_plugin_sdk::export_plugin_with_time!`
+instead of `export_plugin!`. Chart-time changes arrive as the latest only (a
+person dragging the time bar gives you one call, not fifty). `FieldReplaced`
+and `FieldDropped` go to a plugin that read the field (with `read-grid` or
+`sample`) and, for a field the engine had to drop for room, to its owner;
+each one is sent, in order. A plugin that wants these kinds without the
+export does not load; the reason says so.
 
 What the plugin calls (modules in the SDK prelude): `log`, `settings`
 (`get`), `nav` (`latest_fix`, `magnetic_variation`), `routes` (read routes,
@@ -201,10 +213,10 @@ times. The chart shows the features whose time holds now. Rules:
   log says how many were left out, as it does for a bad coordinate. If more
   than half the layer is bad, the call returns `invalid-input` and the old
   layer stays.
-- The distinct `from_ms` times (at most 500) will be the steps of the time
-  bar that comes with the chart time (stage 5). Until then the layer follows
-  the clock: the chart redraws it as the time moves past the start or the
-  end of a feature, at most once a minute.
+- The distinct `from_ms` times (at most 500) are steps of the time bar. The
+  layer is drawn at the chart time: the time the person chose, or the clock
+  when the bar is on "now" (then the chart redraws it as the time moves past
+  the start or the end of a feature, at most once a minute).
 - Mixing is fine across calls: a later `set_layer` replaces a timed layer
   and the other way round.
 

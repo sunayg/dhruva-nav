@@ -1062,7 +1062,15 @@ fn time_events_round_trip_including_field_replaced() {
         TimeEvent::FieldDropped("wind".into()),
         TimeEvent::FieldReplaced("wind".into()),
     ] {
-        round_trip(e);
+        round_trip(e.clone());
+        // Sent to a plugin as a call: the case goes at the end of `Call`.
+        let call = Call::TimeEvent(e);
+        assert_eq!(postcard::to_allocvec(&call).unwrap()[0], 5);
+        round_trip(ToHost::Call {
+            id: CallId(9),
+            plugin: PluginId("org.a".into()),
+            call,
+        });
     }
 }
 

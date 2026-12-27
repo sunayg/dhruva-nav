@@ -44,6 +44,7 @@
 //! Nothing here is joined at shutdown (see `PluginManager::shutdown`): the
 //! threads hold no reference to the engine, only a weak emitter.
 
+pub mod chart_time;
 mod code;
 mod engine_api;
 pub mod fields;
@@ -73,6 +74,7 @@ use std::time::{Duration, Instant};
 
 use dhruva_plugin_protocol::{ColourModeKind, FixData, FollowState, FollowStatus, Level, UiAction};
 
+pub use chart_time::ChartTime;
 pub use install::{InstallOffer, PluginInfo};
 #[cfg(feature = "in-process-host")]
 pub use launcher::InProcessLauncher;
@@ -410,6 +412,9 @@ pub(crate) struct Shared {
     pub file_pool: Arc<net::FetchPool>,
     /// The field store (G15): gridded data plugins publish.
     pub fields: Arc<fields::FieldStore>,
+    /// The chart time the person chose; `None` is "now" (see
+    /// [`chart_time`]).
+    pub chart_time: Mutex<Option<i64>>,
     /// How many picked files each plugin has open (the supervisor keeps
     /// them; this is its count, for the tests).
     #[cfg(feature = "test-hooks")]
@@ -495,6 +500,14 @@ impl PluginManager {
     pub fn set_foreground(&self, fg: bool) {
         self.shared.foreground.store(fg, Ordering::SeqCst);
         self.shared.inbox.wake();
+    }
+
+    /// Store the chart time and tell the plugins that want it.
+    pub fn set_chart_time(&self, utc_ms: Option<i64>) {
+        *lock(&self.shared.chart_time) = utc_ms;
+        self.shared
+            .inbox
+            .push_ctl(supervisor::Cmd::ChartTime(utc_ms));
     }
 
     pub fn set_colour_mode(&self, mode: ColourModeKind) {

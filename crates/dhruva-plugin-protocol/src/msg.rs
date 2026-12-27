@@ -151,6 +151,8 @@ pub enum Call {
         #[serde(deserialize_with = "capped_vec::<_, _, MAX_ARGS>")]
         args: Vec<(String, Value)>,
     },
+    /// A chart time or field event, for a plugin that exports `time-guest`.
+    TimeEvent(TimeEvent),
 }
 
 // ---------------------------------------------------------------- host -> engine
@@ -548,14 +550,17 @@ pub enum EventKind {
     Paused,
     Resumed,
     DraftResult,
-    /// Wanted by a plugin; the engine sends nothing for it before stage 5.
+    /// Wanted by a plugin: it is sent `chart-time-changed` and
+    /// `chart-time-now` ([`TimeEvent`]). The plugin must export `time-guest`.
     ChartTime,
-    /// Wanted by a plugin; the engine sends nothing for it before stage 5.
+    /// Wanted by a plugin: it is sent `field-dropped` and `field-replaced`
+    /// ([`TimeEvent`]). The plugin must export `time-guest`.
     FieldsChanged,
 }
 
-/// Events of the stage 5 interface `time-events` (reserved WIT). Not part of
-/// [`Event`], which is frozen; the engine sends none in stage 4.
+/// Events of the interface `time-events`, delivered through the optional
+/// export `time-guest` (a [`Call::TimeEvent`]). Not part of [`Event`], which
+/// is frozen.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum TimeEvent {
     /// The chart time the person chose, in UTC.

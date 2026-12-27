@@ -29,3 +29,12 @@ world plugin {
 
     export guest;
 }
+
+// A plugin that also exports `time-guest`: what a plugin built with the SDK
+// is (the SDK gives a default handler that does nothing). The host's own
+// world is `plugin` above: it finds `time-guest` by name when it loads the
+// component, so a plugin that does not export it still loads.
+world plugin-timed {
+    include plugin;
+    export time-guest;
+}

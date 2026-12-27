@@ -87,13 +87,20 @@ impl Budget {
 /// Why a field was announced to its owner and readers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FieldNoticeKind {
-    /// Dropped to make room for other data.
+    /// Dropped to make room for other data. The owner and the readers are
+    /// told (`field-dropped`).
     Evicted,
+    /// The owner removed it, or the owner went away. The readers are told
+    /// (`field-dropped`); the owner did it.
+    Removed,
+    /// The owner replaced its data (the id stays). The readers are told
+    /// (`field-replaced`).
+    Replaced,
 }
 
 /// Something that happened to a field that its owner or a reader should be
-/// told (the `fields-changed` event kind; the delivery to the guest is
-/// stage 5's time events).
+/// told (the `fields-changed` event kind): the supervisor takes these and
+/// delivers them through `time-guest`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldNotice {
     /// The plugin to tell.
@@ -373,6 +380,26 @@ impl Inner {
         best.map(|(k, _)| k)
     }
 
+    /// Drop a field and queue the notices its kind calls for.
+    fn drop_told(&mut self, key: u64, kind: FieldNoticeKind) {
+        let Some(f) = self.drop_field(key) else {
+            return;
+        };
+        let mut tell: BTreeSet<String> = f.readers.clone();
+        if kind == FieldNoticeKind::Evicted {
+            tell.insert(f.publisher.clone());
+        }
+        for plugin in tell {
+            self.push_notice(FieldNotice {
+                plugin,
+                field_id: f.id.clone(),
+                publisher: f.publisher.clone(),
+                dataset: f.meta.dataset.clone(),
+                kind,
+            });
+        }
+    }
+
     fn evict_dataset(&mut self, publisher: &str, dataset: &str) {
         let keys: Vec<u64> = self
             .fields
@@ -381,20 +408,7 @@ impl Inner {
             .map(|(k, _)| *k)
             .collect();
         for k in keys {
-            let Some(f) = self.drop_field(k) else {
-                continue;
-            };
-            let mut tell: BTreeSet<String> = f.readers.clone();
-            tell.insert(f.publisher.clone());
-            for plugin in tell {
-                self.push_notice(FieldNotice {
-                    plugin,
-                    field_id: f.id.clone(),
-                    publisher: f.publisher.clone(),
-                    dataset: f.meta.dataset.clone(),
-                    kind: FieldNoticeKind::Evicted,
-                });
-            }
+            self.drop_told(k, FieldNoticeKind::Evicted);
         }
     }
 }
@@ -485,6 +499,26 @@ impl FieldStore {
 
     pub fn ram_used(&self) -> u64 {
         lock(&self.inner).ram_used()
+    }
+
+    /// The valid times of every field in the store together: sorted, each
+    /// once. (The time bar's steps from fields; the shown datasets narrow
+    /// them in task B3.)
+    pub fn valid_times_ms(&self) -> Vec<i64> {
+        let g = lock(&self.inner);
+        let mut all: Vec<i64> = g
+            .fields
+            .values()
+            .flat_map(|f| f.meta.valid_times_ms.iter().copied())
+            .collect();
+        all.sort_unstable();
+        all.dedup();
+        all
+    }
+
+    /// Notices are waiting to be taken.
+    pub fn has_notices(&self) -> bool {
+        !lock(&self.inner).notices.is_empty()
     }
 
     pub fn field_count(&self) -> usize {
@@ -855,7 +889,18 @@ impl FieldStore {
                 f.spill = spill;
                 f.ram = None;
                 f.last_used = tick;
-                Ok(f.id.clone())
+                let (fid, readers) = (f.id.clone(), f.readers.clone());
+                let (publisher, dataset) = (f.publisher.clone(), f.meta.dataset.clone());
+                for plugin in readers {
+                    g.push_notice(FieldNotice {
+                        plugin,
+                        field_id: fid.clone(),
+                        publisher: publisher.clone(),
+                        dataset: dataset.clone(),
+                        kind: FieldNoticeKind::Replaced,
+                    });
+                }
+                Ok(fid)
             }
             None => {
                 if g.same_identity(plugin, &head.meta).is_some() {
@@ -903,7 +948,7 @@ impl FieldStore {
             .filter(|k| g.fields.get(k).is_some_and(|f| f.publisher == plugin));
         match key {
             Some(k) => {
-                g.drop_field(k);
+                g.drop_told(k, FieldNoticeKind::Removed);
                 Ok(())
             }
             None => Err(invalid("no such field of yours")),
@@ -920,7 +965,7 @@ impl FieldStore {
             .map(|(k, _)| *k)
             .collect();
         for k in keys {
-            g.drop_field(k);
+            g.drop_told(k, FieldNoticeKind::Removed);
         }
         Ok(())
     }
@@ -935,7 +980,7 @@ impl FieldStore {
             .map(|(k, _)| *k)
             .collect();
         for k in keys {
-            g.drop_field(k);
+            g.drop_told(k, FieldNoticeKind::Removed);
         }
         let ups: Vec<(String, u32)> = g
             .uploads

@@ -22,8 +22,8 @@ use dhruva_plugin_protocol::{
     Call, CallId, CallOutput, ColourModeKind, Event, EventKind, FaultKind, FixData, FollowState,
     FollowStatus, FrameError, FromHost, HostError, LatLon, Level, Limits, MAX_FILE_PART_BYTES,
     MAX_FRAME_BYTES, MAX_HOST_MSG_COST, Offers, PROTOCOL_VERSION, Permission, PluginId, Reply,
-    ReqId, Request, ReservedService, SampleValues, StorageOp, StoredFile, ToHost, floats_to_le,
-    read_frame_no_fds_measured, write_frame,
+    ReqId, Request, ReservedService, SampleValues, StorageOp, StoredFile, TimeEvent, ToHost,
+    floats_to_le, read_frame_no_fds_measured, write_frame,
 };
 
 use sha2::{Digest as _, Sha256};
@@ -149,6 +149,12 @@ fn si(k: HostKind) -> usize {
 /// A command from the engine's API.
 pub(crate) enum Cmd {
     Colour(ColourModeKind),
+    /// The chart time moved (`None`: back to now). The shared value is
+    /// already set.
+    ChartTime(Option<i64>),
+    /// The field store has notices to deliver (a field was replaced,
+    /// removed or evicted).
+    FieldNotices,
     TurnOn(String),
     /// The user turned it off (the record already says so).
     TurnOff(String),
@@ -380,15 +386,27 @@ impl Backoff {
 
 // ---------------------------------------------------------------- state
 
-/// Events waiting for one plugin. `Fix`, `ActiveRoute` and `ColourMode` keep
-/// only the latest (spec §6.3).
+/// Events waiting for one plugin. `Fix`, `ActiveRoute`, `ColourMode` and the
+/// chart time keep only the latest (spec §6.3). The field events (dropped,
+/// replaced) are all kept, in order, within [`QUEUE_MAX`].
 #[derive(Default)]
 struct PQueue {
     fix: Option<FixData>,
     route: Option<Option<String>>,
     colour: Option<ColourModeKind>,
     follow: Option<FollowState>,
+    /// `ChartTimeChanged` or `ChartTimeNow`: the newest replaces the one
+    /// waiting.
+    chart_time: Option<TimeEvent>,
+    /// `FieldDropped` and `FieldReplaced`, oldest first.
+    time_fifo: VecDeque<TimeEvent>,
     fifo: VecDeque<Event>,
+}
+
+/// What the supervisor sends next to a plugin.
+enum Outgoing {
+    Event(Event),
+    Time(TimeEvent),
 }
 
 struct Plug {
@@ -717,6 +735,8 @@ struct Sup {
     /// The master switch.
     master: bool,
     colour: Option<ColourModeKind>,
+    /// The chart time the person chose; `None` is now.
+    chart_time: Option<i64>,
     unclear: VecDeque<Duration>,
     /// Plugins removed, or moved to the other host, while this host
     /// connection lives: what the host sent before it saw the `Unload` is
@@ -878,6 +898,7 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
             data_dir.join("field-cache"),
             super::fields::Budget::platform(),
         )),
+        chart_time: Mutex::new(None),
         #[cfg(feature = "test-hooks")]
         picked_open: Mutex::new(BTreeMap::new()),
         #[cfg(feature = "test-hooks")]
@@ -1054,6 +1075,7 @@ impl Sup {
             foreground: true,
             master: true,
             colour: None,
+            chart_time: None,
             unclear: VecDeque::new(),
             gone: Default::default(),
             barriers: Vec::new(),
@@ -1438,6 +1460,9 @@ impl Sup {
         // Its fields go with its layers: nothing it published stays on the
         // chart or in the store.
         self.shared.fields.remove_plugin(id);
+        if self.shared.fields.has_notices() {
+            self.shared.inbox.push_ctl(Cmd::FieldNotices);
+        }
         for layer in self.shared.layers.clear_plugin(id) {
             self.emit(PluginEvent::LayerChanged {
                 id: id.to_string(),
@@ -2443,6 +2468,7 @@ impl Sup {
             .collect();
         self.shared.layers.set_offered(id, &named);
         let colour = self.colour;
+        let chart_time = self.chart_time;
         let held = {
             let p = self.plugs.get_mut(id).expect("checked above");
             p.load_sent_at = None;
@@ -2453,6 +2479,13 @@ impl Sup {
                 && p.wants(EventKind::ColourMode)
             {
                 p.queue.colour = Some(m);
+            }
+            // A plugin that starts while the chart is not on "now" is told
+            // the time at once.
+            if let Some(ms) = chart_time
+                && p.wants(EventKind::ChartTime)
+            {
+                p.queue.chart_time = Some(TimeEvent::ChartTimeChanged(ms));
             }
             p.held_bytes = 0;
             std::mem::take(&mut p.held)
@@ -2803,6 +2836,31 @@ impl Sup {
         }
     }
 
+    /// Field notices (replaced, removed, evicted) go to the plugins that
+    /// asked for the `fields-changed` kind and are running, each in order.
+    fn deliver_field_notices(&mut self) {
+        use super::fields::FieldNoticeKind;
+        for n in self.shared.fields.take_notices() {
+            let Some(p) = self.plugs.get_mut(&n.plugin) else {
+                continue;
+            };
+            if p.state != PluginState::Running || !p.wants(EventKind::FieldsChanged) {
+                continue;
+            }
+            let e = match n.kind {
+                FieldNoticeKind::Replaced => TimeEvent::FieldReplaced(n.field_id),
+                FieldNoticeKind::Evicted | FieldNoticeKind::Removed => {
+                    TimeEvent::FieldDropped(n.field_id)
+                }
+            };
+            // A plugin that does not keep up misses the newest, as with its
+            // other queued events (the bound is [`QUEUE_MAX`]).
+            if p.queue.time_fifo.len() < QUEUE_MAX {
+                p.queue.time_fifo.push_back(e);
+            }
+        }
+    }
+
     fn on_cmd(&mut self, c: Cmd) {
         match c {
             Cmd::Barrier(tx) => self.barriers.push(tx),
@@ -2814,6 +2872,19 @@ impl Sup {
                     }
                 }
             }
+            Cmd::ChartTime(t) => {
+                self.chart_time = t;
+                let e = match t {
+                    Some(ms) => TimeEvent::ChartTimeChanged(ms),
+                    None => TimeEvent::ChartTimeNow,
+                };
+                for p in self.plugs.values_mut() {
+                    if p.state == PluginState::Running && p.wants(EventKind::ChartTime) {
+                        p.queue.chart_time = Some(e.clone());
+                    }
+                }
+            }
+            Cmd::FieldNotices => self.deliver_field_notices(),
             Cmd::Settings(id, json) => {
                 if let Some(p) = self.plugs.get_mut(&id)
                     && p.state == PluginState::Running
@@ -3160,21 +3231,25 @@ impl Sup {
         // read gives nothing.
         let mut denied = false;
         let event = if let Some(e) = p.queue.fifo.pop_front() {
-            e
+            Outgoing::Event(e)
+        } else if let Some(e) = p.queue.time_fifo.pop_front() {
+            Outgoing::Time(e)
+        } else if let Some(e) = p.queue.chart_time.take() {
+            Outgoing::Time(e)
         } else if let Some(r) = p.queue.route.take() {
             if !perms::allowed(&self.store, id, Permission::RoutesRead) {
                 denied = true;
             }
-            Event::ActiveRoute(r)
+            Outgoing::Event(Event::ActiveRoute(r))
         } else if let Some(c) = p.queue.colour.take() {
-            Event::ColourMode(c)
+            Outgoing::Event(Event::ColourMode(c))
         } else if let Some(f) = p.queue.follow.take() {
             if !perms::allowed(&self.store, id, Permission::RoutesRead)
                 || !perms::allowed(&self.store, id, Permission::Position)
             {
                 denied = true;
             }
-            Event::Follow(f)
+            Outgoing::Event(Event::Follow(f))
         } else if p.queue.fix.is_some()
             && p.last_fix_sent
                 .is_none_or(|t| now.saturating_sub(t) >= FIX_EVERY)
@@ -3185,7 +3260,7 @@ impl Sup {
                     if !perms::allowed(&self.store, id, Permission::Position) {
                         denied = true;
                     }
-                    Event::Fix(f)
+                    Outgoing::Event(Event::Fix(f))
                 }
                 None => return,
             }
@@ -3199,7 +3274,10 @@ impl Sup {
         let msg = ToHost::Call {
             id: call_id,
             plugin: PluginId(id.to_string()),
-            call: Call::Event(event.clone()),
+            call: match &event {
+                Outgoing::Event(e) => Call::Event(e.clone()),
+                Outgoing::Time(e) => Call::TimeEvent(e.clone()),
+            },
         };
         if conn.outbox.push(msg).is_ok() {
             self.next_call += 1;
@@ -3207,11 +3285,16 @@ impl Sup {
         } else {
             // Not sent: keep it for the next pass.
             match event {
-                Event::Fix(f) => p.queue.fix = Some(f),
-                Event::ActiveRoute(r) => p.queue.route = Some(r),
-                Event::ColourMode(c) => p.queue.colour = Some(c),
-                Event::Follow(f) => p.queue.follow = Some(f),
-                e => p.queue.fifo.push_front(e),
+                Outgoing::Event(Event::Fix(f)) => p.queue.fix = Some(f),
+                Outgoing::Event(Event::ActiveRoute(r)) => p.queue.route = Some(r),
+                Outgoing::Event(Event::ColourMode(c)) => p.queue.colour = Some(c),
+                Outgoing::Event(Event::Follow(f)) => p.queue.follow = Some(f),
+                Outgoing::Event(e) => p.queue.fifo.push_front(e),
+                // A newer chart time may have come meanwhile: it wins.
+                Outgoing::Time(e @ (TimeEvent::ChartTimeChanged(_) | TimeEvent::ChartTimeNow)) => {
+                    p.queue.chart_time.get_or_insert(e);
+                }
+                Outgoing::Time(e) => p.queue.time_fifo.push_front(e),
             }
         }
     }
@@ -3931,6 +4014,7 @@ impl Sup {
         let may_read_others = self.may(id, Permission::FieldsRead).is_ok();
         let (shared, plugin) = (self.shared.clone(), id.to_string());
         let fields = self.shared.fields.clone();
+        let (inbox_shared, fields_after) = (self.shared.clone(), self.shared.fields.clone());
         let (epoch, want) = (p.epoch.clone(), p.epoch.load(Ordering::SeqCst));
         let work: FileWork = Box::new(move || {
             file_hook(&shared, &plugin, "fields", None);
@@ -3952,6 +4036,11 @@ impl Sup {
                         req,
                         result: Err(HostError::Busy),
                     });
+                }
+                // A replace, a remove or an eviction tells the readers: the
+                // supervisor delivers it (never waits).
+                if fields_after.has_notices() {
+                    inbox_shared.inbox.push_ctl(Cmd::FieldNotices);
                 }
             }),
         )
