@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+// The probe imports the reserved, unstable `fields` and `chart-query`
+// interfaces. A stage 4 host refuses it at load; the test kit
+// (crates/dhruva-plugin-testkit) links fakes for them.
+package dhruva:kit-probe-test;
+
+world kit-probe {
+    include dhruva:plugin/plugin@0.1.0;
+    import dhruva:plugin/chart-query@0.1.0;
+    import dhruva:plugin/fields@0.1.0;
+}

@@ -164,6 +164,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.chartListItem,
     required this.sheetRow,
     required this.markDot,
+    required this.draftMarker,
     required this.mapButtonGap,
     required this.pickRadius,
     required this.sheetMaxScreenFraction,
@@ -212,6 +213,9 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.sideChartFloor,
     required this.sidebarShortBelow,
     required this.instrumentFloor,
+    required this.panelWidth,
+    required this.draftStripMin,
+    required this.noticeMin,
     required this.packOutline,
     required this.packOutlineSelected,
     required this.mapPreviewHeight,
@@ -245,6 +249,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     chartListItem: 96,
     sheetRow: 56,
     markDot: 12,
+    draftMarker: 16,
     mapButtonGap: 16,
     pickRadius: 24,
     sheetMaxScreenFraction: 0.6,
@@ -293,6 +298,9 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     sideChartFloor: 160,
     sidebarShortBelow: 560,
     instrumentFloor: 80,
+    panelWidth: 420,
+    draftStripMin: 56,
+    noticeMin: 48,
     packOutline: 2,
     packOutlineSelected: 4,
     mapPreviewHeight: 280,
@@ -326,6 +334,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     chartListItem: 72,
     sheetRow: 44,
     markDot: 10,
+    draftMarker: 12,
     mapButtonGap: 8,
     pickRadius: 20,
     sheetMaxScreenFraction: 0.6,
@@ -374,6 +383,9 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     sideChartFloor: 128,
     sidebarShortBelow: 480,
     instrumentFloor: 72,
+    panelWidth: 360,
+    draftStripMin: 40,
+    noticeMin: 40,
     packOutline: 1.5,
     packOutlineSelected: 3,
     mapPreviewHeight: 220,
@@ -442,6 +454,9 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
 
   /// The dot on the group button when charts are switched off.
   final double markDot;
+
+  /// The circle that marks a point of a plugin's draft on the chart.
+  final double draftMarker;
 
   /// Space between the map buttons, and between their columns.
   final double mapButtonGap;
@@ -568,6 +583,12 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// numbers, whole, with no cue over it) when the safety strips want more room than the screen has.
   /// The strips come first: the instruments then scroll in what is left.
   final double instrumentFloor;
+
+  /// Plugins: the width of a plugin panel beside the chart, the least
+  /// height of the drafts strip and of a plugin notice.
+  final double panelWidth;
+  final double draftStripMin;
+  final double noticeMin;
 
   /// Get charts: the line width of a pack's outline on the map, and of the
   /// selected one; the map's height above the list (it never takes more

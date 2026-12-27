@@ -1,0 +1,1242 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// One widget for each kind of panel node. A plugin sends no sizes, colours,
+/// fonts or images: every widget here reads [DhruvaSizes] and [DhruvaColors].
+/// Everything a plugin sends is plain text (never markup or a link), and a
+/// button only tells the engine it was pressed.
+library;
+
+import 'dart:math' as math;
+
+import 'package:material_ui/material_ui.dart';
+
+import '../engine/engine_api.dart';
+import '../settings/ui_prefs.dart';
+import '../tides/tide_layer.dart' show formatHeight;
+import '../theme.dart';
+import '../widgets/bearing_text.dart';
+import '../widgets/position_text.dart';
+import 'area_pick.dart';
+import 'panel_units.dart';
+import 'plugin_widgets.dart' show PluginSwitchRow;
+
+/// What the node widgets of one panel need from the panel.
+class PanelContext {
+  const PanelContext({
+    required this.act,
+    required this.cancelJob,
+    required this.bearings,
+    required this.magnetic,
+    this.pickPosition,
+    this.pickArea,
+    this.units = const PanelUnits(),
+  });
+
+  /// A person acted on the node with this id.
+  final void Function(String node, UiActionDto action) act;
+  final void Function(int job) cancelJob;
+  final BearingMode bearings;
+
+  /// The magnetic bearing of a true one at the boat, from the engine (null
+  /// when it cannot say).
+  final double? Function(double trueDeg) magnetic;
+
+  /// The chart's centre, for a position field; none: the field is not
+  /// settable here.
+  final Future<LatLonDto?> Function()? pickPosition;
+
+  /// Draws a box on the chart, starting from the given one (none: the chart
+  /// picks); null when the chart cannot be drawn on here.
+  final Future<GeoBoxDto?> Function(GeoBoxDto? initial)? pickArea;
+
+  /// The user's height unit and time zone.
+  final PanelUnits units;
+}
+
+const _knPerMs = 3600 / 1852;
+
+/// "30° starboard", "30° port", "0° ahead", "180° astern". An angle from the
+/// boat's heading, turning to starboard (clockwise); never converted.
+String relativeAngleText(double deg) {
+  var a = (deg % 360 + 360) % 360;
+  a = a.roundToDouble() % 360;
+  if (a == 0) return '0° ahead';
+  if (a == 180) return '180° astern';
+  return a < 180 ? '${a.round()}° starboard' : '${(360 - a).round()}° port';
+}
+
+String _minutesText(double minutes) {
+  final total = minutes.round();
+  final h = total ~/ 60, m = total % 60;
+  if (h == 0) return '$m min';
+  return m == 0 ? '$h h' : '$h h $m min';
+}
+
+/// A number in the user's units.
+String formatQuantity(
+  QuantityDto? q,
+  double? v, {
+  BearingMode bearings = BearingMode.trueOnly,
+  double? Function(double trueDeg)? magnetic,
+  PanelUnits units = const PanelUnits(),
+}) {
+  if (v == null || !v.isFinite) return '—';
+  switch (q) {
+    case null:
+      return v == v.roundToDouble() ? '${v.round()}' : v.toStringAsFixed(2);
+    case QuantityDto.distanceNm:
+      return '${v.toStringAsFixed(1)} nm';
+    case QuantityDto.speedKn:
+      return '${v.toStringAsFixed(1)} kn';
+    case QuantityDto.bearingDegTrue:
+      final m = bearings == BearingMode.trueOnly ? null : magnetic?.call(v);
+      return bearingLabel(v, m, bearings);
+    case QuantityDto.depthM:
+      return '${v.toStringAsFixed(1)} m';
+    case QuantityDto.pressureHpa:
+      return '${v.round()} hPa';
+    case QuantityDto.temperatureC:
+      return '${v.toStringAsFixed(1)} °C';
+    case QuantityDto.durationH:
+      return _minutesText(v * 60);
+    case QuantityDto.count:
+      return v == v.roundToDouble() ? '${v.round()}' : v.toStringAsFixed(1);
+    case QuantityDto.angleRelDeg:
+      return relativeAngleText(v);
+    case QuantityDto.heightM:
+      return formatHeight(v, units.height);
+    case QuantityDto.rainMmH:
+      return '${v.toStringAsFixed(1)} mm/h';
+    case QuantityDto.percent:
+      return '${v.round()} %';
+    case QuantityDto.speedMps:
+      return '${(v * _knPerMs).toStringAsFixed(1)} kn';
+    case QuantityDto.timeUtc:
+      return units.timeOfDayOf(v);
+    case QuantityDto.durationMin:
+      return _minutesText(v);
+    case QuantityDto.volumeL:
+      return '${v.toStringAsFixed(1)} L';
+    case QuantityDto.flowLh:
+      return '${v.toStringAsFixed(1)} L/h';
+  }
+}
+
+/// Builds the widget of [n] and, for a layout kind, of its children. Used
+/// for what sits inside a row; the panel itself lays columns and sections
+/// out as a lazy list.
+Widget buildPanelNode(UiNodeDto n, PanelContext c) {
+  final key = Key('panelNode_${n.id}');
+  switch (n.kind) {
+    case UiKindDto.column:
+      return Column(
+        key: key,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [for (final k in n.children) buildPanelNode(k, c)],
+      );
+    case UiKindDto.row:
+      return _RowNode(key: key, node: n, ctx: c);
+    case UiKindDto.section:
+      return Column(
+        key: key,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SectionHeading(n.label ?? ''),
+          for (final k in n.children) buildPanelNode(k, c),
+        ],
+      );
+    case UiKindDto.divider:
+      return const _DividerNode();
+    case UiKindDto.text:
+      return _TextNode(key: key, node: n);
+    case UiKindDto.value:
+      return _ValueNode(key: key, node: n, ctx: c);
+    case UiKindDto.facts:
+      return _FactsNode(key: key, node: n);
+    case UiKindDto.table:
+      return _TableNode(key: key, node: n);
+    case UiKindDto.chart:
+    case UiKindDto.dataChart:
+      return _ChartNode(key: key, node: n, ctx: c);
+    case UiKindDto.dataTable:
+      return _DataTableNode(key: key, node: n, ctx: c);
+    case UiKindDto.area:
+      return AreaNode(
+        key: key,
+        id: n.id,
+        label: n.label ?? '',
+        area: n.area,
+        pick: c.pickArea,
+        set: (box) =>
+            c.act(n.id, UiActionDto(kind: UiActionKind.setArea, area: box)),
+      );
+    case UiKindDto.progress:
+      return _ProgressNode(key: key, node: n, ctx: c);
+    case UiKindDto.status:
+      return _StatusNode(key: key, node: n);
+    case UiKindDto.toggle:
+      return _ToggleNode(key: key, node: n, ctx: c);
+    case UiKindDto.choice:
+      return _ChoiceNode(key: key, node: n, ctx: c);
+    case UiKindDto.number:
+      return _NumberNode(key: key, node: n, ctx: c);
+    case UiKindDto.textField:
+      return _TextFieldNode(key: key, node: n, ctx: c);
+    case UiKindDto.dateTime:
+      return _DateTimeNode(key: key, node: n, ctx: c);
+    case UiKindDto.position:
+      return _PositionNode(key: key, node: n, ctx: c);
+    case UiKindDto.file:
+      return _FileNode(key: key, node: n, ctx: c);
+    case UiKindDto.button:
+      return _ButtonNode(key: key, node: n, ctx: c);
+  }
+}
+
+/// The title of a section.
+class SectionHeading extends StatelessWidget {
+  const SectionHeading(this.text, {super.key});
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final sizes = DhruvaSizes.of(context);
+    return Padding(
+      padding: EdgeInsets.only(top: sizes.gap, bottom: sizes.gapSmall),
+      child: Text(
+        text,
+        style: Theme.of(context).textTheme.titleMedium
+            ?.copyWith(fontWeight: FontWeight.w800),
+      ),
+    );
+  }
+}
+
+Widget _pad(BuildContext context, Widget child) => Padding(
+  padding: EdgeInsets.symmetric(vertical: DhruvaSizes.of(context).gapSmall),
+  child: child,
+);
+
+class _DividerNode extends StatelessWidget {
+  const _DividerNode();
+
+  @override
+  Widget build(BuildContext context) => _pad(context, const Divider(height: 1));
+}
+
+class _RowNode extends StatelessWidget {
+  const _RowNode({super.key, required this.node, required this.ctx});
+  final UiNodeDto node;
+  final PanelContext ctx;
+
+  @override
+  Widget build(BuildContext context) {
+    final sizes = DhruvaSizes.of(context);
+    return _pad(
+      context,
+      Wrap(
+        spacing: sizes.gap,
+        runSpacing: sizes.gapSmall,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [for (final k in node.children) buildPanelNode(k, ctx)],
+      ),
+    );
+  }
+}
+
+class _TextNode extends StatelessWidget {
+  const _TextNode({super.key, required this.node});
+  final UiNodeDto node;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final sizes = DhruvaSizes.of(context);
+    final colors = theme.extension<DhruvaColors>()!;
+    final style = switch (node.textStyle ?? TextStyleDto.body) {
+      TextStyleDto.body => sizes.rowDetail(theme.textTheme),
+      TextStyleDto.caption => theme.textTheme.bodySmall,
+      TextStyleDto.heading => theme.textTheme.titleLarge?.copyWith(
+        fontWeight: FontWeight.w800,
+      ),
+      TextStyleDto.warning =>
+        sizes
+            .rowDetail(theme.textTheme)
+            ?.copyWith(color: colors.warning, fontWeight: FontWeight.w700),
+    };
+    // Text only: what the plugin sent is never read as markup.
+    return _pad(context, Text(node.text ?? '', style: style));
+  }
+}
+
+class _ValueNode extends StatelessWidget {
+  const _ValueNode({super.key, required this.node, required this.ctx});
+  final UiNodeDto node;
+  final PanelContext ctx;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final sizes = DhruvaSizes.of(context);
+    return _pad(
+      context,
+      Row(
+        crossAxisAlignment: CrossAxisAlignment.baseline,
+        textBaseline: TextBaseline.alphabetic,
+        children: [
+          Expanded(
+            child: Text(
+              node.label ?? '',
+              style: sizes.rowDetail(theme.textTheme),
+            ),
+          ),
+          SizedBox(width: sizes.gap),
+          Text(
+            formatQuantity(
+              node.quantity,
+              node.number,
+              bearings: ctx.bearings,
+              magnetic: ctx.magnetic,
+              units: ctx.units,
+            ),
+            style: theme.textTheme.titleLarge?.copyWith(
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _FactsNode extends StatelessWidget {
+  const _FactsNode({super.key, required this.node});
+  final UiNodeDto node;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final sizes = DhruvaSizes.of(context);
+    final style = sizes.rowDetail(theme.textTheme);
+    return _pad(
+      context,
+      Column(
+        children: [
+          for (final f in node.facts)
+            Padding(
+              padding: EdgeInsets.symmetric(vertical: sizes.gapSmall / 2),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(child: Text(f.label, style: style)),
+                  SizedBox(width: sizes.gap),
+                  Flexible(
+                    child: Text(
+                      f.value,
+                      textAlign: TextAlign.end,
+                      style: style?.copyWith(fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _TableNode extends StatelessWidget {
+  const _TableNode({super.key, required this.node});
+  final UiNodeDto node;
+
+  @override
+  Widget build(BuildContext context) =>
+      _TextTable(columns: node.columns, rows: node.rows);
+}
+
+/// A table of typed cells: every cell is written in the user's units,
+/// position format and time zone.
+class _DataTableNode extends StatelessWidget {
+  const _DataTableNode({super.key, required this.node, required this.ctx});
+  final UiNodeDto node;
+  final PanelContext ctx;
+
+  String _cell(UiCellDto c) {
+    switch (c.kind) {
+      case UiCellKind.number:
+        return formatQuantity(
+          c.quantity,
+          c.number,
+          bearings: ctx.bearings,
+          magnetic: ctx.magnetic,
+          units: ctx.units,
+        );
+      case UiCellKind.time:
+        final ms = c.utcMs;
+        return ms == null ? '—' : ctx.units.dateTime(ms);
+      case UiCellKind.position:
+        final p = c.at;
+        return p == null ? '—' : '${formatLat(p.lat)} ${formatLon(p.lon)}';
+      case UiCellKind.text:
+        return c.text ?? '';
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    // Only what can be shown is formatted.
+    final rows = [
+      for (final r in node.cells.take(_TextTable.maxRows))
+        [for (final c in r) _cell(c)],
+    ];
+    return _TextTable(
+      columns: node.columns,
+      rows: rows,
+      total: node.cells.length,
+    );
+  }
+}
+
+/// The columns and rows of a table as text, 500 rows at most; the rest is
+/// counted.
+class _TextTable extends StatelessWidget {
+  const _TextTable({required this.columns, required this.rows, int? total})
+    : total = total ?? 0;
+  final List<String> columns;
+  final List<List<String>> rows;
+
+  /// How many rows the plugin sent (0: as many as [rows]).
+  final int total;
+
+  /// A table shows this many rows; the rest is counted.
+  static const maxRows = 500;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final sizes = DhruvaSizes.of(context);
+    final style = sizes.rowDetail(theme.textTheme);
+    final colWidth = sizes.tile * 2;
+    final shown = rows.take(maxRows).toList();
+    final all = math.max(total, rows.length);
+    Widget cell(String t, {bool bold = false}) => SizedBox(
+      width: colWidth,
+      child: Padding(
+        padding: EdgeInsets.symmetric(
+          horizontal: sizes.gapSmall,
+          vertical: sizes.gapSmall / 2,
+        ),
+        child: Text(
+          t,
+          style: bold ? style?.copyWith(fontWeight: FontWeight.w800) : style,
+        ),
+      ),
+    );
+    return _pad(
+      context,
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(children: [for (final c in columns) cell(c, bold: true)]),
+                const Divider(height: 1),
+                for (final r in shown)
+                  Row(children: [for (final c in r) cell(c)]),
+              ],
+            ),
+          ),
+          if (all > maxRows) Text('${all - maxRows} more rows', style: style),
+        ],
+      ),
+    );
+  }
+}
+
+class _ChartNode extends StatelessWidget {
+  const _ChartNode({super.key, required this.node, required this.ctx});
+  final UiNodeDto node;
+  final PanelContext ctx;
+
+  static String _axis(UiAxisDto a, double v, PanelUnits units) {
+    if (a == UiAxisDto.distanceNm) return '${v.toStringAsFixed(1)} nm';
+    // A time axis is UTC milliseconds since 1970 (the WIT says so): every
+    // value is a time, none is guessed from its size.
+    return units.timeOfDayOf(v);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final chart = node.chart;
+    if (chart == null) return const SizedBox.shrink();
+    final theme = Theme.of(context);
+    final sizes = DhruvaSizes.of(context);
+    final colors = theme.extension<DhruvaColors>()!;
+    final palette = [
+      colors.tideCurve,
+      colors.tideMarker,
+      colors.currentMarker,
+      colors.warning,
+    ];
+    var minX = double.infinity, maxX = -double.infinity;
+    var minY = double.infinity, maxY = -double.infinity;
+    for (final s in chart.series) {
+      for (final p in s.points) {
+        if (p.x.isFinite) {
+          minX = math.min(minX, p.x);
+          maxX = math.max(maxX, p.x);
+        }
+        if (p.y.isFinite) {
+          minY = math.min(minY, p.y);
+          maxY = math.max(maxY, p.y);
+        }
+      }
+    }
+    final style = theme.textTheme.bodySmall;
+    // A data chart says what its y axis is: the top and the bottom of the
+    // range, in the user's units.
+    final yq = chart.y;
+    final showY =
+        node.kind == UiKindDto.dataChart && yq != null && minY.isFinite;
+    String yText(double v) => formatQuantity(
+      yq,
+      v,
+      bearings: ctx.bearings,
+      magnetic: ctx.magnetic,
+      units: ctx.units,
+    );
+    final plot = SizedBox(
+      height: sizes.tile * 3,
+      width: double.infinity,
+      child: CustomPaint(
+        painter: _ChartPainter(
+          chart: chart,
+          colours: palette,
+          axis: theme.colorScheme.onSurface,
+          line: sizes.outlineWidth,
+        ),
+      ),
+    );
+    return _pad(
+      context,
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (showY)
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SizedBox(
+                  height: sizes.tile * 3,
+                  width: sizes.tile * 1.5,
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        yText(maxY),
+                        key: Key('chartYMax_${node.id}'),
+                        style: style,
+                      ),
+                      Text(
+                        yText(minY),
+                        key: Key('chartYMin_${node.id}'),
+                        style: style,
+                      ),
+                    ],
+                  ),
+                ),
+                Expanded(child: plot),
+              ],
+            )
+          else
+            plot,
+          if (minX.isFinite)
+            Padding(
+              padding: EdgeInsets.only(left: showY ? sizes.tile * 1.5 : 0),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(_axis(chart.x, minX, ctx.units), style: style),
+                  Text(_axis(chart.x, maxX, ctx.units), style: style),
+                ],
+              ),
+            ),
+          Wrap(
+            spacing: sizes.gap,
+            children: [
+              for (var i = 0; i < chart.series.length; i++)
+                Text(
+                  chart.series[i].name,
+                  style: style?.copyWith(
+                    color: palette[i % palette.length],
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ChartPainter extends CustomPainter {
+  _ChartPainter({
+    required this.chart,
+    required this.colours,
+    required this.axis,
+    required this.line,
+  });
+
+  final UiChartDto chart;
+  final List<Color> colours;
+  final Color axis;
+  final double line;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    var minX = double.infinity, maxX = -double.infinity;
+    var minY = double.infinity, maxY = -double.infinity;
+    for (final s in chart.series) {
+      for (final p in s.points) {
+        if (!p.x.isFinite || !p.y.isFinite) continue;
+        minX = math.min(minX, p.x);
+        maxX = math.max(maxX, p.x);
+        minY = math.min(minY, p.y);
+        maxY = math.max(maxY, p.y);
+      }
+    }
+    final base = Paint()
+      ..color = axis
+      ..strokeWidth = 1;
+    canvas.drawLine(
+      Offset(0, size.height),
+      Offset(size.width, size.height),
+      base,
+    );
+    canvas.drawLine(Offset.zero, Offset(0, size.height), base);
+    if (!minX.isFinite) return;
+    final w = maxX - minX == 0 ? 1.0 : maxX - minX;
+    final h = maxY - minY == 0 ? 1.0 : maxY - minY;
+    Offset at(UiPointDto p) => Offset(
+      (p.x - minX) / w * (size.width - 2) + 1,
+      size.height - 2 - (p.y - minY) / h * (size.height - 4),
+    );
+    for (var i = 0; i < chart.series.length; i++) {
+      final pts = [
+        for (final p in chart.series[i].points)
+          if (p.x.isFinite && p.y.isFinite) at(p),
+      ];
+      final paint = Paint()
+        ..color = colours[i % colours.length]
+        ..strokeWidth = line
+        ..style = PaintingStyle.stroke;
+      if (chart.kind == UiChartKindDto.bar) {
+        final bar = Paint()..color = colours[i % colours.length];
+        final bw = math.max(2.0, size.width / math.max(pts.length, 1) * 0.6);
+        for (final p in pts) {
+          canvas.drawRect(
+            Rect.fromLTRB(p.dx - bw / 2, p.dy, p.dx + bw / 2, size.height),
+            bar,
+          );
+        }
+      } else if (pts.length > 1) {
+        final path = Path()..moveTo(pts.first.dx, pts.first.dy);
+        for (final p in pts.skip(1)) {
+          path.lineTo(p.dx, p.dy);
+        }
+        canvas.drawPath(path, paint);
+      } else if (pts.length == 1) {
+        canvas.drawCircle(pts.first, line, Paint()..color = paint.color);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_ChartPainter old) =>
+      old.chart != chart || old.axis != axis || old.line != line;
+}
+
+class _ProgressNode extends StatelessWidget {
+  const _ProgressNode({super.key, required this.node, required this.ctx});
+  final UiNodeDto node;
+  final PanelContext ctx;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final sizes = DhruvaSizes.of(context);
+    final job = node.job;
+    return _pad(
+      context,
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(node.text ?? '', style: sizes.rowDetail(theme.textTheme)),
+          SizedBox(height: sizes.gapSmall),
+          Row(
+            children: [
+              Expanded(
+                // No fraction: unknown, so it moves without a value.
+                child: LinearProgressIndicator(value: node.fraction),
+              ),
+              if (job != null) ...[
+                SizedBox(width: sizes.gap),
+                TextButton(
+                  style: TextButton.styleFrom(minimumSize: sizes.rowButton),
+                  onPressed: () => ctx.cancelJob(job),
+                  child: const Text('Cancel'),
+                ),
+              ],
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _StatusNode extends StatelessWidget {
+  const _StatusNode({super.key, required this.node});
+  final UiNodeDto node;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final sizes = DhruvaSizes.of(context);
+    final colors = theme.extension<DhruvaColors>()!;
+    final warn = node.level == PluginLevelDto.warning;
+    final colour = warn ? colors.warning : theme.colorScheme.onSurface;
+    return _pad(
+      context,
+      Row(
+        children: [
+          Icon(warn ? Icons.warning_amber : Icons.info_outline, color: colour),
+          SizedBox(width: sizes.gap),
+          Expanded(
+            child: Text(
+              node.text ?? '',
+              style: sizes
+                  .rowDetail(theme.textTheme)
+                  ?.copyWith(color: colour, fontWeight: FontWeight.w700),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ToggleNode extends StatelessWidget {
+  const _ToggleNode({super.key, required this.node, required this.ctx});
+  final UiNodeDto node;
+  final PanelContext ctx;
+
+  @override
+  Widget build(BuildContext context) {
+    final on = node.on_ ?? false;
+    return PluginSwitchRow(
+      switchKey: Key('panelSwitch_${node.id}'),
+      title: node.label ?? '',
+      value: on,
+      onChanged: (v) =>
+          ctx.act(node.id, UiActionDto(kind: UiActionKind.setBool, on_: v)),
+    );
+  }
+}
+
+class _ChoiceNode extends StatelessWidget {
+  const _ChoiceNode({super.key, required this.node, required this.ctx});
+  final UiNodeDto node;
+  final PanelContext ctx;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final sizes = DhruvaSizes.of(context);
+    final sel = node.selected;
+    final value = sel != null && sel >= 0 && sel < node.options.length
+        ? sel
+        : null;
+    return _pad(
+      context,
+      Row(
+        children: [
+          Expanded(
+            child: Text(
+              node.label ?? '',
+              style: sizes.rowDetail(theme.textTheme),
+            ),
+          ),
+          SizedBox(width: sizes.gap),
+          ConstrainedBox(
+            constraints: BoxConstraints(minHeight: sizes.smallButton),
+            child: DropdownButton<int>(
+              key: Key('panelChoice_${node.id}'),
+              value: value,
+              items: [
+                for (var i = 0; i < node.options.length; i++)
+                  DropdownMenuItem(value: i, child: Text(node.options[i])),
+              ],
+              onChanged: (i) {
+                if (i != null) {
+                  ctx.act(
+                    node.id,
+                    UiActionDto(kind: UiActionKind.setChoice, index: i),
+                  );
+                }
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _NumberNode extends StatefulWidget {
+  const _NumberNode({super.key, required this.node, required this.ctx});
+  final UiNodeDto node;
+  final PanelContext ctx;
+
+  @override
+  State<_NumberNode> createState() => _NumberNodeState();
+}
+
+class _NumberNodeState extends State<_NumberNode> {
+  double? _drag;
+  late final TextEditingController _text = TextEditingController(
+    text: _plain(widget.node.number),
+  );
+  String? _error;
+
+  static String _plain(double? v) => v == null || !v.isFinite
+      ? ''
+      : (v == v.roundToDouble() ? '${v.round()}' : '$v');
+
+  @override
+  void didUpdateWidget(_NumberNode old) {
+    super.didUpdateWidget(old);
+    if (old.node.number != widget.node.number) {
+      _text.text = _plain(widget.node.number);
+      _drag = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    _text.dispose();
+    super.dispose();
+  }
+
+  void _send(double v) => widget.ctx.act(
+    widget.node.id,
+    UiActionDto(kind: UiActionKind.setNumber, number: v),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final n = widget.node;
+    final theme = Theme.of(context);
+    final sizes = DhruvaSizes.of(context);
+    final min = n.min ?? 0, max = n.max ?? 1;
+    final bad = !(min.isFinite && max.isFinite && max > min);
+    final label = Text(n.label ?? '', style: sizes.rowDetail(theme.textTheme));
+    String show(double v) => formatQuantity(
+      n.quantity,
+      v,
+      bearings: widget.ctx.bearings,
+      magnetic: widget.ctx.magnetic,
+      units: widget.ctx.units,
+    );
+    if (n.slider ?? false) {
+      if (bad) return _pad(context, label);
+      final v = (_drag ?? n.number ?? min).clamp(min, max).toDouble();
+      final step = n.step ?? 0;
+      final divisions = step > 0 && (max - min) / step <= 1000
+          ? ((max - min) / step).round()
+          : null;
+      return _pad(
+        context,
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(child: label),
+                Text(
+                  show(v),
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ],
+            ),
+            SizedBox(
+              height: sizes.tile,
+              child: Slider(
+                key: Key('panelSlider_${n.id}'),
+                value: v,
+                min: min,
+                max: max,
+                divisions: divisions,
+                onChanged: (x) => setState(() => _drag = x),
+                onChangeEnd: _send,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+    return _pad(
+      context,
+      Row(
+        children: [
+          Expanded(child: label),
+          SizedBox(width: sizes.gap),
+          SizedBox(
+            width: sizes.tile * 2.5,
+            child: TextField(
+              key: Key('panelNumber_${n.id}'),
+              controller: _text,
+              keyboardType: const TextInputType.numberWithOptions(
+                decimal: true,
+                signed: true,
+              ),
+              textInputAction: TextInputAction.done,
+              decoration: InputDecoration(
+                isDense: false,
+                errorText: _error,
+                suffixText: switch (n.quantity) {
+                  QuantityDto.distanceNm => 'nm',
+                  QuantityDto.speedKn => 'kn',
+                  QuantityDto.depthM => 'm',
+                  QuantityDto.pressureHpa => 'hPa',
+                  QuantityDto.temperatureC => '°C',
+                  QuantityDto.durationH => 'h',
+                  QuantityDto.bearingDegTrue => '°',
+                  QuantityDto.angleRelDeg => '°',
+                  QuantityDto.heightM => 'm',
+                  QuantityDto.speedMps => 'm/s',
+                  QuantityDto.rainMmH => 'mm/h',
+                  QuantityDto.percent => '%',
+                  QuantityDto.durationMin => 'min',
+                  QuantityDto.volumeL => 'L',
+                  QuantityDto.flowLh => 'L/h',
+                  _ => null,
+                },
+              ),
+              onSubmitted: (s) {
+                final v = double.tryParse(s.trim().replaceAll(',', '.'));
+                if (v == null || !v.isFinite || v < min || v > max) {
+                  setState(
+                    () => _error = 'From ${_plain(min)} to ${_plain(max)}',
+                  );
+                  return;
+                }
+                setState(() => _error = null);
+                _send(v);
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _TextFieldNode extends StatefulWidget {
+  const _TextFieldNode({super.key, required this.node, required this.ctx});
+  final UiNodeDto node;
+  final PanelContext ctx;
+
+  @override
+  State<_TextFieldNode> createState() => _TextFieldNodeState();
+}
+
+class _TextFieldNodeState extends State<_TextFieldNode> {
+  late final TextEditingController _c = TextEditingController(
+    text: widget.node.text ?? '',
+  );
+  final _focus = FocusNode();
+
+  @override
+  void didUpdateWidget(_TextFieldNode old) {
+    super.didUpdateWidget(old);
+    // The plugin's value wins unless the person is typing.
+    if (old.node.text != widget.node.text && !_focus.hasFocus) {
+      _c.text = widget.node.text ?? '';
+    }
+  }
+
+  @override
+  void dispose() {
+    _c.dispose();
+    _focus.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final n = widget.node;
+    return _pad(
+      context,
+      TextField(
+        key: Key('panelText_${n.id}'),
+        controller: _c,
+        focusNode: _focus,
+        maxLength: n.maxLen != null && n.maxLen! > 0 ? n.maxLen : null,
+        buildCounter: (
+          _, {
+          required currentLength,
+          required isFocused,
+          maxLength,
+        }) => null,
+        decoration: InputDecoration(labelText: n.label),
+        textInputAction: TextInputAction.done,
+        onSubmitted: (s) => widget.ctx.act(
+          n.id,
+          UiActionDto(kind: UiActionKind.setText, text: s),
+        ),
+      ),
+    );
+  }
+}
+
+String _localText(int utcMs) {
+  if (!PanelUnits.canShow(utcMs)) return PanelUnits.noTime;
+  final t = DateTime.fromMillisecondsSinceEpoch(utcMs);
+  String two(int v) => v.toString().padLeft(2, '0');
+  return '${t.year}-${two(t.month)}-${two(t.day)} ${two(t.hour)}:${two(t.minute)}';
+}
+
+class _DateTimeNode extends StatelessWidget {
+  const _DateTimeNode({super.key, required this.node, required this.ctx});
+  final UiNodeDto node;
+  final PanelContext ctx;
+
+  Future<void> _pick(BuildContext context) async {
+    final now = DateTime.now();
+    // A time the plugin sent that a date cannot hold starts the picker at
+    // now.
+    // The picker covers what the host lets a plugin send: 1970 to 9999.
+    final first = DateTime(1970);
+    final last = DateTime(9999, 12, 31);
+    var start = node.utcMs == null || !PanelUnits.canShow(node.utcMs!)
+        ? now
+        : DateTime.fromMillisecondsSinceEpoch(node.utcMs!);
+    if (start.isBefore(first)) start = first;
+    if (start.isAfter(last)) start = last;
+    final day = await showDatePicker(
+      context: context,
+      initialDate: start,
+      firstDate: first,
+      lastDate: last,
+    );
+    if (day == null || !context.mounted) return;
+    final time = await showTimePicker(
+      context: context,
+      initialTime: TimeOfDay.fromDateTime(start),
+    );
+    if (time == null) return;
+    final local = DateTime(
+      day.year,
+      day.month,
+      day.day,
+      time.hour,
+      time.minute,
+    );
+    ctx.act(
+      node.id,
+      UiActionDto(
+        kind: UiActionKind.setDateTime,
+        utcMs: local.toUtc().millisecondsSinceEpoch,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final sizes = DhruvaSizes.of(context);
+    return _pad(
+      context,
+      Row(
+        children: [
+          Expanded(
+            child: Text(
+              node.label ?? '',
+              style: sizes.rowDetail(theme.textTheme),
+            ),
+          ),
+          SizedBox(width: sizes.gap),
+          OutlinedButton(
+            key: Key('panelDate_${node.id}'),
+            style: OutlinedButton.styleFrom(minimumSize: sizes.rowButton),
+            onPressed: () => _pick(context),
+            child: Text(node.utcMs == null ? 'Set' : _localText(node.utcMs!)),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PositionNode extends StatelessWidget {
+  const _PositionNode({super.key, required this.node, required this.ctx});
+  final UiNodeDto node;
+  final PanelContext ctx;
+
+  static String _latLon(LatLonDto p) =>
+      '${p.lat.abs().toStringAsFixed(4)}°${p.lat < 0 ? 'S' : 'N'} '
+      '${p.lon.abs().toStringAsFixed(4)}°${p.lon < 0 ? 'W' : 'E'}';
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final sizes = DhruvaSizes.of(context);
+    final at = node.at;
+    final pick = ctx.pickPosition;
+    return _pad(
+      context,
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(node.label ?? '', style: sizes.rowDetail(theme.textTheme)),
+          Text(
+            at == null ? 'Not set' : _latLon(at),
+            style: theme.textTheme.titleMedium?.copyWith(
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          if (pick != null)
+            Padding(
+              padding: EdgeInsets.only(top: sizes.gapSmall),
+              child: OutlinedButton(
+                key: Key('panelPosition_${node.id}'),
+                style: OutlinedButton.styleFrom(minimumSize: sizes.rowButton),
+                onPressed: () async {
+                  final p = await pick();
+                  if (p == null) return;
+                  ctx.act(
+                    node.id,
+                    UiActionDto(kind: UiActionKind.setPosition, at: p),
+                  );
+                },
+                child: const Text('Use chart centre'),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _FileNode extends StatelessWidget {
+  const _FileNode({super.key, required this.node, required this.ctx});
+  final UiNodeDto node;
+  final PanelContext ctx;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final sizes = DhruvaSizes.of(context);
+    final name = node.text;
+    return _pad(
+      context,
+      Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(node.label ?? '', style: sizes.rowDetail(theme.textTheme)),
+                if (name != null && name.isNotEmpty)
+                  Text(
+                    name,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          SizedBox(width: sizes.gap),
+          // The plugin asks for the file (a pick-file event); the app's
+          // picker answers it. Here the person only presses.
+          OutlinedButton(
+            key: Key('panelFile_${node.id}'),
+            style: OutlinedButton.styleFrom(minimumSize: sizes.rowButton),
+            onPressed: () =>
+                ctx.act(node.id, const UiActionDto(kind: UiActionKind.press)),
+            child: const Text('Choose file'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ButtonNode extends StatelessWidget {
+  const _ButtonNode({super.key, required this.node, required this.ctx});
+  final UiNodeDto node;
+  final PanelContext ctx;
+
+  @override
+  Widget build(BuildContext context) {
+    final sizes = DhruvaSizes.of(context);
+    final colors = Theme.of(context).extension<DhruvaColors>()!;
+    void press() =>
+        ctx.act(node.id, const UiActionDto(kind: UiActionKind.press));
+    final label = Text(node.label ?? '');
+    final Widget b = switch (node.buttonStyle ?? ButtonStyleDto.normal) {
+      ButtonStyleDto.normal => OutlinedButton(
+        style: OutlinedButton.styleFrom(minimumSize: sizes.dialogButton),
+        onPressed: press,
+        child: label,
+      ),
+      ButtonStyleDto.primary => FilledButton(
+        style: FilledButton.styleFrom(minimumSize: sizes.dialogButton),
+        onPressed: press,
+        child: label,
+      ),
+      ButtonStyleDto.danger => FilledButton(
+        style: FilledButton.styleFrom(
+          minimumSize: sizes.dialogButton,
+          backgroundColor: colors.mob,
+          foregroundColor: colors.onMob,
+        ),
+        onPressed: press,
+        child: label,
+      ),
+    };
+    return _pad(context, b);
+  }
+}
+
+/// The nodes of a panel as a flat list in reading order.
+List<UiNodeDto> flattenPanel(UiNodeDto root) {
+  // A pre-order walk of the layout kinds, without recursion (a tree may be
+  // deep): columns and sections vanish into their children, so a long
+  // column becomes a long, flat, lazily built list.
+  final out = <UiNodeDto>[];
+  final todo = <UiNodeDto>[root];
+  while (todo.isNotEmpty) {
+    final n = todo.removeLast();
+    switch (n.kind) {
+      case UiKindDto.column:
+        todo.addAll(n.children.reversed);
+      case UiKindDto.section:
+        out.add(n);
+        todo.addAll(n.children.reversed);
+      default:
+        out.add(n);
+    }
+  }
+  return out;
+}

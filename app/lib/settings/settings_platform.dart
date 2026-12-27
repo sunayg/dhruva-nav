@@ -5,6 +5,7 @@
 library;
 
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -14,6 +15,32 @@ import 'package:package_info_plus/package_info_plus.dart';
 class PickerUnavailable implements Exception {
   const PickerUnavailable([this.detail = '']);
   final String detail;
+}
+
+/// The picked file is not of a type the plugin asked for.
+class PickerWrongType implements Exception {
+  const PickerWrongType(this.allowed);
+  final List<String> allowed;
+}
+
+/// The biggest plugin file: 256 MiB unpacked plus 16 MiB of zip, the
+/// engine's `MAX_PACKAGE_BYTES`. A bigger file is never read.
+const pluginPackageMaxBytes = (256 + 16) * 1024 * 1024;
+
+/// The bytes of a file are more than [pluginPackageMaxBytes].
+class PluginFileTooBig implements Exception {
+  const PluginFileTooBig();
+}
+
+/// A plugin file the person chose. [size] is null when the picker could not
+/// say; [read] then stops at the maximum.
+class PickedPluginFile {
+  const PickedPluginFile({required this.name, this.size, required this.read});
+  final String name;
+  final int? size;
+
+  /// The bytes. Throws [PluginFileTooBig] past [pluginPackageMaxBytes].
+  final Future<Uint8List> Function() read;
 }
 
 abstract class SettingsPlatform {
@@ -29,6 +56,20 @@ abstract class SettingsPlatform {
   /// Throws [PickerUnavailable] if no picker can be shown.
   Future<List<String>?> pickFiles();
 
+  /// Ask the user for a plugin file. Null if cancelled. Throws
+  /// [PickerUnavailable] if no picker can be shown. The bytes are read only
+  /// when [PickedPluginFile.read] is called.
+  Future<PickedPluginFile?> pickPluginFile();
+
+  /// Ask the user for one file a plugin asked for, as a real path. [title]
+  /// already carries the plugin's name. [extensions] limit the choice (no
+  /// dot); empty means any file. Null if cancelled. Throws
+  /// [PickerUnavailable] if no picker can be shown.
+  Future<String?> pickPluginDataFile({
+    required String title,
+    List<String> extensions = const [],
+  });
+
   /// True on Android: charts are imported into the app's own Charts
   /// folder (Settings → Charts) instead of being read from anywhere.
   bool get isAndroid;
@@ -38,11 +79,24 @@ abstract class SettingsPlatform {
 }
 
 class DefaultSettingsPlatform implements SettingsPlatform {
-  DefaultSettingsPlatform({bool? isAndroid, this._picker, this._filesPicker})
-    : _android = isAndroid ?? Platform.isAndroid;
+  DefaultSettingsPlatform({
+    bool? isAndroid,
+    this._picker,
+    this._filesPicker,
+    this._pluginPicker,
+    Future<String?> Function(String title, List<String>? allowed)?
+    dataFilePicker,
+  }) : _android = isAndroid ?? Platform.isAndroid,
+       _dataFilePicker = dataFilePicker ?? _dataFilePick;
 
   final bool _android;
   final Future<String?> Function()? _picker;
+  final Future<PickedPluginFile?> Function()? _pluginPicker;
+
+  /// Picks one file by path, limited to [allowed] extensions or any type
+  /// when null; for tests.
+  final Future<String?> Function(String title, List<String>? allowed)
+  _dataFilePicker;
 
   /// The picked paths (null where a file has none); for tests.
   final Future<List<String?>> Function()? _filesPicker;
@@ -110,6 +164,84 @@ class DefaultSettingsPlatform implements SettingsPlatform {
     final uri = await FilePicker.pickDirectory(dialogTitle: 'Chart folder');
     return uri != null && uri.scheme == 'file' ? uri.toFilePath() : null;
   }
+
+  @override
+  Future<PickedPluginFile?> pickPluginFile() async {
+    // Any failure means "no picker here", as for pickDirectory. Android
+    // hands over a copy in the app's cache (the system picker, no storage
+    // permission); Linux the file itself.
+    try {
+      final f = await (_pluginPicker ?? _pluginPick)();
+      return f;
+    } catch (e) {
+      throw PickerUnavailable('$e');
+    }
+  }
+
+  static Future<PickedPluginFile?> _pluginPick() async {
+    final f = await FilePicker.pickFile(
+      dialogTitle: 'Plugin file',
+      type: FileType.any,
+    );
+    if (f == null) return null;
+    return PickedPluginFile(
+      name: f.name,
+      size: f.lengthSync(),
+      read: () async {
+        final out = BytesBuilder(copy: false);
+        await for (final chunk in f.readAsByteStream()) {
+          out.add(chunk);
+          if (out.length > pluginPackageMaxBytes) {
+            throw const PluginFileTooBig();
+          }
+        }
+        return out.takeBytes();
+      },
+    );
+  }
+
+  @override
+  Future<String?> pickPluginDataFile({
+    required String title,
+    List<String> extensions = const [],
+  }) async {
+    final allowed = [for (final e in extensions) e.toLowerCase()];
+    try {
+      String? path;
+      if (allowed.isEmpty) {
+        path = await _dataFilePicker(title, null);
+      } else {
+        try {
+          path = await _dataFilePicker(title, allowed);
+        } catch (_) {
+          // Android may refuse an extension it knows no type for: ask for
+          // any file and check the extension below.
+          path = await _dataFilePicker(title, null);
+        }
+      }
+      if (path == null) return null;
+      if (allowed.isNotEmpty) {
+        final name = path.split('/').last;
+        final dot = name.lastIndexOf('.');
+        final ext = dot < 0 ? '' : name.substring(dot + 1).toLowerCase();
+        if (!allowed.contains(ext)) throw PickerWrongType(allowed);
+      }
+      return path;
+    } on PickerWrongType {
+      rethrow;
+    } catch (e) {
+      throw PickerUnavailable('$e');
+    }
+  }
+
+  static Future<String?> _dataFilePick(
+    String title,
+    List<String>? allowed,
+  ) async => (await FilePicker.pickFile(
+    dialogTitle: title,
+    type: allowed == null ? FileType.any : FileType.custom,
+    allowedExtensions: allowed,
+  ))?.path;
 
   @override
   bool get isAndroid => _android;

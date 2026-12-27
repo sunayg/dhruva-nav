@@ -12,6 +12,7 @@ import '../downloads/get_charts_screen.dart' show ChartLink;
 import '../downloads/network_state.dart';
 import '../engine/engine_api.dart';
 import '../layout/places.dart';
+import '../plugins/plugins_screen.dart';
 import '../tides/tide_prefs.dart';
 import '../tides/tide_settings_screen.dart';
 import '../widgets/dhruva_page.dart';
@@ -26,8 +27,8 @@ import 'settings_summary.dart';
 import 'settings_widgets.dart';
 import 'ui_prefs.dart';
 
-/// Settings: a short list of five pages (Charts, GPS, Display, Tides and
-/// About), each with one grey line of what is set.
+/// Settings: a short list of pages (Charts, GPS, Display, Tides, Plugins
+/// and About), each with one grey line of what is set.
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({
     super.key,
@@ -97,6 +98,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   StreamSubscription<EngineEventDto>? _sub;
   int _groups = 0;
   int _sets = 0;
+  int _plugins = 0;
 
   late final SettingsDeps _deps = SettingsDeps(
     api: widget.api,
@@ -123,7 +125,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _sub = widget.api.events().listen((e) {
       if (!mounted) return;
       if (e.kind == EngineEventKind.chartsChanged ||
-          e.kind == EngineEventKind.tidesChanged) {
+          e.kind == EngineEventKind.tidesChanged ||
+          e.kind == EngineEventKind.plugins) {
         _refresh();
       }
     });
@@ -155,6 +158,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (mounted && n != _sets) setState(() => _sets = n);
     } catch (e) {
       debugPrint('Dhruva: no chart set count: $e');
+    }
+    try {
+      final n = (await widget.api.plugins()).length;
+      if (mounted && n != _plugins) setState(() => _plugins = n);
+    } catch (e) {
+      debugPrint('Dhruva: no plugin count: $e');
     }
   }
 
@@ -258,6 +267,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 platform: _platform,
               ),
             ),
+          ),
+          _row(
+            'plugins',
+            'Plugins',
+            Text(
+              pluginsSummary(_plugins),
+              key: const Key('settingsRowLine_plugins'),
+            ),
+            () => _open(PluginsScreen(api: widget.api, platform: _platform)),
           ),
           _row(
             'about',

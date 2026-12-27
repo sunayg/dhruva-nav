@@ -81,6 +81,22 @@ add_custom_target(dhruva_bridge ALL
 )
 add_dependencies(${BINARY_NAME} dhruva_bridge)
 
+# The plugin host (crates/dhruva-plugin-host): a separate program the engine
+# starts for plugins, so Wasmtime never loads into the app. It ships next to
+# the bridge in lib/ (lib/dhruva-plugin-host); the app finds it there.
+set(DHRUVA_PLUGIN_HOST "${DHRUVA_REPO_ROOT}/target/release/dhruva-plugin-host")
+add_custom_target(dhruva_plugin_host ALL
+  COMMAND "${CARGO}" build --release -p dhruva-plugin-host --bin dhruva-plugin-host
+          --manifest-path "${DHRUVA_REPO_ROOT}/Cargo.toml"
+  WORKING_DIRECTORY "${DHRUVA_REPO_ROOT}"
+  BYPRODUCTS "${DHRUVA_PLUGIN_HOST}"
+  COMMENT "Building the plugin host (cargo build --release -p dhruva-plugin-host)"
+  USES_TERMINAL
+)
+# One cargo at a time: the two targets share one target folder.
+add_dependencies(dhruva_plugin_host dhruva_bridge)
+add_dependencies(${BINARY_NAME} dhruva_plugin_host)
+
 # Only the install-generated bundle's copy of the executable will launch
 # correctly, since the resources must in the right relative locations. To avoid
 # people trying to run the unbundled copy, put it in a subdirectory instead of
@@ -122,6 +138,10 @@ install(FILES "${FLUTTER_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
   COMPONENT Runtime)
 
 install(FILES "${DHRUVA_BRIDGE_LIB}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+  COMPONENT Runtime)
+
+# PROGRAMS, not FILES: the host must keep its executable bit.
+install(PROGRAMS "${DHRUVA_PLUGIN_HOST}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
   COMPONENT Runtime)
 
 foreach(bundled_library ${PLUGIN_BUNDLED_LIBRARIES})

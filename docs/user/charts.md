@@ -164,7 +164,8 @@ a small mark while any chart is off). One sheet holds every choice:
   folder under `From chart folders`. On a computer, keys 0–9 pick them:
   0 is all charts, 1–9 the groups in order. A group with nothing at the
   map's spot says `No charts here`.
-- **Layers.** The **Tides** switch (see [Tides and currents](tides.md)).
+- **Layers.** The **Tides** switch (see [Tides and currents](tides.md)),
+  and a switch for each layer an installed plugin draws.
 - **Charts here.** One row per chart folder with charts at the map's
   centre and in view. The row shows the folder's name, how many charts it
   has here, and the most detailed scale. A folder of packs marked as

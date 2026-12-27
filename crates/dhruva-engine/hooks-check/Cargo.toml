@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Checks that a build of the engine without the `test-hooks` feature has no
+# test hooks (`scripts/check-test-hooks-absent.sh`). Not a member of the root
+# workspace: in `cargo test --workspace` the engine's own tests turn the
+# feature on for every member, and these checks would then fail.
+[package]
+name = "dhruva-hooks-check"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[workspace]
+
+[dependencies]
+dhruva-engine = { path = ".." }

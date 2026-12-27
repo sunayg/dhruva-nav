@@ -6,6 +6,7 @@
 //! plus optional fields so the Dart side needs no code generator of its own.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use dhruva_charts::{ChartGroup, ChartInfo, ChartKind, GroupElement};
@@ -23,6 +24,7 @@ use dhruva_engine::{
     SimConfig, Track, TrackPoint, TrackSummary, Variation, VariationSource, ViewArea, ViewCoverage,
     Waypoint,
 };
+use dhruva_plugin_protocol as proto;
 use dhruva_s52::{DisplayCategory, S52Settings};
 use flutter_rust_bridge::frb;
 use uuid::Uuid;
@@ -864,6 +866,7 @@ impl TryFrom<WaypointDto> for Waypoint {
             sym: w.sym,
             note: w.note,
             created: w.created_ms.map(from_ms).transpose()?,
+            eta: None,
         })
     }
 }
@@ -1346,6 +1349,8 @@ pub enum EngineEventKind {
     /// The main data file became unusable, or usable again. `data_store`
     /// is the reason, or `None` when it is fine.
     DataStore,
+    /// Something in the plugin system changed; `plugin` says what.
+    Plugins,
     /// A chart download job changed. `download` is the job as it is now.
     Download,
     /// What the GPS source should do changed. `gps_request` is set.
@@ -1429,6 +1434,8 @@ pub struct EngineEventDto {
     pub mob: Option<MobStateDto>,
     /// The data file problem, if any (DataStore only).
     pub data_store: Option<DataStoreErrorDto>,
+    /// What changed in the plugin system (Plugins only).
+    pub plugin: Option<PluginEventDto>,
     /// How far an import has copied (ImportProgress only).
     pub import_progress: Option<ImportProgressDto>,
     /// How an import ended (ImportEnded only).
@@ -1494,6 +1501,7 @@ impl From<EngineEvent> for EngineEventDto {
             shown: None,
             mob: None,
             data_store: None,
+            plugin: None,
             import_progress: None,
             import_end: None,
             download: None,
@@ -1551,6 +1559,10 @@ impl From<EngineEvent> for EngineEventDto {
                 d.data_store = e.map(Into::into);
             }
             EngineEvent::TidesChanged => d.kind = EngineEventKind::TidesChanged,
+            EngineEvent::Plugins(ev) => {
+                d.kind = EngineEventKind::Plugins;
+                d.plugin = Some(ev.into());
+            }
             EngineEvent::Download(j) => {
                 d.kind = EngineEventKind::Download;
                 d.download = Some(j.into());
@@ -1830,6 +1842,26 @@ impl From<ViewCoverage> for ViewCoverageDto {
 #[frb(sync)]
 pub fn new_chart_group_id() -> String {
     Uuid::new_v4().to_string()
+}
+
+/// How the engine starts the plugin host: the program at `plugin_host` on
+/// Linux, the isolated service through the Kotlin shim on Android. `None`:
+/// no host, plugins off.
+fn plugin_launcher(
+    plugin_host: Option<String>,
+) -> Option<Arc<dyn dhruva_engine::plugins::HostLauncher>> {
+    let exe = plugin_host?;
+    #[cfg(target_os = "android")]
+    {
+        let _ = exe;
+        Some(Arc::new(crate::android_launcher::AndroidLauncher::new()))
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        Some(Arc::new(dhruva_engine::plugins::ProcessLauncher::new(
+            PathBuf::from(exe),
+        )))
+    }
 }
 
 // Chart import (issue #81).
@@ -2375,7 +2407,12 @@ impl From<PackUpdate> for PackUpdateDto {
 
 #[frb(opaque)]
 pub struct DhruvaEngine {
-    engine: Engine,
+    /// Shared with the plugin tile pool's threads while they work.
+    engine: Arc<Engine>,
+    data_dir: PathBuf,
+    tiles: PluginTilePool,
+    /// Packages waiting for `plugin_install`, by offer token.
+    staged: std::sync::Mutex<std::collections::HashMap<i64, PathBuf>>,
 }
 
 impl DhruvaEngine {
@@ -2383,21 +2420,33 @@ impl DhruvaEngine {
     /// until the user saves chart folders with `set_chart_dirs`.
     /// `storage_limited` is true when the platform limits what the app may
     /// read (Android before all-files access). `library_dirs` are the app's
-    /// own Charts folders, where imports go.
+    /// own Charts folders, where imports go. `plugin_host` is the
+    /// plugin-host program to start for plugins; `None` turns plugins off
+    /// ("Plugin host not found"). On Android the host is an isolated service
+    /// the app starts itself: any `Some` turns plugins on there.
     pub fn open(
         data_dir: String,
         chart_dirs: Vec<String>,
         storage_limited: bool,
         library_dirs: Vec<String>,
+        plugin_host: Option<String>,
     ) -> Result<DhruvaEngine, BridgeError> {
+        let data_dir = PathBuf::from(data_dir);
         let mut cfg = EngineConfig::new(
-            PathBuf::from(data_dir),
+            data_dir.clone(),
             chart_dirs.into_iter().map(PathBuf::from).collect(),
         );
         cfg.storage_limited = storage_limited;
         cfg.library_dirs = library_dirs.into_iter().map(PathBuf::from).collect();
+        cfg.plugin_launcher = plugin_launcher(plugin_host);
+        // Packages staged by an earlier run are of no use: their offers
+        // died with that run.
+        let _ = std::fs::remove_dir_all(data_dir.join(PLUGIN_STAGING));
         Ok(DhruvaEngine {
-            engine: Engine::open(cfg)?,
+            engine: Arc::new(Engine::open(cfg)?),
+            data_dir,
+            tiles: PluginTilePool::new(),
+            staged: Default::default(),
         })
     }
 
@@ -2415,6 +2464,7 @@ impl DhruvaEngine {
         chart_dirs: Vec<String>,
         storage_limited: bool,
         library_dirs: Vec<String>,
+        plugin_host: Option<String>,
         sources_json: String,
         first_scan_hold_s: u32,
     ) -> Result<DhruvaEngine, BridgeError> {
@@ -2423,12 +2473,16 @@ impl DhruvaEngine {
                 kind: BridgeErrorKind::InvalidInput,
                 message: format!("Bad test source list: {e}"),
             })?;
+        let data_dir = PathBuf::from(data_dir);
         let mut cfg = EngineConfig::new(
-            PathBuf::from(data_dir),
+            data_dir.clone(),
             chart_dirs.into_iter().map(PathBuf::from).collect(),
         );
         cfg.storage_limited = storage_limited;
         cfg.library_dirs = library_dirs.into_iter().map(PathBuf::from).collect();
+        cfg.plugin_launcher = plugin_launcher(plugin_host);
+        // As in `open`: packages staged by an earlier run are of no use.
+        let _ = std::fs::remove_dir_all(data_dir.join(PLUGIN_STAGING));
         cfg.download_http_for_tests = true;
         let hold = std::time::Duration::from_secs(first_scan_hold_s.into());
         let hooks = dhruva_engine::engine::OpenHooks {
@@ -2438,7 +2492,12 @@ impl DhruvaEngine {
         };
         let engine = Engine::open_with_hooks(cfg, hooks)?;
         engine.set_chart_sources_for_tests(Some(list));
-        Ok(DhruvaEngine { engine })
+        Ok(DhruvaEngine {
+            engine: Arc::new(engine),
+            data_dir,
+            tiles: PluginTilePool::new(),
+            staged: Default::default(),
+        })
     }
 
     /// Forward every engine event to `sink` until the engine or the Dart
@@ -3881,10 +3940,1629 @@ impl DhruvaEngine {
     }
 }
 
+// Plugins (plan Task 15). Everything a plugin gives (layers, panels,
+// notices, drafts) is stored and served by the engine; these types only
+// carry it to the app. Rules for the calls on `DhruvaEngine` below:
+//
+// - A call that is only a lookup in memory, or a message to the plugin
+//   system, is `#[frb(sync)]`.
+// - A call that reads or writes `plugins.sqlite`, a plugin file or a package
+//   is not (issue #50: nothing on the UI isolate waits on a disk).
+// - `plugin_layer_tile` may wait on a plugin layer's work for a while. It
+//   never uses the bridge's shared worker pool (chart tiles use that one):
+//   it hands the work to a pool of its own and awaits the answer.
+// - Ids the engine counts (offer tokens, file requests, job and notice ids)
+//   are u64 there and i64 here with the same bits: Dart's int is 64 bits.
+
+/// The folder under the data folder where a package waits between
+/// `plugin_inspect` and `plugin_install`.
+const PLUGIN_STAGING: &str = "plugin-staging";
+/// A staged package older than this is not used by any offer any more
+/// (offers live 10 minutes).
+const PLUGIN_STAGING_LIFE_S: u64 = 15 * 60;
+/// Threads of the pool that runs plugin tiles.
+const PLUGIN_TILE_WORKERS: usize = 2;
+/// Plugin tiles that may wait for a thread. More is "busy": the app asks
+/// again, nothing is answered with an empty tile.
+const PLUGIN_TILE_QUEUE: usize = 16;
+/// The engine accepts panels 16 levels deep. The bridge keeps its own
+/// bound, so a tree that got past the engine cannot overflow its stack.
+const UI_DEPTH_MAX: usize = 24;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PermissionDto {
+    Position,
+    RoutesRead,
+    Notices,
+    Propose,
+    Files,
+    Network,
+    FieldsRead,
+    ChartQuery,
+}
+
+impl From<proto::Permission> for PermissionDto {
+    fn from(p: proto::Permission) -> Self {
+        match p {
+            proto::Permission::Position => PermissionDto::Position,
+            proto::Permission::RoutesRead => PermissionDto::RoutesRead,
+            proto::Permission::Notices => PermissionDto::Notices,
+            proto::Permission::Propose => PermissionDto::Propose,
+            proto::Permission::Files => PermissionDto::Files,
+            proto::Permission::Network => PermissionDto::Network,
+            proto::Permission::FieldsRead => PermissionDto::FieldsRead,
+            proto::Permission::ChartQuery => PermissionDto::ChartQuery,
+        }
+    }
+}
+
+impl From<PermissionDto> for proto::Permission {
+    fn from(p: PermissionDto) -> Self {
+        match p {
+            PermissionDto::Position => proto::Permission::Position,
+            PermissionDto::RoutesRead => proto::Permission::RoutesRead,
+            PermissionDto::Notices => proto::Permission::Notices,
+            PermissionDto::Propose => proto::Permission::Propose,
+            PermissionDto::Files => proto::Permission::Files,
+            PermissionDto::Network => proto::Permission::Network,
+            PermissionDto::FieldsRead => proto::Permission::FieldsRead,
+            PermissionDto::ChartQuery => proto::Permission::ChartQuery,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PluginLevelDto {
+    Info,
+    Warning,
+}
+
+impl From<proto::Level> for PluginLevelDto {
+    fn from(l: proto::Level) -> Self {
+        match l {
+            proto::Level::Info => PluginLevelDto::Info,
+            proto::Level::Warning => PluginLevelDto::Warning,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PluginStateDto {
+    /// Switched off by the user (or the master switch).
+    Off,
+    /// Waiting for the host, or loading.
+    Starting,
+    Running,
+    /// A fault; layers and panels stay, marked stopped. `state_reason`
+    /// says why.
+    Stopped,
+    /// Turned off by the engine until the user turns it on again.
+    /// `state_reason` says why.
+    TurnedOff,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PluginHostDto {
+    /// The host for plugins under GPL-compatible licences.
+    Gpl,
+    /// The second host, for all other licences.
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginPermissionDto {
+    pub permission: PermissionDto,
+    /// The plugin's own reason, plain text.
+    pub reason: String,
+    pub granted: bool,
+}
+
+/// One row of Settings → Plugins.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginInfoDto {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub author: String,
+    pub licence: String,
+    pub signed: bool,
+    /// 8 groups of 4 hex digits.
+    pub key_fingerprint: Option<String>,
+    pub state: PluginStateDto,
+    pub state_reason: Option<String>,
+    pub permissions: Vec<PluginPermissionDto>,
+    pub memory_bytes: i64,
+    pub storage_used_bytes: i64,
+    pub storage_bytes: i64,
+    pub built_in: bool,
+    pub host: PluginHostDto,
+    pub notices_muted: bool,
+}
+
+impl From<dhruva_engine::PluginInfo> for PluginInfoDto {
+    fn from(i: dhruva_engine::PluginInfo) -> Self {
+        use dhruva_engine::plugins::PluginState;
+        let (state, state_reason) = match i.state {
+            PluginState::Off => (PluginStateDto::Off, None),
+            PluginState::Starting => (PluginStateDto::Starting, None),
+            PluginState::Running => (PluginStateDto::Running, None),
+            PluginState::Stopped { reason } => (PluginStateDto::Stopped, Some(reason)),
+            PluginState::TurnedOff { reason } => (PluginStateDto::TurnedOff, Some(reason)),
+        };
+        PluginInfoDto {
+            id: i.id,
+            name: i.name,
+            version: i.version,
+            author: i.author,
+            licence: i.licence,
+            signed: i.signed,
+            key_fingerprint: i.key_fingerprint,
+            state,
+            state_reason,
+            permissions: i
+                .permissions
+                .into_iter()
+                .map(|(p, reason, granted)| PluginPermissionDto {
+                    permission: p.into(),
+                    reason,
+                    granted,
+                })
+                .collect(),
+            memory_bytes: bytes_i64(i.memory_bytes),
+            storage_used_bytes: bytes_i64(i.storage_used_bytes),
+            storage_bytes: bytes_i64(i.storage_bytes),
+            built_in: i.built_in,
+            host: match i.host {
+                dhruva_engine::HostKind::Gpl => PluginHostDto::Gpl,
+                dhruva_engine::HostKind::Other => PluginHostDto::Other,
+            },
+            notices_muted: i.notices_muted,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrustDto {
+    /// Never seen this plugin id.
+    NewPlugin,
+    /// Signed by the key already trusted for this id.
+    SameKey,
+    /// An update of an unsigned plugin, unsigned too.
+    UnsignedUpdate,
+    /// A different key than the trusted one (or a signature appeared or
+    /// vanished): the author changed. Install only with `accept_new_key`.
+    DifferentKey,
+    /// The version is not newer than the installed one: it never installs.
+    Downgrade,
+}
+
+/// What `plugin.toml` says.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PluginManifestDto {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    /// The plugin API it was written for.
+    pub api: String,
+    pub author: String,
+    pub licence: String,
+    pub source: Option<String>,
+    pub description: String,
+    /// Permission and the plugin's reason.
+    pub permissions: Vec<PluginPermissionDto>,
+    /// Network hosts: `api.example.org`, or `*.example.org` for any name
+    /// under it. Always HTTPS.
+    pub hosts: Vec<String>,
+    pub memory_bytes: i64,
+    pub storage_bytes: i64,
+}
+
+/// What the install screen shows.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InstallOfferDto {
+    /// Pass to `plugin_install`. The offer waits 10 minutes.
+    pub token: i64,
+    pub manifest: PluginManifestDto,
+    pub signed: bool,
+    /// 8 groups of 4 hex digits.
+    pub key_fingerprint: Option<String>,
+    pub trust: TrustDto,
+    /// Permissions this version asks for that the installed one did not
+    /// have (all of them for a new plugin).
+    pub new_permissions: Vec<PermissionDto>,
+    /// Hosts that are new in the same way.
+    pub new_hosts: Vec<String>,
+    /// On an update that asks for more memory: what the installed version
+    /// had. `None` for a new plugin, and when the limit is not higher.
+    pub memory_raised_from_bytes: Option<i64>,
+    /// The same for storage.
+    pub storage_raised_from_bytes: Option<i64>,
+    /// "It can send your boat's position to: …"
+    pub position_and_network: bool,
+}
+
+/// A byte count for Dart's 64-bit int (u64 would arrive as a BigInt).
+fn bytes_i64(n: u64) -> i64 {
+    i64::try_from(n).unwrap_or(i64::MAX)
+}
+
+fn host_rule_text(h: &dhruva_engine::plugins::package::HostRule) -> String {
+    use dhruva_engine::plugins::package::HostRule;
+    match h {
+        HostRule::Exact(n) => n.clone(),
+        HostRule::Wildcard(n) => format!("*.{n}"),
+    }
+}
+
+impl From<dhruva_engine::InstallOffer> for InstallOfferDto {
+    fn from(o: dhruva_engine::InstallOffer) -> Self {
+        use dhruva_engine::plugins::package::{Signature, Trust};
+        let key_fingerprint = o.key_fingerprint();
+        let m = o.manifest;
+        InstallOfferDto {
+            token: o.token as i64,
+            manifest: PluginManifestDto {
+                id: m.id,
+                name: m.name,
+                version: m.version.to_string(),
+                api: m.api.to_string(),
+                author: m.author,
+                licence: m.licence,
+                source: m.source,
+                description: m.description,
+                permissions: m
+                    .permissions
+                    .into_iter()
+                    .map(|(p, reason)| PluginPermissionDto {
+                        permission: p.into(),
+                        reason,
+                        // Nothing is granted before the install.
+                        granted: false,
+                    })
+                    .collect(),
+                hosts: m.hosts.iter().map(host_rule_text).collect(),
+                memory_bytes: bytes_i64(m.memory_bytes),
+                storage_bytes: bytes_i64(m.storage_bytes),
+            },
+            signed: matches!(o.signature, Signature::Signed { .. }),
+            key_fingerprint,
+            trust: match o.trust {
+                Trust::New => TrustDto::NewPlugin,
+                Trust::SameKey => TrustDto::SameKey,
+                Trust::UnsignedUpdate => TrustDto::UnsignedUpdate,
+                Trust::DifferentKey => TrustDto::DifferentKey,
+                Trust::Downgrade => TrustDto::Downgrade,
+            },
+            new_permissions: o.new_permissions.into_iter().map(Into::into).collect(),
+            new_hosts: o.new_hosts.iter().map(host_rule_text).collect(),
+            memory_raised_from_bytes: o.memory_raised_from_bytes.map(bytes_i64),
+            storage_raised_from_bytes: o.storage_raised_from_bytes.map(bytes_i64),
+            position_and_network: o.position_and_network,
+        }
+    }
+}
+
+// Panels.
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiKindDto {
+    Column,
+    Row,
+    /// `label` is the title.
+    Section,
+    Divider,
+    /// `text`, `text_style`.
+    Text,
+    /// `label`, `number`, `quantity`.
+    Value,
+    /// `facts`.
+    Facts,
+    /// `columns`, `rows`.
+    Table,
+    /// `chart`.
+    Chart,
+    /// `job` (cancel with it), `fraction` (none: unknown), `text`.
+    Progress,
+    /// `level`, `text`.
+    Status,
+    /// `label`, `on`.
+    Toggle,
+    /// `label`, `options`, `selected`.
+    Choice,
+    /// `label`, `number` (the value), `min`, `max`, `step`, `quantity`,
+    /// `slider`.
+    Number,
+    /// `label`, `text` (the value), `max_len`.
+    TextField,
+    /// `label`, `utc_ms`.
+    DateTime,
+    /// `label`, `at` (none: not set).
+    Position,
+    /// `label`, `text` (the picked file's name, if any).
+    File,
+    /// `label`, `button_style`.
+    Button,
+    /// `label`, `area` (none: not set).
+    Area,
+    /// `columns`, `cells` (rows of typed cells).
+    DataTable,
+    /// `chart` (its `y` is the quantity of the y axis).
+    DataChart,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextStyleDto {
+    Body,
+    Caption,
+    Heading,
+    Warning,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuantityDto {
+    DistanceNm,
+    SpeedKn,
+    BearingDegTrue,
+    DepthM,
+    PressureHpa,
+    TemperatureC,
+    DurationH,
+    Count,
+    /// Relative to the boat's heading: port and starboard, never converted.
+    AngleRelDeg,
+    HeightM,
+    RainMmH,
+    Percent,
+    SpeedMps,
+    /// A time of day (UTC ms), shown in the user's time zone.
+    TimeUtc,
+    DurationMin,
+    VolumeL,
+    FlowLH,
+}
+
+/// A box in degrees. `west` above `east` means it crosses 180°.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GeoBoxDto {
+    pub south: f64,
+    pub west: f64,
+    pub north: f64,
+    pub east: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiCellKind {
+    /// `number`, `quantity`.
+    Number,
+    /// `utc_ms`.
+    Time,
+    /// `at`.
+    Position,
+    /// `text`.
+    Text,
+}
+
+/// One cell of a data table: `kind` says which field is set.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UiCellDto {
+    pub kind: UiCellKind,
+    pub number: Option<f64>,
+    pub quantity: Option<QuantityDto>,
+    pub utc_ms: Option<i64>,
+    pub at: Option<LatLonDto>,
+    pub text: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiChartKindDto {
+    Line,
+    Bar,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiAxisDto {
+    Time,
+    DistanceNm,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ButtonStyleDto {
+    Normal,
+    Primary,
+    Danger,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiFactDto {
+    pub label: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UiPointDto {
+    pub x: f64,
+    pub y: f64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct UiSeriesDto {
+    pub name: String,
+    pub points: Vec<UiPointDto>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct UiChartDto {
+    pub kind: UiChartKindDto,
+    pub x: UiAxisDto,
+    /// The y axis's quantity (a data chart; none for a plain chart).
+    pub y: Option<QuantityDto>,
+    pub series: Vec<UiSeriesDto>,
+}
+
+/// One widget of a panel, flat: `kind` says which fields are set (see
+/// [`UiKindDto`]). Lists the widget does not use are empty.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UiNodeDto {
+    /// Unique in the panel; actions name it.
+    pub id: String,
+    pub kind: UiKindDto,
+    pub children: Vec<UiNodeDto>,
+    pub label: Option<String>,
+    pub text: Option<String>,
+    pub text_style: Option<TextStyleDto>,
+    pub quantity: Option<QuantityDto>,
+    pub number: Option<f64>,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub step: Option<f64>,
+    pub slider: Option<bool>,
+    pub facts: Vec<UiFactDto>,
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<String>>,
+    pub chart: Option<UiChartDto>,
+    pub job: Option<i64>,
+    pub fraction: Option<f32>,
+    pub level: Option<PluginLevelDto>,
+    pub on: Option<bool>,
+    pub options: Vec<String>,
+    pub selected: Option<u32>,
+    pub max_len: Option<u32>,
+    pub utc_ms: Option<i64>,
+    pub at: Option<LatLonDto>,
+    pub button_style: Option<ButtonStyleDto>,
+    pub area: Option<GeoBoxDto>,
+    /// A data table's rows.
+    pub cells: Vec<Vec<UiCellDto>>,
+}
+
+fn ui_leaf(id: String, kind: UiKindDto) -> UiNodeDto {
+    UiNodeDto {
+        id,
+        kind,
+        children: Vec::new(),
+        label: None,
+        text: None,
+        text_style: None,
+        quantity: None,
+        number: None,
+        min: None,
+        max: None,
+        step: None,
+        slider: None,
+        facts: Vec::new(),
+        columns: Vec::new(),
+        rows: Vec::new(),
+        chart: None,
+        job: None,
+        fraction: None,
+        level: None,
+        on: None,
+        options: Vec::new(),
+        selected: None,
+        max_len: None,
+        utc_ms: None,
+        at: None,
+        button_style: None,
+        area: None,
+        cells: Vec::new(),
+    }
+}
+
+fn quantity_dto(q: proto::Quantity) -> QuantityDto {
+    match q {
+        proto::Quantity::DistanceNm => QuantityDto::DistanceNm,
+        proto::Quantity::SpeedKn => QuantityDto::SpeedKn,
+        proto::Quantity::BearingDegTrue => QuantityDto::BearingDegTrue,
+        proto::Quantity::DepthM => QuantityDto::DepthM,
+        proto::Quantity::PressureHpa => QuantityDto::PressureHpa,
+        proto::Quantity::TemperatureC => QuantityDto::TemperatureC,
+        proto::Quantity::DurationH => QuantityDto::DurationH,
+        proto::Quantity::Count => QuantityDto::Count,
+        proto::Quantity::AngleRelDeg => QuantityDto::AngleRelDeg,
+        proto::Quantity::HeightM => QuantityDto::HeightM,
+        proto::Quantity::RainMmH => QuantityDto::RainMmH,
+        proto::Quantity::Percent => QuantityDto::Percent,
+        proto::Quantity::SpeedMps => QuantityDto::SpeedMps,
+        proto::Quantity::TimeUtc => QuantityDto::TimeUtc,
+        proto::Quantity::DurationMin => QuantityDto::DurationMin,
+        proto::Quantity::VolumeL => QuantityDto::VolumeL,
+        proto::Quantity::FlowLH => QuantityDto::FlowLH,
+    }
+}
+
+fn latlon_dto(p: proto::LatLon) -> LatLonDto {
+    LatLonDto {
+        lat: p.lat_deg,
+        lon: p.lon_deg,
+    }
+}
+
+fn geo_box_dto(b: proto::GeoBox) -> GeoBoxDto {
+    GeoBoxDto {
+        south: b.south_deg,
+        west: b.west_deg,
+        north: b.north_deg,
+        east: b.east_deg,
+    }
+}
+
+fn cell_dto(c: &proto::Cell) -> UiCellDto {
+    let mut d = UiCellDto {
+        kind: UiCellKind::Text,
+        number: None,
+        quantity: None,
+        utc_ms: None,
+        at: None,
+        text: None,
+    };
+    match c {
+        proto::Cell::Number(n, q) => {
+            d.kind = UiCellKind::Number;
+            d.number = Some(*n);
+            d.quantity = Some(quantity_dto(*q));
+        }
+        proto::Cell::Time(ms) => {
+            d.kind = UiCellKind::Time;
+            d.utc_ms = Some(*ms);
+        }
+        proto::Cell::Position(p) => {
+            d.kind = UiCellKind::Position;
+            d.at = Some(latlon_dto(*p));
+        }
+        proto::Cell::Text(t) => d.text = Some(t.clone()),
+    }
+    d
+}
+
+fn chart_dto(
+    kind: &proto::ChartKind,
+    x: &proto::Axis,
+    y: Option<proto::Quantity>,
+    series: &[proto::Series],
+) -> UiChartDto {
+    UiChartDto {
+        kind: match kind {
+            proto::ChartKind::Line => UiChartKindDto::Line,
+            proto::ChartKind::Bar => UiChartKindDto::Bar,
+        },
+        x: match x {
+            proto::Axis::Time => UiAxisDto::Time,
+            proto::Axis::DistanceNm => UiAxisDto::DistanceNm,
+        },
+        y: y.map(quantity_dto),
+        series: series
+            .iter()
+            .map(|s| UiSeriesDto {
+                name: s.name.clone(),
+                points: s.points.iter().map(|&(x, y)| UiPointDto { x, y }).collect(),
+            })
+            .collect(),
+    }
+}
+
+fn ui_node_at(n: &proto::UiNode, depth: usize) -> UiNodeDto {
+    use proto::UiKind as K;
+    let mut d = ui_leaf(n.id.clone(), UiKindDto::Column);
+    match &n.kind {
+        K::Column => d.kind = UiKindDto::Column,
+        K::Row => d.kind = UiKindDto::Row,
+        K::Section { title } => {
+            d.kind = UiKindDto::Section;
+            d.label = Some(title.clone());
+        }
+        K::Divider => d.kind = UiKindDto::Divider,
+        K::Text { text, style } => {
+            d.kind = UiKindDto::Text;
+            d.text = Some(text.clone());
+            d.text_style = Some(match style {
+                proto::TextStyle::Body => TextStyleDto::Body,
+                proto::TextStyle::Caption => TextStyleDto::Caption,
+                proto::TextStyle::Heading => TextStyleDto::Heading,
+                proto::TextStyle::Warning => TextStyleDto::Warning,
+            });
+        }
+        K::Value {
+            label,
+            number,
+            quantity,
+        } => {
+            d.kind = UiKindDto::Value;
+            d.label = Some(label.clone());
+            d.number = Some(*number);
+            d.quantity = Some(quantity_dto(*quantity));
+        }
+        K::Facts { rows } => {
+            d.kind = UiKindDto::Facts;
+            d.facts = rows
+                .iter()
+                .map(|(label, value)| UiFactDto {
+                    label: label.clone(),
+                    value: value.clone(),
+                })
+                .collect();
+        }
+        K::Table { columns, rows } => {
+            d.kind = UiKindDto::Table;
+            d.columns = columns.clone();
+            d.rows = rows.clone();
+        }
+        K::Chart { kind, x, series } => {
+            d.kind = UiKindDto::Chart;
+            d.chart = Some(chart_dto(kind, x, None, series));
+        }
+        K::DataChart { kind, x, y, series } => {
+            d.kind = UiKindDto::DataChart;
+            d.chart = Some(chart_dto(kind, x, Some(*y), series));
+        }
+        K::DataTable { columns, rows } => {
+            d.kind = UiKindDto::DataTable;
+            d.columns = columns.clone();
+            d.cells = rows
+                .iter()
+                .map(|r| r.iter().map(cell_dto).collect())
+                .collect();
+        }
+        K::Area { label, at } => {
+            d.kind = UiKindDto::Area;
+            d.label = Some(label.clone());
+            d.area = at.map(geo_box_dto);
+        }
+        K::Progress {
+            job,
+            fraction,
+            text,
+        } => {
+            d.kind = UiKindDto::Progress;
+            d.job = job.map(|j| j as i64);
+            d.fraction = *fraction;
+            d.text = Some(text.clone());
+        }
+        K::Status { level, text } => {
+            d.kind = UiKindDto::Status;
+            d.level = Some((*level).into());
+            d.text = Some(text.clone());
+        }
+        K::Toggle { label, on } => {
+            d.kind = UiKindDto::Toggle;
+            d.label = Some(label.clone());
+            d.on = Some(*on);
+        }
+        K::Choice {
+            label,
+            options,
+            selected,
+        } => {
+            d.kind = UiKindDto::Choice;
+            d.label = Some(label.clone());
+            d.options = options.clone();
+            d.selected = Some(*selected);
+        }
+        K::Number {
+            label,
+            value,
+            min,
+            max,
+            step,
+            quantity,
+            slider,
+        } => {
+            d.kind = UiKindDto::Number;
+            d.label = Some(label.clone());
+            d.number = Some(*value);
+            d.min = Some(*min);
+            d.max = Some(*max);
+            d.step = Some(*step);
+            d.quantity = Some(quantity_dto(*quantity));
+            d.slider = Some(*slider);
+        }
+        K::TextField {
+            label,
+            value,
+            max_len,
+        } => {
+            d.kind = UiKindDto::TextField;
+            d.label = Some(label.clone());
+            d.text = Some(value.clone());
+            d.max_len = Some(*max_len);
+        }
+        K::DateTime { label, utc_ms } => {
+            d.kind = UiKindDto::DateTime;
+            d.label = Some(label.clone());
+            d.utc_ms = Some(*utc_ms);
+        }
+        K::Position { label, at } => {
+            d.kind = UiKindDto::Position;
+            d.label = Some(label.clone());
+            d.at = at.map(|p| LatLonDto {
+                lat: p.lat_deg,
+                lon: p.lon_deg,
+            });
+        }
+        K::File { label, name } => {
+            d.kind = UiKindDto::File;
+            d.label = Some(label.clone());
+            d.text = name.clone();
+        }
+        K::Button { label, style } => {
+            d.kind = UiKindDto::Button;
+            d.label = Some(label.clone());
+            d.button_style = Some(match style {
+                proto::ButtonStyle::Normal => ButtonStyleDto::Normal,
+                proto::ButtonStyle::Primary => ButtonStyleDto::Primary,
+                proto::ButtonStyle::Danger => ButtonStyleDto::Danger,
+            });
+        }
+    }
+    if depth < UI_DEPTH_MAX {
+        d.children = n
+            .children
+            .iter()
+            .map(|c| ui_node_at(c, depth + 1))
+            .collect();
+    }
+    d
+}
+
+/// A panel tree for the app. Nodes deeper than [`UI_DEPTH_MAX`] are left out.
+fn ui_node_dto(n: &proto::UiNode) -> UiNodeDto {
+    ui_node_at(n, 0)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiActionKind {
+    Press,
+    /// `on`
+    SetBool,
+    /// `index`
+    SetChoice,
+    /// `number`
+    SetNumber,
+    /// `text`
+    SetText,
+    /// `utc_ms`
+    SetDateTime,
+    /// `at`
+    SetPosition,
+    /// `area`
+    SetArea,
+}
+
+/// What a person did in a panel. `kind` says which field must be set.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UiActionDto {
+    pub kind: UiActionKind,
+    pub on: Option<bool>,
+    pub index: Option<u32>,
+    pub number: Option<f64>,
+    pub text: Option<String>,
+    pub utc_ms: Option<i64>,
+    pub at: Option<LatLonDto>,
+    pub area: Option<GeoBoxDto>,
+}
+
+impl TryFrom<UiActionDto> for proto::UiAction {
+    type Error = BridgeError;
+
+    fn try_from(a: UiActionDto) -> Result<Self, BridgeError> {
+        let need = |what: &str| invalid(format!("the action needs {what}"));
+        Ok(match a.kind {
+            UiActionKind::Press => proto::UiAction::Press,
+            UiActionKind::SetBool => proto::UiAction::SetBool(a.on.ok_or_else(|| need("on"))?),
+            UiActionKind::SetChoice => {
+                proto::UiAction::SetChoice(a.index.ok_or_else(|| need("index"))?)
+            }
+            UiActionKind::SetNumber => {
+                let n = a.number.ok_or_else(|| need("number"))?;
+                if !n.is_finite() {
+                    return Err(invalid("the number is not finite".into()));
+                }
+                proto::UiAction::SetNumber(n)
+            }
+            UiActionKind::SetText => proto::UiAction::SetText(a.text.ok_or_else(|| need("text"))?),
+            UiActionKind::SetDateTime => {
+                proto::UiAction::SetDateTime(a.utc_ms.ok_or_else(|| need("utc_ms"))?)
+            }
+            UiActionKind::SetPosition => {
+                let p = a.at.ok_or_else(|| need("at"))?;
+                if !p.lat.is_finite()
+                    || !p.lon.is_finite()
+                    || p.lat.abs() > 90.0
+                    || p.lon.abs() > 180.0
+                {
+                    return Err(invalid("the position is off the globe".into()));
+                }
+                proto::UiAction::SetPosition(proto::LatLon {
+                    lat_deg: p.lat,
+                    lon_deg: p.lon,
+                })
+            }
+            UiActionKind::SetArea => {
+                let b = a.area.ok_or_else(|| need("area"))?;
+                let lat_ok = |v: f64| v.is_finite() && v.abs() <= 90.0;
+                let lon_ok = |v: f64| v.is_finite() && v.abs() <= 180.0;
+                if !lat_ok(b.south)
+                    || !lat_ok(b.north)
+                    || !lon_ok(b.west)
+                    || !lon_ok(b.east)
+                    || b.south > b.north
+                {
+                    return Err(invalid("the area is off the globe".into()));
+                }
+                proto::UiAction::SetArea(proto::GeoBox {
+                    south_deg: b.south,
+                    west_deg: b.west,
+                    north_deg: b.north,
+                    east_deg: b.east,
+                })
+            }
+        })
+    }
+}
+
+// Layers, notices, events.
+
+/// A panel a running plugin offers: the Menu has a row for it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PluginPanelInfoDto {
+    pub plugin: String,
+    pub panel: String,
+    /// The panel's own title, plain text.
+    pub title: String,
+}
+
+/// The row of one plugin layer under Layers.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PluginLayerInfoDto {
+    pub plugin: String,
+    pub layer: String,
+    pub name: String,
+    pub on: bool,
+    /// 0.1 to 1.0
+    pub opacity: f32,
+    /// The plugin was stopped by a fault: the layer is kept, not updated.
+    pub stopped: bool,
+    /// A time-based layer: which features show depends on the time.
+    pub timed: bool,
+    /// Which set of features shows now (0 for a plain layer). A new number
+    /// means the layer's tiles are out of date: ask for them again.
+    pub time_state: u32,
+}
+
+impl From<dhruva_engine::plugins::PluginLayerInfo> for PluginLayerInfoDto {
+    fn from(l: dhruva_engine::plugins::PluginLayerInfo) -> Self {
+        PluginLayerInfoDto {
+            plugin: l.plugin,
+            layer: l.layer,
+            name: l.name,
+            on: l.on,
+            opacity: l.opacity,
+            stopped: l.stopped,
+            timed: l.timed,
+            time_state: l.time_state,
+        }
+    }
+}
+
+/// A notice for the banner. `plugin` is empty for one from the plugin
+/// system itself.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PluginNoticeDto {
+    pub id: i64,
+    pub plugin: String,
+    pub plugin_name: String,
+    /// At most 80 characters, plain text.
+    pub title: String,
+    /// At most 300 characters, plain text.
+    pub text: String,
+    pub level: PluginLevelDto,
+    /// Never the alarm sound, whatever it is.
+    pub sound: bool,
+    /// How many more it raised since the last one shown.
+    pub folded: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PluginEventKind {
+    /// `plugin`: a plugin's state changed (read `plugins()`).
+    StateChanged,
+    /// `plugin`, `panel`: read `plugin_panel`.
+    PanelChanged,
+    /// `plugin`, `layer`: tiles of this layer changed, or its row did.
+    LayerChanged,
+    /// `notice`
+    Notice,
+    /// Read `drafts()`.
+    DraftsChanged,
+    /// `plugin`, `req`, `title`, `extensions`: show a file picker and
+    /// answer with `plugin_file_picked`.
+    PickFile,
+    /// `names`: ids of plugins that had a call running when the host
+    /// ended.
+    HostRestarted,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PluginEventDto {
+    pub kind: PluginEventKind,
+    pub plugin: Option<String>,
+    pub panel: Option<String>,
+    pub layer: Option<String>,
+    pub notice: Option<PluginNoticeDto>,
+    pub req: Option<i64>,
+    pub title: Option<String>,
+    pub extensions: Vec<String>,
+    pub names: Vec<String>,
+}
+
+impl From<dhruva_engine::plugins::PluginEvent> for PluginEventDto {
+    fn from(e: dhruva_engine::plugins::PluginEvent) -> Self {
+        use dhruva_engine::plugins::PluginEvent as E;
+        let mut d = PluginEventDto {
+            kind: PluginEventKind::DraftsChanged,
+            plugin: None,
+            panel: None,
+            layer: None,
+            notice: None,
+            req: None,
+            title: None,
+            extensions: Vec::new(),
+            names: Vec::new(),
+        };
+        match e {
+            E::StateChanged { id } => {
+                d.kind = PluginEventKind::StateChanged;
+                d.plugin = Some(id);
+            }
+            E::PanelChanged { id, panel } => {
+                d.kind = PluginEventKind::PanelChanged;
+                d.plugin = Some(id);
+                d.panel = Some(panel);
+            }
+            E::LayerChanged { id, layer } => {
+                d.kind = PluginEventKind::LayerChanged;
+                d.plugin = Some(id);
+                d.layer = Some(layer);
+            }
+            E::Notice(n) => {
+                d.kind = PluginEventKind::Notice;
+                d.notice = Some(PluginNoticeDto {
+                    id: n.id as i64,
+                    plugin: n.plugin,
+                    plugin_name: n.plugin_name,
+                    title: n.title,
+                    text: n.text,
+                    level: n.level.into(),
+                    sound: n.sound,
+                    folded: n.folded,
+                });
+            }
+            E::DraftsChanged => d.kind = PluginEventKind::DraftsChanged,
+            E::PickFile {
+                plugin,
+                req,
+                title,
+                extensions,
+            } => {
+                d.kind = PluginEventKind::PickFile;
+                d.plugin = Some(plugin);
+                d.req = Some(req as i64);
+                d.title = Some(title);
+                d.extensions = extensions;
+            }
+            E::HostRestarted { names } => {
+                d.kind = PluginEventKind::HostRestarted;
+                d.names = names;
+            }
+        }
+        d
+    }
+}
+
+// Drafts.
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DraftKindDto {
+    Route,
+    Marks,
+    Track,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DraftPointDto {
+    /// Empty for a track point.
+    pub name: String,
+    pub at: LatLonDto,
+    /// A track point's time, when it has one.
+    pub time_ms: Option<i64>,
+    /// A route point's note (a route draft from a routing plugin), plain
+    /// text.
+    pub note: Option<String>,
+    /// When the boat is expected at a route point, UTC ms.
+    pub eta_ms: Option<i64>,
+}
+
+/// A proposal waiting for a yes. The app shows `summary` (the engine wrote
+/// it from the data) and the plugin's `note` in quotes, and approves with
+/// `hash`: it covers everything shown. The list (`drafts()`) carries no
+/// `points`, only `point_count`: a draft may have 10,000 points. The points of
+/// one draft come from `draft_points`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DraftDto {
+    pub id: String,
+    /// Plugin id.
+    pub plugin: String,
+    /// The plugin's name as shown.
+    pub source_name: String,
+    pub kind: DraftKindDto,
+    /// The route's or track's name; none for marks.
+    pub name: Option<String>,
+    /// Empty in the list; the app fills it from `draft_points`.
+    pub points: Vec<DraftPointDto>,
+    /// How many points the draft has.
+    pub point_count: u32,
+    pub summary: String,
+    pub note: Option<String>,
+    pub created_ms: i64,
+    /// 32 bytes.
+    pub hash: Vec<u8>,
+}
+
+impl From<dhruva_engine::DraftSummary> for DraftDto {
+    fn from(d: dhruva_engine::DraftSummary) -> Self {
+        use dhruva_engine::DraftKind;
+        DraftDto {
+            id: d.id.to_string(),
+            plugin: d.source.plugin().unwrap_or_default().to_string(),
+            source_name: d.source_name,
+            kind: match d.kind {
+                DraftKind::Route => DraftKindDto::Route,
+                DraftKind::Marks => DraftKindDto::Marks,
+                DraftKind::Track => DraftKindDto::Track,
+            },
+            name: d.name,
+            points: Vec::new(),
+            point_count: u32::try_from(d.point_count).unwrap_or(u32::MAX),
+            summary: d.summary,
+            note: d.note,
+            created_ms: d.created_ms,
+            hash: d.hash.to_vec(),
+        }
+    }
+}
+
+/// The points of a draft, as the sheet and the chart show them.
+fn draft_points_of(d: dhruva_engine::Draft) -> Vec<DraftPointDto> {
+    use dhruva_engine::DraftData;
+    match d.data {
+        DraftData::NewRoute(r) => r
+            .points
+            .into_iter()
+            .map(|w| DraftPointDto {
+                name: w.name,
+                at: w.pos.into(),
+                time_ms: None,
+                note: w.note,
+                eta_ms: w.eta.map(|t| t.timestamp_millis()),
+            })
+            .collect(),
+        DraftData::NewMarks(marks) => marks
+            .into_iter()
+            .map(|w| DraftPointDto {
+                name: w.name,
+                at: w.pos.into(),
+                time_ms: None,
+                note: None,
+                eta_ms: None,
+            })
+            .collect(),
+        DraftData::NewTrack(t) => t
+            .points
+            .into_iter()
+            .map(|p| DraftPointDto {
+                name: String::new(),
+                at: p.pos.into(),
+                time_ms: p.time.map(|t| t.timestamp_millis()),
+                note: None,
+                eta_ms: None,
+            })
+            .collect(),
+    }
+}
+
+fn hash_of_draft(h: Vec<u8>) -> Result<[u8; 32], BridgeError> {
+    <[u8; 32]>::try_from(h)
+        .map_err(|h| invalid(format!("a draft hash is 32 bytes, not {}", h.len())))
+}
+
+// The pool that runs plugin tiles.
+
+type TileJob = Box<dyn FnOnce() + Send + 'static>;
+
+/// Two threads of our own and a short queue. Plugin tile work may wait for
+/// a plugin layer; it must never occupy flutter_rust_bridge's shared pool,
+/// which chart tiles use.
+struct PluginTilePool {
+    queue: Option<std::sync::mpsc::SyncSender<TileJob>>,
+}
+
+impl PluginTilePool {
+    fn new() -> Self {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<TileJob>(PLUGIN_TILE_QUEUE);
+        let rx = Arc::new(std::sync::Mutex::new(rx));
+        let mut started = 0;
+        for n in 0..PLUGIN_TILE_WORKERS {
+            let rx = rx.clone();
+            let spawned = std::thread::Builder::new()
+                .name(format!("dhruva-plugin-tile-{n}"))
+                .spawn(move || {
+                    loop {
+                        // The guard is gone before the job runs.
+                        let job = match rx.lock() {
+                            Ok(r) => r.recv(),
+                            Err(_) => return,
+                        };
+                        let Ok(job) = job else { return };
+                        // A job that panics does not take its thread along.
+                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+                    }
+                });
+            if spawned.is_ok() {
+                started += 1;
+            }
+        }
+        PluginTilePool {
+            // No thread, no pool: every tile is "not available".
+            queue: (started > 0).then_some(tx),
+        }
+    }
+
+    fn submit(&self, job: TileJob) -> Result<(), BridgeError> {
+        let Some(q) = &self.queue else {
+            return Err(invalid("plugin layers are not available".into()));
+        };
+        q.try_send(job).map_err(|e| match e {
+            std::sync::mpsc::TrySendError::Full(_) => invalid("plugin layers are busy".into()),
+            std::sync::mpsc::TrySendError::Disconnected(_) => {
+                invalid("plugin layers are not available".into())
+            }
+        })
+    }
+}
+
+type TileAnswer = Result<Option<Vec<u8>>, BridgeError>;
+
+impl DhruvaEngine {
+    /// Queue one plugin tile on the plugin pool. `before` runs on the pool
+    /// thread first (tests hold the thread with it). A full queue is an
+    /// error, never an empty answer.
+    #[allow(clippy::too_many_arguments)]
+    fn start_plugin_tile(
+        &self,
+        plugin: String,
+        layer: String,
+        z: u8,
+        x: u32,
+        y: u32,
+        px_per_mm: f32,
+        before: impl FnOnce() + Send + 'static,
+    ) -> Result<futures_channel::oneshot::Receiver<TileAnswer>, BridgeError> {
+        let (tx, rx) = futures_channel::oneshot::channel();
+        let engine = self.engine.clone();
+        self.tiles.submit(Box::new(move || {
+            before();
+            let answer: TileAnswer = engine
+                .plugin_layer_tile(&plugin, &layer, z, x, y, px_per_mm)
+                .map(|o| o.map(|b| b.as_ref().clone()))
+                .map_err(Into::into);
+            let _ = tx.send(answer);
+        }))?;
+        Ok(rx)
+    }
+}
+
+// The plugin calls.
+
+impl DhruvaEngine {
+    /// Every installed plugin. Reads their manifests and measures their
+    /// data folders, so it is async.
+    pub fn plugins(&self) -> Result<Vec<PluginInfoDto>, BridgeError> {
+        Ok(self.engine.plugins().into_iter().map(Into::into).collect())
+    }
+
+    /// Why plugins are off as a whole (no host, a bad plugin database, a
+    /// phone that cannot run plugins), if they are.
+    #[frb(sync)]
+    pub fn plugins_off_reason(&self) -> Option<String> {
+        self.engine.plugins_off_reason()
+    }
+
+    /// Check a package (the bytes of a `.dhruvaplugin` file) and describe
+    /// it for the install screen. The bytes wait in a file under the data
+    /// folder until `plugin_install`, or until the offer runs out (10
+    /// minutes). A package that is not one is `badFile`, its message says
+    /// why.
+    pub fn plugin_inspect(&self, package: Vec<u8>) -> Result<InstallOfferDto, BridgeError> {
+        if package.len() > dhruva_engine::plugins::package::MAX_PACKAGE_BYTES {
+            return Err(BridgeError {
+                kind: BridgeErrorKind::BadFile,
+                message: "The package is too big".into(),
+            });
+        }
+        let dir = self.data_dir.join(PLUGIN_STAGING);
+        std::fs::create_dir_all(&dir).map_err(|e| BridgeError {
+            kind: BridgeErrorKind::BadFile,
+            message: format!("cannot keep the package: {e}"),
+        })?;
+        sweep_staging(&dir);
+        let path = dir.join(format!("{}.dhruvaplugin", Uuid::new_v4()));
+        std::fs::write(&path, &package).map_err(|e| {
+            let _ = std::fs::remove_file(&path);
+            BridgeError {
+                kind: BridgeErrorKind::BadFile,
+                message: format!("cannot keep the package: {e}"),
+            }
+        })?;
+        drop(package);
+        match self.engine.plugin_inspect(&path) {
+            Ok(offer) => {
+                // The engine copies the file when the offer is installed:
+                // keep it until then.
+                let mut staged = self.staged.lock().unwrap_or_else(|e| e.into_inner());
+                staged.retain(|_, p| p.exists());
+                staged.insert(offer.token as i64, path);
+                Ok(offer.into())
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(&path);
+                Err(e.into())
+            }
+        }
+    }
+}
+
+/// Remove staged packages that no offer can use any more.
+fn sweep_staging(dir: &std::path::Path) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    for e in rd.flatten() {
+        let old = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| now.duration_since(t).ok())
+            .is_some_and(|age| age.as_secs() > PLUGIN_STAGING_LIFE_S);
+        if old {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
+impl DhruvaEngine {
+    /// Install or update what `plugin_inspect` offered. `turn_on`: start it
+    /// at once. A package signed by a different author than the installed
+    /// one installs only with `accept_new_key` (the install screen has
+    /// shown the warning). A version that is not newer never installs.
+    pub fn plugin_install(
+        &self,
+        token: i64,
+        turn_on: bool,
+        accept_new_key: bool,
+    ) -> Result<(), BridgeError> {
+        let result = self
+            .engine
+            .plugin_install(token as u64, turn_on, accept_new_key);
+        // The engine took what it needed, or the offer is gone.
+        let file = self
+            .staged
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&token);
+        if let Some(f) = file {
+            let _ = std::fs::remove_file(f);
+        }
+        Ok(result?)
+    }
+
+    /// Delete a plugin, its settings, its files and its compiled code.
+    pub fn plugin_remove(&self, id: String) -> Result<(), BridgeError> {
+        Ok(self.engine.plugin_remove(&id)?)
+    }
+
+    /// Turn one plugin on or off.
+    pub fn plugin_set_on(&self, id: String, on: bool) -> Result<(), BridgeError> {
+        Ok(self.engine.plugin_set_on(&id, on)?)
+    }
+
+    /// Turn a plugin on again after strikes or a safe start.
+    pub fn plugin_turn_on(&self, id: String) -> Result<(), BridgeError> {
+        Ok(self.engine.plugin_turn_on(&id)?)
+    }
+
+    /// The master switch: off, no plugin runs.
+    pub fn plugins_set_master(&self, on: bool) {
+        self.engine.plugins_set_master(on);
+    }
+
+    /// Whether the master switch is on. Reads the plugin database, so it
+    /// is async.
+    pub fn plugins_master_on(&self) -> bool {
+        self.engine.plugins_master_on()
+    }
+
+    /// Whether "Plugins may use the internet" is on. Reads the plugin
+    /// database, so it is async.
+    pub fn plugins_internet_on(&self) -> bool {
+        self.engine.plugins_internet_on()
+    }
+
+    /// "Plugins may use the internet". Off, every plugin request and
+    /// download under way stops.
+    pub fn plugins_set_internet(&self, on: bool) -> Result<(), BridgeError> {
+        Ok(self.engine.plugins_set_internet(on)?)
+    }
+
+    /// Take a permission from a plugin, or give it back.
+    pub fn plugin_revoke(
+        &self,
+        id: String,
+        permission: PermissionDto,
+        revoked: bool,
+    ) -> Result<(), BridgeError> {
+        Ok(self.engine.plugin_revoke(&id, permission.into(), revoked)?)
+    }
+
+    /// Mute (or not) the sound of one plugin's notices.
+    pub fn plugin_mute_notices(&self, id: String, muted: bool) -> Result<(), BridgeError> {
+        Ok(self.engine.plugin_mute_notices(&id, muted)?)
+    }
+
+    /// The settings page a running plugin described (a JSON schema), if it
+    /// has one.
+    #[frb(sync)]
+    pub fn plugin_settings_schema(&self, id: String) -> Option<String> {
+        self.engine.plugin_settings_schema(&id)
+    }
+
+    /// The plugin's saved settings as JSON; what was never saved shows the
+    /// defaults of its page. Reads the plugin database, so it is async.
+    pub fn plugin_settings(&self, id: String) -> Result<String, BridgeError> {
+        Ok(self.engine.plugin_settings(&id)?)
+    }
+
+    /// Save a plugin's settings (JSON). The engine checks them against the
+    /// plugin's page and tells the plugin.
+    pub fn plugin_set_settings(&self, id: String, json: String) -> Result<(), BridgeError> {
+        Ok(self.engine.plugin_set_settings(&id, &json)?)
+    }
+
+    /// The current tree of one of a plugin's panels (ask when a
+    /// `panelChanged` event comes), or none.
+    #[frb(sync)]
+    pub fn plugin_panel(&self, id: String, panel: String) -> Option<UiNodeDto> {
+        self.engine
+            .plugin_panel(&id, &panel)
+            .map(|n| ui_node_dto(&n))
+    }
+
+    /// The panels the running plugins offer, for the Menu. In memory, so it
+    /// is sync.
+    #[frb(sync)]
+    pub fn plugin_panels(&self) -> Vec<PluginPanelInfoDto> {
+        self.engine
+            .plugin_panel_list()
+            .into_iter()
+            .map(|(plugin, panel, title)| PluginPanelInfoDto {
+                plugin,
+                panel,
+                title,
+            })
+            .collect()
+    }
+
+    /// A person acted in a panel. It reaches the plugin as a call, one at a
+    /// time. Refused (`invalidInput`, `notFound`) if the plugin is not
+    /// running, the panel or widget is not there, the action does not fit
+    /// the widget, or the plugin has too many waiting.
+    pub fn plugin_ui(
+        &self,
+        id: String,
+        panel: String,
+        node: String,
+        action: UiActionDto,
+    ) -> Result<(), BridgeError> {
+        let action = proto::UiAction::try_from(action)?;
+        Ok(self.engine.plugin_ui(&id, &panel, &node, action)?)
+    }
+
+    /// Every plugin layer, for the rows under Layers. Reads the plugin
+    /// database, so it is async.
+    pub fn plugin_layers(&self) -> Result<Vec<PluginLayerInfoDto>, BridgeError> {
+        Ok(self
+            .engine
+            .plugin_layers()
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    /// One tile of a plugin layer as a draw list whose colour ids index
+    /// `plugin_palette`; none when the tile has nothing, the layer is off,
+    /// or drawing it took too long. Async, and it never uses the shared
+    /// bridge pool chart tiles use: the work runs on a pool of two threads
+    /// of its own. When that pool is busy this fails with `invalidInput`
+    /// ("plugin layers are busy"): ask again, do not keep it as an empty
+    /// tile.
+    pub async fn plugin_layer_tile(
+        &self,
+        plugin: String,
+        layer: String,
+        z: u8,
+        x: u32,
+        y: u32,
+        px_per_mm: f32,
+    ) -> Result<Option<Vec<u8>>, BridgeError> {
+        let rx = self.start_plugin_tile(plugin, layer, z, x, y, px_per_mm, || {})?;
+        rx.await
+            .map_err(|_| invalid("plugin layers stopped".into()))?
+    }
+
+    /// The colour of each plugin colour id in `mode`: 16 roles, RGBA, 4
+    /// bytes each. Night is red on black.
+    #[frb(sync)]
+    pub fn plugin_palette(&self, mode: ColourModeDto) -> Vec<u8> {
+        self.engine.plugin_palette(mode.into())
+    }
+
+    /// Tell the plugin system which colour mode the app shows (plugin
+    /// layers cap their fills by it). Call at start and at every change.
+    #[frb(sync)]
+    pub fn plugin_set_colour_mode(&self, mode: ColourModeDto) {
+        self.engine.plugin_set_colour_mode(match mode {
+            ColourModeDto::Day => proto::ColourModeKind::Day,
+            ColourModeDto::Dusk => proto::ColourModeKind::Dusk,
+            ColourModeDto::Night => proto::ColourModeKind::Night,
+        });
+    }
+
+    /// The row of a plugin layer under Layers: on or off, and how opaque (0.1
+    /// to 1.0).
+    pub fn set_plugin_layer(
+        &self,
+        plugin: String,
+        layer: String,
+        on: bool,
+        opacity: f32,
+    ) -> Result<(), BridgeError> {
+        Ok(self.engine.set_plugin_layer(&plugin, &layer, on, opacity)?)
+    }
+
+    /// The drafts waiting for a yes, newest first, without their points
+    /// (`point_count` says how many). A quick read, so it stays sync.
+    #[frb(sync)]
+    pub fn drafts(&self) -> Vec<DraftDto> {
+        self.engine
+            .draft_summaries()
+            .into_iter()
+            .map(Into::into)
+            .collect()
+    }
+
+    /// The points of one waiting draft, for its sheet and the chart. Async:
+    /// a draft can have 10,000 points. Empty if the draft is gone.
+    pub fn draft_points(&self, id: String) -> Result<Vec<DraftPointDto>, BridgeError> {
+        Ok(self
+            .engine
+            .draft(parse_id(&id)?)
+            .map(draft_points_of)
+            .unwrap_or_default())
+    }
+
+    /// Apply a draft, as the person's own tap would. `hash` is the one of
+    /// the draft they saw: if the draft changed since, this fails.
+    pub fn approve_draft(&self, id: String, hash: Vec<u8>) -> Result<(), BridgeError> {
+        let hash = hash_of_draft(hash)?;
+        Ok(self.engine.approve_draft(parse_id(&id)?, hash)?)
+    }
+
+    #[frb(sync)]
+    pub fn dismiss_draft(&self, id: String) -> Result<(), BridgeError> {
+        Ok(self.engine.dismiss_draft(parse_id(&id)?)?)
+    }
+
+    /// The person picked a file for a plugin that asked (`pickFile`,
+    /// `req`), or cancelled (`path` none). Opens the file, so it is async.
+    pub fn plugin_file_picked(&self, req: i64, path: Option<String>) {
+        self.engine
+            .plugin_file_picked(req as u64, path.map(PathBuf::from));
+    }
+
+    /// Stop a plugin's running job.
+    #[frb(sync)]
+    pub fn plugin_cancel_job(&self, id: String, job: i64) {
+        self.engine.plugin_cancel_job(&id, job as u64);
+    }
+
+    /// The app is in front (true) or in the background. In the background
+    /// plugins are paused and none of it counts as a fault.
+    #[frb(sync)]
+    pub fn set_foreground(&self, fg: bool) {
+        self.engine.set_foreground(fg);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use dhruva_engine::{CauseState, MobActive};
+
+    fn waypoint(name: &str, lat: f64) -> dhruva_engine::model::Waypoint {
+        dhruva_engine::model::Waypoint {
+            id: Uuid::new_v4(),
+            name: name.into(),
+            pos: dhruva_core::LatLon { lat, lon: 1.0 },
+            sym: None,
+            note: Some("a note".into()),
+            created: None,
+            eta: DateTime::from_timestamp_millis(1_800_000_000_000),
+        }
+    }
+
+    #[test]
+    fn the_draft_list_carries_a_count_and_no_points() {
+        let d = dhruva_engine::Draft {
+            id: Uuid::new_v4(),
+            source: dhruva_engine::DraftSource::Plugin("org.example.rings".into()),
+            source_name: "Rings".into(),
+            data: dhruva_engine::DraftData::NewRoute(dhruva_engine::model::Route {
+                id: Uuid::new_v4(),
+                name: "Passage".into(),
+                points: (0..5).map(|i| waypoint("p", f64::from(i))).collect(),
+            }),
+            note: Some("fair wind".into()),
+            summary: "New route".into(),
+            created_ms: 7,
+            hash: [9; 32],
+        };
+        let summary = dhruva_engine::DraftSummary::from(&d);
+        let dto = DraftDto::from(summary);
+        assert!(dto.points.is_empty(), "the list has no points");
+        assert_eq!(dto.point_count, 5);
+        assert_eq!(dto.kind, DraftKindDto::Route);
+        assert_eq!(dto.name.as_deref(), Some("Passage"));
+        assert_eq!(dto.plugin, "org.example.rings");
+        assert_eq!(
+            (dto.hash.len(), dto.note.as_deref()),
+            (32, Some("fair wind"))
+        );
+        // The points of the one draft come separately, with their notes and times.
+        let points = draft_points_of(d);
+        assert_eq!(points.len(), 5);
+        assert_eq!(points[2].at.lat, 2.0);
+        assert_eq!(points[2].note.as_deref(), Some("a note"));
+        assert_eq!(points[2].eta_ms, Some(1_800_000_000_000));
+    }
 
     #[test]
     fn chart_info_dto_maps_cm93_kind() {
@@ -4442,8 +6120,14 @@ mod tests {
     fn open_test_engine() -> (DhruvaEngine, std::path::PathBuf) {
         // Under TMPDIR; callers remove the folder.
         let dir = tempfile::TempDir::new().unwrap().keep();
-        let e =
-            DhruvaEngine::open(dir.to_string_lossy().into_owned(), vec![], false, vec![]).unwrap();
+        let e = DhruvaEngine::open(
+            dir.to_string_lossy().into_owned(),
+            vec![],
+            false,
+            vec![],
+            None,
+        )
+        .unwrap();
         (e, dir)
     }
 
@@ -4522,6 +6206,21 @@ mod tests {
         call!("set_mob_target", e.set_mob_target("none".into()));
         call!("move_mob_mark", e.move_mob_mark("none".into(), a()));
         call!("data_store_error", e.data_store_error());
+        call!("plugin_panel", e.plugin_panel("a.b".into(), "main".into()));
+        call!("plugin_panels", e.plugin_panels());
+        call!(
+            "plugin_settings_schema",
+            e.plugin_settings_schema("a.b".into())
+        );
+        call!("plugin_palette", e.plugin_palette(ColourModeDto::Night));
+        call!("plugin_cancel_job", e.plugin_cancel_job("a.b".into(), 1));
+        call!(
+            "plugin_set_colour_mode",
+            e.plugin_set_colour_mode(ColourModeDto::Dusk)
+        );
+        call!("set_foreground", e.set_foreground(true));
+        call!("drafts", e.drafts());
+        call!("dismiss_draft", e.dismiss_draft(Uuid::new_v4().to_string()));
         call!("take_data_notice", e.take_data_notice());
         call!("follow_note", e.follow_note());
         call!("mob_state", e.mob_state());
@@ -4545,8 +6244,14 @@ mod tests {
     #[test]
     fn sync_calls_never_touch_the_main_file_on_the_calling_thread() {
         let dir = tempfile::TempDir::new().unwrap();
-        let e =
-            DhruvaEngine::open(dir.path().display().to_string(), vec![], false, vec![]).unwrap();
+        let e = DhruvaEngine::open(
+            dir.path().display().to_string(),
+            vec![],
+            false,
+            vec![],
+            None,
+        )
+        .unwrap();
         run_sync_calls(&e, |name, f| {
             let before = dhruva_engine::Engine::main_ways_on_this_thread();
             f();
@@ -4560,8 +6265,14 @@ mod tests {
     #[test]
     fn sync_calls_skip_the_main_file_while_another_connection_holds_it() {
         let dir = tempfile::TempDir::new().unwrap();
-        let e =
-            DhruvaEngine::open(dir.path().display().to_string(), vec![], false, vec![]).unwrap();
+        let e = DhruvaEngine::open(
+            dir.path().display().to_string(),
+            vec![],
+            false,
+            vec![],
+            None,
+        )
+        .unwrap();
         let other = rusqlite::Connection::open(dir.path().join("dhruva.sqlite")).unwrap();
         other.execute_batch("BEGIN IMMEDIATE").unwrap();
         run_sync_calls(&e, |name, f| {
@@ -4797,6 +6508,7 @@ mod tests {
             vec![],
             false,
             vec![],
+            None,
         )
         .unwrap();
         assert!(eng.data_store_error().is_none());
@@ -4921,6 +6633,7 @@ mod tests {
             vec![],
             false,
             vec![],
+            None,
         )
         .unwrap();
         assert!(
@@ -4959,6 +6672,626 @@ mod tests {
         assert_eq!(day.end_ms - day.start_ms, 86_400_000);
         assert!(eng.tide_station_day(id, 2026, 13, 1).is_err());
         assert!(eng.tide_stations_in(0.0, 0.0, 1.0, 1.0, 0, -1).is_err());
+    }
+
+    // Plugins (plan Task 15).
+
+    fn node(id: &str, kind: proto::UiKind, children: Vec<proto::UiNode>) -> proto::UiNode {
+        proto::UiNode::new(id, kind, children)
+    }
+
+    #[test]
+    fn plugin_dtos_round_trip() {
+        use dhruva_engine::plugins::package::{HostRule, Signature, Trust};
+        use dhruva_engine::plugins::{NoticeView, PluginEvent, PluginState};
+
+        // A panel tree keeps its shape and its values.
+        let tree = node(
+            "root",
+            proto::UiKind::Column,
+            vec![
+                node(
+                    "t",
+                    proto::UiKind::Toggle {
+                        label: "Rings".into(),
+                        on: true,
+                    },
+                    vec![],
+                ),
+                node(
+                    "tab",
+                    proto::UiKind::Table {
+                        columns: vec!["a".into(), "b".into()],
+                        rows: vec![vec!["1".into(), "2".into()]],
+                    },
+                    vec![],
+                ),
+                node(
+                    "n",
+                    proto::UiKind::Number {
+                        label: "Step".into(),
+                        value: 2.0,
+                        min: 0.5,
+                        max: 10.0,
+                        step: 0.5,
+                        quantity: proto::Quantity::DistanceNm,
+                        slider: true,
+                    },
+                    vec![],
+                ),
+                node(
+                    "c",
+                    proto::UiKind::Chart {
+                        kind: proto::ChartKind::Line,
+                        x: proto::Axis::Time,
+                        series: vec![proto::Series {
+                            name: "s".into(),
+                            points: vec![(1.0, 2.0), (3.0, 4.0)],
+                        }],
+                    },
+                    vec![],
+                ),
+            ],
+        );
+        let d = ui_node_dto(&tree);
+        assert_eq!(d.kind, UiKindDto::Column);
+        assert_eq!(d.children.len(), 4);
+        assert_eq!(d.children[0].kind, UiKindDto::Toggle);
+        assert_eq!(d.children[0].label.as_deref(), Some("Rings"));
+        assert_eq!(d.children[0].on, Some(true));
+        assert_eq!(d.children[1].columns, ["a", "b"]);
+        assert_eq!(d.children[1].rows, [["1", "2"]]);
+        assert_eq!(d.children[2].number, Some(2.0));
+        assert_eq!(d.children[2].quantity, Some(QuantityDto::DistanceNm));
+        assert_eq!(d.children[2].slider, Some(true));
+        let chart = d.children[3].chart.as_ref().unwrap();
+        assert_eq!(chart.series[0].points.len(), 2);
+        assert_eq!(chart.series[0].points[1].y, 4.0);
+
+        // A very deep tree (the engine refuses one, but the bridge must not
+        // trust that) is cut, never a stack overflow.
+        let mut deep = node("leaf", proto::UiKind::Divider, vec![]);
+        for i in 0..5000 {
+            deep = node(&format!("n{i}"), proto::UiKind::Column, vec![deep]);
+        }
+        let mut depth = 0;
+        let mut cur = &ui_node_dto(&deep);
+        while let Some(c) = cur.children.first() {
+            depth += 1;
+            cur = c;
+        }
+        assert!(depth <= UI_DEPTH_MAX, "depth {depth}");
+        drop(deep);
+
+        // A panel action needs the field of its kind.
+        let ok = |a: UiActionDto| proto::UiAction::try_from(a);
+        let none = || UiActionDto {
+            kind: UiActionKind::Press,
+            on: None,
+            index: None,
+            number: None,
+            text: None,
+            utc_ms: None,
+            at: None,
+            area: None,
+        };
+        assert_eq!(ok(none()).unwrap(), proto::UiAction::Press);
+        let a = UiActionDto {
+            kind: UiActionKind::SetBool,
+            on: Some(true),
+            ..none()
+        };
+        assert_eq!(ok(a).unwrap(), proto::UiAction::SetBool(true));
+        let a = UiActionDto {
+            kind: UiActionKind::SetChoice,
+            index: Some(2),
+            ..none()
+        };
+        assert_eq!(ok(a).unwrap(), proto::UiAction::SetChoice(2));
+        let a = UiActionDto {
+            kind: UiActionKind::SetText,
+            text: Some("hi".into()),
+            ..none()
+        };
+        assert_eq!(ok(a).unwrap(), proto::UiAction::SetText("hi".into()));
+        let a = UiActionDto {
+            kind: UiActionKind::SetPosition,
+            at: Some(LatLonDto { lat: 1.0, lon: 2.0 }),
+            ..none()
+        };
+        assert_eq!(
+            ok(a).unwrap(),
+            proto::UiAction::SetPosition(proto::LatLon {
+                lat_deg: 1.0,
+                lon_deg: 2.0
+            })
+        );
+        // A box may cross 180 degrees (west above east); south above north
+        // or off the globe is refused.
+        let boxed = |s: f64, w: f64, n: f64, e: f64| UiActionDto {
+            kind: UiActionKind::SetArea,
+            area: Some(GeoBoxDto {
+                south: s,
+                west: w,
+                north: n,
+                east: e,
+            }),
+            ..none()
+        };
+        assert_eq!(
+            ok(boxed(-1.0, 179.0, 1.0, -179.0)).unwrap(),
+            proto::UiAction::SetArea(proto::GeoBox {
+                south_deg: -1.0,
+                west_deg: 179.0,
+                north_deg: 1.0,
+                east_deg: -179.0
+            })
+        );
+        for bad in [
+            boxed(2.0, 0.0, 1.0, 1.0),
+            boxed(0.0, 0.0, 91.0, 1.0),
+            boxed(0.0, -181.0, 1.0, 1.0),
+            boxed(f64::NAN, 0.0, 1.0, 1.0),
+            UiActionDto {
+                kind: UiActionKind::SetArea,
+                ..none()
+            },
+        ] {
+            assert_eq!(ok(bad).unwrap_err().kind, BridgeErrorKind::InvalidInput);
+        }
+        // The new widgets reach the app with their fields.
+        let tree = proto::UiNode::new(
+            "r",
+            proto::UiKind::Column,
+            vec![
+                proto::UiNode::new(
+                    "a",
+                    proto::UiKind::Area {
+                        label: "Box".into(),
+                        at: Some(proto::GeoBox {
+                            south_deg: 1.0,
+                            west_deg: 179.0,
+                            north_deg: 2.0,
+                            east_deg: -179.0,
+                        }),
+                    },
+                    vec![],
+                ),
+                proto::UiNode::new(
+                    "t",
+                    proto::UiKind::DataTable {
+                        columns: vec!["x".into()],
+                        rows: vec![vec![
+                            proto::Cell::Number(2.0, proto::Quantity::SpeedMps),
+                            proto::Cell::Time(5),
+                            proto::Cell::Position(proto::LatLon {
+                                lat_deg: 1.0,
+                                lon_deg: 2.0,
+                            }),
+                            proto::Cell::Text("hi".into()),
+                        ]],
+                    },
+                    vec![],
+                ),
+                proto::UiNode::new(
+                    "c",
+                    proto::UiKind::DataChart {
+                        kind: proto::ChartKind::Line,
+                        x: proto::Axis::Time,
+                        y: proto::Quantity::HeightM,
+                        series: vec![],
+                    },
+                    vec![],
+                ),
+            ],
+        );
+        let d = ui_node_dto(&tree);
+        let area = &d.children[0];
+        assert_eq!(area.kind, UiKindDto::Area);
+        assert_eq!(area.area.unwrap().west, 179.0);
+        let table = &d.children[1];
+        assert_eq!(table.kind, UiKindDto::DataTable);
+        let kinds: Vec<_> = table.cells[0].iter().map(|c| c.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                UiCellKind::Number,
+                UiCellKind::Time,
+                UiCellKind::Position,
+                UiCellKind::Text
+            ]
+        );
+        assert_eq!(table.cells[0][0].quantity, Some(QuantityDto::SpeedMps));
+        let chart = &d.children[2];
+        assert_eq!(chart.kind, UiKindDto::DataChart);
+        assert_eq!(chart.chart.as_ref().unwrap().y, Some(QuantityDto::HeightM));
+        // The new permissions cross both ways.
+        for p in [proto::Permission::FieldsRead, proto::Permission::ChartQuery] {
+            assert_eq!(proto::Permission::from(PermissionDto::from(p)), p);
+        }
+
+        // Missing field, not a number, off the globe: invalid input.
+        for bad in [
+            UiActionDto {
+                kind: UiActionKind::SetBool,
+                ..none()
+            },
+            UiActionDto {
+                kind: UiActionKind::SetNumber,
+                number: Some(f64::NAN),
+                ..none()
+            },
+            UiActionDto {
+                kind: UiActionKind::SetPosition,
+                at: Some(LatLonDto {
+                    lat: 91.0,
+                    lon: 0.0,
+                }),
+                ..none()
+            },
+        ] {
+            assert_eq!(ok(bad).unwrap_err().kind, BridgeErrorKind::InvalidInput);
+        }
+
+        // Every plugin event becomes a plugins event with its fields. None
+        // of them is a charts event.
+        let ev = |e: PluginEvent| EngineEventDto::from(EngineEvent::Plugins(e));
+        let d = ev(PluginEvent::StateChanged { id: "a.b".into() });
+        assert_eq!(d.kind, EngineEventKind::Plugins);
+        let p = d.plugin.unwrap();
+        assert_eq!(
+            (p.kind, p.plugin.as_deref()),
+            (PluginEventKind::StateChanged, Some("a.b"))
+        );
+        let p = ev(PluginEvent::PanelChanged {
+            id: "a.b".into(),
+            panel: "main".into(),
+        })
+        .plugin
+        .unwrap();
+        assert_eq!(p.kind, PluginEventKind::PanelChanged);
+        assert_eq!(p.panel.as_deref(), Some("main"));
+        let p = ev(PluginEvent::LayerChanged {
+            id: "a.b".into(),
+            layer: "ring".into(),
+        })
+        .plugin
+        .unwrap();
+        assert_eq!(p.kind, PluginEventKind::LayerChanged);
+        assert_eq!(p.layer.as_deref(), Some("ring"));
+        let p = ev(PluginEvent::Notice(NoticeView {
+            id: u64::MAX,
+            plugin: "a.b".into(),
+            plugin_name: "Rings".into(),
+            title: "Hi".into(),
+            text: "There".into(),
+            level: proto::Level::Warning,
+            sound: true,
+            folded: 3,
+        }))
+        .plugin
+        .unwrap();
+        let n = p.notice.unwrap();
+        assert_eq!(p.kind, PluginEventKind::Notice);
+        // Ids cross as i64 with the same bits.
+        assert_eq!(n.id as u64, u64::MAX);
+        assert_eq!(n.level, PluginLevelDto::Warning);
+        assert_eq!(
+            (n.sound, n.folded, n.plugin_name.as_str()),
+            (true, 3, "Rings")
+        );
+        assert_eq!(
+            ev(PluginEvent::DraftsChanged).plugin.unwrap().kind,
+            PluginEventKind::DraftsChanged
+        );
+        let p = ev(PluginEvent::PickFile {
+            plugin: "a.b".into(),
+            req: 7,
+            title: "Pick".into(),
+            extensions: vec!["gpx".into()],
+        })
+        .plugin
+        .unwrap();
+        assert_eq!(p.kind, PluginEventKind::PickFile);
+        assert_eq!((p.req, p.title.as_deref()), (Some(7), Some("Pick")));
+        assert_eq!(p.extensions, ["gpx"]);
+        let p = ev(PluginEvent::HostRestarted {
+            names: vec!["a.b".into()],
+        })
+        .plugin
+        .unwrap();
+        assert_eq!(p.kind, PluginEventKind::HostRestarted);
+        assert_eq!(p.names, ["a.b"]);
+
+        // The settings of a plugin row and the install screen.
+        let info = dhruva_engine::PluginInfo {
+            id: "a.b".into(),
+            name: "Rings".into(),
+            version: "1.2.3".into(),
+            author: "Me".into(),
+            licence: "MIT".into(),
+            signed: true,
+            key_fingerprint: Some("aaaa bbbb".into()),
+            state: PluginState::Stopped {
+                reason: "It crashed".into(),
+            },
+            permissions: vec![(proto::Permission::Network, "Gets data".into(), false)],
+            memory_bytes: 5,
+            storage_used_bytes: 6,
+            storage_bytes: 7,
+            built_in: false,
+            host: dhruva_engine::HostKind::Other,
+            notices_muted: true,
+        };
+        let d = PluginInfoDto::from(info);
+        assert_eq!(d.state, PluginStateDto::Stopped);
+        assert_eq!(d.state_reason.as_deref(), Some("It crashed"));
+        assert_eq!(d.permissions[0].permission, PermissionDto::Network);
+        assert!(!d.permissions[0].granted);
+        assert_eq!(d.host, PluginHostDto::Other);
+        assert!(d.notices_muted);
+
+        let manifest = dhruva_engine::plugins::package::Manifest {
+            id: "a.b".into(),
+            name: "Rings".into(),
+            version: "1.2.3".parse().unwrap(),
+            api: "0.1.0".parse().unwrap(),
+            author: "Me".into(),
+            licence: "MIT".into(),
+            source: None,
+            description: "Rings".into(),
+            permissions: vec![(proto::Permission::Position, "Where you are".into())],
+            hosts: vec![
+                HostRule::Exact("api.example.org".into()),
+                HostRule::Wildcard("noaa.gov".into()),
+            ],
+            memory_bytes: 1,
+            storage_bytes: 2,
+            files: Default::default(),
+        };
+        let offer = dhruva_engine::InstallOffer {
+            token: u64::MAX - 1,
+            manifest,
+            signature: Signature::Unsigned,
+            trust: Trust::DifferentKey,
+            new_permissions: vec![proto::Permission::Position],
+            new_hosts: vec![HostRule::Wildcard("noaa.gov".into())],
+            memory_raised_from_bytes: Some(64 << 20),
+            storage_raised_from_bytes: None,
+            position_and_network: true,
+        };
+        let d = InstallOfferDto::from(offer);
+        assert_eq!(d.token as u64, u64::MAX - 1);
+        assert_eq!(d.trust, TrustDto::DifferentKey);
+        assert_eq!(d.manifest.hosts, ["api.example.org", "*.noaa.gov"]);
+        assert_eq!(d.new_hosts, ["*.noaa.gov"]);
+        assert_eq!(d.new_permissions, [PermissionDto::Position]);
+        assert_eq!(d.memory_raised_from_bytes, Some(64 << 20));
+        assert_eq!(d.storage_raised_from_bytes, None);
+        assert_eq!(d.key_fingerprint, None);
+        assert_eq!(d.manifest.version, "1.2.3");
+        assert!(d.position_and_network);
+
+        // A draft hash is exactly 32 bytes.
+        assert!(hash_of_draft(vec![0; 31]).is_err());
+        assert!(hash_of_draft(vec![0; 33]).is_err());
+        assert_eq!(hash_of_draft(vec![7; 32]).unwrap(), [7u8; 32]);
+    }
+
+    #[test]
+    fn permission_dtos_map_both_ways() {
+        for p in [
+            proto::Permission::Position,
+            proto::Permission::RoutesRead,
+            proto::Permission::Notices,
+            proto::Permission::Propose,
+            proto::Permission::Files,
+            proto::Permission::Network,
+        ] {
+            assert_eq!(proto::Permission::from(PermissionDto::from(p)), p);
+        }
+    }
+
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc;
+
+    /// Run a future to its end on this thread. Hang guard only.
+    fn block_on<T>(fut: impl std::future::Future<Output = T>) -> T {
+        struct Unpark(std::thread::Thread);
+        impl std::task::Wake for Unpark {
+            fn wake(self: Arc<Self>) {
+                self.0.unpark();
+            }
+        }
+        let waker = std::task::Waker::from(Arc::new(Unpark(std::thread::current())));
+        let mut cx = std::task::Context::from_waker(&waker);
+        let mut fut = std::pin::pin!(fut);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            if let std::task::Poll::Ready(v) = fut.as_mut().poll(&mut cx) {
+                return v;
+            }
+            assert!(std::time::Instant::now() < end, "hang guard");
+            std::thread::park_timeout(std::time::Duration::from_secs(1));
+        }
+    }
+
+    /// Plugin tiles run on a pool of their own: while both its threads are
+    /// stuck, chart tiles on flutter_rust_bridge's shared pool still finish,
+    /// and a plugin tile waits in a queue, never on a bridge thread. Counted,
+    /// not timed (the time-outs are hang guards).
+    #[test]
+    fn stuck_plugin_tiles_never_hold_the_chart_tile_pool() {
+        use flutter_rust_bridge::BaseThreadPool;
+        let (e, dir) = open_test_engine();
+        let hang = std::time::Duration::from_secs(60);
+
+        let gate = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+        let (entered_tx, entered_rx) = mpsc::channel::<String>();
+        let done = Arc::new(AtomicUsize::new(0));
+        let mut waiting = Vec::new();
+        for _ in 0..3 {
+            let gate = gate.clone();
+            let entered = entered_tx.clone();
+            let done = done.clone();
+            let rx = e
+                .start_plugin_tile("p".into(), "l".into(), 3, 1, 1, 1.0, move || {
+                    let name = std::thread::current().name().unwrap_or("").to_string();
+                    entered.send(name).unwrap();
+                    let (m, c) = &*gate;
+                    let mut open = m.lock().unwrap();
+                    while !*open {
+                        open = c.wait_timeout(open, hang).unwrap().0;
+                    }
+                    done.fetch_add(1, Ordering::SeqCst);
+                })
+                .unwrap();
+            waiting.push(rx);
+        }
+        // Two jobs started, on threads of the plugin pool; the third waits.
+        let first = entered_rx.recv_timeout(hang).unwrap();
+        let second = entered_rx.recv_timeout(hang).unwrap();
+        for n in [&first, &second] {
+            assert!(n.starts_with("dhruva-plugin-tile"), "ran on {n:?}");
+        }
+        assert!(entered_rx.try_recv().is_err(), "a third job started");
+        // None of the three answers is ready.
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        for rx in &mut waiting {
+            assert!(std::pin::Pin::new(rx).poll(&mut cx).is_pending());
+        }
+
+        // Chart tiles, on the bridge's own pool, finish meanwhile.
+        let (chart_tx, chart_rx) = mpsc::channel();
+        for _ in 0..4 {
+            let eng = e.engine.clone();
+            let tx = chart_tx.clone();
+            crate::frb_generated::FLUTTER_RUST_BRIDGE_HANDLER
+                .thread_pool()
+                .execute(move || {
+                    let name = std::thread::current().name().unwrap_or("").to_string();
+                    let png = eng.render_tile(3, 1, 1, ColourMode::Day).is_ok();
+                    let vec = eng.vector_tile(3, 1, 1, 1.0).is_ok();
+                    tx.send((name, png && vec)).unwrap();
+                });
+        }
+        for _ in 0..4 {
+            let (name, ok) = chart_rx.recv_timeout(hang).unwrap();
+            assert!(ok);
+            assert!(!name.starts_with("dhruva-plugin-tile"), "chart on {name:?}");
+        }
+        assert_eq!(done.load(Ordering::SeqCst), 0);
+
+        // Let go: all three finish, and (no plugin layer is there) answer
+        // with nothing.
+        {
+            let (m, c) = &*gate;
+            *m.lock().unwrap() = true;
+            c.notify_all();
+        }
+        for rx in waiting {
+            let r = block_on(rx).expect("the worker answered");
+            assert_eq!(r.unwrap(), None);
+        }
+        assert_eq!(done.load(Ordering::SeqCst), 3);
+        drop(e);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Too many plugin tiles at once is an error the app can retry, never
+    /// an empty tile it might keep.
+    #[test]
+    fn a_full_plugin_tile_queue_is_an_error_not_an_empty_tile() {
+        let (e, dir) = open_test_engine();
+        let hang = std::time::Duration::from_secs(60);
+        let gate = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+        let (entered_tx, entered_rx) = mpsc::channel::<()>();
+        let mut held = Vec::new();
+        let mut refused = 0;
+        let submit = |held: &mut Vec<_>, refused: &mut usize| {
+            let gate = gate.clone();
+            let entered = entered_tx.clone();
+            match e.start_plugin_tile("p".into(), "l".into(), 3, 1, 1, 1.0, move || {
+                let _ = entered.send(());
+                let (m, c) = &*gate;
+                let mut open = m.lock().unwrap();
+                while !*open {
+                    open = c.wait_timeout(open, hang).unwrap().0;
+                }
+            }) {
+                Ok(rx) => held.push(rx),
+                Err(err) => {
+                    assert_eq!(err.kind, BridgeErrorKind::InvalidInput);
+                    *refused += 1;
+                }
+            }
+        };
+        // Both threads busy first, so the queue is empty and counts exactly.
+        for _ in 0..PLUGIN_TILE_WORKERS {
+            submit(&mut held, &mut refused);
+        }
+        for _ in 0..PLUGIN_TILE_WORKERS {
+            entered_rx.recv_timeout(hang).unwrap();
+        }
+        for _ in 0..(PLUGIN_TILE_QUEUE + 3) {
+            submit(&mut held, &mut refused);
+        }
+        assert_eq!(held.len(), PLUGIN_TILE_WORKERS + PLUGIN_TILE_QUEUE);
+        assert_eq!(refused, 3);
+        {
+            let (m, c) = &*gate;
+            *m.lock().unwrap() = true;
+            c.notify_all();
+        }
+        for rx in held {
+            assert_eq!(block_on(rx).unwrap().unwrap(), None);
+        }
+        drop(e);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn staging_is_empty(dir: &std::path::Path) -> bool {
+        std::fs::read_dir(dir.join(PLUGIN_STAGING)).map_or(true, |mut d| d.next().is_none())
+    }
+
+    #[test]
+    fn plugin_calls_without_a_host_answer_plainly() {
+        let (e, dir) = open_test_engine();
+        assert!(e.plugins().unwrap().is_empty());
+        assert!(e.plugin_layers().unwrap().is_empty());
+        assert!(e.drafts().is_empty());
+        assert_eq!(e.plugin_panel("a.b".into(), "main".into()), None);
+        assert!(e.plugin_panels().is_empty());
+        assert_eq!(e.plugin_settings_schema("a.b".into()), None);
+        assert_eq!(e.plugin_palette(ColourModeDto::Night).len(), 16 * 4);
+        // With no host at all, plugins are "not available".
+        let err = e.plugin_inspect(b"not a zip".to_vec()).unwrap_err();
+        assert_eq!(err.kind, BridgeErrorKind::InvalidInput);
+        assert!(staging_is_empty(&dir));
+        drop(e);
+
+        // With a host that is not there, the plugin store is open: a file
+        // that is not a package is an error naming the problem, and leaves
+        // nothing behind.
+        let e = DhruvaEngine::open(
+            dir.to_string_lossy().into_owned(),
+            vec![],
+            false,
+            vec![],
+            Some("/no/such/dhruva-plugin-host".into()),
+        )
+        .unwrap();
+        let err = e.plugin_inspect(b"not a zip".to_vec()).unwrap_err();
+        assert_eq!(err.kind, BridgeErrorKind::BadFile);
+        assert!(staging_is_empty(&dir));
+        // A hash of the wrong size never reaches the engine.
+        let err = e
+            .approve_draft(Uuid::new_v4().to_string(), vec![0; 5])
+            .unwrap_err();
+        assert_eq!(err.kind, BridgeErrorKind::InvalidInput);
+        drop(e);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -5053,6 +7386,7 @@ mod tests {
             vec![],
             false,
             vec![lib.display().to_string()],
+            None,
         )
         .unwrap();
         (e, dir)
@@ -5681,8 +8015,16 @@ mod tests {
     fn e2e_open_uses_the_given_list_and_a_loopback_server() {
         let (_dir, data, lib) = e2e_dirs();
         let url = head_server();
-        let e = DhruvaEngine::open_for_e2e_tests(data, vec![], false, vec![lib], e2e_list(&url), 0)
-            .unwrap();
+        let e = DhruvaEngine::open_for_e2e_tests(
+            data,
+            vec![],
+            false,
+            vec![lib],
+            None,
+            e2e_list(&url),
+            0,
+        )
+        .unwrap();
         let ids: Vec<String> = e.chart_sources().into_iter().map(|s| s.id).collect();
         assert_eq!(ids, ["e2e"]);
         let c = e.check_pack("e2e".into(), "e2e-pack".into()).unwrap();
@@ -5703,8 +8045,16 @@ mod tests {
         // A large chart set's long first scan (#102), without the charts.
         let (_dir, data, lib) = e2e_dirs();
         let url = head_server();
-        let e = DhruvaEngine::open_for_e2e_tests(data, vec![], false, vec![lib], e2e_list(&url), 2)
-            .unwrap();
+        let e = DhruvaEngine::open_for_e2e_tests(
+            data,
+            vec![],
+            false,
+            vec![lib],
+            None,
+            e2e_list(&url),
+            2,
+        )
+        .unwrap();
         let short = std::time::Duration::from_millis(500);
         assert!(!e.engine.wait_for_first_chart_scan(short));
         assert!(
@@ -5717,7 +8067,7 @@ mod tests {
     fn e2e_open_refuses_a_broken_list() {
         let (_dir, data, lib) = e2e_dirs();
         let Err(e) =
-            DhruvaEngine::open_for_e2e_tests(data, vec![], false, vec![lib], "{".into(), 0)
+            DhruvaEngine::open_for_e2e_tests(data, vec![], false, vec![lib], None, "{".into(), 0)
         else {
             panic!("a broken list opened");
         };

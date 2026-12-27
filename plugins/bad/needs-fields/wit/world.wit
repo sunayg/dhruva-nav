@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+// A plugin world that also imports the reserved, unstable `fields`
+// interface, which the stage 4 world does not have.
+package dhruva:needs-fields-test;
+
+world needs-fields {
+    include dhruva:plugin/plugin@0.1.0;
+    import dhruva:plugin/fields@0.1.0;
+}

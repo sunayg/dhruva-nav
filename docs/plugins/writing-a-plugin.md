@@ -1,0 +1,697 @@
+<!-- SPDX-License-Identifier: Apache-2.0 OR MIT -->
+# Writing a Dhruva plugin
+
+A Dhruva plugin is a WebAssembly **component** plus a `plugin.toml`
+manifest, packed in one `.dhruvaplugin` file. The user installs it from a
+file. It runs in a separate plugin-host process, not in the engine.
+
+This guide uses the sample plugin `plugins/range-rings` (rings of 1, 2, 3 ...
+nm around a saved mark). Read its source next to this text.
+
+## What a plugin can and cannot do
+
+A plugin can:
+
+- draw **vector layers** on the chart;
+- show **panels** and a **settings page** (built from a schema);
+- raise **notices** (a banner with the plugin's name; never an alarm);
+- read position, saved routes, marks and tracks (with permission);
+- use the network, only to hosts it names (with permission);
+- keep its own files in a data folder of its own (no permission);
+- read a file the user picks (with permission);
+- **propose** routes, marks and tracks as drafts (with permission). A person
+  must say yes. A plugin never changes the active route, an alarm or a
+  setting by itself.
+
+A plugin cannot start programs, open its own sockets, read the user's files,
+touch alarms or route following, or draw over a safety strip. Dhruva's safety
+features work with every plugin off.
+
+## The API and its version
+
+The API is the WIT package `dhruva:plugin` in
+`crates/dhruva-plugin-api/wit`. It is **0.x until the end of stage 5**
+(today `0.1.0`). Until then it can still change: a plugin built for 0.1.0
+may need a rebuild for a later 0.x. After 1.0.0 a published type never
+changes; new things arrive as new functions and interfaces, and older major
+versions stay supported side by side.
+
+Your manifest names the API version you built for (`api = "0.1.0"`). Dhruva
+today supports API 0.1.x. It refuses a plugin built for a newer API (a newer
+minor or major version), with "Needs a newer Dhruva", and refuses one built
+for an older major version, with "api is older than this Dhruva supports".
+Older minor versions of the same major version are accepted.
+
+A built plugin that does not link with this Dhruva (it imports a version of
+the `dhruva:plugin` interface that this Dhruva does not provide, or a
+function that is not there) is **refused when it loads**, with "Rebuild this
+plugin for this Dhruva". It is stopped, not counted as a crash, and it gets
+no strike. Rebuild it against the WIT of the Dhruva you target.
+
+## Build
+
+You need Rust and the `wasm32-wasip2` target:
+
+    rustup target add wasm32-wasip2
+
+For looking at a built component you also want `wasm-tools` (the project's
+CI uses version 1.264.0): `cargo install wasm-tools@1.264.0`.
+
+A complete `Cargo.toml` for a plugin in your own repository. (The sample's
+own `Cargo.toml` takes its version, edition and dependencies from
+`plugins/Cargo.toml`, so it cannot be copied alone.) This one was built with
+`cargo build --release --target wasm32-wasip2` against the sample's source:
+
+```toml
+[package]
+name = "my-plugin"
+version = "0.1.0"
+edition = "2024"          # the SDK needs edition 2024, so Rust 1.85 or newer
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+dhruva-plugin-sdk = { path = "../dhruva-nav/crates/dhruva-plugin-sdk" }
+# Only if you use them, as the sample does for its settings:
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"
+```
+
+The SDK is not on crates.io. Point `path` at a checkout of Dhruva. The SDK
+reads the WIT files from the checkout (`crates/dhruva-plugin-api/wit`), so
+keep the whole checkout there. A git dependency was not tried.
+
+A plugin is a type that implements `Guest`, and one macro call:
+
+```rust
+use dhruva_plugin_sdk::prelude::*;
+
+struct MyPlugin;
+
+impl Guest for MyPlugin {
+    fn init(ctx: InitContext) -> Result<Offers, String> { Ok(empty_offers()) }
+    fn on_event(e: Event) {}
+    fn on_ui(panel: String, node: String, action: UiAction) {}
+    fn run_command(name: String, args: Vec<Arg>) -> Result<Value, String> { Err(name) }
+    fn run_job(job: u64, name: String, args: Vec<Arg>) -> Result<Value, String> { Err(name) }
+}
+
+dhruva_plugin_sdk::export_plugin!(MyPlugin);
+```
+
+Build:
+
+    cargo build --release --target wasm32-wasip2
+
+The component is `target/wasm32-wasip2/release/<crate_name>.wasm`
+(dashes in the crate name become underscores). To build the samples in this
+repository, run `scripts/build-plugins.sh`; it writes
+`target/plugins/<name>.wasm`. To see which API a component uses:
+
+    wasm-tools component wit target/plugins/range-rings.wasm
+
+Only `.wasm` components are accepted, never compiled `.cwasm` files. The
+plugin code can be at most 12 MiB.
+
+Keep plain Rust logic (like the ring maths in `range-rings/src/geometry.rs`)
+in its own module so you can unit-test it on the host:
+
+    cargo test --manifest-path plugins/Cargo.toml -p range-rings --target x86_64-unknown-linux-gnu
+
+## What the plugin exports
+
+| Function | Called when | Use it for |
+|---|---|---|
+| `init(ctx)` | once after load | return `Offers`: layers, panels, commands, a settings schema, and the events you want |
+| `on-event(e)` | an event you asked for | `Fix`, `ActiveRoute`, `Follow`, `ColourMode`, `SettingsChanged`, `Paused`, `Resumed`, `DraftResult` (`SettingsChanged` always arrives) |
+| `on-ui(panel, node, action)` | the user presses, toggles or types in your panel | react |
+| `run-command(name, args)` | the app or a panel runs a command you offered | short work |
+| `run-job(job, name, args)` | a long job | check `jobs::is_cancelled` now and then |
+
+Calls to a plugin run one at a time. `init` and the other calls have
+deadlines (see Limits).
+
+What the plugin calls (modules in the SDK prelude): `log`, `settings`
+(`get`), `nav` (`latest_fix`, `magnetic_variation`), `routes` (read routes,
+marks, tracks, the active route), `layers` (`set_layer`, `remove_layer`), `timed_layers`
+(`set_timed_layer`),
+`ui` (`set_panel`, `update_node`), `notices` (`raise`), `drafts`
+(`propose`), `route_drafts` (`propose_route`), `storage` (your data folder), `files` (`pick_file`), `net` (`fetch`), `jobs`. The WIT files
+in `crates/dhruva-plugin-api/wit` are the exact reference, with a comment on
+each call. A call that breaks a permission or a limit returns a `HostError`;
+check it.
+
+Events need permissions. `Fix` is sent only to a plugin with `position`;
+`ActiveRoute` only to one with `routes_read`; `Follow` only to one with both.
+Without the permission the event is never sent, and nothing tells you.
+`SettingsChanged` is always sent.
+
+Units follow the project: `_nm`, `_kn`, `_deg` (true), `_m` in names.
+
+**Bad data.** The host refuses a call that carries bad data with
+`invalid-input`; nothing else happens to your plugin (no strike), so send it
+again with good data. Bad data is:
+
+- a number that is not finite (NaN, infinity);
+- a position off the globe (latitude beyond ±90, longitude beyond ±180);
+- a box with its south above its north, or off the globe (a box whose west
+  is above its east is fine: it crosses 180°);
+- a time outside 1970 to 9999;
+- a `progress` fraction outside 0 to 1, both for a job's `progress` call and
+  for a panel's progress bar (one rule: a float overshoot of up to 0.000001
+  is clamped to 0 or 1, more is refused);
+- an id (layer, panel, node, command) that is empty, longer than 128 bytes
+  or has a control character; a route, mark or track id over 128 bytes;
+- a name or title over 200 characters in what the plugin offers at load,
+  or a file-picker title over 200 characters (labels on chart features are
+  cut, not refused); a fetch with a URL over 2048
+  bytes, a header name over 256 or value over 4096 bytes, or a file name over
+  255 bytes; a file-picker extension over 16 bytes.
+
+The same applies to `magnetic-variation` and `read-marks-in-box`. A plugin
+that offers a bad id or name in `init` is stopped at load (no strike). For
+"no data" in a table, send a text cell.
+
+**Times and chart axes.** Every time is **UTC milliseconds since 1970**:
+`time` cells, a `time-utc` quantity, a date-time widget, and the x values of
+a chart whose `x` axis is `time`. The app shows them in the user's time zone.
+On a `distance-nm` axis the x values are nautical miles.
+
+**Layers that change with time.** `set_layer` draws features all the time.
+`timed_layers::set_timed_layer` takes the same layer id (offer it in `init`
+as any layer) and a list of `TimedFeature { feature, from_ms, to_ms }`: the
+feature is drawn from `from_ms` to `to_ms`, both included, in UTC
+milliseconds. Use it for a forecast, a tide stream or a route with its
+times. The chart shows the features whose time holds now. Rules:
+
+- It is a layer like any other. Each call replaces the whole layer, at most
+  once a second; it counts as one of your layers, and the same limits hold
+  (200,000 features, 10,000 points in a feature, 32 MiB). The host sends a
+  big layer in parts for you; the times count in its size.
+- A feature whose `to_ms` is before its `from_ms`, or with a time outside
+  1970 to 9999, is left out; the rest of the layer is shown, and the engine
+  log says how many were left out, as it does for a bad coordinate. If more
+  than half the layer is bad, the call returns `invalid-input` and the old
+  layer stays.
+- The distinct `from_ms` times (at most 500) will be the steps of the time
+  bar that comes with the chart time (stage 5). Until then the layer follows
+  the clock: the chart redraws it as the time moves past the start or the
+  end of a feature, at most once a minute.
+- Mixing is fine across calls: a later `set_layer` replaces a timed layer
+  and the other way round.
+
+**Proposing a trip.** `drafts::propose` can propose a route as a plain list
+of positions. For a trip with stops, use `route_drafts::propose_route(name,
+points, note)` (permission `propose`). It makes one draft: one route for the
+whole trip, with every stop and via point kept as a route point. Each
+`RoutePoint` has an `at` position and, all optional, a `name`, a `note` and
+an `eta_ms`:
+
+```rust
+RoutePoint {
+    at: LatLon { lat_deg: 38.53, lon_deg: -28.63 },
+    name: Some("Horta".into()),
+    note: Some("Horta, stop 12 h, leave Wed 07:00".into()),
+    eta_ms: Some(1_800_086_400_000), // UTC milliseconds
+}
+```
+
+- It is a draft like any other: it waits in the engine's queue (20 for each
+  plugin, 24 hours), the engine writes the summary the person reads, and
+  nothing is saved until a person taps Approve. Then the route is saved with
+  new ids; the names, notes and times are kept.
+- At least 2 points, at most 10,000. A trip over several days needs far
+  fewer: one point for each course change of more than 10 degrees, or every
+  6 hours, is a few hundred for a month at sea.
+- Names are plain text on one line, cut at 200 characters. A point with no
+  name (a via point) is numbered by the engine ("002").
+- A point's `note` is plain text, cut at 120 characters; put the stop's facts
+  there. The draft's own `note` (at most 300 characters) is the place for
+  the times summary ("4 days, 2 stops, in Horta Wed"). Both are shown in
+  quotes, as yours.
+- `eta_ms` is UTC milliseconds from 1970 to 9999. The app shows it in the
+  user's time zone, the one the tide times use. A time outside that range, or
+  a position that is not on the globe, makes the host return `invalid-input`
+  and send nothing; it is not a strike, and your next call works.
+- `drafts::propose` with a route is unchanged and still works.
+
+**Coming in a later version.** Two interfaces are written down but not
+released: `fields` (gridded data such as wind and waves, published by one
+plugin and read by another) and `chart-query` (land and depth checks along
+legs). They are `@unstable`, so a plugin that imports either is **refused at
+load** ("does not fit the host"; stopped, no strike) until the interface is
+released. Their shapes are fixed in `reserved.wit`; read the comments there.
+The main limits:
+
+- `fields`: at most 64 fields a plugin, 4,000,000 points a grid, 241 time
+  steps a field, 128 MiB (Android 64 MiB) of grid data a plugin. Longitudes
+  are -180 to 180 and a grid never wraps; data across the antimeridian goes
+  in as two parts. The engine says who published a field, not the plugin.
+  You make one call with the whole field; the host splits a big one for
+  you. A big `publish` or `read-grid` can need more than the default plugin
+  memory: ask for more in the manifest (`memory_mib`). `read-grid` returns
+  the grids with their times, the step at or before the start time and one
+  point beyond each edge.
+- `chart-query`: at most 10,000 legs a `check-segments` call and 4,000,000
+  cells a `safety-mask` call. Each leg is checked along the **great
+  circle** (the shorter arc; exactly opposite ends are refused) between its
+  two ends, the whole path, finely enough that no land between samples is
+  missed. Exactly one answer per leg, in order. Worst answer wins (land,
+  shallow, unknown, clear); depths are chart depths with no tide; `unknown`
+  is never `clear`. Land and dangers are looked for within the clearance
+  of the path, each place judged by the finest chart covering it; a place
+  no vector chart with depths covers makes the answer at best `unknown`.
+  Land only in the world map gets a berth of max(2 nm, your clearance). A
+  path wholly through `open` mask cells checks `clear`. The cell numbers
+  are `check` 0, `land` 1, `open` 2, `open-uncharted` 3: a zeroed byte is
+  the cautious `check`.
+- In both: a number that is NaN, infinite or out of range is
+  `invalid-input`.
+
+## The manifest, `plugin.toml`
+
+The sample's manifest:
+
+```toml
+id = "org.example.range-rings"
+name = "Range rings"
+version = "0.1.0"
+api = "0.1.0"
+author = "Dhruva contributors"
+licence = "MIT"
+source = "https://github.com/sunayg/dhruva-nav"
+description = "Draws rings of equal distance around a saved mark, or around the boat."
+
+[permissions]
+position = "Finds the boat when no mark is chosen, and follows it."
+routes_read = "Reads the mark you name in the settings."
+```
+
+Rules the installer checks:
+
+- `id`: reverse-DNS, lower case (`org.example.name`). `org.dhruva`, `org.dhruvanav` and
+  everything under them, and the names of built-in plugins belong to the project. A package that uses
+  one installs only when it is signed by one of the project's own keys
+  (shipped inside Dhruva; a key can be revoked). Any other signer, or no
+  signature, is refused: "This name is kept for Dhruva's own plugins."
+- `name` up to 60 characters; `author` up to 100; `description` up to 1000.
+- `version` and `api` are semver.
+- `licence` is an SPDX expression, or `LicenseRef-Proprietary`.
+- `source` is a web address, required unless the licence is proprietary.
+- Write `id`, `name`, `version` and the other top-level values as plain
+  `key = "value"` lines; `scripts/pack-plugin.sh` reads `id` and `version`
+  that way.
+- Do **not** write a `[files]` table. The packer adds it (the sha256 of every
+  file but `plugin.toml`).
+- Unknown keys are refused.
+
+### Permissions
+
+Each permission needs a short reason (up to 200 characters). The user sees
+the reasons on the install screen and can turn a permission off later; a
+call then fails with "not allowed".
+
+| Name in the manifest | Lets the plugin |
+|---|---|
+| `position` | read the latest fix and magnetic variation |
+| `routes_read` | read saved routes, marks and tracks, and the active route |
+| `notices` | raise notices |
+| `propose` | propose drafts that a person approves |
+| `files` | ask the user to pick a file, and read it |
+| `network` | fetch from the hosts listed under `[network]` |
+| `fields_read` | read data that other plugins publish, such as wind (not built yet: calls answer "unavailable") |
+| `chart_query` | ask whether a line crosses land or shallow water (not built yet: calls answer "unavailable") |
+
+Layers, panels, the settings page, logging, jobs and your data folder
+(`storage`) need no permission.
+
+A plugin with both `position` and `network` is shown with the plain line "It
+can send your boat's position to: ...". Ask only for what you use.
+
+### Network hosts
+
+`network` needs a host list, and a host list needs `network`:
+
+```toml
+[permissions]
+network = "Gets the forecast."
+
+[network]
+hosts = ["api.example.org", "*.noaa.gov"]
+```
+
+Exact host names; a `*.` wildcard only as the leftmost label of a name that
+is not a public suffix (never `*.com`). HTTPS only, port 443. At most 50
+hosts.
+
+**Downloads to a file.** A `fetch` with `to-file` writes the body into your
+data folder, in the engine, and counts against the folder's quota and its
+10,000 entries. If the body does not fit, the call returns `too-large` and
+no file is left. (A `storage` write over the same room returns
+`unavailable("no room")`: storage says "no room", a download says too
+large.)
+
+### Files: your data folder and picked files
+
+**`std::fs` finds no folder.** A plugin has no file system. `File::open`,
+`read_dir` and the rest of `std::fs` fail, whatever path you give. The
+engine keeps your files and you ask for them by name, through the `storage`
+interface. The engine does the file work, so the plugin host holds no file
+handle.
+
+In Rust, use `StorageFile` from the SDK. It is `Read`, `Write` and `Seek`:
+
+```rust
+use dhruva_plugin_sdk::storage::StorageFile;
+use std::io::{Read, Seek, SeekFrom, Write};
+
+let mut f = StorageFile::create("forecast/today.bin")?; // new, or cut to nothing
+f.write_all(&bytes)?;
+f.seek(SeekFrom::Start(0))?;
+let mut back = Vec::new();
+f.read_to_end(&mut back)?;
+let same = StorageFile::open("forecast/today.bin")?; // must be there
+```
+
+`StorageFile::create_in` and `open_in` take the folder as an argument, so
+you can test your own code on the desk with a fake. The raw calls are in
+the prelude as `storage`: `read`, `write`, `set_size`, `size`, `list`,
+`remove`, `rename`.
+
+How it works:
+
+- **Names.** 1 to 255 bytes. Parts joined by `/`, at most 8. A part is
+  letters, digits, `.`, `_` or `-`; it does not start with `.`, and does
+  not end in `.part`. Anything else (`..`, `/abs`, `a\b`, an empty part)
+  is refused with `invalid-input`. Folders are made when you write, and
+  go when their last file goes.
+- **Parts.** One call moves at most 1 MiB. A read gives fewer bytes at the
+  end of the file, and none past it. `StorageFile` loops for you; with the
+  raw calls, read on from where the last part stopped. Never read a big file
+  in one piece: the plugin's memory cap (128 MiB by default) holds the whole
+  plugin, and the engine will not give more than a part at a time.
+- **A write** may start anywhere up to the end of the file, not past it.
+  `set_size` cuts a file or fills it with zeros.
+- **Room.** The quota is `storage_mib` from the manifest. It counts the
+  bytes plus 4 KiB for each file. The folder also holds at most 10,000
+  files and folders together. A write that would pass the quota, or make an
+  entry past that number, writes nothing and returns `unavailable("no room")`
+  (`ErrorKind::StorageFull` from `StorageFile`). A full disk gives the same
+  answer but may leave part of the write, so to replace a file safely write a
+  temporary name (`state.tmp`), then `rename` it over the old one. With
+  `storage_mib = 0` every call is refused with `not-allowed`. Downloads
+  (`fetch` with `to-file`) count against the same quota and the same 10,000
+  entries, but they answer differently: **storage says "no room"; a
+  download over the room says `too-large`.** A download that replaces a file
+  that is already there makes no new entry.
+- **Busy.** If the engine's file queue is full it returns `busy`. That
+  passes. `StorageFile` tries again a few times (after 10, 20, 40, 80 and
+  160 ms) and then gives up with `ErrorKind::WouldBlock`. With the raw
+  calls, wait a little and try again; do not loop without waiting.
+- **Rate.** Storage and picked-file calls are not held to the 100 calls a
+  second that other calls get. The engine bounds them in its own way: it
+  works on one of your file calls at a time and keeps 8 waiting; past that
+  it returns `busy`.
+- **Time.** Each call goes through the engine, so it is slower than a local
+  file. A 100 MB file is read in about 100 parts (a few hundred
+  milliseconds on a laptop). Read a file once, keep what you need, and do
+  not read a byte at a time.
+
+**Picked files** (permission `files`). `files::pick_file(title, extensions)`
+asks the person. You get a `PickedFile` with `name()`, `size_bytes()` and
+`read(offset, len)`, which gives at most 1 MiB a call, like `storage`. The
+engine holds the file; you may have at most 4 open, and drop one to free a
+slot. A picked file is read-only. To keep a copy, read it in parts and write
+the parts to your data folder.
+
+### Memory and storage
+
+Optional: `memory_mib` (1 to 1024, default 128) and `storage_mib` (0 to
+1024, default 64, the size of the plugin's data folder). Ask for more only
+when you need it. An update never gets more than the user agreed to without
+asking: a **new permission, a new network host, a
+higher `memory_mib` or a higher `storage_mib`** makes the user press Install
+again, and the install screen lists only what is new, each item in plain
+words ("Memory: 64 MiB → 256 MiB"). Asking for the same or less is no
+change: such an update installs as before. Nothing else in the manifest
+widens what a plugin may do (name, description, author, licence, `source`
+and the API version grant nothing). If a different key signs the update, the
+screen lists everything, as for a new plugin. On Android a plugin never gets
+more than 512 MiB, whatever `memory_mib` says.
+
+## Test without the app: the test kit
+
+`crates/dhruva-plugin-testkit` runs your component **in your test process**.
+It uses the real plugin host (the same Wasmtime, memory cap and deadlines as
+the app) and puts fakes where the engine would be. Like the SDK it is not
+part of the root Cargo workspace: add it to your own `[dev-dependencies]`
+by path or from the repository. Licence `Apache-2.0 OR MIT`. (Inside the
+Dhruva repository its `Cargo.lock` must name the same Wasmtime version as
+the root `Cargo.lock`; the licence script checks it.) Build your plugin
+first (`cargo build --release --target wasm32-wasip2`).
+
+```rust
+use dhruva_plugin_testkit::{Kit, Permission};
+
+#[test]
+fn draws_three_rings() {
+    let wasm = Kit::read_wasm("target/wasm32-wasip2/release/my_plugin.wasm".as_ref()).unwrap();
+    let mut kit = Kit::builder(wasm)
+        .permissions(&[Permission::Position, Permission::RoutesRead])
+        .settings_json(r#"{"rings": 3}"#)
+        .fix(60.0, 5.0)          // the fake `nav`
+        .start()                 // loads the plugin and runs `init`
+        .expect("starts");
+    kit.clock().advance_secs(10);
+    kit.push_fix(60.1, 5.1).unwrap();                 // an event, if the plugin wants it
+    assert_eq!(kit.layer("rings").unwrap().features.len(), 3);
+    assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+}
+```
+
+**What the fakes are**
+
+- **Permissions.** You list what the user granted; the default is none, so
+  a plugin that forgets to ask for `position` is refused here as it would be
+  on a boat (`not-allowed`).
+- **`nav`, `routes`, `settings`.** `.fix(..)`, `.variation_deg(..)`,
+  `.route(..)`, `.mark(..)`, `.track(..)`, `.active_route(..)`,
+  `.settings_json(..)`. Change them later with `kit.with_world(..)`,
+  `kit.push_fix(..)` and `kit.set_settings_json(..)`. Reads are bounded and
+  ordered as the engine's are.
+- **The clock.** A plugin has no clock import; it learns the time from the
+  `utc-ms` of a fix. `kit.clock()` is a fake: it stands still until you
+  `advance_secs(..)`, and stamps fixes, notices and drafts.
+- **Network.** Recorded replies, from a JSON file (`.recorded_replies_file(..)`)
+  or a string (`.recorded_replies(..)`): a list of request → reply pairs.
+
+  ```json
+  [ { "request": { "method": "GET", "url": "https://api.example.org/wind?lat=60" },
+      "reply":   { "status": 200, "body": "{\"wind_kn\": 12}" } },
+    { "request": { "url": "https://api.example.org/down" },
+      "reply":   { "error": "no route to host" } } ]
+  ```
+
+  `method` is `GET` (default) or `POST`; `url` must match exactly; a request
+  `body` is optional and matches when given; a reply has `status`
+  (default 200), `headers`, and `body` or `body_hex`. Pairs for one request
+  are used in order and the last repeats. **A request that is not recorded
+  fails** with `no recorded reply for GET https://…` (the plugin sees this
+  text in `host-error::failed`), and `kit.unrecorded_fetches()` lists it.
+- **`fields` and `chart-query` (stage 5).** The real host refuses a plugin
+  that imports these reserved interfaces. The kit does not, so you can write
+  and test such a plugin before they ship. `fields` is a small in-memory
+  store. `chart-query` is answered from a GeoJSON file
+  (`.charts_geojson(..)`): features of `kind` `coverage` (with `chart` and a
+  whole number `finest`, larger is finer), `land`, `depth-area` (`depth_m`),
+  `danger` (a point with `depth_m`; 0 or less dries and counts as land) and
+  `base-land` (the base map's coast), each but the last with a `chart` name.
+  It follows the rules of `reserved.wit`: worst class first, great circles,
+  clearance looked for past chart edges, each place judged by the finest
+  chart that covers it, a base-map berth of at least 2 nm, `unknown` never
+  `clear`, and a safety mask that is never more optimistic than the checks.
+  Only safe-side errors: it may call `land` a few metres early, never late.
+  Its distances use a flat local map, which stays accurate below about 80°
+  of latitude; nearer a pole they are still never too large, but may call a
+  place near early. Charts that touch must share their exact corner
+  coordinates.
+  The module notes of `chart::` list the file format in full.
+- **Files.** `.storage_bytes(n)` gives the plugin a data folder with that
+  quota (without it the plugin has no storage, as with `storage_mib = 0`).
+  The kit makes a real folder in the temp folder and removes it at the end;
+  `kit.data_path()` says where it is, so a test can read what the plugin
+  wrote or put files there first. `.data_dir(path)` uses your folder instead
+  (64 MiB unless `.storage_bytes` says another) and leaves it alone. The
+  folder has the engine's rules: the same names, parts of at most 1 MiB,
+  the same quota (bytes plus 4 KiB a file), the same cap of 10,000 files and
+  folders, and "no room" for a write over either. A download's `to-file`
+  name is one plain name of at most 128 bytes, as in the engine, and a
+  download over the room is `too-large`, as in the engine. One difference: a
+  download that replaces a file needs room only for what the file grows by
+  in the kit; the engine needs room for the whole new body.
+  `.picked_file(name, bytes)` queues a file the person picks, held in
+  memory; each `pick_file` of the plugin takes the next one, and when none
+  is left the picker is cancelled. It needs the `files` permission and
+  holds at most 4 open.
+
+**What you can look at.** `kit.layer(id)`, `kit.panel(id)`, `kit.notices()`,
+`kit.drafts()`, `kit.logs()`, `kit.progress()`. Every layer, panel, notice
+and draft is also checked when it arrives for what a person would call a
+bug (two features with one id, a polygon of two points, two panel nodes with
+one id, an empty notice, a route of one point); `kit.problems()` is the list.
+`kit.approve_draft(id)` and `kit.reject_draft(id)` play the person.
+
+**Faults are results, not panics.** `Kit::start()` returns
+`KitError::LoadFailed { fault, .. }` when `init` crashes. A command, event or
+UI call returns `CallError::Fault { kind, text }` (a trap, a deadline, memory,
+stack), and the host stops the plugin for good, as in the app (where the
+engine would count a strike and restart it). `.deadlines_ms(init, quick)` and
+`.memory_bytes(..)` shorten the limits for a test that expects a fault.
+
+**What the kit does not do.** It does not apply the engine's rates (a layer
+once a second, a notice a minute, 20 drafts), the network host list of your
+manifest, or the opacity cap on fills. Test those on the real app.
+
+## Pack
+
+Put `plugin.toml` and `plugin.wasm` (the component, renamed) in a folder.
+The sample, from the repository root, after `scripts/build-plugins.sh`:
+
+    mkdir -p target/pack/range-rings
+    cp plugins/range-rings/plugin.toml target/pack/range-rings/
+    cp target/plugins/range-rings.wasm target/pack/range-rings/plugin.wasm
+    scripts/pack-plugin.sh target/pack/range-rings -o target/pack/range-rings.dhruvaplugin
+
+The script needs `zip` and `sha256sum`. It adds the `[files]` table and
+writes the package. Without `-o` the file is `<id>-<version>.dhruvaplugin`
+in the current folder. A package is a zip of at most 64 entries and 256 MiB
+unpacked.
+
+## Sign
+
+Signing is optional but recommended. Dhruva uses Ed25519 in
+[minisign](https://jedisct1.github.io/minisign/) format, over `plugin.toml`
+(which holds every file's hash).
+
+Make a key pair once, and keep the secret key safe:
+
+    minisign -G -p my-plugins.pub -s my-plugins.key
+
+Then pack with the key:
+
+    scripts/pack-plugin.sh target/pack/range-rings -k my-plugins.key -o target/pack/range-rings.dhruvaplugin
+
+`minisign` asks for the key's password. The package then also holds
+`plugin.toml.minisig` and `plugin.toml.pub` (the packer takes the public key
+from the secret key's name with `.pub`, or from `-p FILE`).
+
+**Not tested here:** `minisign` is not installed on the machine where this
+guide was written, so the signing commands above are taken from
+`scripts/pack-plugin.sh` and the minisign documentation, and were not run.
+The engine's own tests check package signatures with keys made in code.
+
+What users see:
+
+- **Trust on first use.** The key that signed the first install is kept for
+  that plugin id. An update must be signed by the same key and have a higher
+  version.
+- **Unsigned** packages install after a plain warning that nobody vouches
+  for the file. An unsigned plugin can only be updated by another unsigned
+  file.
+- A **different key** on update gets the unsigned warning, plus "This is
+  signed by a different author than the version you have."
+
+## Install and try it
+
+In the app: Settings, Plugins, **Install a plugin**, pick the
+`.dhruvaplugin`. The install screen shows name, version, author, licence,
+signed or not, memory, storage and each permission with your reason. The
+plugin can be started in the same step ("Turn on now").
+
+Then, for the sample: open its settings page, name a saved mark (or leave
+the name empty to use the boat), and the rings appear under the **Range
+rings** layer.
+
+The Plugins screen has a master switch and a switch for each plugin. A
+plugin that keeps failing is turned off by Dhruva (see Limits).
+
+## Limits
+
+The engine and the plugin host enforce these. Plan for them.
+
+| What | Limit |
+|---|---|
+| Plugin memory | 128 MiB default; up to 1 GiB (Linux), 512 MiB (Android). The host holds each plugin's memory to what its manifest asks, and never above that platform cap, on Android the same way as on Linux |
+| Data folder | 64 MiB default, up to 1 GiB; bytes plus 4 KiB a file; at most 10,000 files and folders together; names of 1 to 255 bytes, 8 parts; no `std::fs`, files only through `storage` |
+| File part | 1 MiB a `storage` or picked-file read or write |
+| Picked files | 4 open at once |
+| Layer | 32 MiB, 200,000 features, 10,000 points per feature; replaced at most once a second |
+| Panel | 2,000 nodes, 256 KiB, 16 levels deep; updates reach the screen at most 10 times a second |
+| Settings schema | 64 KiB, 200 fields |
+| Events waiting | 64 per plugin |
+| Drafts waiting | 20 per source and about 4 MiB of them (the longest route, 10,000 points, fits); gone after 24 hours. Over either, the proposal is refused (`invalid-input`), no strike |
+| Notices | 1 a minute shown per plugin; more are folded into a count |
+| Network | 4 requests at once, 30 s to connect; 30 s with no bytes ends a request; a reply kept in memory takes 2 minutes at most, a download to a file 60 minutes; downloads count against the data folder |
+| Calls to the engine | 100 a second per plugin; storage and picked-file calls are exempt, the file pool bounds them |
+| Plugin code | 12 MiB |
+
+Deadlines: `init` gets 10 s the first time after an install or update, 5 s
+after that. Quick calls get 2 s from the start of execution. Jobs have no
+deadline, but must stop soon after the cancel flag is set (5 s). Three
+failures in 10 minutes turn a plugin off. Dhruva restarts a crashed host
+after 1 s, 5 s, 30 s, then 5 minutes.
+
+## What Dhruva promises authors
+
+- The plugin API (WIT files) and the plugin SDK are `Apache-2.0 OR MIT`.
+  Using them puts no GPL duty on a plugin by itself. They hold no OpenCPN
+  code.
+- The API is message-shaped: a plugin runs in another process from the
+  engine, shares no memory with it, sees none of its internal data
+  structures, and exchanges only documented, versioned messages.
+- Once `dhruva:plugin@1.0.0` is out, it stays supported side by side with
+  later major versions.
+- Dhruva installs any plugin the user chooses, whatever its licence, and
+  shows the licence the manifest declares.
+- Plugins can be sold, open or closed.
+- Dhruva gives no payment, licence-key or copy-protection service. A paid
+  plugin can check a key against its own network host, or a key file in its
+  folder. Its `.wasm` is readable by anyone who has it.
+- Dhruva never bundles a closed plugin with its own builds.
+
+## Licences and selling a plugin (not legal advice)
+
+This is our reading, **not legal advice**. From safest to least certain:
+
+| Shape | Example | Our reading |
+|---|---|---|
+| **Data, not code**, under any licence | Boat polars, colour ramps, chart data, a GRIB subscription | Very low risk: data is not a program. Data that is really a script with bindings falls into the third row. |
+| **A closed program or service at arm's length**, reached over the network by a plugin that is itself open and GPL-compatible | A paid routing or weather service; the open plugin sends a request through the network broker and shows the reply | Low risk: two separate programs talking at arm's length with simple messages. OpenCPN's closed chart plugins use a *local* closed helper program in this way; a remote service is further apart still, and is not even distributed to the user. |
+| **A closed WebAssembly plugin** that uses only the Apache/MIT API, in the second plugin-host process, never beside GPL plugins | A closed routing engine shipped as a `.dhruvaplugin` | **Grey area, medium risk.** The FSF's interpreter entry points toward "linked". The separate process, no shared memory, a host with no GPL code and a permissive, generic, documented API point the other way, as GIMP argues. No court has ruled. |
+| A closed plugin that needs Dhruva internals or GPL code | none | Not possible: the API exposes no internals, and copying GPL code into a plugin makes it GPL. |
+
+How OpenCPN's closed chart plugins are built: each ships a GPL-2.0-or-later
+plugin that OpenCPN loads as a shared library, and a closed helper program
+that the plugin starts as a separate process and talks to with small, plain
+messages (a command byte, a file name and a key). No written legal reasoning
+by the authors was found. It works for them partly because one author holds
+the copyright in both parts and wrote the protocol for the purpose. For
+Dhruva the same shape is an open plugin plus a closed service (the second
+row). A closed **local** helper program is not possible on Android and is not
+offered: plugins cannot start programs.
+
+On Android, if the plugin host has to run inside the engine process (a
+fallback Dhruva may need), the third row gets weaker there. Dhruva
+says so here and in the app.
+
+**The open risk.** A closed WebAssembly plugin is a legal grey area. Dhruva
+does not promise it is allowed. A seller of a closed plugin should take legal
+advice; the arm's-length service is the shape with precedent behind it.

@@ -1,0 +1,62 @@
+<!-- SPDX-License-Identifier: Apache-2.0 OR MIT -->
+# Sample and test plugins
+
+Its own Cargo workspace (not part of the root one), licensed
+`Apache-2.0 OR MIT`. The plugin API is the WIT package `dhruva:plugin@0.1.0`
+in `crates/dhruva-plugin-api/wit`; the Rust guest SDK is
+`crates/dhruva-plugin-sdk`.
+
+Build everything (needs `rustup target add wasm32-wasip2`):
+
+    scripts/build-plugins.sh
+
+Each plugin comes out as a WebAssembly component in `target/plugins/<name>.wasm`.
+Look at the API a component uses with `wasm-tools component wit <file>`.
+
+## `range-rings`: the sample plugin
+
+Draws rings of 1, 2, 3 ... nm around a saved mark. Its geometry is plain
+Rust with a unit test that runs on the host:
+
+    cargo test --manifest-path plugins/Cargo.toml -p range-rings --target x86_64-unknown-linux-gnu
+
+## `storage-probe`: the device-test plugin
+
+`init` writes `probe/data.bin` (2.5 MiB, in three writes) with the SDK's
+`StorageFile`, reads it back, and shows "storage ok" (or the error) as the
+panel text. `scripts/pack-test-plugin.sh` packs it for
+`app/integration_test/plugins_test.dart`. Its id is `org.example.storage-probe`
+(`org.dhruva.*` and `org.dhruvanav.*` are reserved and refused unsigned).
+
+## `bad/*`: plugins that misbehave on purpose
+
+For the host's tests. Each does one thing, and nothing else.
+
+| Plugin | What it does | Where |
+|---|---|---|
+| `spin-quick` | loops forever | `on-event` |
+| `big-offers` | offers 256 commands with 20,000-character titles | `init` |
+| `spin-job` | loops forever, ignores the cancel flag | `run-job` (job `spin`) |
+| `memory-hog` | grows memory 1 MiB at a time, to 2 GiB | `init` |
+| `stack-overflow` | recurses without end | `run-command("go")` |
+| `trap-init` | executes `unreachable` | `init` |
+| `huge-layer` | publishes a layer of 300,000 features | `run-command("go")` |
+| `notice-flood` | raises 1,000 notices | `init` |
+| `deep-panel` | sets a panel 10,000 levels deep | `run-command("go")` |
+| `sleep-quick` | sleeps 60 s (a WASI poll, in host code) | `on-event` |
+| `tcp-connect` | tries a TCP connection; the host must refuse | `run-command("go")` |
+| `fs-open` | opens the file named by `path` with `std::fs`: the host has no folder, so it always fails | `run-command("go")` |
+| `storage-ops` | drives `storage` and `files`: write, read, set-size, size, list, remove, rename, fill, fill-files, read-all, pick, pick-read, pick-drop, picks | `run-command("go")`; jobs `script` (the fixed scripts, job `read-big` for the perf test) |
+| `host-block` | makes one host call (a log line) in `go` and in the job `work`; the tests block that call | `run-command("go")`, job `work` |
+| `needs-fields` | built against a world that imports the `@unstable` `fields`; the host refuses it at load | load |
+| `old-interface` | built for a made-up `dhruva:plugin@0.0.9`; the host refuses it at load with "Rebuild this plugin for this Dhruva" | load |
+| `fields-stub` | publishes a field, samples it and reads its grid (`fields`, stage 5); only has to build, the host refuses it at load | load |
+| `chart-query-stub` | checks a segment, asks for a safety mask and reads the safety depth (`chart-query`, stage 5); only has to build, the host refuses it at load | load |
+
+## `kit-probe`: for the test kit
+
+Not a sample and not bad: a plugin whose commands call the host API and
+answer with a short text (`check`, `mask`, `depth`, `fields`, `fetch`,
+`show`, `messy`). `crates/dhruva-plugin-testkit` tests use it. It imports the
+reserved, unstable `fields` and `chart-query`, so the real host refuses it at
+load; only the kit links fakes for them.

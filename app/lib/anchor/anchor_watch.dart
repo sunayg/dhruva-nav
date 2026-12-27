@@ -406,6 +406,8 @@ class AnchorWatch extends ChangeNotifier {
       case EngineEventKind.dataChanged:
       case EngineEventKind.dataStore:
       case EngineEventKind.tidesChanged:
+      // Plugin events are nothing for the anchor watch.
+      case EngineEventKind.plugins:
       // Import progress belongs to the import screen (Task 7).
       case EngineEventKind.importProgress:
       case EngineEventKind.importEnded:

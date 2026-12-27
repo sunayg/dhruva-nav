@@ -101,10 +101,10 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
   }
 
-  const rows = ['charts', 'gps', 'display', 'tides', 'about'];
-  const titles = ['Charts', 'GPS', 'Display', 'Tides', 'About'];
+  const rows = ['charts', 'gps', 'display', 'tides', 'plugins', 'about'];
+  const titles = ['Charts', 'GPS', 'Display', 'Tides', 'Plugins', 'About'];
 
-  testWidgets('settings_list_has_five_rows', (tester) async {
+  testWidgets('settings_list_has_six_rows', (tester) async {
     await pumpList(tester);
     final tops = <double>[];
     for (var i = 0; i < rows.length; i++) {
@@ -156,6 +156,7 @@ void main() {
     expect(line('gps'), 'Boat GPS');
     expect(line('display'), 'Compact · True bearings');
     expect(line('tides'), contains('metres'));
+    expect(line('plugins'), 'No plugins');
     expect(line('about'), startsWith('Version'));
   });
 

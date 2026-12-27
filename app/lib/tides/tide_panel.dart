@@ -124,6 +124,7 @@ class TideBeside extends StatelessWidget {
     required this.prefs,
     required this.stationId,
     required this.onClose,
+    this.sidePanel,
   });
 
   final Widget child;
@@ -131,6 +132,11 @@ class TideBeside extends StatelessWidget {
   final TidePrefsController prefs;
   final String? stationId;
   final VoidCallback onClose;
+
+  /// Another panel beside the chart (a plugin's); never shown together with
+  /// a station panel.
+  /// Given the width of the chart page; may answer null (no room).
+  final Widget? Function(double pageWidth)? sidePanel;
 
   @override
   Widget build(BuildContext context) {
@@ -150,6 +156,7 @@ class TideBeside extends StatelessWidget {
                 stationId: id,
                 onClose: onClose,
               ),
+            ?sidePanel?.call(box.maxWidth),
           ],
         ),
       ),

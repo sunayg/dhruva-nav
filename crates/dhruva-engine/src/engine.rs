@@ -386,6 +386,15 @@ pub struct EngineConfig {
     /// all-files access): a chart folder with no chart in it may be one it
     /// cannot see, so an active automatic group there is kept, not dropped.
     pub storage_limited: bool,
+    /// Starts the plugin host. `None`: plugins are unavailable and the app
+    /// shows "Plugin host not found".
+    pub plugin_launcher: Option<Arc<dyn crate::plugins::HostLauncher>>,
+    /// `--no-plugins`: no plugin thread starts and no plugin file is opened.
+    pub plugins_disabled: bool,
+    /// Test hooks for the plugin supervisor (a clock, where code comes
+    /// from). Leave at the default.
+    #[doc(hidden)]
+    pub plugin_hooks: crate::plugins::PluginHooks,
     /// This device's own GPS is carried (a phone or tablet: Android's
     /// location provider). Such a device never runs the anchor watch: it
     /// can't be the Boat GPS and arming is refused. True on Android.
@@ -415,6 +424,9 @@ impl EngineConfig {
             prepared_cache_bytes: None,
             no_tides: false,
             storage_limited: false,
+            plugin_launcher: None,
+            plugins_disabled: false,
+            plugin_hooks: Default::default(),
             own_gps_portable: cfg!(target_os = "android"),
             library_dirs: Vec::new(),
             free_bytes_for_tests: None,
@@ -471,6 +483,9 @@ pub enum EngineEvent {
     /// The main data file became unavailable (`Some`, with the reason), or
     /// is open again (`None`).
     DataStore(Option<DataStoreError>),
+    /// Something changed in the plugin system. Never sent by the anchor, MOB
+    /// or route paths.
+    Plugins(crate::plugins::PluginEvent),
     /// A chart download job: on every phase change, and at most every
     /// 250 ms while it downloads.
     Download(crate::downloads::DownloadJob),
@@ -1557,6 +1572,8 @@ fn opening_error() -> DataStoreError {
 
 pub(crate) struct Inner {
     clock: Clock,
+    /// Changes waiting for a person's yes (plugin design §9.5).
+    drafts: Arc<crate::drafts::Drafts>,
     db_path: PathBuf,
     /// Where ENC cells are prepared (`data_dir/prepared`), and how many
     /// bytes of them are kept in memory.
@@ -1572,6 +1589,8 @@ pub(crate) struct Inner {
     /// take `core` while holding this guard. It is closed, and refuses with
     /// `DataUnavailable`, while `data` is unavailable.
     aux: Aux,
+    /// The plugins' connection to main (see `EngineNav`).
+    nav_db: Arc<Aux>,
     /// What the app is told about `data`, kept apart so that asking never
     /// waits for `data`. A leaf lock: nothing is taken under it.
     data_state: Mutex<DataState>,
@@ -1644,6 +1663,12 @@ pub(crate) struct Inner {
     /// Test hooks for a GPX import (a failure part way, a crash).
     import_hooks: crate::gpx::ImportHooks,
     tides: Arc<crate::tides::Tides>,
+    /// The plugin supervisor, if plugins are not switched off. Set once, at
+    /// the end of `open`. No alarm, chart or route path reads it.
+    plugins: std::sync::OnceLock<Arc<crate::plugins::PluginManager>>,
+    /// What plugins may read without `core`: the active route, the variation
+    /// setting. Written where `core` changes them, a few instructions each.
+    nav_pub: Arc<crate::plugins::services::NavPub>,
 }
 
 /// The engine. `Send + Sync`; every method takes `&self`.
@@ -1944,7 +1969,7 @@ fn prune(catalog: &Catalog, complete: bool, options: &ScanOptions) {
 }
 
 /// The tile, if it is on the world at a zoom the renderers draw.
-fn checked_tile(z: u8, x: u32, y: u32) -> Result<TileId> {
+pub(crate) fn checked_tile(z: u8, x: u32, y: u32) -> Result<TileId> {
     if z > MAX_ZOOM || u64::from(x) >= 1u64 << z || u64::from(y) >= 1u64 << z {
         return Err(EngineError::InvalidInput(format!(
             "tile {z}/{x}/{y} is off the world"
@@ -2375,9 +2400,17 @@ impl Engine {
 
         let renderer_quilts = (renderer.chart_quilt(), renderer.overlay_quilt());
         let aux = Aux::new(db_path.clone(), OPENING_MESSAGE);
+        // A third one, for plugin reads only: a plugin can never hold the
+        // connection a route, chart or MOB path waits for.
+        // Plugin reads must end in time (`EngineNav::budgeted`). Opened when
+        // first needed and closed while main is unavailable, like `aux`.
+        let nav_db = Arc::new(Aux::for_plugins(db_path.clone(), OPENING_MESSAGE));
         let anchor_sent = anchor.state();
         let opened_at = (clock)();
+        let nav_pub = Arc::new(crate::plugins::services::NavPub::default());
+        nav_pub.set_variation_source(variation_source);
         let inner = Arc::new(Inner {
+            drafts: Arc::new(crate::drafts::Drafts::new(clock.clone())),
             clock,
             db_path,
             scan_options: ScanOptions {
@@ -2445,6 +2478,7 @@ impl Engine {
             }),
             data: Mutex::new(DataSlot::Unavailable(opening_error())),
             aux,
+            nav_db: nav_db.clone(),
             data_state: Mutex::new(DataState {
                 error: Some(opening_error()),
                 tried: false,
@@ -2516,6 +2550,8 @@ impl Engine {
             import_lock: Mutex::new(()),
             import_hooks: crate::gpx::ImportHooks::default(),
             tides: Arc::new(crate::tides::Tides::new(cfg.data_dir.clone())),
+            plugins: std::sync::OnceLock::new(),
+            nav_pub,
         });
 
         // The track writer, with a connection of its own.
@@ -2584,6 +2620,9 @@ impl Engine {
         } else {
             None
         };
+        // A followed or suspended route restored from the safety file is
+        // what plugins read too.
+        publish_follow(&inner.nav_pub, &lock_core(&inner.core));
         // A MOB restored from the old backup file goes into the safety file now (or
         // at the tick's retry, if the file is busy).
         if restored.from_sidecar {
@@ -2602,6 +2641,36 @@ impl Engine {
             }
         }
         inner.wait_for_first_try(OPEN_WAIT);
+        // Last: nothing above waits for plugins. The plugin threads only
+        // listen to the engine's events (like any subscriber) and never
+        // take `core`; a failure here leaves the engine running with
+        // plugins off.
+        if !cfg.plugins_disabled {
+            let (tx, events) = mpsc::channel();
+            lock(&inner.subscribers).push(tx);
+            let weak = Arc::downgrade(&inner);
+            let emit: crate::plugins::Emitter = Arc::new(move |ev| {
+                if let Some(i) = weak.upgrade() {
+                    i.emit(EngineEvent::Plugins(ev));
+                }
+            });
+            let manager = crate::plugins::PluginManager::start(crate::plugins::StartArgs {
+                data_dir: cfg.data_dir.clone(),
+                wall_now_ms: (inner.clock)().timestamp_millis(),
+                launcher: cfg.plugin_launcher,
+                hooks: cfg.plugin_hooks,
+                events,
+                emit,
+                nav: Some(Arc::new(EngineNav {
+                    db: nav_db,
+                    inner: Arc::downgrade(&inner),
+                    publ: inner.nav_pub.clone(),
+                })),
+                nav_pub: inner.nav_pub.clone(),
+                drafts: inner.drafts.clone(),
+            });
+            let _ = inner.plugins.set(manager);
+        }
         Ok(Engine {
             inner,
             stop,
@@ -2787,6 +2856,22 @@ impl Engine {
     #[doc(hidden)]
     pub fn tick(&self) {
         self.inner.tick();
+    }
+
+    pub(crate) fn nav_pub(&self) -> &Arc<crate::plugins::services::NavPub> {
+        &self.inner.nav_pub
+    }
+
+    pub(crate) fn drafts_queue(&self) -> &Arc<crate::drafts::Drafts> {
+        &self.inner.drafts
+    }
+
+    pub(crate) fn emit_engine(&self, ev: EngineEvent) {
+        self.inner.emit(ev);
+    }
+
+    pub(crate) fn plugin_manager(&self) -> Option<&Arc<crate::plugins::PluginManager>> {
+        self.inner.plugins.get()
     }
 
     pub fn subscribe(&self) -> Receiver<EngineEvent> {
@@ -4709,6 +4794,7 @@ impl Engine {
         let mut data = lock_data(&self.inner.data);
         data.store()?.set_setting(KEY_VARIATION, &json)?;
         lock_core(&self.inner.core).variation_source = s;
+        self.inner.nav_pub.set_variation_source(s);
         Ok(())
     }
 
@@ -4944,11 +5030,13 @@ impl Engine {
             core.follow_status = None;
             core.follow_note = None;
             core.follow_last = None;
+            self.inner.nav_pub.set_active(None);
             self.inner.emit(EngineEvent::Follow(None));
         }
         self.inner.send_gps_request(&mut core);
         if suspended {
             core.suspended = None;
+            self.inner.nav_pub.drop_suspended();
         }
         Ok(())
     }
@@ -4959,6 +5047,7 @@ impl Engine {
         // Read the route on `aux` first and let go of it: `core` is never
         // taken while `aux` is held.
         let route = self.get_route(id)?;
+        let info = active_info(&route);
         let mut core = lock_core(&self.inner.core);
         if core.mob.is_active() {
             return Err(EngineError::InvalidInput("Clear the MOB first".into()));
@@ -4969,6 +5058,7 @@ impl Engine {
         core.follow_note = None;
         core.follow_last = None;
         save_follow(&mut core, (self.inner.clock)());
+        self.inner.nav_pub.set_active(Some(info));
         self.inner.emit(EngineEvent::Follow(None));
         self.inner.send_gps_request(&mut core);
         Ok(())
@@ -5037,6 +5127,7 @@ impl Engine {
             core.follow_touched = true;
             core.suspended = core.follower.take();
             core.follow_status = None;
+            self.inner.nav_pub.suspend_active();
         }
         let state = self.inner.mob_view(&core, now);
         self.inner.send_mob(&mut core, now, true);
@@ -5232,6 +5323,7 @@ impl Engine {
         core.follower = Some(follower);
         core.follow_status = None;
         resume_saved_follow(&mut core, (self.inner.clock)());
+        self.inner.nav_pub.resume_active();
         self.inner.emit(EngineEvent::Follow(None));
         self.inner.send_gps_request(&mut core);
         Ok(())
@@ -5244,6 +5336,7 @@ impl Engine {
         core.suspended = None;
         // Also removes a `follow` the press could not move.
         reconcile_follow(&mut core, (self.inner.clock)());
+        self.inner.nav_pub.drop_suspended();
     }
 
     pub fn mob_state(&self) -> MobState {
@@ -5340,6 +5433,7 @@ impl Engine {
         core.follow_note = None;
         core.follow_last = None;
         reconcile_follow(&mut core, (self.inner.clock)());
+        self.inner.nav_pub.set_active(None);
         self.inner.emit(EngineEvent::Follow(None));
         self.inner.send_gps_request(&mut core);
     }
@@ -5430,6 +5524,15 @@ impl Engine {
 
     pub fn recording_track(&self) -> Option<Uuid> {
         lock_core(&self.inner.core).recording.as_ref().map(|r| r.id)
+    }
+
+    /// Save a whole track in one transaction, as it is (its id, name and
+    /// points; a point without a time is kept without one). Used when a
+    /// person approves a draft. It writes on the second connection, so
+    /// `core` is not held; an id that exists is refused, never replaced.
+    pub fn save_track(&self, t: &Track) -> Result<()> {
+        let now = (self.inner.clock)();
+        self.inner.aux.get()?.save_track(t, now)
     }
 
     /// Reads on the second connection: `core` is not held. Points queued
@@ -6323,8 +6426,14 @@ impl Inner {
         drop(slot);
         self.data_cv.notify_all();
         match &error {
-            Some(e) => self.aux.set_down(&e.message),
-            None => self.aux.set_up(),
+            Some(e) => {
+                self.aux.set_down(&e.message);
+                self.nav_db.set_down(&e.message);
+            }
+            None => {
+                self.aux.set_up();
+                self.nav_db.set_up();
+            }
         }
         if changed {
             self.emit(EngineEvent::DataStore(error));
@@ -6421,6 +6530,9 @@ impl Inner {
         {
             let mut core = lock_core(&self.core);
             core.variation_source = settings.variation_source;
+            // Plugins read the variation from `nav_pub`, not from `core`:
+            // they must see the stored setting, as the app does.
+            self.nav_pub.set_variation_source(settings.variation_source);
             if let Some(id) = settings.recording {
                 if core.recording.is_none() {
                     core.recording = Some(Recording { id, last: None });
@@ -6876,6 +6988,7 @@ impl Inner {
             c.follow_note = f.note;
             c.follow_last = f.last;
             c.follow_status = None;
+            publish_follow(&self.nav_pub, c);
         }
         c.deleted_routes.clear();
         c.safety_lost = lost.is_some();
@@ -7717,6 +7830,7 @@ impl Inner {
                 sym: Some("mob".into()),
                 note,
                 created: Some(m.pressed_at),
+                eta: None,
             });
         }
         // With no copy of an unreadable MOB yet, it goes in with the clear.
@@ -8584,9 +8698,274 @@ impl Engine {
     }
 }
 
+/// Tell plugins which route is followed and which one a MOB suspended, as
+/// `core` has them (after a restore).
+fn publish_follow(nav: &crate::plugins::services::NavPub, core: &Core) {
+    nav.set_active(core.follower.as_ref().map(|f| active_info(f.route())));
+    nav.set_suspended(core.suspended.as_ref().map(|f| active_info(f.route())));
+}
+
+/// What a plugin reads of the active route, built when it is activated.
+fn active_info(route: &Route) -> crate::plugins::services::ActiveInfo {
+    let points: Vec<dhruva_plugin_protocol::LatLon> = route
+        .points
+        .iter()
+        .map(|w| dhruva_plugin_protocol::LatLon {
+            lat_deg: w.pos.lat,
+            lon_deg: w.pos.lon,
+        })
+        .collect();
+    let length_nm = route
+        .points
+        .windows(2)
+        .map(|w| dhruva_core::distance_nm(w[0].pos, w[1].pos))
+        .sum();
+    crate::plugins::services::ActiveInfo {
+        id: route.id.to_string(),
+        name: route.name.clone(),
+        legs: u32::try_from(route.points.len().saturating_sub(1)).unwrap_or(u32::MAX),
+        length_nm,
+        points,
+    }
+}
+
+/// Navigation reads for plugins. Marks, routes and tracks come from the
+/// second database connection (`aux`), the variation from the model; none
+/// of it takes `core`, and `aux` is held for one bounded query at a time.
+struct EngineNav {
+    /// Only the plugin nav thread uses it.
+    db: Arc<Aux>,
+    inner: Weak<Inner>,
+    publ: Arc<crate::plugins::services::NavPub>,
+}
+
+impl EngineNav {
+    fn inner(&self) -> std::result::Result<Arc<Inner>, String> {
+        self.inner
+            .upgrade()
+            .ok_or_else(|| "the engine is closing".to_string())
+    }
+
+    /// One read of the plugins' database connection, held to its time
+    /// budget: SQLite stops a statement that runs past it, the row loops
+    /// check it, and a read that finished late counts as too big as well
+    /// (so a slow disk cannot hold the nav thread for long).
+    fn budgeted<T>(
+        &self,
+        read: impl FnOnce(&Store) -> Result<T>,
+    ) -> std::result::Result<T, crate::plugins::services::NavError> {
+        use crate::plugins::services::NAV_BUDGET;
+        let db = match self.db.get() {
+            Ok(db) => db,
+            Err(e) => return Err(NavError::Failed(e.to_string())),
+        };
+        db.set_read_budget(Some(NAV_BUDGET));
+        self.publ.test_delay();
+        let out = read(&db);
+        let late = db.read_expired();
+        db.set_read_budget(None);
+        match out {
+            _ if late => Err(NavError::TooBig),
+            Ok(v) => Ok(v),
+            Err(e) => Err(NavError::Failed(e.to_string())),
+        }
+    }
+
+    /// Write the track points and recording changes queued so far, as the
+    /// engine's own track reads do. The recording id is only right once
+    /// they are written, so a queue that does not drain in time refuses
+    /// the read rather than show a track being recorded.
+    fn tracks_written(&self) -> std::result::Result<(), NavError> {
+        let inner = self.inner().map_err(NavError::Failed)?;
+        if inner.tracks.flush(crate::plugins::services::NAV_BUDGET) {
+            Ok(())
+        } else {
+            Err(NavError::Failed("track writes still queued".into()))
+        }
+    }
+
+    /// The track being recorded, which a plugin without Position must not
+    /// see. It is saved in the settings whenever one is recording, so
+    /// `core` need not be asked.
+    fn recording(db: &Store) -> Result<Option<Uuid>> {
+        Ok(db
+            .get_setting(KEY_RECORDING)?
+            .and_then(|s| Uuid::parse_str(&s).ok()))
+    }
+}
+
+fn mark_data(w: &Waypoint) -> dhruva_plugin_protocol::MarkData {
+    dhruva_plugin_protocol::MarkData {
+        id: w.id.to_string(),
+        name: crate::plugins::services::short(&w.name),
+        at: dhruva_plugin_protocol::LatLon {
+            lat_deg: w.pos.lat,
+            lon_deg: w.pos.lon,
+        },
+    }
+}
+
+use crate::plugins::services::NavError;
+
+impl crate::plugins::services::NavSource for EngineNav {
+    fn marks_in_box(
+        &self,
+        south: f64,
+        west: f64,
+        north: f64,
+        east: f64,
+        limit: usize,
+    ) -> std::result::Result<Vec<dhruva_plugin_protocol::MarkData>, NavError> {
+        let (marks, _) = self.budgeted(|db| db.marks_in_box(south, west, north, east, limit))?;
+        Ok(marks.iter().map(mark_data).collect())
+    }
+
+    fn mark(
+        &self,
+        id: Uuid,
+    ) -> std::result::Result<Option<dhruva_plugin_protocol::MarkData>, NavError> {
+        let w = self.budgeted(|db| db.get_waypoint(id))?;
+        Ok(w.as_ref().map(mark_data))
+    }
+
+    fn routes(
+        &self,
+        limit: usize,
+    ) -> std::result::Result<Vec<dhruva_plugin_protocol::RouteSummary>, NavError> {
+        let (list, _) = self.budgeted(|db| db.list_routes_page(0, limit))?;
+        Ok(list
+            .into_iter()
+            .map(|r| dhruva_plugin_protocol::RouteSummary {
+                id: r.id.to_string(),
+                name: crate::plugins::services::short(&r.name),
+                length_nm: r.length_nm,
+            })
+            .collect())
+    }
+
+    fn route(
+        &self,
+        id: Uuid,
+    ) -> std::result::Result<Option<dhruva_plugin_protocol::RouteData>, NavError> {
+        match self.budgeted(|db| match db.get_route(id) {
+            Ok(r) => Ok(Some(r)),
+            Err(EngineError::NotFound) => Ok(None),
+            Err(e) => Err(e),
+        })? {
+            Some(r) => Ok(Some(dhruva_plugin_protocol::RouteData {
+                name: crate::plugins::services::short(&r.name),
+                points: r
+                    .points
+                    .iter()
+                    .take(dhruva_plugin_protocol::MAX_ROUTE_POINTS)
+                    .map(|w| dhruva_plugin_protocol::LatLon {
+                        lat_deg: w.pos.lat,
+                        lon_deg: w.pos.lon,
+                    })
+                    .collect(),
+            })),
+            None => Ok(None),
+        }
+    }
+
+    fn tracks(
+        &self,
+        offset: usize,
+        limit: usize,
+        hide_recording: bool,
+    ) -> std::result::Result<(Vec<dhruva_plugin_protocol::TrackInfo>, u32), NavError> {
+        self.tracks_written()?;
+        let (list, total) = self.budgeted(|db| {
+            let skip = if hide_recording {
+                Self::recording(db)?
+            } else {
+                None
+            };
+            db.list_tracks_page(offset, limit, skip)
+        })?;
+        Ok((
+            list.into_iter()
+                .map(|t| dhruva_plugin_protocol::TrackInfo {
+                    id: t.id.to_string(),
+                    name: crate::plugins::services::short(&t.name),
+                    points: u32::try_from(t.points).unwrap_or(u32::MAX),
+                    length_nm: t.length_nm,
+                })
+                .collect(),
+            u32::try_from(total).unwrap_or(u32::MAX),
+        ))
+    }
+
+    fn track(
+        &self,
+        id: Uuid,
+        from_utc_ms: Option<i64>,
+        to_utc_ms: Option<i64>,
+        max_points: usize,
+        hide_recording: bool,
+    ) -> std::result::Result<Option<dhruva_plugin_protocol::TrackData>, NavError> {
+        self.tracks_written()?;
+        let t = self.budgeted(|db| {
+            if hide_recording && Self::recording(db)? == Some(id) {
+                return Ok(None);
+            }
+            db.track_thinned(id, from_utc_ms, to_utc_ms, max_points)
+        })?;
+        Ok(t.map(|t| dhruva_plugin_protocol::TrackData {
+            name: crate::plugins::services::short(&t.name),
+            points: t
+                .points
+                .into_iter()
+                .map(|(ms, p)| {
+                    (
+                        ms,
+                        dhruva_plugin_protocol::LatLon {
+                            lat_deg: p.lat,
+                            lon_deg: p.lon,
+                        },
+                    )
+                })
+                .collect(),
+        }))
+    }
+
+    fn variation_deg_east(
+        &self,
+        at: dhruva_plugin_protocol::LatLon,
+    ) -> std::result::Result<f64, NavError> {
+        let inner = self.inner()?;
+        // The model lock only: `core` is never taken here.
+        let model = inner
+            .model
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .model
+            .clone();
+        let v = variation::compute(
+            &model,
+            self.publ.variation_source(),
+            LatLon {
+                lat: at.lat_deg,
+                lon: at.lon_deg,
+            },
+            (inner.clock)(),
+            self.publ.device_time(),
+        );
+        Ok(v.var_deg)
+    }
+
+    fn active(&self) -> Option<Arc<crate::plugins::services::ActiveInfo>> {
+        self.publ.active()
+    }
+}
+
 impl Drop for Inner {
     fn drop(&mut self) {
         // A tide load still running stops writing; it is not joined.
         self.tides.close();
+        // Tells the plugin threads to stop and kills the host. Joins nothing.
+        if let Some(p) = self.plugins.get() {
+            p.shutdown();
+        }
     }
 }

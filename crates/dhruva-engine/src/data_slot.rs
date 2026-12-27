@@ -176,6 +176,9 @@ pub(crate) struct Aux {
     store: Mutex<Option<Store>>,
     /// While set, main is unavailable and this is why. A leaf lock.
     down: Mutex<Option<String>>,
+    /// Reads on it end at their time budget (`Store::limit_reads`): the
+    /// plugins' connection.
+    limited: bool,
 }
 
 /// The second connection, held. Derefs to the store.
@@ -202,6 +205,16 @@ impl Aux {
             path,
             store: Mutex::new(None),
             down: Mutex::new(Some(why.to_string())),
+            limited: false,
+        }
+    }
+
+    /// Like [`Aux::new`], for plugin reads: every read is held to a time
+    /// budget.
+    pub(crate) fn for_plugins(path: PathBuf, why: &str) -> Aux {
+        Aux {
+            limited: true,
+            ..Aux::new(path, why)
         }
     }
 
@@ -242,7 +255,11 @@ impl Aux {
             return Err(EngineError::DataUnavailable(why));
         }
         if guard.is_none() {
-            *guard = Some(Store::open_existing(&self.path, AUX_BUSY)?);
+            let mut store = Store::open_existing(&self.path, AUX_BUSY)?;
+            if self.limited {
+                store.limit_reads()?;
+            }
+            *guard = Some(store);
         }
         Ok(AuxGuard(guard))
     }

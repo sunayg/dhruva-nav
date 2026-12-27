@@ -1,0 +1,248 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use dhruva_engine::{HostKind, InstallSource, InstalledPlugin, LayerPref, PluginStore};
+use dhruva_plugin_protocol::Permission;
+use rusqlite::{Connection, params};
+
+fn sample(id: &str) -> InstalledPlugin {
+    InstalledPlugin {
+        id: id.to_string(),
+        version: "1.2.3".to_string(),
+        sha256: [7; 32],
+        key: Some([9; 32]),
+        source: InstallSource::File,
+        on: true,
+        granted: vec![Permission::Position, Permission::Notices],
+        revoked: vec![Permission::Network],
+        memory_bytes: 128 * 1024 * 1024,
+        storage_bytes: 64 * 1024 * 1024,
+        licence: "MIT".to_string(),
+        host: HostKind::Gpl,
+        notices_muted: true,
+    }
+}
+
+#[test]
+fn store_round_trips_a_plugin() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = PluginStore::open(dir.path()).unwrap();
+    assert!(s.list().is_empty());
+    assert_eq!(s.get("a.b").unwrap(), None);
+    let p = sample("a.b");
+    s.upsert(&p).unwrap();
+    assert_eq!(s.get("a.b").unwrap(), Some(p.clone()));
+    assert_eq!(s.list(), vec![p.clone()]);
+    // upsert replaces
+    let mut q = p.clone();
+    q.version = "2.0.0".into();
+    q.on = false;
+    q.key = None;
+    q.host = HostKind::Other;
+    q.source = InstallSource::Bundled;
+    s.upsert(&q).unwrap();
+    assert_eq!(s.list(), vec![q.clone()]);
+    assert_eq!(s.get("a.b").unwrap(), Some(q));
+}
+
+#[test]
+fn remove_keeps_trusted_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = PluginStore::open(dir.path()).unwrap();
+    s.upsert(&sample("a.b")).unwrap();
+    s.set_trusted_key("a.b", [5; 32]).unwrap();
+    s.set_settings("a.b", "{\"x\":1}").unwrap();
+    s.add_strike("a.b", 10).unwrap();
+    s.remove("a.b").unwrap();
+    assert_eq!(s.get("a.b").unwrap(), None);
+    assert_eq!(s.trusted_key("a.b"), Some([5; 32]));
+    assert_eq!(s.trusted_key("other"), None);
+    // removing something absent is fine
+    s.remove("nope").unwrap();
+}
+
+#[test]
+fn layer_pref_defaults_on_full_opacity() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = PluginStore::open(dir.path()).unwrap();
+    assert_eq!(
+        s.layer_pref("a.b", "rings"),
+        LayerPref {
+            on: true,
+            opacity: 1.0
+        }
+    );
+    let p = LayerPref {
+        on: false,
+        opacity: 0.25,
+    };
+    s.set_layer_pref("a.b", "rings", p).unwrap();
+    assert_eq!(s.layer_pref("a.b", "rings"), p);
+    assert_eq!(s.layer_pref("a.b", "other").opacity, 1.0);
+    // not a number or out of range: refused
+    let bad = LayerPref {
+        on: true,
+        opacity: f32::NAN,
+    };
+    assert!(s.set_layer_pref("a.b", "rings", bad).is_err());
+    assert_eq!(s.layer_pref("a.b", "rings"), p);
+}
+
+#[test]
+fn master_and_internet_default_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = PluginStore::open(dir.path()).unwrap();
+    assert!(s.master_on());
+    assert!(s.internet_on());
+    s.set_master_on(false).unwrap();
+    assert!(!s.master_on());
+    assert!(s.internet_on());
+    s.set_internet_on(false).unwrap();
+    s.set_master_on(true).unwrap();
+    assert!(s.master_on());
+    assert!(!s.internet_on());
+}
+
+#[test]
+fn survives_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let s = PluginStore::open(dir.path()).unwrap();
+        s.upsert(&sample("a.b")).unwrap();
+        s.set_trusted_key("a.b", [5; 32]).unwrap();
+        s.set_settings("a.b", "{\"k\":true}").unwrap();
+        s.set_layer_pref(
+            "a.b",
+            "l",
+            LayerPref {
+                on: false,
+                opacity: 0.5,
+            },
+        )
+        .unwrap();
+        s.add_strike("a.b", 100).unwrap();
+        s.add_strike("a.b", 200).unwrap();
+        s.set_master_on(false).unwrap();
+        s.set_internet_on(false).unwrap();
+    }
+    let s = PluginStore::open(dir.path()).unwrap();
+    assert_eq!(s.list(), vec![sample("a.b")]);
+    assert_eq!(s.trusted_key("a.b"), Some([5; 32]));
+    assert_eq!(s.settings("a.b").as_deref(), Some("{\"k\":true}"));
+    assert_eq!(s.settings("zzz"), None);
+    assert_eq!(
+        s.layer_pref("a.b", "l"),
+        LayerPref {
+            on: false,
+            opacity: 0.5
+        }
+    );
+    assert_eq!(s.strikes("a.b"), vec![100, 200]);
+    assert!(!s.master_on());
+    assert!(!s.internet_on());
+    s.clear_strikes("a.b").unwrap();
+    assert!(s.strikes("a.b").is_empty());
+}
+
+#[test]
+fn bad_file_is_reported_not_panicking() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("plugins.sqlite"),
+        b"this is not a sqlite file at all, just text padding padding padding padding",
+    )
+    .unwrap();
+    assert!(PluginStore::open(dir.path()).is_err());
+    // a missing folder is an error too
+    assert!(PluginStore::open(&dir.path().join("missing")).is_err());
+}
+
+#[test]
+fn newer_schema_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(PluginStore::open(dir.path()).unwrap());
+    let c = Connection::open(dir.path().join("plugins.sqlite")).unwrap();
+    c.pragma_update(None, "user_version", 99).unwrap();
+    drop(c);
+    assert!(PluginStore::open(dir.path()).is_err());
+}
+
+fn insert_raw(dir: &std::path::Path, id: &str, sha: &[u8], key: Option<&[u8]>, granted: &str) {
+    let c = Connection::open(dir.join("plugins.sqlite")).unwrap();
+    c.execute(
+        "INSERT INTO plugins (id, version, sha256, key, source, on_, granted, revoked, \
+         memory_bytes, storage_bytes, licence, host, notices_muted) \
+         VALUES (?1, '1.0.0', ?2, ?3, 'file', 1, ?4, '', 1, 1, 'MIT', 'gpl', 0)",
+        params![id, sha, key, granted],
+    )
+    .unwrap();
+}
+
+#[test]
+fn bad_rows_are_errors_or_skipped_never_panics() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = PluginStore::open(dir.path()).unwrap();
+    s.upsert(&sample("good.one")).unwrap();
+    insert_raw(dir.path(), "bad.sha", &[1u8; 31], None, "position");
+    insert_raw(dir.path(), "bad.key", &[1u8; 32], Some(&[2u8; 33]), "");
+    insert_raw(
+        dir.path(),
+        "bad.perm",
+        &[1u8; 32],
+        None,
+        "position,teleport",
+    );
+    // the good plugin still loads; the bad ones are skipped by list()
+    let ids: Vec<String> = s.list().into_iter().map(|p| p.id).collect();
+    assert_eq!(ids, vec!["good.one".to_string()]);
+    // asking for a bad one by id is an error
+    assert!(s.get("bad.sha").is_err());
+    assert!(s.get("bad.key").is_err());
+    assert!(s.get("bad.perm").is_err());
+    assert!(s.get("good.one").unwrap().is_some());
+}
+
+#[test]
+fn bad_enum_text_and_negative_numbers_are_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = PluginStore::open(dir.path()).unwrap();
+    let c = Connection::open(dir.path().join("plugins.sqlite")).unwrap();
+    for (id, source, host, mem) in [
+        ("bad.src", "carrier-pigeon", "gpl", 1i64),
+        ("bad.host", "file", "quantum", 1),
+        ("bad.mem", "file", "gpl", -5),
+    ] {
+        c.execute(
+            "INSERT INTO plugins (id, version, sha256, key, source, on_, granted, revoked, \
+             memory_bytes, storage_bytes, licence, host, notices_muted) \
+             VALUES (?1, '1', ?2, NULL, ?3, 1, '', '', ?5, 1, 'MIT', ?4, 0)",
+            params![id, &[0u8; 32][..], source, host, mem],
+        )
+        .unwrap();
+    }
+    for id in ["bad.src", "bad.host", "bad.mem"] {
+        assert!(s.get(id).is_err(), "{id}");
+    }
+    assert!(s.list().is_empty());
+}
+
+#[test]
+fn bad_stored_values_fall_back_safely() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = PluginStore::open(dir.path()).unwrap();
+    let c = Connection::open(dir.path().join("plugins.sqlite")).unwrap();
+    // wrong-length trusted key: no key, not a panic
+    c.execute(
+        "INSERT INTO trusted_keys (id, key) VALUES ('k', ?1)",
+        params![&[1u8; 5][..]],
+    )
+    .unwrap();
+    assert_eq!(s.trusted_key("k"), None);
+    // NaN opacity in the file: default pref
+    c.execute(
+        "INSERT INTO layer_prefs (plugin, layer, on_, opacity) VALUES ('p', 'l', 0, 'nan')",
+        [],
+    )
+    .unwrap();
+    let p = s.layer_pref("p", "l");
+    assert!(p.opacity.is_finite() && (0.0..=1.0).contains(&p.opacity));
+}

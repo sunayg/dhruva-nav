@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+# Manifest of the device-test plugin. scripts/pack-test-plugin.sh packs it
+# (and adds the [files] table). Not a reserved id: org.dhruva.* and
+# org.dhruvanav.* install only when signed.
+id = "org.example.storage-probe"
+name = "Storage probe"
+version = "0.1.0"
+api = "0.1.0"
+author = "Dhruva contributors"
+licence = "Apache-2.0 OR MIT"
+source = "https://github.com/sunayg/dhruva-nav"
+description = "Test plugin: writes a file in its data folder in three parts, reads it back."
+storage_mib = 8
+
+[permissions]

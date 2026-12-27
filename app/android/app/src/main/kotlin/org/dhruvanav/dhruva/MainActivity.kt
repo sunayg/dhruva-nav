@@ -398,5 +398,7 @@ class MainActivity : FlutterActivity() {
                 result.error("alarm_volume", e.message, null)
             }
         }
+        // Test hooks for the plugin host (debuggable builds only).
+        org.dhruvanav.dhruva.plugins.PluginTestChannel.register(flutterEngine, applicationContext)
     }
 }

@@ -77,6 +77,7 @@ fn waypoint(name: &str, lat: f64) -> Waypoint {
         sym: None,
         note: None,
         created: None,
+        eta: None,
     }
 }
 
@@ -1002,6 +1003,7 @@ fn cleared_waypoint_ids_equal_mark_ids() {
         sym: None,
         note: None,
         created: None,
+        eta: None,
     })
     .unwrap();
     let report = e.clear_mob().unwrap();

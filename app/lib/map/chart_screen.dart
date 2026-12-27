@@ -42,6 +42,15 @@ import '../widgets/dhruva_sheet.dart';
 import '../tracks/tracks_screen.dart';
 import '../marks/mark_here.dart';
 import '../marks/marks_screen.dart';
+import '../plugins/draft_sheet.dart';
+import '../plugins/drafts_strip.dart';
+import '../plugins/notice_banner.dart';
+import '../plugins/notice_sound.dart';
+import '../plugins/area_pick.dart';
+import '../plugins/panel_units.dart';
+import '../plugins/panel_view.dart';
+import '../plugins/plugin_file_pick.dart';
+import '../plugins/plugin_layer.dart';
 import '../mob/mob_button.dart';
 import '../mob/mob_text.dart' show mobPositionText;
 import '../mob/mob_watch.dart';
@@ -94,6 +103,7 @@ class ChartScreen extends StatefulWidget {
     this.tidePrefs,
     this.gpxFiles,
     this.openedGpx,
+    this.noticeSound,
     this.chartImport,
     this.downloads,
     this.network,
@@ -114,6 +124,10 @@ class ChartScreen extends StatefulWidget {
 
   /// The files GPX needs (picker, cache); the real ones when null.
   final GpxFiles? gpxFiles;
+
+  /// The sound of a plugin notice (its own player, never the alarm's); the
+  /// real one when null.
+  final NoticeSound? noticeSound;
 
   /// GPX files opened from outside, already copied to the cache.
   final Stream<OpenedFile>? openedGpx;
@@ -152,7 +166,8 @@ class ChartScreen extends StatefulWidget {
   final ValueListenable<BearingMode>? bearingsListenable;
   final ValueChanged<BearingMode>? onSetBearings;
 
-  /// What Settings asks of the device; the real one when null (tests).
+  /// What Settings asks of the device, and the file picker a plugin's file
+  /// request opens; the real one when null (tests).
   final SettingsPlatform? settingsPlatform;
 
   /// Whether the instrument strip is folded (Compact only), and the way to
@@ -191,7 +206,18 @@ class _ChartScreenState extends State<ChartScreen> {
   final _ownBearings = ValueNotifier(BearingMode.trueOnly);
   late final TidePrefsController _tidePrefs =
       widget.tidePrefs ?? TidePrefsController();
-  String? _tidePanelId; // the station in the Compact side panel
+  String? _tidePanelId; // the station in the side panel
+
+  /// The plugin panel beside the chart, if one is open (never together with
+  /// a tide panel).
+  ({String plugin, String panel})? _pluginSide;
+
+  /// What the Menu lists: the panels of running plugins and the plugins'
+  /// names.
+  List<PluginPanelInfoDto> _pluginPanels = const [];
+  Map<String, String> _pluginNames = const {};
+  int _pluginReadGen = 0;
+  AppLifecycleListener? _lifecycle;
   late final TideStationsController _tides = TideStationsController(
     api: widget.api,
     prefs: _tidePrefs,
@@ -323,8 +349,31 @@ class _ChartScreenState extends State<ChartScreen> {
   /// Non-null while the chart is in route edit mode.
   RouteEdit? _edit;
 
+  /// Non-null while a person draws the box a plugin asked for, and the
+  /// answer the plugin's panel is waiting for.
+  AreaEdit? _areaEdit;
+  Completer<GeoBoxDto?>? _areaDone;
+
   /// A recorded track the user chose to show.
   TrackDto? _shownTrack;
+
+  /// Plugin notices and drafts (plan stage 4, Task 18). None of it is in the
+  /// way of an alarm, the chart or route following: they only show here.
+  late final NoticeCenter _notices;
+  late final PluginFilePicks _filePicks;
+
+  /// Fail-safe: a sound that may still be on counts as sounding.
+  bool _alarmSounding() =>
+      widget.watch.sounding ||
+      widget.watch.soundMayBeOn ||
+      widget.mob.sounding ||
+      widget.mob.soundMayBeOn;
+
+  /// Proposals waiting for a yes, newest first.
+  List<DraftDto> _drafts = const [];
+
+  /// The draft drawn on the chart while its sheet is open.
+  final _draftOnChart = ValueNotifier<DraftDto?>(null);
 
   /// How places find the sidebar, if the app has one.
   SidebarPlaces? get _places => SidebarMobLinkScope.maybeOf(context)?.places;
@@ -420,6 +469,22 @@ class _ChartScreenState extends State<ChartScreen> {
   @override
   void initState() {
     super.initState();
+    _notices = NoticeCenter(
+      api: widget.api,
+      sound: widget.noticeSound ?? defaultNoticeSound(),
+      // Fail-safe: a sound that may still be on counts as sounding.
+      alarmSounding: _alarmSounding,
+      alarmChanges: Listenable.merge([widget.watch, widget.mob]),
+    );
+    _filePicks = PluginFilePicks(
+      api: widget.api,
+      platform: widget.settingsPlatform ?? DefaultSettingsPlatform(),
+      alarmSounding: _alarmSounding,
+      alarmChanges: Listenable.merge([widget.watch, widget.mob]),
+      say: (m) {
+        if (mounted) _say(m);
+      },
+    );
     // There is no initial event for the current state, so it is read
     // directly; events() then only brings changes. Subscribe FIRST, then
     // read: the bridge's events() registers the engine subscription
@@ -429,6 +494,14 @@ class _ChartScreenState extends State<ChartScreen> {
     // come in order, so the newest state always wins. The anchor watch
     // (AnchorWatch, app-wide) reads its state the same way.
     _sub = widget.api.events().listen(_onEvent);
+    // Plugins pause in the background; none of that is a fault. `inactive`
+    // is only a lost focus (a desktop window), so it changes nothing.
+    _lifecycle = AppLifecycleListener(
+      onResume: () => widget.api.setForeground(true),
+      onHide: () => widget.api.setForeground(false),
+      onPause: () => widget.api.setForeground(false),
+      onDetach: () => widget.api.setForeground(false),
+    );
     _openedSub = widget.openedGpx?.listen(_importOpened);
     widget.strips?.attach(_safetyStrips);
     _readState();
@@ -444,6 +517,8 @@ class _ChartScreenState extends State<ChartScreen> {
     _readGroups();
     _readS52RestoreError();
     _readDataStoreError();
+    unawaited(_readPlugins());
+    _readDrafts();
     _fix = widget.api.lastFix();
     _shown = _motionOrNull(widget.api.lastMotion());
     _follow = widget.api.followStatus();
@@ -911,9 +986,13 @@ class _ChartScreenState extends State<ChartScreen> {
     HardwareKeyboard.instance.removeHandler(_onKey);
     _viewTimer?.cancel();
     _sub?.cancel();
+    _lifecycle?.dispose();
     _openedSub?.cancel();
     _tides.dispose();
     _cm93Outline.dispose();
+    _notices.dispose();
+    _filePicks.dispose();
+    _draftOnChart.dispose();
     _folderOutline.dispose();
     _hover.dispose();
     _ownBearings.dispose();
@@ -928,6 +1007,8 @@ class _ChartScreenState extends State<ChartScreen> {
     _packOutlines.dispose();
     _stillView.dispose();
     _edit?.dispose();
+    _areaEdit?.dispose();
+    if (_areaDone case final c? when !c.isCompleted) c.complete(null);
     if (widget.mapController == null) _map.dispose();
     super.dispose();
   }
@@ -1004,6 +1085,21 @@ class _ChartScreenState extends State<ChartScreen> {
         _sayDataNotices();
       case EngineEventKind.tidesChanged:
         _tides.refreshNow();
+      case EngineEventKind.plugins:
+        // Layers and panels follow their own events; the Menu's rows follow
+        // a plugin starting or stopping.
+        final k = e.plugin?.kind;
+        if (k == PluginEventKind.stateChanged ||
+            k == PluginEventKind.hostRestarted) {
+          unawaited(_readPlugins());
+        }
+        if (k == PluginEventKind.draftsChanged) _readDrafts();
+        if (k == PluginEventKind.notice) {
+          if (e.plugin?.notice case final n?) _notices.raise(n);
+        }
+        if (k == PluginEventKind.pickFile) {
+          if (e.plugin case final p?) unawaited(_filePicks.handle(p));
+        }
       case EngineEventKind.importProgress:
       case EngineEventKind.importEnded:
       case EngineEventKind.download:
@@ -1012,6 +1108,54 @@ class _ChartScreenState extends State<ChartScreen> {
       case EngineEventKind.gpsRequest:
         // Applied by the GPS source, not this screen.
         break;
+    }
+  }
+
+  void _readDrafts() {
+    try {
+      final list = widget.api.drafts();
+      if (mounted) setState(() => _drafts = list);
+    } catch (e) {
+      // Plugins are an extra: the chart is unaffected.
+      debugPrint('Could not read the drafts: $e');
+    }
+  }
+
+  void _showDraft(DraftDto d) {
+    unawaited(
+      showDraftSheet(
+        context,
+        api: widget.api,
+        draft: d,
+        onChart: (d) => _draftOnChart.value = d,
+        say: _say,
+        units: PanelUnits.fromPrefs(_tidePrefs.value),
+      ),
+    );
+  }
+
+  /// The panels the Menu lists and the names of their plugins. The newest
+  /// read wins.
+  Future<void> _readPlugins() async {
+    final gen = ++_pluginReadGen;
+    try {
+      final panels = widget.api.pluginPanels();
+      final infos = await widget.api.plugins();
+      if (!mounted || gen != _pluginReadGen) return;
+      setState(() {
+        _pluginPanels = panels;
+        _pluginNames = {for (final i in infos) i.id: i.name};
+        final side = _pluginSide;
+        if (side != null &&
+            !panels.any(
+              (p) => p.plugin == side.plugin && p.panel == side.panel,
+            )) {
+          _pluginSide = null;
+        }
+      });
+    } catch (e) {
+      // Plugins are an extra: the chart is unaffected.
+      debugPrint('Could not read the plugin panels: $e');
     }
   }
 
@@ -1276,15 +1420,16 @@ class _ChartScreenState extends State<ChartScreen> {
   // Marks.
 
   Future<void> _dropMark(LatLng at) async {
-    if (_edit != null) return;
+    if (_edit != null || _areaEdit != null) return;
     int marks;
     try {
       marks = (await widget.api.listMarksPage(0, 1)).total;
     } on BridgeError {
       marks = 0;
     }
-    // A route edit may have started while the number was being read.
-    if (!mounted || _edit != null) return;
+    // A route edit or an area may have started while the number was being
+    // read.
+    if (!mounted || _edit != null || _areaEdit != null) return;
     final mark = WaypointDto(
       id: newId(),
       name: 'Mark ${marks + 1}',
@@ -1553,6 +1698,8 @@ class _ChartScreenState extends State<ChartScreen> {
   // Routes.
 
   void _startEdit([RouteDto? route]) {
+    // Drawing an area takes the chart's taps: one mode at a time.
+    if (_areaEdit != null) return;
     setState(() {
       _following = false;
       _edit = RouteEdit(
@@ -1587,6 +1734,7 @@ class _ChartScreenState extends State<ChartScreen> {
   /// A tap on the chart: a point while editing a route, else the objects of
   /// the vector chart under it.
   void _onMapTap(LatLng at) {
+    if (_areaEdit != null) return;
     if (_edit != null) {
       _addEditPoint(at);
       return;
@@ -1708,6 +1856,8 @@ class _ChartScreenState extends State<ChartScreen> {
   void _onBack() {
     if (_cm93Sheet case final sheet?) {
       sheet.close();
+    } else if (_areaEdit != null) {
+      _finishArea(save: false);
     } else if (_places case final places?
         when places.usable &&
             (places.navigator?.canPop() ?? false) &&
@@ -1844,6 +1994,15 @@ class _ChartScreenState extends State<ChartScreen> {
           MenuPlace.tracks => _openTracks,
           MenuPlace.settings => _openSettings,
         }),
+        // One row for each panel a plugin offers, by plugin name.
+        extras: [
+          for (final p in _pluginPanels)
+            (
+              id: '${p.plugin}/${p.panel}',
+              label: _panelRowName(p),
+              onTap: () => choose(() => _openPluginPanel(p)),
+            ),
+        ],
       );
     },
   );
@@ -1863,6 +2022,96 @@ class _ChartScreenState extends State<ChartScreen> {
         ),
       ),
     );
+  }
+
+  /// The plugin's name; with the panel's title after it when the plugin has
+  /// more than one panel.
+  String _panelRowName(PluginPanelInfoDto p) {
+    final name = _pluginNames[p.plugin] ?? p.plugin;
+    final many = _pluginPanels.where((q) => q.plugin == p.plugin).length > 1;
+    return many && p.title.isNotEmpty ? '$name: ${p.title}' : name;
+  }
+
+  void _openPluginPanel(PluginPanelInfoDto p) {
+    final name = _pluginNames[p.plugin] ?? p.plugin;
+    // The chart page's own width: a strips column beside the chart is not
+    // room for a panel.
+    final pageWidth =
+        _bodyKey.currentContext?.size?.width ??
+        MediaQuery.sizeOf(context).width;
+    if (panelBesideChart(context, pageWidth)) {
+      setState(() {
+        _tidePanelId = null;
+        _pluginSide = (plugin: p.plugin, panel: p.panel);
+      });
+      return;
+    }
+    showPluginPanelSheet(
+      context,
+      api: widget.api,
+      plugin: p.plugin,
+      pluginName: name,
+      panel: p.panel,
+      title: p.title,
+      bearings: widget.bearingsListenable?.value ?? BearingMode.trueOnly,
+      pickPosition: _centrePosition,
+      // The sheet covers the chart, so it closes while the box is drawn and
+      // opens again after.
+      pickArea: (initial) async {
+        final box = await _pickArea(initial);
+        if (mounted) _openPluginPanel(p);
+        return box;
+      },
+      units: PanelUnits.fromPrefs(_tidePrefs.value),
+    );
+  }
+
+  /// A person draws the box for a plugin's area field: two corners to drag
+  /// (the chart's own view, shrunk, to start from), then Done or Cancel.
+  /// Answers the box, or null when cancelled.
+  Future<GeoBoxDto?> _pickArea(GeoBoxDto? initial) {
+    // Editing a route takes the chart's taps: one mode at a time.
+    if (_edit != null) return Future.value(null);
+    if (_areaDone case final c? when !c.isCompleted) c.complete(null);
+    final done = _areaDone = Completer<GeoBoxDto?>();
+    final AreaEdit edit;
+    if (initial != null) {
+      edit = AreaEdit.fromBox(initial);
+    } else if (_mapReady) {
+      final b = _map.camera.visibleBounds;
+      final dLat = (b.north - b.south) / 4, dLon = (b.east - b.west) / 4;
+      edit = AreaEdit(
+        LatLonDto(lat: b.south + dLat, lon: b.west + dLon),
+        LatLonDto(lat: b.north - dLat, lon: b.east - dLon),
+      );
+    } else {
+      final c = _startCentre;
+      edit = AreaEdit(
+        LatLonDto(lat: c.latitude - 0.5, lon: c.longitude - 0.5),
+        LatLonDto(lat: c.latitude + 0.5, lon: c.longitude + 0.5),
+      );
+    }
+    setState(() {
+      _areaEdit?.dispose();
+      _areaEdit = edit;
+    });
+    return done.future;
+  }
+
+  void _finishArea({required bool save}) {
+    final edit = _areaEdit;
+    if (edit == null) return;
+    final box = save ? edit.box : null;
+    setState(() => _areaEdit = null);
+    edit.dispose();
+    final done = _areaDone;
+    _areaDone = null;
+    if (done != null && !done.isCompleted) done.complete(box);
+  }
+
+  Future<LatLonDto?> _centrePosition() async {
+    final c = _mapReady ? _map.camera.center : _startCentre;
+    return LatLonDto(lat: c.latitude, lon: c.longitude);
   }
 
   void _openGetCharts(LatLng centre) {
@@ -2128,6 +2377,37 @@ class _ChartScreenState extends State<ChartScreen> {
     );
   }
 
+  /// The plugin panel beside the chart, if one is open.
+  Widget? _pluginSidePanel(double pageWidth) {
+    final side = _pluginSide;
+    // No room (strips came up beside the chart): the chart wins, and the
+    // panel waits until there is.
+    if (side == null || !panelBesideChart(context, pageWidth)) return null;
+    PluginPanelInfoDto? info;
+    for (final p in _pluginPanels) {
+      if (p.plugin == side.plugin && p.panel == side.panel) info = p;
+    }
+    return _withBearings(
+      (mode) => ValueListenableBuilder<TidePrefs>(
+        valueListenable: _tidePrefs,
+        builder: (context, prefs, _) => PluginSidePanel(
+          key: ValueKey(side),
+          availableWidth: pageWidth,
+          api: widget.api,
+          plugin: side.plugin,
+          pluginName: _pluginNames[side.plugin] ?? side.plugin,
+          panel: side.panel,
+          title: info?.title,
+          bearings: mode,
+          pickPosition: _centrePosition,
+          pickArea: _pickArea,
+          units: PanelUnits.fromPrefs(prefs),
+          onClose: () => setState(() => _pluginSide = null),
+        ),
+      ),
+    );
+  }
+
   /// The safety strips, in their order (the SIMULATOR banner goes above
   /// them). The app shows the same ones above a full page (#124).
   List<Widget> _safetyStrips() => [
@@ -2193,6 +2473,8 @@ class _ChartScreenState extends State<ChartScreen> {
             widget.mob,
             widget.gpsOff,
             widget.api.simulating,
+            _notices,
+            _filePicks,
           ]),
           builder: (context, page) => _SafetyStrips(
             simulating: widget.api.simulating.value,
@@ -2217,7 +2499,28 @@ class _ChartScreenState extends State<ChartScreen> {
                 ),
               ),
             ),
-            children: _safetyStrips(),
+            children: [
+              ..._safetyStrips(),
+              // Plugins, after everything above: they never push a safety
+              // strip or the SIMULATOR banner away.
+              if (_drafts.isNotEmpty)
+                DraftsStrip(
+                  draft: _drafts.first,
+                  more: _drafts.length - 1,
+                  onShow: () => _showDraft(_drafts.first),
+                ),
+              if (_filePicks.pending.isNotEmpty && !_alarmSounding())
+                FilePickStrip(
+                  request: _filePicks.pending.first,
+                  more: _filePicks.pending.length - 1,
+                  busy: _filePicks.picking,
+                  onChoose: () =>
+                      unawaited(_filePicks.choose(_filePicks.pending.first)),
+                  onDismiss: () => _filePicks.dismiss(_filePicks.pending.first),
+                ),
+              if (_notices.current case final n?)
+                NoticeBanner(notice: n, onClose: _notices.dismiss),
+            ],
           ),
           child: _withSidebar(
             wide,
@@ -2232,6 +2535,7 @@ class _ChartScreenState extends State<ChartScreen> {
                     prefs: _tidePrefs,
                     stationId: _tidePanelId,
                     onClose: () => setState(() => _tidePanelId = null),
+                    sidePanel: _pluginSidePanel,
                     child: Stack(
                       children: [
                         MouseRegion(
@@ -2270,6 +2574,10 @@ class _ChartScreenState extends State<ChartScreen> {
                             ),
                             children: [
                               ..._bandLayers(),
+                              // Plugin layers: above the charts and packs,
+                              // below the track, tides, marks, anchor ring and
+                              // boat.
+                              PluginLayers(api: widget.api, mode: widget.mode),
                               ValueListenableBuilder<List<LatLng>?>(
                                 valueListenable: _cm93Outline,
                                 builder: (context, pts, _) => pts == null
@@ -2330,8 +2638,10 @@ class _ChartScreenState extends State<ChartScreen> {
                                   api: widget.api,
                                   prefs: _tidePrefs,
                                   id: id,
-                                  openSide: (id) =>
-                                      setState(() => _tidePanelId = id),
+                                  openSide: (id) => setState(() {
+                                    _pluginSide = null;
+                                    _tidePanelId = id;
+                                  }),
                                 ),
                               ),
                               MarksLayer(
@@ -2349,6 +2659,12 @@ class _ChartScreenState extends State<ChartScreen> {
                                   route: _activeRoute!,
                                   nextIndex: _follow?.nextIndex,
                                 ),
+                              ValueListenableBuilder<DraftDto?>(
+                                valueListenable: _draftOnChart,
+                                builder: (context, d, _) => d == null
+                                    ? const SizedBox.shrink()
+                                    : DraftChartLayer(draft: d),
+                              ),
                               MobLayer(
                                 mob: widget.mob,
                                 onTapMark: _openMobMark,
@@ -2386,6 +2702,8 @@ class _ChartScreenState extends State<ChartScreen> {
                                     onTapPoint: _tapEditPoint,
                                   ),
                                 ),
+                              if (_areaEdit != null)
+                                AreaEditLayer(edit: _areaEdit!),
                               BoatLayer(fix: _fix, cogDeg: _boatCogDeg),
                             ],
                           ),
@@ -2534,6 +2852,12 @@ class _ChartScreenState extends State<ChartScreen> {
                       ],
                     ),
                   ),
+                  if (_areaEdit != null)
+                    AreaEditBar(
+                      edit: _areaEdit!,
+                      onDone: () => _finishArea(save: true),
+                      onCancel: () => _finishArea(save: false),
+                    ),
                   // On a wide window the bar is in the sidebar instead.
                   if (_edit != null && !(wide && !_sidebarTooNarrow))
                     _editBar(sidebar: false),

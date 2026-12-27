@@ -21,6 +21,10 @@
 
 # Results of the tablet and desktop performance runs
 /build/
+/plugins/target/
+/crates/dhruva-plugin-sdk/target/
+/crates/dhruva-plugin-testkit/target/
+/crates/dhruva-engine/hooks-check/target/
 
 # Kotlin compiler session files
 /app/android/.kotlin/

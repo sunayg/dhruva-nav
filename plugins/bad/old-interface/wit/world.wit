@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+// A made-up older version of the plugin interface, written by hand: the
+// host provides `dhruva:plugin@0.1.x` only, so a component that imports or
+// exports `@0.0.9` cannot link.
+package dhruva:plugin@0.0.9;
+
+interface log {
+    log: func(text: string);
+}
+
+interface guest {
+    init: func() -> result<_, string>;
+}
+
+world plugin {
+    import log;
+    export guest;
+}

@@ -111,6 +111,26 @@
             android:name="com.pravera.flutter_foreground_task.service.ForegroundService"
             android:foregroundServiceType="location"
             android:exported="false" />
+        <!-- The plugin hosts (spec 6.2): isolated processes with their own
+             uid, no permissions and no network. One per host kind. Not
+             exported; only the app binds them. -->
+        <service
+            android:name=".plugins.PluginHostService"
+            android:process=":pluginhost"
+            android:isolatedProcess="true"
+            android:exported="false" />
+        <service
+            android:name=".plugins.PluginHostService2"
+            android:process=":pluginhost2"
+            android:isolatedProcess="true"
+            android:exported="false" />
+        <!-- A throwaway process the app binds once per run to find out whether
+             this phone can run generated code, before it starts a host. -->
+        <service
+            android:name=".plugins.JitProbeService"
+            android:process=":jitprobe"
+            android:isolatedProcess="true"
+            android:exported="false" />
         <!-- Keeps a chart download running while the app is in the
              background. Started only by a tap in the app. -->
         <service

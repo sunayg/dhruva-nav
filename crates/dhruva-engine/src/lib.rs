@@ -4,6 +4,7 @@ pub mod anchor;
 mod checkpoint;
 mod data_slot;
 pub mod downloads;
+pub mod drafts;
 pub mod engine;
 pub mod error;
 mod folder_order;
@@ -16,6 +17,7 @@ pub mod mob;
 mod mob_sidecar;
 pub mod model;
 pub mod motion;
+pub mod plugins;
 pub mod position;
 mod safety_split;
 mod safety_store;
@@ -34,6 +36,7 @@ pub use dhruva_tides::{Prediction, StationInfo, StationState};
 pub use downloads::{
     DoneCounts, DownloadJob, InstalledPack, JobPhase, NoRoom, PackCheck, PauseWhy,
 };
+pub use drafts::{Draft, DraftData, DraftKind, DraftSource, DraftSummary};
 pub use engine::{
     CellSummary, ChartBand, ChartHere, ChartHereState, ChartObject, Clock, Cm93AreaInfo, Engine,
     EngineConfig, EngineEvent, GroupNotice, ImportState, MobClearReport, NO_ACCESS_PREFIX,
@@ -49,6 +52,9 @@ pub use mob::{CauseState, Guidance, MarkOrigin, MobActive, MobCause, MobMark, Mo
 pub use model::{
     MAX_EXACT_MARKS, MarkItem, MarkView, MarksInView, Route, RouteSummary, Track, TrackPoint,
     TrackSummary, Waypoint,
+};
+pub use plugins::{
+    HostKind, InstallOffer, InstallSource, InstalledPlugin, LayerPref, PluginInfo, PluginStore,
 };
 pub use position::{FixSource, PositionFix, SimConfig, Simulator};
 #[doc(hidden)]

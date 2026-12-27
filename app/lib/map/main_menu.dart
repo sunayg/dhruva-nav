@@ -13,6 +13,10 @@ import '../widgets/segments.dart';
 /// A place the menu opens.
 enum MenuPlace { charts, marks, routes, tracks, settings }
 
+/// A row the menu shows after its own places: one per panel a plugin
+/// offers. [id] keys the row (`menuExtra_<id>`).
+typedef MenuExtra = ({String id, String label, VoidCallback onTap});
+
 /// How the Drop anchor button shows.
 enum AnchorButton { hidden, needsBoatGps, ready, armed }
 
@@ -46,6 +50,7 @@ class MainMenu extends StatelessWidget {
     required this.onAnchor,
     required this.showCharts,
     required this.onPlace,
+    this.extras = const [],
   });
 
   final ColourModeDto mode;
@@ -65,6 +70,9 @@ class MainMenu extends StatelessWidget {
   /// Whether a Charts row shows (wide windows).
   final bool showCharts;
   final ValueChanged<MenuPlace> onPlace;
+
+  /// Rows after Settings (plugin panels), in this order.
+  final List<MenuExtra> extras;
 
   @override
   Widget build(BuildContext context) {
@@ -178,6 +186,17 @@ class MainMenu extends StatelessWidget {
         dot: recording ? _dot(const Key('tracksDot'), red, sizes) : null,
       ),
       place(MenuPlace.settings, Icons.settings, 'Settings'),
+      for (final x in extras)
+        ListTile(
+          key: Key('menuExtra_${x.id}'),
+          contentPadding: EdgeInsets.symmetric(horizontal: sizes.gapSmall),
+          horizontalTitleGap: sizes.gapSmall,
+          minLeadingWidth: 0,
+          leading: const Icon(Icons.extension),
+          title: Text(x.label),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: x.onTap,
+        ),
     ];
 
     // On a short screen (a phone held sideways) the place rows come first:

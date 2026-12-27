@@ -104,14 +104,14 @@ impl RouteFollower {
         self.route.id
     }
 
+    /// The route being followed (a copy taken at activation).
+    pub fn route(&self) -> &Route {
+        &self.route
+    }
+
     /// Name of the route being followed.
     pub fn route_name(&self) -> &str {
         &self.route.name
-    }
-
-    /// The route as this follower has it (a copy taken at activation).
-    pub fn route(&self) -> &Route {
-        &self.route
     }
 
     /// `r` has the same points in the same places as the followed route
@@ -216,6 +216,7 @@ mod tests {
             sym: None,
             note: None,
             created: None,
+            eta: None,
         }
     }
     fn route(pts: &[(&str, LatLon)]) -> Route {

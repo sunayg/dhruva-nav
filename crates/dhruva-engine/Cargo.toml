@@ -4,6 +4,16 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# Runs the plugin host on threads inside the engine's process. For tests
+# only (spec §6.1, ruling of 2026-12-22): production uses `ProcessLauncher`.
+in-process-host = ["dep:dhruva-plugin-host"]
+# Test hooks that change trust (the project keys) or the network broker
+# (`PluginHooks::project_keys`, `PluginHooks::net`). For tests only: the
+# self dev-dependency below turns it on for this crate's own tests; the app
+# and release builds never do (`scripts/check-test-hooks-absent.sh`).
+test-hooks = []
+
 [dependencies]
 dhruva-core = { path = "../dhruva-core" }
 dhruva-charts = { path = "../dhruva-charts" }
@@ -11,6 +21,11 @@ dhruva-s52 = { path = "../dhruva-s52" }
 dhruva-s57 = { path = "../dhruva-s57" }
 dhruva-tides = { path = "../dhruva-tides" }
 dhruva-gpx = { path = "../dhruva-gpx" }
+dhruva-plugin-protocol = { path = "../dhruva-plugin-protocol" }
+dhruva-plugin-host = { path = "../dhruva-plugin-host", optional = true }
+libc = "0.2"
+rustix = { version = "1", features = ["fs", "std"] }
+postcard.workspace = true
 dhruva-download = { path = "../dhruva-download" }
 tiny-skia.workspace = true
 serde_json.workspace = true
@@ -19,6 +34,23 @@ thiserror.workspace = true
 rusqlite.workspace = true
 uuid.workspace = true
 chrono.workspace = true
+zip = { version = "9", default-features = false, features = ["deflate"] }
+sha2 = "0.10"
+hmac = "0.12"
+getrandom = "0.2"
+blake2 = "0.10"
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+base64 = "0.22"
+toml = "0.9"
+semver = "1"
+psl = "2"
+# The plugin network broker (spec §10.2): rustls with the bundled web roots.
+# No env proxy and no cookie jar; the resolver is replaced by our own.
+# `ring` as the crypto provider (not aws-lc: its C build needs more on
+# Android and its licence list has OpenSSL); web roots bundled (webpki-roots),
+# no platform verifier (no JNI on Android).
+ureq.workspace = true
+rustls.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -27,4 +59,6 @@ libc = "0.2"
 tempfile.workspace = true
 image.workspace = true
 dhruva-cm93 = { path = "../dhruva-cm93" }
+dhruva-engine = { path = ".", features = ["in-process-host", "test-hooks"] }
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
 dhruva-download = { path = "../dhruva-download", features = ["test-server"] }

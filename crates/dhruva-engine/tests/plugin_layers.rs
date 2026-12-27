@@ -1,0 +1,1628 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Plugin vector layers drawn by the engine (plan Task 14). A fake host plays
+//! the plugin host; the plugin clock is a test clock, so the one-a-second
+//! rule takes no real time.
+
+mod common;
+#[path = "support/fake_host.rs"]
+mod fake_host;
+#[path = "support/layers_rig.rs"]
+mod rig;
+
+use std::sync::{Arc, Mutex};
+
+use dhruva_core::ColourMode;
+use dhruva_engine::PluginStore;
+use dhruva_engine::plugins::PluginState;
+use dhruva_plugin_protocol::*;
+use rig::*;
+
+// ---------------------------------------------------------------- tiles
+
+#[test]
+fn layer_tiles_contain_features_in_that_tile_only() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    let z = 6;
+    r.set_layer(&h, A, RING, vec![dot(10.0, 10.0), dot(-40.0, 100.0)])
+        .unwrap();
+    assert_eq!(r.features(A, RING), Some(2));
+    let (ax, ay, _, _) = tile_at(10.0, 10.0, z);
+    let (bx, by, _, _) = tile_at(-40.0, 100.0, z);
+    let a = r
+        .tile(A, RING, z, ax, ay)
+        .expect("a tile with the first dot");
+    let b = r
+        .tile(A, RING, z, bx, by)
+        .expect("a tile with the second dot");
+    // One dot each: a filled shape of triangles.
+    assert_eq!(triangles(&a).len(), 1, "{a:?}");
+    assert_eq!(triangles(&b).len(), 1);
+    // The colour id is the role's place in the palette: primary is 0.
+    assert_eq!(triangles(&a)[0].0, 0);
+    // A tile with nothing in it has no list.
+    assert!(r.tile(A, RING, z, 0, 0).is_none());
+    // A layer that is not there has none either.
+    assert!(r.tile(A, "other", z, ax, ay).is_none());
+    assert!(r.tile("org.nobody", RING, z, ax, ay).is_none());
+    // A tile off the world is an error, not a panic.
+    assert!(r.engine.plugin_layer_tile(A, RING, 3, 99, 0, PPM).is_err());
+}
+
+#[test]
+fn area_alpha_capped_day_and_night() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    r.set_layer(
+        &h,
+        A,
+        RING,
+        vec![area(20.0, 20.0, 0.5, 255), area(30.0, 30.0, 0.5, 100)],
+    )
+    .unwrap();
+    let alphas = |mode: ColourModeKind, z: u8, lat: f64, lon: f64| {
+        r.engine.plugin_set_colour_mode(mode);
+        let (x, y, _, _) = tile_at(lat, lon, z);
+        let l = r.tile(A, RING, z, x, y).expect("a tile");
+        triangles(&l).into_iter().map(|t| t.1).collect::<Vec<_>>()
+    };
+    // Opaque asked for: Day and Dusk give 50%, Night 35%.
+    assert_eq!(alphas(ColourModeKind::Day, 5, 20.0, 20.0), vec![128]);
+    assert_eq!(alphas(ColourModeKind::Dusk, 5, 20.0, 20.0), vec![128]);
+    assert_eq!(alphas(ColourModeKind::Night, 5, 20.0, 20.0), vec![89]);
+    // Less than the cap is kept as asked.
+    assert_eq!(alphas(ColourModeKind::Day, 5, 30.0, 30.0), vec![100]);
+    assert_eq!(alphas(ColourModeKind::Night, 5, 30.0, 30.0), vec![89]);
+}
+
+#[test]
+fn user_opacity_applied() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    r.set_layer(&h, A, RING, vec![area(20.0, 20.0, 0.5, 255)])
+        .unwrap();
+    r.engine.plugin_set_colour_mode(ColourModeKind::Day);
+    let (x, y, _, _) = tile_at(20.0, 20.0, 5);
+    let alpha = |r: &Rig| triangles(&r.tile(A, RING, 5, x, y).unwrap())[0].1;
+    assert_eq!(alpha(&r), 128);
+    r.engine.set_plugin_layer(A, RING, true, 0.5).unwrap();
+    assert_eq!(alpha(&r), 64);
+    r.engine.set_plugin_layer(A, RING, true, 0.1).unwrap();
+    assert_eq!(alpha(&r), 13);
+    let info = r.layer(A, RING).unwrap();
+    assert!(info.on && (info.opacity - 0.1).abs() < 1e-6);
+    // Off: nothing is drawn. Out of range or unknown is an error.
+    r.engine.set_plugin_layer(A, RING, false, 0.5).unwrap();
+    assert!(r.tile(A, RING, 5, x, y).is_none());
+    assert!(!r.layer(A, RING).unwrap().on);
+    for bad in [0.05, 1.5, f32::NAN] {
+        assert!(r.engine.set_plugin_layer(A, RING, true, bad).is_err());
+    }
+    assert!(r.engine.set_plugin_layer(A, "nope", true, 1.0).is_err());
+    // The choice is kept by the engine.
+    let store = PluginStore::open(&r.data()).unwrap();
+    assert!(!store.layer_pref(A, RING).on);
+}
+
+#[test]
+fn night_palette_has_no_white_or_blue() {
+    let r = Rig::new(vec![]);
+    let night = r.engine.plugin_palette(ColourMode::Night);
+    assert_eq!(night.len(), 16 * 4, "sixteen roles, RGBA");
+    for (i, c) in night.chunks(4).enumerate() {
+        assert!(c[0] <= 230, "role {i}: red {} is too bright", c[0]);
+        assert!(c[1] <= c[0] / 4 && c[2] <= c[0] / 4, "role {i}: {c:?}");
+        assert_eq!(c[3], 255);
+    }
+    let day = r.engine.plugin_palette(ColourMode::Day);
+    let dusk = r.engine.plugin_palette(ColourMode::Dusk);
+    assert_eq!(day.len(), 64);
+    assert_eq!(dusk.len(), 64);
+    assert_ne!(day, night);
+    // Primary is the app's accent in Day.
+    assert_eq!(&day[0..3], &[0x0B, 0x3D, 0x91]);
+}
+
+#[test]
+fn layer_update_never_touches_chart_cache() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    // A chart tile in the chart's own cache.
+    let before = r.engine.vector_tile(2, 1, 1, PPM).unwrap();
+    let cached = r.engine.cached_vector_tiles();
+    assert!(cached >= 1, "the chart tile is cached");
+    let (x, y, _, _) = tile_at(10.0, 10.0, 4);
+    for i in 0..100u32 {
+        r.set_layer(&h, A, RING, vec![dot(10.0 + f64::from(i) * 1e-4, 10.0)])
+            .unwrap();
+        r.advance_ms(1000);
+        // Each version is drawn, which fills the plugin cache, not the
+        // chart's.
+        assert!(r.tile(A, RING, 4, x, y).is_some());
+        assert_eq!(r.engine.cached_vector_tiles(), cached, "update {i}");
+    }
+    let after = r.engine.vector_tile(2, 1, 1, PPM).unwrap();
+    assert_eq!(before, after);
+    assert_eq!(r.engine.cached_vector_tiles(), cached);
+}
+
+#[test]
+fn layer_updates_limited_to_one_per_second() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    let rx = r.engine.subscribe();
+    let n = |k: usize| (0..k).map(|i| dot(1.0 + i as f64, 1.0)).collect::<Vec<_>>();
+    // The first goes at once; the next two come inside the second and are
+    // held, and every one is answered "done".
+    assert_eq!(r.set_layer(&h, A, RING, n(1)), Ok(Reply::Done));
+    assert_eq!(r.features(A, RING), Some(1));
+    assert_eq!(r.set_layer(&h, A, RING, n(2)), Ok(Reply::Done));
+    assert_eq!(r.set_layer(&h, A, RING, n(3)), Ok(Reply::Done));
+    r.advance_ms(999);
+    assert_eq!(r.features(A, RING), Some(1), "still the first");
+    assert_eq!(changed(&rx), 1);
+    // A second after the first, the latest is applied, with no other
+    // message to wake anything.
+    r.advance_ms(1);
+    wait_until("the held layer applies", || r.features(A, RING) == Some(3));
+    assert_eq!(changed(&rx), 1, "one change for the two held updates");
+    // Nothing held: the next goes at once.
+    r.advance_ms(1000);
+    assert_eq!(r.set_layer(&h, A, RING, n(4)), Ok(Reply::Done));
+    assert_eq!(r.features(A, RING), Some(4));
+    // A removal is not held.
+    assert_eq!(
+        r.ask(&h, A, Request::RemoveLayer(RING.into())),
+        Ok(Reply::Done)
+    );
+    assert_eq!(r.features(A, RING), None);
+    assert_eq!(r.strikes(A), 0);
+}
+
+#[test]
+fn headless_tile_includes_plugin_layer() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    let z = 5;
+    let (x, y, px, py) = tile_at(20.0, 20.5, z);
+    let base_vectors = r
+        .engine
+        .render_tile_with_vectors(z, x, y, ColourMode::Day, PPM)
+        .unwrap();
+    // A wide line along 20 N from 20 E to 21 E: its middle is under (px, py).
+    r.set_layer(
+        &h,
+        A,
+        RING,
+        vec![line(vec![pt(20.0, 20.0), pt(20.0, 21.0)], 3.0)],
+    )
+    .unwrap();
+    let with = r
+        .engine
+        .render_tile_with_plugin_layers(z, x, y, ColourMode::Day, PPM)
+        .unwrap();
+    let canvas = tiny_skia::Pixmap::decode_png(&with).unwrap();
+    let c = canvas.pixel(px as u32, py as u32).unwrap();
+    assert_eq!(
+        [c.red(), c.green(), c.blue(), c.alpha()],
+        [0x0B, 0x3D, 0x91, 255],
+        "the primary colour of Day under the line"
+    );
+    // The chart's own path does not know about the layer.
+    let again = r
+        .engine
+        .render_tile_with_vectors(z, x, y, ColourMode::Day, PPM)
+        .unwrap();
+    assert_eq!(again, base_vectors);
+    assert_ne!(with, base_vectors);
+    // Night: the same place is red on black, not the Day colour.
+    let night = r
+        .engine
+        .render_tile_with_plugin_layers(z, x, y, ColourMode::Night, PPM)
+        .unwrap();
+    let n = tiny_skia::Pixmap::decode_png(&night)
+        .unwrap()
+        .pixel(px as u32, py as u32)
+        .unwrap();
+    assert_eq!([n.red(), n.green(), n.blue()], [176, 0, 0]);
+    // A layer switched off is not drawn.
+    r.engine.set_plugin_layer(A, RING, false, 1.0).unwrap();
+    let off = r
+        .engine
+        .render_tile_with_plugin_layers(z, x, y, ColourMode::Day, PPM)
+        .unwrap();
+    assert_eq!(off, base_vectors);
+}
+
+#[test]
+fn stopped_plugin_layer_kept_and_marked() {
+    let r = Rig::new(vec![plug(A), plug(B)]);
+    let h = r.up(&[A, B], &[(RING, "Ring")]);
+    r.set_layer(&h, A, RING, vec![dot(10.0, 10.0)]).unwrap();
+    r.set_layer(&h, B, RING, vec![dot(10.0, 10.0)]).unwrap();
+    assert!(!r.layer(A, RING).unwrap().stopped);
+    // A fault stops A: its layer stays, marked.
+    h.send(&FromHost::Fault {
+        plugin: PluginId(A.into()),
+        kind: FaultKind::Trap,
+        text: "boom".into(),
+    });
+    wait_until("stopped", || {
+        matches!(r.state(A), Some(PluginState::Stopped { .. }))
+    });
+    let a = r.layer(A, RING).expect("still listed");
+    assert!(a.stopped);
+    assert_eq!(a.name, "Ring");
+    assert_eq!(r.features(A, RING), Some(1));
+    let (x, y, _, _) = tile_at(10.0, 10.0, 6);
+    assert!(r.tile(A, RING, 6, x, y).is_some(), "still drawn");
+    assert!(!r.layer(B, RING).unwrap().stopped);
+}
+
+#[test]
+fn turned_off_plugin_layer_removed() {
+    let r = Rig::new(vec![plug(A), plug(B)]);
+    let h = r.up(&[A, B], &[(RING, "Ring")]);
+    r.set_layer(&h, A, RING, vec![dot(10.0, 10.0)]).unwrap();
+    r.set_layer(&h, B, RING, vec![dot(10.0, 10.0)]).unwrap();
+    let rx = r.engine.subscribe();
+    r.engine.plugin_set_on(A, false).unwrap();
+    r.engine.plugins_barrier();
+    assert_eq!(r.state(A), Some(PluginState::Off));
+    assert!(r.layer(A, RING).is_none());
+    assert_eq!(r.features(A, RING), None);
+    let (x, y, _, _) = tile_at(10.0, 10.0, 6);
+    assert!(r.tile(A, RING, 6, x, y).is_none());
+    assert!(changed(&rx) >= 1, "the app is told the layer is gone");
+    // B is not touched.
+    assert!(r.layer(B, RING).is_some());
+    assert!(r.tile(B, RING, 6, x, y).is_some());
+    // Removing a plugin drops its layers too.
+    r.engine.plugin_remove(B).unwrap();
+    r.engine.plugins_barrier();
+    assert!(r.layer(B, RING).is_none());
+}
+
+#[test]
+fn tile_over_budget_returns_none() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    r.set_layer(
+        &h,
+        A,
+        RING,
+        (0..2000)
+            .map(|i| dot(10.0, 10.0 + f64::from(i) * 1e-4))
+            .collect(),
+    )
+    .unwrap();
+    let (x, y, _, _) = tile_at(10.0, 10.0, 6);
+    // A real budget, spent inside the tile: 2,000 features at 0.5 ms.
+    r.engine.plugin_set_tile_budget_ms(100);
+    r.engine.plugin_set_tile_feature_delay_us(500);
+    let sink: Arc<Mutex<Vec<String>>> = Arc::default();
+    let s = sink.clone();
+    r.engine.plugin_set_log_sink(Arc::new(move |l: &str| {
+        s.lock().unwrap().push(l.to_string())
+    }));
+    assert_eq!(
+        r.engine.plugin_layer_tile(A, RING, 6, x, y, PPM).unwrap(),
+        None,
+        "over budget is no list, not an error"
+    );
+    // The answer is not kept: with time to spare, the same tile is drawn.
+    r.engine.plugin_set_tile_feature_delay_us(0);
+    r.engine.plugin_set_tile_budget_ms(60_000);
+    assert!(r.tile(A, RING, 6, x, y).is_some());
+    // The engine and the plugin go on as before.
+    assert_eq!(r.strikes(A), 0);
+    assert_eq!(r.state(A), Some(PluginState::Running));
+}
+
+// ------------------------------------------------------- hostile content
+
+#[test]
+fn bad_feature_dropped_and_counted() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    let bad_line = |p: LatLon| line(vec![pt(1.0, 1.0), p], 0.3);
+    let features = vec![
+        dot(10.0, 10.0),
+        dot(11.0, 11.0),
+        dot(12.0, 12.0),
+        line(vec![pt(1.0, 1.0), pt(2.0, 2.0)], 0.3),
+        // Bad: NaN, infinity, off the globe, empty, one point, NaN width.
+        dot(f64::NAN, 5.0),
+        bad_line(pt(f64::INFINITY, 0.0)),
+        bad_line(pt(0.0, 181.0)),
+        line(vec![], 0.3),
+    ];
+    assert_eq!(r.set_layer(&h, A, RING, features), Ok(Reply::Done));
+    let s = r.engine.plugin_layer_stats(A, RING).unwrap();
+    assert_eq!((s.features, s.dropped), (4, 4));
+    // Neither the host nor the plugin is punished.
+    assert_eq!(r.strikes(A), 0);
+    assert_eq!(r.launcher.kills(), 0);
+    // The good ones are drawn.
+    let (x, y, _, _) = tile_at(10.0, 10.0, 6);
+    assert!(r.tile(A, RING, 6, x, y).is_some());
+    // Most of a layer bad: refused without a strike, the old one stays.
+    r.advance_ms(1000);
+    let mostly_bad = vec![
+        dot(1.0, 1.0),
+        dot(f64::NAN, 1.0),
+        dot(f64::NAN, 2.0),
+        dot(91.0, 2.0),
+    ];
+    assert!(matches!(
+        r.set_layer(&h, A, RING, mostly_bad),
+        Err(HostError::InvalidInput(_))
+    ));
+    assert_eq!(r.strikes(A), 0);
+    r.advance_ms(1000);
+    assert_eq!(r.features(A, RING), Some(4), "the old layer stays");
+    assert_eq!(r.launcher.kills(), 0);
+    // A width of NaN, or a rotation of infinity, is a bad feature too.
+    let mut f = line(vec![pt(1.0, 1.0), pt(2.0, 2.0)], f32::NAN);
+    let g = Feature {
+        geometry: Geometry::Point {
+            at: pt(1.0, 1.0),
+            symbol: Symbol::S52("BOYCAN01".into()),
+            rotation_deg: f32::INFINITY,
+            label: None,
+        },
+        ..dot(1.0, 1.0)
+    };
+    f.id = Some("w".into());
+    r.set_layer(&h, A, RING, vec![dot(5.0, 5.0), dot(6.0, 6.0), f, g])
+        .unwrap();
+    let s = r.engine.plugin_layer_stats(A, RING).unwrap();
+    assert_eq!((s.features, s.dropped), (2, 2));
+}
+
+fn s52_point(lat: f64, lon: f64, name: &str) -> Feature {
+    Feature {
+        geometry: Geometry::Point {
+            at: pt(lat, lon),
+            symbol: Symbol::S52(name.into()),
+            rotation_deg: 0.0,
+            label: None,
+        },
+        ..dot(lat, lon)
+    }
+}
+
+#[test]
+fn an_s52_symbol_is_found_by_name_and_an_unknown_name_is_a_dot() {
+    use dhruva_s52::drawlist::DrawItem;
+    let lib = dhruva_s52::Library::builtin();
+    let want = lib.symbol("BOYCAN01").expect("a real S-52 symbol").id;
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    r.set_layer(
+        &h,
+        A,
+        RING,
+        vec![
+            s52_point(10.0, 10.0, "BOYCAN01"),
+            // Not in the library, too long, and not text a symbol could be.
+            s52_point(20.0, 20.0, "NOSUCH01"),
+            s52_point(30.0, 30.0, &"X".repeat(5000)),
+            s52_point(40.0, 40.0, ""),
+        ],
+    )
+    .unwrap();
+    let s = r.engine.plugin_layer_stats(A, RING).unwrap();
+    assert_eq!((s.features, s.dropped), (4, 0), "drawn, not dropped");
+    assert_eq!(r.engine.plugin_layer_symbol_fallbacks(), 3, "counted");
+    assert_eq!(r.strikes(A), 0, "not a strike");
+    assert_eq!(r.launcher.kills(), 0);
+    let z = 6;
+    let (x, y, _, _) = tile_at(10.0, 10.0, z);
+    let l = r.tile(A, RING, z, x, y).unwrap();
+    assert!(
+        l.items
+            .iter()
+            .any(|i| matches!(i, DrawItem::Symbol { id, .. } if *id == want)),
+        "{l:?}"
+    );
+    for (lat, lon) in [(20.0, 20.0), (30.0, 30.0), (40.0, 40.0)] {
+        let (x, y, _, _) = tile_at(lat, lon, z);
+        let l = r.tile(A, RING, z, x, y).unwrap();
+        assert_eq!(triangles(&l).len(), 1, "the plugin's dot instead: {l:?}");
+        assert!(!l.items.iter().any(|i| matches!(i, DrawItem::Symbol { .. })));
+    }
+}
+
+#[test]
+fn polar_and_extreme_coordinates_never_panic() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    r.set_layer(
+        &h,
+        A,
+        RING,
+        vec![
+            dot(90.0, 0.0),
+            dot(-90.0, 180.0),
+            line(vec![pt(89.9, -180.0), pt(-89.9, 180.0)], 1.0),
+            area(89.0, 0.0, 1.0, 255),
+            Feature {
+                geometry: Geometry::Polygon {
+                    points: vec![
+                        pt(90.0, -180.0),
+                        pt(90.0, 180.0),
+                        pt(-90.0, 180.0),
+                        pt(-90.0, -180.0),
+                    ],
+                    width_mm: 0.3,
+                    style: LineStyle::Dash,
+                    fill_alpha: 255,
+                },
+                ..dot(0.0, 0.0)
+            },
+        ],
+    )
+    .unwrap();
+    for z in [0u8, 1, 2, 8, 12, 18, 22] {
+        for (x, y) in [
+            (0u32, 0u32),
+            ((1 << z) - 1, 0),
+            (0, (1 << z) - 1),
+            ((1 << z) - 1, (1 << z) - 1),
+        ] {
+            let _ = r.engine.plugin_layer_tile(A, RING, z, x, y, PPM).unwrap();
+        }
+    }
+    assert_eq!(r.state(A), Some(PluginState::Running));
+}
+
+#[test]
+fn antimeridian_polyline_tiles_on_both_sides() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    // From 179 E to 179 W: a short line over the date line, not one
+    // across the whole world.
+    r.set_layer(
+        &h,
+        A,
+        RING,
+        vec![line(vec![pt(0.0, 179.0), pt(0.0, -179.0)], 1.0)],
+    )
+    .unwrap();
+    let z = 3;
+    let east = r
+        .tile(A, RING, z, 7, 3)
+        .or_else(|| r.tile(A, RING, z, 7, 4));
+    let west = r
+        .tile(A, RING, z, 0, 3)
+        .or_else(|| r.tile(A, RING, z, 0, 4));
+    let (east, west) = (east.expect("the east end"), west.expect("the west end"));
+    for (name, l) in [("east", &east), ("west", &west)] {
+        let ls = lines(l);
+        assert_eq!(ls.len(), 1, "{name}: one piece");
+        // About 2 degrees of 360 is 0.6% of 2048 px: a few pixels, which
+        // is under 100 units a tile, not thousands.
+        let xs = ls[0].iter().map(|p| p[0]);
+        let (lo, hi) = xs.fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(v), b.max(v)));
+        assert!(hi - lo < 600.0, "{name}: {lo}..{hi}");
+    }
+    // The tiles in between have nothing.
+    for x in 1..7 {
+        assert!(r.tile(A, RING, z, x, 3).is_none(), "tile {x}");
+        assert!(r.tile(A, RING, z, x, 4).is_none(), "tile {x}");
+    }
+    // An area across the date line is filled on both sides too.
+    r.advance_ms(1000);
+    r.set_layer(
+        &h,
+        A,
+        RING,
+        vec![Feature {
+            geometry: Geometry::Polygon {
+                points: vec![
+                    pt(-2.0, 178.0),
+                    pt(-2.0, -178.0),
+                    pt(2.0, -178.0),
+                    pt(2.0, 178.0),
+                ],
+                width_mm: 0.3,
+                style: LineStyle::Solid,
+                fill_alpha: 100,
+            },
+            ..dot(0.0, 0.0)
+        }],
+    )
+    .unwrap();
+    let both = |x: u32| {
+        [3u32, 4]
+            .iter()
+            .filter_map(|y| r.tile(A, RING, z, x, *y))
+            .any(|l| !triangles(&l).is_empty())
+    };
+    assert!(both(7) && both(0));
+    assert!(!both(3));
+}
+
+#[test]
+fn labels_and_names_are_plain_text() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Wind\u{0}\u{202E}\nmap")]);
+    let name = r.layer(A, RING).unwrap().name;
+    assert!(
+        !name.chars().any(|c| c.is_control() || c == '\u{202E}'),
+        "{name:?}"
+    );
+    let long = format!("a\u{202E}b\n{}", "x".repeat(300));
+    r.set_layer(&h, A, RING, vec![labelled(10.0, 10.0, &long)])
+        .unwrap();
+    let (x, y, _, _) = tile_at(10.0, 10.0, 6);
+    let l = r.tile(A, RING, 6, x, y).unwrap();
+    let t = texts(&l);
+    assert_eq!(t.len(), 1);
+    assert_eq!(t[0].chars().count(), 100);
+    assert!(t[0].starts_with("a b "), "{:?}", t[0]);
+    assert!(!t[0].chars().any(|c| c.is_control() || c == '\u{202E}'));
+}
+
+// ------------------------------------------------------------ caps, parts
+
+#[test]
+fn huge_layer_is_refused_and_struck() {
+    // The `bad/huge-layer` plugin publishes 300,000 point features. The host
+    // refuses that before it is sent (host tests: `over_cap_layer_is_refused_in_the_host`);
+    // a host that sends the same layer in parts is refused by the engine at
+    // the part that goes over 200,000, and the plugin is struck.
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    r.set_layer(&h, A, RING, vec![dot(1.0, 1.0)]).unwrap();
+    let mut refused = None;
+    for seq in 0..15u32 {
+        match r.part(&h, A, RING, seq, dots(20_000, f64::from(seq))) {
+            Ok(_) => {}
+            Err(e) => {
+                refused = Some((seq, e));
+                break;
+            }
+        }
+    }
+    let (seq, e) = refused.expect("refused");
+    assert_eq!(seq, 10, "at the part that goes past 200,000 features");
+    assert_eq!(e, HostError::TooLarge);
+    assert_eq!(r.strikes(A), 1);
+    assert_eq!(r.launcher.kills(), 0, "the host is not blamed");
+    // What was staged is gone, and so is any hope of a commit.
+    assert!(r.commit(&h, A, RING, 10).is_err());
+    assert!(r.engine.plugin_layer_bytes() > 0, "the old layer is held");
+    r.advance_ms(1000);
+    assert_eq!(r.features(A, RING), Some(1), "the old layer stays");
+}
+
+#[test]
+fn over_cap_layer_is_refused_and_old_one_kept() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    r.set_layer(&h, A, RING, vec![dot(1.0, 1.0), dot(2.0, 2.0)])
+        .unwrap();
+    let old_bytes = r.engine.plugin_layer_bytes();
+    // 33 parts of about 1 MiB of long polylines go past 32 MiB encoded.
+    let long = || {
+        line(
+            (0..10_000)
+                .map(|i| pt(f64::from(i % 80), f64::from(i % 170)))
+                .collect(),
+            0.3,
+        )
+    };
+    let per_part = 6; // 6 x 160 KB, under the part cap
+    let mut refused = None;
+    for seq in 0..40u32 {
+        match r.part(&h, A, RING, seq, (0..per_part).map(|_| long()).collect()) {
+            Ok(_) => {}
+            Err(e) => {
+                refused = Some((seq, e));
+                break;
+            }
+        }
+    }
+    let (seq, e) = refused.expect("refused before 40 parts");
+    assert!((30..=36).contains(&seq), "refused at part {seq}");
+    assert_eq!(e, HostError::TooLarge);
+    assert_eq!(r.strikes(A), 1);
+    // The staged parts were freed; the old layer is untouched.
+    assert_eq!(r.engine.plugin_layer_bytes(), old_bytes);
+    r.advance_ms(1000);
+    assert_eq!(r.features(A, RING), Some(2));
+}
+
+#[test]
+fn layer_parts_apply_only_at_commit() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    let rx = r.engine.subscribe();
+    r.set_layer(&h, A, RING, vec![dot(1.0, 1.0)]).unwrap();
+    r.advance_ms(1000);
+    let _ = changed(&rx);
+    assert_eq!(r.part(&h, A, RING, 0, dots(10, 0.0)), Ok(Reply::Done));
+    assert_eq!(r.part(&h, A, RING, 1, dots(5, 1.0)), Ok(Reply::Done));
+    // Staged data counts against the engine's plugin data.
+    assert!(r.engine.plugin_layer_bytes() > 0);
+    // Nothing shows until the commit: the old layer is the one served.
+    assert_eq!(r.features(A, RING), Some(1));
+    assert_eq!(changed(&rx), 0);
+    assert_eq!(r.commit(&h, A, RING, 2), Ok(Reply::Done));
+    assert_eq!(r.features(A, RING), Some(15));
+    assert_eq!(changed(&rx), 1);
+    // Staging is gone: a second commit has nothing to commit.
+    assert!(r.commit(&h, A, RING, 2).is_err());
+    // Starting again at part 0 drops what was half sent.
+    r.advance_ms(1000);
+    r.part(&h, A, RING, 0, dots(7, 0.0)).unwrap();
+    r.part(&h, A, RING, 1, dots(7, 1.0)).unwrap();
+    r.part(&h, A, RING, 0, dots(3, 2.0)).unwrap();
+    r.commit(&h, A, RING, 1).unwrap();
+    assert_eq!(r.features(A, RING), Some(3));
+    // The wrong number of parts, a gap, or a layer that was not offered:
+    // refused, nothing applied, no strike.
+    r.advance_ms(1000);
+    r.part(&h, A, RING, 0, dots(4, 0.0)).unwrap();
+    assert!(matches!(
+        r.part(&h, A, RING, 2, dots(4, 0.0)),
+        Err(HostError::InvalidInput(_))
+    ));
+    assert!(
+        r.commit(&h, A, RING, 1).is_err(),
+        "the gap dropped the staging"
+    );
+    r.part(&h, A, RING, 0, dots(4, 0.0)).unwrap();
+    assert!(matches!(
+        r.commit(&h, A, RING, 2),
+        Err(HostError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        r.part(&h, A, "other", 0, dots(1, 0.0)),
+        Err(HostError::InvalidInput(_))
+    ));
+    r.advance_ms(1000);
+    assert_eq!(r.features(A, RING), Some(3));
+    assert_eq!(r.strikes(A), 0);
+    assert_eq!(r.launcher.kills(), 0);
+}
+
+#[test]
+fn half_sent_layer_is_dropped_if_the_plugin_stops() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    r.part(&h, A, RING, 0, dots(100, 0.0)).unwrap();
+    assert!(r.engine.plugin_layer_bytes() > 0);
+    h.send(&FromHost::Fault {
+        plugin: PluginId(A.into()),
+        kind: FaultKind::Trap,
+        text: String::new(),
+    });
+    wait_until("stopped", || {
+        matches!(r.state(A), Some(PluginState::Stopped { .. }))
+    });
+    r.engine.plugins_barrier();
+    assert_eq!(r.engine.plugin_layer_bytes(), 0, "the half layer is gone");
+    assert_eq!(r.features(A, RING), None);
+}
+
+#[test]
+fn parts_sent_during_init_are_staged_and_the_commit_waits_for_loaded() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.hosts.recv_timeout(WAIT).expect("a host");
+    h.wait_for(WAIT, |m| matches!(m, ToHost::Hello { .. }))
+        .unwrap();
+    let Some(ToHost::Load { plugin, .. }) = h.wait_for(WAIT, is_load) else {
+        panic!("no load")
+    };
+    // Far more than the 4 MiB a plugin may have held while loading.
+    for seq in 0..8u32 {
+        assert_eq!(
+            r.part(&h, A, RING, seq, dots(20_000, f64::from(seq))),
+            Ok(Reply::Done)
+        );
+    }
+    assert_eq!(
+        r.commit(&h, A, RING, 8),
+        Ok(Reply::Done),
+        "an answer at once"
+    );
+    assert_eq!(r.features(A, RING), None, "not shown before Loaded");
+    h.send(&FromHost::Loaded {
+        plugin,
+        offers: offers_layers(&[(RING, "Ring")]),
+        compiled: None,
+    });
+    wait_until("running", || r.state(A) == Some(PluginState::Running));
+    wait_until("applied", || r.features(A, RING) == Some(160_000));
+    assert_eq!(r.strikes(A), 0);
+    assert_eq!(r.launcher.kills(), 0);
+}
+
+#[test]
+fn parts_of_a_layer_never_offered_are_dropped_at_loaded() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.hosts.recv_timeout(WAIT).expect("a host");
+    h.wait_for(WAIT, |m| matches!(m, ToHost::Hello { .. }))
+        .unwrap();
+    let Some(ToHost::Load { plugin, .. }) = h.wait_for(WAIT, is_load) else {
+        panic!("no load")
+    };
+    r.part(&h, A, "ghost", 0, dots(1000, 0.0)).unwrap();
+    r.commit(&h, A, "ghost", 1).unwrap();
+    h.send(&FromHost::Loaded {
+        plugin,
+        offers: offers_layers(&[(RING, "Ring")]),
+        compiled: None,
+    });
+    wait_until("running", || r.state(A) == Some(PluginState::Running));
+    r.engine.plugins_barrier();
+    assert_eq!(r.engine.plugin_layer_bytes(), 0);
+    assert!(r.layer(A, "ghost").is_none());
+    assert_eq!(r.strikes(A), 0);
+    assert_eq!(r.launcher.kills(), 0);
+}
+
+#[test]
+fn data_cap_of_all_plugins_refuses_without_a_strike() {
+    let r = Rig::new(vec![plug(A), plug(B)]);
+    let h = r.up(&[A, B], &[(RING, "Ring")]);
+    r.set_layer(&h, A, RING, dots(1000, 0.0)).unwrap();
+    let held = r.engine.plugin_layer_bytes();
+    assert!(held > 0);
+    // Room for what A holds and a little more, but not for B's layer too.
+    r.engine.plugin_set_data_cap(held + held / 4);
+    let e = r.set_layer(&h, B, RING, dots(1000, 0.0)).unwrap_err();
+    assert!(matches!(e, HostError::Unavailable(_)), "{e:?}");
+    assert_eq!(r.strikes(B), 0, "it is not B's fault alone");
+    assert_eq!(r.features(B, RING), None);
+    // A replacing its own layer with a smaller one still works.
+    r.advance_ms(1000);
+    r.set_layer(&h, A, RING, dots(100, 0.0)).unwrap();
+    assert_eq!(r.features(A, RING), Some(100));
+    // And B fits now.
+    r.engine.plugin_set_data_cap(held * 2);
+    r.set_layer(&h, B, RING, dots(500, 0.0)).unwrap();
+    assert_eq!(r.features(B, RING), Some(500));
+    assert_eq!(r.launcher.kills(), 0);
+}
+
+#[test]
+fn layer_the_plugin_did_not_offer_is_an_error_only() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    assert!(matches!(
+        r.set_layer(&h, A, "other", vec![dot(1.0, 1.0)]),
+        Err(HostError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        r.ask(&h, A, Request::RemoveLayer("other".into())),
+        Err(HostError::InvalidInput(_))
+    ));
+    assert_eq!(r.strikes(A), 0);
+}
+
+// ------------------------------------------------------------ fix round 1
+
+#[test]
+fn self_crossing_star_tile_stays_in_budget() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    r.set_layer(&h, A, RING, vec![star(10_000, 4999, 20.0, 20.0, 2.0)])
+        .unwrap();
+    let (x, y, _, _) = tile_at(20.0, 20.0, 5);
+    let l = r.tile(A, RING, 5, x, y).expect("the outline is drawn");
+    // No fill is tried (nothing to wait for): the time is in `plugin_perf`.
+    assert!(
+        triangles(&l).is_empty(),
+        "too complex to fill: outline only"
+    );
+    assert!(!lines(&l).is_empty());
+    assert!(r.engine.plugin_layer_fills_skipped() >= 1, "counted");
+    assert_eq!(r.state(A), Some(PluginState::Running));
+}
+
+#[test]
+fn a_thousand_vertex_star_is_filled_or_left_to_its_outline() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    r.set_layer(&h, A, RING, vec![star(1000, 499, 20.0, 20.0, 2.0)])
+        .unwrap();
+    let (x, y, _, _) = tile_at(20.0, 20.0, 5);
+    let l = r.tile(A, RING, 5, x, y).expect("a tile");
+    // Either filled, or counted as left to its outline: never left out.
+    assert!(!triangles(&l).is_empty() || r.engine.plugin_layer_fills_skipped() >= 1);
+    assert!(!lines(&l).is_empty());
+}
+
+#[test]
+fn tile_output_is_capped() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    // 400 zig-zag lines of 1,000 points, all inside one tile: over 3 MB of
+    // list, though the layer itself is well under the cap.
+    let zig = |k: usize| {
+        let pts = (0..1000)
+            .map(|i| {
+                pt(
+                    8.0 + (k % 10) as f64 * 0.1 + (i % 2) as f64 * 0.05,
+                    8.0 + i as f64 * 0.005,
+                )
+            })
+            .collect();
+        line(pts, 0.3)
+    };
+    let big: Vec<_> = (0..400).map(zig).collect();
+    for (k, chunk) in big.chunks(40).enumerate() {
+        r.part(&h, A, RING, k as u32, chunk.to_vec()).unwrap();
+    }
+    r.commit(&h, A, RING, 10).unwrap();
+    let sink: Arc<Mutex<Vec<String>>> = Arc::default();
+    let s = sink.clone();
+    r.engine.plugin_set_log_sink(Arc::new(move |l: &str| {
+        s.lock().unwrap().push(l.to_string())
+    }));
+    let (x, y, _, _) = tile_at(10.0, 10.0, 4);
+    assert_eq!(
+        r.engine.plugin_layer_tile(A, RING, 4, x, y, PPM).unwrap(),
+        None
+    );
+    assert!(
+        sink.lock().unwrap().iter().any(|l| l.contains("too large")),
+        "{:?}",
+        sink.lock().unwrap()
+    );
+    // A layer with few features in the same place still draws.
+    r.advance_ms(1000);
+    r.set_layer(&h, A, RING, dots(100, 10.0)).unwrap();
+    assert!(r.tile(A, RING, 4, x, y).is_some());
+}
+
+#[test]
+fn slow_tile_stops_at_the_budget_inside_the_feature_loop() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    r.set_layer(&h, A, RING, dots(3000, 10.0)).unwrap();
+    // 3,000 features at 1 ms is 3 s of work; the budget is 100 ms.
+    r.engine.plugin_set_tile_feature_delay_us(1000);
+    r.engine.plugin_set_tile_budget_ms(100);
+    let (x, y, _, _) = tile_at(10.0, 10.0, 6);
+    // `None` is the budget hit inside the feature loop: with no check there
+    // the tile would be made, after all 3,000 delays. (How soon it gives up
+    // is in `plugin_perf`.)
+    assert_eq!(
+        r.engine.plugin_layer_tile(A, RING, 6, x, y, PPM).unwrap(),
+        None
+    );
+    r.engine.plugin_set_tile_feature_delay_us(0);
+    r.engine.plugin_set_tile_budget_ms(60_000);
+    assert!(r.tile(A, RING, 6, x, y).is_some());
+}
+
+#[test]
+fn the_index_is_counted_in_the_layer_and_the_cap() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    // Two points 8 x 8 degrees apart: about 50 zoom-8 buckets each.
+    let wide = |i: usize| line(vec![pt(0.0, i as f64 * 1e-6), pt(8.0, 10.0)], 0.3);
+    let n = 1000;
+    let feats = || (0..n).map(wide).collect::<Vec<_>>();
+    r.set_layer(&h, A, RING, feats()).unwrap();
+    let bytes = r.engine.plugin_layer_stats(A, RING).unwrap().bytes;
+    // Each feature is about 150 bytes without its index, and at least 40
+    // index entries of 8 bytes more with it.
+    assert!(bytes >= n * 450, "{bytes} bytes for {n} lines");
+    // A cap that fits the features alone refuses the layer.
+    r.advance_ms(1000);
+    r.engine.plugin_set_data_cap(bytes - bytes / 3);
+    assert!(matches!(
+        r.set_layer(&h, A, RING, feats()),
+        Err(HostError::Unavailable(_))
+    ));
+    assert_eq!(r.strikes(A), 0);
+}
+
+#[test]
+fn set_layer_and_a_parted_layer_during_init_both_apply() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.hosts.recv_timeout(WAIT).expect("a host");
+    h.wait_for(WAIT, |m| matches!(m, ToHost::Hello { .. }))
+        .unwrap();
+    let Some(ToHost::Load { plugin, .. }) = h.wait_for(WAIT, is_load) else {
+        panic!("no load")
+    };
+    r.set_layer(&h, A, "small", vec![dot(1.0, 1.0), dot(2.0, 2.0)])
+        .unwrap();
+    for seq in 0..3u32 {
+        r.part(&h, A, "big", seq, dots(10, f64::from(seq))).unwrap();
+    }
+    r.commit(&h, A, "big", 3).unwrap();
+    // The same layer set small, then in parts: the later one wins.
+    r.set_layer(&h, A, "both", vec![dot(1.0, 1.0)]).unwrap();
+    r.part(&h, A, "both", 0, dots(7, 0.0)).unwrap();
+    r.part(&h, A, "both", 1, dots(7, 1.0)).unwrap();
+    r.commit(&h, A, "both", 2).unwrap();
+    // Two parted layers in a row on one name: each commit takes its own.
+    r.part(&h, A, "twice", 0, dots(4, 0.0)).unwrap();
+    r.commit(&h, A, "twice", 1).unwrap();
+    r.part(&h, A, "twice", 0, dots(9, 0.0)).unwrap();
+    r.commit(&h, A, "twice", 1).unwrap();
+    h.send(&FromHost::Loaded {
+        plugin,
+        offers: offers_layers(&[("small", "S"), ("big", "B"), ("both", "C"), ("twice", "T")]),
+        compiled: None,
+    });
+    wait_until("running", || r.state(A) == Some(PluginState::Running));
+    wait_until("small", || r.features(A, "small") == Some(2));
+    wait_until("big", || r.features(A, "big") == Some(30));
+    r.advance_ms(1000);
+    wait_until("both", || r.features(A, "both") == Some(14));
+    r.advance_ms(1000);
+    wait_until("twice", || r.features(A, "twice") == Some(9));
+    assert_eq!(r.strikes(A), 0);
+    assert_eq!(r.launcher.kills(), 0);
+}
+
+#[test]
+fn struck_off_and_master_off_remove_layers_but_a_fault_keeps_them() {
+    let r = Rig::new(vec![plug(A), plug(B), plug(C)]);
+    let h = r.up(&[A, B, C], &[(RING, "Ring")]);
+    for p in [A, B, C] {
+        r.set_layer(&h, p, RING, vec![dot(10.0, 10.0)]).unwrap();
+    }
+    // B stops with a fault: its layer stays, marked.
+    h.send(&FromHost::Fault {
+        plugin: PluginId(B.into()),
+        kind: FaultKind::Trap,
+        text: String::new(),
+    });
+    wait_until("B stopped", || {
+        matches!(r.state(B), Some(PluginState::Stopped { .. }))
+    });
+    assert!(r.layer(B, RING).unwrap().stopped);
+    // A is struck off: three layers over the cap in ten minutes.
+    for _ in 0..3 {
+        for seq in 0..11u32 {
+            let _ = r.part(&h, A, RING, seq, dots(20_000, 0.0));
+        }
+    }
+    wait_until("A struck off", || {
+        matches!(r.state(A), Some(PluginState::TurnedOff { .. }))
+    });
+    assert!(
+        r.layer(A, RING).is_none(),
+        "a turned-off plugin has no layers"
+    );
+    assert_eq!(r.features(A, RING), None);
+    // The master switch off: nothing of any plugin is drawn.
+    r.engine.plugins_set_master(false);
+    r.engine.plugins_barrier();
+    assert!(
+        r.engine.plugin_layers().is_empty(),
+        "{:?}",
+        r.engine.plugin_layers()
+    );
+    assert_eq!(r.engine.plugin_layer_bytes(), 0);
+}
+
+// ------------------------------------------------------------ fix round 2
+
+#[test]
+fn self_crossing_999_star_fill_stays_in_budget() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    // {999/499}: about 500,000 crossings, and every step is a long chord,
+    // so the half-pixel simplify keeps all 999 vertices.
+    r.set_layer(&h, A, RING, vec![star_at(999, 499, 20.0, 20.0, 2.0)])
+        .unwrap();
+    let (x, y, _, _) = tile_at(20.0, 20.0, 5);
+    let l = r.tile(A, RING, 5, x, y).expect("the outline is drawn");
+    // A fill of this star takes lyon seconds, and the call would give up
+    // (no tile at all): so a tile with its outline means no fill was tried.
+    // The time itself is checked in `plugin_perf`.
+    assert!(triangles(&l).is_empty(), "too many crossings to fill");
+    assert!(!lines(&l).is_empty());
+    assert!(r.engine.plugin_layer_fills_skipped() >= 1);
+    assert_eq!(r.state(A), Some(PluginState::Running));
+}
+
+#[test]
+fn a_layer_of_200_crossing_stars_tiles_within_the_budget() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    let stars: Vec<Feature> = (0..200)
+        .map(|k| {
+            star_at(
+                999,
+                499,
+                18.0 + (k / 20) as f64 * 0.4,
+                18.0 + (k % 20) as f64 * 0.4,
+                0.15,
+            )
+        })
+        .collect();
+    for (k, chunk) in stars.chunks(40).enumerate() {
+        r.part(&h, A, RING, k as u32, chunk.to_vec()).unwrap();
+    }
+    r.commit(&h, A, RING, 5).unwrap();
+    for z in [5u8, 7] {
+        let (x, y, _, _) = tile_at(20.0, 20.0, z);
+        let l = r.engine.plugin_layer_tile(A, RING, z, x, y, PPM).unwrap();
+        assert!(l.is_some(), "z{z} is drawn");
+    }
+}
+
+#[test]
+fn index_is_charged_within_ten_percent_of_what_it_holds() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    // 1,024 lines, each across 8 x 8 zoom-8 tiles: the grid is full, with
+    // 65,536 entries. (World pixels at zoom 8 are 65,536 wide.)
+    let lon = |x: f64| x / 65536.0 * 360.0 - 180.0;
+    let lat = |y: f64| {
+        (std::f64::consts::PI * (1.0 - 2.0 * y / 65536.0))
+            .sinh()
+            .atan()
+            .to_degrees()
+    };
+    let boxes: Vec<Feature> = (0..1024)
+        .map(|k| {
+            let (c, rw) = (f64::from(k % 32), f64::from(k / 32));
+            let (x0, y0) = (c * 2048.0 + 10.0, rw * 2048.0 + 10.0);
+            line(
+                vec![pt(lat(y0), lon(x0)), pt(lat(y0 + 2028.0), lon(x0 + 2028.0))],
+                0.3,
+            )
+        })
+        .collect();
+    r.set_layer(&h, A, RING, boxes).unwrap();
+    let (charged, held) = r
+        .engine
+        .plugin_layer_index_probe(A, RING)
+        .expect("the layer has an index");
+    assert!(held >= 60_000 * 8, "a full grid: {held} bytes");
+    let (c, h2) = (charged as f64, held as f64);
+    assert!(
+        (c - h2).abs() <= h2 * 0.10,
+        "charged {charged} bytes, holds {held}"
+    );
+}
+
+#[test]
+fn a_big_polygon_that_does_not_cross_itself_is_still_filled() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    let circle = star_at(900, 1, 20.0, 20.0, 2.0);
+    r.set_layer(&h, A, RING, vec![circle]).unwrap();
+    let (x, y, _, _) = tile_at(20.0, 20.0, 5);
+    let l = r.tile(A, RING, 5, x, y).expect("drawn");
+    assert!(!triangles(&l).is_empty());
+}
+
+// ------------------------------------------------------------ fix round 3
+
+#[test]
+fn replaced_layers_are_not_prepared_nor_kept() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    // 40 updates in one second (the clock does not move), each a large
+    // layer: the first goes live, the others replace each other as the
+    // held one.
+    let big = |k: usize| -> Vec<Feature> {
+        (0..1500)
+            .map(|i| {
+                star_at(
+                    30,
+                    7,
+                    10.0 + (i % 40) as f64 * 0.2,
+                    10.0 + (i / 40) as f64 * 0.2 + k as f64 * 1e-4,
+                    0.05,
+                )
+            })
+            .collect()
+    };
+    for k in 0..40 {
+        r.set_layer(&h, A, RING, big(k)).unwrap();
+    }
+    // What is made is the live version only; what is kept is the live one
+    // and the held one, never the 38 that were replaced.
+    wait_until("the workers are done", || {
+        r.engine.plugin_layer_versions().0 <= 2
+    });
+    let (alive, prepared) = r.engine.plugin_layer_versions();
+    assert!(alive <= 2, "{alive} versions in memory");
+    assert!(
+        prepared <= 1,
+        "{prepared} indexes made for versions that never lived"
+    );
+    // The held one goes live a second later, and is made then.
+    r.advance_ms(1000);
+    wait_until("the held version is made", || {
+        r.engine.plugin_layer_versions().1 == 2
+    });
+    assert!(r.engine.plugin_layer_versions().0 <= 2);
+}
+
+#[test]
+fn a_zone_with_a_detailed_coast_is_filled_in_every_tile() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    r.set_layer(&h, A, RING, vec![zone(5000)]).unwrap();
+    let sink: Arc<Mutex<Vec<String>>> = Arc::default();
+    let s = sink.clone();
+    r.engine.plugin_set_log_sink(Arc::new(move |l: &str| {
+        s.lock().unwrap().push(l.to_string())
+    }));
+    // The middle, the coast corner, and a straight edge.
+    for (lat, lon) in [(5.0, 5.0), (0.1, 0.2), (0.5, 8.0)] {
+        let (x, y, _, _) = tile_at(lat, lon, 7);
+        let l = r
+            .tile(A, RING, 7, x, y)
+            .unwrap_or_else(|| panic!("tile at {lat},{lon} is drawn"));
+        assert!(!triangles(&l).is_empty(), "tile at {lat},{lon} is filled");
+    }
+    assert_eq!(r.engine.plugin_layer_fills_skipped(), 0);
+}
+
+#[test]
+fn a_skipped_fill_is_logged_once_per_feature() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    r.set_layer(&h, A, RING, vec![star_at(999, 499, 20.0, 20.0, 2.0)])
+        .unwrap();
+    let sink: Arc<Mutex<Vec<String>>> = Arc::default();
+    let s = sink.clone();
+    r.engine.plugin_set_log_sink(Arc::new(move |l: &str| {
+        s.lock().unwrap().push(l.to_string())
+    }));
+    for (dx, dy) in [(0, 0), (1, 0), (0, 1)] {
+        let (x, y, _, _) = tile_at(20.0, 20.0, 5);
+        let _ = r.engine.plugin_layer_tile(A, RING, 5, x + dx, y + dy, PPM);
+    }
+    let n = sink
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|l| l.contains("not filled"))
+        .count();
+    assert_eq!(n, 1, "{:?}", sink.lock().unwrap());
+}
+
+// ------------------------------------------------------------ fix round 4
+
+#[test]
+fn a_zone_with_a_very_detailed_coast_is_filled() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    // The harsh coast of the first try: a wave every 2 vertices, which is
+    // well over 1,000 vertices in the corner tile after the simplify, but
+    // never crosses itself.
+    r.set_layer(&h, A, RING, vec![zone_coast(5000, 0.5, 0.02)])
+        .unwrap();
+    for (lat, lon) in [(0.1, 0.2), (5.0, 5.0)] {
+        let (x, y, _, _) = tile_at(lat, lon, 7);
+        let l = r.tile(A, RING, 7, x, y).expect("drawn");
+        assert!(!triangles(&l).is_empty(), "tile at {lat},{lon} is filled");
+    }
+}
+
+#[test]
+fn skipped_fill_lines_are_rate_limited() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    // 1,000 small stars, about 5,000 crossings each: none is filled.
+    let stars: Vec<Feature> = (0..1000)
+        .map(|k| star_at(101, 50, 20.0 + k as f64 * 1e-5, 20.0, 0.05))
+        .collect();
+    for (k, chunk) in stars.chunks(250).enumerate() {
+        r.part(&h, A, RING, k as u32, chunk.to_vec()).unwrap();
+    }
+    r.commit(&h, A, RING, 4).unwrap();
+    let sink: Arc<Mutex<Vec<String>>> = Arc::default();
+    let s = sink.clone();
+    r.engine.plugin_set_log_sink(Arc::new(move |l: &str| {
+        s.lock().unwrap().push(l.to_string())
+    }));
+    let (x, y, _, _) = tile_at(20.0, 20.0, 9);
+    let _ = r.engine.plugin_layer_tile(A, RING, 9, x, y, PPM).unwrap();
+    let n = sink
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|l| l.contains("not filled"))
+        .count();
+    assert!(n >= 1, "the first ones are said");
+    assert!(
+        n <= dhruva_engine::plugins::services::LOG_LINES_PER_SECOND as usize,
+        "{n} lines"
+    );
+}
+
+// ------------------------------------------------- time-based layers (Task 25)
+
+const HOUR_MS: i64 = 3_600_000;
+
+/// A dot with a label, so a tile says which features it holds.
+fn named(label: &str, lat: f64, lon: f64) -> Feature {
+    labelled(lat, lon, label)
+}
+
+/// The labels in the whole-world tile, sorted.
+fn world_labels(r: &Rig, chart_time_ms: Option<i64>) -> Vec<String> {
+    let mut v = r
+        .tile_time(A, RING, 0, 0, 0, chart_time_ms)
+        .map(|l| texts(&l))
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
+#[test]
+fn timed_layer_shows_only_features_at_chart_time() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    let now = r.now_ms();
+    r.set_timed_layer(
+        &h,
+        A,
+        RING,
+        vec![
+            (named("past", 10.0, 10.0), now - 2 * HOUR_MS, now - HOUR_MS),
+            (named("now", 20.0, 20.0), now - HOUR_MS, now + HOUR_MS),
+            (named("later", 30.0, 30.0), now + HOUR_MS, now + 2 * HOUR_MS),
+        ],
+    )
+    .unwrap();
+    let s = r.engine.plugin_layer_stats(A, RING).unwrap();
+    assert_eq!((s.features, s.dropped, s.timed), (3, 0, true));
+    // Chart time off: now. Only the feature whose range holds now.
+    assert_eq!(world_labels(&r, None), ["now"]);
+    // A chart time given: the engine takes it as it is (stage 5 passes it).
+    assert_eq!(world_labels(&r, Some(now - 90 * 60_000)), ["past"]);
+    assert_eq!(world_labels(&r, Some(now + 90 * 60_000)), ["later"]);
+    // Both ends of a range are inside it.
+    assert_eq!(world_labels(&r, Some(now + HOUR_MS)), ["later", "now"]);
+    assert_eq!(world_labels(&r, Some(now - HOUR_MS)), ["now", "past"]);
+    // Outside every range: nothing.
+    assert_eq!(
+        world_labels(&r, Some(now + 3 * HOUR_MS)),
+        Vec::<String>::new()
+    );
+    // The engine clock moves on: "now" is a later time, and the tile follows
+    // (the key of the cached tile carries the time).
+    r.clock.advance(90 * 60);
+    assert_eq!(world_labels(&r, None), ["later"]);
+    r.clock.advance(60 * 60);
+    assert_eq!(world_labels(&r, None), Vec::<String>::new());
+    // The row under Layers says the layer is time-based and which set shows.
+    let (a, b) = (
+        r.engine.plugin_layers_at(Some(now)),
+        r.engine.plugin_layers_at(Some(now + 90 * 60_000)),
+    );
+    let (a, b) = (&a[0], &b[0]);
+    assert!(a.timed && b.timed);
+    assert_ne!(a.time_state, b.time_state);
+    // Two times between the same edges are the same set.
+    let c = r.engine.plugin_layers_at(Some(now + 30 * 60_000));
+    assert_eq!(c[0].time_state, a.time_state);
+    // No strike, no host trouble.
+    assert_eq!(r.strikes(A), 0);
+    assert_eq!(r.launcher.kills(), 0);
+}
+
+#[test]
+fn a_plain_layer_ignores_the_chart_time() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    r.set_layer(
+        &h,
+        A,
+        RING,
+        vec![named("a", 10.0, 10.0), named("b", 20.0, 20.0)],
+    )
+    .unwrap();
+    assert_eq!(world_labels(&r, None), ["a", "b"]);
+    assert_eq!(world_labels(&r, Some(0)), ["a", "b"]);
+    assert_eq!(world_labels(&r, Some(i64::MAX)), ["a", "b"]);
+    let l = r.layer(A, RING).unwrap();
+    assert!(!l.timed);
+    assert_eq!(l.time_state, 0);
+    assert!(r.engine.plugin_layer_times(A, RING).is_empty());
+    // A plain set replaces a timed one, and the other way round.
+    r.advance_ms(1000);
+    let now = r.now_ms();
+    r.set_timed_layer(
+        &h,
+        A,
+        RING,
+        vec![(named("t", 5.0, 5.0), now + HOUR_MS, now + 2 * HOUR_MS)],
+    )
+    .unwrap();
+    assert_eq!(world_labels(&r, None), Vec::<String>::new());
+    r.advance_ms(1000);
+    r.set_layer(&h, A, RING, vec![named("p", 5.0, 5.0)])
+        .unwrap();
+    assert_eq!(world_labels(&r, None), ["p"]);
+    assert!(!r.layer(A, RING).unwrap().timed);
+}
+
+#[test]
+fn timed_layer_times_join_the_time_bar() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring"), ("two", "Two")]);
+    let now = r.now_ms();
+    // Out of order and repeated: the steps are sorted, each once.
+    let at = |k: i64| now + k * HOUR_MS;
+    r.set_timed_layer(
+        &h,
+        A,
+        RING,
+        vec![
+            (dot(1.0, 1.0), at(3), at(4)),
+            (dot(2.0, 2.0), at(1), at(2)),
+            (dot(3.0, 3.0), at(3), at(5)),
+            (dot(4.0, 4.0), at(2), at(2)),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        r.engine.plugin_layer_times(A, RING),
+        [at(1), at(2), at(3)],
+        "the distinct from-ms times, sorted"
+    );
+    // A second layer joins them in the bar; a layer that is off does not.
+    r.set_timed_layer(&h, A, "two", vec![(dot(1.0, 1.0), at(2) + 1, at(9))])
+        .unwrap();
+    assert_eq!(
+        r.engine.plugin_time_steps(),
+        [at(1), at(2), at(2) + 1, at(3)]
+    );
+    r.engine.set_plugin_layer(A, "two", false, 1.0).unwrap();
+    assert_eq!(r.engine.plugin_time_steps(), [at(1), at(2), at(3)]);
+    r.engine.set_plugin_layer(A, "two", true, 1.0).unwrap();
+    // A plain layer adds no step.
+    r.advance_ms(1000);
+    r.set_layer(&h, A, "two", vec![dot(1.0, 1.0)]).unwrap();
+    assert_eq!(r.engine.plugin_time_steps(), [at(1), at(2), at(3)]);
+    // Capped at 500: 800 distinct times give 500, ascending, the first and
+    // the last kept.
+    r.advance_ms(1000);
+    let many: Vec<_> = (0..800i64)
+        .map(|k| (dot(1.0, 1.0), now + k * 60_000, now + k * 60_000 + 1))
+        .collect();
+    r.set_timed_layer(&h, A, RING, many).unwrap();
+    let steps = r.engine.plugin_layer_times(A, RING);
+    assert_eq!(steps.len(), 500);
+    assert_eq!((steps[0], steps[499]), (now, now + 799 * 60_000));
+    assert!(steps.windows(2).all(|w| w[0] < w[1]));
+    assert_eq!(r.engine.plugin_time_steps().len(), 500);
+    // Exactly 500 is kept whole.
+    r.advance_ms(1000);
+    let exact: Vec<_> = (0..500i64)
+        .map(|k| (dot(1.0, 1.0), now + k * 60_000, now + k * 60_000))
+        .collect();
+    r.set_timed_layer(&h, A, RING, exact).unwrap();
+    assert_eq!(r.engine.plugin_layer_times(A, RING).len(), 500);
+    assert_eq!(r.engine.plugin_layer_times(A, RING)[1], now + 60_000);
+}
+
+#[test]
+fn timed_layer_in_parts_counts_against_caps() {
+    let r = Rig::new(vec![plug(A), plug(B)]);
+    let h = r.up(&[A, B], &[(RING, "Ring")]);
+    let now = r.now_ms();
+    let timed_dots = |n: usize, k0: i64| -> Vec<(Feature, i64, i64)> {
+        dots(n, 0.0)
+            .into_iter()
+            .enumerate()
+            .map(|(i, f)| (f, now + (k0 + i as i64) * 1000, now + HOUR_MS))
+            .collect()
+    };
+    // Parts and a commit make one timed layer, shown only at the commit.
+    assert_eq!(
+        r.timed_part(&h, A, RING, 0, timed_dots(10, 0)),
+        Ok(Reply::Done)
+    );
+    assert_eq!(
+        r.timed_part(&h, A, RING, 1, timed_dots(5, 10)),
+        Ok(Reply::Done)
+    );
+    assert!(
+        r.engine.plugin_layer_bytes() > 0,
+        "staged parts are counted"
+    );
+    assert_eq!(r.features(A, RING), None);
+    assert_eq!(r.commit(&h, A, RING, 2), Ok(Reply::Done));
+    let s = r.engine.plugin_layer_stats(A, RING).unwrap();
+    assert_eq!((s.features, s.timed), (15, true));
+    assert_eq!(r.engine.plugin_layer_times(A, RING).len(), 15);
+    // A timed layer costs more memory than the same features plain: its
+    // ranges are counted.
+    r.advance_ms(1000);
+    r.set_layer(&h, A, RING, dots(15, 0.0)).unwrap();
+    let plain = r.engine.plugin_layer_bytes();
+    r.advance_ms(1000);
+    r.set_timed_layer(&h, A, RING, timed_dots(15, 0)).unwrap();
+    assert!(r.engine.plugin_layer_bytes() > plain);
+    // Plain parts and timed parts do not mix in one layer.
+    r.advance_ms(1000);
+    r.timed_part(&h, A, RING, 0, timed_dots(3, 0)).unwrap();
+    assert!(matches!(
+        r.part(&h, A, RING, 1, dots(3, 0.0)),
+        Err(HostError::InvalidInput(_))
+    ));
+    assert!(r.commit(&h, A, RING, 2).is_err(), "the staging is gone");
+    r.part(&h, A, RING, 0, dots(3, 0.0)).unwrap();
+    assert!(matches!(
+        r.timed_part(&h, A, RING, 1, timed_dots(3, 0)),
+        Err(HostError::InvalidInput(_))
+    ));
+    assert_eq!(r.strikes(A), 0, "mixing is a mistake, not a fault");
+    // The 200,000-feature cap holds for a timed layer: refused at the part
+    // that goes past it, the plugin is struck, the old layer stays.
+    r.advance_ms(1000);
+    r.set_timed_layer(&h, A, RING, timed_dots(2, 0)).unwrap();
+    // Parts of 10,000, as a host sends them: a part of 20,000 timed dots costs
+    // more than `MAX_LAYER_PART_COST` (a `Feature` is 128 bytes since a symbol
+    // can be an S-52 name), so a real host would have split it, and the
+    // engine's reader refuses such a message as a bad one.
+    let mut refused = None;
+    for seq in 0..30u32 {
+        match r.timed_part(&h, A, RING, seq, timed_dots(10_000, 0)) {
+            Ok(_) => {}
+            Err(e) => {
+                refused = Some((seq, e));
+                break;
+            }
+        }
+    }
+    let (seq, e) = refused.expect("refused");
+    assert_eq!((seq, e), (20, HostError::TooLarge));
+    assert_eq!(r.strikes(A), 1);
+    assert_eq!(r.launcher.kills(), 0);
+    r.advance_ms(1000);
+    assert_eq!(r.features(A, RING), Some(2), "the old layer stays");
+    // The 32 MiB cap too: ranges count in the bytes.
+    let long = || {
+        line(
+            (0..10_000)
+                .map(|i| pt(f64::from(i % 80), f64::from(i % 170)))
+                .collect(),
+            0.3,
+        )
+    };
+    let mut refused = None;
+    for seq in 0..40u32 {
+        let part: Vec<_> = (0..6).map(|_| (long(), now, now + HOUR_MS)).collect();
+        match r.timed_part(&h, A, RING, seq, part) {
+            Ok(_) => {}
+            Err(e) => {
+                refused = Some((seq, e));
+                break;
+            }
+        }
+    }
+    let (seq, e) = refused.expect("refused before 40 parts");
+    assert!((30..=36).contains(&seq), "refused at part {seq}");
+    assert_eq!(e, HostError::TooLarge);
+    assert_eq!(r.strikes(A), 2);
+    // The engine's plugin data (all plugins together) holds a timed layer
+    // too: no room is an error without a strike.
+    r.advance_ms(1000);
+    let held = r.engine.plugin_layer_bytes();
+    r.engine.plugin_set_data_cap(held + 1000);
+    let e = r
+        .set_timed_layer(&h, B, RING, timed_dots(1000, 0))
+        .unwrap_err();
+    assert!(matches!(e, HostError::Unavailable(_)), "{e:?}");
+    assert_eq!(r.strikes(B), 0);
+    assert_eq!(r.features(B, RING), None);
+}
+
+#[test]
+fn bad_time_range_dropped_and_counted() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    let sink: Arc<Mutex<Vec<String>>> = Arc::default();
+    let s = sink.clone();
+    r.engine.plugin_set_log_sink(Arc::new(move |l: &str| {
+        s.lock().unwrap().push(l.to_string())
+    }));
+    let now = r.now_ms();
+    let max = 253_402_300_799_999i64;
+    let feats = vec![
+        (named("ok1", 10.0, 10.0), now, now + HOUR_MS),
+        (named("ok2", 11.0, 11.0), 0, max),
+        (named("ok3", 12.0, 12.0), now, now),
+        (named("ok4", 13.0, 13.0), now - HOUR_MS, now + HOUR_MS),
+        // Bad: backwards, before 1970, after 9999, the extremes.
+        (named("b1", 1.0, 1.0), now + HOUR_MS, now),
+        (named("b2", 2.0, 2.0), -1, now),
+        (named("b3", 3.0, 3.0), now, max + 1),
+        (named("b4", 4.0, 4.0), i64::MIN, i64::MAX),
+    ];
+    assert_eq!(r.set_timed_layer(&h, A, RING, feats), Ok(Reply::Done));
+    // Only those features are left out; the layer is kept.
+    let s = r.engine.plugin_layer_stats(A, RING).unwrap();
+    assert_eq!((s.features, s.dropped, s.timed), (4, 4, true));
+    assert_eq!(world_labels(&r, None), ["ok1", "ok2", "ok3", "ok4"]);
+    // The steps hold no time of a feature that was left out.
+    assert_eq!(
+        r.engine.plugin_layer_times(A, RING),
+        [0, now - HOUR_MS, now]
+    );
+    // It is said in the log (with the count) and nobody is punished.
+    let log = sink.lock().unwrap().join("\n");
+    assert!(
+        log.contains("4 features") && log.contains("left out"),
+        "{log}"
+    );
+    assert_eq!(r.strikes(A), 0);
+    assert_eq!(r.launcher.kills(), 0);
+    // Also in parts: the counts add up, and good ones are kept.
+    r.advance_ms(1000);
+    r.timed_part(
+        &h,
+        A,
+        RING,
+        0,
+        vec![(dot(1.0, 1.0), now, now + 1), (dot(2.0, 2.0), 5, 4)],
+    )
+    .unwrap();
+    r.timed_part(
+        &h,
+        A,
+        RING,
+        1,
+        vec![(dot(3.0, 3.0), now, now + 1), (dot(4.0, 4.0), -5, 4)],
+    )
+    .unwrap();
+    r.timed_part(&h, A, RING, 2, vec![(dot(5.0, 5.0), now, now + 1)])
+        .unwrap();
+    r.commit(&h, A, RING, 3).unwrap();
+    let s = r.engine.plugin_layer_stats(A, RING).unwrap();
+    assert_eq!((s.features, s.dropped), (3, 2));
+    // A layer of mostly bad ranges is refused like one of mostly bad
+    // coordinates: no strike, the old layer stays.
+    r.advance_ms(1000);
+    let e = r
+        .set_timed_layer(
+            &h,
+            A,
+            RING,
+            vec![
+                (dot(1.0, 1.0), now, now + 1),
+                (dot(2.0, 2.0), 9, 3),
+                (dot(3.0, 3.0), 9, 3),
+            ],
+        )
+        .unwrap_err();
+    assert!(matches!(e, HostError::InvalidInput(_)), "{e:?}");
+    assert_eq!(r.strikes(A), 0);
+    r.advance_ms(1000);
+    assert_eq!(r.features(A, RING), Some(3));
+    // A message whose ranges do not match its features is refused as that
+    // one message; the host is not stopped and the layer stays.
+    let e = r
+        .ask(
+            &h,
+            A,
+            Request::SetLayer(LayerData {
+                layer: RING.into(),
+                features: vec![dot(1.0, 1.0), dot(2.0, 2.0)],
+                times: vec![TimeRange {
+                    from_ms: 1,
+                    to_ms: 2,
+                }],
+            }),
+        )
+        .unwrap_err();
+    assert!(matches!(e, HostError::InvalidInput(_)), "{e:?}");
+    assert_eq!(r.strikes(A), 0);
+    assert_eq!(r.launcher.kills(), 0);
+    r.advance_ms(1000);
+    assert_eq!(r.features(A, RING), Some(3));
+    assert_eq!(r.state(A), Some(PluginState::Running));
+}

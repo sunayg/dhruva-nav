@@ -43,6 +43,11 @@ jobs:
               - 'app/assets/licences/**'
               - 'tools/rust-licences/**'
               - '.github/workflows/rust.yml'
+              - 'plugins/**'
+              - 'scripts/build-plugins.sh'
+              - 'scripts/*plugin*'
+              - 'scripts/check-test-hooks-absent.sh'
+              - 'deny.toml'
 
   lint:
     needs: changes
@@ -54,19 +59,55 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+          targets: wasm32-wasip2
       - uses: Swatinem/rust-cache@v2
+        with:
+          # The test kit is outside the root workspace and has its own target.
+          workspaces: |
+            .
+            crates/dhruva-plugin-testkit
       - run: cargo fmt --check
-      - run: cargo clippy --workspace -- -D warnings
+      # All targets: the engine's own tests turn `test-hooks` on, so the
+      # feature-on code is linted here.
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo clippy -p dhruva-engine --features test-hooks --all-targets -- -D warnings
+      # The engine as a release build has it: no `test-hooks` feature.
+      - run: cargo clippy -p dhruva-engine --release -- -D warnings
+      # Release builds hold none of the engine's test hooks (trust and
+      # network): the app's graph never turns the feature on, and the
+      # hooks-check crate's `compile_fail` examples prove the hooks are gone.
+      - run: scripts/check-test-hooks-absent.sh
+      - uses: taiki-e/install-action@v2.91.6
+        with:
+          tool: wasm-tools@1.264.0,cargo-deny@0.22.3
+      - run: scripts/build-plugins.sh
+      - run: wasm-tools component wit target/plugins/range-rings.wasm | grep -q 'dhruva:plugin@0.1.0'
+      # The WIT with every @unstable feature on, so reserved.wit is parsed too.
+      - run: wasm-tools component wit crates/dhruva-plugin-api/wit --features fields,chart-query,chart-time,stage6-drafts > /dev/null
+      # Plugin code outside the root workspace.
+      - run: cargo fmt --check --manifest-path plugins/Cargo.toml --all
+      - run: cargo fmt --check --manifest-path crates/dhruva-plugin-sdk/Cargo.toml
+      - run: cargo clippy --manifest-path plugins/Cargo.toml --target wasm32-wasip2 -- -D warnings
+      - run: cargo test --manifest-path plugins/Cargo.toml -p range-rings --target x86_64-unknown-linux-gnu
+      # The test kit for plugin authors: its own workspace, and the host's
+      # `testkit` feature (which the engine and the app never turn on) is
+      # linted here too. Its tests run in the `test` job.
+      - run: cargo fmt --check --manifest-path crates/dhruva-plugin-testkit/Cargo.toml
+      - run: cargo clippy --manifest-path crates/dhruva-plugin-testkit/Cargo.toml --all-targets -- -D warnings
+      - run: cargo clippy -p dhruva-plugin-host --features testkit --all-targets -- -D warnings
+      - run: scripts/test-check-plugin-licences.sh && scripts/check-plugin-licences.sh
       # The network rule (chart downloader design): only dhruva-download
-      # may use the HTTP client. `-e normal` leaves out dev- and
-      # build-dependencies on purpose: only runtime network use counts.
-      - name: Only dhruva-download uses the HTTP client
+      # may use the HTTP client, and dhruva-engine for the plugin network
+      # broker (plugin design §10.2, approved before the downloader design).
+      # `-e normal` leaves out dev- and build-dependencies on purpose: only
+      # runtime network use counts.
+      - name: Only dhruva-download and the plugin broker use the HTTP client
         run: |
           users="$(cargo tree -i ureq -e normal --workspace --depth 1 --prefix none \
             | tail -n +2 | awk '{print $1}' | sort -u)"
           echo "Direct users of ureq: ${users:-none}"
-          if [ "$users" != "dhruva-download" ]; then
-            echo "::error::Only dhruva-download may depend on ureq (found: ${users:-none})"
+          if [ "$users" != "$(printf 'dhruva-download\ndhruva-engine')" ]; then
+            echo "::error::Only dhruva-download and dhruva-engine may depend on ureq (found: ${users:-none})"
             exit 1
           fi
       # The licences page lists every Rust crate in the app. The list is
@@ -99,10 +140,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip2
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.part }}
+          workspaces: |
+            .
+            crates/dhruva-plugin-testkit
+      # The plugin host and engine tests load the test plugins.
+      - run: scripts/build-plugins.sh
       - run: cargo test ${{ matrix.args }}
+      # The test kit for plugin authors (outside the root workspace) loads
+      # the same test plugins.
+      - run: cargo test --manifest-path crates/dhruva-plugin-testkit/Cargo.toml
+        if: matrix.part == 'other crates'
 
   check:
     # The one status to wait for. Keep this name; it is what the merge

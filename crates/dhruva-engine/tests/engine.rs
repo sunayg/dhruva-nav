@@ -74,6 +74,9 @@ fn config(dir: &Path, clock: &FakeClock) -> EngineConfig {
         prepared_cache_bytes: None,
         no_tides: true,
         storage_limited: false,
+        plugin_launcher: None,
+        plugins_disabled: false,
+        plugin_hooks: Default::default(),
         own_gps_portable: false,
         library_dirs: vec![],
         free_bytes_for_tests: None,
@@ -407,6 +410,7 @@ fn route_follow_status_and_events() {
         sym: None,
         note: None,
         created: None,
+        eta: None,
     };
     let r = Route {
         id: uuid::Uuid::new_v4(),
@@ -457,6 +461,7 @@ fn active_route_id_follows_activate_and_deactivate() {
             sym: None,
             note: None,
             created: None,
+            eta: None,
         }],
     };
     e.save_route(&r).unwrap();
@@ -486,6 +491,7 @@ fn deleting_the_followed_route_stops_following_it() {
             sym: None,
             note: None,
             created: None,
+            eta: None,
         }],
     };
     let (followed, other) = (route("North"), route("South"));
@@ -632,6 +638,7 @@ fn waypoint_passthroughs() {
         sym: None,
         note: None,
         created: None,
+        eta: None,
     };
     e.save_waypoint(&w).unwrap();
     assert_eq!(e.list_waypoints().unwrap(), vec![w.clone()]);
@@ -813,6 +820,7 @@ fn reconfiguring_running_simulator_keeps_latch_and_route() {
                 sym: None,
                 note: None,
                 created: None,
+                eta: None,
             })
             .collect(),
     };
@@ -4981,6 +4989,7 @@ fn gps_test_route() -> dhruva_engine::Route {
         sym: None,
         note: None,
         created: None,
+        eta: None,
     };
     Route {
         id: uuid::Uuid::new_v4(),

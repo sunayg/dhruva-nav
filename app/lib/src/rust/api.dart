@@ -7,8 +7,9 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `adjusted_areas_of`, `chart_errors`, `export_check`, `forward_events`, `from_engine`, `from_ms`, `from_state`, `invalid`, `known_accuracy`, `new`, `new`, `parse_id`, `source_entries`, `sources_dto`, `tile_dto`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`, `try_from`
+// These functions are ignored because they are not marked as `pub`: `adjusted_areas_of`, `bytes_i64`, `cell_dto`, `chart_dto`, `chart_errors`, `draft_points_of`, `export_check`, `forward_events`, `from_engine`, `from_ms`, `from_state`, `geo_box_dto`, `hash_of_draft`, `host_rule_text`, `invalid`, `known_accuracy`, `latlon_dto`, `new`, `new`, `new`, `parse_id`, `plugin_launcher`, `quantity_dto`, `source_entries`, `sources_dto`, `start_plugin_tile`, `submit`, `sweep_staging`, `tile_dto`, `ui_leaf`, `ui_node_at`, `ui_node_dto`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `PluginTilePool`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`, `try_from`, `try_from`
 
 /// A fresh id (UUID v4 string) for a new chart group. Ids are made here
 /// because the Dart side has no uuid dependency.
@@ -44,6 +45,10 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   AnchorStateDto anchorState();
 
   bool anyChartSwitched();
+
+  /// Apply a draft, as the person's own tap would. `hash` is the one of
+  /// the draft they saw: if the draft changed since, this fails.
+  Future<void> approveDraft({required String id, required List<int> hash});
 
   void armAnchor({LatLonDto? at, required double radiusM});
 
@@ -125,6 +130,8 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   void discardSuspendedRoute();
 
+  void dismissDraft({required String id});
+
   /// Queue a pack's download; returns the job id at once. `metered`: the
   /// user agreed to use mobile data.
   /// `replace`: the user said yes to "Replace?" (see `ReplaceNeeded`).
@@ -140,6 +147,14 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   /// Every job: queued, running, paused, failed and recently finished.
   Future<List<DownloadJobDto>> downloads();
+
+  /// The points of one waiting draft, for its sheet and the chart. Async:
+  /// a draft can have 10,000 points. Empty if the draft is gone.
+  Future<List<DraftPointDto>> draftPoints({required String id});
+
+  /// The drafts waiting for a yes, newest first, without their points
+  /// (`point_count` says how many). A quick read, so it stays sync.
+  List<DraftDto> drafts();
 
   /// Forward every engine event to `sink` until the engine or the Dart
   /// stream goes away. Fails if the forwarding thread cannot start (then
@@ -351,17 +366,22 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// until the user saves chart folders with `set_chart_dirs`.
   /// `storage_limited` is true when the platform limits what the app may
   /// read (Android before all-files access). `library_dirs` are the app's
-  /// own Charts folders, where imports go.
+  /// own Charts folders, where imports go. `plugin_host` is the
+  /// plugin-host program to start for plugins; `None` turns plugins off
+  /// ("Plugin host not found"). On Android the host is an isolated service
+  /// the app starts itself: any `Some` turns plugins on there.
   static Future<DhruvaEngine> open({
     required String dataDir,
     required List<String> chartDirs,
     required bool storageLimited,
     required List<String> libraryDirs,
+    String? pluginHost,
   }) => RustLib.instance.api.crateApiDhruvaEngineOpen(
     dataDir: dataDir,
     chartDirs: chartDirs,
     storageLimited: storageLimited,
     libraryDirs: libraryDirs,
+    pluginHost: pluginHost,
   );
 
   /// Test hook for the end-to-end tests on an emulator
@@ -377,6 +397,7 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
     required List<String> chartDirs,
     required bool storageLimited,
     required List<String> libraryDirs,
+    String? pluginHost,
     required String sourcesJson,
     required int firstScanHoldS,
   }) => RustLib.instance.api.crateApiDhruvaEngineOpenForE2ETests(
@@ -384,6 +405,7 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
     chartDirs: chartDirs,
     storageLimited: storageLimited,
     libraryDirs: libraryDirs,
+    pluginHost: pluginHost,
     sourcesJson: sourcesJson,
     firstScanHoldS: firstScanHoldS,
   );
@@ -399,6 +421,131 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// Pause a job because Android's time limit for the background
   /// service ran out: it shows "Paused by Android after 6 hours".
   Future<void> pauseForTimeout({required String id});
+
+  /// Stop a plugin's running job.
+  void pluginCancelJob({required String id, required PlatformInt64 job});
+
+  /// The person picked a file for a plugin that asked (`pickFile`,
+  /// `req`), or cancelled (`path` none). Opens the file, so it is async.
+  Future<void> pluginFilePicked({required PlatformInt64 req, String? path});
+
+  /// Check a package (the bytes of a `.dhruvaplugin` file) and describe
+  /// it for the install screen. The bytes wait in a file under the data
+  /// folder until `plugin_install`, or until the offer runs out (10
+  /// minutes). A package that is not one is `badFile`, its message says
+  /// why.
+  Future<InstallOfferDto> pluginInspect({required List<int> package});
+
+  /// Install or update what `plugin_inspect` offered. `turn_on`: start it
+  /// at once. A package signed by a different author than the installed
+  /// one installs only with `accept_new_key` (the install screen has
+  /// shown the warning). A version that is not newer never installs.
+  Future<void> pluginInstall({
+    required PlatformInt64 token,
+    required bool turnOn,
+    required bool acceptNewKey,
+  });
+
+  /// One tile of a plugin layer as a draw list whose colour ids index
+  /// `plugin_palette`; none when the tile has nothing, the layer is off,
+  /// or drawing it took too long. Async, and it never uses the shared
+  /// bridge pool chart tiles use: the work runs on a pool of two threads
+  /// of its own. When that pool is busy this fails with `invalidInput`
+  /// ("plugin layers are busy"): ask again, do not keep it as an empty
+  /// tile.
+  Future<Uint8List?> pluginLayerTile({
+    required String plugin,
+    required String layer,
+    required int z,
+    required int x,
+    required int y,
+    required double pxPerMm,
+  });
+
+  /// Every plugin layer, for the rows under Layers. Reads the plugin
+  /// database, so it is async.
+  Future<List<PluginLayerInfoDto>> pluginLayers();
+
+  /// Mute (or not) the sound of one plugin's notices.
+  Future<void> pluginMuteNotices({required String id, required bool muted});
+
+  /// The colour of each plugin colour id in `mode`: 16 roles, RGBA, 4
+  /// bytes each. Night is red on black.
+  Uint8List pluginPalette({required ColourModeDto mode});
+
+  /// The current tree of one of a plugin's panels (ask when a
+  /// `panelChanged` event comes), or none.
+  UiNodeDto? pluginPanel({required String id, required String panel});
+
+  /// The panels the running plugins offer, for the Menu. In memory, so it
+  /// is sync.
+  List<PluginPanelInfoDto> pluginPanels();
+
+  /// Delete a plugin, its settings, its files and its compiled code.
+  Future<void> pluginRemove({required String id});
+
+  /// Take a permission from a plugin, or give it back.
+  Future<void> pluginRevoke({
+    required String id,
+    required PermissionDto permission,
+    required bool revoked,
+  });
+
+  /// Tell the plugin system which colour mode the app shows (plugin
+  /// layers cap their fills by it). Call at start and at every change.
+  void pluginSetColourMode({required ColourModeDto mode});
+
+  /// Turn one plugin on or off.
+  Future<void> pluginSetOn({required String id, required bool on_});
+
+  /// Save a plugin's settings (JSON). The engine checks them against the
+  /// plugin's page and tells the plugin.
+  Future<void> pluginSetSettings({required String id, required String json});
+
+  /// The plugin's saved settings as JSON; what was never saved shows the
+  /// defaults of its page. Reads the plugin database, so it is async.
+  Future<String> pluginSettings({required String id});
+
+  /// The settings page a running plugin described (a JSON schema), if it
+  /// has one.
+  String? pluginSettingsSchema({required String id});
+
+  /// Turn a plugin on again after strikes or a safe start.
+  Future<void> pluginTurnOn({required String id});
+
+  /// A person acted in a panel. It reaches the plugin as a call, one at a
+  /// time. Refused (`invalidInput`, `notFound`) if the plugin is not
+  /// running, the panel or widget is not there, the action does not fit
+  /// the widget, or the plugin has too many waiting.
+  Future<void> pluginUi({
+    required String id,
+    required String panel,
+    required String node,
+    required UiActionDto action,
+  });
+
+  /// Every installed plugin. Reads their manifests and measures their
+  /// data folders, so it is async.
+  Future<List<PluginInfoDto>> plugins();
+
+  /// Whether "Plugins may use the internet" is on. Reads the plugin
+  /// database, so it is async.
+  Future<bool> pluginsInternetOn();
+
+  /// Whether the master switch is on. Reads the plugin database, so it
+  /// is async.
+  Future<bool> pluginsMasterOn();
+
+  /// Why plugins are off as a whole (no host, a bad plugin database, a
+  /// phone that cannot run plugins), if they are.
+  String? pluginsOffReason();
+
+  /// "Plugins may use the internet". Off, every plugin request and
+  /// download under way stops.
+  Future<void> pluginsSetInternet({required bool on_});
+
+  /// The master switch: off, no plugin runs.
+  Future<void> pluginsSetMaster({required bool on_});
 
   /// A fix from the device GPS (the source is always Device). Accepted
   /// also while the simulator runs; it always reaches the anchor watch.
@@ -556,6 +703,10 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
     required double lon,
   });
 
+  /// The app is in front (true) or in the background. In the background
+  /// plugins are paused and none of it counts as a fault.
+  void setForeground({required bool fg});
+
   /// The platform's Charts folders now (an SD card put in or taken out).
   /// Returns whether the list changed. With `rescan` the charts are
   /// scanned again here; otherwise the caller rescans right after.
@@ -572,6 +723,15 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   Future<void> setMetered({required bool metered});
 
   void setMobTarget({required String id});
+
+  /// The row of a plugin layer under Layers: on or off, and how opaque (0.1
+  /// to 1.0).
+  Future<void> setPluginLayer({
+    required String plugin,
+    required String layer,
+    required bool on_,
+    required double opacity,
+  });
 
   /// Depths out of order, below 0, above 1000 m or not finite are
   /// invalidInput and change nothing.
@@ -843,6 +1003,8 @@ enum BridgeErrorKind {
   /// or it is being moved into place); the message says why.
   busy,
 }
+
+enum ButtonStyleDto { normal, primary, danger }
 
 /// The cell the objects come from. `scale` is null when the cell gives
 /// none. `warning` is set when the cell is cancelled or some of its
@@ -1376,6 +1538,127 @@ class DownloadJobDto {
           waitingForScan == other.waitingForScan;
 }
 
+/// A proposal waiting for a yes. The app shows `summary` (the engine wrote
+/// it from the data) and the plugin's `note` in quotes, and approves with
+/// `hash`: it covers everything shown. The list (`drafts()`) carries no
+/// `points`, only `point_count`: a draft may have 10,000 points. The points of
+/// one draft come from `draft_points`.
+class DraftDto {
+  final String id;
+
+  /// Plugin id.
+  final String plugin;
+
+  /// The plugin's name as shown.
+  final String sourceName;
+  final DraftKindDto kind;
+
+  /// The route's or track's name; none for marks.
+  final String? name;
+
+  /// Empty in the list; the app fills it from `draft_points`.
+  final List<DraftPointDto> points;
+
+  /// How many points the draft has.
+  final int pointCount;
+  final String summary;
+  final String? note;
+  final PlatformInt64 createdMs;
+
+  /// 32 bytes.
+  final Uint8List hash;
+
+  const DraftDto({
+    required this.id,
+    required this.plugin,
+    required this.sourceName,
+    required this.kind,
+    this.name,
+    required this.points,
+    required this.pointCount,
+    required this.summary,
+    this.note,
+    required this.createdMs,
+    required this.hash,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      plugin.hashCode ^
+      sourceName.hashCode ^
+      kind.hashCode ^
+      name.hashCode ^
+      points.hashCode ^
+      pointCount.hashCode ^
+      summary.hashCode ^
+      note.hashCode ^
+      createdMs.hashCode ^
+      hash.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DraftDto &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          plugin == other.plugin &&
+          sourceName == other.sourceName &&
+          kind == other.kind &&
+          name == other.name &&
+          points == other.points &&
+          pointCount == other.pointCount &&
+          summary == other.summary &&
+          note == other.note &&
+          createdMs == other.createdMs &&
+          hash == other.hash;
+}
+
+enum DraftKindDto { route, marks, track }
+
+class DraftPointDto {
+  /// Empty for a track point.
+  final String name;
+  final LatLonDto at;
+
+  /// A track point's time, when it has one.
+  final PlatformInt64? timeMs;
+
+  /// A route point's note (a route draft from a routing plugin), plain
+  /// text.
+  final String? note;
+
+  /// When the boat is expected at a route point, UTC ms.
+  final PlatformInt64? etaMs;
+
+  const DraftPointDto({
+    required this.name,
+    required this.at,
+    this.timeMs,
+    this.note,
+    this.etaMs,
+  });
+
+  @override
+  int get hashCode =>
+      name.hashCode ^
+      at.hashCode ^
+      timeMs.hashCode ^
+      note.hashCode ^
+      etaMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DraftPointDto &&
+          runtimeType == other.runtimeType &&
+          name == other.name &&
+          at == other.at &&
+          timeMs == other.timeMs &&
+          note == other.note &&
+          etaMs == other.etaMs;
+}
+
 /// One engine event. `fix` is set for Fix, `anchor` for Anchor, `follow`
 /// (maybe) for Follow.
 class EngineEventDto {
@@ -1400,6 +1683,9 @@ class EngineEventDto {
   /// The data file problem, if any (DataStore only).
   final DataStoreErrorDto? dataStore;
 
+  /// What changed in the plugin system (Plugins only).
+  final PluginEventDto? plugin;
+
   /// How far an import has copied (ImportProgress only).
   final ImportProgressDto? importProgress;
 
@@ -1422,6 +1708,7 @@ class EngineEventDto {
     this.shown,
     this.mob,
     this.dataStore,
+    this.plugin,
     this.importProgress,
     this.importEnd,
     this.download,
@@ -1439,6 +1726,7 @@ class EngineEventDto {
       shown.hashCode ^
       mob.hashCode ^
       dataStore.hashCode ^
+      plugin.hashCode ^
       importProgress.hashCode ^
       importEnd.hashCode ^
       download.hashCode ^
@@ -1458,6 +1746,7 @@ class EngineEventDto {
           shown == other.shown &&
           mob == other.mob &&
           dataStore == other.dataStore &&
+          plugin == other.plugin &&
           importProgress == other.importProgress &&
           importEnd == other.importEnd &&
           download == other.download &&
@@ -1492,6 +1781,9 @@ enum EngineEventKind {
   /// The main data file became unusable, or usable again. `data_store`
   /// is the reason, or `None` when it is fine.
   dataStore,
+
+  /// Something in the plugin system changed; `plugin` says what.
+  plugins,
 
   /// A chart download job changed. `download` is the job as it is now.
   download,
@@ -1577,6 +1869,35 @@ class FollowStatusDto {
           finished == other.finished &&
           btwMagDeg == other.btwMagDeg &&
           var_ == other.var_;
+}
+
+/// A box in degrees. `west` above `east` means it crosses 180°.
+class GeoBoxDto {
+  final double south;
+  final double west;
+  final double north;
+  final double east;
+
+  const GeoBoxDto({
+    required this.south,
+    required this.west,
+    required this.north,
+    required this.east,
+  });
+
+  @override
+  int get hashCode =>
+      south.hashCode ^ west.hashCode ^ north.hashCode ^ east.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is GeoBoxDto &&
+          runtimeType == other.runtimeType &&
+          south == other.south &&
+          west == other.west &&
+          north == other.north &&
+          east == other.east;
 }
 
 /// What the GPS source should do now.
@@ -2003,6 +2324,77 @@ class ImportStateDto {
           filesTotal == other.filesTotal &&
           source == other.source &&
           update == other.update;
+}
+
+/// What the install screen shows.
+class InstallOfferDto {
+  /// Pass to `plugin_install`. The offer waits 10 minutes.
+  final PlatformInt64 token;
+  final PluginManifestDto manifest;
+  final bool signed;
+
+  /// 8 groups of 4 hex digits.
+  final String? keyFingerprint;
+  final TrustDto trust;
+
+  /// Permissions this version asks for that the installed one did not
+  /// have (all of them for a new plugin).
+  final List<PermissionDto> newPermissions;
+
+  /// Hosts that are new in the same way.
+  final List<String> newHosts;
+
+  /// On an update that asks for more memory: what the installed version
+  /// had. `None` for a new plugin, and when the limit is not higher.
+  final PlatformInt64? memoryRaisedFromBytes;
+
+  /// The same for storage.
+  final PlatformInt64? storageRaisedFromBytes;
+
+  /// "It can send your boat's position to: …"
+  final bool positionAndNetwork;
+
+  const InstallOfferDto({
+    required this.token,
+    required this.manifest,
+    required this.signed,
+    this.keyFingerprint,
+    required this.trust,
+    required this.newPermissions,
+    required this.newHosts,
+    this.memoryRaisedFromBytes,
+    this.storageRaisedFromBytes,
+    required this.positionAndNetwork,
+  });
+
+  @override
+  int get hashCode =>
+      token.hashCode ^
+      manifest.hashCode ^
+      signed.hashCode ^
+      keyFingerprint.hashCode ^
+      trust.hashCode ^
+      newPermissions.hashCode ^
+      newHosts.hashCode ^
+      memoryRaisedFromBytes.hashCode ^
+      storageRaisedFromBytes.hashCode ^
+      positionAndNetwork.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is InstallOfferDto &&
+          runtimeType == other.runtimeType &&
+          token == other.token &&
+          manifest == other.manifest &&
+          signed == other.signed &&
+          keyFingerprint == other.keyFingerprint &&
+          trust == other.trust &&
+          newPermissions == other.newPermissions &&
+          newHosts == other.newHosts &&
+          memoryRaisedFromBytes == other.memoryRaisedFromBytes &&
+          storageRaisedFromBytes == other.storageRaisedFromBytes &&
+          positionAndNetwork == other.positionAndNetwork;
 }
 
 /// A pack folder in the Charts folder that a download made.
@@ -2800,6 +3192,440 @@ enum PauseWhyDto {
   serviceRefused,
 }
 
+enum PermissionDto {
+  position,
+  routesRead,
+  notices,
+  propose,
+  files,
+  network,
+  fieldsRead,
+  chartQuery,
+}
+
+class PluginEventDto {
+  final PluginEventKind kind;
+  final String? plugin;
+  final String? panel;
+  final String? layer;
+  final PluginNoticeDto? notice;
+  final PlatformInt64? req;
+  final String? title;
+  final List<String> extensions;
+  final List<String> names;
+
+  const PluginEventDto({
+    required this.kind,
+    this.plugin,
+    this.panel,
+    this.layer,
+    this.notice,
+    this.req,
+    this.title,
+    required this.extensions,
+    required this.names,
+  });
+
+  @override
+  int get hashCode =>
+      kind.hashCode ^
+      plugin.hashCode ^
+      panel.hashCode ^
+      layer.hashCode ^
+      notice.hashCode ^
+      req.hashCode ^
+      title.hashCode ^
+      extensions.hashCode ^
+      names.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PluginEventDto &&
+          runtimeType == other.runtimeType &&
+          kind == other.kind &&
+          plugin == other.plugin &&
+          panel == other.panel &&
+          layer == other.layer &&
+          notice == other.notice &&
+          req == other.req &&
+          title == other.title &&
+          extensions == other.extensions &&
+          names == other.names;
+}
+
+enum PluginEventKind {
+  /// `plugin`: a plugin's state changed (read `plugins()`).
+  stateChanged,
+
+  /// `plugin`, `panel`: read `plugin_panel`.
+  panelChanged,
+
+  /// `plugin`, `layer`: tiles of this layer changed, or its row did.
+  layerChanged,
+
+  /// `notice`
+  notice,
+
+  /// Read `drafts()`.
+  draftsChanged,
+
+  /// `plugin`, `req`, `title`, `extensions`: show a file picker and
+  /// answer with `plugin_file_picked`.
+  pickFile,
+
+  /// `names`: ids of plugins that had a call running when the host
+  /// ended.
+  hostRestarted,
+}
+
+enum PluginHostDto {
+  /// The host for plugins under GPL-compatible licences.
+  gpl,
+
+  /// The second host, for all other licences.
+  other,
+}
+
+/// One row of Settings → Plugins.
+class PluginInfoDto {
+  final String id;
+  final String name;
+  final String version;
+  final String author;
+  final String licence;
+  final bool signed;
+
+  /// 8 groups of 4 hex digits.
+  final String? keyFingerprint;
+  final PluginStateDto state;
+  final String? stateReason;
+  final List<PluginPermissionDto> permissions;
+  final PlatformInt64 memoryBytes;
+  final PlatformInt64 storageUsedBytes;
+  final PlatformInt64 storageBytes;
+  final bool builtIn;
+  final PluginHostDto host;
+  final bool noticesMuted;
+
+  const PluginInfoDto({
+    required this.id,
+    required this.name,
+    required this.version,
+    required this.author,
+    required this.licence,
+    required this.signed,
+    this.keyFingerprint,
+    required this.state,
+    this.stateReason,
+    required this.permissions,
+    required this.memoryBytes,
+    required this.storageUsedBytes,
+    required this.storageBytes,
+    required this.builtIn,
+    required this.host,
+    required this.noticesMuted,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      name.hashCode ^
+      version.hashCode ^
+      author.hashCode ^
+      licence.hashCode ^
+      signed.hashCode ^
+      keyFingerprint.hashCode ^
+      state.hashCode ^
+      stateReason.hashCode ^
+      permissions.hashCode ^
+      memoryBytes.hashCode ^
+      storageUsedBytes.hashCode ^
+      storageBytes.hashCode ^
+      builtIn.hashCode ^
+      host.hashCode ^
+      noticesMuted.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PluginInfoDto &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          name == other.name &&
+          version == other.version &&
+          author == other.author &&
+          licence == other.licence &&
+          signed == other.signed &&
+          keyFingerprint == other.keyFingerprint &&
+          state == other.state &&
+          stateReason == other.stateReason &&
+          permissions == other.permissions &&
+          memoryBytes == other.memoryBytes &&
+          storageUsedBytes == other.storageUsedBytes &&
+          storageBytes == other.storageBytes &&
+          builtIn == other.builtIn &&
+          host == other.host &&
+          noticesMuted == other.noticesMuted;
+}
+
+/// The row of one plugin layer under Layers.
+class PluginLayerInfoDto {
+  final String plugin;
+  final String layer;
+  final String name;
+  final bool on_;
+
+  /// 0.1 to 1.0
+  final double opacity;
+
+  /// The plugin was stopped by a fault: the layer is kept, not updated.
+  final bool stopped;
+
+  /// A time-based layer: which features show depends on the time.
+  final bool timed;
+
+  /// Which set of features shows now (0 for a plain layer). A new number
+  /// means the layer's tiles are out of date: ask for them again.
+  final int timeState;
+
+  const PluginLayerInfoDto({
+    required this.plugin,
+    required this.layer,
+    required this.name,
+    required this.on_,
+    required this.opacity,
+    required this.stopped,
+    required this.timed,
+    required this.timeState,
+  });
+
+  @override
+  int get hashCode =>
+      plugin.hashCode ^
+      layer.hashCode ^
+      name.hashCode ^
+      on_.hashCode ^
+      opacity.hashCode ^
+      stopped.hashCode ^
+      timed.hashCode ^
+      timeState.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PluginLayerInfoDto &&
+          runtimeType == other.runtimeType &&
+          plugin == other.plugin &&
+          layer == other.layer &&
+          name == other.name &&
+          on_ == other.on_ &&
+          opacity == other.opacity &&
+          stopped == other.stopped &&
+          timed == other.timed &&
+          timeState == other.timeState;
+}
+
+enum PluginLevelDto { info, warning }
+
+/// What `plugin.toml` says.
+class PluginManifestDto {
+  final String id;
+  final String name;
+  final String version;
+
+  /// The plugin API it was written for.
+  final String api;
+  final String author;
+  final String licence;
+  final String? source;
+  final String description;
+
+  /// Permission and the plugin's reason.
+  final List<PluginPermissionDto> permissions;
+
+  /// Network hosts: `api.example.org`, or `*.example.org` for any name
+  /// under it. Always HTTPS.
+  final List<String> hosts;
+  final PlatformInt64 memoryBytes;
+  final PlatformInt64 storageBytes;
+
+  const PluginManifestDto({
+    required this.id,
+    required this.name,
+    required this.version,
+    required this.api,
+    required this.author,
+    required this.licence,
+    this.source,
+    required this.description,
+    required this.permissions,
+    required this.hosts,
+    required this.memoryBytes,
+    required this.storageBytes,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      name.hashCode ^
+      version.hashCode ^
+      api.hashCode ^
+      author.hashCode ^
+      licence.hashCode ^
+      source.hashCode ^
+      description.hashCode ^
+      permissions.hashCode ^
+      hosts.hashCode ^
+      memoryBytes.hashCode ^
+      storageBytes.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PluginManifestDto &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          name == other.name &&
+          version == other.version &&
+          api == other.api &&
+          author == other.author &&
+          licence == other.licence &&
+          source == other.source &&
+          description == other.description &&
+          permissions == other.permissions &&
+          hosts == other.hosts &&
+          memoryBytes == other.memoryBytes &&
+          storageBytes == other.storageBytes;
+}
+
+/// A notice for the banner. `plugin` is empty for one from the plugin
+/// system itself.
+class PluginNoticeDto {
+  final PlatformInt64 id;
+  final String plugin;
+  final String pluginName;
+
+  /// At most 80 characters, plain text.
+  final String title;
+
+  /// At most 300 characters, plain text.
+  final String text;
+  final PluginLevelDto level;
+
+  /// Never the alarm sound, whatever it is.
+  final bool sound;
+
+  /// How many more it raised since the last one shown.
+  final int folded;
+
+  const PluginNoticeDto({
+    required this.id,
+    required this.plugin,
+    required this.pluginName,
+    required this.title,
+    required this.text,
+    required this.level,
+    required this.sound,
+    required this.folded,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      plugin.hashCode ^
+      pluginName.hashCode ^
+      title.hashCode ^
+      text.hashCode ^
+      level.hashCode ^
+      sound.hashCode ^
+      folded.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PluginNoticeDto &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          plugin == other.plugin &&
+          pluginName == other.pluginName &&
+          title == other.title &&
+          text == other.text &&
+          level == other.level &&
+          sound == other.sound &&
+          folded == other.folded;
+}
+
+/// A panel a running plugin offers: the Menu has a row for it.
+class PluginPanelInfoDto {
+  final String plugin;
+  final String panel;
+
+  /// The panel's own title, plain text.
+  final String title;
+
+  const PluginPanelInfoDto({
+    required this.plugin,
+    required this.panel,
+    required this.title,
+  });
+
+  @override
+  int get hashCode => plugin.hashCode ^ panel.hashCode ^ title.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PluginPanelInfoDto &&
+          runtimeType == other.runtimeType &&
+          plugin == other.plugin &&
+          panel == other.panel &&
+          title == other.title;
+}
+
+class PluginPermissionDto {
+  final PermissionDto permission;
+
+  /// The plugin's own reason, plain text.
+  final String reason;
+  final bool granted;
+
+  const PluginPermissionDto({
+    required this.permission,
+    required this.reason,
+    required this.granted,
+  });
+
+  @override
+  int get hashCode => permission.hashCode ^ reason.hashCode ^ granted.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PluginPermissionDto &&
+          runtimeType == other.runtimeType &&
+          permission == other.permission &&
+          reason == other.reason &&
+          granted == other.granted;
+}
+
+enum PluginStateDto {
+  /// Switched off by the user (or the master switch).
+  off,
+
+  /// Waiting for the host, or loading.
+  starting,
+  running,
+
+  /// A fault; layers and panels stay, marked stopped. `state_reason`
+  /// says why.
+  stopped,
+
+  /// Turned off by the engine until the user turns it on again.
+  /// `state_reason` says why.
+  turnedOff,
+}
+
 class PositionFixDto {
   final LatLonDto pos;
   final double? sogKn;
@@ -2865,6 +3691,30 @@ class PreviewItemDto {
           name == other.name &&
           points == other.points &&
           skipReason == other.skipReason;
+}
+
+enum QuantityDto {
+  distanceNm,
+  speedKn,
+  bearingDegTrue,
+  depthM,
+  pressureHpa,
+  temperatureC,
+  durationH,
+  count,
+
+  /// Relative to the boat's heading: port and starboard, never converted.
+  angleRelDeg,
+  heightM,
+  rainMmH,
+  percent,
+  speedMps,
+
+  /// A time of day (UTC ms), shown in the user's time zone.
+  timeUtc,
+  durationMin,
+  volumeL,
+  flowLh,
 }
 
 /// Distance in nautical miles and initial true bearing (0 to 360 degrees)
@@ -3205,6 +4055,8 @@ class SourceEntryDto {
 
 /// What kind of charts a source gives.
 enum SourceFormatDto { kap, mbtiles, s57, shapefile, pmtiles }
+
+enum TextStyleDto { body, caption, heading, warning }
 
 /// A calendar day of a station, as UTC times.
 class TideDayDto {
@@ -3569,6 +4421,434 @@ class TrackSummaryDto {
           startedMs == other.startedMs &&
           endedMs == other.endedMs &&
           lengthNm == other.lengthNm &&
+          points == other.points;
+}
+
+enum TrustDto {
+  /// Never seen this plugin id.
+  newPlugin,
+
+  /// Signed by the key already trusted for this id.
+  sameKey,
+
+  /// An update of an unsigned plugin, unsigned too.
+  unsignedUpdate,
+
+  /// A different key than the trusted one (or a signature appeared or
+  /// vanished): the author changed. Install only with `accept_new_key`.
+  differentKey,
+
+  /// The version is not newer than the installed one: it never installs.
+  downgrade,
+}
+
+/// What a person did in a panel. `kind` says which field must be set.
+class UiActionDto {
+  final UiActionKind kind;
+  final bool? on_;
+  final int? index;
+  final double? number;
+  final String? text;
+  final PlatformInt64? utcMs;
+  final LatLonDto? at;
+  final GeoBoxDto? area;
+
+  const UiActionDto({
+    required this.kind,
+    this.on_,
+    this.index,
+    this.number,
+    this.text,
+    this.utcMs,
+    this.at,
+    this.area,
+  });
+
+  @override
+  int get hashCode =>
+      kind.hashCode ^
+      on_.hashCode ^
+      index.hashCode ^
+      number.hashCode ^
+      text.hashCode ^
+      utcMs.hashCode ^
+      at.hashCode ^
+      area.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiActionDto &&
+          runtimeType == other.runtimeType &&
+          kind == other.kind &&
+          on_ == other.on_ &&
+          index == other.index &&
+          number == other.number &&
+          text == other.text &&
+          utcMs == other.utcMs &&
+          at == other.at &&
+          area == other.area;
+}
+
+enum UiActionKind {
+  press,
+
+  /// `on`
+  setBool,
+
+  /// `index`
+  setChoice,
+
+  /// `number`
+  setNumber,
+
+  /// `text`
+  setText,
+
+  /// `utc_ms`
+  setDateTime,
+
+  /// `at`
+  setPosition,
+
+  /// `area`
+  setArea,
+}
+
+enum UiAxisDto { time, distanceNm }
+
+/// One cell of a data table: `kind` says which field is set.
+class UiCellDto {
+  final UiCellKind kind;
+  final double? number;
+  final QuantityDto? quantity;
+  final PlatformInt64? utcMs;
+  final LatLonDto? at;
+  final String? text;
+
+  const UiCellDto({
+    required this.kind,
+    this.number,
+    this.quantity,
+    this.utcMs,
+    this.at,
+    this.text,
+  });
+
+  @override
+  int get hashCode =>
+      kind.hashCode ^
+      number.hashCode ^
+      quantity.hashCode ^
+      utcMs.hashCode ^
+      at.hashCode ^
+      text.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiCellDto &&
+          runtimeType == other.runtimeType &&
+          kind == other.kind &&
+          number == other.number &&
+          quantity == other.quantity &&
+          utcMs == other.utcMs &&
+          at == other.at &&
+          text == other.text;
+}
+
+enum UiCellKind {
+  /// `number`, `quantity`.
+  number,
+
+  /// `utc_ms`.
+  time,
+
+  /// `at`.
+  position,
+
+  /// `text`.
+  text,
+}
+
+class UiChartDto {
+  final UiChartKindDto kind;
+  final UiAxisDto x;
+
+  /// The y axis's quantity (a data chart; none for a plain chart).
+  final QuantityDto? y;
+  final List<UiSeriesDto> series;
+
+  const UiChartDto({
+    required this.kind,
+    required this.x,
+    this.y,
+    required this.series,
+  });
+
+  @override
+  int get hashCode => kind.hashCode ^ x.hashCode ^ y.hashCode ^ series.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiChartDto &&
+          runtimeType == other.runtimeType &&
+          kind == other.kind &&
+          x == other.x &&
+          y == other.y &&
+          series == other.series;
+}
+
+enum UiChartKindDto { line, bar }
+
+class UiFactDto {
+  final String label;
+  final String value;
+
+  const UiFactDto({required this.label, required this.value});
+
+  @override
+  int get hashCode => label.hashCode ^ value.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiFactDto &&
+          runtimeType == other.runtimeType &&
+          label == other.label &&
+          value == other.value;
+}
+
+enum UiKindDto {
+  column,
+  row,
+
+  /// `label` is the title.
+  section,
+  divider,
+
+  /// `text`, `text_style`.
+  text,
+
+  /// `label`, `number`, `quantity`.
+  value,
+
+  /// `facts`.
+  facts,
+
+  /// `columns`, `rows`.
+  table,
+
+  /// `chart`.
+  chart,
+
+  /// `job` (cancel with it), `fraction` (none: unknown), `text`.
+  progress,
+
+  /// `level`, `text`.
+  status,
+
+  /// `label`, `on`.
+  toggle,
+
+  /// `label`, `options`, `selected`.
+  choice,
+
+  /// `label`, `number` (the value), `min`, `max`, `step`, `quantity`,
+  /// `slider`.
+  number,
+
+  /// `label`, `text` (the value), `max_len`.
+  textField,
+
+  /// `label`, `utc_ms`.
+  dateTime,
+
+  /// `label`, `at` (none: not set).
+  position,
+
+  /// `label`, `text` (the picked file's name, if any).
+  file,
+
+  /// `label`, `button_style`.
+  button,
+
+  /// `label`, `area` (none: not set).
+  area,
+
+  /// `columns`, `cells` (rows of typed cells).
+  dataTable,
+
+  /// `chart` (its `y` is the quantity of the y axis).
+  dataChart,
+}
+
+/// One widget of a panel, flat: `kind` says which fields are set (see
+/// [`UiKindDto`]). Lists the widget does not use are empty.
+class UiNodeDto {
+  /// Unique in the panel; actions name it.
+  final String id;
+  final UiKindDto kind;
+  final List<UiNodeDto> children;
+  final String? label;
+  final String? text;
+  final TextStyleDto? textStyle;
+  final QuantityDto? quantity;
+  final double? number;
+  final double? min;
+  final double? max;
+  final double? step;
+  final bool? slider;
+  final List<UiFactDto> facts;
+  final List<String> columns;
+  final List<List<String>> rows;
+  final UiChartDto? chart;
+  final PlatformInt64? job;
+  final double? fraction;
+  final PluginLevelDto? level;
+  final bool? on_;
+  final List<String> options;
+  final int? selected;
+  final int? maxLen;
+  final PlatformInt64? utcMs;
+  final LatLonDto? at;
+  final ButtonStyleDto? buttonStyle;
+  final GeoBoxDto? area;
+
+  /// A data table's rows.
+  final List<List<UiCellDto>> cells;
+
+  const UiNodeDto({
+    required this.id,
+    required this.kind,
+    required this.children,
+    this.label,
+    this.text,
+    this.textStyle,
+    this.quantity,
+    this.number,
+    this.min,
+    this.max,
+    this.step,
+    this.slider,
+    required this.facts,
+    required this.columns,
+    required this.rows,
+    this.chart,
+    this.job,
+    this.fraction,
+    this.level,
+    this.on_,
+    required this.options,
+    this.selected,
+    this.maxLen,
+    this.utcMs,
+    this.at,
+    this.buttonStyle,
+    this.area,
+    required this.cells,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      kind.hashCode ^
+      children.hashCode ^
+      label.hashCode ^
+      text.hashCode ^
+      textStyle.hashCode ^
+      quantity.hashCode ^
+      number.hashCode ^
+      min.hashCode ^
+      max.hashCode ^
+      step.hashCode ^
+      slider.hashCode ^
+      facts.hashCode ^
+      columns.hashCode ^
+      rows.hashCode ^
+      chart.hashCode ^
+      job.hashCode ^
+      fraction.hashCode ^
+      level.hashCode ^
+      on_.hashCode ^
+      options.hashCode ^
+      selected.hashCode ^
+      maxLen.hashCode ^
+      utcMs.hashCode ^
+      at.hashCode ^
+      buttonStyle.hashCode ^
+      area.hashCode ^
+      cells.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiNodeDto &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          kind == other.kind &&
+          children == other.children &&
+          label == other.label &&
+          text == other.text &&
+          textStyle == other.textStyle &&
+          quantity == other.quantity &&
+          number == other.number &&
+          min == other.min &&
+          max == other.max &&
+          step == other.step &&
+          slider == other.slider &&
+          facts == other.facts &&
+          columns == other.columns &&
+          rows == other.rows &&
+          chart == other.chart &&
+          job == other.job &&
+          fraction == other.fraction &&
+          level == other.level &&
+          on_ == other.on_ &&
+          options == other.options &&
+          selected == other.selected &&
+          maxLen == other.maxLen &&
+          utcMs == other.utcMs &&
+          at == other.at &&
+          buttonStyle == other.buttonStyle &&
+          area == other.area &&
+          cells == other.cells;
+}
+
+class UiPointDto {
+  final double x;
+  final double y;
+
+  const UiPointDto({required this.x, required this.y});
+
+  @override
+  int get hashCode => x.hashCode ^ y.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiPointDto &&
+          runtimeType == other.runtimeType &&
+          x == other.x &&
+          y == other.y;
+}
+
+class UiSeriesDto {
+  final String name;
+  final List<UiPointDto> points;
+
+  const UiSeriesDto({required this.name, required this.points});
+
+  @override
+  int get hashCode => name.hashCode ^ points.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiSeriesDto &&
+          runtimeType == other.runtimeType &&
+          name == other.name &&
           points == other.points;
 }
 

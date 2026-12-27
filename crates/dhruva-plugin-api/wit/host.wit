@@ -1,0 +1,246 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+// What the host gives a plugin (the plugin calls these). The engine
+// enforces every permission and limit; a call that breaks one returns
+// `host-error`. Each interface mirrors a `Request` of the protocol.
+
+/// Log lines, tagged with the plugin id. No permission.
+@since(version = 0.1.0)
+interface log {
+    use types.{log-line};
+    log: func(line: log-line);
+}
+
+/// The plugin's own settings. No permission.
+@since(version = 0.1.0)
+interface settings {
+    /// The current settings object as JSON. The host keeps a copy from the
+    /// settings it was loaded with and from every `settings-changed` event
+    /// (the engine sends that event to every plugin, whatever its `wants`),
+    /// and answers from that copy.
+    get: func() -> string;
+}
+
+/// Position. Permission `position`.
+@since(version = 0.1.0)
+interface nav {
+    use types.{fix-data, lat-lon, host-error};
+    /// The latest fix, or none when there is no position.
+    latest-fix: func() -> result<option<fix-data>, host-error>;
+    /// Magnetic variation at a point, in degrees, positive east.
+    magnetic-variation: func(at: lat-lon) -> result<f64, host-error>;
+}
+
+/// Saved routes, marks and tracks, the active route and follow status.
+/// Permission `routes-read`. Every read is bounded: the engine never hands
+/// over "all marks" or "all tracks". What shows where the boat is now (the
+/// follow status, the track being recorded) also needs `position`; without
+/// it `read-active` has no follow status and the track being recorded is
+/// not listed and cannot be read.
+@since(version = 0.1.0)
+interface routes {
+    use types.{route-summary, route-data, mark-data, geo-box, track-page, track-data, active-state, host-error};
+    list-routes: func() -> result<list<route-summary>, host-error>;
+    read-route: func(id: string) -> result<option<route-data>, host-error>;
+
+    /// Marks inside a box, nearest the box centre first. At most 300: the
+    /// host clamps a larger `max` to 300.
+    read-marks-in-box: func(area: geo-box, max: u16) -> result<list<mark-data>, host-error>;
+    /// One mark by id.
+    read-mark: func(id: string) -> result<option<mark-data>, host-error>;
+    /// One page of the track list. `page-size` is at most 100: a larger one
+    /// is refused by the host with `invalid-input` and never sent.
+    list-tracks: func(page: u32, page-size: u16) -> result<track-page, host-error>;
+    /// Part of a track, between the times (UTC, either may be none),
+    /// thinned to `max-points` (at most 10,000: a larger value is clamped).
+    read-track: func(id: string, from-utc-ms: option<s64>, to-utc-ms: option<s64>, max-points: u32) -> result<track-data, host-error>;
+    /// The active route (if any), its points and the follow status.
+    read-active: func(max-points: u32) -> result<active-state, host-error>;
+}
+
+/// Vector layers (spec §9.2). No permission.
+@since(version = 0.1.0)
+interface layers {
+    use types.{layer-data, host-error};
+    /// Replaces the whole layer. Replaced at most once a second. Layer data
+    /// over the limits (features, points per feature, size) is refused by the
+    /// host with `too-large` or `invalid-input` and never sent.
+    set-layer: func(data: layer-data) -> result<_, host-error>;
+    remove-layer: func(layer: string) -> result<_, host-error>;
+}
+
+/// Time-based vector layers (spec §9.2, §9.4). No permission. A new interface
+/// for 1.0 (the package is 0.1.0 until the freeze, so it is marked as the
+/// others are): `layers` is unchanged. A layer the plugin offers in `init` is drawn from
+/// plain features (`set-layer`) or from features with a time range
+/// (`set-timed-layer`); a later call of either replaces the layer.
+///
+/// The engine draws the features whose range holds the chart time (now,
+/// when the chart time is not moved): `from-ms <= time <= to-ms`. A timed
+/// layer counts as a layer and shares every limit of `set-layer`: replaced
+/// at most once a second; at most 200,000 features, 10,000 points per
+/// feature and 32 MiB in all, and a big layer is sent in parts by the host
+/// as `set-layer` is. A feature with `to-ms` below `from-ms`, or a time
+/// outside 1970 to 9999, is left out (the rest of the layer is kept) and
+/// counted in the engine's log, as a feature with a bad coordinate is. The
+/// distinct `from-ms` times (at most 500) are the steps of the time bar.
+@since(version = 0.1.0)
+interface timed-layers {
+    use types.{feature, host-error};
+
+    /// A feature and the time it is shown, in UTC milliseconds.
+    record timed-feature {
+        feature: feature,
+        /// First moment the feature is shown.
+        from-ms: s64,
+        /// Last moment the feature is shown (not before `from-ms`).
+        to-ms: s64,
+    }
+
+    record timed-layer-data {
+        layer: string,
+        features: list<timed-feature>,
+    }
+
+    /// Replaces the whole layer. Over the limits: refused with `too-large`
+    /// or `invalid-input` and never sent, as `set-layer`.
+    set-timed-layer: func(data: timed-layer-data) -> result<_, host-error>;
+}
+
+/// Panels (spec §9.7). No permission.
+@since(version = 0.1.0)
+interface ui {
+    use types.{ui-tree, host-error};
+    /// A tree over the limits (nodes, depth, size) is refused by the host
+    /// with `too-large` and never sent.
+    set-panel: func(panel: string, tree: ui-tree) -> result<_, host-error>;
+    /// Replaces one node (and its subtree) by the node's id.
+    update-node: func(panel: string, node: ui-tree) -> result<_, host-error>;
+}
+
+/// Notices (spec §9.6). Permission `notices`.
+@since(version = 0.1.0)
+interface notices {
+    use types.{notice, host-error};
+    raise: func(n: notice) -> result<_, host-error>;
+}
+
+/// Drafts a person approves (spec §9.5). Permission `propose`.
+@since(version = 0.1.0)
+interface drafts {
+    use types.{draft-proposal, host-error};
+    /// Returns the id the engine gave the draft.
+    propose: func(p: draft-proposal) -> result<string, host-error>;
+}
+
+/// Route drafts with named points (spec §9.5). Permission `propose`. A new
+/// interface for 1.0 (the package is 0.1.0 until the freeze, so it is marked
+/// as the others are): `drafts` and its `route-data` are unchanged.
+///
+/// One draft is one route for the whole trip. Every stop and via point is a
+/// route point of that route, with its own name, note and time. It is a draft
+/// like any other: it waits in the engine's queue (20 for each plugin, 24
+/// hours), the engine writes the summary the person reads, and nothing is
+/// saved until a person says yes; then the route is saved with new ids and
+/// the names, notes and times kept.
+///
+/// Limits: at least 2 points and at most 10,000. A name is cleaned (plain
+/// text, one line) and cut at 200 characters; without one (or with only
+/// noise) the point is numbered ("002"). A point's `note` is cleaned the same
+/// way and cut at 120 characters; the draft's `note` is cut at 300. An
+/// `eta-ms` is UTC milliseconds from 1970 to 9999 and may be left out.
+/// A position that is not on the globe, or a time out of range, is refused
+/// by the host with `invalid-input` and nothing is sent; the plugin is not
+/// struck.
+@since(version = 0.1.0)
+interface route-drafts {
+    use types.{lat-lon, host-error};
+
+    record route-point {
+        at: lat-lon,
+        /// A stop's name, for example "Horta". Leave it out for a via point.
+        name: option<string>,
+        /// A line about this point, for example "Horta, stop 12 h, leave
+        /// Wed 07:00".
+        note: option<string>,
+        /// When the boat is expected there, UTC milliseconds.
+        eta-ms: option<s64>,
+    }
+
+    /// Returns the id the engine gave the draft.
+    propose-route: func(name: string, points: list<route-point>, note: option<string>) -> result<string, host-error>;
+}
+
+/// Files the user picks. Permission `files`.
+@since(version = 0.1.0)
+interface files {
+    use types.{host-error};
+
+    /// A read-only handle to the one file the user picked. The engine holds
+    /// the file; a plugin has at most 4 open at once (drop one to free a
+    /// slot).
+    resource picked-file {
+        name: func() -> string;
+        size-bytes: func() -> u64;
+        /// Up to `len` bytes from `offset`, at most 1 MiB a call (fewer at
+        /// the end of the file): read on from where it stopped.
+        read: func(offset: u64, len: u64) -> result<list<u8>, host-error>;
+    }
+
+    /// Asks the user to pick a file. Returns none if the user cancels.
+    pick-file: func(title: string, extensions: list<string>) -> result<option<picked-file>, host-error>;
+}
+
+/// The plugin's own data folder, by name (spec §10.3). The engine does the
+/// file work, in parts of at most 1 MiB; the plugin holds no file handle.
+/// A name is 1 to 255 bytes, up to 8 parts joined by `/`; each part is
+/// letters, digits, `.`, `_` or `-`, does not start with `.` and does not
+/// end in `.part`. No permission: every plugin with a storage quota has its
+/// own folder. A quota of 0 means no storage: every call is refused with
+/// `not-allowed`. A write that would pass the quota (bytes plus 4 KiB a
+/// file), or make more than 10,000 files and folders together, is refused
+/// with `unavailable("no room")` and writes nothing. A full disk is refused
+/// the same way, but it may leave part of the write: write to a temporary
+/// name, then rename it.
+@since(version = 0.1.0)
+interface storage {
+    use types.{host-error};
+
+    record stored-file {
+        name: string,
+        size-bytes: u64,
+    }
+
+    /// Up to `len` bytes of `name` from `offset` (at most 1 MiB; fewer at
+    /// the end of the file, none past it). Read on from where it stopped.
+    read: func(name: string, offset: u64, len: u32) -> result<list<u8>, host-error>;
+    /// Writes `data` (at most 1 MiB) at `offset`, making the file and its
+    /// folders. `offset` may not be past the end of the file.
+    write: func(name: string, offset: u64, data: list<u8>) -> result<_, host-error>;
+    /// Cuts or extends (with zeros) a file that is there.
+    set-size: func(name: string, size-bytes: u64) -> result<_, host-error>;
+    /// The size of a file, or none if there is no such file.
+    size: func(name: string) -> result<option<u64>, host-error>;
+    /// Every file, by name.
+    %list: func() -> result<list<stored-file>, host-error>;
+    remove: func(name: string) -> result<_, host-error>;
+    /// Moves a file, replacing one that is there.
+    rename: func(%from: string, to: string) -> result<_, host-error>;
+}
+
+/// HTTP through the engine's broker, only to the hosts in the manifest
+/// (spec §10.2). Permission `network`.
+@since(version = 0.1.0)
+interface net {
+    use types.{fetch-request, fetch-response, host-error};
+    fetch: func(req: fetch-request) -> result<fetch-response, host-error>;
+}
+
+/// Long jobs (spec §6.3). No permission.
+@since(version = 0.1.0)
+interface jobs {
+    use types.{host-error};
+    progress: func(job: u64, fraction: option<f32>, text: string) -> result<_, host-error>;
+    /// True once the person (or the engine) cancelled the job.
+    is-cancelled: func(job: u64) -> bool;
+}

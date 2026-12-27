@@ -76,6 +76,7 @@ fn mark(name: &str, lat: f64, lon: f64) -> Waypoint {
         sym: None,
         note: None,
         created: None,
+        eta: None,
     }
 }
 
@@ -556,6 +557,7 @@ fn sample_export_data(e: &Engine) -> (Waypoint, Route, Uuid) {
         sym: Some("anchor".into()),
         note: Some("deep & quiet".into()),
         created: Some(Utc.with_ymd_and_hms(2026, 5, 1, 10, 0, 0).unwrap()),
+        eta: None,
     };
     e.save_waypoint(&w).unwrap();
     let r = Route {
@@ -1285,6 +1287,7 @@ fn plain_mark(name: &str, lat: f64, lon: f64) -> Waypoint {
         sym: None,
         note: None,
         created: None,
+        eta: None,
     }
 }
 

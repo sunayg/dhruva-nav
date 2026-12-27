@@ -46,6 +46,10 @@ String tidesSummary({required int files, required bool feet}) {
   return '$f · ${feet ? 'feet' : 'metres'}';
 }
 
+/// The grey line under Plugins: "2 plugins".
+String pluginsSummary(int installed) =>
+    installed == 0 ? 'No plugins' : _count(installed, 'plugin', 'plugins');
+
 /// The grey line under Vector charts: "Safety depth 5 m · Standard".
 String vectorSummary(S52SettingsDto s) {
   final depth = s.safetyM == s.safetyM.roundToDouble()

@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+// The two reserved, unstable interfaces, as a world of their own. Only the
+// `testkit` feature of this crate reads it: the test kit for plugin authors
+// links fakes for them. The real host never offers them (stage 4).
+package dhruva:plugin-testkit;
+
+world unstable-services {
+    import dhruva:plugin/fields@0.1.0;
+    import dhruva:plugin/chart-query@0.1.0;
+}
