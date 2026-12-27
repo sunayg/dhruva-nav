@@ -379,10 +379,15 @@ void main() {
                     bearingDeg: 0,
                   ),
                 );
+                // The MOB's own stop works: only the anchor's sound may be on.
+                player.failStop = null;
                 gps.value = 'Location is off';
                 api.setDataStoreError(_broken);
                 if (withMob) {
                   api.emitMob(_activeMob);
+                  await tester.pump(const Duration(milliseconds: 100));
+                  // The alarm sounds: Silence first, then Chart.
+                  await tester.tap(find.byKey(const Key('mobSilenceButton')));
                   await tester.pump(const Duration(milliseconds: 100));
                   await tester.tap(find.byKey(const Key('mobChartButton')));
                 }

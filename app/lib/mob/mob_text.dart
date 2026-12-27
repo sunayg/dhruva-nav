@@ -25,6 +25,127 @@ const mobGpsLostText = 'GPS LOST — numbers are from the last fix';
 const mobPoorAccuracyText = 'POOR GPS ACCURACY — numbers may be wrong';
 const mobNoPositionText = 'No position — place the mark by hand';
 
+/// Why the MOB alarm sounds. The order is the priority: the first cause
+/// that applies is the one the screen and the notification name.
+enum MobAlarmCause {
+  monitorLost,
+  stateLost,
+  gpsLost,
+  poorAccuracy,
+  secondMark,
+  press,
+}
+
+/// The cause from the engine's state alone (not the monitor), or null when
+/// the engine is not sounding. Sounding with no unacknowledged cause is
+/// still a press: the screen never shows a silenced layout then.
+MobAlarmCause? mobStateCause(MobStateDto s) {
+  if (!s.active || !s.sounding) return null;
+  bool has(MobCauseKind k) =>
+      s.causes.any((c) => c.kind == k && !c.acknowledged);
+  if (has(MobCauseKind.stateLost)) return MobAlarmCause.stateLost;
+  if (has(MobCauseKind.gpsLost)) return MobAlarmCause.gpsLost;
+  if (has(MobCauseKind.poorAccuracy)) return MobAlarmCause.poorAccuracy;
+  return s.marks.length > 1 ? MobAlarmCause.secondMark : MobAlarmCause.press;
+}
+
+/// Why the alarm sounds now, or null when nothing sounds (silenced).
+MobAlarmCause? mobAlarmCause(MobWatch mob) {
+  if (!mob.alarmSounding) return null;
+  if (mob.monitorLostSounding) return MobAlarmCause.monitorLost;
+  return mobStateCause(mob.state);
+}
+
+double? _accuracyM(MobStateDto s) => s.causes
+    .where((c) => c.kind == MobCauseKind.poorAccuracy)
+    .map((c) => c.accuracyM)
+    .nonNulls
+    .firstOrNull;
+
+String _poorLine(MobStateDto s) {
+  final m = _accuracyM(s);
+  return m == null
+      ? 'Numbers may be wrong.'
+      : 'Numbers may be off by about ${m.round()} m.';
+}
+
+int _targetNumber(MobStateDto s) => mobTarget(s)?.number ?? 1;
+
+/// The block when nothing sounds by cause but the sound may still be on
+/// (the player's stop failed).
+const mobSoundMayBeOnBlock = (
+  title: 'ALARM MAY STILL BE ON',
+  line: 'Tap Silence to try again.',
+);
+
+/// The notice that only repeats what the alarm block says for [c].
+String? mobCauseNotice(MobAlarmCause? c) => switch (c) {
+  MobAlarmCause.gpsLost => mobGpsLostText,
+  MobAlarmCause.poorAccuracy => mobPoorAccuracyText,
+  MobAlarmCause.stateLost => mobStateLostText,
+  MobAlarmCause.monitorLost => mobMonitorLostText,
+  _ => null,
+};
+
+/// The alarm block's title and line on the MOB screen. A null cause is the
+/// failed-stop block.
+({String title, String line}) mobCauseText(MobAlarmCause? c, MobStateDto s) =>
+    switch (c) {
+      null => mobSoundMayBeOnBlock,
+      MobAlarmCause.press => (
+        title: 'MOB MARKED',
+        line: 'Keep pointing at them.',
+      ),
+      MobAlarmCause.secondMark => (
+        title: 'MOB ${_targetNumber(s)} MARKED',
+        line: 'The arrow now points to MOB ${_targetNumber(s)}.',
+      ),
+      MobAlarmCause.gpsLost => (
+        title: 'GPS LOST',
+        line: 'Arrow and numbers are from the last fix.',
+      ),
+      MobAlarmCause.poorAccuracy => (title: 'GPS POOR', line: _poorLine(s)),
+      MobAlarmCause.stateLost => (
+        title: 'SAVED MOB LOST',
+        line: 'Mark again if still needed.',
+      ),
+      MobAlarmCause.monitorLost => (
+        title: 'MOB NOT MONITORED',
+        line: 'Restart Dhruva.',
+      ),
+    };
+
+/// The notification's title and body.
+({String title, String body}) mobNotificationText(
+  MobAlarmCause c,
+  MobStateDto s,
+) => switch (c) {
+  MobAlarmCause.press => (
+    title: 'MAN OVERBOARD',
+    body: 'MOB ${_targetNumber(s)} marked. Tap to open.',
+  ),
+  MobAlarmCause.secondMark => (
+    title: 'MAN OVERBOARD — MOB ${_targetNumber(s)}',
+    body: 'Second mark made. Tap to open.',
+  ),
+  MobAlarmCause.gpsLost => (
+    title: 'MAN OVERBOARD — GPS LOST',
+    body: 'Numbers are from the last fix. Tap to open.',
+  ),
+  MobAlarmCause.poorAccuracy => (
+    title: 'MAN OVERBOARD — GPS POOR',
+    body: '${_poorLine(s)} Tap to open.',
+  ),
+  MobAlarmCause.stateLost => (
+    title: 'MAN OVERBOARD — SAVED MOB LOST',
+    body: 'Mark again if still needed. Tap to open.',
+  ),
+  MobAlarmCause.monitorLost => (
+    title: 'MAN OVERBOARD — NOT MONITORED',
+    body: 'Restart Dhruva. Tap to open.',
+  ),
+};
+
 /// A pending position is given up on this long after the press.
 const mobGiveUpAfterS = 600;
 

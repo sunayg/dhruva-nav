@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MOB alarm: cause and Silence (#164) — mocks</title>
+<style>
+  :root { color-scheme: light; }
+  body { margin: 0; font-family: Roboto, "Segoe UI", system-ui, sans-serif; background: #e8e8e8; color: #222; }
+  body.page-night { background: #111; color: #c33; }
+  header.top { padding: 12px 16px; position: sticky; top: 0; background: inherit; z-index: 5; border-bottom: 1px solid #0002; }
+  h1 { font-size: 18px; margin: 0 0 8px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0; align-items: center; }
+  .bar span.k { font-size: 12px; width: 56px; opacity: .7; }
+  .bar button { font: inherit; font-size: 14px; padding: 8px 12px; border-radius: 18px; border: 1px solid #888; background: transparent; color: inherit; min-height: 36px; }
+  .bar button.on { background: #333; color: #fff; border-color: #333; }
+  body.page-night .bar button.on { background: #c33; color: #000; border-color: #c33; }
+  main { padding: 12px 16px 60px; max-width: 1200px; }
+  .why { max-width: 760px; font-size: 15px; line-height: 1.45; }
+  .why h2 { font-size: 16px; margin: 18px 0 6px; }
+  .why ul { padding-left: 20px; margin: 4px 0; }
+  .row { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; margin-top: 12px; }
+  .cap { font-size: 13px; font-weight: 600; margin: 0 0 6px; }
+  .note { font-size: 13px; max-width: 360px; margin: 6px 0 0; line-height: 1.4; opacity: .85; }
+
+  /* ---------- the phone ---------- */
+  .phone { --bg: #B00000; --fg: #FFFFFF; --bb: #FFFFFF; --bt: #B00000; --sf: #FFFFFF; --st: #B00000;
+           width: 360px; height: 640px; position: relative; background: var(--bg); color: var(--fg);
+           border-radius: 18px; overflow: hidden; box-shadow: 0 0 0 6px #222; font-family: Roboto, system-ui, sans-serif; flex: none; }
+  .phone.land { width: 640px; height: 360px; border-radius: 8px; }
+  .t-dusk  { --bg: #8E1010; --fg: #E0C48A; --bb: #E0C48A; --bt: #8E1010; --sf: #E0C48A; --st: #8E1010; }
+  .t-night { --bg: #000000; --fg: #FF2020; --bb: #000000; --bt: #FF2020; --sf: #FF2020; --st: #000000; }
+  .status { height: 24px; font-size: 12px; display: flex; justify-content: space-between; align-items: center; padding: 0 14px; opacity: .9; }
+  .gesture { position: absolute; bottom: 0; left: 0; right: 0; height: 48px; display: flex; align-items: center; justify-content: center; }
+  .gesture i { width: 110px; height: 4px; border-radius: 2px; background: var(--fg); opacity: .5; }
+  .area { position: absolute; top: 24px; bottom: 48px; left: 0; right: 0; }
+  .land .area { top: 0; bottom: 0; }
+  .frame { position: absolute; inset: 8px; border: 6px solid var(--fg); display: flex; flex-direction: column; }
+  .hdr { padding: 16px 24px 0; display: flex; gap: 16px; align-items: flex-start; }
+  .title { font-size: 28px; font-weight: 900; line-height: 1.2; flex: 1; }
+  .sub { font-size: 16px; }
+  .scroll { flex: 1; overflow: hidden; padding: 24px; position: relative; }
+  .scroll.fade::after { content: "▼ more below — scroll"; position: absolute; left: 0; right: 0; bottom: 0; text-align: center; font-size: 12px; background: var(--bg); opacity: .9; padding: 2px; }
+  .body { font-size: 22px; line-height: 1.3; }
+  .notice { font-size: 22px; font-weight: 900; line-height: 1.3; margin: 0 0 8px; }
+  .label { font-size: 16px; }
+  .num { font-size: 64px; font-weight: 900; line-height: 1.1; white-space: nowrap; }
+  .figs { display: flex; flex-wrap: wrap; }
+  .figs > div { margin-right: 32px; }
+  .dim { opacity: .45; }
+  .pin { padding: 0 24px 24px; display: flex; gap: 16px; }
+  .btn { height: 56px; display: flex; align-items: center; justify-content: center; font-size: 22px; font-weight: 900;
+         background: var(--bb); color: var(--bt); border: 3px solid var(--bt); box-sizing: border-box; border-radius: 28px; }
+  .btn.silence { background: var(--sf); color: var(--st); border-color: var(--sf); }
+  .btn.outline { background: transparent; color: var(--fg); border-color: var(--fg); }
+  .mobbtn { width: 64px; height: 64px; border-radius: 50%; border: 5px solid var(--fg); box-sizing: border-box; flex: none;
+            display: flex; align-items: center; justify-content: center; font-weight: 900; font-size: 15px; }
+  .clear { display: inline-flex; min-width: 176px; height: 48px; border: 3px solid var(--fg); align-items: center; justify-content: center; font-size: 16px; box-sizing: border-box; padding: 0 16px; }
+  .center { display: flex; justify-content: center; }
+  svg.arrow path { fill: var(--fg); stroke: var(--bg); }
+
+  /* option B: the cause and Silence as one block */
+  .block { margin: 0 16px 16px; padding: 12px; border: 3px solid var(--fg); border-radius: 12px; }
+  .cause { font-size: 28px; font-weight: 900; line-height: 1.15; }
+  .cline { font-size: 18px; line-height: 1.3; margin: 2px 0 10px; }
+  .figrow { display: flex; justify-content: space-between; align-items: baseline; }
+  .figrow .num { font-size: 48px; }
+  /* option C: takeover */
+  .big { height: 150px; border-radius: 20px; font-size: 34px; }
+
+  /* the notification */
+  .lock { width: 360px; background: #2b2b33; border-radius: 18px; padding: 14px; box-sizing: border-box; color: #e6e6e6; box-shadow: 0 0 0 6px #222; flex: none; }
+  .lock .clock { font-size: 44px; text-align: center; margin: 4px 0 12px; color: #ddd; }
+  .notif { background: #f4f4f4; color: #202020; border-radius: 16px; padding: 12px 14px; }
+  .notif .app { font-size: 12px; opacity: .7; display: flex; gap: 6px; align-items: center; }
+  .notif .app b { width: 16px; height: 16px; border-radius: 50%; background: #B00000; display: inline-block; }
+  .notif .nt { font-weight: 700; font-size: 15px; margin: 4px 0 2px; }
+  .notif .nb { font-size: 14px; }
+  .notif .acts { display: flex; gap: 18px; margin-top: 10px; font-weight: 700; font-size: 14px; color: #B00000; }
+  .lock.dark .notif { background: #3a3a42; color: #d8d8d8; }
+  .lock.dark .notif .acts { color: #ff6b6b; }
+  .tag { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 8px; background: #0002; margin-left: 6px; font-weight: 600; }
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>MOB alarm: say why, make Silence plain (#164)</h1>
+  <div class="bar" id="optBar"><span class="k">Option</span></div>
+  <div class="bar" id="causeBar"><span class="k">Cause</span></div>
+  <div class="bar" id="themeBar"><span class="k">Mode</span></div>
+</header>
+<main>
+  <div class="why" id="optText"></div>
+  <div class="row" id="frames"></div>
+  <div class="why" id="extra"></div>
+
+  <div class="why">
+    <h2>What Dhruva does today</h2>
+    <ul>
+      <li><b>Header</b> (<code>mobReason</code>): one cause. Press: "MAN OVERBOARD". GPS lost: "MAN OVERBOARD — GPS LOST". Poor accuracy: "MAN OVERBOARD — POOR GPS ACCURACY". Saved state lost: "MAN OVERBOARD — SAVED POSITION LOST". On a 360 px phone it wraps to 3–4 lines beside the MOB button.</li>
+      <li><b>Second press</b>: no cause of its own (the engine re-raises Press), so the header reads "MAN OVERBOARD", the same as the first.</li>
+      <li><b>Monitor lost</b> (Dart side): it sounds, but the header still says "MAN OVERBOARD"; the reason is only in the notices.</li>
+      <li><b>Sounding or silenced</b>: the screen looks the same. Silence stays after the alarm is silenced and does nothing.</li>
+      <li><b>Silence vs Chart</b>: same style, side by side. By day both are white pills; at night both are black with a red outline. That is why Silence gets lost.</li>
+      <li><b>Fit on 360×640 (Comfortable)</b>: header ~88 px, drift line ~56, arrow 200 + "North up", then each figure on its own row (64 px numbers). Bearing starts about 440 px down, under the pinned buttons, so <b>bearing and distance are below the fold while it sounds</b>.</li>
+      <li><b>Notification</b>: <code>alarmNotificationFor</code> ignores the reason for MOB. Always "MAN OVERBOARD" / "Man overboard — tap to open", with a <b>Stop</b> button (the screen says Silence; "Stop" can read as "stop the MOB"). The plumbing to update the text is there already (<code>updateAlarm</code>).</li>
+    </ul>
+    <h2>Rules every option keeps</h2>
+    <ul>
+      <li>Silence stays at the bottom, far from the hold-to-mark MOB button at the top right. 56 px tall, full width.</li>
+      <li>Clear MOB stays a 1 s hold and a confirm, at the end of the scroll.</li>
+      <li>Which cause the screen names, if two sound at once: monitor lost, then saved MOB lost, then GPS lost, then GPS poor, then a new mark. The others still show as notices.</li>
+      <li>Words for each cause live in Dart (display only). No engine change: "second mark" is Press sounding with more than one mark.</li>
+      <li>Night: Silence is filled red (#FF2020) with black text. No white. The notification is drawn by Android in the phone's own theme; Dhruva can't colour it. The full-screen MOB screen opens over the lock screen anyway.</li>
+    </ul>
+  </div>
+</main>
+<script>
+const CAUSES = {
+  press:  { name: 'MOB just pressed',
+            today: 'MAN OVERBOARD', notices: [], dim: false,
+            head: 'MOB MARKED', line: 'Keep pointing at them.',
+            nTitle: 'MAN OVERBOARD', nBody: 'MOB 1 marked. Tap to open.' },
+  second: { name: 'Second mark',
+            today: 'MAN OVERBOARD', notices: [], dim: false, second: true,
+            head: 'MOB 2 MARKED', line: 'The arrow now points to MOB 2.',
+            nTitle: 'MAN OVERBOARD — MOB 2', nBody: 'Second mark made. Tap to open.' },
+  gps:    { name: 'GPS lost',
+            today: 'MAN OVERBOARD — GPS LOST', notices: ['GPS LOST — numbers are from the last fix'], dim: true,
+            head: 'GPS LOST', line: 'Arrow and numbers are from the last fix.',
+            nTitle: 'MAN OVERBOARD — GPS LOST', nBody: 'Numbers are from the last fix. Tap to open.' },
+  poor:   { name: 'Poor accuracy',
+            today: 'MAN OVERBOARD — POOR GPS ACCURACY', notices: ['POOR GPS ACCURACY — numbers may be wrong'], dim: false,
+            head: 'GPS POOR', line: 'Numbers may be off by about 85 m.',
+            nTitle: 'MAN OVERBOARD — GPS POOR', nBody: 'Numbers may be off by about 85 m. Tap to open.' },
+};
+const OPTIONS = {
+  today: { name: 'Today', text: `<p><b>Today</b>, for comparison. Silence and Chart look the same; the cause is a long suffix in the header; bearing and distance are under the buttons.</p>` },
+  a: { name: 'A · Restyle', text: `<p><b>Option A — restyle only (smallest change).</b> Same layout. The header keeps "MAN OVERBOARD" and gets the cause on its own short line. While it sounds, Silence is filled and full width, and Chart is gone. Once silenced, Chart comes back full width, outlined. Notification says the cause, and its button says Silence.</p><p><b>Weak spot:</b> bearing and distance are still below the fold on a 360×640 phone while it sounds.</p>` },
+  b: { name: 'B · Alarm block', text: `<p><b>Option B — cause and Silence in one block (recommended).</b> While it sounds, the bottom of the screen is one bordered block: what is wrong, one line on what it means, and Silence under it. Above it: a smaller arrow and bearing and distance on two rows (48 px). The drift line, Chart and Clear wait until it is silenced. Once silenced, the block goes and the screen is the guidance screen: big arrow, the same two rows, Chart at the bottom, Clear at the end of the scroll.</p>` },
+  c: { name: 'C · Takeover', text: `<p><b>Option C — the alarm takes the whole screen (boldest).</b> While it sounds there is no arrow: the cause in big type, bearing and distance on one line, and a huge Silence filling the lower part. Once silenced, the same guidance screen as B.</p><p><b>Weak spots:</b> no arrow until silenced; the big Silence is easy to hit by accident (harmless, but it hides the cause); the jump from takeover to guidance is a big change for someone already stressed.</p>` },
+};
+let opt = 'b', cause = 'gps', theme = 'day';
+
+function bar(id, items, cur, set) {
+  const el = document.getElementById(id);
+  el.querySelectorAll('button').forEach(b => b.remove());
+  for (const [k, v] of Object.entries(items)) {
+    const b = document.createElement('button');
+    b.textContent = v; if (k === cur) b.className = 'on';
+    b.onclick = () => { set(k); draw(); };
+    el.appendChild(b);
+  }
+}
+const arrow = (size, deg) => `<svg class="arrow" width="${size}" height="${size}" viewBox="-100 -100 200 200"><g transform="rotate(${deg})"><path stroke-width="4" stroke-linejoin="round" d="M0,-100 L62,-10 L22,-10 L22,90 L-22,90 L-22,-10 L-62,-10 Z"/></g></svg>`;
+const mobBtn = (s = 64) => `<div class="mobbtn" style="width:${s}px;height:${s}px">MOB</div>`;
+const shell = (inner, land) => `<div class="phone t-${theme}${land ? ' land' : ''}">${land ? '' : '<div class="status"><span>14:02</span><span>▲ ▮ 82%</span></div>'}<div class="area"><div class="frame">${inner}</div></div>${land ? '' : '<div class="gesture"><i></i></div>'}</div>`;
+const figs = (c) => `<div class="${c.dim ? 'dim' : ''}">
+    <div class="figrow"><span class="label">Bearing</span><span class="num">245°T</span></div>
+    <div class="figrow"><span class="label">Distance</span><span class="num">0.12 nm</span></div></div>`;
+const notices = (c) => c.notices.map(n => `<div class="notice">${n}</div>`).join('');
+const targets = (c) => c.second ? `<div class="body" style="margin-top:16px">Target: MOB 2</div>
+   <div style="display:flex;gap:12px;margin-top:8px"><span class="btn outline" style="height:48px;padding:0 16px;font-size:16px">MOB 1</span><span class="btn silence" style="height:48px;padding:0 16px;font-size:16px">MOB 2</span></div>` : '';
+const elapsed = `<div class="label" style="margin-top:4px">Elapsed 00:42</div>`;
+
+function todayScreen(c, sounding) {
+  return shell(`<div class="hdr"><div class="title">${sounding ? c.today : 'MAN OVERBOARD'}</div>${mobBtn()}</div>
+    <div class="scroll fade">
+      <div class="body">Marks where they went in — allow for drift</div><div style="height:16px"></div>
+      ${notices(c)}
+      <div class="center ${c.dim ? 'dim' : ''}">${arrow(200, 245)}</div>
+      <div class="center label">North up</div><div style="height:16px"></div>
+      <div class="figs ${c.dim ? 'dim' : ''}"><div><div class="label">Bearing</div><div class="num">245°T</div></div>
+        <div><div class="label">Distance</div><div class="num">0.12 nm</div></div>
+        <div><div class="label">Elapsed</div><div class="num">00:42</div></div></div>
+    </div>
+    <div class="pin"><div class="btn" style="flex:2">Silence</div><div class="btn" style="flex:1">Chart</div></div>`);
+}
+function aScreen(c, sounding) {
+  const head = sounding ? c.head.charAt(0) + c.head.slice(1).toLowerCase() + ' — ' + c.line.charAt(0).toLowerCase() + c.line.slice(1) : '';
+  return shell(`<div class="hdr"><div style="flex:1"><div class="title">MAN OVERBOARD</div>${sounding ? `<div class="notice" style="margin:4px 0 0">${head.replace(/\.$/, '')}</div>` : ''}</div>${mobBtn()}</div>
+    <div class="scroll fade">
+      <div class="body">Marks where they went in — allow for drift</div><div style="height:16px"></div>
+      ${sounding ? '' : notices(c)}
+      <div class="center ${c.dim ? 'dim' : ''}">${arrow(200, 245)}</div>
+      <div class="center label">North up</div><div style="height:16px"></div>
+      <div class="figs ${c.dim ? 'dim' : ''}"><div><div class="label">Bearing</div><div class="num">245°T</div></div>
+        <div><div class="label">Distance</div><div class="num">0.12 nm</div></div></div>
+    </div>
+    <div class="pin">${sounding ? '<div class="btn silence" style="flex:1">Silence</div>' : '<div class="btn outline" style="flex:1">Chart</div>'}</div>`);
+}
+function guidance(c, land) {
+  // The silenced screen shared by B and C.
+  if (land) return shell(`<div style="display:flex;flex:1;min-height:0">
+      <div style="flex:1;display:flex;flex-direction:column;min-width:0">
+        <div class="hdr" style="padding:12px 16px 0"><div class="title" style="font-size:24px">MAN OVERBOARD</div></div>
+        <div style="padding:8px 16px;display:flex;gap:16px;align-items:center;flex:1">
+          <div class="${c.dim ? 'dim' : ''}">${arrow(140, 245)}</div>
+          <div style="flex:1">${notices(c).replace(/class="notice"/g, 'class="notice" style="font-size:16px"')}${figs(c)}${elapsed}</div></div>
+      </div>
+      <div style="width:200px;display:flex;flex-direction:column;justify-content:space-between;padding:12px 16px 16px 0">
+        <div style="display:flex;justify-content:flex-end">${mobBtn(56)}</div>
+        <div class="btn outline">Chart</div></div></div>`, true);
+  return shell(`<div class="hdr"><div class="title">MAN OVERBOARD</div>${mobBtn()}</div>
+    <div class="scroll fade" style="padding-top:16px">
+      ${notices(c)}
+      <div class="center ${c.dim ? 'dim' : ''}">${arrow(140, 245)}</div>
+      <div class="center label">North up</div>
+      ${figs(c)}${elapsed}
+      ${targets(c)}
+      <div class="body" style="margin-top:16px">Marks where they went in — allow for drift</div>
+      <div style="margin-top:16px"><span class="clear">Clear MOB</span><div class="label" style="margin-top:8px">Hold 1 s, then confirm</div></div>
+    </div>
+    <div class="pin"><div class="btn outline" style="flex:1">Chart</div></div>`, false);
+}
+function bScreen(c, sounding, land) {
+  if (!sounding) return guidance(c, land);
+  const block = `<div class="block" ${land ? 'style="margin:0"' : ''}><div class="cause">${c.head}</div><div class="cline">${c.line}</div><div class="btn silence">Silence</div></div>`;
+  if (land) return shell(`<div style="display:flex;flex:1;min-height:0">
+      <div style="flex:1;display:flex;flex-direction:column;min-width:0">
+        <div class="hdr" style="padding:12px 16px 0"><div class="title" style="font-size:24px">MAN OVERBOARD</div></div>
+        <div style="padding:8px 16px;display:flex;gap:16px;align-items:center;flex:1">
+          <div class="${c.dim ? 'dim' : ''}">${arrow(120, 245)}</div><div style="flex:1">${figs(c)}${elapsed}</div></div>
+      </div>
+      <div style="width:250px;display:flex;flex-direction:column;justify-content:space-between;padding:12px 16px 16px 0">
+        <div style="display:flex;justify-content:flex-end">${mobBtn(56)}</div>${block}</div></div>`, true);
+  return shell(`<div class="hdr"><div class="title">MAN OVERBOARD</div>${mobBtn()}</div>
+    <div style="flex:1;padding:8px 24px 0;overflow:hidden">
+      <div class="center ${c.dim ? 'dim' : ''}">${arrow(112, 245)}</div>
+      ${figs(c)}
+    </div>${block}`);
+}
+function cScreen(c, sounding) {
+  if (!sounding) return guidance(c, false);
+  return shell(`<div class="hdr"><div class="title" style="font-size:22px">MAN OVERBOARD</div>${mobBtn()}</div>
+    <div style="flex:1;padding:12px 24px 0;display:flex;flex-direction:column;justify-content:center">
+      <div class="cause" style="font-size:44px">${c.head}</div>
+      <div class="cline" style="font-size:22px">${c.line}</div>
+      <div class="${c.dim ? 'dim' : ''}" style="font-size:40px;font-weight:900;white-space:nowrap">245°T · 0.12 nm</div>
+    </div>
+    <div class="pin"><div class="btn silence big" style="flex:1">Silence</div></div>`);
+}
+function notification(c, o, sounding) {
+  const dark = theme === 'night';
+  let t, b, acts;
+  if (!sounding) { t = 'MOB watch on'; b = 'Dhruva is watching for man overboard. Tap to open.'; acts = ''; }
+  else if (o === 'today') { t = 'MAN OVERBOARD'; b = 'Man overboard — tap to open'; acts = 'Stop'; }
+  else { t = c.nTitle; b = c.nBody; acts = 'Silence'; }
+  return `<div class="lock ${dark ? 'dark' : ''}"><div class="clock">14:02</div>
+    <div class="notif"><div class="app"><b></b> Dhruva · now</div><div class="nt">${t}</div><div class="nb">${b}</div>
+    ${acts ? `<div class="acts">${acts.toUpperCase()}</div>` : ''}</div></div>`;
+}
+function draw() {
+  document.body.className = theme === 'night' ? 'page-night' : '';
+  bar('optBar', Object.fromEntries(Object.entries(OPTIONS).map(([k, v]) => [k, v.name])), opt, v => opt = v);
+  bar('causeBar', Object.fromEntries(Object.entries(CAUSES).map(([k, v]) => [k, v.name])), cause, v => cause = v);
+  bar('themeBar', { day: 'Day', dusk: 'Dusk', night: 'Night' }, theme, v => theme = v);
+  const c = CAUSES[cause];
+  document.getElementById('optText').innerHTML = OPTIONS[opt].text;
+  const fn = { today: todayScreen, a: aScreen, b: bScreen, c: cScreen }[opt];
+  const cell = (cap, html, note = '') => `<div><p class="cap">${cap}</p>${html}${note ? `<p class="note">${note}</p>` : ''}</div>`;
+  let h = cell('Sounding', fn(c, true)) + cell('After Silence', fn(c, false));
+  h += cell('Notification while sounding<span class="tag">drawn by Android</span>', notification(c, opt, true),
+            opt === 'today' ? 'The reason is ignored; the button says Stop.' : 'The title names the cause; the button says Silence, the same word as the screen.');
+  h += cell('After Silence', notification(c, opt, false), 'The alarm notification goes; the ongoing watch notice stays.');
+  document.getElementById('frames').innerHTML = h;
+  let x = '';
+  if (opt === 'b') {
+    x = `<h2>Option B in a short landscape window (640×360, Compact)</h2><div class="row">${
+      `<div><p class="cap">Sounding</p>${bScreen(c, true, true)}</div><div><p class="cap">After Silence</p>${bScreen(c, false, true)}</div>`}</div>
+      <p class="note" style="max-width:760px">Two columns: guidance on the left, the MOB button top right and the block (or Chart) bottom right. Silence stays 56 px.</p>
+      <h2>Why B</h2><ul>
+      <li>It is the only option that shows the cause, Silence, bearing and distance together on a 360×640 phone without scrolling (header ~88 px, arrow 112, two 48 px rows ~120, block ~170 = ~490 of ~540).</li>
+      <li>The cause sits right on top of the button that answers it, so reading why and tapping Silence is one glance.</li>
+      <li>At night the filled red Silence is the only filled thing on a black screen.</li>
+      <li>Once silenced the screen is the guidance screen people already know, minus the Silence button that did nothing.</li>
+      <li>Fewer choices while sounding: one button (Silence) plus the hold-only MOB button; Chart and Clear come back after.</li></ul>
+      <h2>Changes B needs</h2><ul>
+      <li><code>mob_screen.dart</code>: the block while sounding; Chart full width after; bearing and distance as two rows; arrow size from the theme (new <code>mobArrowSounding</code>, Comfortable 112 / Compact 96).</li>
+      <li><code>mob_text.dart</code>: a cause title and line per cause, and the order rule above.</li>
+      <li><code>alarm_service.dart</code>: MOB notification title and body from the cause; a "Silence" action on the MOB channel.</li>
+      <li>No engine change. Tests in both sizes, Day/Dusk/Night, 360×640 and 640×360.</li></ul>`;
+  }
+  document.getElementById('extra').innerHTML = x;
+}
+draw();
+</script>
+</body>
+</html>

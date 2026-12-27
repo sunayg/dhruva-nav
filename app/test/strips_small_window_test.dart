@@ -25,6 +25,20 @@ const _broken = DataStoreErrorDto(
   canStartNew: true,
 );
 
+/// [_activeMob] after Silence and Chart, still sounding: the strip's tallest.
+final _stillSoundingMob = MobStateDto(
+  active: _activeMob.active,
+  marks: _activeMob.marks,
+  targetId: _activeMob.targetId,
+  guidance: _activeMob.guidance,
+  causes: [MobCauseDto(kind: MobCauseKind.press, acknowledged: true)],
+  sounding: true,
+  elapsedS: _activeMob.elapsedS,
+  tickSeq: _activeMob.tickSeq + 1,
+  restored: _activeMob.restored,
+  simulatorNote: _activeMob.simulatorNote,
+);
+
 const _activeMob = MobStateDto(
   active: true,
   marks: [
@@ -158,11 +172,21 @@ void main() {
                   ),
                 );
               }
+              // The MOB's own stop works: only the anchor's sound may be on.
+              player.failStop = null;
               gps.value = 'Location is off';
               api.setDataStoreError(_broken);
               api.emitMob(_activeMob);
               await tester.pump(const Duration(milliseconds: 100));
+              // The alarm sounds: Silence first, then Chart.
+              await tester.tap(find.byKey(const Key('mobSilenceButton')));
+              await tester.pump(const Duration(milliseconds: 100));
               await tester.tap(find.byKey(const Key('mobChartButton')));
+              // The strips are worst-case with the MOB still sounding: the
+              // engine says so again, with the cause already seen, so the
+              // screen stays shrunk.
+              api.emitMob(_stillSoundingMob);
+              await tester.pump(const Duration(milliseconds: 100));
               tester.view.physicalSize = view;
               if (!linux && view.width < view.height) {
                 // Android's status bar and 3-button navigation bar.

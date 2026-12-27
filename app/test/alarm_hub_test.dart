@@ -460,7 +460,7 @@ void main() {
     expect(a.details.channelId, 'anchor_alarm_v2');
     expect(m.id, 4103);
     expect(m.title, 'MAN OVERBOARD');
-    expect(m.body, 'Man overboard — tap to open');
+    expect(m.body, 'boat 40 m away');
     expect(m.details.channelId, 'mob_alarm_v1');
     expect(m.details.channelName, 'Man overboard');
     expect(m.details.fullScreenIntent, isFalse);
@@ -509,7 +509,11 @@ void main() {
       expect(d.additionalFlags, [4], reason: 'insistent: ${kind.name}');
       final stop = d.actions!.single;
       expect(stop.id, stopActionId);
-      expect(stop.title, 'Stop');
+      expect(
+        stop.title,
+        kind == AlarmKind.mob ? 'Silence' : 'Stop',
+        reason: kind.name,
+      );
       expect(stop.showsUserInterface, isTrue, reason: 'opens the alarm');
       expect(
         stop.cancelNotification,

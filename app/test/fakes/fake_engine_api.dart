@@ -1482,6 +1482,9 @@ class FakeEngineApi extends EngineApi {
 
   /// When set, [moveMobMark] throws it.
   Object? moveMobMarkError;
+
+  /// When set, [silenceMob] throws it.
+  Object? silenceMobError;
   String? mobRestoreErrorText;
 
   /// One engine tick: `tickSeq` moves on by one, and `elapsedS` by one while
@@ -1577,6 +1580,8 @@ class FakeEngineApi extends EngineApi {
   @override
   void silenceMob() {
     mobCalls.add('silenceMob');
+    final fail = silenceMobError;
+    if (fail != null) throw fail;
     if (!mob.active) return;
     emitMob(
       MobStateDto(
