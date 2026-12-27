@@ -17,6 +17,7 @@ use common::{FakeClock, config, open};
 use dhruva_charts::ChartKind;
 use dhruva_core::Bounds;
 use dhruva_engine::import::{ImportError, SourceEntry};
+use dhruva_engine::import_job::JobEnd;
 use dhruva_engine::{Engine, EngineConfig, EngineError, EngineEvent, GroupNotice};
 use tempfile::TempDir;
 
@@ -90,10 +91,21 @@ impl Fx {
     }
 }
 
+/// Start the open plan and copy every file the job hands out.
 fn copy_all(e: &Engine, id: &str, src: &Path, entries: &[SourceEntry]) {
-    for (i, en) in entries.iter().enumerate() {
-        e.import_file(id, i, File::open(src.join(&en.rel_path)).unwrap())
+    e.import_start(id).unwrap();
+    while let Some((i, _)) = e.import_next(id).unwrap() {
+        let name = &entries[i].rel_path;
+        e.import_file(id, i, File::open(src.join(name)).unwrap())
             .unwrap();
+    }
+}
+
+/// End the job; the set must be in place. Returns its folder.
+fn finish(e: &Engine, id: &str) -> PathBuf {
+    match e.import_finish(id).unwrap() {
+        JobEnd::Done(p) => p,
+        other => panic!("{other:?}"),
     }
 }
 
@@ -101,7 +113,7 @@ fn import_set(e: &Engine, f: &Fx, name: &str, n: usize) -> PathBuf {
     let (src, entries) = f.source(n);
     let p = e.import_plan(&f.lib, name, SRC, entries.clone()).unwrap();
     copy_all(e, &p.id, &src, &entries);
-    e.import_commit(&p.id).unwrap()
+    finish(e, &p.id)
 }
 
 /// Charts the user has: the built-in base map is not counted.
@@ -241,6 +253,7 @@ fn progress_counts_the_whole_plan() {
     let total: u64 = entries.iter().map(|x| x.size).sum();
     let p = e.import_plan(&f.lib, "P", SRC, entries.clone()).unwrap();
     copy_all(&e, &p.id, &src, &entries);
+    finish(&e, &p.id);
     let prog: Vec<(u64, u64)> = rx
         .try_iter()
         .filter_map(|ev| match ev {
@@ -259,7 +272,6 @@ fn progress_counts_the_whole_plan() {
     assert!(prog.iter().all(|&(_, t)| t == total));
     assert_eq!(prog.last().unwrap().0, total);
     assert!(prog.windows(2).all(|w| w[0].0 <= w[1].0));
-    e.import_abort(&p.id);
 }
 
 #[test]
@@ -320,7 +332,7 @@ fn unknown_plan_id_is_not_found() {
         Err(EngineError::NotFound)
     ));
     assert!(matches!(
-        e.import_commit("nope"),
+        e.import_finish("nope"),
         Err(EngineError::NotFound)
     ));
     assert!(matches!(
@@ -347,6 +359,7 @@ fn cancel_works_while_a_file_is_copying() {
         doc: String::new(),
     }];
     let p = e.import_plan(&f.lib, "Big", SRC, entries).unwrap();
+    e.import_start(&p.id).unwrap();
     // A socket whose far end says nothing: the copy blocks in read.
     let (mut tx, rx) = UnixStream::pair().unwrap();
     let fd = File::from(OwnedFd::from(rx));
@@ -369,44 +382,9 @@ fn cancel_works_while_a_file_is_copying() {
         matches!(res, Err(EngineError::Import(ImportError::Cancelled))),
         "{res:?}"
     );
-    e.import_abort(&p.id);
-    assert!(e.wait_for_import_deletes(Duration::from_secs(10)));
+    assert_eq!(e.import_finish(&p.id).unwrap(), JobEnd::Cancelled);
     assert!(fs::read_dir(&f.lib).unwrap().next().is_none());
     assert_eq!(nc(&e), 0);
-}
-
-#[test]
-fn commit_and_abort_wait_for_a_running_copy() {
-    let f = fx();
-    let e = open(f.cfg());
-    let entries = vec![SourceEntry {
-        rel_path: "big.kap".into(),
-        size: 100,
-        modified_ms: 1,
-        doc: String::new(),
-    }];
-    let p = e.import_plan(&f.lib, "Big", SRC, entries).unwrap();
-    let (mut tx, rx) = UnixStream::pair().unwrap();
-    let fd = File::from(OwnedFd::from(rx));
-    let staged = p.staging.join("big.kap");
-    std::thread::scope(|s| {
-        let h = s.spawn(|| e.import_file(&p.id, 0, fd));
-        while !staged.exists() {
-            std::thread::yield_now();
-        }
-        assert!(matches!(
-            e.import_commit(&p.id),
-            Err(EngineError::InvalidInput(_))
-        ));
-        // Abort during a copy stops it and does not close the import.
-        e.import_abort(&p.id);
-        tx.write_all(&[0u8; 100]).unwrap();
-        drop(tx);
-        assert!(h.join().unwrap().is_err());
-    });
-    e.import_abort(&p.id);
-    assert!(e.wait_for_import_deletes(Duration::from_secs(10)));
-    assert!(fs::read_dir(&f.lib).unwrap().next().is_none());
 }
 
 #[test]
@@ -416,18 +394,24 @@ fn failed_copy_leaves_nothing_in_the_catalog() {
     let (src, mut entries) = f.source(2);
     entries[1].size += 5; // The file is shorter than the picker said.
     let p = e.import_plan(&f.lib, "Bad", SRC, entries.clone()).unwrap();
+    e.import_start(&p.id).unwrap();
     e.import_file(&p.id, 0, File::open(src.join("c0.kap")).unwrap())
         .unwrap();
     assert!(
         e.import_file(&p.id, 1, File::open(src.join("c1.kap")).unwrap())
             .is_err()
     );
-    e.import_abort(&p.id);
+    // The import stops with the file named; what was copied is kept.
+    match e.import_finish(&p.id).unwrap() {
+        JobEnd::Stopped(Some(why)) => assert!(why.contains("c1.kap"), "{why}"),
+        other => panic!("{other:?}"),
+    }
     assert_eq!(nc(&e), 0);
+    assert!(p.staging.join("c0.kap").is_file());
+    e.import_discard(&p.id).unwrap();
     assert!(e.wait_for_import_deletes(Duration::from_secs(10)));
     assert!(fs::read_dir(&f.lib).unwrap().next().is_none());
 }
-
 #[test]
 fn update_rescans_and_replaces() {
     let f = fx();
@@ -441,15 +425,12 @@ fn update_rescans_and_replaces() {
     assert!(p.update);
     assert_eq!(p.copy.len(), 1); // c0 is unchanged
     copy_all_plan(&e, &p, &src);
-    e.import_commit(&p.id).unwrap();
+    finish(&e, &p.id);
     assert_eq!(nc(&e), 2);
 }
 
 fn copy_all_plan(e: &Engine, p: &dhruva_engine::import::ImportPlan, src: &Path) {
-    for (i, en) in p.copy.iter().enumerate() {
-        e.import_file(&p.id, i, File::open(src.join(&en.rel_path)).unwrap())
-            .unwrap();
-    }
+    copy_all(e, &p.id, src, &p.copy);
 }
 
 #[test]
@@ -460,7 +441,7 @@ fn files_go_to_imported_files() {
     let p = e.import_files_plan(&f.lib, entries).unwrap();
     assert_eq!(p.dest, f.lib.join("Imported files"));
     copy_all_plan(&e, &p, &src);
-    e.import_commit(&p.id).unwrap();
+    finish(&e, &p.id);
     assert_eq!(nc(&e), 1);
     assert!(f.lib.join("Imported files/c0.kap").is_file());
 }
@@ -603,7 +584,7 @@ fn an_import_started_right_after_open_is_not_cleaned_away() {
     assert!(e.wait_for_first_chart_scan(Duration::from_secs(10)));
     assert!(!f.lib.join(".importing-dead").exists());
     assert!(p.staging.join("c0.kap").is_file());
-    e.import_commit(&p.id).unwrap();
+    finish(&e, &p.id);
     assert_eq!(nc(&e), 1);
 }
 
@@ -615,56 +596,6 @@ fn commit_right_after_open_is_not_lost_to_the_first_scan() {
     import_set(&e, &f, "NOAA", 2);
     assert!(e.wait_for_first_chart_scan(Duration::from_secs(10)));
     assert_eq!(nc(&e), 2);
-}
-
-#[test]
-fn abort_open_clears_an_open_import() {
-    let f = fx();
-    let e = open(f.cfg());
-    e.import_abort_open(); // nothing open: nothing happens
-    let (src, entries) = f.source(1);
-    let p = e.import_plan(&f.lib, "A", SRC, entries.clone()).unwrap();
-    e.import_file(&p.id, 0, File::open(src.join("c0.kap")).unwrap())
-        .unwrap();
-    assert!(p.staging.exists());
-    e.import_abort_open();
-    assert!(e.wait_for_import_deletes(Duration::from_secs(10)));
-    assert!(!p.staging.exists());
-    assert!(fs::read_dir(&f.lib).unwrap().next().is_none());
-    e.import_plan(&f.lib, "B", SRC, entries).unwrap();
-}
-
-#[test]
-fn abort_open_cancels_a_running_copy() {
-    let f = fx();
-    let e = open(f.cfg());
-    let entries = vec![SourceEntry {
-        rel_path: "big.kap".into(),
-        size: 100,
-        modified_ms: 1,
-        doc: String::new(),
-    }];
-    let p = e.import_plan(&f.lib, "Big", SRC, entries.clone()).unwrap();
-    let (mut tx, rx) = UnixStream::pair().unwrap();
-    let fd = File::from(OwnedFd::from(rx));
-    let staged = p.staging.join("big.kap");
-    std::thread::scope(|s| {
-        let h = s.spawn(|| e.import_file(&p.id, 0, fd));
-        while !staged.exists() {
-            std::thread::yield_now();
-        }
-        e.import_abort_open();
-        tx.write_all(&[0u8; 16]).unwrap();
-        drop(tx);
-        assert!(matches!(
-            h.join().unwrap(),
-            Err(EngineError::Import(ImportError::Cancelled))
-        ));
-    });
-    e.import_abort_open();
-    assert!(e.wait_for_import_deletes(Duration::from_secs(10)));
-    assert!(fs::read_dir(&f.lib).unwrap().next().is_none());
-    e.import_plan(&f.lib, "B", SRC, entries).unwrap();
 }
 
 #[test]
@@ -680,7 +611,7 @@ fn a_refused_file_step_does_not_leave_the_import_busy() {
     );
     e.import_file(&p.id, 0, File::open(src.join("c0.kap")).unwrap())
         .unwrap();
-    e.import_commit(&p.id).unwrap();
+    finish(&e, &p.id);
 }
 
 #[test]
@@ -693,14 +624,14 @@ fn a_panicking_first_scan_does_not_block_an_import() {
     let e = Engine::open_with_hooks(f.cfg(), hooks).unwrap();
     // The scan thread has panicked, yet it counts as done.
     assert!(e.wait_for_first_chart_scan(Duration::from_secs(10)));
-    // Commit (which waits for the first scan) and abort_open both return.
+    // Finish (which waits for the first scan) returns.
     let (src, entries) = f.source(1);
     let p = e.import_plan(&f.lib, "A", SRC, entries.clone()).unwrap();
     copy_all(&e, &p.id, &src, &entries);
-    e.import_commit(&p.id).unwrap();
+    finish(&e, &p.id);
     assert_eq!(nc(&e), 1);
     let p = e.import_update_plan(&f.lib, "A", SRC, entries).unwrap();
-    e.import_abort_open();
+    e.import_abort(&p.id);
     assert!(!p.staging.exists());
 }
 
@@ -711,7 +642,7 @@ fn imported_files_has_no_source_to_update_from() {
     let (src, entries) = f.source(1);
     let p = e.import_files_plan(&f.lib, entries).unwrap();
     copy_all_plan(&e, &p, &src);
-    e.import_commit(&p.id).unwrap();
+    finish(&e, &p.id);
     let sets = e.library_sets();
     assert_eq!(sets.len(), 1);
     assert_eq!(sets[0].0, f.lib.join("Imported files"));
@@ -740,6 +671,7 @@ fn progress_across_many_files_is_throttled() {
     let p = e.import_plan(&f.lib, "Many", SRC, entries.clone()).unwrap();
     let t = Instant::now();
     copy_all(&e, &p.id, &src, &entries);
+    finish(&e, &p.id);
     let ms = t.elapsed().as_millis() as usize;
     let prog: Vec<u64> = rx
         .try_iter()
@@ -755,7 +687,6 @@ fn progress_across_many_files_is_throttled() {
         prog.len()
     );
     assert_eq!(*prog.last().unwrap(), 300 * 4);
-    e.import_abort(&p.id);
 }
 
 #[test]
@@ -782,52 +713,21 @@ fn removed_library_set_drops_its_auto_group_on_a_limited_platform() {
 // ---- Follow-ups from #81 (issue #90) ----
 
 #[test]
-fn copying_a_file_again_does_not_count_it_twice() {
-    let f = fx();
-    let e = open(f.cfg());
-    let rx = e.subscribe();
-    let (src, entries) = f.source(2);
-    let p = e.import_plan(&f.lib, "P", SRC, entries.clone()).unwrap();
-    let size0 = entries[0].size;
-    let c0 = || File::open(src.join(&entries[0].rel_path)).unwrap();
-    e.import_file(&p.id, 0, c0()).unwrap();
-    e.import_file(&p.id, 0, c0()).unwrap();
-    let prog: Vec<u64> = rx
-        .try_iter()
-        .filter_map(|ev| match ev {
-            EngineEvent::ImportProgress { bytes_done, .. } => Some(bytes_done),
-            _ => None,
-        })
-        .collect();
-    assert!(prog.iter().all(|&b| b <= size0), "{prog:?}");
-    // The plan ends only when the other file is in too.
-    e.import_file(
-        &p.id,
-        1,
-        File::open(src.join(&entries[1].rel_path)).unwrap(),
-    )
-    .unwrap();
-    let last = rx
-        .try_iter()
-        .filter_map(|ev| match ev {
-            EngineEvent::ImportProgress { bytes_done, .. } => Some(bytes_done),
-            _ => None,
-        })
-        .last();
-    assert_eq!(last, Some(p.bytes));
-    e.import_abort(&p.id);
-}
-
-#[test]
-fn abort_of_a_new_import_returns_before_its_files_are_deleted() {
+fn discard_returns_before_its_files_are_deleted() {
     let f = fx();
     let e = open(f.cfg());
     let (src, entries) = f.source(2);
     let p = e.import_plan(&f.lib, "Big", SRC, entries.clone()).unwrap();
-    copy_all(&e, &p.id, &src, &entries);
+    e.import_start(&p.id).unwrap();
+    let (i, _) = e.import_next(&p.id).unwrap().unwrap();
+    let name = &entries[i].rel_path;
+    e.import_file(&p.id, i, File::open(src.join(name)).unwrap())
+        .unwrap();
+    e.import_stop(&p.id).unwrap();
+    e.import_finish(&p.id).unwrap();
     e.hold_import_deletes(true);
     // Returns at once, though the delete is held.
-    e.import_abort(&p.id);
+    e.import_discard(&p.id).unwrap();
     assert!(p.staging.exists());
     // The next import may start meanwhile.
     let (_, more) = f.source(1);
@@ -837,10 +737,8 @@ fn abort_of_a_new_import_returns_before_its_files_are_deleted() {
     assert!(!p.staging.exists());
     assert!(!f.lib.join("Big").exists());
     e.import_abort(&next.id);
-    assert!(e.wait_for_import_deletes(Duration::from_secs(10)));
     assert!(fs::read_dir(&f.lib).unwrap().next().is_none());
 }
-
 #[test]
 fn a_rolled_forward_update_is_finished_by_the_first_scan() {
     let f = fx();

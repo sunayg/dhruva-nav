@@ -1,0 +1,503 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The engine runs chart imports as jobs that outlive it: start, drive,
+//! finish, stop, resume, discard.
+
+mod common;
+
+#[path = "../../dhruva-charts/tests/support/bsb_writer.rs"]
+mod bsb_writer;
+
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use common::{FakeClock, config, drain, open};
+use dhruva_core::Bounds;
+use dhruva_engine::import::{ImportPlan, SourceEntry};
+use dhruva_engine::import_job::{self, JobEnd};
+use dhruva_engine::{Engine, EngineConfig, EngineError, EngineEvent};
+use tempfile::TempDir;
+
+const SRC: &str = "content://tree/charts";
+const WAIT: Duration = Duration::from_secs(10);
+
+fn kap(path: &Path, west: f64) {
+    let b = Bounds {
+        north: 16.0,
+        south: 15.0,
+        west,
+        east: west + 1.0,
+    };
+    let (w, h) = (4.0, 4.0);
+    let refs = vec![
+        (0.0, 0.0, b.north, b.west),
+        (w, 0.0, b.north, b.east),
+        (w, h, b.south, b.east),
+        (0.0, h, b.south, b.west),
+    ];
+    bsb_writer::write_bsb(
+        path,
+        4,
+        4,
+        1,
+        &[[0, 0, 0], [9, 9, 9]],
+        &[1u8; 16],
+        &refs,
+        500_000,
+    );
+}
+
+struct Fx {
+    dir: TempDir,
+    clock: FakeClock,
+    lib: PathBuf,
+}
+
+fn fx() -> Fx {
+    let dir = TempDir::new().unwrap();
+    let lib = dir.path().join("lib");
+    Fx {
+        dir,
+        clock: FakeClock::new(),
+        lib,
+    }
+}
+
+impl Fx {
+    fn cfg(&self) -> EngineConfig {
+        let mut c = config(self.dir.path(), &self.clock);
+        c.library_dirs = vec![self.lib.clone()];
+        c
+    }
+
+    /// A folder of `n` charts outside the library, as a picker would show.
+    fn source(&self, n: usize) -> (PathBuf, Vec<SourceEntry>) {
+        let src = self.dir.path().join("src");
+        fs::create_dir_all(&src).unwrap();
+        let mut v = Vec::new();
+        for i in 0..n {
+            let name = format!("c{i}.kap");
+            kap(&src.join(&name), 70.0 + i as f64 * 2.0);
+            let size = fs::metadata(src.join(&name)).unwrap().len();
+            v.push(SourceEntry {
+                rel_path: name,
+                size,
+                modified_ms: 1_700_000_000_000,
+                doc: format!("content://doc/{i}"),
+            });
+        }
+        (src, v)
+    }
+}
+
+/// Charts the user has: the built-in base map is not counted.
+fn nc(e: &Engine) -> usize {
+    e.charts()
+        .iter()
+        .filter(|c| c.kind != dhruva_charts::ChartKind::Basemap)
+        .count()
+}
+
+/// Copy the next `n` files the job hands out (all of them for `None`).
+fn drive(e: &Engine, id: &str, src: &Path, plan: &ImportPlan, n: Option<usize>) -> usize {
+    let mut done = 0;
+    while n.is_none_or(|n| done < n) {
+        let Some((i, _doc)) = e.import_next(id).unwrap() else {
+            break;
+        };
+        let f = File::open(src.join(&plan.copy[i].rel_path)).unwrap();
+        e.import_file(id, i, f).unwrap();
+        done += 1;
+    }
+    done
+}
+
+fn start(e: &Engine, f: &Fx, name: &str, n: usize) -> (PathBuf, ImportPlan) {
+    let (src, entries) = f.source(n);
+    let p = e.import_plan(&f.lib, name, SRC, entries).unwrap();
+    e.import_start(&p.id).unwrap();
+    (src, p)
+}
+
+#[test]
+fn start_drive_finish_adds_set_and_rescans() {
+    let f = fx();
+    let e = open(f.cfg());
+    let rx = e.subscribe();
+    let (src, p) = start(&e, &f, "NOAA", 3);
+    assert_eq!(drive(&e, &p.id, &src, &p, None), 3);
+    let end = e.import_finish(&p.id).unwrap();
+    assert_eq!(end, JobEnd::Done(f.lib.join("NOAA")));
+    assert_eq!(nc(&e), 3);
+    assert!(f.lib.join("NOAA/c0.kap").is_file());
+    assert!(!p.staging.exists());
+    let evs = drain(&rx);
+    assert!(evs.contains(&EngineEvent::ChartsChanged), "{evs:?}");
+    assert!(
+        evs.contains(&EngineEvent::ImportEnded {
+            id: p.id.clone(),
+            end: JobEnd::Done(f.lib.join("NOAA")),
+        }),
+        "{evs:?}"
+    );
+    // The slot is free again.
+    let (_, entries) = f.source(1);
+    e.import_plan(&f.lib, "Next", SRC, entries).unwrap();
+}
+
+#[test]
+fn progress_events_are_throttled_and_end_at_total() {
+    let f = fx();
+    let e = open(f.cfg());
+    let rx = e.subscribe();
+    let src = f.dir.path().join("many");
+    fs::create_dir_all(&src).unwrap();
+    let entries: Vec<SourceEntry> = (0..300)
+        .map(|i| {
+            let name = format!("f{i}.kap");
+            fs::write(src.join(&name), b"tiny").unwrap();
+            SourceEntry {
+                rel_path: name,
+                size: 4,
+                modified_ms: 1_700_000_000_000,
+                doc: String::new(),
+            }
+        })
+        .collect();
+    let p = e.import_plan(&f.lib, "Many", SRC, entries).unwrap();
+    e.import_start(&p.id).unwrap();
+    let t = std::time::Instant::now();
+    drive(&e, &p.id, &src, &p, None);
+    e.import_finish(&p.id).unwrap();
+    let ms = t.elapsed().as_millis() as usize;
+    let prog: Vec<u64> = drain(&rx)
+        .into_iter()
+        .filter_map(|ev| match ev {
+            EngineEvent::ImportProgress {
+                id,
+                bytes_done,
+                bytes_total,
+            } => {
+                assert_eq!(id, p.id);
+                assert_eq!(bytes_total, 300 * 4);
+                Some(bytes_done)
+            }
+            _ => None,
+        })
+        .collect();
+    // At most one per 250 ms, plus the first and the last.
+    assert!(
+        prog.len() <= ms / 250 + 2,
+        "{} events in {ms} ms",
+        prog.len()
+    );
+    assert_eq!(*prog.last().unwrap(), 300 * 4);
+    assert!(prog.windows(2).all(|w| w[0] <= w[1]));
+}
+
+#[test]
+fn plan_refused_while_running_or_stopped() {
+    let f = fx();
+    let e = open(f.cfg());
+    let (src, p) = start(&e, &f, "A", 3);
+    let (_, entries) = f.source(1);
+    // Running.
+    assert!(matches!(
+        e.import_plan(&f.lib, "B", SRC, entries.clone()),
+        Err(EngineError::ImportBusy)
+    ));
+    assert!(matches!(
+        e.import_update_plan(&f.lib, "A", SRC, entries.clone()),
+        Err(EngineError::ImportBusy)
+    ));
+    assert!(matches!(
+        e.import_files_plan(&f.lib, entries.clone()),
+        Err(EngineError::ImportBusy)
+    ));
+    // Stopped.
+    drive(&e, &p.id, &src, &p, Some(1));
+    e.import_stop(&p.id).unwrap();
+    assert_eq!(e.import_finish(&p.id).unwrap(), JobEnd::Stopped(None));
+    assert!(matches!(
+        e.import_plan(&f.lib, "B", SRC, entries.clone()),
+        Err(EngineError::ImportBusy)
+    ));
+    assert!(matches!(
+        e.import_files_plan(&f.lib, entries.clone()),
+        Err(EngineError::ImportBusy)
+    ));
+    // Discarded: free.
+    e.import_discard(&p.id).unwrap();
+    e.import_plan(&f.lib, "B", SRC, entries).unwrap();
+}
+
+#[test]
+fn stopped_import_survives_reopen() {
+    let f = fx();
+    let (src, p, done_bytes) = {
+        let e = open(f.cfg());
+        let (src, p) = start(&e, &f, "Keep", 3);
+        drive(&e, &p.id, &src, &p, Some(2));
+        e.import_stop(&p.id).unwrap();
+        assert_eq!(e.import_finish(&p.id).unwrap(), JobEnd::Stopped(None));
+        let done: u64 = p.copy.iter().take(2).map(|c| c.size).sum();
+        (src, p, done)
+    };
+    let e = open(f.cfg()); // waits for the first scan and its clean-up
+    assert!(p.staging.is_dir(), "staging was cleaned away");
+    match e.import_state() {
+        Some(dhruva_engine::ImportState::Stopped(s)) => {
+            assert_eq!(s.id, p.id);
+            assert_eq!(s.done_bytes, done_bytes);
+            assert_eq!(s.total_bytes, p.total_bytes);
+            assert_eq!((s.files, s.files_done), (3, 2));
+        }
+        other => panic!("{other:?}"),
+    }
+    drop(src);
+}
+
+#[test]
+fn reopened_engine_attaches_to_running_job() {
+    let f = fx();
+    let a = open(f.cfg());
+    let (src, p) = start(&a, &f, "Live", 6);
+    drive(&a, &p.id, &src, &p, Some(2));
+    drop(a);
+    // The job is still registered: engine B must not touch its staging.
+    let b = open(f.cfg());
+    let rx = b.subscribe();
+    assert!(p.staging.is_dir(), "the live staging folder was cleaned");
+    match b.import_state() {
+        Some(dhruva_engine::ImportState::Running { id, dest, snapshot }) => {
+            assert_eq!(id, p.id);
+            assert_eq!(dest, f.lib.join("Live"));
+            assert_eq!(snapshot.files_done, 2);
+            assert_eq!(snapshot.files_total, 6);
+        }
+        other => panic!("{other:?}"),
+    }
+    drive(&b, &p.id, &src, &p, None);
+    assert_eq!(
+        b.import_finish(&p.id).unwrap(),
+        JobEnd::Done(f.lib.join("Live"))
+    );
+    let evs = drain(&rx);
+    let total = p.total_bytes;
+    assert!(
+        evs.iter().any(|e| matches!(e,
+            EngineEvent::ImportProgress { id, bytes_done, bytes_total }
+                if *id == p.id && *bytes_done == total && *bytes_total == total)),
+        "{evs:?}"
+    );
+    assert!(evs.contains(&EngineEvent::ChartsChanged), "{evs:?}");
+    assert_eq!(nc(&b), 6);
+    assert!(b.import_state().is_none());
+}
+
+#[test]
+fn a_job_without_its_engine_still_commits() {
+    let f = fx();
+    let e = open(f.cfg());
+    let (src, p) = start(&e, &f, "Orphan", 2);
+    drop(e);
+    let job = import_job::get(&p.id).expect("the job outlives the engine");
+    while let Some((i, _)) = job.next() {
+        let file = File::open(src.join(&p.copy[i].rel_path)).unwrap();
+        job.copy(i, file).unwrap();
+    }
+    assert_eq!(job.finish(), JobEnd::Done(f.lib.join("Orphan")));
+    assert!(f.lib.join("Orphan/c1.kap").is_file());
+    // A new engine sees the set.
+    let e = open(f.cfg());
+    assert_eq!(nc(&e), 2);
+}
+
+#[test]
+fn resume_after_reopen() {
+    let f = fx();
+    let (src, entries) = f.source(3);
+    let id = {
+        let e = open(f.cfg());
+        let p = e.import_plan(&f.lib, "Res", SRC, entries.clone()).unwrap();
+        e.import_start(&p.id).unwrap();
+        drive(&e, &p.id, &src, &p, Some(2));
+        e.import_stop(&p.id).unwrap();
+        e.import_finish(&p.id).unwrap();
+        p.id
+    };
+    let e = open(f.cfg());
+    let rp = e.import_resume_plan(&id, entries).unwrap();
+    assert_eq!(rp.id, id);
+    assert_eq!(rp.done.iter().filter(|d| **d).count(), 2);
+    // A resumed plan holds the slot until it starts.
+    let (_, other) = f.source(1);
+    assert!(matches!(
+        e.import_plan(&f.lib, "X", SRC, other),
+        Err(EngineError::ImportBusy)
+    ));
+    e.import_start(&rp.id).unwrap();
+    assert_eq!(drive(&e, &rp.id, &src, &rp, None), 1);
+    assert_eq!(
+        e.import_finish(&rp.id).unwrap(),
+        JobEnd::Done(f.lib.join("Res"))
+    );
+    assert_eq!(nc(&e), 3);
+    for i in 0..3 {
+        assert!(f.lib.join(format!("Res/c{i}.kap")).is_file());
+    }
+    assert!(e.import_state().is_none());
+}
+
+#[test]
+fn aborting_a_resume_plan_keeps_the_stopped_import() {
+    let f = fx();
+    let (src, entries) = f.source(2);
+    let e = open(f.cfg());
+    let p = e.import_plan(&f.lib, "K", SRC, entries.clone()).unwrap();
+    e.import_start(&p.id).unwrap();
+    drive(&e, &p.id, &src, &p, Some(1));
+    e.import_stop(&p.id).unwrap();
+    e.import_finish(&p.id).unwrap();
+    let rp = e.import_resume_plan(&p.id, entries).unwrap();
+    e.import_abort(&rp.id);
+    assert!(rp.staging.is_dir());
+    assert!(matches!(
+        e.import_state(),
+        Some(dhruva_engine::ImportState::Stopped(_))
+    ));
+}
+
+#[test]
+fn discard_frees_bytes_and_slot() {
+    let f = fx();
+    let e = open(f.cfg());
+    let (src, p) = start(&e, &f, "Gone", 3);
+    drive(&e, &p.id, &src, &p, Some(2));
+    e.import_stop(&p.id).unwrap();
+    e.import_finish(&p.id).unwrap();
+    let on_disk: u64 = p.copy.iter().take(2).map(|c| c.size).sum();
+    let freed = e.import_discard(&p.id).unwrap();
+    assert!(freed >= on_disk, "{freed} < {on_disk}");
+    // No longer a stopped import, at once.
+    assert!(e.import_state().is_none());
+    assert!(e.wait_for_import_deletes(WAIT));
+    assert!(!p.staging.exists());
+    assert!(matches!(
+        e.import_discard(&p.id),
+        Err(EngineError::NotFound)
+    ));
+    let (_, entries) = f.source(1);
+    e.import_plan(&f.lib, "Again", SRC, entries).unwrap();
+}
+
+#[test]
+fn a_running_import_cannot_be_discarded() {
+    let f = fx();
+    let e = open(f.cfg());
+    let (_, p) = start(&e, &f, "Busy", 2);
+    assert!(e.import_discard(&p.id).is_err());
+    assert!(p.staging.is_dir());
+    e.import_cancel(&p.id).unwrap();
+    assert_eq!(e.import_finish(&p.id).unwrap(), JobEnd::Cancelled);
+    assert!(!p.staging.exists());
+}
+
+#[test]
+fn download_commit_waits_while_job_runs() {
+    let f = fx();
+    let e = open(f.cfg());
+    assert!(!e.import_open_for_tests());
+    let (_, p) = start(&e, &f, "L", 1);
+    assert!(e.import_open_for_tests());
+    e.import_cancel(&p.id).unwrap();
+    e.import_finish(&p.id).unwrap();
+    assert!(!e.import_open_for_tests());
+    // An open plan counts too.
+    let (_, entries) = f.source(1);
+    let p = e.import_plan(&f.lib, "M", SRC, entries).unwrap();
+    assert!(e.import_open_for_tests());
+    e.import_abort(&p.id);
+    assert!(!e.import_open_for_tests());
+}
+
+#[test]
+fn remove_set_refused_while_running() {
+    let f = fx();
+    let e = open(f.cfg());
+    let (src, p) = start(&e, &f, "NOAA", 2);
+    drive(&e, &p.id, &src, &p, None);
+    let dest = match e.import_finish(&p.id).unwrap() {
+        JobEnd::Done(d) => d,
+        other => panic!("{other:?}"),
+    };
+    let (_, entries) = f.source(1);
+    let q = e.import_plan(&f.lib, "Next", SRC, entries).unwrap();
+    e.import_start(&q.id).unwrap();
+    assert!(matches!(
+        e.remove_library_set(&dest),
+        Err(EngineError::ImportBusy)
+    ));
+    assert!(dest.is_dir());
+    e.import_cancel(&q.id).unwrap();
+    e.import_finish(&q.id).unwrap();
+    assert!(e.remove_library_set(&dest).is_ok());
+}
+
+#[test]
+fn unknown_ids_are_not_found() {
+    let f = fx();
+    let e = open(f.cfg());
+    let (src, p) = start(&e, &f, "A", 1);
+    let f0 = || File::open(src.join("c0.kap")).unwrap();
+    assert!(matches!(e.import_start("nope"), Err(EngineError::NotFound)));
+    assert!(matches!(e.import_next("nope"), Err(EngineError::NotFound)));
+    assert!(matches!(
+        e.import_file("nope", 0, f0()),
+        Err(EngineError::NotFound)
+    ));
+    assert!(matches!(
+        e.import_finish("nope"),
+        Err(EngineError::NotFound)
+    ));
+    assert!(matches!(e.import_stop("nope"), Err(EngineError::NotFound)));
+    assert!(matches!(
+        e.import_cancel("nope"),
+        Err(EngineError::NotFound)
+    ));
+    assert!(matches!(
+        e.import_discard("nope"),
+        Err(EngineError::NotFound)
+    ));
+    assert!(matches!(
+        e.import_resume_plan("nope", vec![]),
+        Err(EngineError::NotFound)
+    ));
+    // A wrong id changes nothing.
+    e.import_abort("nope");
+    assert!(p.staging.is_dir());
+    e.import_cancel(&p.id).unwrap();
+    e.import_finish(&p.id).unwrap();
+}
+
+#[test]
+fn a_failed_file_stops_the_import_and_names_it() {
+    let f = fx();
+    let e = open(f.cfg());
+    let (src, p) = start(&e, &f, "Bad", 3);
+    let (i, _) = e.import_next(&p.id).unwrap().unwrap();
+    e.import_file(&p.id, i, File::open(src.join(&p.copy[i].rel_path)).unwrap())
+        .unwrap();
+    let (j, _) = e.import_next(&p.id).unwrap().unwrap();
+    e.import_fail(&p.id, j, "cannot open it");
+    assert_eq!(e.import_next(&p.id).unwrap(), None);
+    match e.import_finish(&p.id).unwrap() {
+        JobEnd::Stopped(Some(why)) => assert!(why.contains("cannot open it"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    // Resumable.
+    assert!(matches!(
+        e.import_state(),
+        Some(dhruva_engine::ImportState::Stopped(_))
+    ));
+}

@@ -13,6 +13,7 @@ use dhruva_core::{ColourMode, LatLon, MagZone, bearing_deg, distance_nm};
 use dhruva_download::sources::{Format, Pack, Source, SourceList};
 use dhruva_engine::downloads::PackUpdate;
 use dhruva_engine::import::{ImportError, ImportPlan, SourceEntry, margin_bytes};
+use dhruva_engine::import_job::JobEnd;
 use dhruva_engine::{
     AnchorConfig, AnchorState, CellSummary, ChartHere, ChartHereState, ChartObject, Cm93AreaInfo,
     DataStoreError, DoneCounts, DownloadJob, Engine, EngineConfig, EngineError, EngineEvent,
@@ -1487,6 +1488,10 @@ impl From<EngineEvent> for EngineEventDto {
                 d.kind = EngineEventKind::GpsRequest;
                 d.gps_request = Some(r.into());
             }
+            // shim until Task 4 (#173): the app has no end-of-import event
+            // yet. It keeps the default kind (`ChartsChanged`): one more
+            // chart refresh, harmless.
+            EngineEvent::ImportEnded { .. } => {}
             EngineEvent::ImportProgress {
                 id,
                 bytes_done,
@@ -3143,22 +3148,39 @@ impl DhruvaEngine {
     /// Move the copied files into place and rescan. Returns the set's
     /// folder. Blocks while it moves and rescans.
     pub fn import_commit(&self, id: String) -> Result<String, BridgeError> {
-        Ok(self
-            .engine
-            .import_commit(&id)?
-            .to_string_lossy()
-            .into_owned())
+        // shim until Task 4 (#173): the old flow's commit is the job's end.
+        match self.engine.import_finish(&id)? {
+            JobEnd::Done(dest) => Ok(dest.to_string_lossy().into_owned()),
+            JobEnd::Stopped(Some(why)) => Err(BridgeError {
+                kind: BridgeErrorKind::ImportFailed,
+                message: why,
+            }),
+            JobEnd::Stopped(None) | JobEnd::Cancelled => Err(BridgeError {
+                kind: BridgeErrorKind::ImportCancelled,
+                message: ImportError::Cancelled.to_string(),
+            }),
+        }
     }
 
     /// Throw away import `id`: its staging folder goes, the library is
     /// unchanged.
     pub fn import_abort(&self, id: String) {
+        // shim until Task 4 (#173): a started import ends by cancel and
+        // finish; a plan never started is just forgotten.
+        if self.engine.import_cancel(&id).is_ok() {
+            let _ = self.engine.import_finish(&id);
+        }
         self.engine.import_abort(&id);
+        // A job that already ended without finishing (its move failed)
+        // left a stopped import behind; the old screen cannot resume it.
+        let _ = self.engine.import_discard(&id);
     }
 
-    /// Abort whatever import is open (the app is leaving the screen).
+    /// Used to abort whatever import was open when the app left the
+    /// screen. A no-op now: a running import outlives the screen, and
+    /// cancelling it here would throw away its copy.
     pub fn import_abort_open(&self) {
-        self.engine.import_abort_open();
+        // shim until Task 4 (#173)
     }
 
     /// Every chart set in the library folders.
@@ -4975,10 +4997,25 @@ mod tests {
         let (e, dir) = import_engine();
         let src = dir.path().join("src.kap");
         std::fs::write(&src, vec![7u8; 1 << 20]).unwrap();
-        let plan = one_file_plan(&e, &dir, 1 << 20);
+        let entry = |p: &str| SourceEntryDto {
+            rel_path: p.into(),
+            size: 1 << 20,
+            modified_ms: 1,
+        };
+        let plan = e
+            .import_plan(
+                dir.path().join("Charts").display().to_string(),
+                "Set".into(),
+                "content://tree/1".into(),
+                vec![entry("a.kap"), entry("b.kap")],
+            )
+            .unwrap();
+        // The first file starts the job; a cancel then stops the second.
+        let fd = std::fs::File::open(&src).unwrap().into_raw_fd();
+        e.import_file(plan.id.clone(), 0, fd).unwrap();
         e.import_cancel(plan.id.clone()).unwrap();
         let fd = std::fs::File::open(&src).unwrap().into_raw_fd();
-        let err = e.import_file(plan.id.clone(), 0, fd).unwrap_err();
+        let err = e.import_file(plan.id.clone(), 1, fd).unwrap_err();
         assert_eq!(err.kind, BridgeErrorKind::ImportCancelled);
         e.import_abort(plan.id);
         assert!(e.library_sets().is_empty());
