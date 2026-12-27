@@ -45,6 +45,15 @@ impl Engine {
         }
     }
 
+    /// Set the chart time but send no command to the supervisor, as if the
+    /// control queue had been full. Test hook.
+    #[doc(hidden)]
+    pub fn plugin_test_set_chart_time_without_command(&self, utc_ms: Option<i64>) {
+        if let Some(m) = self.plugin_manager() {
+            *lock(&m.shared.chart_time) = utc_ms;
+        }
+    }
+
     /// The steps of the time bar: the steps of the plugin layers that are
     /// on ([`plugin_time_steps`](Self::plugin_time_steps)) and the valid
     /// times of every published field, together: sorted, no repeats.

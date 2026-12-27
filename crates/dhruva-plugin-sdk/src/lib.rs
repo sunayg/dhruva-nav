@@ -30,8 +30,11 @@
 //! dhruva_plugin_sdk::export_plugin_with_time!(MyPlugin);
 //! ```
 //!
-//! Chart-time changes arrive as the latest only; a dropped or replaced field
-//! is never skipped. A plugin that wants those kinds but has no `time-guest`
+//! Chart-time changes arrive as the latest only. Dropped and replaced
+//! fields are kept in order, within limits (the engine holds at most 1,024
+//! waiting, the oldest going first; a plugin's queue holds 64, the newest
+//! being dropped past that); nothing is kept for a plugin that is not
+//! running. A plugin that wants those kinds but has no `time-guest`
 //! export is refused at load.
 
 wit_bindgen::generate!({

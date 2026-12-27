@@ -231,8 +231,11 @@ interface time-guest {
     use time-events.{time-event};
 
     /// Chart-time changes come as the latest only (a plugin that was slow
-    /// is told the time as it is now, not every step on the way). A
-    /// `field-dropped` or `field-replaced` is never skipped.
+    /// is told the time as it is now, not every step on the way). Field
+    /// events are kept in order, within limits: the engine holds at most
+    /// 1,024 waiting (the oldest go first) and a plugin's queue 64 (the
+    /// newest are dropped). Nothing is kept for a plugin that is not
+    /// running.
     on-time-event: func(e: time-event);
 }
 

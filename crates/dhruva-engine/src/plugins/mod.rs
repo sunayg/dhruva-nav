@@ -505,9 +505,14 @@ impl PluginManager {
     /// Store the chart time and tell the plugins that want it.
     pub fn set_chart_time(&self, utc_ms: Option<i64>) {
         *lock(&self.shared.chart_time) = utc_ms;
-        self.shared
-            .inbox
-            .push_ctl(supervisor::Cmd::ChartTime(utc_ms));
+        // The command only wakes the supervisor, which reads the value; if
+        // the queue is full the next command or a plugin start still sees it.
+        if !self.shared.inbox.push_ctl(supervisor::Cmd::ChartTime) {
+            static LOGGED: AtomicBool = AtomicBool::new(false);
+            if !LOGGED.swap(true, Ordering::Relaxed) {
+                eprintln!("dhruva: the plugin control queue is full; a chart time change waits");
+            }
+        }
     }
 
     pub fn set_colour_mode(&self, mode: ColourModeKind) {

@@ -151,7 +151,7 @@ pub(crate) enum Cmd {
     Colour(ColourModeKind),
     /// The chart time moved (`None`: back to now). The shared value is
     /// already set.
-    ChartTime(Option<i64>),
+    ChartTime,
     /// The field store has notices to deliver (a field was replaced,
     /// removed or evicted).
     FieldNotices,
@@ -735,8 +735,6 @@ struct Sup {
     /// The master switch.
     master: bool,
     colour: Option<ColourModeKind>,
-    /// The chart time the person chose; `None` is now.
-    chart_time: Option<i64>,
     unclear: VecDeque<Duration>,
     /// Plugins removed, or moved to the other host, while this host
     /// connection lives: what the host sent before it saw the `Unload` is
@@ -1075,7 +1073,6 @@ impl Sup {
             foreground: true,
             master: true,
             colour: None,
-            chart_time: None,
             unclear: VecDeque::new(),
             gone: Default::default(),
             barriers: Vec::new(),
@@ -2468,7 +2465,8 @@ impl Sup {
             .collect();
         self.shared.layers.set_offered(id, &named);
         let colour = self.colour;
-        let chart_time = self.chart_time;
+        // The shared value, not a copy: a command can be lost.
+        let chart_time = *lock(&self.shared.chart_time);
         let held = {
             let p = self.plugs.get_mut(id).expect("checked above");
             p.load_sent_at = None;
@@ -2872,8 +2870,10 @@ impl Sup {
                     }
                 }
             }
-            Cmd::ChartTime(t) => {
-                self.chart_time = t;
+            Cmd::ChartTime => {
+                // The command only wakes us: the value is read here, so a
+                // lost command is made good by the next one (or by a start).
+                let t = *lock(&self.shared.chart_time);
                 let e = match t {
                     Some(ms) => TimeEvent::ChartTimeChanged(ms),
                     None => TimeEvent::ChartTimeNow,

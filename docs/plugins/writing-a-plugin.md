@@ -148,7 +148,9 @@ instead of `export_plugin!`. Chart-time changes arrive as the latest only (a
 person dragging the time bar gives you one call, not fifty). `FieldReplaced`
 and `FieldDropped` go to a plugin that read the field (with `read-grid` or
 `sample`) and, for a field the engine had to drop for room, to its owner;
-each one is sent, in order. A plugin that wants these kinds without the
+they are kept in order, within limits: the engine holds at most 1,024
+waiting (the oldest go first) and your queue holds 64 (the newest are
+dropped past that), and nothing is kept while you are not running. A plugin that wants these kinds without the
 export does not load; the reason says so.
 
 What the plugin calls (modules in the SDK prelude): `log`, `settings`
@@ -490,6 +492,12 @@ fn draws_three_rings() {
 ```
 
 **What the fakes are**
+
+- **Time events.** `kit.chart_time_changed(ms)`, `kit.chart_time_now()`,
+  `kit.field_dropped(id)`, `kit.field_replaced(id)` (or
+  `kit.time_event(TimeEvent::..)`) call your `on-time-event` as the engine
+  does, whether or not your offers `want` the kind. A plugin without the
+  `time-guest` export gets `Err(CallError::Failed(..))` naming `time-guest`.
 
 - **Permissions.** You list what the user granted; the default is none, so
   a plugin that forgets to ask for `position` is refused here as it would be

@@ -42,8 +42,11 @@ pub struct Instance {
     time: Option<wasmtime::component::Func>,
 }
 
-/// The name of the optional export, with the interface's package version.
-const TIME_GUEST: &str = "dhruva:plugin/time-guest@0.1.0";
+/// The name of the optional export: the interface in this host's package
+/// version ([`API_VERSION`]).
+fn time_guest_name() -> String {
+    format!("dhruva:plugin/time-guest@{API_VERSION}")
+}
 
 /// A plugin the host knows about. The instance is `None` while loading and
 /// after a fault.
@@ -260,7 +263,7 @@ impl Runtime {
             .map_err(|e| finish(&store, e))?;
         let guest = bindings::Plugin::new(&mut store, &instance).map_err(|e| finish(&store, e))?;
         let time = instance
-            .get_export_index(&mut store, None, TIME_GUEST)
+            .get_export_index(&mut store, None, &time_guest_name())
             .and_then(|i| instance.get_export_index(&mut store, Some(&i), "on-time-event"))
             .and_then(|i| instance.get_func(&mut store, i));
         let ctx = w::InitContext {

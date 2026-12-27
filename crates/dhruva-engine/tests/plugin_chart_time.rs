@@ -257,6 +257,22 @@ fn steps_are_union_of_shown_fields_and_timed_layers() {
     assert_eq!(r.engine.chart_time_steps(), [0, HOUR, 2 * HOUR, 3 * HOUR]);
 }
 
+/// The chart time is read from the shared value, not from a command that
+/// can be lost (the control queue was full): a plugin that starts later is
+/// still told the current time.
+#[test]
+fn a_plugin_that_starts_is_told_the_current_chart_time_even_if_the_command_was_lost() {
+    let mut off = plug(A);
+    off.on = false;
+    let r = Rig::new(vec![off]);
+    // The value is set, the command to the supervisor never arrives.
+    r.engine
+        .plugin_test_set_chart_time_without_command(Some(777));
+    r.engine.plugin_turn_on(A).unwrap();
+    let h = up_wants(&r, &[(A, vec![EventKind::ChartTime])], &[]);
+    assert_eq!(next_time_event(&h, A), TimeEvent::ChartTimeChanged(777));
+}
+
 // ---------------------------------------------------------------- events
 
 #[test]
