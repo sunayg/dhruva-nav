@@ -22,17 +22,22 @@ import android.os.IBinder
  * type) or any other [IllegalStateException]. A crash here would take the
  * whole process down, and with it an armed anchor watch. Returns true when
  * it started; on a refusal calls [onRefused] with a message and returns
- * false. Pure Kotlin so a plain JUnit test can run it.
+ * false. [what] names the service in the message. Pure Kotlin so a plain
+ * JUnit test can run it.
  */
-fun startForegroundGuarded(start: () -> Unit, onRefused: (String) -> Unit): Boolean {
+fun startForegroundGuarded(
+    start: () -> Unit,
+    onRefused: (String) -> Unit,
+    what: String = "download service",
+): Boolean {
     return try {
         start()
         true
     } catch (e: SecurityException) {
-        onRefused("Android refused the download service: ${e.message ?: e.javaClass.simpleName}")
+        onRefused("Android refused the $what: ${e.message ?: e.javaClass.simpleName}")
         false
     } catch (e: IllegalStateException) {
-        onRefused("Android refused the download service: ${e.message ?: e.javaClass.simpleName}")
+        onRefused("Android refused the $what: ${e.message ?: e.javaClass.simpleName}")
         false
     }
 }

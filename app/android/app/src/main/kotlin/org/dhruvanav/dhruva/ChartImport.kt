@@ -71,6 +71,9 @@ class ChartImport(
         /** Folders deeper than this are not walked (a link loop guard). */
         private const val MAX_DEPTH = 32
 
+        /** Folders listed at once. */
+        private const val LIST_THREADS = 8
+
         private val DOC_COLUMNS = arrayOf(
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
             DocumentsContract.Document.COLUMN_DISPLAY_NAME,
@@ -92,8 +95,17 @@ class ChartImport(
 
     private var volumeReceiver: BroadcastReceiver? = null
 
+    private val channel = MethodChannel(messenger, CHANNEL)
+
+    private val importListener: (String, Any?) -> Unit = { method, arg ->
+        main.post { channel.invokeMethod(method, arg) }
+    }
+
     init {
-        MethodChannel(messenger, CHANNEL).setMethodCallHandler(::onCall)
+        channel.setMethodCallHandler(::onCall)
+        // The import service tells Dart how a job ended, or that Android
+        // refused to start it. It may call from any thread.
+        ChartImportService.listener = importListener
         EventChannel(messenger, VOLUMES).setStreamHandler(
             object : EventChannel.StreamHandler {
                 override fun onListen(arguments: Any?, events: EventChannel.EventSink) {
@@ -149,6 +161,19 @@ class ChartImport(
                 if (uri == null) result.error("bad_args", "no folder given", null)
                 else listTree(uri, result)
             }
+            "startImport" -> {
+                val id = call.argument<String>("id")
+                if (id == null) result.error("bad_args", "no import given", null)
+                else {
+                    ChartImportService.start(activity, id, call.argument<String>("title") ?: "charts")
+                    result.success(null)
+                }
+            }
+            "releaseGrants" -> {
+                val keep = call.argument<List<String>>("keep") ?: emptyList()
+                releaseGrants(keep.toSet())
+                result.success(null)
+            }
             "openFd" -> {
                 val uri = call.argument<String>("docUri")
                 if (uri == null) result.error("bad_args", "no file given", null)
@@ -192,7 +217,10 @@ class ChartImport(
     private fun pickTree(initialUri: String?, result: MethodChannel.Result) {
         if (!claimPicker(result)) return
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            .addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION,
+            )
         if (initialUri != null) {
             intent.putExtra(DocumentsContract.EXTRA_INITIAL_URI, Uri.parse(initialUri))
         }
@@ -205,6 +233,7 @@ class ChartImport(
             result.success(null)
             return
         }
+        keepGrant(uri)
         pool.execute {
             val name = try {
                 val doc = DocumentsContract.buildDocumentUriUsingTree(
@@ -223,6 +252,35 @@ class ChartImport(
         }
     }
 
+    // --- source permission ---
+
+    /**
+     * Keep the read permission the picker gave for [uri], so a stopped
+     * import can resume and a service keeps reading after the app is
+     * swiped away. A failure is ignored: the temporary grant still works
+     * while the app is open.
+     */
+    private fun keepGrant(uri: Uri) {
+        try {
+            resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * Give back every persisted read grant whose URI is not in [keep]
+     * (Android keeps only a small number of them per app).
+     */
+    private fun releaseGrants(keep: Set<String>) {
+        for (p in resolver.persistedUriPermissions) {
+            if (p.uri.toString() in keep) continue
+            try {
+                resolver.releasePersistableUriPermission(p.uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     // --- pickFiles ---
 
     private fun pickFiles(result: MethodChannel.Result) {
@@ -231,7 +289,10 @@ class ChartImport(
             .addCategory(Intent.CATEGORY_OPENABLE)
             .setType("*/*")
             .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            .addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION,
+            )
         startPicker(intent, REQ_FILES, result)
     }
 
@@ -239,6 +300,7 @@ class ChartImport(
         val uris = ArrayList<Uri>()
         data.clipData?.let { c -> for (i in 0 until c.itemCount) c.getItemAt(i).uri?.let(uris::add) }
         if (uris.isEmpty()) data.data?.let(uris::add)
+        uris.forEach(::keepGrant)
         pool.execute {
             val out = ArrayList<Map<String, Any?>>()
             for (u in uris) {
@@ -274,16 +336,27 @@ class ChartImport(
     // --- listTree ---
 
     /**
-     * Every file below the picked folder: one query per folder. Folders
-     * are not returned. Waits while a provider says it is still loading.
+     * Every file below the picked folder: one query per folder, on
+     * [LIST_THREADS] threads at once (a provider answers one folder slowly,
+     * many together faster). Folders are not returned. Waits while a
+     * provider says it is still loading.
      */
     private fun listTree(uriStr: String, result: MethodChannel.Result) {
         pool.execute {
-            val out = ArrayList<Map<String, Any?>>()
             try {
                 val tree = Uri.parse(uriStr)
                 val rootId = DocumentsContract.getTreeDocumentId(tree)
-                walk(tree, rootId, "", 0, HashSet(), out)
+                val found = ParallelWalk(LIST_THREADS, MAX_DEPTH) { folderId, prefix ->
+                    children(tree, folderId, prefix)
+                }.walk(rootId)
+                val out = found.map {
+                    mapOf(
+                        "relPath" to it.relPath,
+                        "docUri" to DocumentsContract.buildDocumentUriUsingTree(tree, it.id).toString(),
+                        "size" to it.size,
+                        "modifiedMs" to it.modifiedMs,
+                    )
+                }
                 reply { result.success(out) }
             } catch (e: Exception) {
                 val folder = Uri.parse(uriStr).lastPathSegment?.substringAfterLast(':')
@@ -293,37 +366,23 @@ class ChartImport(
         }
     }
 
-    private fun walk(
-        tree: Uri,
-        folderId: String,
-        prefix: String,
-        depth: Int,
-        seen: MutableSet<String>,
-        out: MutableList<Map<String, Any?>>,
-    ) {
-        if (depth > MAX_DEPTH || !seen.add(folderId)) return
-        val children = ArrayList<Array<Any?>>()
-        queryChildren(tree, folderId, prefix) { children.add(it) }
-        for (c in children) {
+    /** One folder's entries for [ParallelWalk]. */
+    private fun children(tree: Uri, folderId: String, prefix: String): List<Child> {
+        val out = ArrayList<Child>()
+        queryChildren(tree, folderId, prefix) { c ->
             val id = c[0] as? String
             val name = c[1] as? String
             if (id == null || name == null) {
                 throw IllegalStateException("${prefix.ifEmpty { "the folder" }}: a file has no id")
             }
-            val rel = if (prefix.isEmpty()) name else "$prefix/$name"
-            if (c[2] == DocumentsContract.Document.MIME_TYPE_DIR) {
-                walk(tree, id, rel, depth + 1, seen, out)
-            } else {
-                out.add(
-                    mapOf(
-                        "relPath" to rel,
-                        "docUri" to DocumentsContract.buildDocumentUriUsingTree(tree, id).toString(),
-                        "size" to c[3],
-                        "modifiedMs" to c[4],
-                    ),
-                )
-            }
+            out.add(
+                Child(
+                    id, name, c[2] == DocumentsContract.Document.MIME_TYPE_DIR,
+                    c[3] as Long, c[4] as Long,
+                ),
+            )
         }
+        return out
     }
 
     /** One folder's children: [id, name, mime, size, modifiedMs]. */
@@ -422,6 +481,8 @@ class ChartImport(
     }
 
     fun dispose() {
+        // Only ours: a newer activity may have set its own already.
+        if (ChartImportService.listener === importListener) ChartImportService.listener = null
         stopWatchingVolumes()
         pool.shutdown()
     }
