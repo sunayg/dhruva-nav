@@ -6,6 +6,8 @@
 mod common;
 #[path = "support/fake_host.rs"]
 mod fake_host;
+#[path = "support/layers_rig.rs"]
+mod rig;
 
 use std::path::Path;
 use std::sync::mpsc::Receiver;
@@ -1590,4 +1592,158 @@ fn field_abort_request_drops_the_upload_and_its_file() {
         r.ask(&h, A, Request::FieldAbort { upload: 5 }),
         Ok(Reply::Done)
     ));
+}
+
+// ---------------------------------------------------------------- weather at a point (Task B4)
+
+mod weather_at {
+    use super::rig::{self, Rig};
+    use dhruva_engine::plugins::field_render::{WeatherNumber, WeatherValue};
+    use dhruva_plugin_protocol::*;
+
+    const HOUR: i64 = 3_600_000;
+    const T0: i64 = 1_700_000_000_000;
+    const A: &str = "org.a";
+    const B: &str = "org.b";
+
+    fn rig() -> Rig {
+        let r = Rig::new(vec![rig::plug(A), rig::plug(B)]);
+        r.engine.set_chart_time(Some(T0 + HOUR));
+        r
+    }
+
+    /// Publish a field over (0..10, 0..10) with two steps; `f` gives the
+    /// value of each component.
+    fn publish(r: &Rig, who: &str, ds: &str, q: FieldQuantity, f: impl Fn(usize) -> f32) {
+        let area = Bbox {
+            south_deg: 0.0,
+            west_deg: 0.0,
+            north_deg: 10.0,
+            east_deg: 10.0,
+        };
+        let grids = (0..2)
+            .map(|_| {
+                let mut values = Vec::new();
+                for comp in 0..q.components() {
+                    values.extend(std::iter::repeat_n(f(comp), 9));
+                }
+                Grid {
+                    area,
+                    columns: 3,
+                    rows: 3,
+                    values,
+                }
+            })
+            .collect();
+        r.engine
+            .plugin_fields()
+            .unwrap()
+            .publish(
+                who,
+                FieldMeta {
+                    dataset: ds.into(),
+                    quantity: q,
+                    level: FieldLevel::Surface,
+                    part: 0,
+                    run_time_ms: T0,
+                    valid_times_ms: vec![T0, T0 + 3 * HOUR],
+                    source: "Test model".into(),
+                },
+                grids,
+            )
+            .unwrap();
+    }
+
+    fn on(r: &Rig, q: FieldQuantity, who: &str) {
+        let l = r
+            .engine
+            .field_layers()
+            .into_iter()
+            .find(|l| l.quantity == q && l.publisher == who)
+            .expect("a layer");
+        r.engine.set_field_layer(&l.id, true, l.look).unwrap();
+    }
+
+    fn quantities(v: &[WeatherValue]) -> Vec<FieldQuantity> {
+        v.iter().map(|w| w.quantity).collect()
+    }
+
+    #[test]
+    fn weather_at_point_reads_every_shown_field() {
+        let r = rig();
+        // Published in a mixed order; the answer comes in the sailing order.
+        publish(&r, A, "gfs", FieldQuantity::PressureMslPa, |_| 101_300.0);
+        publish(&r, A, "gfs", FieldQuantity::GustMps, |_| 12.0);
+        publish(&r, A, "gfs", FieldQuantity::WindMps, |c| [3.0, 4.0][c]);
+        publish(&r, B, "other", FieldQuantity::PressureMslPa, |_| 100_000.0);
+        publish(&r, A, "gfs", FieldQuantity::WaveHeightM, |_| 2.0);
+        on(&r, FieldQuantity::PressureMslPa, A);
+        on(&r, FieldQuantity::PressureMslPa, B);
+        on(&r, FieldQuantity::WindMps, A);
+        // The gust and the wave height are published but not shown, though
+        // they are in a dataset that has layers on.
+        let v = r.engine.weather_at(5.0, 5.0);
+        assert_eq!(
+            quantities(&v),
+            vec![
+                FieldQuantity::WindMps,
+                FieldQuantity::PressureMslPa,
+                FieldQuantity::PressureMslPa
+            ]
+        );
+        assert_eq!(v[0].value, WeatherNumber::Vector { u: 3.0, v: 4.0 });
+        assert_eq!(v[0].source, "Test model");
+        assert_eq!(v[0].run_ms, T0);
+        assert_eq!(v[0].valid_ms, T0 + HOUR);
+        assert_eq!(v[0].step_offset_h, 1.0);
+        assert_eq!(v[1].value, WeatherNumber::Scalar(101_300.0));
+        assert_eq!(v[2].value, WeatherNumber::Scalar(100_000.0));
+        // Stable between calls.
+        assert_eq!(r.engine.weather_at(5.0, 5.0), v);
+        // The chart time moves the answer; the offset is one decimal.
+        r.engine.set_chart_time(Some(T0 + HOUR + HOUR / 4));
+        let w = r.engine.weather_at(5.0, 5.0);
+        assert_eq!(w[0].valid_ms, T0 + HOUR + HOUR / 4);
+        assert_eq!(w[0].step_offset_h, 1.3);
+    }
+
+    #[test]
+    fn weather_at_outside_dataset_is_empty() {
+        let r = rig();
+        publish(&r, A, "gfs", FieldQuantity::WindMps, |_| 1.0);
+        on(&r, FieldQuantity::WindMps, A);
+        assert_eq!(r.engine.weather_at(5.0, 5.0).len(), 1);
+        // Off the area.
+        assert!(r.engine.weather_at(50.0, 5.0).is_empty());
+        // Out of the time range.
+        r.engine.set_chart_time(Some(T0 + 10 * HOUR));
+        assert!(r.engine.weather_at(5.0, 5.0).is_empty());
+        // A point that is no point.
+        assert!(r.engine.weather_at(f64::NAN, 5.0).is_empty());
+        // Nothing on: nothing.
+        let r = rig();
+        publish(&r, A, "gfs", FieldQuantity::WindMps, |_| 1.0);
+        assert!(r.engine.weather_at(5.0, 5.0).is_empty());
+    }
+
+    #[test]
+    fn weather_at_leaves_out_garbage() {
+        let r = rig();
+        publish(&r, A, "gfs", FieldQuantity::PressureMslPa, |_| 9.0e9);
+        publish(&r, A, "gfs", FieldQuantity::WaveHeightM, |_| f32::NAN);
+        publish(&r, A, "gfs", FieldQuantity::WindMps, |c| [1.0e6, 0.0][c]);
+        publish(&r, A, "gfs", FieldQuantity::CurrentMps, |c| [0.5, 0.5][c]);
+        publish(&r, A, "gfs", FieldQuantity::WavePeriodMeanS, |_| 500.0);
+        for q in [
+            FieldQuantity::PressureMslPa,
+            FieldQuantity::WaveHeightM,
+            FieldQuantity::WindMps,
+            FieldQuantity::CurrentMps,
+            FieldQuantity::WavePeriodMeanS,
+        ] {
+            on(&r, q, A);
+        }
+        let v = r.engine.weather_at(5.0, 5.0);
+        assert_eq!(quantities(&v), vec![FieldQuantity::CurrentMps]);
+    }
 }

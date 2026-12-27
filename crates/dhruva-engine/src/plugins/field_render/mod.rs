@@ -36,6 +36,9 @@ pub mod barbs;
 pub mod isolines;
 pub mod ramps;
 pub mod shading;
+pub mod weather_at;
+
+pub use weather_at::{WeatherNumber, WeatherValue};
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::mpsc::channel;
