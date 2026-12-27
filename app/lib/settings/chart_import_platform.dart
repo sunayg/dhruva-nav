@@ -5,9 +5,16 @@
 /// is `org.dhruvanav.dhruva/chart_import` (`ChartImport.kt`).
 library;
 
+import 'dart:async';
+
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/services.dart'
-    show EventChannel, MethodChannel, MissingPluginException, PlatformException;
+    show
+        EventChannel,
+        MethodCall,
+        MethodChannel,
+        MissingPluginException,
+        PlatformException;
 
 /// A folder the user picked.
 class PickedTree {
@@ -41,6 +48,26 @@ class ChartImportPlatformError implements Exception {
   String toString() => message;
 }
 
+/// Something the Android import service tells Dart.
+sealed class ImportPlatformEvent {
+  const ImportPlatformEvent();
+}
+
+/// The service saw import [id] end. [word] is `done`, `cancelled`,
+/// `stopped` or `stopped<TAB><why>`.
+class ImportPlatformEnded extends ImportPlatformEvent {
+  const ImportPlatformEnded(this.id, this.word);
+  final String id;
+  final String word;
+}
+
+/// Android refused to run the import service; the import is stopped and
+/// can resume.
+class ImportPlatformRefused extends ImportPlatformEvent {
+  const ImportPlatformRefused(this.message);
+  final String message;
+}
+
 abstract class ChartImportPlatform {
   /// The app's own Charts folders, one per storage volume (created if
   /// missing). Imports go there.
@@ -60,9 +87,20 @@ abstract class ChartImportPlatform {
   /// Every file below the picked folder.
   Future<List<PickedFile>> listTree(String uri);
 
-  /// A read-only file descriptor for the document. The caller must hand
-  /// it to the engine's `importFile`, which closes it.
+  /// A read-only file descriptor for the document. The caller owns it.
   Future<int> openFd(String docUri);
+
+  /// Start the import service for the engine's job [id]. [title] is the
+  /// set's name, for the notification. The service copies the files and
+  /// goes on when the app is swiped away.
+  Future<void> startImport(String id, String title);
+
+  /// Give back every picked-folder permission except those in [keep].
+  /// Call with an empty list when no import is running or stopped.
+  Future<void> releaseGrants(List<String> keep);
+
+  /// How the service says an import ended, or was refused.
+  Stream<ImportPlatformEvent> get events;
 }
 
 /// The real channel.
@@ -74,6 +112,36 @@ class DefaultChartImportPlatform implements ChartImportPlatform {
 
   final MethodChannel _channel;
   final EventChannel _volumes;
+
+  // The channel's handler is set once someone listens, so a platform that
+  // is only created (as in tests of other code) touches no binding.
+  late final StreamController<ImportPlatformEvent> _events =
+      StreamController<ImportPlatformEvent>.broadcast(
+        onListen: () => _channel.setMethodCallHandler(_fromService),
+      );
+
+  @override
+  Stream<ImportPlatformEvent> get events => _events.stream;
+
+  Future<Object?> _fromService(MethodCall call) async {
+    final a = call.arguments;
+    switch (call.method) {
+      case 'importEnded':
+        if (a is Map && a['id'] is String && a['word'] is String) {
+          _events.add(
+            ImportPlatformEnded(a['id'] as String, a['word'] as String),
+          );
+        }
+      case 'refused':
+        final m = a is Map ? a['message'] : a;
+        _events.add(
+          ImportPlatformRefused(
+            m is String ? m : 'Android refused to start the import.',
+          ),
+        );
+    }
+    return null;
+  }
 
   @override
   Stream<void> volumeChanges() =>
@@ -142,5 +210,15 @@ class DefaultChartImportPlatform implements ChartImportPlatform {
       );
     }
     return fd;
+  }
+
+  @override
+  Future<void> startImport(String id, String title) async {
+    await _call<void>('startImport', {'id': id, 'title': title});
+  }
+
+  @override
+  Future<void> releaseGrants(List<String> keep) async {
+    await _call<void>('releaseGrants', {'keep': keep});
   }
 }

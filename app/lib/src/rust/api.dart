@@ -192,38 +192,19 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   List<String> hiddenCharts();
 
-  /// Throw away import `id`: its staging folder goes, the library is
-  /// unchanged.
+  /// Forget the plan `id` that was never started: nothing was written,
+  /// the library is unchanged. A resume plan leaves its stopped import
+  /// alone. This never cancels a running import or discards a stopped
+  /// one: those end with `import_cancel` and `import_discard`.
   Future<void> importAbort({required String id});
-
-  /// A no-op: a running import outlives the screen, and cancelling it
-  /// here would throw away its copy.
-  Future<void> importAbortOpen();
 
   /// Ask the running import `id` to cancel: it ends with `ImportEnded`
   /// (`cancelled`) and its staging folder is deleted.
   Future<void> importCancel({required String id});
 
-  /// Move the copied files into place and rescan. Returns the set's
-  /// folder.
-  Future<String> importCommit({required String id});
-
   /// Delete the stopped import `id` and everything it copied. Returns
   /// the bytes freed.
   Future<BigInt> importDiscard({required String id});
-
-  /// Copy file `index` of the plan from the open descriptor `fd`. Blocks
-  /// until the file is copied.
-  ///
-  /// Ownership: `fd` is a descriptor Kotlin detached (`detachFd`), so
-  /// nothing else closes it. It is owned by Rust from this call on and is
-  /// closed when the copy ends, whether it worked or not. Only Unix has
-  /// such descriptors; elsewhere this is an error.
-  Future<void> importFile({
-    required String id,
-    required int index,
-    required int fd,
-  });
 
   /// Plan importing single picked files into the "Imported files" set.
   Future<ImportPlanDto> importFilesPlan({

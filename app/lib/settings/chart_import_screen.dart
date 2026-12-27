@@ -372,8 +372,11 @@ class _ChartImportProgressScreenState extends State<ChartImportProgressScreen> {
           ),
         );
       case ChartImportState.failed:
+      case ChartImportState.stopped:
       case ChartImportState.cancelled:
-        final failed = _c.state == ChartImportState.failed;
+        // Until the screens know a stopped import, it reads like a failed
+        // one (Task 7 of #173).
+        final failed = _c.state != ChartImportState.cancelled;
         return _Padded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,

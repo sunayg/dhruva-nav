@@ -24,8 +24,9 @@ abstract class EngineApi {
 
   Stream<EngineEventDto> events();
 
-  // Chart import (issue #81). Plans write nothing; `importFile` takes a
-  // descriptor from the Android picker and closes it.
+  // Chart import (issues #81, #173). Plans write nothing. `importStart`
+  // turns a plan into a job that the Android import service copies; the
+  // end comes as an `ImportEnded` event.
   Future<ImportPlanDto> importPlan(
     String root,
     String name,
@@ -42,14 +43,30 @@ abstract class EngineApi {
     String root,
     List<SourceEntryDto> entries,
   );
-  Future<void> importFile(String id, int index, int fd);
+  Future<void> importStart(String id);
+
+  /// Stop import [id] and keep what is copied, so it can resume.
+  Future<void> importStop(String id);
+
+  /// Cancel import [id]: the copy is thrown away.
   Future<void> importCancel(String id);
 
-  /// Moves the copied files into place and rescans. Returns the set's
-  /// folder.
-  Future<String> importCommit(String id);
+  /// The import running, or the stopped one that waits to resume.
+  Future<ImportStateDto?> importState();
+
+  /// Plan the rest of the stopped import [id] from a new listing.
+  Future<ImportPlanDto> importResumePlan(
+    String id,
+    List<SourceEntryDto> entries,
+  );
+
+  /// Delete the stopped import [id] and what it copied. Returns the bytes
+  /// freed.
+  Future<int> importDiscard(String id);
+
+  /// Forget a plan that was never started. Never touches a running or a
+  /// stopped import.
   Future<void> importAbort(String id);
-  Future<void> importAbortOpen();
   Future<List<LibrarySetDto>> librarySets();
   Future<int> removeLibrarySet(String path);
 
@@ -576,16 +593,23 @@ class BridgeEngineApi extends EngineApi {
     List<SourceEntryDto> entries,
   ) => _engine.importFilesPlan(root: root, entries: entries);
   @override
-  Future<void> importFile(String id, int index, int fd) =>
-      _engine.importFile(id: id, index: index, fd: fd);
+  Future<void> importStart(String id) => _engine.importStart(id: id);
+  @override
+  Future<void> importStop(String id) => _engine.importStop(id: id);
   @override
   Future<void> importCancel(String id) => _engine.importCancel(id: id);
   @override
-  Future<String> importCommit(String id) => _engine.importCommit(id: id);
+  Future<ImportStateDto?> importState() => _engine.importState();
+  @override
+  Future<ImportPlanDto> importResumePlan(
+    String id,
+    List<SourceEntryDto> entries,
+  ) => _engine.importResumePlan(id: id, entries: entries);
+  @override
+  Future<int> importDiscard(String id) async =>
+      (await _engine.importDiscard(id: id)).toInt();
   @override
   Future<void> importAbort(String id) => _engine.importAbort(id: id);
-  @override
-  Future<void> importAbortOpen() => _engine.importAbortOpen();
   @override
   Future<List<LibrarySetDto>> librarySets() => _engine.librarySets();
   @override

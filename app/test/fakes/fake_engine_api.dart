@@ -76,8 +76,9 @@ class FakeEngineApi extends EngineApi {
     return _events.stream;
   }
 
-  // Chart import. Script [nextPlan], [importFileErrors], [commitError] and
-  // [onImportFile]; every call is recorded in [importCalls].
+  // Chart import. Script [nextPlan], [startError], [state] and
+  // [resumePlan]; every call is recorded in [importCalls]. A started
+  // import runs until the test sends its end with [emitImportEnded].
   final importCalls = <String>[];
   final planCalls = <(String, List<SourceEntryDto>)>[];
 
@@ -101,14 +102,19 @@ class FakeEngineApi extends EngineApi {
   /// Holds every plan call open until it completes.
   Future<void>? planGate;
 
-  /// Fail `importFile` for this index with this error.
-  final importFileErrors = <int, BridgeError>{};
-  BridgeError? commitError;
+  /// `importStart` throws this when set.
+  BridgeError? startError;
 
-  /// Runs inside `importFile`, before it returns (to emit progress or
-  /// hold the copy open).
-  Future<void> Function(String id, int index, int fd)? onImportFile;
-  final fdsGiven = <int>[];
+  /// What `importState` returns (an import running or stopped).
+  ImportStateDto? state;
+
+  /// What `importResumePlan` returns, or throws when [resumeError] is set.
+  ImportPlanDto? resumePlan;
+  Object? resumeError;
+
+  /// What `importDiscard` returns, or throws when [discardError] is set.
+  int discardBytes = 0;
+  Object? discardError;
   List<LibrarySetDto> sets = [];
 
   Future<ImportPlanDto> _plan(String call, List<SourceEntryDto> entries) async {
@@ -142,34 +148,65 @@ class FakeEngineApi extends EngineApi {
   ) => _plan('importFilesPlan $root', entries);
 
   @override
-  Future<void> importFile(String id, int index, int fd) async {
-    importCalls.add('importFile $index');
-    fdsGiven.add(fd);
-    await onImportFile?.call(id, index, fd);
-    final e = importFileErrors[index];
-    if (e != null) throw e;
-  }
-
-  /// Makes the next `importFile` of a held copy fail as cancelled, as the
-  /// engine does once `importCancel` has been called.
-  bool cancelled = false;
-  @override
-  Future<void> importCancel(String id) async {
-    importCalls.add('importCancel');
-    cancelled = true;
+  Future<void> importStart(String id) async {
+    importCalls.add('importStart $id');
+    if (startError != null) throw startError!;
   }
 
   @override
-  Future<String> importCommit(String id) async {
-    importCalls.add('importCommit');
-    if (commitError != null) throw commitError!;
-    return nextPlan.dest;
+  Future<void> importStop(String id) async => importCalls.add('importStop');
+
+  @override
+  Future<void> importCancel(String id) async => importCalls.add('importCancel');
+
+  @override
+  Future<ImportStateDto?> importState() async {
+    importCalls.add('importState');
+    return state;
+  }
+
+  @override
+  Future<ImportPlanDto> importResumePlan(
+    String id,
+    List<SourceEntryDto> entries,
+  ) async {
+    importCalls.add('importResumePlan $id');
+    planCalls.add(('importResumePlan $id', entries));
+    if (resumeError != null) throw resumeError!;
+    return resumePlan ?? nextPlan;
+  }
+
+  @override
+  Future<int> importDiscard(String id) async {
+    importCalls.add('importDiscard $id');
+    if (discardError != null) throw discardError!;
+    state = null;
+    return discardBytes;
   }
 
   @override
   Future<void> importAbort(String id) async => importCalls.add('importAbort');
-  @override
-  Future<void> importAbortOpen() async => importCalls.add('importAbortOpen');
+
+  /// The engine's `ImportEnded` event for import [id].
+  void emitImportEnded(
+    String id, {
+    bool done = false,
+    bool cancelled = false,
+    String? why,
+    String? dest,
+  }) => emit(
+    EngineEventDto(
+      kind: EngineEventKind.importEnded,
+      importEnd: ImportEndDto(
+        id: id,
+        done: done,
+        cancelled: cancelled,
+        why: why,
+        dest: dest,
+      ),
+    ),
+  );
+
   @override
   Future<List<LibrarySetDto>> librarySets() async => sets;
   @override

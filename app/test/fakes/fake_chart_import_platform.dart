@@ -35,9 +35,40 @@ class FakeChartImportPlatform implements ChartImportPlatform {
   /// Runs inside `openFd` (to press Cancel while a file opens).
   Future<void> Function(String docUri)? onOpen;
 
+  /// `listTree` throws this when set (the permission to the folder is
+  /// gone); [listErrorOnce] clears it after the first throw.
+  ChartImportPlatformError? listError;
+  bool listErrorOnce = false;
+
+  /// `startImport` throws this when set.
+  ChartImportPlatformError? startError;
+
   final calls = <String>[];
   final fdsOpened = <int>[];
   int _nextFd = 100;
+
+  final _events = StreamController<ImportPlatformEvent>.broadcast();
+
+  @override
+  Stream<ImportPlatformEvent> get events => _events.stream;
+
+  /// The service says import [id] ended with [word].
+  void emitEnded(String id, String word) =>
+      _events.add(ImportPlatformEnded(id, word));
+
+  /// Android refused to start the service.
+  void emitRefused(String message) =>
+      _events.add(ImportPlatformRefused(message));
+
+  @override
+  Future<void> startImport(String id, String title) async {
+    calls.add('startImport $id $title');
+    if (startError != null) throw startError!;
+  }
+
+  @override
+  Future<void> releaseGrants(List<String> keep) async =>
+      calls.add('releaseGrants ${keep.join(',')}'.trim());
 
   @override
   Future<List<String>> libraryDirs() async {
@@ -62,6 +93,11 @@ class FakeChartImportPlatform implements ChartImportPlatform {
   @override
   Future<List<PickedFile>> listTree(String uri) async {
     calls.add('listTree $uri');
+    final e = listError;
+    if (e != null) {
+      if (listErrorOnce) listError = null;
+      throw e;
+    }
     return listing;
   }
 

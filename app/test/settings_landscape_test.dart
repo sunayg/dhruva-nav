@@ -312,11 +312,6 @@ void main() {
         );
         // An import running, so its progress line shows too.
         await controller.prepare(const ImportFolder());
-        final gate = Completer<void>();
-        addTearDown(() {
-          if (!gate.isCompleted) gate.complete();
-        });
-        api.onImportFile = (id, i, fd) => gate.future;
         unawaited(controller.begin());
         await up(
           tester,

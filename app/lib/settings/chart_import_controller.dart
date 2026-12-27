@@ -2,9 +2,15 @@
 
 /// Chart import on Android: one import at a time, from the check (screen
 /// B) through the copy (screen C) to the result. The engine owns the plan,
-/// the staging folder and the move into place; this runs the per-file loop
-/// that gives it one file descriptor per file. It lives above the routes,
-/// so leaving the progress screen does not stop the import.
+/// the staging folder and the move into place; the Android import service
+/// copies the files. This starts the service, follows progress and the end
+/// from the engine's events, and knows an import that stopped and can
+/// resume. It lives above the routes, so leaving the progress screen does
+/// not stop the import.
+///
+/// Only the user's Cancel (`importCancel`) and Discard (`importDiscard`)
+/// end an import for good. An error, a closed screen or the app going away
+/// never cancels or discards one.
 library;
 
 import 'dart:async';
@@ -26,6 +32,10 @@ enum ChartImportState {
   done,
   failed,
   cancelled,
+
+  /// An import that stopped (a read error, a full disk, the time limit, a
+  /// kill). What it copied is kept; it can resume or be discarded.
+  stopped,
 }
 
 /// What the user wants to import.
@@ -136,14 +146,18 @@ class ChartImportController extends ChangeNotifier {
   String? _sourceName;
 
   /// True for an update of an existing set.
-  bool get isUpdate => _plan?.update ?? false;
+  bool get isUpdate => _plan?.update ?? _update;
+  bool _update = false;
 
-  /// True while the copied files are moved into place (no file shown,
-  /// and it cannot be cancelled).
-  bool get finishing => _committing;
+  /// True once every byte is copied and the set is moved into place (it
+  /// cannot be cancelled then).
+  bool get finishing =>
+      _state == ChartImportState.copying &&
+      _bytesTotal > 0 &&
+      _bytesDone >= _bytesTotal;
 
-  String get currentFile => _currentFile;
-  String _currentFile = '';
+  /// The engine's progress names no file, so none is shown.
+  String get currentFile => '';
 
   int get bytesDone => _bytesDone;
   int _bytesDone = 0;
@@ -153,6 +167,17 @@ class ChartImportController extends ChangeNotifier {
   /// 0 to 1.
   double get fraction =>
       _bytesTotal <= 0 ? 0 : (_bytesDone / _bytesTotal).clamp(0.0, 1.0);
+
+  /// What a stopped import had copied, and of how much.
+  int get stoppedBytesDone => _stoppedBytesDone;
+  int _stoppedBytesDone = 0;
+  int get stoppedBytesTotal => _stoppedBytesTotal;
+  int _stoppedBytesTotal = 0;
+
+  /// Why the import stopped, naming the file where there is one; null for
+  /// a stop nobody caused (Android or the user asked for it).
+  String? get stopWhy => _stopWhy;
+  String? _stopWhy;
 
   ChartImportResult? get result => _result;
   ChartImportResult? _result;
@@ -174,33 +199,123 @@ class ChartImportController extends ChangeNotifier {
 
   final _samples = <(DateTime, int)>[];
 
-  // What the loop needs.
+  // What a new import needs.
   ChartImportRequest? _request;
   String? _root;
   String? _treeUri;
   List<PickedFile> _picked = const [];
-  bool _cancelRequested = false;
-  bool _committing = false;
-  StreamSubscription<EngineEventDto>? _progress;
   int _generation = 0;
+
+  /// The import copying now, as far as this controller knows. An end for
+  /// any other id is not ours, or was handled already.
+  String? _runningId;
+
+  /// `begin` is between `importStart` and the service call.
+  bool _starting = false;
+
+  /// The stopped import (the one `resume` and `discardStopped` act on) and
+  /// the folder it was picked from.
+  String? _stoppedId;
+  String? _source;
+
+  /// The stopped import ended in this session (not read by `load`).
+  bool _stoppedLive = false;
+
+  /// The check is for a resumed import: leaving it goes back to `stopped`.
+  bool _resuming = false;
+
+  /// After a refusal the stopped import is read again when the result is
+  /// dismissed.
+  bool _reloadOnDismiss = false;
+
+  int _filesTotal = 0;
+
+  StreamSubscription<EngineEventDto>? _engineSub;
+  StreamSubscription<ImportPlatformEvent>? _platformSub;
 
   void _set(ChartImportState s) {
     _state = s;
     notifyListeners();
   }
 
+  /// Follow the engine's events and the service's. Safe to call again.
+  void _listen() {
+    _engineSub ??= api.events().listen(
+      _onEvent,
+      onError: (Object e) => debugPrint('Dhruva: import events failed: $e'),
+    );
+    _platformSub ??= platform.events.listen(
+      _onPlatform,
+      onError: (Object e) => debugPrint('Dhruva: import service events: $e'),
+    );
+  }
+
+  /// Read the import the engine has: copying (it ran on while the app was
+  /// gone) or stopped. Call once at start, and when the app comes back.
+  Future<void> load() async {
+    _listen();
+    final ImportStateDto? s;
+    try {
+      s = await api.importState();
+    } catch (e) {
+      debugPrint('Dhruva: could not read the import: $e');
+      return;
+    }
+    if (_disposed) return;
+    // A check, a start in progress or a result being read is not touched.
+    if (_state == ChartImportState.checking || _starting) return;
+    if (s == null) {
+      if (_state == ChartImportState.copying ||
+          _state == ChartImportState.stopped) {
+        _runningId = null;
+        _stoppedId = null;
+        _reset();
+        _set(ChartImportState.idle);
+      }
+      return;
+    }
+    if (_state == ChartImportState.done ||
+        _state == ChartImportState.failed ||
+        _state == ChartImportState.cancelled) {
+      return;
+    }
+    final total = s.bytesTotal.toInt();
+    final done = s.bytesDone.toInt();
+    _sourceName = s.name;
+    _update = s.update;
+    _filesTotal = s.filesTotal;
+    if (s.running) {
+      final same = _runningId == s.id && _state == ChartImportState.copying;
+      _runningId = s.id;
+      _stoppedId = null;
+      _bytesDone = done;
+      _bytesTotal = total;
+      if (!same) _samples.clear();
+      _set(ChartImportState.copying);
+    } else {
+      if (_stoppedId != s.id) _stopWhy = null;
+      _runningId = null;
+      _stoppedId = s.id;
+      _source = s.source;
+      _stoppedBytesDone = done;
+      _stoppedBytesTotal = total;
+      _result = ChartImportResult(message: _stopWhy);
+      _set(ChartImportState.stopped);
+    }
+  }
+
   /// Pick and plan [request]. Moves to [ChartImportState.checking]; the
-  /// user then calls [begin] or [discard]. Clears a stale import left by
-  /// a crash first. Refused while another import is being checked or
-  /// copied.
+  /// user then calls [begin] or [discard]. Refused while another import is
+  /// being checked or copied, or is stopped and waits to resume.
   Future<ChartImportPrepare> prepare(ChartImportRequest request) async {
-    if (busy) return ChartImportPrepare.busy;
+    if (busy || _state == ChartImportState.stopped) {
+      return ChartImportPrepare.busy;
+    }
     _reset();
     _request = request;
     _set(ChartImportState.checking);
     final mine = ++_generation;
     try {
-      await api.importAbortOpen();
       final dirs = await platform.libraryDirs();
       if (dirs.isEmpty) {
         throw const ChartImportPlatformError(
@@ -259,17 +374,9 @@ class ChartImportController extends ChangeNotifier {
   }
 
   Future<ImportPlanDto> _makePlan() async {
-    final entries = [
-      for (final f in _picked)
-        SourceEntryDto(
-          relPath: f.relPath,
-          size: f.size,
-          modifiedMs: f.modifiedMs,
-          docUri: f.docUri,
-        ),
-    ];
     final root = _root!;
-    final plan = switch (_request!) {
+    final entries = _entries();
+    return switch (_request!) {
       ImportFiles() => await api.importFilesPlan(root, entries),
       ImportFolder() => await api.importPlan(
         root,
@@ -284,145 +391,208 @@ class ChartImportController extends ChangeNotifier {
         entries,
       ),
     };
-    return plan;
   }
 
-  /// Leave the check without importing. The plan is thrown away.
+  List<SourceEntryDto> _entries() => [
+    for (final f in _picked)
+      SourceEntryDto(
+        relPath: f.relPath,
+        size: f.size,
+        modifiedMs: f.modifiedMs,
+        docUri: f.docUri,
+      ),
+  ];
+
+  /// Leave the check without importing. The plan is thrown away; a
+  /// stopped import it was made for stays.
   Future<void> discard() async {
     if (_state != ChartImportState.checking) return;
     final id = _plan?.id;
     _generation++;
+    final resuming = _resuming;
+    _resuming = false;
     _reset();
-    _set(ChartImportState.idle);
+    if (resuming && _stoppedId != null) {
+      _backToStopped();
+    } else {
+      _set(ChartImportState.idle);
+    }
     if (id != null) await _abort(id);
   }
 
-  /// Back to idle after the user has read a result.
+  /// Back to idle after the user has read a result. A stopped import stays.
   void dismiss() {
-    if (busy) return;
+    if (busy || _state == ChartImportState.stopped) return;
     _reset();
     _set(ChartImportState.idle);
+    if (_reloadOnDismiss) {
+      _reloadOnDismiss = false;
+      unawaited(load());
+    }
   }
 
-  /// Start copying the plan. Runs until done, failed or cancelled; keeps
-  /// running if no screen is watching.
+  /// Start copying the plan: the engine makes the job, the Android service
+  /// runs it. The end comes as an event; this returns once it has started.
+  /// Keeps running if no screen is watching.
   Future<void> begin() async {
     final plan = _plan;
     if (_state != ChartImportState.checking || plan == null || !plan.fits) {
       return;
     }
-    _cancelRequested = false;
-    _committing = false;
-    _bytesDone = 0;
-    _bytesTotal = plan.bytes.toInt();
-    _currentFile = '';
+    _listen();
+    _starting = true;
+    _runningId = plan.id;
+    _filesTotal = plan.files.length;
+    _bytesTotal = plan.totalBytes.toInt();
+    _bytesDone = (plan.totalBytes - plan.bytes).toInt();
     _samples.clear();
+    _stopWhy = null;
     _set(ChartImportState.copying);
-    await _run(plan);
-  }
-
-  Future<void> _run(ImportPlanDto plan) async {
-    _progress = api.events().listen(_onEvent);
-    final failed = <String>[];
-    String? current;
     try {
-      for (var i = 0; i < plan.files.length; i++) {
-        if (_cancelRequested) break;
-        final entry = plan.files[i];
-        current = entry.relPath;
-        _currentFile = entry.relPath;
-        notifyListeners();
-        // The plan says which picked file each of its files is: two
-        // picked files may share a name (the engine numbers the second).
-        final src = i < plan.sources.length ? plan.sources[i] : -1;
-        if (src < 0 || src >= _picked.length) {
-          failed.add(entry.relPath);
-          throw _Stop('${entry.relPath}: not one of the picked files');
-        }
-        final int fd;
+      try {
+        await api.importStart(plan.id);
+      } catch (e) {
+        // Nothing runs. The plan is still open: forget it (a stopped
+        // import it was made for stays).
+        _runningId = null;
+        await _abort(plan.id);
+        _startFailed(_words(e));
+        return;
+      }
+      _resuming = false;
+      try {
+        await platform.startImport(plan.id, _title(plan));
+      } catch (e) {
+        // The job runs but nothing copies it: stop it, keeping what is
+        // copied. Never cancel or discard it here.
+        _runningId = null;
         try {
-          fd = await platform.openFd(_picked[src].docUri);
-        } catch (e) {
-          failed.add(entry.relPath);
-          throw _Stop('${entry.relPath}: ${_words(e)}');
+          await api.importStop(plan.id);
+        } catch (e2) {
+          debugPrint('Dhruva: import stop failed: $e2');
         }
-        // Even if Cancel came while the file opened, the descriptor goes to
-        // the engine: it closes it, and the sticky cancel stops the copy.
-        try {
-          await api.importFile(plan.id, i, fd);
-        } on BridgeError catch (e) {
-          if (e.kind != BridgeErrorKind.importCancelled &&
-              e.kind != BridgeErrorKind.importNoRoom) {
-            failed.add(entry.relPath);
-          }
-          rethrow;
-        }
+        _fail(_words(e));
       }
-      if (_cancelRequested) throw _Stop.cancelled();
-      current = null;
-      _committing = true;
-      _currentFile = '';
-      notifyListeners();
-      await api.importCommit(plan.id);
-      _result = ChartImportResult(
-        files: plan.files.length,
-        bytes: plan.bytes.toInt(),
-      );
-      _bytesDone = _bytesTotal;
-      await _finish(ChartImportState.done);
-    } on _Stop catch (s) {
-      await _abort(plan.id);
-      if (s.cancelled) {
-        _result = const ChartImportResult();
-        await _finish(ChartImportState.cancelled);
-      } else {
-        _result = ChartImportResult(failedFiles: failed, message: s.message);
-        await _finish(ChartImportState.failed);
-      }
-    } on BridgeError catch (e) {
-      await _abort(plan.id);
-      switch (e.kind) {
-        case BridgeErrorKind.importCancelled:
-          _result = const ChartImportResult();
-          await _finish(ChartImportState.cancelled);
-        case BridgeErrorKind.importNoRoom:
-          // The space shrank: back to the check, which now says so.
-          _stopProgress();
-          _committing = false;
-          _samples.clear();
-          _bytesDone = 0;
-          try {
-            final fresh = await _makePlan();
-            _plan = fresh;
-            _bytesTotal = fresh.bytes.toInt();
-            _set(ChartImportState.checking);
-          } catch (e2) {
-            _fail(_words(e2));
-          }
-        default:
-          _result = ChartImportResult(failedFiles: failed, message: _words(e));
-          await _finish(ChartImportState.failed);
-      }
-    } catch (e) {
-      if (current != null && !failed.contains(current)) failed.add(current);
-      await _abort(plan.id);
-      _result = ChartImportResult(failedFiles: failed, message: _words(e));
-      await _finish(ChartImportState.failed);
+    } finally {
+      _starting = false;
     }
   }
 
-  void _stopProgress() {
-    final sub = _progress;
-    _progress = null;
-    if (sub != null) unawaited(sub.cancel());
+  /// The import could not be started: a resumed one is still stopped.
+  void _startFailed(String message) {
+    if (_resuming && _stoppedId != null) {
+      _resuming = false;
+      _stoppedAgain(message);
+    } else {
+      _fail(message);
+    }
   }
 
-  Future<void> _finish(ChartImportState s) async {
-    _stopProgress();
-    _committing = false;
-    _set(s);
+  void _stoppedAgain(String message) {
+    _stopWhy = message;
+    _backToStopped();
   }
 
+  /// The stopped import as it was (a resume that came to nothing).
+  void _backToStopped() {
+    _plan = null;
+    _resuming = false;
+    _result = ChartImportResult(message: _stopWhy);
+    _set(ChartImportState.stopped);
+  }
+
+  static String _title(ImportPlanDto plan) {
+    final cut = plan.dest.lastIndexOf('/');
+    final name = cut >= 0 ? plan.dest.substring(cut + 1) : plan.dest;
+    return name.isEmpty ? 'charts' : name;
+  }
+
+  /// Plan the rest of the stopped import from a new listing of its source,
+  /// and start it if it fits; otherwise the check shows the plan. If the
+  /// permission to the folder is gone, the user picks the folder again.
+  Future<void> resume() async {
+    final id = _stoppedId, source = _source;
+    if (_state != ChartImportState.stopped || id == null || source == null) {
+      return;
+    }
+    final mine = ++_generation;
+    _resuming = true;
+    _plan = null;
+    _result = null;
+    _treeUri = null;
+    _set(ChartImportState.checking);
+    try {
+      List<PickedFile> listing;
+      try {
+        listing = source.isEmpty
+            // Single files have no folder to list: pick them again.
+            ? (await platform.pickFiles() ?? const [])
+            : await platform.listTree(source);
+        if (source.isEmpty && listing.isEmpty) {
+          if (mine == _generation) _backToStopped();
+          return;
+        }
+      } on ChartImportPlatformError catch (e) {
+        // The folder cannot be read: most likely its permission went.
+        if (e.code != 'list_failed') rethrow;
+        final tree = await platform.pickTree(initialUri: source);
+        if (tree == null) {
+          if (mine == _generation) _backToStopped();
+          return;
+        }
+        _treeUri = tree.uri;
+        listing = await platform.listTree(tree.uri);
+      }
+      if (mine != _generation) return;
+      _picked = listing;
+      final plan = await api.importResumePlan(id, _entries());
+      if (mine != _generation) {
+        await _abort(plan.id);
+        return;
+      }
+      _plan = plan;
+      _bytesTotal = plan.totalBytes.toInt();
+      notifyListeners();
+      if (plan.fits) await begin();
+    } catch (e) {
+      if (mine != _generation) return;
+      _resuming = false;
+      _stoppedAgain(_words(e));
+    }
+  }
+
+  /// Delete the stopped import and what it copied, and give the folder
+  /// permission back. Only the user's Discard calls this.
+  Future<void> discardStopped() async {
+    final id = _stoppedId;
+    if (_state != ChartImportState.stopped || id == null) return;
+    try {
+      await api.importDiscard(id);
+    } catch (e) {
+      _stopWhy = _words(e);
+      _result = ChartImportResult(message: _stopWhy);
+      notifyListeners();
+      return;
+    }
+    _stoppedId = null;
+    _source = null;
+    _stopWhy = null;
+    _stoppedLive = false;
+    _reset();
+    await _releaseGrants();
+    _set(ChartImportState.idle);
+  }
+
+  Future<void> _releaseGrants() async {
+    try {
+      await platform.releaseGrants(const []);
+    } catch (e) {
+      debugPrint('Dhruva: could not release folder permissions: $e');
+    }
+  }
+
+  /// Forget a plan that was never started. Never touches a running or a
+  /// stopped import (the engine's abort cannot).
   Future<void> _abort(String id) async {
     try {
       await api.importAbort(id);
@@ -431,33 +601,96 @@ class ChartImportController extends ChangeNotifier {
     }
   }
 
-  /// Ask the copy to stop. Nothing from the import is added. Once the
-  /// final move has begun it can no longer be stopped.
+  /// Ask the copy to stop and throw away what it copied. The end comes as
+  /// an event. Once the final move has begun it can no longer be stopped.
   Future<void> cancel() async {
-    final plan = _plan;
-    if (_state != ChartImportState.copying || plan == null || _committing) {
-      return;
-    }
-    _cancelRequested = true;
+    final id = _runningId;
+    if (_state != ChartImportState.copying || id == null || finishing) return;
     try {
-      await api.importCancel(plan.id);
+      await api.importCancel(id);
     } catch (e) {
       debugPrint('Dhruva: import cancel failed: $e');
     }
   }
 
   void _onEvent(EngineEventDto e) {
-    final p = e.importProgress;
-    if (e.kind != EngineEventKind.importProgress || p == null) return;
-    if (p.id != _plan?.id || _state != ChartImportState.copying) return;
-    _bytesDone = p.bytesDone.toInt();
-    _bytesTotal = p.bytesTotal.toInt();
-    final t = _now();
-    _samples.add((t, _bytesDone));
-    while (_samples.length > 2 && t.difference(_samples[1].$1) >= rateWindow) {
-      _samples.removeAt(0);
+    switch (e.kind) {
+      case EngineEventKind.importProgress:
+        final p = e.importProgress;
+        if (p == null || p.id != _runningId) return;
+        if (_state != ChartImportState.copying) return;
+        _bytesDone = p.bytesDone.toInt();
+        _bytesTotal = p.bytesTotal.toInt();
+        final t = _now();
+        _samples.add((t, _bytesDone));
+        while (_samples.length > 2 &&
+            t.difference(_samples[1].$1) >= rateWindow) {
+          _samples.removeAt(0);
+        }
+        notifyListeners();
+      case EngineEventKind.importEnded:
+        final end = e.importEnd;
+        if (end == null) return;
+        _ended(end.id, done: end.done, cancelled: end.cancelled, why: end.why);
+      default:
+        break;
     }
-    notifyListeners();
+  }
+
+  void _onPlatform(ImportPlatformEvent e) {
+    switch (e) {
+      case ImportPlatformEnded(:final id, :final word):
+        final cut = word.indexOf('\t');
+        final kind = cut < 0 ? word : word.substring(0, cut);
+        final why = cut < 0 ? null : word.substring(cut + 1);
+        _ended(
+          id,
+          done: kind == 'done',
+          cancelled: kind == 'cancelled',
+          why: (why == null || why.isEmpty) ? null : why,
+        );
+      case ImportPlatformRefused(:final message):
+        // The service did not start; the job was stopped and can resume.
+        if (_state == ChartImportState.copying ||
+            (_state == ChartImportState.stopped && _stoppedLive)) {
+          _runningId = null;
+          _stoppedLive = false;
+          _reloadOnDismiss = true;
+          _fail(message);
+        }
+    }
+  }
+
+  /// An import ended. Both the engine and the service say so: the first to
+  /// arrive counts, the other finds no running import and is ignored.
+  void _ended(
+    String id, {
+    required bool done,
+    required bool cancelled,
+    String? why,
+  }) {
+    if (id != _runningId) return;
+    _runningId = null;
+    if (done) {
+      _result = ChartImportResult(files: _filesTotal, bytes: _bytesTotal);
+      _bytesDone = _bytesTotal;
+      _set(ChartImportState.done);
+      unawaited(_releaseGrants());
+    } else if (cancelled) {
+      _result = const ChartImportResult();
+      _set(ChartImportState.cancelled);
+      unawaited(_releaseGrants());
+    } else {
+      // Stopped: what is copied stays, the folder permission stays.
+      _stoppedId = id;
+      _stoppedLive = true;
+      _stopWhy = why;
+      _stoppedBytesDone = _bytesDone;
+      _stoppedBytesTotal = _bytesTotal;
+      if (_treeUri != null) _source = _treeUri;
+      _result = ChartImportResult(message: why);
+      _set(ChartImportState.stopped);
+    }
   }
 
   void _fail(String message) {
@@ -475,10 +708,10 @@ class ChartImportController extends ChangeNotifier {
     _picked = const [];
     _bytesDone = 0;
     _bytesTotal = 0;
-    _currentFile = '';
+    _filesTotal = 0;
+    _update = false;
+    _resuming = false;
     _samples.clear();
-    _cancelRequested = false;
-    _committing = false;
   }
 
   static String _words(Object e) => switch (e) {
@@ -495,18 +728,12 @@ class ChartImportController extends ChangeNotifier {
     if (!_disposed) super.notifyListeners();
   }
 
+  /// Leaves every import as it is: a running one carries on in its service.
   @override
   void dispose() {
     _disposed = true;
-    _stopProgress();
+    unawaited(_engineSub?.cancel());
+    unawaited(_platformSub?.cancel());
     super.dispose();
   }
-}
-
-/// Ends the loop: a cancel, or a file that could not be opened.
-class _Stop implements Exception {
-  _Stop(this.message) : cancelled = false;
-  _Stop.cancelled() : message = '', cancelled = true;
-  final String message;
-  final bool cancelled;
 }

@@ -368,8 +368,6 @@ void main() {
       await pump(tester, d, m);
       expect(find.byKey(const Key('importProgressLine')), findsNothing);
       await controller.prepare(const ImportFolder());
-      final gate = Completer<void>();
-      api.onImportFile = (id, i, fd) => gate.future;
       unawaited(controller.begin());
       await tester.pump();
       await tester.pump();
@@ -378,7 +376,7 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
       expect(find.byType(ChartImportProgressScreen), findsOneWidget);
-      gate.complete();
+      api.emitImportEnded('imp1', done: true);
       await tester.pumpAndSettle();
     });
   }

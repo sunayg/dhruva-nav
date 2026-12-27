@@ -13,13 +13,21 @@ import '../engine/engine_api.dart';
 import 'chart_import_platform.dart';
 
 class LibraryDirsWatcher with WidgetsBindingObserver {
-  LibraryDirsWatcher({required this.api, required this.platform}) {
+  LibraryDirsWatcher({
+    required this.api,
+    required this.platform,
+    this.onResume,
+  }) {
     _sub = platform.volumeChanges().listen((_) => refresh());
     WidgetsBinding.instance.addObserver(this);
   }
 
   final EngineApi api;
   final ChartImportPlatform platform;
+
+  /// Called each time the app comes back to the screen (the chart import
+  /// reads an import that went on or stopped while the app was away).
+  final void Function()? onResume;
   late final StreamSubscription<void> _sub;
   bool _running = false;
   bool _again = false;
@@ -55,7 +63,9 @@ class LibraryDirsWatcher with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) refresh();
+    if (state != AppLifecycleState.resumed) return;
+    refresh();
+    onResume?.call();
   }
 
   void dispose() {

@@ -189,6 +189,10 @@ Future<_Started> _openEngine() async {
         : AndroidAlarmService().requestNotificationPermission,
   );
   NetworkEngineLink(network: network, api: api).start();
+  final chartImport = ChartImportController(api: api, platform: importPlatform);
+  // Android only: an import may have run on, or stopped, while the app was
+  // gone. Later it is read again each time the app comes back.
+  if (Platform.isAndroid) unawaited(chartImport.load());
   return (
     api: api,
     gps: gps,
@@ -198,12 +202,17 @@ Future<_Started> _openEngine() async {
     uiStore: FileUiPrefsStore(Directory(dataDir)),
     tidePrefs: tidePrefs,
     openedGpx: opened.files,
-    chartImport: ChartImportController(api: api, platform: importPlatform),
-    // An SD card put in or taken out while the app runs (#168).
+    chartImport: chartImport,
+    // An SD card put in or taken out while the app runs (#168). Also the
+    // app's one resume hook: the chart import reads its state again.
     libraryWatcher: Platform.isAndroid
         // Once now too: a card put in or taken out since the folders were
         // read above is seen without waiting for the next event.
-        ? (LibraryDirsWatcher(api: api, platform: importPlatform)..refresh())
+        ? (LibraryDirsWatcher(
+            api: api,
+            platform: importPlatform,
+            onResume: () => unawaited(chartImport.load()),
+          )..refresh())
         : null,
     downloads: downloads,
     network: network,

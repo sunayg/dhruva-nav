@@ -84,4 +84,18 @@ void main() {
     await pumpEventQueue();
     expect(api.setLibraryDirsCalls, hasLength(1));
   });
+
+  test('resuming_the_app_tells_the_chart_import', () async {
+    var resumed = 0;
+    final w = LibraryDirsWatcher(
+      api: api,
+      platform: platform,
+      onResume: () => resumed++,
+    );
+    addTearDown(w.dispose);
+    w.didChangeAppLifecycleState(AppLifecycleState.paused);
+    expect(resumed, 0);
+    w.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    expect(resumed, 1);
+  });
 }

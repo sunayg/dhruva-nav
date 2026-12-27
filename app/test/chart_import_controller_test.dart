@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:dhruva/engine/engine_api.dart';
@@ -38,6 +37,19 @@ ImportPlanDto _plan(List<PickedFile> fs, {bool fits = true, int free = 9000}) =>
       update: false,
     );
 
+ImportStateDto _state({required bool running, int done = 0, int total = 400}) =>
+    ImportStateDto(
+      id: 'imp1',
+      name: 'Maps',
+      running: running,
+      bytesDone: BigInt.from(done),
+      bytesTotal: BigInt.from(total),
+      filesDone: 1,
+      filesTotal: 2,
+      source: 'content://tree/maps',
+      update: false,
+    );
+
 void main() {
   late FakeEngineApi api;
   late FakeChartImportPlatform platform;
@@ -58,11 +70,10 @@ void main() {
     await api.close();
   });
 
-  test('prepare clears a stale import, plans, and waits in checking', () async {
+  test('prepare plans and waits in checking', () async {
     expect(await c.prepare(const ImportFolder()), ChartImportPrepare.ready);
     expect(c.state, ChartImportState.checking);
-    expect(api.importCalls.first, 'importAbortOpen');
-    expect(api.importCalls[1], 'importPlan /data/Charts Maps');
+    expect(api.importCalls, ['importPlan /data/Charts Maps']);
     expect(c.plan!.id, 'imp1');
     expect(platform.calls, contains('pickTree'));
   });
@@ -88,140 +99,379 @@ void main() {
     expect(c.result!.message, 'Size unknown: a.kap');
   });
 
-  test('loop_commits_after_last_file', () async {
+  test('beginStartsServiceNotLoop', () async {
     await c.prepare(const ImportFolder());
     await c.begin();
-    expect(api.importCalls.skip(2), [
-      'importFile 0',
-      'importFile 1',
-      'importCommit',
+    expect(c.state, ChartImportState.copying);
+    expect(api.importCalls, [
+      'importPlan /data/Charts Maps',
+      'importStart imp1',
     ]);
-    expect(platform.calls.where((e) => e.startsWith('openFd')), [
-      'openFd doc://a.kap',
-      'openFd doc://b/c.kap',
+    expect(platform.calls.where((e) => e.startsWith('startImport')), [
+      'startImport imp1 Maps',
     ]);
-    expect(api.fdsGiven, platform.fdsOpened);
+    // No file is opened or copied from Dart.
+    expect(platform.calls.where((e) => e.startsWith('openFd')), isEmpty);
+    expect(platform.fdsOpened, isEmpty);
+  });
+
+  test('progressAndEndFromEvents', () async {
+    await c.prepare(const ImportFolder());
+    await c.begin();
+    api.emitImportProgress('imp1', 100, 400);
+    await pumpEventQueue();
+    expect(c.bytesDone, 100);
+    expect(c.fraction, closeTo(0.25, 1e-9));
+    api.emitImportEnded('imp1', done: true, dest: '/data/Charts/Maps');
+    await pumpEventQueue();
     expect(c.state, ChartImportState.done);
     expect(c.result!.files, 2);
     expect(c.result!.bytes, 400);
+    expect(platform.calls, contains('releaseGrants'));
   });
 
-  test('open_fd_error_aborts_and_names_file', () async {
-    platform.openErrors['doc://b/c.kap'] = const ChartImportPlatformError(
-      'open_failed',
-      'No such file',
-    );
+  test('a cancelled end releases the grants and says cancelled', () async {
     await c.prepare(const ImportFolder());
     await c.begin();
-    expect(c.state, ChartImportState.failed);
-    expect(c.result!.failedFiles, ['b/c.kap']);
-    expect(c.result!.message, 'b/c.kap: No such file');
-    expect(api.importCalls, contains('importAbort'));
-    expect(api.importCalls, isNot(contains('importCommit')));
-  });
-
-  test('a copy error aborts and names the file', () async {
-    api.importFileErrors[0] = const BridgeError(
-      kind: BridgeErrorKind.importBadFile,
-      message: 'a.kap: read failed',
-    );
-    await c.prepare(const ImportFolder());
-    await c.begin();
-    expect(c.state, ChartImportState.failed);
-    expect(c.result!.failedFiles, ['a.kap']);
-    expect(c.result!.message, 'a.kap: read failed');
-    expect(api.importCalls.last, 'importAbort');
-  });
-
-  test('cancel while copying ends cancelled, not failed', () async {
-    api.onImportFile = (id, i, fd) async {
-      if (i == 0) {
-        await c.cancel();
-        throw const BridgeError(
-          kind: BridgeErrorKind.importCancelled,
-          message: 'cancelled',
-        );
-      }
-    };
-    await c.prepare(const ImportFolder());
-    await c.begin();
+    await c.cancel();
+    expect(api.importCalls.last, 'importCancel');
+    // Cancel waits for the end: nothing changes before it.
+    expect(c.state, ChartImportState.copying);
+    api.emitImportEnded('imp1', cancelled: true);
+    await pumpEventQueue();
     expect(c.state, ChartImportState.cancelled);
-    expect(c.result!.failedFiles, isEmpty);
-    expect(api.importCalls, contains('importCancel'));
-    expect(api.importCalls.last, 'importAbort');
+    expect(platform.calls, contains('releaseGrants'));
+  });
+
+  test('a stop with a reason is stopped with the message', () async {
+    await c.prepare(const ImportFolder());
+    await c.begin();
+    api.emitImportProgress('imp1', 100, 400);
+    api.emitImportEnded('imp1', why: 'b/c.kap: read failed');
+    await pumpEventQueue();
+    expect(c.state, ChartImportState.stopped);
+    expect(c.result!.message, 'b/c.kap: read failed');
+    expect(c.stopWhy, 'b/c.kap: read failed');
+    expect(c.stoppedBytesDone, 100);
+    expect(c.stoppedBytesTotal, 400);
+    // The copy and the permission are kept.
+    expect(platform.calls, isNot(contains('releaseGrants')));
+    expect(api.importCalls, isNot(contains('importDiscard imp1')));
+    expect(api.importCalls, isNot(contains('importAbort')));
+  });
+
+  test('a stop nobody caused is stopped with no reason', () async {
+    await c.prepare(const ImportFolder());
+    await c.begin();
+    api.emitImportEnded('imp1');
+    await pumpEventQueue();
+    expect(c.state, ChartImportState.stopped);
+    expect(c.stopWhy, isNull);
+    expect(c.result!.message, isNull);
+  });
+
+  test('an end is handled once, whichever signal comes first', () async {
+    await c.prepare(const ImportFolder());
+    await c.begin();
+    var changes = 0;
+    c.addListener(() => changes++);
+    platform.emitEnded('imp1', 'done');
+    await pumpEventQueue();
+    expect(c.state, ChartImportState.done);
+    final after = changes;
+    api.emitImportEnded('imp1', done: true);
+    platform.emitEnded('imp1', 'stopped\tlate');
+    await pumpEventQueue();
+    expect(c.state, ChartImportState.done);
+    expect(changes, after);
+    expect(
+      platform.calls.where((e) => e.startsWith('releaseGrants')),
+      hasLength(1),
+    );
+  });
+
+  test('the service word carries the reason after a tab', () async {
+    await c.prepare(const ImportFolder());
+    await c.begin();
+    platform.emitEnded('imp1', 'stopped\ta.kap: disk full');
+    await pumpEventQueue();
+    expect(c.state, ChartImportState.stopped);
+    expect(c.stopWhy, 'a.kap: disk full');
+  });
+
+  test('an end for another import is ignored', () async {
+    await c.prepare(const ImportFolder());
+    await c.begin();
+    api.emitImportEnded('other', done: true);
+    platform.emitEnded('other', 'cancelled');
+    await pumpEventQueue();
+    expect(c.state, ChartImportState.copying);
+  });
+
+  test('refusedServiceFails', () async {
+    await c.prepare(const ImportFolder());
+    await c.begin();
+    platform.emitRefused('Android refused the import service: no');
+    await pumpEventQueue();
+    expect(c.state, ChartImportState.failed);
+    expect(c.result!.message, 'Android refused the import service: no');
+    // The job was stopped by the service; its end is not ours any more.
+    api.emitImportEnded('imp1');
+    await pumpEventQueue();
+    expect(c.state, ChartImportState.failed);
+    expect(api.importCalls, isNot(contains('importCancel')));
+    expect(
+      api.importCalls.where((e) => e.startsWith('importDiscard')),
+      isEmpty,
+    );
+    // After the message is read, the stopped import is found again.
+    api.state = _state(running: false);
+    c.dismiss();
+    await pumpEventQueue();
+    expect(c.state, ChartImportState.stopped);
   });
 
   test(
-    'cancel between openFd and importFile still hands over the fd',
+    'a start the engine refuses fails and never cancels or discards',
     () async {
-      platform.onOpen = (_) => c.cancel();
-      api.onImportFile = (id, i, fd) async => throw const BridgeError(
-        kind: BridgeErrorKind.importCancelled,
-        message: 'cancelled',
+      api.startError = const BridgeError(
+        kind: BridgeErrorKind.importBusy,
+        message: 'Another import is running.',
       );
       await c.prepare(const ImportFolder());
       await c.begin();
-      expect(c.state, ChartImportState.cancelled);
-      expect(api.fdsGiven, platform.fdsOpened);
-      expect(api.fdsGiven, hasLength(1));
-      expect(api.importCalls, isNot(contains('importFile 1')));
+      expect(c.state, ChartImportState.failed);
+      expect(c.result!.message, 'Another import is running.');
+      expect(api.importCalls.last, 'importAbort');
+      expect(api.importCalls, isNot(contains('importCancel')));
+      expect(
+        api.importCalls.where((e) => e.startsWith('importDiscard')),
+        isEmpty,
+      );
+      expect(platform.calls.where((e) => e.startsWith('startImport')), isEmpty);
     },
   );
 
-  test('cancel before the next file stops without opening it', () async {
-    api.onImportFile = (id, i, fd) => c.cancel();
-    await c.prepare(const ImportFolder());
-    await c.begin();
-    expect(c.state, ChartImportState.cancelled);
-    expect(platform.fdsOpened, hasLength(1));
-    expect(api.fdsGiven, platform.fdsOpened);
-  });
-
-  test('no room mid-copy goes back to the check with a fresh plan', () async {
-    api.importFileErrors[0] = const BridgeError(
-      kind: BridgeErrorKind.importNoRoom,
-      message: 'not enough free space',
-    );
-    await c.prepare(const ImportFolder());
-    api.nextPlan = _plan(files, fits: false, free: 100);
-    await c.begin();
-    expect(c.state, ChartImportState.checking);
-    expect(c.plan!.fits, isFalse);
-    expect(api.importCalls, contains('importAbort'));
-  });
-
-  test('a non-bridge error from importFile still names the file', () async {
-    api.onImportFile = (id, i, fd) async => throw StateError('boom');
-    await c.prepare(const ImportFolder());
-    await c.begin();
-    expect(c.state, ChartImportState.failed);
-    expect(c.result!.failedFiles, ['a.kap']);
-    expect(api.importCalls.last, 'importAbort');
-  });
-
-  test('a commit error is a failure', () async {
-    api.commitError = const BridgeError(
-      kind: BridgeErrorKind.importFailed,
-      message: 'Could not move into Charts',
+  test('a service call that fails stops the job, never cancels it', () async {
+    platform.startError = const ChartImportPlatformError(
+      'no_picker',
+      'Importing needs Android.',
     );
     await c.prepare(const ImportFolder());
     await c.begin();
     expect(c.state, ChartImportState.failed);
-    expect(c.result!.message, 'Could not move into Charts');
+    expect(c.result!.message, 'Importing needs Android.');
+    expect(api.importCalls, contains('importStop'));
+    expect(api.importCalls, isNot(contains('importCancel')));
+    expect(api.importCalls, isNot(contains('importAbort')));
+    expect(
+      api.importCalls.where((e) => e.startsWith('importDiscard')),
+      isEmpty,
+    );
+  });
+
+  test('dispose leaves a running import alone', () async {
+    await c.prepare(const ImportFolder());
+    await c.begin();
+    final calls = api.importCalls.length;
+    c.dispose();
+    expect(api.importCalls.length, calls);
+    // tearDown disposes again: a second dispose is not an error.
+    c = ChartImportController(api: api, platform: platform);
+  });
+
+  group('load', () {
+    test('loadShowsRunningImportAfterRestart', () async {
+      api.state = _state(running: true, done: 100, total: 400);
+      await c.load();
+      expect(c.state, ChartImportState.copying);
+      expect(c.sourceName, 'Maps');
+      expect(c.bytesDone, 100);
+      expect(c.bytesTotal, 400);
+      // Its end, from the engine, finishes it.
+      api.emitImportEnded('imp1', done: true);
+      await pumpEventQueue();
+      expect(c.state, ChartImportState.done);
+      expect(c.result!.files, 2);
+    });
+
+    test('loadShowsStoppedImport', () async {
+      api.state = _state(running: false, done: 100, total: 400);
+      await c.load();
+      expect(c.state, ChartImportState.stopped);
+      expect(c.stoppedBytesDone, 100);
+      expect(c.stoppedBytesTotal, 400);
+      expect(c.sourceName, 'Maps');
+      expect(c.busy, isFalse);
+      // Reading a result must not clear it.
+      c.dismiss();
+      expect(c.state, ChartImportState.stopped);
+    });
+
+    test('load with nothing running leaves idle', () async {
+      await c.load();
+      expect(c.state, ChartImportState.idle);
+    });
+
+    test('load again after the import went away goes idle', () async {
+      api.state = _state(running: false);
+      await c.load();
+      api.state = null;
+      await c.load();
+      expect(c.state, ChartImportState.idle);
+    });
+
+    test('load does not disturb a check', () async {
+      await c.prepare(const ImportFolder());
+      api.state = _state(running: true);
+      await c.load();
+      expect(c.state, ChartImportState.checking);
+    });
+  });
+
+  group('stopped import', () {
+    setUp(() async {
+      api.state = _state(running: false, done: 100, total: 400);
+      await c.load();
+      platform.calls.clear();
+      api.importCalls.clear();
+    });
+
+    test('prepareRefusedWhileStopped', () async {
+      expect(await c.prepare(const ImportFolder()), ChartImportPrepare.busy);
+      expect(c.state, ChartImportState.stopped);
+      expect(api.importCalls, isEmpty);
+      expect(platform.calls, isEmpty);
+    });
+
+    test('resumeListsAgainAndStarts', () async {
+      api.resumePlan = _plan(files);
+      await c.resume();
+      expect(platform.calls.first, 'listTree content://tree/maps');
+      expect(api.importCalls, ['importResumePlan imp1', 'importStart imp1']);
+      expect(platform.calls.last, 'startImport imp1 Maps');
+      expect(c.state, ChartImportState.copying);
+      expect(api.planCalls.single.$2.map((e) => e.relPath), [
+        'a.kap',
+        'b/c.kap',
+      ]);
+    });
+
+    test('resumeRepicksWhenPermissionGone', () async {
+      platform.listError = const ChartImportPlatformError(
+        'list_failed',
+        'Maps: Permission Denial',
+      );
+      platform.listErrorOnce = true;
+      platform.tree = const PickedTree(
+        uri: 'content://tree/maps2',
+        name: 'Maps',
+      );
+      api.resumePlan = _plan(files);
+      await c.resume();
+      expect(platform.calls, [
+        'listTree content://tree/maps',
+        'pickTree content://tree/maps',
+        'listTree content://tree/maps2',
+        'startImport imp1 Maps',
+      ]);
+      expect(c.state, ChartImportState.copying);
+    });
+
+    test('resume with the picker backed out stays stopped', () async {
+      platform.listError = const ChartImportPlatformError(
+        'list_failed',
+        'Maps: Permission Denial',
+      );
+      platform.tree = null;
+      await c.resume();
+      expect(c.state, ChartImportState.stopped);
+      expect(api.importCalls, isEmpty);
+    });
+
+    test('resumeShortOfSpaceGoesToCheck', () async {
+      api.resumePlan = _plan(files, fits: false, free: 10);
+      await c.resume();
+      expect(c.state, ChartImportState.checking);
+      expect(c.plan!.fits, isFalse);
+      expect(api.importCalls, ['importResumePlan imp1']);
+      expect(platform.calls.where((e) => e.startsWith('startImport')), isEmpty);
+      // Backing out forgets the plan and leaves the import stopped.
+      await c.discard();
+      expect(c.state, ChartImportState.stopped);
+      expect(api.importCalls.last, 'importAbort');
+      expect(
+        api.importCalls.where((e) => e.startsWith('importDiscard')),
+        isEmpty,
+      );
+    });
+
+    test('a resume the engine cannot plan goes back to stopped', () async {
+      api.resumeError = const BridgeError(
+        kind: BridgeErrorKind.notFound,
+        message: 'The import is gone.',
+      );
+      await c.resume();
+      expect(c.state, ChartImportState.stopped);
+      expect(c.stopWhy, 'The import is gone.');
+      expect(api.importCalls, ['importResumePlan imp1']);
+    });
+
+    test(
+      'a resumed import that cannot start is stopped again, not lost',
+      () async {
+        api.resumePlan = _plan(files);
+        api.startError = const BridgeError(
+          kind: BridgeErrorKind.importBusy,
+          message: 'Another import is running.',
+        );
+        await c.resume();
+        expect(c.state, ChartImportState.stopped);
+        expect(c.stopWhy, 'Another import is running.');
+        expect(api.importCalls, contains('importAbort'));
+        expect(api.importCalls, isNot(contains('importCancel')));
+        expect(
+          api.importCalls.where((e) => e.startsWith('importDiscard')),
+          isEmpty,
+        );
+      },
+    );
+
+    test('a resumed import that stops again can resume again', () async {
+      api.resumePlan = _plan(files);
+      await c.resume();
+      api.emitImportEnded('imp1', why: 'a.kap: read failed');
+      await pumpEventQueue();
+      expect(c.state, ChartImportState.stopped);
+      expect(c.stopWhy, 'a.kap: read failed');
+    });
+
+    test('discardStoppedFreesAndReleasesGrants', () async {
+      await c.discardStopped();
+      expect(api.importCalls, ['importDiscard imp1']);
+      expect(platform.calls, ['releaseGrants']);
+      expect(c.state, ChartImportState.idle);
+      // The slot is free: a new import may be prepared.
+      expect(await c.prepare(const ImportFolder()), ChartImportPrepare.ready);
+    });
+
+    test('a discard that fails keeps the stopped import', () async {
+      api.discardError = const BridgeError(
+        kind: BridgeErrorKind.importBusy,
+        message: 'Another import is running.',
+      );
+      await c.discardStopped();
+      expect(c.state, ChartImportState.stopped);
+      expect(c.stopWhy, 'Another import is running.');
+      expect(platform.calls, isEmpty, reason: 'permission kept');
+    });
   });
 
   test('second_import_refused_while_one_runs', () async {
-    final gate = Completer<void>();
-    api.onImportFile = (id, i, fd) => gate.future;
     await c.prepare(const ImportFolder());
-    final running = c.begin();
-    await pumpEventQueue();
-    expect(c.state, ChartImportState.copying);
+    await c.begin();
     expect(await c.prepare(const ImportFiles()), ChartImportPrepare.busy);
     expect(c.state, ChartImportState.copying);
-    gate.complete();
-    await running;
-    expect(c.state, ChartImportState.done);
   });
 
   test('a second prepare is refused while one waits in the check', () async {
@@ -241,7 +491,7 @@ void main() {
     await c.prepare(const ImportFolder());
     await c.begin();
     expect(c.state, ChartImportState.checking);
-    expect(api.importCalls, isNot(contains('importFile 0')));
+    expect(api.importCalls, isNot(contains('importStart imp1')));
   });
 
   test('update asks the picker to open at the old source', () async {
@@ -257,98 +507,20 @@ void main() {
       ),
     );
     expect(platform.calls.first, 'pickTree content://tree/maps');
-    expect(api.importCalls[1], 'importUpdatePlan /data/Charts Maps');
+    expect(api.importCalls.first, 'importUpdatePlan /data/Charts Maps');
   });
-
-  test('two picked files with one name each open their own file', () async {
-    platform.files = const [
-      PickedFile(relPath: 'a.kap', docUri: 'doc://one', size: 5, modifiedMs: 1),
-      PickedFile(relPath: 'a.kap', docUri: 'doc://two', size: 6, modifiedMs: 1),
-    ];
-    // The engine numbers the second; `sources` says which pick each is.
-    api.nextPlan = ImportPlanDto(
-      id: 'imp1',
-      dest: '/data/Charts/Imported files',
-      files: const [
-        SourceEntryDto(
-          relPath: 'a.kap',
-          size: 5,
-          modifiedMs: 1,
-          docUri: 'doc://x',
-        ),
-        SourceEntryDto(
-          relPath: 'a (2).kap',
-          size: 6,
-          modifiedMs: 1,
-          docUri: 'doc://y',
-        ),
-      ],
-      sources: Uint32List.fromList([0, 1]),
-      skipped: 0,
-      bytes: BigInt.from(11),
-      totalBytes: BigInt.from(11),
-      doneFiles: 0,
-      freeBytes: BigInt.from(9000),
-      needsBytes: BigInt.zero,
-      fits: true,
-      update: false,
-    );
-    await c.prepare(const ImportFiles());
-    await c.begin();
-    expect(c.state, ChartImportState.done);
-    expect(platform.calls.where((x) => x.startsWith('openFd')), [
-      'openFd doc://one',
-      'openFd doc://two',
-    ]);
-  });
-
-  test(
-    'a planned file that is not one of the picks stops the import',
-    () async {
-      api.nextPlan = ImportPlanDto(
-        id: 'imp1',
-        dest: '/data/Charts/Maps',
-        files: const [
-          SourceEntryDto(
-            relPath: 'a.kap',
-            size: 1,
-            modifiedMs: 1,
-            docUri: 'doc://x',
-          ),
-        ],
-        sources: Uint32List.fromList([7]),
-        skipped: 0,
-        bytes: BigInt.one,
-        totalBytes: BigInt.one,
-        doneFiles: 0,
-        freeBytes: BigInt.from(9000),
-        needsBytes: BigInt.zero,
-        fits: true,
-        update: false,
-      );
-      await c.prepare(const ImportFolder());
-      await c.begin();
-      expect(c.state, ChartImportState.failed);
-      expect(c.result!.failedFiles, ['a.kap']);
-      expect(platform.calls.where((x) => x.startsWith('openFd')), isEmpty);
-      expect(api.importCalls, contains('importAbort'));
-    },
-  );
 
   test('single files go to the files plan', () async {
     platform.files = [_f('x.kap', 5)];
     await c.prepare(const ImportFiles());
-    expect(api.importCalls[1], 'importFilesPlan /data/Charts');
+    expect(api.importCalls.first, 'importFilesPlan /data/Charts');
     expect(c.sourceName, isNull);
   });
 
   group('time left', () {
     test('time_left_from_recent_rate', () async {
-      final gate = Completer<void>();
-      api.onImportFile = (id, i, fd) => i == 0 ? gate.future : Future.value();
       await c.prepare(const ImportFolder());
-      final running = c.begin();
-      await pumpEventQueue();
+      await c.begin();
       expect(c.timeLeft, isNull);
       // 10 bytes/s: 400 bytes total.
       for (var s = 0; s <= 2; s++) {
@@ -368,22 +540,17 @@ void main() {
       api.emitImportProgress('imp1', 40 + 320, 400);
       await pumpEventQueue();
       expect(c.timeLeft, const Duration(seconds: 2));
-      gate.complete();
-      await running;
+      api.emitImportEnded('imp1', done: true);
+      await pumpEventQueue();
       expect(c.timeLeft, isNull);
     });
 
     test('progress of another import is ignored', () async {
-      final gate = Completer<void>();
-      api.onImportFile = (id, i, fd) => gate.future;
       await c.prepare(const ImportFolder());
-      final running = c.begin();
-      await pumpEventQueue();
+      await c.begin();
       api.emitImportProgress('other', 300, 400);
       await pumpEventQueue();
       expect(c.bytesDone, 0);
-      gate.complete();
-      await running;
     });
   });
 

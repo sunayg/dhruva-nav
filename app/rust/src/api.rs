@@ -3173,9 +3173,8 @@ impl DhruvaEngine {
         Ok(self.engine.activate_route(parse_id(&id)?)?)
     }
 
-    // Chart import. None of these is `sync`: they touch the disk, and
-    // `import_file` and `import_commit` can run for minutes, so FRB runs
-    // them on its worker threads, never the UI isolate.
+    // Chart import. None of these is `sync`: they touch the disk, so FRB
+    // runs them on its worker threads, never the UI isolate.
 
     /// Plan importing a picked folder as `<root>/<name>`. `source` is the
     /// folder's URI. Writes nothing.
@@ -3274,74 +3273,12 @@ impl DhruvaEngine {
         Ok(self.engine.import_discard(&id)?)
     }
 
-    /// Throw away import `id`: its staging folder goes, the library is
-    /// unchanged.
+    /// Forget the plan `id` that was never started: nothing was written,
+    /// the library is unchanged. A resume plan leaves its stopped import
+    /// alone. This never cancels a running import or discards a stopped
+    /// one: those end with `import_cancel` and `import_discard`.
     pub fn import_abort(&self, id: String) {
-        // shim until Task 6 (#173): a started import ends by cancel and
-        // finish; a plan never started is just forgotten. The new screen
-        // calls `import_cancel` and waits for `ImportEnded`.
-        if self.engine.import_cancel(&id).is_ok() {
-            let _ = self.engine.import_finish(&id);
-        }
         self.engine.import_abort(&id);
-        // A job that already ended without finishing (its move failed)
-        // left a stopped import behind; the old screen cannot resume it.
-        // (So until Task 6 this also discards the stopped import of a
-        // resume plan: only the old screen calls it, and it never resumes.)
-        let _ = self.engine.import_discard(&id);
-    }
-
-    /// Copy file `index` of the plan from the open descriptor `fd`. Blocks
-    /// until the file is copied.
-    ///
-    /// Ownership: `fd` is a descriptor Kotlin detached (`detachFd`), so
-    /// nothing else closes it. It is owned by Rust from this call on and is
-    /// closed when the copy ends, whether it worked or not. Only Unix has
-    /// such descriptors; elsewhere this is an error.
-    pub fn import_file(&self, id: String, index: u32, fd: i32) -> Result<(), BridgeError> {
-        // shim until Task 6 (#173): the old Dart controller copies here,
-        // on its own; the service copies through JNI.
-        #[cfg(unix)]
-        {
-            use std::os::fd::FromRawFd;
-            if fd < 0 {
-                return Err(invalid(format!("bad file descriptor {fd}")));
-            }
-            // SAFETY: only -1 and the like are checked here. The bridge
-            // relies on Dart passing just the value `openFd` returned: a
-            // valid, open descriptor that nothing else owns, so `File` may
-            // close it.
-            let file = unsafe { std::fs::File::from_raw_fd(fd) };
-            Ok(self.engine.import_file(&id, index as usize, file)?)
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = (id, index, fd);
-            Err(invalid("importing from a descriptor needs Unix".into()))
-        }
-    }
-
-    /// Move the copied files into place and rescan. Returns the set's
-    /// folder.
-    pub fn import_commit(&self, id: String) -> Result<String, BridgeError> {
-        // shim until Task 6 (#173): the old flow's commit is the job's end.
-        match self.engine.import_finish(&id)? {
-            JobEnd::Done(dest) => Ok(dest.to_string_lossy().into_owned()),
-            JobEnd::Stopped(Some(why)) => Err(BridgeError {
-                kind: BridgeErrorKind::ImportFailed,
-                message: why,
-            }),
-            JobEnd::Stopped(None) | JobEnd::Cancelled => Err(BridgeError {
-                kind: BridgeErrorKind::ImportCancelled,
-                message: ImportError::Cancelled.to_string(),
-            }),
-        }
-    }
-
-    /// A no-op: a running import outlives the screen, and cancelling it
-    /// here would throw away its copy.
-    pub fn import_abort_open(&self) {
-        // shim until Task 6 (#173)
     }
 
     /// Every chart set in the library folders.
@@ -5127,65 +5064,6 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn import_file_from_raw_fd() {
-        use std::os::fd::IntoRawFd;
-        let (e, dir) = import_engine();
-        let src = dir.path().join("src.kap");
-        std::fs::write(&src, b"hello").unwrap();
-        let plan = one_file_plan(&e, &dir, 5);
-        assert!(plan.fits);
-        assert_eq!(plan.needs_bytes, 0);
-        assert_eq!(plan.files.len(), 1);
-        // The way Kotlin hands it over: a detached descriptor.
-        let fd = std::fs::File::open(&src).unwrap().into_raw_fd();
-        e.import_file(plan.id.clone(), 0, fd).unwrap();
-        let out = e.import_commit(plan.id.clone()).unwrap();
-        assert_eq!(
-            std::fs::read(PathBuf::from(&out).join("a.kap")).unwrap(),
-            b"hello"
-        );
-        let sets = e.library_sets();
-        assert_eq!(sets.len(), 1);
-        assert_eq!(sets[0].name, "Set");
-        assert_eq!(sets[0].source.as_deref(), Some("content://tree/1"));
-        // The user's own file is untouched.
-        assert_eq!(std::fs::read(&src).unwrap(), b"hello");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn import_cancel_surfaces_as_cancelled_and_leaves_nothing() {
-        use std::os::fd::IntoRawFd;
-        let (e, dir) = import_engine();
-        let src = dir.path().join("src.kap");
-        std::fs::write(&src, vec![7u8; 1 << 20]).unwrap();
-        let entry = |p: &str| SourceEntryDto {
-            rel_path: p.into(),
-            size: 1 << 20,
-            modified_ms: 1,
-            doc_uri: format!("content://doc/{p}"),
-        };
-        let plan = e
-            .import_plan(
-                dir.path().join("Charts").display().to_string(),
-                "Set".into(),
-                "content://tree/1".into(),
-                vec![entry("a.kap"), entry("b.kap")],
-            )
-            .unwrap();
-        // The first file starts the job; a cancel then stops the second.
-        let fd = std::fs::File::open(&src).unwrap().into_raw_fd();
-        e.import_file(plan.id.clone(), 0, fd).unwrap();
-        e.import_cancel(plan.id.clone()).unwrap();
-        let fd = std::fs::File::open(&src).unwrap().into_raw_fd();
-        let err = e.import_file(plan.id.clone(), 1, fd).unwrap_err();
-        assert_eq!(err.kind, BridgeErrorKind::ImportCancelled);
-        e.import_abort(plan.id);
-        assert!(e.library_sets().is_empty());
-    }
-
-    #[cfg(unix)]
-    #[test]
     fn needs_bytes_is_the_shortfall_with_margin() {
         let mut p = ImportPlan {
             id: "i".into(),
@@ -5214,11 +5092,18 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn import_file_refuses_a_negative_fd() {
+    fn plain_abort_leaves_a_running_import_alone() {
         let (e, dir) = import_engine();
         let plan = one_file_plan(&e, &dir, 5);
-        let err = e.import_file(plan.id, 0, -1).unwrap_err();
-        assert_eq!(err.kind, BridgeErrorKind::InvalidInput);
+        e.import_start(plan.id.clone()).unwrap();
+        e.import_abort(plan.id.clone());
+        let s = e.import_state().expect("still running");
+        assert!(s.running);
+        assert_eq!(s.id, plan.id);
+        // End it the proper way.
+        e.import_cancel(plan.id.clone()).unwrap();
+        dhruva_engine::import_job::get(&plan.id).unwrap().finish();
+        assert!(e.import_state().is_none());
     }
 
     #[cfg(unix)]
