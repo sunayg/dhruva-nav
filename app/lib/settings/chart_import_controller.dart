@@ -633,10 +633,11 @@ class ChartImportController extends ChangeNotifier {
   Future<void> _releaseUnneeded(ImportStateDto? s) async {
     var keep = const <String>[];
     if (s != null) {
+      // A running import may read from a folder picked again on a resume,
+      // which the engine's source does not name: give nothing back.
+      if (s.running) return;
       if (s.source.isNotEmpty) {
         keep = [s.source];
-      } else if (s.running) {
-        return;
       } else {
         try {
           keep = [

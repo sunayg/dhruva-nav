@@ -438,10 +438,15 @@ void main() {
       expect(platform.calls, ['releaseGrants doc://a']);
     });
 
-    test('a running import keeps its grant', () async {
+    test('loadKeepsAllGrantsWhileImportRuns', () async {
+      // A resume with a re-picked folder reads from a tree the engine's
+      // source does not name: nothing may be given back mid-copy.
       api.state = _state(running: true);
       await c.load();
-      expect(platform.calls, ['releaseGrants content://tree/maps']);
+      expect(
+        platform.calls.where((e) => e.startsWith('releaseGrants')),
+        isEmpty,
+      );
     });
 
     test('backing out of a check gives the grant back', () async {
