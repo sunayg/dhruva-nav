@@ -310,3 +310,33 @@ fn list_stale_skips_a_registered_job_even_when_flock_is_not_implemented() {
     drop(_held);
     assert_eq!(list_stale(root), vec![live.staging.clone()]);
 }
+
+#[test]
+fn resume_plan_counts_a_partly_copied_file_as_free_space() {
+    let d = tempfile::tempdir().unwrap();
+    let es = vec![entry("a", 400_000_000, 1), entry("b", 600_000_000, 1)];
+    let p = planned(d.path(), es.clone());
+    write_job(&p).unwrap();
+    fs::create_dir_all(&p.staging).unwrap();
+    let mut log = DoneLog::open(&p.staging).unwrap();
+    fs::File::create(p.staging.join("a"))
+        .unwrap()
+        .set_len(400_000_000)
+        .unwrap();
+    log.add(&es[0]).unwrap();
+    drop(log);
+    // `b` was cut at 500 MB: on disk, not in DONE. It is copied again from
+    // the start over the same space.
+    fs::File::create(p.staging.join("b"))
+        .unwrap()
+        .set_len(500_000_000)
+        .unwrap();
+    let need = 600_000_000 + margin_bytes(600_000_000);
+    let free = need - 500_000_000;
+    let r = resume_plan(d.path(), &p.id, es.clone(), |_| Ok(free)).unwrap();
+    assert_eq!(r.bytes, 600_000_000);
+    assert!(r.fits, "{} free, need {need}", r.free_bytes);
+    // Not by more than that space.
+    let r = resume_plan(d.path(), &p.id, es, |_| Ok(free - 1)).unwrap();
+    assert!(!r.fits);
+}

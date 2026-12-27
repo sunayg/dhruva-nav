@@ -1337,7 +1337,7 @@ pub fn resume_plan(
     let mut sources = Vec::new();
     let mut done = Vec::new();
     let mut skipped = checked.own;
-    let (mut bytes, mut total) = (0u64, 0u64);
+    let (mut bytes, mut total, mut reclaim) = (0u64, 0u64, 0u64);
     for (i, e) in checked.keep {
         let same = job.update
             && time_known(e.modified_ms)
@@ -1350,12 +1350,18 @@ pub fn resume_plan(
             skipped += 1;
             continue;
         }
-        let staged =
-            fs::metadata(staging.join(&e.rel_path)).is_ok_and(|m| m.is_file() && m.len() == e.size);
+        let on_disk = fs::metadata(staging.join(&e.rel_path))
+            .ok()
+            .filter(|m| m.is_file())
+            .map(|m| m.len());
+        let staged = on_disk == Some(e.size);
         let is_done = staged && done_set.contains(&(e.rel_path.clone(), e.size, e.modified_ms));
         total = total.saturating_add(e.size);
         if !is_done {
             bytes = bytes.saturating_add(e.size);
+            // Copied again from the start over the same file: its bytes on
+            // disk now are space the copy gets back.
+            reclaim = reclaim.saturating_add(on_disk.unwrap_or(0));
         }
         done.push(is_done);
         copy.push(e);
@@ -1368,10 +1374,13 @@ pub fn resume_plan(
             let _ = fs::remove_file(staging.join(&old.rel_path));
         }
     }
-    let free_bytes = free(root).map_err(|source| ImportError::Folder {
-        what: "free space".to_owned(),
-        source,
-    })?;
+    // Free space plus what the files to copy again already take.
+    let free_bytes = free(root)
+        .map_err(|source| ImportError::Folder {
+            what: "free space".to_owned(),
+            source,
+        })?
+        .saturating_add(reclaim);
     Ok(ImportPlan {
         id: job.id,
         dest: job.dest,
