@@ -54,8 +54,8 @@ for background).
 2. Kill between a file's write and its `DONE` line, or with a torn last
    `DONE` line: that file is copied again, nothing else is (Task 1/2 tests).
 3. Source changed between stop and Resume (file grown, file gone): the
-   changed file is copied again, a gone file is refused by name (Task 1
-   `resume_plan_recopies_changed_and_refuses_gone`).
+   changed file is copied again, a gone file is left out of the set (Task 1
+   `resume_plan_recopies_changed_and_drops_gone`).
 4. Four workers racing on the last file and on `finish`: one commit, the
    set whole, no double count in progress (Task 2 `four_workers_copy_each_file_once`).
 5. Disk fills or a source read fails mid-import: the import stops with the
@@ -100,7 +100,7 @@ for background).
   `list_stale_keeps_newest_job_folder_and_skips_locked` (three staging folders: one with JOB, one with older JOB, one plain, plus one locked via `lock_staging` held in the test → returned set is exactly the older-JOB and plain ones);
   `stopped_import_reports_progress` (JOB of 3 files 10/20/30 bytes, DONE names the 20 → total 60, done 20, files 3, files_done 1);
   `resume_plan_skips_done` (done file not re-copied; `bytes` 40; `fits`);
-  `resume_plan_recopies_changed_and_refuses_gone` (DONE has `a` at size 10; new listing has `a` at size 11 → `a` not done; empty listing → `Io{NotFound}`);
+  `resume_plan_recopies_changed_and_drops_gone` (DONE has `a` at size 10; new listing has `a` at size 11 → `a` not done; a file gone from the listing is not planned and its staged copy removed; empty listing → `Io{NotFound}`);
   `resume_plan_needs_file_in_staging` (DONE names `b` but `staging/b` missing → not done);
   `resume_plan_space_counts_only_remaining` (free = remaining + margin exactly → fits; one byte less → not).
 - [ ] **Step 2: Run** `dhruva-build cargo test -p dhruva-engine --test import_journal` → FAIL (missing items).

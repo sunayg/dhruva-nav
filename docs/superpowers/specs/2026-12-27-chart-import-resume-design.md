@@ -67,6 +67,47 @@ the time back by copying on several threads.
 So a foreground service alone is not enough. The copy loop must not live
 in Dart, which dies with the screen.
 
+## CM93 is almost all of the cost
+
+The user's own chart folder is 5.4 GB in 31,744 files and 1,690 folders.
+CM93 is 1.9 GB of it, but 30,261 files (95%) and 1,670 folders (99%):
+137 block folders, each with a few scale folders of about three files,
+63 KB on average, 72% under 64 KB. Everything else is 3.5 GB in about
+1,480 files (OSMSHP alone is 2.2 GB in 27 files). The cost per file and
+per folder is therefore almost all CM93.
+
+The emulator runs agree. In the run with 8 opens in flight and no sync
+per file, the first 1,402 files (CMAP, the KAP set and the pilot charts,
+1.07 GB) took about 11 s; the 30,261 CM93 files took about 205 s. CM93
+was about 95% of the copy time, and is still most of it after the fixes
+below: the document provider answers at most about 180 opens a second
+on the emulator however many are in flight (each open took 19 ms with 8
+waiting). For the user's 5.4 GB set, the estimate after this design is
+about 40 s for the 3.5 GB of large files and 2.5–3.5 minutes for CM93:
+CM93 stays about 80% of the time.
+
+**A CM93 fast path, looked at:**
+
+- **Import a set from one .zip or .7z.** One open instead of 30,261.
+  Measured on the emulator: the CM93 set zipped (1.44 GB) unpacks to its
+  30,261 files in 21 s, against about 200 s through the picker after
+  this design and about 520 s today. The downloader already reads and unpacks
+  zip and 7z with every safety check (names, links, sizes, counts,
+  `dhruva-download/src/archive.rs`), so the new work is a plan made from
+  the archive's list of files, the unpack into the same staging folder
+  and journal (zip resumes per file; a solid 7z starts its unpack again),
+  and "Import files" knowing an archive. About a day with tests, plus a
+  line in the user guide. It also helps NOAA ENC zips and packs saved by
+  a browser. The limit: the user must have the set as an archive; CM93
+  is usually passed around zipped, but zipping a folder on a phone is
+  awkward. **Worth it, as its own issue after this one** (not in this
+  PR, to keep this change about resume and the background).
+- **List CM93's fixed layout without a query per folder.** Not worth it:
+  listing is about 7 s of the total after this design, and opening a file
+  by a guessed name relies on one provider's document ids.
+- There is no way around one provider open per file when a folder is
+  picked: the system picker has no call that reads many files at once.
+
 ## Approaches for "keep going when the app closes"
 
 1. **A Rust import runner, fed by a Kotlin service (chosen).** A small
@@ -243,7 +284,7 @@ workers):
 - Start-up: `JOB` kept, `LOCK`ed folder untouched, `MOVES` rolled
   forward, anything else deleted.
 - Resume plan: free space counts only what is left; changed source files
-  recopied; files gone from the source refused by name.
+  recopied; files gone from the source left out of the set.
 - Four workers at once: every file copied once, the set whole, one
   rename.
 - Stop and resume; discard deletes the staging folder.
