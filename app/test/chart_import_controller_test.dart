@@ -246,7 +246,10 @@ void main() {
       await c.begin();
       expect(c.state, ChartImportState.failed);
       expect(c.result!.message, 'Another import is running.');
-      expect(api.importCalls.last, 'importAbort');
+      expect(
+        api.importCalls.where((e) => e != 'importState').last,
+        'importAbort',
+      );
       expect(api.importCalls, isNot(contains('importCancel')));
       expect(
         api.importCalls.where((e) => e.startsWith('importDiscard')),
@@ -452,6 +455,7 @@ void main() {
     test('backing out of a check gives the grant back', () async {
       await c.prepare(const ImportFolder());
       await c.discard();
+      await pumpEventQueue();
       expect(platform.calls, contains('releaseGrants'));
     });
 
@@ -461,6 +465,7 @@ void main() {
         message: 'Size unknown: a.kap',
       );
       await c.prepare(const ImportFolder());
+      await pumpEventQueue();
       expect(platform.calls, contains('releaseGrants'));
     });
 
@@ -471,8 +476,74 @@ void main() {
       );
       await c.prepare(const ImportFolder());
       await c.begin();
+      await pumpEventQueue();
       expect(platform.calls, contains('releaseGrants'));
     });
+
+    group('a stopped files import keeps its file grants', () {
+      setUp(() {
+        // The engine has a stopped import this controller has not read yet.
+        api.state = _state(running: false, source: '');
+        api.stoppedEntries = [
+          const SourceEntryDto(
+            relPath: 'a.kap',
+            size: 1,
+            modifiedMs: 1,
+            docUri: 'doc://a',
+          ),
+        ];
+      });
+
+      List<String> released() =>
+          platform.calls.where((e) => e.startsWith('releaseGrants')).toList();
+
+      test('when a new import fails to start (busy)', () async {
+        api.startError = const BridgeError(
+          kind: BridgeErrorKind.importBusy,
+          message: 'busy',
+        );
+        await c.prepare(const ImportFolder());
+        await c.begin();
+        await pumpEventQueue();
+        expect(c.state, ChartImportState.failed);
+        expect(released(), ['releaseGrants doc://a']);
+      });
+
+      test('when a new plan fails', () async {
+        api.planError = const BridgeError(
+          kind: BridgeErrorKind.importBadFile,
+          message: 'Size unknown: a.kap',
+        );
+        await c.prepare(const ImportFolder());
+        await pumpEventQueue();
+        expect(released(), ['releaseGrants doc://a']);
+      });
+
+      test('when the new check is backed out of', () async {
+        await c.prepare(const ImportFolder());
+        await c.discard();
+        await pumpEventQueue();
+        expect(released(), ['releaseGrants doc://a']);
+      });
+    });
+
+    test(
+      'a failed start gives back nothing while another import runs',
+      () async {
+        api.state = _state(running: true);
+        api.startError = const BridgeError(
+          kind: BridgeErrorKind.importBusy,
+          message: 'busy',
+        );
+        await c.prepare(const ImportFolder());
+        await c.begin();
+        await pumpEventQueue();
+        expect(
+          platform.calls.where((e) => e.startsWith('releaseGrants')),
+          isEmpty,
+        );
+      },
+    );
 
     test('backing out of a resume check keeps the grant', () async {
       api.state = _state(running: false);
@@ -642,7 +713,10 @@ void main() {
     await c.prepare(const ImportFolder());
     await c.discard();
     expect(c.state, ChartImportState.idle);
-    expect(api.importCalls.last, 'importAbort');
+    expect(
+      api.importCalls.where((e) => e != 'importState').last,
+      'importAbort',
+    );
   });
 
   test('begin is refused when the plan does not fit', () async {

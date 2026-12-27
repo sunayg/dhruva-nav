@@ -356,7 +356,7 @@ class ChartImportController extends ChangeNotifier {
       if (mine != _generation) {
         // Left while planning: nobody wants this plan.
         await _abort(plan.id);
-        unawaited(_releaseGrants());
+        unawaited(_releaseUnneededNow());
         return ChartImportPrepare.pickerCancelled;
       }
       _plan = plan;
@@ -366,7 +366,7 @@ class ChartImportController extends ChangeNotifier {
     } catch (e) {
       if (mine != _generation) return ChartImportPrepare.pickerCancelled;
       _fail(_words(e));
-      unawaited(_releaseGrants());
+      unawaited(_releaseUnneededNow());
       return ChartImportPrepare.failed;
     }
   }
@@ -426,7 +426,7 @@ class ChartImportController extends ChangeNotifier {
     if (id != null) await _abort(id);
     // A fresh check made a permission; a resume check leaves the stopped
     // import its own.
-    if (!resuming) unawaited(_releaseGrants());
+    if (!resuming) unawaited(_releaseUnneededNow());
   }
 
   /// Back to idle after the user has read a result. A stopped import stays.
@@ -501,7 +501,7 @@ class ChartImportController extends ChangeNotifier {
       _stoppedAgain(message);
     } else {
       _fail(message);
-      unawaited(_releaseGrants());
+      unawaited(_releaseUnneededNow());
     }
   }
 
@@ -650,6 +650,21 @@ class ChartImportController extends ChangeNotifier {
       }
     }
     await _releaseGrants(keep);
+  }
+
+  /// After a new import came to nothing: give back what the engine's
+  /// import, if any, does not need. A stopped import keeps its grants and a
+  /// running one is left alone, as at start.
+  Future<void> _releaseUnneededNow() async {
+    final ImportStateDto? s;
+    try {
+      s = await api.importState();
+    } catch (e) {
+      // Unsure what the engine holds: give nothing back.
+      debugPrint('Dhruva: could not read the import: $e');
+      return;
+    }
+    await _releaseUnneeded(s);
   }
 
   Future<void> _releaseGrants([List<String> keep = const []]) async {
