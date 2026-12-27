@@ -252,6 +252,9 @@ Day, Dusk and Night; Compact and Comfortable, as every screen.
    the copy for Resume, with Discard as a separate step; the
    notification gets a Stop button.
 
+Decided 2026-12-27: 1a and 2a as recommended; for 3 the user chose (a),
+Cancel throws the copy away.
+
 ## Where it fails safe
 
 | What goes wrong | What the user sees | What keeps working |
