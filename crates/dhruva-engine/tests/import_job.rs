@@ -481,3 +481,45 @@ fn four_threads_finish_once() {
     check_set(&p.dest, &p);
     no_journal(&p.dest);
 }
+
+// ---- F1: no flock on Android's FUSE storage ----------------------------------
+
+/// Android's `/sdcard/Android/data` mount answers `flock` with ENOSYS.
+const ENOSYS: i32 = 38;
+
+#[test]
+fn import_runs_and_commits_when_flock_is_not_implemented() {
+    let d = tempfile::tempdir().unwrap();
+    let p = set_of(d.path(), 3);
+    import::force_lock_errno(&p.staging, ENOSYS);
+    let job = import_job::start(p.clone()).unwrap();
+    let JobEnd::Done(dest) = drive(&job, 2, &new_opens()) else {
+        panic!("not done")
+    };
+    check_set(&dest, &p);
+    assert!(!p.staging.exists());
+    assert!(!dest.join("LOCK").exists());
+}
+
+#[test]
+fn a_second_start_in_the_same_folder_is_busy_without_flock() {
+    let d = tempfile::tempdir().unwrap();
+    let p = set_of(d.path(), 2);
+    import::force_lock_errno(&p.staging, ENOSYS);
+    let _job = import_job::start(p.clone()).unwrap();
+    assert!(import_job::start(p).is_err());
+}
+
+#[test]
+fn a_stopped_import_without_flock_is_found_and_kept_by_start_up() {
+    let d = tempfile::tempdir().unwrap();
+    let p = set_of(d.path(), 3);
+    import::force_lock_errno(&p.staging, ENOSYS);
+    let job = import_job::start(p.clone()).unwrap();
+    job.stop();
+    assert!(matches!(job.finish(), JobEnd::Stopped(None)));
+    // No job any more: start-up keeps the folder, and it is resumable.
+    assert!(import::list_stale(d.path()).is_empty());
+    assert!(p.staging.exists());
+    assert!(stopped_import(d.path()).is_some());
+}

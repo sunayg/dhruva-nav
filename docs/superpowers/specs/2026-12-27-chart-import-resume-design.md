@@ -144,14 +144,17 @@ stops, and holds a record of the import:
   finishes. A file goes in `DONE` only after its data is synced, so
   anything named there is whole on disk. A file in staging that is not
   named there is copied again. A line cut short by a crash is ignored.
-- `LOCK`: held (`flock`) by the runner while it works.
+- `LOCK`: an empty file. The runner's registry of live jobs (in this
+  process) is what marks a folder as in use; Android's storage has no
+  `flock`. `flock` on `LOCK` is only a best-effort extra and is skipped
+  when the storage cannot do it.
 
 At start, the engine treats staging folders like this:
 
 | Found | Done |
 |---|---|
 | A complete `MOVES` list | Rolled forward, as today |
-| `LOCK` held (an import still running in this process) | Left alone |
+| A live job holds it (an import still running in this process) | Left alone |
 | A readable `JOB` | Kept: a stopped import, offered for Resume |
 | Anything else (or a `JOB` that cannot be read) | Deleted, as today |
 
@@ -284,7 +287,7 @@ workers):
 - Kill simulation: runner dropped mid-copy; on resume, files not in
   `DONE` are copied again, files in `DONE` are not.
 - Torn last line of `DONE` ignored; unreadable `JOB` means delete.
-- Start-up: `JOB` kept, `LOCK`ed folder untouched, `MOVES` rolled
+- Start-up: `JOB` kept, folder of a live job untouched, `MOVES` rolled
   forward, anything else deleted.
 - Resume plan: free space counts only what is left; changed source files
   recopied; files gone from the source left out of the set.

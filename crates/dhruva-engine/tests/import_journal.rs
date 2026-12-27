@@ -295,3 +295,18 @@ fn resume_plan_refuses_a_committed_move_list() {
     let r = resume_plan(d.path(), &p.id, es, plenty);
     assert!(matches!(r, Err(ImportError::Folder { ref what, .. }) if what == "import"));
 }
+
+#[test]
+fn list_stale_skips_a_registered_job_even_when_flock_is_not_implemented() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    let live = planned(root, vec![entry("c", 1, 1)]);
+    fs::create_dir_all(&live.staging).unwrap();
+    dhruva_engine::import::force_lock_errno(&live.staging, 38);
+    let _held = lock_staging(&live.staging).unwrap();
+    assert!(list_stale(root).is_empty());
+    assert!(live.staging.exists());
+    // Given back, the folder is no one's.
+    drop(_held);
+    assert_eq!(list_stale(root), vec![live.staging.clone()]);
+}

@@ -15,6 +15,7 @@ use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -1388,27 +1389,112 @@ pub fn resume_plan(
     })
 }
 
-/// Take the staging folder's `LOCK` (made if missing). `WouldBlock` when
-/// another holder has it. The lock lasts as long as the returned file.
-pub fn lock_staging(staging: &Path) -> io::Result<File> {
+/// Test hook: make the `flock` call for `staging` fail with `errno`, as the
+/// FUSE storage of Android does (ENOSYS). For tests only.
+#[doc(hidden)]
+pub fn force_lock_errno(staging: &Path, errno: i32) {
+    if let Ok(mut v) = FORCED.lock() {
+        v.push((norm_path(staging), errno));
+    }
+}
+
+static FORCED: Mutex<Vec<(PathBuf, i32)>> = Mutex::new(Vec::new());
+
+fn norm_path(p: &Path) -> PathBuf {
+    fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+}
+
+/// The `flock` call, or the error a test forced.
+#[cfg(unix)]
+fn try_flock(f: &File, key: &Path) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let forced = FORCED
+        .lock()
+        .ok()
+        .and_then(|v| v.iter().find(|(p, _)| p == key).map(|(_, e)| *e));
+    if let Some(e) = forced {
+        return Err(io::Error::from_raw_os_error(e));
+    }
+    // SAFETY: `f` is an open file for the whole call.
+    if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Staging folders held by a live job of this process. This, not `flock`,
+/// is what keeps start-up cleanup away from a running import: all jobs live
+/// in this one process, and Android's FUSE storage has no `flock`.
+static HELD: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+fn held() -> std::sync::MutexGuard<'static, Vec<PathBuf>> {
+    HELD.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A taken staging folder. Dropping it gives the folder back.
+#[derive(Debug)]
+pub struct StagingLock {
+    key: PathBuf,
+    _file: File,
+}
+
+impl Drop for StagingLock {
+    fn drop(&mut self) {
+        held().retain(|p| *p != self.key);
+    }
+}
+
+/// Take the staging folder (its `LOCK` file is made if missing). `WouldBlock`
+/// when a live job already holds it. A `flock` on `LOCK` is taken too, as a
+/// best effort against another process; when the storage cannot do it
+/// (ENOSYS and the like) the import goes on without. The hold lasts as long
+/// as the returned guard.
+pub fn lock_staging(staging: &Path) -> io::Result<StagingLock> {
     let f = fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
         .open(staging.join(LOCK_NAME))?;
-    #[cfg(unix)]
+    let key = norm_path(staging);
     {
-        use std::os::fd::AsRawFd;
-        // SAFETY: `f` is an open file for the whole call.
-        if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-            return Err(io::Error::last_os_error());
+        let mut h = held();
+        if h.contains(&key) {
+            return Err(io::ErrorKind::WouldBlock.into());
         }
+        h.push(key.clone());
     }
-    Ok(f)
+    let lock = StagingLock { key, _file: f };
+    #[cfg(unix)]
+    if let Err(e) = try_flock(&lock._file, &lock.key)
+        && !flock_unsupported(&e)
+    {
+        // `lock` drops here and gives the folder back.
+        return Err(e);
+    }
+    Ok(lock)
 }
 
-/// Some holder has the staging folder's `LOCK`. No `LOCK` means free.
+/// `flock` is not there on this storage: not a reason to stop an import.
+#[cfg(unix)]
+fn flock_unsupported(e: &io::Error) -> bool {
+    e.raw_os_error().is_some_and(|n| {
+        [
+            libc::ENOSYS,
+            libc::EOPNOTSUPP,
+            libc::ENOTSUP,
+            libc::EINVAL,
+            libc::ENOLCK,
+        ]
+        .contains(&n)
+    })
+}
+
+/// A live job has the staging folder (or another process holds its `LOCK`).
+/// No holder means free: a dead process has no job.
 fn is_locked(staging: &Path) -> bool {
+    if held().contains(&norm_path(staging)) {
+        return true;
+    }
     #[cfg(unix)]
     {
         use std::os::fd::AsRawFd;

@@ -79,7 +79,7 @@ pub struct Job {
     finished: Mutex<Option<JobEnd>>,
     state: Mutex<State>,
     observer: Mutex<Option<Weak<dyn JobObserver>>>,
-    lock: Mutex<Option<File>>,
+    lock: Mutex<Option<import::StagingLock>>,
     /// Test hook: writes for this file index fail with a full disk.
     fail_writes: AtomicUsize,
 }
