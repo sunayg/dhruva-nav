@@ -8,7 +8,7 @@
 #   scripts/plugins_testlab.sh <artifact folder> MODEL:API ...
 #
 # <artifact folder> is the downloaded CI artifact "plugins-testlab" (from the
-# workflow "Flutter", job android-testlab-apks: it holds app-debug.apk and
+# workflow "Flutter", job plugins-testlab-apks: it holds app-debug.apk and
 # app-androidTest.apk). A target is MODEL:API, for example
 #   scripts/plugins_testlab.sh ~/Downloads/plugins-testlab MediumPhone.arm:29 MediumPhone.arm:36
 #   scripts/plugins_testlab.sh ~/Downloads/plugins-testlab redfin:30 MediumPhone.arm:29

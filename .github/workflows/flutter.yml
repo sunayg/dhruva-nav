@@ -358,7 +358,7 @@ jobs:
           # still up: after this step adb would wait for it forever.
           script: timeout 20m flutter test integration_test/plugins_test.dart -d emulator-5554 --reporter expanded || { timeout 60 adb -s emulator-5554 logcat -d | grep -i -E "dhruva|pluginhost|jitprobe|seccomp|AndroidRuntime" | tail -n 300; exit 1; }
 
-  android-testlab-apks:
+  plugins-testlab-apks:
     # By hand only (Actions > Flutter > Run workflow, on this branch): builds
     # what Firebase Test Lab needs to run integration_test/plugins_test.dart on
     # real phones and uploads it as the artifact `plugins-testlab`:

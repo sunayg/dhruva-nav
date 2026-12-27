@@ -184,7 +184,7 @@ decision 9, §6.2, §6.5, §6.6, §7.3, §10.3, §14.
   `app/integration_test/plugins_test.dart`, `.github/workflows/flutter.yml`
 - Create: a perf test guest plugin under `plugins/` and
   `crates/dhruva-engine/tests/perf_storage.rs` (or next to the existing real
-  host tests), a dispatch-only job `android-testlab-apks` in
+  host tests), a dispatch-only job `plugins-testlab-apks` in
   `.github/workflows/flutter.yml` (see the Test Lab item below for why it is
   in that file), and `scripts/plugins_testlab.sh` (GPL).
 
@@ -203,7 +203,7 @@ decision 9, §6.2, §6.5, §6.6, §7.3, §10.3, §14.
   error); the test waits for that text.
   Fix the 10-minute teardown hang after a failure (find what never
   completes: the event subscription, the engine, or the temp folder).
-- [ ] Android Test Lab build: the `android-testlab-apks` job in
+- [ ] Android Test Lab build: the `plugins-testlab-apks` job in
   `.github/workflows/flutter.yml` (runs only on `workflow_dispatch`) builds
   `flutter build apk --debug --target-platform android-arm64
   --target=integration_test/plugins_test.dart` and
