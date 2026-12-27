@@ -643,10 +643,7 @@ void main() {
           );
           const text = 'MOB STATE LOST ON RESTART — mark again if still needed';
           expect(inScreen(find.text(text)), findsOneWidget);
-          expect(
-            inScreen(find.text('MAN OVERBOARD — SAVED POSITION LOST')),
-            findsOneWidget,
-          );
+          expect(inScreen(find.text('MAN OVERBOARD')), findsOneWidget);
           await tester.tap(chart);
           await tester.pump(const Duration(milliseconds: 100));
           expect(inStrip(find.text(text)), findsOneWidget);

@@ -30,6 +30,8 @@ class DhruvaColors extends ThemeExtension<DhruvaColors> {
     required this.alarmText,
     required this.alarmButtonBackground,
     required this.alarmButtonText,
+    required this.alarmSilenceBackground,
+    required this.alarmSilenceText,
     required this.tideCurve,
     required this.tideFill,
     required this.tideNow,
@@ -64,6 +66,10 @@ class DhruvaColors extends ThemeExtension<DhruvaColors> {
   final Color alarmText;
   final Color alarmButtonBackground;
   final Color alarmButtonText;
+
+  /// The filled Silence button on the MOB alarm block.
+  final Color alarmSilenceBackground;
+  final Color alarmSilenceText;
 
   /// Tides: the graph's curve, the area under it and the "now" line;
   /// the tide marker on the chart and its outline; the current arrow.
@@ -105,6 +111,16 @@ class DhruvaColors extends ThemeExtension<DhruvaColors> {
         t,
       )!,
       alarmButtonText: Color.lerp(alarmButtonText, other.alarmButtonText, t)!,
+      alarmSilenceBackground: Color.lerp(
+        alarmSilenceBackground,
+        other.alarmSilenceBackground,
+        t,
+      )!,
+      alarmSilenceText: Color.lerp(
+        alarmSilenceText,
+        other.alarmSilenceText,
+        t,
+      )!,
       tideCurve: Color.lerp(tideCurve, other.tideCurve, t)!,
       tideFill: Color.lerp(tideFill, other.tideFill, t)!,
       tideNow: Color.lerp(tideNow, other.tideNow, t)!,
@@ -164,6 +180,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.alarmButton,
     required this.mobNumeral,
     required this.mobArrow,
+    required this.mobArrowSounding,
+    required this.mobFigure,
     required this.mobStripMaxHeight,
     required this.tideMarker,
     required this.tideGraphHeight,
@@ -242,7 +260,9 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     sidebarFoldedWidth: 96,
     alarmButton: 56,
     mobNumeral: 64,
-    mobArrow: 200,
+    mobArrow: 140,
+    mobArrowSounding: 112,
+    mobFigure: 48,
     mobStripMaxHeight: 280,
     tideMarker: 48,
     tideGraphHeight: 220,
@@ -322,6 +342,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     alarmButton: 56,
     mobNumeral: 48,
     mobArrow: 140,
+    mobArrowSounding: 96,
+    mobFigure: 40,
     mobStripMaxHeight: 200,
     tideMarker: 40,
     tideGraphHeight: 160,
@@ -462,6 +484,13 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
 
   /// The MOB screen's arrow to the target: its width and height.
   final double mobArrow;
+
+  /// The smaller arrow while the alarm sounds, so the figures and the
+  /// alarm block fit on a phone.
+  final double mobArrowSounding;
+
+  /// The bearing and distance numbers on the MOB screen.
+  final double mobFigure;
 
   /// The tallest the MOB strip grows; more lines scroll inside it, so the
   /// strip never pushes the chart or the MOB button off a short screen.
@@ -613,6 +642,8 @@ abstract final class DhruvaTheme {
         alarmText: Color(0xFFFFFFFF),
         alarmButtonBackground: Color(0xFFFFFFFF),
         alarmButtonText: Color(0xFFB00000),
+        alarmSilenceBackground: Color(0xFFFFFFFF),
+        alarmSilenceText: Color(0xFFB00000),
         tideCurve: Color(0xFF0B3D91),
         tideFill: Color(0x330B3D91),
         tideNow: Color(0xFFC00060),
@@ -642,6 +673,8 @@ abstract final class DhruvaTheme {
         alarmText: Color(0xFFE0C48A),
         alarmButtonBackground: Color(0xFFE0C48A),
         alarmButtonText: Color(0xFF8E1010),
+        alarmSilenceBackground: Color(0xFFE0C48A),
+        alarmSilenceText: Color(0xFF8E1010),
         tideCurve: Color(0xFFE0C48A),
         tideFill: Color(0x33E0C48A),
         tideNow: Color(0xFFE07030),
@@ -671,6 +704,8 @@ abstract final class DhruvaTheme {
         alarmText: Color(0xFFFF2020),
         alarmButtonBackground: _black,
         alarmButtonText: Color(0xFFFF2020),
+        alarmSilenceBackground: Color(0xFFFF2020),
+        alarmSilenceText: _black,
         tideCurve: nightRed,
         tideFill: Color(0x33B00000),
         tideNow: nightRed,

@@ -383,7 +383,10 @@ void main() {
       await settle(tester);
       expect(watch.monitorLost, isTrue);
       expect(player.playing, isTrue);
-      expect(service.shown.last.$2, mobMonitorLostText);
+      expect(
+        service.shown.last.$2,
+        'MAN OVERBOARD — NOT MONITORED\nRestart Dhruva. Tap to open.',
+      );
     });
 
     mobTest('events_done_without_mob_is_not_monitor_lost', (tester) async {
@@ -404,7 +407,10 @@ void main() {
       await tester.pump(const Duration(seconds: 2));
       expect(watch.monitorLost, isTrue);
       expect(player.playing, isTrue);
-      expect(service.shown.last.$2, mobMonitorLostText);
+      expect(
+        service.shown.last.$2,
+        'MAN OVERBOARD — NOT MONITORED\nRestart Dhruva. Tap to open.',
+      );
     });
 
     mobTest('a_mob_event_every_second_is_never_lost', (tester) async {

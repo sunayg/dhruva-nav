@@ -115,6 +115,15 @@ const _stopAction = AndroidNotificationAction(
   cancelNotification: false,
 );
 
+/// Silence on the MOB alarm notification: the same action id and effect as
+/// Stop, but it says what the screen's button says.
+const _silenceAction = AndroidNotificationAction(
+  stopActionId,
+  'Silence',
+  showsUserInterface: true,
+  cancelNotification: false,
+);
+
 /// What this platform cannot do in the background, told on the anchor
 /// sheet. Null when the watch keeps working with the screen off.
 String? get alarmLimitation => Platform.isAndroid
@@ -192,7 +201,7 @@ final _mobAlarmDetails = AndroidNotificationDetails(
   vibrationPattern: Int64List.fromList(const [0, 1000, 500, 1000, 500]),
   additionalFlags: Int32List.fromList(const [4]),
   visibility: NotificationVisibility.public,
-  actions: const [_stopAction],
+  actions: const [_silenceAction],
 );
 
 /// Which alarm a Stop tap on a notification is for, or null if [r] is not
@@ -215,16 +224,27 @@ alarmNotificationFor(AlarmKind kind, String reason) => switch (kind) {
     body: reason,
     details: _alarmDetails,
   ),
-  AlarmKind.mob => (
-    id: _mobAlarmNotificationId,
-    title: 'MAN OVERBOARD',
-    body: mobAlarmBody,
-    details: _mobAlarmDetails,
-  ),
+  AlarmKind.mob => _mobNotification(reason),
 };
 
-/// The MOB alarm notification's text, whatever the reason.
-const mobAlarmBody = 'Man overboard — tap to open';
+/// The MOB alarm notification: the reason is "title\nbody". With no line
+/// break the reason is the body; with no reason, the plain text.
+({int id, String title, String body, AndroidNotificationDetails details})
+_mobNotification(String reason) {
+  const title = 'MAN OVERBOARD';
+  final cut = reason.indexOf('\n');
+  final (t, b) = reason.isEmpty
+      ? (title, 'Man overboard — tap to open')
+      : cut < 0
+      ? (title, reason)
+      : (reason.substring(0, cut), reason.substring(cut + 1));
+  return (
+    id: _mobAlarmNotificationId,
+    title: t,
+    body: b,
+    details: _mobAlarmDetails,
+  );
+}
 
 /// The persistent notification's title while [kinds] are watched. Alarm
 /// kinds win; with none, it says what keeps the GPS running.

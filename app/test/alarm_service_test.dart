@@ -685,4 +685,36 @@ void main() {
     expect(stopTapKind(tap(4100, 'stop')), isNull);
     expect(stopTapKind(tap(null, 'stop')), isNull);
   });
+
+  test('mob_notification_text_comes_from_the_reason', () {
+    final n = alarmNotificationFor(
+      AlarmKind.mob,
+      'MAN OVERBOARD — GPS LOST\nNumbers are from the last fix. Tap to open.',
+    );
+    expect(n.title, 'MAN OVERBOARD — GPS LOST');
+    expect(n.body, 'Numbers are from the last fix. Tap to open.');
+  });
+
+  test('mob_notification_text_fallbacks', () {
+    final plain = alarmNotificationFor(AlarmKind.mob, 'one line');
+    expect(plain.title, 'MAN OVERBOARD');
+    expect(plain.body, 'one line');
+    final empty = alarmNotificationFor(AlarmKind.mob, '');
+    expect(empty.title, 'MAN OVERBOARD');
+    expect(empty.body, 'Man overboard — tap to open');
+  });
+
+  test('mob_action_says_silence_and_the_anchors_says_stop', () {
+    final mob = alarmNotificationFor(AlarmKind.mob, '').details.actions!.single;
+    final anchor = alarmNotificationFor(
+      AlarmKind.anchor,
+      '',
+    ).details.actions!.single;
+    expect(mob.title, 'Silence');
+    expect(anchor.title, 'Stop');
+    expect(mob.id, stopActionId);
+    expect(anchor.id, stopActionId);
+    expect(mob.showsUserInterface, isTrue);
+    expect(mob.cancelNotification, isFalse);
+  });
 }

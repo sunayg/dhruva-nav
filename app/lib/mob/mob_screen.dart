@@ -302,7 +302,7 @@ class _MobScreenState extends State<MobScreen> {
       header: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Expanded(child: Text(mobReason(s), style: look.title)),
+          Expanded(child: Text('MAN OVERBOARD', style: look.title)),
           SizedBox(width: look.sizes.gapLarge),
           MobButton(onPressed: mob.press),
         ],

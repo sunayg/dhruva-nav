@@ -155,4 +155,39 @@ void main() {
     expect(sizesAt(tester, const Key('menuButton')), DhruvaSizes.compact);
     debugDefaultTargetPlatformOverride = null;
   });
+
+  test('mob_alarm_sizes', () {
+    final c = DhruvaSizes.forDensity(UiDensity.comfortable);
+    final k = DhruvaSizes.forDensity(UiDensity.compact);
+    expect(c.mobArrow, 140);
+    expect(k.mobArrow, 140);
+    expect(c.mobArrowSounding, 112);
+    expect(k.mobArrowSounding, 96);
+    expect(c.mobFigure, 48);
+    expect(k.mobFigure, 40);
+    expect(c.mobFigure, greaterThanOrEqualTo(40));
+    expect(k.mobFigure, greaterThanOrEqualTo(40));
+  });
+
+  test('silence_colours_by_mode', () {
+    DhruvaColors of(ColourModeDto m) => DhruvaTheme.of(
+      m,
+      density: UiDensity.comfortable,
+    ).extension<DhruvaColors>()!;
+    expect(
+      of(ColourModeDto.day).alarmSilenceBackground,
+      const Color(0xFFFFFFFF),
+    );
+    expect(of(ColourModeDto.day).alarmSilenceText, const Color(0xFFB00000));
+    expect(
+      of(ColourModeDto.dusk).alarmSilenceBackground,
+      const Color(0xFFE0C48A),
+    );
+    expect(of(ColourModeDto.dusk).alarmSilenceText, const Color(0xFF8E1010));
+    expect(
+      of(ColourModeDto.night).alarmSilenceBackground,
+      const Color(0xFFFF2020),
+    );
+    expect(of(ColourModeDto.night).alarmSilenceText, const Color(0xFF000000));
+  });
 }
