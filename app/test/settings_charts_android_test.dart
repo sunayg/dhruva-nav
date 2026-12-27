@@ -347,10 +347,19 @@ void main() {
       api.nextPlan = ImportPlanDto(
         id: 'imp1',
         dest: '/data/Charts/Maps',
-        files: const [SourceEntryDto(relPath: 'a.kap', size: 1, modifiedMs: 1)],
+        files: const [
+          SourceEntryDto(
+            relPath: 'a.kap',
+            size: 1,
+            modifiedMs: 1,
+            docUri: 'doc://x',
+          ),
+        ],
         sources: Uint32List.fromList([0]),
         skipped: 0,
         bytes: BigInt.from(1400000000),
+        totalBytes: BigInt.from(1400000000),
+        doneFiles: 0,
         freeBytes: BigInt.from(5000000000),
         needsBytes: BigInt.zero,
         fits: true,
@@ -359,8 +368,6 @@ void main() {
       await pump(tester, d, m);
       expect(find.byKey(const Key('importProgressLine')), findsNothing);
       await controller.prepare(const ImportFolder());
-      final gate = Completer<void>();
-      api.onImportFile = (id, i, fd) => gate.future;
       unawaited(controller.begin());
       await tester.pump();
       await tester.pump();
@@ -369,8 +376,37 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
       expect(find.byType(ChartImportProgressScreen), findsOneWidget);
-      gate.complete();
+      api.emitImportEnded('imp1', done: true);
       await tester.pumpAndSettle();
+    });
+  }
+
+  for (final (d, m) in variants) {
+    testWidgets('chartsLineOffersResume ${d.name} ${m.name}', (tester) async {
+      await pump(tester, d, m);
+      api.state = ImportStateDto(
+        id: 'imp1',
+        name: 'set173',
+        running: false,
+        bytesDone: BigInt.from(1300000000),
+        bytesTotal: BigInt.from(3000000000),
+        filesDone: 1,
+        filesTotal: 3,
+        source: 'content://tree/maps',
+        update: false,
+      );
+      await controller.load();
+      await tester.pump();
+      await tester.pump();
+      expect(
+        find.text('Import of set173 stopped at 43%. Tap to resume.'),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const Key('importProgressLine')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.byType(ChartImportProgressScreen), findsOneWidget);
+      expect(find.byKey(const Key('importResumeButton')), findsOneWidget);
     });
   }
 

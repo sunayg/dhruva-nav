@@ -13,13 +13,15 @@ use dhruva_core::{ColourMode, LatLon, MagZone, bearing_deg, distance_nm};
 use dhruva_download::sources::{Format, Pack, Source, SourceList};
 use dhruva_engine::downloads::PackUpdate;
 use dhruva_engine::import::{ImportError, ImportPlan, SourceEntry, margin_bytes};
+use dhruva_engine::import_job::{self, JobEnd};
 use dhruva_engine::{
     AnchorConfig, AnchorState, CellSummary, ChartHere, ChartHereState, ChartObject, Cm93AreaInfo,
     DataStoreError, DoneCounts, DownloadJob, Engine, EngineConfig, EngineError, EngineEvent,
-    FixSource, FollowStatus, GroupNotice, InstalledPack, JobPhase, MarkItem, MarkView, MobCause,
-    MobClearReport, MobMark, MobState, ModelInfo, ModelSource, NO_ACCESS_PREFIX, ObjectAttribute,
-    ObjectsAt, PackCheck, PauseWhy, PositionFix, Prim, Route, RouteSummary, SimConfig, Track,
-    TrackPoint, TrackSummary, Variation, VariationSource, ViewArea, ViewCoverage, Waypoint,
+    FixSource, FollowStatus, GroupNotice, ImportState, InstalledPack, JobPhase, MarkItem, MarkView,
+    MobCause, MobClearReport, MobMark, MobState, ModelInfo, ModelSource, NO_ACCESS_PREFIX,
+    ObjectAttribute, ObjectsAt, PackCheck, PauseWhy, PositionFix, Prim, Route, RouteSummary,
+    SimConfig, Track, TrackPoint, TrackSummary, Variation, VariationSource, ViewArea, ViewCoverage,
+    Waypoint,
 };
 use dhruva_s52::{DisplayCategory, S52Settings};
 use flutter_rust_bridge::frb;
@@ -1339,6 +1341,8 @@ pub enum EngineEventKind {
     DataChanged,
     /// Bytes of an import copied so far. `import_progress` is set.
     ImportProgress,
+    /// An import ended. `import_end` says how.
+    ImportEnded,
     /// The main data file became unusable, or usable again. `data_store`
     /// is the reason, or `None` when it is fine.
     DataStore,
@@ -1427,6 +1431,8 @@ pub struct EngineEventDto {
     pub data_store: Option<DataStoreErrorDto>,
     /// How far an import has copied (ImportProgress only).
     pub import_progress: Option<ImportProgressDto>,
+    /// How an import ended (ImportEnded only).
+    pub import_end: Option<ImportEndDto>,
     /// The download job that changed (Download only).
     pub download: Option<DownloadJobDto>,
     /// What the GPS source should do (GpsRequest only).
@@ -1439,6 +1445,41 @@ pub struct ImportProgressDto {
     pub id: String,
     pub bytes_done: u64,
     pub bytes_total: u64,
+}
+
+/// How import `id` ended. At most one of `done` and `cancelled` is true; with
+/// neither it stopped and can resume (`why` names the file and the problem
+/// when it failed; none for a stop the user or Android asked for).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportEndDto {
+    pub id: String,
+    /// The set is in place; `dest` is its folder.
+    pub done: bool,
+    /// Cancelled: the staging folder is gone.
+    pub cancelled: bool,
+    pub why: Option<String>,
+    pub dest: Option<String>,
+}
+
+impl ImportEndDto {
+    fn new(id: String, end: JobEnd) -> Self {
+        let mut d = ImportEndDto {
+            id,
+            done: false,
+            cancelled: false,
+            why: None,
+            dest: None,
+        };
+        match end {
+            JobEnd::Done(dest) => {
+                d.done = true;
+                d.dest = Some(dest.to_string_lossy().into_owned());
+            }
+            JobEnd::Stopped(why) => d.why = why,
+            JobEnd::Cancelled => d.cancelled = true,
+        }
+        d
+    }
 }
 
 impl From<EngineEvent> for EngineEventDto {
@@ -1454,6 +1495,7 @@ impl From<EngineEvent> for EngineEventDto {
             mob: None,
             data_store: None,
             import_progress: None,
+            import_end: None,
             download: None,
             gps_request: None,
         };
@@ -1486,6 +1528,10 @@ impl From<EngineEvent> for EngineEventDto {
             EngineEvent::GpsRequest(r) => {
                 d.kind = EngineEventKind::GpsRequest;
                 d.gps_request = Some(r.into());
+            }
+            EngineEvent::ImportEnded { id, end } => {
+                d.kind = EngineEventKind::ImportEnded;
+                d.import_end = Some(ImportEndDto::new(id, end));
             }
             EngineEvent::ImportProgress {
                 id,
@@ -1800,6 +1846,9 @@ pub struct SourceEntryDto {
     pub size: i64,
     /// Modification time, ms since the Unix epoch.
     pub modified_ms: i64,
+    /// The provider's document URI of the file; the import service opens
+    /// it from this.
+    pub doc_uri: String,
 }
 
 /// Convert picker entries, refusing the lot if any size is unknown.
@@ -1815,6 +1864,7 @@ fn source_entries(entries: Vec<SourceEntryDto>) -> Result<Vec<SourceEntry>, Brid
                 rel_path: e.rel_path,
                 size,
                 modified_ms: e.modified_ms,
+                doc: e.doc_uri,
             })
         })
         .collect()
@@ -1826,6 +1876,7 @@ impl From<SourceEntry> for SourceEntryDto {
             rel_path: e.rel_path,
             size: i64::try_from(e.size).unwrap_or(i64::MAX),
             modified_ms: e.modified_ms,
+            doc_uri: e.doc,
         }
     }
 }
@@ -1845,7 +1896,12 @@ pub struct ImportPlanDto {
     pub sources: Vec<u32>,
     /// Files left alone (unchanged since the last import).
     pub skipped: u32,
+    /// Bytes still to copy (a resumed import leaves out what is done).
     pub bytes: u64,
+    /// Bytes of all of `files`, done or not.
+    pub total_bytes: u64,
+    /// How many of `files` are done already (a resumed import).
+    pub done_files: u32,
     pub free_bytes: u64,
     /// 0 if it fits; else how many bytes must be freed (size plus the
     /// safety margin, less the free space).
@@ -1864,6 +1920,7 @@ impl From<ImportPlan> for ImportPlanDto {
                 .saturating_add(margin_bytes(p.bytes))
                 .saturating_sub(p.free_bytes)
         };
+        let done_files = u32::try_from(p.done.iter().filter(|d| **d).count()).unwrap_or(u32::MAX);
         ImportPlanDto {
             id: p.id,
             dest: p.dest.to_string_lossy().into_owned(),
@@ -1875,10 +1932,71 @@ impl From<ImportPlan> for ImportPlanDto {
                 .collect(),
             skipped: u32::try_from(p.skipped).unwrap_or(u32::MAX),
             bytes: p.bytes,
+            total_bytes: p.total_bytes,
+            done_files,
             free_bytes: p.free_bytes,
             needs_bytes,
             fits: p.fits,
             update: p.update,
+        }
+    }
+}
+
+/// The import that is running now or waits to resume. One at a time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportStateDto {
+    pub id: String,
+    /// The set's folder name.
+    pub name: String,
+    /// `true` while it copies; `false` when it stopped and can resume.
+    pub running: bool,
+    /// Counts include what was copied before a resume.
+    pub bytes_done: u64,
+    pub bytes_total: u64,
+    pub files_done: u32,
+    pub files_total: u32,
+    /// The picked folder's URI, as kept in the import's journal.
+    pub source: String,
+    /// The set already exists and is being updated.
+    pub update: bool,
+}
+
+impl ImportStateDto {
+    /// `plan` is the running job's (source, update); a stopped import
+    /// carries both itself.
+    fn from_state(s: ImportState, plan: Option<(String, bool)>) -> Self {
+        let n = |v: usize| u32::try_from(v).unwrap_or(u32::MAX);
+        let name = |p: &std::path::Path| {
+            p.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        };
+        match s {
+            ImportState::Running { id, dest, snapshot } => {
+                let (source, update) = plan.unwrap_or_default();
+                ImportStateDto {
+                    id,
+                    name: name(&dest),
+                    running: true,
+                    bytes_done: snapshot.bytes_done.min(snapshot.bytes_total),
+                    bytes_total: snapshot.bytes_total,
+                    files_done: n(snapshot.files_done),
+                    files_total: n(snapshot.files_total),
+                    source,
+                    update,
+                }
+            }
+            ImportState::Stopped(s) => ImportStateDto {
+                id: s.id,
+                name: name(&s.dest),
+                running: false,
+                bytes_done: s.done_bytes,
+                bytes_total: s.total_bytes,
+                files_done: n(s.files_done),
+                files_total: n(s.files),
+                source: s.source,
+                update: s.update,
+            },
         }
     }
 }
@@ -3055,9 +3173,8 @@ impl DhruvaEngine {
         Ok(self.engine.activate_route(parse_id(&id)?)?)
     }
 
-    // Chart import. None of these is `sync`: they touch the disk, and
-    // `import_file` and `import_commit` can run for minutes, so FRB runs
-    // them on its worker threads, never the UI isolate.
+    // Chart import. None of these is `sync`: they touch the disk, so FRB
+    // runs them on its worker threads, never the UI isolate.
 
     /// Plan importing a picked folder as `<root>/<name>`. `source` is the
     /// folder's URI. Writes nothing.
@@ -3104,60 +3221,76 @@ impl DhruvaEngine {
             .into())
     }
 
-    /// Copy file `index` of the plan from the open descriptor `fd`. Blocks
-    /// until the file is copied; sends `ImportProgress`. After any error
-    /// the caller calls `import_abort`.
-    ///
-    /// Ownership: `fd` is a descriptor Kotlin detached (`detachFd`), so
-    /// nothing else closes it. It is owned by Rust from this call on and is
-    /// closed when the copy ends, whether it worked or not. Only Unix has
-    /// such descriptors; elsewhere this is an error.
-    pub fn import_file(&self, id: String, index: u32, fd: i32) -> Result<(), BridgeError> {
-        #[cfg(unix)]
-        {
-            use std::os::fd::FromRawFd;
-            if fd < 0 {
-                return Err(invalid(format!("bad file descriptor {fd}")));
-            }
-            // SAFETY: only -1 and the like are checked here. The bridge
-            // relies on Dart passing just the value `openFd` returned: a
-            // valid, open descriptor that nothing else owns, so `File` may
-            // close it.
-            let file = unsafe { std::fs::File::from_raw_fd(fd) };
-            Ok(self.engine.import_file(&id, index as usize, file)?)
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = (id, index, fd);
-            Err(invalid("importing from a descriptor needs Unix".into()))
-        }
+    /// Start the copy of the open plan `id` as a job that outlives the
+    /// app's screens. The Android import service (or a test) then takes
+    /// its files one by one; this engine sends `ImportProgress` and
+    /// `ImportEnded`. On an error the plan stays open.
+    pub fn import_start(&self, id: String) -> Result<(), BridgeError> {
+        Ok(self.engine.import_start(&id)?)
     }
 
-    /// Ask the running copy of import `id` to stop. It ends with
-    /// `ImportCancelled`.
+    /// Ask import `id` to stop and keep what is copied, so it can resume.
+    /// It ends with `ImportEnded` (neither `done` nor `cancelled`).
+    pub fn import_stop(&self, id: String) -> Result<(), BridgeError> {
+        Ok(self.engine.import_stop(&id)?)
+    }
+
+    /// Ask the running import `id` to cancel: it ends with `ImportEnded`
+    /// (`cancelled`) and its staging folder is deleted.
     pub fn import_cancel(&self, id: String) -> Result<(), BridgeError> {
         Ok(self.engine.import_cancel(&id)?)
     }
 
-    /// Move the copied files into place and rescan. Returns the set's
-    /// folder. Blocks while it moves and rescans.
-    pub fn import_commit(&self, id: String) -> Result<String, BridgeError> {
+    /// The import running now, or the one that stopped and waits to
+    /// resume (`running` tells which). `None` when there is none.
+    pub fn import_state(&self) -> Option<ImportStateDto> {
+        let s = self.engine.import_state()?;
+        let plan = match &s {
+            ImportState::Running { id, .. } => {
+                import_job::get(id).map(|j| (j.plan().source.clone(), j.plan().update))
+            }
+            ImportState::Stopped(_) => None,
+        };
+        Some(ImportStateDto::from_state(s, plan))
+    }
+
+    /// Plan the rest of the stopped import `id` from a new listing of its
+    /// source. Files already copied (same size and time) are `done`; files
+    /// the listing no longer has are left out. Start it with
+    /// `import_start`.
+    pub fn import_resume_plan(
+        &self,
+        id: String,
+        entries: Vec<SourceEntryDto>,
+    ) -> Result<ImportPlanDto, BridgeError> {
+        let entries = source_entries(entries)?;
+        Ok(self.engine.import_resume_plan(&id, entries)?.into())
+    }
+
+    /// The files the stopped import `id` was to copy, as its journal
+    /// keeps them. Picked files have no folder to list again: the app
+    /// checks these on the phone and plans the resume from what is left.
+    pub fn import_stopped_entries(&self, id: String) -> Result<Vec<SourceEntryDto>, BridgeError> {
         Ok(self
             .engine
-            .import_commit(&id)?
-            .to_string_lossy()
-            .into_owned())
+            .import_stopped_entries(&id)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
     }
 
-    /// Throw away import `id`: its staging folder goes, the library is
-    /// unchanged.
+    /// Delete the stopped import `id` and everything it copied. Returns
+    /// the bytes freed.
+    pub fn import_discard(&self, id: String) -> Result<u64, BridgeError> {
+        Ok(self.engine.import_discard(&id)?)
+    }
+
+    /// Forget the plan `id` that was never started: nothing was written,
+    /// the library is unchanged. A resume plan leaves its stopped import
+    /// alone. This never cancels a running import or discards a stopped
+    /// one: those end with `import_cancel` and `import_discard`.
     pub fn import_abort(&self, id: String) {
         self.engine.import_abort(&id);
-    }
-
-    /// Abort whatever import is open (the app is leaving the screen).
-    pub fn import_abort_open(&self) {
-        self.engine.import_abort_open();
     }
 
     /// Every chart set in the library folders.
@@ -4881,6 +5014,7 @@ mod tests {
             rel_path: n.into(),
             size: 1,
             modified_ms: 1,
+            doc: String::new(),
         };
         let p = dhruva_engine::import::plan_files(d.path(), vec![e("a.kap"), e("a.kap")], |_| {
             Ok(1 << 40)
@@ -4934,52 +5068,10 @@ mod tests {
                 rel_path: "a.kap".into(),
                 size: i64::try_from(size).unwrap(),
                 modified_ms: 1,
+                doc_uri: "content://doc/a".into(),
             }],
         )
         .unwrap()
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn import_file_from_raw_fd() {
-        use std::os::fd::IntoRawFd;
-        let (e, dir) = import_engine();
-        let src = dir.path().join("src.kap");
-        std::fs::write(&src, b"hello").unwrap();
-        let plan = one_file_plan(&e, &dir, 5);
-        assert!(plan.fits);
-        assert_eq!(plan.needs_bytes, 0);
-        assert_eq!(plan.files.len(), 1);
-        // The way Kotlin hands it over: a detached descriptor.
-        let fd = std::fs::File::open(&src).unwrap().into_raw_fd();
-        e.import_file(plan.id.clone(), 0, fd).unwrap();
-        let out = e.import_commit(plan.id.clone()).unwrap();
-        assert_eq!(
-            std::fs::read(PathBuf::from(&out).join("a.kap")).unwrap(),
-            b"hello"
-        );
-        let sets = e.library_sets();
-        assert_eq!(sets.len(), 1);
-        assert_eq!(sets[0].name, "Set");
-        assert_eq!(sets[0].source.as_deref(), Some("content://tree/1"));
-        // The user's own file is untouched.
-        assert_eq!(std::fs::read(&src).unwrap(), b"hello");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn import_cancel_surfaces_as_cancelled_and_leaves_nothing() {
-        use std::os::fd::IntoRawFd;
-        let (e, dir) = import_engine();
-        let src = dir.path().join("src.kap");
-        std::fs::write(&src, vec![7u8; 1 << 20]).unwrap();
-        let plan = one_file_plan(&e, &dir, 1 << 20);
-        e.import_cancel(plan.id.clone()).unwrap();
-        let fd = std::fs::File::open(&src).unwrap().into_raw_fd();
-        let err = e.import_file(plan.id.clone(), 0, fd).unwrap_err();
-        assert_eq!(err.kind, BridgeErrorKind::ImportCancelled);
-        e.import_abort(plan.id);
-        assert!(e.library_sets().is_empty());
     }
 
     #[cfg(unix)]
@@ -4992,6 +5084,8 @@ mod tests {
             copy: vec![],
             sources: vec![],
             skipped: 2,
+            done: vec![],
+            total_bytes: 1_000_000_000,
             bytes: 1_000_000_000,
             free_bytes: 900_000_000,
             fits: false,
@@ -5010,11 +5104,40 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn import_file_refuses_a_negative_fd() {
+    fn plain_abort_leaves_a_running_import_alone() {
         let (e, dir) = import_engine();
         let plan = one_file_plan(&e, &dir, 5);
-        let err = e.import_file(plan.id, 0, -1).unwrap_err();
-        assert_eq!(err.kind, BridgeErrorKind::InvalidInput);
+        e.import_start(plan.id.clone()).unwrap();
+        e.import_abort(plan.id.clone());
+        let s = e.import_state().expect("still running");
+        assert!(s.running);
+        assert_eq!(s.id, plan.id);
+        // End it the proper way.
+        e.import_cancel(plan.id.clone()).unwrap();
+        dhruva_engine::import_job::get(&plan.id).unwrap().finish();
+        assert!(e.import_state().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stopped_entries_are_the_journals() {
+        let (e, dir) = import_engine();
+        let plan = one_file_plan(&e, &dir, 5);
+        e.import_start(plan.id.clone()).unwrap();
+        e.import_stop(plan.id.clone()).unwrap();
+        dhruva_engine::import_job::get(&plan.id).unwrap().finish();
+        let entries = e.import_stopped_entries(plan.id.clone()).unwrap();
+        assert_eq!(
+            entries,
+            vec![SourceEntryDto {
+                rel_path: "a.kap".into(),
+                size: 5,
+                modified_ms: 1,
+                doc_uri: "content://doc/a".into(),
+            }]
+        );
+        let err = e.import_stopped_entries("nope".into()).unwrap_err();
+        assert_eq!(err.kind, BridgeErrorKind::NotFound);
     }
 
     #[cfg(unix)]
@@ -5025,6 +5148,7 @@ mod tests {
             rel_path: p.into(),
             size,
             modified_ms: 1,
+            doc_uri: format!("content://doc/{p}"),
         };
         let err = e
             .import_plan(
@@ -5037,6 +5161,162 @@ mod tests {
         assert_eq!(err.kind, BridgeErrorKind::ImportBadFile);
         assert_eq!(err.message, "Size unknown: sub/b.kap");
         assert!(e.library_sets().is_empty());
+    }
+
+    #[test]
+    fn import_ended_reaches_event_dto() {
+        let d = EngineEventDto::from(EngineEvent::ImportEnded {
+            id: "x".into(),
+            end: JobEnd::Done(PathBuf::from("/c/Set")),
+        });
+        assert_eq!(d.kind, EngineEventKind::ImportEnded);
+        assert_eq!(
+            d.import_end,
+            Some(ImportEndDto {
+                id: "x".into(),
+                done: true,
+                cancelled: false,
+                why: None,
+                dest: Some("/c/Set".into()),
+            })
+        );
+        let d = EngineEventDto::from(EngineEvent::ImportEnded {
+            id: "y".into(),
+            end: JobEnd::Stopped(Some("a.kap: disk full".into())),
+        });
+        assert_eq!(
+            d.import_end,
+            Some(ImportEndDto {
+                id: "y".into(),
+                done: false,
+                cancelled: false,
+                why: Some("a.kap: disk full".into()),
+                dest: None,
+            })
+        );
+        let d = EngineEventDto::from(EngineEvent::ImportEnded {
+            id: "z".into(),
+            end: JobEnd::Stopped(None),
+        });
+        let e = d.import_end.unwrap();
+        assert!(!e.done && !e.cancelled && e.why.is_none());
+        let d = EngineEventDto::from(EngineEvent::ImportEnded {
+            id: "w".into(),
+            end: JobEnd::Cancelled,
+        });
+        let e = d.import_end.unwrap();
+        assert!(!e.done && e.cancelled && e.why.is_none() && e.dest.is_none());
+        // Other events carry no end.
+        let d = EngineEventDto::from(EngineEvent::ChartsChanged);
+        assert!(d.import_end.is_none());
+    }
+
+    #[test]
+    fn plan_dto_has_totals_and_done_files() {
+        let e = |n: &str, size: u64| SourceEntry {
+            rel_path: n.into(),
+            size,
+            modified_ms: 1,
+            doc: format!("content://doc/{n}"),
+        };
+        let p = ImportPlan {
+            id: "i".into(),
+            dest: PathBuf::from("/x"),
+            staging: PathBuf::from("/y"),
+            copy: vec![e("a.kap", 6), e("b.kap", 4)],
+            sources: vec![0, 1],
+            skipped: 0,
+            done: vec![true, false],
+            total_bytes: 10,
+            bytes: 4,
+            free_bytes: 1 << 40,
+            fits: true,
+            source: "content://tree/1".into(),
+            update: false,
+        };
+        let d = ImportPlanDto::from(p);
+        assert_eq!((d.total_bytes, d.bytes, d.done_files), (10, 4, 1));
+        assert_eq!(d.files[1].doc_uri, "content://doc/b.kap");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn import_state_dto_for_stopped_and_running() {
+        use dhruva_engine::ImportState;
+        use dhruva_engine::import::StoppedImport;
+        use dhruva_engine::import_job::JobSnapshot;
+        // Stopped: from what the journal says.
+        let d = ImportStateDto::from_state(
+            ImportState::Stopped(StoppedImport {
+                id: "s1".into(),
+                staging: PathBuf::from("/c/.importing-s1"),
+                dest: PathBuf::from("/c/Big set"),
+                update: true,
+                source: "content://tree/9".into(),
+                total_bytes: 100,
+                done_bytes: 40,
+                files: 5,
+                files_done: 2,
+            }),
+            None,
+        );
+        assert_eq!(
+            d,
+            ImportStateDto {
+                id: "s1".into(),
+                name: "Big set".into(),
+                running: false,
+                bytes_done: 40,
+                bytes_total: 100,
+                files_done: 2,
+                files_total: 5,
+                source: "content://tree/9".into(),
+                update: true,
+            }
+        );
+        // Running: from the live job's numbers; the plan gives source and
+        // whether it is an update.
+        let (e, dir) = import_engine();
+        let plan = one_file_plan(&e, &dir, 5);
+        e.import_start(plan.id.clone()).unwrap();
+        let d = e.import_state().expect("a running import");
+        assert!(d.running);
+        assert_eq!(d.id, plan.id);
+        assert_eq!(d.name, "Set");
+        assert_eq!(d.source, "content://tree/1");
+        assert!(!d.update);
+        assert_eq!((d.bytes_done, d.bytes_total), (0, 5));
+        assert_eq!((d.files_done, d.files_total), (0, 1));
+        // A snapshot maps field for field, and bytes never pass the total.
+        let d = ImportStateDto::from_state(
+            ImportState::Running {
+                id: "r".into(),
+                dest: PathBuf::from("/c/Run"),
+                snapshot: JobSnapshot {
+                    bytes_done: 12,
+                    bytes_total: 10,
+                    files_done: 3,
+                    files_total: 4,
+                    ending: false,
+                },
+            },
+            Some(("content://t".into(), true)),
+        );
+        assert_eq!(
+            (
+                d.running,
+                d.bytes_done,
+                d.bytes_total,
+                d.files_done,
+                d.files_total
+            ),
+            (true, 10, 10, 3, 4)
+        );
+        assert_eq!((d.source.as_str(), d.update), ("content://t", true));
+        // Ends by the old way: cancel, finish.
+        e.import_cancel(plan.id.clone()).unwrap();
+        dhruva_engine::import_job::get(&plan.id).unwrap().finish();
+        assert!(e.import_state().is_none());
     }
 
     fn job(phase: dhruva_engine::JobPhase) -> dhruva_engine::DownloadJob {

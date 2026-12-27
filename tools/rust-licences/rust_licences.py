@@ -152,7 +152,8 @@ def licence_text(pkg):
     if parts:
         return "\n\n".join(parts)
     expr = pkg["license"] or ""
-    ids = [t for t in expr.replace("(", " ").replace(")", " ").split()
+    # Old crates write "Apache-2.0/MIT" for "Apache-2.0 OR MIT".
+    ids = [t for t in expr.replace("(", " ").replace(")", " ").replace("/", " ").split()
            if t not in ("OR", "AND", "WITH")]
     texts = []
     for i in ids:

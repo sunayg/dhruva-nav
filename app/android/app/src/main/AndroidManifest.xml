@@ -117,6 +117,12 @@
             android:name=".ChartDownloadService"
             android:foregroundServiceType="dataSync"
             android:exported="false" />
+        <!-- Keeps a chart import running when the app is swiped away or the
+             screen is locked. Started only by a tap in the app. -->
+        <service
+            android:name=".ChartImportService"
+            android:foregroundServiceType="dataSync"
+            android:exported="false" />
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

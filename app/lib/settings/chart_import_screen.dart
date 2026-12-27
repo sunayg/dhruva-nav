@@ -15,6 +15,7 @@ import '../layout/places.dart';
 import '../theme.dart';
 import '../widgets/dhruva_page.dart';
 import 'chart_import_controller.dart';
+import 'settings_widgets.dart';
 
 const _nothingAdded = 'Nothing from this import was added.';
 
@@ -229,23 +230,30 @@ class _ChartImportProgressScreenState extends State<ChartImportProgressScreen> {
   /// This screen saw the copy run, so a check that follows is its own.
   bool _sawCopying = false;
 
+  /// This screen showed a stopped import, so a check that follows is the
+  /// Resume check: leaving it goes back to the stopped import.
+  bool _sawStopped = false;
+
   @override
   void initState() {
     super.initState();
     _sawCopying = _c.state == ChartImportState.copying;
+    _sawStopped = _c.state == ChartImportState.stopped;
     _c.addListener(_watch);
   }
 
   void _watch() {
     if (_c.state == ChartImportState.copying) _sawCopying = true;
+    if (_c.state == ChartImportState.stopped) _sawStopped = true;
   }
 
   @override
   void dispose() {
     _c.removeListener(_watch);
-    final back = _sawCopying;
+    final back = _sawCopying || _sawStopped;
     // A result that has been looked at is cleared; a running import is
-    // left alone; a check the copy went back to is thrown away.
+    // left alone; a check the copy went back to is thrown away (a Resume
+    // check goes back to the stopped import).
     scheduleMicrotask(() {
       if (_c.state == ChartImportState.checking) {
         if (back) unawaited(_c.discard());
@@ -256,6 +264,24 @@ class _ChartImportProgressScreenState extends State<ChartImportProgressScreen> {
     super.dispose();
   }
 
+  /// Discard asks first; the stopped import is deleted only on "Discard".
+  Future<void> _discard() async {
+    final sure = await settingsConfirm(
+      context,
+      title: 'Discard the ${formatBytes(_c.stoppedBytesDone)} copied so far?',
+      body: 'Your original files stay where they are.',
+      okLabel: 'Discard',
+      okKey: const Key('discardConfirm'),
+      cancelLabel: 'Keep',
+      cancelKey: const Key('discardKeep'),
+    );
+    if (!sure) return;
+    await _c.discardStopped();
+    if (mounted && _c.state == ChartImportState.idle) {
+      unawaited(Navigator.of(context).maybePop());
+    }
+  }
+
   void _close() {
     _c.dismiss();
     Navigator.of(context).maybePop();
@@ -264,10 +290,18 @@ class _ChartImportProgressScreenState extends State<ChartImportProgressScreen> {
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: _c,
-    builder: (context, _) => DhruvaPage(
-      api: widget.api,
-      title: 'Importing charts',
-      child: _body(context),
+    builder: (context, _) => PopScope(
+      // Back from the check of a Resume goes back to the stopped import,
+      // not out of the screen.
+      canPop: !(_sawStopped && _c.state == ChartImportState.checking),
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) unawaited(_c.discard());
+      },
+      child: DhruvaPage(
+        api: widget.api,
+        title: 'Importing charts',
+        child: _body(context),
+      ),
     ),
   );
 
@@ -290,9 +324,14 @@ class _ChartImportProgressScreenState extends State<ChartImportProgressScreen> {
       case ChartImportState.idle:
         return const SizedBox.shrink();
       case ChartImportState.checking:
-        // The copy ran out of room and went back to the check: show it.
+        // The check of a Resume, or the copy ran out of room and went back
+        // to the check: show it.
         final plan = _c.plan;
-        if (plan == null) return const SizedBox.shrink();
+        if (plan == null) {
+          return _sawStopped
+              ? const Center(child: CircularProgressIndicator())
+              : const SizedBox.shrink();
+        }
         return _CheckBody(
           controller: _c,
           plan: plan,
@@ -346,7 +385,7 @@ class _ChartImportProgressScreenState extends State<ChartImportProgressScreen> {
               ),
               SizedBox(height: sizes.gap),
               Text(
-                'You can leave this screen. The import goes on.',
+                'You can leave Dhruva or lock the phone. The import goes on.',
                 style: text.bodyMedium,
               ),
             ],
@@ -371,9 +410,53 @@ class _ChartImportProgressScreenState extends State<ChartImportProgressScreen> {
             ],
           ),
         );
+      case ChartImportState.stopped:
+        final why = _c.stopWhy;
+        return _Padded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text('Import stopped', style: text.headlineSmall),
+              SizedBox(height: sizes.gap),
+              Text(
+                '${formatBytes(_c.stoppedBytesDone)} of '
+                '${formatBytes(_c.stoppedBytesTotal)} copied. '
+                'Resume carries on from there.',
+                key: const Key('importStoppedLine'),
+                style: text.titleMedium,
+              ),
+              if (why != null) ...[
+                SizedBox(height: sizes.gapSmall),
+                Text(why, key: const Key('importError'), style: text.bodyLarge),
+              ],
+              SizedBox(height: sizes.sectionGap),
+              FilledButton(
+                key: const Key('importResumeButton'),
+                style: big(),
+                onPressed: () => unawaited(_c.resume()),
+                child: const Text('Resume'),
+              ),
+              SizedBox(height: sizes.gap),
+              OutlinedButton(
+                key: const Key('importDiscardButton'),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: Size(sizes.buttonMinWidth, sizes.bigButton),
+                  textStyle: text.titleLarge,
+                ),
+                onPressed: () => unawaited(_discard()),
+                child: const Text('Discard'),
+              ),
+              SizedBox(height: sizes.gap),
+              Text(
+                'Your original files stay where they are.',
+                style: text.bodyLarge,
+              ),
+            ],
+          ),
+        );
       case ChartImportState.failed:
       case ChartImportState.cancelled:
-        final failed = _c.state == ChartImportState.failed;
+        final failed = _c.state != ChartImportState.cancelled;
         return _Padded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,

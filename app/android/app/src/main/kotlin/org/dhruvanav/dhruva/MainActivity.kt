@@ -40,6 +40,13 @@ class MainActivity : FlutterActivity() {
          */
         @Volatile var handOverToken: String? = null
         const val EXTRA_HAND_OVER = "org.dhruvanav.dhruva.HAND_OVER"
+
+        /**
+         * True while the app is on screen. The import service shows its end
+         * notification only when it is not. (The import service itself
+         * outlives this activity: onDestroy does not stop it.)
+         */
+        @Volatile var resumed = false
     }
 
     /**
@@ -81,6 +88,16 @@ class MainActivity : FlutterActivity() {
         val stale = savedInstanceState != null ||
             (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
         if (!stale) viewedUri(intent)?.let { accept(it) }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        resumed = true
+    }
+
+    override fun onPause() {
+        resumed = false
+        super.onPause()
     }
 
     override fun onNewIntent(intent: Intent) {

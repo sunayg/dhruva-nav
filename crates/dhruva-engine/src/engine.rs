@@ -177,7 +177,8 @@ use crate::error::EngineError;
 use crate::folder_order::{FolderFacts, effective_order, merge_moved};
 use crate::follow::{DEFAULT_ARRIVAL_RADIUS_NM, FollowStatus, RouteFollower};
 use crate::gps_rate::{FixIntervalMeter, GpsRequest, gps_request};
-use crate::import::{self, ImportPlan, SourceEntry};
+use crate::import::{self, ImportPlan, SourceEntry, StoppedImport};
+use crate::import_job::{self, JobEnd, JobObserver, JobSnapshot};
 use crate::mob::{
     LastKnown, MOB_FIX_MAX_AGE, MobMark, MobState, MobWatch, PressContext, SavedMob, merge_marks,
 };
@@ -303,8 +304,6 @@ const PREPARED_DIR: &str = "prepared";
 const CHART_LIST_FILE: &str = "charts.list";
 /// Highest zoom a tile is drawn at (as the raster renderer).
 const MAX_ZOOM: u8 = 22;
-/// The least time between two `ImportProgress` events.
-const IMPORT_PROGRESS_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
 const KEY_CHART_DIRS: &str = "chart_dirs";
 /// The Charts folders the platform gave, with when each was last given
 /// (JSON list of `KnownLibrary`). One it no longer gives (an SD card that
@@ -452,11 +451,18 @@ pub enum EngineEvent {
     Mob(MobState),
     ChartsChanged,
     /// A chart import is copying: bytes copied so far across the whole
-    /// plan, and its total.
+    /// plan, and its total. At most one every 250 ms, and one at the total
+    /// before the set is moved into place.
     ImportProgress {
         id: String,
         bytes_done: u64,
         bytes_total: u64,
+    },
+    /// A chart import ended: done (the set is in place), stopped (kept, it
+    /// can resume) or cancelled.
+    ImportEnded {
+        id: String,
+        end: JobEnd,
     },
     /// The tide library finished a (re)load.
     TidesChanged,
@@ -1599,10 +1605,9 @@ pub(crate) struct Inner {
     /// Staging folders a killed import left, found at open and deleted by
     /// the first scan thread (taken by `start_first_scan`).
     stale_staging: Mutex<Vec<PathBuf>>,
-    /// When the last `ImportProgress` went out (one import at a time).
-    progress_at: Mutex<Option<std::time::Instant>>,
-    /// The one open import, if any. Held only for a moment: never during
-    /// a copy, so `import_cancel` works while `import_file` runs.
+    /// The plan of an import that is planned and not started yet. Once it
+    /// starts, the process-wide job (`crate::import_job`) owns it. Held only
+    /// for a moment.
     import: Mutex<Option<OpenImport>>,
     /// Deletes of aborted new imports (see `Inner::delete_aborted`).
     import_deletes: Arc<ImportDeletes>,
@@ -2495,7 +2500,6 @@ impl Engine {
             library: RwLock::new(library_dirs.clone()),
             downloads,
             stale_staging: Mutex::new(stale_staging),
-            progress_at: Mutex::new(None),
             import: Mutex::new(None),
             import_deletes: Arc::new(ImportDeletes::default()),
             model_files: Mutex::new(()),
@@ -2587,6 +2591,14 @@ impl Engine {
         // A main file that opens at once is open when `open` returns, so
         // the caller can read marks and settings. A slow or broken one does
         // not hold `open` up: the engine runs without it.
+        // A job an earlier engine started is still copying: this engine takes
+        // over its progress and its final move.
+        let observer = Arc::downgrade(&inner) as Weak<dyn JobObserver>;
+        for lib in inner.library_dirs() {
+            if let Some(job) = import_job::running_in(&lib) {
+                job.attach(observer.clone());
+            }
+        }
         inner.wait_for_first_try(OPEN_WAIT);
         Ok(Engine {
             inner,
@@ -3450,14 +3462,17 @@ impl Engine {
         self.inner.set_chart_dirs(dirs, false, true)
     }
 
-    // Chart import (see `crate::import`). One import is open at a time.
+    // Chart import (see `crate::import` and `crate::import_job`). A plan is
+    // opened, started as a job that outlives this engine, driven by workers
+    // that ask for the next file and hand its bytes over, and finished.
 
     /// Plan an import of a picked folder into `<root>/<name>`. `root` must
     /// be a library folder. `source` identifies the picked folder; a folder
     /// from the same source is updated, not copied again. Nothing is
-    /// written until `import_file`. Fails with `ImportBusy` while another
-    /// import is open. The import stays open until `import_commit` or
-    /// `import_abort`.
+    /// written until `import_start`. Fails with `ImportBusy` while another
+    /// plan is open, a job runs in any library folder, or a stopped import is
+    /// waiting in any (resume or discard it first). The plan stays open until
+    /// `import_start` or `import_abort`.
     pub fn import_plan(
         &self,
         root: &Path,
@@ -3465,7 +3480,7 @@ impl Engine {
         source: &str,
         entries: Vec<SourceEntry>,
     ) -> Result<ImportPlan> {
-        self.inner.open_import(root, |root| {
+        self.inner.open_import(root, None, |root| {
             import::plan(root, name, source, entries, import::free_bytes)
         })
     }
@@ -3479,7 +3494,7 @@ impl Engine {
         source: &str,
         entries: Vec<SourceEntry>,
     ) -> Result<ImportPlan> {
-        self.inner.open_import(root, |root| {
+        self.inner.open_import(root, None, |root| {
             import::plan_update(root, folder, source, entries, import::free_bytes)
         })
     }
@@ -3489,101 +3504,159 @@ impl Engine {
     /// picked files with one name are both kept (see `import::plan_files`).
     /// Otherwise as `import_plan`.
     pub fn import_files_plan(&self, root: &Path, entries: Vec<SourceEntry>) -> Result<ImportPlan> {
-        self.inner.open_import(root, |root| {
+        self.inner.open_import(root, None, |root| {
             import::plan_files(root, entries, import::free_bytes)
         })
     }
 
-    /// Copy file `index` of the open import `id` from `fd` (opened read
-    /// only by the caller). Runs on the caller's thread and holds no engine
-    /// lock while it copies, so `import_cancel` works meanwhile. Sends
-    /// `ImportProgress`. After any error the caller calls `import_abort`.
+    /// Start the copy of the open plan `id` as a process-wide job and
+    /// attach this engine to it: it then sends `ImportProgress` and
+    /// `ImportEnded`, and moves the set into place (under the catalog lock,
+    /// then rescans) when `import_finish` runs. On an error the plan stays
+    /// open.
+    pub fn import_start(&self, id: &str) -> Result<()> {
+        let mut slot = lock(&self.inner.import);
+        if !slot.as_ref().is_some_and(|o| o.plan.id == id) {
+            return Err(EngineError::NotFound);
+        }
+        self.inner.start_open(&mut slot).map(drop)
+    }
+
+    /// The next file of job `id` nobody has taken, with its document URI,
+    /// or `None` when none is left or the job was stopped or failed.
+    pub fn import_next(&self, id: &str) -> Result<Option<(usize, String)>> {
+        Ok(self.inner.job(id)?.next())
+    }
+
+    /// Copy file `index` of job `id` from `fd` (opened read only by the
+    /// caller) into staging. Runs on the caller's thread and holds no engine
+    /// lock while it copies. After a failure the job is stopped with the
+    /// file named; `import_finish` says so.
     pub fn import_file(&self, id: &str, index: usize, fd: std::fs::File) -> Result<()> {
-        self.inner.import_file(id, index, fd)
+        // shim until Task 4 (#173): the old callers never start the job.
+        let job = self.inner.job_or_start(id)?;
+        Ok(job.copy(index, fd)?)
     }
 
-    /// Ask the copy of import `id` to stop. It ends with
-    /// `ImportError::Cancelled`; the caller then calls `import_abort`.
+    /// File `index` of job `id` could not be opened: the job stops with it
+    /// named. An unknown job does nothing.
+    pub fn import_fail(&self, id: &str, index: usize, message: &str) {
+        if let Ok(job) = self.inner.job(id) {
+            job.fail(index, message);
+        }
+    }
+
+    /// End job `id`; call once, after every worker has returned. When all is
+    /// copied the set is moved into place and the library rescanned
+    /// (`ChartsChanged`); a cancelled job deletes its staging folder; any
+    /// other end keeps staging for a resume. Always sends `ImportEnded`.
+    pub fn import_finish(&self, id: &str) -> Result<JobEnd> {
+        Ok(self.inner.job(id)?.finish())
+    }
+
+    /// Ask job `id` to stop, keeping what is copied. Workers end at their
+    /// next chunk; `import_finish` then gives `Stopped(None)`.
+    pub fn import_stop(&self, id: &str) -> Result<()> {
+        self.inner.job(id)?.stop();
+        Ok(())
+    }
+
+    /// Ask job `id` to cancel. `import_finish` then deletes its staging
+    /// folder. `NotFound` when no job runs under `id`.
     pub fn import_cancel(&self, id: &str) -> Result<()> {
-        let g = lock(&self.inner.import);
-        match g.as_ref().filter(|o| o.plan.id == id) {
-            Some(o) => {
-                o.cancel.store(true, Ordering::Relaxed);
-                Ok(())
-            }
-            None => Err(EngineError::NotFound),
-        }
+        self.inner.job(id)?.cancel();
+        Ok(())
     }
 
-    /// Move the finished import into place, rescan and send
-    /// `ChartsChanged`. Returns the final folder. Refused while a file is
-    /// copying. On error the import stays open for `import_abort`.
-    pub fn import_commit(&self, id: &str) -> Result<PathBuf> {
-        let (plan, _) = self.inner.begin_step(id)?;
-        // The first scan does not hold `rescan`: let it end, so it cannot
-        // walk an update that is moving files.
-        self.inner.wait_first_scan();
-        let res = {
-            let _rescan = lock(&self.inner.rescan);
-            import::commit(&plan)
-        };
-        match res {
-            Ok(dest) => {
-                *lock(&self.inner.import) = None;
-                self.inner.rescan_library();
-                Ok(dest)
-            }
-            Err(e) => {
-                self.inner.end_step(id);
-                Err(e.into())
+    /// The import now running or waiting to resume, if any: a job in any
+    /// library folder first, else the newest stopped import of each.
+    pub fn import_state(&self) -> Option<ImportState> {
+        let libs = self.inner.library_dirs();
+        for lib in &libs {
+            if let Some(job) = import_job::running_in(lib) {
+                return Some(ImportState::Running {
+                    id: job.id().to_owned(),
+                    dest: job.plan().dest.clone(),
+                    snapshot: job.snapshot(),
+                });
             }
         }
+        libs.iter()
+            .find_map(|lib| import::stopped_import(lib))
+            .map(ImportState::Stopped)
     }
 
-    /// Give up on import `id` and delete its staging folder (an update that
-    /// is already moving files is finished first, then rescanned). Never
-    /// fails; an unknown `id` does nothing. If a file is copying, it is
-    /// cancelled instead and the import stays open: call again when
-    /// `import_file` has returned.
+    /// Open the plan for the rest of the stopped import `id`, from a new
+    /// listing of its source (see `import::resume_plan`). It holds the
+    /// plan slot until `import_start` or `import_abort`; aborting it keeps
+    /// the stopped import.
+    pub fn import_resume_plan(&self, id: &str, entries: Vec<SourceEntry>) -> Result<ImportPlan> {
+        let root = self
+            .inner
+            .library_dirs()
+            .into_iter()
+            .find(|lib| import::stopped_import(lib).is_some_and(|s| s.id == id))
+            .ok_or(EngineError::NotFound)?;
+        self.inner.open_import(&root, Some(id), |root| {
+            import::resume_plan(root, id, entries, import::free_bytes)
+        })
+    }
+
+    /// Every file the stopped import `id` was to copy, as its `JOB` keeps
+    /// them (rel path, document URI, size, time): a resume of picked
+    /// files has no folder to list again.
+    pub fn import_stopped_entries(&self, id: &str) -> Result<Vec<SourceEntry>> {
+        let stopped = self
+            .inner
+            .library_dirs()
+            .iter()
+            .filter_map(|lib| import::stopped_import(lib))
+            .find(|s| s.id == id)
+            .ok_or(EngineError::NotFound)?;
+        import::read_job(&stopped.staging)
+            .map(|j| j.entries)
+            .ok_or(EngineError::NotFound)
+    }
+
+    /// Delete the stopped import `id` with everything it copied. Returns the
+    /// bytes freed. It stops being a stopped import at once (the next
+    /// import may be planned); its files go on a thread of its own.
+    pub fn import_discard(&self, id: &str) -> Result<u64> {
+        if import_job::get(id).is_some() || lock(&self.inner.import).is_some() {
+            return Err(EngineError::ImportBusy);
+        }
+        let stopped = self
+            .inner
+            .library_dirs()
+            .iter()
+            .filter_map(|lib| import::stopped_import(lib))
+            .find(|s| s.id == id)
+            .ok_or(EngineError::NotFound)?;
+        let bytes = dir_bytes(&stopped.staging);
+        // Without `JOB` it is not an import to resume, whatever happens to
+        // the delete: the next start deletes what is left.
+        std::fs::remove_file(stopped.staging.join(import::JOB_NAME)).map_err(|source| {
+            EngineError::Import(import::ImportError::Folder {
+                what: import::JOB_NAME.to_owned(),
+                source,
+            })
+        })?;
+        self.inner.delete_aborted(stopped.staging);
+        Ok(bytes)
+    }
+
+    /// Forget the plan `id` that was never started (nothing was written;
+    /// a resume plan leaves its stopped import alone). Never fails; an
+    /// unknown `id` does nothing. A started import ends with
+    /// `import_cancel` and `import_finish`.
     pub fn import_abort(&self, id: &str) {
-        let plan = {
-            let g = lock(&self.inner.import);
-            match g.as_ref().filter(|o| o.plan.id == id) {
-                Some(o) if o.busy => {
-                    o.cancel.store(true, Ordering::Relaxed);
-                    return;
-                }
-                Some(_) => {}
-                None => return,
-            }
-            drop(g);
-            match self.inner.begin_step(id) {
-                Ok((p, _)) => p,
-                Err(_) => return,
-            }
-        };
-        if !plan.update {
-            // Scans skip staging folders, and a new import has moved
-            // nothing: free the slot now and delete its copy (maybe
-            // gigabytes) off this thread, holding no lock, so the app
-            // leaves "copying" at once. A kill mid-delete leaves a staging
-            // folder the next start deletes.
-            *lock(&self.inner.import) = None;
-            self.inner.delete_aborted(plan);
-            return;
+        let mut slot = lock(&self.inner.import);
+        if slot.as_ref().is_some_and(|o| o.plan.id == id) {
+            *slot = None;
         }
-        // An update may be moving files into the library: it must not meet
-        // the first scan or another scan.
-        self.inner.wait_first_scan();
-        {
-            let _rescan = lock(&self.inner.rescan);
-            import::abort(&plan);
-        }
-        *lock(&self.inner.import) = None;
-        self.inner.rescan_library();
     }
 
-    /// Test hook: while `on`, deletes of aborted imports wait.
+    /// Test hook: while `on`, deletes of discarded imports wait.
     #[doc(hidden)]
     pub fn hold_import_deletes(&self, on: bool) {
         let d = &self.inner.import_deletes;
@@ -3591,7 +3664,7 @@ impl Engine {
         d.cv.notify_all();
     }
 
-    /// Test hook: wait up to `timeout` until no delete of an aborted
+    /// Test hook: wait up to `timeout` until no delete of a discarded
     /// import is running. True if none is.
     #[doc(hidden)]
     pub fn wait_for_import_deletes(&self, timeout: std::time::Duration) -> bool {
@@ -3602,15 +3675,11 @@ impl Engine {
         g.1 == 0
     }
 
-    /// Abort whatever import is open, if any (the app calls this when the
-    /// import screen opens, so a failed commit or a dead caller cannot
-    /// leave every later import refused). A running copy is cancelled and
-    /// the import stays open: call again once `import_file` has returned.
-    pub fn import_abort_open(&self) {
-        let id = lock(&self.inner.import).as_ref().map(|o| o.plan.id.clone());
-        if let Some(id) = id {
-            self.import_abort(&id);
-        }
+    /// Test hook: what a chart download's commit sees as "an import is
+    /// open" (a plan waiting or a job running).
+    #[doc(hidden)]
+    pub fn import_open_for_tests(&self) -> bool {
+        self.inner.with_library_locked(|open| open)
     }
 
     /// Every set in a library folder: each direct sub-folder (staging
@@ -3640,7 +3709,7 @@ impl Engine {
 
     /// Delete one set: a folder directly inside a library folder (not a
     /// staging folder, not a link). Returns the bytes freed, then rescans.
-    /// Refused with `ImportBusy` while an import is open.
+    /// Refused with `ImportBusy` while a plan is open or an import runs.
     pub fn remove_library_set(&self, path: &Path) -> Result<u64> {
         let bad = |why: &str| EngineError::InvalidInput(format!("{}: {why}", path.display()));
         let parent = path.parent().ok_or_else(|| bad("not a chart set"))?;
@@ -3661,7 +3730,13 @@ impl Engine {
         // whole removal: no import can start meanwhile.
         let rescan = lock(&self.inner.rescan);
         let slot = lock(&self.inner.import);
-        if slot.is_some() {
+        if slot.is_some()
+            || self
+                .inner
+                .library_dirs()
+                .iter()
+                .any(|l| import_job::running_in(l).is_some())
+        {
             return Err(EngineError::ImportBusy);
         }
         match std::fs::symlink_metadata(path) {
@@ -5553,29 +5628,53 @@ impl Drop for Engine {
     }
 }
 
-/// The one open import (see `Engine::import_plan`).
+/// The one planned import that has not started (see `Engine::import_plan`).
 struct OpenImport {
-    plan: Arc<ImportPlan>,
-    /// Outside any lock while a file copies, so a cancel gets through.
-    cancel: Arc<AtomicBool>,
-    /// Which files of the plan are copied (one per file of the plan). A
-    /// file copied again counts once.
-    copied: Vec<bool>,
-    /// A copy, commit or abort is running.
-    busy: bool,
+    plan: ImportPlan,
 }
 
-impl OpenImport {
-    /// Bytes of the files copied so far, file `except` left out.
-    fn copied_bytes(&self, except: usize) -> u64 {
-        self.plan
-            .copy
-            .iter()
-            .zip(&self.copied)
-            .enumerate()
-            .filter(|(i, (_, c))| **c && *i != except)
-            .map(|(_, (e, _))| e.size)
-            .fold(0u64, u64::saturating_add)
+/// The import the engine knows of (see `Engine::import_state`).
+#[derive(Debug, Clone)]
+pub enum ImportState {
+    /// A job is copying (it may have been started by an earlier engine).
+    Running {
+        id: String,
+        dest: PathBuf,
+        snapshot: JobSnapshot,
+    },
+    /// An import stopped with its staging folder kept; it can resume.
+    Stopped(StoppedImport),
+}
+
+impl JobObserver for Inner {
+    fn progress(&self, id: &str, bytes_done: u64, bytes_total: u64) {
+        self.emit(EngineEvent::ImportProgress {
+            id: id.to_owned(),
+            bytes_done: bytes_done.min(bytes_total),
+            bytes_total,
+        });
+    }
+
+    /// Move the set into place with the catalog quiet, then rescan.
+    fn commit(&self, plan: &ImportPlan) -> std::result::Result<PathBuf, import::ImportError> {
+        // The first scan does not hold `rescan`: let it end, so it cannot
+        // walk an update that is moving files.
+        self.wait_first_scan();
+        let res = {
+            let _rescan = lock(&self.rescan);
+            import::commit(plan)
+        };
+        if res.is_ok() {
+            self.rescan_library();
+        }
+        res
+    }
+
+    fn ended(&self, id: &str, end: &JobEnd) {
+        self.emit(EngineEvent::ImportEnded {
+            id: id.to_owned(),
+            end: end.clone(),
+        });
     }
 }
 
@@ -6927,11 +7026,13 @@ fn tick_loop(weak: Weak<Inner>, stop: Receiver<()>) {
 }
 
 impl Inner {
-    /// Open an import: `root` must be a library folder and no import may
-    /// be open. `make` plans it (nothing is written).
+    /// Open an import: `root` must be a library folder, no plan may be open,
+    /// no job may run and no stopped import wait in any library folder
+    /// (but the one named by `resume`). `make` plans it (nothing is written).
     fn open_import(
         &self,
         root: &Path,
+        resume: Option<&str>,
         make: impl FnOnce(&Path) -> std::result::Result<ImportPlan, import::ImportError>,
     ) -> Result<ImportPlan> {
         if !self
@@ -6948,32 +7049,62 @@ impl Inner {
         if slot.is_some() {
             return Err(EngineError::ImportBusy);
         }
+        // One import at a time across every library folder.
+        for lib in self.library_dirs() {
+            if import_job::running_in(&lib).is_some() {
+                return Err(EngineError::ImportBusy);
+            }
+            if import::stopped_import(&lib).is_some_and(|s| resume != Some(s.id.as_str())) {
+                return Err(EngineError::ImportBusy);
+            }
+        }
         let plan = make(root)?;
-        *lock(&self.progress_at) = None;
-        *slot = Some(OpenImport {
-            copied: vec![false; plan.copy.len()],
-            plan: Arc::new(plan.clone()),
-            cancel: Arc::new(AtomicBool::new(false)),
-            busy: false,
-        });
+        *slot = Some(OpenImport { plan: plan.clone() });
         Ok(plan)
     }
 
-    /// Mark import `id` busy (a copy, commit or abort is running) and give
-    /// its plan. Refused while it is busy already.
-    fn begin_step(&self, id: &str) -> Result<(Arc<ImportPlan>, Arc<AtomicBool>)> {
-        let mut g = lock(&self.import);
-        let o = g
-            .as_mut()
-            .filter(|o| o.plan.id == id)
-            .ok_or(EngineError::NotFound)?;
-        if o.busy {
-            return Err(EngineError::InvalidInput(
-                "a file is still being copied".into(),
-            ));
+    /// The job `id`, or `NotFound`.
+    fn job(&self, id: &str) -> Result<Arc<import_job::Job>> {
+        import_job::get(id).ok_or(EngineError::NotFound)
+    }
+
+    /// The job `id`; a plan open under `id` is started first.
+    fn job_or_start(self: &Arc<Inner>, id: &str) -> Result<Arc<import_job::Job>> {
+        let mut slot = lock(&self.import);
+        if slot.as_ref().is_some_and(|o| o.plan.id == id) {
+            return self.start_open(&mut slot);
         }
-        o.busy = true;
-        Ok((o.plan.clone(), o.cancel.clone()))
+        drop(slot);
+        self.job(id)
+    }
+
+    /// Start the open plan as a job and attach this engine. On an error the
+    /// plan stays open. Called with the plan slot held, so a second caller
+    /// finds the job and not a gap.
+    fn start_open(
+        self: &Arc<Inner>,
+        slot: &mut Option<OpenImport>,
+    ) -> Result<Arc<import_job::Job>> {
+        let open = slot.take().ok_or(EngineError::NotFound)?;
+        match import_job::start(open.plan.clone()) {
+            Ok(job) => {
+                let me = Arc::downgrade(self) as Weak<dyn JobObserver>;
+                job.attach(me);
+                Ok(job)
+            }
+            Err(e) => {
+                *slot = Some(open);
+                Err(match e {
+                    import::ImportError::Folder {
+                        ref what,
+                        ref source,
+                    } if what == "import" && source.kind() == std::io::ErrorKind::AlreadyExists => {
+                        EngineError::ImportBusy
+                    }
+                    e => e.into(),
+                })
+            }
+        }
     }
 
     /// The first chart scan after open has ended.
@@ -6991,9 +7122,9 @@ impl Inner {
         );
     }
 
-    /// Delete the staging folder of an aborted new import on a thread of
-    /// its own (here if no thread can be made).
-    fn delete_aborted(&self, plan: Arc<ImportPlan>) {
+    /// Delete the staging folder of a discarded import on a thread of its
+    /// own (here if no thread can be made).
+    fn delete_aborted(&self, staging: PathBuf) {
         let deletes = self.import_deletes.clone();
         lock(&deletes.state).1 += 1;
         let run = move || {
@@ -7004,7 +7135,7 @@ impl Inner {
                         .unwrap_or_else(|e| e.into_inner()),
                 );
             }
-            import::abort(&plan);
+            import::remove_stale(&[staging]);
             lock(&deletes.state).1 -= 1;
             deletes.cv.notify_all();
         };
@@ -7018,67 +7149,17 @@ impl Inner {
         }
     }
 
-    fn end_step(&self, id: &str) {
-        if let Some(o) = lock(&self.import).as_mut().filter(|o| o.plan.id == id) {
-            o.busy = false;
-        }
-    }
-
-    fn import_file(&self, id: &str, index: usize, fd: std::fs::File) -> Result<()> {
-        struct Step<'a>(&'a Inner, &'a str);
-        impl Drop for Step<'_> {
-            fn drop(&mut self) {
-                self.0.end_step(self.1);
-            }
-        }
-        let (plan, cancel) = self.begin_step(id)?;
-        let _step = Step(self, id);
-        let total = plan.bytes;
-        let base = lock(&self.import)
-            .as_ref()
-            .filter(|o| o.plan.id == id)
-            .map_or(0, |o| o.copied_bytes(index));
-        // At most one event per 250 ms across all files, and always one
-        // when the last byte of the plan is in.
-        let send = |bytes_done: u64, last: bool| {
-            {
-                let mut at = lock(&self.progress_at);
-                let now = std::time::Instant::now();
-                if !last && at.is_some_and(|t| now.duration_since(t) < IMPORT_PROGRESS_EVERY) {
-                    return;
-                }
-                *at = Some(now);
-            }
-            self.emit(EngineEvent::ImportProgress {
-                id: id.to_owned(),
-                bytes_done: bytes_done.min(total),
-                bytes_total: total,
-            });
-        };
-        import::copy_file(&plan, index, fd, &cancel, &mut |n| send(base + n, false))?;
-        let size = plan.copy.get(index).map_or(0, |e| e.size);
-        let all = {
-            let mut g = lock(&self.import);
-            match g.as_mut().filter(|o| o.plan.id == id) {
-                Some(o) => {
-                    if let Some(c) = o.copied.get_mut(index) {
-                        *c = true;
-                    }
-                    o.copied.iter().all(|c| *c)
-                }
-                None => false,
-            }
-        };
-        send(base.saturating_add(size), all);
-        Ok(())
-    }
-
     /// Run `f` with `rescan` and then the import slot held, the lock order
-    /// of `remove_library_set`. `f` is told whether an import is open.
+    /// of `remove_library_set`. `f` is told whether an import is open: a
+    /// plan waits, or a job runs in a library folder.
     pub(crate) fn with_library_locked<T>(&self, f: impl FnOnce(bool) -> T) -> T {
         let _rescan = lock(&self.rescan);
         let slot = lock(&self.import);
-        f(slot.is_some())
+        let running = self
+            .library_dirs()
+            .iter()
+            .any(|l| import_job::running_in(l).is_some());
+        f(slot.is_some() || running)
     }
 
     /// The charts the catalog has below `dir`, and the scan errors of files

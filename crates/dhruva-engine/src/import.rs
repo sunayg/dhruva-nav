@@ -11,9 +11,11 @@
 //! Names that come from the picker are untrusted and are checked first.
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -24,6 +26,15 @@ pub const FILES_FOLDER: &str = "Imported files";
 /// The list of moves in a staging folder; complete once it exists.
 const MOVES_NAME: &str = "MOVES";
 const MOVES_TMP_NAME: &str = "MOVES.tmp";
+/// The record of an import in its staging folder: where it goes, where it
+/// came from, and the files. Written whole (`JOB.tmp`, then a rename).
+pub const JOB_NAME: &str = "JOB";
+const JOB_TMP_NAME: &str = "JOB.tmp";
+/// The files copied so far, one JSON line each.
+pub const DONE_NAME: &str = "DONE";
+/// Marks a staging folder in use. The in-process registry is the guard;
+/// `flock` on this file is an extra where the file system supports it.
+pub const LOCK_NAME: &str = "LOCK";
 /// The smallest free-space margin kept after an import.
 pub const MIN_MARGIN_BYTES: u64 = 200_000_000;
 
@@ -69,6 +80,8 @@ pub struct SourceEntry {
     pub size: u64,
     /// Modification time, ms since the Unix epoch.
     pub modified_ms: i64,
+    /// The provider's document URI of the file (empty in tests).
+    pub doc: String,
 }
 
 /// What an import will do. Made by [`plan`]; nothing is written yet.
@@ -87,7 +100,12 @@ pub struct ImportPlan {
     pub sources: Vec<usize>,
     /// Files left alone: same size and time as the copy already there.
     pub skipped: usize,
-    /// Total size of `copy`.
+    /// For each file in `copy`: already in staging and in `DONE` (a resumed
+    /// import), so it is not copied again.
+    pub done: Vec<bool>,
+    /// Total size of all of `copy`.
+    pub total_bytes: u64,
+    /// Bytes still to copy: the files of `copy` not `done`.
     pub bytes: u64,
     pub free_bytes: u64,
     /// `bytes` plus the margin fits in `free_bytes`.
@@ -170,8 +188,17 @@ pub fn free_bytes(_path: &Path) -> io::Result<u64> {
 fn rel_ok(rel: &str) -> bool {
     dhruva_core::names::rel_ok(rel)
         // Our own files at the top of a staging folder.
-        && rel != MOVES_NAME
-        && rel != MOVES_TMP_NAME
+        && ![
+            MOVES_NAME,
+            MOVES_TMP_NAME,
+            JOB_NAME,
+            JOB_TMP_NAME,
+            DONE_NAME,
+            LOCK_NAME,
+        ]
+        .iter()
+        // The Charts folder on Android is case-insensitive.
+        .any(|n| rel.eq_ignore_ascii_case(n))
 }
 
 /// Make the data and the folder entries below `dir` durable.
@@ -411,9 +438,11 @@ fn build_plan(
         staging: root.join(format!("{STAGING_PREFIX}{id}")),
         id,
         dest,
+        done: vec![false; copy.len()],
         copy,
         sources,
         skipped,
+        total_bytes: bytes,
         bytes,
         free_bytes,
         fits: bytes.saturating_add(margin_bytes(bytes)) <= free_bytes,
@@ -432,7 +461,7 @@ fn read_err(file: &str, source: io::Error) -> ImportError {
 
 /// An error from the writing side: a full disk or quota is `NoRoom` (the
 /// sizes are filled in by [`copy_file`]), anything else names the file.
-fn write_err(file: &str, source: io::Error) -> ImportError {
+pub(crate) fn write_err(file: &str, source: io::Error) -> ImportError {
     if matches!(
         source.kind(),
         io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded
@@ -457,15 +486,35 @@ pub fn copy_stream(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(u64),
 ) -> Result<u64, ImportError> {
+    // One buffer per thread, not a new megabyte per file.
+    thread_local! {
+        static BUF: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    BUF.with(|b| {
+        let mut b = b.borrow_mut();
+        if b.len() != CHUNK {
+            b.resize(CHUNK, 0);
+        }
+        copy_chunks(file, &mut src, &mut dst, cancel, progress, &mut b)
+    })
+}
+
+fn copy_chunks(
+    file: &str,
+    src: &mut impl Read,
+    dst: &mut impl Write,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(u64),
+    buf: &mut [u8],
+) -> Result<u64, ImportError> {
     let io_err = |source| write_err(file, source);
-    let mut buf = vec![0u8; CHUNK];
     let mut total = 0u64;
     let mut last = Instant::now();
     loop {
         if cancel.load(Ordering::Relaxed) {
             return Err(ImportError::Cancelled);
         }
-        let n = match src.read(&mut buf) {
+        let n = match src.read(&mut *buf) {
             Ok(0) => break,
             Ok(n) => n,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
@@ -584,7 +633,42 @@ pub fn commit(plan: &ImportPlan) -> Result<PathBuf, ImportError> {
             let _ = d.sync_all();
         }
     }
+    // The held lock follows the folder. Best effort: start-up strips what
+    // is left.
+    let _ = strip_journal(&plan.dest);
     Ok(plan.dest.clone())
+}
+
+/// Remove the journal files (`JOB`, `JOB.tmp`, `DONE`, `LOCK`) from the top
+/// of a set that was just moved into place, and make that durable. Done
+/// after the rename, so a crash or a failed rename leaves a whole resumable
+/// import; a crash before this ends leaves journal files that the next start
+/// strips ([`strip_journal_leftovers`]). The set never needs them.
+fn strip_journal(dir: &Path) -> io::Result<()> {
+    for name in [DONE_NAME, LOCK_NAME, JOB_TMP_NAME, JOB_NAME] {
+        match fs::remove_file(dir.join(name)) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    File::open(dir)?.sync_all()
+}
+
+/// Strip journal files left in a committed import after a crash. Only a
+/// folder that holds an import record (and is not a download, and has no held
+/// `LOCK`) is touched: a hand-made set may have a file of that name.
+pub fn strip_journal_leftovers(dir: &Path) {
+    let Some(rec) = read_record(dir) else { return };
+    if rec.source.starts_with("download:") || is_locked(dir) {
+        return;
+    }
+    if [DONE_NAME, LOCK_NAME, JOB_TMP_NAME, JOB_NAME]
+        .iter()
+        .any(|n| fs::symlink_metadata(dir.join(n)).is_ok())
+    {
+        let _ = strip_journal(dir);
+    }
 }
 
 /// Every file of the plan is in the staging folder, else an error naming
@@ -903,20 +987,43 @@ pub fn list_stale(root: &Path) -> Vec<PathBuf> {
         return Vec::new();
     };
     let mut left = Vec::new();
+    // The newest readable `JOB` is a stopped import: kept, not returned.
+    let mut keep: Option<(i64, PathBuf)> = None;
     for ent in rd.flatten() {
         let is_staging = ent
             .file_name()
             .to_str()
             .is_some_and(|n| n.starts_with(STAGING_PREFIX));
         let is_dir = ent.file_type().is_ok_and(|t| t.is_dir());
+        if is_dir && !is_staging {
+            strip_journal_leftovers(&ent.path());
+        }
         if !(is_staging && is_dir) {
             continue;
         }
         let path = ent.path();
+        // An import still running (here or in another process): not ours.
+        if is_locked(&path) {
+            continue;
+        }
         if let Some((dest, moves)) = read_moves(&path) {
+            // A complete list wins over `JOB`: the update is committed.
             // If a rename fails, the folder stays for the next start;
             // `remove_stale` tries once more.
             let _ = apply_moves(&path, root, &dest, &moves, usize::MAX, false);
+        } else if let Some(created) = job_created_ms(&path) {
+            match keep.take() {
+                Some((t, old)) if t >= created => {
+                    keep = Some((t, old));
+                    left.push(path);
+                }
+                Some((_, old)) => {
+                    left.push(old);
+                    keep = Some((created, path));
+                }
+                None => keep = Some((created, path)),
+            }
+            continue;
         }
         left.push(path);
     }
@@ -944,5 +1051,473 @@ pub fn remove_stale(dirs: &[PathBuf]) {
                 let _ = fs::remove_dir_all(d);
             }
         }
+    }
+}
+
+// ---- The journal: JOB, DONE, LOCK ------------------------------------------
+
+#[derive(Serialize, Deserialize)]
+struct JobHeader {
+    v: u32,
+    id: String,
+    /// Name of the destination folder below the Charts folder.
+    dest: String,
+    update: bool,
+    source: String,
+    created_ms: i64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct JobLine {
+    p: String,
+    s: u64,
+    m: i64,
+    #[serde(default)]
+    d: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct DoneLine {
+    p: String,
+    s: u64,
+    m: i64,
+}
+
+/// The import recorded in a staging folder's `JOB`.
+#[derive(Debug, Clone)]
+pub struct JobFile {
+    pub id: String,
+    pub dest: PathBuf,
+    pub update: bool,
+    pub source: String,
+    pub entries: Vec<SourceEntry>,
+}
+
+fn folder_err(what: &str) -> impl FnOnce(io::Error) -> ImportError {
+    let what = what.to_owned();
+    move |source| ImportError::Folder { what, source }
+}
+
+/// Write the plan's `JOB` into its staging folder (made if missing): whole
+/// and synced, or not there at all.
+pub fn write_job(plan: &ImportPlan) -> Result<(), ImportError> {
+    let err = |e: serde_json::Error| ImportError::Folder {
+        what: JOB_NAME.to_owned(),
+        source: io::Error::other(e),
+    };
+    let dest = plan
+        .dest
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| part_ok(n))
+        .ok_or_else(|| ImportError::BadName(plan.dest.display().to_string()))?;
+    let head = JobHeader {
+        v: 1,
+        id: plan.id.clone(),
+        dest: dest.to_owned(),
+        update: plan.update,
+        source: plan.source.clone(),
+        created_ms: now_ms(),
+    };
+    let mut text = serde_json::to_string(&head).map_err(err)?;
+    text.push('\n');
+    for e in &plan.copy {
+        let line = JobLine {
+            p: e.rel_path.clone(),
+            s: e.size,
+            m: e.modified_ms,
+            d: e.doc.clone(),
+        };
+        text.push_str(&serde_json::to_string(&line).map_err(err)?);
+        text.push('\n');
+    }
+    fs::create_dir_all(&plan.staging).map_err(folder_err("staging folder"))?;
+    let tmp = plan.staging.join(JOB_TMP_NAME);
+    let mut f = File::create(&tmp).map_err(folder_err(JOB_NAME))?;
+    f.write_all(text.as_bytes()).map_err(folder_err(JOB_NAME))?;
+    f.sync_all().map_err(folder_err(JOB_NAME))?;
+    fs::rename(&tmp, plan.staging.join(JOB_NAME)).map_err(folder_err(JOB_NAME))?;
+    File::open(&plan.staging)
+        .and_then(|d| d.sync_all())
+        .map_err(folder_err("staging folder"))
+}
+
+/// Read the `JOB` of a staging folder. `None` for anything missing,
+/// malformed, cut short, or naming a path that is not safe.
+pub fn read_job(staging: &Path) -> Option<JobFile> {
+    let text = fs::read_to_string(staging.join(JOB_NAME)).ok()?;
+    let mut lines = text.lines();
+    let head: JobHeader = serde_json::from_str(lines.next()?).ok()?;
+    if head.v != 1 {
+        return None;
+    }
+    // The folder is named for its job, and the destination sits next to it.
+    let name = staging.file_name()?.to_str()?;
+    if name.strip_prefix(STAGING_PREFIX)? != head.id {
+        return None;
+    }
+    if !part_ok(&head.dest) {
+        return None;
+    }
+    let dest = staging.parent()?.join(&head.dest);
+    let mut entries = Vec::new();
+    for l in lines {
+        let j: JobLine = serde_json::from_str(l).ok()?;
+        if !rel_ok(&j.p) {
+            return None;
+        }
+        entries.push(SourceEntry {
+            rel_path: j.p,
+            size: j.s,
+            modified_ms: j.m,
+            doc: j.d,
+        });
+    }
+    Some(JobFile {
+        id: head.id,
+        dest,
+        update: head.update,
+        source: head.source,
+        entries,
+    })
+}
+
+fn job_created_ms(staging: &Path) -> Option<i64> {
+    read_job(staging)?;
+    let text = fs::read_to_string(staging.join(JOB_NAME)).ok()?;
+    let head: JobHeader = serde_json::from_str(text.lines().next()?).ok()?;
+    Some(head.created_ms)
+}
+
+/// Appends finished files to `DONE`. Not synced: the caller syncs the file
+/// first, and a line lost in a crash only costs one copy again.
+pub struct DoneLog {
+    file: File,
+}
+
+impl DoneLog {
+    /// Make the lines written so far durable.
+    pub fn sync(&self) -> io::Result<()> {
+        self.file.sync_all()
+    }
+
+    pub fn open(staging: &Path) -> io::Result<DoneLog> {
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(staging.join(DONE_NAME))?;
+        Ok(DoneLog { file })
+    }
+
+    /// Record `e` as copied: one line, written in one call.
+    pub fn add(&mut self, e: &SourceEntry) -> io::Result<()> {
+        let mut line = serde_json::to_string(&DoneLine {
+            p: e.rel_path.clone(),
+            s: e.size,
+            m: e.modified_ms,
+        })
+        .map_err(io::Error::other)?;
+        line.push('\n');
+        self.file.write_all(line.as_bytes())
+    }
+}
+
+/// The files named in `DONE` as (path, size, time). A line cut short by a
+/// crash, or any other bad line, is ignored.
+pub fn read_done(staging: &Path) -> HashSet<(String, u64, i64)> {
+    let Ok(bytes) = fs::read(staging.join(DONE_NAME)) else {
+        return HashSet::new();
+    };
+    String::from_utf8_lossy(&bytes)
+        .lines()
+        .filter_map(|l| serde_json::from_str::<DoneLine>(l).ok())
+        .map(|d| (d.p, d.s, d.m))
+        .collect()
+}
+
+/// An import that stopped and can be resumed.
+#[derive(Debug, Clone)]
+pub struct StoppedImport {
+    pub id: String,
+    pub staging: PathBuf,
+    pub dest: PathBuf,
+    pub update: bool,
+    pub source: String,
+    pub total_bytes: u64,
+    pub done_bytes: u64,
+    pub files: usize,
+    pub files_done: usize,
+}
+
+/// The newest staging folder below `root` with a readable `JOB`, no held
+/// `LOCK` and no committed `MOVES` list.
+pub fn stopped_import(root: &Path) -> Option<StoppedImport> {
+    let mut best: Option<(i64, PathBuf)> = None;
+    for ent in fs::read_dir(root).ok()?.flatten() {
+        let ok = ent
+            .file_name()
+            .to_str()
+            .is_some_and(|n| n.starts_with(STAGING_PREFIX))
+            && ent.file_type().is_ok_and(|t| t.is_dir());
+        let path = ent.path();
+        if !ok || is_locked(&path) || read_moves(&path).is_some() {
+            continue;
+        }
+        if let Some(t) = job_created_ms(&path)
+            && best.as_ref().is_none_or(|(b, _)| t > *b)
+        {
+            best = Some((t, path));
+        }
+    }
+    let (_, staging) = best?;
+    let job = read_job(&staging)?;
+    let done = read_done(&staging);
+    let mut s = StoppedImport {
+        id: job.id,
+        staging: staging.clone(),
+        dest: job.dest,
+        update: job.update,
+        source: job.source,
+        total_bytes: 0,
+        done_bytes: 0,
+        files: job.entries.len(),
+        files_done: 0,
+    };
+    for e in &job.entries {
+        s.total_bytes = s.total_bytes.saturating_add(e.size);
+        if done.contains(&(e.rel_path.clone(), e.size, e.modified_ms)) {
+            s.done_bytes = s.done_bytes.saturating_add(e.size);
+            s.files_done += 1;
+        }
+    }
+    Some(s)
+}
+
+/// Plan the rest of a stopped import from a new listing of the source.
+///
+/// The plan keeps the old `id` and staging folder. A file is `done` when
+/// `DONE` names it with the same size and time and it is in staging. A
+/// file of the old `JOB` that the listing no longer has is left out, and
+/// its copy in staging is deleted, so the set equals the listing. An empty
+/// listing is an error. Nothing else is written.
+pub fn resume_plan(
+    root: &Path,
+    id: &str,
+    entries: Vec<SourceEntry>,
+    free: impl Fn(&Path) -> io::Result<u64>,
+) -> Result<ImportPlan, ImportError> {
+    if !part_ok(&format!("x{id}")) || id.contains('/') {
+        return Err(ImportError::BadName(id.to_owned()));
+    }
+    let staging = root.join(format!("{STAGING_PREFIX}{id}"));
+    let job = read_job(&staging).ok_or_else(|| ImportError::Folder {
+        what: JOB_NAME.to_owned(),
+        source: io::ErrorKind::NotFound.into(),
+    })?;
+    // A committed update is rolled forward at start, never resumed.
+    if staging.join(MOVES_NAME).exists() {
+        return Err(ImportError::Folder {
+            what: "import".to_owned(),
+            source: io::Error::other("the import is already being moved into place"),
+        });
+    }
+    if entries.is_empty() {
+        return Err(ImportError::Io {
+            file: job
+                .entries
+                .first()
+                .map(|e| e.rel_path.clone())
+                .unwrap_or_default(),
+            source: io::ErrorKind::NotFound.into(),
+        });
+    }
+    let number = job.dest.file_name().is_some_and(|n| n == FILES_FOLDER);
+    let checked = check_entries(entries, number)?;
+    let done_set = read_done(&staging);
+    let mut copy = Vec::new();
+    let mut sources = Vec::new();
+    let mut done = Vec::new();
+    let mut skipped = checked.own;
+    let (mut bytes, mut total, mut reclaim) = (0u64, 0u64, 0u64);
+    for (i, e) in checked.keep {
+        let same = job.update
+            && time_known(e.modified_ms)
+            && fs::metadata(job.dest.join(&e.rel_path)).is_ok_and(|m| {
+                m.is_file()
+                    && m.len() == e.size
+                    && m.modified().map(ms_of).ok() == Some(e.modified_ms)
+            });
+        if same {
+            skipped += 1;
+            continue;
+        }
+        let on_disk = fs::metadata(staging.join(&e.rel_path))
+            .ok()
+            .filter(|m| m.is_file())
+            .map(|m| m.len());
+        let staged = on_disk == Some(e.size);
+        let is_done = staged && done_set.contains(&(e.rel_path.clone(), e.size, e.modified_ms));
+        total = total.saturating_add(e.size);
+        if !is_done {
+            bytes = bytes.saturating_add(e.size);
+            // Copied again from the start over the same file: its bytes on
+            // disk now are space the copy gets back.
+            reclaim = reclaim.saturating_add(on_disk.unwrap_or(0));
+        }
+        done.push(is_done);
+        copy.push(e);
+        sources.push(i);
+    }
+    // The staging folder must hold exactly what the plan copies.
+    let wanted: HashSet<&str> = copy.iter().map(|e| e.rel_path.as_str()).collect();
+    for old in &job.entries {
+        if !wanted.contains(old.rel_path.as_str()) {
+            let _ = fs::remove_file(staging.join(&old.rel_path));
+        }
+    }
+    // Free space plus what the files to copy again already take.
+    let free_bytes = free(root)
+        .map_err(|source| ImportError::Folder {
+            what: "free space".to_owned(),
+            source,
+        })?
+        .saturating_add(reclaim);
+    Ok(ImportPlan {
+        id: job.id,
+        dest: job.dest,
+        staging,
+        copy,
+        sources,
+        skipped,
+        done,
+        total_bytes: total,
+        bytes,
+        free_bytes,
+        fits: bytes.saturating_add(margin_bytes(bytes)) <= free_bytes,
+        source: job.source,
+        update: job.update,
+    })
+}
+
+/// Test hook: make the `flock` call for `staging` fail with `errno`, as the
+/// FUSE storage of Android does (ENOSYS). For tests only.
+#[doc(hidden)]
+pub fn force_lock_errno(staging: &Path, errno: i32) {
+    if let Ok(mut v) = FORCED.lock() {
+        v.push((norm_path(staging), errno));
+    }
+}
+
+static FORCED: Mutex<Vec<(PathBuf, i32)>> = Mutex::new(Vec::new());
+
+fn norm_path(p: &Path) -> PathBuf {
+    fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+}
+
+/// The `flock` call, or the error a test forced.
+#[cfg(unix)]
+fn try_flock(f: &File, key: &Path) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let forced = FORCED
+        .lock()
+        .ok()
+        .and_then(|v| v.iter().find(|(p, _)| p == key).map(|(_, e)| *e));
+    if let Some(e) = forced {
+        return Err(io::Error::from_raw_os_error(e));
+    }
+    // SAFETY: `f` is an open file for the whole call.
+    if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Staging folders held by a live job of this process. This, not `flock`,
+/// is what keeps start-up cleanup away from a running import: all jobs live
+/// in this one process, and Android's FUSE storage has no `flock`.
+static HELD: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+fn held() -> std::sync::MutexGuard<'static, Vec<PathBuf>> {
+    HELD.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A taken staging folder. Dropping it gives the folder back.
+#[derive(Debug)]
+pub struct StagingLock {
+    key: PathBuf,
+    _file: File,
+}
+
+impl Drop for StagingLock {
+    fn drop(&mut self) {
+        held().retain(|p| *p != self.key);
+    }
+}
+
+/// Take the staging folder (its `LOCK` file is made if missing). `WouldBlock`
+/// when a live job already holds it. A `flock` on `LOCK` is taken too, as a
+/// best effort against another process; when the storage cannot do it
+/// (ENOSYS and the like) the import goes on without. The hold lasts as long
+/// as the returned guard.
+pub fn lock_staging(staging: &Path) -> io::Result<StagingLock> {
+    let f = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(staging.join(LOCK_NAME))?;
+    let key = norm_path(staging);
+    {
+        let mut h = held();
+        if h.contains(&key) {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        h.push(key.clone());
+    }
+    let lock = StagingLock { key, _file: f };
+    #[cfg(unix)]
+    if let Err(e) = try_flock(&lock._file, &lock.key)
+        && !flock_unsupported(&e)
+    {
+        // `lock` drops here and gives the folder back.
+        return Err(e);
+    }
+    Ok(lock)
+}
+
+/// `flock` is not there on this storage: not a reason to stop an import.
+#[cfg(unix)]
+fn flock_unsupported(e: &io::Error) -> bool {
+    e.raw_os_error().is_some_and(|n| {
+        [
+            libc::ENOSYS,
+            libc::EOPNOTSUPP,
+            libc::ENOTSUP,
+            libc::EINVAL,
+            libc::ENOLCK,
+        ]
+        .contains(&n)
+    })
+}
+
+/// A live job has the staging folder (or another process holds its `LOCK`).
+/// No holder means free: a dead process has no job.
+fn is_locked(staging: &Path) -> bool {
+    if held().contains(&norm_path(staging)) {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        let Ok(f) = File::open(staging.join(LOCK_NAME)) else {
+            return false;
+        };
+        // SAFETY: `f` is an open file for the whole call.
+        let rc = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        rc != 0 && io::Error::last_os_error().kind() == io::ErrorKind::WouldBlock
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = staging;
+        false
     }
 }

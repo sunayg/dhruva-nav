@@ -567,6 +567,7 @@ fn queue_and_import_slot() {
                 rel_path: "m.kap".into(),
                 size: 10,
                 modified_ms: 1,
+                doc: String::new(),
             }],
         )
         .unwrap();

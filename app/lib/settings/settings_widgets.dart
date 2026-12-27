@@ -102,6 +102,8 @@ Future<bool> settingsConfirm(
   required String body,
   required String okLabel,
   Key okKey = const Key('confirmOk'),
+  String cancelLabel = 'Cancel',
+  Key cancelKey = const Key('confirmCancel'),
 }) async {
   final ok = await showDialog<bool>(
     context: context,
@@ -110,12 +112,12 @@ Future<bool> settingsConfirm(
       content: Text(body),
       actions: [
         TextButton(
-          key: const Key('confirmCancel'),
+          key: cancelKey,
           style: TextButton.styleFrom(
             minimumSize: DhruvaSizes.of(dialog).dialogButton,
           ),
           onPressed: () => Navigator.of(dialog).pop(false),
-          child: const Text('Cancel'),
+          child: Text(cancelLabel),
         ),
         TextButton(
           key: okKey,

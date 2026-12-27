@@ -34,14 +34,33 @@ ImportPlanDto _plan({
   dest: '/data/Charts/Maps',
   files: [
     for (var i = 0; i < files; i++)
-      SourceEntryDto(relPath: 'f$i.kap', size: bytes ~/ files, modifiedMs: 1),
+      SourceEntryDto(
+        relPath: 'f$i.kap',
+        size: bytes ~/ files,
+        modifiedMs: 1,
+        docUri: 'doc://x',
+      ),
   ],
   sources: Uint32List.fromList([for (var i = 0; i < files; i++) i]),
   skipped: 0,
   bytes: BigInt.from(bytes),
+  totalBytes: BigInt.from(bytes),
+  doneFiles: 0,
   freeBytes: BigInt.from(free),
   needsBytes: BigInt.from(needs),
   fits: fits,
+  update: false,
+);
+
+ImportStateDto _stopped() => ImportStateDto(
+  id: 'imp1',
+  name: 'Maps',
+  running: false,
+  bytesDone: BigInt.from(13 * _gb ~/ 10),
+  bytesTotal: BigInt.from(3 * _gb),
+  filesDone: 1,
+  filesTotal: 3,
+  source: 'content://tree/maps',
   update: false,
 );
 
@@ -148,9 +167,6 @@ void main() {
     (_) => ChartImportProgressScreen(api: api, controller: controller),
   );
 
-  Future<void> pumpProgressLater(WidgetTester tester) =>
-      pumpProgress(tester, UiDensity.comfortable, ColourModeDto.day);
-
   /// No pixel on screen is white or near white (never in Night): text,
   /// icons, bars, lines and backgrounds alike. Reads the drawn frame.
   Future<void> expectNoWhite(WidgetTester tester) async {
@@ -216,15 +232,13 @@ void main() {
         expect(tester.widget<FilledButton>(button).onPressed, isNull);
         await tester.tap(button, warnIfMissed: false);
         await tester.pump();
-        expect(api.importCalls, isNot(contains('importFile 0')));
+        expect(api.importCalls, isNot(contains('importStart imp1')));
         expect(controller.state, ChartImportState.checking);
       });
 
       testWidgets('progress_shows_bar_file_time_left_and_cancel', (
         tester,
       ) async {
-        final gate = Completer<void>();
-        api.onImportFile = (id, i, fd) => gate.future;
         await controller.prepare(const ImportFolder());
         unawaited(controller.begin());
         await pumpProgress(tester, density, mode);
@@ -238,34 +252,23 @@ void main() {
           find.byKey(const Key('importProgressBar')),
         );
         expect(bar.value, closeTo(400 / 1400, 1e-6));
-        expect(find.byKey(const Key('importFile')), findsOneWidget);
-        expect(find.text('f0.kap'), findsOneWidget);
         // 100 MB/s, 1000 MB left: 10 s.
         expect(find.text('Less than a minute left'), findsOneWidget);
         expect(find.byKey(const Key('importCancelButton')), findsOneWidget);
         if (mode == ColourModeDto.night) await expectNoWhite(tester);
-        gate.complete();
+        api.emitImportEnded('imp1', done: true);
         await tester.pumpAndSettle();
       });
 
-      testWidgets('cancel_calls_abort_and_says_nothing_added', (tester) async {
-        final gate = Completer<void>();
-        api.onImportFile = (id, i, fd) async {
-          await gate.future;
-          throw const BridgeError(
-            kind: BridgeErrorKind.importCancelled,
-            message: 'cancelled',
-          );
-        };
+      testWidgets('cancel_calls_cancel_and_says_nothing_added', (tester) async {
         await controller.prepare(const ImportFolder());
         unawaited(controller.begin());
         await pumpProgress(tester, density, mode);
         await tester.tap(find.byKey(const Key('importCancelButton')));
         await tester.pump();
         expect(api.importCalls, contains('importCancel'));
-        gate.complete();
+        api.emitImportEnded('imp1', cancelled: true);
         await tester.pumpAndSettle();
-        expect(api.importCalls, contains('importAbort'));
         expect(find.text('Import cancelled'), findsOneWidget);
         expect(
           find.text('Nothing from this import was added.'),
@@ -275,8 +278,6 @@ void main() {
       });
 
       testWidgets('leaving_progress_keeps_import_running', (tester) async {
-        final gate = Completer<void>();
-        api.onImportFile = (id, i, fd) => gate.future;
         await controller.prepare(const ImportFolder());
         unawaited(controller.begin());
         await pumpProgress(tester, density, mode);
@@ -286,94 +287,77 @@ void main() {
         expect(controller.state, ChartImportState.copying);
         expect(api.importCalls, isNot(contains('importCancel')));
         expect(api.importCalls, isNot(contains('importAbort')));
-        gate.complete();
+        api.emitImportEnded('imp1', done: true);
         await tester.pumpAndSettle();
         expect(controller.state, ChartImportState.done);
       });
 
-      testWidgets('failed_files_named_in_result', (tester) async {
-        api.importFileErrors[1] = const BridgeError(
-          kind: BridgeErrorKind.importBadFile,
-          message: 'f1.kap: read failed',
-        );
+      testWidgets('stoppedScreenShowsResumeAndDiscard', (tester) async {
         await controller.prepare(const ImportFolder());
         await controller.begin();
+        api.emitImportProgress('imp1', 13 * _gb ~/ 10, 14 * _gb ~/ 10);
+        await tester.pump();
+        api.emitImportEnded('imp1', why: 'f1.kap: read failed');
         await pumpProgress(tester, density, mode);
         expect(find.text('Import stopped'), findsOneWidget);
-        expect(find.textContaining('f1.kap'), findsWidgets);
         expect(
-          find.text('Nothing from this import was added.'),
+          find.text('1.3 GB of 1.4 GB copied. Resume carries on from there.'),
           findsOneWidget,
         );
+        expect(find.text('f1.kap: read failed'), findsOneWidget);
+        expect(find.byKey(const Key('importResumeButton')), findsOneWidget);
+        expect(find.byKey(const Key('importDiscardButton')), findsOneWidget);
+        expect(
+          find.text('Your original files stay where they are.'),
+          findsOneWidget,
+        );
+        expect(find.text('Nothing from this import was added.'), findsNothing);
+        expect(find.byKey(const Key('importDoneButton')), findsNothing);
         if (mode == ColourModeDto.night) await expectNoWhite(tester);
+      });
+
+      testWidgets('discardAsksFirst', (tester) async {
+        api.state = _stopped();
+        await controller.load();
+        await pumpProgress(tester, density, mode);
+        await tester.tap(find.byKey(const Key('importDiscardButton')));
+        await tester.pumpAndSettle();
+        expect(find.text('Discard the 1.3 GB copied so far?'), findsOneWidget);
+        expect(
+          find.text('Your original files stay where they are.'),
+          findsNWidgets(2),
+        );
+        if (mode == ColourModeDto.night) await expectNoWhite(tester);
+        // Keep leaves everything as it was.
+        await tester.tap(find.byKey(const Key('discardKeep')));
+        await tester.pumpAndSettle();
+        expect(api.importCalls, isNot(contains('importDiscard imp1')));
+        expect(controller.state, ChartImportState.stopped);
+        // Discard deletes it and leaves the screen.
+        await tester.tap(find.byKey(const Key('importDiscardButton')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('discardConfirm')));
+        await tester.pumpAndSettle();
+        expect(api.importCalls, contains('importDiscard imp1'));
+        expect(controller.state, ChartImportState.idle);
+        expect(find.byType(ChartImportProgressScreen), findsNothing);
+      });
+
+      testWidgets('copyingLineSaysImportGoesOn', (tester) async {
+        await controller.prepare(const ImportFolder());
+        unawaited(controller.begin());
+        await pumpProgress(tester, density, mode);
+        expect(
+          find.text(
+            'You can leave Dhruva or lock the phone. The import goes on.',
+          ),
+          findsOneWidget,
+        );
+        api.emitImportEnded('imp1', done: true);
+        await tester.pumpAndSettle();
       });
     });
   }
-
-  /// Copy runs out of room: screen C shows the check for the new plan.
-  Future<void> noRoomOnScreenC(WidgetTester tester, ImportPlanDto next) async {
-    await controller.prepare(const ImportFolder());
-    await pumpProgressLater(tester);
-    api.importFileErrors[0] = const BridgeError(
-      kind: BridgeErrorKind.importNoRoom,
-      message: 'not enough free space',
-    );
-    api.nextPlan = next;
-    unawaited(controller.begin());
-    await tester.pumpAndSettle();
-  }
-
-  testWidgets('no room mid-copy shows Needs X more on the check', (
-    tester,
-  ) async {
-    await noRoomOnScreenC(
-      tester,
-      _plan(free: 1 * _gb, fits: false, needs: 600 * 1000 * 1000),
-    );
-    expect(controller.state, ChartImportState.checking);
-    expect(find.byType(ChartImportProgressScreen), findsOneWidget);
-    expect(find.text('Needs 600 MB more'), findsOneWidget);
-    expect(find.text('Free space now'), findsOneWidget);
-    expect(
-      tester
-          .widget<FilledButton>(find.byKey(const Key('importButton')))
-          .onPressed,
-      isNull,
-    );
-    expect(find.text('Not enough free space any more.'), findsNothing);
-  });
-
-  testWidgets('no room, but the new plan fits: Import is enabled', (
-    tester,
-  ) async {
-    await noRoomOnScreenC(tester, _plan());
-    expect(find.text('Import'), findsOneWidget);
-    expect(
-      tester
-          .widget<FilledButton>(find.byKey(const Key('importButton')))
-          .onPressed,
-      isNotNull,
-    );
-  });
-
-  testWidgets('Back from the no-room check clears the controller', (
-    tester,
-  ) async {
-    await noRoomOnScreenC(
-      tester,
-      _plan(free: 1 * _gb, fits: false, needs: 600 * 1000 * 1000),
-    );
-    await tester.tap(find.byKey(const Key('backButton')));
-    await tester.pumpAndSettle();
-    expect(controller.state, ChartImportState.idle);
-    expect(api.importCalls.last, 'importAbort');
-    api.importFileErrors.clear();
-    api.nextPlan = _plan();
-    expect(
-      await controller.prepare(const ImportFolder()),
-      ChartImportPrepare.ready,
-    );
-  });
 
   testWidgets('a check left by Back is not thrown away by another screen', (
     tester,
@@ -421,6 +405,7 @@ void main() {
   testWidgets('done shows count and size', (tester) async {
     await controller.prepare(const ImportFolder());
     await controller.begin();
+    api.emitImportEnded('imp1', done: true);
     await pumpProgress(tester, UiDensity.comfortable, ColourModeDto.day);
     expect(find.text('Import done'), findsOneWidget);
     expect(find.text('3 files, 1.4 GB added'), findsOneWidget);
@@ -451,18 +436,79 @@ void main() {
   });
 
   testWidgets('Import starts the copy and shows the progress', (tester) async {
-    final gate = Completer<void>();
-    api.onImportFile = (id, i, fd) => gate.future;
     await pumpCheck(tester, UiDensity.comfortable, ColourModeDto.day);
     await tester.tap(find.byKey(const Key('importButton')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.byType(ChartImportProgressScreen), findsOneWidget);
     expect(controller.state, ChartImportState.copying);
-    gate.complete();
+    api.emitImportEnded('imp1', done: true);
     await tester.pumpAndSettle();
     expect(find.text('Import done'), findsOneWidget);
   });
+
+  testWidgets(
+    'Resume short of space shows the check; Back returns to stopped',
+    (tester) async {
+      api.state = _stopped();
+      await controller.load();
+      api.resumePlan = _plan(
+        free: 1 * _gb,
+        fits: false,
+        needs: 600 * 1000 * 1000,
+      );
+      await pumpProgress(tester, UiDensity.comfortable, ColourModeDto.day);
+      await tester.tap(find.byKey(const Key('importResumeButton')));
+      await tester.pumpAndSettle();
+      expect(controller.state, ChartImportState.checking);
+      expect(find.text('Needs 600 MB more'), findsOneWidget);
+      expect(api.importCalls, isNot(contains('importStart imp1')));
+      await tester.tap(find.byKey(const Key('backButton')));
+      await tester.pumpAndSettle();
+      expect(controller.state, ChartImportState.stopped);
+      expect(find.byType(ChartImportProgressScreen), findsOneWidget);
+      expect(find.text('Import stopped'), findsOneWidget);
+      expect(find.byKey(const Key('importResumeButton')), findsOneWidget);
+      expect(api.importCalls, isNot(contains('importDiscard imp1')));
+    },
+  );
+
+  for (final (density, floor) in const [
+    (UiDensity.comfortable, 48.0),
+    (UiDensity.compact, 40.0),
+  ]) {
+    testWidgets('${density.name} as Linux: stopped screen tap targets', (
+      tester,
+    ) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final semantics = tester.ensureSemantics();
+      api.state = _stopped();
+      await controller.load();
+      await pumpProgress(tester, density, ColourModeDto.day);
+      final g = MinimumTapTargetGuideline(
+        size: Size(floor, floor),
+        link: 'CLAUDE.md: tap targets',
+      );
+      await expectLater(tester, meetsGuideline(g), reason: 'stopped');
+      for (final k in const ['importResumeButton', 'importDiscardButton']) {
+        expect(
+          tester.getSize(find.byKey(Key(k))).height,
+          greaterThanOrEqualTo(floor),
+        );
+      }
+      await tester.tap(find.byKey(const Key('importDiscardButton')));
+      await tester.pumpAndSettle();
+      await expectLater(tester, meetsGuideline(g), reason: 'confirm');
+      for (final k in const ['discardKeep', 'discardConfirm']) {
+        expect(
+          tester.getSize(find.byKey(Key(k))).height,
+          greaterThanOrEqualTo(floor),
+        );
+      }
+      semantics.dispose();
+    });
+  }
 
   for (final (density, floor) in const [
     (UiDensity.comfortable, 48.0),
@@ -484,8 +530,6 @@ void main() {
         tester.getSize(find.byKey(const Key('importButton'))).height,
         greaterThanOrEqualTo(floor),
       );
-      final gate = Completer<void>();
-      api.onImportFile = (id, i, fd) => gate.future;
       await tester.tap(find.byKey(const Key('importButton')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
@@ -494,7 +538,7 @@ void main() {
         tester.getSize(find.byKey(const Key('importCancelButton'))).height,
         greaterThanOrEqualTo(floor),
       );
-      gate.complete();
+      api.emitImportEnded('imp1', done: true);
       await tester.pumpAndSettle();
       await expectLater(tester, meetsGuideline(g), reason: 'result');
       semantics.dispose();

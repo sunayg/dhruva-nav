@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chart import: resume and background (#173) — mocks</title>
+<style>
+  body { margin: 0; font-family: Roboto, system-ui, sans-serif; background: #e8e8e8; color: #222; }
+  header { padding: 12px 16px; position: sticky; top: 0; background: #e8e8e8; z-index: 5; border-bottom: 1px solid #0002; }
+  h1 { font-size: 18px; margin: 0 0 8px; }
+  .bar button { font: inherit; font-size: 14px; padding: 8px 14px; border-radius: 18px; border: 1px solid #888; background: transparent; min-height: 36px; }
+  .bar button.on { background: #333; color: #fff; }
+  main { padding: 12px 16px 60px; }
+  .row { display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start; }
+  .cap { font-size: 13px; font-weight: 600; margin: 0 0 6px; max-width: 340px; }
+  .note { font-size: 13px; max-width: 340px; margin: 6px 0 0; line-height: 1.4; }
+  .new { background: #ffe9a8; color: #222; padding: 0 3px; border-radius: 3px; }
+  body.dusk .phone .new, body.night .phone .new, body.night .notif .new { background: none; color: inherit; outline: 1px dashed currentColor; }
+
+  .phone { --bg:#f4f4f0; --fg:#1b1b1b; --dim:#555; --acc:#0b3d91; --line:#0002; --btn:#0b3d91; --btnfg:#fff;
+           width: 340px; height: 620px; background: var(--bg); color: var(--fg); border-radius: 18px; overflow: hidden;
+           box-shadow: 0 0 0 6px #222; position: relative; flex: none; }
+  body.dusk .phone { --bg:#2a2016; --fg:#e0c48a; --dim:#b89c66; --acc:#e0c48a; --line:#e0c48a33; --btn:#e0c48a; --btnfg:#2a2016; }
+  body.night .phone { --bg:#000; --fg:#ff2020; --dim:#b01818; --acc:#ff2020; --line:#ff202033; --btn:#ff2020; --btnfg:#000; }
+  .appbar { display: flex; align-items: center; gap: 12px; padding: 34px 14px 10px; font-size: 22px; }
+  .appbar .back { width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; font-size: 24px; }
+  .pad { padding: 14px 18px; }
+  .h { font-size: 24px; margin: 4px 0 12px; }
+  .t { font-size: 17px; line-height: 1.35; margin: 6px 0; }
+  .s { font-size: 14px; color: var(--dim); margin: 6px 0; line-height: 1.35; }
+  .prog { height: 12px; background: var(--line); border-radius: 6px; overflow: hidden; margin: 10px 0; }
+  .prog i { display: block; height: 100%; width: 42%; background: var(--acc); }
+  .b { height: 56px; border-radius: 28px; display: flex; align-items: center; justify-content: center; font-size: 20px; margin: 10px 0; box-sizing: border-box; }
+  .b.fill { background: var(--btn); color: var(--btnfg); }
+  .b.out { border: 2px solid var(--fg); }
+  .tile { min-height: 56px; display: flex; flex-direction: column; justify-content: center; padding: 6px 18px; border-bottom: 1px solid var(--line); }
+  .tile .a { font-size: 18px; } .tile .z { font-size: 14px; color: var(--dim); }
+  .sect { font-size: 14px; color: var(--dim); padding: 12px 18px 4px; }
+  .dialog { position: absolute; inset: 0; background: #0008; display: flex; align-items: center; justify-content: center; }
+  .dialog .box { background: var(--bg); width: 290px; border-radius: 16px; padding: 18px; box-shadow: 0 0 0 1px var(--line); }
+  .dialog .acts { display: flex; justify-content: flex-end; gap: 10px; margin-top: 14px; }
+  .dialog .acts span { min-height: 48px; min-width: 88px; display: flex; align-items: center; justify-content: center; font-size: 17px; color: var(--acc); font-weight: 600; }
+
+  .lock { width: 340px; background: #2b2b33; border-radius: 18px; padding: 14px; box-sizing: border-box; box-shadow: 0 0 0 6px #222; flex: none; }
+  .lock .clock { font-size: 44px; text-align: center; color: #ddd; margin: 6px 0 14px; }
+  .notif { background: #f4f4f4; color: #202020; border-radius: 16px; padding: 12px 14px; margin-bottom: 10px; }
+  .notif .app { font-size: 12px; opacity: .7; } .notif .nt { font-weight: 700; font-size: 15px; margin: 4px 0 2px; } .notif .nb { font-size: 14px; }
+  .notif .np { height: 4px; background: #0002; border-radius: 2px; margin-top: 8px; } .notif .np i { display: block; height: 100%; width: 42%; background: #0b3d91; }
+  body.night .notif { background: #000; color: #ff2020; border: 1px solid #ff202066; } body.night .notif .np i { background: #ff2020; }
+  body.night .lock { background: #000; } body.night .lock .clock { color: #ff2020; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Chart import: resume and background (#173)</h1>
+  <div class="bar">
+    <button data-m="day" class="on">Day</button><button data-m="dusk">Dusk</button><button data-m="night">Night</button>
+  </div>
+  <p class="note" style="max-width:760px">Comfortable size shown. Only the parts marked <span class="new">like this</span> are new; everything else is today's screen. Layout and sizes come from the theme as today, so Compact follows.</p>
+</header>
+<main>
+<div class="row">
+
+  <div>
+    <p class="cap">1. Copying (today's screen, one new line)</p>
+    <div class="phone">
+      <div class="appbar"><span class="back">←</span>Import charts</div>
+      <div class="pad">
+        <div class="h">Copying charts…</div>
+        <div class="prog"><i></i></div>
+        <div class="t">1.3 GB of 3.0 GB</div>
+        <div class="t">cm93_2015/00300480/C/00300480.C1</div>
+        <div class="t">About 2 min left</div>
+        <div class="b out" style="margin-top:22px">Cancel</div>
+        <div class="s"><span class="new">You can leave Dhruva or lock the phone. The import goes on.</span></div>
+      </div>
+    </div>
+    <p class="note">Was: "You can leave this screen. The import goes on." Cancel stays as today (decision 3a): it throws the copy away.</p>
+  </div>
+
+  <div>
+    <p class="cap">2–3. Notifications</p>
+    <div class="lock">
+      <div class="clock">14:32</div>
+      <div class="notif"><div class="app">Dhruva · Chart import</div>
+        <div class="nt">Importing set173</div><div class="nb">42% · 1.3 of 3.0 GB · about 2 min left</div>
+        <div class="np"><i></i></div></div>
+      <div class="notif"><div class="app">Dhruva · Chart import · at the end</div>
+        <div class="nt">Charts imported: set173</div><div class="nb">31,663 files, 3.0 GB</div></div>
+      <div class="notif"><div class="app">Dhruva · Chart import · if it stops</div>
+        <div class="nt">Import stopped: set173</div><div class="nb">Android ended Dhruva. Open Dhruva to resume.</div></div>
+    </div>
+    <p class="note"><span class="new">All new.</span> Tap opens the import screen. No buttons on the notification (decision 3a). The end notification shows only when Dhruva is not on screen.</p>
+  </div>
+
+  <div>
+    <p class="cap">4. A stopped import, in Settings → Charts</p>
+    <div class="phone">
+      <div class="appbar"><span class="back">←</span>Charts</div>
+      <div class="tile"><div class="a">Get charts</div><div class="z">Download chart packs</div></div>
+      <div class="tile" style="border-bottom:none"><div class="a"><span class="new">Import of set173 stopped at 42%. Tap to resume.</span></div></div>
+      <div class="sect">Folders</div>
+      <div class="tile"><div class="a">INTKAP</div><div class="z">2 charts · 3 MB</div></div>
+      <div class="pad"><div class="b out" style="width:170px">+ Add charts</div></div>
+    </div>
+    <p class="note">The line is today's progress line ("Importing set173: 42%. Tap to see it."), with new words when the import was interrupted.</p>
+  </div>
+
+  <div>
+    <p class="cap">5. A stopped import, on the import screen</p>
+    <div class="phone">
+      <div class="appbar"><span class="back">←</span>Import charts</div>
+      <div class="pad">
+        <div class="h"><span class="new">Import stopped</span></div>
+        <div class="t"><span class="new">1.3 GB of 3.0 GB copied. Resume carries on from there.</span></div>
+        <div class="s">Android ended Dhruva during the import.</div>
+        <div class="b fill" style="margin-top:22px"><span class="new" style="background:none;color:inherit">Resume</span></div>
+        <div class="b out">Discard</div>
+        <div class="s">Your original files stay where they are.</div>
+      </div>
+    </div>
+    <p class="note"><span class="new">New state.</span> The grey line says why it stopped: Android ended Dhruva, a file could not be read (named), the disk is full (space needed), or Android's 6-hour limit.</p>
+  </div>
+
+  <div>
+    <p class="cap">5b. Discard asks first</p>
+    <div class="phone">
+      <div class="appbar"><span class="back">←</span>Import charts</div>
+      <div class="pad"><div class="h">Import stopped</div></div>
+      <div class="dialog"><div class="box">
+        <div class="t" style="font-size:19px"><span class="new">Discard the 1.3 GB copied so far?</span></div>
+        <div class="s">Your original files stay where they are.</div>
+        <div class="acts"><span>Keep</span><span>Discard</span></div>
+      </div></div>
+    </div>
+  </div>
+
+</div>
+</main>
+<script>
+  document.querySelectorAll('.bar button').forEach(b => b.onclick = () => {
+    document.querySelectorAll('.bar button').forEach(x => x.classList.toggle('on', x === b));
+    document.body.className = b.dataset.m === 'day' ? '' : b.dataset.m;
+  });
+</script>
+</body>
+</html>
