@@ -333,6 +333,63 @@ fn reopened_engine_attaches_to_running_job() {
 }
 
 #[test]
+fn second_engine_keeps_running_import_when_lock_unsupported() {
+    use dhruva_engine::import::{DONE_NAME, JOB_NAME, LOCK_NAME};
+    const ENOSYS: i32 = 38;
+    let f = fx();
+    let a = open(f.cfg());
+    let (src, entries) = f.source(5);
+    let p = a.import_plan(&f.lib, "Fuse", SRC, entries).unwrap();
+    // As on Android's FUSE storage: flock is not implemented.
+    dhruva_engine::import::force_lock_errno(&p.staging, ENOSYS);
+    a.import_start(&p.id).unwrap();
+    drive(&a, &p.id, &src, &p, Some(2));
+    // A newer stopped import sits beside it. Start-up keeps only the newest
+    // stopped import, so without the guard it would take A's folder for an
+    // older leftover and delete it.
+    let newer = f.lib.join(".importing-newer");
+    fs::create_dir_all(&newer).unwrap();
+    let job = fs::read_to_string(p.staging.join(JOB_NAME)).unwrap();
+    let (head, rest) = job.split_once('\n').unwrap();
+    let mut head: serde_json::Value = serde_json::from_str(head).unwrap();
+    head["id"] = "newer".into();
+    head["created_ms"] = (head["created_ms"].as_i64().unwrap() + 3_600_000).into();
+    fs::write(newer.join(JOB_NAME), format!("{head}\n{rest}")).unwrap();
+    // Engine B opens (and finishes its first scan and clean-up) while A's
+    // job is still registered.
+    let b = open(f.cfg());
+    assert!(p.staging.is_dir(), "the live staging folder was cleaned");
+    let copied = fs::read_dir(&p.staging)
+        .unwrap()
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".kap")
+        })
+        .count();
+    assert_eq!(copied, 2, "copied files were removed");
+    assert!(matches!(
+        b.import_state(),
+        Some(dhruva_engine::ImportState::Running { .. })
+    ));
+    drive(&a, &p.id, &src, &p, None);
+    assert_eq!(
+        a.import_finish(&p.id).unwrap(),
+        JobEnd::Done(f.lib.join("Fuse"))
+    );
+    let dest = f.lib.join("Fuse");
+    for i in 0..5 {
+        assert!(dest.join(format!("c{i}.kap")).is_file(), "c{i}.kap");
+    }
+    for n in [JOB_NAME, DONE_NAME, LOCK_NAME] {
+        assert!(!dest.join(n).exists(), "{n} left in the set");
+    }
+    assert!(!p.staging.exists());
+}
+
+#[test]
 fn a_job_without_its_engine_still_commits() {
     let f = fx();
     let e = open(f.cfg());

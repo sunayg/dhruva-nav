@@ -32,7 +32,8 @@ pub const JOB_NAME: &str = "JOB";
 const JOB_TMP_NAME: &str = "JOB.tmp";
 /// The files copied so far, one JSON line each.
 pub const DONE_NAME: &str = "DONE";
-/// Held (`flock`) by the runner while it works on the staging folder.
+/// Marks a staging folder in use. The in-process registry is the guard;
+/// `flock` on this file is an extra where the file system supports it.
 pub const LOCK_NAME: &str = "LOCK";
 /// The smallest free-space margin kept after an import.
 pub const MIN_MARGIN_BYTES: u64 = 200_000_000;
