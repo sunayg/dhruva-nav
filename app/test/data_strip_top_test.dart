@@ -127,6 +127,8 @@ void main() {
               bearingDeg: 0,
             ),
           );
+          // The MOB's own stop works: only the anchor's sound may be on.
+          player.failStop = null;
           gps.value = 'Location is off';
           api.setDataStoreError(_broken);
           api.emitMob(_activeMob);
