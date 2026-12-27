@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:dhruva/engine/engine_api.dart';
@@ -117,6 +118,46 @@ void main() {
     // No file is opened or copied from Dart.
     expect(platform.calls.where((e) => e.startsWith('openFd')), isEmpty);
     expect(platform.fdsOpened, isEmpty);
+  });
+
+  group('notification permission', () {
+    test(
+      'is asked once when an import begins, and the import starts',
+      () async {
+        var asked = 0;
+        // A dialog nobody answers: the import must not wait for it.
+        final never = Completer<void>();
+        c.dispose();
+        c = ChartImportController(
+          api: api,
+          platform: platform,
+          askNotifications: () {
+            asked++;
+            return never.future;
+          },
+        );
+        await c.prepare(const ImportFolder());
+        expect(asked, 0);
+        await c.begin();
+        expect(asked, 1);
+        expect(c.state, ChartImportState.copying);
+        expect(platform.calls, contains('startImport imp1 Maps'));
+      },
+    );
+
+    test('a refusal or a failure does not stop the import', () async {
+      c.dispose();
+      c = ChartImportController(
+        api: api,
+        platform: platform,
+        askNotifications: () async => throw StateError('no dialog'),
+      );
+      await c.prepare(const ImportFolder());
+      await c.begin();
+      await pumpEventQueue();
+      expect(c.state, ChartImportState.copying);
+      expect(platform.calls, contains('startImport imp1 Maps'));
+    });
   });
 
   test('progressAndEndFromEvents', () async {

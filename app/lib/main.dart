@@ -189,7 +189,15 @@ Future<_Started> _openEngine() async {
         : AndroidAlarmService().requestNotificationPermission,
   );
   NetworkEngineLink(network: network, api: api).start();
-  final chartImport = ChartImportController(api: api, platform: importPlatform);
+  final chartImport = ChartImportController(
+    api: api,
+    platform: importPlatform,
+    // Android 13+: the progress notification needs it. A refusal does not
+    // stop the import.
+    askNotifications: Platform.isAndroid
+        ? AndroidAlarmService().requestNotificationPermission
+        : null,
+  );
   // Android only: an import may have run on, or stopped, while the app was
   // gone. Later it is read again each time the app comes back.
   if (Platform.isAndroid) unawaited(chartImport.load());

@@ -118,11 +118,17 @@ class ChartImportController extends ChangeNotifier {
   ChartImportController({
     required this.api,
     required this.platform,
+    this.askNotifications,
     DateTime Function()? now,
   }) : _now = now ?? DateTime.now;
 
   final EngineApi api;
   final ChartImportPlatform platform;
+
+  /// Asks for the notification permission if it is not granted yet (Android
+  /// 13+), so the import's progress notification shows. Called, not waited
+  /// for, when an import begins. Null where there is no such question.
+  final Future<void> Function()? askNotifications;
   final DateTime Function() _now;
 
   /// The span the speed is read over, and the data needed before a time
@@ -449,6 +455,7 @@ class ChartImportController extends ChangeNotifier {
       return;
     }
     _listen();
+    _askNotifications();
     _starting = true;
     _runningId = plan.id;
     // Where a resume lists again: the folder picked now (none for picked
@@ -492,6 +499,17 @@ class ChartImportController extends ChangeNotifier {
     } finally {
       _starting = false;
     }
+  }
+
+  /// The import starts whether or not the user answers, or allows it.
+  void _askNotifications() {
+    final ask = askNotifications;
+    if (ask == null) return;
+    unawaited(
+      Future.sync(ask).catchError(
+        (Object e) => debugPrint('Dhruva: notification permission: $e'),
+      ),
+    );
   }
 
   /// The import could not be started: a resumed one is still stopped.
