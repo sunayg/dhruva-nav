@@ -13,10 +13,10 @@
 //! - The lattice is [`BARBS_SPACING_MM`] apart and fixed on the world
 //!   pixels, so a barb is the same in every tile it reaches into.
 
-use dhruva_s52::drawlist::{DrawItem, DrawList, LineKind};
+use dhruva_s52::drawlist::{DrawItem, LineKind};
 
-use super::ramps::KN;
-use super::{Job, Over, lattice, line_px, sane_ppm, tile_units};
+use super::ramps::{self, KN, MAX_KN};
+use super::{Job, Over, Sink, lat_lon, lattice, line_px, sane_ppm, tile_units, world_step};
 
 /// How far apart the barbs are, in millimetres.
 pub const BARBS_SPACING_MM: f32 = 16.0;
@@ -52,7 +52,8 @@ pub fn barb_counts(kn: f32) -> Option<BarbCounts> {
     if !kn.is_finite() || kn < 2.5 {
         return None;
     }
-    let n = (kn / 5.0).round() as u32 * 5;
+    // No more than a wind can be: a wild number cannot make a wild barb.
+    let n = (kn.min(MAX_KN) / 5.0).round() as u32 * 5;
     let rest = n % 50;
     Some(BarbCounts {
         pennants: n / 50,
@@ -61,9 +62,10 @@ pub fn barb_counts(kn: f32) -> Option<BarbCounts> {
     })
 }
 
-/// The lattice step at `ppm`, in pixels.
-pub fn spacing_px(ppm: f32) -> u32 {
-    ((BARBS_SPACING_MM * sane_ppm(ppm)).round() as u32).max(24)
+/// The lattice step on the world at zoom `z`, in pixels: about
+/// [`BARBS_SPACING_MM`] and a whole number of them round the world.
+pub fn step_px(ppm: f32, z: u8) -> f64 {
+    world_step((BARBS_SPACING_MM * sane_ppm(ppm)).max(24.0), z)
 }
 
 /// The draw items of one barb: `at` is the lattice point (tile units),
@@ -87,7 +89,7 @@ pub fn barb_items(at: [f32; 2], kn: f32, from_deg: f32, north: bool, ppm: f32) -
     };
     let Some(c) = barb_counts(kn) else {
         // A ring.
-        let ring: Vec<[f32; 2]> = (0..=12)
+        let mut ring: Vec<[f32; 2]> = (0..12)
             .map(|i| {
                 let a = i as f32 / 12.0 * std::f32::consts::TAU;
                 [
@@ -96,6 +98,8 @@ pub fn barb_items(at: [f32; 2], kn: f32, from_deg: f32, north: bool, ppm: f32) -
                 ]
             })
             .collect();
+        // Closed exactly.
+        ring.push(ring[0]);
         return vec![DrawItem::Line {
             colour: COLOUR,
             width_px: width,
@@ -151,42 +155,33 @@ pub fn barb_items(at: [f32; 2], kn: f32, from_deg: f32, north: bool, ppm: f32) -
 }
 
 /// The barbs of a tile.
-pub(super) fn tile(job: &Job) -> Result<Vec<u8>, Over> {
+pub(super) fn tile(job: &Job, sink: &mut Sink) -> Result<(), Over> {
     let ppm = sane_ppm(job.ppm);
-    let step = f64::from(spacing_px(ppm));
+    let step = step_px(ppm, job.tile.z);
     let margin = f64::from((REACH_MM * ppm).ceil());
     let at = lattice(job.tile, step, margin);
     if at.is_empty() {
-        return Ok(Vec::new());
+        return Ok(());
     }
     let points: Vec<(f64, f64)> = at
         .iter()
-        .map(|&(wx, wy)| {
-            let p = dhruva_core::world_px_to_lonlat(wx, wy, job.tile.z);
-            (p.lat, p.lon)
-        })
+        .map(|&(wx, wy)| lat_lon(wx, wy, job.tile.z))
         .collect();
     let values = job.sample(job.ids, &points)?;
-    let mut items = Vec::new();
     for ((&(wx, wy), &(lat, _)), v) in at.iter().zip(&points).zip(values.as_chunks::<2>().0.iter())
     {
         let (u, vv) = (v[0], v[1]);
-        if !u.is_finite() || !vv.is_finite() {
+        let kn = u.hypot(vv) / KN;
+        // Garbage (not a number, or faster than any wind) is no data.
+        if !ramps::is_sane(job.q, kn) {
             continue;
         }
-        let kn = u.hypot(vv) / KN;
         // The wind blows toward atan2(u, v); it comes from the other way.
         let from = (u.atan2(vv).to_degrees() + 180.0).rem_euclid(360.0);
-        items.extend(barb_items(
-            tile_units(job.tile, wx, wy),
-            kn,
-            from,
-            lat >= 0.0,
-            ppm,
-        ));
+        let items = barb_items(tile_units(job.tile, wx, wy), kn, from, lat >= 0.0, ppm);
+        if !sink.extend(items) {
+            break;
+        }
     }
-    if items.is_empty() {
-        return Ok(Vec::new());
-    }
-    Ok(DrawList { items }.encode())
+    Ok(())
 }

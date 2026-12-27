@@ -163,10 +163,35 @@ pub fn to_display(q: FieldQuantity, raw: f32) -> f32 {
     }
 }
 
+/// Is a value in display units one a field can have? Garbage (a missing
+/// value sentinel, infinity, a wild number from a bad file) is not: it is
+/// no data, drawn as nothing, and never formatted or indexed from. The
+/// bounds are far beyond any sea: speeds to 300 kn, wave periods to 60 s.
+pub fn is_sane(q: FieldQuantity, display: f32) -> bool {
+    if !display.is_finite() {
+        return false;
+    }
+    let max = match q {
+        FieldQuantity::WindMps | FieldQuantity::GustMps | FieldQuantity::CurrentMps => MAX_KN,
+        FieldQuantity::PressureMslPa => 2000.0,
+        FieldQuantity::WaveHeightM => 100.0,
+        FieldQuantity::WavePeriodMeanS | FieldQuantity::WavePeriodPeakS => MAX_PERIOD_S,
+        FieldQuantity::WaveDirMeanFromDeg | FieldQuantity::WaveDirPeakFromDeg => 720.0,
+        FieldQuantity::RainRateKgM2S => 1000.0,
+        _ => f32::MAX,
+    };
+    display.abs() <= max
+}
+
+/// The fastest wind or current drawn, in knots.
+pub const MAX_KN: f32 = 300.0;
+/// The longest wave period that is data, in seconds.
+pub const MAX_PERIOD_S: f32 = 60.0;
+
 /// The text of a value in display units for the `numbers` look; `None`
 /// where nothing is to be written (no data, rain under the floor).
 pub fn number_text(q: FieldQuantity, display: f32) -> Option<String> {
-    if !display.is_finite() {
+    if !is_sane(q, display) {
         return None;
     }
     Some(match q {

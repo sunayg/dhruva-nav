@@ -13,10 +13,10 @@
 //! the world pixels (see [`super::barbs`] for how tiles join).
 
 use dhruva_core::ColourMode;
-use dhruva_s52::drawlist::{DrawItem, DrawList, LineKind};
+use dhruva_s52::drawlist::{DrawItem, LineKind};
 
 use super::ramps::{self, KN};
-use super::{Job, Over, lattice, line_px, sane_ppm, tile_units};
+use super::{Job, Over, Sink, lat_lon, lattice, line_px, sane_ppm, tile_units, world_step};
 
 /// How far apart the arrows are, in millimetres.
 pub const ARROWS_SPACING_MM: f32 = 16.0;
@@ -34,9 +34,10 @@ const REACH_MM: f32 = WAVE_MAX_MM / 2.0 + 2.0;
 /// The colour id of the `secondary` role: wave arrows.
 const WAVE_COLOUR: u16 = 1;
 
-/// The lattice step at `ppm`, in pixels.
-pub fn spacing_px(ppm: f32) -> u32 {
-    ((ARROWS_SPACING_MM * sane_ppm(ppm)).round() as u32).max(24)
+/// The lattice step on the world at zoom `z`, in pixels: about
+/// [`ARROWS_SPACING_MM`] and a whole number of them round the world.
+pub fn step_px(ppm: f32, z: u8) -> f64 {
+    world_step((ARROWS_SPACING_MM * sane_ppm(ppm)).max(24.0), z)
 }
 
 /// The way waves travel on the screen (x right, y down, a unit vector),
@@ -48,7 +49,8 @@ pub fn travel_vector(from_deg: f32) -> (f32, f32) {
 
 /// The length of a wave arrow for a period in seconds, in millimetres.
 pub fn wave_length_mm(period_s: f32) -> f32 {
-    if !period_s.is_finite() {
+    // A period that is not a number, or over a minute, is no data.
+    if !period_s.is_finite() || !(0.0..=ramps::MAX_PERIOD_S).contains(&period_s) {
         return WAVE_DEFAULT_MM;
     }
     let t = period_s.clamp(3.0, 18.0);
@@ -97,22 +99,24 @@ pub fn arrow_items(
 
 /// The arrows of a tile. `aux` is the wave period field of a wave
 /// direction.
-pub(super) fn tile(job: &Job, aux: Option<&str>, mode: ColourMode) -> Result<Vec<u8>, Over> {
+pub(super) fn tile(
+    job: &Job,
+    aux: Option<&str>,
+    mode: ColourMode,
+    sink: &mut Sink,
+) -> Result<(), Over> {
     let ppm = sane_ppm(job.ppm);
     let q = job.q;
     let vector = q.is_vector();
-    let step = f64::from(spacing_px(ppm));
+    let step = step_px(ppm, job.tile.z);
     let margin = f64::from((REACH_MM * ppm).ceil());
     let at = lattice(job.tile, step, margin);
     if at.is_empty() {
-        return Ok(Vec::new());
+        return Ok(());
     }
     let points: Vec<(f64, f64)> = at
         .iter()
-        .map(|&(wx, wy)| {
-            let p = dhruva_core::world_px_to_lonlat(wx, wy, job.tile.z);
-            (p.lat, p.lon)
-        })
+        .map(|&(wx, wy)| lat_lon(wx, wy, job.tile.z))
         .collect();
     let values = job.sample(job.ids, &points)?;
     let periods = match aux {
@@ -120,48 +124,39 @@ pub(super) fn tile(job: &Job, aux: Option<&str>, mode: ColourMode) -> Result<Vec
         _ => None,
     };
     let ramp = if vector { ramps::ramp(q, mode) } else { None };
-    let mut items = Vec::new();
     let comps = q.components();
     for (i, (&(wx, wy), v)) in at.iter().zip(values.chunks_exact(comps)).enumerate() {
         let here = tile_units(job.tile, wx, wy);
-        if vector {
+        let items = if vector {
             let (u, vv) = (v[0], v[1]);
-            if !u.is_finite() || !vv.is_finite() {
-                continue;
-            }
             let speed = u.hypot(vv);
             let kn = speed / KN;
-            if kn < CALM_KN {
+            // Garbage is no data; so is a calm, which has no direction.
+            if !ramps::is_sane(q, kn) || kn < CALM_KN {
                 continue;
             }
             let Some(colour) = ramp.as_ref().and_then(|r| r.colour_of(kn)) else {
                 continue;
             };
             // To the east and the north: the screen's y is down.
-            items.extend(arrow_items(
-                here,
-                (u / speed, -vv / speed),
-                ARROW_MM,
-                colour,
-                ppm,
-            ));
+            arrow_items(here, (u / speed, -vv / speed), ARROW_MM, colour, ppm)
         } else {
             let from = v[0];
-            if !from.is_finite() {
+            if !ramps::is_sane(q, from) {
                 continue;
             }
             let period = periods.as_ref().map_or(f32::NAN, |p| p[i]);
-            items.extend(arrow_items(
+            arrow_items(
                 here,
                 travel_vector(from),
                 wave_length_mm(period),
                 WAVE_COLOUR,
                 ppm,
-            ));
+            )
+        };
+        if !sink.extend(items) {
+            break;
         }
     }
-    if items.is_empty() {
-        return Ok(Vec::new());
-    }
-    Ok(DrawList { items }.encode())
+    Ok(())
 }

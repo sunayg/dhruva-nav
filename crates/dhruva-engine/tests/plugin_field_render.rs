@@ -803,9 +803,12 @@ fn barbs_spacing_fixed_in_mm_at_two_zooms() {
     );
     let id = layer_of(&r, FieldQuantity::WindMps);
     switch(&r, &id, FieldLook::Barbs);
-    let step = f64::from(barbs::spacing_px(PPM));
-    assert!((step / f64::from(PPM) - f64::from(barbs::BARBS_SPACING_MM)).abs() < 0.2);
     for t in [(3u8, 4u32, 3u32), (4, 8, 6)] {
+        // The step divides the world, so it is the same across 180°.
+        let step = barbs::step_px(PPM, t.0);
+        let world_px = 256.0 * f64::from(1u32 << t.0);
+        assert!(((world_px / step).round() - world_px / step).abs() < 1e-9);
+        assert!((step / f64::from(PPM) - f64::from(barbs::BARBS_SPACING_MM)).abs() < 0.6);
         let l = list(tile(&r, &id, t, ColourMode::Day));
         // Each barb is 4 lines, the staff first; the staff starts at the
         // lattice point.
@@ -1285,24 +1288,103 @@ fn barbs_across_180_have_no_gap() {
     let id = r.engine.field_layers()[0].id.clone();
     switch(&r, &id, FieldLook::Barbs);
     // z3: the field is 10° (57 px) wide on each side of the 180° line.
-    let anchors = |t: (u8, u32, u32)| -> Vec<f64> {
+    let step = barbs::step_px(PPM, 3);
+    let anchors = |t: (u8, u32, u32), shift: f64| -> Vec<f64> {
         let l = list(tile(&r, &id, t, ColourMode::Day));
         lines_of(&l)
             .iter()
             .step_by(4)
-            .map(|(_, p)| world(t, p[0]).0)
+            .map(|(_, p)| world(t, p[0]).0 + shift)
             .collect()
     };
-    let (east, west) = (anchors((3, 7, 3)), anchors((3, 0, 3)));
-    let deg10 = 10.0 / 360.0 * 2048.0;
+    // Tile 7 draws the barbs that reach across the seam, whole; tile 0 the
+    // ones that reach back (its x is shifted by the world's width).
+    let east = anchors((3, 7, 3), 0.0);
+    let west = anchors((3, 0, 3), 2048.0);
     assert!(
-        !east.is_empty() && east.iter().all(|x| *x >= 2048.0 - deg10),
-        "{east:?}"
+        east.iter().any(|x| *x > 2048.0),
+        "a barb past 180° in tile 7"
     );
     assert!(
-        !west.is_empty() && west.iter().all(|x| *x <= deg10),
-        "{west:?}"
+        west.iter().any(|x| *x < 2048.0),
+        "a barb before 180° in tile 0"
     );
+    // The spacing is the same across the seam: both tiles' anchors, side by
+    // side, are one lattice.
+    let mut all: Vec<f64> = east.iter().chain(&west).copied().collect();
+    all.sort_by(f64::total_cmp);
+    all.dedup_by(|a, b| (*a - *b).abs() < 1e-3);
+    assert!(all.len() >= 2 && all.iter().any(|x| *x < 2048.0), "{all:?}");
+    assert!(
+        all.windows(2).all(|w| (w[1] - w[0] - step).abs() < 1e-2),
+        "{all:?}"
+    );
+    // The same barbs are whole on both sides: the lines near the seam.
+    let near = |t: (u8, u32, u32), shift: f64| -> Vec<Vec<(i64, i64)>> {
+        let l = list(tile(&r, &id, t, ColourMode::Day));
+        let mut v: Vec<Vec<(i64, i64)>> = lines_of(&l)
+            .iter()
+            .map(|(_, p)| {
+                p.iter()
+                    .map(|q| world(t, *q))
+                    .map(|(x, y)| {
+                        (
+                            ((x + shift) * 100.0).round() as i64,
+                            (y * 100.0).round() as i64,
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .filter(|p: &Vec<(i64, i64)>| {
+                p.iter().map(|q| q.0).min().unwrap() < 204_800 + 400
+                    && p.iter().map(|q| q.0).max().unwrap() > 204_800 - 400
+            })
+            .collect();
+        v.sort();
+        v
+    };
+    let (ne, nw) = (near((3, 7, 3), 0.0), near((3, 0, 3), 2048.0));
+    assert!(ne.len() >= 4);
+    assert_eq!(ne, nw, "the barbs at the seam are the same in both tiles");
+}
+
+#[test]
+fn a_low_on_180_gets_an_l() {
+    let r = rig();
+    let low =
+        |lat: f64, dlon: f64| 1000.0 - 20.0 * (-((lat - 10.0).powi(2) + dlon.powi(2)) / 50.0).exp();
+    for (part, west, east) in [(0u8, 160.0, 180.0), (1, -180.0, -160.0)] {
+        publish(
+            &r,
+            &Pub {
+                dataset: "run",
+                quantity: FieldQuantity::PressureMslPa,
+                part,
+                area: area(-30.0, west, 50.0, east),
+                cols: 21,
+                rows: 81,
+                times: vec![T0, T0 + 3 * HOUR],
+            },
+            &move |_, row, c| {
+                let lat = 50.0 - f64::from(row);
+                let dlon = if part == 0 {
+                    f64::from(c) - 20.0
+                } else {
+                    f64::from(c)
+                };
+                (low(lat, dlon) * 100.0) as f32
+            },
+        );
+    }
+    let id = r.engine.field_layers()[0].id.clone();
+    switch(&r, &id, FieldLook::Isolines);
+    let n = |t| {
+        texts_of(&list(tile(&r, &id, t, ColourMode::Day)))
+            .iter()
+            .filter(|t| *t == "L")
+            .count()
+    };
+    assert_eq!(n((3, 7, 3)) + n((3, 0, 3)), 1, "one L, in one tile");
 }
 
 #[test]
@@ -1347,4 +1429,306 @@ fn app_and_headless_paint_same_lists() {
         panic!("a draw list")
     };
     assert_eq!(*nb, *bytes);
+}
+
+// --------------------------------------------- bounds and the work cap
+
+/// Publish a constant field; `None` if the store refuses the value.
+fn try_publish_constant(r: &Rig, q: FieldQuantity, v: f32) -> bool {
+    let a = area(-60.0, -170.0, 60.0, 170.0);
+    let g = grid(a, 341, 121, q.components(), &|_, _, _| v);
+    r.engine
+        .plugin_fields()
+        .unwrap()
+        .publish(
+            A,
+            FieldMeta {
+                dataset: "run".into(),
+                quantity: q,
+                level: FieldLevel::Surface,
+                part: 0,
+                run_time_ms: T0,
+                valid_times_ms: vec![T0, T0 + 3 * HOUR],
+                source: "Test model".into(),
+            },
+            vec![g.clone(), g],
+        )
+        .is_ok()
+}
+
+#[test]
+fn absurd_wind_speed_draws_nothing_and_stays_small() {
+    use dhruva_engine::plugins::field_render::{FieldLayerInfo, barbs};
+    // The counts are bounded whatever the speed.
+    for kn in [1e8_f32, 9.999e20, f32::MAX, f32::INFINITY, f32::NAN] {
+        if let Some(c) = barbs::barb_counts(kn) {
+            assert!(c.pennants <= 6, "{kn}: {c:?}");
+        }
+    }
+    let quantities = [
+        FieldQuantity::WindMps,
+        FieldQuantity::GustMps,
+        FieldQuantity::CurrentMps,
+        FieldQuantity::WaveDirMeanFromDeg,
+        FieldQuantity::WavePeriodMeanS,
+        FieldQuantity::WaveHeightM,
+        FieldQuantity::PressureMslPa,
+        FieldQuantity::RainRateKgM2S,
+    ];
+    for q in quantities {
+        for v in [
+            1e8_f32,
+            9.999e20,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NAN,
+        ] {
+            // The store turns a direction into an angle: a big finite one
+            // is a direction like any other.
+            if v.is_finite() && q == FieldQuantity::WaveDirMeanFromDeg {
+                continue;
+            }
+            let r = rig();
+            if !try_publish_constant(&r, q, v) {
+                continue;
+            }
+            let l: FieldLayerInfo = r.engine.field_layers().remove(0);
+            for look in l.looks.clone() {
+                switch(&r, &l.id, look);
+                let started = std::time::Instant::now();
+                let got = tile(&r, &l.id, TILE, ColourMode::Day);
+                assert!(
+                    started.elapsed() < std::time::Duration::from_secs(3),
+                    "{q:?} {v} {look:?} took {:?}",
+                    started.elapsed()
+                );
+                assert!(
+                    got.is_none(),
+                    "{q:?} {v} {look:?}: nothing is drawn, got {got:?}"
+                );
+            }
+        }
+    }
+    // A few garbage points in good data: the tile stays small.
+    let r = rig();
+    publish(&r, &wide("run", FieldQuantity::WindMps), &|comp, row, _| {
+        let kn = if row < 40 { 1e8 } else { 20.0 };
+        if comp == 0 { kn * KN } else { 0.0 }
+    });
+    let id = layer_of(&r, FieldQuantity::WindMps);
+    for look in [
+        FieldLook::Barbs,
+        FieldLook::Arrows,
+        FieldLook::Numbers,
+        FieldLook::Shading,
+    ] {
+        switch(&r, &id, look);
+        let bytes = match tile(&r, &id, TILE, ColourMode::Day) {
+            Some(FieldTile::DrawList(b) | FieldTile::Png(b)) => b.len(),
+            None => 0,
+        };
+        assert!(bytes < 100_000, "{look:?}: {bytes} bytes");
+    }
+}
+
+#[test]
+fn sink_stops_at_the_cap() {
+    use dhruva_engine::plugins::field_render::Sink;
+    let mut s = Sink::new(
+        10,
+        25,
+        std::time::Instant::now() + std::time::Duration::from_secs(60),
+    );
+    let line = || DrawItem::Line {
+        colour: 0,
+        width_px: 1.0,
+        dash: dhruva_s52::drawlist::LineKind::Solid,
+        points: vec![[0.0, 0.0]; 4],
+    };
+    let mut n = 0;
+    while s.push(line()) {
+        n += 1;
+    }
+    assert_eq!(n, 6, "25 vertices hold six lines of four");
+    assert!(s.capped());
+    assert!(s.vertices() <= 25 && s.items() <= 10);
+    // Items count too.
+    let mut s = Sink::new(
+        3,
+        1000,
+        std::time::Instant::now() + std::time::Duration::from_secs(60),
+    );
+    let t = || DrawItem::Triangles {
+        colour: 0,
+        alpha: 255,
+        vertices: vec![[0.0; 2]; 3],
+    };
+    assert!(s.push(t()) && s.push(t()) && s.push(t()) && !s.push(t()));
+    // Past the deadline it stops, and says so.
+    let mut s = Sink::new(1000, 1000, std::time::Instant::now());
+    let mut pushed = 0;
+    while s.push(t()) && pushed < 1000 {
+        pushed += 1;
+    }
+    assert!(pushed < 1000 && s.timed_out());
+}
+
+const ANDROID_PPM: f32 = 160.0 / 25.4;
+
+fn counts(l: &DrawList) -> (usize, usize) {
+    let v = l
+        .items
+        .iter()
+        .map(|i| match i {
+            DrawItem::Triangles { vertices, .. } => vertices.len(),
+            DrawItem::Line { points, .. } => points.len(),
+            _ => 0,
+        })
+        .sum();
+    (l.items.len(), v)
+}
+
+#[test]
+fn a_realistic_dense_tile_is_far_under_the_cap() {
+    use dhruva_engine::plugins::field_render::{MAX_FIELD_TILE_ITEMS, MAX_FIELD_TILE_VERTICES};
+    let r = rig();
+    // A deep low with tight isobars, and a strong wind that turns.
+    let bump = |lat: f64, lon: f64| {
+        -60.0 * (-(((lat - 20.0).powi(2) + (lon - 20.0).powi(2)) / 20.0)).exp()
+    };
+    publish(
+        &r,
+        &wide("run", FieldQuantity::PressureMslPa),
+        &pressure(bump),
+    );
+    publish(&r, &wide("run", FieldQuantity::WindMps), &|comp, row, c| {
+        let d = (f64::from(row) * 7.0 + f64::from(c) * 5.0).to_radians();
+        (40.0 * KN)
+            * if comp == 0 {
+                d.sin() as f32
+            } else {
+                d.cos() as f32
+            }
+    });
+    let mut worst = (0, 0);
+    for (q, look) in [
+        (FieldQuantity::PressureMslPa, FieldLook::IsolinesFine),
+        (FieldQuantity::WindMps, FieldLook::Barbs),
+        (FieldQuantity::WindMps, FieldLook::Arrows),
+        (FieldQuantity::WindMps, FieldLook::Numbers),
+    ] {
+        let id = layer_of(&r, q);
+        switch(&r, &id, look);
+        let t = r
+            .engine
+            .field_tile(&id, 3, 4, 3, ANDROID_PPM, ColourMode::Day)
+            .unwrap();
+        let l = list(t);
+        let c = counts(&l);
+        worst = (worst.0.max(c.0), worst.1.max(c.1));
+    }
+    eprintln!("densest realistic tile: {worst:?}");
+    assert!(worst.0 * 4 <= MAX_FIELD_TILE_ITEMS, "{worst:?}");
+    assert!(worst.1 * 4 <= MAX_FIELD_TILE_VERTICES, "{worst:?}");
+}
+
+#[test]
+fn hostile_field_tile_stays_under_the_work_cap() {
+    use dhruva_engine::plugins::field_render::{MAX_FIELD_TILE_ITEMS, MAX_FIELD_TILE_VERTICES};
+    use std::sync::{Arc, Mutex};
+    let r = rig();
+    // 299 kn, the direction changing at every grid point: finite, under
+    // 300 kn. Pressure alternating by 50 hPa at every cell.
+    publish(&r, &wide("run", FieldQuantity::WindMps), &|comp, row, c| {
+        let d = ((row * 37 + c * 91) % 360) as f32 * std::f32::consts::PI / 180.0;
+        299.0 * KN * if comp == 0 { d.sin() } else { d.cos() }
+    });
+    publish(
+        &r,
+        &wide("run", FieldQuantity::PressureMslPa),
+        &|_, row, c| (1000.0 + 50.0 * ((row + c) % 2) as f32) * 100.0,
+    );
+    let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+    let sink = lines.clone();
+    r.engine
+        .plugin_set_log_sink(Arc::new(move |l: &str| sink.lock().unwrap().push(l.into())));
+    let wind = layer_of(&r, FieldQuantity::WindMps);
+    let pres = layer_of(&r, FieldQuantity::PressureMslPa);
+    let run = |tile_id: (u8, u32, u32)| {
+        let mut capped_lists = 0;
+        for (id, looks) in [
+            (
+                &wind,
+                vec![
+                    FieldLook::Barbs,
+                    FieldLook::Arrows,
+                    FieldLook::Numbers,
+                    FieldLook::Shading,
+                ],
+            ),
+            (
+                &pres,
+                vec![
+                    FieldLook::Isolines,
+                    FieldLook::IsolinesFine,
+                    FieldLook::Shading,
+                    FieldLook::Numbers,
+                ],
+            ),
+        ] {
+            for look in looks {
+                switch(&r, id, look);
+                let started = std::time::Instant::now();
+                let t = r
+                    .engine
+                    .field_tile(
+                        id,
+                        tile_id.0,
+                        tile_id.1,
+                        tile_id.2,
+                        ANDROID_PPM,
+                        ColourMode::Day,
+                    )
+                    .unwrap();
+                let took = started.elapsed();
+                if let Some(FieldTile::DrawList(b)) = t {
+                    let c = counts(&DrawList::decode(&b).unwrap());
+                    assert!(
+                        c.0 <= MAX_FIELD_TILE_ITEMS && c.1 <= MAX_FIELD_TILE_VERTICES,
+                        "{look:?} {c:?}"
+                    );
+                    capped_lists += 1;
+                }
+                eprintln!("{look:?}: {took:?}");
+            }
+        }
+        capped_lists
+    };
+    // The count and the log, with the budget of the rig.
+    assert!(run(TILE) >= 4);
+    let said: Vec<String> = lines
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|l| l.contains("work cap"))
+        .cloned()
+        .collect();
+    assert_eq!(said.len(), 1, "once for the layer: {said:?}");
+    assert!(said[0].contains("PressureMslPa"), "{said:?}");
+    // Another tile, with the real budget: back well inside it.
+    r.engine.plugin_set_tile_budget_ms(500);
+    let started = std::time::Instant::now();
+    run((3, 5, 3));
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(8),
+        "eight tiles took {:?}",
+        started.elapsed()
+    );
+    let again = lines
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|l| l.contains("work cap"))
+        .count();
+    assert_eq!(again, 1, "still once");
 }

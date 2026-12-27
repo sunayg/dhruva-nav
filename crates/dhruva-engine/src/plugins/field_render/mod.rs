@@ -73,6 +73,122 @@ const NUMBERS_TEXT_MM: f32 = 3.2;
 /// Rows of the shading's blocks sampled at once.
 const SAMPLE_CHUNK_ROWS: usize = 78;
 
+/// The most draw items one field tile may hold. A real dense tile (a deep
+/// low at 2 hPa, at the densest screen) has a few hundred.
+pub const MAX_FIELD_TILE_ITEMS: usize = 10_000;
+/// The most vertices (of lines and triangles) one field tile may hold.
+pub const MAX_FIELD_TILE_VERTICES: usize = 100_000;
+
+/// What a drawn look writes its items into. Every look goes through it,
+/// so the cap on one tile's work, and the tile's deadline, hold for each
+/// look and for any look added later: `push` says no once the tile has its
+/// share of items or vertices, or its time is up, and the look stops.
+/// A capped tile keeps what was drawn before the cap.
+pub struct Sink {
+    items: Vec<DrawItem>,
+    vertices: usize,
+    /// Units of work that make no items (contour segments).
+    work: usize,
+    max_items: usize,
+    max_vertices: usize,
+    deadline: Instant,
+    capped: bool,
+    timed_out: bool,
+}
+
+impl Sink {
+    pub fn new(max_items: usize, max_vertices: usize, deadline: Instant) -> Sink {
+        Sink {
+            items: Vec::new(),
+            vertices: 0,
+            work: 0,
+            max_items,
+            max_vertices,
+            deadline,
+            capped: false,
+            timed_out: false,
+        }
+    }
+
+    /// A sink with the caps of a tile.
+    fn for_tile(deadline: Instant) -> Sink {
+        Sink::new(MAX_FIELD_TILE_ITEMS, MAX_FIELD_TILE_VERTICES, deadline)
+    }
+
+    /// Add an item. `false`: it was not added and the look must stop.
+    pub fn push(&mut self, item: DrawItem) -> bool {
+        if self.capped || self.timed_out {
+            return false;
+        }
+        let n = match &item {
+            DrawItem::Triangles { vertices, .. } => vertices.len(),
+            DrawItem::Line { points, .. } => points.len(),
+            _ => 0,
+        };
+        if self.items.len() + 1 > self.max_items || self.vertices + n > self.max_vertices {
+            self.capped = true;
+            return false;
+        }
+        // The clock is read every so often, not for each item.
+        if self.items.len().is_multiple_of(64) && Instant::now() >= self.deadline {
+            self.timed_out = true;
+            return false;
+        }
+        self.vertices += n;
+        self.items.push(item);
+        true
+    }
+
+    /// Add items until one is refused.
+    pub fn extend(&mut self, items: impl IntoIterator<Item = DrawItem>) -> bool {
+        items.into_iter().all(|i| self.push(i))
+    }
+
+    /// Is the time up? (For the loops that make no items.)
+    pub fn tick(&mut self) -> bool {
+        if Instant::now() >= self.deadline {
+            self.timed_out = true;
+        }
+        !self.timed_out
+    }
+
+    /// Count `n` units of work that make no items (contour segments)
+    /// against a budget of the tile as large as its vertices'.
+    pub fn work(&mut self, n: usize) -> bool {
+        if self.work + n > self.max_vertices {
+            self.capped = true;
+            return false;
+        }
+        self.work += n;
+        true
+    }
+
+    pub fn items(&self) -> usize {
+        self.items.len()
+    }
+    pub fn vertices(&self) -> usize {
+        self.vertices
+    }
+    pub fn capped(&self) -> bool {
+        self.capped
+    }
+    pub fn timed_out(&self) -> bool {
+        self.timed_out
+    }
+
+    /// The tile's bytes (empty for nothing drawn) and whether the cap was
+    /// reached; `Over::Time` if the time was up.
+    fn finish(self) -> std::result::Result<(Vec<u8>, bool), Over> {
+        if self.timed_out {
+            return Err(Over::Time);
+        }
+        if self.items.is_empty() {
+            return Ok((Vec::new(), self.capped));
+        }
+        Ok((DrawList { items: self.items }.encode(), self.capped))
+    }
+}
+
 /// The colour id of the `primary` role: the text colour.
 const TEXT_COLOUR: u16 = 0;
 
@@ -297,6 +413,8 @@ struct State {
     cache: Cache,
     /// The generation each layer had when the cache last looked.
     seen: HashMap<String, u64>,
+    /// Layers whose cap has been said (once each, until the layer changes).
+    capped_said: std::collections::HashSet<String>,
 }
 
 /// The field tile cache and what it knows about the layers.
@@ -316,6 +434,7 @@ impl FieldRender {
             state: Mutex::new(State {
                 cache: Cache::new(FIELD_CACHE_BYTES),
                 seen: HashMap::new(),
+                capped_said: std::collections::HashSet::new(),
             }),
         }
     }
@@ -331,14 +450,21 @@ impl FieldRender {
             .collect();
         for id in gone {
             g.cache.clear_layer(&id);
+            g.capped_said.remove(&id);
             g.seen.remove(&id);
         }
         for (id, generation) in layers {
             if g.seen.get(id).is_some_and(|old| old != generation) {
                 g.cache.clear_layer(id);
+                g.capped_said.remove(id);
             }
             g.seen.insert(id.clone(), *generation);
         }
+    }
+
+    /// Is this the first time the layer's cap is said?
+    fn first_cap(&self, layer: &str) -> bool {
+        lock(&self.state).capped_said.insert(layer.to_string())
     }
 
     fn get(&self, k: &Key) -> Option<Arc<Vec<u8>>> {
@@ -670,7 +796,7 @@ impl Engine {
             return Ok((!hit.is_empty()).then(|| wrap(hit)));
         }
         let budget = m.shared.layers.budget();
-        let (tx, rx) = channel::<std::result::Result<Arc<Vec<u8>>, Over>>();
+        let (tx, rx) = channel::<std::result::Result<(Arc<Vec<u8>>, bool), Over>>();
         let shared = m.shared.clone();
         let store = m.fields().clone();
         let ids: Vec<String> = e.group.ids.iter().map(|(_, id)| id.clone()).collect();
@@ -694,10 +820,10 @@ impl Engine {
                 )
             }));
             let out = match built {
-                Ok(Ok(bytes)) => {
+                Ok(Ok((bytes, capped))) => {
                     let bytes = Arc::new(bytes);
                     shared.field_render.put(job_key, bytes.clone());
-                    Ok(bytes)
+                    Ok((bytes, capped))
                 }
                 // Over budget, a failed read or a panic: nothing cached.
                 Ok(Err(o)) => Err(o),
@@ -719,7 +845,14 @@ impl Engine {
             return Ok(None);
         }
         match rx.recv_timeout(budget + Duration::from_secs(2)) {
-            Ok(Ok(bytes)) => Ok((!bytes.is_empty()).then(|| wrap(bytes))),
+            Ok(Ok((bytes, capped))) => {
+                if capped && m.shared.field_render.first_cap(layer) {
+                    say(format!(
+                        "dhruva: field layer {layer}: tile {z}/{x}/{y} cut short, it hit the work cap ({MAX_FIELD_TILE_ITEMS} items, {MAX_FIELD_TILE_VERTICES} vertices)"
+                    ));
+                }
+                Ok((!bytes.is_empty()).then(|| wrap(bytes)))
+            }
             Ok(Err(Over::Time)) | Err(_) => {
                 say(format!(
                     "dhruva: field layer {layer}: tile {z}/{x}/{y} left out, it took over {} ms",
@@ -805,10 +938,10 @@ fn render(
     mode: ColourMode,
     at_ms: i64,
     deadline: Instant,
-) -> std::result::Result<Vec<u8>, Over> {
+) -> std::result::Result<(Vec<u8>, bool), Over> {
     // One id: the store joins the two antimeridian parts itself.
     let Some(first) = ids.first() else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), false));
     };
     let first = std::slice::from_ref(first);
     let job = Job {
@@ -820,14 +953,20 @@ fn render(
         at_ms,
         deadline,
     };
-    match look {
-        FieldLook::Shading => shaded(store, first, q, tile, mode, at_ms, deadline),
-        FieldLook::Numbers => numbers(store, first, q, tile, ppm, at_ms, deadline),
-        FieldLook::Barbs => barbs::tile(&job),
-        FieldLook::Arrows => arrows::tile(&job, aux, mode),
-        FieldLook::Isolines => isolines::tile(&job, isolines::Spacing::Standard),
-        FieldLook::IsolinesFine => isolines::tile(&job, isolines::Spacing::Fine),
+    if look == FieldLook::Shading {
+        return shaded(store, first, q, tile, mode, at_ms, deadline).map(|b| (b, false));
     }
+    // Every drawn look writes into one sink: the cap and the deadline.
+    let mut sink = Sink::for_tile(deadline);
+    match look {
+        FieldLook::Numbers => numbers(&job, &mut sink)?,
+        FieldLook::Barbs => barbs::tile(&job, &mut sink)?,
+        FieldLook::Arrows => arrows::tile(&job, aux, mode, &mut sink)?,
+        FieldLook::Isolines => isolines::tile(&job, isolines::Spacing::Standard, &mut sink)?,
+        FieldLook::IsolinesFine => isolines::tile(&job, isolines::Spacing::Fine, &mut sink)?,
+        FieldLook::Shading => {}
+    }
+    sink.finish()
 }
 
 /// What a tile of a drawn look is made from.
@@ -871,9 +1010,19 @@ impl Job<'_> {
     }
 }
 
+/// A lattice step near `target` px that divides the world's width at
+/// zoom `z`, so the lattice is the same on both sides of 180°.
+fn world_step(target: f32, z: u8) -> f64 {
+    let size = 256.0 * (1u64 << z) as f64;
+    size / (size / f64::from(target.max(1.0))).round().max(1.0)
+}
+
 /// Points of the lattice of `step` px that is fixed on the world: centres
-/// at `(k + ½) · step` that lie in the tile grown by `margin` px (half-open
-/// on the right and bottom), inside the world. As (world x, world y).
+/// at `(k + ½) · step` that lie in the tile grown by `margin` px
+/// (half-open on the right and bottom). As (world x, world y). The
+/// lattice wraps at 180°: `x` may be left of 0 or right of the world's
+/// width, which is where a glyph that is drawn in the tile there is; sample
+/// at `x.rem_euclid(world width)`. North and south it stops at the world.
 fn lattice(tile: TileId, step: f64, margin: f64) -> Vec<(f64, f64)> {
     let size = 256.0 * (1u64 << tile.z) as f64;
     let (tx0, ty0) = (f64::from(tile.x) * 256.0, f64::from(tile.y) * 256.0);
@@ -882,17 +1031,24 @@ fn lattice(tile: TileId, step: f64, margin: f64) -> Vec<(f64, f64)> {
     let mut ky = first(ty0);
     while (ky as f64 + 0.5) * step < ty0 + 256.0 + margin {
         let wy = (ky as f64 + 0.5) * step;
-        let mut kx = first(tx0);
-        while (kx as f64 + 0.5) * step < tx0 + 256.0 + margin {
-            let wx = (kx as f64 + 0.5) * step;
-            if (0.0..size).contains(&wx) && (0.0..size).contains(&wy) {
-                out.push((wx, wy));
+        if (0.0..size).contains(&wy) {
+            let mut kx = first(tx0);
+            while (kx as f64 + 0.5) * step < tx0 + 256.0 + margin {
+                out.push(((kx as f64 + 0.5) * step, wy));
+                kx += 1;
             }
-            kx += 1;
         }
         ky += 1;
     }
     out
+}
+
+/// Latitude and longitude of a world pixel whose x may be off the world
+/// (it wraps).
+fn lat_lon(wx: f64, wy: f64, z: u8) -> (f64, f64) {
+    let size = 256.0 * (1u64 << z) as f64;
+    let p = world_px_to_lonlat(wx.rem_euclid(size), wy, z);
+    (p.lat, p.lon)
 }
 
 /// A world pixel as a point of a tile's draw list (16 units to a pixel).
@@ -954,7 +1110,8 @@ fn shaded(
             return Err(Over::Failed);
         }
         for (i, v) in values.chunks_exact(comps).enumerate() {
-            blocks[row0 * BLOCKS + i] = display_of(q, v);
+            let d = display_of(q, v);
+            blocks[row0 * BLOCKS + i] = if ramps::is_sane(q, d) { d } else { f32::NAN };
         }
         if Instant::now() >= deadline {
             return Err(Over::Time);
@@ -965,15 +1122,8 @@ fn shaded(
         .map_err(|_| Over::Failed)
 }
 
-fn numbers(
-    store: &FieldStore,
-    ids: &[String],
-    q: FieldQuantity,
-    tile: TileId,
-    ppm: f32,
-    at_ms: i64,
-    deadline: Instant,
-) -> std::result::Result<Vec<u8>, Over> {
+fn numbers(job: &Job, sink: &mut Sink) -> std::result::Result<(), Over> {
+    let (q, tile, ppm) = (job.q, job.tile, job.ppm);
     let step = f64::from(numbers_spacing_px(ppm));
     let size = 256.0 * (1u64 << tile.z) as f64;
     let (tx0, ty0) = (f64::from(tile.x) * 256.0, f64::from(tile.y) * 256.0);
@@ -989,8 +1139,7 @@ fn numbers(
         while (kx as f64 + 0.5) * step < tx0 + 256.0 {
             let wx = (kx as f64 + 0.5) * step;
             if (0.0..size).contains(&wx) && (0.0..size).contains(&wy) {
-                let p = world_px_to_lonlat(wx, wy, tile.z);
-                points.push((p.lat, p.lon));
+                points.push(lat_lon(wx, wy, tile.z));
                 at.push([((wx - tx0) * 16.0) as f32, ((wy - ty0) * 16.0) as f32]);
             }
             kx += 1;
@@ -998,39 +1147,29 @@ fn numbers(
         ky += 1;
     }
     if points.is_empty() {
-        return Ok(Vec::new());
+        return Ok(());
     }
-    let got = store
-        .sample(ids, &points, at_ms)
-        .map_err(|_| Over::Failed)?;
-    if Instant::now() >= deadline {
-        return Err(Over::Time);
-    }
+    let values = job.sample(job.ids, &points)?;
     let comps = q.components();
-    let values = got.first().ok_or(Over::Failed)?;
-    if values.len() != points.len() * comps {
-        return Err(Over::Failed);
-    }
     let size_px = (NUMBERS_TEXT_MM * ppm).clamp(9.0, 24.0);
-    let items: Vec<DrawItem> = values
-        .chunks_exact(comps)
-        .zip(at)
-        .filter_map(|(v, at)| {
-            let text = ramps::number_text(q, display_of(q, v))?;
-            Some(DrawItem::Text {
-                text,
-                at,
-                offset_px: [0.0, 0.0],
-                size_px,
-                colour: TEXT_COLOUR,
-                hjust: 1,
-                vjust: 2,
-                important: false,
-            })
-        })
-        .collect();
-    if items.is_empty() {
-        return Ok(Vec::new());
+    for (v, at) in values.chunks_exact(comps).zip(at) {
+        // A value out of any sane range is not written.
+        let Some(text) = ramps::number_text(q, display_of(q, v)) else {
+            continue;
+        };
+        let item = DrawItem::Text {
+            text,
+            at,
+            offset_px: [0.0, 0.0],
+            size_px,
+            colour: TEXT_COLOUR,
+            hjust: 1,
+            vjust: 2,
+            important: false,
+        };
+        if !sink.push(item) {
+            break;
+        }
     }
-    Ok(DrawList { items }.encode())
+    Ok(())
 }

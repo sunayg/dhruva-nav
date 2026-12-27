@@ -687,6 +687,23 @@ fn pins_follow_the_prefs_on_publish_with_no_app_call() {
     small(&s, A, "next").expect("room again");
 }
 
+/// Two repins that finish in the opposite order: the one that began later
+/// has the newer view, and an older list never replaces it.
+#[test]
+fn an_older_pin_list_never_replaces_a_newer_one() {
+    let d = TempDir::new().unwrap();
+    let s = store_with(d.path(), 100_000, 50_000);
+    small(&s, A, "new").unwrap();
+    let (older, newer) = (s.pin_ticket(), s.pin_ticket());
+    s.set_pinned_ticket(newer, vec![(A.to_string(), "new".to_string())]);
+    s.set_pinned_ticket(older, vec![]);
+    assert_eq!(
+        small(&s, A, "next"),
+        Err(HostError::TooLarge),
+        "still pinned"
+    );
+}
+
 #[test]
 fn the_ram_budget_keeps_hot_fields_in_memory_and_drops_the_oldest() {
     let d = TempDir::new().unwrap();

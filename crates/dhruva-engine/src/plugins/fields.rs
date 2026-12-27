@@ -271,6 +271,8 @@ struct Inner {
     by_id: HashMap<FieldId, u64>,
     uploads: HashMap<(String, u32), Upload>,
     pinned: BTreeSet<(String, String)>,
+    /// The ticket of the list that is in force.
+    pin_ticket: u64,
     notices: VecDeque<FieldNotice>,
     next_id: u64,
     next_file: u64,
@@ -427,6 +429,8 @@ pub struct FieldStore {
     /// Says which datasets are shown; asked after every change to the set
     /// of fields (see [`FieldStore::set_pin_source`]).
     pin_source: Mutex<Option<PinSource>>,
+    /// Tickets given out for views of the shown set.
+    pin_seq: AtomicU64,
 }
 
 /// Works out the shown datasets, as (publisher, dataset), from what the
@@ -467,6 +471,7 @@ impl FieldStore {
             inner: Mutex::new(Inner::default()),
             internal_upload: AtomicU64::new(0),
             pin_source: Mutex::new(None),
+            pin_seq: AtomicU64::new(0),
         }
     }
 
@@ -491,7 +496,8 @@ impl FieldStore {
     /// The datasets that are shown now, as (publisher, dataset): they are
     /// never evicted. The engine sets this (empty until a field is drawn).
     pub fn set_pinned(&self, datasets: Vec<(String, String)>) {
-        lock(&self.inner).pinned = datasets.into_iter().collect();
+        let ticket = self.pin_ticket();
+        self.set_pinned_ticket(ticket, datasets);
     }
 
     /// Set where the shown datasets come from. Whenever a field is
@@ -507,7 +513,26 @@ impl FieldStore {
     fn repin(&self) {
         let source = lock(&self.pin_source).clone();
         if let Some(f) = source {
-            self.set_pinned(f(self));
+            let ticket = self.pin_ticket();
+            self.set_pinned_ticket(ticket, f(self));
+        }
+    }
+
+    /// A number for a view of the shown datasets that is about to be taken.
+    /// Take it *before* working the list out.
+    pub fn pin_ticket(&self) -> u64 {
+        self.pin_seq.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// [`set_pinned`](Self::set_pinned) for a list worked out after
+    /// `ticket` was taken. A list with an older ticket than the one that is
+    /// in force is dropped: two publishes at once may finish in either
+    /// order, and the one that looked later knows more.
+    pub fn set_pinned_ticket(&self, ticket: u64, datasets: Vec<(String, String)>) {
+        let mut g = lock(&self.inner);
+        if ticket >= g.pin_ticket {
+            g.pin_ticket = ticket;
+            g.pinned = datasets.into_iter().collect();
         }
     }
 

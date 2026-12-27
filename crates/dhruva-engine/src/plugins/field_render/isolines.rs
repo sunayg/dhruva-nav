@@ -33,13 +33,13 @@
 use std::collections::{HashMap, VecDeque};
 
 use dhruva_plugin_protocol::FieldQuantity;
-use dhruva_s52::drawlist::{DrawItem, DrawList, LineKind};
+use dhruva_s52::drawlist::{DrawItem, LineKind};
 
-use super::{Job, Over, line_px, ramps, sane_ppm, tile_units};
+use super::{Job, Over, Sink, lat_lon, line_px, ramps, sane_ppm, tile_units};
 
 /// Two labels of the same level are at least this far apart (the larger of
 /// their horizontal and vertical distances), in millimetres.
-pub const MIN_LABEL_SPACING_MM: f32 = 20.0;
+pub const MIN_LABEL_SPACING_MM: f32 = 15.0;
 
 /// The raster's spacing, in world pixels.
 const CELL_PX: i64 = 8;
@@ -215,17 +215,22 @@ struct Label {
 }
 
 /// The isolines of a tile.
-pub(super) fn tile(job: &Job, spacing: Spacing) -> Result<Vec<u8>, Over> {
+pub(super) fn tile(job: &Job, spacing: Spacing, sink: &mut Sink) -> Result<(), Over> {
     let q = job.q;
     let Some(step) = step_of(q, spacing) else {
-        return Ok(Vec::new());
+        return Ok(());
     };
     let ppm = sane_ppm(job.ppm);
     let c = CELL_PX;
-    let block = (((LABEL_BLOCK_MM * ppm) / c as f32).round() as i64).max(4) * c;
+    let size = 256i64 << job.tile.z;
+    // A block size that divides the world: the labels are the same on both
+    // sides of 180°. A power of two of blocks round the world, so the size
+    // stays a multiple of the raster's cell.
+    let want = (LABEL_BLOCK_MM * ppm).max(4.0 * c as f32);
+    let blocks_round = (2.0f32.powf((size as f32 / want).log2().round())).max(1.0) as i64;
+    let block = (size / blocks_round).max(4 * c);
     let w_nodes = (((EXTREMUM_MM * ppm) / c as f32).ceil() as i64).max(2);
     let reach = w_nodes * c + c;
-    let size = 256i64 << job.tile.z;
     let (tx0, ty0) = (i64::from(job.tile.x) * 256, i64::from(job.tile.y) * 256);
     let (tx1, ty1) = (tx0 + 256, ty0 + 256);
 
@@ -248,20 +253,23 @@ pub(super) fn tile(job: &Job, spacing: Spacing) -> Result<Vec<u8>, Over> {
     let mut slots = Vec::new();
     for j in j0..=j1 {
         for i in i0..=i1 {
+            // The raster wraps at 180°: a node past the world's width is
+            // the one that many pixels round.
             let (wx, wy) = (i * c, j * c);
-            if (0..=size).contains(&wx) && (0..=size).contains(&wy) {
-                let p = dhruva_core::world_px_to_lonlat(wx as f64, wy as f64, job.tile.z);
-                points.push((p.lat, p.lon));
+            if (0..=size).contains(&wy) {
+                points.push(lat_lon(wx as f64, wy as f64, job.tile.z));
                 slots.push((j - j0) as usize * nx + (i - i0) as usize);
             }
         }
     }
     if points.is_empty() {
-        return Ok(Vec::new());
+        return Ok(());
     }
     let values = job.sample(job.ids, &points)?;
     for (slot, v) in slots.into_iter().zip(values) {
-        r.v[slot] = ramps::to_display(q, v);
+        // Garbage is no data, so no contour and no extreme comes from it.
+        let d = ramps::to_display(q, v);
+        r.v[slot] = if ramps::is_sane(q, d) { d } else { f32::NAN };
     }
 
     // The levels.
@@ -270,10 +278,9 @@ pub(super) fn tile(job: &Job, spacing: Spacing) -> Result<Vec<u8>, Over> {
         lo = lo.min(*v);
         hi = hi.max(*v);
     }
-    let mut items = Vec::new();
     if lo <= hi {
         let k0 = (lo / step).ceil() as i64;
-        let k1 = ((hi / step).floor() as i64).min(k0 + MAX_LEVELS);
+        let k1 = ((hi / step).floor() as i64).min(k0.saturating_add(MAX_LEVELS));
         let text_px = (TEXT_MM * ppm).clamp(9.0, 24.0);
         let near = |ci: i64, cj: i64| {
             ci * c + c > tx0 - c && ci * c < tx1 + c && cj * c + c > ty0 - c && cj * c < ty1 + c
@@ -287,7 +294,16 @@ pub(super) fn tile(job: &Job, spacing: Spacing) -> Result<Vec<u8>, Over> {
             let mut segs: Vec<Seg> = Vec::new();
             for cj in j0..j1 {
                 for ci in i0..i1 {
-                    for (a, b) in cell_segments(&r, ci, cj, level) {
+                    // The time is looked at now and then, and the segments
+                    // are counted against the tile's share of work.
+                    if (ci - i0) % 64 == 0 && !sink.tick() {
+                        return Ok(());
+                    }
+                    let found = cell_segments(&r, ci, cj, level);
+                    if !sink.work(found.len()) {
+                        return Ok(());
+                    }
+                    for (a, b) in found {
                         let (pa, pb) = (r.crossing(a, level), r.crossing(b, level));
                         segs.push(Seg {
                             a,
@@ -348,7 +364,6 @@ pub(super) fn tile(job: &Job, spacing: Spacing) -> Result<Vec<u8>, Over> {
                 .collect();
             lines.push(polys);
             line_levels.push(level);
-            job.check_time()?;
         }
         // Boxes of the labels, for the gaps they leave in the lines.
         let boxes: Vec<[f64; 4]> = labels
@@ -366,9 +381,9 @@ pub(super) fn tile(job: &Job, spacing: Spacing) -> Result<Vec<u8>, Over> {
         for polys in &lines {
             for poly in polys {
                 let mut run: Vec<[f32; 2]> = Vec::new();
-                let flush = |run: &mut Vec<[f32; 2]>, items: &mut Vec<DrawItem>| {
+                let flush = |run: &mut Vec<[f32; 2]>, sink: &mut Sink| {
                     if run.len() >= 2 {
-                        items.push(DrawItem::Line {
+                        sink.push(DrawItem::Line {
                             colour: LINE_COLOUR,
                             width_px: width,
                             dash: LineKind::Solid,
@@ -383,12 +398,12 @@ pub(super) fn tile(job: &Job, spacing: Spacing) -> Result<Vec<u8>, Over> {
                         .iter()
                         .any(|b| (p[0] - b[0]).abs() < b[2] && (p[1] - b[1]).abs() < b[3]);
                     if hidden {
-                        flush(&mut run, &mut items);
+                        flush(&mut run, sink);
                     } else {
                         run.push(tile_units(job.tile, p[0], p[1]));
                     }
                 }
-                flush(&mut run, &mut items);
+                flush(&mut run, sink);
             }
         }
         let mut anchored: Vec<&Label> = labels
@@ -405,7 +420,7 @@ pub(super) fn tile(job: &Job, spacing: Spacing) -> Result<Vec<u8>, Over> {
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
         for l in anchored {
-            items.push(DrawItem::Text {
+            sink.push(DrawItem::Text {
                 text: l.text.clone(),
                 at: tile_units(job.tile, l.at[0], l.at[1]),
                 offset_px: [0.0, 0.0],
@@ -418,13 +433,9 @@ pub(super) fn tile(job: &Job, spacing: Spacing) -> Result<Vec<u8>, Over> {
         }
     }
     if q == FieldQuantity::PressureMslPa {
-        marks(job, &r, w_nodes, (tx0, ty0, tx1, ty1), ppm, &mut items);
+        marks(job, &r, w_nodes, (tx0, ty0, tx1, ty1), ppm, sink);
     }
-    job.check_time()?;
-    if items.is_empty() {
-        return Ok(Vec::new());
-    }
-    Ok(DrawList { items }.encode())
+    Ok(())
 }
 
 /// H and L at the raster's local extremes in the tile.
@@ -434,7 +445,7 @@ fn marks(
     w: i64,
     (tx0, ty0, tx1, ty1): (i64, i64, i64, i64),
     ppm: f32,
-    items: &mut Vec<DrawItem>,
+    sink: &mut Sink,
 ) {
     let c = CELL_PX;
     let letter_px = (MARK_MM * ppm).clamp(14.0, 40.0);
@@ -477,7 +488,7 @@ fn marks(
                 continue;
             }
             let at = tile_units(job.tile, (i * c) as f64, (j * c) as f64);
-            items.push(DrawItem::Text {
+            sink.push(DrawItem::Text {
                 text: if high { "H" } else { "L" }.into(),
                 at,
                 offset_px: [0.0, 0.0],
@@ -487,7 +498,7 @@ fn marks(
                 vjust: 2,
                 important: true,
             });
-            items.push(DrawItem::Text {
+            sink.push(DrawItem::Text {
                 text: format!("{}", v.round() as i64),
                 at,
                 offset_px: [0.0, letter_px * 0.55],
