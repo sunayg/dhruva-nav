@@ -153,6 +153,72 @@ void main() {
       expect(api.pushed, hasLength(1));
     });
 
+    // #162: a source that fails at once while location is off, as
+    // `GpsSource.kt` does.
+    DeviceGps offGps(bool Function() locationOff) => DeviceGps(
+      api,
+      permission: () async => null,
+      positions: (interval) {
+        final c = StreamController<Position>();
+        if (locationOff()) c.addError(const LocationServiceDisabledException());
+        feeds.add(c);
+        return c.stream;
+      },
+    );
+
+    testWidgets('location_back_after_a_long_off_resumes_in_seconds', (
+      tester,
+    ) async {
+      // #162: on a trip, location was off for 33 s and the next fix came
+      // 34 s after it was turned on again. However long it was off, fixes
+      // must come back within a few seconds (above all during a MOB).
+      var locationOff = true;
+      await gps.stop();
+      gps = offGps(() => locationOff);
+      await gps.start();
+      await tester.pump(const Duration(seconds: 90));
+      expect(gps.off.value, contains('Location is turned off'));
+
+      locationOff = false;
+      await tester.pump(DeviceGps.maxBackOff);
+      final live = feeds.where((c) => c.hasListener).toList();
+      expect(live, hasLength(1), reason: 'subscribed again within the wait');
+      live.single.add(pos());
+      await tester.pump();
+      expect(api.pushed, hasLength(1));
+      expect(gps.off.value, isNull);
+      expect(
+        DeviceGps.maxBackOff,
+        lessThanOrEqualTo(const Duration(seconds: 5)),
+        reason: 'a few seconds at most',
+      );
+    });
+
+    testWidgets('location_still_off_keeps_gps_off_and_keeps_trying', (
+      tester,
+    ) async {
+      // Failure path: while location stays off no fix is pushed, so the
+      // engine's GPS lost alarm keeps sounding (it goes by fix age), and
+      // the reason stays on the chart: never silence, never a give-up.
+      await gps.stop();
+      gps = offGps(() => true);
+      final offValues = <String?>[];
+      gps.off.addListener(() => offValues.add(gps.off.value));
+      await gps.start();
+      await tester.pump(const Duration(minutes: 4));
+      final before = feeds.length;
+      await tester.pump(const Duration(minutes: 1));
+      expect(api.pushed, isEmpty);
+      expect(gps.off.value, contains('Location is turned off'));
+      expect(offValues, isNot(contains(null)), reason: 'never shown as on');
+      expect(
+        feeds.length - before,
+        greaterThanOrEqualTo(10),
+        reason: 'still retrying every few seconds after 4 minutes',
+      );
+      await gps.stop(); // drops the pending retry before the timer check
+    });
+
     testWidgets('stream_that_ends_resubscribes', (tester) async {
       await gps.start();
       await feeds.last.close();
