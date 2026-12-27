@@ -67,6 +67,21 @@ the time back by copying on several threads.
 So a foreground service alone is not enough. The copy loop must not live
 in Dart, which dies with the screen.
 
+### After the build (emulator, same 3.0 GB set, release build)
+
+| Step | Before | After |
+|---|---|---|
+| Listing | 70 s | 9–10 s |
+| Copy | about 540 s (with commit) | 80–100 s |
+| Commit | 7 s | about 5 s |
+| **Import tapped to done** | **615 s** | **92–119 s** |
+
+The swipe loss did not come back in 5 swipe runs. The copy now lives in
+the service's process, not in Dart. The old abort-on-error path in Dart
+is gone, and start-up cleanup skips a folder a live import is using. The
+first emulator run also found that `flock` fails on Android's storage
+(ENOSYS), so the in-use guard is now the app's own list of live imports.
+
 ## CM93 is almost all of the cost
 
 The user's own chart folder is 5.4 GB in 31,744 files and 1,690 folders.
