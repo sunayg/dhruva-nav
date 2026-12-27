@@ -37,7 +37,8 @@ is a navigation app.
    `version: 0.2.0-beta.1+2`, and `version` under `[workspace.package]`
    in `Cargo.toml` to the same version without the `+` part
    (`0.2.0-beta.1`), then run `cargo update --workspace` to update
-   `Cargo.lock`. Merge that change into the branch you release from. (The number after `+` is
+   `Cargo.lock` (and `crates/dhruva-engine/hooks-check/Cargo.lock`, which
+   lists the same crates). Merge that change into the branch you release from. (The number after `+` is
    only for builds from `main`; a release takes its Android version code
    from the tag, see below.)
 2. Tag the merged commit on its branch (`release/0.x` for 0.x) and push
