@@ -9,6 +9,7 @@ import 'dart:io';
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/mob/mob_screen.dart';
+import 'package:dhruva/mob/mob_text.dart';
 import 'package:dhruva/mob/mob_watch.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
@@ -28,11 +29,11 @@ enum _Run { comfortable, compact, linux }
 const _boat = LatLonDto(lat: 18.9, lon: 72.8);
 const _markPos = LatLonDto(lat: 18.92, lon: 72.83);
 
-MobMarkDto _mark(int n) => MobMarkDto(
+MobMarkDto _mark(int n, {LatLonDto? pos = _markPos}) => MobMarkDto(
   id: 'm$n',
   number: n,
   pressedAtMs: 1766000000000 + n,
-  pos: _markPos,
+  pos: pos,
   placedByHand: false,
   movedByHand: false,
   simulated: false,
@@ -165,8 +166,12 @@ Future<void> _loadRoboto() async {
 
 void main() {
   late FakeEngineApi api;
+  late FakeAlarmPlayer player;
 
-  setUp(() => api = FakeEngineApi());
+  setUp(() {
+    api = FakeEngineApi();
+    player = FakeAlarmPlayer();
+  });
   tearDown(() => api.close());
 
   Future<void> pumpApp(
@@ -189,7 +194,7 @@ void main() {
         api: api,
         gpxFiles: FakeGpxFiles(),
         alarmService: FakeAlarmService(),
-        alarmPlayer: FakeAlarmPlayer(),
+        alarmPlayer: player,
         initialMode: mode,
         initialBearings: bearings,
         initialSize: switch (run) {
@@ -373,6 +378,85 @@ void main() {
           expect(block, findsOneWidget);
           expect(tester.widget<Text>(causeTitle).data, 'GPS LOST');
           expect(chart, findsNothing);
+        });
+
+        testWidgets('a_second_mark_with_gps_lost_keeps_the_gps_notice', (
+          tester,
+        ) async {
+          await app(tester);
+          // GPS lost and silenced, then MOB 2 pressed with no position yet.
+          api.emitMob(
+            MobStateDto(
+              active: true,
+              marks: [_mark(1), _mark(2, pos: null)],
+              targetId: 'm2',
+              causes: [_cause(MobCauseKind.gpsLost, ack: true)],
+              sounding: true,
+              elapsedS: 5,
+              tickSeq: 1,
+              restored: false,
+              simulatorNote: false,
+            ),
+          );
+          await tester.pump(const Duration(milliseconds: 100));
+          expect(tester.widget<Text>(causeTitle).data, 'MOB 2 MARKED');
+          expect(find.text(mobGpsLostText), findsOneWidget);
+          expect(find.text('Position pending'), findsOneWidget);
+          expect(silence, findsOneWidget);
+          expect(tester.takeException(), isNull);
+        });
+
+        testWidgets('monitor_lost_with_poor_accuracy_shows_the_accuracy', (
+          tester,
+        ) async {
+          await app(tester);
+          api.emitMob(
+            _state(
+              causes: [_cause(MobCauseKind.poorAccuracy, ack: true)],
+              sounding: false,
+            ),
+          );
+          await tester.pump(const Duration(milliseconds: 100));
+          await tester.pump(mobSilenceLimit + const Duration(seconds: 1));
+          expect(tester.widget<Text>(causeTitle).data, 'MOB NOT MONITORED');
+          expect(find.text(mobPoorAccuracyText), findsOneWidget);
+          // The block names the cause: the notice is not said twice.
+          expect(find.text(mobMonitorLostText), findsNothing);
+        });
+
+        testWidgets('a_cause_the_block_names_is_not_repeated', (tester) async {
+          await app(tester);
+          await raise(tester, _cases[2]); // GPS lost
+          expect(tester.widget<Text>(causeTitle).data, 'GPS LOST');
+          expect(find.text(mobGpsLostText), findsNothing);
+        });
+
+        testWidgets('a_failed_stop_keeps_silence_until_it_works', (
+          tester,
+        ) async {
+          await app(tester);
+          await raise(tester, _cases.first);
+          player.failStop = StateError('player hung');
+          await tester.tap(silence);
+          await tester.pump(const Duration(milliseconds: 100));
+          expect(tester.widget<Text>(causeTitle).data, 'ALARM MAY STILL BE ON');
+          expect(
+            find.descendant(
+              of: block,
+              matching: find.text('Tap Silence to try again.'),
+            ),
+            findsOneWidget,
+          );
+          expect(silence, findsOneWidget);
+          expect(chart, findsNothing);
+          expect(find.textContaining('could not be stopped'), findsOneWidget);
+          // The stop works now: the silenced screen, with Chart.
+          player.failStop = null;
+          await tester.tap(silence);
+          await tester.pump(const Duration(milliseconds: 100));
+          expect(block, findsNothing);
+          expect(chart, findsOneWidget);
+          expect(find.textContaining('could not be stopped'), findsNothing);
         });
 
         testWidgets('a_failed_silence_shows_the_error_and_keeps_the_block', (

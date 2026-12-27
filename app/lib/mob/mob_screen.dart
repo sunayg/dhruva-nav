@@ -336,6 +336,8 @@ class _MobScreenState extends State<MobScreen> {
     final look = _Look(context);
     final mob = widget.mob;
     final cause = mobAlarmCause(mob);
+    // A sound that may still be on keeps Silence on the screen.
+    final sounding = cause != null || mob.soundMayBeOn;
     final size = MediaQuery.sizeOf(context);
     final wide = size.width > size.height && isShortScreen(context);
     final title = Text('MAN OVERBOARD', style: look.title);
@@ -348,10 +350,10 @@ class _MobScreenState extends State<MobScreen> {
       wide: wide,
       header: title,
       corner: corner,
-      pinned: cause == null ? _chart(look) : _alarmBlock(look, cause),
-      children: cause == null
-          ? _guidanceChildren(look)
-          : _soundingChildren(look),
+      pinned: sounding ? _alarmBlock(look, cause) : _chart(look),
+      children: sounding
+          ? _soundingChildren(look, cause)
+          : _guidanceChildren(look),
     );
   }
 
@@ -367,7 +369,7 @@ class _MobScreenState extends State<MobScreen> {
   );
 
   /// The cause, what it means, and Silence under it.
-  Widget _alarmBlock(_Look look, MobAlarmCause cause) {
+  Widget _alarmBlock(_Look look, MobAlarmCause? cause) {
     final words = mobCauseText(cause, widget.mob.state);
     return Container(
       key: const Key('mobAlarmBlock'),
@@ -455,16 +457,16 @@ class _MobScreenState extends State<MobScreen> {
     );
   }
 
-  /// While the alarm sounds: only what guides, and the error line.
-  List<Widget> _soundingChildren(_Look look) {
+  /// While the alarm sounds: the error line, every notice the block does
+  /// not already say, and what guides.
+  List<Widget> _soundingChildren(_Look look, MobAlarmCause? cause) {
     final mob = widget.mob;
+    final repeated = mobCauseNotice(cause);
     return [
       if (mob.error case final e?)
         _error(look, e, key: const Key('mobScreenError')),
-      // Two failures the crew must see even now: the alarm has no sound, or
-      // the MOB is not saved.
-      if (mob.soundError case final e?) _error(look, e),
-      if (mob.state.saveError != null) _error(look, mobSavedErrorText),
+      for (final n in mobNotices(mob))
+        if (n != repeated) _error(look, n),
       _arrow(look, mob.state, sounding: true),
       _figures(look, mob.state, elapsed: false),
     ];

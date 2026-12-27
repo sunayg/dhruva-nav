@@ -741,6 +741,45 @@ void main() {
           );
         });
 
+        testWidgets('sounding_keeps_the_pending_restored_and_simulator_notes', (
+          tester,
+        ) async {
+          await app(tester);
+          // Just pressed, no fix yet, the alarm sounding.
+          await raise(
+            tester,
+            _state(
+              marks: [_mark(1, pos: null)],
+              noGuidance: true,
+              elapsedS: 20,
+            ),
+          );
+          expect(silence, findsOneWidget);
+          expect(inScreen(find.text('Position pending')), findsOneWidget);
+          expect(find.byType(MobArrow), findsNothing, reason: 'no stale arrow');
+          // The mark has a position; the boat has none.
+          await raise(tester, _state(noGuidance: true, tickSeq: 2));
+          expect(inScreen(find.text('Waiting for GPS')), findsOneWidget);
+          expect(find.text('Position pending'), findsNothing);
+          expect(find.byType(MobArrow), findsNothing);
+          // Restored after a restart, on a simulator.
+          await raise(
+            tester,
+            _state(
+              restored: true,
+              simulatorNote: true,
+              marks: [_mark(1, simulated: true)],
+              tickSeq: 3,
+            ),
+          );
+          expect(inScreen(find.text('Restored after restart')), findsOneWidget);
+          expect(inScreen(find.text('SIMULATED')), findsOneWidget);
+          expect(
+            inScreen(find.text('SIMULATOR ON — MOB uses the device GPS')),
+            findsOneWidget,
+          );
+        });
+
         testWidgets('placed_by_hand_survives_restart', (tester) async {
           await app(tester);
           // The engine's state after a restart: the flag comes from the
@@ -892,9 +931,25 @@ void main() {
             findsOneWidget,
           );
           // Silence works at the engine, but the player cannot stop: the
-          // strip says so.
+          // screen keeps Silence and says so.
           player.failStop = StateError('player hung');
-          await toChart(tester);
+          await tester.tap(silence);
+          await tester.pump(const Duration(milliseconds: 100));
+          expect(silence, findsOneWidget);
+          expect(
+            inScreen(find.textContaining('could not be stopped')),
+            findsOneWidget,
+          );
+          // On the chart, with the strip, a failed stop shows there too.
+          player.failStop = null;
+          await tester.tap(silence);
+          await tester.pump(const Duration(milliseconds: 100));
+          await tester.tap(chart);
+          await tester.pump(const Duration(milliseconds: 100));
+          api.emitMob(_silenced(api.mob, sounding: true));
+          await tester.pump(const Duration(milliseconds: 100));
+          player.failStop = StateError('player hung');
+          api.emitMob(_silenced(api.mob));
           await tester.pump(const Duration(milliseconds: 100));
           expect(
             inStrip(find.textContaining('could not be stopped')),
@@ -2725,6 +2780,8 @@ void main() {
             await tester.tap(find.byKey(const Key('closeAlarmButton')));
             await tester.pumpAndSettle();
           }
+          // The MOB's own stop works: only the anchor's sound may be on.
+          player.failStop = null;
           api.setSimulator(
             const SimConfigDto(start: _boat, sogKn: 6, cogDeg: 250),
           );

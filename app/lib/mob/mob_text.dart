@@ -71,9 +71,27 @@ String _poorLine(MobStateDto s) {
 
 int _targetNumber(MobStateDto s) => mobTarget(s)?.number ?? 1;
 
-/// The alarm block's title and line on the MOB screen.
-({String title, String line}) mobCauseText(MobAlarmCause c, MobStateDto s) =>
+/// The block when nothing sounds by cause but the sound may still be on
+/// (the player's stop failed).
+const mobSoundMayBeOnBlock = (
+  title: 'ALARM MAY STILL BE ON',
+  line: 'Tap Silence to try again.',
+);
+
+/// The notice that only repeats what the alarm block says for [c].
+String? mobCauseNotice(MobAlarmCause? c) => switch (c) {
+  MobAlarmCause.gpsLost => mobGpsLostText,
+  MobAlarmCause.poorAccuracy => mobPoorAccuracyText,
+  MobAlarmCause.stateLost => mobStateLostText,
+  MobAlarmCause.monitorLost => mobMonitorLostText,
+  _ => null,
+};
+
+/// The alarm block's title and line on the MOB screen. A null cause is the
+/// failed-stop block.
+({String title, String line}) mobCauseText(MobAlarmCause? c, MobStateDto s) =>
     switch (c) {
+      null => mobSoundMayBeOnBlock,
       MobAlarmCause.press => (
         title: 'MOB MARKED',
         line: 'Keep pointing at them.',
