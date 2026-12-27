@@ -5,8 +5,9 @@
 /// is `org.dhruvanav.dhruva/chart_import` (`ChartImport.kt`).
 library;
 
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/services.dart'
-    show MethodChannel, MissingPluginException, PlatformException;
+    show EventChannel, MethodChannel, MissingPluginException, PlatformException;
 
 /// A folder the user picked.
 class PickedTree {
@@ -45,6 +46,10 @@ abstract class ChartImportPlatform {
   /// missing). Imports go there.
   Future<List<String>> libraryDirs();
 
+  /// One event each time a storage volume (an SD card) is mounted or taken
+  /// out. Android only; a platform without it gives no events.
+  Stream<void> volumeChanges();
+
   /// Ask for a folder; null if the user backed out. [initialUri] opens
   /// the picker at that folder.
   Future<PickedTree?> pickTree({String? initialUri});
@@ -62,11 +67,19 @@ abstract class ChartImportPlatform {
 
 /// The real channel.
 class DefaultChartImportPlatform implements ChartImportPlatform {
-  DefaultChartImportPlatform([MethodChannel? channel])
+  DefaultChartImportPlatform([MethodChannel? channel, EventChannel? volumes])
     : _channel =
-          channel ?? const MethodChannel('org.dhruvanav.dhruva/chart_import');
+          channel ?? const MethodChannel('org.dhruvanav.dhruva/chart_import'),
+      _volumes = volumes ?? const EventChannel('org.dhruvanav.dhruva/volumes');
 
   final MethodChannel _channel;
+  final EventChannel _volumes;
+
+  @override
+  Stream<void> volumeChanges() =>
+      _volumes.receiveBroadcastStream().map((_) {}).handleError((Object e) {
+        debugPrint('Dhruva: volume events failed: $e');
+      });
 
   Future<T?> _call<T>(String method, [Map<String, Object?>? args]) async {
     try {

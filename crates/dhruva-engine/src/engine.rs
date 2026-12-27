@@ -1590,8 +1590,10 @@ pub(crate) struct Inner {
     first_scan: Condvar,
     /// Held for a whole `set_chart_dirs` so two rescans do not interleave.
     rescan: Mutex<()>,
-    /// The app's own Charts folders (`EngineConfig::library_dirs`).
-    pub(crate) library_dirs: Vec<PathBuf>,
+    /// The app's own Charts folders (`EngineConfig::library_dirs`), as the
+    /// platform gives them now (see `Engine::set_library_dirs`). Read only
+    /// through `library_dirs()`; never held across a scan or a copy.
+    library: RwLock<Vec<PathBuf>>,
     /// Chart download jobs (see `crate::downloads`).
     pub(crate) downloads: Arc<crate::downloads::Downloads>,
     /// Staging folders a killed import left, found at open and deleted by
@@ -2490,7 +2492,7 @@ impl Engine {
             }),
             first_scan: Condvar::new(),
             rescan: Mutex::new(()),
-            library_dirs: library_dirs.clone(),
+            library: RwLock::new(library_dirs.clone()),
             downloads,
             stale_staging: Mutex::new(stale_staging),
             progress_at: Mutex::new(None),
@@ -3416,7 +3418,19 @@ impl Engine {
     /// The saved chart folders. The library folders are always scanned too
     /// but are not listed here.
     pub fn chart_dirs(&self) -> Vec<PathBuf> {
-        without_library(&lock(&self.inner.charts).dirs, &self.inner.library_dirs)
+        without_library(&lock(&self.inner.charts).dirs, &self.inner.library_dirs())
+    }
+
+    /// The platform's Charts folders now: an SD card put in or taken out
+    /// while the app runs. Returns whether the list changed (compared in
+    /// order, as normalised paths); if not, the folders are only noted
+    /// as seen now and nothing is scanned. A folder that is not given any
+    /// more is named "Cannot find" by the next scan, and one given again
+    /// is scanned again. With `rescan` the
+    /// charts are scanned again here (`ChartsChanged` follows); otherwise
+    /// the caller rescans right after (`set_chart_dirs`) to get the errors.
+    pub fn set_library_dirs(&self, dirs: Vec<PathBuf>, rescan: bool) -> bool {
+        self.inner.set_library_dirs(dirs, rescan)
     }
 
     /// Save the chart folders, rescan them and return every file or folder
@@ -3604,7 +3618,7 @@ impl Engine {
     /// from, if it was imported.
     pub fn library_sets(&self) -> Vec<(PathBuf, u64, Option<String>)> {
         let mut sets = Vec::new();
-        for lib in &self.inner.library_dirs {
+        for lib in &self.inner.library_dirs() {
             let Ok(rd) = std::fs::read_dir(lib) else {
                 continue;
             };
@@ -3636,7 +3650,7 @@ impl Engine {
             .ok_or_else(|| bad("not a chart set"))?;
         let in_library = self
             .inner
-            .library_dirs
+            .library_dirs()
             .iter()
             .any(|l| normalise(l) == normalise(parent));
         if !in_library || dhruva_core::names::is_work_dir(name) {
@@ -6231,7 +6245,7 @@ impl Inner {
             ..self.scan_options.clone()
         };
         let builtin_dir = self.builtin_dir.clone();
-        let library = self.library_dirs.clone();
+        let library = self.library_dirs();
         let (limited, library_out) = {
             let c = lock(&self.charts);
             (c.storage_limited, c.library_out.clone())
@@ -6272,7 +6286,7 @@ impl Inner {
         let settings = read_main_settings(&store);
         let library_out = remember_library(
             &store,
-            &self.library_dirs,
+            &self.library_dirs(),
             (self.clock)().timestamp_millis(),
         );
         // `data` is held while the settings apply, so a setter cannot be
@@ -6292,7 +6306,7 @@ impl Inner {
             c.s52 = settings.s52;
             c.s52_restore_error = settings.s52_restore_error;
             if let Some(d) = &settings.dirs {
-                c.dirs = with_library(d.clone(), &self.library_dirs);
+                c.dirs = with_library(d.clone(), &self.library_dirs());
             }
             c.rebuild();
             c.drawing_changed();
@@ -6921,7 +6935,7 @@ impl Inner {
         make: impl FnOnce(&Path) -> std::result::Result<ImportPlan, import::ImportError>,
     ) -> Result<ImportPlan> {
         if !self
-            .library_dirs
+            .library_dirs()
             .iter()
             .any(|l| normalise(l) == normalise(root))
         {
@@ -7086,6 +7100,62 @@ impl Inner {
         (added, errors)
     }
 
+    /// The Charts folders now (a copy; the lock is not held after).
+    pub(crate) fn library_dirs(&self) -> Vec<PathBuf> {
+        self.library
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// `Engine::set_library_dirs`.
+    fn set_library_dirs(&self, dirs: Vec<PathBuf>, rescan: bool) -> bool {
+        {
+            // Lock order: `rescan`, then `data`, then `charts`.
+            let _rescan = lock(&self.rescan);
+            let old = self.library_dirs();
+            let same = old.len() == dirs.len()
+                && old
+                    .iter()
+                    .zip(&dirs)
+                    .all(|(a, b)| normalise(a) == normalise(b));
+            if same {
+                // Still given now: a device that runs for months with the
+                // card in must not forget it (`LIBRARY_FORGET_MS`).
+                if let Ok(store) = lock_data(&self.data).store() {
+                    remember_library(store, &dirs, (self.clock)().timestamp_millis());
+                }
+                return false;
+            }
+            for lib in &dirs {
+                if let Err(e) = std::fs::create_dir_all(lib) {
+                    eprintln!("dhruva: cannot make {}: {e}", lib.display());
+                }
+            }
+            *self.library.write().unwrap_or_else(|e| e.into_inner()) = dirs.clone();
+            let mut data = lock_data(&self.data);
+            let out = match data.store() {
+                Ok(store) => Some(remember_library(
+                    store,
+                    &dirs,
+                    (self.clock)().timestamp_millis(),
+                )),
+                // Not open yet: `install_main` remembers the list later.
+                Err(_) => None,
+            };
+            let mut c = lock(&self.charts);
+            c.library = dirs.clone();
+            if let Some(out) = out {
+                c.library_out = out;
+            }
+            c.dirs = with_library(without_library(&c.dirs, &old), &dirs);
+        }
+        if rescan {
+            self.rescan_library();
+        }
+        true
+    }
+
     /// Scan the folders again (with the library) and send `ChartsChanged`.
     pub(crate) fn rescan_library(&self) {
         let dirs = lock(&self.charts).dirs.clone();
@@ -7103,9 +7173,11 @@ impl Inner {
     ) -> Vec<(PathBuf, String)> {
         let _rescan = lock(&self.rescan);
         let mut errors = Vec::new();
+        // `rescan` is held, so the list cannot change until this scan ends.
+        let library = self.library_dirs();
         // The library folders are always scanned and never saved.
-        let saved_dirs = without_library(&dirs, &self.library_dirs);
-        let dirs = with_library(dirs, &self.library_dirs);
+        let saved_dirs = without_library(&dirs, &library);
+        let dirs = with_library(dirs, &library);
         let saved = if save {
             serde_json::to_string(&saved_dirs)
                 .map_err(|e| EngineError::Store(e.to_string()))
@@ -7140,13 +7212,7 @@ impl Inner {
             let c = lock(&self.charts);
             (c.storage_limited, c.library_out.clone())
         };
-        let mut scanned = scan_library(
-            &dirs,
-            &self.library_dirs,
-            limited,
-            options,
-            &self.builtin_dir,
-        );
+        let mut scanned = scan_library(&dirs, &library, limited, options, &self.builtin_dir);
         add_library_out(&mut scanned, &library_out);
         errors.extend(scanned.errors.iter().cloned());
         self.apply_cm93_offsets(&scanned.catalog);

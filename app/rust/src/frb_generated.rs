@@ -40,7 +40,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1183226518;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1809413250;
 
 // Section: executor
 
@@ -6146,6 +6146,61 @@ fn wire__crate__api__DhruvaEngine_set_folder_on_impl(
         },
     )
 }
+fn wire__crate__api__DhruvaEngine_set_library_dirs_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "DhruvaEngine_set_library_dirs",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_that = <RustOpaqueMoi<
+                flutter_rust_bridge::for_generated::RustAutoOpaqueInner<DhruvaEngine>,
+            >>::sse_decode(&mut deserializer);
+            let api_dirs = <Vec<String>>::sse_decode(&mut deserializer);
+            let api_rescan = <bool>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, ()>((move || {
+                    let mut api_that_guard = None;
+                    let decode_indices_ =
+                        flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
+                            flutter_rust_bridge::for_generated::LockableOrderInfo::new(
+                                &api_that, 0, false,
+                            ),
+                        ]);
+                    for i in decode_indices_ {
+                        match i {
+                            0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
+                            _ => unreachable!(),
+                        }
+                    }
+                    let api_that_guard = api_that_guard.unwrap();
+                    let output_ok = Ok::<_, ()>(crate::api::DhruvaEngine::set_library_dirs(
+                        &*api_that_guard,
+                        api_dirs,
+                        api_rescan,
+                    ))?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
 fn wire__crate__api__DhruvaEngine_set_manual_variation_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -9975,36 +10030,39 @@ fn pde_ffi_dispatcher_primary_impl(
             wire__crate__api__DhruvaEngine_set_cm93_offset_impl(port, ptr, rust_vec_len, data_len)
         }
         120 => wire__crate__api__DhruvaEngine_set_folder_on_impl(port, ptr, rust_vec_len, data_len),
-        121 => wire__crate__api__DhruvaEngine_set_manual_variation_impl(
+        121 => {
+            wire__crate__api__DhruvaEngine_set_library_dirs_impl(port, ptr, rust_vec_len, data_len)
+        }
+        122 => wire__crate__api__DhruvaEngine_set_manual_variation_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        122 => wire__crate__api__DhruvaEngine_set_metered_impl(port, ptr, rust_vec_len, data_len),
-        124 => {
+        123 => wire__crate__api__DhruvaEngine_set_metered_impl(port, ptr, rust_vec_len, data_len),
+        125 => {
             wire__crate__api__DhruvaEngine_set_s52_settings_impl(port, ptr, rust_vec_len, data_len)
         }
-        127 => wire__crate__api__DhruvaEngine_start_new_data_file_impl(
+        128 => wire__crate__api__DhruvaEngine_start_new_data_file_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        128 => wire__crate__api__DhruvaEngine_start_track_impl(port, ptr, rust_vec_len, data_len),
-        132 => {
+        129 => wire__crate__api__DhruvaEngine_start_track_impl(port, ptr, rust_vec_len, data_len),
+        133 => {
             wire__crate__api__DhruvaEngine_tide_prediction_impl(port, ptr, rust_vec_len, data_len)
         }
-        135 => {
+        136 => {
             wire__crate__api__DhruvaEngine_tide_stations_in_impl(port, ptr, rust_vec_len, data_len)
         }
-        137 => {
+        138 => {
             wire__crate__api__DhruvaEngine_vector_band_tile_impl(port, ptr, rust_vec_len, data_len)
         }
-        138 => wire__crate__api__DhruvaEngine_vector_tile_impl(port, ptr, rust_vec_len, data_len),
-        139 => wire__crate__api__DhruvaEngine_view_coverage_impl(port, ptr, rust_vec_len, data_len),
-        140 => wire__crate__api__init_app_impl(port, ptr, rust_vec_len, data_len),
-        141 => wire__crate__api__motion_dto_default_impl(port, ptr, rust_vec_len, data_len),
+        139 => wire__crate__api__DhruvaEngine_vector_tile_impl(port, ptr, rust_vec_len, data_len),
+        140 => wire__crate__api__DhruvaEngine_view_coverage_impl(port, ptr, rust_vec_len, data_len),
+        141 => wire__crate__api__init_app_impl(port, ptr, rust_vec_len, data_len),
+        142 => wire__crate__api__motion_dto_default_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -10079,16 +10137,16 @@ fn pde_ffi_dispatcher_sync_impl(
             rust_vec_len,
             data_len,
         ),
-        123 => wire__crate__api__DhruvaEngine_set_mob_target_impl(ptr, rust_vec_len, data_len),
-        125 => wire__crate__api__DhruvaEngine_set_simulator_impl(ptr, rust_vec_len, data_len),
-        126 => wire__crate__api__DhruvaEngine_silence_mob_impl(ptr, rust_vec_len, data_len),
-        129 => wire__crate__api__DhruvaEngine_stop_track_impl(ptr, rust_vec_len, data_len),
-        130 => wire__crate__api__DhruvaEngine_take_data_notice_impl(ptr, rust_vec_len, data_len),
-        131 => wire__crate__api__DhruvaEngine_take_group_notice_impl(ptr, rust_vec_len, data_len),
-        133 => wire__crate__api__DhruvaEngine_tide_sources_impl(ptr, rust_vec_len, data_len),
-        134 => wire__crate__api__DhruvaEngine_tide_station_day_impl(ptr, rust_vec_len, data_len),
-        136 => wire__crate__api__DhruvaEngine_variation_at_impl(ptr, rust_vec_len, data_len),
-        142 => wire__crate__api__new_chart_group_id_impl(ptr, rust_vec_len, data_len),
+        124 => wire__crate__api__DhruvaEngine_set_mob_target_impl(ptr, rust_vec_len, data_len),
+        126 => wire__crate__api__DhruvaEngine_set_simulator_impl(ptr, rust_vec_len, data_len),
+        127 => wire__crate__api__DhruvaEngine_silence_mob_impl(ptr, rust_vec_len, data_len),
+        130 => wire__crate__api__DhruvaEngine_stop_track_impl(ptr, rust_vec_len, data_len),
+        131 => wire__crate__api__DhruvaEngine_take_data_notice_impl(ptr, rust_vec_len, data_len),
+        132 => wire__crate__api__DhruvaEngine_take_group_notice_impl(ptr, rust_vec_len, data_len),
+        134 => wire__crate__api__DhruvaEngine_tide_sources_impl(ptr, rust_vec_len, data_len),
+        135 => wire__crate__api__DhruvaEngine_tide_station_day_impl(ptr, rust_vec_len, data_len),
+        137 => wire__crate__api__DhruvaEngine_variation_at_impl(ptr, rust_vec_len, data_len),
+        143 => wire__crate__api__new_chart_group_id_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }

@@ -2554,6 +2554,14 @@ impl DhruvaEngine {
         )
     }
 
+    /// The platform's Charts folders now (an SD card put in or taken out).
+    /// Returns whether the list changed. With `rescan` the charts are
+    /// scanned again here; otherwise the caller rescans right after.
+    pub fn set_library_dirs(&self, dirs: Vec<String>, rescan: bool) -> bool {
+        self.engine
+            .set_library_dirs(dirs.into_iter().map(PathBuf::from).collect(), rescan)
+    }
+
     /// Open every chart again and save a new chart list.
     pub fn rebuild_chart_list(&self) -> Vec<ChartErrorDto> {
         chart_errors(self.engine.rebuild_chart_list())

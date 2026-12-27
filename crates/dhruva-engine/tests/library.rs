@@ -930,3 +930,143 @@ fn a_charts_folder_on_a_card_that_is_out_is_named_and_keeps_its_group() {
         Some(GroupNotice::Gone { .. })
     ));
 }
+
+/// A card whose folder was out at open and is put back while the app runs
+/// is found again by a rescan, without a restart (#168).
+#[test]
+fn a_card_put_back_while_running_is_found_again() {
+    let f = fx();
+    let card = f.dir.path().join("card");
+    let out = f.dir.path().join("card-out");
+    let card_lib = card.join("Charts");
+    let with = vec![f.lib.clone(), card_lib.clone()];
+    let cfg = |dirs: &[PathBuf]| {
+        let mut c = f.cfg();
+        c.storage_limited = true;
+        c.library_dirs = dirs.to_vec();
+        c
+    };
+    fs::create_dir_all(card_lib.join("Set")).unwrap();
+    kap(&card_lib.join("Set/a.kap"), 70.0);
+    let e = open(cfg(&with));
+    assert_eq!(nc(&e), 1);
+    let id = dhruva_charts::auto_groups::auto_group_id(&card_lib.join("Set"));
+    e.set_active_chart_group(Some(&id)).unwrap();
+    drop(e);
+
+    fs::rename(&card, &out).unwrap();
+    let e = open(cfg(std::slice::from_ref(&f.lib)));
+    assert_eq!(nc(&e), 0);
+    assert!(error_for(&e.chart_errors(), &card_lib).is_some());
+    assert_eq!(e.active_chart_group(), None);
+
+    fs::rename(&out, &card).unwrap();
+    assert!(e.set_library_dirs(with.clone(), false));
+    let errs = e.set_chart_dirs(vec![]);
+    assert!(error_for(&errs, &card_lib).is_none(), "{errs:?}");
+    assert_eq!(nc(&e), 1);
+    assert_eq!(e.active_chart_group(), Some(id));
+    // The same list again changes nothing.
+    assert!(!e.set_library_dirs(with, false));
+}
+
+/// Failure path: a card taken out while the app runs is named "Cannot
+/// find", its group waits and its charts are not forgotten (#168).
+#[test]
+fn a_card_taken_out_while_running_is_named_and_its_group_waits() {
+    let f = fx();
+    let card = f.dir.path().join("card");
+    let out = f.dir.path().join("card-out");
+    let card_lib = card.join("Charts");
+    let with = vec![f.lib.clone(), card_lib.clone()];
+    let mut c = f.cfg();
+    c.storage_limited = true;
+    c.library_dirs = with.clone();
+    fs::create_dir_all(card_lib.join("Set")).unwrap();
+    kap(&card_lib.join("Set/a.kap"), 70.0);
+    let e = open(c);
+    assert_eq!(nc(&e), 1);
+    let id = dhruva_charts::auto_groups::auto_group_id(&card_lib.join("Set"));
+    e.set_active_chart_group(Some(&id)).unwrap();
+
+    fs::rename(&card, &out).unwrap();
+    assert!(e.set_library_dirs(vec![f.lib.clone()], false));
+    let errs = e.set_chart_dirs(vec![]);
+    let msg = error_for(&errs, &card_lib).unwrap_or_else(|| panic!("{errs:?}"));
+    assert!(msg.contains("Cannot find"), "{msg}");
+    assert!(!msg.starts_with(dhruva_engine::NO_ACCESS_PREFIX), "{msg}");
+    assert_eq!(nc(&e), 0);
+    assert_eq!(e.active_chart_group(), None);
+    assert!(
+        matches!(e.take_group_notice(), Some(GroupNotice::Unreadable { .. })),
+        "the group waits for the card"
+    );
+    // The card is not made again as an empty folder.
+    assert!(!card_lib.exists());
+    // Back in: the group comes back.
+    fs::rename(&out, &card).unwrap();
+    assert!(e.set_library_dirs(with, true));
+    assert_eq!(nc(&e), 1);
+    assert_eq!(e.active_chart_group(), Some(id));
+}
+
+/// An always-on device that runs for more than a month with the card in
+/// still names the card when it is taken out: each refresh counts as
+/// "given", even when the list did not change.
+#[test]
+fn a_card_in_for_over_a_month_without_a_restart_is_still_named_when_out() {
+    let f = fx();
+    let card = f.dir.path().join("card");
+    let out = f.dir.path().join("card-out");
+    let card_lib = card.join("Charts");
+    let with = vec![f.lib.clone(), card_lib.clone()];
+    let mut c = f.cfg();
+    c.storage_limited = true;
+    c.library_dirs = with.clone();
+    fs::create_dir_all(card_lib.join("Set")).unwrap();
+    kap(&card_lib.join("Set/a.kap"), 70.0);
+    let e = open(c);
+    assert_eq!(nc(&e), 1);
+    f.clock.advance(31 * 24 * 3600);
+    // A resume: the same list, so nothing to scan.
+    assert!(!e.set_library_dirs(with.clone(), true));
+    fs::rename(&card, &out).unwrap();
+    assert!(e.set_library_dirs(vec![f.lib.clone()], false));
+    let errs = e.set_chart_dirs(vec![]);
+    let msg = error_for(&errs, &card_lib).unwrap_or_else(|| panic!("{errs:?}"));
+    assert!(msg.contains("Cannot find"), "{msg}");
+}
+
+/// `set_library_dirs` with `rescan` scans on its own and tells listeners.
+#[test]
+fn set_library_dirs_with_rescan_scans_and_sends_charts_changed() {
+    let f = fx();
+    let card_lib = f.dir.path().join("card/Charts");
+    let e = open(f.cfg());
+    let rx = e.subscribe();
+    assert_eq!(nc(&e), 0);
+    // The folder does not exist yet: it is made, and a chart put in.
+    assert!(e.set_library_dirs(vec![f.lib.clone(), card_lib.clone()], false));
+    fs::create_dir_all(card_lib.join("Set")).unwrap();
+    kap(&card_lib.join("Set/a.kap"), 70.0);
+    assert!(e.set_library_dirs(vec![f.lib.clone()], true));
+    assert!(e.set_library_dirs(vec![f.lib.clone(), card_lib.clone()], true));
+    assert_eq!(nc(&e), 1);
+    let evs: Vec<_> = rx.try_iter().collect();
+    assert!(evs.contains(&EngineEvent::ChartsChanged), "{evs:?}");
+}
+
+/// An import into a card folder that was given after open is accepted.
+#[test]
+fn an_import_into_a_card_folder_given_later_is_accepted() {
+    let f = fx();
+    let card_lib = f.dir.path().join("card/Charts");
+    let e = open(f.cfg());
+    let (_, entries) = f.source(1);
+    assert!(matches!(
+        e.import_plan(&card_lib, "A", SRC, entries.clone()),
+        Err(EngineError::InvalidInput(_))
+    ));
+    assert!(e.set_library_dirs(vec![f.lib.clone(), card_lib.clone()], false));
+    e.import_plan(&card_lib, "A", SRC, entries).unwrap();
+}

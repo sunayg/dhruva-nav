@@ -21,6 +21,7 @@ import 'settings/chart_import_controller.dart';
 import 'settings/chart_import_platform.dart';
 import 'settings/chart_view.dart';
 import 'settings/colour_mode_store.dart';
+import 'settings/library_dirs_watcher.dart';
 import 'settings/ui_prefs.dart';
 import 'src/rust/frb_generated.dart';
 import 'theme.dart';
@@ -103,6 +104,7 @@ typedef _Started = ({
   TidePrefsController tidePrefs,
   Stream<OpenedFile> openedGpx,
   ChartImportController chartImport,
+  LibraryDirsWatcher? libraryWatcher,
   DownloadsController downloads,
   NetworkState network,
 });
@@ -197,6 +199,12 @@ Future<_Started> _openEngine() async {
     tidePrefs: tidePrefs,
     openedGpx: opened.files,
     chartImport: ChartImportController(api: api, platform: importPlatform),
+    // An SD card put in or taken out while the app runs (#168).
+    libraryWatcher: Platform.isAndroid
+        // Once now too: a card put in or taken out since the folders were
+        // read above is seen without waiting for the next event.
+        ? (LibraryDirsWatcher(api: api, platform: importPlatform)..refresh())
+        : null,
     downloads: downloads,
     network: network,
   );
@@ -213,6 +221,12 @@ class BootApp extends StatefulWidget {
 
 class _BootAppState extends State<BootApp> {
   final Future<_Started> _engine = _started;
+
+  @override
+  void dispose() {
+    _engine.then((s) => s.libraryWatcher?.dispose(), onError: (_) {});
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) => FutureBuilder<_Started>(

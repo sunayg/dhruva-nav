@@ -1224,7 +1224,7 @@ impl Engine {
     /// The Charts folder downloads go into: the first library folder.
     fn download_lib(&self) -> Result<PathBuf> {
         self.inner
-            .library_dirs
+            .library_dirs()
             .first()
             .cloned()
             .ok_or_else(|| EngineError::InvalidInput("there is no Charts folder".into()))
@@ -1772,7 +1772,7 @@ impl Engine {
     /// Pack folders a download made, from their records.
     pub fn installed_packs(&self) -> Vec<InstalledPack> {
         let mut out = Vec::new();
-        for lib in &self.inner.library_dirs {
+        for lib in &self.inner.library_dirs() {
             let Ok(rd) = fs::read_dir(lib) else { continue };
             for ent in rd.flatten() {
                 let name = ent.file_name();

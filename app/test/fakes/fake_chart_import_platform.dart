@@ -1,10 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import 'dart:async';
+
 import 'package:dhruva/settings/chart_import_platform.dart';
 
 /// Scripted [ChartImportPlatform]; every call is recorded in [calls].
 class FakeChartImportPlatform implements ChartImportPlatform {
   List<String> dirs = ['/data/Charts'];
+
+  /// Thrown by [libraryDirs] when set.
+  Object? libraryDirsError;
+
+  /// Runs inside [libraryDirs] (to hold a call open).
+  Future<void> Function()? onLibraryDirs;
+
+  final _volumes = StreamController<void>.broadcast();
+
+  /// A storage volume was mounted or taken out.
+  void fireVolumeChange() => _volumes.add(null);
+
+  @override
+  Stream<void> volumeChanges() => _volumes.stream;
 
   /// What the pickers return (null = the user backed out).
   PickedTree? tree = const PickedTree(uri: 'content://tree/maps', name: 'Maps');
@@ -24,7 +40,12 @@ class FakeChartImportPlatform implements ChartImportPlatform {
   int _nextFd = 100;
 
   @override
-  Future<List<String>> libraryDirs() async => dirs;
+  Future<List<String>> libraryDirs() async {
+    final now = List.of(dirs);
+    await onLibraryDirs?.call();
+    if (libraryDirsError != null) throw libraryDirsError!;
+    return now;
+  }
 
   @override
   Future<PickedTree?> pickTree({String? initialUri}) async {
