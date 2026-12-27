@@ -57,4 +57,21 @@ void main() {
     expect((ended.id, ended.word), ('imp1', 'stopped\twhy'));
     expect((seen[1] as ImportPlatformRefused).message, 'no service');
   });
+
+  test('statFiles gives null for a document that cannot be read', () async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          calls.add(call);
+          return [
+            {'uri': 'doc://a', 'size': 5, 'modifiedMs': 9},
+            null,
+          ];
+        });
+    final r = await platform.statFiles(['doc://a', 'doc://b']);
+    expect(calls.single.arguments, {
+      'uris': ['doc://a', 'doc://b'],
+    });
+    expect((r[0]!.size, r[0]!.modifiedMs), (5, 9));
+    expect(r[1], isNull);
+  });
 }

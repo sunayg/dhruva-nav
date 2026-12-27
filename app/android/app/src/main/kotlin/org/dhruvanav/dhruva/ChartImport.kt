@@ -169,6 +169,11 @@ class ChartImport(
                     result.success(null)
                 }
             }
+            "statFiles" -> {
+                val uris = call.argument<List<String>>("uris")
+                if (uris == null) result.error("bad_args", "no files given", null)
+                else statFiles(uris, result)
+            }
             "releaseGrants" -> {
                 val keep = call.argument<List<String>>("keep") ?: emptyList()
                 releaseGrants(keep.toSet())
@@ -327,6 +332,33 @@ class ChartImport(
                 } catch (e: Exception) {
                     reply { result.error("pick_failed", "$last: ${e.message}", null) }
                     return@execute
+                }
+            }
+            reply { result.success(out) }
+        }
+    }
+
+    // --- statFiles ---
+
+    /**
+     * Size and time of each document now, in the order given; null for one
+     * that cannot be read any more (a resume leaves it out).
+     */
+    private fun statFiles(uris: List<String>, result: MethodChannel.Result) {
+        pool.execute {
+            val out = uris.map { u ->
+                try {
+                    resolver.query(Uri.parse(u), DOC_COLUMNS, null, null, null)?.use { c ->
+                        if (c.moveToFirst() && !c.isNull(3)) {
+                            mapOf(
+                                "uri" to u,
+                                "size" to c.getLong(3),
+                                "modifiedMs" to (if (c.isNull(4)) 0L else c.getLong(4)),
+                            )
+                        } else null
+                    }
+                } catch (_: Exception) {
+                    null
                 }
             }
             reply { result.success(out) }

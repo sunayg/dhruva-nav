@@ -60,6 +60,9 @@ abstract class EngineApi {
     List<SourceEntryDto> entries,
   );
 
+  /// What the stopped import [id] was to copy, as its journal keeps it.
+  Future<List<SourceEntryDto>> importStoppedEntries(String id);
+
   /// Delete the stopped import [id] and what it copied. Returns the bytes
   /// freed.
   Future<int> importDiscard(String id);
@@ -605,6 +608,9 @@ class BridgeEngineApi extends EngineApi {
     String id,
     List<SourceEntryDto> entries,
   ) => _engine.importResumePlan(id: id, entries: entries);
+  @override
+  Future<List<SourceEntryDto>> importStoppedEntries(String id) =>
+      _engine.importStoppedEntries(id: id);
   @override
   Future<int> importDiscard(String id) async =>
       (await _engine.importDiscard(id: id)).toInt();

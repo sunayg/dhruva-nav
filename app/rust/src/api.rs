@@ -3267,6 +3267,18 @@ impl DhruvaEngine {
         Ok(self.engine.import_resume_plan(&id, entries)?.into())
     }
 
+    /// The files the stopped import `id` was to copy, as its journal
+    /// keeps them. Picked files have no folder to list again: the app
+    /// checks these on the phone and plans the resume from what is left.
+    pub fn import_stopped_entries(&self, id: String) -> Result<Vec<SourceEntryDto>, BridgeError> {
+        Ok(self
+            .engine
+            .import_stopped_entries(&id)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
     /// Delete the stopped import `id` and everything it copied. Returns
     /// the bytes freed.
     pub fn import_discard(&self, id: String) -> Result<u64, BridgeError> {
@@ -5104,6 +5116,28 @@ mod tests {
         e.import_cancel(plan.id.clone()).unwrap();
         dhruva_engine::import_job::get(&plan.id).unwrap().finish();
         assert!(e.import_state().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stopped_entries_are_the_journals() {
+        let (e, dir) = import_engine();
+        let plan = one_file_plan(&e, &dir, 5);
+        e.import_start(plan.id.clone()).unwrap();
+        e.import_stop(plan.id.clone()).unwrap();
+        dhruva_engine::import_job::get(&plan.id).unwrap().finish();
+        let entries = e.import_stopped_entries(plan.id.clone()).unwrap();
+        assert_eq!(
+            entries,
+            vec![SourceEntryDto {
+                rel_path: "a.kap".into(),
+                size: 5,
+                modified_ms: 1,
+                doc_uri: "content://doc/a".into(),
+            }]
+        );
+        let err = e.import_stopped_entries("nope".into()).unwrap_err();
+        assert_eq!(err.kind, BridgeErrorKind::NotFound);
     }
 
     #[cfg(unix)]

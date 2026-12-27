@@ -37,18 +37,22 @@ ImportPlanDto _plan(List<PickedFile> fs, {bool fits = true, int free = 9000}) =>
       update: false,
     );
 
-ImportStateDto _state({required bool running, int done = 0, int total = 400}) =>
-    ImportStateDto(
-      id: 'imp1',
-      name: 'Maps',
-      running: running,
-      bytesDone: BigInt.from(done),
-      bytesTotal: BigInt.from(total),
-      filesDone: 1,
-      filesTotal: 2,
-      source: 'content://tree/maps',
-      update: false,
-    );
+ImportStateDto _state({
+  required bool running,
+  int done = 0,
+  int total = 400,
+  String source = 'content://tree/maps',
+}) => ImportStateDto(
+  id: 'imp1',
+  name: 'Maps',
+  running: running,
+  bytesDone: BigInt.from(done),
+  bytesTotal: BigInt.from(total),
+  filesDone: 1,
+  filesTotal: 2,
+  source: source,
+  update: false,
+);
 
 void main() {
   late FakeEngineApi api;
@@ -326,6 +330,156 @@ void main() {
       api.state = _state(running: true);
       await c.load();
       expect(c.state, ChartImportState.checking);
+    });
+  });
+
+  group('fix round 1', () {
+    test('resumeAfterReopenOntoRunningImportThatStopped', () async {
+      api.state = _state(running: true, done: 100, total: 400);
+      await c.load();
+      api.emitImportEnded('imp1', why: 'a.kap: disk full');
+      await pumpEventQueue();
+      expect(c.state, ChartImportState.stopped);
+      platform.calls.clear();
+      api.resumePlan = _plan(files);
+      await c.resume();
+      expect(platform.calls.first, 'listTree content://tree/maps');
+      expect(c.state, ChartImportState.copying);
+    });
+
+    test('resumeOfStoppedFilesImport', () async {
+      platform.files = [_f('a.kap', 100), _f('b.kap', 300)];
+      api.nextPlan = _plan(files);
+      await c.prepare(const ImportFiles());
+      await c.begin();
+      api.emitImportEnded('imp1', why: 'disk full');
+      await pumpEventQueue();
+      expect(c.state, ChartImportState.stopped);
+      platform.calls.clear();
+      api.importCalls.clear();
+      api.stoppedEntries = [
+        const SourceEntryDto(
+          relPath: 'a.kap',
+          size: 100,
+          modifiedMs: 1,
+          docUri: 'doc://a',
+        ),
+        const SourceEntryDto(
+          relPath: 'b.kap',
+          size: 300,
+          modifiedMs: 1,
+          docUri: 'doc://b',
+        ),
+      ];
+      platform.unreadable.add('doc://b');
+      api.resumePlan = _plan(files);
+      await c.resume();
+      // No picker; the gone file is left out of the listing.
+      expect(platform.calls, [
+        'statFiles doc://a,doc://b',
+        'startImport imp1 Maps',
+      ]);
+      expect(api.importCalls, [
+        'importStoppedEntries imp1',
+        'importResumePlan imp1',
+        'importStart imp1',
+      ]);
+      final sent = api.planCalls.last.$2;
+      expect(sent.map((e) => e.relPath), ['a.kap']);
+      expect(sent.single.docUri, 'doc://a');
+      expect(sent.single.size, 7, reason: 'size as the provider says now');
+      expect(c.state, ChartImportState.copying);
+    });
+
+    test(
+      'a files import with nothing readable stays stopped with a message',
+      () async {
+        api.state = _state(running: false, source: '');
+        await c.load();
+        api.stoppedEntries = [
+          const SourceEntryDto(
+            relPath: 'a.kap',
+            size: 100,
+            modifiedMs: 1,
+            docUri: 'doc://a',
+          ),
+        ];
+        platform.unreadable.add('doc://a');
+        api.importCalls.clear();
+        await c.resume();
+        expect(c.state, ChartImportState.stopped);
+        expect(c.stopWhy, isNotNull);
+        expect(api.importCalls, ['importStoppedEntries imp1']);
+      },
+    );
+
+    test('loadReleasesGrantsWithoutStoppedImport', () async {
+      await c.load();
+      expect(platform.calls, ['releaseGrants']);
+    });
+
+    test('a stopped import keeps its grant', () async {
+      api.state = _state(running: false);
+      await c.load();
+      expect(platform.calls, ['releaseGrants content://tree/maps']);
+    });
+
+    test('a stopped files import keeps its files grants', () async {
+      api.state = _state(running: false, source: '');
+      api.stoppedEntries = [
+        const SourceEntryDto(
+          relPath: 'a.kap',
+          size: 1,
+          modifiedMs: 1,
+          docUri: 'doc://a',
+        ),
+      ];
+      await c.load();
+      expect(platform.calls, ['releaseGrants doc://a']);
+    });
+
+    test('a running import keeps its grant', () async {
+      api.state = _state(running: true);
+      await c.load();
+      expect(platform.calls, ['releaseGrants content://tree/maps']);
+    });
+
+    test('backing out of a check gives the grant back', () async {
+      await c.prepare(const ImportFolder());
+      await c.discard();
+      expect(platform.calls, contains('releaseGrants'));
+    });
+
+    test('a plan that fails gives the grant back', () async {
+      api.planError = const BridgeError(
+        kind: BridgeErrorKind.importBadFile,
+        message: 'Size unknown: a.kap',
+      );
+      await c.prepare(const ImportFolder());
+      expect(platform.calls, contains('releaseGrants'));
+    });
+
+    test('a start that fails gives the grant back', () async {
+      api.startError = const BridgeError(
+        kind: BridgeErrorKind.importBusy,
+        message: 'busy',
+      );
+      await c.prepare(const ImportFolder());
+      await c.begin();
+      expect(platform.calls, contains('releaseGrants'));
+    });
+
+    test('backing out of a resume check keeps the grant', () async {
+      api.state = _state(running: false);
+      await c.load();
+      platform.calls.clear();
+      api.resumePlan = _plan(files, fits: false, free: 10);
+      await c.resume();
+      await c.discard();
+      expect(
+        platform.calls.where((e) => e.startsWith('releaseGrants')),
+        isEmpty,
+      );
     });
   });
 

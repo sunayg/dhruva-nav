@@ -38,6 +38,13 @@ class PickedFile {
   final int modifiedMs;
 }
 
+/// A document's size and time as the provider says now.
+class FileStat {
+  const FileStat({required this.size, required this.modifiedMs});
+  final int size;
+  final int modifiedMs;
+}
+
 /// The picker or the file could not be used. [message] is plain words.
 class ChartImportPlatformError implements Exception {
   const ChartImportPlatformError(this.code, this.message);
@@ -94,6 +101,10 @@ abstract class ChartImportPlatform {
   /// set's name, for the notification. The service copies the files and
   /// goes on when the app is swiped away.
   Future<void> startImport(String id, String title);
+
+  /// Size and time of each document now, in the order given; null for one
+  /// that cannot be read any more.
+  Future<List<FileStat?>> statFiles(List<String> uris);
 
   /// Give back every picked-folder permission except those in [keep].
   /// Call with an empty list when no import is running or stopped.
@@ -220,5 +231,22 @@ class DefaultChartImportPlatform implements ChartImportPlatform {
   @override
   Future<void> releaseGrants(List<String> keep) async {
     await _call<void>('releaseGrants', {'keep': keep});
+  }
+
+  @override
+  Future<List<FileStat?>> statFiles(List<String> uris) async {
+    final l = await _call<List<Object?>>('statFiles', {'uris': uris});
+    if (l == null || l.length != uris.length) {
+      return List<FileStat?>.filled(uris.length, null);
+    }
+    return [
+      for (final m in l)
+        m is Map
+            ? FileStat(
+                size: (m['size'] as num).toInt(),
+                modifiedMs: (m['modifiedMs'] as num?)?.toInt() ?? 0,
+              )
+            : null,
+    ];
   }
 }

@@ -244,6 +244,11 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// It ends with `ImportEnded` (neither `done` nor `cancelled`).
   Future<void> importStop({required String id});
 
+  /// The files the stopped import `id` was to copy, as its journal
+  /// keeps them. Picked files have no folder to list again: the app
+  /// checks these on the phone and plans the resume from what is left.
+  Future<List<SourceEntryDto>> importStoppedEntries({required String id});
+
   /// Plan updating the existing set `<root>/<folder>`: only new or
   /// changed files are copied.
   Future<ImportPlanDto> importUpdatePlan({

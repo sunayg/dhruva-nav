@@ -3602,6 +3602,22 @@ impl Engine {
         })
     }
 
+    /// Every file the stopped import `id` was to copy, as its `JOB` keeps
+    /// them (rel path, document URI, size, time): a resume of picked
+    /// files has no folder to list again.
+    pub fn import_stopped_entries(&self, id: &str) -> Result<Vec<SourceEntry>> {
+        let stopped = self
+            .inner
+            .library_dirs()
+            .iter()
+            .filter_map(|lib| import::stopped_import(lib))
+            .find(|s| s.id == id)
+            .ok_or(EngineError::NotFound)?;
+        import::read_job(&stopped.staging)
+            .map(|j| j.entries)
+            .ok_or(EngineError::NotFound)
+    }
+
     /// Delete the stopped import `id` with everything it copied. Returns the
     /// bytes freed. It stops being a stopped import at once (the next
     /// import may be planned); its files go on a thread of its own.

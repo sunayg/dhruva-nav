@@ -54,8 +54,10 @@ class ChartImportService : Service() {
             try {
                 // startForegroundService: API 26 (our minSdk).
                 context.applicationContext.startForegroundService(intent)
-            } catch (e: RuntimeException) {
-                // Refused (e.g. ForegroundServiceStartNotAllowedException).
+            } catch (e: Throwable) {
+                // Refused (e.g. ForegroundServiceStartNotAllowedException), or
+                // anything else that kept the service from starting: no worker
+                // will drive the job, so it must not be left behind.
                 refuse(id, "Android refused the import service: ${e.message ?: e.javaClass.simpleName}")
             }
         }

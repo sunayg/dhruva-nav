@@ -264,6 +264,9 @@ class ChartImportController extends ChangeNotifier {
     if (_disposed) return;
     // A check, a start in progress or a result being read is not touched.
     if (_state == ChartImportState.checking || _starting) return;
+    await _releaseUnneeded(s);
+    if (_disposed) return;
+    if (_state == ChartImportState.checking || _starting) return;
     if (s == null) {
       if (_state == ChartImportState.copying ||
           _state == ChartImportState.stopped) {
@@ -288,6 +291,7 @@ class ChartImportController extends ChangeNotifier {
       final same = _runningId == s.id && _state == ChartImportState.copying;
       _runningId = s.id;
       _stoppedId = null;
+      _source = s.source;
       _bytesDone = done;
       _bytesTotal = total;
       if (!same) _samples.clear();
@@ -352,6 +356,7 @@ class ChartImportController extends ChangeNotifier {
       if (mine != _generation) {
         // Left while planning: nobody wants this plan.
         await _abort(plan.id);
+        unawaited(_releaseGrants());
         return ChartImportPrepare.pickerCancelled;
       }
       _plan = plan;
@@ -361,6 +366,7 @@ class ChartImportController extends ChangeNotifier {
     } catch (e) {
       if (mine != _generation) return ChartImportPrepare.pickerCancelled;
       _fail(_words(e));
+      unawaited(_releaseGrants());
       return ChartImportPrepare.failed;
     }
   }
@@ -418,6 +424,9 @@ class ChartImportController extends ChangeNotifier {
       _set(ChartImportState.idle);
     }
     if (id != null) await _abort(id);
+    // A fresh check made a permission; a resume check leaves the stopped
+    // import its own.
+    if (!resuming) unawaited(_releaseGrants());
   }
 
   /// Back to idle after the user has read a result. A stopped import stays.
@@ -442,6 +451,13 @@ class ChartImportController extends ChangeNotifier {
     _listen();
     _starting = true;
     _runningId = plan.id;
+    // Where a resume lists again: the folder picked now (none for picked
+    // files); a resume keeps the source it has.
+    if (!_resuming) {
+      _source = _treeUri ?? '';
+    } else if (_treeUri != null) {
+      _source = _treeUri;
+    }
     _filesTotal = plan.files.length;
     _bytesTotal = plan.totalBytes.toInt();
     _bytesDone = (plan.totalBytes - plan.bytes).toInt();
@@ -485,6 +501,7 @@ class ChartImportController extends ChangeNotifier {
       _stoppedAgain(message);
     } else {
       _fail(message);
+      unawaited(_releaseGrants());
     }
   }
 
@@ -512,7 +529,13 @@ class ChartImportController extends ChangeNotifier {
   /// permission to the folder is gone, the user picks the folder again.
   Future<void> resume() async {
     final id = _stoppedId, source = _source;
-    if (_state != ChartImportState.stopped || id == null || source == null) {
+    if (_state != ChartImportState.stopped || id == null) return;
+    if (source == null) {
+      // Never silent: say why nothing happens.
+      _stoppedAgain(
+        'Dhruva lost track of where these charts came from. '
+        'Discard this import and import the charts again.',
+      );
       return;
     }
     final mine = ++_generation;
@@ -525,16 +548,18 @@ class ChartImportController extends ChangeNotifier {
       List<PickedFile> listing;
       try {
         listing = source.isEmpty
-            // Single files have no folder to list: pick them again.
-            ? (await platform.pickFiles() ?? const [])
+            // Picked files have no folder to list: look at each file again.
+            ? await _statKept(id)
             : await platform.listTree(source);
         if (source.isEmpty && listing.isEmpty) {
-          if (mine == _generation) _backToStopped();
+          if (mine == _generation) {
+            _stoppedAgain('None of the picked files can be read any more.');
+          }
           return;
         }
       } on ChartImportPlatformError catch (e) {
         // The folder cannot be read: most likely its permission went.
-        if (e.code != 'list_failed') rethrow;
+        if (e.code != 'list_failed' || source.isEmpty) rethrow;
         final tree = await platform.pickTree(initialUri: source);
         if (tree == null) {
           if (mine == _generation) _backToStopped();
@@ -561,6 +586,24 @@ class ChartImportController extends ChangeNotifier {
     }
   }
 
+  /// The files a stopped import of picked files was to copy, as they are
+  /// now: size and time from the provider. A file that cannot be read any
+  /// more is left out.
+  Future<List<PickedFile>> _statKept(String id) async {
+    final kept = await api.importStoppedEntries(id);
+    final stats = await platform.statFiles([for (final e in kept) e.docUri]);
+    return [
+      for (var i = 0; i < kept.length; i++)
+        if (i < stats.length && stats[i] != null)
+          PickedFile(
+            relPath: kept[i].relPath,
+            docUri: kept[i].docUri,
+            size: stats[i]!.size,
+            modifiedMs: stats[i]!.modifiedMs,
+          ),
+    ];
+  }
+
   /// Delete the stopped import and what it copied, and give the folder
   /// permission back. Only the user's Discard calls this.
   Future<void> discardStopped() async {
@@ -583,9 +626,34 @@ class ChartImportController extends ChangeNotifier {
     _set(ChartImportState.idle);
   }
 
-  Future<void> _releaseGrants() async {
+  /// Give back every folder permission the engine's import does not need:
+  /// all of them when there is no import. A stopped import keeps its
+  /// folder (or, for picked files, each file). A running files import
+  /// keeps everything.
+  Future<void> _releaseUnneeded(ImportStateDto? s) async {
+    var keep = const <String>[];
+    if (s != null) {
+      if (s.source.isNotEmpty) {
+        keep = [s.source];
+      } else if (s.running) {
+        return;
+      } else {
+        try {
+          keep = [
+            for (final e in await api.importStoppedEntries(s.id)) e.docUri,
+          ];
+        } catch (e) {
+          debugPrint('Dhruva: could not read the stopped files: $e');
+          return;
+        }
+      }
+    }
+    await _releaseGrants(keep);
+  }
+
+  Future<void> _releaseGrants([List<String> keep = const []]) async {
     try {
-      await platform.releaseGrants(const []);
+      await platform.releaseGrants(keep);
     } catch (e) {
       debugPrint('Dhruva: could not release folder permissions: $e');
     }

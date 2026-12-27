@@ -176,6 +176,15 @@ class FakeEngineApi extends EngineApi {
     return resumePlan ?? nextPlan;
   }
 
+  /// What `importStoppedEntries` returns.
+  List<SourceEntryDto> stoppedEntries = [];
+
+  @override
+  Future<List<SourceEntryDto>> importStoppedEntries(String id) async {
+    importCalls.add('importStoppedEntries $id');
+    return stoppedEntries;
+  }
+
   @override
   Future<int> importDiscard(String id) async {
     importCalls.add('importDiscard $id');

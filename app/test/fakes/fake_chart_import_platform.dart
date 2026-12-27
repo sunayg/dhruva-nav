@@ -66,6 +66,18 @@ class FakeChartImportPlatform implements ChartImportPlatform {
     if (startError != null) throw startError!;
   }
 
+  /// Documents `statFiles` cannot read.
+  final unreadable = <String>{};
+
+  @override
+  Future<List<FileStat?>> statFiles(List<String> uris) async {
+    calls.add('statFiles ${uris.join(',')}');
+    return [
+      for (final u in uris)
+        unreadable.contains(u) ? null : const FileStat(size: 7, modifiedMs: 2),
+    ];
+  }
+
   @override
   Future<void> releaseGrants(List<String> keep) async =>
       calls.add('releaseGrants ${keep.join(',')}'.trim());
