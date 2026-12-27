@@ -122,7 +122,8 @@ void main() {
 
     // "Turn on again" starts a plugin the engine turned off.
     final again = find.byKey(const Key('turnOnAgain_org.example.bad'));
-    await tester.scrollUntilVisible(again, 100);
+    await tester.ensureVisible(again);
+    await tester.pumpAndSettle();
     await tester.tap(again);
     await tester.pumpAndSettle();
     expect(
@@ -270,7 +271,8 @@ void main() {
       await tester.tap(find.byKey(const Key('installPluginButton')));
       await tester.pumpAndSettle();
       final install = find.byKey(const Key('installButton'));
-      await tester.scrollUntilVisible(install, 200);
+      await tester.ensureVisible(install);
+      await tester.pumpAndSettle();
       await tester.tap(install);
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('installButton')), findsNothing);
@@ -297,11 +299,13 @@ void main() {
       await tester.tap(find.byKey(const Key('installPluginButton')));
       await tester.pumpAndSettle();
       final install = find.byKey(const Key('installButton'));
-      await tester.scrollUntilVisible(install, 200);
+      await tester.ensureVisible(install);
+      await tester.pumpAndSettle();
       await tester.tap(install);
       await tester.pumpAndSettle();
       final again = find.byKey(const Key('chooseAgainButton'));
-      await tester.scrollUntilVisible(again, 200);
+      await tester.ensureVisible(again);
+      await tester.pumpAndSettle();
       await tester.tap(again);
       await tester.pumpAndSettle();
       expect(bad.inspected, hasLength(2), reason: 'inspected again');

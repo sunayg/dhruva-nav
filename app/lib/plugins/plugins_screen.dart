@@ -161,53 +161,69 @@ class _PluginsScreenState extends State<PluginsScreen> {
       key: const Key('pluginsPage'),
       api: _api,
       title: 'Plugins',
-      child: SingleChildScrollView(
-        padding: EdgeInsets.all(sizes.pagePad),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (_offReason != null)
-              plainNotice(context, _offReason!, key: const Key('pluginsOff')),
-            PluginSwitchRow(
-              switchKey: const Key('pluginsMasterSwitch'),
-              title: 'Plugins',
-              value: _master,
-              onChanged: (on) {
-                setState(() => _master = on);
-                _run(() => _api.pluginsSetMaster(on));
-              },
-            ),
-            PluginSwitchRow(
-              switchKey: const Key('pluginsInternetSwitch'),
-              title: 'Plugins may use the internet',
-              value: _internet,
-              onChanged: (on) {
-                setState(() => _internet = on);
-                _run(() => _api.pluginsSetInternet(on));
-              },
-            ),
-            SizedBox(height: sizes.gap),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: pluginButton(
-                context,
-                key: const Key('installPluginButton'),
-                label: 'Install a plugin',
-                filled: true,
-                onPressed: _busy ? null : _install,
+      // One sliver holding the whole page: it scrolls like the other
+      // Settings pages (a viewport) and builds every row at once.
+      child: CustomScrollView(
+        slivers: [
+          SliverPadding(
+            padding: EdgeInsets.all(sizes.pagePad),
+            sliver: SliverToBoxAdapter(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (_offReason != null)
+                    plainNotice(
+                      context,
+                      _offReason!,
+                      key: const Key('pluginsOff'),
+                    ),
+                  PluginSwitchRow(
+                    switchKey: const Key('pluginsMasterSwitch'),
+                    title: 'Plugins',
+                    value: _master,
+                    onChanged: (on) {
+                      setState(() => _master = on);
+                      _run(() => _api.pluginsSetMaster(on));
+                    },
+                  ),
+                  PluginSwitchRow(
+                    switchKey: const Key('pluginsInternetSwitch'),
+                    title: 'Plugins may use the internet',
+                    value: _internet,
+                    onChanged: (on) {
+                      setState(() => _internet = on);
+                      _run(() => _api.pluginsSetInternet(on));
+                    },
+                  ),
+                  SizedBox(height: sizes.gap),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: pluginButton(
+                      context,
+                      key: const Key('installPluginButton'),
+                      label: 'Install a plugin',
+                      filled: true,
+                      onPressed: _busy ? null : _install,
+                    ),
+                  ),
+                  if (_error != null)
+                    plainNotice(
+                      context,
+                      _error!,
+                      key: const Key('pluginsError'),
+                    ),
+                  const PluginHeading('Installed'),
+                  if (_plugins.isEmpty)
+                    Text(
+                      'No plugins installed.',
+                      style: sizes.rowDetail(theme.textTheme),
+                    ),
+                  for (final p in _plugins) _row(context, sizes, theme, p),
+                ],
               ),
             ),
-            if (_error != null)
-              plainNotice(context, _error!, key: const Key('pluginsError')),
-            const PluginHeading('Installed'),
-            if (_plugins.isEmpty)
-              Text(
-                'No plugins installed.',
-                style: sizes.rowDetail(theme.textTheme),
-              ),
-            for (final p in _plugins) _row(context, sizes, theme, p),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }

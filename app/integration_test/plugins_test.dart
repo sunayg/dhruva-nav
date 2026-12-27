@@ -7,9 +7,11 @@
 // 1. the plugin installs, runs, and its layer is listed; a second plugin
 //    (storage-probe) writes a file in its data folder in three parts and reads
 //    it back through the engine, and says "storage ok" in its panel;
-// 2. an anchor watch is armed on the simulator, the host is killed the way
-//    the system would kill it, and the anchor alarm still sounds on time
-//    while the host comes back and the plugin is not struck for it;
+// 2. a safety path runs on the simulator, the host is killed the way the
+//    system would kill it, and the engine still acts on time while the host
+//    comes back and the plugin is not struck for it: the anchor alarm where
+//    the anchor watch may run (Linux), route following where it may not
+//    (Android: a phone's own GPS never runs the anchor watch, #86);
 // 3. Android only: the host process has no network.
 //
 // The package is made by `scripts/pack-test-plugin.sh` (it is not in git).
@@ -21,6 +23,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:dhruva/engine/engine_api.dart';
+import 'package:dhruva/engine/ids.dart';
 import 'package:dhruva/src/rust/frb_generated.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -112,7 +115,7 @@ void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
   testWidgets(
-    'range rings run; a killed host never silences the anchor alarm',
+    'range rings run; a killed host never stops the engine\'s safety work',
     (tester) async {
       await RustLib.init();
       final dir = await Directory.systemTemp.createTemp('dhruva-plugins-');
@@ -170,32 +173,66 @@ void main() {
       );
       expect(_statusText(api, probe), 'storage ok');
 
-      // 2. An armed anchor watch on the simulator, then the host is killed.
-      api.setBoatGps(true);
+      // 2. A safety path on the simulator, then the host is killed.
       const start = LatLonDto(lat: 41.5, lon: -71.3);
+      final anchor = api.anchorAllowed();
+      if (anchor) api.setBoatGps(true);
       api.setSimulator(const SimConfigDto(start: start, sogKn: 0, cogDeg: 0));
       await _until('a first simulator fix', () => api.lastFix() != null);
-      api.armAnchor(null, 30);
-      await _until(
-        'the anchor to be watching',
-        () => api.anchorState().kind == AnchorStateKind.watching,
-      );
+      if (anchor) {
+        api.armAnchor(null, 30);
+        await _until(
+          'the anchor to be watching',
+          () => api.anchorState().kind == AnchorStateKind.watching,
+        );
+      } else {
+        // A route east: the first point about 150 m away (past the 93 m
+        // arrival circle), then another 500 m on.
+        WaypointDto wp(String name, double lon) => WaypointDto(
+          id: newId(),
+          name: name,
+          pos: LatLonDto(lat: 41.5, lon: lon),
+        );
+        final route = RouteDto(
+          id: newId(),
+          name: 'Host test',
+          points: [wp('A', -71.2982), wp('B', -71.2922)],
+        );
+        await api.saveRoute(route);
+        await api.activateRoute(route.id);
+        await _until(
+          'the route to be followed',
+          () => api.followStatus()?.nextIndex == 0,
+        );
+      }
 
       final beforeKill = events.length;
       await _killHost();
-      // The boat now drags out of the 30 m circle. The alarm must come on
-      // time, with the host dead and while it restarts.
+      // The boat now moves at 8 kn: out of the 30 m anchor circle, or past
+      // the route's first point. The engine must act on time, with the host
+      // dead and while it restarts.
       final dragStart = DateTime.now();
       api.setSimulator(const SimConfigDto(start: start, sogKn: 8, cogDeg: 90));
-      await _until(
-        'the anchor alarm',
-        () => events.skip(beforeKill).any((e) => e.anchor?.isAlarm == true),
-        within: const Duration(seconds: 60),
-      );
-      final alarmAfter = DateTime.now().difference(dragStart);
-      // 30 m at 8 kn is ~7 s; the alarm is the engine's own, never the host's.
-      expect(alarmAfter, lessThan(const Duration(seconds: 30)));
-      expect(api.anchorState().isAlarm, isTrue);
+      if (anchor) {
+        await _until(
+          'the anchor alarm',
+          () => events.skip(beforeKill).any((e) => e.anchor?.isAlarm == true),
+          within: const Duration(seconds: 60),
+        );
+      } else {
+        await _until(
+          'route following to reach the first point',
+          () => events
+              .skip(beforeKill)
+              .any((e) => (e.follow?.nextIndex ?? 0) >= 1),
+          within: const Duration(seconds: 60),
+        );
+      }
+      final actedAfter = DateTime.now().difference(dragStart);
+      // 30 m at 8 kn is ~7 s (57 m to the arrival circle ~14 s); it is the
+      // engine's own work, never the host's.
+      expect(actedAfter, lessThan(const Duration(seconds: 30)));
+      if (anchor) expect(api.anchorState().isAlarm, isTrue);
 
       // The system kill is nobody's strike: the engine noticed (the plugin
       // went back to Starting), restarted the host after a short back-off, and
@@ -229,7 +266,11 @@ void main() {
       }
 
       api.setSimulator(null);
-      api.disarmAnchor();
+      if (anchor) {
+        api.disarmAnchor();
+      } else {
+        api.deactivateRoute();
+      }
     },
     timeout: const Timeout(Duration(minutes: 10)),
   );

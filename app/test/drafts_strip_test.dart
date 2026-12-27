@@ -161,7 +161,7 @@ void main() {
             );
             api.simulating.value = true;
             api.s52RestoreErrorText = 'Saved depths could not be read.';
-            tester.view.physicalSize = const Size(900, 1400);
+            tester.view.physicalSize = const Size(800, 1400);
             tester.view.devicePixelRatio = 1;
             addTearDown(tester.view.reset);
             await tester.pumpWidget(
@@ -181,7 +181,7 @@ void main() {
             await tester.pump(const Duration(milliseconds: 100));
             await tester.tap(find.byKey(const Key('menuButton')));
             await tester.pumpAndSettle();
-            await tester.tap(find.text('Anchor'));
+            await tester.tap(find.byKey(const Key('menuAnchor')));
             await tester.pumpAndSettle();
             await tester.tap(find.byKey(const Key('dropAnchorButton')));
             await tester.pumpAndSettle();
