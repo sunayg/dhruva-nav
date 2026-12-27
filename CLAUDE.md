@@ -140,8 +140,10 @@ findings as issues with the label, and merge.
 ## Git
 - Commit messages: a short plain-English subject, with a feature prefix
   when it helps ("Anchor watch: …", "MBTiles: …"). Say why in the body.
-- Work on a branch and open a pull request into `main`. Push, open PRs and
-  merge only when the user asks.
+- Work on a branch and open a pull request into `main`. A fix for the
+  0.x line goes into `release/0.x` instead (fixes only there), and
+  `release/0.x` is then merged into `main`. See `docs/releasing.md`.
+  Push, open PRs and merge only when the user asks.
 - Plain, short English in docs, UI text and messages.
 
 ## Design docs and notes
