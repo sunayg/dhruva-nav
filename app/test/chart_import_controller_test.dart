@@ -639,6 +639,16 @@ void main() {
         name: 'Maps',
       );
       api.resumePlan = _plan(files);
+      // The journal's files are in the new folder: the same set.
+      api.stoppedEntries = [
+        for (final f in files)
+          SourceEntryDto(
+            relPath: f.relPath,
+            size: f.size,
+            modifiedMs: f.modifiedMs,
+            docUri: f.docUri,
+          ),
+      ];
       await c.resume();
       expect(platform.calls, [
         'listTree content://tree/maps',
@@ -648,6 +658,79 @@ void main() {
       ]);
       expect(c.state, ChartImportState.copying);
     });
+
+    test(
+      'a re-picked folder that is not the same one does not resume',
+      () async {
+        platform.listError = const ChartImportPlatformError(
+          'list_failed',
+          'Maps: Permission Denial',
+        );
+        platform.listErrorOnce = true;
+        platform.tree = const PickedTree(
+          uri: 'content://tree/holiday',
+          name: 'Holiday',
+        );
+        // The new folder has none of the stopped import's files.
+        platform.listing = [_f('IMG_1.jpg', 50), _f('IMG_2.jpg', 60)];
+        api.stoppedEntries = [
+          for (final f in files)
+            SourceEntryDto(
+              relPath: f.relPath,
+              size: f.size,
+              modifiedMs: f.modifiedMs,
+              docUri: f.docUri,
+            ),
+        ];
+        api.resumePlan = _plan(files);
+        await c.resume();
+        expect(c.state, ChartImportState.stopped);
+        expect(c.stopWhy, 'That is a different folder. Pick Maps to resume.');
+        expect(
+          api.importCalls.where((e) => e.startsWith('importResumePlan')),
+          isEmpty,
+        );
+        expect(
+          platform.calls.where((e) => e.startsWith('startImport')),
+          isEmpty,
+        );
+        // The stopped import stays, and the wrong folder's permission goes.
+        await pumpEventQueue();
+        expect(
+          platform.calls.where((e) => e.startsWith('releaseGrants')),
+          isNotEmpty,
+        );
+      },
+    );
+
+    test(
+      'a re-picked folder with another address but the same files resumes',
+      () async {
+        platform.listError = const ChartImportPlatformError(
+          'list_failed',
+          'Maps: Permission Denial',
+        );
+        platform.listErrorOnce = true;
+        platform.tree = const PickedTree(
+          uri: 'content://other.provider/maps',
+          name: 'Maps',
+        );
+        // One of the two files is gone from the folder: still the same one.
+        platform.listing = [files.first];
+        api.stoppedEntries = [
+          for (final f in files)
+            SourceEntryDto(
+              relPath: f.relPath,
+              size: f.size,
+              modifiedMs: f.modifiedMs,
+              docUri: f.docUri,
+            ),
+        ];
+        api.resumePlan = _plan(files);
+        await c.resume();
+        expect(c.state, ChartImportState.copying);
+      },
+    );
 
     test('resume with the picker backed out stays stopped', () async {
       platform.listError = const ChartImportPlatformError(

@@ -583,8 +583,18 @@ class ChartImportController extends ChangeNotifier {
           if (mine == _generation) _backToStopped();
           return;
         }
-        _treeUri = tree.uri;
         listing = await platform.listTree(tree.uri);
+        if (mine != _generation) return;
+        if (!await _sameFolder(id, source, tree.uri, listing)) {
+          _stoppedAgain(
+            'That is a different folder. Pick ${_sourceName ?? 'the same folder'} '
+            'to resume.',
+          );
+          // The wrong folder's permission goes; the stopped import keeps its own.
+          unawaited(_releaseUnneededNow());
+          return;
+        }
+        _treeUri = tree.uri;
       }
       if (mine != _generation) return;
       _picked = listing;
@@ -602,6 +612,24 @@ class ChartImportController extends ChangeNotifier {
       _resuming = false;
       _stoppedAgain(_words(e));
     }
+  }
+
+  /// Is [uri], listed as [listing], the folder the stopped import [id] was
+  /// picked from ([source])? Yes when it has the same address. Another
+  /// address can still be the same folder (another provider), so then at
+  /// least half of the journal's files must be in the new listing.
+  Future<bool> _sameFolder(
+    String id,
+    String source,
+    String uri,
+    List<PickedFile> listing,
+  ) async {
+    if (uri == source) return true;
+    final kept = await api.importStoppedEntries(id);
+    if (kept.isEmpty) return true;
+    final have = {for (final f in listing) f.relPath};
+    final found = kept.where((e) => have.contains(e.relPath)).length;
+    return found * 2 >= kept.length;
   }
 
   /// The files a stopped import of picked files was to copy, as they are
