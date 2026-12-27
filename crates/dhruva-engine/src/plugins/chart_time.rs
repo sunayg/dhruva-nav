@@ -67,14 +67,12 @@ impl Engine {
 
     /// The steps of the time bar: the steps of the plugin layers that are
     /// on ([`plugin_time_steps`](Self::plugin_time_steps)) and the valid
-    /// times of every published field, together: sorted, no repeats.
-    ///
-    /// (Task B3 narrows the fields to the ones that are switched on.)
+    /// times of the field layers that are on
+    /// ([`field_layers`](Self::field_layers)), together: sorted, no repeats.
+    /// A field that is published but not switched on adds nothing.
     pub fn chart_time_steps(&self) -> Vec<i64> {
         let mut all = self.plugin_time_steps();
-        if let Some(m) = self.plugin_manager() {
-            all.extend(m.fields().valid_times_ms());
-        }
+        all.extend(self.field_layer_steps());
         all.sort_unstable();
         all.dedup();
         all

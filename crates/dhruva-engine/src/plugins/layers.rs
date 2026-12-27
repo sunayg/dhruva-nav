@@ -1063,6 +1063,26 @@ impl Layers {
             .as_ref()
     }
 
+    /// Run `job` on the tile workers. `false`: the queue is full (or there
+    /// are no workers) and the job was not taken.
+    pub(crate) fn submit(&self, job: Box<dyn FnOnce() + Send>) -> bool {
+        match self.pool() {
+            Some(p) => p.try_send(job).is_ok(),
+            None => false,
+        }
+    }
+
+    /// The time one tile may take.
+    pub(crate) fn budget(&self) -> Duration {
+        Duration::from_millis(self.budget_ms.load(Ordering::Relaxed))
+    }
+
+    /// Entries of the draw-list cache. Test hook.
+    #[doc(hidden)]
+    pub fn cache_entries(&self) -> usize {
+        lock(&self.cache).len()
+    }
+
     /// One tile of a layer: a `DDL2` draw list whose colour ids index
     /// [`dhruva_s52::plugin_palette`]; `None` if there is nothing in the
     /// tile, the layer is not there, the pool is busy, or the tile took

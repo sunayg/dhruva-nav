@@ -237,6 +237,11 @@ fn steps_are_union_of_shown_fields_and_timed_layers() {
     assert_eq!(r.engine.chart_time_steps(), [at(1), at(3)]);
     let f1 = send_field(&r, &h, A, "run-a", 3, None).unwrap();
     send_field(&r, &h, B, "run-b", 4, None).unwrap();
+    // A field layer starts off, so it adds nothing yet.
+    assert_eq!(r.engine.chart_time_steps(), [at(1), at(3)]);
+    for l in r.engine.field_layers() {
+        r.engine.set_field_layer(&l.id, true, l.look).unwrap();
+    }
     let mut want = vec![0, HOUR, 2 * HOUR, 3 * HOUR, at(1), at(3)];
     want.sort_unstable();
     assert_eq!(r.engine.chart_time_steps(), want, "sorted, each once");
@@ -255,6 +260,30 @@ fn steps_are_union_of_shown_fields_and_timed_layers() {
     );
     r.ask(&h, A, Request::FieldRemove(f1)).unwrap();
     assert_eq!(r.engine.chart_time_steps(), [0, HOUR, 2 * HOUR, 3 * HOUR]);
+}
+
+#[test]
+fn steps_only_from_layers_on() {
+    let r = Rig::new(vec![plug(A), plug(B)]);
+    let h = up_wants(&r, &[(A, vec![]), (B, vec![])], &[]);
+    // Two fields: 3 steps (0 to 2 h) from A, 4 (0 to 3 h) from B.
+    send_field(&r, &h, A, "run-a", 3, None).unwrap();
+    send_field(&r, &h, B, "run-b", 4, None).unwrap();
+    let layers = r.engine.field_layers();
+    assert_eq!(layers.len(), 2);
+    assert!(layers.iter().all(|l| !l.on), "a new field layer is off");
+    assert!(r.engine.chart_time_steps().is_empty());
+    let of = |plugin: &str| layers.iter().find(|l| l.publisher == plugin).unwrap();
+    let (a, b) = (of(A).clone(), of(B).clone());
+    // B on: its four steps.
+    r.engine.set_field_layer(&b.id, true, b.look).unwrap();
+    assert_eq!(r.engine.chart_time_steps(), [0, HOUR, 2 * HOUR, 3 * HOUR]);
+    // A on as well adds nothing new; B off leaves A's three.
+    r.engine.set_field_layer(&a.id, true, a.look).unwrap();
+    r.engine.set_field_layer(&b.id, false, b.look).unwrap();
+    assert_eq!(r.engine.chart_time_steps(), [0, HOUR, 2 * HOUR]);
+    r.engine.set_field_layer(&a.id, false, a.look).unwrap();
+    assert!(r.engine.chart_time_steps().is_empty());
 }
 
 /// The chart time is read from the shared value, not from a command that

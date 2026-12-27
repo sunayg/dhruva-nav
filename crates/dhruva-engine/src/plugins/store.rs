@@ -19,7 +19,7 @@ use crate::error::EngineError;
 type Result<T> = std::result::Result<T, EngineError>;
 
 /// Schema version stored in `PRAGMA user_version`.
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 /// Strikes kept per plugin (older ones are dropped; the rule only needs
 /// the last few minutes).
@@ -67,6 +67,19 @@ CREATE INDEX idx_strikes_id ON strikes (id, seq);
 CREATE TABLE flags (
     name  TEXT PRIMARY KEY NOT NULL,
     value INTEGER NOT NULL
+);
+";
+
+/// What version 2 adds: the user's choice for each field layer (weather
+/// plan, Task B3). `layer` is the engine's id of the field layer, `look`
+/// the name of the look.
+const SCHEMA_V2: &str = "
+CREATE TABLE field_layer_prefs (
+    plugin TEXT NOT NULL,
+    layer  TEXT NOT NULL,
+    on_    INTEGER NOT NULL,
+    look   TEXT NOT NULL,
+    PRIMARY KEY (plugin, layer)
 );
 ";
 
@@ -326,6 +339,10 @@ impl PluginStore {
                 tx.execute_batch(SCHEMA_V1)?;
                 tx.pragma_update(None, "user_version", 1)?;
             }
+            if version < 2 {
+                tx.execute_batch(SCHEMA_V2)?;
+                tx.pragma_update(None, "user_version", 2)?;
+            }
             tx.commit()?;
         }
         Ok(PluginStore {
@@ -432,6 +449,7 @@ impl PluginStore {
         tx.execute("DELETE FROM plugins WHERE id = ?1", [id])?;
         tx.execute("DELETE FROM plugin_settings WHERE id = ?1", [id])?;
         tx.execute("DELETE FROM layer_prefs WHERE plugin = ?1", [id])?;
+        tx.execute("DELETE FROM field_layer_prefs WHERE plugin = ?1", [id])?;
         tx.execute("DELETE FROM strikes WHERE id = ?1", [id])?;
         tx.commit()?;
         Ok(())
@@ -525,6 +543,35 @@ impl PluginStore {
             "INSERT OR REPLACE INTO layer_prefs (plugin, layer, on_, opacity) \
              VALUES (?1, ?2, ?3, ?4)",
             params![plugin, layer, pref.on, f64::from(pref.opacity)],
+        )?;
+        Ok(())
+    }
+
+    /// The user's choice for a field layer of `plugin`: on or off, and the
+    /// name of the look. `None` when nothing was chosen.
+    pub fn field_layer_pref(&self, plugin: &str, layer: &str) -> Option<(bool, String)> {
+        self.lock()
+            .query_row(
+                "SELECT on_, look FROM field_layer_prefs WHERE plugin = ?1 AND layer = ?2",
+                params![plugin, layer],
+                |r| Ok((r.get::<_, i64>(0)? != 0, r.get::<_, String>(1)?)),
+            )
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    pub fn set_field_layer_pref(
+        &self,
+        plugin: &str,
+        layer: &str,
+        on: bool,
+        look: &str,
+    ) -> Result<()> {
+        self.lock().execute(
+            "INSERT OR REPLACE INTO field_layer_prefs (plugin, layer, on_, look) \
+             VALUES (?1, ?2, ?3, ?4)",
+            params![plugin, layer, on, look],
         )?;
         Ok(())
     }

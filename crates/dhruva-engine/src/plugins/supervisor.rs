@@ -897,6 +897,7 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
             super::fields::Budget::platform(),
         )),
         chart_time: Mutex::new(None),
+        field_render: super::field_render::FieldRender::new(),
         #[cfg(feature = "test-hooks")]
         picked_open: Mutex::new(BTreeMap::new()),
         #[cfg(feature = "test-hooks")]

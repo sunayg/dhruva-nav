@@ -1,0 +1,859 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Field layers and field tiles (weather plan, Task B3; design §5.2).
+//!
+//! A **field layer** is one (publisher, dataset, quantity, level) with the
+//! antimeridian parts 0 and 1 joined. Its id is made from that identity, so
+//! it is the same for as long as the field lives and across a `replace`.
+//! The user's choice for it (on or off, and the look) is kept in the plugin
+//! store, like a plugin layer's. A layer that was never chosen is off, with
+//! the quantity's default look.
+//!
+//! A **look** is `barbs`, `arrows`, `isolines`, `shading` or `numbers`.
+//! This task builds `shading` (an RGBA PNG) and `numbers` (a draw list);
+//! until the others exist, a look that is not built is drawn as `numbers`.
+//!
+//! A **field tile** is made at the chart time, by sampling the field store
+//! (so a chart time between two steps is interpolated), on the plugin tile
+//! workers and within their 500 ms budget: never on the supervisor, never
+//! under `core`. A tile that is over budget is `None` and is not cached.
+//! Tiles are kept in a cache of their own ([`FIELD_CACHE_BYTES`]), never the
+//! chart's and never the plugin layers'.
+//!
+//! The chart time that is "now" follows the clock; so that every call does
+//! not make a new cache key, tiles at "now" are made for the minute.
+
+pub mod ramps;
+pub mod shading;
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::mpsc::channel;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use dhruva_core::{ColourMode, TileId, tile_bounds, world_px_to_lonlat};
+use dhruva_plugin_protocol::{Bbox, FieldLevel, FieldQuantity};
+use dhruva_s52::LOGICAL_PX_PER_MM;
+use dhruva_s52::drawlist::{DrawItem, DrawList};
+
+use super::fields::FieldStore;
+use super::lock;
+use crate::engine::{Engine, checked_tile};
+use crate::error::EngineError;
+
+type Result<T> = std::result::Result<T, EngineError>;
+
+/// The most the field tile cache holds, in bytes.
+#[cfg(not(target_os = "android"))]
+pub const FIELD_CACHE_BYTES: usize = 8 << 20;
+#[cfg(target_os = "android")]
+pub const FIELD_CACHE_BYTES: usize = 4 << 20;
+
+/// Cost of an entry besides its bytes, so that empty tiles count too.
+const ENTRY_OVERHEAD: usize = 128;
+
+/// How far apart the labels of the `numbers` look are, in millimetres.
+pub const NUMBERS_SPACING_MM: f32 = 20.0;
+
+/// Size of label text, in millimetres.
+const NUMBERS_TEXT_MM: f32 = 3.2;
+
+/// Most points of one `sample` call (the field store's limit is 10 000).
+const SAMPLE_CHUNK_ROWS: usize = 78;
+
+/// The colour id of the `primary` role: the text colour.
+const TEXT_COLOUR: u16 = 0;
+
+/// How a field layer is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FieldLook {
+    Barbs,
+    Arrows,
+    Isolines,
+    Shading,
+    Numbers,
+}
+
+impl FieldLook {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FieldLook::Barbs => "barbs",
+            FieldLook::Arrows => "arrows",
+            FieldLook::Isolines => "isolines",
+            FieldLook::Shading => "shading",
+            FieldLook::Numbers => "numbers",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<FieldLook> {
+        Some(match s {
+            "barbs" => FieldLook::Barbs,
+            "arrows" => FieldLook::Arrows,
+            "isolines" => FieldLook::Isolines,
+            "shading" => FieldLook::Shading,
+            "numbers" => FieldLook::Numbers,
+            _ => return None,
+        })
+    }
+
+    /// Is the look drawn yet? (Barbs, arrows and isolines are Task B3b.)
+    pub fn is_built(self) -> bool {
+        matches!(self, FieldLook::Shading | FieldLook::Numbers)
+    }
+}
+
+/// The quantities that have a field layer: the sailing set (§5.2).
+pub fn is_layer_quantity(q: FieldQuantity) -> bool {
+    use FieldQuantity as Q;
+    matches!(
+        q,
+        Q::WindMps
+            | Q::GustMps
+            | Q::PressureMslPa
+            | Q::CurrentMps
+            | Q::WaveHeightM
+            | Q::WaveDirMeanFromDeg
+            | Q::WaveDirPeakFromDeg
+            | Q::WavePeriodMeanS
+            | Q::WavePeriodPeakS
+            | Q::RainRateKgM2S
+    )
+}
+
+/// The looks a quantity can have (§5.2), the default first. `numbers`
+/// is there for every quantity: it is also what a look that is not built
+/// yet falls back to, so a person can always read values.
+pub fn looks_of(q: FieldQuantity) -> Vec<FieldLook> {
+    let mut looks = table_looks(q);
+    if !looks.contains(&FieldLook::Numbers) {
+        looks.push(FieldLook::Numbers);
+    }
+    looks
+}
+
+fn table_looks(q: FieldQuantity) -> Vec<FieldLook> {
+    use FieldLook as L;
+    use FieldQuantity as Q;
+    match q {
+        Q::WindMps => vec![L::Barbs, L::Shading, L::Arrows, L::Numbers],
+        Q::GustMps => vec![L::Shading, L::Numbers],
+        Q::PressureMslPa => vec![L::Isolines, L::Shading],
+        Q::WaveHeightM => vec![L::Shading, L::Isolines, L::Numbers],
+        Q::WaveDirMeanFromDeg | Q::WaveDirPeakFromDeg => vec![L::Arrows, L::Numbers],
+        Q::WavePeriodMeanS | Q::WavePeriodPeakS => vec![L::Numbers],
+        Q::RainRateKgM2S => vec![L::Shading],
+        Q::CurrentMps => vec![L::Arrows, L::Shading, L::Numbers],
+        _ => vec![L::Numbers],
+    }
+}
+
+/// What the app shows for a field layer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FieldLayerInfo {
+    pub id: String,
+    pub publisher: String,
+    pub dataset: String,
+    pub quantity: FieldQuantity,
+    pub level: FieldLevel,
+    /// The source text the plugin gave ("GFS 0.25° · NOAA").
+    pub source: String,
+    pub run_ms: i64,
+    /// The steps of the field, UTC milliseconds.
+    pub valid_times: Vec<i64>,
+    pub on: bool,
+    pub look: FieldLook,
+    /// The looks the quantity has.
+    pub looks: Vec<FieldLook>,
+    /// Does the chart time fall within the steps? (Outside, nothing is
+    /// drawn and the row says "No forecast for …".)
+    pub in_range_at_chart_time: bool,
+}
+
+/// A field tile: a `DDL2` draw list (plugin palette) or an RGBA PNG.
+#[derive(Debug, Clone)]
+pub enum FieldTile {
+    DrawList(Arc<Vec<u8>>),
+    Png(Arc<Vec<u8>>),
+}
+
+// ------------------------------------------------------------------ cache
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Key {
+    layer: String,
+    /// The layer's generation: a replaced field makes new keys.
+    generation: u64,
+    look: FieldLook,
+    time_ms: i64,
+    tile: (u8, u32, u32),
+    ppm_bits: u32,
+    mode: u8,
+}
+
+/// Tiles by key, least recently used out first, bounded in bytes.
+struct Cache {
+    map: HashMap<Key, (Arc<Vec<u8>>, u64)>,
+    order: BTreeMap<u64, Key>,
+    tick: u64,
+    held: usize,
+    max: usize,
+}
+
+fn cost(k: &Key, b: &[u8]) -> usize {
+    b.len() + ENTRY_OVERHEAD + k.layer.len()
+}
+
+impl Cache {
+    fn new(max: usize) -> Cache {
+        Cache {
+            map: HashMap::new(),
+            order: BTreeMap::new(),
+            tick: 0,
+            held: 0,
+            max,
+        }
+    }
+
+    fn get(&mut self, k: &Key) -> Option<Arc<Vec<u8>>> {
+        let (bytes, old) = {
+            let (b, t) = self.map.get(k)?;
+            (b.clone(), *t)
+        };
+        self.tick += 1;
+        self.order.remove(&old);
+        self.order.insert(self.tick, k.clone());
+        if let Some(e) = self.map.get_mut(k) {
+            e.1 = self.tick;
+        }
+        Some(bytes)
+    }
+
+    fn remove(&mut self, k: &Key) {
+        if let Some((b, t)) = self.map.remove(k) {
+            self.order.remove(&t);
+            self.held -= cost(k, &b);
+        }
+    }
+
+    fn insert(&mut self, k: Key, bytes: Arc<Vec<u8>>) {
+        self.remove(&k);
+        let need = cost(&k, &bytes);
+        if need > self.max {
+            return;
+        }
+        while self.held + need > self.max {
+            let Some((_, oldest)) = self.order.pop_first() else {
+                break;
+            };
+            if let Some((b, _)) = self.map.remove(&oldest) {
+                self.held -= cost(&oldest, &b);
+            }
+        }
+        self.tick += 1;
+        self.held += need;
+        self.order.insert(self.tick, k.clone());
+        self.map.insert(k, (bytes, self.tick));
+    }
+
+    fn clear_layer(&mut self, layer: &str) {
+        let keys: Vec<Key> = self
+            .map
+            .keys()
+            .filter(|k| k.layer == layer)
+            .cloned()
+            .collect();
+        for k in keys {
+            self.remove(&k);
+        }
+    }
+
+    fn set_max(&mut self, max: usize) {
+        self.max = max;
+        while self.held > self.max {
+            let Some((_, oldest)) = self.order.pop_first() else {
+                break;
+            };
+            if let Some((b, _)) = self.map.remove(&oldest) {
+                self.held -= cost(&oldest, &b);
+            }
+        }
+    }
+}
+
+struct State {
+    cache: Cache,
+    /// The generation each layer had when the cache last looked.
+    seen: HashMap<String, u64>,
+}
+
+/// The field tile cache and what it knows about the layers.
+pub struct FieldRender {
+    state: Mutex<State>,
+}
+
+impl Default for FieldRender {
+    fn default() -> Self {
+        FieldRender::new()
+    }
+}
+
+impl FieldRender {
+    pub fn new() -> FieldRender {
+        FieldRender {
+            state: Mutex::new(State {
+                cache: Cache::new(FIELD_CACHE_BYTES),
+                seen: HashMap::new(),
+            }),
+        }
+    }
+
+    /// Drop the entries of a layer that was replaced or removed.
+    fn refresh(&self, layers: &[(String, u64)]) {
+        let mut g = lock(&self.state);
+        let gone: Vec<String> = g
+            .seen
+            .keys()
+            .filter(|id| !layers.iter().any(|(l, _)| l == *id))
+            .cloned()
+            .collect();
+        for id in gone {
+            g.cache.clear_layer(&id);
+            g.seen.remove(&id);
+        }
+        for (id, generation) in layers {
+            if g.seen.get(id).is_some_and(|old| old != generation) {
+                g.cache.clear_layer(id);
+            }
+            g.seen.insert(id.clone(), *generation);
+        }
+    }
+
+    fn get(&self, k: &Key) -> Option<Arc<Vec<u8>>> {
+        lock(&self.state).cache.get(k)
+    }
+
+    fn put(&self, k: Key, bytes: Arc<Vec<u8>>) {
+        lock(&self.state).cache.insert(k, bytes);
+    }
+
+    /// (entries, bytes held).
+    pub fn stats(&self) -> (usize, usize) {
+        let g = lock(&self.state);
+        (g.cache.map.len(), g.cache.held)
+    }
+
+    pub fn set_cap(&self, bytes: usize) {
+        lock(&self.state).cache.set_max(bytes);
+    }
+}
+
+// ----------------------------------------------------------------- layers
+
+/// A field layer as the store has it now.
+struct Group {
+    id: String,
+    publisher: String,
+    dataset: String,
+    quantity: FieldQuantity,
+    level: FieldLevel,
+    source: String,
+    run_ms: i64,
+    valid_times: Vec<i64>,
+    /// Field ids, part 0 first.
+    ids: Vec<(u8, String)>,
+    areas: Vec<Bbox>,
+    generation: u64,
+}
+
+fn level_text(l: FieldLevel) -> String {
+    match l {
+        FieldLevel::Surface => "surface".into(),
+        FieldLevel::HeightM(h) => format!("{h}m"),
+        FieldLevel::LevelHpa(p) => format!("{p}hpa"),
+        FieldLevel::Sequence(n) => format!("seq{n}"),
+    }
+}
+
+fn layer_id(publisher: &str, dataset: &str, q: FieldQuantity, level: FieldLevel) -> String {
+    format!("{publisher}/{dataset}/{q:?}/{}", level_text(level))
+}
+
+/// A layer, with what the person chose.
+struct Entry {
+    group: Group,
+    on: bool,
+    look: FieldLook,
+}
+
+impl Group {
+    fn in_range(&self, at_ms: i64) -> bool {
+        match (self.valid_times.first(), self.valid_times.last()) {
+            (Some(a), Some(b)) => (*a..=*b).contains(&at_ms),
+            _ => false,
+        }
+    }
+
+    fn touches(&self, tile: TileId) -> bool {
+        let b = tile_bounds(tile);
+        self.areas.iter().any(|a| {
+            a.south_deg < b.north
+                && a.north_deg > b.south
+                && a.west_deg < b.east
+                && a.east_deg > b.west
+        })
+    }
+}
+
+impl Engine {
+    /// The time a field is drawn at: the chart time, and for "now" the
+    /// clock's minute (so a tile at "now" has one key for a minute).
+    fn field_time_ms(&self) -> i64 {
+        let c = self.chart_time();
+        if c.is_now {
+            c.utc_ms - c.utc_ms.rem_euclid(60_000)
+        } else {
+            c.utc_ms
+        }
+    }
+
+    /// Every field layer with what the person chose. Also keeps what is
+    /// shown safe from eviction ([`FieldStore::set_pinned`]) and drops the
+    /// cached tiles of a layer that was replaced or removed.
+    fn field_entries(&self) -> Vec<Entry> {
+        let Some(m) = self.plugin_manager() else {
+            return Vec::new();
+        };
+        let mut by: BTreeMap<String, Group> = BTreeMap::new();
+        for (info, generation) in m.fields().list_with_generation() {
+            let meta = &info.meta;
+            if !is_layer_quantity(meta.quantity) {
+                continue;
+            }
+            let id = layer_id(&info.publisher, &meta.dataset, meta.quantity, meta.level);
+            let g = by.entry(id.clone()).or_insert_with(|| Group {
+                id,
+                publisher: info.publisher.clone(),
+                dataset: meta.dataset.clone(),
+                quantity: meta.quantity,
+                level: meta.level,
+                source: meta.source.clone(),
+                run_ms: meta.run_time_ms,
+                valid_times: meta.valid_times_ms.clone(),
+                ids: Vec::new(),
+                areas: Vec::new(),
+                generation: 0,
+            });
+            g.ids.push((meta.part, info.id.clone()));
+            g.areas.push(info.area);
+            g.generation = g.generation.wrapping_add(generation);
+        }
+        let entries: Vec<Entry> = by
+            .into_values()
+            .map(|mut group| {
+                group.ids.sort();
+                let looks = looks_of(group.quantity);
+                let pref = m
+                    .store()
+                    .and_then(|s| s.field_layer_pref(&group.publisher, &group.id));
+                let (on, look) = match pref {
+                    Some((on, look)) => (
+                        on,
+                        FieldLook::parse(&look)
+                            .filter(|l| looks.contains(l))
+                            .unwrap_or(looks[0]),
+                    ),
+                    None => (false, looks[0]),
+                };
+                Entry { group, on, look }
+            })
+            .collect();
+        m.fields().set_pinned(
+            entries
+                .iter()
+                .filter(|e| e.on)
+                .map(|e| (e.group.publisher.clone(), e.group.dataset.clone()))
+                .collect(),
+        );
+        m.shared.field_render.refresh(
+            &entries
+                .iter()
+                .map(|e| (e.group.id.clone(), e.group.generation))
+                .collect::<Vec<_>>(),
+        );
+        entries
+    }
+
+    /// The field layers: one for each field the plugins published in the
+    /// sailing set, parts joined. Their rows are in the app.
+    pub fn field_layers(&self) -> Vec<FieldLayerInfo> {
+        let at = self.field_time_ms();
+        self.field_entries()
+            .into_iter()
+            .map(|e| FieldLayerInfo {
+                in_range_at_chart_time: e.group.in_range(at),
+                looks: looks_of(e.group.quantity),
+                id: e.group.id,
+                publisher: e.group.publisher,
+                dataset: e.group.dataset,
+                quantity: e.group.quantity,
+                level: e.group.level,
+                source: e.group.source,
+                run_ms: e.group.run_ms,
+                valid_times: e.group.valid_times,
+                on: e.on,
+                look: e.look,
+            })
+            .collect()
+    }
+
+    /// Turn a field layer on or off and choose its look. A look the
+    /// quantity does not have is refused. Kept by the engine, over restarts
+    /// (the field itself is not).
+    pub fn set_field_layer(&self, id: &str, on: bool, look: FieldLook) -> Result<()> {
+        let m = self.plugin_mgr()?;
+        let entries = self.field_entries();
+        let e = entries
+            .iter()
+            .find(|e| e.group.id == id)
+            .ok_or(EngineError::NotFound)?;
+        if !looks_of(e.group.quantity).contains(&look) {
+            return Err(EngineError::InvalidInput(format!(
+                "{:?} has no {} look",
+                e.group.quantity,
+                look.as_str()
+            )));
+        }
+        m.store()
+            .ok_or_else(|| EngineError::InvalidInput("plugins are not available".into()))?
+            .set_field_layer_pref(&e.group.publisher, id, on, look.as_str())?;
+        // The shown set changed.
+        self.field_entries();
+        Ok(())
+    }
+
+    /// The steps of the field layers that are on.
+    pub(super) fn field_layer_steps(&self) -> Vec<i64> {
+        self.field_entries()
+            .into_iter()
+            .filter(|e| e.on)
+            .flat_map(|e| e.group.valid_times)
+            .collect()
+    }
+
+    /// One tile of a field layer at the chart time: a draw list (colour
+    /// ids index [`Engine::plugin_palette`]) or a PNG. `None`: the layer is
+    /// off or not there, the chart time is outside the field's steps, there
+    /// is no data in the tile, or the tile took over its 500 ms (it is then
+    /// logged and not cached). Made on the plugin tile workers; never under
+    /// `core`.
+    pub fn field_tile(
+        &self,
+        layer: &str,
+        z: u8,
+        x: u32,
+        y: u32,
+        px_per_mm: f32,
+        mode: ColourMode,
+    ) -> Result<Option<FieldTile>> {
+        let tile = checked_tile(z, x, y)?;
+        let Some(m) = self.plugin_manager() else {
+            return Ok(None);
+        };
+        let at_ms = self.field_time_ms();
+        let Some(e) = self
+            .field_entries()
+            .into_iter()
+            .find(|e| e.group.id == layer)
+        else {
+            return Ok(None);
+        };
+        if !e.on || !e.group.in_range(at_ms) || !e.group.touches(tile) {
+            return Ok(None);
+        }
+        let ppm = sane_ppm(px_per_mm);
+        let key = Key {
+            layer: layer.to_string(),
+            generation: e.group.generation,
+            look: e.look,
+            time_ms: at_ms,
+            tile: (z, x, y),
+            ppm_bits: ppm.to_bits(),
+            mode: mode as u8,
+        };
+        let drawn = if e.look == FieldLook::Shading {
+            Kind::Png
+        } else {
+            Kind::List
+        };
+        let wrap = |b: Arc<Vec<u8>>| match drawn {
+            Kind::Png => FieldTile::Png(b),
+            Kind::List => FieldTile::DrawList(b),
+        };
+        if let Some(hit) = m.shared.field_render.get(&key) {
+            return Ok((!hit.is_empty()).then(|| wrap(hit)));
+        }
+        let budget = m.shared.layers.budget();
+        let (tx, rx) = channel::<std::result::Result<Arc<Vec<u8>>, Over>>();
+        let shared = m.shared.clone();
+        let store = m.fields().clone();
+        let ids: Vec<String> = e.group.ids.iter().map(|(_, id)| id.clone()).collect();
+        let quantity = e.group.quantity;
+        let look = e.look;
+        let job_key = key;
+        let job = Box::new(move || {
+            let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                render(
+                    &store,
+                    &ids,
+                    quantity,
+                    look,
+                    tile,
+                    ppm,
+                    mode,
+                    at_ms,
+                    Instant::now() + budget,
+                )
+            }));
+            let out = match built {
+                Ok(Ok(bytes)) => {
+                    let bytes = Arc::new(bytes);
+                    shared.field_render.put(job_key, bytes.clone());
+                    Ok(bytes)
+                }
+                // Over budget, a failed read or a panic: nothing cached.
+                Ok(Err(o)) => Err(o),
+                Err(_) => Err(Over::Failed),
+            };
+            let _ = tx.send(out);
+        });
+        if !m.shared.layers.submit(job) {
+            m.log_line(&format!(
+                "dhruva: field layer {layer}: tile {z}/{x}/{y} skipped, tiling is busy"
+            ));
+            return Ok(None);
+        }
+        match rx.recv_timeout(budget + Duration::from_secs(2)) {
+            Ok(Ok(bytes)) => Ok((!bytes.is_empty()).then(|| wrap(bytes))),
+            Ok(Err(Over::Time)) | Err(_) => {
+                m.log_line(&format!(
+                    "dhruva: field layer {layer}: tile {z}/{x}/{y} left out, it took over {} ms",
+                    budget.as_millis()
+                ));
+                Ok(None)
+            }
+            Ok(Err(Over::Failed)) => {
+                m.log_line(&format!(
+                    "dhruva: field layer {layer}: tile {z}/{x}/{y} left out, the field could not be read"
+                ));
+                Ok(None)
+            }
+        }
+    }
+
+    /// Entries and bytes of the field tile cache. Test hook.
+    #[doc(hidden)]
+    #[cfg(feature = "test-hooks")]
+    pub fn field_cache_stats(&self) -> (usize, usize) {
+        self.plugin_manager()
+            .map_or((0, 0), |m| m.shared.field_render.stats())
+    }
+
+    /// Change the field tile cache's bound. Test hook.
+    #[doc(hidden)]
+    #[cfg(feature = "test-hooks")]
+    pub fn plugin_test_field_cache_cap(&self, bytes: usize) {
+        if let Some(m) = self.plugin_manager() {
+            m.shared.field_render.set_cap(bytes);
+        }
+    }
+
+    /// Entries of the plugin layers' draw-list cache. Test hook.
+    #[doc(hidden)]
+    #[cfg(feature = "test-hooks")]
+    pub fn plugin_layer_cache_entries(&self) -> usize {
+        self.plugin_manager()
+            .map_or(0, |m| m.shared.layers.cache_entries())
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Png,
+    List,
+}
+
+/// Why a tile was not made.
+enum Over {
+    Time,
+    Failed,
+}
+
+/// The density a tile is made with: a bad value is the app's default,
+/// within the range the chart builder keeps.
+fn sane_ppm(v: f32) -> f32 {
+    let v = if v.is_finite() && v > 0.0 {
+        v
+    } else {
+        LOGICAL_PX_PER_MM
+    };
+    v.clamp(0.5, 50.0)
+}
+
+/// Pixels between labels of the `numbers` look at `px_per_mm`.
+pub fn numbers_spacing_px(px_per_mm: f32) -> u32 {
+    ((NUMBERS_SPACING_MM * sane_ppm(px_per_mm)).round() as u32).max(16)
+}
+
+// ---------------------------------------------------------------- drawing
+
+/// Make a tile's bytes (empty for nothing to draw).
+#[allow(clippy::too_many_arguments)]
+fn render(
+    store: &FieldStore,
+    ids: &[String],
+    q: FieldQuantity,
+    look: FieldLook,
+    tile: TileId,
+    ppm: f32,
+    mode: ColourMode,
+    at_ms: i64,
+    deadline: Instant,
+) -> std::result::Result<Vec<u8>, Over> {
+    // One id: the store joins the two antimeridian parts itself.
+    let Some(first) = ids.first() else {
+        return Ok(Vec::new());
+    };
+    let first = std::slice::from_ref(first);
+    match look {
+        FieldLook::Shading => shaded(store, first, q, tile, mode, at_ms, deadline),
+        // Looks that are not built yet are numbers.
+        _ => numbers(store, first, q, tile, ppm, at_ms, deadline),
+    }
+}
+
+/// The display value of one sampled point: speed for a vector.
+fn display_of(q: FieldQuantity, values: &[f32]) -> f32 {
+    let raw = if q.is_vector() {
+        values[0].hypot(values[1])
+    } else {
+        values[0]
+    };
+    ramps::to_display(q, raw)
+}
+
+fn shaded(
+    store: &FieldStore,
+    ids: &[String],
+    q: FieldQuantity,
+    tile: TileId,
+    mode: ColourMode,
+    at_ms: i64,
+    deadline: Instant,
+) -> std::result::Result<Vec<u8>, Over> {
+    use shading::{BLOCK_PX, BLOCKS};
+    let Some(ramp) = ramps::ramp(q, mode) else {
+        return Ok(Vec::new());
+    };
+    let (tx0, ty0) = (f64::from(tile.x) * 256.0, f64::from(tile.y) * 256.0);
+    let comps = q.components();
+    let mut blocks = vec![f32::NAN; BLOCKS * BLOCKS];
+    let half = f64::from(BLOCK_PX) / 2.0;
+    for row0 in (0..BLOCKS).step_by(SAMPLE_CHUNK_ROWS) {
+        let rows = SAMPLE_CHUNK_ROWS.min(BLOCKS - row0);
+        let mut points = Vec::with_capacity(rows * BLOCKS);
+        for r in row0..row0 + rows {
+            let wy = ty0 + (r as f64) * f64::from(BLOCK_PX) + half;
+            for c in 0..BLOCKS {
+                let wx = tx0 + (c as f64) * f64::from(BLOCK_PX) + half;
+                let p = world_px_to_lonlat(wx, wy, tile.z);
+                points.push((p.lat, p.lon));
+            }
+        }
+        let got = store
+            .sample(ids, &points, at_ms)
+            .map_err(|_| Over::Failed)?;
+        let values = got.first().ok_or(Over::Failed)?;
+        if values.len() != points.len() * comps {
+            return Err(Over::Failed);
+        }
+        for (i, v) in values.chunks_exact(comps).enumerate() {
+            blocks[row0 * BLOCKS + i] = display_of(q, v);
+        }
+        if Instant::now() >= deadline {
+            return Err(Over::Time);
+        }
+    }
+    shading::shade(&blocks, &ramp, mode)
+        .map(Option::unwrap_or_default)
+        .map_err(|_| Over::Failed)
+}
+
+fn numbers(
+    store: &FieldStore,
+    ids: &[String],
+    q: FieldQuantity,
+    tile: TileId,
+    ppm: f32,
+    at_ms: i64,
+    deadline: Instant,
+) -> std::result::Result<Vec<u8>, Over> {
+    let step = f64::from(numbers_spacing_px(ppm));
+    let size = 256.0 * (1u64 << tile.z) as f64;
+    let (tx0, ty0) = (f64::from(tile.x) * 256.0, f64::from(tile.y) * 256.0);
+    // The lattice is fixed on the world, so every tile has its own points
+    // and neighbours agree.
+    let first = |t0: f64| ((t0 / step) - 0.5).ceil() as i64;
+    let mut at = Vec::new();
+    let mut points = Vec::new();
+    let mut ky = first(ty0);
+    while (ky as f64 + 0.5) * step < ty0 + 256.0 {
+        let wy = (ky as f64 + 0.5) * step;
+        let mut kx = first(tx0);
+        while (kx as f64 + 0.5) * step < tx0 + 256.0 {
+            let wx = (kx as f64 + 0.5) * step;
+            if (0.0..size).contains(&wx) && (0.0..size).contains(&wy) {
+                let p = world_px_to_lonlat(wx, wy, tile.z);
+                points.push((p.lat, p.lon));
+                at.push([((wx - tx0) * 16.0) as f32, ((wy - ty0) * 16.0) as f32]);
+            }
+            kx += 1;
+        }
+        ky += 1;
+    }
+    if points.is_empty() {
+        return Ok(Vec::new());
+    }
+    let got = store
+        .sample(ids, &points, at_ms)
+        .map_err(|_| Over::Failed)?;
+    if Instant::now() >= deadline {
+        return Err(Over::Time);
+    }
+    let comps = q.components();
+    let values = got.first().ok_or(Over::Failed)?;
+    if values.len() != points.len() * comps {
+        return Err(Over::Failed);
+    }
+    let size_px = (NUMBERS_TEXT_MM * ppm).clamp(9.0, 24.0);
+    let items: Vec<DrawItem> = values
+        .chunks_exact(comps)
+        .zip(at)
+        .filter_map(|(v, at)| {
+            let text = ramps::number_text(q, display_of(q, v))?;
+            Some(DrawItem::Text {
+                text,
+                at,
+                offset_px: [0.0, 0.0],
+                size_px,
+                colour: TEXT_COLOUR,
+                hjust: 1,
+                vjust: 2,
+                important: false,
+            })
+        })
+        .collect();
+    if items.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(DrawList { items }.encode())
+}

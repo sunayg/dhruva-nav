@@ -47,6 +47,7 @@
 pub mod chart_time;
 mod code;
 mod engine_api;
+pub mod field_render;
 pub mod fields;
 pub mod files;
 pub(crate) mod install;
@@ -415,6 +416,8 @@ pub(crate) struct Shared {
     /// The chart time the person chose; `None` is "now" (see
     /// [`chart_time`]).
     pub chart_time: Mutex<Option<i64>>,
+    /// The field tile cache (Task B3).
+    pub field_render: field_render::FieldRender,
     /// How many picked files each plugin has open (the supervisor keeps
     /// them; this is its count, for the tests).
     #[cfg(feature = "test-hooks")]

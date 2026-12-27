@@ -668,7 +668,7 @@ impl Engine {
         }
     }
 
-    fn plugin_mgr(&self) -> Result<std::sync::Arc<super::PluginManager>> {
+    pub(super) fn plugin_mgr(&self) -> Result<std::sync::Arc<super::PluginManager>> {
         self.plugin_manager()
             .cloned()
             .ok_or_else(|| EngineError::InvalidInput("plugins are not available".into()))

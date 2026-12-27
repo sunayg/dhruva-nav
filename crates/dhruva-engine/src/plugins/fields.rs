@@ -1008,6 +1008,17 @@ impl FieldStore {
             .collect()
     }
 
+    /// Every field with its generation (a number that changes when the
+    /// field is replaced), for the engine's own use: the field layers.
+    pub fn list_with_generation(&self) -> Vec<(FieldInfo, u64)> {
+        let g = lock(&self.inner);
+        g.fields
+            .values()
+            .take(MAX_LISTED_FIELDS)
+            .map(|f| (f.info(), f.generation))
+            .collect()
+    }
+
     // -------------------------------------------------------- reading
 
     /// A snapshot of a field for `reader`: `NotAllowed` for another
