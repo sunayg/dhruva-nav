@@ -74,7 +74,16 @@ class ChartImportService : Service() {
     }
 
     /** A run in progress: the job and what its notification says. */
-    private class Run(val id: String, val title: String)
+    private class Run(val id: String, val title: String) {
+        /** Set (under [postLock]) once the job is over: the ticker posts nothing after it. */
+        var over = false
+    }
+
+    /** Orders the ticker's posts against the cancel of the progress notification. */
+    private val postLock = Any()
+
+    /** The newest start id, for [endService]. */
+    @Volatile private var latestStartId = 0
 
     /** Android's time limit ended this service: the stop reason for the end notification. */
     @Volatile private var timedOutRuns = false
@@ -101,6 +110,7 @@ class ChartImportService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        latestStartId = startId
         val id = intent?.getStringExtra(EXTRA_ID)
         val title = intent?.getStringExtra(EXTRA_TITLE) ?: "charts"
         if (id == null) {
@@ -161,8 +171,10 @@ class ChartImportService : Service() {
      */
     private fun timedOut() {
         timedOutRuns = true
-        val ids = synchronized(lock) { runs.keys.toList() }
-        ids.forEach { ImportNative.stop(it) }
+        val live = synchronized(lock) { runs.values.toList() }
+        // No progress post may come after this: the service ends now.
+        live.forEach { overAndCancel(it) }
+        live.forEach { ImportNative.stop(it.id) }
         endService()
     }
 
@@ -248,14 +260,17 @@ class ChartImportService : Service() {
                 val rate = if (seconds >= 5 && done > doneAtStart) (done - doneAtStart).toDouble() / seconds else 0.0
                 val left = if (rate > 0 && total > done) ((total - done) / rate).toLong() else null
                 try {
-                    nm.notify(
-                        NOTIFICATION_ID,
-                        build(
-                            "Importing ${run.title}",
-                            importNotificationText(done, total, left),
-                            if (total > 0) (done * 100 / total).toInt() else -1,
-                        ),
-                    )
+                    synchronized(postLock) {
+                        if (run.over) return
+                        nm.notify(
+                            NOTIFICATION_ID,
+                            build(
+                                "Importing ${run.title}",
+                                importNotificationText(done, total, left),
+                                if (total > 0) (done * 100 / total).toInt() else -1,
+                            ),
+                        )
+                    }
                 } catch (_: Exception) {
                     // A failed notification update must not stop the copy.
                 }
@@ -263,27 +278,28 @@ class ChartImportService : Service() {
         }
     }
 
+    /** Mark [run] over and take its progress notification down, for good. */
+    private fun overAndCancel(run: Run) {
+        synchronized(postLock) {
+            run.over = true
+            try {
+                (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(NOTIFICATION_ID)
+            } catch (_: Exception) {}
+        }
+    }
+
     /** The job is over: tell Dart, tell the user if the app is not on screen, end. */
     private fun ended(run: Run, word: String, summary: String) {
+        // On every path (also after the time limit, when the service is
+        // already destroyed): no progress notification outlives the job.
+        overAndCancel(run)
         listener?.invoke("importEnded", mapOf("id" to run.id, "word" to word))
         if (!MainActivity.resumed) {
-            val head = word.substringBefore('\t')
-            val why = word.substringAfter('\t', "")
-            val (title, text) = when (head) {
-                "done" -> "Charts imported: ${run.title}" to summary
-                "cancelled" -> null to null
-                else -> {
-                    val reason = why.ifEmpty {
-                        if (timedOutRuns) "Android's 6-hour limit" else ""
-                    }
-                    "Import stopped: ${run.title}" to
-                        (if (reason.isNotEmpty()) "$reason. " else "") + "Open Dhruva to resume."
-                }
-            }
-            if (title != null && text != null) {
+            val notice = importEndNotice(word, run.title, summary, timedOutRuns)
+            if (notice != null) {
                 val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                 try {
-                    nm.notify(END_NOTIFICATION_ID, build(title, text, ongoing = false))
+                    nm.notify(END_NOTIFICATION_ID, build(notice.first, notice.second, ongoing = false))
                 } catch (_: Exception) {}
             }
         }
@@ -295,13 +311,15 @@ class ChartImportService : Service() {
         if (last) endService()
     }
 
-    /** Take the progress notification down and stop. Harmless once the service is gone. */
+    /**
+     * Take the progress notification down and stop, unless a newer start
+     * has arrived (then Android keeps the service). Harmless once gone.
+     */
     private fun endService() {
         if (destroyed) return
         try {
             // STOP_FOREGROUND_REMOVE: API 24. The end notification is separate.
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            if (stopSelfResult(latestStartId)) stopForeground(STOP_FOREGROUND_REMOVE)
         } catch (_: Exception) {
         }
     }

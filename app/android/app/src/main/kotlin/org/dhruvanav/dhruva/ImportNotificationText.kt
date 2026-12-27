@@ -40,3 +40,26 @@ internal fun importSizeText(bytes: Long): String {
     val (n, u) = sizeParts(bytes.coerceAtLeast(0))
     return "$n $u"
 }
+
+/**
+ * The end notification as (title, text), or null for none (a cancelled
+ * import). [word] is the job's end word; [summary] is "31,663 files, 3.0 GB";
+ * [timedOut] says Android's time limit stopped it.
+ */
+internal fun importEndNotice(
+    word: String,
+    setTitle: String,
+    summary: String,
+    timedOut: Boolean,
+): Pair<String, String>? {
+    val why = word.substringAfter('\t', "")
+    return when (word.substringBefore('\t')) {
+        "done" -> "Charts imported: $setTitle" to summary
+        "cancelled" -> null
+        else -> {
+            val reason = why.ifEmpty { if (timedOut) "Android's 6-hour limit" else "" }
+            "Import stopped: $setTitle" to
+                (if (reason.isNotEmpty()) "$reason. " else "") + "Open Dhruva to resume."
+        }
+    }
+}

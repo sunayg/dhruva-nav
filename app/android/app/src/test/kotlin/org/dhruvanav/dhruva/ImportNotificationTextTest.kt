@@ -34,4 +34,33 @@ class ImportNotificationTextTest {
             importNotificationText(210_000_000L, 420_000_000L, 60),
         )
     }
+
+    @Test fun endNoticeDone() {
+        assertEquals(
+            "Charts imported: set173" to "31,663 files, 3.0 GB",
+            importEndNotice("done", "set173", "31,663 files, 3.0 GB", false),
+        )
+    }
+
+    @Test fun endNoticeCancelledIsNone() {
+        assertEquals(null, importEndNotice("cancelled", "set173", "", false))
+    }
+
+    @Test fun endNoticeStoppedNamesWhy() {
+        assertEquals(
+            "Import stopped: set173" to "a.kap: disk full. Open Dhruva to resume.",
+            importEndNotice("stopped\ta.kap: disk full", "set173", "", false),
+        )
+    }
+
+    @Test fun endNoticeTimeLimitAfterTimeout() {
+        assertEquals(
+            "Import stopped: set173" to "Android's 6-hour limit. Open Dhruva to resume.",
+            importEndNotice("stopped", "set173", "", true),
+        )
+        assertEquals(
+            "Import stopped: set173" to "Open Dhruva to resume.",
+            importEndNotice("stopped", "set173", "", false),
+        )
+    }
 }
