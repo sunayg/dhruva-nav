@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
-//! A fake `fields` service (stage 5, reserved): gridded data such as wind,
-//! kept in memory. It follows the rules of `reserved.wit`: validation,
+//! A fake `fields` service: gridded data such as wind,
+//! kept in memory. It follows the rules of `host.wit`: validation,
 //! limits, bilinear and time-linear `sample`, `read-grid` with its one
 //! point of margin, antimeridian parts sampled as one field.
 

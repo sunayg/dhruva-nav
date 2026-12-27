@@ -46,6 +46,7 @@
 
 mod code;
 mod engine_api;
+pub mod fields;
 pub mod files;
 pub(crate) mod install;
 mod launcher;
@@ -403,9 +404,12 @@ pub(crate) struct Shared {
     pub ui: Mutex<BTreeMap<String, VecDeque<UiCall>>>,
     /// The network broker's workers.
     pub fetches: Arc<net::FetchPool>,
-    /// The file workers: every plugin's storage and picked-file work, and
-    /// the opening of data folders (never on the supervisor's thread).
+    /// The file workers: every plugin's storage and picked-file work, the
+    /// field store's work, and the opening of data folders (never on the
+    /// supervisor's thread).
     pub file_pool: Arc<net::FetchPool>,
+    /// The field store (G15): gridded data plugins publish.
+    pub fields: Arc<fields::FieldStore>,
     /// How many picked files each plugin has open (the supervisor keeps
     /// them; this is its count, for the tests).
     #[cfg(feature = "test-hooks")]
@@ -630,6 +634,11 @@ impl PluginManager {
         if let Some(f) = sink {
             f(line);
         }
+    }
+
+    /// The field store: for the engine's own drawing and reads.
+    pub fn fields(&self) -> &Arc<fields::FieldStore> {
+        &self.shared.fields
     }
 
     pub(crate) fn store(&self) -> Option<&Arc<PluginStore>> {

@@ -1,0 +1,1644 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The field store (spec §9.3, G15): gridded data that plugins publish, such
+//! as wind and waves, and that the engine draws, samples and hands to other
+//! plugins.
+//!
+//! Every field lives in a file of the spill folder (`<data_dir>/field-cache/`,
+//! emptied when the engine starts: a forecast is not kept across restarts).
+//! A field that is read often is also kept in memory, within the RAM budget.
+//! A field is written to its file part by part as it arrives, so a field of
+//! 16 MB is never held whole while it is received.
+//!
+//! **Budget** (G15): 256 MiB on disk and 64 MiB in memory on Linux, 128 and
+//! 32 MiB on Android; one plugin gets at most half of each. When a new field
+//! does not fit, the datasets used least recently go first (a dataset is the
+//! fields of one run). A dataset that is shown, see [`FieldStore::set_pinned`],
+//! is never evicted. The owner and the readers of an evicted field are
+//! queued a [`FieldNotice`].
+//!
+//! **Threads.** The store's lock is held for bookkeeping only. Disk and
+//! sampling work runs on the plugin worker threads and never under the
+//! engine's `core` lock, and nothing here is on an alarm path.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::fs::File;
+use std::io::Write;
+use std::os::unix::fs::FileExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use dhruva_plugin_protocol::{
+    Bbox, FieldHead, FieldInfo, FieldLevel, FieldMeta, FieldPart, FieldQuantity, Grid, GridHead,
+    GridPart, GridSet, HostError, MAX_FIELD_PART_BYTES, MAX_FIELD_POINTS, MAX_FIELD_STEPS,
+    MAX_FIELDS_PER_PLUGIN, MAX_LISTED_FIELDS, MAX_SAMPLE_FIELDS, MAX_SAMPLE_POINTS, check_bbox,
+    check_field_head, check_field_point, floats_to_le, le_to_floats,
+};
+
+use super::lock;
+
+/// A field's id, made by the engine.
+pub type FieldId = String;
+
+/// Uploads one plugin may have half sent at once.
+const MAX_UPLOADS_PER_PLUGIN: usize = 2;
+/// Notices kept for the supervisor; the oldest go first.
+const MAX_NOTICES: usize = 1024;
+/// Upload numbers the store makes for its own callers start here (a host
+/// counts up from 0).
+const INTERNAL_UPLOAD_BASE: u32 = 0x8000_0000;
+
+/// The most the field store holds (G15).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Budget {
+    pub disk_bytes: u64,
+    pub ram_bytes: u64,
+}
+
+impl Budget {
+    /// 256 MiB on disk and 64 MiB in memory; on Android half of both.
+    pub const fn platform() -> Budget {
+        #[cfg(target_os = "android")]
+        {
+            Budget {
+                disk_bytes: 128 << 20,
+                ram_bytes: 32 << 20,
+            }
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            Budget {
+                disk_bytes: 256 << 20,
+                ram_bytes: 64 << 20,
+            }
+        }
+    }
+
+    /// What one plugin may hold on disk: half.
+    pub fn plugin_disk_bytes(&self) -> u64 {
+        self.disk_bytes / 2
+    }
+
+    /// What one plugin may keep in memory: half.
+    pub fn plugin_ram_bytes(&self) -> u64 {
+        self.ram_bytes / 2
+    }
+}
+
+/// Why a field was announced to its owner and readers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FieldNoticeKind {
+    /// Dropped to make room for other data.
+    Evicted,
+}
+
+/// Something that happened to a field that its owner or a reader should be
+/// told (the `fields-changed` event kind; the delivery to the guest is
+/// stage 5's time events).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldNotice {
+    /// The plugin to tell.
+    pub plugin: String,
+    pub field_id: FieldId,
+    pub publisher: String,
+    pub dataset: String,
+    pub kind: FieldNoticeKind,
+}
+
+/// What `values_at` gives for one field.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PointValue {
+    pub field_id: FieldId,
+    pub publisher: String,
+    pub dataset: String,
+    pub quantity: FieldQuantity,
+    pub level: FieldLevel,
+    pub source: String,
+    pub run_time_ms: i64,
+    /// One value, or two (u, v) for a vector quantity.
+    pub values: Vec<f32>,
+}
+
+// ---------------------------------------------------------------- the data
+
+/// The file a field lives in. Removed when the last holder lets go, so a
+/// reader that still has it keeps working after a `replace` or an eviction.
+struct Spill {
+    path: PathBuf,
+    file: File,
+}
+
+impl Drop for Spill {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// What a reader holds of one field: it stays valid whatever the store does.
+#[derive(Clone)]
+struct Snap {
+    id: FieldId,
+    publisher: String,
+    meta: FieldMeta,
+    area: Bbox,
+    columns: usize,
+    rows: usize,
+    generation: u64,
+    spill: Arc<Spill>,
+    ram: Option<Arc<Vec<f32>>>,
+}
+
+impl Snap {
+    fn comps(&self) -> usize {
+        self.meta.quantity.components()
+    }
+
+    fn plane(&self) -> usize {
+        self.columns * self.rows
+    }
+
+    fn total_values(&self) -> usize {
+        self.plane() * self.comps() * self.meta.valid_times_ms.len()
+    }
+
+    /// `out.len()` values from `start` (a value index in the stream).
+    fn read(&self, start: usize, out: &mut [f32]) -> std::io::Result<()> {
+        if let Some(ram) = &self.ram {
+            out.copy_from_slice(&ram[start..start + out.len()]);
+            return Ok(());
+        }
+        let mut bytes = vec![0u8; out.len() * 4];
+        self.spill
+            .file
+            .read_exact_at(&mut bytes, start as u64 * 4)?;
+        for (o, c) in out.iter_mut().zip(bytes.as_chunks::<4>().0) {
+            *o = f32::from_le_bytes(*c);
+        }
+        Ok(())
+    }
+
+    fn one(&self, at: usize, failed: &mut bool) -> f32 {
+        let mut v = [0.0f32];
+        if self.read(at, &mut v).is_err() {
+            *failed = true;
+            return f32::NAN;
+        }
+        v[0]
+    }
+}
+
+struct Field {
+    id: FieldId,
+    publisher: String,
+    meta: FieldMeta,
+    area: Bbox,
+    columns: u32,
+    rows: u32,
+    generation: u64,
+    bytes: u64,
+    spill: Arc<Spill>,
+    ram: Option<Arc<Vec<f32>>>,
+    /// Plugins other than the publisher that read it.
+    readers: BTreeSet<String>,
+    last_used: u64,
+}
+
+impl Field {
+    fn snap(&self) -> Snap {
+        Snap {
+            id: self.id.clone(),
+            publisher: self.publisher.clone(),
+            meta: self.meta.clone(),
+            area: self.area,
+            columns: self.columns as usize,
+            rows: self.rows as usize,
+            generation: self.generation,
+            spill: self.spill.clone(),
+            ram: self.ram.clone(),
+        }
+    }
+
+    fn info(&self) -> FieldInfo {
+        FieldInfo {
+            id: self.id.clone(),
+            publisher: self.publisher.clone(),
+            meta: self.meta.clone(),
+            area: self.area,
+            columns: self.columns,
+            rows: self.rows,
+        }
+    }
+
+    fn ram_bytes(&self) -> u64 {
+        if self.ram.is_some() { self.bytes } else { 0 }
+    }
+}
+
+/// A file being received.
+struct UploadFile {
+    path: PathBuf,
+    file: File,
+    done: bool,
+}
+
+impl Drop for UploadFile {
+    fn drop(&mut self) {
+        if !self.done {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+struct Upload {
+    head: FieldHead,
+    /// Bytes the whole field will have; counted against the budget from the
+    /// first part.
+    expected: u64,
+    written: u64,
+    next_seq: u32,
+    file: Arc<Mutex<UploadFile>>,
+}
+
+#[derive(Default)]
+struct Inner {
+    fields: BTreeMap<u64, Field>,
+    by_id: HashMap<FieldId, u64>,
+    uploads: HashMap<(String, u32), Upload>,
+    /// The order uploads began in, for dropping the oldest of a plugin.
+    upload_order: VecDeque<(String, u32)>,
+    pinned: BTreeSet<(String, String)>,
+    notices: VecDeque<FieldNotice>,
+    next_id: u64,
+    next_file: u64,
+    tick: u64,
+    generation: u64,
+}
+
+impl Inner {
+    fn touch_tick(&mut self) -> u64 {
+        self.tick += 1;
+        self.tick
+    }
+
+    fn plugin_bytes(&self, plugin: &str) -> u64 {
+        let fields: u64 = self
+            .fields
+            .values()
+            .filter(|f| f.publisher == plugin)
+            .map(|f| f.bytes)
+            .sum();
+        let pending: u64 = self
+            .uploads
+            .iter()
+            .filter(|((p, _), _)| p == plugin)
+            .map(|(_, u)| u.expected)
+            .sum();
+        fields + pending
+    }
+
+    fn disk_used(&self) -> u64 {
+        self.fields.values().map(|f| f.bytes).sum::<u64>()
+            + self.uploads.values().map(|u| u.expected).sum::<u64>()
+    }
+
+    fn ram_used(&self) -> u64 {
+        self.fields.values().map(Field::ram_bytes).sum()
+    }
+
+    fn plugin_ram(&self, plugin: &str) -> u64 {
+        self.fields
+            .values()
+            .filter(|f| f.publisher == plugin)
+            .map(Field::ram_bytes)
+            .sum()
+    }
+
+    fn field_count(&self, plugin: &str) -> usize {
+        self.fields
+            .values()
+            .filter(|f| f.publisher == plugin)
+            .count()
+            + self
+                .uploads
+                .iter()
+                .filter(|((p, _), u)| p == plugin && u.head.replaces.is_none())
+                .count()
+    }
+
+    fn find(&self, id: &str) -> Option<&Field> {
+        self.by_id.get(id).and_then(|k| self.fields.get(k))
+    }
+
+    fn same_identity(&self, plugin: &str, m: &FieldMeta) -> Option<&Field> {
+        self.fields
+            .values()
+            .find(|f| f.publisher == plugin && f.meta.same_identity(m))
+    }
+
+    fn is_pinned(&self, publisher: &str, dataset: &str) -> bool {
+        self.pinned
+            .contains(&(publisher.to_string(), dataset.to_string()))
+    }
+
+    fn drop_field(&mut self, key: u64) -> Option<Field> {
+        let f = self.fields.remove(&key)?;
+        self.by_id.remove(&f.id);
+        Some(f)
+    }
+
+    fn drop_upload(&mut self, key: &(String, u32)) {
+        self.uploads.remove(key);
+        self.upload_order.retain(|k| k != key);
+    }
+
+    fn push_notice(&mut self, n: FieldNotice) {
+        if self.notices.len() >= MAX_NOTICES {
+            self.notices.pop_front();
+        }
+        self.notices.push_back(n);
+    }
+
+    /// The dataset used least recently that may go: not shown, not one of
+    /// `keep`, and (when `only` is given) one of that plugin's.
+    fn lru_dataset(
+        &self,
+        only: Option<&str>,
+        keep: &[(String, String)],
+    ) -> Option<(String, String)> {
+        let mut best: Option<((String, String), u64)> = None;
+        for f in self.fields.values() {
+            if only.is_some_and(|p| p != f.publisher) {
+                continue;
+            }
+            let key = (f.publisher.clone(), f.meta.dataset.clone());
+            if self.pinned.contains(&key) || keep.contains(&key) {
+                continue;
+            }
+            // A dataset is as recently used as its freshest field.
+            let freshest = self
+                .fields
+                .values()
+                .filter(|g| g.publisher == key.0 && g.meta.dataset == key.1)
+                .map(|g| g.last_used)
+                .max()
+                .unwrap_or(f.last_used);
+            if best.as_ref().is_none_or(|(_, t)| freshest < *t) {
+                best = Some((key, freshest));
+            }
+        }
+        best.map(|(k, _)| k)
+    }
+
+    fn evict_dataset(&mut self, publisher: &str, dataset: &str) {
+        let keys: Vec<u64> = self
+            .fields
+            .iter()
+            .filter(|(_, f)| f.publisher == publisher && f.meta.dataset == dataset)
+            .map(|(k, _)| *k)
+            .collect();
+        for k in keys {
+            let Some(f) = self.drop_field(k) else {
+                continue;
+            };
+            let mut tell: BTreeSet<String> = f.readers.clone();
+            tell.insert(f.publisher.clone());
+            for plugin in tell {
+                self.push_notice(FieldNotice {
+                    plugin,
+                    field_id: f.id.clone(),
+                    publisher: f.publisher.clone(),
+                    dataset: f.meta.dataset.clone(),
+                    kind: FieldNoticeKind::Evicted,
+                });
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- the store
+
+/// The engine's field store. Shared by every plugin and by the engine's own
+/// drawing and "weather here" reads.
+pub struct FieldStore {
+    dir: PathBuf,
+    /// False when the spill folder could not be made: nothing is stored.
+    usable: bool,
+    budget: Budget,
+    inner: Mutex<Inner>,
+    internal_upload: AtomicU64,
+}
+
+fn host_io(e: &std::io::Error) -> HostError {
+    if e.raw_os_error() == Some(libc::ENOSPC) || e.raw_os_error() == Some(libc::EDQUOT) {
+        HostError::Unavailable("no room on the disk for the field".into())
+    } else {
+        HostError::Failed("the field could not be written".into())
+    }
+}
+
+fn invalid(t: &str) -> HostError {
+    HostError::InvalidInput(t.into())
+}
+
+impl FieldStore {
+    /// The store, with its spill folder emptied (a link in its place is
+    /// removed, not followed). If the folder cannot be made the store is
+    /// there but refuses everything with `Unavailable`.
+    pub fn new(dir: PathBuf, budget: Budget) -> FieldStore {
+        let usable = match reset_dir(&dir) {
+            Ok(()) => true,
+            Err(e) => {
+                eprintln!(
+                    "dhruva: the field store is off: cannot use {}: {e}",
+                    dir.display()
+                );
+                false
+            }
+        };
+        FieldStore {
+            dir,
+            usable,
+            budget,
+            inner: Mutex::new(Inner::default()),
+            internal_upload: AtomicU64::new(0),
+        }
+    }
+
+    pub fn budget(&self) -> Budget {
+        self.budget
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    fn need_usable(&self) -> Result<(), HostError> {
+        if self.usable {
+            Ok(())
+        } else {
+            Err(HostError::Unavailable("the field store is off".into()))
+        }
+    }
+
+    // -------------------------------------------------------- shown set
+
+    /// The datasets that are shown now, as (publisher, dataset): they are
+    /// never evicted. The engine sets this (empty until a field is drawn).
+    pub fn set_pinned(&self, datasets: Vec<(String, String)>) {
+        lock(&self.inner).pinned = datasets.into_iter().collect();
+    }
+
+    /// Take what is waiting to be told to plugins (oldest first).
+    pub fn take_notices(&self) -> Vec<FieldNotice> {
+        lock(&self.inner).notices.drain(..).collect()
+    }
+
+    // -------------------------------------------------------- numbers (tests, status)
+
+    pub fn disk_used(&self) -> u64 {
+        lock(&self.inner).disk_used()
+    }
+
+    pub fn ram_used(&self) -> u64 {
+        lock(&self.inner).ram_used()
+    }
+
+    pub fn field_count(&self) -> usize {
+        lock(&self.inner).fields.len()
+    }
+
+    /// Uploads begun and not finished.
+    pub fn pending_uploads(&self) -> usize {
+        lock(&self.inner).uploads.len()
+    }
+
+    /// Bytes counted for one plugin (its fields and what it is sending).
+    pub fn plugin_bytes(&self, plugin: &str) -> u64 {
+        lock(&self.inner).plugin_bytes(plugin)
+    }
+
+    // -------------------------------------------------------- publish
+
+    /// Store a new field made of `grids` (one for each valid time) and give
+    /// back its id.
+    pub fn publish(
+        &self,
+        plugin: &str,
+        meta: FieldMeta,
+        grids: Vec<Grid>,
+    ) -> Result<FieldId, HostError> {
+        self.put(plugin, None, meta, grids)
+    }
+
+    /// Replace the data of a field of `plugin`; the id stays.
+    pub fn replace(
+        &self,
+        plugin: &str,
+        id: &str,
+        meta: FieldMeta,
+        grids: Vec<Grid>,
+    ) -> Result<(), HostError> {
+        self.put(plugin, Some(id.to_string()), meta, grids)
+            .map(|_| ())
+    }
+
+    fn put(
+        &self,
+        plugin: &str,
+        replaces: Option<String>,
+        meta: FieldMeta,
+        grids: Vec<Grid>,
+    ) -> Result<FieldId, HostError> {
+        let head = head_of(replaces, meta, &grids)?;
+        let upload = INTERNAL_UPLOAD_BASE
+            + (self.internal_upload.fetch_add(1, Ordering::Relaxed) % 0x4000_0000) as u32;
+        let mut stream: Vec<u8> = Vec::new();
+        for g in &grids {
+            stream.extend_from_slice(&floats_to_le(&g.values));
+        }
+        drop(grids);
+        let mut chunks = stream.chunks(MAX_FIELD_PART_BYTES).peekable();
+        let mut parts = 0u32;
+        if chunks.peek().is_none() {
+            self.upload_part(
+                plugin,
+                FieldPart {
+                    upload,
+                    seq: 0,
+                    head: Some(head),
+                    values_le: Vec::new(),
+                },
+            )?;
+            parts = 1;
+        } else {
+            let mut head = Some(head);
+            for (seq, c) in chunks.enumerate() {
+                let r = self.upload_part(
+                    plugin,
+                    FieldPart {
+                        upload,
+                        seq: seq as u32,
+                        head: head.take(),
+                        values_le: c.to_vec(),
+                    },
+                );
+                if let Err(e) = r {
+                    self.abort_upload(plugin, upload);
+                    return Err(e);
+                }
+                parts += 1;
+            }
+        }
+        self.upload_commit(plugin, upload, parts)
+    }
+
+    /// One part of a field being received. Part 0 carries the head, checks
+    /// every rule, makes room and opens the spill file; a half-sent upload
+    /// of the same number is dropped.
+    pub fn upload_part(&self, plugin: &str, part: FieldPart) -> Result<(), HostError> {
+        self.need_usable()?;
+        let key = (plugin.to_string(), part.upload);
+        if part.values_le.len() > MAX_FIELD_PART_BYTES || !part.values_le.len().is_multiple_of(4) {
+            return Err(invalid("a field part is not a whole number of values"));
+        }
+        if part.seq == 0 {
+            return self.begin_upload(plugin, part, key);
+        }
+        if part.head.is_some() {
+            return Err(invalid("only the first part has a head"));
+        }
+        // Later parts: find the upload, write, count.
+        let (file, expected, written) = {
+            let g = lock(&self.inner);
+            let u = g
+                .uploads
+                .get(&key)
+                .ok_or_else(|| invalid("no field is being sent"))?;
+            if part.seq != u.next_seq {
+                drop(g);
+                self.abort_upload(plugin, part.upload);
+                return Err(invalid("field parts out of order"));
+            }
+            (u.file.clone(), u.expected, u.written)
+        };
+        let n = part.values_le.len() as u64;
+        if written + n > expected {
+            self.abort_upload(plugin, part.upload);
+            return Err(invalid("more values than the grids need"));
+        }
+        {
+            let mut f = lock(&file);
+            if let Err(e) = f.file.write_all(&part.values_le) {
+                drop(f);
+                self.abort_upload(plugin, part.upload);
+                return Err(host_io(&e));
+            }
+        }
+        let mut g = lock(&self.inner);
+        let Some(u) = g.uploads.get_mut(&key) else {
+            return Err(invalid("the field was dropped while it was sent"));
+        };
+        u.written += n;
+        u.next_seq += 1;
+        Ok(())
+    }
+
+    fn begin_upload(
+        &self,
+        plugin: &str,
+        part: FieldPart,
+        key: (String, u32),
+    ) -> Result<(), HostError> {
+        let Some(head) = part.head else {
+            return Err(invalid("the first part of a field has its head"));
+        };
+        let per_plugin = self.budget.plugin_disk_bytes();
+        check_field_head(&head, per_plugin)?;
+        let expected = head
+            .total_values()
+            .and_then(|n| n.checked_mul(4))
+            .ok_or(HostError::TooLarge)?;
+        let mut g = lock(&self.inner);
+        // A half-sent upload of the same number is dropped.
+        g.drop_upload(&key);
+        // The oldest of a plugin's uploads goes when it starts a third.
+        let mine: Vec<(String, u32)> = g
+            .upload_order
+            .iter()
+            .filter(|(p, _)| p == plugin)
+            .cloned()
+            .collect();
+        if mine.len() >= MAX_UPLOADS_PER_PLUGIN
+            && let Some(old) = mine.first()
+        {
+            let old = old.clone();
+            g.drop_upload(&old);
+        }
+        // Identity rules, now and again at the commit.
+        let freed = match &head.replaces {
+            Some(id) => {
+                let Some(f) = g.find(id).filter(|f| f.publisher == plugin) else {
+                    return Err(invalid("no such field of yours"));
+                };
+                if !f.meta.same_identity(&head.meta) {
+                    return Err(invalid(
+                        "the identity (dataset, quantity, level, part) must stay the same",
+                    ));
+                }
+                f.bytes
+            }
+            None => {
+                if g.same_identity(plugin, &head.meta).is_some() {
+                    return Err(invalid("this field exists: use replace"));
+                }
+                if g.field_count(plugin) >= MAX_FIELDS_PER_PLUGIN {
+                    return Err(HostError::TooLarge);
+                }
+                0
+            }
+        };
+        let keep = vec![(plugin.to_string(), head.meta.dataset.clone())];
+        self.make_room(&mut g, plugin, expected, freed, &keep)?;
+        g.next_file += 1;
+        let path = self.dir.join(format!("up-{}.part", g.next_file));
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map_err(|e| host_io(&e))?;
+        let order_key = key.clone();
+        g.uploads.insert(
+            key,
+            Upload {
+                head,
+                expected,
+                written: 0,
+                next_seq: 1,
+                file: Arc::new(Mutex::new(UploadFile {
+                    path,
+                    file,
+                    done: false,
+                })),
+            },
+        );
+        g.upload_order.push_back(order_key.clone());
+        drop(g);
+        // The values of part 0.
+        let (file, _) = {
+            let g = lock(&self.inner);
+            match g.uploads.get(&order_key) {
+                Some(u) => (u.file.clone(), ()),
+                None => return Err(invalid("the field was dropped while it was sent")),
+            }
+        };
+        let n = part.values_le.len() as u64;
+        if n > expected {
+            self.abort_upload(plugin, order_key.1);
+            return Err(invalid("more values than the grids need"));
+        }
+        if let Err(e) = lock(&file).file.write_all(&part.values_le) {
+            self.abort_upload(plugin, order_key.1);
+            return Err(host_io(&e));
+        }
+        if let Some(u) = lock(&self.inner).uploads.get_mut(&order_key) {
+            u.written = n;
+        }
+        Ok(())
+    }
+
+    /// Make room for `need` bytes of `plugin`, evicting the datasets used
+    /// least recently (never a shown one, never one in `keep`): its own
+    /// first if it is over its half, then anyone's if the disk is full.
+    /// `freed` bytes of the plugin's are about to be replaced.
+    fn make_room(
+        &self,
+        g: &mut Inner,
+        plugin: &str,
+        need: u64,
+        freed: u64,
+        keep: &[(String, String)],
+    ) -> Result<(), HostError> {
+        let per = self.budget.plugin_disk_bytes();
+        if need > per {
+            return Err(HostError::TooLarge);
+        }
+        while g.plugin_bytes(plugin).saturating_sub(freed) + need > per {
+            let Some((p, d)) = g.lru_dataset(Some(plugin), keep) else {
+                return Err(HostError::TooLarge);
+            };
+            g.evict_dataset(&p, &d);
+        }
+        while g.disk_used().saturating_sub(freed) + need > self.budget.disk_bytes {
+            let Some((p, d)) = g.lru_dataset(None, keep) else {
+                return Err(HostError::TooLarge);
+            };
+            g.evict_dataset(&p, &d);
+        }
+        Ok(())
+    }
+
+    /// Drop a half-sent upload.
+    pub fn abort_upload(&self, plugin: &str, upload: u32) {
+        let key = (plugin.to_string(), upload);
+        lock(&self.inner).drop_upload(&key);
+    }
+
+    /// Drop every half-sent upload of a plugin (it stopped or went).
+    pub fn abort_uploads(&self, plugin: &str) {
+        let mut g = lock(&self.inner);
+        let keys: Vec<(String, u32)> = g
+            .uploads
+            .keys()
+            .filter(|(p, _)| p == plugin)
+            .cloned()
+            .collect();
+        for k in keys {
+            g.drop_upload(&k);
+        }
+    }
+
+    /// The last message of a field sent in `parts` parts: check it is all
+    /// there, then store it (or replace the field it replaces).
+    pub fn upload_commit(
+        &self,
+        plugin: &str,
+        upload: u32,
+        parts: u32,
+    ) -> Result<FieldId, HostError> {
+        self.need_usable()?;
+        let key = (plugin.to_string(), upload);
+        let up = {
+            let mut g = lock(&self.inner);
+            let Some(u) = g.uploads.get(&key) else {
+                return Err(invalid("no field is being sent"));
+            };
+            if u.next_seq != parts || u.written != u.expected {
+                g.drop_upload(&key);
+                return Err(invalid("the field is not complete"));
+            }
+            let Some(u) = g.uploads.remove(&key) else {
+                return Err(invalid("no field is being sent"));
+            };
+            g.upload_order.retain(|k| *k != key);
+            u
+        };
+        // The file is complete: move it to its place.
+        let final_path;
+        let spill_file;
+        {
+            let mut f = lock(&up.file);
+            if let Err(e) = f.file.flush() {
+                return Err(host_io(&e));
+            }
+            let mut g = lock(&self.inner);
+            g.next_file += 1;
+            final_path = self.dir.join(format!("f{}.f32", g.next_file));
+            drop(g);
+            if let Err(e) = std::fs::rename(&f.path, &final_path) {
+                return Err(host_io(&e));
+            }
+            f.done = true;
+            spill_file = f.file.try_clone().map_err(|e| host_io(&e))?;
+        }
+        let spill = Arc::new(Spill {
+            path: final_path,
+            file: spill_file,
+        });
+        let head = up.head;
+        let mut g = lock(&self.inner);
+        g.generation += 1;
+        let generation = g.generation;
+        let tick = g.touch_tick();
+        // The rules again: another upload may have taken the place meanwhile.
+        match &head.replaces {
+            Some(id) => {
+                let key = g
+                    .by_id
+                    .get(id)
+                    .copied()
+                    .filter(|k| g.fields.get(k).is_some_and(|f| f.publisher == plugin));
+                let Some(key) = key else {
+                    return Err(invalid("the field was removed while it was sent"));
+                };
+                let Some(f) = g.fields.get_mut(&key) else {
+                    return Err(invalid("the field was removed while it was sent"));
+                };
+                f.meta = head.meta;
+                f.area = head.area;
+                f.columns = head.columns;
+                f.rows = head.rows;
+                f.generation = generation;
+                f.bytes = up.expected;
+                f.spill = spill;
+                f.ram = None;
+                f.last_used = tick;
+                Ok(f.id.clone())
+            }
+            None => {
+                if g.same_identity(plugin, &head.meta).is_some() {
+                    return Err(invalid("this field exists: use replace"));
+                }
+                let mine = g.fields.values().filter(|f| f.publisher == plugin).count();
+                if mine >= MAX_FIELDS_PER_PLUGIN {
+                    return Err(HostError::TooLarge);
+                }
+                g.next_id += 1;
+                let n = g.next_id;
+                let id = format!("fld-{n}");
+                g.by_id.insert(id.clone(), n);
+                g.fields.insert(
+                    n,
+                    Field {
+                        id: id.clone(),
+                        publisher: plugin.to_string(),
+                        meta: head.meta,
+                        area: head.area,
+                        columns: head.columns,
+                        rows: head.rows,
+                        generation,
+                        bytes: up.expected,
+                        spill,
+                        ram: None,
+                        readers: BTreeSet::new(),
+                        last_used: tick,
+                    },
+                );
+                Ok(id)
+            }
+        }
+    }
+
+    // -------------------------------------------------------- remove
+
+    /// Remove a field `plugin` published.
+    pub fn remove(&self, plugin: &str, id: &str) -> Result<(), HostError> {
+        let mut g = lock(&self.inner);
+        let key = g
+            .by_id
+            .get(id)
+            .copied()
+            .filter(|k| g.fields.get(k).is_some_and(|f| f.publisher == plugin));
+        match key {
+            Some(k) => {
+                g.drop_field(k);
+                Ok(())
+            }
+            None => Err(invalid("no such field of yours")),
+        }
+    }
+
+    /// Remove every field of `dataset` that `plugin` published.
+    pub fn remove_dataset(&self, plugin: &str, dataset: &str) -> Result<(), HostError> {
+        let mut g = lock(&self.inner);
+        let keys: Vec<u64> = g
+            .fields
+            .iter()
+            .filter(|(_, f)| f.publisher == plugin && f.meta.dataset == dataset)
+            .map(|(k, _)| *k)
+            .collect();
+        for k in keys {
+            g.drop_field(k);
+        }
+        Ok(())
+    }
+
+    /// Everything of a plugin goes (it was turned off, updated or removed).
+    pub fn remove_plugin(&self, plugin: &str) {
+        let mut g = lock(&self.inner);
+        let keys: Vec<u64> = g
+            .fields
+            .iter()
+            .filter(|(_, f)| f.publisher == plugin)
+            .map(|(k, _)| *k)
+            .collect();
+        for k in keys {
+            g.drop_field(k);
+        }
+        let ups: Vec<(String, u32)> = g
+            .uploads
+            .keys()
+            .filter(|(p, _)| p == plugin)
+            .cloned()
+            .collect();
+        for k in ups {
+            g.drop_upload(&k);
+        }
+    }
+
+    // -------------------------------------------------------- list
+
+    /// The fields `reader` may see: its own, and with `may_read_others`
+    /// everyone's. Two plugins that publish the same quantity are both
+    /// listed.
+    pub fn list(&self, reader: &str, may_read_others: bool) -> Vec<FieldInfo> {
+        let g = lock(&self.inner);
+        g.fields
+            .values()
+            .filter(|f| f.publisher == reader || may_read_others)
+            .take(MAX_LISTED_FIELDS)
+            .map(Field::info)
+            .collect()
+    }
+
+    // -------------------------------------------------------- reading
+
+    /// A snapshot of a field for `reader`: `NotAllowed` for another
+    /// plugin's field without permission. A foreign read is remembered, so
+    /// the reader is told when the field is evicted.
+    fn snap_for(
+        &self,
+        reader: Option<&str>,
+        may_read_others: bool,
+        id: &str,
+    ) -> Result<Snap, HostError> {
+        let mut g = lock(&self.inner);
+        let tick = g.touch_tick();
+        let key = g.by_id.get(id).copied();
+        let Some(f) = key.and_then(|k| g.fields.get_mut(&k)) else {
+            return Err(invalid(&format!("no such field: {id}")));
+        };
+        if let Some(r) = reader
+            && f.publisher != r
+        {
+            if !may_read_others {
+                return Err(HostError::NotAllowed);
+            }
+            f.readers.insert(r.to_string());
+        }
+        f.last_used = tick;
+        Ok(f.snap())
+    }
+
+    /// The other half of an antimeridian pair, if there is one.
+    fn partner(&self, s: &Snap) -> Option<Snap> {
+        let g = lock(&self.inner);
+        g.fields
+            .values()
+            .find(|o| {
+                o.id != s.id
+                    && o.publisher == s.publisher
+                    && o.meta.dataset == s.meta.dataset
+                    && o.meta.quantity == s.meta.quantity
+                    && o.meta.level == s.meta.level
+                    && o.meta.part != s.meta.part
+            })
+            .map(Field::snap)
+    }
+
+    /// Keep a field in memory if it fits the RAM budget (its plugin's half
+    /// and the whole), making room by dropping the memory copies used least
+    /// recently. The file stays: this only makes reads faster.
+    fn warm(&self, s: &Snap) -> Snap {
+        if s.ram.is_some() {
+            return s.clone();
+        }
+        let bytes = s.total_values() as u64 * 4;
+        {
+            let mut g = lock(&self.inner);
+            if bytes > self.budget.plugin_ram_bytes() || bytes > self.budget.ram_bytes {
+                return s.clone();
+            }
+            let Some(k) = g.by_id.get(&s.id).copied() else {
+                return s.clone();
+            };
+            if g.fields
+                .get(&k)
+                .is_none_or(|f| f.generation != s.generation)
+            {
+                return s.clone();
+            }
+            // Drop memory copies, oldest first, of this plugin then of all.
+            let mine = s.publisher.clone();
+            for scope in [Some(mine.as_str()), None] {
+                loop {
+                    let over = match scope {
+                        Some(p) => g.plugin_ram(p) + bytes > self.budget.plugin_ram_bytes(),
+                        None => g.ram_used() + bytes > self.budget.ram_bytes,
+                    };
+                    if !over {
+                        break;
+                    }
+                    let victim = g
+                        .fields
+                        .iter()
+                        .filter(|(_, f)| f.ram.is_some() && f.id != s.id)
+                        .filter(|(_, f)| scope.is_none_or(|p| f.publisher == p))
+                        .min_by_key(|(_, f)| f.last_used)
+                        .map(|(k, _)| *k);
+                    let Some(v) = victim else {
+                        return s.clone();
+                    };
+                    if let Some(f) = g.fields.get_mut(&v) {
+                        f.ram = None;
+                    }
+                }
+            }
+        }
+        // Read outside the lock.
+        let mut all = vec![0.0f32; s.total_values()];
+        if s.read(0, &mut all).is_err() {
+            return s.clone();
+        }
+        let arc = Arc::new(all);
+        let mut g = lock(&self.inner);
+        if let Some(k) = g.by_id.get(&s.id).copied()
+            && let Some(f) = g.fields.get_mut(&k)
+            && f.generation == s.generation
+        {
+            f.ram = Some(arc.clone());
+            let mut out = s.clone();
+            out.ram = Some(arc);
+            return out;
+        }
+        s.clone()
+    }
+
+    /// Is the field kept in memory now? (For tests.)
+    pub fn in_memory(&self, id: &str) -> bool {
+        let g = lock(&self.inner);
+        g.find(id).is_some_and(|f| f.ram.is_some())
+    }
+
+    // -------------------------------------------------------- read-grid
+
+    /// The grids of a field that cover `from_ms` to `to_ms` (and the step
+    /// at or before `from_ms` and at or after `to_ms`), each cut to the
+    /// points inside `area` plus one more beyond each edge. For the engine's
+    /// own use: no plugin is checked or remembered.
+    pub fn read_grid(
+        &self,
+        id: &str,
+        area: Bbox,
+        from_ms: i64,
+        to_ms: i64,
+    ) -> Result<GridSet, HostError> {
+        let s = self.snap_for(None, true, id)?;
+        self.read_grid_snap(&s, area, from_ms, to_ms)
+    }
+
+    /// `read_grid` for a plugin that asked.
+    pub fn read_grid_for(
+        &self,
+        reader: &str,
+        may_read_others: bool,
+        id: &str,
+        area: Bbox,
+        from_ms: i64,
+        to_ms: i64,
+    ) -> Result<GridSet, HostError> {
+        let s = self.snap_for(Some(reader), may_read_others, id)?;
+        self.read_grid_snap(&s, area, from_ms, to_ms)
+    }
+
+    fn read_grid_snap(
+        &self,
+        s: &Snap,
+        area: Bbox,
+        from_ms: i64,
+        to_ms: i64,
+    ) -> Result<GridSet, HostError> {
+        let s = self.warm(s);
+        let cut = Cut::new(&s, area, from_ms, to_ms)?;
+        let all = cut.values(0, cut.total())?;
+        let per = cut.plane() * s.comps();
+        let grids = (0..cut.steps.len())
+            .map(|i| Grid {
+                area: cut.area,
+                columns: cut.cols as u32,
+                rows: cut.rows as u32,
+                values: all[i * per..(i + 1) * per].to_vec(),
+            })
+            .collect();
+        Ok(GridSet {
+            run_time_ms: s.meta.run_time_ms,
+            valid_times_ms: cut
+                .steps
+                .iter()
+                .map(|&i| s.meta.valid_times_ms[i])
+                .collect(),
+            grids,
+        })
+    }
+
+    /// One part of the answer to a read, for the wire. `generation` is 0
+    /// for part 0 and what part 0 said for the others: a field that was
+    /// replaced in between is `Busy`, and the reader starts again.
+    #[allow(clippy::too_many_arguments)]
+    pub fn read_grid_part(
+        &self,
+        reader: &str,
+        may_read_others: bool,
+        id: &str,
+        area: Bbox,
+        from_ms: i64,
+        to_ms: i64,
+        part: u32,
+        generation: u64,
+    ) -> Result<GridPart, HostError> {
+        let s = self.snap_for(Some(reader), may_read_others, id)?;
+        if part > 0 && generation != s.generation {
+            return Err(HostError::Busy);
+        }
+        let s = self.warm(&s);
+        let cut = Cut::new(&s, area, from_ms, to_ms)?;
+        let per_part = MAX_FIELD_PART_BYTES / 4;
+        let total = cut.total();
+        let parts = total.div_ceil(per_part).max(1);
+        let part_u = part as usize;
+        if part_u >= parts {
+            return Err(invalid("that part of the answer does not exist"));
+        }
+        let start = part_u * per_part;
+        let end = (start + per_part).min(total);
+        let values = cut.values(start, end)?;
+        Ok(GridPart {
+            parts: parts as u32,
+            generation: s.generation,
+            head: (part == 0).then(|| GridHead {
+                run_time_ms: s.meta.run_time_ms,
+                valid_times_ms: cut
+                    .steps
+                    .iter()
+                    .map(|&i| s.meta.valid_times_ms[i])
+                    .collect(),
+                area: cut.area,
+                columns: cut.cols as u32,
+                rows: cut.rows as u32,
+            }),
+            values_le: floats_to_le(&values),
+        })
+    }
+
+    // -------------------------------------------------------- sample
+
+    /// Sample fields at one time (see `fields.sample`): bilinear in space,
+    /// linear in time, vectors as u and v, directions as angles, NaN
+    /// outside the area or the time range. A field that is one of two
+    /// antimeridian parts is sampled as the joined field. One entry for
+    /// each id; a vector field gives `u0, v0, u1, v1, …`. For the engine's
+    /// own use: no plugin is checked.
+    pub fn sample(
+        &self,
+        ids: &[String],
+        points: &[(f64, f64)],
+        time_ms: i64,
+    ) -> Result<Vec<Vec<f32>>, HostError> {
+        self.sample_inner(None, true, ids, points, time_ms)
+    }
+
+    /// `sample` for a plugin that asked.
+    pub fn sample_for(
+        &self,
+        reader: &str,
+        may_read_others: bool,
+        ids: &[String],
+        points: &[(f64, f64)],
+        time_ms: i64,
+    ) -> Result<Vec<Vec<f32>>, HostError> {
+        self.sample_inner(Some(reader), may_read_others, ids, points, time_ms)
+    }
+
+    fn sample_inner(
+        &self,
+        reader: Option<&str>,
+        may_read_others: bool,
+        ids: &[String],
+        points: &[(f64, f64)],
+        time_ms: i64,
+    ) -> Result<Vec<Vec<f32>>, HostError> {
+        if ids.len() > MAX_SAMPLE_FIELDS || points.len() > MAX_SAMPLE_POINTS {
+            return Err(HostError::TooLarge);
+        }
+        for (lat, lon) in points {
+            check_field_point(*lat, *lon)?;
+        }
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            let s = self.snap_for(reader, may_read_others, id)?;
+            let mut group = vec![s];
+            if let Some(p) = self.partner(&group[0]) {
+                // A reader of one half reads the other: it is the same field.
+                if let Some(r) = reader {
+                    let mut g = lock(&self.inner);
+                    if let Some(f) = g
+                        .by_id
+                        .get(&p.id)
+                        .copied()
+                        .and_then(|k| g.fields.get_mut(&k))
+                        && f.publisher != r
+                    {
+                        f.readers.insert(r.to_string());
+                    }
+                }
+                group.push(p);
+            }
+            group.sort_by_key(|s| s.meta.part);
+            let group: Vec<Snap> = group.iter().map(|s| self.warm(s)).collect();
+            out.push(sample_group(&group, points, time_ms)?);
+        }
+        Ok(out)
+    }
+
+    /// Every value the shown datasets have at one point and time, for the
+    /// engine's "weather here". One entry for each field (the two halves of
+    /// an antimeridian pair count as one); fields with no data there are
+    /// left out. Empty while nothing is shown ([`FieldStore::set_pinned`]).
+    pub fn values_at(
+        &self,
+        lat_deg: f64,
+        lon_deg: f64,
+        time_ms: i64,
+    ) -> Result<Vec<PointValue>, HostError> {
+        check_field_point(lat_deg, lon_deg)?;
+        let firsts: Vec<(FieldId, FieldMeta, String)> = {
+            let g = lock(&self.inner);
+            let mut seen: BTreeSet<(String, String, String)> = BTreeSet::new();
+            g.fields
+                .values()
+                .filter(|f| g.is_pinned(&f.publisher, &f.meta.dataset))
+                .filter(|f| {
+                    // One entry for a pair: the lowest part's.
+                    seen.insert((
+                        f.publisher.clone(),
+                        f.meta.dataset.clone(),
+                        format!("{:?}|{:?}", f.meta.quantity, f.meta.level),
+                    ))
+                })
+                .map(|f| (f.id.clone(), f.meta.clone(), f.publisher.clone()))
+                .collect()
+        };
+        let mut out = Vec::new();
+        for (id, meta, publisher) in firsts {
+            let v = self.sample(std::slice::from_ref(&id), &[(lat_deg, lon_deg)], time_ms)?;
+            let values = v.into_iter().next().unwrap_or_default();
+            if values.is_empty() || values.iter().all(|x| x.is_nan()) {
+                continue;
+            }
+            out.push(PointValue {
+                field_id: id,
+                publisher,
+                dataset: meta.dataset,
+                quantity: meta.quantity,
+                level: meta.level,
+                source: meta.source,
+                run_time_ms: meta.run_time_ms,
+                values,
+            });
+        }
+        Ok(out)
+    }
+}
+
+/// Empty the spill folder and make sure it exists. A link in its place is
+/// removed, not followed.
+fn reset_dir(dir: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(dir) {
+        Ok(m) if m.file_type().is_symlink() => std::fs::remove_file(dir)?,
+        Ok(m) if m.is_dir() => {
+            for e in std::fs::read_dir(dir)? {
+                let e = e?;
+                let p = e.path();
+                let ty = e.file_type()?;
+                if ty.is_dir() {
+                    std::fs::remove_dir_all(&p)?;
+                } else {
+                    std::fs::remove_file(&p)?;
+                }
+            }
+        }
+        Ok(_) => std::fs::remove_file(dir)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    std::fs::create_dir_all(dir)
+}
+
+/// The head of a field made of in-memory grids, with every shape rule: all
+/// grids have the area, columns and rows of the first, and the values of
+/// each match them.
+fn head_of(
+    replaces: Option<String>,
+    meta: FieldMeta,
+    grids: &[Grid],
+) -> Result<FieldHead, HostError> {
+    let Some(first) = grids.first() else {
+        return Err(invalid("a field needs at least one grid"));
+    };
+    if meta.valid_times_ms.len() > MAX_FIELD_STEPS {
+        return Err(HostError::TooLarge);
+    }
+    if grids.len() != meta.valid_times_ms.len() {
+        return Err(invalid("one grid for each valid time"));
+    }
+    let comps = meta.quantity.components() as u64;
+    for g in grids {
+        check_bbox(&g.area, "a grid area")?;
+        if g.columns < 2 || g.rows < 2 {
+            return Err(invalid("a grid needs at least 2 columns and 2 rows"));
+        }
+        let n = u64::from(g.columns) * u64::from(g.rows);
+        if n > MAX_FIELD_POINTS {
+            return Err(HostError::TooLarge);
+        }
+        if g.values.len() as u64 != n * comps {
+            return Err(invalid("values do not match columns and rows"));
+        }
+        if g.columns != first.columns || g.rows != first.rows || g.area != first.area {
+            return Err(invalid(
+                "all grids of a field have the same area, columns and rows",
+            ));
+        }
+    }
+    Ok(FieldHead {
+        replaces,
+        meta,
+        area: first.area,
+        columns: first.columns,
+        rows: first.rows,
+    })
+}
+
+// ---------------------------------------------------------------- cutting
+
+/// The part of a field a read gives: some steps, a block of rows and
+/// columns. Values are made on demand by value index, so a part of a big
+/// answer costs about that part.
+struct Cut<'a> {
+    s: &'a Snap,
+    steps: Vec<usize>,
+    c_lo: usize,
+    r_lo: usize,
+    cols: usize,
+    rows: usize,
+    area: Bbox,
+}
+
+impl<'a> Cut<'a> {
+    fn new(s: &'a Snap, area: Bbox, from_ms: i64, to_ms: i64) -> Result<Cut<'a>, HostError> {
+        if from_ms > to_ms {
+            return Err(invalid("from-ms is above to-ms"));
+        }
+        check_bbox(&area, "the area")?;
+        // Steps: all inside the range, and the one at or before `from` and
+        // the one at or after `to` where they exist.
+        let t = &s.meta.valid_times_ms;
+        let mut picked: Vec<usize> = (0..t.len())
+            .filter(|&i| t[i] >= from_ms && t[i] <= to_ms)
+            .collect();
+        if let Some(i) = (0..t.len()).rev().find(|&i| t[i] <= from_ms) {
+            picked.push(i);
+        }
+        if let Some(i) = (0..t.len()).find(|&i| t[i] >= to_ms) {
+            picked.push(i);
+        }
+        picked.sort_unstable();
+        picked.dedup();
+        if picked.is_empty() {
+            // Every step is after `to` or before `from`: the nearest one.
+            picked.push(if t[0] > to_ms { 0 } else { t.len() - 1 });
+        }
+        let a = s.area;
+        let (cols, rows) = (s.columns as i64, s.rows as i64);
+        let dx = (a.east_deg - a.west_deg) / (cols - 1) as f64;
+        let dy = (a.north_deg - a.south_deg) / (rows - 1) as f64;
+        let c_lo = ((area.west_deg - a.west_deg) / dx - 1e-9).ceil() as i64 - 1;
+        let c_hi = ((area.east_deg - a.west_deg) / dx + 1e-9).floor() as i64 + 1;
+        let r_lo = ((a.north_deg - area.north_deg) / dy - 1e-9).ceil() as i64 - 1;
+        let r_hi = ((a.north_deg - area.south_deg) / dy + 1e-9).floor() as i64 + 1;
+        let (mut c_lo, mut c_hi) = (c_lo.max(0), c_hi.min(cols - 1));
+        let (mut r_lo, mut r_hi) = (r_lo.max(0), r_hi.min(rows - 1));
+        if c_lo > c_hi || r_lo > r_hi {
+            return Err(invalid("the area does not touch the field"));
+        }
+        if c_hi == c_lo {
+            if c_hi < cols - 1 {
+                c_hi += 1;
+            } else {
+                c_lo -= 1;
+            }
+        }
+        if r_hi == r_lo {
+            if r_hi < rows - 1 {
+                r_hi += 1;
+            } else {
+                r_lo -= 1;
+            }
+        }
+        Ok(Cut {
+            s,
+            steps: picked,
+            c_lo: c_lo as usize,
+            r_lo: r_lo as usize,
+            cols: (c_hi - c_lo + 1) as usize,
+            rows: (r_hi - r_lo + 1) as usize,
+            area: Bbox {
+                west_deg: a.west_deg + c_lo as f64 * dx,
+                east_deg: a.west_deg + c_hi as f64 * dx,
+                north_deg: a.north_deg - r_lo as f64 * dy,
+                south_deg: a.north_deg - r_hi as f64 * dy,
+            },
+        })
+    }
+
+    fn plane(&self) -> usize {
+        self.cols * self.rows
+    }
+
+    /// Values in the whole cut.
+    fn total(&self) -> usize {
+        self.steps.len() * self.s.comps() * self.plane()
+    }
+
+    /// The values `start..end` of the cut, in the order of a grid set: step
+    /// by step, each with its planes, row by row.
+    fn values(&self, start: usize, end: usize) -> Result<Vec<f32>, HostError> {
+        let s = self.s;
+        let comps = s.comps();
+        let plane = self.plane();
+        let mut out = vec![0.0f32; end - start];
+        let mut i = start;
+        while i < end {
+            let plane_no = i / plane;
+            let within = i % plane;
+            let row = within / self.cols;
+            let col = within % self.cols;
+            let run = (self.cols - col).min(end - i);
+            let step = self.steps[plane_no / comps];
+            let comp = plane_no % comps;
+            let src =
+                ((step * comps + comp) * s.rows + (self.r_lo + row)) * s.columns + self.c_lo + col;
+            s.read(src, &mut out[i - start..i - start + run])
+                .map_err(|_| HostError::Failed("a field could not be read".into()))?;
+            i += run;
+        }
+        Ok(out)
+    }
+}
+
+// ---------------------------------------------------------------- sampling
+
+/// How a time falls between the steps of a field: the two steps and the
+/// weight of the second, or `None` outside the range.
+fn time_weights(times: &[i64], t: i64) -> Option<(usize, usize, f64)> {
+    let (first, last) = (*times.first()?, *times.last()?);
+    if t < first || t > last {
+        return None;
+    }
+    let hi = times.partition_point(|&x| x < t);
+    if times[hi] == t {
+        return Some((hi, hi, 0.0));
+    }
+    let lo = hi - 1;
+    let w = (t - times[lo]) as f64 / (times[hi] - times[lo]) as f64;
+    Some((lo, hi, w))
+}
+
+fn contains(a: &Bbox, lat: f64, lon: f64) -> bool {
+    lat >= a.south_deg && lat <= a.north_deg && lon >= a.west_deg && lon <= a.east_deg
+}
+
+/// Sample one field, or the two halves of an antimeridian pair (sorted by
+/// part), at `points` and `time_ms`: `comps` values a point.
+fn sample_group(
+    group: &[Snap],
+    points: &[(f64, f64)],
+    time_ms: i64,
+) -> Result<Vec<f32>, HostError> {
+    let comps = group[0].comps();
+    let mut out = Vec::with_capacity(points.len() * comps);
+    let mut failed = false;
+    for &(lat, lon) in points {
+        // The half the point is in. A point at 180 is also at -180.
+        let mut pick = group.iter().find(|s| contains(&s.area, lat, lon));
+        let mut lon = lon;
+        if pick.is_none() && lon == 180.0 {
+            lon = -180.0;
+            pick = group.iter().find(|s| contains(&s.area, lat, lon));
+        }
+        let v = match pick {
+            Some(s) => sample_point(s, lat, lon, time_ms, &mut failed),
+            None => [f32::NAN, f32::NAN],
+        };
+        out.extend_from_slice(&v[..comps]);
+    }
+    if failed {
+        return Err(HostError::Failed("a field could not be read".into()));
+    }
+    Ok(out)
+}
+
+/// One point of one field (inside its area): bilinear, linear in time.
+fn sample_point(s: &Snap, lat: f64, lon: f64, time_ms: i64, failed: &mut bool) -> [f32; 2] {
+    let nan = [f32::NAN, f32::NAN];
+    let Some((t0, t1, wt)) = time_weights(&s.meta.valid_times_ms, time_ms) else {
+        return nan;
+    };
+    let a = s.area;
+    let x = (lon - a.west_deg) / (a.east_deg - a.west_deg) * (s.columns - 1) as f64;
+    let y = (a.north_deg - lat) / (a.north_deg - a.south_deg) * (s.rows - 1) as f64;
+    let c0 = (x.floor() as usize).min(s.columns - 2);
+    let r0 = (y.floor() as usize).min(s.rows - 2);
+    let (fx, fy) = (x - c0 as f64, y - r0 as f64);
+    let comps = s.comps();
+    let angle = s.meta.quantity.is_angle();
+    // (step, row, col, weight) of up to eight samples.
+    let mut taps: Vec<(usize, usize, usize, f64)> = Vec::with_capacity(8);
+    for (step, wst) in [(t0, 1.0 - wt), (t1, wt)] {
+        if wst <= 0.0 {
+            continue;
+        }
+        for (dr, wr) in [(0, 1.0 - fy), (1, fy)] {
+            for (dc, wc) in [(0, 1.0 - fx), (1, fx)] {
+                let w = wst * wr * wc;
+                if w > 0.0 {
+                    taps.push((step, r0 + dr, c0 + dc, w));
+                }
+            }
+        }
+    }
+    let mut out = [f32::NAN; 2];
+    for (comp, slot) in out.iter_mut().enumerate().take(comps) {
+        let (mut sum, mut sin, mut cos, mut bad) = (0.0f64, 0.0f64, 0.0f64, false);
+        for &(step, r, c, w) in &taps {
+            let at = ((step * comps + comp) * s.rows + r) * s.columns + c;
+            let v = s.one(at, failed);
+            if v.is_nan() {
+                bad = true;
+                break;
+            }
+            if angle {
+                let rad = f64::from(v).to_radians();
+                sin += w * rad.sin();
+                cos += w * rad.cos();
+            } else {
+                sum += w * f64::from(v);
+            }
+        }
+        *slot = if bad {
+            f32::NAN
+        } else if angle {
+            if sin.abs() < 1e-9 && cos.abs() < 1e-9 {
+                f32::NAN
+            } else {
+                // 0 to 360, never 360 itself (a tiny negative angle rounds
+                // up to 360 as an f32).
+                let d = sin.atan2(cos).to_degrees().rem_euclid(360.0) as f32;
+                if d >= 360.0 { 0.0 } else { d }
+            }
+        } else {
+            sum as f32
+        };
+    }
+    // A vector with one part missing has no direction: both are missing.
+    if comps == 2 && (out[0].is_nan() || out[1].is_nan()) {
+        return nan;
+    }
+    out
+}
+
+/// The values of floats from bytes, for the engine's reply path.
+pub fn floats(b: &[u8]) -> Result<Vec<f32>, HostError> {
+    le_to_floats(b).ok_or_else(|| invalid("not a whole number of values"))
+}

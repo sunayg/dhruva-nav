@@ -22,8 +22,8 @@ use dhruva_plugin_protocol::{
     Call, CallId, CallOutput, ColourModeKind, Event, EventKind, FaultKind, FixData, FollowState,
     FollowStatus, FrameError, FromHost, HostError, LatLon, Level, Limits, MAX_FILE_PART_BYTES,
     MAX_FRAME_BYTES, MAX_HOST_MSG_COST, Offers, PROTOCOL_VERSION, Permission, PluginId, Reply,
-    ReqId, Request, ReservedService, StorageOp, StoredFile, ToHost, read_frame_no_fds_measured,
-    write_frame,
+    ReqId, Request, ReservedService, SampleValues, StorageOp, StoredFile, ToHost, floats_to_le,
+    read_frame_no_fds_measured, write_frame,
 };
 
 use sha2::{Digest as _, Sha256};
@@ -874,6 +874,10 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
         ui: Mutex::new(BTreeMap::new()),
         fetches: Arc::new(net::FetchPool::default()),
         file_pool: Arc::new(net::FetchPool::with_limits(FILE_POOL)),
+        fields: Arc::new(super::fields::FieldStore::new(
+            data_dir.join("field-cache"),
+            super::fields::Budget::platform(),
+        )),
         #[cfg(feature = "test-hooks")]
         picked_open: Mutex::new(BTreeMap::new()),
         #[cfg(feature = "test-hooks")]
@@ -1431,6 +1435,9 @@ impl Sup {
     /// A plugin's layers go (it is off, removed or updated); the app is told
     /// of each.
     fn clear_layers(&self, id: &str) {
+        // Its fields go with its layers: nothing it published stays on the
+        // chart or in the store.
+        self.shared.fields.remove_plugin(id);
         for layer in self.shared.layers.clear_plugin(id) {
             self.emit(PluginEvent::LayerChanged {
                 id: id.to_string(),
@@ -1457,6 +1464,8 @@ impl Sup {
             // A layer it was in the middle of sending is not finished by a
             // plugin that is not running. (What the app already sees stays.)
             self.shared.layers.stop_plugin(id);
+            // The same for a field it was sending. (What is stored stays.)
+            self.shared.fields.abort_uploads(id);
         }
         // Struck off or switched off: its layers go, so nothing it drew is
         // left on the chart. (After a fault they stay, marked stopped.)
@@ -3227,7 +3236,7 @@ impl Sup {
         let Some(p) = self.plugs.get_mut(id) else {
             // A request about a plugin we do not know: a file call is
             // refused (the host is waiting), the rest are late messages.
-            if matches!(request, Request::Storage(_) | Request::PickedRead { .. }) {
+            if is_file_request(&request) {
                 self.send(
                     kind,
                     ToHost::Reply {
@@ -3308,7 +3317,7 @@ impl Sup {
             // Stopped, off, or waiting for a host: a late message. A file
             // call is refused, not left waiting.
             _ => {
-                if matches!(request, Request::Storage(_) | Request::PickedRead { .. }) {
+                if is_file_request(&request) {
                     self.send(
                         kind,
                         ToHost::Reply {
@@ -3385,11 +3394,20 @@ impl Sup {
                 Err(e) => Served::Now(Err(e)),
             };
         }
+        // The field store: its work (disk, sampling) runs on the file
+        // workers too, never here.
+        if let Some(req) = req
+            && is_field_request(&request)
+        {
+            return match self.queue_fields(kind, id, req, request, now) {
+                Ok(()) => Served::Queued,
+                Err(e) => Served::Now(Err(e)),
+            };
+        }
         // The stage 5 services: the permission is checked as for any request,
         // then the answer is "not built yet". No strike either way.
         if let Request::Reserved(service) = &request {
             let need = match service {
-                ReservedService::Fields => Permission::FieldsRead,
                 ReservedService::ChartQuery => Permission::ChartQuery,
             };
             return Served::Now(
@@ -3879,6 +3897,63 @@ impl Sup {
         );
     }
 
+    /// A field request: checked here (permission, rate), done by the file
+    /// workers, which answer into the host's outbox. Parts of a field and
+    /// of a read are not held to the 100 requests a second (a field of
+    /// 16 MB is 16 parts); the file pool's bounds hold them (1 running and
+    /// 8 waiting for each plugin, then `Busy`).
+    fn queue_fields(
+        &mut self,
+        kind: HostKind,
+        id: &str,
+        req: ReqId,
+        request: Request,
+        now: Duration,
+    ) -> Result<(), HostError> {
+        if !matches!(
+            request,
+            Request::FieldPart(_) | Request::FieldCommit { .. } | Request::FieldsRead { .. }
+        ) {
+            self.rate_ok(id, now)?;
+        }
+        let p = self.plugs.get(id).ok_or(HostError::NotAllowed)?;
+        let outbox = self.slots[si(kind)]
+            .conn
+            .as_ref()
+            .map(|c| c.outbox.clone())
+            .ok_or_else(|| HostError::Unavailable("not available".into()))?;
+        // Her own fields need no permission; other plugins' fields need
+        // `fields-read`, checked now (a revoke takes effect on the next
+        // request).
+        let may_read_others = self.may(id, Permission::FieldsRead).is_ok();
+        let (shared, plugin) = (self.shared.clone(), id.to_string());
+        let fields = self.shared.fields.clone();
+        let (epoch, want) = (p.epoch.clone(), p.epoch.load(Ordering::SeqCst));
+        let work: FileWork = Box::new(move || {
+            file_hook(&shared, &plugin, "fields", None);
+            run_fields(&fields, &plugin, may_read_others, request)
+        });
+        self.shared.file_pool.submit(
+            id,
+            Box::new(move || {
+                if epoch.load(Ordering::SeqCst) != want {
+                    return;
+                }
+                let result = catch_unwind(AssertUnwindSafe(work))
+                    .unwrap_or_else(|_| Err(HostError::Failed("the field call failed".into())));
+                if epoch.load(Ordering::SeqCst) != want {
+                    return;
+                }
+                if outbox.push(ToHost::Reply { req, result }).is_err() {
+                    let _ = outbox.push(ToHost::Reply {
+                        req,
+                        result: Err(HostError::Busy),
+                    });
+                }
+            }),
+        )
+    }
+
     /// A plugin's own file call, or a read of a picked file: handed to the
     /// file pool, which answers into the host's outbox. Refused here when it
     /// cannot be served at all.
@@ -4110,6 +4185,75 @@ fn add_nav_job(lines: &mut Vec<(String, VecDeque<NavJob>)>, job: NavJob) {
 
 /// What a file task computes; it runs on a file worker.
 type FileWork = Box<dyn FnOnce() -> Result<Reply, HostError> + Send>;
+
+/// A request the file workers answer: a storage call, a read of a picked
+/// file or a field call. If it cannot be served, it is refused, not left
+/// waiting.
+fn is_file_request(r: &Request) -> bool {
+    matches!(r, Request::Storage(_) | Request::PickedRead { .. }) || is_field_request(r)
+}
+
+fn is_field_request(r: &Request) -> bool {
+    matches!(
+        r,
+        Request::FieldPart(_)
+            | Request::FieldCommit { .. }
+            | Request::FieldsList
+            | Request::FieldsRead { .. }
+            | Request::FieldsSample { .. }
+            | Request::FieldRemove(_)
+            | Request::FieldRemoveDataset(_)
+    )
+}
+
+/// One field call, on a file worker.
+fn run_fields(
+    fields: &super::fields::FieldStore,
+    plugin: &str,
+    may_read_others: bool,
+    request: Request,
+) -> Result<Reply, HostError> {
+    match request {
+        Request::FieldPart(part) => fields.upload_part(plugin, part).map(|()| Reply::Done),
+        Request::FieldCommit { upload, parts } => fields
+            .upload_commit(plugin, upload, parts)
+            .map(Reply::FieldId),
+        Request::FieldsList => Ok(Reply::Fields(fields.list(plugin, may_read_others))),
+        Request::FieldsRead {
+            id,
+            area,
+            from_ms,
+            to_ms,
+            part,
+            generation,
+        } => fields
+            .read_grid_part(
+                plugin,
+                may_read_others,
+                &id,
+                area,
+                from_ms,
+                to_ms,
+                part,
+                generation,
+            )
+            .map(Reply::GridPart),
+        Request::FieldsSample {
+            ids,
+            points,
+            time_ms,
+        } => {
+            let points: Vec<(f64, f64)> = points.iter().map(|p| (p.lat_deg, p.lon_deg)).collect();
+            let rows = fields.sample_for(plugin, may_read_others, &ids, &points, time_ms)?;
+            Ok(Reply::Samples(
+                rows.iter().map(|r| SampleValues(floats_to_le(r))).collect(),
+            ))
+        }
+        Request::FieldRemove(id) => fields.remove(plugin, &id).map(|()| Reply::Done),
+        Request::FieldRemoveDataset(d) => fields.remove_dataset(plugin, &d).map(|()| Reply::Done),
+        _ => Err(HostError::Failed("not a field call".into())),
+    }
+}
 
 /// The test hook of the file workers (nothing in a build without it).
 fn file_hook(shared: &Shared, plugin: &str, what: &str, folder: Option<&Folder>) {

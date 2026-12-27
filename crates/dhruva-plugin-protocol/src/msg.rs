@@ -10,6 +10,7 @@
 //! tree that came from the host.
 
 use crate::bounds::*;
+use crate::fields::{MAX_LISTED_FIELDS, MAX_SAMPLE_BYTES};
 use crate::{MAX_PANEL_DEPTH, MAX_PANEL_NODES};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -288,10 +289,50 @@ pub enum Request {
         layer: String,
         parts: u32,
     },
-    /// A service built in stage 5 (`fields`, `chart-query`). The host does
-    /// not make this request in stage 4; if it comes, the engine checks the
-    /// permission and answers `Unavailable`.
+    /// A service built in stage 5 (`chart-query`). The host does not make
+    /// this request yet; if it comes, the engine checks the permission and
+    /// answers `Unavailable`.
     Reserved(ReservedService),
+    /// One part of a field (`publish` or `replace`) too big for one
+    /// message. Part 0 carries the head and opens the upload, dropping any
+    /// half-sent one with the same `upload` number; parts follow in order;
+    /// nothing is stored until [`Request::FieldCommit`].
+    FieldPart(crate::fields::FieldPart),
+    /// The last message of a field sent in parts: `parts` is how many were
+    /// sent. The engine checks the count and the values, then stores the
+    /// field. Answer: `Reply::FieldId`.
+    FieldCommit {
+        upload: u32,
+        parts: u32,
+    },
+    /// `list-fields`. Answer: `Reply::Fields`.
+    FieldsList,
+    /// One part of `read-grid`: the grids of a field cut to `area`, as
+    /// `GridPart` number `part` (0 first; the answer says how many there
+    /// are). `generation` is 0 for part 0 and the number part 0 gave for
+    /// the others: a field that changed in between is `Busy`. Answer:
+    /// `Reply::GridPart`.
+    FieldsRead {
+        #[serde(deserialize_with = "bytes_str::<_, 256>")]
+        id: String,
+        area: crate::fields::Bbox,
+        from_ms: i64,
+        to_ms: i64,
+        part: u32,
+        generation: u64,
+    },
+    /// `sample`. Answer: `Reply::Samples`.
+    FieldsSample {
+        #[serde(deserialize_with = "capped_vec::<_, _, 64>")]
+        ids: Vec<String>,
+        #[serde(deserialize_with = "capped_vec::<_, _, 20000>")]
+        points: Vec<LatLon>,
+        time_ms: i64,
+    },
+    /// `remove`. Answer: `Reply::Done`.
+    FieldRemove(#[serde(deserialize_with = "bytes_str::<_, 256>")] String),
+    /// `remove-dataset`. Answer: `Reply::Done`.
+    FieldRemoveDataset(#[serde(deserialize_with = "bytes_str::<_, 256>")] String),
 }
 
 /// One call on the plugin's data folder (WIT `storage`). Names follow the
@@ -351,11 +392,10 @@ pub struct StoredFile {
     pub size_bytes: u64,
 }
 
-/// The stage 5 services behind the new permissions.
+/// The services of stage 5 that are not built yet. (`fields` is: see
+/// [`Request::FieldPart`] and the requests after it.)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ReservedService {
-    /// Needs `Permission::FieldsRead`.
-    Fields,
     /// Needs `Permission::ChartQuery`.
     ChartQuery,
 }
@@ -421,7 +461,29 @@ pub enum Reply {
     },
     /// The user cancelled the picker.
     Cancelled,
+    /// The id of the field a commit stored (or kept, for a replace).
+    FieldId(#[serde(deserialize_with = "bytes_str::<_, 256>")] String),
+    /// The fields the plugin may see.
+    Fields(
+        #[serde(deserialize_with = "capped_vec::<_, _, MAX_LISTED_FIELDS>")]
+        Vec<crate::fields::FieldInfo>,
+    ),
+    /// One part of the answer to a read.
+    GridPart(crate::fields::GridPart),
+    /// The answer to a sample: one entry for each field asked, `f32`
+    /// little-endian (one value a point, two for a vector, u then v).
+    Samples(#[serde(deserialize_with = "capped_vec::<_, _, 64>")] Vec<SampleValues>),
 }
+
+/// The values one field gives in a sample, as `f32` little-endian bytes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SampleValues(
+    #[serde(
+        serialize_with = "ser_bytes",
+        deserialize_with = "capped_bytes::<_, MAX_SAMPLE_BYTES>"
+    )]
+    pub Vec<u8>,
+);
 
 // ---------------------------------------------------------------- data
 

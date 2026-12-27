@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+# Manifest of the field-probe test plugin (a plugin needs no permission for
+# its own fields; `fields_read` is for reading other plugins' fields).
+id = "org.example.field-probe"
+name = "Field probe"
+version = "0.1.0"
+api = "0.1.0"
+author = "Dhruva contributors"
+licence = "Apache-2.0 OR MIT"
+source = "https://github.com/sunayg/dhruva-nav"
+description = "Test plugin: publishes a wind field of 4.7 MB, samples it and reads it back."
+memory_mib = 64
+
+[permissions]

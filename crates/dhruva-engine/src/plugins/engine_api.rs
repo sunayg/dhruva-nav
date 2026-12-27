@@ -29,6 +29,12 @@ impl Engine {
         }
     }
 
+    /// The field store plugins publish into (G15). `None` when the engine
+    /// runs without a plugin system.
+    pub fn plugin_fields(&self) -> Option<std::sync::Arc<super::fields::FieldStore>> {
+        self.plugin_manager().map(|m| m.fields().clone())
+    }
+
     /// Every installed plugin and what it is doing.
     pub fn plugin_states(&self) -> Vec<(String, PluginState)> {
         self.plugin_manager()

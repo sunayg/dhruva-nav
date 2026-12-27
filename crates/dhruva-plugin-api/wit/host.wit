@@ -244,3 +244,241 @@ interface jobs {
     /// True once the person (or the engine) cancelled the job.
     is-cancelled: func(job: u64) -> bool;
 }
+
+/// Fields: gridded data such as wind and waves (spec §7.5, §9.3).
+/// Permission `fields-read` to read other plugins' fields; a plugin needs
+/// none for its own.
+///
+/// Shapes are fixed for 1.0; after the freeze an existing enum,
+/// variant or record never changes (spec §7.1).
+///
+/// **Grids.** A grid is a regular lat/lon grid of *points* (not cells).
+/// `columns >= 2`, `rows >= 2`. Point (row 0, column 0) is the north-west
+/// corner (`north-deg`, `west-deg`); rows run north to south, columns
+/// west to east; the last point sits on `south-deg` and `east-deg`. So the
+/// spacing is `(east-deg - west-deg) / (columns - 1)` and
+/// `(north-deg - south-deg) / (rows - 1)`. `values` is row-major. A vector
+/// quantity has `2 * columns * rows` values: all u values, then all v.
+/// NaN means "no data". All times are UTC milliseconds.
+///
+/// **Longitudes and the antimeridian.** Longitudes are -180 to 180 and
+/// `west-deg < east-deg` always; a grid never wraps. Data that crosses
+/// 180° is published as two fields with the same `dataset`, `quantity` and
+/// `level`: `part` 0, the western side, which ends at `east-deg` 180, and
+/// `part` 1, the eastern side, which starts at `west-deg` -180. The engine
+/// joins the parts when it draws or samples. A global grid is published
+/// with its first column repeated at the end (`west-deg` -180 and
+/// `east-deg` 180, the column at 180 a copy of the one at -180), so there
+/// is no empty strip at the seam; the engine does not wrap a grid by
+/// itself. `read-grid` takes an area that does not wrap either; a reader
+/// whose area crosses 180° makes two calls. A point at 180 and one at -180
+/// are the same place.
+///
+/// **Who publishes.** The plugin never says who it is: the engine stamps
+/// the publisher on every field, and a plugin cannot publish as another.
+///
+/// **Bad numbers.** Any non-finite number (NaN, infinity) in a box, a
+/// point or a time, a latitude outside -90 to 90, a longitude outside -180
+/// to 180, a box with south above north or west not below east, or a
+/// grid whose `values` length does not match its `columns` and `rows`, is
+/// `invalid-input`, and nothing is stored. (NaN *inside* `values` is
+/// fine: it means "no data".) The same: a NaN or infinite `height-m` or
+/// `level-hpa`, a negative height or hPa, `sequence(0)`, valid times that
+/// are not strictly ascending (a duplicate counts), and `read-grid` with
+/// `from-ms` above `to-ms`.
+///
+/// **Limits** (an over-limit call returns `too-large` or `invalid-input`;
+/// nothing is stored): at most 64 fields a plugin; at most 4,000,000 points
+/// in a grid; at most 241 time steps a field (hourly for 10 days); at most
+/// 128 MiB of grid data a plugin in the field store's disk budget (64 MiB on
+/// Android; the RAM budget is smaller and set by the engine); at most
+/// 10,000 points and 16 fields in one `sample`. All grids of one field have
+/// the same area, `columns` and `rows`, one grid per entry of
+/// `valid-times-ms`, in order.
+///
+/// **Big calls.** A field can be about 16 MB. The plugin passes the whole
+/// field in one call and never cuts it up. A call whose message would pass
+/// `MAX_HOST_MSG_BODY` (about 1.9 MiB) is split into parts by the host and
+/// put together again by the engine, and a big reply comes back the same
+/// way. Only the limits above bound a call. A big `publish` or `read-grid`
+/// can need more than the default plugin memory: ask for more with
+/// `memory_mib` in the manifest.
+///
+/// **A closed list.** `field-quantity` is fixed at 1.0. A later quantity
+/// (visibility, humidity, sea ice) comes as a new `@since` interface, not as
+/// a new case.
+@since(version = 0.1.0)
+interface fields {
+    use types.{lat-lon, host-error};
+
+    record bbox {
+        south-deg: f64,
+        west-deg: f64,
+        north-deg: f64,
+        east-deg: f64,
+    }
+
+    /// What a field holds, with its fixed unit. Wave directions are the
+    /// direction the waves come *from*, in degrees true, 0 to 360 (as GRIB
+    /// gives it); the engine interpolates them as angles. Wind and current
+    /// are vectors (`wind-mps`, `current-mps`): u towards
+    /// east, v towards north. Magnetic values are never stored.
+    ///
+    /// Vector quantities: `wind-mps` and `current-mps`. All others are
+    /// scalars.
+    enum field-quantity {
+        /// Wind u/v, m/s. Usually at `height-m(10)`.
+        wind-mps,
+        /// Wind gust, m/s.
+        gust-mps,
+        /// Mean sea level pressure, Pa.
+        pressure-msl-pa,
+        /// Surface current u/v, m/s.
+        current-mps,
+        /// Significant wave height of the total sea, m.
+        wave-height-m,
+        /// Mean direction of the total sea, degrees true, coming from.
+        wave-dir-mean-from-deg,
+        /// Peak direction of the total sea, degrees true, coming from.
+        wave-dir-peak-from-deg,
+        /// Mean period of the total sea, s.
+        wave-period-mean-s,
+        /// Peak period of the total sea, s.
+        wave-period-peak-s,
+        /// Wind-sea significant height, m.
+        wind-wave-height-m,
+        /// Wind-sea direction, degrees true, coming from.
+        wind-wave-dir-from-deg,
+        /// Wind-sea period, s.
+        wind-wave-period-s,
+        /// Swell significant height, m.
+        swell-height-m,
+        /// Swell direction, degrees true, coming from.
+        swell-dir-from-deg,
+        /// Swell period, s.
+        swell-period-s,
+        /// Rain rate, kg m^-2 s^-1 (1 kg m^-2 s^-1 = 3600 mm/h). A plugin
+        /// whose source gives accumulated rain turns it into a rate.
+        rain-rate-kg-m2-s,
+        /// Air temperature, K. Usually at `height-m(2)`.
+        air-temperature-k,
+        /// Sea surface temperature, K.
+        sea-temperature-k,
+        /// Convective available potential energy, J/kg.
+        cape-j-kg,
+        /// Total cloud cover, percent 0 to 100.
+        cloud-cover-pct,
+    }
+
+    /// Where in the air a value is. Fixed now so 10 m wind and 2 m
+    /// temperature are told apart from other heights.
+    variant field-level {
+        /// At the surface or sea level (pressure, waves, sea
+        /// temperature, current, rain).
+        surface,
+        /// Metres above the surface (10 m wind, 2 m air).
+        height-m(f64),
+        /// A pressure level, hPa (for example 500).
+        level-hpa(f64),
+        /// An ordered partition of a wave spectrum, as GRIB level type
+        /// 241 gives it: 1 for the first swell, 2 for the second, 3 for
+        /// the third. Used with the `swell-*` quantities.
+        sequence(u8),
+    }
+
+    /// What a plugin gives when it publishes. Identity of a field inside
+    /// one plugin: (`dataset`, `quantity`, `level`, `part`).
+    record field-meta {
+        /// Groups the fields of one file or one download (one model run).
+        /// A plugin-chosen id, at most 64 bytes of ASCII letters, digits,
+        /// `.`, `-` and `_`.
+        dataset: string,
+        quantity: field-quantity,
+        level: field-level,
+        /// 0, or 1 for the eastern part of data that crosses 180°.
+        part: u8,
+        /// Model run time (UTC ms).
+        run-time-ms: s64,
+        /// The valid time of each grid, ascending.
+        valid-times-ms: list<s64>,
+        /// The model or source name, for example "GFS 0.25°".
+        source: string,
+    }
+
+    /// What `list-fields` returns for a field: its metadata and what the
+    /// engine added.
+    record field-info {
+        /// Made by the engine; stable until the field is removed. It stays
+        /// the same when the field is replaced.
+        id: string,
+        /// Stamped by the engine: the plugin id that published it.
+        publisher: string,
+        meta: field-meta,
+        area: bbox,
+        columns: u32,
+        rows: u32,
+    }
+
+    /// What `read-grid` returns: the grids with their times, so a `replace`
+    /// between `list-fields` and `read-grid` cannot pair grids with the
+    /// wrong times.
+    record grid-set {
+        run-time-ms: s64,
+        /// The valid time of each grid, ascending, one per grid.
+        valid-times-ms: list<s64>,
+        /// All with the same area, `columns` and `rows`.
+        grids: list<grid>,
+    }
+
+    record grid {
+        area: bbox,
+        columns: u32,
+        rows: u32,
+        /// Row-major, `columns * rows` values (twice that for vectors:
+        /// u, then v), f32.
+        values: list<f32>,
+    }
+
+    /// Every field the plugin may see: its own, and with `fields-read`
+    /// those of other plugins. No silent winner: when two plugins publish
+    /// the same quantity the list shows both.
+    list-fields: func() -> result<list<field-info>, host-error>;
+
+    /// Stores a new field and returns its id. `invalid-input` if the
+    /// identity already exists (use `replace`). One grid per valid time.
+    publish: func(meta: field-meta, data: list<grid>) -> result<string, host-error>;
+
+    /// Replaces the data of a field the plugin published, keeping its id.
+    /// `meta` must have the same identity (`dataset`, `quantity`, `level`,
+    /// `part`) as the field, or the call is `invalid-input`; run time,
+    /// valid times and source may change. Plugins that read it get a
+    /// `field-replaced` time event.
+    replace: func(field-id: string, meta: field-meta, data: list<grid>) -> result<_, host-error>;
+
+    /// Removes a field the plugin published. Readers get `field-dropped`.
+    remove: func(field-id: string) -> result<_, host-error>;
+
+    /// Removes every field of a dataset the plugin published.
+    remove-dataset: func(dataset: string) -> result<_, host-error>;
+
+    /// Samples in batches at one chart time: bilinear in space, linear in
+    /// time between the two nearest steps. The result has one entry per
+    /// field id, in order. A field that is one of two antimeridian parts
+    /// is sampled as the joined field: the engine joins the parts of one
+    /// field when sampling by either part's id, so both ids give the same
+    /// answer. Each entry has one value per point (vector
+    /// fields: two, u then v, per point: `u0, v0, u1, v1, ...`). NaN means
+    /// no data (outside the area or the time range).
+    sample: func(field-ids: list<string>, points: list<lat-lon>, time-ms: s64) -> result<list<list<f32>>, host-error>;
+
+    /// Copies the grids of a field into the plugin once, so a routing run
+    /// samples them in its own memory. It returns the grids that cover
+    /// `from-ms` to `to-ms` *and* the step at or before `from-ms` and the
+    /// step at or after `to-ms` (where they exist), so a time inside the
+    /// range can be interpolated at both ends. Each grid is cut to the
+    /// source points inside `area` plus one more point beyond each edge
+    /// (where it exists), so sampling near an edge of `area` works and the
+    /// grid is never smaller than 2 by 2. The times come back with the
+    /// grids.
+    read-grid: func(field-id: string, area: bbox, from-ms: s64, to-ms: s64) -> result<grid-set, host-error>;
+}

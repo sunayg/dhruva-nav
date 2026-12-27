@@ -25,6 +25,7 @@ world plugin {
     import storage;
     import net;
     import jobs;
+    import fields;
 
     export guest;
 }

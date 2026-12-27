@@ -386,6 +386,17 @@ impl Shared {
             Request::Reserved(_) => reply(Err(HostError::Unavailable(
                 "this service is not available yet".into(),
             ))),
+            // `fields` is answered by the kit's `FakeFields` inside the host
+            // (it never sends these); a request that comes anyway is told so.
+            Request::FieldPart(_)
+            | Request::FieldCommit { .. }
+            | Request::FieldsList
+            | Request::FieldsRead { .. }
+            | Request::FieldsSample { .. }
+            | Request::FieldRemove(_)
+            | Request::FieldRemoveDataset(_) => reply(Err(HostError::Unavailable(
+                "fields are answered by the kit's fake".into(),
+            ))),
         }
     }
 

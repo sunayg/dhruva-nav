@@ -4,7 +4,7 @@
 //! out so that a change to one side is a compile error here, not a silent
 //! mismatch.
 
-use crate::linker::bindings::dhruva::plugin::{route_drafts, types as w};
+use crate::linker::bindings::dhruva::plugin::{fields as wf, route_drafts, types as w};
 use dhruva_plugin_protocol as p;
 
 /// Both directions for an enum whose cases carry nothing.
@@ -611,6 +611,120 @@ impl From<w::Offers> for p::Offers {
                 .collect(),
             settings_schema: x.settings_schema,
             wants: x.wants.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+// ---------------------------------------------------------------- fields
+
+unit_enum!(
+    wf::FieldQuantity,
+    p::FieldQuantity,
+    [
+        WindMps,
+        GustMps,
+        PressureMslPa,
+        CurrentMps,
+        WaveHeightM,
+        WaveDirMeanFromDeg,
+        WaveDirPeakFromDeg,
+        WavePeriodMeanS,
+        WavePeriodPeakS,
+        WindWaveHeightM,
+        WindWaveDirFromDeg,
+        WindWavePeriodS,
+        SwellHeightM,
+        SwellDirFromDeg,
+        SwellPeriodS,
+        RainRateKgM2S,
+        AirTemperatureK,
+        SeaTemperatureK,
+        CapeJKg,
+        CloudCoverPct
+    ]
+);
+
+impl From<wf::Bbox> for p::Bbox {
+    fn from(x: wf::Bbox) -> Self {
+        p::Bbox {
+            south_deg: x.south_deg,
+            west_deg: x.west_deg,
+            north_deg: x.north_deg,
+            east_deg: x.east_deg,
+        }
+    }
+}
+
+impl From<p::Bbox> for wf::Bbox {
+    fn from(x: p::Bbox) -> Self {
+        wf::Bbox {
+            south_deg: x.south_deg,
+            west_deg: x.west_deg,
+            north_deg: x.north_deg,
+            east_deg: x.east_deg,
+        }
+    }
+}
+
+impl From<wf::FieldLevel> for p::FieldLevel {
+    fn from(x: wf::FieldLevel) -> Self {
+        match x {
+            wf::FieldLevel::Surface => p::FieldLevel::Surface,
+            wf::FieldLevel::HeightM(h) => p::FieldLevel::HeightM(h),
+            wf::FieldLevel::LevelHpa(h) => p::FieldLevel::LevelHpa(h),
+            wf::FieldLevel::Sequence(n) => p::FieldLevel::Sequence(n),
+        }
+    }
+}
+
+impl From<p::FieldLevel> for wf::FieldLevel {
+    fn from(x: p::FieldLevel) -> Self {
+        match x {
+            p::FieldLevel::Surface => wf::FieldLevel::Surface,
+            p::FieldLevel::HeightM(h) => wf::FieldLevel::HeightM(h),
+            p::FieldLevel::LevelHpa(h) => wf::FieldLevel::LevelHpa(h),
+            p::FieldLevel::Sequence(n) => wf::FieldLevel::Sequence(n),
+        }
+    }
+}
+
+impl From<wf::FieldMeta> for p::FieldMeta {
+    fn from(x: wf::FieldMeta) -> Self {
+        p::FieldMeta {
+            dataset: x.dataset,
+            quantity: x.quantity.into(),
+            level: x.level.into(),
+            part: x.part,
+            run_time_ms: x.run_time_ms,
+            valid_times_ms: x.valid_times_ms,
+            source: x.source,
+        }
+    }
+}
+
+impl From<p::FieldMeta> for wf::FieldMeta {
+    fn from(x: p::FieldMeta) -> Self {
+        wf::FieldMeta {
+            dataset: x.dataset,
+            quantity: x.quantity.into(),
+            level: x.level.into(),
+            part: x.part,
+            run_time_ms: x.run_time_ms,
+            valid_times_ms: x.valid_times_ms,
+            source: x.source,
+        }
+    }
+}
+
+impl From<p::FieldInfo> for wf::FieldInfo {
+    fn from(x: p::FieldInfo) -> Self {
+        wf::FieldInfo {
+            id: x.id,
+            publisher: x.publisher,
+            meta: x.meta.into(),
+            area: x.area.into(),
+            columns: x.columns,
+            rows: x.rows,
         }
     }
 }
