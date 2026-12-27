@@ -1095,6 +1095,7 @@ impl Layers {
                 | (u64::from(state) << 34),
             px_per_mm_bits: ppm(px_per_mm).to_bits(),
             generation: stored.version,
+            band: CacheKey::ALL_BANDS,
         };
         if let Some(hit) = lock(&self.cache).get(&key) {
             return (!hit.is_empty()).then_some(hit);

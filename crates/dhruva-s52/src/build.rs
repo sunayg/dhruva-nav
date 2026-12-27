@@ -4,8 +4,12 @@
 //!
 //! # What goes in, in what order
 //!
-//! `cells` run coarse to fine (by compilation scale). The list is built
-//! finest first (rulings R15, R16, R20):
+//! `cells` run coarse to fine (by compilation scale) within one chart
+//! folder, and folder by folder (top folder last, as the engine passes
+//! them): the cells of one folder stay together. The list is built finest
+//! first (rulings R15, R16, R20). With `cell_ranks` (see
+//! [`build_draw_list_ranked`]) a raster clip cuts only the cells of its own
+//! folder or of folders below it; without them every raster may cut:
 //! 1. For each cell, finest first: one `ClipOut` per ring of each raster in
 //!    `req.clip_out` that is more detailed than this cell (smaller scale)
 //!    and was not cut before a finer cell; then the cell's geometry, in
@@ -561,6 +565,15 @@ const TILE_SQUARE: Square = Square {
     min: 0.0,
     max: TILE,
 };
+/// Area fills run this far past the tile (#87). The painter cuts each
+/// tile at its edge rounded to a whole pixel, which may lie up to half a
+/// pixel beyond the true edge, and a GPU may shade a fill's own edge
+/// partly: a fill that stopped exactly at the tile edge left a hairline of
+/// background between tiles at a fractional zoom or pixel ratio.
+const FILL_SQUARE: Square = Square {
+    min: -BUFFER,
+    max: TILE + BUFFER,
+};
 /// Lines run this far past the tile, so their ends meet the neighbour's.
 const STROKE_SQUARE: Square = Square {
     min: -BUFFER,
@@ -830,6 +843,20 @@ fn aton(f: &Feature, source: CellSource) -> Option<Aton> {
 /// The draw list of `req.tile` from `cells` (coarse to fine). Never panics
 /// on bad geometry or values; what cannot be drawn is left out.
 pub fn build_draw_list(cells: &[&PreparedCell], req: &VectorRequest, lib: &Library) -> DrawList {
+    build_draw_list_ranked(cells, &[], req, lib)
+}
+
+/// [`build_draw_list`] where cell `i` has folder rank `cell_ranks[i]` (0 is
+/// the top folder; a missing one is `u32::MAX`): a raster clip cuts a cell
+/// only if the clip is finer than the cell and the clip's rank is not
+/// greater than the cell's. The cells run folder by folder and each
+/// folder's cells must stay together, coarse to fine inside it.
+pub fn build_draw_list_ranked(
+    cells: &[&PreparedCell],
+    cell_ranks: &[u32],
+    req: &VectorRequest,
+    lib: &Library,
+) -> DrawList {
     let fr = Frame::new(req.tile, sane_px_per_mm(req.px_per_mm));
     let units_per_mm = fr.units_per_mm;
     let mut b = Builder {
@@ -847,12 +874,12 @@ pub fn build_draw_list(cells: &[&PreparedCell], req: &VectorRequest, lib: &Libra
         lc_reach: lc_reach_mm(lib) * units_per_mm,
         edge_top: HashMap::new(),
     };
-    // One entry per raster ring: its chart's scale and the ring.
-    let raster: Vec<(u32, Vec<P>)> = req
+    // One entry per raster ring: its chart's scale and rank, and the ring.
+    let raster: Vec<(u32, u32, Vec<P>)> = req
         .clip_out
         .iter()
-        .flat_map(|c| c.rings.iter().map(move |r| (c.scale, r)))
-        .flat_map(|(scale, r)| {
+        .flat_map(|c| c.rings.iter().map(move |r| (c.scale, c.rank, r)))
+        .flat_map(|(scale, rank, r)| {
             // Each ring alone, once per world copy that reaches the tile.
             let fr = &b.fr;
             fr.world_paths(std::slice::from_ref(r), CLIP_MARGIN)
@@ -860,36 +887,38 @@ pub fn build_draw_list(cells: &[&PreparedCell], req: &VectorRequest, lib: &Libra
                 .map(|w| {
                     (
                         scale,
+                        rank,
                         tessellate::clip_ring(&fr.local_ring(&w), CLIP_SQUARE),
                     )
                 })
                 .collect::<Vec<_>>()
         })
-        .filter(|(_, r)| !r.is_empty())
+        .filter(|(_, _, r)| !r.is_empty())
         .collect();
     let mut emitted = vec![false; raster.len()];
     // Coverage of the finer cells drawn so far, one entry per cell.
     let mut finer: Vec<Cover> = Vec::new();
-    for cell in cells.iter().rev() {
+    for (cell_at, cell) in cells.iter().enumerate().rev() {
         // Scale 0 (not given) ranks as S57Cell::NO_SCALE, as in the quilt.
         // A CM93 cell ranks under every other chart (`CM93_RANK`).
         let scale = cell.cell.rank_scale();
         // Rasters more detailed than this cell win over it.
-        let wins = |s: u32| s < scale;
+        let cell_rank = cell_ranks.get(cell_at).copied().unwrap_or(u32::MAX);
+        let wins = |s: u32, rank: u32| s < scale && rank <= cell_rank;
         let mut covered = finer.clone();
         covered.extend(
             raster
                 .iter()
-                .filter(|(s, _)| wins(*s))
-                .map(|(_, r)| vec![r.clone()]),
+                .filter(|(s, k, _)| wins(*s, *k))
+                .map(|(_, _, r)| vec![r.clone()]),
         );
         if tile_covered(&covered) {
             continue;
         }
         let section = b.sections.len();
         b.sections.push(Section::default());
-        for (k, (s, _)) in raster.iter().enumerate() {
-            if wins(*s) && !emitted[k] {
+        for (k, (s, rank, _)) in raster.iter().enumerate() {
+            if wins(*s, *rank) && !emitted[k] {
                 emitted[k] = true;
                 b.sections[section].rasters_before.push(k);
             }
@@ -915,7 +944,7 @@ pub fn build_draw_list(cells: &[&PreparedCell], req: &VectorRequest, lib: &Libra
         items.extend(
             sec.rasters_before
                 .iter()
-                .map(|&k| clip_out(std::slice::from_ref(&raster[k].1))),
+                .map(|&k| clip_out(std::slice::from_ref(&raster[k].2))),
         );
         sec.items.sort_by_key(|(p, r, seq, _)| (*p, *r, *seq));
         items.extend(sec.items.into_iter().map(|(_, _, _, item)| item));
@@ -1182,7 +1211,7 @@ impl Builder<'_> {
             shape.strokes()
         };
         let mut lines: Vec<(Instruction, u8)> = Vec::new();
-        // Area rings clipped to the tile, made once.
+        // Area rings clipped to the tile and a margin, made once.
         let mut clipped: Option<Vec<Vec<P>>> = None;
         let mut clipped_rings = |fr: &Frame, shape: &Shape| -> Vec<Vec<P>> {
             clipped
@@ -1191,7 +1220,7 @@ impl Builder<'_> {
                         .iter()
                         .map(|r| {
                             let local: Vec<P> = r.iter().map(|p| fr.local(*p)).collect();
-                            tessellate::clip_ring(&local, TILE_SQUARE)
+                            tessellate::clip_ring(&local, FILL_SQUARE)
                         })
                         .filter(|r| !r.is_empty())
                         .collect(),

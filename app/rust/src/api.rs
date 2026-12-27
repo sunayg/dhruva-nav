@@ -11,12 +11,18 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use dhruva_charts::{ChartGroup, ChartInfo, ChartKind, GroupElement};
 use dhruva_core::{ColourMode, LatLon, MagZone, bearing_deg, distance_nm};
+use dhruva_download::sources::{Format, Pack, Source, SourceList};
+use dhruva_engine::downloads::PackUpdate;
+use dhruva_engine::import::{ImportError, ImportPlan, SourceEntry, margin_bytes};
+use dhruva_engine::import_job::{self, JobEnd};
 use dhruva_engine::{
     AnchorConfig, AnchorState, CellSummary, ChartHere, ChartHereState, ChartObject, Cm93AreaInfo,
-    DataStoreError, Engine, EngineConfig, EngineError, EngineEvent, FixSource, FollowStatus,
-    GroupNotice, MarkItem, MarkView, MobCause, MobClearReport, MobMark, MobState, ModelInfo,
-    ModelSource, ObjectAttribute, ObjectsAt, PositionFix, Prim, Route, RouteSummary, SimConfig,
-    Track, TrackPoint, TrackSummary, Variation, VariationSource, ViewArea, ViewCoverage, Waypoint,
+    DataStoreError, DoneCounts, DownloadJob, Engine, EngineConfig, EngineError, EngineEvent,
+    FixSource, FollowStatus, GroupNotice, ImportState, InstalledPack, JobPhase, MarkItem, MarkView,
+    MobCause, MobClearReport, MobMark, MobState, ModelInfo, ModelSource, NO_ACCESS_PREFIX,
+    ObjectAttribute, ObjectsAt, PackCheck, PauseWhy, PositionFix, Prim, Route, RouteSummary,
+    SimConfig, Track, TrackPoint, TrackSummary, Variation, VariationSource, ViewArea, ViewCoverage,
+    Waypoint,
 };
 use dhruva_plugin_protocol as proto;
 use dhruva_s52::{DisplayCategory, S52Settings};
@@ -43,6 +49,39 @@ pub enum BridgeErrorKind {
     /// A whole file is unusable (for example a bad `WMM.COF`); the message
     /// names it.
     BadFile,
+    /// The user cancelled an import. Not a failure to show.
+    ImportCancelled,
+    /// Another import, or a library change, is running.
+    ImportBusy,
+    /// The copy does not fit in the free space.
+    ImportNoRoom,
+    /// One file of an import could not be read or written, or a name from
+    /// the picker is refused; the message names it.
+    ImportBadFile,
+    /// An import step outside any one file failed (the Charts folder).
+    ImportFailed,
+    /// A chart download could not reach the internet.
+    NoInternet,
+    /// A chart server stopped answering (a time limit ran out); the
+    /// internet may be fine.
+    NoAnswer,
+    /// A chart server answered with an error; the message says which.
+    ServerError,
+    /// A chart download does not fit in the free space.
+    NoRoom,
+    /// A downloaded archive is unsafe or cannot be unpacked; the message
+    /// names the file.
+    BadArchive,
+    /// An update was asked for on mobile data. Updates wait for Wi-Fi.
+    MeteredUpdate,
+    /// The download would replace the charts in a folder another download
+    /// made (the other form of the region) and the user has not said yes
+    /// to "Replace?". The message is the folder name; ask, then call again
+    /// with `replace` true.
+    ReplaceNeeded,
+    /// A download cannot do this now (the pack is already in Downloads,
+    /// or it is being moved into place); the message says why.
+    Busy,
 }
 
 #[derive(Debug, Clone)]
@@ -65,6 +104,23 @@ impl From<EngineError> for BridgeError {
             EngineError::Tide(_) => BridgeErrorKind::InvalidInput,
             // Shown as the engine wrote it.
             EngineError::DataUnavailable(_) => BridgeErrorKind::Store,
+            EngineError::Import(i) => match i {
+                ImportError::Cancelled => BridgeErrorKind::ImportCancelled,
+                ImportError::NoRoom { .. } => BridgeErrorKind::ImportNoRoom,
+                ImportError::Io { .. } | ImportError::BadName(_) => BridgeErrorKind::ImportBadFile,
+                ImportError::Folder { .. }
+                | ImportError::BadIndex(_)
+                | ImportError::OtherSource(_) => BridgeErrorKind::ImportFailed,
+            },
+            EngineError::ImportBusy => BridgeErrorKind::ImportBusy,
+            EngineError::NoInternet => BridgeErrorKind::NoInternet,
+            EngineError::NoAnswer => BridgeErrorKind::NoAnswer,
+            EngineError::Server(_) => BridgeErrorKind::ServerError,
+            EngineError::NoRoom { .. } => BridgeErrorKind::NoRoom,
+            EngineError::BadArchive(_) => BridgeErrorKind::BadArchive,
+            EngineError::Busy(_) => BridgeErrorKind::Busy,
+            EngineError::MeteredUpdate => BridgeErrorKind::MeteredUpdate,
+            EngineError::ReplaceNeeded(_) => BridgeErrorKind::ReplaceNeeded,
         };
         BridgeError {
             kind,
@@ -216,6 +272,9 @@ pub enum AnchorStateKind {
     Dragging,
     GpsLost,
     PoorAccuracy,
+    /// A saved watch came back on a device that never runs the anchor
+    /// watch (a phone or tablet). An alarm until the crew stops it.
+    NotOnThisDevice,
 }
 
 /// Anchor watch state. Which fields are set depends on `kind`:
@@ -225,7 +284,8 @@ pub enum AnchorStateKind {
 #[derive(Debug, Clone)]
 pub struct AnchorStateDto {
     pub kind: AnchorStateKind,
-    /// True for Dragging, GpsLost and PoorAccuracy: sound the alarm.
+    /// True for Dragging, GpsLost, PoorAccuracy and NotOnThisDevice: sound
+    /// the alarm.
     pub is_alarm: bool,
     pub distance_m: Option<f64>,
     pub bearing_deg: Option<f64>,
@@ -271,6 +331,7 @@ impl From<AnchorState> for AnchorStateDto {
                 d.kind = AnchorStateKind::PoorAccuracy;
                 d.accuracy_m = known_accuracy(accuracy_m);
             }
+            AnchorState::NotOnThisDevice => d.kind = AnchorStateKind::NotOnThisDevice,
         }
         d
     }
@@ -703,12 +764,17 @@ impl From<ObjectsAt> for ObjectsAtDto {
 pub struct ChartErrorDto {
     pub path: String,
     pub message: String,
+    /// A saved folder the platform does not let the app read (a v0.1.0
+    /// folder on Android 11 or later), not a broken file. The app offers
+    /// to import it instead.
+    pub no_access: bool,
 }
 
 fn chart_errors(v: Vec<(PathBuf, String)>) -> Vec<ChartErrorDto> {
     v.into_iter()
         .map(|(p, message)| ChartErrorDto {
             path: p.to_string_lossy().into_owned(),
+            no_access: message.starts_with(NO_ACCESS_PREFIX),
             message,
         })
         .collect()
@@ -894,6 +960,7 @@ pub struct TrackSummaryDto {
     pub id: String,
     pub name: String,
     pub started_ms: i64,
+    pub ended_ms: Option<i64>,
     pub length_nm: f64,
     pub points: u32,
 }
@@ -904,6 +971,7 @@ impl From<TrackSummary> for TrackSummaryDto {
             id: t.id.to_string(),
             name: t.name,
             started_ms: t.started.timestamp_millis(),
+            ended_ms: t.ended.map(|e| e.timestamp_millis()),
             length_nm: t.length_nm,
             points: u32::try_from(t.points).unwrap_or(u32::MAX),
         }
@@ -1274,11 +1342,59 @@ pub enum EngineEventKind {
     /// Marks, routes or tracks changed (a GPX import). Charts are not
     /// redrawn for it.
     DataChanged,
+    /// Bytes of an import copied so far. `import_progress` is set.
+    ImportProgress,
+    /// An import ended. `import_end` says how.
+    ImportEnded,
     /// The main data file became unusable, or usable again. `data_store`
     /// is the reason, or `None` when it is fine.
     DataStore,
     /// Something in the plugin system changed; `plugin` says what.
     Plugins,
+    /// A chart download job changed. `download` is the job as it is now.
+    Download,
+    /// What the GPS source should do changed. `gps_request` is set.
+    GpsRequest,
+}
+
+/// Smoothed speed and course, for display only.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct MotionDto {
+    pub sog_kn: Option<f64>,
+    /// `None` while the course is hidden (slow or no course yet).
+    pub cog_deg: Option<f64>,
+    /// The last course that was shown, kept while the course is hidden.
+    pub last_cog_deg: Option<f64>,
+}
+
+impl From<dhruva_engine::motion::Motion> for MotionDto {
+    fn from(m: dhruva_engine::motion::Motion) -> Self {
+        MotionDto {
+            sog_kn: m.sog_kn,
+            cog_deg: m.cog_deg,
+            last_cog_deg: m.last_cog_deg,
+        }
+    }
+}
+
+/// What the GPS source should do now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GpsRequestDto {
+    pub interval_ms: u32,
+    /// A track is recording: keep the GPS running with the screen off.
+    pub recording: bool,
+    /// A route is followed: keep the GPS running with the screen off.
+    pub following: bool,
+}
+
+impl From<dhruva_engine::GpsRequest> for GpsRequestDto {
+    fn from(r: dhruva_engine::GpsRequest) -> Self {
+        GpsRequestDto {
+            interval_ms: r.interval_ms,
+            recording: r.recording,
+            following: r.following,
+        }
+    }
 }
 
 /// Why the main data file (marks, routes, tracks) cannot be used.
@@ -1312,12 +1428,65 @@ pub struct EngineEventDto {
     /// The fix's course as a magnetic bearing (Fix only; `None` with no
     /// course, no variation or in the blackout zone).
     pub cog_mag_deg: Option<f64>,
+    /// The smoothed speed and course to show (Fix only).
+    pub shown: Option<MotionDto>,
     /// The MOB state (Mob only).
     pub mob: Option<MobStateDto>,
     /// The data file problem, if any (DataStore only).
     pub data_store: Option<DataStoreErrorDto>,
     /// What changed in the plugin system (Plugins only).
     pub plugin: Option<PluginEventDto>,
+    /// How far an import has copied (ImportProgress only).
+    pub import_progress: Option<ImportProgressDto>,
+    /// How an import ended (ImportEnded only).
+    pub import_end: Option<ImportEndDto>,
+    /// The download job that changed (Download only).
+    pub download: Option<DownloadJobDto>,
+    /// What the GPS source should do (GpsRequest only).
+    pub gps_request: Option<GpsRequestDto>,
+}
+
+/// Bytes copied so far in the open import `id`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportProgressDto {
+    pub id: String,
+    pub bytes_done: u64,
+    pub bytes_total: u64,
+}
+
+/// How import `id` ended. At most one of `done` and `cancelled` is true; with
+/// neither it stopped and can resume (`why` names the file and the problem
+/// when it failed; none for a stop the user or Android asked for).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportEndDto {
+    pub id: String,
+    /// The set is in place; `dest` is its folder.
+    pub done: bool,
+    /// Cancelled: the staging folder is gone.
+    pub cancelled: bool,
+    pub why: Option<String>,
+    pub dest: Option<String>,
+}
+
+impl ImportEndDto {
+    fn new(id: String, end: JobEnd) -> Self {
+        let mut d = ImportEndDto {
+            id,
+            done: false,
+            cancelled: false,
+            why: None,
+            dest: None,
+        };
+        match end {
+            JobEnd::Done(dest) => {
+                d.done = true;
+                d.dest = Some(dest.to_string_lossy().into_owned());
+            }
+            JobEnd::Stopped(why) => d.why = why,
+            JobEnd::Cancelled => d.cancelled = true,
+        }
+        d
+    }
 }
 
 impl From<EngineEvent> for EngineEventDto {
@@ -1329,19 +1498,27 @@ impl From<EngineEvent> for EngineEventDto {
             follow: None,
             var: None,
             cog_mag_deg: None,
+            shown: None,
             mob: None,
             data_store: None,
             plugin: None,
+            import_progress: None,
+            import_end: None,
+            download: None,
+            gps_request: None,
         };
         match e {
-            EngineEvent::Fix { fix: f, var } => {
+            EngineEvent::Fix { fix: f, var, shown } => {
                 d.kind = EngineEventKind::Fix;
-                d.cog_mag_deg = match (&var, f.cog_deg) {
+                // The strip shows the smoothed course, so the magnetic
+                // course comes from it too.
+                d.cog_mag_deg = match (&var, shown.cog_deg) {
                     (Some(v), Some(c)) => v.to_magnetic(c),
                     _ => None,
                 };
                 d.var = var.map(Into::into);
                 d.fix = Some(f.into());
+                d.shown = Some(shown.into());
             }
             EngineEvent::Anchor(s) => {
                 d.kind = EngineEventKind::Anchor;
@@ -1356,6 +1533,26 @@ impl From<EngineEvent> for EngineEventDto {
                 d.mob = Some(s.into());
             }
             EngineEvent::ChartsChanged => {}
+            EngineEvent::GpsRequest(r) => {
+                d.kind = EngineEventKind::GpsRequest;
+                d.gps_request = Some(r.into());
+            }
+            EngineEvent::ImportEnded { id, end } => {
+                d.kind = EngineEventKind::ImportEnded;
+                d.import_end = Some(ImportEndDto::new(id, end));
+            }
+            EngineEvent::ImportProgress {
+                id,
+                bytes_done,
+                bytes_total,
+            } => {
+                d.kind = EngineEventKind::ImportProgress;
+                d.import_progress = Some(ImportProgressDto {
+                    id,
+                    bytes_done,
+                    bytes_total,
+                });
+            }
             EngineEvent::DataChanged => d.kind = EngineEventKind::DataChanged,
             EngineEvent::DataStore(e) => {
                 d.kind = EngineEventKind::DataStore;
@@ -1365,6 +1562,10 @@ impl From<EngineEvent> for EngineEventDto {
             EngineEvent::Plugins(ev) => {
                 d.kind = EngineEventKind::Plugins;
                 d.plugin = Some(ev.into());
+            }
+            EngineEvent::Download(j) => {
+                d.kind = EngineEventKind::Download;
+                d.download = Some(j.into());
             }
         }
         d
@@ -1534,6 +1735,44 @@ pub enum ViewCoverageKind {
     Nothing,
 }
 
+/// A drawn chart tile.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TileDto {
+    pub png: Vec<u8>,
+    /// False when a chart failed to draw into it (not for damaged data):
+    /// the app must not keep it, so the next draw asks again (#110).
+    pub complete: bool,
+}
+
+impl From<dhruva_engine::Drawn<Vec<u8>>> for TileDto {
+    fn from(d: dhruva_engine::Drawn<Vec<u8>>) -> Self {
+        TileDto {
+            png: d.png,
+            complete: d.complete,
+        }
+    }
+}
+
+fn tile_dto(d: dhruva_engine::Drawn<Option<Vec<u8>>>) -> Option<TileDto> {
+    d.png.map(|png| TileDto {
+        png,
+        complete: d.complete,
+    })
+}
+
+/// One band of the chart stack, top first: a run of folders drawn the same
+/// way. Vector bands (ENCs, CM93) come as draw lists; the rest as tiles.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChartBandDto {
+    pub vector: bool,
+}
+
+impl From<dhruva_engine::ChartBand> for ChartBandDto {
+    fn from(b: dhruva_engine::ChartBand) -> Self {
+        ChartBandDto { vector: b.vector }
+    }
+}
+
 /// A chart folder and its name.
 #[derive(Debug, Clone)]
 pub struct ChartFolderDto {
@@ -1625,6 +1864,545 @@ fn plugin_launcher(
     }
 }
 
+// Chart import (issue #81).
+
+/// One file the picker found, below the picked folder.
+///
+/// `size` is signed because a provider may not know it (Kotlin sends -1).
+/// A plan with any `size < 0` is refused whole, before anything starts,
+/// as `ImportBadFile` with the message `Size unknown: ` and the entry's `rel_path`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceEntryDto {
+    /// `/`-separated path below the picked folder.
+    pub rel_path: String,
+    pub size: i64,
+    /// Modification time, ms since the Unix epoch.
+    pub modified_ms: i64,
+    /// The provider's document URI of the file; the import service opens
+    /// it from this.
+    pub doc_uri: String,
+}
+
+/// Convert picker entries, refusing the lot if any size is unknown.
+fn source_entries(entries: Vec<SourceEntryDto>) -> Result<Vec<SourceEntry>, BridgeError> {
+    entries
+        .into_iter()
+        .map(|e| {
+            let size = u64::try_from(e.size).map_err(|_| BridgeError {
+                kind: BridgeErrorKind::ImportBadFile,
+                message: format!("Size unknown: {}", e.rel_path),
+            })?;
+            Ok(SourceEntry {
+                rel_path: e.rel_path,
+                size,
+                modified_ms: e.modified_ms,
+                doc: e.doc_uri,
+            })
+        })
+        .collect()
+}
+
+impl From<SourceEntry> for SourceEntryDto {
+    fn from(e: SourceEntry) -> Self {
+        SourceEntryDto {
+            rel_path: e.rel_path,
+            size: i64::try_from(e.size).unwrap_or(i64::MAX),
+            modified_ms: e.modified_ms,
+            doc_uri: e.doc,
+        }
+    }
+}
+
+/// What an import will do; nothing is written yet.
+#[derive(Debug, Clone)]
+pub struct ImportPlanDto {
+    pub id: String,
+    /// The folder the set will be in.
+    pub dest: String,
+    /// Files to copy, in the order `import_file` takes them by index. A
+    /// file's `rel_path` may differ from the one given (two picked files
+    /// with one name: see `sources`).
+    pub files: Vec<SourceEntryDto>,
+    /// For each of `files`, its index in the entries the plan was made
+    /// from: open that picked file for it.
+    pub sources: Vec<u32>,
+    /// Files left alone (unchanged since the last import).
+    pub skipped: u32,
+    /// Bytes still to copy (a resumed import leaves out what is done).
+    pub bytes: u64,
+    /// Bytes of all of `files`, done or not.
+    pub total_bytes: u64,
+    /// How many of `files` are done already (a resumed import).
+    pub done_files: u32,
+    pub free_bytes: u64,
+    /// 0 if it fits; else how many bytes must be freed (size plus the
+    /// safety margin, less the free space).
+    pub needs_bytes: u64,
+    pub fits: bool,
+    /// `dest` already holds an import from this source.
+    pub update: bool,
+}
+
+impl From<ImportPlan> for ImportPlanDto {
+    fn from(p: ImportPlan) -> Self {
+        let needs_bytes = if p.fits {
+            0
+        } else {
+            p.bytes
+                .saturating_add(margin_bytes(p.bytes))
+                .saturating_sub(p.free_bytes)
+        };
+        let done_files = u32::try_from(p.done.iter().filter(|d| **d).count()).unwrap_or(u32::MAX);
+        ImportPlanDto {
+            id: p.id,
+            dest: p.dest.to_string_lossy().into_owned(),
+            files: p.copy.into_iter().map(Into::into).collect(),
+            sources: p
+                .sources
+                .into_iter()
+                .map(|i| u32::try_from(i).unwrap_or(u32::MAX))
+                .collect(),
+            skipped: u32::try_from(p.skipped).unwrap_or(u32::MAX),
+            bytes: p.bytes,
+            total_bytes: p.total_bytes,
+            done_files,
+            free_bytes: p.free_bytes,
+            needs_bytes,
+            fits: p.fits,
+            update: p.update,
+        }
+    }
+}
+
+/// The import that is running now or waits to resume. One at a time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportStateDto {
+    pub id: String,
+    /// The set's folder name.
+    pub name: String,
+    /// `true` while it copies; `false` when it stopped and can resume.
+    pub running: bool,
+    /// Counts include what was copied before a resume.
+    pub bytes_done: u64,
+    pub bytes_total: u64,
+    pub files_done: u32,
+    pub files_total: u32,
+    /// The picked folder's URI, as kept in the import's journal.
+    pub source: String,
+    /// The set already exists and is being updated.
+    pub update: bool,
+}
+
+impl ImportStateDto {
+    /// `plan` is the running job's (source, update); a stopped import
+    /// carries both itself.
+    fn from_state(s: ImportState, plan: Option<(String, bool)>) -> Self {
+        let n = |v: usize| u32::try_from(v).unwrap_or(u32::MAX);
+        let name = |p: &std::path::Path| {
+            p.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        };
+        match s {
+            ImportState::Running { id, dest, snapshot } => {
+                let (source, update) = plan.unwrap_or_default();
+                ImportStateDto {
+                    id,
+                    name: name(&dest),
+                    running: true,
+                    bytes_done: snapshot.bytes_done.min(snapshot.bytes_total),
+                    bytes_total: snapshot.bytes_total,
+                    files_done: n(snapshot.files_done),
+                    files_total: n(snapshot.files_total),
+                    source,
+                    update,
+                }
+            }
+            ImportState::Stopped(s) => ImportStateDto {
+                id: s.id,
+                name: name(&s.dest),
+                running: false,
+                bytes_done: s.done_bytes,
+                bytes_total: s.total_bytes,
+                files_done: n(s.files_done),
+                files_total: n(s.files),
+                source: s.source,
+                update: s.update,
+            },
+        }
+    }
+}
+
+/// One imported or copied chart set in a library folder.
+#[derive(Debug, Clone)]
+pub struct LibrarySetDto {
+    pub path: String,
+    pub name: String,
+    pub bytes: u64,
+    /// The picked folder it was imported from; `None` for a USB copy.
+    pub source: Option<String>,
+}
+
+// Chart downloads.
+
+/// What kind of charts a source gives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceFormatDto {
+    Kap,
+    Mbtiles,
+    S57,
+    Shapefile,
+    Pmtiles,
+}
+
+impl From<Format> for SourceFormatDto {
+    fn from(f: Format) -> Self {
+        match f {
+            Format::Kap => SourceFormatDto::Kap,
+            Format::Mbtiles => SourceFormatDto::Mbtiles,
+            Format::S57 => SourceFormatDto::S57,
+            Format::Shapefile => SourceFormatDto::Shapefile,
+            Format::Pmtiles => SourceFormatDto::Pmtiles,
+        }
+    }
+}
+
+/// A pack's area in degrees. `west_deg > east_deg` means it crosses 180°.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PackBoxDto {
+    pub west_deg: f64,
+    pub south_deg: f64,
+    pub east_deg: f64,
+    pub north_deg: f64,
+}
+
+/// One downloadable pack of a source.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PackDto {
+    pub id: String,
+    pub name: String,
+    /// Download size from the list (the size check has the server's).
+    pub bytes: u64,
+    pub unpacked_bytes: u64,
+    pub edition: Option<String>,
+    pub bbox: Option<PackBoxDto>,
+    /// The box was drawn by hand, not read from the chart files.
+    pub bbox_approx: bool,
+    /// Groups the KAP and MBTiles packs of one region.
+    pub region: Option<String>,
+    /// What kind of pack, for the list ("state pack").
+    pub kind: Option<String>,
+}
+
+impl From<Pack> for PackDto {
+    fn from(p: Pack) -> Self {
+        PackDto {
+            id: p.id,
+            name: p.name,
+            bytes: p.bytes,
+            unpacked_bytes: p.unpacked_bytes,
+            edition: p.edition,
+            bbox: p.bbox_deg.map(|[w, s, e, n]| PackBoxDto {
+                west_deg: w,
+                south_deg: s,
+                east_deg: e,
+                north_deg: n,
+            }),
+            bbox_approx: p.bbox_approx,
+            region: p.region,
+            kind: p.kind,
+        }
+    }
+}
+
+/// One chart source from the source list.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SourceDto {
+    pub id: String,
+    pub name: String,
+    pub publisher: String,
+    pub home: String,
+    pub format: SourceFormatDto,
+    pub official: bool,
+    pub planning_only: bool,
+    pub licence: String,
+    pub licence_url: String,
+    pub attribution: Option<String>,
+    /// Shown as a quote on the Download screen.
+    pub warning: Option<String>,
+    /// Its charts need a reader Dhruva does not have yet.
+    pub needs_reader: bool,
+    pub packs: Vec<PackDto>,
+    /// The day the source list in use was made (`YYYY-MM-DD`), the same
+    /// for every source of it.
+    pub list_date: Option<String>,
+}
+
+impl From<Source> for SourceDto {
+    fn from(s: Source) -> Self {
+        SourceDto {
+            id: s.id,
+            name: s.name,
+            publisher: s.publisher,
+            home: s.home,
+            format: s.format.into(),
+            official: s.official,
+            planning_only: s.planning_only,
+            licence: s.licence,
+            licence_url: s.licence_url,
+            attribution: s.attribution,
+            warning: s.warning,
+            needs_reader: s.needs_reader,
+            packs: s.packs.into_iter().map(Into::into).collect(),
+            list_date: None,
+        }
+    }
+}
+
+/// The sources of a list, each with the list's date.
+fn sources_dto(list: SourceList) -> Vec<SourceDto> {
+    list.sources
+        .into_iter()
+        .map(|s| SourceDto {
+            list_date: list.as_of.clone(),
+            ..s.into()
+        })
+        .collect()
+}
+
+/// The size check before a download.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackCheckDto {
+    /// Download size, from the server.
+    pub length: u64,
+    pub unpacked_bytes: u64,
+    /// Free bytes on the Charts folder's volume.
+    pub free_bytes: u64,
+    /// Bytes left to download + unpacked bytes + margin.
+    pub need_bytes: u64,
+    pub fits: bool,
+    /// The folder the pack goes into, below the Charts folder.
+    pub dest_name: String,
+    /// `dest_name` when that folder exists already.
+    pub replaces: Option<String>,
+}
+
+impl From<PackCheck> for PackCheckDto {
+    fn from(c: PackCheck) -> Self {
+        PackCheckDto {
+            length: c.length,
+            unpacked_bytes: c.unpacked_bytes,
+            free_bytes: c.free_bytes,
+            need_bytes: c.need_bytes,
+            fits: c.fits,
+            dest_name: c.dest_name,
+            replaces: c.replaces,
+        }
+    }
+}
+
+/// Where a download job is. `Paused` comes with `pause_why`, `Failed`
+/// with `failed_why`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JobPhaseDto {
+    Queued,
+    Downloading,
+    Unpacking,
+    Committing,
+    Paused,
+    Done,
+    Failed,
+}
+
+/// Why a download job is paused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PauseWhyDto {
+    /// The user tapped Pause.
+    User,
+    /// The connection was lost.
+    NoInternet,
+    /// The server stopped answering (a time limit ran out).
+    NoAnswer,
+    /// The network became metered.
+    Metered,
+    /// The file changed on the server; Resume starts again from zero.
+    Changed,
+    /// The app was restarted; a job never resumes on its own.
+    Restarted,
+    TimedOut,
+    /// Not enough free space; the archive is kept and Resume unpacks it.
+    NoRoom,
+    /// Android refused to keep the app running in the background.
+    ServiceRefused,
+}
+
+impl From<PauseWhy> for PauseWhyDto {
+    fn from(w: PauseWhy) -> Self {
+        match w {
+            PauseWhy::User => PauseWhyDto::User,
+            PauseWhy::NoInternet => PauseWhyDto::NoInternet,
+            PauseWhy::NoAnswer => PauseWhyDto::NoAnswer,
+            PauseWhy::Metered => PauseWhyDto::Metered,
+            PauseWhy::Changed => PauseWhyDto::Changed,
+            PauseWhy::Restarted => PauseWhyDto::Restarted,
+            PauseWhy::TimedOut => PauseWhyDto::TimedOut,
+            PauseWhy::NoRoom => PauseWhyDto::NoRoom,
+            PauseWhy::ServiceRefused => PauseWhyDto::ServiceRefused,
+        }
+    }
+}
+
+/// One job in Downloads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DownloadJobDto {
+    pub id: String,
+    pub source_id: String,
+    pub pack_id: String,
+    /// The pack's folder name, e.g. "OpenSeaMap Baltic".
+    pub name: String,
+    pub phase: JobPhaseDto,
+    /// Set when `phase` is Paused.
+    pub pause_why: Option<PauseWhyDto>,
+    /// Set when `phase` is Failed: why, in plain words.
+    pub failed_why: Option<String>,
+    pub done_bytes: u64,
+    pub total_bytes: u64,
+    /// What the pack added; set when `phase` is Done in this run.
+    pub counts: Option<DoneCountsDto>,
+    /// Set when the job is paused for room: what it needs and the free
+    /// space at the pause.
+    pub no_room: Option<NoRoomDto>,
+    /// It replaces an installed edition: it never uses mobile data.
+    pub is_update: bool,
+    /// The archive is whole and checked: Resume only unpacks, with no
+    /// network. The engine decides; the app never works it out.
+    pub only_unpack_left: bool,
+    /// The user cancelled it but the engine kept it, failed, so it must
+    /// still be shown. False for a cancelled job that was dropped. The app
+    /// reads this flag, never the failure text.
+    pub kept_after_cancel: bool,
+    /// Queued and held until the first chart scan after start ends (a job
+    /// from an earlier run): "Waiting for the chart scan", not "in line".
+    pub waiting_for_scan: bool,
+}
+
+/// How much room a job paused for space needs: bytes left to download,
+/// plus the kept unpacked bytes, plus the margin; and the free space.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoRoomDto {
+    pub need_bytes: u64,
+    pub free_bytes: u64,
+}
+
+/// What a finished pack put in the Charts folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DoneCountsDto {
+    /// Charts found in the pack's folder.
+    pub added: u64,
+    /// Files in the archive that are not chart files.
+    pub skipped: u64,
+    /// Files the scan could not read.
+    pub unreadable: u64,
+    /// The first of those, as `file: why`.
+    pub unreadable_files: Vec<String>,
+    /// Bytes of the pack on this device.
+    pub bytes: u64,
+}
+
+impl From<DoneCounts> for DoneCountsDto {
+    fn from(c: DoneCounts) -> Self {
+        DoneCountsDto {
+            added: c.added,
+            skipped: c.skipped,
+            unreadable: c.unreadable,
+            unreadable_files: c.unreadable_files,
+            bytes: c.bytes,
+        }
+    }
+}
+
+impl From<DownloadJob> for DownloadJobDto {
+    fn from(j: DownloadJob) -> Self {
+        let (phase, pause_why, failed_why) = match j.phase {
+            JobPhase::Queued => (JobPhaseDto::Queued, None, None),
+            JobPhase::Downloading => (JobPhaseDto::Downloading, None, None),
+            JobPhase::Unpacking => (JobPhaseDto::Unpacking, None, None),
+            JobPhase::Committing => (JobPhaseDto::Committing, None, None),
+            JobPhase::Paused(w) => (JobPhaseDto::Paused, Some(w.into()), None),
+            JobPhase::Done => (JobPhaseDto::Done, None, None),
+            JobPhase::Failed(m) => (JobPhaseDto::Failed, None, Some(m)),
+        };
+        DownloadJobDto {
+            id: j.id,
+            source_id: j.source_id,
+            pack_id: j.pack_id,
+            name: j.name,
+            phase,
+            pause_why,
+            failed_why,
+            done_bytes: j.done_bytes,
+            total_bytes: j.total_bytes,
+            counts: j.counts.map(Into::into),
+            no_room: j.no_room.map(|r| NoRoomDto {
+                need_bytes: r.need_bytes,
+                free_bytes: r.free_bytes,
+            }),
+            is_update: j.is_update,
+            only_unpack_left: j.only_unpack_left,
+            kept_after_cancel: j.kept_after_cancel,
+            waiting_for_scan: j.waiting_for_scan,
+        }
+    }
+}
+
+/// A pack folder in the Charts folder that a download made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstalledPackDto {
+    pub folder: String,
+    pub source_id: String,
+    pub pack_id: String,
+    pub edition: Option<String>,
+    pub attribution: Option<String>,
+    pub licence: String,
+}
+
+impl From<InstalledPack> for InstalledPackDto {
+    fn from(p: InstalledPack) -> Self {
+        InstalledPackDto {
+            folder: p.folder.to_string_lossy().into_owned(),
+            source_id: p.source_id,
+            pack_id: p.pack_id,
+            edition: p.edition,
+            attribution: p.attribution,
+            licence: p.licence,
+        }
+    }
+}
+
+/// What "Check for updates" found for one installed pack.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackUpdateDto {
+    pub pack: InstalledPackDto,
+    /// The server's file differs from the one installed.
+    pub newer: bool,
+    /// The server's file size (0 when `error` is set).
+    pub length: u64,
+    /// Why this pack could not be checked ("Not listed", or the server or
+    /// network error).
+    pub error: Option<String>,
+}
+
+impl From<PackUpdate> for PackUpdateDto {
+    fn from(u: PackUpdate) -> Self {
+        PackUpdateDto {
+            pack: u.pack.into(),
+            newer: u.newer,
+            length: u.length,
+            error: u.error,
+        }
+    }
+}
+
 // The engine.
 
 #[frb(opaque)]
@@ -1641,7 +2419,8 @@ impl DhruvaEngine {
     /// Open the engine with its database in `data_dir`. `chart_dirs` is used
     /// until the user saves chart folders with `set_chart_dirs`.
     /// `storage_limited` is true when the platform limits what the app may
-    /// read (Android before all-files access). `plugin_host` is the
+    /// read (Android before all-files access). `library_dirs` are the app's
+    /// own Charts folders, where imports go. `plugin_host` is the
     /// plugin-host program to start for plugins; `None` turns plugins off
     /// ("Plugin host not found"). On Android the host is an isolated service
     /// the app starts itself: any `Some` turns plugins on there.
@@ -1649,6 +2428,7 @@ impl DhruvaEngine {
         data_dir: String,
         chart_dirs: Vec<String>,
         storage_limited: bool,
+        library_dirs: Vec<String>,
         plugin_host: Option<String>,
     ) -> Result<DhruvaEngine, BridgeError> {
         let data_dir = PathBuf::from(data_dir);
@@ -1657,12 +2437,63 @@ impl DhruvaEngine {
             chart_dirs.into_iter().map(PathBuf::from).collect(),
         );
         cfg.storage_limited = storage_limited;
+        cfg.library_dirs = library_dirs.into_iter().map(PathBuf::from).collect();
         cfg.plugin_launcher = plugin_launcher(plugin_host);
         // Packages staged by an earlier run are of no use: their offers
         // died with that run.
         let _ = std::fs::remove_dir_all(data_dir.join(PLUGIN_STAGING));
         Ok(DhruvaEngine {
             engine: Arc::new(Engine::open(cfg)?),
+            data_dir,
+            tiles: PluginTilePool::new(),
+            staged: Default::default(),
+        })
+    }
+
+    /// Test hook for the end-to-end tests on an emulator
+    /// (`app/integration_test/e2e_test.dart`); the app never calls it.
+    /// Like `open`, but `sources_json` replaces the chart source list and
+    /// downloads may also use `http://127.0.0.1` and `http://localhost`,
+    /// where the test serves a small pack. The list is read as it is, with
+    /// no https check. `first_scan_hold_s` holds the first chart scan that
+    /// long, after the saved chart list and the base map show, as a large
+    /// chart set's scan takes on a phone (#102).
+    #[doc(hidden)]
+    pub fn open_for_e2e_tests(
+        data_dir: String,
+        chart_dirs: Vec<String>,
+        storage_limited: bool,
+        library_dirs: Vec<String>,
+        plugin_host: Option<String>,
+        sources_json: String,
+        first_scan_hold_s: u32,
+    ) -> Result<DhruvaEngine, BridgeError> {
+        let list: dhruva_download::sources::SourceList = serde_json::from_str(&sources_json)
+            .map_err(|e| BridgeError {
+                kind: BridgeErrorKind::InvalidInput,
+                message: format!("Bad test source list: {e}"),
+            })?;
+        let data_dir = PathBuf::from(data_dir);
+        let mut cfg = EngineConfig::new(
+            data_dir.clone(),
+            chart_dirs.into_iter().map(PathBuf::from).collect(),
+        );
+        cfg.storage_limited = storage_limited;
+        cfg.library_dirs = library_dirs.into_iter().map(PathBuf::from).collect();
+        cfg.plugin_launcher = plugin_launcher(plugin_host);
+        // As in `open`: packages staged by an earlier run are of no use.
+        let _ = std::fs::remove_dir_all(data_dir.join(PLUGIN_STAGING));
+        cfg.download_http_for_tests = true;
+        let hold = std::time::Duration::from_secs(first_scan_hold_s.into());
+        let hooks = dhruva_engine::engine::OpenHooks {
+            before_chart_scan: (!hold.is_zero())
+                .then(|| std::sync::Arc::new(move || std::thread::sleep(hold)) as _),
+            ..Default::default()
+        };
+        let engine = Engine::open_with_hooks(cfg, hooks)?;
+        engine.set_chart_sources_for_tests(Some(list));
+        Ok(DhruvaEngine {
+            engine: Arc::new(engine),
             data_dir,
             tiles: PluginTilePool::new(),
             staged: Default::default(),
@@ -1683,14 +2514,15 @@ impl DhruvaEngine {
 
     // Charts.
 
+    /// One chart tile; see `TileDto::complete`.
     pub fn render_tile(
         &self,
         z: u8,
         x: u32,
         y: u32,
         mode: ColourModeDto,
-    ) -> Result<Vec<u8>, BridgeError> {
-        Ok(self.engine.render_tile(z, x, y, mode.into())?)
+    ) -> Result<TileDto, BridgeError> {
+        Ok(self.engine.render_tile_full(z, x, y, mode.into())?.into())
     }
 
     /// PNG of the `type=overlay` packs for one tile, or null when none
@@ -1701,8 +2533,13 @@ impl DhruvaEngine {
         x: u32,
         y: u32,
         mode: ColourModeDto,
-    ) -> Result<Option<Vec<u8>>, BridgeError> {
-        Ok(self.engine.render_overlay_tile(z, x, y, mode.into())?)
+    ) -> Result<Option<TileDto>, BridgeError> {
+        Ok(tile_dto(self.engine.render_overlay_tile_full(
+            z,
+            x,
+            y,
+            mode.into(),
+        )?))
     }
 
     /// Whether any `type=overlay` pack is selected.
@@ -1726,6 +2563,72 @@ impl DhruvaEngine {
         Ok(self
             .engine
             .vector_tile(z, x, y, px_per_mm)?
+            .map(|b| b.as_ref().clone()))
+    }
+
+    /// The chart folders in the order they draw, top first.
+    #[frb(sync)]
+    pub fn chart_folder_order(&self) -> Vec<String> {
+        self.engine
+            .chart_folder_order()
+            .into_iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    /// Save a new folder order: `folders` is the moved list, the folders the
+    /// sheet shows, in their new order. A folder with no chart is
+    /// invalidInput and nothing changes.
+    pub fn set_chart_folder_order(&self, folders: Vec<String>) -> Result<(), BridgeError> {
+        let v: Vec<PathBuf> = folders.into_iter().map(PathBuf::from).collect();
+        Ok(self.engine.set_chart_folder_order(&v)?)
+    }
+
+    /// The bands of the chart stack, top first. Band `n` is the `band`
+    /// argument of the two tile calls below.
+    #[frb(sync)]
+    pub fn chart_bands(&self) -> Vec<ChartBandDto> {
+        self.engine
+            .chart_bands()
+            .into_iter()
+            .map(Into::into)
+            .collect()
+    }
+
+    /// PNG of one raster band for one tile, or null when it draws nothing
+    /// there. Async, like `render_tile`. A band out of range is invalidInput.
+    pub fn render_band_tile(
+        &self,
+        band: u32,
+        z: u8,
+        x: u32,
+        y: u32,
+        mode: ColourModeDto,
+    ) -> Result<Option<TileDto>, BridgeError> {
+        Ok(tile_dto(self.engine.render_band_tile_full(
+            band,
+            z,
+            x,
+            y,
+            mode.into(),
+        )?))
+    }
+
+    /// The draw list of one vector band for one tile, or null when it draws
+    /// nothing there. Async, like `vector_tile`. A band out of range is
+    /// invalidInput.
+    pub fn vector_band_tile(
+        &self,
+        band: u32,
+        z: u8,
+        x: u32,
+        y: u32,
+        px_per_mm: f32,
+    ) -> Result<Option<Vec<u8>>, BridgeError> {
+        // One copy of the cached list, as `vector_tile`.
+        Ok(self
+            .engine
+            .vector_band_tile(band, z, x, y, px_per_mm)?
             .map(|b| b.as_ref().clone()))
     }
 
@@ -1826,6 +2729,19 @@ impl DhruvaEngine {
             self.engine
                 .set_chart_dirs(dirs.into_iter().map(PathBuf::from).collect()),
         )
+    }
+
+    /// The platform's Charts folders now (an SD card put in or taken out).
+    /// Returns whether the list changed. With `rescan` the charts are
+    /// scanned again here; otherwise the caller rescans right after.
+    pub fn set_library_dirs(&self, dirs: Vec<String>, rescan: bool) -> bool {
+        self.engine
+            .set_library_dirs(dirs.into_iter().map(PathBuf::from).collect(), rescan)
+    }
+
+    /// Open every chart again and save a new chart list.
+    pub fn rebuild_chart_list(&self) -> Vec<ChartErrorDto> {
+        chart_errors(self.engine.rebuild_chart_list())
     }
 
     #[frb(sync)]
@@ -2071,6 +2987,30 @@ impl DhruvaEngine {
         self.engine.last_fix().map(Into::into)
     }
 
+    /// The smoothed speed and course shown with the last fix.
+    #[frb(sync)]
+    pub fn last_motion(&self) -> MotionDto {
+        self.engine.last_motion().into()
+    }
+
+    /// The app is on screen (`true`) or not.
+    #[frb(sync)]
+    pub fn set_app_visible(&self, visible: bool) {
+        self.engine.set_app_visible(visible);
+    }
+
+    /// What the GPS source should do now.
+    #[frb(sync)]
+    pub fn gps_request(&self) -> GpsRequestDto {
+        self.engine.gps_request().into()
+    }
+
+    /// Median seconds between device fixes (`None` until known).
+    #[frb(sync)]
+    pub fn fix_interval_s(&self) -> Option<f64> {
+        self.engine.fix_interval_s()
+    }
+
     // Boat GPS.
 
     #[frb(sync)]
@@ -2081,6 +3021,14 @@ impl DhruvaEngine {
     #[frb(sync)]
     pub fn set_boat_gps(&self, v: bool) -> Result<(), BridgeError> {
         Ok(self.engine.set_boat_gps(v)?)
+    }
+
+    /// Whether this device may run the anchor watch. False on a phone or
+    /// tablet (Android): its own GPS is carried, so it can't be the Boat
+    /// GPS, and arming is refused.
+    #[frb(sync)]
+    pub fn anchor_allowed(&self) -> bool {
+        self.engine.anchor_allowed()
     }
 
     // Magnetic variation.
@@ -2284,6 +3232,267 @@ impl DhruvaEngine {
         Ok(self.engine.activate_route(parse_id(&id)?)?)
     }
 
+    // Chart import. None of these is `sync`: they touch the disk, so FRB
+    // runs them on its worker threads, never the UI isolate.
+
+    /// Plan importing a picked folder as `<root>/<name>`. `source` is the
+    /// folder's URI. Writes nothing.
+    pub fn import_plan(
+        &self,
+        root: String,
+        name: String,
+        source: String,
+        entries: Vec<SourceEntryDto>,
+    ) -> Result<ImportPlanDto, BridgeError> {
+        let entries = source_entries(entries)?;
+        Ok(self
+            .engine
+            .import_plan(&PathBuf::from(root), &name, &source, entries)?
+            .into())
+    }
+
+    /// Plan updating the existing set `<root>/<folder>`: only new or
+    /// changed files are copied.
+    pub fn import_update_plan(
+        &self,
+        root: String,
+        folder: String,
+        source: String,
+        entries: Vec<SourceEntryDto>,
+    ) -> Result<ImportPlanDto, BridgeError> {
+        let entries = source_entries(entries)?;
+        Ok(self
+            .engine
+            .import_update_plan(&PathBuf::from(root), &folder, &source, entries)?
+            .into())
+    }
+
+    /// Plan importing single picked files into the "Imported files" set.
+    pub fn import_files_plan(
+        &self,
+        root: String,
+        entries: Vec<SourceEntryDto>,
+    ) -> Result<ImportPlanDto, BridgeError> {
+        let entries = source_entries(entries)?;
+        Ok(self
+            .engine
+            .import_files_plan(&PathBuf::from(root), entries)?
+            .into())
+    }
+
+    /// Start the copy of the open plan `id` as a job that outlives the
+    /// app's screens. The Android import service (or a test) then takes
+    /// its files one by one; this engine sends `ImportProgress` and
+    /// `ImportEnded`. On an error the plan stays open.
+    pub fn import_start(&self, id: String) -> Result<(), BridgeError> {
+        Ok(self.engine.import_start(&id)?)
+    }
+
+    /// Ask import `id` to stop and keep what is copied, so it can resume.
+    /// It ends with `ImportEnded` (neither `done` nor `cancelled`).
+    pub fn import_stop(&self, id: String) -> Result<(), BridgeError> {
+        Ok(self.engine.import_stop(&id)?)
+    }
+
+    /// Ask the running import `id` to cancel: it ends with `ImportEnded`
+    /// (`cancelled`) and its staging folder is deleted.
+    pub fn import_cancel(&self, id: String) -> Result<(), BridgeError> {
+        Ok(self.engine.import_cancel(&id)?)
+    }
+
+    /// The import running now, or the one that stopped and waits to
+    /// resume (`running` tells which). `None` when there is none.
+    pub fn import_state(&self) -> Option<ImportStateDto> {
+        let s = self.engine.import_state()?;
+        let plan = match &s {
+            ImportState::Running { id, .. } => {
+                import_job::get(id).map(|j| (j.plan().source.clone(), j.plan().update))
+            }
+            ImportState::Stopped(_) => None,
+        };
+        Some(ImportStateDto::from_state(s, plan))
+    }
+
+    /// Plan the rest of the stopped import `id` from a new listing of its
+    /// source. Files already copied (same size and time) are `done`; files
+    /// the listing no longer has are left out. Start it with
+    /// `import_start`.
+    pub fn import_resume_plan(
+        &self,
+        id: String,
+        entries: Vec<SourceEntryDto>,
+    ) -> Result<ImportPlanDto, BridgeError> {
+        let entries = source_entries(entries)?;
+        Ok(self.engine.import_resume_plan(&id, entries)?.into())
+    }
+
+    /// The files the stopped import `id` was to copy, as its journal
+    /// keeps them. Picked files have no folder to list again: the app
+    /// checks these on the phone and plans the resume from what is left.
+    pub fn import_stopped_entries(&self, id: String) -> Result<Vec<SourceEntryDto>, BridgeError> {
+        Ok(self
+            .engine
+            .import_stopped_entries(&id)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    /// Delete the stopped import `id` and everything it copied. Returns
+    /// the bytes freed.
+    pub fn import_discard(&self, id: String) -> Result<u64, BridgeError> {
+        Ok(self.engine.import_discard(&id)?)
+    }
+
+    /// Forget the plan `id` that was never started: nothing was written,
+    /// the library is unchanged. A resume plan leaves its stopped import
+    /// alone. This never cancels a running import or discards a stopped
+    /// one: those end with `import_cancel` and `import_discard`.
+    pub fn import_abort(&self, id: String) {
+        self.engine.import_abort(&id);
+    }
+
+    /// Every chart set in the library folders.
+    pub fn library_sets(&self) -> Vec<LibrarySetDto> {
+        self.engine
+            .library_sets()
+            .into_iter()
+            .map(|(path, bytes, source)| LibrarySetDto {
+                name: path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                path: path.to_string_lossy().into_owned(),
+                bytes,
+                source,
+            })
+            .collect()
+    }
+
+    /// Delete one set from a library folder. Returns the bytes freed.
+    pub fn remove_library_set(&self, path: String) -> Result<u64, BridgeError> {
+        Ok(self.engine.remove_library_set(&PathBuf::from(path))?)
+    }
+
+    // Chart downloads. Only the calls a person starts touch the network:
+    // `refresh_chart_sources`, `check_pack`, `download_pack`,
+    // `resume_download` and `check_updates`. None is `sync`.
+
+    /// The chart sources: a newer list saved by "Refresh list", else the
+    /// built-in one. No network.
+    pub fn chart_sources(&self) -> Vec<SourceDto> {
+        sources_dto(self.engine.chart_sources())
+    }
+
+    /// Fetch the newest source list ("Refresh list"). `true` when it was
+    /// newer and is now used. A broken list is `BadFile`; the old list
+    /// stays.
+    pub fn refresh_chart_sources(&self) -> Result<bool, BridgeError> {
+        Ok(self.engine.refresh_chart_sources()?)
+    }
+
+    /// The size check before a download (network).
+    pub fn check_pack(
+        &self,
+        source_id: String,
+        pack_id: String,
+    ) -> Result<PackCheckDto, BridgeError> {
+        Ok(self.engine.check_pack(&source_id, &pack_id)?.into())
+    }
+
+    /// Queue a pack's download; returns the job id at once. `metered`: the
+    /// user agreed to use mobile data.
+    /// `replace`: the user said yes to "Replace?" (see `ReplaceNeeded`).
+    /// `wait_for_wifi`: "Wait for Wi-Fi": the job is listed paused and runs
+    /// on Resume; the network flag is not touched (#121).
+    pub fn download_pack(
+        &self,
+        source_id: String,
+        pack_id: String,
+        metered: bool,
+        replace: bool,
+        wait_for_wifi: bool,
+    ) -> Result<String, BridgeError> {
+        Ok(if wait_for_wifi {
+            self.engine
+                .download_pack_on_wifi(&source_id, &pack_id, replace)?
+        } else if replace {
+            self.engine
+                .download_pack_replacing(&source_id, &pack_id, metered)?
+        } else {
+            self.engine.download_pack(&source_id, &pack_id, metered)?
+        })
+    }
+
+    pub fn pause_download(&self, id: String) -> Result<(), BridgeError> {
+        Ok(self.engine.pause_download(&id)?)
+    }
+
+    /// Pause a job because Android's time limit for the background
+    /// service ran out: it shows "Paused by Android after 6 hours".
+    pub fn pause_for_timeout(&self, id: String) -> Result<(), BridgeError> {
+        Ok(self.engine.pause_for_timeout(&id)?)
+    }
+
+    /// Pause a job because Android refused the background service.
+    pub fn pause_for_service_refused(&self, id: String) -> Result<(), BridgeError> {
+        Ok(self.engine.pause_for_service_refused(&id)?)
+    }
+
+    /// `metered`: the user agreed to use mobile data.
+    /// `replace`: the user said yes to "Replace?" (see `ReplaceNeeded`).
+    pub fn resume_download(
+        &self,
+        id: String,
+        metered: bool,
+        replace: bool,
+    ) -> Result<(), BridgeError> {
+        if replace {
+            self.engine.resume_download_replacing(&id, metered)?;
+        } else {
+            self.engine.resume_download(&id, metered)?;
+        }
+        Ok(())
+    }
+
+    pub fn cancel_download(&self, id: String) -> Result<(), BridgeError> {
+        Ok(self.engine.cancel_download(&id)?)
+    }
+
+    /// The app reports whether the network is metered (mobile data).
+    pub fn set_metered(&self, metered: bool) {
+        self.engine.set_metered(metered);
+    }
+
+    /// "Check for updates" (network: one HEAD per installed pack). Nothing
+    /// is downloaded.
+    pub fn check_updates(&self) -> Result<Vec<PackUpdateDto>, BridgeError> {
+        Ok(self
+            .engine
+            .check_updates()?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    /// Every job: queued, running, paused, failed and recently finished.
+    pub fn downloads(&self) -> Vec<DownloadJobDto> {
+        self.engine
+            .downloads()
+            .into_iter()
+            .map(Into::into)
+            .collect()
+    }
+
+    /// Pack folders a download made.
+    pub fn installed_packs(&self) -> Vec<InstalledPackDto> {
+        self.engine
+            .installed_packs()
+            .into_iter()
+            .map(Into::into)
+            .collect()
+    }
+
     // GPX. All four calls are async: they read or write whole files and
     // run on the bridge's worker threads, never the UI thread. Paths, not
     // bytes.
@@ -2407,6 +3616,12 @@ impl DhruvaEngine {
     #[frb(sync)]
     pub fn active_route_id(&self) -> Option<String> {
         self.engine.active_route_id().map(|id| id.to_string())
+    }
+
+    /// The engine's own copy of the followed route (not read from main):
+    /// the points it follows. Not sync: a route can be big.
+    pub fn active_route(&self) -> Option<RouteDto> {
+        self.engine.active_route().map(Into::into)
     }
 
     #[frb(sync)]
@@ -4405,6 +5620,9 @@ mod tests {
             assert!(d.is_alarm);
             assert_eq!(d.accuracy_m, None, "{a}");
         }
+        let d = AnchorStateDto::from(AnchorState::NotOnThisDevice);
+        assert_eq!(d.kind, AnchorStateKind::NotOnThisDevice);
+        assert!(d.is_alarm);
         let d = AnchorStateDto::from(AnchorState::PoorAccuracy { accuracy_m: 45.0 });
         assert_eq!(d.accuracy_m, Some(45.0));
     }
@@ -4462,7 +5680,7 @@ mod tests {
     #[test]
     fn follow_dto_has_magnetic_btw() {
         let d = FollowStatusDto::from(follow(358.0, Some(var_of(5.0, MagZone::Normal))));
-        assert_eq!(d.btw_mag_deg, Some(3.0));
+        assert_eq!(d.btw_mag_deg, Some(353.0));
         assert_eq!(d.var.unwrap().var_deg, 5.0);
         let d = FollowStatusDto::from(follow(358.0, Some(var_of(5.0, MagZone::Blackout))));
         assert_eq!(d.btw_mag_deg, None);
@@ -4486,20 +5704,80 @@ mod tests {
             time: DateTime::from_timestamp(1_800_000_000, 0).unwrap(),
             source: FixSource::Device,
         };
+        let shown = dhruva_engine::motion::Motion {
+            sog_kn: Some(5.0),
+            cog_deg: Some(358.0),
+            last_cog_deg: Some(358.0),
+        };
         let d = EngineEventDto::from(EngineEvent::Fix {
             fix: fix.clone(),
             var: Some(var_of(5.0, MagZone::Normal)),
+            shown,
         });
-        assert_eq!(d.cog_mag_deg, Some(3.0));
+        assert_eq!(d.cog_mag_deg, Some(353.0));
         assert!(d.var.is_some());
         let d = EngineEventDto::from(EngineEvent::Fix {
             fix: fix.clone(),
             var: Some(var_of(5.0, MagZone::Blackout)),
+            shown: Default::default(),
         });
         assert_eq!(d.cog_mag_deg, None);
-        let d = EngineEventDto::from(EngineEvent::Fix { fix, var: None });
+        let d = EngineEventDto::from(EngineEvent::Fix {
+            fix,
+            var: None,
+            shown: Default::default(),
+        });
         assert_eq!(d.cog_mag_deg, None);
         assert!(d.var.is_none());
+    }
+
+    #[test]
+    fn fix_event_dto_has_shown_motion_and_magnetic_from_it() {
+        // Raw course 80, shown (smoothed) course 100, variation 10 E: the
+        // magnetic course comes from the shown one (100 - 10 = 90), not the
+        // raw one (which would give 70).
+        let fix = PositionFix {
+            pos: LatLon {
+                lat: 50.0,
+                lon: 0.0,
+            },
+            sog_kn: Some(5.0),
+            cog_deg: Some(80.0),
+            accuracy_m: None,
+            time: DateTime::from_timestamp(1_800_000_000, 0).unwrap(),
+            source: FixSource::Device,
+        };
+        let shown = dhruva_engine::motion::Motion {
+            sog_kn: Some(4.5),
+            cog_deg: Some(100.0),
+            last_cog_deg: Some(100.0),
+        };
+        let d = EngineEventDto::from(EngineEvent::Fix {
+            fix,
+            var: Some(var_of(10.0, MagZone::Normal)),
+            shown,
+        });
+        assert_eq!(d.cog_mag_deg, Some(90.0));
+        let m = d.shown.unwrap();
+        assert_eq!(m.sog_kn, Some(4.5));
+        assert_eq!(m.cog_deg, Some(100.0));
+        assert_eq!(m.last_cog_deg, Some(100.0));
+        assert!(d.gps_request.is_none());
+    }
+
+    #[test]
+    fn gps_request_event_dto() {
+        let d = EngineEventDto::from(EngineEvent::GpsRequest(dhruva_engine::GpsRequest {
+            interval_ms: 5000,
+            recording: true,
+            following: false,
+        }));
+        assert_eq!(d.kind, EngineEventKind::GpsRequest);
+        let r = d.gps_request.unwrap();
+        assert_eq!(r.interval_ms, 5000);
+        assert!(r.recording);
+        assert!(!r.following);
+        assert!(d.fix.is_none() && d.shown.is_none());
     }
 
     fn t(secs: i64) -> DateTime<Utc> {
@@ -4800,11 +6078,56 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[test]
+    fn set_chart_folder_order_round_trips() {
+        let (e, dir) = open_test_engine();
+        let mut folders = vec![];
+        for n in ["a", "b"] {
+            let f = dir.join("charts").join(n);
+            std::fs::create_dir_all(&f).unwrap();
+            let db = rusqlite::Connection::open(f.join("p.mbtiles")).unwrap();
+            db.execute_batch(
+                "CREATE TABLE metadata (name TEXT, value TEXT);
+                 CREATE TABLE tiles (zoom_level INTEGER, tile_column INTEGER, tile_row INTEGER, tile_data BLOB);",
+            )
+            .unwrap();
+            folders.push(f.to_string_lossy().into_owned());
+        }
+        e.set_chart_dirs(folders.clone());
+        let before = e.chart_folder_order();
+        assert_eq!(before.len(), 2, "{before:?}");
+        let flipped: Vec<String> = before.iter().rev().cloned().collect();
+        e.set_chart_folder_order(flipped.clone()).unwrap();
+        assert_eq!(e.chart_folder_order(), flipped);
+        assert!(!e.chart_bands().is_empty());
+        // A folder with no chart is refused and nothing changes.
+        let bad = e.set_chart_folder_order(vec![
+            flipped[0].clone(),
+            dir.join("charts/nope").to_string_lossy().into_owned(),
+        ]);
+        assert_eq!(bad.unwrap_err().kind, BridgeErrorKind::InvalidInput);
+        assert_eq!(e.chart_folder_order(), flipped);
+        // A band out of range is refused by both tile calls.
+        let n = e.chart_bands().len() as u32;
+        let r = e.render_band_tile(n, 0, 0, 0, ColourModeDto::Day);
+        assert_eq!(r.unwrap_err().kind, BridgeErrorKind::InvalidInput);
+        let r = e.vector_band_tile(n, 0, 0, 0, 3.0);
+        assert_eq!(r.unwrap_err().kind, BridgeErrorKind::InvalidInput);
+        drop(e);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     fn open_test_engine() -> (DhruvaEngine, std::path::PathBuf) {
         // Under TMPDIR; callers remove the folder.
         let dir = tempfile::TempDir::new().unwrap().keep();
-        let e =
-            DhruvaEngine::open(dir.to_string_lossy().into_owned(), vec![], false, None).unwrap();
+        let e = DhruvaEngine::open(
+            dir.to_string_lossy().into_owned(),
+            vec![],
+            false,
+            vec![],
+            None,
+        )
+        .unwrap();
         (e, dir)
     }
 
@@ -4829,6 +6152,8 @@ mod tests {
         call!("s52_settings", e.s52_settings());
         call!("s52_restore_error", e.s52_restore_error());
         call!("chart_dirs", e.chart_dirs());
+        call!("chart_folder_order", e.chart_folder_order());
+        call!("chart_bands", e.chart_bands());
         call!("charts", e.charts());
         call!("chart_errors", e.chart_errors());
         call!("active_chart_group", e.active_chart_group());
@@ -4919,7 +6244,14 @@ mod tests {
     #[test]
     fn sync_calls_never_touch_the_main_file_on_the_calling_thread() {
         let dir = tempfile::TempDir::new().unwrap();
-        let e = DhruvaEngine::open(dir.path().display().to_string(), vec![], false, None).unwrap();
+        let e = DhruvaEngine::open(
+            dir.path().display().to_string(),
+            vec![],
+            false,
+            vec![],
+            None,
+        )
+        .unwrap();
         run_sync_calls(&e, |name, f| {
             let before = dhruva_engine::Engine::main_ways_on_this_thread();
             f();
@@ -4933,7 +6265,14 @@ mod tests {
     #[test]
     fn sync_calls_skip_the_main_file_while_another_connection_holds_it() {
         let dir = tempfile::TempDir::new().unwrap();
-        let e = DhruvaEngine::open(dir.path().display().to_string(), vec![], false, None).unwrap();
+        let e = DhruvaEngine::open(
+            dir.path().display().to_string(),
+            vec![],
+            false,
+            vec![],
+            None,
+        )
+        .unwrap();
         let other = rusqlite::Connection::open(dir.path().join("dhruva.sqlite")).unwrap();
         other.execute_batch("BEGIN IMMEDIATE").unwrap();
         run_sync_calls(&e, |name, f| {
@@ -4971,13 +6310,13 @@ mod tests {
         let (e, dir) = open_test_engine();
         let v = e.variation_at(50.0, 0.0).var_deg;
         let m = e.magnetic_bearing(50.0, 0.0, 10.0).unwrap();
-        assert!((m - (10.0 + v).rem_euclid(360.0)).abs() < 1e-9);
+        assert!((m - (10.0 - v).rem_euclid(360.0)).abs() < 1e-9);
         // Near the north magnetic pole there is no magnetic bearing.
         assert_eq!(e.variation_at(85.8, 139.0).zone, MagZoneDto::Blackout);
         assert_eq!(e.magnetic_bearing(85.8, 139.0, 10.0), None);
         // A manual value is shown even there.
         e.set_manual_variation(Some(3.0)).unwrap();
-        assert_eq!(e.magnetic_bearing(85.8, 139.0, 10.0), Some(13.0));
+        assert_eq!(e.magnetic_bearing(85.8, 139.0, 10.0), Some(7.0));
         drop(e);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -5168,6 +6507,7 @@ mod tests {
             dir.path().join("data").display().to_string(),
             vec![],
             false,
+            vec![],
             None,
         )
         .unwrap();
@@ -5292,6 +6632,7 @@ mod tests {
             dir.path().join("data").display().to_string(),
             vec![],
             false,
+            vec![],
             None,
         )
         .unwrap();
@@ -5937,6 +7278,7 @@ mod tests {
             dir.to_string_lossy().into_owned(),
             vec![],
             false,
+            vec![],
             Some("/no/such/dhruva-plugin-host".into()),
         )
         .unwrap();
@@ -5950,5 +7292,785 @@ mod tests {
         assert_eq!(err.kind, BridgeErrorKind::InvalidInput);
         drop(e);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn import_errors_have_their_own_kinds() {
+        use std::io;
+        let k = |e: EngineError| BridgeError::from(e).kind;
+        assert_eq!(
+            k(ImportError::Cancelled.into()),
+            BridgeErrorKind::ImportCancelled
+        );
+        assert_eq!(k(EngineError::ImportBusy), BridgeErrorKind::ImportBusy);
+        assert_eq!(
+            k(ImportError::NoRoom {
+                need_bytes: 2,
+                free_bytes: 1
+            }
+            .into()),
+            BridgeErrorKind::ImportNoRoom
+        );
+        let io_err = BridgeError::from(EngineError::from(ImportError::Io {
+            file: "a/b.kap".into(),
+            source: io::Error::from(io::ErrorKind::NotFound),
+        }));
+        assert_eq!(io_err.kind, BridgeErrorKind::ImportBadFile);
+        assert!(io_err.message.contains("a/b.kap"), "{}", io_err.message);
+        assert_eq!(
+            k(ImportError::BadName("..".into()).into()),
+            BridgeErrorKind::ImportBadFile
+        );
+        assert_eq!(
+            k(ImportError::BadIndex(3).into()),
+            BridgeErrorKind::ImportFailed
+        );
+    }
+
+    #[test]
+    fn no_access_is_a_flag_not_a_text_match_in_dart() {
+        let v = chart_errors(vec![
+            (
+                PathBuf::from("/sd/Charts"),
+                format!("{NO_ACCESS_PREFIX}/sd/Charts"),
+            ),
+            (PathBuf::from("/c/a.kap"), "bad header".into()),
+        ]);
+        assert!(v[0].no_access);
+        assert!(!v[1].no_access);
+    }
+
+    #[test]
+    fn a_plan_says_which_picked_file_each_file_is() {
+        let d = tempfile::tempdir().unwrap();
+        let e = |n: &str| SourceEntry {
+            rel_path: n.into(),
+            size: 1,
+            modified_ms: 1,
+            doc: String::new(),
+        };
+        let p = dhruva_engine::import::plan_files(d.path(), vec![e("a.kap"), e("a.kap")], |_| {
+            Ok(1 << 40)
+        })
+        .unwrap();
+        let dto = ImportPlanDto::from(p);
+        assert_eq!(dto.sources, [0, 1]);
+        assert_eq!(dto.files[1].rel_path, "a (2).kap");
+    }
+
+    #[test]
+    fn import_progress_reaches_the_event_dto() {
+        let d = EngineEventDto::from(EngineEvent::ImportProgress {
+            id: "x".into(),
+            bytes_done: 5,
+            bytes_total: 10,
+        });
+        assert_eq!(d.kind, EngineEventKind::ImportProgress);
+        assert_eq!(
+            d.import_progress,
+            Some(ImportProgressDto {
+                id: "x".into(),
+                bytes_done: 5,
+                bytes_total: 10
+            })
+        );
+    }
+
+    #[cfg(unix)]
+    fn import_engine() -> (DhruvaEngine, tempfile::TempDir) {
+        let dir = tempfile::TempDir::new().unwrap();
+        let lib = dir.path().join("Charts");
+        std::fs::create_dir_all(&lib).unwrap();
+        let e = DhruvaEngine::open(
+            dir.path().join("data").display().to_string(),
+            vec![],
+            false,
+            vec![lib.display().to_string()],
+            None,
+        )
+        .unwrap();
+        (e, dir)
+    }
+
+    #[cfg(unix)]
+    fn one_file_plan(e: &DhruvaEngine, dir: &tempfile::TempDir, size: u64) -> ImportPlanDto {
+        e.import_plan(
+            dir.path().join("Charts").display().to_string(),
+            "Set".into(),
+            "content://tree/1".into(),
+            vec![SourceEntryDto {
+                rel_path: "a.kap".into(),
+                size: i64::try_from(size).unwrap(),
+                modified_ms: 1,
+                doc_uri: "content://doc/a".into(),
+            }],
+        )
+        .unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn needs_bytes_is_the_shortfall_with_margin() {
+        let mut p = ImportPlan {
+            id: "i".into(),
+            dest: PathBuf::from("/x"),
+            staging: PathBuf::from("/y"),
+            copy: vec![],
+            sources: vec![],
+            skipped: 2,
+            done: vec![],
+            total_bytes: 1_000_000_000,
+            bytes: 1_000_000_000,
+            free_bytes: 900_000_000,
+            fits: false,
+            source: String::new(),
+            update: false,
+        };
+        let d = ImportPlanDto::from(p.clone());
+        assert_eq!(
+            d.needs_bytes,
+            1_000_000_000 + margin_bytes(1_000_000_000) - 900_000_000
+        );
+        assert_eq!(d.skipped, 2);
+        p.fits = true;
+        assert_eq!(ImportPlanDto::from(p).needs_bytes, 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn plain_abort_leaves_a_running_import_alone() {
+        let (e, dir) = import_engine();
+        let plan = one_file_plan(&e, &dir, 5);
+        e.import_start(plan.id.clone()).unwrap();
+        e.import_abort(plan.id.clone());
+        let s = e.import_state().expect("still running");
+        assert!(s.running);
+        assert_eq!(s.id, plan.id);
+        // End it the proper way.
+        e.import_cancel(plan.id.clone()).unwrap();
+        dhruva_engine::import_job::get(&plan.id).unwrap().finish();
+        assert!(e.import_state().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stopped_entries_are_the_journals() {
+        let (e, dir) = import_engine();
+        let plan = one_file_plan(&e, &dir, 5);
+        e.import_start(plan.id.clone()).unwrap();
+        e.import_stop(plan.id.clone()).unwrap();
+        dhruva_engine::import_job::get(&plan.id).unwrap().finish();
+        let entries = e.import_stopped_entries(plan.id.clone()).unwrap();
+        assert_eq!(
+            entries,
+            vec![SourceEntryDto {
+                rel_path: "a.kap".into(),
+                size: 5,
+                modified_ms: 1,
+                doc_uri: "content://doc/a".into(),
+            }]
+        );
+        let err = e.import_stopped_entries("nope".into()).unwrap_err();
+        assert_eq!(err.kind, BridgeErrorKind::NotFound);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_plan_with_an_unknown_size_is_refused_whole() {
+        let (e, dir) = import_engine();
+        let entry = |p: &str, size: i64| SourceEntryDto {
+            rel_path: p.into(),
+            size,
+            modified_ms: 1,
+            doc_uri: format!("content://doc/{p}"),
+        };
+        let err = e
+            .import_plan(
+                dir.path().join("Charts").display().to_string(),
+                "Set".into(),
+                "content://tree/1".into(),
+                vec![entry("a.kap", 5), entry("sub/b.kap", -1)],
+            )
+            .unwrap_err();
+        assert_eq!(err.kind, BridgeErrorKind::ImportBadFile);
+        assert_eq!(err.message, "Size unknown: sub/b.kap");
+        assert!(e.library_sets().is_empty());
+    }
+
+    #[test]
+    fn import_ended_reaches_event_dto() {
+        let d = EngineEventDto::from(EngineEvent::ImportEnded {
+            id: "x".into(),
+            end: JobEnd::Done(PathBuf::from("/c/Set")),
+        });
+        assert_eq!(d.kind, EngineEventKind::ImportEnded);
+        assert_eq!(
+            d.import_end,
+            Some(ImportEndDto {
+                id: "x".into(),
+                done: true,
+                cancelled: false,
+                why: None,
+                dest: Some("/c/Set".into()),
+            })
+        );
+        let d = EngineEventDto::from(EngineEvent::ImportEnded {
+            id: "y".into(),
+            end: JobEnd::Stopped(Some("a.kap: disk full".into())),
+        });
+        assert_eq!(
+            d.import_end,
+            Some(ImportEndDto {
+                id: "y".into(),
+                done: false,
+                cancelled: false,
+                why: Some("a.kap: disk full".into()),
+                dest: None,
+            })
+        );
+        let d = EngineEventDto::from(EngineEvent::ImportEnded {
+            id: "z".into(),
+            end: JobEnd::Stopped(None),
+        });
+        let e = d.import_end.unwrap();
+        assert!(!e.done && !e.cancelled && e.why.is_none());
+        let d = EngineEventDto::from(EngineEvent::ImportEnded {
+            id: "w".into(),
+            end: JobEnd::Cancelled,
+        });
+        let e = d.import_end.unwrap();
+        assert!(!e.done && e.cancelled && e.why.is_none() && e.dest.is_none());
+        // Other events carry no end.
+        let d = EngineEventDto::from(EngineEvent::ChartsChanged);
+        assert!(d.import_end.is_none());
+    }
+
+    #[test]
+    fn plan_dto_has_totals_and_done_files() {
+        let e = |n: &str, size: u64| SourceEntry {
+            rel_path: n.into(),
+            size,
+            modified_ms: 1,
+            doc: format!("content://doc/{n}"),
+        };
+        let p = ImportPlan {
+            id: "i".into(),
+            dest: PathBuf::from("/x"),
+            staging: PathBuf::from("/y"),
+            copy: vec![e("a.kap", 6), e("b.kap", 4)],
+            sources: vec![0, 1],
+            skipped: 0,
+            done: vec![true, false],
+            total_bytes: 10,
+            bytes: 4,
+            free_bytes: 1 << 40,
+            fits: true,
+            source: "content://tree/1".into(),
+            update: false,
+        };
+        let d = ImportPlanDto::from(p);
+        assert_eq!((d.total_bytes, d.bytes, d.done_files), (10, 4, 1));
+        assert_eq!(d.files[1].doc_uri, "content://doc/b.kap");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn import_state_dto_for_stopped_and_running() {
+        use dhruva_engine::ImportState;
+        use dhruva_engine::import::StoppedImport;
+        use dhruva_engine::import_job::JobSnapshot;
+        // Stopped: from what the journal says.
+        let d = ImportStateDto::from_state(
+            ImportState::Stopped(StoppedImport {
+                id: "s1".into(),
+                staging: PathBuf::from("/c/.importing-s1"),
+                dest: PathBuf::from("/c/Big set"),
+                update: true,
+                source: "content://tree/9".into(),
+                total_bytes: 100,
+                done_bytes: 40,
+                files: 5,
+                files_done: 2,
+            }),
+            None,
+        );
+        assert_eq!(
+            d,
+            ImportStateDto {
+                id: "s1".into(),
+                name: "Big set".into(),
+                running: false,
+                bytes_done: 40,
+                bytes_total: 100,
+                files_done: 2,
+                files_total: 5,
+                source: "content://tree/9".into(),
+                update: true,
+            }
+        );
+        // Running: from the live job's numbers; the plan gives source and
+        // whether it is an update.
+        let (e, dir) = import_engine();
+        let plan = one_file_plan(&e, &dir, 5);
+        e.import_start(plan.id.clone()).unwrap();
+        let d = e.import_state().expect("a running import");
+        assert!(d.running);
+        assert_eq!(d.id, plan.id);
+        assert_eq!(d.name, "Set");
+        assert_eq!(d.source, "content://tree/1");
+        assert!(!d.update);
+        assert_eq!((d.bytes_done, d.bytes_total), (0, 5));
+        assert_eq!((d.files_done, d.files_total), (0, 1));
+        // A snapshot maps field for field, and bytes never pass the total.
+        let d = ImportStateDto::from_state(
+            ImportState::Running {
+                id: "r".into(),
+                dest: PathBuf::from("/c/Run"),
+                snapshot: JobSnapshot {
+                    bytes_done: 12,
+                    bytes_total: 10,
+                    files_done: 3,
+                    files_total: 4,
+                    ending: false,
+                },
+            },
+            Some(("content://t".into(), true)),
+        );
+        assert_eq!(
+            (
+                d.running,
+                d.bytes_done,
+                d.bytes_total,
+                d.files_done,
+                d.files_total
+            ),
+            (true, 10, 10, 3, 4)
+        );
+        assert_eq!((d.source.as_str(), d.update), ("content://t", true));
+        // Ends by the old way: cancel, finish.
+        e.import_cancel(plan.id.clone()).unwrap();
+        dhruva_engine::import_job::get(&plan.id).unwrap().finish();
+        assert!(e.import_state().is_none());
+    }
+
+    fn job(phase: dhruva_engine::JobPhase) -> dhruva_engine::DownloadJob {
+        dhruva_engine::DownloadJob {
+            id: "j1".into(),
+            source_id: "openseamap".into(),
+            pack_id: "baltic-kap".into(),
+            name: "OpenSeaMap Baltic".into(),
+            phase,
+            done_bytes: 10,
+            total_bytes: 100,
+            counts: None,
+            no_room: None,
+            is_update: false,
+            only_unpack_left: false,
+            kept_after_cancel: false,
+            waiting_for_scan: false,
+        }
+    }
+
+    #[test]
+    fn download_event_maps() {
+        use dhruva_engine::{JobPhase, PauseWhy};
+        let d = EngineEventDto::from(EngineEvent::Download(job(JobPhase::Paused(
+            PauseWhy::Metered,
+        ))));
+        assert_eq!(d.kind, EngineEventKind::Download);
+        assert!(d.fix.is_none() && d.anchor.is_none() && d.mob.is_none());
+        let j = d.download.expect("a Download event carries its job");
+        assert_eq!(j.id, "j1");
+        assert_eq!(j.source_id, "openseamap");
+        assert_eq!(j.pack_id, "baltic-kap");
+        assert_eq!(j.name, "OpenSeaMap Baltic");
+        assert_eq!(j.phase, JobPhaseDto::Paused);
+        assert_eq!(j.pause_why, Some(PauseWhyDto::Metered));
+        assert_eq!(j.failed_why, None);
+        assert_eq!((j.done_bytes, j.total_bytes), (10, 100));
+
+        let j = DownloadJobDto::from(job(JobPhase::Failed("Download damaged: a.kap".into())));
+        assert_eq!(j.phase, JobPhaseDto::Failed);
+        assert_eq!(j.pause_why, None);
+        assert_eq!(j.failed_why.as_deref(), Some("Download damaged: a.kap"));
+
+        assert_eq!(j.counts, None);
+        assert_eq!(j.no_room, None);
+        assert!(!j.is_update);
+        let mut upd = job(JobPhase::Paused(PauseWhy::Metered));
+        upd.is_update = true;
+        assert!(DownloadJobDto::from(upd).is_update);
+        assert!(!DownloadJobDto::from(job(JobPhase::Queued)).waiting_for_scan);
+        let mut held = job(JobPhase::Queued);
+        held.waiting_for_scan = true;
+        assert!(DownloadJobDto::from(held).waiting_for_scan);
+        let mut whole = job(JobPhase::Paused(PauseWhy::NoRoom));
+        whole.only_unpack_left = true;
+        assert!(DownloadJobDto::from(whole).only_unpack_left);
+        assert!(!DownloadJobDto::from(job(JobPhase::Failed("Cancelled".into()))).kept_after_cancel);
+        let mut kept = job(JobPhase::Failed("Cancelled, but...".into()));
+        kept.kept_after_cancel = true;
+        assert!(DownloadJobDto::from(kept).kept_after_cancel);
+        let mut full = job(JobPhase::Paused(PauseWhy::NoRoom));
+        full.no_room = Some(dhruva_engine::NoRoom {
+            need_bytes: 2_000,
+            free_bytes: 500,
+        });
+        let r = DownloadJobDto::from(full).no_room.expect("room carried");
+        assert_eq!((r.need_bytes, r.free_bytes), (2_000, 500));
+        let mut done = job(JobPhase::Done);
+        done.counts = Some(dhruva_engine::DoneCounts {
+            added: 300,
+            skipped: 2,
+            unreadable: 1,
+            unreadable_files: vec!["L16-8-16_16.kap: bad header".into()],
+            bytes: 1_600_000_000,
+        });
+        let c = DownloadJobDto::from(done).counts.expect("counts carried");
+        assert_eq!((c.added, c.skipped, c.unreadable), (300, 2, 1));
+        assert_eq!(c.unreadable_files, ["L16-8-16_16.kap: bad header"]);
+        assert_eq!(c.bytes, 1_600_000_000);
+
+        for (p, want) in [
+            (JobPhase::Queued, JobPhaseDto::Queued),
+            (JobPhase::Downloading, JobPhaseDto::Downloading),
+            (JobPhase::Unpacking, JobPhaseDto::Unpacking),
+            (JobPhase::Committing, JobPhaseDto::Committing),
+            (JobPhase::Done, JobPhaseDto::Done),
+        ] {
+            let j = DownloadJobDto::from(job(p));
+            assert_eq!(j.phase, want);
+            assert!(j.pause_why.is_none() && j.failed_why.is_none());
+        }
+        for (w, want) in [
+            (PauseWhy::User, PauseWhyDto::User),
+            (PauseWhy::NoInternet, PauseWhyDto::NoInternet),
+            (PauseWhy::NoAnswer, PauseWhyDto::NoAnswer),
+            (PauseWhy::Metered, PauseWhyDto::Metered),
+            (PauseWhy::Changed, PauseWhyDto::Changed),
+            (PauseWhy::Restarted, PauseWhyDto::Restarted),
+            (PauseWhy::TimedOut, PauseWhyDto::TimedOut),
+            (PauseWhy::NoRoom, PauseWhyDto::NoRoom),
+            (PauseWhy::ServiceRefused, PauseWhyDto::ServiceRefused),
+        ] {
+            let j = DownloadJobDto::from(job(JobPhase::Paused(w)));
+            assert_eq!(j.pause_why, Some(want));
+        }
+
+        // Other events carry no job.
+        assert!(
+            EngineEventDto::from(EngineEvent::ChartsChanged)
+                .download
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn download_event_reaches_the_stream() {
+        // A Download event goes through the forwarding thread like any
+        // other: it must not end the stream that carries Fix, Anchor, MOB.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (out_tx, out_rx) = std::sync::mpsc::channel();
+        forward_events(std::thread::Builder::new(), rx, move |ev| {
+            out_tx.send(ev).is_ok()
+        })
+        .unwrap();
+        tx.send(EngineEvent::Download(job(dhruva_engine::JobPhase::Queued)))
+            .unwrap();
+        tx.send(EngineEvent::ChartsChanged).unwrap();
+        drop(tx);
+        let got: Vec<_> = out_rx.iter().map(|e| e.kind).collect();
+        assert_eq!(
+            got,
+            vec![EngineEventKind::Download, EngineEventKind::ChartsChanged]
+        );
+    }
+
+    #[test]
+    fn download_event_encodes() {
+        // The generated encoder once had no arm for Download and panicked;
+        // that panic would end the stream that carries Fix, Anchor and MOB.
+        use crate::frb_generated::SseEncode;
+        use dhruva_engine::{JobPhase, PauseWhy};
+        for p in [
+            JobPhase::Downloading,
+            JobPhase::Paused(PauseWhy::NoRoom),
+            JobPhase::Failed("Bad archive: a.7z".into()),
+        ] {
+            let mut ser = flutter_rust_bridge::for_generated::SseSerializer::new();
+            EngineEventDto::from(EngineEvent::Download(job(p))).sse_encode(&mut ser);
+        }
+    }
+
+    #[test]
+    fn tile_dto_says_whether_to_keep_it() {
+        use dhruva_engine::Drawn;
+        let d = TileDto::from(Drawn {
+            png: vec![1],
+            complete: false,
+        });
+        assert_eq!((d.png, d.complete), (vec![1], false));
+        assert_eq!(
+            tile_dto(Drawn {
+                png: None,
+                complete: false
+            }),
+            None
+        );
+        assert_eq!(
+            tile_dto(Drawn {
+                png: Some(vec![2]),
+                complete: true
+            }),
+            Some(TileDto {
+                png: vec![2],
+                complete: true
+            })
+        );
+    }
+
+    #[test]
+    fn error_kinds_map() {
+        let b = BridgeError::from;
+        let e = b(EngineError::NoInternet);
+        assert_eq!(e.kind, BridgeErrorKind::NoInternet);
+        assert_eq!(e.message, "No internet connection.");
+        let e = b(EngineError::NoAnswer);
+        assert_eq!(e.kind, BridgeErrorKind::NoAnswer);
+        assert_eq!(e.message, "The server stopped responding. Try again.");
+        let e = b(EngineError::Server(
+            "Server not reachable: example.org".into(),
+        ));
+        assert_eq!(e.kind, BridgeErrorKind::ServerError);
+        assert_eq!(e.message, "Server not reachable: example.org");
+        let e = b(EngineError::NoRoom {
+            need_bytes: 2,
+            free_bytes: 1,
+        });
+        assert_eq!(e.kind, BridgeErrorKind::NoRoom);
+        assert!(e.message.contains("2 bytes needed"), "{}", e.message);
+        let e = b(EngineError::BadArchive("Bad archive: a.7z".into()));
+        assert_eq!(e.kind, BridgeErrorKind::BadArchive);
+        assert_eq!(e.message, "Bad archive: a.7z");
+        let e = b(EngineError::ReplaceNeeded("OpenSeaMap Baltic".into()));
+        assert_eq!(e.kind, BridgeErrorKind::ReplaceNeeded);
+        assert_eq!(e.message, "OpenSeaMap Baltic");
+        let e = b(EngineError::MeteredUpdate);
+        assert_eq!(e.kind, BridgeErrorKind::MeteredUpdate);
+        assert_eq!(e.message, "Updates download on Wi-Fi only.");
+        for m in ["Already installing", "This pack is already in Downloads."] {
+            let e = b(EngineError::Busy(m.into()));
+            assert_eq!(e.kind, BridgeErrorKind::Busy);
+            assert_eq!(e.message, m);
+        }
+        // The import kinds are unchanged.
+        assert_eq!(b(EngineError::ImportBusy).kind, BridgeErrorKind::ImportBusy);
+    }
+
+    #[test]
+    fn download_dtos_map() {
+        use dhruva_download::sources::{ArchiveKind, Format, Pack, Source};
+        let pack = Pack {
+            id: "fiji-kap".into(),
+            name: "Fiji".into(),
+            url: "https://example.org/fiji.7z".into(),
+            bytes: 5,
+            unpacked_bytes: 9,
+            edition: Some("2026-11".into()),
+            bbox_deg: Some([170.0, -20.0, -170.0, -10.0]),
+            bbox_approx: true,
+            region: Some("fiji".into()),
+            kind: Some("state pack".into()),
+        };
+        let src = Source {
+            id: "openseamap".into(),
+            name: "OpenSeaMap".into(),
+            publisher: "OpenSeaMap".into(),
+            home: "https://openseamap.org".into(),
+            format: Format::Kap,
+            archive: ArchiveKind::SevenZ,
+            official: false,
+            planning_only: true,
+            licence: "CC BY-SA 2.0".into(),
+            licence_url: "https://example.org/licence".into(),
+            attribution: Some("© OpenSeaMap".into()),
+            warning: Some("Not for navigation".into()),
+            keep: vec![],
+            max_ratio: 10,
+            needs_reader: false,
+            rename: vec![],
+            packs: vec![
+                pack.clone(),
+                Pack {
+                    bbox_deg: None,
+                    ..pack
+                },
+            ],
+        };
+        let list = dhruva_download::sources::SourceList {
+            schema: 1,
+            list_version: 3,
+            as_of: Some("2026-12-23".into()),
+            sources: vec![src],
+        };
+        let all = sources_dto(list);
+        let s = all.into_iter().next().unwrap();
+        assert_eq!(s.list_date.as_deref(), Some("2026-12-23"));
+        assert_eq!(s.packs[0].kind.as_deref(), Some("state pack"));
+        assert_eq!(s.id, "openseamap");
+        assert_eq!(s.format, SourceFormatDto::Kap);
+        assert!(s.planning_only && !s.official);
+        assert_eq!(s.attribution.as_deref(), Some("© OpenSeaMap"));
+        assert_eq!(s.warning.as_deref(), Some("Not for navigation"));
+        let p = &s.packs[0];
+        assert_eq!((p.bytes, p.unpacked_bytes), (5, 9));
+        assert_eq!(p.edition.as_deref(), Some("2026-11"));
+        assert_eq!(p.region.as_deref(), Some("fiji"));
+        assert!(p.bbox_approx);
+        let bb = p.bbox.as_ref().unwrap();
+        // Crosses 180°: west > east is kept as it is.
+        assert_eq!(
+            (bb.west_deg, bb.south_deg, bb.east_deg, bb.north_deg),
+            (170.0, -20.0, -170.0, -10.0)
+        );
+        assert!(s.packs[1].bbox.is_none());
+
+        let c = PackCheckDto::from(dhruva_engine::PackCheck {
+            length: 1,
+            unpacked_bytes: 2,
+            free_bytes: 3,
+            need_bytes: 4,
+            fits: true,
+            dest_name: "OpenSeaMap Fiji".into(),
+            replaces: Some("OpenSeaMap Fiji".into()),
+        });
+        assert_eq!(
+            (c.length, c.unpacked_bytes, c.free_bytes, c.need_bytes),
+            (1, 2, 3, 4)
+        );
+        assert!(c.fits);
+        assert_eq!(c.replaces.as_deref(), Some("OpenSeaMap Fiji"));
+
+        let installed = dhruva_engine::InstalledPack {
+            folder: PathBuf::from("/charts/OpenSeaMap Fiji"),
+            source_id: "openseamap".into(),
+            pack_id: "fiji-kap".into(),
+            edition: Some("2026-11".into()),
+            attribution: Some("© OpenSeaMap".into()),
+            licence: "CC BY-SA 2.0".into(),
+        };
+        let u = PackUpdateDto::from(dhruva_engine::downloads::PackUpdate {
+            pack: installed,
+            newer: false,
+            length: 0,
+            error: Some("Not listed".into()),
+        });
+        assert_eq!(u.pack.folder, "/charts/OpenSeaMap Fiji");
+        assert_eq!(u.pack.licence, "CC BY-SA 2.0");
+        assert!(!u.newer);
+        assert_eq!(u.error.as_deref(), Some("Not listed"));
+    }
+
+    // The end-to-end test hook (`open_for_e2e_tests`).
+
+    /// A chart source list with one MBTiles pack at `url`.
+    fn e2e_list(url: &str) -> String {
+        format!(
+            r#"{{"schema": 1, "list_version": 1, "sources": [{{
+                "id": "e2e", "name": "E2E test charts", "publisher": "Dhruva tests",
+                "home": "https://github.com/sunayg/dhruva-nav", "format": "mbtiles",
+                "archive": "none", "licence": "GPL-3.0-or-later",
+                "licence_url": "https://www.gnu.org/licenses/gpl-3.0.html",
+                "keep": ["*.mbtiles"],
+                "packs": [{{"id": "e2e-pack", "name": "E2E pack", "url": "{url}",
+                    "bytes": 1234, "unpacked_bytes": 1234,
+                    "bbox_deg": [15.0, 43.0, 16.0, 44.0], "region": "e2e"}}]
+            }}]}}"#
+        )
+    }
+
+    /// Answers one HEAD request on 127.0.0.1 with a length of 1234.
+    fn head_server() -> String {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = s.read(&mut buf);
+            let _ = s
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1234\r\nConnection: close\r\n\r\n");
+        });
+        format!("http://{addr}/e2e.mbtiles")
+    }
+
+    fn e2e_dirs() -> (tempfile::TempDir, String, String) {
+        let dir = tempfile::TempDir::new().unwrap();
+        let data = dir.path().join("data").to_string_lossy().into_owned();
+        let lib = dir.path().join("Charts").to_string_lossy().into_owned();
+        (dir, data, lib)
+    }
+
+    #[test]
+    fn e2e_open_uses_the_given_list_and_a_loopback_server() {
+        let (_dir, data, lib) = e2e_dirs();
+        let url = head_server();
+        let e = DhruvaEngine::open_for_e2e_tests(
+            data,
+            vec![],
+            false,
+            vec![lib],
+            None,
+            e2e_list(&url),
+            0,
+        )
+        .unwrap();
+        let ids: Vec<String> = e.chart_sources().into_iter().map(|s| s.id).collect();
+        assert_eq!(ids, ["e2e"]);
+        let c = e.check_pack("e2e".into(), "e2e-pack".into()).unwrap();
+        assert_eq!(c.length, 1234);
+    }
+
+    #[test]
+    fn plain_open_refuses_http() {
+        // The app's own open never allows http, even to 127.0.0.1: the
+        // built-in list has only https packs, and the client refuses http.
+        let c = dhruva_download::http::Client::new();
+        let e = c.head("http://127.0.0.1:1/e2e.mbtiles").unwrap_err();
+        assert!(e.to_string().contains("https"), "{e}");
+    }
+
+    #[test]
+    fn e2e_open_can_hold_the_first_scan() {
+        // A large chart set's long first scan (#102), without the charts.
+        let (_dir, data, lib) = e2e_dirs();
+        let url = head_server();
+        let e = DhruvaEngine::open_for_e2e_tests(
+            data,
+            vec![],
+            false,
+            vec![lib],
+            None,
+            e2e_list(&url),
+            2,
+        )
+        .unwrap();
+        let short = std::time::Duration::from_millis(500);
+        assert!(!e.engine.wait_for_first_chart_scan(short));
+        assert!(
+            e.engine
+                .wait_for_first_chart_scan(std::time::Duration::from_secs(10))
+        );
+    }
+
+    #[test]
+    fn e2e_open_refuses_a_broken_list() {
+        let (_dir, data, lib) = e2e_dirs();
+        let Err(e) =
+            DhruvaEngine::open_for_e2e_tests(data, vec![], false, vec![lib], None, "{".into(), 0)
+        else {
+            panic!("a broken list opened");
+        };
+        assert_eq!(e.kind, BridgeErrorKind::InvalidInput);
     }
 }

@@ -63,6 +63,9 @@ pub struct QuiltSettings {
     pub group: Option<ChartGroup>,
     /// Charts the user hid from the quilt.
     pub hidden: HashSet<PathBuf>,
+    /// Folder rank of each chart: 0 draws on top. A chart not listed ranks
+    /// below every listed one.
+    pub rank: HashMap<PathBuf, u32>,
 }
 
 /// KAPs and ENCs: single-scale charts that quilt together (OpenCPN's
@@ -79,6 +82,89 @@ fn same_family(a: ChartKind, b: ChartKind) -> bool {
 /// Scale (1:N) of a tile at zoom `z`.
 pub fn view_scale(z: u8) -> f64 {
     Z0_SCALE / 2f64.powi(i32::from(z))
+}
+
+/// Grid cells (one degree) a chart is filed under; a chart over more
+/// cells than this is checked against every chart instead.
+const MAX_GRID_CELLS: usize = 1024;
+
+/// The one-degree cells (lat row, lon column) `b` covers, edges included,
+/// or `None` past [`MAX_GRID_CELLS`]. Clamped to the world: clamping keeps
+/// order, so two boxes that overlap share a cell.
+fn grid_cells(b: &dhruva_core::Bounds) -> Option<Vec<(i32, i32)>> {
+    let cell = |v: f64, lo: f64, hi: f64| v.clamp(lo, hi).floor() as i32;
+    let (r0, r1) = (cell(b.south, -90.0, 90.0), cell(b.north, -90.0, 90.0));
+    let lons: Vec<(i32, i32)> = if b.west <= b.east {
+        vec![(cell(b.west, -180.0, 180.0), cell(b.east, -180.0, 180.0))]
+    } else {
+        vec![
+            (cell(b.west, -180.0, 180.0), 180),
+            (-180, cell(b.east, -180.0, 180.0)),
+        ]
+    };
+    let rows = usize::try_from(r1 - r0 + 1).unwrap_or(0);
+    let cols: usize = lons
+        .iter()
+        .map(|(a, z)| usize::try_from(z - a + 1).unwrap_or(0))
+        .sum();
+    if rows.saturating_mul(cols) > MAX_GRID_CELLS {
+        return None;
+    }
+    let mut out = Vec::with_capacity(rows * cols);
+    for r in r0..=r1 {
+        for &(a, z) in &lons {
+            for c in a..=z {
+                out.push((r, c));
+            }
+        }
+    }
+    Some(out)
+}
+
+/// For each chart, the other charts whose bounds intersect its own, in
+/// index order. Charts are filed in a one-degree grid so that each is
+/// checked only against those near it (a large chart set is thousands of
+/// charts); the answer is that of checking every pair.
+fn overlapping(charts: &[&ChartInfo]) -> Vec<Vec<usize>> {
+    let mut grid: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
+    let mut big: Vec<usize> = Vec::new();
+    let cells: Vec<Option<Vec<(i32, i32)>>> =
+        charts.iter().map(|c| grid_cells(&c.bounds)).collect();
+    for (i, cs) in cells.iter().enumerate() {
+        match cs {
+            Some(cs) => cs.iter().for_each(|k| grid.entry(*k).or_default().push(i)),
+            None => big.push(i),
+        }
+    }
+    let mut mark = vec![usize::MAX; charts.len()];
+    (0..charts.len())
+        .map(|i| {
+            let mut out = Vec::new();
+            let mut consider = |j: usize, out: &mut Vec<usize>| {
+                if j != i && mark[j] != i {
+                    mark[j] = i;
+                    if charts[i].bounds.intersects(&charts[j].bounds) {
+                        out.push(j);
+                    }
+                }
+            };
+            match &cells[i] {
+                Some(cs) => {
+                    for k in cs {
+                        for &j in grid.get(k).into_iter().flatten() {
+                            consider(j, &mut out);
+                        }
+                    }
+                    for &j in &big {
+                        consider(j, &mut out);
+                    }
+                }
+                None => (0..charts.len()).for_each(|j| consider(j, &mut out)),
+            }
+            out.sort_unstable();
+            out
+        })
+        .collect()
 }
 
 /// Usable view-scale range of one chart: shown while `max < view < min`.
@@ -149,29 +235,31 @@ impl Quilt {
         let modf = 16f64
             .powf(f64::from(settings.detail) / 5.0)
             .clamp(0.2, 16.0);
-        let near = |a: &ChartInfo, b: &ChartInfo| a.bounds.intersects(&b.bounds);
-        // Overlapping charts of the same family, other than `c` itself.
-        let kin = |c: &ChartInfo| -> Vec<usize> {
-            (0..charts.len())
-                .filter(|&j| {
-                    let o = charts[j];
-                    same_family(o.kind, c.kind) && !std::ptr::eq(o, c) && near(o, c)
-                })
-                .collect()
-        };
-        let neighbours: Vec<Vec<usize>> = charts.iter().map(|c| kin(c)).collect();
+        // Every other chart whose bounds overlap each chart's.
+        let near = overlapping(&charts);
+        // Those of the same family.
+        let neighbours: Vec<Vec<usize>> = near
+            .iter()
+            .enumerate()
+            .map(|(i, nb)| {
+                nb.iter()
+                    .copied()
+                    .filter(|&j| same_family(charts[j].kind, charts[i].kind))
+                    .collect()
+            })
+            .collect();
 
         // OpenCPN GetNomScaleMax / GetNomScaleMin, plus the x24 and the
         // unlimited overzoom of AdjustRefOnZoom.
         let base: Vec<Range> = charts
             .iter()
-            .zip(&neighbours)
-            .map(|(c, nb)| {
+            .zip(neighbours.iter().zip(&near))
+            .map(|(c, (nb, all))| {
                 let s = f64::from(c.scale);
-                let finer = charts.iter().any(|o| o.scale < c.scale && near(o, c));
+                let finer = all.iter().any(|&j| charts[j].scale < c.scale);
                 let coarser = nb.iter().any(|&j| charts[j].scale > c.scale);
                 let kap_beside = c.kind == ChartKind::MbTiles
-                    && charts.iter().any(|o| fixed_scale(o.kind) && near(o, c));
+                    && all.iter().any(|&j| fixed_scale(charts[j].kind));
                 let mut min = match c.kind {
                     // OpenCPN applies no modifier to MBTiles: its renderer
                     // changes level instead.
@@ -248,8 +336,13 @@ impl Quilt {
         &self.settings
     }
 
+    /// Folder rank of a chart (0 is the top); `u32::MAX` if it has none.
+    pub fn rank_of(&self, path: &Path) -> u32 {
+        self.settings.rank.get(path).copied().unwrap_or(u32::MAX)
+    }
+
     /// The charts to draw at zoom `z`, coarse (largest scale) first, base
-    /// maps ahead of everything, then CM93 sets. `candidates` are the charts that cover the
+    /// maps ahead of everything, then the rest by folder rank. `candidates` are the charts that cover the
     /// tile and can draw at `z` (`min_draw_zoom`).
     pub fn select(&self, candidates: &[Arc<dyn ChartSource>], z: u8) -> Vec<Arc<dyn ChartSource>> {
         let v = view_scale(z);
@@ -298,14 +391,29 @@ impl Quilt {
             .cloned()
             .collect();
         maps.sort_by_key(|c| std::cmp::Reverse(c.info().scale));
-        // CM93 sets come right after the base maps: under every other chart.
-        maps.extend(
+        // CM93 sets join the ranked sort (they still must be shown).
+        out.extend(
             candidates
                 .iter()
                 .filter(|c| c.info().kind == ChartKind::Cm93 && self.cm93.contains(&c.info().path))
                 .cloned(),
         );
-        out.sort_by_key(|c| std::cmp::Reverse(c.info().scale));
+        // Draw first to last: lowest folder (highest rank number) first;
+        // in a folder CM93, then packs, then KAP/ENC, coarse to fine.
+        // Stable, so equal keys keep their order.
+        let tier = |k: ChartKind| match k {
+            ChartKind::Cm93 => 0u8,
+            ChartKind::MbTiles => 1,
+            _ => 2,
+        };
+        out.sort_by_key(|c| {
+            let i = c.info();
+            (
+                std::cmp::Reverse(self.rank_of(&i.path)),
+                tier(i.kind),
+                std::cmp::Reverse(i.scale),
+            )
+        });
         maps.extend(out);
         maps
     }
@@ -328,4 +436,75 @@ fn coarser_than(
     list.iter()
         .filter(move |(c, _)| c.info().scale >= scale)
         .map(|(c, _)| (*c).clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dhruva_core::Bounds;
+
+    /// The grid finds exactly the overlaps of checking every pair: small
+    /// and large boxes, boxes across 180 degrees, touching edges, the
+    /// poles and a box with no area.
+    #[test]
+    fn grid_overlaps_match_every_pair() {
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % 1_000_000) as f64 / 1_000_000.0
+        };
+        let mut infos = Vec::new();
+        for i in 0..600 {
+            let size = match i % 4 {
+                0 => 0.05,
+                1 => 1.0,
+                2 => 12.0,
+                _ => 70.0,
+            };
+            let s = -90.0 + next() * 180.0;
+            let w = -180.0 + next() * 360.0;
+            let n = (s + next() * size).min(90.0);
+            let mut e = w + next() * size;
+            if e > 180.0 {
+                e -= 360.0;
+            }
+            infos.push(ChartInfo {
+                path: PathBuf::from(format!("c{i}")),
+                name: String::new(),
+                kind: ChartKind::Bsb,
+                bounds: Bounds {
+                    south: s,
+                    west: w,
+                    north: n,
+                    east: e,
+                },
+                scale: 50_000,
+            });
+        }
+        let first = infos[0].clone();
+        let edge = |s, w, n, e| ChartInfo {
+            bounds: Bounds {
+                south: s,
+                west: w,
+                north: n,
+                east: e,
+            },
+            ..first.clone()
+        };
+        infos.push(edge(10.0, 20.0, 11.0, 21.0));
+        infos.push(edge(11.0, 21.0, 12.0, 22.0));
+        infos.push(edge(5.0, 5.0, 5.0, 5.0));
+        infos.push(edge(-90.0, 179.0, 90.0, -179.0));
+        infos.push(edge(85.0, -180.0, 90.0, 180.0));
+        let refs: Vec<&ChartInfo> = infos.iter().collect();
+        let got = overlapping(&refs);
+        for (i, a) in refs.iter().enumerate() {
+            let want: Vec<usize> = (0..refs.len())
+                .filter(|&j| j != i && a.bounds.intersects(&refs[j].bounds))
+                .collect();
+            assert_eq!(got[i], want, "chart {i}: {:?}", a.bounds);
+        }
+    }
 }

@@ -7,10 +7,8 @@ library;
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:device_info_plus/device_info_plus.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:package_info_plus/package_info_plus.dart';
-import 'package:permission_handler/permission_handler.dart';
 
 /// The folder picker is not available here (on Linux it needs a running
 /// xdg-desktop-portal). The screen then offers a text field for the path.
@@ -72,15 +70,9 @@ abstract class SettingsPlatform {
     List<String> extensions = const [],
   });
 
-  /// True on Android, where charts outside app storage need "All files
-  /// access" before the engine can read them by path.
-  bool get needsAllFilesAccess;
-
-  /// Whether "All files access" is already granted.
-  Future<bool> hasAllFilesAccess();
-
-  /// Open the system screen for "All files access". True if granted after.
-  Future<bool> requestAllFilesAccess();
+  /// True on Android: charts are imported into the app's own Charts
+  /// folder (Settings → Charts) instead of being read from anywhere.
+  bool get isAndroid;
 
   /// App version from pubspec, e.g. "1.0.0".
   Future<String> version();
@@ -89,19 +81,13 @@ abstract class SettingsPlatform {
 class DefaultSettingsPlatform implements SettingsPlatform {
   DefaultSettingsPlatform({
     bool? isAndroid,
-    Future<int> Function()? sdkInt,
-    Future<bool> Function(Permission)? isGranted,
-    Future<bool> Function(Permission)? request,
     this._picker,
     this._filesPicker,
     this._pluginPicker,
     Future<String?> Function(String title, List<String>? allowed)?
     dataFilePicker,
   }) : _android = isAndroid ?? Platform.isAndroid,
-       _dataFilePicker = dataFilePicker ?? _dataFilePick,
-       _sdkInt = sdkInt ?? _deviceSdk,
-       _isGranted = isGranted ?? ((p) => p.isGranted),
-       _request = request ?? ((p) async => (await p.request()).isGranted);
+       _dataFilePicker = dataFilePicker ?? _dataFilePick;
 
   final bool _android;
   final Future<String?> Function()? _picker;
@@ -114,18 +100,6 @@ class DefaultSettingsPlatform implements SettingsPlatform {
 
   /// The picked paths (null where a file has none); for tests.
   final Future<List<String?>> Function()? _filesPicker;
-  final Future<int> Function() _sdkInt;
-  final Future<bool> Function(Permission) _isGranted;
-  final Future<bool> Function(Permission) _request;
-
-  static Future<int> _deviceSdk() async =>
-      (await DeviceInfoPlugin().androidInfo).version.sdkInt;
-
-  /// "All files access" exists from Android 11 (API 30); before that the
-  /// plain storage permission is what gives path access.
-  Future<Permission> _permission() async => await _sdkInt() >= 30
-      ? Permission.manageExternalStorage
-      : Permission.storage;
 
   @override
   Future<String?> pickDirectory() async {
@@ -270,13 +244,7 @@ class DefaultSettingsPlatform implements SettingsPlatform {
   ))?.path;
 
   @override
-  bool get needsAllFilesAccess => _android;
-
-  @override
-  Future<bool> hasAllFilesAccess() async => _isGranted(await _permission());
-
-  @override
-  Future<bool> requestAllFilesAccess() async => _request(await _permission());
+  bool get isAndroid => _android;
 
   @override
   Future<String> version() async => (await PackageInfo.fromPlatform()).version;

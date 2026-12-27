@@ -867,7 +867,7 @@ checksum = "9e9de72ce2ad1f90dc62fa25f0f430ef85eb4b0d8fa0be4f30373bc40a21d28e"
 
 [[package]]
 name = "dhruva-charts"
-version = "0.1.0"
+version = "0.3.0-beta.2"
 dependencies = [
  "dhruva-cm93",
  "dhruva-core",
@@ -875,7 +875,9 @@ dependencies = [
  "image",
  "log",
  "lru",
+ "postcard",
  "rusqlite",
+ "serde",
  "shapefile",
  "tempfile",
  "thiserror 2.0.21",
@@ -884,7 +886,7 @@ dependencies = [
 
 [[package]]
 name = "dhruva-cm93"
-version = "0.1.0"
+version = "0.3.0-beta.2"
 dependencies = [
  "dhruva-core",
  "dhruva-s57",
@@ -896,7 +898,7 @@ dependencies = [
 
 [[package]]
 name = "dhruva-core"
-version = "0.1.0"
+version = "0.3.0-beta.2"
 dependencies = [
  "chrono",
  "serde",
@@ -905,8 +907,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "dhruva-download"
+version = "0.3.0-beta.2"
+dependencies = [
+ "dhruva-core",
+ "dhruva-download",
+ "rusqlite",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sevenz-rust2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "ureq",
+ "zip",
+]
+
+[[package]]
 name = "dhruva-engine"
-version = "0.1.0"
+version = "0.3.0-beta.2"
 dependencies = [
  "base64 0.22.1",
  "blake2",
@@ -914,6 +933,7 @@ dependencies = [
  "dhruva-charts",
  "dhruva-cm93",
  "dhruva-core",
+ "dhruva-download",
  "dhruva-engine",
  "dhruva-gpx",
  "dhruva-plugin-host",
@@ -947,7 +967,7 @@ dependencies = [
 
 [[package]]
 name = "dhruva-gpx"
-version = "0.1.0"
+version = "0.3.0-beta.2"
 dependencies = [
  "chrono",
  "dhruva-core",
@@ -987,7 +1007,7 @@ dependencies = [
 
 [[package]]
 name = "dhruva-s52"
-version = "0.1.0"
+version = "0.3.0-beta.2"
 dependencies = [
  "dhruva-core",
  "dhruva-s57",
@@ -1005,7 +1025,7 @@ dependencies = [
 
 [[package]]
 name = "dhruva-s57"
-version = "0.1.0"
+version = "0.3.0-beta.2"
 dependencies = [
  "dhruva-core",
  "log",
@@ -1017,7 +1037,7 @@ dependencies = [
 
 [[package]]
 name = "dhruva-tides"
-version = "0.1.0"
+version = "0.3.0-beta.2"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -1030,11 +1050,12 @@ dependencies = [
 
 [[package]]
 name = "dhruva_bridge"
-version = "0.1.0"
+version = "0.3.0-beta.2"
 dependencies = [
  "chrono",
  "dhruva-charts",
  "dhruva-core",
+ "dhruva-download",
  "dhruva-engine",
  "dhruva-plugin-protocol",
  "dhruva-s52",
@@ -1043,6 +1064,7 @@ dependencies = [
  "futures-channel",
  "jni",
  "rusqlite",
+ "serde_json",
  "tempfile",
  "uuid",
 ]
@@ -2845,6 +2867,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9c187e0a369471c550af028cba56d4f4fa2a489ad28151ae95a4d340a2a8b782"
 dependencies = [
  "serde_core",
+]
+
+[[package]]
+name = "sevenz-rust2"
+version = "0.30.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "efc3f083f72b3e6eb599b32659a3fad0297d5b0eb36ba219c56c7143c3fc768d"
+dependencies = [
+ "crc32fast",
+ "js-sys",
+ "lzma-rust2",
+ "wasm-bindgen",
 ]
 
 [[package]]

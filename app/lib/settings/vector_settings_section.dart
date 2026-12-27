@@ -6,9 +6,13 @@ import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
 import '../theme.dart';
+import '../widgets/auto_save_field.dart';
 import '../widgets/dhruva_page.dart' show errorText;
+import '../widgets/segments.dart';
 
-const depthOrderError = 'Shallow ≤ safety ≤ deep';
+const shallowOrderError = "Shallow can't be deeper than safety";
+const safetyOrderError = 'Safety must be between shallow and deep';
+const deepOrderError = "Deep can't be shallower than safety";
 const depthNumberError = 'Depths must be numbers, in metres, like 2.5.';
 
 /// Shown when the saved S-52 settings could not be read on start.
@@ -23,12 +27,13 @@ const s52RestoreNotice =
 /// The engine holds the settings and checks them; this only pre-checks the
 /// order, so the user need not wait for a round trip.
 ///
-/// Saving: the three depths go together with the Save button (a half-typed
-/// depth must never reach the engine, and the engine needs all three to
-/// check the order). The category and the three text switches save at once,
-/// with the depths the engine already has, not the ones still being typed.
-/// While the restore notice shows, those changes apply but the engine does
-/// not store them (it keeps the unreadable value until depths are saved).
+/// Saving: the three depths are checked and saved as a set. Leaving a box
+/// (or Enter) saves all three at once when what is typed is in order; each
+/// box is checked against the other two as typed. A set that breaks the
+/// order is not saved: the box shows why and the old values stay in force. The
+/// category and the three text switches save at once. While the restore
+/// notice shows, the category and switches apply but the engine does not
+/// store them (it keeps the unreadable value until a depth is saved).
 class VectorSettingsSection extends StatefulWidget {
   const VectorSettingsSection({super.key, required this.api});
 
@@ -39,18 +44,29 @@ class VectorSettingsSection extends StatefulWidget {
 }
 
 class _VectorSettingsSectionState extends State<VectorSettingsSection> {
-  final _shallow = TextEditingController();
-  final _safety = TextEditingController();
-  final _deep = TextEditingController();
-
   /// What the engine has now.
   S52SettingsDto? _saved;
 
   /// The engine could not read the saved settings on start (it uses the
   /// defaults until a save).
   String? _restoreError;
+
+  final _shallow = TextEditingController();
+  final _safety = TextEditingController();
+  final _deep = TextEditingController();
+
+  /// Bumped when a set saved: boxes drop their messages.
+  int _clearErrors = 0;
+
+  /// An error of the category or a switch (depth boxes show their own).
   String? _error;
-  bool _justSaved = false;
+
+  /// Depth saves go one after the other, each with the depths the
+  /// previous one left.
+  Future<void> _queue = Future.value();
+
+  /// Shows "Not saved: …" after the page is gone.
+  ScaffoldMessengerState? _messenger;
 
   @override
   void initState() {
@@ -64,7 +80,9 @@ class _VectorSettingsSectionState extends State<VectorSettingsSection> {
     try {
       final s = widget.api.s52Settings();
       _saved = s;
-      _fill(s);
+      _shallow.text = _fmt(s.shallowM);
+      _safety.text = _fmt(s.safetyM);
+      _deep.text = _fmt(s.deepM);
     } catch (e) {
       _error = 'Could not read the settings: ${errorText(e)}';
     }
@@ -81,6 +99,12 @@ class _VectorSettingsSectionState extends State<VectorSettingsSection> {
 
   StreamSubscription<EngineEventDto>? _sub;
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _messenger = ScaffoldMessenger.maybeOf(context);
+  }
+
   /// Follows the engine. Typed, unsaved depths are kept.
   void _refresh() {
     final S52SettingsDto s;
@@ -90,19 +114,9 @@ class _VectorSettingsSectionState extends State<VectorSettingsSection> {
       return;
     }
     setState(() {
-      final keep = _depthsEdited;
       _saved = s;
       _restoreError = _readRestoreError();
-      if (!keep) _fill(s);
     });
-  }
-
-  bool get _depthsEdited {
-    final s = _saved;
-    return s != null &&
-        (_number(_shallow.text) != s.shallowM ||
-            _number(_safety.text) != s.safetyM ||
-            _number(_deep.text) != s.deepM);
   }
 
   /// The engine's value, up to 2 decimals, trailing zeros trimmed.
@@ -123,12 +137,6 @@ class _VectorSettingsSectionState extends State<VectorSettingsSection> {
     super.dispose();
   }
 
-  void _fill(S52SettingsDto s) {
-    _shallow.text = _fmt(s.shallowM);
-    _safety.text = _fmt(s.safetyM);
-    _deep.text = _fmt(s.deepM);
-  }
-
   /// A number with a dot or a comma; null for anything else (NaN and
   /// infinity are not numbers here).
   double? _number(String text) {
@@ -136,30 +144,76 @@ class _VectorSettingsSectionState extends State<VectorSettingsSection> {
     return v != null && v.isFinite ? v : null;
   }
 
-  void _saveDepths() {
+  /// The depths as typed: a box that does not parse keeps the engine's
+  /// value. Null when the settings could not be read.
+  (double, double, double)? _typed(_Depth which, String text) {
     final saved = _saved;
-    if (saved == null) return;
-    final shallow = _number(_shallow.text);
-    final safety = _number(_safety.text);
-    final deep = _number(_deep.text);
-    if (shallow == null || safety == null || deep == null) {
-      setState(() {
-        _error = depthNumberError;
-        _justSaved = false;
-      });
-      return;
-    }
-    if (!(shallow <= safety && safety <= deep)) {
-      setState(() {
-        _error = depthOrderError;
-        _justSaved = false;
-      });
-      return;
-    }
-    _save(
-      _with(saved, shallowM: shallow, safetyM: safety, deepM: deep),
-      depths: true,
+    if (saved == null) return null;
+    double pick(_Depth d, TextEditingController c, double fallback) =>
+        _number(d == which ? text : c.text) ?? fallback;
+    return (
+      pick(_Depth.shallow, _shallow, saved.shallowM),
+      pick(_Depth.safety, _safety, saved.safetyM),
+      pick(_Depth.deep, _deep, saved.deepM),
     );
+  }
+
+  /// Why [text] (in box [which]) is not good, with the other two boxes as
+  /// typed; null when the whole set is in order.
+  String? _checkDepth(_Depth which, String text) {
+    if (_saved == null) return 'Could not read the settings';
+    if (_number(text) == null) return depthNumberError;
+    final (shallow, safety, deep) = _typed(which, text)!;
+    if (shallow > safety) {
+      return which == _Depth.shallow ? shallowOrderError : safetyOrderError;
+    }
+    if (safety > deep) {
+      return which == _Depth.deep ? deepOrderError : safetyOrderError;
+    }
+    return null;
+  }
+
+  /// Saves the three typed depths in one engine call. Throws (the box shows
+  /// the message) when the order is wrong or the engine refuses; nothing
+  /// changes then.
+  Future<void> _saveDepth(_Depth which, String text) {
+    final run = _queue.then((_) async {
+      final bad = _checkDepth(which, text);
+      if (bad != null) throw bad;
+      final saved = _saved!;
+      final (shallow, safety, deep) = _typed(which, text)!;
+      final next = _with(
+        saved,
+        shallowM: shallow,
+        safetyM: safety,
+        deepM: deep,
+      );
+      // Another box's save may have saved this set already.
+      if (next != saved || _restoreError != null) {
+        await widget.api.saveS52Depths(next);
+        _saved = next;
+      }
+      if (!mounted) return;
+      setState(() {
+        _error = null;
+        _clearErrors++;
+        _restoreError = _readRestoreError();
+      });
+    });
+    // The next save runs even when this one failed.
+    _queue = run.catchError((_) {});
+    return run;
+  }
+
+  void _leftInvalid(String message) {
+    final messenger = _messenger;
+    if (messenger == null) return;
+    // This runs while the page is being taken down: show it once the frame
+    // is done.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!messenger.mounted) return;
+      messenger.showSnackBar(SnackBar(content: Text('Not saved: $message')));
+    });
   }
 
   /// [s] with the given fields changed: every save goes through here, so
@@ -183,57 +237,41 @@ class _VectorSettingsSectionState extends State<VectorSettingsSection> {
     showLightDescriptions: showLightDescriptions ?? s.showLightDescriptions,
   );
 
-  Future<void> _save(S52SettingsDto s, {bool depths = false}) async {
-    try {
-      // "Save depths" confirms the depths even when unchanged; a category
-      // or text change sends the engine's depths and does not.
-      if (depths) {
-        await widget.api.saveS52Depths(s);
-      } else {
-        await widget.api.setS52Settings(s);
+  /// Changes the category or a switch: the change goes on top of the
+  /// depths the engine has when its turn comes, after any depth save.
+  Future<void> _change(S52SettingsDto Function(S52SettingsDto) change) {
+    final run = _queue.then((_) async {
+      final current = _saved;
+      if (current == null) return;
+      final next = change(current);
+      try {
+        await widget.api.setS52Settings(next);
+      } catch (e) {
+        if (!mounted) return;
+        // Nothing was saved.
+        setState(() => _error = errorText(e));
+        return;
       }
-    } catch (e) {
+      _saved = next;
       if (!mounted) return;
-      // Nothing was saved; the typed values stay.
       setState(() {
-        _error = errorText(e);
-        _justSaved = false;
+        _error = null;
+        _restoreError = _readRestoreError();
       });
-      return;
-    }
-    if (!mounted) return;
-    setState(() {
-      _saved = s;
-      _error = null;
-      _restoreError = _readRestoreError();
-      _justSaved = depths;
-      if (depths) _fill(s);
     });
+    _queue = run.catchError((_) {});
+    return run;
   }
 
-  void _setCategory(DisplayCategoryDto c) {
-    final saved = _saved;
-    if (saved == null) return;
-    _save(_with(saved, category: c));
-  }
+  void _setCategory(DisplayCategoryDto c) =>
+      _change((s) => _with(s, category: c));
 
-  void _setText(bool on) {
-    final saved = _saved;
-    if (saved == null) return;
-    _save(_with(saved, text: on));
-  }
+  void _setText(bool on) => _change((s) => _with(s, text: on));
 
-  void _setNames(bool on) {
-    final saved = _saved;
-    if (saved == null) return;
-    _save(_with(saved, showNames: on));
-  }
+  void _setNames(bool on) => _change((s) => _with(s, showNames: on));
 
-  void _setLights(bool on) {
-    final saved = _saved;
-    if (saved == null) return;
-    _save(_with(saved, showLightDescriptions: on));
-  }
+  void _setLights(bool on) =>
+      _change((s) => _with(s, showLightDescriptions: on));
 
   /// A labelled switch row; the whole row toggles it.
   Widget _switchRow(
@@ -280,29 +318,24 @@ class _VectorSettingsSectionState extends State<VectorSettingsSection> {
   };
 
   Widget _depthField(
-    ThemeData theme,
+    _Depth which,
     Key key,
-    TextEditingController controller,
     String label,
+    double? value,
+    TextEditingController controller,
   ) => Expanded(
-    child: TextField(
+    child: AutoSaveField(
       key: key,
+      label: label,
+      unit: 'm',
+      accent: which == _Depth.safety,
+      saveUnchanged: _restoreError != null,
       controller: controller,
-      keyboardType: const TextInputType.numberWithOptions(decimal: true),
-      style: theme.textTheme.titleLarge,
-      decoration: InputDecoration(
-        labelText: label,
-        border: const OutlineInputBorder(),
-      ),
-      onChanged: (_) {
-        // Editing clears the old error and the "Saved" mark; the "Not
-        // saved" hint follows the text.
-        setState(() {
-          _justSaved = false;
-          _error = null;
-        });
-      },
-      onSubmitted: (_) => _saveDepths(),
+      clearErrorsToken: _clearErrors,
+      initial: value == null ? '' : _fmt(value),
+      validate: (t) => _checkDepth(which, t),
+      save: (t) => _saveDepth(which, t),
+      onLeftInvalid: _leftInvalid,
     ),
   );
 
@@ -331,29 +364,32 @@ class _VectorSettingsSectionState extends State<VectorSettingsSection> {
           ),
           const SizedBox(height: 12),
         ],
-        Text(
-          'Depths in metres. Shallow ≤ safety ≤ deep.',
-          style: theme.textTheme.bodyLarge,
-        ),
-        const SizedBox(height: 8),
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             _depthField(
-              theme,
+              _Depth.shallow,
               const Key('vectorShallowField'),
-              _shallow,
               'Shallow',
+              saved?.shallowM,
+              _shallow,
             ),
-            const SizedBox(width: 12),
+            SizedBox(width: sizes.gapSmall),
             _depthField(
-              theme,
+              _Depth.safety,
               const Key('vectorSafetyField'),
-              _safety,
               'Safety',
+              saved?.safetyM,
+              _safety,
             ),
-            const SizedBox(width: 12),
-            _depthField(theme, const Key('vectorDeepField'), _deep, 'Deep'),
+            SizedBox(width: sizes.gapSmall),
+            _depthField(
+              _Depth.deep,
+              const Key('vectorDeepField'),
+              'Deep',
+              saved?.deepM,
+              _deep,
+            ),
           ],
         ),
         if (_error != null)
@@ -367,44 +403,16 @@ class _VectorSettingsSectionState extends State<VectorSettingsSection> {
             ),
             child: Text(_error!, style: theme.textTheme.titleMedium),
           ),
-        const SizedBox(height: 8),
-        if (_depthsEdited)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: Text(
-              'Not saved',
-              key: const Key('vectorUnsavedHint'),
-              style: theme.textTheme.titleMedium?.copyWith(
-                fontWeight: FontWeight.w800,
-              ),
-            ),
-          ),
-        SizedBox(
-          height: sizes.button,
-          child: FilledButton(
-            key: const Key('vectorSaveButton'),
-            onPressed: saved == null ? null : _saveDepths,
-            child: Text(_justSaved ? 'Saved' : 'Save depths'),
-          ),
-        ),
-        const SizedBox(height: 16),
-        Text('Display category', style: theme.textTheme.titleLarge),
-        const SizedBox(height: 8),
-        Row(
-          children: [
-            for (final c in DisplayCategoryDto.values) ...[
-              if (c != DisplayCategoryDto.values.first)
-                const SizedBox(width: 12),
-              Expanded(
-                child: SizedBox(
-                  height: sizes.button,
-                  child: _categoryButton(c, saved?.category),
-                ),
-              ),
-            ],
+        SizedBox(height: sizes.gapSmall * 2),
+        Segments<DisplayCategoryDto>(
+          value: saved?.category ?? DisplayCategoryDto.standard,
+          choices: [
+            for (final c in DisplayCategoryDto.values)
+              (c, 'vectorCategory_${c.name}', _categoryName(c)),
           ],
+          onChanged: _setCategory,
         ),
-        const SizedBox(height: 8),
+        SizedBox(height: sizes.gapSmall),
         _switchRow(
           theme,
           sizes,
@@ -435,28 +443,6 @@ class _VectorSettingsSectionState extends State<VectorSettingsSection> {
       ],
     );
   }
-
-  Widget _categoryButton(DisplayCategoryDto c, DisplayCategoryDto? current) {
-    final key = Key('vectorCategory_${c.name}');
-    // Shrinks to fit a narrow phone, never wraps or clips.
-    final label = FittedBox(
-      fit: BoxFit.scaleDown,
-      child: Text(_categoryName(c), maxLines: 1),
-    );
-    return Semantics(
-      selected: c == current,
-      inMutuallyExclusiveGroup: true,
-      child: c == current
-          ? FilledButton(
-              key: key,
-              onPressed: () => _setCategory(c),
-              child: label,
-            )
-          : OutlinedButton(
-              key: key,
-              onPressed: () => _setCategory(c),
-              child: label,
-            ),
-    );
-  }
 }
+
+enum _Depth { shallow, safety, deep }

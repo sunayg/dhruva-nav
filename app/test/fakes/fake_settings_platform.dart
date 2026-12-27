@@ -17,9 +17,7 @@ class FakeSettingsPlatform implements SettingsPlatform {
   List<String>? pickedFiles;
 
   @override
-  bool needsAllFilesAccess = false;
-  bool allFilesGranted = false;
-  bool grantOnRequest = true;
+  bool isAndroid = false;
   final calls = <String>[];
 
   @override
@@ -98,16 +96,6 @@ class FakeSettingsPlatform implements SettingsPlatform {
     final fail = failDataFile;
     if (fail != null) throw fail;
     return pickedDataFile;
-  }
-
-  @override
-  Future<bool> hasAllFilesAccess() async => allFilesGranted;
-
-  @override
-  Future<bool> requestAllFilesAccess() async {
-    calls.add('request');
-    allFilesGranted = grantOnRequest;
-    return allFilesGranted;
   }
 
   @override

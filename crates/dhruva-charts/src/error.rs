@@ -28,6 +28,30 @@ pub enum ChartError {
     /// The reader crashed (a bug in Dhruva); the chart is left out.
     #[error("chart reader failed: {0}")]
     Panicked(String),
+    /// An error of a file in a folder that has not changed since the chart
+    /// list was saved, as the scan that saved it reported it (issue #107).
+    #[error("{0}")]
+    Saved(String),
+}
+
+impl ChartError {
+    /// The same file gives the same error until it changes: the file is
+    /// damaged or not of a kind Dhruva reads. Not so an I/O error (a read
+    /// that failed, no permission, too many open files, a locked
+    /// database) or a reader crash: those may pass (issue #107).
+    pub fn is_lasting(&self) -> bool {
+        match self {
+            ChartError::Corrupt(_)
+            | ChartError::UnsupportedProjection(_)
+            | ChartError::Unsupported(_)
+            | ChartError::UpdateIgnored(_)
+            | ChartError::Cancelled(_)
+            // Kept by a scan only when it was lasting.
+            | ChartError::Saved(_) => true,
+            ChartError::PartlyDamaged(e) => e.is_lasting(),
+            ChartError::Io(_) | ChartError::Panicked(_) => false,
+        }
+    }
 }
 
 /// Run `f`, turning a panic into [`ChartError::Panicked`] so one bad chart

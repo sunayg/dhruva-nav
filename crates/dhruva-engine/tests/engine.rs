@@ -18,7 +18,7 @@ use dhruva_charts::ChartKind;
 use dhruva_core::{Bounds, ColourMode, LatLon};
 use dhruva_engine::{
     AnchorConfig, AnchorState, ChartHereState, Engine, EngineConfig, EngineError, EngineEvent,
-    FixSource, PositionFix, SimConfig, ViewArea, ViewCoverage,
+    FixSource, MobState, OpenHooks, PositionFix, SimConfig, ViewArea, ViewCoverage, motion::Motion,
 };
 use tempfile::TempDir;
 
@@ -77,6 +77,10 @@ fn config(dir: &Path, clock: &FakeClock) -> EngineConfig {
         plugin_launcher: None,
         plugins_disabled: false,
         plugin_hooks: Default::default(),
+        own_gps_portable: false,
+        library_dirs: vec![],
+        free_bytes_for_tests: None,
+        download_http_for_tests: false,
     }
 }
 
@@ -320,6 +324,33 @@ fn track_records_while_moving() {
     assert!(t.points.len() >= 5, "points={}", t.points.len());
     // 5 kn is about 2.6 m/s: a point every 4 s (10 m), not every tick.
     assert!(t.points.len() <= 20, "points={}", t.points.len());
+}
+
+#[test]
+fn a_recorded_track_summary_says_when_it_ended() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = open(config(dir.path(), &clock));
+    let empty = e.start_track("Empty").unwrap();
+    e.stop_track().unwrap();
+    let id = e.start_track("Evening sail").unwrap();
+    e.set_simulator(Some(SimConfig {
+        start: start(),
+        sog_kn: 5.0,
+        cog_deg: 0.0,
+    }));
+    for _ in 0..60 {
+        clock.advance(1);
+        e.tick();
+    }
+    assert!(e.flush_tracks(std::time::Duration::from_secs(10)));
+    let last = e.get_track(id).unwrap().points.last().unwrap().time;
+    assert!(last.is_some());
+    let list = e.list_tracks().unwrap();
+    let got = list.iter().find(|t| t.id == id).unwrap();
+    assert_eq!(got.ended, last);
+    // A track with no points has no end.
+    assert_eq!(list.iter().find(|t| t.id == empty).unwrap().ended, None);
 }
 
 #[test]
@@ -761,6 +792,65 @@ fn sparse_device_fixes_with_sim_still_alarm() {
     assert!(dragged);
 }
 
+/// Editing a running simulator (new speed or course) restarts its run but
+/// is not a start: the device-fix latch, the anchor watch and the active
+/// route follower all carry on.
+#[test]
+fn reconfiguring_running_simulator_keeps_latch_and_route() {
+    use dhruva_engine::{Route, Waypoint};
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = open(config(dir.path(), &clock));
+    e.set_boat_gps(true).unwrap();
+    e.set_simulator(parked_sim(start()));
+    e.arm_anchor(Some(start()), 30.0).unwrap();
+    let r = Route {
+        id: uuid::Uuid::new_v4(),
+        name: "North".into(),
+        points: ["A", "B"]
+            .iter()
+            .enumerate()
+            .map(|(i, n)| Waypoint {
+                id: uuid::Uuid::new_v4(),
+                name: (*n).into(),
+                pos: LatLon {
+                    lat: 15.5 + 0.1 * i as f64,
+                    lon: 73.8,
+                },
+                sym: None,
+                note: None,
+                created: None,
+                eta: None,
+            })
+            .collect(),
+    };
+    e.save_route(&r).unwrap();
+    e.activate_route(r.id).unwrap();
+    clock.advance(1);
+    e.push_fix(device_fix_east(5.0, &clock));
+    e.tick();
+    assert!(e.follow_status().is_some());
+    // Edit the running simulator: a new config, still parked on the anchor.
+    clock.advance(1);
+    e.set_simulator(Some(SimConfig {
+        start: start(),
+        sog_kn: 0.0,
+        cog_deg: 90.0,
+    }));
+    assert!(e.follow_status().is_some());
+    assert!(matches!(e.anchor_state(), AnchorState::Watching { .. }));
+    // The latch stayed: simulator fixes still do not feed the watch, so it
+    // goes GpsLost 30 s after the last device fix.
+    let mut lost = false;
+    for _ in 0..40 {
+        clock.advance(1);
+        e.tick();
+        lost |= matches!(e.anchor_state(), AnchorState::GpsLost { .. });
+    }
+    assert!(lost, "{:?}", e.anchor_state());
+    assert!(e.follow_status().is_some());
+}
+
 #[test]
 fn restarting_simulator_or_rearming_resets_latch() {
     let away = || dhruva_core::destination(start(), 90.0, 200.0 / dhruva_core::M_PER_NM);
@@ -978,13 +1068,15 @@ fn open_does_not_wait_for_the_chart_scan() {
     // The anchor watch is back before any chart is read.
     assert!(e.anchor_config().is_some());
     assert_ne!(e.anchor_state(), AnchorState::Disarmed);
-    assert!(e.charts().is_empty());
+    // At most the built-in base map, shown before the scan.
+    assert!(e.charts().iter().all(|c| c.kind == ChartKind::Basemap));
+    assert!(!e.wait_for_first_chart_scan(std::time::Duration::from_millis(50)));
     assert_eq!(e.chart_dirs(), vec![charts.clone()]);
 
     let events = e.subscribe();
     release_fifo(&fifo);
-    let ev = recv_event(&events, std::time::Duration::from_secs(5)).unwrap();
-    assert_eq!(ev, EngineEvent::ChartsChanged);
+    assert!(e.wait_for_first_chart_scan(std::time::Duration::from_secs(5)));
+    assert!(events.try_iter().any(|ev| ev == EngineEvent::ChartsChanged));
     let errors = e.chart_errors();
     assert!(errors.iter().any(|(p, _)| p == &fifo), "{errors:?}");
 }
@@ -1008,7 +1100,8 @@ fn set_chart_dirs_during_the_first_scan_wins() {
     let e = Engine::open(cfg).unwrap();
     let other = dir.path().join("other");
     std::fs::create_dir_all(&other).unwrap();
-    assert!(e.set_chart_dirs(vec![other.clone()]).is_empty());
+    let errs = e.set_chart_dirs(vec![other.clone()]);
+    assert!(errs.is_empty(), "{errs:?}");
     release_fifo(&fifo);
     assert!(e.wait_for_first_chart_scan(std::time::Duration::from_secs(10)));
     // The stale first scan (with its broken slow.kap) was dropped.
@@ -1328,53 +1421,102 @@ mod groups {
         assert!(e.list_chart_groups().unwrap().is_empty());
     }
 
-    #[test]
-    fn auto_group_active_survives_restart_and_is_named_before_scan() {
-        let f = fixture();
+    /// Saves auto group A as active, then reopens with the first scan held
+    /// at the `before_chart_scan` hook (after the saved chart list, if
+    /// any, is shown). Returns the engine, the sender that lets the scan
+    /// go on, and A's id.
+    fn reopen_held_with_auto_group(
+        f: &Fixture,
+        keep_list: bool,
+    ) -> (Engine, std::sync::mpsc::Sender<()>, String) {
         let id = auto_id(&f.a);
         {
-            let e = open_fx(&f);
+            let e = open_fx(f);
             e.set_active_chart_group(Some(&id)).unwrap();
             assert_eq!(centre_pixel(&e), RED);
             e.set_active_chart_group(Some(&auto_id(&f.b))).unwrap();
             assert_eq!(centre_pixel(&e), GREEN);
             e.set_active_chart_group(Some(&id)).unwrap();
         }
-        // A file whose open blocks keeps the first scan from ending.
-        let fifo = f.charts.join("slow.kap");
-        assert!(
-            std::process::Command::new("mkfifo")
-                .arg(&fifo)
-                .status()
-                .unwrap()
-                .success()
-        );
-        let cfg = config(f.dir.path(), &f.clock);
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(Engine::open(cfg));
-        });
-        let e = match rx.recv_timeout(std::time::Duration::from_secs(5)) {
-            Ok(e) => e.unwrap(),
-            Err(_) => {
-                release_fifo(&fifo);
-                panic!("Engine::open waited for the chart scan");
-            }
+        let list = f.dir.path().join("data/charts.list");
+        assert!(list.exists(), "the scans saved a chart list");
+        if !keep_list {
+            std::fs::remove_file(&list).unwrap();
+        }
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let wait = Mutex::new(wait);
+        let (shown_tx, shown) = std::sync::mpsc::channel::<()>();
+        let shown_tx = Mutex::new(shown_tx);
+        let hooks = OpenHooks {
+            before_chart_scan: Some(Arc::new(move || {
+                let _ = shown_tx.lock().unwrap().send(());
+                let _ = wait.lock().unwrap().recv();
+            })),
+            ..OpenHooks::default()
         };
-        // Before the scan ends: the group is there, named by its folder.
-        assert!(e.charts().is_empty());
+        let e = Engine::open_with_hooks(config(f.dir.path(), &f.clock), hooks).unwrap();
+        shown
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the first scan reached its start");
+        (e, go, id)
+    }
+
+    /// After the scan: A is still active, and draws.
+    fn after_scan_a_is_active(e: &Engine, go: std::sync::mpsc::Sender<()>, id: &str) {
+        drop(go);
+        assert!(e.wait_for_first_chart_scan(std::time::Duration::from_secs(10)));
+        assert_eq!(e.active_chart_group().as_deref(), Some(id));
+        assert_eq!(centre_pixel(e), RED);
+    }
+
+    fn user_charts(e: &Engine) -> Vec<PathBuf> {
+        let mut v: Vec<PathBuf> = e
+            .charts()
+            .into_iter()
+            .filter(|c| c.kind != ChartKind::Basemap)
+            .map(|c| c.path)
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn auto_group_active_survives_restart_and_is_named_before_scan() {
+        let f = fixture();
+        let (e, go, id) = reopen_held_with_auto_group(&f, true);
+        // Before the scan: the charts come from the saved list, and the
+        // group is active and listed under its folder's name.
+        assert_eq!(user_charts(&e).len(), 2, "{:?}", user_charts(&e));
         assert_eq!(e.active_chart_group().as_deref(), Some(id.as_str()));
-        let events = e.subscribe();
-        release_fifo(&fifo);
-        let ev = recv_event(&events, std::time::Duration::from_secs(5)).unwrap();
-        assert_eq!(ev, EngineEvent::ChartsChanged);
+        let listed = e.list_auto_chart_groups();
+        let a = listed.iter().find(|g| g.id == id).expect("A is listed");
+        assert_eq!(a.name, "a");
+        assert_eq!(centre_pixel(&e), RED, "A draws from the list");
+        after_scan_a_is_active(&e, go, &id);
+    }
+
+    #[test]
+    fn auto_group_active_survives_restart_without_a_chart_list() {
+        let f = fixture();
+        let (e, go, id) = reopen_held_with_auto_group(&f, false);
+        // No list: only the base map before the scan, and the restored
+        // group is still active and named.
+        assert!(user_charts(&e).is_empty(), "{:?}", user_charts(&e));
         assert_eq!(e.active_chart_group().as_deref(), Some(id.as_str()));
-        assert_eq!(centre_pixel(&e), RED);
+        let listed = e.list_auto_chart_groups();
+        assert_eq!(listed.len(), 1, "only the restored group");
+        assert_eq!(listed[0].id, id);
+        assert_eq!(listed[0].name, "a");
+        after_scan_a_is_active(&e, go, &id);
     }
 
     /// Opens with the saved active auto group `id`, the first scan held up
     /// by a FIFO. Returns the engine and the FIFO to release.
+    /// An engine whose first scan is stuck on a FIFO, with no saved chart
+    /// list (as on the first start after an update), so nothing but the
+    /// base map is shown before the scan.
     fn open_with_stalled_scan(f: &Fixture) -> (Engine, PathBuf) {
+        let _ = std::fs::remove_file(f.dir.path().join("data/charts.list"));
         let fifo = f.charts.join("slow.kap");
         assert!(
             std::process::Command::new("mkfifo")
@@ -1411,6 +1553,39 @@ mod groups {
         assert_eq!(listed.len(), 1, "{listed:?}");
         assert_eq!(listed[0].id, id);
         assert_eq!(listed[0].name, "a");
+    }
+
+    #[test]
+    fn auto_groups_of_the_saved_list_are_listed_before_first_scan() {
+        let f = fixture();
+        drop(open_fx(&f));
+        let fifo = f.charts.join("slow.kap");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let e = Engine::open(config(f.dir.path(), &f.clock)).unwrap();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut ids: Vec<String> = Vec::new();
+        while std::time::Instant::now() < end {
+            ids = e
+                .list_auto_chart_groups()
+                .into_iter()
+                .map(|g| g.id)
+                .collect();
+            if ids.contains(&auto_id(&f.b)) {
+                break;
+            }
+            std::thread::yield_now();
+        }
+        let scanned = e.wait_for_first_chart_scan(std::time::Duration::ZERO);
+        release_fifo(&fifo);
+        assert!(!scanned);
+        assert!(ids.contains(&auto_id(&f.a)), "{ids:?}");
+        assert!(ids.contains(&auto_id(&f.b)), "{ids:?}");
     }
 
     #[test]
@@ -4498,4 +4673,415 @@ fn cleanup_resumes_after_drop() {
         .query_row("SELECT COUNT(*) FROM track_points2", [], |r| r.get(0))
         .unwrap();
     assert_eq!(n, 0);
+}
+
+/// As `config`, on a device whose own GPS is carried (a phone or tablet).
+fn portable_config(dir: &Path, clock: &FakeClock) -> EngineConfig {
+    EngineConfig {
+        own_gps_portable: true,
+        ..config(dir, clock)
+    }
+}
+
+#[test]
+fn portable_device_is_never_the_boat_gps() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    {
+        // A v0.1.0 phone that was marked as the Boat GPS.
+        let e = open(config(dir.path(), &clock));
+        e.set_boat_gps(true).unwrap();
+    }
+    let e = open(portable_config(dir.path(), &clock));
+    assert_eq!(e.boat_gps(), Some(false));
+    assert!(matches!(e.set_boat_gps(true), Err(EngineError::NotBoatGps)));
+    assert_eq!(e.boat_gps(), Some(false));
+    e.set_boat_gps(false).unwrap();
+    e.push_fix(fix_at(start(), &clock));
+    assert!(matches!(
+        e.arm_anchor(None, 30.0),
+        Err(EngineError::NotBoatGps)
+    ));
+    assert!(matches!(
+        e.arm_anchor(Some(start()), 30.0),
+        Err(EngineError::NotBoatGps)
+    ));
+    assert_eq!(e.anchor_state(), AnchorState::Disarmed);
+    assert!(!e.anchor_allowed());
+}
+
+#[test]
+fn watch_restored_on_a_portable_device_alarms_and_says_why() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    {
+        // Armed on v0.1.0, which let a phone be the Boat GPS.
+        let e = open(config(dir.path(), &clock));
+        e.set_boat_gps(true).unwrap();
+        e.arm_anchor(Some(start()), 40.0).unwrap();
+    }
+    let e = open(portable_config(dir.path(), &clock));
+    // Never disarmed silently: an alarm that says why, with the anchor kept.
+    assert_eq!(e.anchor_state(), AnchorState::NotOnThisDevice);
+    assert!(e.anchor_state().is_alarm());
+    assert_eq!(e.anchor_config().unwrap().anchor, start());
+    assert_eq!(e.anchor_restore_error(), None);
+    // Fixes and time do not turn it into anything quieter.
+    for _ in 0..40 {
+        clock.advance(1);
+        e.push_fix(fix_at(start(), &clock));
+        e.tick();
+    }
+    assert_eq!(e.anchor_state(), AnchorState::NotOnThisDevice);
+    drop(e);
+    // A restart before anyone stopped it alarms again.
+    let e = open(portable_config(dir.path(), &clock));
+    assert_eq!(e.anchor_state(), AnchorState::NotOnThisDevice);
+    // Stop (disarm) is the only way out, and it sticks.
+    e.disarm_anchor().unwrap();
+    assert_eq!(e.anchor_state(), AnchorState::Disarmed);
+    drop(e);
+    let e = open(portable_config(dir.path(), &clock));
+    assert_eq!(e.anchor_state(), AnchorState::Disarmed);
+    assert_eq!(e.anchor_config(), None);
+}
+
+#[test]
+fn fixed_device_keeps_the_anchor_watch() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    {
+        let e = open(config(dir.path(), &clock));
+        assert!(e.anchor_allowed());
+        e.set_boat_gps(true).unwrap();
+        e.arm_anchor(Some(start()), 40.0).unwrap();
+    }
+    let e = open(config(dir.path(), &clock));
+    assert_eq!(e.boat_gps(), Some(true));
+    assert!(matches!(
+        e.anchor_state(),
+        AnchorState::GpsLost { .. } | AnchorState::Watching { .. }
+    ));
+}
+
+// Smoothed motion (#151): shown beside the raw fix.
+
+fn moving_fix(pos: LatLon, sog: f64, cog: f64, clock: &FakeClock) -> PositionFix {
+    PositionFix {
+        sog_kn: Some(sog),
+        cog_deg: Some(cog),
+        ..fix_at(pos, clock)
+    }
+}
+
+fn last_fix_event(rx: &Receiver<EngineEvent>) -> (PositionFix, Motion) {
+    drain(rx)
+        .into_iter()
+        .rev()
+        .find_map(|ev| match ev {
+            EngineEvent::Fix { fix, shown, .. } => Some((fix, shown)),
+            _ => None,
+        })
+        .expect("a Fix event")
+}
+
+#[test]
+fn fix_event_carries_raw_fix_and_smoothed_motion() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = open(config(dir.path(), &clock));
+    let rx = e.subscribe();
+    e.push_fix(moving_fix(start(), 6.0, 90.0, &clock));
+    drain(&rx);
+    clock.advance(1);
+    e.push_fix(moving_fix(start(), 6.0, 110.0, &clock));
+    let (fix, shown) = last_fix_event(&rx);
+    assert_eq!(fix.cog_deg, Some(110.0));
+    let c = shown.cog_deg.unwrap();
+    assert!(c > 90.0 && c < 110.0, "{c}");
+}
+
+#[test]
+fn raw_fixes_still_feed_track_mob_and_follow() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = open(config(dir.path(), &clock));
+    let id = e.start_track("Noisy").unwrap();
+    let mut pushed = vec![];
+    for i in 0..8 {
+        clock.advance(2);
+        let pos = dhruva_core::destination(start(), 0.0, 0.01 * f64::from(i + 1));
+        let cog = if i % 2 == 0 { 20.0 } else { 340.0 };
+        pushed.push(pos);
+        e.push_fix(moving_fix(pos, 6.0, cog, &clock));
+    }
+    assert!(e.flush_tracks(std::time::Duration::from_secs(5)));
+    let t = e.get_track(id).unwrap();
+    assert!(t.points.len() >= 2, "points={}", t.points.len());
+    for p in &t.points {
+        assert!(
+            pushed.contains(&p.pos),
+            "{:?} is not a pushed position",
+            p.pos
+        );
+    }
+    // A MOB press marks the raw fix position.
+    let last = *pushed.last().unwrap();
+    let MobState::Active(a) = e.mark_mob() else {
+        panic!("MOB not active");
+    };
+    assert_eq!(a.marks[0].pos, Some(last));
+}
+
+#[test]
+fn mob_guidance_uses_smoothed_course() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = open(config(dir.path(), &clock));
+    e.push_fix(moving_fix(start(), 5.0, 90.0, &clock));
+    e.mark_mob();
+    let mut last = start();
+    for i in 0..20 {
+        clock.advance(1);
+        last = dhruva_core::destination(start(), 90.0, 0.002 * f64::from(i + 1));
+        let cog = if i % 2 == 0 { 80.0 } else { 100.0 };
+        e.push_fix(moving_fix(last, 5.0, cog, &clock));
+    }
+    let MobState::Active(a) = e.mob_state() else {
+        panic!("MOB not active");
+    };
+    let g = a.guidance.unwrap();
+    let c = g.cog_deg.unwrap();
+    assert!((c - 90.0).abs() < 5.0, "{c}");
+    let mark = a.marks[0].pos.unwrap();
+    assert!((g.bearing_deg - dhruva_core::bearing_deg(last, mark)).abs() < 1e-9);
+    assert_eq!(g.boat, last);
+}
+
+#[test]
+fn simulator_start_resets_motion() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = open(config(dir.path(), &clock));
+    let rx = e.subscribe();
+    e.push_fix(moving_fix(start(), 6.0, 90.0, &clock));
+    drain(&rx);
+    e.set_simulator(Some(SimConfig {
+        start: start(),
+        sog_kn: 6.0,
+        cog_deg: 270.0,
+    }));
+    clock.advance(1);
+    e.tick();
+    let (fix, shown) = last_fix_event(&rx);
+    assert_eq!(fix.source, FixSource::Simulator);
+    assert_eq!(shown.cog_deg, Some(270.0));
+}
+
+#[test]
+fn last_motion_matches_last_event() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = open(config(dir.path(), &clock));
+    assert_eq!(e.last_motion(), Motion::default());
+    let rx = e.subscribe();
+    for cog in [90.0, 110.0, 130.0] {
+        clock.advance(1);
+        e.push_fix(moving_fix(start(), 6.0, cog, &clock));
+    }
+    let (_, shown) = last_fix_event(&rx);
+    assert_eq!(e.last_motion(), shown);
+}
+
+#[test]
+fn mob_guidance_stays_raw_when_its_fix_is_not_the_one_shown() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = open(config(dir.path(), &clock));
+    e.push_fix(moving_fix(start(), 5.0, 90.0, &clock));
+    e.set_simulator(Some(SimConfig {
+        start: start(),
+        sog_kn: 6.0,
+        cog_deg: 270.0,
+    }));
+    e.mark_mob();
+    // The simulator fix is shown and smoothed (course 270).
+    clock.advance(1);
+    e.tick();
+    assert_eq!(e.last_fix().unwrap().source, FixSource::Simulator);
+    // A device fix latches the simulator out of the MOB path: guidance now
+    // comes from the device, while the simulator stays on screen.
+    clock.advance(1);
+    e.push_fix(moving_fix(
+        dhruva_core::destination(start(), 0.0, 0.01),
+        3.0,
+        45.0,
+        &clock,
+    ));
+    assert_eq!(e.last_fix().unwrap().source, FixSource::Simulator);
+    let MobState::Active(a) = e.mob_state() else {
+        panic!("MOB not active");
+    };
+    let g = a.guidance.unwrap();
+    assert_eq!(g.source, FixSource::Device);
+    assert_eq!(g.cog_deg, Some(45.0));
+    assert_eq!(g.sog_kn, Some(3.0));
+}
+
+// GPS rate (#152).
+
+fn gps_requests(rx: &Receiver<EngineEvent>) -> Vec<dhruva_engine::GpsRequest> {
+    drain(rx)
+        .into_iter()
+        .filter_map(|ev| match ev {
+            EngineEvent::GpsRequest(r) => Some(r),
+            _ => None,
+        })
+        .collect()
+}
+
+fn gps_test_route() -> dhruva_engine::Route {
+    use dhruva_engine::{Route, Waypoint};
+    let wp = |name: &str, lat: f64| Waypoint {
+        id: uuid::Uuid::new_v4(),
+        name: name.into(),
+        pos: LatLon { lat, lon: 73.8 },
+        sym: None,
+        note: None,
+        created: None,
+        eta: None,
+    };
+    Route {
+        id: uuid::Uuid::new_v4(),
+        name: "North".into(),
+        points: vec![wp("A", 15.5), wp("B", 15.6)],
+    }
+}
+
+#[test]
+fn hidden_app_asks_5s_and_shown_asks_1s() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = open(config(dir.path(), &clock));
+    assert_eq!(e.gps_request().interval_ms, 1000);
+    let rx = e.subscribe();
+    e.set_app_visible(false);
+    let got = gps_requests(&rx);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].interval_ms, 5000);
+    e.set_app_visible(true);
+    let got = gps_requests(&rx);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].interval_ms, 1000);
+    // No change: no event.
+    e.set_app_visible(true);
+    assert!(gps_requests(&rx).is_empty());
+}
+
+#[test]
+fn mob_press_asks_1s_at_once_while_hidden() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = open(config(dir.path(), &clock));
+    e.set_app_visible(false);
+    e.push_fix(fix_at(start(), &clock));
+    let rx = e.subscribe();
+    e.mark_mob();
+    let got = gps_requests(&rx);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].interval_ms, 1000);
+    e.clear_mob().unwrap();
+    let got = gps_requests(&rx);
+    assert_eq!(got.last().map(|r| r.interval_ms), Some(5000), "{got:?}");
+}
+
+/// Failure path: a hidden app with a slow GPS must still raise the MOB's
+/// GPS-lost cause at 30 s.
+#[test]
+fn mob_hidden_gps_lost_still_sounds_at_30s() {
+    use dhruva_engine::MobCause;
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = open(config(dir.path(), &clock));
+    e.set_app_visible(false);
+    clock.advance(1);
+    e.push_fix(fix_at(start(), &clock));
+    e.mark_mob();
+    let lost = |e: &Engine| match e.mob_state() {
+        MobState::Active(a) => a
+            .causes
+            .iter()
+            .any(|c| matches!(c.cause, MobCause::GpsLost { .. })),
+        MobState::Inactive => panic!("MOB ended"),
+    };
+    for _ in 0..20 {
+        clock.advance(1);
+        e.tick();
+    }
+    assert!(!lost(&e));
+    for _ in 0..12 {
+        clock.advance(1);
+        e.tick();
+    }
+    assert!(lost(&e), "{:?}", e.mob_state());
+}
+
+#[test]
+fn track_and_route_set_flags() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = open(config(dir.path(), &clock));
+    let rx = e.subscribe();
+    e.start_track("Sail").unwrap();
+    let got = gps_requests(&rx);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(got[0].recording && !got[0].following);
+    let r = gps_test_route();
+    e.save_route(&r).unwrap();
+    e.activate_route(r.id).unwrap();
+    let got = gps_requests(&rx);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(got[0].recording && got[0].following);
+    e.stop_track().unwrap();
+    let got = gps_requests(&rx);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(!got[0].recording && got[0].following);
+    e.deactivate_route();
+    let got = gps_requests(&rx);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(!got[0].recording && !got[0].following);
+}
+
+#[test]
+fn restored_recording_sets_flag_on_start() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    {
+        let e = open(config(dir.path(), &clock));
+        e.start_track("Sail").unwrap();
+        assert!(e.gps_request().recording);
+    }
+    // The app was killed while recording and is opened again.
+    let e = open(config(dir.path(), &clock));
+    assert!(e.recording_track().is_some());
+    let r = e.gps_request();
+    assert!(r.recording, "{r:?}");
+    assert!(!r.following);
+}
+
+#[test]
+fn fix_interval_from_device_fixes_only() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = open(config(dir.path(), &clock));
+    assert_eq!(e.fix_interval_s(), None);
+    e.set_simulator(parked_sim(start()));
+    for _ in 0..10 {
+        clock.advance(1);
+        e.tick();
+        if clock.now().timestamp() % 2 == 0 {
+            e.push_fix(device_fix_east(1.0, &clock));
+        }
+    }
+    assert_eq!(e.fix_interval_s(), Some(2.0));
 }

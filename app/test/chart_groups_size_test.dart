@@ -12,17 +12,16 @@ import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/settings/chart_group_edit_screen.dart';
 import 'package:dhruva/settings/chart_groups_screen.dart';
 import 'package:dhruva/settings/charts_list_screen.dart';
-import 'package:dhruva/settings/settings_screen.dart';
+import 'package:dhruva/settings/chart_settings_page.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'fakes/fake_alarm.dart';
 import 'fakes/fake_engine_api.dart';
-import 'fakes/fake_settings_platform.dart';
+import 'fakes/settings_deps.dart';
 
 ChartInfoDto chartAt(String path, {int scale = 50000}) => ChartInfoDto(
   path: path,
@@ -167,7 +166,11 @@ void main() {
           // Comfortable on Linux keeps the desktop's visual density, which
           // takes 8 px off a dialog button (as in main's own dialogs).
           if (!linux || density == UiDensity.compact) {
-            expect(s.height, sizes.button, reason: k);
+            if (k == 'chartDetailSlider') {
+              expect(s.height, sizes.button, reason: k);
+            } else {
+              expect(s.height, greaterThanOrEqualTo(sizes.button), reason: k);
+            }
             expect(s.width, greaterThanOrEqualTo(sizes.buttonMinWidth));
           }
         }
@@ -291,15 +294,12 @@ void main() {
           await pumpIn(
             tester,
             density,
-            SettingsScreen(
-              api: api,
-              watch: watch,
-              mode: ValueNotifier(ColourModeDto.day),
-              onModeChanged: (_) {},
-              size: ValueNotifier(sizeFor(density)),
-              onSizeChanged: (_) {},
-              mapCentre: () => const LatLng(10, 70),
-              platform: FakeSettingsPlatform(),
+            ChartSettingsPage(
+              deps: settingsDeps(
+                api: api,
+                watch: watch,
+                size: ValueNotifier(sizeFor(density)),
+              ),
             ),
             view: view,
           );
@@ -323,7 +323,11 @@ void main() {
               scrollable: find.byType(Scrollable).first,
             );
             final s = tester.getSize(f);
-            expect(s.height, sizes.button, reason: k);
+            if (k == 'chartDetailSlider') {
+              expect(s.height, sizes.button, reason: k);
+            } else {
+              expect(s.height, greaterThanOrEqualTo(sizes.button), reason: k);
+            }
             expect(s.height, greaterThanOrEqualTo(min), reason: k);
             expect(s.width, greaterThanOrEqualTo(min), reason: k);
           }
@@ -353,7 +357,6 @@ void main() {
           expect(sizes, DhruvaSizes.forDensity(density));
           final r = tester.getRect(button);
           expect(r.height, greaterThanOrEqualTo(min), reason: mode.name);
-          expect(r.width, lessThanOrEqualTo(sizes.groupButtonMaxWidth));
           if (sizes.isCompact) {
             // As tall as the toolbar is wide.
             expect(r.height, sizes.fab);

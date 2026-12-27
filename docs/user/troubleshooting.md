@@ -54,8 +54,9 @@ on the device, so they survive a restart. If it can't read them back:
   Activate the route again.
 - **Vector chart depths**: "Saved depth settings could not be read. Using
   defaults: check Shallow, Safety and Deep." The defaults may be shallower
-  than your boat needs. Tap the strip to open Settings, check the depths
-  and tap **Save depths**.
+  than your boat needs. Tap the strip to open the depth settings (**Settings → Charts → Vector
+  charts**), check Shallow, Safety and Deep; each saves when you leave its
+  box.
 
 If the safety file itself was damaged, Dhruva keeps a copy of it and
 names where in the reason.
@@ -85,7 +86,7 @@ If the data file was missing, Dhruva starts a new one and says once:
 ## A chart file failed
 
 A chart file that can't be read is skipped: every other chart still
-loads. **Menu → Settings → Chart folders** shows `1 file failed` (or how
+loads. **Menu → Settings → Charts** shows `1 file failed` (or how
 many), and lists each failed file by its path with the reason.
 
 A common reason is a file cut short by a broken download. Encrypted
@@ -98,7 +99,7 @@ Other chart messages:
   button.
 - `Group … is gone: showing all charts`: the folder behind an automatic
   group was removed.
-- A missing or unreadable chart folder is listed in Settings too.
+- A missing or unreadable chart folder is listed in **Settings → Charts** too.
 
 ## Alarm sound
 
@@ -121,8 +122,12 @@ Other chart messages:
   Restart Dhruva.`
 - `MOB NOT MONITORED — Dhruva's engine stopped sending updates. Restart
   Dhruva.`
-- On Android, an `ANCHOR WATCH STOPPED` or `MOB WATCH STOPPED — open
-  Dhruva` notification means Dhruva itself stopped. Open Dhruva now.
+- On Android, a `MOB WATCH STOPPED — open Dhruva` notification means
+  Dhruva itself stopped. Open Dhruva now.
+- On a phone or tablet, `NOT WATCHING THE ANCHOR — a phone or tablet
+  can't run the anchor watch`: an anchor watch armed with Dhruva 0.1.0
+  came back after the update. Tap **Stop alarm**; see
+  [Anchor watch](anchor-watch.md#where-it-runs).
 
 ## Reporting a problem
 

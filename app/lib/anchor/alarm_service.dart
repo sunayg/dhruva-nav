@@ -6,7 +6,7 @@
 /// app's main isolate. On Android a location foreground service
 /// ([AndroidAlarmService]) keeps that process and its CPU awake while the
 /// anchor is armed; the service's own task isolate does nothing but watch
-/// for the main isolate going away (see [_WatchdogHandler]). On Linux there
+/// for the main isolate going away (see [WatchdogHandler]). On Linux there
 /// is no service: the alarm only sounds while the app stays open.
 library;
 
@@ -19,8 +19,18 @@ import 'package:flutter/services.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart'
     hide NotificationVisibility;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:path_provider/path_provider.dart';
 
 import '../alarm/alarm_hub.dart' show AlarmKind;
+
+/// The running service could not take the options for what is watched now
+/// (e.g. a MOB watch could not get its wake lock and restart settings).
+class ServiceChangeFailed implements Exception {
+  const ServiceChangeFailed(this.message);
+  final String message;
+  @override
+  String toString() => message;
+}
 
 /// The background part of the anchor watch.
 abstract class AlarmService {
@@ -30,8 +40,14 @@ abstract class AlarmService {
 
   /// Which watches need the service now: the notification text, and what
   /// the watchdog warns about. Called whenever the set changes, also with
-  /// the empty set before a stop.
-  Future<void> setWatching(Set<AlarmKind> kinds);
+  /// the empty set before a stop. [recording] and [following] say a track
+  /// is recorded or a route followed: the service then also runs for GPS
+  /// alone, with no alarm kind.
+  Future<void> setWatching(
+    Set<AlarmKind> kinds, {
+    bool recording = false,
+    bool following = false,
+  });
 
   /// Show [kind]'s alarm over everything (lock screen too), with [reason].
   Future<void> showAlarm(AlarmKind kind, String reason);
@@ -50,6 +66,9 @@ abstract class AlarmService {
   /// the user for ever (a dialog): never await it where something else
   /// waits behind it.
   Future<void> requestNotificationPermission();
+
+  /// The crew tapped Stop on an alarm notification: which alarm.
+  Stream<AlarmKind> get stopTaps;
 }
 
 /// The alarm sound: [alarmAsset], looped, at alarm volume.
@@ -82,6 +101,28 @@ const alarmAsset = 'assets/sounds/alarm.ogg';
 
 const notificationsOffText =
     "Notifications are off — the alarm can't show on the lock screen";
+
+/// The id of the Stop action on the alarm notifications.
+const stopActionId = 'stop';
+
+/// Stop on an alarm notification. It opens the app (the alarm screen) and
+/// goes down the same path as the screen's Stop button. The notification
+/// stays until that Stop worked.
+const _stopAction = AndroidNotificationAction(
+  stopActionId,
+  'Stop',
+  showsUserInterface: true,
+  cancelNotification: false,
+);
+
+/// Silence on the MOB alarm notification: the same action id and effect as
+/// Stop, but it says what the screen's button says.
+const _silenceAction = AndroidNotificationAction(
+  stopActionId,
+  'Silence',
+  showsUserInterface: true,
+  cancelNotification: false,
+);
 
 /// What this platform cannot do in the background, told on the anchor
 /// sheet. Null when the watch keeps working with the screen off.
@@ -126,7 +167,6 @@ final _alarmDetails = AndroidNotificationDetails(
   importance: Importance.max,
   priority: Priority.max,
   category: AndroidNotificationCategory.alarm,
-  fullScreenIntent: true,
   ongoing: true,
   autoCancel: false,
   channelBypassDnd: true,
@@ -137,6 +177,7 @@ final _alarmDetails = AndroidNotificationDetails(
   vibrationPattern: Int64List.fromList(const [0, 1000, 500, 1000, 500]),
   additionalFlags: Int32List.fromList(const [4]),
   visibility: NotificationVisibility.public,
+  actions: const [_stopAction],
 );
 
 /// The man-overboard alarm: the same raw tone, alarm usage, insistent and
@@ -150,7 +191,6 @@ final _mobAlarmDetails = AndroidNotificationDetails(
   importance: Importance.max,
   priority: Priority.max,
   category: AndroidNotificationCategory.alarm,
-  fullScreenIntent: true,
   ongoing: true,
   autoCancel: false,
   channelBypassDnd: true,
@@ -161,7 +201,19 @@ final _mobAlarmDetails = AndroidNotificationDetails(
   vibrationPattern: Int64List.fromList(const [0, 1000, 500, 1000, 500]),
   additionalFlags: Int32List.fromList(const [4]),
   visibility: NotificationVisibility.public,
+  actions: const [_silenceAction],
 );
+
+/// Which alarm a Stop tap on a notification is for, or null if [r] is not
+/// Stop on an alarm notification.
+AlarmKind? stopTapKind(NotificationResponse r) {
+  if (r.actionId != stopActionId) return null;
+  return switch (r.id) {
+    _alarmNotificationId => AlarmKind.anchor,
+    _mobAlarmNotificationId => AlarmKind.mob,
+    _ => null,
+  };
+}
 
 /// The notification for [kind]'s alarm: its id, texts and channel.
 ({int id, String title, String body, AndroidNotificationDetails details})
@@ -172,29 +224,62 @@ alarmNotificationFor(AlarmKind kind, String reason) => switch (kind) {
     body: reason,
     details: _alarmDetails,
   ),
-  AlarmKind.mob => (
-    id: _mobAlarmNotificationId,
-    title: 'MAN OVERBOARD',
-    body: mobAlarmBody,
-    details: _mobAlarmDetails,
-  ),
+  AlarmKind.mob => _mobNotification(reason),
 };
 
-/// The MOB alarm notification's text, whatever the reason.
-const mobAlarmBody = 'Man overboard — tap to open';
+/// The MOB alarm notification: the reason is "title\nbody". With no line
+/// break the reason is the body; with no reason, the plain text.
+({int id, String title, String body, AndroidNotificationDetails details})
+_mobNotification(String reason) {
+  const title = 'MAN OVERBOARD';
+  final cut = reason.indexOf('\n');
+  final (t, b) = reason.isEmpty
+      ? (title, 'Man overboard — tap to open')
+      : cut < 0
+      ? (title, reason)
+      : (reason.substring(0, cut), reason.substring(cut + 1));
+  return (
+    id: _mobAlarmNotificationId,
+    title: t,
+    body: b,
+    details: _mobAlarmDetails,
+  );
+}
 
-/// The persistent notification's title while [kinds] are watched.
-String watchingTitle(Set<AlarmKind> kinds) {
+/// The persistent notification's title while [kinds] are watched. Alarm
+/// kinds win; with none, it says what keeps the GPS running.
+String watchingTitle(
+  Set<AlarmKind> kinds, {
+  bool recording = false,
+  bool following = false,
+}) {
   final mob = kinds.contains(AlarmKind.mob);
   final anchor = kinds.contains(AlarmKind.anchor);
   if (mob && anchor) return 'MOB and anchor watch on';
   if (mob) return 'MOB watch on';
+  if (anchor) return 'Anchor watch on';
+  if (recording && following) return 'Recording track and following route';
+  if (recording) return 'Recording track';
+  if (following) return 'Following route';
   return 'Anchor watch on';
 }
 
-String _watchingBody(Set<AlarmKind> kinds) {
+/// The persistent notification's text; see [watchingTitle].
+String watchingBody(
+  Set<AlarmKind> kinds, {
+  bool recording = false,
+  bool following = false,
+}) {
   final mob = kinds.contains(AlarmKind.mob);
   final anchor = kinds.contains(AlarmKind.anchor);
+  if (kinds.isEmpty) {
+    if (recording && following) {
+      return 'Dhruva is recording your track and following your route. '
+          'Tap to open.';
+    }
+    if (recording) return 'Dhruva is recording your track. Tap to open.';
+    if (following) return 'Dhruva is following your route. Tap to open.';
+  }
   if (mob && anchor) {
     return 'Dhruva is watching for man overboard and the anchor. '
         'Tap to open.';
@@ -263,7 +348,6 @@ final _mobWatchdogDetails = AndroidNotificationDetails(
   importance: Importance.max,
   priority: Priority.max,
   category: AndroidNotificationCategory.alarm,
-  fullScreenIntent: true,
   ongoing: true,
   autoCancel: false,
   channelBypassDnd: true,
@@ -285,7 +369,6 @@ final _watchdogDetails = AndroidNotificationDetails(
   importance: Importance.max,
   priority: Priority.max,
   category: AndroidNotificationCategory.alarm,
-  fullScreenIntent: true,
   ongoing: true,
   autoCancel: false,
   channelBypassDnd: true,
@@ -297,10 +380,14 @@ final _watchdogDetails = AndroidNotificationDetails(
   visibility: NotificationVisibility.public,
 );
 
-Future<AndroidFlutterLocalNotificationsPlugin> _notifications() async {
+/// [onResponse] gets taps on the notifications (the main isolate only).
+Future<AndroidFlutterLocalNotificationsPlugin> _notifications({
+  void Function(NotificationResponse)? onResponse,
+}) async {
   final n = AndroidFlutterLocalNotificationsPlugin();
   await n.initialize(
     settings: const AndroidInitializationSettings('@mipmap/ic_launcher'),
+    onDidReceiveNotificationResponse: onResponse,
   );
   // The silent alarm channel of earlier builds (see _alarmDetails).
   try {
@@ -311,6 +398,64 @@ Future<AndroidFlutterLocalNotificationsPlugin> _notifications() async {
   return n;
 }
 
+/// The service's options for a mode. Only `allowAutoRestart` differs: an
+/// alarm watch is brought back after a kill (its watchdog must sound); GPS
+/// alone is not. Both keep the wake lock, so the tick, the watchdog and the
+/// fixes run with the screen off.
+///
+/// `stopWithTask` is never true: the plugin then stops the service as soon
+/// as no activity is resumed (TrackVisibilityUtils: screen off, app in the
+/// background), which would end the very GPS keep-alive this is for, and
+/// later any alarm service too. A GPS-only service can still come back
+/// after a kill (sticky restart, restart alarm on task removal); its
+/// watchdog then stops it, using the guard copy (see [WatchdogHandler]), and
+/// also stops it when the app is swiped away.
+///
+/// A mode change is one `updateService` carrying these: the native service
+/// reloads its options from them at every command. It must not be followed
+/// by a restart (the last writer wins on the action, and a restart turned
+/// into an update would not take the wake lock). Every other `updateService`
+/// call carries them too: the native side drops `stopWithTask` when an
+/// update leaves it out.
+ForegroundTaskOptions serviceOptions({required bool gpsOnly}) =>
+    ForegroundTaskOptions(
+      eventAction: ForegroundTaskEventAction.repeat(
+        _heartbeatEvery.inMilliseconds,
+      ),
+      allowWakeLock: true,
+      allowAutoRestart: !gpsOnly,
+      stopWithTask: false,
+    );
+
+/// One platform call in a mode change: longer is a failure, so a hung call
+/// never blocks the changes behind it.
+const _platformCallTimeout = Duration(seconds: 10);
+
+/// Where the watchdog finds what was watched when it starts afresh (a
+/// restarted service has no heartbeat yet). Its isolate cannot reach
+/// MainActivity's channel, so [AndroidAlarmService] keeps this copy of the
+/// watch guard beside the native one. Tests replace it.
+@visibleForTesting
+Future<File> Function() watchGuardFile = () async =>
+    File('${(await getApplicationSupportDirectory()).path}/watch_guard_kinds');
+
+/// The kinds in the guard copy, or null when it cannot be read (missing,
+/// unreadable): the watchdog then warns.
+@visibleForTesting
+Future<Set<AlarmKind>?> readWatchGuardKinds() async {
+  try {
+    final text = await (await watchGuardFile()).readAsString();
+    return {
+      for (final name in text.split(','))
+        for (final kind in AlarmKind.values)
+          if (kind.name == name.trim()) kind,
+    };
+  } catch (e) {
+    debugPrint('Alarm service: reading the watch guard failed: $e');
+    return null;
+  }
+}
+
 /// A `location` foreground service with a persistent "Anchor watch on"
 /// notification and a wake lock, plus the full-screen alarm notification.
 class AndroidAlarmService implements AlarmService {
@@ -319,9 +464,112 @@ class AndroidAlarmService implements AlarmService {
 
   /// What the hub says needs the service now (see [setWatching]).
   Set<AlarmKind> _kinds = const {};
+  bool _recording = false;
+  bool _following = false;
+
+  /// The service runs for GPS alone: it must not outlive the app (its
+  /// notification would say "recording" while nothing records).
+  bool get _gpsOnly => _kinds.isEmpty;
+
+  /// The mode the service was last set up in, to see when it must change.
+  bool? _startedGpsOnly;
 
   Future<AndroidFlutterLocalNotificationsPlugin> _n() async =>
-      _notes ??= await _notifications();
+      _notes ??= await _notifications(onResponse: _onResponse);
+
+  final _stopTaps = StreamController<AlarmKind>.broadcast();
+
+  @override
+  Stream<AlarmKind> get stopTaps => _stopTaps.stream;
+
+  void _onResponse(NotificationResponse r) {
+    final kind = stopTapKind(r);
+    if (kind != null) _stopTaps.add(kind);
+  }
+
+  /// Tell MainActivity.kt what is watched (or that nothing is), so it can
+  /// sound and offer "Tap to resume" when the app is gone: after a reboot,
+  /// or when Android ends the app and will not let the service start again
+  /// from the background. Never throws.
+  Future<void> _writeWatchGuard(Set<AlarmKind> kinds) async {
+    try {
+      await _alarmChannel.invokeMethod<void>('setWatchGuard', [
+        for (final k in AlarmKind.values)
+          if (kinds.contains(k)) k.name,
+      ]);
+    } catch (e) {
+      debugPrint('Alarm service: writing the watch guard failed: $e');
+    }
+    try {
+      await (await watchGuardFile()).writeAsString(
+        [
+          for (final k in AlarmKind.values)
+            if (kinds.contains(k)) k.name,
+        ].join(','),
+        flush: true,
+      );
+    } catch (e) {
+      debugPrint('Alarm service: writing the watch guard copy failed: $e');
+    }
+  }
+
+  /// Set the plugin's options for [gpsOnly]. This only sets Dart fields: the
+  /// native service reads its options from what `startService` or
+  /// `updateService` last sent (see [_applyMode]).
+  void _init(bool gpsOnly) {
+    FlutterForegroundTask.init(
+      androidNotificationOptions: AndroidNotificationOptions(
+        channelId: 'anchor_watch',
+        channelName: 'Anchor watch',
+        channelDescription: 'Shown while the anchor watch is on.',
+        onlyAlertOnce: true,
+      ),
+      iosNotificationOptions: const IOSNotificationOptions(),
+      foregroundTaskOptions: serviceOptions(gpsOnly: gpsOnly),
+    );
+  }
+
+  /// Make the RUNNING service use [gpsOnly]'s options and text: one
+  /// `updateService`, no restart. Null on success (and only then is the mode
+  /// remembered, so a failed change is tried again), else why not.
+  Future<String?> _applyMode(bool gpsOnly) async {
+    try {
+      _init(gpsOnly);
+      final sent = await FlutterForegroundTask.updateService(
+        foregroundTaskOptions: serviceOptions(gpsOnly: gpsOnly),
+        notificationTitle: _title(),
+        notificationText: _body(),
+      ).timeout(_platformCallTimeout);
+      if (sent is ServiceRequestFailure) return _changeFailed(sent.error);
+      _startedGpsOnly = gpsOnly;
+      return null;
+    } catch (e) {
+      return _changeFailed(e);
+    }
+  }
+
+  /// The mode change in flight, shared by every caller: two never run at
+  /// once.
+  Future<String?>? _applying;
+
+  /// Bring the running service to the mode the hub wants now. A change made
+  /// while another is in flight is seen when that one ends: the loop looks
+  /// again, so the service never stays in a mode nobody wants any more.
+  /// Null when settled (or the service is not running), else why not.
+  Future<String?> _settle() async {
+    for (var i = 0; i < 4; i++) {
+      final started = _startedGpsOnly;
+      if (started == null || started == _gpsOnly) return null;
+      final err = await (_applying ??= _applyMode(_gpsOnly)
+          .whenComplete(() => _applying = null));
+      if (err != null) return err;
+    }
+    return null;
+  }
+
+  String _changeFailed(Object? why) =>
+      'The alarm service could not change its settings ($why). '
+      'Keep Dhruva open with the screen on.';
 
   @override
   Future<String?> start() async {
@@ -329,45 +577,42 @@ class AndroidAlarmService implements AlarmService {
       // Notification permission is asked for apart from this (see
       // requestNotificationPermission): its dialog must not hold up the
       // start.
-      // A watchdog warning left from a dead earlier run.
-      await (await _n()).cancel(id: _watchdogNotificationId);
-      FlutterForegroundTask.init(
-        androidNotificationOptions: AndroidNotificationOptions(
-          channelId: 'anchor_watch',
-          channelName: 'Anchor watch',
-          channelDescription: 'Shown while the anchor watch is on.',
-          onlyAlertOnce: true,
-        ),
-        iosNotificationOptions: const IOSNotificationOptions(),
-        foregroundTaskOptions: ForegroundTaskOptions(
-          eventAction: ForegroundTaskEventAction.repeat(
-            _heartbeatEvery.inMilliseconds,
-          ),
-          allowWakeLock: true,
-          allowAutoRestart: true,
-          // Keep running if the app is swiped away, so the watchdog can
-          // sound (see _WatchdogHandler).
-          stopWithTask: false,
-        ),
-      );
+      // The guard first: a fresh service's watchdog must never read an
+      // older, emptier one.
+      await _writeWatchGuard(_kinds);
+      // Read before the next await: a change made while this runs is
+      // applied below.
+      final gpsOnly = _gpsOnly;
+      _init(gpsOnly);
       final ServiceRequestResult result;
       if (await FlutterForegroundTask.isRunningService) {
-        // Left from an earlier run of the app: restart it so its watchdog
-        // starts afresh.
-        result = await FlutterForegroundTask.restartService();
+        // Left from an earlier run of the app: its native options may be
+        // the other mode's. Send ours (no restart).
+        final err = await _applyMode(gpsOnly);
+        if (err != null) return err;
+        result = const ServiceRequestSuccess();
       } else {
         result = await FlutterForegroundTask.startService(
           serviceId: _serviceId,
           serviceTypes: [ForegroundServiceTypes.location],
-          notificationTitle: watchingTitle(_kinds),
-          notificationText: _watchingBody(_kinds),
+          notificationTitle: _title(),
+          notificationText: _body(),
           notificationInitialRoute: '/',
           callback: anchorWatchdogCallback,
         );
       }
       if (result is ServiceRequestFailure) {
+        // The watchdog warning or "Tap to resume" (WatchGuard.kt) stays
+        // up and sounding: nothing watches in the background yet.
         return 'The alarm service could not start '
             '(${result.error}). Keep Dhruva open with the screen on.';
+      }
+      // Watching again: the watchdog warning or "Tap to resume" left from
+      // a dead earlier run goes.
+      try {
+        await (await _n()).cancel(id: _watchdogNotificationId);
+      } catch (e) {
+        debugPrint('Alarm service: clearing the old warning failed: $e');
       }
       _beat?.cancel();
       _beat = Timer.periodic(
@@ -375,9 +620,18 @@ class AndroidAlarmService implements AlarmService {
         (_) => FlutterForegroundTask.sendDataToTask(heartbeatMessage(_kinds)),
       );
       FlutterForegroundTask.sendDataToTask(heartbeatMessage(_kinds));
+      _startedGpsOnly = gpsOnly;
       // A restarted service keeps its old title; a change made while it
       // started was not sent (see setWatching).
       await _updateNotification();
+      // An alarm kind that joined (or left) while the start ran: the
+      // service started in the other mode.
+      if (_gpsOnly != gpsOnly) {
+        final err = await _settle();
+        if (err != null) return err;
+        FlutterForegroundTask.sendDataToTask(heartbeatMessage(_kinds));
+        await _updateNotification();
+      }
       return null;
     } catch (e) {
       return 'The alarm service could not start ($e). '
@@ -389,6 +643,8 @@ class AndroidAlarmService implements AlarmService {
   Future<void> stop() async {
     _beat?.cancel();
     _beat = null;
+    _startedGpsOnly = null;
+    await _writeWatchGuard(const {});
     try {
       await FlutterForegroundTask.stopService();
       await (await _n()).cancel(id: _watchdogNotificationId);
@@ -397,11 +653,28 @@ class AndroidAlarmService implements AlarmService {
     }
   }
 
+  String _title() =>
+      watchingTitle(_kinds, recording: _recording, following: _following);
+
+  String _body() =>
+      watchingBody(_kinds, recording: _recording, following: _following);
+
   @override
-  Future<void> setWatching(Set<AlarmKind> kinds) async {
+  Future<void> setWatching(
+    Set<AlarmKind> kinds, {
+    bool recording = false,
+    bool following = false,
+  }) async {
     // Set before any await: a start that follows reads it.
     _kinds = {...kinds};
-    if (_beat == null || kinds.isEmpty) return;
+    _recording = recording;
+    _following = following;
+    await _writeWatchGuard(kinds);
+    if (_beat == null || (kinds.isEmpty && !recording && !following)) return;
+    // A running service set up for the other mode (an alarm kind joined
+    // GPS alone, or the last one left) gets the new options, in one update.
+    String? failure;
+    failure = await _settle();
     // The next heartbeat tells the watchdog; the notification now.
     try {
       FlutterForegroundTask.sendDataToTask(heartbeatMessage(_kinds));
@@ -409,13 +682,21 @@ class AndroidAlarmService implements AlarmService {
       debugPrint('Alarm service: telling the watchdog failed: $e');
     }
     await _updateNotification();
+    // The hub tells the crew; the mode is tried again at the next call.
+    if (failure != null) throw ServiceChangeFailed(failure);
   }
 
   Future<void> _updateNotification() async {
     try {
+      // After a mode change in flight: an update with the old options must
+      // not land after the new ones.
+      await _applying;
       await FlutterForegroundTask.updateService(
-        notificationTitle: watchingTitle(_kinds),
-        notificationText: _watchingBody(_kinds),
+        // The mode wanted now (what a change in flight or a retry brings),
+        // or the native side drops stopWithTask.
+        foregroundTaskOptions: serviceOptions(gpsOnly: _gpsOnly),
+        notificationTitle: _title(),
+        notificationText: _body(),
       );
     } catch (e) {
       debugPrint('Alarm service: updating the notification failed: $e');
@@ -498,7 +779,7 @@ class AndroidAlarmService implements AlarmService {
 /// Runs in the foreground service's own isolate.
 @pragma('vm:entry-point')
 void anchorWatchdogCallback() {
-  FlutterForegroundTask.setTaskHandler(_WatchdogHandler());
+  FlutterForegroundTask.setTaskHandler(WatchdogHandler());
 }
 
 /// Whether the main isolate's heartbeats have stopped, timed on a
@@ -526,17 +807,33 @@ class HeartbeatMonitor {
   bool get overdue => _elapsed() - _lastBeat >= _watchdogTimeout;
 }
 
-/// The main isolate sends a heartbeat every 5 s while the anchor or MOB
-/// watch is on. If they stop for 30 s (the app was swiped away, or its
-/// isolate died) nothing is watching any more: sound the system alarm and say
-/// so. It stops when heartbeats come back or the service stops.
-class _WatchdogHandler extends TaskHandler {
-  final _beats = HeartbeatMonitor();
+/// The main isolate sends a heartbeat every 5 s while the service runs. If
+/// they stop for 30 s (the app was swiped away, or its isolate died) and an
+/// alarm kind was watched, nothing is watching any more: sound the system
+/// alarm and say so. It stops when heartbeats come back or the service
+/// stops. If the last heartbeat watched no alarm kind (GPS only), there is
+/// nothing to warn about, and the service stops itself: its notification
+/// would claim a recording that no longer happens.
+@visibleForTesting
+class WatchdogHandler extends TaskHandler {
+  WatchdogHandler({
+    Duration Function()? elapsed,
+    Future<Set<AlarmKind>?> Function()? readGuard,
+  }) : _beats = HeartbeatMonitor(elapsed: elapsed),
+       _readGuard = readGuard ?? readWatchGuardKinds;
+
+  /// What was watched when the app last said so, null when unreadable.
+  final Future<Set<AlarmKind>?> Function() _readGuard;
+  bool _resolving = false;
+
+  final HeartbeatMonitor _beats;
   bool _warned = false;
+  bool _stopping = false;
   AndroidFlutterLocalNotificationsPlugin? _notes;
 
-  /// What the latest heartbeat said is being watched.
-  Set<AlarmKind> _kinds = const {};
+  /// What the latest heartbeat said is being watched; null before the
+  /// first one (a restart: see [_resolveFresh]).
+  Set<AlarmKind>? _kinds;
 
   @override
   Future<void> onStart(DateTime timestamp, TaskStarter starter) async {
@@ -557,23 +854,70 @@ class _WatchdogHandler extends TaskHandler {
 
   @override
   void onRepeatEvent(DateTime timestamp) {
-    if (_warned || !_beats.overdue) return;
+    if (_warned || _stopping || !_beats.overdue) return;
+    final kinds = _kinds;
+    if (kinds == null) {
+      // No heartbeat yet: a service restarted after its process died.
+      if (_resolving) return;
+      _resolving = true;
+      unawaited(_resolveFresh());
+      return;
+    }
+    if (kinds.isEmpty) {
+      _stopping = true;
+      unawaited(_stopGpsOnly());
+      return;
+    }
     _warned = true;
     unawaited(_warn());
   }
 
+  /// A restarted service has no heartbeat to say what it watched: the
+  /// guard copy does. Empty, nothing was watched (GPS only): stop silently.
+  /// Anything else, or a guard that cannot be read, warns (fail safe).
+  Future<void> _resolveFresh() async {
+    Set<AlarmKind>? stored;
+    try {
+      stored = await _readGuard();
+    } catch (e) {
+      debugPrint('Anchor watchdog: reading the guard failed: $e');
+    }
+    _resolving = false;
+    if (_warned || _stopping || _kinds != null) return; // a beat came
+    if (stored != null && stored.isEmpty) {
+      _stopping = true;
+      await _stopGpsOnly();
+      return;
+    }
+    _kinds = stored ?? const {AlarmKind.mob};
+    _warned = true;
+    await _warn();
+  }
+
+  Future<void> _stopGpsOnly() async {
+    try {
+      await FlutterForegroundTask.stopService();
+    } catch (e) {
+      debugPrint('Anchor watchdog: stopping a GPS-only service failed: $e');
+      _stopping = false; // try again at the next repeat
+    }
+  }
+
   Future<void> _warn() async {
     try {
-      final text = watchdogText(_kinds);
+      final kinds = _kinds ?? const <AlarmKind>{};
+      final text = watchdogText(kinds);
       final n = _notes ??= await _notifications();
       await n.show(
         id: _watchdogNotificationId,
         title: text.title,
         body: text.body,
-        notificationDetails: watchdogDetailsFor(_kinds),
+        notificationDetails: watchdogDetailsFor(kinds),
       );
       FlutterForegroundTask.wakeUpScreen();
       await FlutterForegroundTask.updateService(
+        // The watchdog warns only for an alarm watch: its options.
+        foregroundTaskOptions: serviceOptions(gpsOnly: false),
         notificationTitle: text.title,
         notificationText: text.serviceBody,
       );
@@ -1137,7 +1481,11 @@ class DesktopAlarmService implements AlarmService {
   @override
   Future<void> stop() async {}
   @override
-  Future<void> setWatching(Set<AlarmKind> kinds) async {}
+  Future<void> setWatching(
+    Set<AlarmKind> kinds, {
+    bool recording = false,
+    bool following = false,
+  }) async {}
   @override
   Future<void> showAlarm(AlarmKind kind, String reason) async {}
   @override
@@ -1151,6 +1499,9 @@ class DesktopAlarmService implements AlarmService {
 
   @override
   Future<void> requestNotificationPermission() async {}
+
+  @override
+  Stream<AlarmKind> get stopTaps => const Stream.empty();
 }
 
 /// Loops the tone through a sound player found on the system (PipeWire,

@@ -13,6 +13,7 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
+import '../layout/places.dart';
 import '../mob/mob_scope.dart';
 import '../theme.dart';
 import '../widgets/dhruva_sheet.dart';
@@ -71,6 +72,18 @@ Future<void> showTidePanel(
   required String id,
   required ValueChanged<String> openSide,
 }) {
+  // Wide window: the panel opens in the sidebar, under a ‹ and the one MOB.
+  final inSidebar = openSheetInSidebar<void>(
+    context,
+    (sheet) => TidePanel(
+      api: api,
+      stationId: id,
+      prefs: prefs,
+      onClose: () => Navigator.of(sheet).pop(),
+    ),
+    bodyScrolls: true,
+  );
+  if (inSidebar != null) return inSidebar;
   final sizes = DhruvaSizes.of(context);
   if (sizes.isCompact) {
     openSide(id);

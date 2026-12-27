@@ -1,0 +1,1283 @@
+{
+ "schema": 1,
+ "list_version": 1,
+ "as_of": "2026-12-23",
+ "sources": [
+  {
+   "id": "openseamap-kap",
+   "name": "OpenSeaMap raster charts (KAP)",
+   "publisher": "OpenSeaMap",
+   "home": "https://openseamap.org/",
+   "format": "kap",
+   "archive": "7z",
+   "official": false,
+   "planning_only": false,
+   "licence": "Tiles CC BY-SA 2.0, data ODbL",
+   "licence_url": "https://www.openstreetmap.org/copyright",
+   "attribution": "© OpenStreetMap contributors, © OpenSeaMap",
+   "warning": "OpenSeaMap is for use with other charts and cannot replace official charts.",
+   "keep": [
+    "*.kap",
+    "info.txt"
+   ],
+   "packs": [
+    {
+     "id": "adria-kap",
+     "name": "Adriatic",
+     "url": "https://ftp.gwdg.de/pub/misc/openstreetmap/openseamap/charts/kap/OSM-OpenCPN2-KAP-Adria.7z",
+     "bytes": 357680452,
+     "unpacked_bytes": 671411052,
+     "edition": "2026-05-11",
+     "bbox_deg": [
+      11.25,
+      36.5979,
+      22.5,
+      47.0402
+     ],
+     "region": "osm-adria"
+    },
+    {
+     "id": "arabiansea-kap",
+     "name": "Arabian Sea",
+     "url": "https://ftp.gwdg.de/pub/misc/openstreetmap/openseamap/charts/kap/OSM-OpenCPN2-KAP-ArabianSea.7z",
+     "bytes": 396144833,
+     "unpacked_bytes": 824507694,
+     "edition": "2026-05-12",
+     "bbox_deg": [
+      22.5,
+      -40.9799,
+      90.0,
+      40.9799
+     ],
+     "region": "osm-arabiansea"
+    },
+    {
+     "id": "baltic-kap",
+     "name": "Baltic",
+     "url": "https://ftp.gwdg.de/pub/misc/openstreetmap/openseamap/charts/kap/OSM-OpenCPN2-KAP-Baltic.7z",
+     "bytes": 814842565,
+     "unpacked_bytes": 1727539112,
+     "edition": "2026-05-25",
+     "bbox_deg": [
+      0.0,
+      48.9225,
+      33.75,
+      66.5133
+     ],
+     "region": "osm-baltic"
+    },
+    {
+     "id": "bodensee-kap",
+     "name": "Lake Constance",
+     "url": "https://ftp.gwdg.de/pub/misc/openstreetmap/openseamap/charts/kap/OSM-OpenCPN2-KAP-Bodensee.7z",
+     "bytes": 31718820,
+     "unpacked_bytes": 57191857,
+     "edition": "2026-06-14",
+     "bbox_deg": [
+      8.9,
+      47.4,
+      9.8,
+      47.85
+     ],
+     "bbox_approx": true,
+     "region": "osm-bodensee"
+    },
+    {
+     "id": "caribbean-kap",
+     "name": "Caribbean",
+     "url": "https://ftp.gwdg.de/pub/misc/openstreetmap/openseamap/charts/kap/OSM-OpenCPN2-KAP-Caribbean.7z",
+     "bytes": 531379108,
+     "unpacked_bytes": 1117107322,
+     "edition": "2026-05-12",
+     "bbox_deg": [
+      -112.5,
+      0.0,
+      -45.0,
+      31.9522
+     ],
+     "region": "osm-caribbean"
+    },
+    {
+     "id": "channel-kap",
+     "name": "English Channel",
+     "url": "https://ftp.gwdg.de/pub/misc/openstreetmap/openseamap/charts/kap/OSM-OpenCPN2-KAP-Channel.7z",
+     "bytes": 316083155,
+     "unpacked_bytes": 574822933,
+     "edition": "2026-06-05",
+     "bbox_deg": [
+      -11.25,
+      40.9799,
+      11.25,
+      55.7766
+     ],
+     "region": "osm-channel"
+    },
+    {
+     "id": "eastchinesesea-kap",
+     "name": "East China Sea",
+     "url": "https://ftp.gwdg.de/pub/misc/openstreetmap/openseamap/charts/kap/OSM-OpenCPN2-KAP-EastChineseSea.7z",
+     "bytes": 347115485,
+     "unpacked_bytes": 696381926,
+     "edition": "2026-06-06",
+     "bbox_deg": [
+      112.5,
+      21.943,
+      146.25,
+      40.9799
+     ],
+     "region": "osm-eastchinesesea"
+    },
+    {
+     "id": "europa1-kap",
+     "name": "Europe (whole, one bundle)",
+     "url": "https://ftp.gwdg.de/pub/misc/openstreetmap/openseamap/charts/kap/OSM-OpenCPN2-KAP-Europa1.7z",
+     "bytes": 2189684662,
+     "unpacked_bytes": 4274720803,
+     "edition": "2026-05-11",
+     "bbox_deg": [
+      -11.25,
+      35.0,
+      33.75,
+      66.5
+     ],
+     "bbox_approx": true,
+     "region": "osm-europa1"
+    },
+    {
+     "id": "germany-northeast-kap",
+     "name": "North-east Germany",
+     "url": "https://ftp.gwdg.de/pub/misc/openstreetmap/openseamap/charts/kap/OSM-OpenCPN2-KAP-Germany-NorthEast.7z",
+     "bytes": 329888554,
+     "unpacked_bytes": 662274326,
+     "edition": "2026-06-08",
+     "bbox_deg": [
+      11.25,
+      50.7365,
+      14.0625,
+      55.7766
+     ],
+     "region": "osm-germany-northeast"
+    },
+    {
+     "id": "greatlakes-kap",
+     "name": "Great Lakes",
+     "url": "https://ftp.gwdg.de/pub/misc/openstreetmap/openseamap/charts/kap/OSM-OpenCPN2-KAP-GreatLakes.7z",
+     "bytes": 156249266,
+     "unpacked_bytes": 293709283,
+     "edition": "2026-06-14",
+     "bbox_deg": [
+      -101.25,
+      40.9799,
+      -67.5,
+      55.7766
+     ],
+     "region": "osm-greatlakes"
+    },
+    {
+     "id": "gulfofbengal-kap",
+     "name": "Gulf of Bengal",
+     "url": "https://ftp.gwdg.de/pub/misc/openstreetmap/openseamap/charts/kap/OSM-OpenCPN2-KAP-GulfOfBengal.7z",
+     "bytes": 105497676,
+     "unpacked_bytes": 193137061,
+     "edition": "2026-06-14",
+     "bbox_deg": [
+      78.75,
+      0.0,
+      101.25,
+      31.9522
+     ],
+     "region": "osm-gulfofbengal"
+    },
+    {
+     "id": "gulfofbiscay-kap",
+     "name": "Bay of Biscay",
+     "url": "https://ftp.gwdg.de/pub/misc/openstreetmap/openseamap/charts/kap/OSM-OpenCPN2-KAP-GulfOfBiscay.7z",
+     "bytes": 213699339,
+     "unpacked_bytes": 390335758,
+     "edition": "2026-06-14",
+     "bbox_deg": [
+      -11.25,
+      40.9799,
+      0.0,
+      50.7365
+     ],
+     "region": "osm-gulfofbiscay"
+    },
+    {
+     "id": "lake-balaton-kap",
+     "name": "Lake Balaton",
+     "url": "https://ftp.gwdg.de/pub/misc/openstreetmap/openseamap/charts/kap/OSM-OpenCPN2-KAP-Lake_Balaton.7z",
+     "bytes": 34115011,
+     "unpacked_bytes": 76759167,
+     "edition": "2025-01-13",
+     "bbox_deg": [
+      17.2,
+      46.7,
+      18.2,
+      47.1
+     ],
+     "bbox_approx": true,
+     "region": "osm-lake-balaton"
+    },
+    {
+     "id": "magellanstrait-kap",
+     "name": "Strait of Magellan",
+     "url": "https://ftp.gwdg.de/pub/misc/openstreetmap/openseamap/charts/kap/OSM-OpenCPN2-KAP-MagellanStrait.7z",
+     "bytes": 34055846,
+     "unpacked_bytes": 95274666,
+     "edition": "2026-06-14",
+     "bbox_deg": [
+      -78.75,
+      -61.6064,
+      -56.25,
+      -48.9225
+     ],
+     "region": "osm-magellanstrait"
+    },
+    {
+     "id": "medieast-kap",
+     "name": "Mediterranean, east",
+     "url": "https://ftp.gwdg.de/pub/misc/openstreetmap/openseamap/charts/kap/OSM-OpenCPN2-KAP-MediEast.7z",
+     "bytes": 897935107,
+     "unpacked_bytes": 1642341940,
+     "edition": "2026-06-14",
+     "bbox_deg": [
+      0.0,
+      21.943,
+      45.0,
+      48.9225
+     ],
+     "region": "osm-medieast"
+    },
+    {
+     "id": "mediwest-kap",
+     "name": "Mediterranean, west",
+     "url": "https://ftp.gwdg.de/pub/misc/openstreetmap/openseamap/charts/kap/OSM-OpenCPN2-KAP-MediWest.7z",
+     "bytes": 724811444,
+     "unpacked_bytes": 1322854065,
+     "edition": "2026-06-14",
+     "bbox_deg": [
+      -11.25,
+      31.9522,
+      22.5,
+      48.9225
+     ],
+     "region": "osm-mediwest"
+    },
+    {
+     "id": "niederlande-binnen-kap",
+     "name": "Netherlands inland",
+     "url": "https://ftp.gwdg.de/pub/misc/openstreetmap/openseamap/charts/kap/OSM-OpenCPN2-KAP-Niederlande-Binnen.7z",
+     "bytes": 142721027,
+     "unpacked_bytes": 257291636,
+     "edition": "2026-06-07",
+     "bbox_deg": [
+      2.8125,
+      50.7365,
+      8.4375,
+      54.1624
+     ],
+     "region": "osm-niederlande-binnen"
+    },
+    {
+     "id": "northsea-kap",
+     "name": "North Sea",
+     "url": "https://ftp.gwdg.de/pub/misc/openstreetmap/openseamap/charts/kap/OSM-OpenCPN2-KAP-NorthSea.7z",
+     "bytes": 829124962,
+     "unpacked_bytes": 1864578388,
+     "edition": "2026-06-14",
+     "bbox_deg": [
+      -11.25,
+      48.9225,
+      22.5,
+      66.5133
+     ],
+     "region": "osm-northsea"
+    },
+    {
+     "id": "northwestpassage-kap",
+     "name": "Northwest Passage",
+     "url": "https://ftp.gwdg.de/pub/misc/openstreetmap/openseamap/charts/kap/OSM-OpenCPN2-KAP-NorthWestPassage.7z",
+     "bytes": 198390131,
+     "unpacked_bytes": 443656197,
+     "edition": "2026-06-14",
+     "bbox_deg": [
+      170.0,
+      40.9799,
+      -42.1875,
+      76.8408
+     ],
+     "bbox_approx": true,
+     "region": "osm-northwestpassage"
+    },
+    {
+     "id": "northernatlantic-kap",
+     "name": "Northern Atlantic",
+     "url": "https://ftp.gwdg.de/pub/misc/openstreetmap/openseamap/charts/kap/OSM-OpenCPN2-KAP-NorthernAtlantic.7z",
+     "bytes": 341400199,
+     "unpacked_bytes": 693959590,
+     "edition": "2026-06-14",
+     "bbox_deg": [
+      -90.0,
+      0.0,
+      0.0,
+      79.1713
+     ],
+     "region": "osm-northernatlantic"
+    },
+    {
+     "id": "saimaa-kap",
+     "name": "Lake Saimaa",
+     "url": "https://ftp.gwdg.de/pub/misc/openstreetmap/openseamap/charts/kap/OSM-OpenCPN2-KAP-Saimaa.7z",
+     "bytes": 194831905,
+     "unpacked_bytes": 412097145,
+     "edition": "2026-06-15",
+     "bbox_deg": [
+      25.3125,
+      60.2398,
+      30.9375,
+      64.1681
+     ],
+     "region": "osm-saimaa"
+    },
+    {
+     "id": "southchinesesea-kap",
+     "name": "South China Sea",
+     "url": "https://ftp.gwdg.de/pub/misc/openstreetmap/openseamap/charts/kap/OSM-OpenCPN2-KAP-SouthChineseSea.7z",
+     "bytes": 604489252,
+     "unpacked_bytes": 1276789747,
+     "edition": "2026-06-15",
+     "bbox_deg": [
+      90.0,
+      -21.943,
+      135.0,
+      40.9799
+     ],
+     "region": "osm-southchinesesea"
+    },
+    {
+     "id": "southpacificislands-kap",
+     "name": "South Pacific islands",
+     "url": "https://ftp.gwdg.de/pub/misc/openstreetmap/openseamap/charts/kap/OSM-OpenCPN2-KAP-SouthPacificIslands.7z",
+     "bytes": 208856513,
+     "unpacked_bytes": 947032362,
+     "edition": "2026-06-15",
+     "bbox_deg": [
+      150.0,
+      -48.9225,
+      -120.0,
+      21.943
+     ],
+     "bbox_approx": true,
+     "region": "osm-southpacificislands"
+    },
+    {
+     "id": "uswestcoast-kap",
+     "name": "US west coast",
+     "url": "https://ftp.gwdg.de/pub/misc/openstreetmap/openseamap/charts/kap/OSM-OpenCPN2-KAP-USWestCoast.7z",
+     "bytes": 355933436,
+     "unpacked_bytes": 876079906,
+     "edition": "2026-06-15",
+     "bbox_deg": [
+      -135.0,
+      16.6362,
+      -104.0625,
+      55.7766
+     ],
+     "region": "osm-uswestcoast"
+    }
+   ]
+  },
+  {
+   "id": "openseamap-mbtiles",
+   "name": "OpenSeaMap raster charts (MBTiles)",
+   "publisher": "OpenSeaMap",
+   "home": "https://openseamap.org/",
+   "format": "mbtiles",
+   "archive": "none",
+   "official": false,
+   "planning_only": false,
+   "licence": "Tiles CC BY-SA 2.0, data ODbL",
+   "licence_url": "https://www.openstreetmap.org/copyright",
+   "attribution": "© OpenStreetMap contributors, © OpenSeaMap",
+   "warning": "OpenSeaMap is for use with other charts and cannot replace official charts.",
+   "keep": [
+    "*.mbtiles"
+   ],
+   "packs": [
+    {
+     "id": "adria-mbtiles",
+     "name": "Adriatic",
+     "url": "https://ftp.gwdg.de/pub/misc/openstreetmap/openseamap/charts/mbtiles/OSM-OpenCPN2-Adria.mbtiles",
+     "bytes": 698314752,
+     "unpacked_bytes": 698314752,
+     "edition": "2026-05-11",
+     "bbox_deg": [
+      11.25,
+      36.5979,
+      22.5,
+      47.0402
+     ],
+     "region": "osm-adria"
+    },
+    {
+     "id": "arabiansea-mbtiles",
+     "name": "Arabian Sea",
+     "url": "https://ftp.gwdg.de/pub/misc/openstreetmap/openseamap/charts/mbtiles/OSM-OpenCPN2-ArabianSea.mbtiles",
+     "bytes": 759566336,
+     "unpacked_bytes": 759566336,
+     "edition": "2026-05-12",
+     "bbox_deg": [
+      22.5,
+      -40.9799,
+      90.0,
+      40.9799
+     ],
+     "region": "osm-arabiansea"
+    },
+    {
+     "id": "baltic-mbtiles",
+     "name": "Baltic",
+     "url": "https://ftp.gwdg.de/pub/misc/openstreetmap/openseamap/charts/mbtiles/OSM-OpenCPN2-Baltic.mbtiles",
+     "bytes": 1832124416,
+     "unpacked_bytes": 1832124416,
+     "edition": "2026-05-25",
+     "bbox_deg": [
+      0.0,
+      48.9225,
+      33.75,
+      66.5133
+     ],
+     "region": "osm-baltic"
+    },
+    {
+     "id": "bodensee-mbtiles",
+     "name": "Lake Constance",
+     "url": "https://ftp.gwdg.de/pub/misc/openstreetmap/openseamap/charts/mbtiles/OSM-OpenCPN2-Bodensee.mbtiles",
+     "bytes": 68886528,
+     "unpacked_bytes": 68886528,
+     "edition": "2026-06-14",
+     "bbox_deg": [
+      8.9,
+      47.4,
+      9.8,
+      47.85
+     ],
+     "bbox_approx": true,
+     "region": "osm-bodensee"
+    },
+    {
+     "id": "caribbean-mbtiles",
+     "name": "Caribbean",
+     "url": "https://ftp.gwdg.de/pub/misc/openstreetmap/openseamap/charts/mbtiles/OSM-OpenCPN2-Caribbean.mbtiles",
+     "bytes": 1029226496,
+     "unpacked_bytes": 1029226496,
+     "edition": "2026-05-12",
+     "bbox_deg": [
+      -112.5,
+      0.0,
+      -45.0,
+      31.9522
+     ],
+     "region": "osm-caribbean"
+    },
+    {
+     "id": "channel-mbtiles",
+     "name": "English Channel",
+     "url": "https://ftp.gwdg.de/pub/misc/openstreetmap/openseamap/charts/mbtiles/OSM-OpenCPN2-Channel.mbtiles",
+     "bytes": 613490688,
+     "unpacked_bytes": 613490688,
+     "edition": "2026-06-05",
+     "bbox_deg": [
+      -11.25,
+      40.9799,
+      11.25,
+      55.7766
+     ],
+     "region": "osm-channel"
+    },
+    {
+     "id": "eastchinesesea-mbtiles",
+     "name": "East China Sea",
+     "url": "https://ftp.gwdg.de/pub/misc/openstreetmap/openseamap/charts/mbtiles/OSM-OpenCPN2-EastChineseSea.mbtiles",
+     "bytes": 613122048,
+     "unpacked_bytes": 613122048,
+     "edition": "2026-06-06",
+     "bbox_deg": [
+      112.5,
+      21.943,
+      146.25,
+      40.9799
+     ],
+     "region": "osm-eastchinesesea"
+    },
+    {
+     "id": "europa1-mbtiles",
+     "name": "Europe (whole, one bundle)",
+     "url": "https://ftp.gwdg.de/pub/misc/openstreetmap/openseamap/charts/mbtiles/OSM-OpenCPN2-Europa1.mbtiles",
+     "bytes": 4036505600,
+     "unpacked_bytes": 4036505600,
+     "edition": "2026-05-11",
+     "bbox_deg": [
+      -11.25,
+      35.0,
+      33.75,
+      66.5
+     ],
+     "bbox_approx": true,
+     "region": "osm-europa1"
+    },
+    {
+     "id": "germany-northeast-mbtiles",
+     "name": "North-east Germany",
+     "url": "https://ftp.gwdg.de/pub/misc/openstreetmap/openseamap/charts/mbtiles/OSM-OpenCPN2-Germany-NorthEast.mbtiles",
+     "bytes": 656080896,
+     "unpacked_bytes": 656080896,
+     "edition": "2026-06-08",
+     "bbox_deg": [
+      11.25,
+      50.7365,
+      14.0625,
+      55.7766
+     ],
+     "region": "osm-germany-northeast"
+    },
+    {
+     "id": "greatlakes-mbtiles",
+     "name": "Great Lakes",
+     "url": "https://ftp.gwdg.de/pub/misc/openstreetmap/openseamap/charts/mbtiles/OSM-OpenCPN2-GreatLakes.mbtiles",
+     "bytes": 291799040,
+     "unpacked_bytes": 291799040,
+     "edition": "2026-06-14",
+     "bbox_deg": [
+      -101.25,
+      40.9799,
+      -67.5,
+      55.7766
+     ],
+     "region": "osm-greatlakes"
+    },
+    {
+     "id": "gulfofbengal-mbtiles",
+     "name": "Gulf of Bengal",
+     "url": "https://ftp.gwdg.de/pub/misc/openstreetmap/openseamap/charts/mbtiles/OSM-OpenCPN2-GulfOfBengal.mbtiles",
+     "bytes": 170508288,
+     "unpacked_bytes": 170508288,
+     "edition": "2026-06-14",
+     "bbox_deg": [
+      78.75,
+      0.0,
+      101.25,
+      31.9522
+     ],
+     "region": "osm-gulfofbengal"
+    },
+    {
+     "id": "gulfofbiscay-mbtiles",
+     "name": "Bay of Biscay",
+     "url": "https://ftp.gwdg.de/pub/misc/openstreetmap/openseamap/charts/mbtiles/OSM-OpenCPN2-GulfOfBiscay.mbtiles",
+     "bytes": 439427072,
+     "unpacked_bytes": 439427072,
+     "edition": "2026-06-14",
+     "bbox_deg": [
+      -11.25,
+      40.9799,
+      0.0,
+      50.7365
+     ],
+     "region": "osm-gulfofbiscay"
+    },
+    {
+     "id": "lake-balaton-mbtiles",
+     "name": "Lake Balaton",
+     "url": "https://ftp.gwdg.de/pub/misc/openstreetmap/openseamap/charts/mbtiles/OSM-OpenCPN2-Lake_Balaton.mbtiles",
+     "bytes": 67719168,
+     "unpacked_bytes": 67719168,
+     "edition": "2025-01-13",
+     "bbox_deg": [
+      17.2,
+      46.7,
+      18.2,
+      47.1
+     ],
+     "bbox_approx": true,
+     "region": "osm-lake-balaton"
+    },
+    {
+     "id": "magellanstrait-mbtiles",
+     "name": "Strait of Magellan",
+     "url": "https://ftp.gwdg.de/pub/misc/openstreetmap/openseamap/charts/mbtiles/OSM-OpenCPN2-MagellanStrait.mbtiles",
+     "bytes": 77148160,
+     "unpacked_bytes": 77148160,
+     "edition": "2026-06-14",
+     "bbox_deg": [
+      -78.75,
+      -61.6064,
+      -56.25,
+      -48.9225
+     ],
+     "region": "osm-magellanstrait"
+    },
+    {
+     "id": "medieast-mbtiles",
+     "name": "Mediterranean, east",
+     "url": "https://ftp.gwdg.de/pub/misc/openstreetmap/openseamap/charts/mbtiles/OSM-OpenCPN2-MediEast.mbtiles",
+     "bytes": 1701724160,
+     "unpacked_bytes": 1701724160,
+     "edition": "2026-06-14",
+     "bbox_deg": [
+      0.0,
+      21.943,
+      45.0,
+      48.9225
+     ],
+     "region": "osm-medieast"
+    },
+    {
+     "id": "mediwest-mbtiles",
+     "name": "Mediterranean, west",
+     "url": "https://ftp.gwdg.de/pub/misc/openstreetmap/openseamap/charts/mbtiles/OSM-OpenCPN2-MediWest.mbtiles",
+     "bytes": 1333149696,
+     "unpacked_bytes": 1333149696,
+     "edition": "2026-06-14",
+     "bbox_deg": [
+      -11.25,
+      31.9522,
+      22.5,
+      48.9225
+     ],
+     "region": "osm-mediwest"
+    },
+    {
+     "id": "niederlande-binnen-mbtiles",
+     "name": "Netherlands inland",
+     "url": "https://ftp.gwdg.de/pub/misc/openstreetmap/openseamap/charts/mbtiles/OSM-OpenCPN2-Niederlande-Binnen.mbtiles",
+     "bytes": 268513280,
+     "unpacked_bytes": 268513280,
+     "edition": "2026-06-07",
+     "bbox_deg": [
+      2.8125,
+      50.7365,
+      8.4375,
+      54.1624
+     ],
+     "region": "osm-niederlande-binnen"
+    },
+    {
+     "id": "northsea-mbtiles",
+     "name": "North Sea",
+     "url": "https://ftp.gwdg.de/pub/misc/openstreetmap/openseamap/charts/mbtiles/OSM-OpenCPN2-NorthSea.mbtiles",
+     "bytes": 2011799552,
+     "unpacked_bytes": 2011799552,
+     "edition": "2026-06-14",
+     "bbox_deg": [
+      -11.25,
+      48.9225,
+      22.5,
+      66.5133
+     ],
+     "region": "osm-northsea"
+    },
+    {
+     "id": "northwestpassage-mbtiles",
+     "name": "Northwest Passage",
+     "url": "https://ftp.gwdg.de/pub/misc/openstreetmap/openseamap/charts/mbtiles/OSM-OpenCPN2-NorthWestPassage.mbtiles",
+     "bytes": 423706624,
+     "unpacked_bytes": 423706624,
+     "edition": "2026-06-14",
+     "bbox_deg": [
+      170.0,
+      40.9799,
+      -42.1875,
+      76.8408
+     ],
+     "bbox_approx": true,
+     "region": "osm-northwestpassage"
+    },
+    {
+     "id": "northernatlantic-mbtiles",
+     "name": "Northern Atlantic",
+     "url": "https://ftp.gwdg.de/pub/misc/openstreetmap/openseamap/charts/mbtiles/OSM-OpenCPN2-NorthernAtlantic.mbtiles",
+     "bytes": 680382464,
+     "unpacked_bytes": 680382464,
+     "edition": "2026-06-14",
+     "bbox_deg": [
+      -90.0,
+      0.0,
+      0.0,
+      79.1713
+     ],
+     "region": "osm-northernatlantic"
+    },
+    {
+     "id": "saimaa-mbtiles",
+     "name": "Lake Saimaa",
+     "url": "https://ftp.gwdg.de/pub/misc/openstreetmap/openseamap/charts/mbtiles/OSM-OpenCPN2-Saimaa.mbtiles",
+     "bytes": 474656768,
+     "unpacked_bytes": 474656768,
+     "edition": "2026-06-15",
+     "bbox_deg": [
+      25.3125,
+      60.2398,
+      30.9375,
+      64.1681
+     ],
+     "region": "osm-saimaa"
+    },
+    {
+     "id": "southchinesesea-mbtiles",
+     "name": "South China Sea",
+     "url": "https://ftp.gwdg.de/pub/misc/openstreetmap/openseamap/charts/mbtiles/OSM-OpenCPN2-SouthChineseSea.mbtiles",
+     "bytes": 1225560064,
+     "unpacked_bytes": 1225560064,
+     "edition": "2026-06-15",
+     "bbox_deg": [
+      90.0,
+      -21.943,
+      135.0,
+      40.9799
+     ],
+     "region": "osm-southchinesesea"
+    },
+    {
+     "id": "southpacificislands-mbtiles",
+     "name": "South Pacific islands",
+     "url": "https://ftp.gwdg.de/pub/misc/openstreetmap/openseamap/charts/mbtiles/OSM-OpenCPN2-SouthPacificIslands.mbtiles",
+     "bytes": 711946240,
+     "unpacked_bytes": 711946240,
+     "edition": "2026-06-15",
+     "bbox_deg": [
+      150.0,
+      -48.9225,
+      -120.0,
+      21.943
+     ],
+     "bbox_approx": true,
+     "region": "osm-southpacificislands"
+    },
+    {
+     "id": "uswestcoast-mbtiles",
+     "name": "US west coast",
+     "url": "https://ftp.gwdg.de/pub/misc/openstreetmap/openseamap/charts/mbtiles/OSM-OpenCPN2-USWestCoast.mbtiles",
+     "bytes": 748351488,
+     "unpacked_bytes": 748351488,
+     "edition": "2026-06-15",
+     "bbox_deg": [
+      -135.0,
+      16.6362,
+      -104.0625,
+      55.7766
+     ],
+     "region": "osm-uswestcoast"
+    }
+   ]
+  },
+  {
+   "id": "noaa-enc",
+   "name": "NOAA electronic navigational charts",
+   "publisher": "NOAA Office of Coast Survey",
+   "home": "https://charts.noaa.gov/ENCs/ENCs.shtml",
+   "official": true,
+   "planning_only": false,
+   "licence": "Public domain (US government)",
+   "licence_url": "https://charts.noaa.gov/ENCs/ENC_Agreement.shtml",
+   "format": "s57",
+   "archive": "zip",
+   "keep": [
+    "*.000",
+    "*.0[0-9][0-9]",
+    "*.[1-9][0-9][0-9]",
+    "CATALOG.031",
+    "*.TXT",
+    "*.TIF"
+   ],
+   "packs": [
+    {
+     "id": "cgd-01",
+     "kind": "district pack",
+     "name": "Coast Guard district 01: Northeast (Maine to New Jersey)",
+     "url": "https://charts.noaa.gov/ENCs/01CGD_ENCs.zip",
+     "bytes": 99000000,
+     "unpacked_bytes": 297000000,
+     "edition": "2026-12-22"
+    },
+    {
+     "id": "cgd-05",
+     "kind": "district pack",
+     "name": "Coast Guard district 05: Mid-Atlantic (New Jersey to North Carolina)",
+     "url": "https://charts.noaa.gov/ENCs/05CGD_ENCs.zip",
+     "bytes": 93000000,
+     "unpacked_bytes": 279000000,
+     "edition": "2026-12-22"
+    },
+    {
+     "id": "cgd-07",
+     "kind": "district pack",
+     "name": "Coast Guard district 07: Southeast (Carolinas, Florida, Caribbean)",
+     "url": "https://charts.noaa.gov/ENCs/07CGD_ENCs.zip",
+     "bytes": 90000000,
+     "unpacked_bytes": 270000000,
+     "edition": "2026-12-22"
+    },
+    {
+     "id": "cgd-08",
+     "kind": "district pack",
+     "name": "Coast Guard district 08: Gulf of Mexico",
+     "url": "https://charts.noaa.gov/ENCs/08CGD_ENCs.zip",
+     "bytes": 95000000,
+     "unpacked_bytes": 285000000,
+     "edition": "2026-12-22"
+    },
+    {
+     "id": "cgd-09",
+     "kind": "district pack",
+     "name": "Coast Guard district 09: Great Lakes",
+     "url": "https://charts.noaa.gov/ENCs/09CGD_ENCs.zip",
+     "bytes": 52000000,
+     "unpacked_bytes": 156000000,
+     "edition": "2026-12-22"
+    },
+    {
+     "id": "cgd-11",
+     "kind": "district pack",
+     "name": "Coast Guard district 11: Southwest (California)",
+     "url": "https://charts.noaa.gov/ENCs/11CGD_ENCs.zip",
+     "bytes": 52000000,
+     "unpacked_bytes": 156000000,
+     "edition": "2026-12-22"
+    },
+    {
+     "id": "cgd-13",
+     "kind": "district pack",
+     "name": "Coast Guard district 13: Northwest (Oregon, Washington)",
+     "url": "https://charts.noaa.gov/ENCs/13CGD_ENCs.zip",
+     "bytes": 58000000,
+     "unpacked_bytes": 174000000,
+     "edition": "2026-12-22"
+    },
+    {
+     "id": "cgd-14",
+     "kind": "district pack",
+     "name": "Coast Guard district 14: Pacific (Hawaii, Guam)",
+     "url": "https://charts.noaa.gov/ENCs/14CGD_ENCs.zip",
+     "bytes": 42000000,
+     "unpacked_bytes": 126000000,
+     "edition": "2026-12-22"
+    },
+    {
+     "id": "cgd-17",
+     "kind": "district pack",
+     "name": "Coast Guard district 17: Alaska",
+     "url": "https://charts.noaa.gov/ENCs/17CGD_ENCs.zip",
+     "bytes": 196000000,
+     "unpacked_bytes": 588000000,
+     "edition": "2026-12-22"
+    },
+    {
+     "id": "state-ak",
+     "kind": "state pack",
+     "name": "Alaska",
+     "url": "https://charts.noaa.gov/ENCs/AK_ENCs.zip",
+     "bytes": 196000000,
+     "unpacked_bytes": 588000000,
+     "edition": "2026-12-22"
+    },
+    {
+     "id": "state-al",
+     "kind": "state pack",
+     "name": "Alabama",
+     "url": "https://charts.noaa.gov/ENCs/AL_ENCs.zip",
+     "bytes": 8000000,
+     "unpacked_bytes": 24000000,
+     "edition": "2026-12-22"
+    },
+    {
+     "id": "state-ca",
+     "kind": "state pack",
+     "name": "California",
+     "url": "https://charts.noaa.gov/ENCs/CA_ENCs.zip",
+     "bytes": 50000000,
+     "unpacked_bytes": 150000000,
+     "edition": "2026-12-22"
+    },
+    {
+     "id": "state-ct",
+     "kind": "state pack",
+     "name": "Connecticut",
+     "url": "https://charts.noaa.gov/ENCs/CT_ENCs.zip",
+     "bytes": 8000000,
+     "unpacked_bytes": 24000000,
+     "edition": "2026-12-22"
+    },
+    {
+     "id": "state-de",
+     "kind": "state pack",
+     "name": "Delaware",
+     "url": "https://charts.noaa.gov/ENCs/DE_ENCs.zip",
+     "bytes": 9000000,
+     "unpacked_bytes": 27000000,
+     "edition": "2026-12-22"
+    },
+    {
+     "id": "state-fl",
+     "kind": "state pack",
+     "name": "Florida",
+     "url": "https://charts.noaa.gov/ENCs/FL_ENCs.zip",
+     "bytes": 61000000,
+     "unpacked_bytes": 183000000,
+     "edition": "2026-12-22"
+    },
+    {
+     "id": "state-fm",
+     "kind": "state pack",
+     "name": "Micronesia",
+     "url": "https://charts.noaa.gov/ENCs/FM_ENCs.zip",
+     "bytes": 4000000,
+     "unpacked_bytes": 12000000,
+     "edition": "2026-12-22"
+    },
+    {
+     "id": "state-ga",
+     "kind": "state pack",
+     "name": "Georgia",
+     "url": "https://charts.noaa.gov/ENCs/GA_ENCs.zip",
+     "bytes": 14000000,
+     "unpacked_bytes": 42000000,
+     "edition": "2026-12-22"
+    },
+    {
+     "id": "state-hi",
+     "kind": "state pack",
+     "name": "Hawaii",
+     "url": "https://charts.noaa.gov/ENCs/HI_ENCs.zip",
+     "bytes": 16000000,
+     "unpacked_bytes": 48000000,
+     "edition": "2026-12-22"
+    },
+    {
+     "id": "state-ht",
+     "kind": "state pack",
+     "name": "Haiti",
+     "url": "https://charts.noaa.gov/ENCs/HT_ENCs.zip",
+     "bytes": 5000000,
+     "unpacked_bytes": 15000000,
+     "edition": "2026-12-22"
+    },
+    {
+     "id": "state-il",
+     "kind": "state pack",
+     "name": "Illinois",
+     "url": "https://charts.noaa.gov/ENCs/IL_ENCs.zip",
+     "bytes": 2000000,
+     "unpacked_bytes": 6000000,
+     "edition": "2026-12-22"
+    },
+    {
+     "id": "state-in",
+     "kind": "state pack",
+     "name": "Indiana",
+     "url": "https://charts.noaa.gov/ENCs/IN_ENCs.zip",
+     "bytes": 1000000,
+     "unpacked_bytes": 3000000,
+     "edition": "2026-12-22"
+    },
+    {
+     "id": "state-la",
+     "kind": "state pack",
+     "name": "Louisiana",
+     "url": "https://charts.noaa.gov/ENCs/LA_ENCs.zip",
+     "bytes": 52000000,
+     "unpacked_bytes": 156000000,
+     "edition": "2026-12-22"
+    },
+    {
+     "id": "state-ma",
+     "kind": "state pack",
+     "name": "Massachusetts",
+     "url": "https://charts.noaa.gov/ENCs/MA_ENCs.zip",
+     "bytes": 24000000,
+     "unpacked_bytes": 72000000,
+     "edition": "2026-12-22"
+    },
+    {
+     "id": "state-md",
+     "kind": "state pack",
+     "name": "Maryland",
+     "url": "https://charts.noaa.gov/ENCs/MD_ENCs.zip",
+     "bytes": 30000000,
+     "unpacked_bytes": 90000000,
+     "edition": "2026-12-22"
+    },
+    {
+     "id": "state-me",
+     "kind": "state pack",
+     "name": "Maine",
+     "url": "https://charts.noaa.gov/ENCs/ME_ENCs.zip",
+     "bytes": 38000000,
+     "unpacked_bytes": 114000000,
+     "edition": "2026-12-22"
+    },
+    {
+     "id": "state-mh",
+     "kind": "state pack",
+     "name": "Marshall Islands",
+     "url": "https://charts.noaa.gov/ENCs/MH_ENCs.zip",
+     "bytes": 4000000,
+     "unpacked_bytes": 12000000,
+     "edition": "2026-12-22"
+    },
+    {
+     "id": "state-mi",
+     "kind": "state pack",
+     "name": "Michigan",
+     "url": "https://charts.noaa.gov/ENCs/MI_ENCs.zip",
+     "bytes": 30000000,
+     "unpacked_bytes": 90000000,
+     "edition": "2026-12-22"
+    },
+    {
+     "id": "state-mn",
+     "kind": "state pack",
+     "name": "Minnesota",
+     "url": "https://charts.noaa.gov/ENCs/MN_ENCs.zip",
+     "bytes": 2000000,
+     "unpacked_bytes": 6000000,
+     "edition": "2026-12-22"
+    },
+    {
+     "id": "state-ms",
+     "kind": "state pack",
+     "name": "Mississippi",
+     "url": "https://charts.noaa.gov/ENCs/MS_ENCs.zip",
+     "bytes": 7000000,
+     "unpacked_bytes": 21000000,
+     "edition": "2026-12-22"
+    },
+    {
+     "id": "state-nc",
+     "kind": "state pack",
+     "name": "North Carolina",
+     "url": "https://charts.noaa.gov/ENCs/NC_ENCs.zip",
+     "bytes": 22000000,
+     "unpacked_bytes": 66000000,
+     "edition": "2026-12-22"
+    },
+    {
+     "id": "state-nh",
+     "kind": "state pack",
+     "name": "New Hampshire",
+     "url": "https://charts.noaa.gov/ENCs/NH_ENCs.zip",
+     "bytes": 3000000,
+     "unpacked_bytes": 9000000,
+     "edition": "2026-12-22"
+    },
+    {
+     "id": "state-nj",
+     "kind": "state pack",
+     "name": "New Jersey",
+     "url": "https://charts.noaa.gov/ENCs/NJ_ENCs.zip",
+     "bytes": 15000000,
+     "unpacked_bytes": 45000000,
+     "edition": "2026-12-22"
+    },
+    {
+     "id": "state-nv",
+     "kind": "state pack",
+     "name": "Nevada",
+     "url": "https://charts.noaa.gov/ENCs/NV_ENCs.zip",
+     "bytes": 2000000,
+     "unpacked_bytes": 6000000,
+     "edition": "2026-12-22"
+    },
+    {
+     "id": "state-ny",
+     "kind": "state pack",
+     "name": "New York",
+     "url": "https://charts.noaa.gov/ENCs/NY_ENCs.zip",
+     "bytes": 31000000,
+     "unpacked_bytes": 93000000,
+     "edition": "2026-12-22"
+    },
+    {
+     "id": "state-oh",
+     "kind": "state pack",
+     "name": "Ohio",
+     "url": "https://charts.noaa.gov/ENCs/OH_ENCs.zip",
+     "bytes": 6000000,
+     "unpacked_bytes": 18000000,
+     "edition": "2026-12-22"
+    },
+    {
+     "id": "state-or",
+     "kind": "state pack",
+     "name": "Oregon",
+     "url": "https://charts.noaa.gov/ENCs/OR_ENCs.zip",
+     "bytes": 21000000,
+     "unpacked_bytes": 63000000,
+     "edition": "2026-12-22"
+    },
+    {
+     "id": "state-pa",
+     "kind": "state pack",
+     "name": "Pennsylvania",
+     "url": "https://charts.noaa.gov/ENCs/PA_ENCs.zip",
+     "bytes": 2000000,
+     "unpacked_bytes": 6000000,
+     "edition": "2026-12-22"
+    },
+    {
+     "id": "state-po",
+     "kind": "state pack",
+     "name": "Pacific Ocean",
+     "url": "https://charts.noaa.gov/ENCs/PO_ENCs.zip",
+     "bytes": 16000000,
+     "unpacked_bytes": 48000000,
+     "edition": "2026-12-22"
+    },
+    {
+     "id": "state-pr",
+     "kind": "state pack",
+     "name": "Puerto Rico",
+     "url": "https://charts.noaa.gov/ENCs/PR_ENCs.zip",
+     "bytes": 11000000,
+     "unpacked_bytes": 33000000,
+     "edition": "2026-12-22"
+    },
+    {
+     "id": "state-ri",
+     "kind": "state pack",
+     "name": "Rhode Island",
+     "url": "https://charts.noaa.gov/ENCs/RI_ENCs.zip",
+     "bytes": 5000000,
+     "unpacked_bytes": 15000000,
+     "edition": "2026-12-22"
+    },
+    {
+     "id": "state-sc",
+     "kind": "state pack",
+     "name": "South Carolina",
+     "url": "https://charts.noaa.gov/ENCs/SC_ENCs.zip",
+     "bytes": 15000000,
+     "unpacked_bytes": 45000000,
+     "edition": "2026-12-22"
+    },
+    {
+     "id": "state-tx",
+     "kind": "state pack",
+     "name": "Texas",
+     "url": "https://charts.noaa.gov/ENCs/TX_ENCs.zip",
+     "bytes": 28000000,
+     "unpacked_bytes": 84000000,
+     "edition": "2026-12-22"
+    },
+    {
+     "id": "state-va",
+     "kind": "state pack",
+     "name": "Virginia",
+     "url": "https://charts.noaa.gov/ENCs/VA_ENCs.zip",
+     "bytes": 36000000,
+     "unpacked_bytes": 108000000,
+     "edition": "2026-12-22"
+    },
+    {
+     "id": "state-wa",
+     "kind": "state pack",
+     "name": "Washington",
+     "url": "https://charts.noaa.gov/ENCs/WA_ENCs.zip",
+     "bytes": 40000000,
+     "unpacked_bytes": 120000000,
+     "edition": "2026-12-22"
+    },
+    {
+     "id": "state-wi",
+     "kind": "state pack",
+     "name": "Wisconsin",
+     "url": "https://charts.noaa.gov/ENCs/WI_ENCs.zip",
+     "bytes": 7000000,
+     "unpacked_bytes": 21000000,
+     "edition": "2026-12-22"
+    }
+   ]
+  },
+  {
+   "id": "gshhg",
+   "name": "GSHHG world coastline",
+   "publisher": "SOEST, University of Hawaii",
+   "home": "https://www.soest.hawaii.edu/pwessel/gshhg/",
+   "format": "shapefile",
+   "archive": "zip",
+   "official": false,
+   "planning_only": true,
+   "licence": "LGPL-3.0",
+   "licence_url": "https://www.soest.hawaii.edu/pwessel/gshhg/",
+   "keep": [
+    "GSHHS_shp/c/GSHHS_c_L1.shp",
+    "GSHHS_shp/c/GSHHS_c_L1.shx",
+    "GSHHS_shp/c/GSHHS_c_L1.dbf",
+    "GSHHS_shp/c/GSHHS_c_L1.prj",
+    "GSHHS_shp/l/GSHHS_l_L1.shp",
+    "GSHHS_shp/l/GSHHS_l_L1.shx",
+    "GSHHS_shp/l/GSHHS_l_L1.dbf",
+    "GSHHS_shp/l/GSHHS_l_L1.prj",
+    "GSHHS_shp/i/GSHHS_i_L1.shp",
+    "GSHHS_shp/i/GSHHS_i_L1.shx",
+    "GSHHS_shp/i/GSHHS_i_L1.dbf",
+    "GSHHS_shp/i/GSHHS_i_L1.prj",
+    "GSHHS_shp/h/GSHHS_h_L1.shp",
+    "GSHHS_shp/h/GSHHS_h_L1.shx",
+    "GSHHS_shp/h/GSHHS_h_L1.dbf",
+    "GSHHS_shp/h/GSHHS_h_L1.prj",
+    "GSHHS_shp/f/GSHHS_f_L1.shp",
+    "GSHHS_shp/f/GSHHS_f_L1.shx",
+    "GSHHS_shp/f/GSHHS_f_L1.dbf",
+    "GSHHS_shp/f/GSHHS_f_L1.prj"
+   ],
+   "rename": [
+    [
+     "GSHHS_shp/c/GSHHS_c_L1",
+     "basemap_crude_10x10"
+    ],
+    [
+     "GSHHS_shp/l/GSHHS_l_L1",
+     "basemap_low"
+    ],
+    [
+     "GSHHS_shp/i/GSHHS_i_L1",
+     "basemap_medium"
+    ],
+    [
+     "GSHHS_shp/h/GSHHS_h_L1",
+     "basemap_high"
+    ],
+    [
+     "GSHHS_shp/f/GSHHS_f_L1",
+     "basemap_full"
+    ]
+   ],
+   "packs": [
+    {
+     "id": "gshhg-all",
+     "name": "World coastline, all levels",
+     "url": "https://www.soest.hawaii.edu/pwessel/gshhg/gshhg-shp-2.3.7.zip",
+     "bytes": 149157845,
+     "unpacked_bytes": 298315690,
+     "edition": "2.3.7"
+    }
+   ]
+  },
+  {
+   "id": "open-waters-seamap",
+   "name": "Open Waters Seamap",
+   "publisher": "Open Waters",
+   "home": "https://www.openstreetmap.org/copyright",
+   "format": "pmtiles",
+   "archive": "none",
+   "official": false,
+   "planning_only": true,
+   "licence": "Tiles CC BY 4.0, data ODbL",
+   "licence_url": "https://www.openstreetmap.org/copyright",
+   "needs_reader": true,
+   "packs": []
+  }
+ ]
+}

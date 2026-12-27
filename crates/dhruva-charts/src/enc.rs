@@ -56,6 +56,8 @@ fn named(path: &Path, e: ChartError) -> ChartError {
         ChartError::Cancelled(m) => ChartError::Cancelled(format!("{name}: {m}")),
         ChartError::Panicked(m) => ChartError::Panicked(format!("{name}: {m}")),
         ChartError::PartlyDamaged(e) => ChartError::PartlyDamaged(Box::new(named(path, *e))),
+        // Already as reported, the name included.
+        ChartError::Saved(m) => ChartError::Saved(m),
     }
 }
 

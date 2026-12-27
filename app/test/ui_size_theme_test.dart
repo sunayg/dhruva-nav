@@ -10,6 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'fakes/fake_engine_api.dart';
+import 'helpers/open_settings_row.dart';
 
 class FakeUiPrefsStore implements UiPrefsStore {
   final sizes = <UiSize>[];
@@ -22,6 +23,8 @@ class FakeUiPrefsStore implements UiPrefsStore {
   Future<void> saveBearings(BearingMode mode) async => bearings.add(mode);
   @override
   Future<void> saveInstrumentsFolded(bool folded) async => folds.add(folded);
+  @override
+  Future<void> saveSidebarFolded(bool folded) async {}
   @override
   Future<void> saveChartView(ChartView view) async => views.add(view);
 }
@@ -83,6 +86,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Settings'));
     await tester.pumpAndSettle();
+    await openSettingsRow(tester, 'display');
     final compact = find.byKey(const Key('size_compact'));
     await tester.ensureVisible(compact);
     await tester.tap(compact);
@@ -99,6 +103,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Settings'));
     await tester.pumpAndSettle();
+    await openSettingsRow(tester, 'display');
   }
 
   testWidgets('changing_bearings_saves_it', (tester) async {
@@ -149,5 +154,40 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     expect(sizesAt(tester, const Key('menuButton')), DhruvaSizes.compact);
     debugDefaultTargetPlatformOverride = null;
+  });
+
+  test('mob_alarm_sizes', () {
+    final c = DhruvaSizes.forDensity(UiDensity.comfortable);
+    final k = DhruvaSizes.forDensity(UiDensity.compact);
+    expect(c.mobArrow, 140);
+    expect(k.mobArrow, 140);
+    expect(c.mobArrowSounding, 112);
+    expect(k.mobArrowSounding, 96);
+    expect(c.mobFigure, 48);
+    expect(k.mobFigure, 40);
+    expect(c.mobFigure, greaterThanOrEqualTo(40));
+    expect(k.mobFigure, greaterThanOrEqualTo(40));
+  });
+
+  test('silence_colours_by_mode', () {
+    DhruvaColors of(ColourModeDto m) => DhruvaTheme.of(
+      m,
+      density: UiDensity.comfortable,
+    ).extension<DhruvaColors>()!;
+    expect(
+      of(ColourModeDto.day).alarmSilenceBackground,
+      const Color(0xFFFFFFFF),
+    );
+    expect(of(ColourModeDto.day).alarmSilenceText, const Color(0xFFB00000));
+    expect(
+      of(ColourModeDto.dusk).alarmSilenceBackground,
+      const Color(0xFFE0C48A),
+    );
+    expect(of(ColourModeDto.dusk).alarmSilenceText, const Color(0xFF8E1010));
+    expect(
+      of(ColourModeDto.night).alarmSilenceBackground,
+      const Color(0xFFFF2020),
+    );
+    expect(of(ColourModeDto.night).alarmSilenceText, const Color(0xFF000000));
   });
 }

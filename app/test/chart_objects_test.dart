@@ -149,7 +149,7 @@ void main() {
       testWidgets('long_list_leaves_banners_in_view_$name', (tester) async {
         asLinux();
         // Tall and short (a phone on its side) screens.
-        for (final screen in const [Size(800, 1200), Size(900, 480)]) {
+        for (final screen in const [Size(800, 1200), Size(800, 480)]) {
           api.objectsAtResult = answer([
             for (var i = 0; i < 50; i++)
               ChartObjectDto(

@@ -7,9 +7,9 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `adjusted_areas_of`, `bytes_i64`, `cell_dto`, `chart_dto`, `chart_errors`, `draft_points_of`, `export_check`, `forward_events`, `from_engine`, `from_ms`, `geo_box_dto`, `hash_of_draft`, `host_rule_text`, `invalid`, `known_accuracy`, `latlon_dto`, `new`, `new`, `parse_id`, `plugin_launcher`, `quantity_dto`, `start_plugin_tile`, `submit`, `sweep_staging`, `ui_leaf`, `ui_node_at`, `ui_node_dto`
+// These functions are ignored because they are not marked as `pub`: `adjusted_areas_of`, `bytes_i64`, `cell_dto`, `chart_dto`, `chart_errors`, `draft_points_of`, `export_check`, `forward_events`, `from_engine`, `from_ms`, `from_state`, `geo_box_dto`, `hash_of_draft`, `host_rule_text`, `invalid`, `known_accuracy`, `latlon_dto`, `new`, `new`, `new`, `parse_id`, `plugin_launcher`, `quantity_dto`, `source_entries`, `sources_dto`, `start_plugin_tile`, `submit`, `sweep_staging`, `tile_dto`, `ui_leaf`, `ui_node_at`, `ui_node_dto`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `PluginTilePool`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`, `try_from`, `try_from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`, `try_from`, `try_from`
 
 /// A fresh id (UUID v4 string) for a new chart group. Ids are made here
 /// because the Dart side has no uuid dependency.
@@ -21,11 +21,20 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   String? activeChartGroup();
 
+  /// The engine's own copy of the followed route (not read from main):
+  /// the points it follows. Not sync: a route can be big.
+  Future<RouteDto?> activeRoute();
+
   String? activeRouteId();
 
   /// Copy tide files into the data folder and load them. Async: it
   /// copies files.
   Future<void> addTideFiles({required List<String> paths});
+
+  /// Whether this device may run the anchor watch. False on a phone or
+  /// tablet (Android): its own GPS is carried, so it can't be the Boat
+  /// GPS, and arming is refused.
+  bool anchorAllowed();
 
   AnchorConfigDto? anchorConfig();
 
@@ -47,11 +56,24 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   bool? boatGps();
 
+  Future<void> cancelDownload({required String id});
+
+  /// The bands of the chart stack, top first. Band `n` is the `band`
+  /// argument of the two tile calls below.
+  List<ChartBandDto> chartBands();
+
   int chartDetail();
 
   List<String> chartDirs();
 
   List<ChartErrorDto> chartErrors();
+
+  /// The chart folders in the order they draw, top first.
+  List<String> chartFolderOrder();
+
+  /// The chart sources: a newer list saved by "Refresh list", else the
+  /// built-in one. No network.
+  Future<List<SourceDto>> chartSources();
 
   List<ChartInfoDto> charts();
 
@@ -65,6 +87,16 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
     required double east,
     required int z,
   });
+
+  /// The size check before a download (network).
+  Future<PackCheckDto> checkPack({
+    required String sourceId,
+    required String packId,
+  });
+
+  /// "Check for updates" (network: one HEAD per installed pack). Nothing
+  /// is downloaded.
+  Future<List<PackUpdateDto>> checkUpdates();
 
   Future<MobClearReportDto> clearMob();
 
@@ -100,6 +132,22 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   void dismissDraft({required String id});
 
+  /// Queue a pack's download; returns the job id at once. `metered`: the
+  /// user agreed to use mobile data.
+  /// `replace`: the user said yes to "Replace?" (see `ReplaceNeeded`).
+  /// `wait_for_wifi`: "Wait for Wi-Fi": the job is listed paused and runs
+  /// on Resume; the network flag is not touched (#121).
+  Future<String> downloadPack({
+    required String sourceId,
+    required String packId,
+    required bool metered,
+    required bool replace,
+    required bool waitForWifi,
+  });
+
+  /// Every job: queued, running, paused, failed and recently finished.
+  Future<List<DownloadJobDto>> downloads();
+
   /// The points of one waiting draft, for its sheet and the chart. Async:
   /// a draft can have 10,000 points. Empty if the draft is gone.
   Future<List<DraftPointDto>> draftPoints({required String id});
@@ -113,6 +161,9 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// no event would ever arrive: the anchor watch is unmonitored).
   Stream<EngineEventDto> events();
 
+  /// Median seconds between device fixes (`None` until known).
+  double? fixIntervalS();
+
   /// A note about a followed route that came back after a restart.
   String? followNote();
 
@@ -121,6 +172,9 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   Future<RouteDto> getRoute({required String id});
 
   Future<TrackDto> getTrack({required String id});
+
+  /// What the GPS source should do now.
+  GpsRequestDto gpsRequest();
 
   /// Write `sel` as GPX 1.1 to `path`. Returns how many marks or points
   /// were left out because their position could not be written.
@@ -153,7 +207,82 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   List<String> hiddenCharts();
 
+  /// Forget the plan `id` that was never started: nothing was written,
+  /// the library is unchanged. A resume plan leaves its stopped import
+  /// alone. This never cancels a running import or discards a stopped
+  /// one: those end with `import_cancel` and `import_discard`.
+  Future<void> importAbort({required String id});
+
+  /// Ask the running import `id` to cancel: it ends with `ImportEnded`
+  /// (`cancelled`) and its staging folder is deleted.
+  Future<void> importCancel({required String id});
+
+  /// Delete the stopped import `id` and everything it copied. Returns
+  /// the bytes freed.
+  Future<BigInt> importDiscard({required String id});
+
+  /// Plan importing single picked files into the "Imported files" set.
+  Future<ImportPlanDto> importFilesPlan({
+    required String root,
+    required List<SourceEntryDto> entries,
+  });
+
+  /// Plan importing a picked folder as `<root>/<name>`. `source` is the
+  /// folder's URI. Writes nothing.
+  Future<ImportPlanDto> importPlan({
+    required String root,
+    required String name,
+    required String source,
+    required List<SourceEntryDto> entries,
+  });
+
+  /// Plan the rest of the stopped import `id` from a new listing of its
+  /// source. Files already copied (same size and time) are `done`; files
+  /// the listing no longer has are left out. Start it with
+  /// `import_start`.
+  Future<ImportPlanDto> importResumePlan({
+    required String id,
+    required List<SourceEntryDto> entries,
+  });
+
+  /// Start the copy of the open plan `id` as a job that outlives the
+  /// app's screens. The Android import service (or a test) then takes
+  /// its files one by one; this engine sends `ImportProgress` and
+  /// `ImportEnded`. On an error the plan stays open.
+  Future<void> importStart({required String id});
+
+  /// The import running now, or the one that stopped and waits to
+  /// resume (`running` tells which). `None` when there is none.
+  Future<ImportStateDto?> importState();
+
+  /// Ask import `id` to stop and keep what is copied, so it can resume.
+  /// It ends with `ImportEnded` (neither `done` nor `cancelled`).
+  Future<void> importStop({required String id});
+
+  /// The files the stopped import `id` was to copy, as its journal
+  /// keeps them. Picked files have no folder to list again: the app
+  /// checks these on the phone and plans the resume from what is left.
+  Future<List<SourceEntryDto>> importStoppedEntries({required String id});
+
+  /// Plan updating the existing set `<root>/<folder>`: only new or
+  /// changed files are copied.
+  Future<ImportPlanDto> importUpdatePlan({
+    required String root,
+    required String folder,
+    required String source,
+    required List<SourceEntryDto> entries,
+  });
+
+  /// Pack folders a download made.
+  Future<List<InstalledPackDto>> installedPacks();
+
   PositionFixDto? lastFix();
+
+  /// The smoothed speed and course shown with the last fix.
+  MotionDto lastMotion();
+
+  /// Every chart set in the library folders.
+  Future<List<LibrarySetDto>> librarySets();
 
   /// One automatic group per chart folder (empty with the switch off).
   List<ChartGroupDto> listAutoChartGroups();
@@ -236,7 +365,8 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// Open the engine with its database in `data_dir`. `chart_dirs` is used
   /// until the user saves chart folders with `set_chart_dirs`.
   /// `storage_limited` is true when the platform limits what the app may
-  /// read (Android before all-files access). `plugin_host` is the
+  /// read (Android before all-files access). `library_dirs` are the app's
+  /// own Charts folders, where imports go. `plugin_host` is the
   /// plugin-host program to start for plugins; `None` turns plugins off
   /// ("Plugin host not found"). On Android the host is an isolated service
   /// the app starts itself: any `Some` turns plugins on there.
@@ -244,16 +374,53 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
     required String dataDir,
     required List<String> chartDirs,
     required bool storageLimited,
+    required List<String> libraryDirs,
     String? pluginHost,
   }) => RustLib.instance.api.crateApiDhruvaEngineOpen(
     dataDir: dataDir,
     chartDirs: chartDirs,
     storageLimited: storageLimited,
+    libraryDirs: libraryDirs,
     pluginHost: pluginHost,
+  );
+
+  /// Test hook for the end-to-end tests on an emulator
+  /// (`app/integration_test/e2e_test.dart`); the app never calls it.
+  /// Like `open`, but `sources_json` replaces the chart source list and
+  /// downloads may also use `http://127.0.0.1` and `http://localhost`,
+  /// where the test serves a small pack. The list is read as it is, with
+  /// no https check. `first_scan_hold_s` holds the first chart scan that
+  /// long, after the saved chart list and the base map show, as a large
+  /// chart set's scan takes on a phone (#102).
+  static Future<DhruvaEngine> openForE2ETests({
+    required String dataDir,
+    required List<String> chartDirs,
+    required bool storageLimited,
+    required List<String> libraryDirs,
+    String? pluginHost,
+    required String sourcesJson,
+    required int firstScanHoldS,
+  }) => RustLib.instance.api.crateApiDhruvaEngineOpenForE2ETests(
+    dataDir: dataDir,
+    chartDirs: chartDirs,
+    storageLimited: storageLimited,
+    libraryDirs: libraryDirs,
+    pluginHost: pluginHost,
+    sourcesJson: sourcesJson,
+    firstScanHoldS: firstScanHoldS,
   );
 
   /// Whether any `type=overlay` pack is selected.
   bool overlayPacksOn();
+
+  Future<void> pauseDownload({required String id});
+
+  /// Pause a job because Android refused the background service.
+  Future<void> pauseForServiceRefused({required String id});
+
+  /// Pause a job because Android's time limit for the background
+  /// service ran out: it shows "Paused by Android after 6 hours".
+  Future<void> pauseForTimeout({required String id});
 
   /// Stop a plugin's running job.
   void pluginCancelJob({required String id, required PlatformInt64 job});
@@ -390,7 +557,18 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
     required LatLonDto to,
   });
 
+  /// Open every chart again and save a new chart list.
+  Future<List<ChartErrorDto>> rebuildChartList();
+
   String? recordingTrack();
+
+  /// Fetch the newest source list ("Refresh list"). `true` when it was
+  /// newer and is now used. A broken list is `BadFile`; the old list
+  /// stays.
+  Future<bool> refreshChartSources();
+
+  /// Delete one set from a library folder. Returns the bytes freed.
+  Future<BigInt> removeLibrarySet({required String path});
 
   /// Back to the built-in model; deletes the user's file.
   Future<ModelInfoDto> removeMagneticModel();
@@ -403,16 +581,27 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
     required String name,
   });
 
-  /// PNG of the `type=overlay` packs for one tile, or null when none
-  /// covers it. Async, like `render_tile`.
-  Future<Uint8List?> renderOverlayTile({
+  /// PNG of one raster band for one tile, or null when it draws nothing
+  /// there. Async, like `render_tile`. A band out of range is invalidInput.
+  Future<TileDto?> renderBandTile({
+    required int band,
     required int z,
     required int x,
     required int y,
     required ColourModeDto mode,
   });
 
-  Future<Uint8List> renderTile({
+  /// PNG of the `type=overlay` packs for one tile, or null when none
+  /// covers it. Async, like `render_tile`.
+  Future<TileDto?> renderOverlayTile({
+    required int z,
+    required int x,
+    required int y,
+    required ColourModeDto mode,
+  });
+
+  /// One chart tile; see `TileDto::complete`.
+  Future<TileDto> renderTile({
     required int z,
     required int x,
     required int y,
@@ -427,6 +616,14 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
     required int y,
     required ColourModeDto mode,
     required double pxPerMm,
+  });
+
+  /// `metered`: the user agreed to use mobile data.
+  /// `replace`: the user said yes to "Replace?" (see `ReplaceNeeded`).
+  Future<void> resumeDownload({
+    required String id,
+    required bool metered,
+    required bool replace,
   });
 
   void resumeSuspendedRoute();
@@ -460,6 +657,9 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// `None` is all charts; an unknown id is InvalidInput.
   Future<void> setActiveChartGroup({String? id});
 
+  /// The app is on screen (`true`) or not.
+  void setAppVisible({required bool visible});
+
   Future<void> setAutoChartGroupsOn({required bool on_});
 
   void setBoatGps({required bool v});
@@ -470,6 +670,11 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   Future<void> setChartDetail({required int d});
 
   Future<List<ChartErrorDto>> setChartDirs({required List<String> dirs});
+
+  /// Save a new folder order: `folders` is the moved list, the folders the
+  /// sheet shows, in their new order. A folder with no chart is
+  /// invalidInput and nothing changes.
+  Future<void> setChartFolderOrder({required List<String> folders});
 
   Future<void> setChartHidden({required String path, required bool hidden});
 
@@ -502,9 +707,20 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// plugins are paused and none of it counts as a fault.
   void setForeground({required bool fg});
 
+  /// The platform's Charts folders now (an SD card put in or taken out).
+  /// Returns whether the list changed. With `rescan` the charts are
+  /// scanned again here; otherwise the caller rescans right after.
+  Future<bool> setLibraryDirs({
+    required List<String> dirs,
+    required bool rescan,
+  });
+
   /// `Some`: a manual value, east positive, within 180 degrees
   /// (else `InvalidInput`). `None`: automatic.
   Future<void> setManualVariation({double? varDeg});
+
+  /// The app reports whether the network is metered (mobile data).
+  Future<void> setMetered({required bool metered});
 
   void setMobTarget({required String id});
 
@@ -575,6 +791,17 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   VariationDto variationAt({required double lat, required double lon});
 
+  /// The draw list of one vector band for one tile, or null when it draws
+  /// nothing there. Async, like `vector_tile`. A band out of range is
+  /// invalidInput.
+  Future<Uint8List?> vectorBandTile({
+    required int band,
+    required int z,
+    required int x,
+    required int y,
+    required double pxPerMm,
+  });
+
   /// The encoded draw list of one tile, or null when no vector chart is
   /// drawn there. Async (ruling R24): a cache miss builds the list, and
   /// may load a cell from disk, on the bridge's worker thread, never on
@@ -620,7 +847,8 @@ class AnchorConfigDto {
 class AnchorStateDto {
   final AnchorStateKind kind;
 
-  /// True for Dragging, GpsLost and PoorAccuracy: sound the alarm.
+  /// True for Dragging, GpsLost, PoorAccuracy and NotOnThisDevice: sound
+  /// the alarm.
   final bool isAlarm;
   final double? distanceM;
   final double? bearingDeg;
@@ -658,7 +886,17 @@ class AnchorStateDto {
           accuracyM == other.accuracyM;
 }
 
-enum AnchorStateKind { disarmed, watching, dragging, gpsLost, poorAccuracy }
+enum AnchorStateKind {
+  disarmed,
+  watching,
+  dragging,
+  gpsLost,
+  poorAccuracy,
+
+  /// A saved watch came back on a device that never runs the anchor
+  /// watch (a phone or tablet). An alarm until the crew stops it.
+  notOnThisDevice,
+}
 
 /// A box on the globe; `west > east` crosses 180 degrees.
 class BoundsDto {
@@ -718,6 +956,52 @@ enum BridgeErrorKind {
   /// A whole file is unusable (for example a bad `WMM.COF`); the message
   /// names it.
   badFile,
+
+  /// The user cancelled an import. Not a failure to show.
+  importCancelled,
+
+  /// Another import, or a library change, is running.
+  importBusy,
+
+  /// The copy does not fit in the free space.
+  importNoRoom,
+
+  /// One file of an import could not be read or written, or a name from
+  /// the picker is refused; the message names it.
+  importBadFile,
+
+  /// An import step outside any one file failed (the Charts folder).
+  importFailed,
+
+  /// A chart download could not reach the internet.
+  noInternet,
+
+  /// A chart server stopped answering (a time limit ran out); the
+  /// internet may be fine.
+  noAnswer,
+
+  /// A chart server answered with an error; the message says which.
+  serverError,
+
+  /// A chart download does not fit in the free space.
+  noRoom,
+
+  /// A downloaded archive is unsafe or cannot be unpacked; the message
+  /// names the file.
+  badArchive,
+
+  /// An update was asked for on mobile data. Updates wait for Wi-Fi.
+  meteredUpdate,
+
+  /// The download would replace the charts in a folder another download
+  /// made (the other form of the region) and the user has not said yes
+  /// to "Replace?". The message is the folder name; ask, then call again
+  /// with `replace` true.
+  replaceNeeded,
+
+  /// A download cannot do this now (the pack is already in Downloads,
+  /// or it is being moved into place); the message says why.
+  busy,
 }
 
 enum ButtonStyleDto { normal, primary, danger }
@@ -770,15 +1054,42 @@ class CellSummaryDto {
           sourceLabel == other.sourceLabel;
 }
 
+/// One band of the chart stack, top first: a run of folders drawn the same
+/// way. Vector bands (ENCs, CM93) come as draw lists; the rest as tiles.
+class ChartBandDto {
+  final bool vector;
+
+  const ChartBandDto({required this.vector});
+
+  @override
+  int get hashCode => vector.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ChartBandDto &&
+          runtimeType == other.runtimeType &&
+          vector == other.vector;
+}
+
 /// A chart file or folder that could not be read.
 class ChartErrorDto {
   final String path;
   final String message;
 
-  const ChartErrorDto({required this.path, required this.message});
+  /// A saved folder the platform does not let the app read (a v0.1.0
+  /// folder on Android 11 or later), not a broken file. The app offers
+  /// to import it instead.
+  final bool noAccess;
+
+  const ChartErrorDto({
+    required this.path,
+    required this.message,
+    required this.noAccess,
+  });
 
   @override
-  int get hashCode => path.hashCode ^ message.hashCode;
+  int get hashCode => path.hashCode ^ message.hashCode ^ noAccess.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -786,7 +1097,8 @@ class ChartErrorDto {
       other is ChartErrorDto &&
           runtimeType == other.runtimeType &&
           path == other.path &&
-          message == other.message;
+          message == other.message &&
+          noAccess == other.noAccess;
 }
 
 /// A chart folder and its name.
@@ -1082,6 +1394,150 @@ class DataStoreErrorDto {
 /// S-52 display category: the most detailed category drawn.
 enum DisplayCategoryDto { base, standard, other }
 
+/// What a finished pack put in the Charts folder.
+class DoneCountsDto {
+  /// Charts found in the pack's folder.
+  final BigInt added;
+
+  /// Files in the archive that are not chart files.
+  final BigInt skipped;
+
+  /// Files the scan could not read.
+  final BigInt unreadable;
+
+  /// The first of those, as `file: why`.
+  final List<String> unreadableFiles;
+
+  /// Bytes of the pack on this device.
+  final BigInt bytes;
+
+  const DoneCountsDto({
+    required this.added,
+    required this.skipped,
+    required this.unreadable,
+    required this.unreadableFiles,
+    required this.bytes,
+  });
+
+  @override
+  int get hashCode =>
+      added.hashCode ^
+      skipped.hashCode ^
+      unreadable.hashCode ^
+      unreadableFiles.hashCode ^
+      bytes.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DoneCountsDto &&
+          runtimeType == other.runtimeType &&
+          added == other.added &&
+          skipped == other.skipped &&
+          unreadable == other.unreadable &&
+          unreadableFiles == other.unreadableFiles &&
+          bytes == other.bytes;
+}
+
+/// One job in Downloads.
+class DownloadJobDto {
+  final String id;
+  final String sourceId;
+  final String packId;
+
+  /// The pack's folder name, e.g. "OpenSeaMap Baltic".
+  final String name;
+  final JobPhaseDto phase;
+
+  /// Set when `phase` is Paused.
+  final PauseWhyDto? pauseWhy;
+
+  /// Set when `phase` is Failed: why, in plain words.
+  final String? failedWhy;
+  final BigInt doneBytes;
+  final BigInt totalBytes;
+
+  /// What the pack added; set when `phase` is Done in this run.
+  final DoneCountsDto? counts;
+
+  /// Set when the job is paused for room: what it needs and the free
+  /// space at the pause.
+  final NoRoomDto? noRoom;
+
+  /// It replaces an installed edition: it never uses mobile data.
+  final bool isUpdate;
+
+  /// The archive is whole and checked: Resume only unpacks, with no
+  /// network. The engine decides; the app never works it out.
+  final bool onlyUnpackLeft;
+
+  /// The user cancelled it but the engine kept it, failed, so it must
+  /// still be shown. False for a cancelled job that was dropped. The app
+  /// reads this flag, never the failure text.
+  final bool keptAfterCancel;
+
+  /// Queued and held until the first chart scan after start ends (a job
+  /// from an earlier run): "Waiting for the chart scan", not "in line".
+  final bool waitingForScan;
+
+  const DownloadJobDto({
+    required this.id,
+    required this.sourceId,
+    required this.packId,
+    required this.name,
+    required this.phase,
+    this.pauseWhy,
+    this.failedWhy,
+    required this.doneBytes,
+    required this.totalBytes,
+    this.counts,
+    this.noRoom,
+    required this.isUpdate,
+    required this.onlyUnpackLeft,
+    required this.keptAfterCancel,
+    required this.waitingForScan,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      sourceId.hashCode ^
+      packId.hashCode ^
+      name.hashCode ^
+      phase.hashCode ^
+      pauseWhy.hashCode ^
+      failedWhy.hashCode ^
+      doneBytes.hashCode ^
+      totalBytes.hashCode ^
+      counts.hashCode ^
+      noRoom.hashCode ^
+      isUpdate.hashCode ^
+      onlyUnpackLeft.hashCode ^
+      keptAfterCancel.hashCode ^
+      waitingForScan.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DownloadJobDto &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          sourceId == other.sourceId &&
+          packId == other.packId &&
+          name == other.name &&
+          phase == other.phase &&
+          pauseWhy == other.pauseWhy &&
+          failedWhy == other.failedWhy &&
+          doneBytes == other.doneBytes &&
+          totalBytes == other.totalBytes &&
+          counts == other.counts &&
+          noRoom == other.noRoom &&
+          isUpdate == other.isUpdate &&
+          onlyUnpackLeft == other.onlyUnpackLeft &&
+          keptAfterCancel == other.keptAfterCancel &&
+          waitingForScan == other.waitingForScan;
+}
+
 /// A proposal waiting for a yes. The app shows `summary` (the engine wrote
 /// it from the data) and the plugin's `note` in quotes, and approves with
 /// `hash`: it covers everything shown. The list (`drafts()`) carries no
@@ -1218,6 +1674,9 @@ class EngineEventDto {
   /// course, no variation or in the blackout zone).
   final double? cogMagDeg;
 
+  /// The smoothed speed and course to show (Fix only).
+  final MotionDto? shown;
+
   /// The MOB state (Mob only).
   final MobStateDto? mob;
 
@@ -1227,6 +1686,18 @@ class EngineEventDto {
   /// What changed in the plugin system (Plugins only).
   final PluginEventDto? plugin;
 
+  /// How far an import has copied (ImportProgress only).
+  final ImportProgressDto? importProgress;
+
+  /// How an import ended (ImportEnded only).
+  final ImportEndDto? importEnd;
+
+  /// The download job that changed (Download only).
+  final DownloadJobDto? download;
+
+  /// What the GPS source should do (GpsRequest only).
+  final GpsRequestDto? gpsRequest;
+
   const EngineEventDto({
     required this.kind,
     this.fix,
@@ -1234,9 +1705,14 @@ class EngineEventDto {
     this.follow,
     this.var_,
     this.cogMagDeg,
+    this.shown,
     this.mob,
     this.dataStore,
     this.plugin,
+    this.importProgress,
+    this.importEnd,
+    this.download,
+    this.gpsRequest,
   });
 
   @override
@@ -1247,9 +1723,14 @@ class EngineEventDto {
       follow.hashCode ^
       var_.hashCode ^
       cogMagDeg.hashCode ^
+      shown.hashCode ^
       mob.hashCode ^
       dataStore.hashCode ^
-      plugin.hashCode;
+      plugin.hashCode ^
+      importProgress.hashCode ^
+      importEnd.hashCode ^
+      download.hashCode ^
+      gpsRequest.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1262,9 +1743,14 @@ class EngineEventDto {
           follow == other.follow &&
           var_ == other.var_ &&
           cogMagDeg == other.cogMagDeg &&
+          shown == other.shown &&
           mob == other.mob &&
           dataStore == other.dataStore &&
-          plugin == other.plugin;
+          plugin == other.plugin &&
+          importProgress == other.importProgress &&
+          importEnd == other.importEnd &&
+          download == other.download &&
+          gpsRequest == other.gpsRequest;
 }
 
 enum EngineEventKind {
@@ -1286,12 +1772,24 @@ enum EngineEventKind {
   /// redrawn for it.
   dataChanged,
 
+  /// Bytes of an import copied so far. `import_progress` is set.
+  importProgress,
+
+  /// An import ended. `import_end` says how.
+  importEnded,
+
   /// The main data file became unusable, or usable again. `data_store`
   /// is the reason, or `None` when it is fine.
   dataStore,
 
   /// Something in the plugin system changed; `plugin` says what.
   plugins,
+
+  /// A chart download job changed. `download` is the job as it is now.
+  download,
+
+  /// What the GPS source should do changed. `gps_request` is set.
+  gpsRequest,
 }
 
 /// What to export. `None` means all of that kind.
@@ -1400,6 +1898,36 @@ class GeoBoxDto {
           west == other.west &&
           north == other.north &&
           east == other.east;
+}
+
+/// What the GPS source should do now.
+class GpsRequestDto {
+  final int intervalMs;
+
+  /// A track is recording: keep the GPS running with the screen off.
+  final bool recording;
+
+  /// A route is followed: keep the GPS running with the screen off.
+  final bool following;
+
+  const GpsRequestDto({
+    required this.intervalMs,
+    required this.recording,
+    required this.following,
+  });
+
+  @override
+  int get hashCode =>
+      intervalMs.hashCode ^ recording.hashCode ^ following.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is GpsRequestDto &&
+          runtimeType == other.runtimeType &&
+          intervalMs == other.intervalMs &&
+          recording == other.recording &&
+          following == other.following;
 }
 
 /// How big an export would be, and whether Dhruva could read it back.
@@ -1583,6 +2111,221 @@ enum GroupNoticeKind {
   unreadable,
 }
 
+/// How import `id` ended. At most one of `done` and `cancelled` is true; with
+/// neither it stopped and can resume (`why` names the file and the problem
+/// when it failed; none for a stop the user or Android asked for).
+class ImportEndDto {
+  final String id;
+
+  /// The set is in place; `dest` is its folder.
+  final bool done;
+
+  /// Cancelled: the staging folder is gone.
+  final bool cancelled;
+  final String? why;
+  final String? dest;
+
+  const ImportEndDto({
+    required this.id,
+    required this.done,
+    required this.cancelled,
+    this.why,
+    this.dest,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      done.hashCode ^
+      cancelled.hashCode ^
+      why.hashCode ^
+      dest.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ImportEndDto &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          done == other.done &&
+          cancelled == other.cancelled &&
+          why == other.why &&
+          dest == other.dest;
+}
+
+/// What an import will do; nothing is written yet.
+class ImportPlanDto {
+  final String id;
+
+  /// The folder the set will be in.
+  final String dest;
+
+  /// Files to copy, in the order `import_file` takes them by index. A
+  /// file's `rel_path` may differ from the one given (two picked files
+  /// with one name: see `sources`).
+  final List<SourceEntryDto> files;
+
+  /// For each of `files`, its index in the entries the plan was made
+  /// from: open that picked file for it.
+  final Uint32List sources;
+
+  /// Files left alone (unchanged since the last import).
+  final int skipped;
+
+  /// Bytes still to copy (a resumed import leaves out what is done).
+  final BigInt bytes;
+
+  /// Bytes of all of `files`, done or not.
+  final BigInt totalBytes;
+
+  /// How many of `files` are done already (a resumed import).
+  final int doneFiles;
+  final BigInt freeBytes;
+
+  /// 0 if it fits; else how many bytes must be freed (size plus the
+  /// safety margin, less the free space).
+  final BigInt needsBytes;
+  final bool fits;
+
+  /// `dest` already holds an import from this source.
+  final bool update;
+
+  const ImportPlanDto({
+    required this.id,
+    required this.dest,
+    required this.files,
+    required this.sources,
+    required this.skipped,
+    required this.bytes,
+    required this.totalBytes,
+    required this.doneFiles,
+    required this.freeBytes,
+    required this.needsBytes,
+    required this.fits,
+    required this.update,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      dest.hashCode ^
+      files.hashCode ^
+      sources.hashCode ^
+      skipped.hashCode ^
+      bytes.hashCode ^
+      totalBytes.hashCode ^
+      doneFiles.hashCode ^
+      freeBytes.hashCode ^
+      needsBytes.hashCode ^
+      fits.hashCode ^
+      update.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ImportPlanDto &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          dest == other.dest &&
+          files == other.files &&
+          sources == other.sources &&
+          skipped == other.skipped &&
+          bytes == other.bytes &&
+          totalBytes == other.totalBytes &&
+          doneFiles == other.doneFiles &&
+          freeBytes == other.freeBytes &&
+          needsBytes == other.needsBytes &&
+          fits == other.fits &&
+          update == other.update;
+}
+
+/// Bytes copied so far in the open import `id`.
+class ImportProgressDto {
+  final String id;
+  final BigInt bytesDone;
+  final BigInt bytesTotal;
+
+  const ImportProgressDto({
+    required this.id,
+    required this.bytesDone,
+    required this.bytesTotal,
+  });
+
+  @override
+  int get hashCode => id.hashCode ^ bytesDone.hashCode ^ bytesTotal.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ImportProgressDto &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          bytesDone == other.bytesDone &&
+          bytesTotal == other.bytesTotal;
+}
+
+/// The import that is running now or waits to resume. One at a time.
+class ImportStateDto {
+  final String id;
+
+  /// The set's folder name.
+  final String name;
+
+  /// `true` while it copies; `false` when it stopped and can resume.
+  final bool running;
+
+  /// Counts include what was copied before a resume.
+  final BigInt bytesDone;
+  final BigInt bytesTotal;
+  final int filesDone;
+  final int filesTotal;
+
+  /// The picked folder's URI, as kept in the import's journal.
+  final String source;
+
+  /// The set already exists and is being updated.
+  final bool update;
+
+  const ImportStateDto({
+    required this.id,
+    required this.name,
+    required this.running,
+    required this.bytesDone,
+    required this.bytesTotal,
+    required this.filesDone,
+    required this.filesTotal,
+    required this.source,
+    required this.update,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      name.hashCode ^
+      running.hashCode ^
+      bytesDone.hashCode ^
+      bytesTotal.hashCode ^
+      filesDone.hashCode ^
+      filesTotal.hashCode ^
+      source.hashCode ^
+      update.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ImportStateDto &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          name == other.name &&
+          running == other.running &&
+          bytesDone == other.bytesDone &&
+          bytesTotal == other.bytesTotal &&
+          filesDone == other.filesDone &&
+          filesTotal == other.filesTotal &&
+          source == other.source &&
+          update == other.update;
+}
+
 /// What the install screen shows.
 class InstallOfferDto {
   /// Pass to `plugin_install`. The offer waits 10 minutes.
@@ -1654,6 +2397,58 @@ class InstallOfferDto {
           positionAndNetwork == other.positionAndNetwork;
 }
 
+/// A pack folder in the Charts folder that a download made.
+class InstalledPackDto {
+  final String folder;
+  final String sourceId;
+  final String packId;
+  final String? edition;
+  final String? attribution;
+  final String licence;
+
+  const InstalledPackDto({
+    required this.folder,
+    required this.sourceId,
+    required this.packId,
+    this.edition,
+    this.attribution,
+    required this.licence,
+  });
+
+  @override
+  int get hashCode =>
+      folder.hashCode ^
+      sourceId.hashCode ^
+      packId.hashCode ^
+      edition.hashCode ^
+      attribution.hashCode ^
+      licence.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is InstalledPackDto &&
+          runtimeType == other.runtimeType &&
+          folder == other.folder &&
+          sourceId == other.sourceId &&
+          packId == other.packId &&
+          edition == other.edition &&
+          attribution == other.attribution &&
+          licence == other.licence;
+}
+
+/// Where a download job is. `Paused` comes with `pause_why`, `Failed`
+/// with `failed_why`.
+enum JobPhaseDto {
+  queued,
+  downloading,
+  unpacking,
+  committing,
+  paused,
+  done,
+  failed,
+}
+
 class LatLonDto {
   final double lat;
   final double lon;
@@ -1670,6 +2465,37 @@ class LatLonDto {
           runtimeType == other.runtimeType &&
           lat == other.lat &&
           lon == other.lon;
+}
+
+/// One imported or copied chart set in a library folder.
+class LibrarySetDto {
+  final String path;
+  final String name;
+  final BigInt bytes;
+
+  /// The picked folder it was imported from; `None` for a USB copy.
+  final String? source;
+
+  const LibrarySetDto({
+    required this.path,
+    required this.name,
+    required this.bytes,
+    this.source,
+  });
+
+  @override
+  int get hashCode =>
+      path.hashCode ^ name.hashCode ^ bytes.hashCode ^ source.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is LibrarySetDto &&
+          runtimeType == other.runtimeType &&
+          path == other.path &&
+          name == other.name &&
+          bytes == other.bytes &&
+          source == other.source;
 }
 
 enum MagZoneDto { normal, caution, blackout }
@@ -2061,6 +2887,54 @@ class ModelInfoDto {
           fileError == other.fileError;
 }
 
+/// Smoothed speed and course, for display only.
+class MotionDto {
+  final double? sogKn;
+
+  /// `None` while the course is hidden (slow or no course yet).
+  final double? cogDeg;
+
+  /// The last course that was shown, kept while the course is hidden.
+  final double? lastCogDeg;
+
+  const MotionDto({this.sogKn, this.cogDeg, this.lastCogDeg});
+
+  static Future<MotionDto> default_() =>
+      RustLib.instance.api.crateApiMotionDtoDefault();
+
+  @override
+  int get hashCode => sogKn.hashCode ^ cogDeg.hashCode ^ lastCogDeg.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MotionDto &&
+          runtimeType == other.runtimeType &&
+          sogKn == other.sogKn &&
+          cogDeg == other.cogDeg &&
+          lastCogDeg == other.lastCogDeg;
+}
+
+/// How much room a job paused for space needs: bytes left to download,
+/// plus the kept unpacked bytes, plus the margin; and the free space.
+class NoRoomDto {
+  final BigInt needBytes;
+  final BigInt freeBytes;
+
+  const NoRoomDto({required this.needBytes, required this.freeBytes});
+
+  @override
+  int get hashCode => needBytes.hashCode ^ freeBytes.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is NoRoomDto &&
+          runtimeType == other.runtimeType &&
+          needBytes == other.needBytes &&
+          freeBytes == other.freeBytes;
+}
+
 /// One attribute of a chart object: acronym, readable name, decoded value.
 class ObjectAttributeDto {
   final String acronym;
@@ -2107,6 +2981,215 @@ class ObjectsAtDto {
           cell == other.cell &&
           objects == other.objects &&
           areas == other.areas;
+}
+
+/// A pack's area in degrees. `west_deg > east_deg` means it crosses 180°.
+class PackBoxDto {
+  final double westDeg;
+  final double southDeg;
+  final double eastDeg;
+  final double northDeg;
+
+  const PackBoxDto({
+    required this.westDeg,
+    required this.southDeg,
+    required this.eastDeg,
+    required this.northDeg,
+  });
+
+  @override
+  int get hashCode =>
+      westDeg.hashCode ^
+      southDeg.hashCode ^
+      eastDeg.hashCode ^
+      northDeg.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PackBoxDto &&
+          runtimeType == other.runtimeType &&
+          westDeg == other.westDeg &&
+          southDeg == other.southDeg &&
+          eastDeg == other.eastDeg &&
+          northDeg == other.northDeg;
+}
+
+/// The size check before a download.
+class PackCheckDto {
+  /// Download size, from the server.
+  final BigInt length;
+  final BigInt unpackedBytes;
+
+  /// Free bytes on the Charts folder's volume.
+  final BigInt freeBytes;
+
+  /// Bytes left to download + unpacked bytes + margin.
+  final BigInt needBytes;
+  final bool fits;
+
+  /// The folder the pack goes into, below the Charts folder.
+  final String destName;
+
+  /// `dest_name` when that folder exists already.
+  final String? replaces;
+
+  const PackCheckDto({
+    required this.length,
+    required this.unpackedBytes,
+    required this.freeBytes,
+    required this.needBytes,
+    required this.fits,
+    required this.destName,
+    this.replaces,
+  });
+
+  @override
+  int get hashCode =>
+      length.hashCode ^
+      unpackedBytes.hashCode ^
+      freeBytes.hashCode ^
+      needBytes.hashCode ^
+      fits.hashCode ^
+      destName.hashCode ^
+      replaces.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PackCheckDto &&
+          runtimeType == other.runtimeType &&
+          length == other.length &&
+          unpackedBytes == other.unpackedBytes &&
+          freeBytes == other.freeBytes &&
+          needBytes == other.needBytes &&
+          fits == other.fits &&
+          destName == other.destName &&
+          replaces == other.replaces;
+}
+
+/// One downloadable pack of a source.
+class PackDto {
+  final String id;
+  final String name;
+
+  /// Download size from the list (the size check has the server's).
+  final BigInt bytes;
+  final BigInt unpackedBytes;
+  final String? edition;
+  final PackBoxDto? bbox;
+
+  /// The box was drawn by hand, not read from the chart files.
+  final bool bboxApprox;
+
+  /// Groups the KAP and MBTiles packs of one region.
+  final String? region;
+
+  /// What kind of pack, for the list ("state pack").
+  final String? kind;
+
+  const PackDto({
+    required this.id,
+    required this.name,
+    required this.bytes,
+    required this.unpackedBytes,
+    this.edition,
+    this.bbox,
+    required this.bboxApprox,
+    this.region,
+    this.kind,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      name.hashCode ^
+      bytes.hashCode ^
+      unpackedBytes.hashCode ^
+      edition.hashCode ^
+      bbox.hashCode ^
+      bboxApprox.hashCode ^
+      region.hashCode ^
+      kind.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PackDto &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          name == other.name &&
+          bytes == other.bytes &&
+          unpackedBytes == other.unpackedBytes &&
+          edition == other.edition &&
+          bbox == other.bbox &&
+          bboxApprox == other.bboxApprox &&
+          region == other.region &&
+          kind == other.kind;
+}
+
+/// What "Check for updates" found for one installed pack.
+class PackUpdateDto {
+  final InstalledPackDto pack;
+
+  /// The server's file differs from the one installed.
+  final bool newer;
+
+  /// The server's file size (0 when `error` is set).
+  final BigInt length;
+
+  /// Why this pack could not be checked ("Not listed", or the server or
+  /// network error).
+  final String? error;
+
+  const PackUpdateDto({
+    required this.pack,
+    required this.newer,
+    required this.length,
+    this.error,
+  });
+
+  @override
+  int get hashCode =>
+      pack.hashCode ^ newer.hashCode ^ length.hashCode ^ error.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PackUpdateDto &&
+          runtimeType == other.runtimeType &&
+          pack == other.pack &&
+          newer == other.newer &&
+          length == other.length &&
+          error == other.error;
+}
+
+/// Why a download job is paused.
+enum PauseWhyDto {
+  /// The user tapped Pause.
+  user,
+
+  /// The connection was lost.
+  noInternet,
+
+  /// The server stopped answering (a time limit ran out).
+  noAnswer,
+
+  /// The network became metered.
+  metered,
+
+  /// The file changed on the server; Resume starts again from zero.
+  changed,
+
+  /// The app was restarted; a job never resumes on its own.
+  restarted,
+  timedOut,
+
+  /// Not enough free space; the archive is kept and Resume unpacks it.
+  noRoom,
+
+  /// Android refused to keep the app running in the background.
+  serviceRefused,
 }
 
 enum PermissionDto {
@@ -2852,6 +3935,127 @@ class SimConfigDto {
           cogDeg == other.cogDeg;
 }
 
+/// One chart source from the source list.
+class SourceDto {
+  final String id;
+  final String name;
+  final String publisher;
+  final String home;
+  final SourceFormatDto format;
+  final bool official;
+  final bool planningOnly;
+  final String licence;
+  final String licenceUrl;
+  final String? attribution;
+
+  /// Shown as a quote on the Download screen.
+  final String? warning;
+
+  /// Its charts need a reader Dhruva does not have yet.
+  final bool needsReader;
+  final List<PackDto> packs;
+
+  /// The day the source list in use was made (`YYYY-MM-DD`), the same
+  /// for every source of it.
+  final String? listDate;
+
+  const SourceDto({
+    required this.id,
+    required this.name,
+    required this.publisher,
+    required this.home,
+    required this.format,
+    required this.official,
+    required this.planningOnly,
+    required this.licence,
+    required this.licenceUrl,
+    this.attribution,
+    this.warning,
+    required this.needsReader,
+    required this.packs,
+    this.listDate,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      name.hashCode ^
+      publisher.hashCode ^
+      home.hashCode ^
+      format.hashCode ^
+      official.hashCode ^
+      planningOnly.hashCode ^
+      licence.hashCode ^
+      licenceUrl.hashCode ^
+      attribution.hashCode ^
+      warning.hashCode ^
+      needsReader.hashCode ^
+      packs.hashCode ^
+      listDate.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SourceDto &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          name == other.name &&
+          publisher == other.publisher &&
+          home == other.home &&
+          format == other.format &&
+          official == other.official &&
+          planningOnly == other.planningOnly &&
+          licence == other.licence &&
+          licenceUrl == other.licenceUrl &&
+          attribution == other.attribution &&
+          warning == other.warning &&
+          needsReader == other.needsReader &&
+          packs == other.packs &&
+          listDate == other.listDate;
+}
+
+/// One file the picker found, below the picked folder.
+///
+/// `size` is signed because a provider may not know it (Kotlin sends -1).
+/// A plan with any `size < 0` is refused whole, before anything starts,
+/// as `ImportBadFile` with the message `Size unknown: ` and the entry's `rel_path`.
+class SourceEntryDto {
+  /// `/`-separated path below the picked folder.
+  final String relPath;
+  final PlatformInt64 size;
+
+  /// Modification time, ms since the Unix epoch.
+  final PlatformInt64 modifiedMs;
+
+  /// The provider's document URI of the file; the import service opens
+  /// it from this.
+  final String docUri;
+
+  const SourceEntryDto({
+    required this.relPath,
+    required this.size,
+    required this.modifiedMs,
+    required this.docUri,
+  });
+
+  @override
+  int get hashCode =>
+      relPath.hashCode ^ size.hashCode ^ modifiedMs.hashCode ^ docUri.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SourceEntryDto &&
+          runtimeType == other.runtimeType &&
+          relPath == other.relPath &&
+          size == other.size &&
+          modifiedMs == other.modifiedMs &&
+          docUri == other.docUri;
+}
+
+/// What kind of charts a source gives.
+enum SourceFormatDto { kap, mbtiles, s57, shapefile, pmtiles }
+
 enum TextStyleDto { body, caption, heading, warning }
 
 /// A calendar day of a station, as UTC times.
@@ -3119,6 +4323,28 @@ class TideStationStateDto {
           error == other.error;
 }
 
+/// A drawn chart tile.
+class TileDto {
+  final Uint8List png;
+
+  /// False when a chart failed to draw into it (not for damaged data):
+  /// the app must not keep it, so the next draw asks again (#110).
+  final bool complete;
+
+  const TileDto({required this.png, required this.complete});
+
+  @override
+  int get hashCode => png.hashCode ^ complete.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is TileDto &&
+          runtimeType == other.runtimeType &&
+          png == other.png &&
+          complete == other.complete;
+}
+
 class TrackDto {
   final String id;
   final String name;
@@ -3163,6 +4389,7 @@ class TrackSummaryDto {
   final String id;
   final String name;
   final PlatformInt64 startedMs;
+  final PlatformInt64? endedMs;
   final double lengthNm;
   final int points;
 
@@ -3170,6 +4397,7 @@ class TrackSummaryDto {
     required this.id,
     required this.name,
     required this.startedMs,
+    this.endedMs,
     required this.lengthNm,
     required this.points,
   });
@@ -3179,6 +4407,7 @@ class TrackSummaryDto {
       id.hashCode ^
       name.hashCode ^
       startedMs.hashCode ^
+      endedMs.hashCode ^
       lengthNm.hashCode ^
       points.hashCode;
 
@@ -3190,6 +4419,7 @@ class TrackSummaryDto {
           id == other.id &&
           name == other.name &&
           startedMs == other.startedMs &&
+          endedMs == other.endedMs &&
           lengthNm == other.lengthNm &&
           points == other.points;
 }

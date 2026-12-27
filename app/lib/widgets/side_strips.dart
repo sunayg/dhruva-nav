@@ -430,3 +430,126 @@ class _SideStripsInherited extends InheritedWidget {
   @override
   bool updateShouldNotify(_SideStripsInherited old) => inset != old.inset;
 }
+
+/// Two strips stacked in a column of bounded height, where [first] comes
+/// first: it gets all the height it needs but [secondFloor] (or less, if
+/// [second] needs less), and [second] the rest. For the MOB strip over the
+/// other safety strips beside a page: the MOB's numbers stay whole, and the
+/// others keep a slice to scroll in, never nothing.
+class PriorityColumn extends MultiChildRenderObjectWidget {
+  PriorityColumn({
+    super.key,
+    required Widget first,
+    required Widget second,
+    required this.secondFloor,
+  }) : super(children: [first, second]);
+
+  final double secondFloor;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      RenderPriorityColumn(secondFloor);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    RenderPriorityColumn renderObject,
+  ) => renderObject.secondFloor = secondFloor;
+}
+
+class _PriorityParentData extends ContainerBoxParentData<RenderBox> {}
+
+/// The render object of [PriorityColumn].
+class RenderPriorityColumn extends RenderBox
+    with
+        ContainerRenderObjectMixin<RenderBox, _PriorityParentData>,
+        RenderBoxContainerDefaultsMixin<RenderBox, _PriorityParentData> {
+  RenderPriorityColumn(this._secondFloor);
+
+  double _secondFloor;
+  set secondFloor(double v) {
+    if (v == _secondFloor) return;
+    _secondFloor = v;
+    markNeedsLayout();
+  }
+
+  @override
+  void setupParentData(RenderBox child) {
+    if (child.parentData is! _PriorityParentData) {
+      child.parentData = _PriorityParentData();
+    }
+  }
+
+  double _sum(double Function(RenderBox) f) {
+    var total = 0.0;
+    var c = firstChild;
+    while (c != null) {
+      total += f(c);
+      c = childAfter(c);
+    }
+    return total;
+  }
+
+  double _max(double Function(RenderBox) f) {
+    var most = 0.0;
+    var c = firstChild;
+    while (c != null) {
+      most = math.max(most, f(c));
+      c = childAfter(c);
+    }
+    return most;
+  }
+
+  @override
+  double computeMinIntrinsicHeight(double width) =>
+      _sum((c) => c.getMinIntrinsicHeight(width));
+
+  @override
+  double computeMaxIntrinsicHeight(double width) =>
+      _sum((c) => c.getMaxIntrinsicHeight(width));
+
+  @override
+  double computeMinIntrinsicWidth(double height) =>
+      _max((c) => c.getMinIntrinsicWidth(height));
+
+  @override
+  double computeMaxIntrinsicWidth(double height) =>
+      _max((c) => c.getMaxIntrinsicWidth(height));
+
+  @override
+  void performLayout() {
+    final first = firstChild!;
+    final second = childAfter(first)!;
+    final w = constraints.maxWidth;
+    final room = constraints.maxHeight;
+    final keep = room.isFinite
+        ? math.min(_secondFloor, second.getMaxIntrinsicHeight(w))
+        : 0.0;
+    first.layout(
+      BoxConstraints.tightFor(width: w)
+          .copyWith(maxHeight: math.max(0, room - keep)),
+      parentUsesSize: true,
+    );
+    second.layout(
+      BoxConstraints.tightFor(width: w)
+          .copyWith(maxHeight: math.max(0, room - first.size.height)),
+      parentUsesSize: true,
+    );
+    (first.parentData! as _PriorityParentData).offset = Offset.zero;
+    (second.parentData! as _PriorityParentData).offset = Offset(
+      0,
+      first.size.height,
+    );
+    size = constraints.constrain(
+      Size(w, first.size.height + second.size.height),
+    );
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) =>
+      defaultPaint(context, offset);
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) =>
+      defaultHitTestChildren(result, position: position);
+}

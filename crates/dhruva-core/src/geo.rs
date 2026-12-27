@@ -20,6 +20,10 @@ pub struct LatLon {
 pub struct RasterClip {
     /// The raster chart's scale, 1:N.
     pub scale: u32,
+    /// The raster chart's folder rank (0 is the top; `u32::MAX` when no
+    /// order is kept). It cuts only vector cells whose own rank is not
+    /// smaller: a raster chart below a cell's folder never cuts it.
+    pub rank: u32,
     /// Rings of lat/lon, closed whether or not the first point is repeated.
     pub rings: Vec<Vec<LatLon>>,
 }

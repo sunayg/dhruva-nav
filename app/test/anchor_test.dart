@@ -2,20 +2,27 @@
 
 import 'dart:async';
 
+import 'package:dhruva/alarm/alarm_hub.dart' show AlarmKind;
 import 'package:dhruva/anchor/alarm_service.dart' show notificationsOffText;
+import 'package:dhruva/anchor/anchor_sheet.dart' show anchorNotHereText;
 import 'package:dhruva/anchor/anchor_watch.dart'
-    show alarmReason, serviceStartTimeoutText;
+    show alarmReason, notOnThisDeviceText, serviceStartTimeoutText;
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
+import 'package:dhruva/settings/ui_prefs.dart' show UiSize;
 import 'package:dhruva/widgets/simulator_banner.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge.dart'
     show PanicException;
+import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'fakes/fake_alarm.dart';
 import 'fakes/fake_engine_api.dart';
+import 'helpers/set_colour_mode.dart';
 
 PositionFixDto fixAt(double lat, double lon, {double accuracy = 5}) =>
     PositionFixDto(
@@ -58,6 +65,11 @@ const poorAccuracy = AnchorStateDto(
   accuracyM: 45,
 );
 
+const notOnThisDevice = AnchorStateDto(
+  kind: AnchorStateKind.notOnThisDevice,
+  isAlarm: true,
+);
+
 void main() {
   late FakeEngineApi api;
   late FakeAlarmService service;
@@ -81,9 +93,10 @@ void main() {
   }
 
   Future<void> openAnchor(WidgetTester tester) async {
+    api.boat = true;
     await tester.tap(find.byKey(const Key('menuButton')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Anchor'));
+    await tester.tap(find.byKey(const Key('menuAnchor')));
     await tester.pumpAndSettle();
   }
 
@@ -105,6 +118,8 @@ void main() {
     api.fix = fixAt(15, 73.8);
     await pumpApp(tester);
     await openAnchor(tester);
+    // The menu let us in; the answer is gone by the time we arm.
+    api.boat = null;
     await dropAnchor(tester);
 
     expect(
@@ -128,6 +143,8 @@ void main() {
     api.fix = fixAt(15, 73.8);
     await pumpApp(tester);
     await openAnchor(tester);
+    // The menu let us in; the answer is gone by the time we arm.
+    api.boat = null;
     await dropAnchor(tester);
     await tester.tap(find.byKey(const Key('boatGpsNo')));
     await tester.pumpAndSettle();
@@ -136,6 +153,40 @@ void main() {
     expect(api.boatGpsSet, isNot(contains(true)));
     expect(service.starts, 0);
     expect(find.textContaining("can't be set from a carried"), findsWidgets);
+  });
+
+  // #86: a phone or tablet never runs the anchor watch.
+  testWidgets('phone_or_tablet_is_not_offered_the_anchor_watch', (
+    tester,
+  ) async {
+    api.anchorAllowedHere = false;
+    api.fix = fixAt(15, 73.8);
+    await pumpApp(tester);
+    await tester.tap(find.byKey(const Key('menuButton')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('menuAnchor')), findsNothing);
+    expect(api.arms, isEmpty);
+    expect(api.boatGpsSet, isEmpty);
+  });
+
+  // #86, upgrade from v0.1.0: never disarmed silently.
+  testWidgets('watch_restored_on_a_phone_alarms_and_says_why', (tester) async {
+    api.anchorAllowedHere = false;
+    api.boat = false;
+    api.anchor = notOnThisDevice;
+    await pumpApp(tester);
+    expect(player.plays, 1);
+    expect(find.byKey(const Key('alarmScreen')), findsOneWidget);
+    expect(find.text(notOnThisDeviceText), findsWidgets);
+
+    await tester.tap(find.byKey(const Key('stopAlarmButton')));
+    await tester.pumpAndSettle();
+    expect(player.playing, isFalse);
+    expect(api.disarms, 1);
+    // No re-arm here: this device can't run the watch.
+    expect(find.byKey(const Key('rearmHereButton')), findsNothing);
+    expect(find.byKey(const Key('rearmSameButton')), findsNothing);
+    expect(find.text(anchorNotHereText), findsOneWidget);
   });
 
   testWidgets('arming_starts_foreground_service', (tester) async {
@@ -470,11 +521,7 @@ void main() {
     await armed(tester);
     await tester.tap(find.byKey(const Key('backButton')));
     await tester.pumpAndSettle();
-    final mode = find.byKey(const Key('colourModeButton'));
-    await tester.tap(mode); // Day -> Dusk
-    await tester.pumpAndSettle();
-    await tester.tap(mode); // Dusk -> Night
-    await tester.pumpAndSettle();
+    await setColourMode(tester, ColourModeDto.night);
     api.emitAnchor(dragging);
     await tester.pump(const Duration(milliseconds: 100));
 
@@ -646,6 +693,45 @@ void main() {
       ),
       findsOneWidget,
     );
+  });
+
+  testWidgets('notification_warning_goes_after_resume_once_allowed', (
+    tester,
+  ) async {
+    service.notificationWarning = notificationsOffText;
+    await armed(tester);
+    expect(find.text(notificationsOffText), findsOneWidget);
+    service.notificationWarning = null; // turned on in the system settings
+    for (final state in [
+      AppLifecycleState.inactive,
+      AppLifecycleState.hidden,
+      AppLifecycleState.paused,
+      AppLifecycleState.hidden,
+      AppLifecycleState.inactive,
+      AppLifecycleState.resumed,
+    ]) {
+      tester.binding.handleAppLifecycleStateChanged(state);
+    }
+    await tester.pumpAndSettle();
+    expect(find.text(notificationsOffText), findsNothing);
+  });
+
+  testWidgets('notification_stop_tap_stops_the_anchor_alarm', (tester) async {
+    await armed(tester);
+    api.emitAnchor(dragging);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(player.playing, isTrue);
+    service.tapStop(AlarmKind.anchor);
+    await tester.pumpAndSettle();
+    expect(player.playing, isFalse);
+    expect(api.disarms, 1, reason: 'the same path as the Stop button');
+  });
+
+  testWidgets('notification_stop_tap_when_quiet_does_nothing', (tester) async {
+    await armed(tester);
+    service.tapStop(AlarmKind.anchor);
+    await tester.pumpAndSettle();
+    expect(api.disarms, 0);
   });
 
   testWidgets('engine_events_ending_shows_warning', (tester) async {
@@ -1157,11 +1243,7 @@ void main() {
 
     testWidgets('night_strip_is_red_on_black', (tester) async {
       await closedAnyway(tester);
-      final mode = find.byKey(const Key('colourModeButton'));
-      await tester.tap(mode); // Day -> Dusk
-      await tester.pumpAndSettle();
-      await tester.tap(mode); // Dusk -> Night
-      await tester.pumpAndSettle();
+      await setColourMode(tester, ColourModeDto.night);
       const white = Color(0xFFFFFFFF);
       final texts = tester.widgetList<Text>(
         find.descendant(of: strip, matching: find.byType(Text)),
@@ -1296,6 +1378,244 @@ void main() {
       await tester.pumpAndSettle();
       expect(service.running, isTrue);
       expect(find.textContaining(serviceStartTimeoutText), findsNothing);
+    });
+  });
+
+  // Part 3 (#116), task 3.5: the radius shows on the chart while it is set.
+  group('radius preview', () {
+    final preview = find.byKey(const Key('anchorPreview'));
+    const wide = Size(1280, 800);
+    const narrow = Size(700, 900);
+
+    Future<void> pumpAt(
+      WidgetTester tester, {
+      required Size size,
+      required UiSize ui,
+      required bool linux,
+      ColourModeDto mode = ColourModeDto.day,
+    }) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = size;
+      addTearDown(tester.view.reset);
+      if (linux) {
+        debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      }
+      await tester.pumpWidget(
+        DhruvaApp(
+          api: api,
+          alarmService: service,
+          alarmPlayer: player,
+          initialSize: ui,
+          initialMode: mode,
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+
+    Future<void> open(WidgetTester tester) async {
+      final row = find.byKey(const Key('menuAnchor'));
+      if (tester.any(row)) {
+        // A short menu scrolls.
+        final pos = Scrollable.of(tester.element(row)).position;
+        pos.jumpTo(pos.maxScrollExtent);
+      } else {
+        await tester.tap(find.byKey(const Key('menuButton')));
+      }
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('menuAnchor')));
+      await tester.pumpAndSettle();
+    }
+
+    /// The preview's radius in metres, from its first point to the boat.
+    double radiusOf(WidgetTester tester) {
+      final layer = tester.widget<PolylineLayer>(preview);
+      final pts = layer.polylines.single.points;
+      final boat = LatLng(api.fix!.pos.lat, api.fix!.pos.lon);
+      return const Distance().as(LengthUnit.Meter, boat, pts.first);
+    }
+
+    /// The sheet's list may be taller than the sidebar: scroll [key] fully
+    /// into view (a built-but-clipped widget is not enough).
+    Future<void> reveal(WidgetTester tester, Key key) async {
+      await tester.scrollUntilVisible(
+        find.byKey(key),
+        100,
+        scrollable: find
+            .ancestor(
+              of: find.byKey(const Key('anchorStatus')),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      await tester.ensureVisible(find.byKey(key));
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> slide(WidgetTester tester, double v) async {
+      await reveal(tester, const Key('radiusSlider'));
+      tester.widget<Slider>(find.byKey(const Key('radiusSlider'))).onChanged!(
+        v,
+      );
+    }
+
+    Future<void> drop(WidgetTester tester) async {
+      await reveal(tester, const Key('dropAnchorButton'));
+      // A real tap: it must be hit-testable, not under the sidebar footer.
+      await tester.tap(find.byKey(const Key('dropAnchorButton')));
+      await tester.pumpAndSettle();
+    }
+
+    for (final ui in UiSize.values.where((u) => u != UiSize.auto)) {
+      for (final linux in [false, true]) {
+        final where = '${ui.name}${linux ? '_linux' : ''}';
+        for (final size in [wide, narrow]) {
+          final at = '${size == wide ? 'wide' : 'narrow'}_$where';
+
+          testWidgets('preview_follows_slider_$at', (tester) async {
+            api.boat = true;
+            api.fix = fixAt(15, 73.8);
+            await pumpAt(tester, size: size, ui: ui, linux: linux);
+            await open(tester);
+            if (size == narrow) {
+              // A full page covers the chart: nothing to draw.
+              expect(preview, findsNothing);
+              return;
+            }
+            expect(preview, findsOneWidget);
+            expect(radiusOf(tester), closeTo(40, 1.5));
+            await slide(tester, 120);
+            await tester.pump();
+            expect(radiusOf(tester), closeTo(120, 3));
+            expect(api.arms, isEmpty, reason: 'display only');
+            expect(api.config, isNull);
+          });
+
+          testWidgets('preview_gone_after_arming_$at', (tester) async {
+            api.boat = true;
+            api.fix = fixAt(15, 73.8);
+            await pumpAt(tester, size: size, ui: ui, linux: linux);
+            await open(tester);
+            await drop(tester);
+            expect(preview, findsNothing);
+            if (size == wide) {
+              // The next fix redraws the chart with the armed circle.
+              api.emitFix(fixAt(15, 73.8));
+              await tester.pump(const Duration(milliseconds: 100));
+              expect(find.byKey(const Key('anchorCircle')), findsOneWidget);
+              expect(preview, findsNothing);
+            }
+          });
+
+          testWidgets('preview_gone_after_closing_$at', (tester) async {
+            api.boat = true;
+            api.fix = fixAt(15, 73.8);
+            await pumpAt(tester, size: size, ui: ui, linux: linux);
+            await open(tester);
+            await tester.tap(find.byKey(const Key('backButton')));
+            await tester.pumpAndSettle();
+            expect(preview, findsNothing);
+            expect(api.arms, isEmpty);
+            if (size == wide) {
+              await open(tester);
+              expect(preview, findsOneWidget);
+              await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+              await tester.pumpAndSettle();
+              expect(preview, findsNothing, reason: 'Esc closes it too');
+            }
+          });
+
+          testWidgets('arming_refused_shows_error_and_keeps_preview_off_$at', (
+            tester,
+          ) async {
+            api.boat = true;
+            api.fix = fixAt(15, 73.8);
+            await pumpAt(tester, size: size, ui: ui, linux: linux);
+            await open(tester);
+            api.failArm = const BridgeError(
+              kind: BridgeErrorKind.notBoatGps,
+              message: '',
+            );
+            await drop(tester);
+            expect(find.byKey(const Key('anchorError')), findsOneWidget);
+            // A fix redraws the chart: still no armed circle, no preview.
+            api.emitFix(fixAt(15, 73.8));
+            await tester.pump(const Duration(milliseconds: 100));
+            expect(find.byKey(const Key('anchorCircle')), findsNothing);
+            expect(preview, findsNothing);
+            expect(api.arms, isEmpty);
+            if (size == wide) {
+              // Moving the slider again brings the preview back.
+              await slide(tester, 90);
+              await tester.pump();
+              expect(preview, findsOneWidget);
+              expect(radiusOf(tester), closeTo(90, 3));
+              expect(api.arms, isEmpty);
+            }
+            await tester.tap(find.byKey(const Key('backButton')));
+            await tester.pumpAndSettle();
+            expect(preview, findsNothing, reason: 'nothing left behind');
+            expect(find.byKey(const Key('anchorCircle')), findsNothing);
+          });
+        }
+      }
+    }
+
+    testWidgets('no_fix_no_preview', (tester) async {
+      api.boat = true;
+      await pumpAt(tester, size: wide, ui: UiSize.comfortable, linux: false);
+      await open(tester);
+      await reveal(tester, const Key('radiusSlider'));
+      expect(find.byKey(const Key('radiusSlider')), findsOneWidget);
+      expect(preview, findsNothing);
+    });
+
+    testWidgets('preview_cleared_when_window_crosses_cut_off', (tester) async {
+      api.boat = true;
+      api.fix = fixAt(15, 73.8);
+      await pumpAt(tester, size: wide, ui: UiSize.comfortable, linux: false);
+      await open(tester);
+      await slide(tester, 150);
+      await tester.pump();
+      expect(radiusOf(tester), closeTo(150, 3));
+      tester.view.physicalSize = narrow;
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(preview, findsNothing, reason: 'full page: no chart showing');
+      tester.view.physicalSize = wide;
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      // The reopened sheet starts at 40 m again; the preview follows it.
+      await reveal(tester, const Key('radiusSlider'));
+      expect(
+        tester.widget<Slider>(find.byKey(const Key('radiusSlider'))).value,
+        40,
+      );
+      expect(preview, findsOneWidget);
+      expect(radiusOf(tester), closeTo(40, 1.5));
+      // And it is gone for good once the sheet is.
+      await tester.tap(find.byKey(const Key('backButton')));
+      await tester.pumpAndSettle();
+      expect(preview, findsNothing);
+    });
+
+    testWidgets('night_preview_has_no_white', (tester) async {
+      api.boat = true;
+      api.fix = fixAt(15, 73.8);
+      await pumpAt(
+        tester,
+        size: wide,
+        ui: UiSize.comfortable,
+        linux: false,
+        mode: ColourModeDto.night,
+      );
+      await open(tester);
+      final line = tester.widget<PolylineLayer>(preview).polylines.single;
+      final c = line.color;
+      expect(c, isNot(const Color(0xFFFFFFFF)));
+      expect(c.r, greaterThan(c.g));
+      expect(c.r, greaterThan(c.b));
+      expect(line.pattern.segments, isNotNull, reason: 'dashed');
     });
   });
 }

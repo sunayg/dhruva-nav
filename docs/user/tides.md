@@ -36,17 +36,18 @@ If a station can't be predicted, the panel says `No prediction` and why.
 
 ## Tide data settings
 
-**Menu → Settings → Tide data → Tide data sets and units**:
+**Menu → Settings → Tides**:
 
-- **Data sets.** Two sets are built in, XTide and TICON, each with a
+- **Tide files.** Two sets are built in, XTide and TICON, each with a
   switch.
-- **Add tide files** adds your own XTide data: a `.tcd` file, or an
-  `.IDX` file with its `HARMONIC` file. Dhruva keeps its own copy. Your
+- **+ Add tide files** (then **Choose files** or **Type a path**) adds
+  your own XTide data: a `.tcd` file, or an `.IDX` file with its
+  `HARMONIC` file. Dhruva keeps its own copy. Your
   files come before the built-in sets; **Move up** and **Move down** set
   their order. Where two sources have the same station, the first one is
-  used. **Remove file** removes a file again.
-- **Height unit**: **Metres** or **Feet**.
-- **Time zone of the times**: **Station**, **Device** or **UTC**. If a
+  used. To remove a file again, tap **⋯**, then **Remove**.
+- **Height**: **Metres** or **Feet**.
+- **Time zone**: **Station**, **Device** or **UTC**. If a
   station's time zone is unknown, its times are shown in UTC and the panel
   says so.
 - **Credits**: where the built-in data comes from, and its licences.

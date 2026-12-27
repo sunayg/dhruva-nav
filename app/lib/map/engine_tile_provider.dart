@@ -25,10 +25,15 @@ class EngineTileProvider extends TileProvider {
     this.mode,
     this.generation, {
     this.layer = EngineTileLayer.charts,
+    this.band,
   });
 
   final EngineApi api;
   final EngineTileLayer layer;
+
+  /// The raster band this provider draws (an index into `chartBands()`).
+  /// Null: the whole chart stack in one tile, as the download map shows it.
+  final int? band;
   final ColourModeDto Function() mode;
   final int Function() generation;
 
@@ -61,6 +66,7 @@ class EngineTileProvider extends TileProvider {
         mode(),
         generation(),
         layer: layer,
+        band: band,
         cancelLoading: cancelLoading,
         queue: _queue,
       );
@@ -93,7 +99,7 @@ class RenderQueue {
   }
 }
 
-/// One engine tile. Its key is (api, z, x, y, mode, chart generation, layer): a
+/// One engine tile. Its key is (api, z, x, y, mode, chart generation, layer, band): a
 /// colour-mode or chart-set change never shows a tile made for another.
 @immutable
 class EngineTileImage extends ImageProvider<EngineTileImage> {
@@ -105,6 +111,7 @@ class EngineTileImage extends ImageProvider<EngineTileImage> {
     this.mode,
     this.generation, {
     this.layer = EngineTileLayer.charts,
+    this.band,
     this.cancelLoading,
     this.queue,
   });
@@ -116,6 +123,7 @@ class EngineTileImage extends ImageProvider<EngineTileImage> {
   final ColourModeDto mode;
   final int generation;
   final EngineTileLayer layer;
+  final int? band;
 
   /// Completes when flutter_map drops the tile. Not part of the key.
   final Future<void>? cancelLoading;
@@ -141,7 +149,7 @@ class EngineTileImage extends ImageProvider<EngineTileImage> {
       codec: _load(key, decode).whenComplete(() => loaded = true),
       scale: 1,
       debugLabel:
-          'engine tile ${layer.name} $z/$x/$y ${mode.name} g$generation',
+          'engine tile ${layer.name} b$band $z/$x/$y ${mode.name} g$generation',
     );
   }
 
@@ -167,23 +175,32 @@ class EngineTileImage extends ImageProvider<EngineTileImage> {
     cancelLoading?.then((_) => cancelled = true);
 
     await queue?.acquire();
-    Uint8List png;
+    TileDto tile;
     try {
       if (cancelled) return await blank(evict: false);
       // "No overlay here" (null) is a real result: the stand-in stays
       // cached, so the tile is not asked for again.
-      final out = layer == EngineTileLayer.overlayPacks
+      final b = band;
+      final out = b != null
+          ? await api.renderBandTile(b, z, x, y, mode)
+          : layer == EngineTileLayer.overlayPacks
           ? await api.renderOverlayTile(z, x, y, mode)
           : await api.renderTile(z, x, y, mode);
       if (out == null) return await blank(evict: false);
-      png = out;
+      tile = out;
     } catch (e) {
       debugPrint('Tile $z/$x/$y (${mode.name}) failed: $e');
       return blank(evict: true);
     } finally {
       queue?.release();
     }
-    return decode(await ui.ImmutableBuffer.fromUint8List(png));
+    // A chart failed to draw into it: show it, but don't keep it, so the
+    // next draw asks the engine again (#110). Not when the tile was
+    // dropped meanwhile: it is out of the cache already.
+    if (!tile.complete && !cancelled) {
+      scheduleMicrotask(() => PaintingBinding.instance.imageCache.evict(key));
+    }
+    return decode(await ui.ImmutableBuffer.fromUint8List(tile.png));
   }
 
   @override
@@ -195,9 +212,18 @@ class EngineTileImage extends ImageProvider<EngineTileImage> {
       other.y == y &&
       other.mode == mode &&
       other.generation == generation &&
-      other.layer == layer;
+      other.layer == layer &&
+      other.band == band;
 
   @override
-  int get hashCode =>
-      Object.hash(identityHashCode(api), z, x, y, mode, generation, layer);
+  int get hashCode => Object.hash(
+    identityHashCode(api),
+    z,
+    x,
+    y,
+    mode,
+    generation,
+    layer,
+    band,
+  );
 }

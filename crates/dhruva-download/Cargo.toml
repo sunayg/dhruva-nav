@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "dhruva-download"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dhruva-core = { path = "../dhruva-core" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+rusqlite.workspace = true
+ureq.workspace = true
+rustls.workspace = true
+sevenz-rust2.workspace = true
+zip.workspace = true
+
+[features]
+# Local HTTP test server, for this crate's tests and other crates' tests.
+# The crate's own tests enable it through the self dev-dependency below.
+test-server = ["sevenz-rust2/compress"]
+
+[dev-dependencies]
+dhruva-download = { path = ".", features = ["test-server"] }
+tempfile.workspace = true

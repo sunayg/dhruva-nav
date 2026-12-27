@@ -30,12 +30,15 @@ class DhruvaColors extends ThemeExtension<DhruvaColors> {
     required this.alarmText,
     required this.alarmButtonBackground,
     required this.alarmButtonText,
+    required this.alarmSilenceBackground,
+    required this.alarmSilenceText,
     required this.tideCurve,
     required this.tideFill,
     required this.tideNow,
     required this.tideMarker,
     required this.tideMarkerOutline,
     required this.currentMarker,
+    this.filledButtons = true,
   });
 
   /// Boat icon fill and outline.
@@ -64,6 +67,10 @@ class DhruvaColors extends ThemeExtension<DhruvaColors> {
   final Color alarmButtonBackground;
   final Color alarmButtonText;
 
+  /// The filled Silence button on the MOB alarm block.
+  final Color alarmSilenceBackground;
+  final Color alarmSilenceText;
+
   /// Tides: the graph's curve, the area under it and the "now" line;
   /// the tide marker on the chart and its outline; the current arrow.
   final Color tideCurve;
@@ -72,6 +79,10 @@ class DhruvaColors extends ThemeExtension<DhruvaColors> {
   final Color tideMarker;
   final Color tideMarkerOutline;
   final Color currentMarker;
+
+  /// Main buttons are filled. False at Night, where filled red is for
+  /// MOB only, so a main button is outlined instead.
+  final bool filledButtons;
 
   @override
   DhruvaColors copyWith() => this;
@@ -100,6 +111,16 @@ class DhruvaColors extends ThemeExtension<DhruvaColors> {
         t,
       )!,
       alarmButtonText: Color.lerp(alarmButtonText, other.alarmButtonText, t)!,
+      alarmSilenceBackground: Color.lerp(
+        alarmSilenceBackground,
+        other.alarmSilenceBackground,
+        t,
+      )!,
+      alarmSilenceText: Color.lerp(
+        alarmSilenceText,
+        other.alarmSilenceText,
+        t,
+      )!,
       tideCurve: Color.lerp(tideCurve, other.tideCurve, t)!,
       tideFill: Color.lerp(tideFill, other.tideFill, t)!,
       tideNow: Color.lerp(tideNow, other.tideNow, t)!,
@@ -110,6 +131,7 @@ class DhruvaColors extends ThemeExtension<DhruvaColors> {
         t,
       )!,
       currentMarker: Color.lerp(currentMarker, other.currentMarker, t)!,
+      filledButtons: t < 0.5 ? filledButtons : other.filledButtons,
     );
   }
 }
@@ -129,6 +151,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.buttonMinWidth,
     required this.smallButton,
     required this.bigButton,
+    required this.menuButtonMinWidth,
+    required this.shortScreen,
     required this.stripMin,
     required this.bannerMin,
     required this.numeral,
@@ -139,7 +163,6 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.treeIndent,
     required this.chartListItem,
     required this.sheetRow,
-    required this.groupButtonMaxWidth,
     required this.markDot,
     required this.draftMarker,
     required this.mapButtonGap,
@@ -153,9 +176,13 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.gapLarge,
     required this.noteBorder,
     required this.mobButton,
+    required this.sidebarWidth,
+    required this.sidebarFoldedWidth,
     required this.alarmButton,
     required this.mobNumeral,
     required this.mobArrow,
+    required this.mobArrowSounding,
+    required this.mobFigure,
     required this.mobStripMaxHeight,
     required this.tideMarker,
     required this.tideGraphHeight,
@@ -170,6 +197,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.squeezedButton,
     required this.tapFloor,
     required this.shortGap,
+    required this.pageHeaderPad,
+    required this.textButtonPadH,
     required this.shortPad,
     required this.shortErrorPad,
     required this.shortNotesMax,
@@ -182,10 +211,19 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.sideStripsBelow,
     required this.sideChartMin,
     required this.sideChartFloor,
+    required this.sidebarShortBelow,
     required this.instrumentFloor,
     required this.panelWidth,
     required this.draftStripMin,
     required this.noticeMin,
+    required this.packOutline,
+    required this.packOutlineSelected,
+    required this.mapPreviewHeight,
+    required this.dashOn,
+    required this.dashOff,
+    required this.editCancelWidth,
+    required this.editDoneWidth,
+    required this.editTextMaxScreenFraction,
   });
 
   static const comfortable = DhruvaSizes._(
@@ -198,6 +236,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     buttonMinWidth: 96,
     smallButton: 48,
     bigButton: 64,
+    menuButtonMinWidth: 150,
+    shortScreen: 480,
     stripMin: 56,
     bannerMin: 48,
     numeral: 44,
@@ -208,7 +248,6 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     treeIndent: 24,
     chartListItem: 96,
     sheetRow: 56,
-    groupButtonMaxWidth: 180,
     markDot: 12,
     draftMarker: 16,
     mapButtonGap: 16,
@@ -222,9 +261,13 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     gapLarge: 16,
     noteBorder: 3,
     mobButton: 64,
+    sidebarWidth: 360,
+    sidebarFoldedWidth: 96,
     alarmButton: 56,
     mobNumeral: 64,
-    mobArrow: 200,
+    mobArrow: 140,
+    mobArrowSounding: 112,
+    mobFigure: 48,
     mobStripMaxHeight: 280,
     tideMarker: 48,
     tideGraphHeight: 220,
@@ -239,6 +282,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     squeezedButton: 48,
     tapFloor: 48,
     shortGap: 2,
+    pageHeaderPad: 8,
+    textButtonPadH: 12,
     shortPad: 6,
     shortErrorPad: 4,
     shortNotesMax: 24,
@@ -251,10 +296,19 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     sideStripsBelow: 560,
     sideChartMin: 280,
     sideChartFloor: 160,
+    sidebarShortBelow: 560,
     instrumentFloor: 80,
     panelWidth: 420,
     draftStripMin: 56,
     noticeMin: 48,
+    packOutline: 2,
+    packOutlineSelected: 4,
+    mapPreviewHeight: 280,
+    dashOn: 12,
+    dashOff: 8,
+    editCancelWidth: 110,
+    editDoneWidth: 140,
+    editTextMaxScreenFraction: 0.2,
   );
 
   static const compact = DhruvaSizes._(
@@ -267,6 +321,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     buttonMinWidth: 64,
     smallButton: 40,
     bigButton: 48,
+    menuButtonMinWidth: 130,
+    shortScreen: 480,
     stripMin: 40,
     bannerMin: 40,
     numeral: 40,
@@ -277,7 +333,6 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     treeIndent: 16,
     chartListItem: 72,
     sheetRow: 44,
-    groupButtonMaxWidth: 160,
     markDot: 10,
     draftMarker: 12,
     mapButtonGap: 8,
@@ -291,9 +346,13 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     gapLarge: 12,
     noteBorder: 2,
     mobButton: 48,
+    sidebarWidth: 300,
+    sidebarFoldedWidth: 76,
     alarmButton: 56,
     mobNumeral: 48,
     mobArrow: 140,
+    mobArrowSounding: 96,
+    mobFigure: 40,
     mobStripMaxHeight: 200,
     tideMarker: 40,
     tideGraphHeight: 160,
@@ -308,6 +367,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     squeezedButton: 40,
     tapFloor: 40,
     shortGap: 2,
+    pageHeaderPad: 8,
+    textButtonPadH: 12,
     shortPad: 6,
     shortErrorPad: 4,
     shortNotesMax: 24,
@@ -320,10 +381,19 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     sideStripsBelow: 480,
     sideChartMin: 240,
     sideChartFloor: 128,
+    sidebarShortBelow: 480,
     instrumentFloor: 72,
     panelWidth: 360,
     draftStripMin: 40,
     noticeMin: 40,
+    packOutline: 1.5,
+    packOutlineSelected: 3,
+    mapPreviewHeight: 220,
+    dashOn: 9,
+    dashOff: 6,
+    editCancelWidth: 110,
+    editDoneWidth: 140,
+    editTextMaxScreenFraction: 0.2,
   );
 
   static DhruvaSizes forDensity(UiDensity d) => switch (d) {
@@ -353,6 +423,14 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// The main button of a bar (route editing Done).
   final double bigButton;
 
+  /// The least width of an action button in the menu. The menu puts as many
+  /// buttons in a row as fit at this width.
+  final double menuButtonMinWidth;
+
+  /// A screen shorter than this (a phone held sideways) is short: the menu
+  /// puts the place rows first, so they are in view.
+  final double shortScreen;
+
   /// Minimum heights of the anchor strip and the GPS-off banner.
   final double stripMin;
   final double bannerMin;
@@ -373,9 +451,6 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
 
   /// A row of a choice sheet (the chart sheet).
   final double sheetRow;
-
-  /// The chart group button's widest, before the name is cut short.
-  final double groupButtonMaxWidth;
 
   /// The dot on the group button when charts are switched off.
   final double markDot;
@@ -412,6 +487,10 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// The man-overboard button: round, and its whole area is the hold target.
   final double mobButton;
 
+  /// Width of the sidebar on a wide window, and folded to icons.
+  final double sidebarWidth;
+  final double sidebarFoldedWidth;
+
   /// The main button of an alarm screen (MOB Silence): 56 in both sizes.
   final double alarmButton;
 
@@ -420,6 +499,13 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
 
   /// The MOB screen's arrow to the target: its width and height.
   final double mobArrow;
+
+  /// The smaller arrow while the alarm sounds, so the figures and the
+  /// alarm block fit on a phone.
+  final double mobArrowSounding;
+
+  /// The bearing and distance numbers on the MOB screen.
+  final double mobFigure;
 
   /// The tallest the MOB strip grows; more lines scroll inside it, so the
   /// strip never pushes the chart or the MOB button off a short screen.
@@ -453,6 +539,13 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// padding of the MOB strip, the padding of its error line and the height
   /// of its scrolling notes.
   final double shortGap;
+
+  /// A page header's padding (top and sides) and the gap after its Back
+  /// button.
+  final double pageHeaderPad;
+
+  /// The side padding of a text button in a page header.
+  final double textButtonPadH;
   final double shortPad;
   final double shortErrorPad;
   final double shortNotesMax;
@@ -482,6 +575,10 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   final double sideChartMin;
   final double sideChartFloor;
 
+  /// A sidebar shorter than this (a tablet on its side) puts Fold beside
+  /// MOB and Centre, to leave the place the room.
+  final double sidebarShortBelow;
+
   /// The least height the instrument strip keeps (its first row of
   /// numbers, whole, with no cue over it) when the safety strips want more room than the screen has.
   /// The strips come first: the instruments then scroll in what is left.
@@ -492,6 +589,27 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   final double panelWidth;
   final double draftStripMin;
   final double noticeMin;
+
+  /// Get charts: the line width of a pack's outline on the map, and of the
+  /// selected one; the map's height above the list (it never takes more
+  /// than about half the screen).
+  final double packOutline;
+  final double packOutlineSelected;
+  final double mapPreviewHeight;
+
+  /// Dashed lines drawn on the chart (the anchor radius preview, the outline
+  /// of a pack not downloaded): the dash and the gap.
+  final double dashOn;
+  final double dashOff;
+
+  /// The route edit bar on the chart's foot: its Cancel and Done buttons'
+  /// minimum widths.
+  final double editCancelWidth;
+  final double editDoneWidth;
+
+  /// The most of the screen's height the edit bar's text above those
+  /// buttons takes; more (large text) scrolls, so the chart keeps its room.
+  final double editTextMaxScreenFraction;
 
   /// A dialog button's minimum size.
   Size get dialogButton => Size(buttonMinWidth, button);
@@ -545,6 +663,8 @@ abstract final class DhruvaTheme {
         alarmText: Color(0xFFFFFFFF),
         alarmButtonBackground: Color(0xFFFFFFFF),
         alarmButtonText: Color(0xFFB00000),
+        alarmSilenceBackground: Color(0xFFFFFFFF),
+        alarmSilenceText: Color(0xFFB00000),
         tideCurve: Color(0xFF0B3D91),
         tideFill: Color(0x330B3D91),
         tideNow: Color(0xFFC00060),
@@ -574,6 +694,8 @@ abstract final class DhruvaTheme {
         alarmText: Color(0xFFE0C48A),
         alarmButtonBackground: Color(0xFFE0C48A),
         alarmButtonText: Color(0xFF8E1010),
+        alarmSilenceBackground: Color(0xFFE0C48A),
+        alarmSilenceText: Color(0xFF8E1010),
         tideCurve: Color(0xFFE0C48A),
         tideFill: Color(0x33E0C48A),
         tideNow: Color(0xFFE07030),
@@ -603,12 +725,15 @@ abstract final class DhruvaTheme {
         alarmText: Color(0xFFFF2020),
         alarmButtonBackground: _black,
         alarmButtonText: Color(0xFFFF2020),
+        alarmSilenceBackground: Color(0xFFFF2020),
+        alarmSilenceText: _black,
         tideCurve: nightRed,
         tideFill: Color(0x33B00000),
         tideNow: nightRed,
         tideMarker: nightRed,
         tideMarkerOutline: _black,
         currentMarker: nightRed,
+        filledButtons: false,
       ),
     ),
   };

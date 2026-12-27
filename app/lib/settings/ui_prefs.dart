@@ -39,6 +39,9 @@ abstract class UiPrefsStore {
   Future<void> saveSize(UiSize size);
   Future<void> saveBearings(BearingMode mode);
   Future<void> saveInstrumentsFolded(bool folded);
+
+  /// Whether the sidebar (wide windows) is folded.
+  Future<void> saveSidebarFolded(bool folded);
   Future<void> saveChartView(ChartView view);
 }
 
@@ -53,6 +56,8 @@ class FileUiPrefsStore implements UiPrefsStore {
   static File _foldedFile(Directory dir) =>
       File('${dir.path}/instruments_folded');
 
+  static File _sidebarFile(Directory dir) => File('${dir.path}/sidebar_folded');
+
   static File _viewFile(Directory dir) => File('${dir.path}/chart_view');
 
   /// The saved values; Auto, unfolded and no last view for any missing,
@@ -61,6 +66,7 @@ class FileUiPrefsStore implements UiPrefsStore {
     ({
       UiSize size,
       bool instrumentsFolded,
+      bool sidebarFolded,
       BearingMode bearings,
       ChartView? lastView,
     })
@@ -68,12 +74,14 @@ class FileUiPrefsStore implements UiPrefsStore {
   load(Directory dataDir) async {
     final size = await _read(_sizeFile(dataDir));
     final folded = await _read(_foldedFile(dataDir));
+    final sidebar = await _read(_sidebarFile(dataDir));
     final bearings = await _read(_bearingsFile(dataDir));
     final view = await _read(_viewFile(dataDir));
     return (
       size:
           UiSize.values.where((s) => s.name == size).firstOrNull ?? UiSize.auto,
       instrumentsFolded: folded == 'true',
+      sidebarFolded: sidebar == 'true',
       bearings:
           BearingMode.values.where((b) => b.name == bearings).firstOrNull ??
           BearingMode.trueOnly,
@@ -101,6 +109,10 @@ class FileUiPrefsStore implements UiPrefsStore {
   @override
   Future<void> saveInstrumentsFolded(bool folded) =>
       _write(_foldedFile(dataDir), '$folded');
+
+  @override
+  Future<void> saveSidebarFolded(bool folded) =>
+      _write(_sidebarFile(dataDir), '$folded');
 
   @override
   Future<void> saveChartView(ChartView view) =>

@@ -10,7 +10,7 @@ use dhruva_core::{Bounds, LatLon, TileId, lonlat_to_world_px, tile_bounds, world
 use dhruva_s52::{
     CacheKey, CellContext, DRAW_LIST_CACHE_BYTES, DRAW_LIST_CACHE_ENTRIES, DisplayCategory,
     DrawItem, DrawList, DrawListCache, LOGICAL_PX_PER_MM, Library, RasterClip, S52Settings,
-    VectorRequest, build_draw_list, view_scale,
+    VectorRequest, build_draw_list, build_draw_list_ranked, view_scale,
 };
 use dhruva_s57::{
     CellSource, EdgeSpan, Feature, Geometry, PACK_OVER_CM93_RANK, PreparedCell, Prim, S57Cell,
@@ -298,6 +298,115 @@ fn depare_becomes_triangles_covering_area() {
     );
 }
 
+/// How far past the tile an area fill reaches, in tile units (#87).
+const FILL_MARGIN: f64 = 64.0;
+
+/// A triangle cut to the tile square (Sutherland-Hodgman).
+fn cut_to_tile(t: [[f64; 2]; 3]) -> Vec<[f64; 2]> {
+    let mut poly = t.to_vec();
+    // Each edge: (axis, bound, keep below).
+    for (axis, bound, below) in [
+        (0, 0.0, false),
+        (0, TILE_UNITS, true),
+        (1, 0.0, false),
+        (1, TILE_UNITS, true),
+    ] {
+        let keep = |p: &[f64; 2]| {
+            if below {
+                p[axis] <= bound
+            } else {
+                p[axis] >= bound
+            }
+        };
+        let mut out = Vec::new();
+        for i in 0..poly.len() {
+            let a = poly[i];
+            let b = poly[(i + 1) % poly.len()];
+            if keep(&a) {
+                out.push(a);
+            }
+            if keep(&a) != keep(&b) {
+                let k = (bound - a[axis]) / (b[axis] - a[axis]);
+                out.push([a[0] + k * (b[0] - a[0]), a[1] + k * (b[1] - a[1])]);
+            }
+        }
+        poly = out;
+        if poly.is_empty() {
+            break;
+        }
+    }
+    poly
+}
+
+/// Area of a colour's triangles inside the tile square.
+fn triangle_area_in_tile(list: &DrawList, colour: u16) -> f64 {
+    let mut total = 0.0;
+    for item in &list.items {
+        let DrawItem::Triangles {
+            colour: c,
+            vertices,
+            ..
+        } = item
+        else {
+            continue;
+        };
+        if *c != colour {
+            continue;
+        }
+        for t in vertices.chunks(3) {
+            let p = cut_to_tile([t[0], t[1], t[2]].map(|q| q.map(f64::from)));
+            let n = p.len();
+            total += (0..n)
+                .map(|i| p[i][0] * p[(i + 1) % n][1] - p[(i + 1) % n][0] * p[i][1])
+                .sum::<f64>()
+                .abs()
+                / 2.0;
+        }
+    }
+    total
+}
+
+/// Issue #87: an area fill reaches past the tile edge, so the painter's
+/// cut at the tile's whole-pixel edge, not the fill's own edge, decides
+/// where it stops. A fill that stopped exactly at the edge left a hairline
+/// of background between tiles at a fractional zoom or pixel ratio.
+#[test]
+fn area_fill_reaches_past_the_tile_edge() {
+    let w = written(CellSpec::default());
+    let t = tile_at(ll(40.02, -73.975), 15);
+    let tb = tile_bounds(t);
+    // The tile and its margin lie inside the DEPARE square, south of its
+    // hole (both from the s57_writer fixture).
+    let (south, west, north, east) = (SQUARE[0].0, SQUARE[0].1, SQUARE[2].0, SQUARE[2].1);
+    let hole_south = HOLE[0].0;
+    let pad = (tb.east - tb.west) * 0.1;
+    assert!(
+        tb.west - pad > west
+            && tb.east + pad < east
+            && tb.south - pad > south
+            && tb.north + pad < north.min(hole_south),
+        "tile {t:?} {tb:?} is not clear inside the square"
+    );
+    let list = build_draw_list(&[&w.cell], &request(t), lib());
+    let depvs = colour("DEPVS");
+    let half = FILL_MARGIN / 2.0;
+    for p in [
+        [-half, 2048.0],
+        [TILE_UNITS + half, 2048.0],
+        [2048.0, -half],
+        [2048.0, TILE_UNITS + half],
+        [-half, -half],
+        [TILE_UNITS + half, TILE_UNITS + half],
+    ] {
+        assert!(
+            visible_triangles_at(&list, p)
+                .iter()
+                .any(|(_, c)| *c == depvs),
+            "no fill at {p:?}"
+        );
+    }
+}
+
 #[test]
 fn area_split_across_tiles_has_no_gap() {
     let w = written(CellSpec::default());
@@ -311,16 +420,18 @@ fn area_split_across_tiles_has_no_gap() {
     }
     assert!(tiles.len() >= 2, "the square must span tiles");
     let depvs = colour("DEPVS");
-    // Each tile's triangles, in one frame: the first tile's units.
+    // Each tile's triangles within the tile (fills reach a little past it,
+    // where the painter cuts them), in one frame: the first tile's units.
     let mut total = 0.0;
     for t in &tiles {
         let list = build_draw_list(&[&w.cell], &request(*t), lib());
-        total += triangle_area(&list, depvs);
-        // Nothing outside the tile.
+        total += triangle_area_in_tile(&list, depvs);
+        // Nothing past the fill margin.
         for item in &list.items {
             if let DrawItem::Triangles { vertices, .. } = item {
                 for v in vertices {
-                    assert!((0.0..=4096.0).contains(&v[0]) && (0.0..=4096.0).contains(&v[1]));
+                    let ok = -FILL_MARGIN..=TILE_UNITS + FILL_MARGIN;
+                    assert!(ok.contains(&f64::from(v[0])) && ok.contains(&f64::from(v[1])));
                 }
             }
         }
@@ -1016,6 +1127,7 @@ fn scale_zero_cell_is_cut_by_finer_raster() {
         &[&w.cell],
         &VectorRequest {
             clip_out: vec![RasterClip {
+                rank: 0,
                 scale: 5_000_000,
                 rings: vec![ring],
             }],
@@ -1043,6 +1155,7 @@ fn raster_clip_out_cuts_only_coarser_cells() {
             &[&w.cell],
             &VectorRequest {
                 clip_out: vec![RasterClip {
+                    rank: 0,
                     scale,
                     rings: vec![ring.clone()],
                 }],
@@ -1095,6 +1208,43 @@ fn raster_clip_out_cuts_only_coarser_cells() {
 }
 
 #[test]
+fn ranked_clip_cuts_only_cells_of_its_rank_or_lower() {
+    let w = written(CellSpec::default()); // 1:22 000
+    let t = tile_at(ll(BUOY.0, BUOY.1), 16);
+    let buoy = units(ll(BUOY.0, BUOY.1), t);
+    let build = |clip_rank: u32, cell_rank: u32| {
+        build_draw_list_ranked(
+            &[&w.cell],
+            &[cell_rank],
+            &VectorRequest {
+                clip_out: vec![RasterClip {
+                    rank: clip_rank,
+                    scale: 10_000, // finer than the cell
+                    rings: vec![square(ll(BUOY.0, BUOY.1), 0.0005)],
+                }],
+                ..request(t)
+            },
+            lib(),
+        )
+    };
+    // The clip's folder is below the cell's (rank 5 under rank 3): no cut.
+    let below = build(5, 3);
+    assert!(
+        below
+            .items
+            .iter()
+            .all(|i| !matches!(i, DrawItem::ClipOut { .. }))
+    );
+    assert!(!visible_triangles_at(&below, buoy).is_empty());
+    // The same folder (same rank) and finer: it cuts the cell.
+    let same = build(3, 3);
+    assert!(matches!(same.items[0], DrawItem::ClipOut { .. }));
+    assert!(visible_triangles_at(&same, buoy).is_empty());
+    // A folder above the cell cuts it too.
+    assert!(visible_triangles_at(&build(1, 3), buoy).is_empty());
+}
+
+#[test]
 fn middle_kap_between_two_encs_leaves_no_hole() {
     let coarse = written(CellSpec {
         name: "DH3COARS".into(),
@@ -1110,6 +1260,7 @@ fn middle_kap_between_two_encs_leaves_no_hole() {
     let t = tile_at(ll(40.07, -73.93), 10);
     // The KAP (1:20 000) overlaps both cells.
     let kap = RasterClip {
+        rank: 0,
         scale: 20_000,
         rings: vec![square(ll(40.05, -73.95), 0.02)],
     };
@@ -2779,8 +2930,17 @@ fn area_across_180_fills_only_near_180() {
         tiles.dedup();
         for t in tiles {
             let list = build_draw_list(&[&cell], &request(t), lib());
-            let got = triangle_area(&list, depvs);
+            // Fills reach a margin past the tile (#87); the painter cuts
+            // them at its edge, so only the part inside counts.
+            let got = triangle_area_in_tile(&list, depvs);
             let want = across_box_in_tile(t);
+            for item in &list.items {
+                if let DrawItem::Triangles { vertices, .. } = item {
+                    let ok = -FILL_MARGIN..=TILE_UNITS + FILL_MARGIN;
+                    assert!(vertices.iter().all(|v| ok.contains(&f64::from(v[0]))
+                        && ok.contains(&f64::from(v[1]))));
+                }
+            }
             assert!(want > 0.0, "z{z} {t:?}: test box misses the tile");
             assert!(
                 (got - want).abs() / want < 0.01,
@@ -3905,6 +4065,7 @@ fn kap_cuts_cm93_whatever_scale() {
     // A KAP of scale 1:1 000 000 over the left half.
     let req = VectorRequest {
         clip_out: vec![RasterClip {
+            rank: 0,
             scale: 1_000_000,
             rings: vec![unit_square(t, -2000.0, -2000.0, 2048.0, 6000.0)],
         }],
@@ -3954,6 +4115,7 @@ fn pack_rank_cuts_cm93_not_enc() {
     );
     let req = VectorRequest {
         clip_out: vec![RasterClip {
+            rank: 0,
             scale: PACK_OVER_CM93_RANK,
             rings: vec![unit_square(t, -2000.0, -2000.0, 6000.0, 6000.0)],
         }],

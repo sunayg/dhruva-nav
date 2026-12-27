@@ -182,6 +182,56 @@ fn scan_finds_both_basemap_kinds_and_prefers_shapefile() {
 }
 
 #[test]
+fn catalog_skips_importing_folders() {
+    let d = tempfile::tempdir().unwrap();
+    let tile = TileId {
+        z: 8,
+        x: 140,
+        y: 100,
+    };
+    solid_kap(
+        &d.path().join("good.kap"),
+        tile_bounds(tile),
+        [9, 9, 9],
+        500_000,
+    );
+    // A half-copied import: a valid chart and a cut-off one.
+    let staging = d.path().join(".importing-abc");
+    fs::create_dir_all(&staging).unwrap();
+    solid_kap(
+        &staging.join("other.kap"),
+        tile_bounds(tile),
+        [1, 2, 3],
+        500_000,
+    );
+    fs::write(staging.join("cut.kap"), [0u8, 5, 22, 7]).unwrap();
+    let rep = scan(d.path());
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+    assert_eq!(rep.catalog.charts().len(), 1);
+}
+
+#[test]
+fn catalog_skips_import_record() {
+    let d = tempfile::tempdir().unwrap();
+    let tile = TileId {
+        z: 8,
+        x: 140,
+        y: 100,
+    };
+    let set = d.path().join("set");
+    fs::create_dir_all(&set).unwrap();
+    solid_kap(&set.join("good.kap"), tile_bounds(tile), [9, 9, 9], 500_000);
+    fs::write(
+        set.join(".dhruva-import"),
+        br#"{"source":"x","imported_ms":1}"#,
+    )
+    .unwrap();
+    let rep = scan(d.path());
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+    assert_eq!(rep.catalog.charts().len(), 1);
+}
+
+#[test]
 fn scan_ignores_macos_resource_forks() {
     let d = tempfile::tempdir().unwrap();
     let tile = TileId {
@@ -843,4 +893,81 @@ fn symlinked_set_with_dictionary_inside_opens() {
     assert!(rep.errors.is_empty(), "{:?}", rep.errors);
     assert_eq!(rep.catalog.charts().len(), 1);
     assert_eq!(rep.catalog.cm93_sets().len(), 1);
+}
+
+#[test]
+fn catalog_skips_download_and_replaced() {
+    let d = tempfile::tempdir().unwrap();
+    let tile = TileId {
+        z: 8,
+        x: 140,
+        y: 100,
+    };
+    solid_kap(
+        &d.path().join("good.kap"),
+        tile_bounds(tile),
+        [9, 9, 9],
+        500_000,
+    );
+    for work in [".download-1", ".replaced-1"] {
+        let dir = d.path().join(work);
+        fs::create_dir_all(&dir).unwrap();
+        solid_kap(
+            &dir.join("other.kap"),
+            tile_bounds(tile),
+            [1, 2, 3],
+            500_000,
+        );
+    }
+    let rep = scan(d.path());
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+    assert_eq!(rep.catalog.charts().len(), 1);
+}
+
+fn one_kap_folder() -> (tempfile::TempDir, PathBuf) {
+    let tmp = tempfile::tempdir().unwrap();
+    let charts = tmp.path().join("charts");
+    fs::create_dir_all(charts.join("kap")).unwrap();
+    solid_kap(
+        &charts.join("kap/a.kap"),
+        Bounds {
+            south: 1.0,
+            west: 1.0,
+            north: 2.0,
+            east: 2.0,
+        },
+        [0, 0, 255],
+        50_000,
+    );
+    (tmp, charts)
+}
+
+#[test]
+fn a_link_back_up_the_tree_is_walked_once() {
+    let (_tmp, charts) = one_kap_folder();
+    std::os::unix::fs::symlink(&charts, charts.join("kap/loop")).unwrap();
+    let rep = scan(&charts);
+    assert_eq!(rep.catalog.charts().len(), 1);
+    assert!(rep.complete);
+}
+
+#[test]
+fn a_folder_linked_twice_is_walked_once() {
+    let (_tmp, charts) = one_kap_folder();
+    std::os::unix::fs::symlink(charts.join("kap"), charts.join("again")).unwrap();
+    let rep = scan(&charts);
+    let paths: Vec<PathBuf> = rep
+        .catalog
+        .charts()
+        .iter()
+        .map(|c| c.path.clone())
+        .collect();
+    assert_eq!(paths, vec![charts.join("again/a.kap")], "the first by name");
+}
+
+#[test]
+fn overlapping_chart_folders_list_each_chart_once() {
+    let (_tmp, charts) = one_kap_folder();
+    let rep = Catalog::scan(&[charts.clone(), charts.join("kap")]);
+    assert_eq!(rep.catalog.charts().len(), 1);
 }

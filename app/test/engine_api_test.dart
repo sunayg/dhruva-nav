@@ -147,6 +147,51 @@ void main() {
   // has no test here: BridgeEngineApi needs a DhruvaEngine, which needs the
   // native library that unit tests cannot load.
 
+  test('motion and GPS request calls: fake keeps and returns them', () async {
+    // BridgeEngineApi forwards these four one to one; it cannot be built
+    // here (native library), so the fake is what the widgets see.
+    expect(api.lastMotion(), const MotionDto());
+    expect(api.gpsRequest().intervalMs, 1000);
+    expect(api.gpsRequest().recording, isFalse);
+    expect(api.gpsRequest().following, isFalse);
+    expect(api.fixIntervalS(), isNull);
+
+    api.motion = const MotionDto(sogKn: 4.5, cogDeg: 100, lastCogDeg: 100);
+    api.fixInterval = 1.0;
+    expect(api.lastMotion().sogKn, 4.5);
+    expect(api.lastMotion().cogDeg, 100);
+    expect(api.fixIntervalS(), 1.0);
+
+    api.setAppVisible(false);
+    api.setAppVisible(true);
+    expect(api.visibleCalls, [false, true]);
+
+    api.emitGpsRequest(
+      const GpsRequestDto(intervalMs: 5000, recording: true, following: false),
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(kinds, [EngineEventKind.gpsRequest]);
+    expect(api.gpsRequest().intervalMs, 5000);
+    expect(api.gpsRequest().recording, isTrue);
+  });
+
+  test('emitFix can carry the shown motion', () async {
+    final events = <EngineEventDto>[];
+    api.events().listen(events.add);
+    api.emitFix(
+      PositionFixDto(
+        pos: const LatLonDto(lat: 50, lon: 0),
+        sogKn: 5,
+        cogDeg: 80,
+        timeMs: 1,
+        source: FixSourceDto.device,
+      ),
+      shown: const MotionDto(sogKn: 4.5, cogDeg: 100, lastCogDeg: 100),
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(events.single.shown?.cogDeg, 100);
+  });
+
   test('fake vector tile is the draw list fixture', () async {
     final ppm = logicalPxPerMm();
     final bytes = await api.vectorTile(16, 19300, 24630, ppm);
@@ -542,7 +587,7 @@ void main() {
     api.overlayTileBytes = FakeEngineApi.tilePng;
     expect(api.overlayPacksOn(), isTrue);
     expect(
-      await api.renderOverlayTile(1, 0, 0, ColourModeDto.night),
+      (await api.renderOverlayTile(1, 0, 0, ColourModeDto.night))?.png,
       FakeEngineApi.tilePng,
     );
     expect(api.overlayTileRequests, [
@@ -831,5 +876,132 @@ void main() {
     expect(got.single.kind, EngineEventKind.plugins);
     expect(got.single.plugin!.req, 5);
     expect(got.single.plugin!.extensions, ['gpx']);
+  });
+
+  test('fake_records_download_calls', () async {
+    DownloadJobDto job(JobPhaseDto phase, {PauseWhyDto? why}) => DownloadJobDto(
+      id: 'job1',
+      sourceId: 'openseamap',
+      packId: 'fiji-kap',
+      name: 'OpenSeaMap Fiji',
+      phase: phase,
+      pauseWhy: why,
+      doneBytes: BigInt.from(10),
+      totalBytes: BigInt.from(100),
+      isUpdate: false,
+      onlyUnpackLeft: false,
+      keptAfterCancel: false,
+      waitingForScan: false,
+    );
+    final pack = PackDto(
+      id: 'fiji-kap',
+      name: 'Fiji',
+      bytes: BigInt.from(100),
+      unpackedBytes: BigInt.from(300),
+      bbox: const PackBoxDto(
+        westDeg: 170,
+        southDeg: -20,
+        eastDeg: -170,
+        northDeg: -10,
+      ),
+      bboxApprox: false,
+      region: 'fiji',
+    );
+    api.sources = [
+      SourceDto(
+        id: 'openseamap',
+        name: 'OpenSeaMap',
+        publisher: 'OpenSeaMap',
+        home: 'https://openseamap.org',
+        format: SourceFormatDto.kap,
+        official: false,
+        planningOnly: true,
+        licence: 'CC BY-SA 2.0',
+        licenceUrl: 'https://example.org/licence',
+        needsReader: false,
+        packs: [pack],
+      ),
+    ];
+    api.refreshResult = true;
+    api.nextJobId = 'job1';
+
+    expect((await api.chartSources()).single.packs.single.id, 'fiji-kap');
+    expect(await api.refreshChartSources(), isTrue);
+    expect((await api.checkPack('openseamap', 'fiji-kap')).fits, isTrue);
+    expect(
+      await api.downloadPack('openseamap', 'fiji-kap', metered: true),
+      'job1',
+    );
+    await api.pauseDownload('job1');
+    await api.resumeDownload('job1', metered: false);
+    await api.cancelDownload('job1');
+    await api.setMetered(true);
+    expect(await api.installedPacks(), isEmpty);
+    expect(await api.checkUpdates(), isEmpty);
+    expect(api.downloadCalls, [
+      'chartSources',
+      'refreshChartSources',
+      'checkPack openseamap fiji-kap',
+      'downloadPack openseamap fiji-kap metered=true',
+      'pauseDownload job1',
+      'resumeDownload job1 metered=false',
+      'cancelDownload job1',
+      'setMetered true',
+      'installedPacks',
+      'checkUpdates',
+    ]);
+    expect(api.metered, isTrue);
+
+    // A scripted error is thrown by that call only.
+    api.downloadErrors['checkPack'] = const BridgeError(
+      kind: BridgeErrorKind.noInternet,
+      message: 'No internet connection.',
+    );
+    await expectLater(
+      api.checkPack('openseamap', 'fiji-kap'),
+      throwsA(
+        isA<BridgeError>().having(
+          (e) => e.kind,
+          'kind',
+          BridgeErrorKind.noInternet,
+        ),
+      ),
+    );
+    expect(await api.refreshChartSources(), isTrue);
+
+    // emitDownload sends a Download event with the job and keeps
+    // downloads() in step.
+    final seen = <DownloadJobDto?>[];
+    final sub = api.events().listen((e) {
+      if (e.kind == EngineEventKind.download) seen.add(e.download);
+    });
+    api.emitDownload(job(JobPhaseDto.downloading));
+    api.emitDownload(job(JobPhaseDto.paused, why: PauseWhyDto.metered));
+    await Future<void>.delayed(Duration.zero);
+    expect(seen.map((j) => j?.phase), [
+      JobPhaseDto.downloading,
+      JobPhaseDto.paused,
+    ]);
+    expect(seen.last?.pauseWhy, PauseWhyDto.metered);
+    final listed = await api.downloads();
+    expect(listed.single.phase, JobPhaseDto.paused);
+    expect(kinds, contains(EngineEventKind.download));
+    await sub.cancel();
+  });
+
+  test('chart folder order: set, bands and band tiles', () async {
+    expect(api.chartBands().map((b) => b.vector), [false, true, false]);
+    expect(api.chartFolderOrder(), isEmpty);
+    await api.setChartFolderOrder(['/c/b', '/c/a']);
+    expect(api.folderOrderCalls, [
+      ['/c/b', '/c/a'],
+    ]);
+    expect(api.chartFolderOrder(), ['/c/b', '/c/a']);
+    final tile = await api.renderBandTile(0, 3, 1, 2, ColourModeDto.day);
+    expect(tile?.png, FakeEngineApi.tilePng);
+    expect(tile?.complete, isTrue);
+    final list = await api.vectorBandTile(1, 3, 1, 2, 3.0);
+    expect(list, api.vectorTileBytes);
+    expect(api.bandTileRequests, [(0, 3, 1, 2), (1, 3, 1, 2)]);
   });
 }

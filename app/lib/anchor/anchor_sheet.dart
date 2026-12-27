@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import 'package:flutter/scheduler.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
@@ -7,10 +8,16 @@ import '../widgets/dhruva_page.dart';
 import 'alarm_service.dart' show alarmLimitation;
 import 'anchor_watch.dart';
 import '../theme.dart';
+import '../widgets/page_strips.dart';
 
 const boatGpsQuestion =
     'Is this device fixed on the boat? The anchor alarm only uses a device '
     'that stays aboard.';
+
+/// Where the anchor watch would be, on a phone or tablet (#86).
+const anchorNotHereText =
+    'The anchor watch runs only on an always-on device with a fixed GPS on '
+    "the boat, not on a phone's or tablet's own GPS.";
 
 const carriedDeviceText =
     "The anchor alarm can't be set from a carried device: it would sound "
@@ -25,6 +32,7 @@ class AnchorSheet extends StatefulWidget {
     required this.api,
     required this.watch,
     this.limitation,
+    this.onPreviewRadius,
   });
 
   final EngineApi api;
@@ -33,18 +41,110 @@ class AnchorSheet extends StatefulWidget {
   /// What this platform cannot do in the background; see [alarmLimitation].
   final String? limitation;
 
+  /// The slider's radius in metres while the sheet is open and the watch
+  /// is not armed; null when it closes or arms. Display only: the chart
+  /// draws a dashed circle from it. Never arms or saves anything.
+  final ValueChanged<double?>? onPreviewRadius;
+
   @override
   State<AnchorSheet> createState() => _AnchorSheetState();
 }
 
 class _AnchorSheetState extends State<AnchorSheet> {
+  /// Sheets alive now. When the window crosses the width cut-off the place
+  /// is built anew: the old one's "gone" must not undo the new one's radius.
+  static int _live = 0;
+
   double _radius = defaultRadiusM;
   String? _error;
 
+  /// The person has not tried to arm since the slider last moved: a refused
+  /// arm takes the preview away until the slider moves again.
+  bool _previewOn = true;
+  double? _sent;
+  ValueChanged<double?>? _report;
+
   AnchorWatch get _watch => widget.watch;
 
+  /// This page's route, told to the app so the strips above the page leave
+  /// out the notices this page shows itself (#124).
+  Route<dynamic>? _route;
+  ChartStripsLink? _strips;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final route = ModalRoute.of(context);
+    final strips = ChartStripsLink.maybeOf(context);
+    if (route == _route && strips == _strips) return;
+    if (_route case final r?) _strips?.anchorPageOut(r);
+    _route = route;
+    _strips = strips;
+    if (route != null) strips?.anchorPageIn(route);
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _live++;
+    _report = widget.onPreviewRadius;
+    _watch.addListener(_syncPreview);
+  }
+
+  @override
+  void didUpdateWidget(AnchorSheet old) {
+    super.didUpdateWidget(old);
+    if (old.watch != widget.watch) {
+      old.watch.removeListener(_syncPreview);
+      widget.watch.addListener(_syncPreview);
+    }
+    if (old.onPreviewRadius != widget.onPreviewRadius) {
+      _report = widget.onPreviewRadius;
+      _sent = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    if (_route case final r?) _strips?.anchorPageOut(r);
+    _watch.removeListener(_syncPreview);
+    _live--;
+    final report = _report;
+    if (report != null && _sent != null) {
+      // After this frame, and only if no newer sheet took over.
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        if (_live == 0) report(null);
+      });
+    }
+    super.dispose();
+  }
+
+  /// Tells the chart what to draw. Straight away from an event; after the
+  /// frame when called while building.
+  void _syncPreview() {
+    final want = !_watch.armed && _watch.allowedHere && _previewOn
+        ? _radius
+        : null;
+    if (want == _sent) return;
+    _sent = want;
+    void send() {
+      if (mounted && _sent == want) _report?.call(want);
+    }
+
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      SchedulerBinding.instance.addPostFrameCallback((_) => send());
+    } else {
+      send();
+    }
+  }
+
   Future<void> _drop() async {
-    setState(() => _error = null);
+    setState(() {
+      _error = null;
+      _previewOn = false;
+    });
+    _syncPreview();
     bool? boat;
     try {
       boat = widget.api.boatGps();
@@ -125,6 +225,7 @@ class _AnchorSheetState extends State<AnchorSheet> {
   );
 
   Widget _body(BuildContext context) {
+    _syncPreview();
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final armed = _watch.armed;
@@ -162,75 +263,97 @@ class _AnchorSheetState extends State<AnchorSheet> {
             _watch.soundPlayerWarning!,
             key: const Key('soundPlayerNotice'),
           ),
-        if (widget.limitation != null) notice(widget.limitation!),
-        Container(
-          key: const Key('anchorStatus'),
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: _watch.state.isAlarm ? scheme.primary : null,
-            border: Border.all(color: scheme.primary, width: 3),
-            borderRadius: BorderRadius.circular(8),
+        if (!_watch.allowedHere) ...[
+          if (armed) ...[_status(context), const SizedBox(height: 24)],
+          notice(anchorNotHereText, key: const Key('anchorNotHere')),
+          if (_error != null) notice(_error!, key: const Key('anchorError')),
+          if (armed) _liftButton(context),
+        ] else ...[
+          if (widget.limitation != null) notice(widget.limitation!),
+          _status(context),
+          const SizedBox(height: 24),
+          Text(
+            radius == null ? 'Radius' : 'Radius ${radius.round()} m',
+            style: theme.textTheme.headlineSmall,
           ),
-          child: Text(
-            _watch.statusText,
-            style: theme.textTheme.headlineMedium?.copyWith(
-              color: _watch.state.isAlarm ? scheme.onPrimary : null,
-              fontWeight: FontWeight.w800,
+          if (!armed)
+            SizedBox(
+              height: DhruvaSizes.of(context).button,
+              child: Slider(
+                key: const Key('radiusSlider'),
+                min: minRadiusM,
+                max: maxRadiusM,
+                divisions: ((maxRadiusM - minRadiusM) / 5).round(),
+                value: _radius,
+                label: '${_radius.round()} m',
+                onChanged: (v) => setState(() {
+                  _radius = v;
+                  _previewOn = true;
+                  _syncPreview();
+                }),
+              ),
             ),
-          ),
-        ),
-        const SizedBox(height: 24),
-        Text(
-          radius == null ? 'Radius' : 'Radius ${radius.round()} m',
-          style: theme.textTheme.headlineSmall,
-        ),
-        if (!armed)
-          SizedBox(
-            height: DhruvaSizes.of(context).button,
-            child: Slider(
-              key: const Key('radiusSlider'),
-              min: minRadiusM,
-              max: maxRadiusM,
-              divisions: ((maxRadiusM - minRadiusM) / 5).round(),
-              value: _radius,
-              label: '${_radius.round()} m',
-              onChanged: (v) => setState(() => _radius = v),
-            ),
-          ),
-        const SizedBox(height: 16),
-        if (_error != null) notice(_error!, key: const Key('anchorError')),
-        if (!armed)
-          SizedBox(
-            height: 72,
-            child: FilledButton.icon(
-              key: const Key('dropAnchorButton'),
-              style: FilledButton.styleFrom(
-                textStyle: const TextStyle(
-                  fontSize: 26,
-                  fontWeight: FontWeight.w800,
+          const SizedBox(height: 16),
+          if (_error != null) notice(_error!, key: const Key('anchorError')),
+          if (!armed)
+            SizedBox(
+              height: 72,
+              child: FilledButton.icon(
+                key: const Key('dropAnchorButton'),
+                style: FilledButton.styleFrom(
+                  textStyle: const TextStyle(
+                    fontSize: 26,
+                    fontWeight: FontWeight.w800,
+                  ),
                 ),
+                onPressed: _drop,
+                icon: const Icon(Icons.anchor),
+                label: const Text('Drop anchor here'),
               ),
-              onPressed: _drop,
-              icon: const Icon(Icons.anchor),
-              label: const Text('Drop anchor here'),
-            ),
-          )
-        else
-          SizedBox(
-            height: DhruvaSizes.of(context).button,
-            child: OutlinedButton(
-              key: const Key('liftAnchorButton'),
-              style: OutlinedButton.styleFrom(
-                side: BorderSide(color: scheme.primary, width: 2),
-                textStyle: const TextStyle(fontSize: 22),
-              ),
-              onPressed: _lift,
-              child: const Text('Turn the anchor watch off'),
-            ),
-          ),
+            )
+          else
+            _liftButton(context),
+        ],
       ],
     );
   }
+
+  Widget _status(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Container(
+      key: const Key('anchorStatus'),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: _watch.state.isAlarm ? scheme.primary : null,
+        border: Border.all(color: scheme.primary, width: 3),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Text(
+        _watch.statusText,
+        style: theme.textTheme.headlineMedium?.copyWith(
+          color: _watch.state.isAlarm ? scheme.onPrimary : null,
+          fontWeight: FontWeight.w800,
+        ),
+      ),
+    );
+  }
+
+  Widget _liftButton(BuildContext context) => SizedBox(
+    height: DhruvaSizes.of(context).button,
+    child: OutlinedButton(
+      key: const Key('liftAnchorButton'),
+      style: OutlinedButton.styleFrom(
+        side: BorderSide(
+          color: Theme.of(context).colorScheme.primary,
+          width: 2,
+        ),
+        textStyle: const TextStyle(fontSize: 22),
+      ),
+      onPressed: _lift,
+      child: const Text('Turn the anchor watch off'),
+    ),
+  );
 }
 
 /// "Anchor alarm could not be restored — re-arm it": stays on the chart

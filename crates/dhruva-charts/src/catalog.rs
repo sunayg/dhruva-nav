@@ -9,6 +9,10 @@
 use crate::basemap_gshhs::GshhsBasemap;
 use crate::basemap_shp::ShapeBasemap;
 use crate::bsb::BsbChart;
+use crate::chart_list::{
+    FileStamp, Fingerprint, FolderPrint, LIST_MAX_ENTRIES, ListFile, ListedChart, MAX_ERRORS,
+    OpenFailures, Opener, Record, file_stamps,
+};
 use crate::cm93::Cm93Set;
 use crate::enc::{EncChart, PREPARED_CACHE_BYTES, PreparedCache};
 use crate::error::{ChartError, catch_panic};
@@ -18,10 +22,12 @@ use crate::source::{ChartInfo, ChartKind, ChartSource};
 use dhruva_cm93::Dictionary;
 use dhruva_core::{TileId, tile_bounds};
 use dhruva_s57::UpdateIssueKind;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 /// Folders nested deeper than this are not entered (guards symlink loops).
 const MAX_DEPTH: usize = 32;
@@ -46,6 +52,16 @@ struct Entry {
 #[derive(Default)]
 pub struct Catalog {
     entries: Vec<Entry>,
+    /// Charts from the saved list that failed to open when drawn.
+    failures: Arc<OpenFailures>,
+}
+
+/// A catalog made from the saved chart list (see
+/// [`Catalog::from_saved_list`]), with the errors of the scan that saved
+/// it.
+pub struct SavedCatalog {
+    pub catalog: Catalog,
+    pub errors: Vec<(PathBuf, String)>,
 }
 
 /// How [`Catalog::scan_with_options`] handles ENC cells.
@@ -57,6 +73,27 @@ pub struct ScanOptions {
     /// Most bytes of prepared cells held in memory at once, shared by all
     /// cells of the scan (see [`PreparedCache`]).
     pub cell_cache_bytes: usize,
+    /// The saved chart list: read so that charts whose files have not
+    /// changed are not opened again, and written after the scan. `None`:
+    /// no list, every chart is opened.
+    pub list_file: Option<PathBuf>,
+    /// Most charts the list holds; a scan with more saves none.
+    pub list_max_entries: usize,
+    /// Ignore the saved list and open every chart again, then save a new
+    /// list: the forced rebuild, for files changed without a new size or
+    /// time.
+    pub rebuild_list: bool,
+    /// Take a folder whose fingerprint is as the saved list says (the
+    /// name of each entry, the size and time of each file: nothing has
+    /// been added, removed or changed) from the list, without looking at
+    /// its files: the scan at start (issue #107). Off: every folder is
+    /// read, as "Rescan charts" does. Needs `list_file`.
+    pub skip_unchanged_folders: bool,
+    /// The chart readers' version (the app's). Folder fingerprints saved
+    /// by another version are not used: a new reader may open what an
+    /// old one could not. Test hook; [`ScanOptions::new`] sets it.
+    #[doc(hidden)]
+    pub reader_version: String,
 }
 
 impl ScanOptions {
@@ -66,6 +103,11 @@ impl ScanOptions {
         ScanOptions {
             prepared_dir,
             cell_cache_bytes: PREPARED_CACHE_BYTES,
+            list_file: None,
+            list_max_entries: LIST_MAX_ENTRIES,
+            rebuild_list: false,
+            skip_unchanged_folders: false,
+            reader_version: env!("CARGO_PKG_VERSION").to_string(),
         }
     }
 }
@@ -87,10 +129,17 @@ pub struct ScanReport {
     /// as the path the scan was given. A bad file in a folder that could
     /// be read is not here.
     pub unreadable: Vec<PathBuf>,
-}
-
-fn has_file(dir: &Path, name: &str) -> bool {
-    dir.join(name).is_file()
+    /// Charts the scan opened (or tried to): those not in the saved list
+    /// or whose files changed since, and every CM93 set and base map.
+    pub opened: usize,
+    /// The scan found exactly what the saved list held for the same
+    /// folders: a catalog from that list shows the same charts.
+    pub same_as_list: bool,
+    /// Folders whose files were looked at.
+    pub folders_read: usize,
+    /// Folders found unchanged and taken from the saved list (see
+    /// [`ScanOptions::skip_unchanged_folders`]).
+    pub folders_skipped: usize,
 }
 
 impl Catalog {
@@ -121,13 +170,205 @@ impl Catalog {
 
     /// [`Catalog::scan`] with ENC cells prepared in `opts.prepared_dir` and
     /// at most `opts.cell_cache_bytes` of them held in memory.
+    ///
+    /// With `opts.list_file`, a chart file whose size and time (and, for an
+    /// ENC cell, those of its update files) are as the saved list says is
+    /// not opened: it comes from the list and opens when first drawn. The
+    /// list is then saved for the next scan; a list that cannot be read is
+    /// as no list, and one that cannot be written only costs the next
+    /// start its speed.
     pub fn scan_with_options(dirs: &[PathBuf], opts: &ScanOptions) -> ScanReport {
         let cache = PreparedCache::new(opts.prepared_dir.clone(), opts.cell_cache_bytes);
-        Self::scan_with_cache(dirs, cache)
+        match &opts.list_file {
+            Some(list) => Self::scan_with_list(dirs, cache, list, opts),
+            None => Self::scan_with_cache(dirs, cache),
+        }
     }
 
     fn scan_with_cache(dirs: &[PathBuf], cache: Arc<PreparedCache>) -> ScanReport {
-        Self::scan_with(dirs, &move |p: &Path| Catalog::open_file(p, &cache))
+        let opened = Arc::new(AtomicUsize::new(0));
+        let count = opened.clone();
+        let mut report = Self::scan_with(dirs, &move |p: &Path| {
+            let r = Catalog::open_file(p, &cache)?;
+            count.fetch_add(1, Ordering::Relaxed);
+            Some(r)
+        });
+        report.opened = opened.load(Ordering::Relaxed);
+        report
+    }
+
+    /// The scan of [`Catalog::scan_with_options`] with the list in `list`.
+    fn scan_with_list(
+        dirs: &[PathBuf],
+        cache: Arc<PreparedCache>,
+        list: &Path,
+        opts: &ScanOptions,
+    ) -> ScanReport {
+        let max_entries = opts.list_max_entries;
+        let saved = if opts.rebuild_list {
+            None
+        } else {
+            ListFile::read(list)
+        };
+        // The saved list's parts; its records shared by all that use them.
+        let (saved_dirs, saved_errors, saved_folders, saved_records) = match saved {
+            Some(l) => (
+                Some(l.dirs),
+                l.errors,
+                // Fingerprints of another app version: every folder is
+                // read once (its readers may have changed).
+                if l.reader == opts.reader_version {
+                    l.folders
+                } else {
+                    Vec::new()
+                },
+                Some(l.records.into_iter().map(Arc::new).collect::<Vec<_>>()),
+            ),
+            None => (None, Vec::new(), Vec::new(), None),
+        };
+        let records: Arc<HashMap<PathBuf, Arc<Record>>> = Arc::new(
+            saved_records
+                .iter()
+                .flatten()
+                .filter(|r| r.opener == Opener::File)
+                .map(|r| (r.path.clone(), r.clone()))
+                .collect(),
+        );
+        let failures = Arc::new(OpenFailures::default());
+        let mut folders = Folders {
+            saved: if opts.skip_unchanged_folders {
+                saved_by_folder(&saved_folders, saved_records.as_deref().unwrap_or_default())
+            } else {
+                HashMap::new()
+            },
+            cache: cache.clone(),
+            failures: failures.clone(),
+            found: Vec::new(),
+            kept_errors: 0,
+        };
+        type Seen = HashMap<PathBuf, Vec<(String, FileStamp)>>;
+        let seen: Arc<Mutex<Seen>> = Arc::default();
+        let opened = Arc::new(AtomicUsize::new(0));
+        let open = {
+            let (seen, opened, failures) = (seen.clone(), opened.clone(), failures.clone());
+            move |p: &Path| -> Option<Result<Arc<dyn ChartSource>, ChartError>> {
+                let stamps = if is_chart_file(p) {
+                    fs::metadata(p).ok().and_then(|m| file_stamps(p, &m))
+                } else {
+                    None
+                };
+                if let Some(st) = &stamps
+                    && let Some(rec) = records.get(p)
+                    && rec.same_files(st)
+                {
+                    let c = ListedChart::new(rec.clone(), cache.clone(), failures.clone());
+                    return Some(Ok(Arc::new(c) as Arc<dyn ChartSource>));
+                }
+                let r = Catalog::open_file(p, &cache)?;
+                opened.fetch_add(1, Ordering::Relaxed);
+                if let (Ok(_), Some(st)) = (&r, stamps) {
+                    seen.lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(p.to_path_buf(), st);
+                }
+                Some(r)
+            }
+        };
+        let mut report = Self::scan_walk(dirs, &open, Some(&mut folders));
+        report.catalog.failures = failures;
+        report.opened = opened.load(Ordering::Relaxed);
+
+        let seen = std::mem::take(&mut *seen.lock().unwrap_or_else(|e| e.into_inner()));
+        let new_records: Vec<Record> = report
+            .catalog
+            .entries
+            .iter()
+            .filter(|e| !e.builtin)
+            .map(|e| match e.source.listed() {
+                Some(r) => (**r).clone(),
+                None => {
+                    let path = &e.source.info().path;
+                    let opener = match e.source.info().kind {
+                        ChartKind::Basemap if e.shapefile_basemap => Opener::ShapeBasemap,
+                        ChartKind::Basemap => Opener::GshhsBasemap,
+                        _ => Opener::File,
+                    };
+                    let stamps = seen.get(path).cloned().unwrap_or_default();
+                    let issues = issue_errors(path, e.source.as_ref());
+                    Record::of(e.source.as_ref(), opener, stamps, &issues)
+                }
+            })
+            .collect();
+        let errors = ListFile::errors_of(&report.errors);
+        report.same_as_list = saved_dirs.as_deref() == Some(dirs)
+            && saved_errors == errors
+            && saved_records.as_ref().is_some_and(|l| {
+                l.len() == new_records.len()
+                    && l.iter().zip(&new_records).all(|(a, b)| a.same_chart(b))
+            });
+        let mut prints = folders.found;
+        if prints.len() > max_entries {
+            // Too many to keep: every folder is read at the next start.
+            prints.clear();
+        }
+        if new_records.len() > max_entries {
+            // Too many to list: the next start scans as with no list.
+            let _ = fs::remove_file(list);
+        } else if !report.same_as_list || prints != saved_folders {
+            let file = ListFile {
+                dirs: dirs.to_vec(),
+                records: new_records,
+                errors,
+                folders: prints,
+                reader: opts.reader_version.clone(),
+            };
+            if let Err(e) = file.write(list) {
+                eprintln!("dhruva: chart list not saved ({}): {e}", list.display());
+            }
+        }
+        report
+    }
+
+    /// The catalog of the chart list saved by the last scan of `dirs`
+    /// (with `opts.list_file`), without opening any chart: each opens
+    /// when it is first drawn. `None` when there is no usable list for
+    /// these folders (none, damaged, or made for other folders).
+    pub fn from_saved_list(dirs: &[PathBuf], opts: &ScanOptions) -> Option<SavedCatalog> {
+        let list = ListFile::read(opts.list_file.as_deref()?)?;
+        if list.dirs != dirs {
+            return None;
+        }
+        let cache = PreparedCache::new(opts.prepared_dir.clone(), opts.cell_cache_bytes);
+        let failures = Arc::new(OpenFailures::default());
+        let entries = list
+            .records
+            .into_iter()
+            .map(|r| {
+                let shapefile_basemap = r.opener == Opener::ShapeBasemap;
+                let c = ListedChart::new(Arc::new(r), cache.clone(), failures.clone());
+                Entry {
+                    source: Arc::new(c),
+                    shapefile_basemap,
+                    builtin: false,
+                }
+            })
+            .collect();
+        Some(SavedCatalog {
+            catalog: Catalog { entries, failures },
+            errors: list.errors,
+        })
+    }
+
+    /// Whether a chart from the saved list has failed to open since the
+    /// last [`Catalog::take_open_failures`]. Cheap.
+    pub fn has_open_failures(&self) -> bool {
+        self.failures.any()
+    }
+
+    /// Charts from the saved list that failed to open when drawn, each
+    /// once, with why (the message names the file). They draw nothing.
+    pub fn take_open_failures(&self) -> Vec<(PathBuf, String)> {
+        self.failures.take()
     }
 
     /// Open one file as a chart by its extension, or a folder as a CM93
@@ -170,11 +411,22 @@ impl Catalog {
     /// [`Catalog::scan`] with another way to open files. Test hook.
     #[doc(hidden)]
     pub fn scan_with(dirs: &[PathBuf], open: &FileOpener) -> ScanReport {
+        Self::scan_walk(dirs, open, None)
+    }
+
+    /// The walk of every scan; `folders` to fingerprint folders and skip
+    /// unchanged ones.
+    fn scan_walk(
+        dirs: &[PathBuf],
+        open: &FileOpener,
+        mut folders: Option<&mut Folders>,
+    ) -> ScanReport {
         let mut cat = Catalog::default();
         let mut errors = Vec::new();
         let mut seen = HashSet::new();
         let mut complete = true;
         let mut unreadable = Vec::new();
+        let (mut read, mut skipped) = (0, 0);
         for d in dirs {
             let mut w = Walk {
                 top: d,
@@ -183,6 +435,9 @@ impl Catalog {
                 seen: &mut seen,
                 complete: &mut complete,
                 unreadable: &mut unreadable,
+                folders: folders.as_deref_mut(),
+                read: &mut read,
+                skipped: &mut skipped,
             };
             walk(d, 0, &mut cat, &mut w);
         }
@@ -194,6 +449,10 @@ impl Catalog {
             errors,
             complete,
             unreadable,
+            opened: 0,
+            same_as_list: false,
+            folders_read: read,
+            folders_skipped: skipped,
         }
     }
 
@@ -254,20 +513,30 @@ impl Catalog {
     /// [`ChartSource::min_draw_zoom`], a hard limit), those `quilt` picks
     /// for that zoom, base maps first. Only shapefile base maps are used
     /// when both kinds of base map exist, and the built-in base map only
-    /// when the user has added none.
+    /// when the user has added none. A base map the quilt hides (one that
+    /// failed to open) counts as absent, so the built-in one draws instead
+    /// of plain sea (issue #108).
     pub fn charts_for(&self, tile: TileId, quilt: &Quilt) -> Vec<Arc<dyn ChartSource>> {
         if tile.z > 22 || u64::from(tile.x) >= 1u64 << tile.z || u64::from(tile.y) >= 1u64 << tile.z
         {
             return Vec::new();
         }
         let tb = tile_bounds(tile);
-        let have_shp = self.entries.iter().any(|e| e.shapefile_basemap);
-        let have_user_base = self
+        let hidden = &quilt.settings().hidden;
+        let entries: Vec<&Entry> = self
             .entries
             .iter()
+            .filter(|e| {
+                e.builtin
+                    || e.source.info().kind != ChartKind::Basemap
+                    || !hidden.contains(&e.source.info().path)
+            })
+            .collect();
+        let have_shp = entries.iter().any(|e| e.shapefile_basemap);
+        let have_user_base = entries
+            .iter()
             .any(|e| !e.builtin && e.source.info().kind == ChartKind::Basemap);
-        let candidates: Vec<Arc<dyn ChartSource>> = self
-            .entries
+        let candidates: Vec<Arc<dyn ChartSource>> = entries
             .iter()
             .filter(|e| !(e.builtin && have_user_base))
             .filter(|e| {
@@ -289,9 +558,180 @@ struct Walk<'a> {
     top: &'a Path,
     open: &'a FileOpener,
     errors: &'a mut Vec<(PathBuf, ChartError)>,
-    seen: &'a mut HashSet<PathBuf>,
+    seen: &'a mut HashSet<DirId>,
     complete: &'a mut bool,
     unreadable: &'a mut Vec<PathBuf>,
+    /// With a chart list: fingerprint each folder, and skip unchanged ones.
+    folders: Option<&'a mut Folders>,
+    /// Folders read, and skipped as unchanged.
+    read: &'a mut usize,
+    skipped: &'a mut usize,
+}
+
+/// What makes a folder the same folder however it is reached.
+#[derive(Hash, PartialEq, Eq)]
+enum DirId {
+    /// Device and inode: one `stat`.
+    Inode(u64, u64),
+    /// The canonical path, where there is no inode.
+    Path(PathBuf),
+}
+
+/// The [`DirId`] of `dir`, links followed.
+fn dir_id(dir: &Path) -> std::io::Result<DirId> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let m = fs::metadata(dir)?;
+        if m.ino() != 0 {
+            return Ok(DirId::Inode(m.dev(), m.ino()));
+        }
+    }
+    fs::canonicalize(dir).map(DirId::Path)
+}
+
+/// A folder of the saved list that a scan at start may skip.
+struct SavedFolder {
+    print: u128,
+    errors: Vec<(PathBuf, String)>,
+    /// The charts directly in it (files, or the folder as a base map).
+    charts: Vec<Arc<Record>>,
+}
+
+/// The folders of a scan with a chart list (issue #107).
+struct Folders {
+    /// Saved folders by path; empty when none may be skipped.
+    saved: HashMap<PathBuf, SavedFolder>,
+    cache: Arc<PreparedCache>,
+    failures: Arc<OpenFailures>,
+    /// This scan's folders, to save.
+    found: Vec<FolderPrint>,
+    /// Errors kept in `found`.
+    kept_errors: usize,
+}
+
+impl Folders {
+    /// Keep `path`'s fingerprint for the next start, unless its errors do
+    /// not all fit in the list: then it is read again, so every bad file
+    /// is still named.
+    fn keep(&mut self, path: &Path, print: u128, errors: Vec<(PathBuf, String)>) {
+        if self.kept_errors + errors.len() > MAX_ERRORS {
+            return;
+        }
+        self.kept_errors += errors.len();
+        self.found.push(FolderPrint {
+            path: path.to_path_buf(),
+            print,
+            errors,
+        });
+    }
+}
+
+/// The saved folders by path, each with the charts directly in it. A CM93
+/// set is in none: it is always opened again (its dictionaries may lie
+/// above it, outside any folder's fingerprint).
+fn saved_by_folder(
+    folders: &[FolderPrint],
+    records: &[Arc<Record>],
+) -> HashMap<PathBuf, SavedFolder> {
+    let mut by: HashMap<PathBuf, SavedFolder> = folders
+        .iter()
+        .map(|f| {
+            let saved = SavedFolder {
+                print: f.print,
+                errors: f.errors.clone(),
+                charts: Vec::new(),
+            };
+            (f.path.clone(), saved)
+        })
+        .collect();
+    for r in records {
+        let folder = match r.opener {
+            Opener::File if r.kind == ChartKind::Cm93 => continue,
+            Opener::File => r.path.parent(),
+            Opener::ShapeBasemap | Opener::GshhsBasemap => Some(r.path.as_path()),
+        };
+        if let Some(f) = folder.and_then(|f| by.get_mut(f)) {
+            f.charts.push(r.clone());
+        }
+    }
+    by
+}
+
+/// What a folder entry is.
+enum Kind {
+    Dir,
+    /// A file (or anything else that is not a folder), links followed.
+    File(fs::Metadata),
+    /// Could not be looked at (a dangling link).
+    Other,
+}
+
+/// One entry of a folder.
+struct Item {
+    path: PathBuf,
+    name: OsString,
+    kind: Kind,
+}
+
+impl Item {
+    /// One `stat` at most: none for a folder that is not a link.
+    fn of(e: &fs::DirEntry) -> Item {
+        let path = e.path();
+        let kind = match e.file_type() {
+            Ok(t) if t.is_dir() => Kind::Dir,
+            Ok(t) if !t.is_symlink() => match e.metadata() {
+                Ok(m) => Kind::File(m),
+                Err(_) => Kind::Other,
+            },
+            // A link (or unknown): `metadata` follows it.
+            _ => match fs::metadata(&path) {
+                Ok(m) if m.is_dir() => Kind::Dir,
+                Ok(m) => Kind::File(m),
+                Err(_) => Kind::Other,
+            },
+        };
+        Item {
+            path,
+            name: e.file_name(),
+            kind,
+        }
+    }
+
+    /// An entry the walk looks at (by name): `None` to pass it by.
+    fn walked_name(&self) -> Option<&str> {
+        let name = self.name.to_str()?;
+        // macOS resource-fork companions.
+        if name.starts_with("._") {
+            return None;
+        }
+        // An import in progress (never shown until it is moved into place)
+        // and the record an import leaves in a chart folder.
+        if dhruva_core::names::is_work_dir(name) || name == dhruva_core::names::RECORD_NAME {
+            return None;
+        }
+        Some(name)
+    }
+}
+
+/// The fingerprint of a folder's entries (sorted by path).
+fn fingerprint(items: &[Item]) -> u128 {
+    let mut f = Fingerprint::new();
+    for i in items {
+        match &i.kind {
+            Kind::Dir => f.add_dir(&i.name),
+            Kind::File(m) => f.add_file(&i.name, m),
+            Kind::Other => f.add_other(&i.name),
+        }
+    }
+    f.finish()
+}
+
+/// `items` (sorted by path) hold a file named `name`.
+fn has_file(items: &[Item], name: &str) -> bool {
+    items
+        .binary_search_by(|i| i.name.as_os_str().cmp(OsStr::new(name)))
+        .is_ok_and(|at| matches!(items[at].kind, Kind::File(_)))
 }
 
 impl Walk<'_> {
@@ -310,9 +750,9 @@ fn walk(dir: &Path, depth: usize, cat: &mut Catalog, w: &mut Walk) {
         return;
     }
     // Visit each real directory once (overlapping folders, symlink loops).
-    match fs::canonicalize(dir) {
-        Ok(c) => {
-            if !w.seen.insert(c) {
+    match dir_id(dir) {
+        Ok(id) => {
+            if !w.seen.insert(id) {
                 return;
             }
         }
@@ -321,7 +761,34 @@ fn walk(dir: &Path, depth: usize, cat: &mut Catalog, w: &mut Walk) {
             return;
         }
     }
-    if looks_like_cm93_root(dir) && has_cm93_cell_files(dir) {
+    let rd = match fs::read_dir(dir) {
+        Ok(r) => r,
+        Err(e) => {
+            w.fail(dir, e);
+            return;
+        }
+    };
+    // Every entry listed: only then can the folder be fingerprinted.
+    let mut listed_all = true;
+    let mut items: Vec<Item> = Vec::new();
+    for ent in rd {
+        match ent {
+            Ok(e) => items.push(Item::of(&e)),
+            Err(e) => {
+                listed_all = false;
+                w.fail(dir, e);
+            }
+        }
+    }
+    items.sort_by(|a, b| a.path.cmp(&b.path));
+    // Only a folder with an eight-digit sub-folder can be a CM93 set: the
+    // probe reads more, so most folders are spared it.
+    let block_dir =
+        |i: &Item| matches!(i.kind, Kind::Dir) && i.name.to_str().is_some_and(is_block_name);
+    if (!listed_all || items.iter().any(block_dir))
+        && looks_like_cm93_root(dir)
+        && has_cm93_cell_files(dir)
+    {
         // Only `top` is canonical; see below.
         let abs_top = fs::canonicalize(w.top).unwrap_or_else(|_| w.top.to_path_buf());
         // `dir` stays lexically under `top`, even when it is a link out.
@@ -350,28 +817,52 @@ fn walk(dir: &Path, depth: usize, cat: &mut Catalog, w: &mut Walk) {
             ));
         }
     }
-    let rd = match fs::read_dir(dir) {
-        Ok(r) => r,
-        Err(e) => {
-            w.fail(dir, e);
-            return;
-        }
+    let print = (listed_all && w.folders.is_some()).then(|| fingerprint(&items));
+
+    // Unchanged since the list was saved: its charts and errors are the
+    // list's. Its sub-folders have fingerprints of their own.
+    let unchanged = match (&mut w.folders, print) {
+        (Some(f), Some(print)) => f.saved.get(dir).filter(|s| s.print == print).map(|s| {
+            (
+                s.charts.clone(),
+                s.errors.clone(),
+                f.cache.clone(),
+                f.failures.clone(),
+            )
+        }),
+        _ => None,
     };
-    let mut paths: Vec<PathBuf> = Vec::new();
-    for ent in rd {
-        match ent {
-            Ok(e) => paths.push(e.path()),
-            Err(e) => w.fail(dir, e),
+    if let (Some((charts, errors, cache, failures)), Some(print)) = (unchanged, print) {
+        *w.skipped += 1;
+        for rec in charts {
+            let shapefile_basemap = rec.opener == Opener::ShapeBasemap;
+            let c = ListedChart::new(rec, cache.clone(), failures.clone());
+            cat.entries.push(Entry {
+                source: Arc::new(c),
+                shapefile_basemap,
+                builtin: false,
+            });
         }
+        w.errors.extend(
+            errors
+                .iter()
+                .map(|(p, m)| (p.clone(), ChartError::Saved(m.clone()))),
+        );
+        if let Some(f) = w.folders.as_deref_mut() {
+            f.keep(dir, print, errors);
+        }
+        walk_sub_folders(&items, depth, cat, w);
+        return;
     }
-    paths.sort();
+    *w.read += 1;
+    let first_error = w.errors.len();
 
     let is_shp_dir = SHP_STEMS
         .iter()
-        .any(|s| has_file(dir, &format!("basemap_{s}.shp")));
+        .any(|s| has_file(&items, &format!("basemap_{s}.shp")));
     let is_gshhs_dir = GSHHS_LETTERS
         .iter()
-        .any(|l| has_file(dir, &format!("poly-{l}-1.dat")));
+        .any(|l| has_file(&items, &format!("poly-{l}-1.dat")));
     if is_shp_dir {
         match catch_panic(|| ShapeBasemap::open(dir)) {
             Ok(b) => cat.entries.push(Entry {
@@ -393,37 +884,51 @@ fn walk(dir: &Path, depth: usize, cat: &mut Catalog, w: &mut Walk) {
         }
     }
 
-    for p in paths {
-        let name = match p.file_name().and_then(|n| n.to_str()) {
-            Some(n) => n.to_owned(),
-            None => continue,
-        };
-        // macOS resource-fork companions.
-        if name.starts_with("._") {
+    // Files first, then sub-folders: the folder's own errors come
+    // together, as an unchanged folder gives them.
+    for item in &items {
+        // A dangling link is simply skipped.
+        if !matches!(item.kind, Kind::File(_)) || item.walked_name().is_none() {
             continue;
         }
-        // `metadata` follows symlinks; a dangling link is simply skipped.
-        let Ok(meta) = fs::metadata(&p) else { continue };
-        if meta.is_dir() {
-            walk(&p, depth + 1, cat, w);
-            continue;
-        }
+        let p = &item.path;
         // A reader bug in one file must not stop the scan (or every launch).
-        let opened = match catch_panic(|| Ok((w.open)(&p))) {
+        let opened = match catch_panic(|| Ok((w.open)(p))) {
             Ok(None) => continue,
             Ok(Some(r)) => r,
             Err(e) => Err(e),
         };
         match opened {
             Ok(source) => {
-                update_issues(&p, source.as_ref(), w.errors);
+                update_issues(p, source.as_ref(), w.errors);
                 cat.entries.push(Entry {
                     source,
                     shapefile_basemap: false,
                     builtin: false,
                 });
             }
-            Err(e) => w.errors.push((p, e)),
+            Err(e) => w.errors.push((p.clone(), e)),
+        }
+    }
+    if let (Some(f), Some(print)) = (w.folders.as_deref_mut(), print) {
+        // Only lasting errors may stand for the files at the next start;
+        // a folder with one that may pass is read again.
+        let errors = &w.errors[first_error..];
+        if errors.iter().all(|(_, e)| e.is_lasting()) {
+            let own = ListFile::errors_of(errors);
+            if own.len() == errors.len() {
+                f.keep(dir, print, own);
+            }
+        }
+    }
+    walk_sub_folders(&items, depth, cat, w);
+}
+
+/// Walk the sub-folders among `items`.
+fn walk_sub_folders(items: &[Item], depth: usize, cat: &mut Catalog, w: &mut Walk) {
+    for item in items {
+        if matches!(item.kind, Kind::Dir) && item.walked_name().is_some() {
+            walk(&item.path, depth + 1, cat, w);
         }
     }
 }
@@ -432,18 +937,40 @@ fn walk(dir: &Path, depth: usize, cat: &mut Catalog, w: &mut Walk) {
 /// `path`) that could not be applied, was ignored or cancels the cell,
 /// named by the update file.
 fn update_issues(path: &Path, source: &dyn ChartSource, errors: &mut Vec<(PathBuf, ChartError)>) {
-    let Some(enc) = source.as_vector() else {
-        return;
-    };
-    for issue in &enc.meta().update_issues {
-        let text = format!("{}: {}", issue.file, issue.message);
-        let error = match issue.kind {
-            UpdateIssueKind::Stale => ChartError::Corrupt(text),
-            UpdateIssueKind::Ignored => ChartError::UpdateIgnored(text),
-            UpdateIssueKind::Cancelled => ChartError::Cancelled(text),
-        };
-        errors.push((path.with_file_name(&issue.file), error));
+    errors.extend(issue_errors(path, source));
+}
+
+/// The entries [`update_issues`] makes. A chart from the saved list gives
+/// those the list kept (it is not opened for them).
+fn issue_errors(path: &Path, source: &dyn ChartSource) -> Vec<(PathBuf, ChartError)> {
+    if let Some(rec) = source.listed() {
+        return rec.issues();
     }
+    let Some(enc) = source.as_vector() else {
+        return Vec::new();
+    };
+    enc.meta()
+        .update_issues
+        .iter()
+        .map(|issue| {
+            let text = format!("{}: {}", issue.file, issue.message);
+            let error = match issue.kind {
+                UpdateIssueKind::Stale => ChartError::Corrupt(text),
+                UpdateIssueKind::Ignored => ChartError::UpdateIgnored(text),
+                UpdateIssueKind::Cancelled => ChartError::Cancelled(text),
+            };
+            (path.with_file_name(&issue.file), error)
+        })
+        .collect()
+}
+
+/// A file a scan may open as a chart (by its extension, any case).
+fn is_chart_file(p: &Path) -> bool {
+    p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        ["kap", "mbtiles", "000"]
+            .iter()
+            .any(|x| e.eq_ignore_ascii_case(x))
+    })
 }
 
 /// Most eight-digit folders, and most entries in each, that

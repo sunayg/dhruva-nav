@@ -7,7 +7,7 @@
 name: Rust
 on:
   push:
-    branches: [main]
+    branches: [main, "release/**"]
   pull_request:
   workflow_dispatch:
 permissions:
@@ -16,8 +16,8 @@ permissions:
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   # Cancel a pull request's older run when a newer commit arrives; never
-  # cancel a run on main.
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  # cancel a run on main or a release branch.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/release/') }}
 
 jobs:
   changes:
@@ -40,6 +40,8 @@ jobs:
               - 'Cargo.lock'
               - 'rust-toolchain.toml'
               - '.cargo/**'
+              - 'app/assets/licences/**'
+              - 'tools/rust-licences/**'
               - '.github/workflows/rust.yml'
               - 'plugins/**'
               - 'scripts/build-plugins.sh'
@@ -94,6 +96,29 @@ jobs:
       - run: cargo clippy --manifest-path crates/dhruva-plugin-testkit/Cargo.toml --all-targets -- -D warnings
       - run: cargo clippy -p dhruva-plugin-host --features testkit --all-targets -- -D warnings
       - run: scripts/test-check-plugin-licences.sh && scripts/check-plugin-licences.sh
+      # The network rule (chart downloader design): only dhruva-download
+      # may use the HTTP client, and dhruva-engine for the plugin network
+      # broker (plugin design §10.2, approved before the downloader design).
+      # `-e normal` leaves out dev- and build-dependencies on purpose: only
+      # runtime network use counts.
+      - name: Only dhruva-download and the plugin broker use the HTTP client
+        run: |
+          users="$(cargo tree -i ureq -e normal --workspace --depth 1 --prefix none \
+            | tail -n +2 | awk '{print $1}' | sort -u)"
+          echo "Direct users of ureq: ${users:-none}"
+          if [ "$users" != "$(printf 'dhruva-download\ndhruva-engine')" ]; then
+            echo "::error::Only dhruva-download and dhruva-engine may depend on ureq (found: ${users:-none})"
+            exit 1
+          fi
+      # The licences page lists every Rust crate in the app. The list is
+      # generated; fail if the committed file is stale.
+      - name: Rust licence list is up to date
+        run: |
+          cargo fetch --locked --manifest-path app/rust/Cargo.toml
+          if ! python3 tools/rust-licences/rust_licences.py --check; then
+            echo "::error::Rust crates changed. Run 'python3 tools/rust-licences/rust_licences.py' and commit app/assets/licences/rust_crates.txt"
+            exit 1
+          fi
 
   # `cargo test` runs one test binary after another. The engine's tests
   # (the GPX suite alone takes about 90 s) get their own job so the rest

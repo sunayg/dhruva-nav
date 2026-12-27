@@ -14,6 +14,7 @@ import 'package:material_ui/material_ui.dart';
 import 'fakes/fake_alarm.dart';
 import 'fakes/fake_engine_api.dart';
 import 'fakes/fake_settings_platform.dart';
+import 'helpers/open_settings_row.dart';
 
 ChartInfoDto chartAt(
   String path, {
@@ -69,7 +70,6 @@ void main() {
           api: api,
           watch: watch,
           mode: ValueNotifier(theme),
-          onModeChanged: (_) {},
           size: ValueNotifier(UiSize.auto),
           onSizeChanged: (_) {},
           mapCentre: () => const LatLng(10.5, 70.25),
@@ -78,6 +78,7 @@ void main() {
       ),
     );
     await tester.pump(const Duration(milliseconds: 100));
+    await openSettingsRow(tester, 'charts');
   }
 
   Future<void> tapKey(WidgetTester tester, Key key) async {
@@ -323,8 +324,8 @@ void main() {
     await tester.ensureVisible(slider);
     await tester.pumpAndSettle();
     expect(tester.widget<Slider>(slider).value, -2);
-    expect(find.text('Less detail'), findsOneWidget);
-    expect(find.text('More detail'), findsOneWidget);
+    expect(find.text('Less'), findsOneWidget);
+    expect(find.text('More'), findsOneWidget);
 
     await tester.drag(slider, const Offset(2000, 0));
     await tester.pumpAndSettle();

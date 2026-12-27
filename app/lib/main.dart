@@ -5,19 +5,23 @@ import 'dart:io';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
     show ExternalLibrary;
-import 'package:flutter/foundation.dart'
-    show LicenseEntry, LicenseEntryWithLineBreaks, LicenseRegistry;
-import 'package:flutter/services.dart' show rootBundle;
 import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'anchor/alarm_service.dart' show AndroidAlarmService;
 import 'app.dart';
 import 'engine/engine_api.dart';
 import 'gps/device_gps.dart';
+import 'licences.dart';
+import 'downloads/download_service.dart';
+import 'downloads/downloads_controller.dart';
+import 'downloads/network_state.dart';
 import 'gpx/gpx_actions.dart';
+import 'settings/chart_import_controller.dart';
+import 'settings/chart_import_platform.dart';
 import 'settings/chart_view.dart';
 import 'settings/colour_mode_store.dart';
-import 'settings/settings_platform.dart';
+import 'settings/library_dirs_watcher.dart';
 import 'settings/ui_prefs.dart';
 import 'src/rust/frb_generated.dart';
 import 'theme.dart';
@@ -25,18 +29,27 @@ import 'tides/tide_prefs.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  LicenseRegistry.addLicense(_fontLicence);
+  registerLicences();
   runApp(const BootApp());
 }
 
-/// The chart font's licence (Bitstream Vera, DejaVu changes public
-/// domain), for the licences page.
-Stream<LicenseEntry> _fontLicence() async* {
-  final text = await rootBundle.loadString(
-    'assets/fonts/DejaVuSans-LICENSE.txt',
-  );
-  yield LicenseEntryWithLineBreaks(const ['DejaVu Sans'], text);
-}
+/// End-to-end tests only (`integration_test/e2e_test.dart`, issue #109):
+/// a chart source list (JSON) that replaces the built-in one, with
+/// downloads allowed from `http://127.0.0.1`, where the test serves a small
+/// pack. Set before [main]; the app itself never sets it.
+@visibleForTesting
+String? e2eChartSources;
+
+/// End-to-end tests only: hold the first chart scan this many seconds, as
+/// a large chart set's scan takes on a phone (#102). Used only with
+/// [e2eChartSources].
+@visibleForTesting
+int e2eFirstScanHoldS = 0;
+
+/// The engine, opened once per process. Each [BootApp] uses the same one:
+/// the end-to-end tests start the app again for every flow, and the engine
+/// can be opened only once.
+final Future<_Started> _started = _openEngine();
 
 /// Developer switch: `DHRUVA_SIM` in the environment (Linux) or
 /// `--dart-define=DHRUVA_SIM=...` (any platform) starts the simulator at
@@ -82,6 +95,7 @@ typedef _Started = ({
   ({
     UiSize size,
     bool instrumentsFolded,
+    bool sidebarFolded,
     BearingMode bearings,
     ChartView? lastView,
   })
@@ -89,19 +103,38 @@ typedef _Started = ({
   UiPrefsStore uiStore,
   TidePrefsController tidePrefs,
   Stream<OpenedFile> openedGpx,
+  ChartImportController chartImport,
+  LibraryDirsWatcher? libraryWatcher,
+  DownloadsController downloads,
+  NetworkState network,
 });
 
 Future<_Started> _openEngine() async {
   await RustLib.init(externalLibrary: _nativeLibrary());
   final dataDir = (await getApplicationSupportDirectory()).path;
-  // Android before all-files access: a chart folder may look empty.
-  final files = DefaultSettingsPlatform();
-  final storageLimited =
-      files.needsAllFilesAccess && !await files.hasAllFilesAccess();
+  // Android reads charts only from its own Charts folders: a saved folder
+  // outside them may look empty, and the scan says so.
+  final storageLimited = Platform.isAndroid;
+  // Android: the app's own Charts folders, where imports go.
+  final importPlatform = DefaultChartImportPlatform();
+  var libraryDirs = const <String>[];
+  if (Platform.isAndroid) {
+    try {
+      libraryDirs = await importPlatform.libraryDirs();
+    } catch (e) {
+      debugPrint('Dhruva: no Charts folders: $e');
+    }
+  } else if (Platform.isLinux) {
+    // Downloads go to <dataDir>/Charts.
+    libraryDirs = linuxLibraryDirs(dataDir);
+  }
   final api = await BridgeEngineApi.open(
     dataDir: dataDir,
     chartDirs: _defaultChartDirs(),
     storageLimited: storageLimited,
+    libraryDirs: libraryDirs,
+    e2eChartSources: e2eChartSources,
+    e2eFirstScanHoldS: e2eFirstScanHoldS,
   );
   // The chart folders are scanned in the background after open; the
   // charts arrive with a ChartsChanged event (the chart screen redraws
@@ -135,6 +168,39 @@ Future<_Started> _openEngine() async {
     initial: await FileTidePrefsStore.load(Directory(dataDir)),
     store: FileTidePrefsStore(Directory(dataDir)),
   );
+  // Android: the download service and the system's metered flag. Linux:
+  // no service; NetworkManager's flag when it can say.
+  final channel = Platform.isAndroid ? DownloadChannel() : null;
+  final network = channel != null
+      ? AndroidNetworkState(channel)
+      : Platform.isLinux
+      ? LinuxNetworkState()
+      : const DefaultNetworkState();
+  final downloads = DownloadsController(api: api);
+  // Lives as long as the app; it listens to the controller.
+  DownloadService(
+    controller: downloads,
+    api: api,
+    channel: channel,
+    // Android 13+: ask for notifications at the first download (the app's
+    // own request path). A refusal does not stop the download.
+    askNotifications: channel == null
+        ? null
+        : AndroidAlarmService().requestNotificationPermission,
+  );
+  NetworkEngineLink(network: network, api: api).start();
+  final chartImport = ChartImportController(
+    api: api,
+    platform: importPlatform,
+    // Android 13+: the progress notification needs it. A refusal does not
+    // stop the import.
+    askNotifications: Platform.isAndroid
+        ? AndroidAlarmService().requestNotificationPermission
+        : null,
+  );
+  // Android only: an import may have run on, or stopped, while the app was
+  // gone. Later it is read again each time the app comes back.
+  if (Platform.isAndroid) unawaited(chartImport.load());
   return (
     api: api,
     gps: gps,
@@ -144,6 +210,20 @@ Future<_Started> _openEngine() async {
     uiStore: FileUiPrefsStore(Directory(dataDir)),
     tidePrefs: tidePrefs,
     openedGpx: opened.files,
+    chartImport: chartImport,
+    // An SD card put in or taken out while the app runs (#168). Also the
+    // app's one resume hook: the chart import reads its state again.
+    libraryWatcher: Platform.isAndroid
+        // Once now too: a card put in or taken out since the folders were
+        // read above is seen without waiting for the next event.
+        ? (LibraryDirsWatcher(
+            api: api,
+            platform: importPlatform,
+            onResume: () => unawaited(chartImport.load()),
+          )..refresh())
+        : null,
+    downloads: downloads,
+    network: network,
   );
 }
 
@@ -157,7 +237,13 @@ class BootApp extends StatefulWidget {
 }
 
 class _BootAppState extends State<BootApp> {
-  final Future<_Started> _engine = _openEngine();
+  final Future<_Started> _engine = _started;
+
+  @override
+  void dispose() {
+    _engine.then((s) => s.libraryWatcher?.dispose(), onError: (_) {});
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) => FutureBuilder<_Started>(
@@ -167,15 +253,20 @@ class _BootAppState extends State<BootApp> {
         return DhruvaApp(
           api: started.api,
           gpsOff: started.gps.off,
+          deviceGps: started.gps,
           initialMode: started.mode,
           modeStore: started.modeStore,
           initialSize: started.ui.size,
           initialInstrumentsFolded: started.ui.instrumentsFolded,
+          initialSidebarFolded: started.ui.sidebarFolded,
           initialBearings: started.ui.bearings,
           initialChartView: started.ui.lastView,
           uiPrefsStore: started.uiStore,
           tidePrefs: started.tidePrefs,
           openedGpx: started.openedGpx,
+          chartImport: started.chartImport,
+          downloads: started.downloads,
+          networkState: started.network,
         );
       }
       return MaterialApp(

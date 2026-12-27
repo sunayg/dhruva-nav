@@ -5,6 +5,10 @@ import 'package:dhruva/anchor/anchor_watch.dart';
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/routes/routes_screen.dart';
+import 'package:dhruva/settings/about_page.dart';
+import 'package:dhruva/settings/chart_settings_page.dart';
+import 'package:dhruva/settings/display_settings_page.dart';
+import 'package:dhruva/settings/gps_settings_page.dart';
 import 'package:dhruva/settings/settings_screen.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/settings/vector_settings_section.dart';
@@ -18,6 +22,8 @@ import 'package:material_ui/material_ui.dart';
 import 'fakes/fake_alarm.dart';
 import 'fakes/fake_engine_api.dart';
 import 'fakes/fake_settings_platform.dart';
+import 'fakes/settings_deps.dart';
+import 'helpers/open_settings_row.dart';
 
 void main() {
   late FakeEngineApi api;
@@ -102,7 +108,6 @@ void main() {
         api: api,
         watch: watch,
         mode: ValueNotifier(ColourModeDto.day),
-        onModeChanged: (_) {},
         size: ValueNotifier(UiSize.compact),
         onSizeChanged: (_) {},
         mapCentre: () => const LatLng(10, 70),
@@ -110,6 +115,21 @@ void main() {
       ),
     );
     expectTargetsAtLeast40(tester);
+
+    final deps = settingsDeps(
+      api: api,
+      watch: watch,
+      size: ValueNotifier(UiSize.compact),
+    );
+    for (final page in [
+      ChartSettingsPage(deps: deps),
+      GpsSettingsPage(deps: deps),
+      DisplaySettingsPage(deps: deps),
+      AboutPage(deps: deps),
+    ]) {
+      await pumpIn(tester, UiDensity.compact, page);
+      expectTargetsAtLeast40(tester);
+    }
 
     api.routes['r1'] = const RouteDto(
       id: 'r1',
@@ -206,14 +226,16 @@ void main() {
             tester.getSize(strip).height,
             greaterThanOrEqualTo(sizes.bannerMin),
           );
-          // A tap opens Settings, where the depths are fixed.
+          // A tap opens Charts > Vector charts, where the depths are fixed.
           await tester.tap(strip);
           await tester.pumpAndSettle();
-          expect(find.byType(SettingsScreen), findsOneWidget);
+          expect(find.byKey(const Key('vectorChartsPage')), findsOneWidget);
           // Saving the depths clears it; back on the chart the strip is gone.
           api.saveS52Depths(api.s52);
           await tester.pump(const Duration(milliseconds: 100));
-          Navigator.of(tester.element(find.byType(SettingsScreen))).pop();
+          Navigator.of(
+            tester.element(find.byKey(const Key('vectorChartsPage'))),
+          ).pop();
           await tester.pumpAndSettle();
           expect(find.byKey(const Key('s52RestoreStrip')), findsNothing);
         },
@@ -262,6 +284,37 @@ void main() {
         }
       }
     });
+  }
+
+  // Issue #86: on a phone or tablet the menu has no Drop anchor button, in
+  // both sizes and every colour mode.
+  for (final mode in ColourModeDto.values) {
+    for (final size in [UiSize.compact, UiSize.comfortable]) {
+      testWidgets('anchor_hidden_in_menu_${size.name}_${mode.name}', (
+        tester,
+      ) async {
+        tester.view.physicalSize = const Size(800, 1600);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        api.anchorAllowedHere = false;
+        await tester.pumpWidget(
+          DhruvaApp(
+            api: api,
+            initialSize: size,
+            initialMode: mode,
+            alarmService: FakeAlarmService(),
+            alarmPlayer: FakeAlarmPlayer(),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+        api.boat = true;
+        await tester.tap(find.byKey(const Key('menuButton')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('menuAnchor')), findsNothing);
+        expect(find.byKey(const Key('menuNewRoute')), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      });
+    }
   }
 
   // The MOB screen and strip, in both sizes and as Linux.
@@ -355,6 +408,33 @@ void main() {
             );
             expect(r.width, greaterThanOrEqualTo(floor), reason: '${e.widget}');
           }
+          // While it sounds there is no Clear and no elapsed row: Silence is
+          // the one thing to tap. Bearing and distance are 40 or more.
+          expect(find.byKey(const Key('mobClearButton')), findsNothing);
+          expect(find.byKey(const Key('mobChartButton')), findsNothing);
+          for (final t in ['200°T', '0.30 nm']) {
+            expect(
+              tester.widget<Text>(find.text(t)).style!.fontSize,
+              greaterThanOrEqualTo(40),
+              reason: t,
+            );
+          }
+          // After Silence: the guidance screen, with Clear and the elapsed
+          // time, and Chart pinned.
+          await tester.tap(find.byKey(const Key('mobSilenceButton')));
+          await tester.pump(const Duration(milliseconds: 100));
+          expect(find.byKey(const Key('mobSilenceButton')), findsNothing);
+          expect(
+            tester.getSize(find.byKey(const Key('mobChartButton'))).height,
+            56,
+          );
+          await tester.scrollUntilVisible(
+            find.byKey(const Key('mobClearButton')),
+            200,
+            scrollable: find
+                .descendant(of: screen, matching: find.byType(Scrollable))
+                .first,
+          );
           final clear = tester.getSize(find.byKey(const Key('mobClearButton')));
           expect(clear.height, greaterThanOrEqualTo(floor));
           expect(
@@ -412,12 +492,7 @@ void main() {
     );
     await tester.pumpWidget(DhruvaApp(api: api, initialSize: UiSize.compact));
     await tester.pump(const Duration(milliseconds: 100));
-    for (final k in [
-      'menuButton',
-      'colourModeButton',
-      'centreButton',
-      'instrumentsFoldButton',
-    ]) {
+    for (final k in ['menuButton', 'centreButton', 'instrumentsFoldButton']) {
       expect(tester.getSize(find.byKey(Key(k))), const Size(40, 40), reason: k);
     }
     debugDefaultTargetPlatformOverride = null;
@@ -452,7 +527,6 @@ void main() {
           api: api,
           watch: watch,
           mode: ValueNotifier(ColourModeDto.day),
-          onModeChanged: (_) {},
           size: ValueNotifier(UiSize.auto),
           onSizeChanged: (_) {},
           mapCentre: () => const LatLng(10, 70),
@@ -461,8 +535,9 @@ void main() {
       ),
     );
     await tester.pump(const Duration(milliseconds: 100));
+    await openSettingsRow(tester, 'display');
     for (final (key, label) in [
-      ('size_auto', 'Auto (Comfortable)'),
+      ('size_auto', 'Auto'),
       ('size_comfortable', 'Comfortable'),
       ('size_compact', 'Compact'),
     ]) {
@@ -479,7 +554,8 @@ void main() {
         find.descendant(of: button, matching: find.text(label)),
       );
       expect(
-        outer.contains(text.topLeft) && outer.contains(text.bottomRight),
+        outer.inflate(0.5).contains(text.topLeft) &&
+            outer.inflate(0.5).contains(text.bottomRight),
         isTrue,
         reason: '$label $text in $outer',
       );

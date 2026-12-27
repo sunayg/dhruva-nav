@@ -41,15 +41,26 @@ class FakeEngineApi extends EngineApi {
     _events.add(e);
   }
 
-  void emitFix(PositionFixDto f, {VariationDto? var_, double? cogMagDeg}) =>
-      emit(
-        EngineEventDto(
-          kind: EngineEventKind.fix,
-          fix: f,
-          var_: var_,
-          cogMagDeg: cogMagDeg,
-        ),
-      );
+  void emitFix(
+    PositionFixDto f, {
+    VariationDto? var_,
+    double? cogMagDeg,
+    MotionDto? shown,
+  }) => emit(
+    EngineEventDto(
+      kind: EngineEventKind.fix,
+      fix: f,
+      var_: var_,
+      cogMagDeg: cogMagDeg,
+      shown: shown,
+    ),
+  );
+
+  /// Change what the GPS source should do and send the event.
+  void emitGpsRequest(GpsRequestDto r) {
+    gpsReq = r;
+    emit(EngineEventDto(kind: EngineEventKind.gpsRequest, gpsRequest: r));
+  }
 
   /// End the event stream. A second call does nothing (its future would
   /// wait on a fake clock that has stopped).
@@ -67,10 +78,397 @@ class FakeEngineApi extends EngineApi {
     return _events.stream;
   }
 
+  // Chart import. Script [nextPlan], [startError], [state] and
+  // [resumePlan]; every call is recorded in [importCalls]. A started
+  // import runs until the test sends its end with [emitImportEnded].
+  final importCalls = <String>[];
+  final planCalls = <(String, List<SourceEntryDto>)>[];
+
+  /// What the next plan call returns, or throws when [planError] is set.
+  ImportPlanDto nextPlan = ImportPlanDto(
+    id: 'imp1',
+    dest: '/charts/Maps',
+    files: const [],
+    sources: Uint32List(0),
+    skipped: 0,
+    bytes: BigInt.zero,
+    totalBytes: BigInt.zero,
+    doneFiles: 0,
+    freeBytes: BigInt.from(8000000000),
+    needsBytes: BigInt.zero,
+    fits: true,
+    update: false,
+  );
+  BridgeError? planError;
+
+  /// Holds every plan call open until it completes.
+  Future<void>? planGate;
+
+  /// `importStart` throws this when set.
+  BridgeError? startError;
+
+  /// What `importState` returns (an import running or stopped).
+  ImportStateDto? state;
+
+  /// What `importResumePlan` returns, or throws when [resumeError] is set.
+  ImportPlanDto? resumePlan;
+  Object? resumeError;
+
+  /// What `importDiscard` returns, or throws when [discardError] is set.
+  int discardBytes = 0;
+  Object? discardError;
+  List<LibrarySetDto> sets = [];
+
+  Future<ImportPlanDto> _plan(String call, List<SourceEntryDto> entries) async {
+    importCalls.add(call);
+    planCalls.add((call, entries));
+    await planGate;
+    if (planError != null) throw planError!;
+    return nextPlan;
+  }
+
   @override
-  Future<Uint8List> renderTile(int z, int x, int y, ColourModeDto mode) {
+  Future<ImportPlanDto> importPlan(
+    String root,
+    String name,
+    String source,
+    List<SourceEntryDto> entries,
+  ) => _plan('importPlan $root $name', entries);
+
+  @override
+  Future<ImportPlanDto> importUpdatePlan(
+    String root,
+    String folder,
+    String source,
+    List<SourceEntryDto> entries,
+  ) => _plan('importUpdatePlan $root $folder', entries);
+
+  @override
+  Future<ImportPlanDto> importFilesPlan(
+    String root,
+    List<SourceEntryDto> entries,
+  ) => _plan('importFilesPlan $root', entries);
+
+  @override
+  Future<void> importStart(String id) async {
+    importCalls.add('importStart $id');
+    if (startError != null) throw startError!;
+  }
+
+  @override
+  Future<void> importStop(String id) async => importCalls.add('importStop');
+
+  @override
+  Future<void> importCancel(String id) async => importCalls.add('importCancel');
+
+  @override
+  Future<ImportStateDto?> importState() async {
+    importCalls.add('importState');
+    return state;
+  }
+
+  @override
+  Future<ImportPlanDto> importResumePlan(
+    String id,
+    List<SourceEntryDto> entries,
+  ) async {
+    importCalls.add('importResumePlan $id');
+    planCalls.add(('importResumePlan $id', entries));
+    if (resumeError != null) throw resumeError!;
+    return resumePlan ?? nextPlan;
+  }
+
+  /// What `importStoppedEntries` returns.
+  List<SourceEntryDto> stoppedEntries = [];
+
+  @override
+  Future<List<SourceEntryDto>> importStoppedEntries(String id) async {
+    importCalls.add('importStoppedEntries $id');
+    return stoppedEntries;
+  }
+
+  @override
+  Future<int> importDiscard(String id) async {
+    importCalls.add('importDiscard $id');
+    if (discardError != null) throw discardError!;
+    state = null;
+    return discardBytes;
+  }
+
+  @override
+  Future<void> importAbort(String id) async => importCalls.add('importAbort');
+
+  /// The engine's `ImportEnded` event for import [id].
+  void emitImportEnded(
+    String id, {
+    bool done = false,
+    bool cancelled = false,
+    String? why,
+    String? dest,
+  }) => emit(
+    EngineEventDto(
+      kind: EngineEventKind.importEnded,
+      importEnd: ImportEndDto(
+        id: id,
+        done: done,
+        cancelled: cancelled,
+        why: why,
+        dest: dest,
+      ),
+    ),
+  );
+
+  @override
+  Future<List<LibrarySetDto>> librarySets() async => sets;
+  @override
+  Future<int> removeLibrarySet(String path) async {
+    sets = sets.where((s) => s.path != path).toList();
+    return 0;
+  }
+
+  // Chart downloads. Script [sources], [refreshResult], [nextCheck],
+  // [nextJobId], [jobs], [installed] and [updates]; [downloadErrors] makes
+  // the named call (e.g. 'checkPack') throw. Every call is recorded in
+  // [downloadCalls].
+  final downloadCalls = <String>[];
+  final downloadErrors = <String, BridgeError>{};
+  List<SourceDto> sources = [];
+  bool refreshResult = false;
+  PackCheckDto nextCheck = PackCheckDto(
+    length: BigInt.from(100000000),
+    unpackedBytes: BigInt.from(300000000),
+    freeBytes: BigInt.from(8000000000),
+    needBytes: BigInt.from(600000000),
+    fits: true,
+    destName: 'OpenSeaMap Pack',
+  );
+  String nextJobId = 'job1';
+  List<DownloadJobDto> jobs = [];
+  List<InstalledPackDto> installed = [];
+  List<PackUpdateDto> updates = [];
+
+  /// The last value given to [setMetered]; null until then.
+  bool? metered;
+
+  Future<void> _download(String call, String name) async {
+    downloadCalls.add(call);
+    final e = downloadErrors[name];
+    if (e != null) throw e;
+  }
+
+  @override
+  Future<List<SourceDto>> chartSources() async {
+    await _download('chartSources', 'chartSources');
+    return sources;
+  }
+
+  @override
+  Future<bool> refreshChartSources() async {
+    await _download('refreshChartSources', 'refreshChartSources');
+    return refreshResult;
+  }
+
+  /// When set, [checkPack] waits for it before it answers.
+  Future<void>? checkPackHold;
+
+  @override
+  Future<PackCheckDto> checkPack(String sourceId, String packId) async {
+    await _download('checkPack $sourceId $packId', 'checkPack');
+    final hold = checkPackHold;
+    if (hold != null) await hold;
+    return nextCheck;
+  }
+
+  @override
+  Future<String> downloadPack(
+    String sourceId,
+    String packId, {
+    required bool metered,
+    bool replace = false,
+    bool waitForWifi = false,
+  }) async {
+    await _download(
+      'downloadPack $sourceId $packId metered=$metered'
+          '${replace ? ' replace' : ''}${waitForWifi ? ' wifi' : ''}',
+      'downloadPack',
+    );
+    _needsReplace(replace);
+    final hold = downloadHold;
+    if (hold != null) return hold;
+    return nextJobId;
+  }
+
+  /// When set, [downloadPack] answers with this (a slow engine) instead of
+  /// [nextJobId].
+  Future<String>? downloadHold;
+
+  @override
+  Future<void> pauseDownload(String id) =>
+      _download('pauseDownload $id', 'pauseDownload');
+
+  @override
+  Future<void> pauseForTimeout(String id) =>
+      _download('pauseForTimeout $id', 'pauseForTimeout');
+
+  @override
+  Future<void> pauseForServiceRefused(String id) =>
+      _download('pauseForServiceRefused $id', 'pauseForServiceRefused');
+
+  /// When set, a download or resume without `replace` is refused with
+  /// replaceNeeded naming this folder, as the engine does when the folder
+  /// holds other downloaded charts.
+  String? replaceNeeded;
+
+  void _needsReplace(bool replace) {
+    final folder = replaceNeeded;
+    if (folder != null && !replace) {
+      throw BridgeError(kind: BridgeErrorKind.replaceNeeded, message: folder);
+    }
+  }
+
+  @override
+  Future<void> resumeDownload(
+    String id, {
+    required bool metered,
+    bool replace = false,
+  }) async {
+    await _download(
+      'resumeDownload $id metered=$metered${replace ? ' replace' : ''}',
+      'resumeDownload',
+    );
+    _needsReplace(replace);
+  }
+
+  @override
+  Future<void> cancelDownload(String id) =>
+      _download('cancelDownload $id', 'cancelDownload');
+
+  @override
+  Future<List<DownloadJobDto>> downloads() async {
+    await _download('downloads', 'downloads');
+    return List.of(jobs);
+  }
+
+  @override
+  Future<List<InstalledPackDto>> installedPacks() async {
+    await _download('installedPacks', 'installedPacks');
+    return installed;
+  }
+
+  Completer<void>? _checkHold;
+
+  /// Make [checkUpdates] wait until [releaseCheckUpdates].
+  void holdCheckUpdates() => _checkHold = Completer<void>();
+  void releaseCheckUpdates() => _checkHold?.complete();
+
+  @override
+  Future<List<PackUpdateDto>> checkUpdates() async {
+    await _download('checkUpdates', 'checkUpdates');
+    final hold = _checkHold;
+    if (hold != null) await hold.future;
+    return updates;
+  }
+
+  @override
+  Future<void> setMetered(bool metered) async {
+    await _download('setMetered $metered', 'setMetered');
+    this.metered = metered;
+  }
+
+  /// A `download` event for [job]; [jobs] keeps it (by id), as the
+  /// engine's list would.
+  void emitDownload(DownloadJobDto job) {
+    final i = jobs.indexWhere((j) => j.id == job.id);
+    if (i < 0) {
+      jobs = [...jobs, job];
+    } else {
+      jobs = [...jobs]..[i] = job;
+    }
+    emit(EngineEventDto(kind: EngineEventKind.download, download: job));
+  }
+
+  /// An engine progress event for import [id].
+  void emitImportProgress(String id, int done, int total) => emit(
+    EngineEventDto(
+      kind: EngineEventKind.importProgress,
+      importProgress: ImportProgressDto(
+        id: id,
+        bytesDone: BigInt.from(done),
+        bytesTotal: BigInt.from(total),
+      ),
+    ),
+  );
+
+  /// Whether each next tile render (chart, band or overlay) is complete;
+  /// the first is taken each time. Empty: complete.
+  List<bool> tileComplete = [];
+
+  bool _nextComplete() =>
+      tileComplete.isEmpty ? true : tileComplete.removeAt(0);
+
+  /// What [renderTile] and [renderBandTile] return; [tilePng] when null.
+  Uint8List? tileBytes;
+
+  @override
+  Future<TileDto> renderTile(int z, int x, int y, ColourModeDto mode) {
     tileRequests.add((z, x, y, mode));
-    return Future.value(tilePng);
+    return Future.value(
+      TileDto(png: tileBytes ?? tilePng, complete: _nextComplete()),
+    );
+  }
+
+  /// The folder order as the "engine" holds it (top first), every
+  /// [setChartFolderOrder] call, and the bands [chartBands] returns
+  /// (default: raster, vector, raster, as today).
+  List<String> folderOrder = [];
+  final folderOrderCalls = <List<String>>[];
+  List<ChartBandDto> bands = const [
+    ChartBandDto(vector: false),
+    ChartBandDto(vector: true),
+    ChartBandDto(vector: false),
+  ];
+
+  /// Every band tile request: (band, z, x, y).
+  final bandTileRequests = <(int, int, int, int)>[];
+
+  @override
+  List<String> chartFolderOrder() => List.of(folderOrder);
+  @override
+  Future<void> setChartFolderOrder(List<String> folders) async {
+    folderOrderCalls.add(List.of(folders));
+    folderOrder = List.of(folders);
+  }
+
+  /// When set, [chartBands] throws (the bands cannot be read).
+  bool chartBandsFail = false;
+  @override
+  List<ChartBandDto> chartBands() {
+    if (chartBandsFail) throw StateError('no bands');
+    return List.of(bands);
+  }
+
+  @override
+  Future<TileDto?> renderBandTile(
+    int band,
+    int z,
+    int x,
+    int y,
+    ColourModeDto mode,
+  ) {
+    bandTileRequests.add((band, z, x, y));
+    return renderTile(z, x, y, mode);
+  }
+
+  @override
+  Future<Uint8List?> vectorBandTile(
+    int band,
+    int z,
+    int x,
+    int y,
+    double pxPerMm,
+  ) {
+    bandTileRequests.add((band, z, x, y));
+    return vectorTile(z, x, y, pxPerMm);
   }
 
   /// Chart folders as the "engine" holds them, every [setChartDirs] call,
@@ -85,8 +483,40 @@ class FakeEngineApi extends EngineApi {
   @override
   Future<List<ChartErrorDto>> setChartDirs(List<String> d) async {
     if (failSetChartDirs != null) throw failSetChartDirs!;
+    calls.add('setChartDirs');
     setChartDirsCalls.add(List.of(d));
     dirs = List.of(d);
+    // As the engine: a rescan ends with ChartsChanged.
+    _chartsChanged();
+    return chartErrorList;
+  }
+
+  /// What the platform last gave as Charts folders, and every
+  /// [setLibraryDirs] call as (and its `rescan`). `calls` gets
+  /// `setLibraryDirs` and `setChartDirs` in order.
+  List<String> libraryDirs = [];
+  final setLibraryDirsCalls = <List<String>>[];
+  final setLibraryDirsRescans = <bool>[];
+  @override
+  Future<bool> setLibraryDirs(List<String> d, {bool rescan = false}) async {
+    calls.add('setLibraryDirs');
+    setLibraryDirsCalls.add(List.of(d));
+    setLibraryDirsRescans.add(rescan);
+    final changed = !_sameList(libraryDirs, d);
+    libraryDirs = List.of(d);
+    if (changed && rescan) _chartsChanged();
+    return changed;
+  }
+
+  static bool _sameList(List<String> a, List<String> b) =>
+      a.length == b.length &&
+      [for (var i = 0; i < a.length; i++) a[i] == b[i]].every((e) => e);
+
+  /// How many times the chart list was rebuilt.
+  int rebuildChartListCalls = 0;
+  @override
+  Future<List<ChartErrorDto>> rebuildChartList() async {
+    rebuildChartListCalls++;
     return chartErrorList;
   }
 
@@ -484,14 +914,12 @@ class FakeEngineApi extends EngineApi {
   bool overlayPacksOn() => overlayPacksOnValue;
 
   @override
-  Future<Uint8List?> renderOverlayTile(
-    int z,
-    int x,
-    int y,
-    ColourModeDto mode,
-  ) {
+  Future<TileDto?> renderOverlayTile(int z, int x, int y, ColourModeDto mode) {
     overlayTileRequests.add((z, x, y, mode));
-    return Future.value(overlayTileBytes);
+    final bytes = overlayTileBytes;
+    return Future.value(
+      bytes == null ? null : TileDto(png: bytes, complete: _nextComplete()),
+    );
   }
 
   @override
@@ -602,6 +1030,40 @@ class FakeEngineApi extends EngineApi {
     return fix;
   }
 
+  /// What [lastMotion] returns.
+  MotionDto motion = const MotionDto();
+
+  /// What [gpsRequest] returns.
+  GpsRequestDto gpsReq = const GpsRequestDto(
+    intervalMs: 1000,
+    recording: false,
+    following: false,
+  );
+
+  /// What [fixIntervalS] returns.
+  double? fixInterval;
+
+  /// Every value [setAppVisible] was called with, in order.
+  final List<bool> visibleCalls = [];
+
+  @override
+  MotionDto lastMotion() => motion;
+
+  @override
+  void setAppVisible(bool visible) => visibleCalls.add(visible);
+
+  @override
+  GpsRequestDto gpsRequest() => gpsReq;
+
+  @override
+  double? fixIntervalS() => fixInterval;
+
+  /// Whether this device may run the anchor watch (false: a phone or
+  /// tablet).
+  bool anchorAllowedHere = true;
+  @override
+  bool anchorAllowed() => anchorAllowedHere;
+
   /// The Boat GPS mark, and every value set.
   bool? boat;
   final boatGpsSet = <bool>[];
@@ -672,7 +1134,8 @@ class FakeEngineApi extends EngineApi {
     magneticBearingCalls.add((lat, lon, trueDeg));
     final v = variationAt(lat, lon);
     if (v.zone == MagZoneDto.blackout && !v.manual) return null;
-    return (trueDeg + v.varDeg) % 360;
+    // East is least: magnetic = true - east variation, as the engine.
+    return (trueDeg - v.varDeg) % 360;
   }
 
   @override
@@ -917,7 +1380,7 @@ class FakeEngineApi extends EngineApi {
     final all = [
       for (final w in waypoints)
         if (q.isEmpty || w.name.toLowerCase().contains(q)) w,
-    ]..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    ].reversed.toList(); // newest first, as the engine lists them
     return MarkListDto(
       marks: all.skip(offset).take(limit).toList(),
       total: all.length,
@@ -935,6 +1398,9 @@ class FakeEngineApi extends EngineApi {
   final savedRoutes = <RouteDto>[];
   final deletedRoutes = <String>[];
   final activated = <String>[];
+
+  /// 'deactivate' and 'delete' calls, in the order they came.
+  final routeCalls = <String>[];
   int deactivations = 0;
   @override
   Future<void> saveRoute(RouteDto r) async {
@@ -975,7 +1441,9 @@ class FakeEngineApi extends EngineApi {
 
   @override
   Future<void> deleteRoute(String id) async {
+    routeCalls.add('delete');
     deletedRoutes.add(id);
+    if (failDeleteRoute != null) throw failDeleteRoute!;
     routes.remove(id);
     // Like the engine: deleting the followed route stops following it.
     if (activeId == id) {
@@ -984,7 +1452,11 @@ class FakeEngineApi extends EngineApi {
       follow = null;
       emit(const EngineEventDto(kind: EngineEventKind.follow));
     }
+    if (suspendedId == id) suspendedId = null;
   }
+
+  /// When set, [deleteRoute] throws it, before anything stops or goes.
+  BridgeError? failDeleteRoute;
 
   /// The route the fake "engine" follows (a copy, like the real one).
   String? activeId;
@@ -994,6 +1466,11 @@ class FakeEngineApi extends EngineApi {
   BridgeError? failStopTrack;
   BridgeError? failActivate;
   BridgeError? failListWaypoints;
+
+  /// When set, [deactivateRoute] throws it and following goes on. The
+  /// real call cannot fail today; the app must still show what the engine
+  /// reports, not what it asked for.
+  BridgeError? failDeactivate;
   @override
   Future<void> activateRoute(String id) async {
     if (failActivate != null) throw failActivate!;
@@ -1007,7 +1484,9 @@ class FakeEngineApi extends EngineApi {
 
   @override
   void deactivateRoute() {
+    routeCalls.add('deactivate');
     deactivations++;
+    if (failDeactivate != null) throw failDeactivate!;
     activeId = null;
     followedCopy = null;
     follow = null;
@@ -1016,16 +1495,40 @@ class FakeEngineApi extends EngineApi {
 
   @override
   String? activeRouteId() => activeId;
+
+  /// When set, [activeRoute] throws it.
+  BridgeError? failActiveRoute;
+
+  /// Every [activeRoute] call.
+  int activeRouteReads = 0;
+  @override
+  Future<RouteDto?> activeRoute() async {
+    activeRouteReads++;
+    if (failActiveRoute != null) throw failActiveRoute!;
+    final id = activeId;
+    if (id == null) return null;
+    return followedCopy ?? routes[id];
+  }
+
+  /// The route the MOB suspended (its id and copy), like the engine's.
+  String? suspendedId;
+  RouteDto? suspendedCopy;
   @override
   FollowStatusDto? followStatus() => follow;
 
   /// Tracks by id, the one being recorded, and the calls made.
   final tracks = <String, TrackDto>{};
   final trackStartedMs = <String, int>{};
+
+  /// When a track ended, by id. Unset: the track has no end time.
+  final trackEndedMs = <String, int>{};
   String? recording;
   final startedTracks = <String>[];
   int stops = 0;
   final deletedTracks = <String>[];
+
+  /// 'stop' and 'delete' track calls, in the order they came.
+  final trackCalls = <String>[];
   // Man overboard.
   MobStateDto mob = const MobStateDto(
     active: false,
@@ -1051,6 +1554,9 @@ class FakeEngineApi extends EngineApi {
 
   /// When set, [moveMobMark] throws it.
   Object? moveMobMarkError;
+
+  /// When set, [silenceMob] throws it.
+  Object? silenceMobError;
   String? mobRestoreErrorText;
 
   /// One engine tick: `tickSeq` moves on by one, and `elapsedS` by one while
@@ -1112,6 +1618,15 @@ class FakeEngineApi extends EngineApi {
               const MobCauseDto(kind: MobCauseKind.press, acknowledged: false),
           ]
         : const [MobCauseDto(kind: MobCauseKind.press, acknowledged: false)];
+    // Like the engine: the first press suspends the followed route.
+    final suspend = !mob.active ? activeId : null;
+    if (suspend != null) {
+      suspendedId = suspend;
+      suspendedCopy = followedCopy ?? routes[suspend];
+      activeId = null;
+      followedCopy = null;
+      follow = null;
+    }
     emitMob(
       MobStateDto(
         active: true,
@@ -1123,15 +1638,22 @@ class FakeEngineApi extends EngineApi {
         tickSeq: mob.tickSeq,
         restored: mob.restored,
         simulatorNote: mob.simulatorNote,
-        suspendedRoute: mob.suspendedRoute,
+        suspendedRoute: suspend != null
+            ? routes[suspend]?.name ?? suspend
+            : mob.suspendedRoute,
       ),
     );
+    if (suspend != null) {
+      emit(const EngineEventDto(kind: EngineEventKind.follow));
+    }
     return mob;
   }
 
   @override
   void silenceMob() {
     mobCalls.add('silenceMob');
+    final fail = silenceMobError;
+    if (fail != null) throw fail;
     if (!mob.active) return;
     emitMob(
       MobStateDto(
@@ -1319,10 +1841,29 @@ class FakeEngineApi extends EngineApi {
     );
   }
 
+  /// When set, [resumeSuspendedRoute] throws it and nothing is followed.
+  BridgeError? failResume;
+
+  /// Like the engine: the suspended route is followed again, with the
+  /// points it has now (an edit during the MOB reached the engine's copy).
   @override
-  void resumeSuspendedRoute() => mobCalls.add('resumeSuspendedRoute');
+  void resumeSuspendedRoute() {
+    mobCalls.add('resumeSuspendedRoute');
+    if (failResume != null) throw failResume!;
+    final id = suspendedId;
+    if (id == null) return;
+    suspendedId = null;
+    activeId = id;
+    followedCopy = routes[id] ?? suspendedCopy;
+    follow = null;
+    emit(const EngineEventDto(kind: EngineEventKind.follow));
+  }
+
   @override
-  void discardSuspendedRoute() => mobCalls.add('discardSuspendedRoute');
+  void discardSuspendedRoute() {
+    mobCalls.add('discardSuspendedRoute');
+    suspendedId = null;
+  }
 
   @override
   Future<String> startTrack(String name) async {
@@ -1334,6 +1875,7 @@ class FakeEngineApi extends EngineApi {
   @override
   void stopTrack() {
     if (failStopTrack != null) throw failStopTrack!;
+    trackCalls.add('stop');
     stops++;
     recording = null;
   }
@@ -1346,9 +1888,19 @@ class FakeEngineApi extends EngineApi {
   Completer<void>? getTrackGate;
   Completer<void>? deleteTrackGate;
 
+  /// When set, [deleteTrack] throws it after the call is logged.
+  BridgeError? failDeleteTrack;
+
+  /// With [failDeleteTrack]: the recording is stopped before the throw.
+  bool failDeleteTrackAfterStop = false;
+
+  /// [getTrack] for these ids waits for the gate.
+  final getTrackGates = <String, Completer<void>>{};
+
   @override
   Future<TrackDto> getTrack(String id) async {
     if (getTrackGate != null) await getTrackGate!.future;
+    if (getTrackGates[id] != null) await getTrackGates[id]!.future;
     return tracks[id] ??
         (throw const BridgeError(kind: BridgeErrorKind.notFound, message: ''));
   }
@@ -1363,6 +1915,7 @@ class FakeEngineApi extends EngineApi {
           id: t.id,
           name: t.name,
           startedMs: trackStartedMs[t.id] ?? 1766000000000,
+          endedMs: trackEndedMs[t.id],
           lengthNm: 2.5,
           points: t.points.length,
         ),
@@ -1376,7 +1929,21 @@ class FakeEngineApi extends EngineApi {
   @override
   Future<void> deleteTrack(String id) async {
     deletedTracks.add(id);
+    trackCalls.add('delete');
     if (deleteTrackGate != null) await deleteTrackGate!.future;
+    if (failDeleteTrack != null) {
+      // A late failure: the engine had already stopped the recording.
+      if (failDeleteTrackAfterStop && recording == id) {
+        recording = null;
+        stops++;
+      }
+      throw failDeleteTrack!;
+    }
+    // As the engine does: deleting the recorded track stops the recording.
+    if (recording == id) {
+      recording = null;
+      stops++;
+    }
     tracks.remove(id);
   }
 

@@ -3,14 +3,20 @@
 pub mod anchor;
 mod checkpoint;
 mod data_slot;
+pub mod downloads;
 pub mod drafts;
 pub mod engine;
 pub mod error;
+mod folder_order;
 pub mod follow;
+pub mod gps_rate;
 pub mod gpx;
+pub mod import;
+pub mod import_job;
 pub mod mob;
 mod mob_sidecar;
 pub mod model;
+pub mod motion;
 pub mod plugins;
 pub mod position;
 mod safety_split;
@@ -23,18 +29,24 @@ pub mod variation;
 
 pub use anchor::{AnchorConfig, AnchorState, AnchorWatch};
 pub use data_slot::DataStoreError;
+pub use dhruva_charts::Drawn;
+pub use dhruva_download::sources::SourceList;
 pub use dhruva_s57::Prim;
 pub use dhruva_tides::{Prediction, StationInfo, StationState};
+pub use downloads::{
+    DoneCounts, DownloadJob, InstalledPack, JobPhase, NoRoom, PackCheck, PauseWhy,
+};
 pub use drafts::{Draft, DraftData, DraftKind, DraftSource, DraftSummary};
 pub use engine::{
-    CellSummary, ChartHere, ChartHereState, ChartObject, Clock, Cm93AreaInfo, Engine, EngineConfig,
-    EngineEvent, GroupNotice, MobClearReport, ObjectAttribute, ObjectsAt, S52Symbol, ViewArea,
-    ViewCoverage,
+    CellSummary, ChartBand, ChartHere, ChartHereState, ChartObject, Clock, Cm93AreaInfo, Engine,
+    EngineConfig, EngineEvent, GroupNotice, ImportState, MobClearReport, NO_ACCESS_PREFIX,
+    ObjectAttribute, ObjectsAt, S52Symbol, ViewArea, ViewCoverage,
 };
 #[doc(hidden)]
 pub use engine::{InstallPause, OpenHooks, TickStage};
 pub use error::EngineError;
 pub use follow::{FollowStatus, RouteFollower};
+pub use gps_rate::{FixIntervalMeter, GpsRequest};
 pub use gpx::{ExportSelection, GpxImportReport, GpxPreview, GpxSelection, PreviewItem};
 pub use mob::{CauseState, Guidance, MarkOrigin, MobActive, MobCause, MobMark, MobState, SavedMob};
 pub use model::{

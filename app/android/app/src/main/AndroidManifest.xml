@@ -1,39 +1,39 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Device GPS for the boat position. No INTERNET: the app is offline. -->
+    <!-- Chart downloads (Get charts) are the only use of the network, and
+         only after a tap. Alarms, the chart and routes never need it.
+         ACCESS_NETWORK_STATE tells Wi-Fi from mobile data, so updates wait
+         for Wi-Fi. FOREGROUND_SERVICE_DATA_SYNC is for the download
+         service below. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- Device GPS for the boat position. -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
-    <!-- Anchor alarm (Task 13). The watch runs as a location foreground
-         service while armed, so GPS keeps feeding the engine with the
-         screen off. Background location is declared as the plan asks; the
-         app does not request it at run time, because a location foreground
-         service started from the app keeps "while in use" access. -->
-    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
+    <!-- MOB (and the anchor watch, which Android does not run: #86). The
+         watch runs as a location foreground service, so GPS keeps feeding
+         the engine with the screen off. A location foreground service
+         started from the app keeps "while in use" access, so there is no
+         background location permission (issue #79; Google Play reviews
+         it). Android will not start the service again from the background
+         after a kill or a reboot: WatchGuard.kt then sounds "Tap to resume
+         the MOB watch". -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
-    <!-- The alarm notification opens the alarm over the lock screen. -->
-    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <!-- WatchGuardReceiver: an active MOB sounds after a reboot. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- No full-screen intent permission (issue #80): Google Play keeps it
+         for alarm-clock and calling apps. The MOB alarm sounds at full
+         volume and shows a notification with Stop that opens the MOB
+         screen. -->
     <!-- Raise the alarm stream to full volume while the alarm sounds. -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
-    <!-- Settings (Task 14): chart sets are large and the engine reads them
-         by file path, so charts stay where the user keeps them. This needs
-         "All files access"; the app explains why before asking. -->
-    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
-    <!-- MANAGE_EXTERNAL_STORAGE exists from Android 11 (API 30). On Android
-         8 to 10 the plain storage permission gives the same path access. -->
-    <uses-permission
-        android:name="android.permission.READ_EXTERNAL_STORAGE"
-        android:maxSdkVersion="29" />
-    <!-- requestLegacyExternalStorage: on Android 10 (API 29) scoped storage
-         would hide chart files from plain file paths even with
-         READ_EXTERNAL_STORAGE; this opts out. Android 11 and later ignore it
-         and use MANAGE_EXTERNAL_STORAGE above. -->
     <application
         android:label="Dhruva"
         android:name=".DhruvaApplication"
         android:icon="@mipmap/ic_launcher"
-        android:requestLegacyExternalStorage="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules">
         <activity
@@ -94,6 +94,17 @@
                 <data android:pathPattern=".*\\..*\\..*\\.gpx"/>
             </intent-filter>
         </activity>
+        <!-- After a reboot or an update an armed watch sounds "Tap to
+             resume" (WatchGuard.kt). Both broadcasts are protected: only
+             the system can send them. -->
+        <receiver
+            android:name=".WatchGuardReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+            </intent-filter>
+        </receiver>
         <!-- flutter_foreground_task's service; the name must not change.
              Keeps the app process and GPS alive while the anchor is armed. -->
         <service
@@ -119,6 +130,18 @@
             android:name=".plugins.JitProbeService"
             android:process=":jitprobe"
             android:isolatedProcess="true"
+            android:exported="false" />
+        <!-- Keeps a chart download running while the app is in the
+             background. Started only by a tap in the app. -->
+        <service
+            android:name=".ChartDownloadService"
+            android:foregroundServiceType="dataSync"
+            android:exported="false" />
+        <!-- Keeps a chart import running when the app is swiped away or the
+             screen is locked. Started only by a tap in the app. -->
+        <service
+            android:name=".ChartImportService"
+            android:foregroundServiceType="dataSync"
             android:exported="false" />
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->

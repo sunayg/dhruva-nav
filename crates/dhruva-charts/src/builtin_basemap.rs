@@ -53,12 +53,13 @@ pub fn open(dir: &Path) -> Result<BuiltinBasemap, ChartError> {
             continue;
         }
         // Write beside, then rename: a kill mid-write leaves the old file or
-        // none, never half of the new one under the real name.
-        let tmp = dir.join(format!("{name}.tmp"));
-        let mut f = fs::File::create(&tmp)?;
+        // none, never half of the new one under the real name. The file
+        // beside has a name of its own, so two opens at once (the start's
+        // base map and a scan) do not take each other's file.
+        let mut f = tempfile::NamedTempFile::new_in(dir)?;
         f.write_all(bytes)?;
-        f.sync_all()?;
-        fs::rename(&tmp, &path)?;
+        f.as_file().sync_all()?;
+        f.persist(&path).map_err(|e| e.error)?;
     }
     let inner = ShapeBasemap::open(dir)?;
     let mut info = inner.info().clone();

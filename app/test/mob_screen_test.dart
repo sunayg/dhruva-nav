@@ -30,6 +30,7 @@ import 'package:material_ui/material_ui.dart';
 import 'fakes/fake_alarm.dart';
 import 'fakes/fake_engine_api.dart';
 import 'fakes/test_view.dart';
+import 'helpers/strips_beside.dart';
 import 'fakes/fake_gpx_files.dart';
 
 /// The ways the app runs: both sizes, and Linux with Auto (Compact).
@@ -111,6 +112,32 @@ MobStateDto _state({
     suspendedRoute: suspendedRoute,
   );
 }
+
+/// [s] after Silence: every cause seen, nothing sounding. With [sounding]:
+/// the engine says it sounds again with no new cause, so the screen stays
+/// shrunk (the strip's worst case).
+MobStateDto _silenced(MobStateDto s, {bool sounding = false}) => MobStateDto(
+  active: s.active,
+  marks: s.marks,
+  targetId: s.targetId,
+  guidance: s.guidance,
+  causes: [
+    for (final c in s.causes)
+      MobCauseDto(
+        kind: c.kind,
+        acknowledged: true,
+        sinceMs: c.sinceMs,
+        accuracyM: c.accuracyM,
+      ),
+  ],
+  sounding: sounding,
+  elapsedS: s.elapsedS,
+  tickSeq: s.tickSeq,
+  saveError: s.saveError,
+  restored: s.restored,
+  simulatorNote: s.simulatorNote,
+  suspendedRoute: s.suspendedRoute,
+);
 
 Matcher containsRect(Rect r) => predicate<Rect>(
   (outer) => outer.contains(r.topLeft) && outer.contains(r.bottomRight),
@@ -271,6 +298,21 @@ void main() {
   Finder inScreen(Finder f) => find.descendant(of: screen, matching: f);
   Finder inStrip(Finder f) => find.descendant(of: strip, matching: f);
 
+  /// To the chart, as a crew does: while the alarm sounds, Chart is not
+  /// there, so Silence first.
+  Future<void> toChart(WidgetTester tester) async {
+    if (silence.evaluate().isNotEmpty) {
+      await tester.tap(silence);
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    await tester.tap(chart);
+  }
+
+  /// Raise a MOB that is already silenced: the guidance screen, with Clear
+  /// and Chart (the alarm block shows only while it sounds).
+  Future<void> raiseQuiet(WidgetTester tester, MobStateDto s) =>
+      raise(tester, _silenced(s));
+
   Future<void> holdClear(WidgetTester tester) async {
     final g = await tester.startGesture(tester.getCenter(clearHold));
     await tester.pump(mobHoldDuration);
@@ -306,6 +348,26 @@ void main() {
           await raise(tester, _state());
           expect(screen, findsOneWidget);
           expect(find.text('MAN OVERBOARD'), findsOneWidget);
+          // While it sounds: bearing and distance, no elapsed, no drift line.
+          for (final t in ['247°T', '0.42 nm']) {
+            expect(find.text(t), findsOneWidget, reason: t);
+            expect(
+              fontSize(tester, find.text(t)),
+              greaterThanOrEqualTo(40),
+              reason: t,
+            );
+          }
+          expect(find.text('Bearing'), findsOneWidget);
+          expect(find.text('Distance'), findsOneWidget);
+          expect(find.text('Elapsed'), findsNothing);
+          expect(find.text('02:05'), findsNothing);
+          expect(
+            find.text('Marks where they went in — allow for drift'),
+            findsNothing,
+          );
+          // Silenced: the guidance screen adds elapsed, position and drift.
+          await tester.tap(silence);
+          await tester.pump(const Duration(milliseconds: 100));
           expect(
             find.text('Marks where they went in — allow for drift'),
             findsOneWidget,
@@ -331,13 +393,16 @@ void main() {
           await app(tester);
           await raise(tester, _state());
           expect(tester.getSize(silence).height, 56);
+          expect(clearHold, findsNothing, reason: 'no Clear while it sounds');
+          expect(chart, findsNothing, reason: 'no Chart while it sounds');
           await tester.tap(silence);
           await tester.pump(const Duration(milliseconds: 100));
           expect(api.mobCalls, ['silenceMob']);
           expect(screen, findsOneWidget, reason: 'silence keeps the screen');
           expect(api.mob.sounding, isFalse);
-          // Clear MOB is small and away from Silence.
-          final s = tester.getRect(silence);
+          expect(silence, findsNothing, reason: 'Silence has done its job');
+          // Clear MOB is small and away from Chart.
+          final s = tester.getRect(chart);
           final c = tester.getRect(clearHold);
           expect(c.height, lessThan(s.height + 1));
           final apart = math.max(c.top - s.bottom, s.top - c.bottom);
@@ -352,7 +417,7 @@ void main() {
           await app(tester);
           await raise(tester, _state());
           expect(strip, findsNothing, reason: 'the screen covers the chart');
-          await tester.tap(chart);
+          await toChart(tester);
           await tester.pump(const Duration(milliseconds: 100));
           expect(screen, findsNothing);
           expect(strip, findsOneWidget);
@@ -376,7 +441,7 @@ void main() {
         testWidgets('strip_tap_brings_the_screen_back', (tester) async {
           await app(tester);
           await raise(tester, _state());
-          await tester.tap(chart);
+          await toChart(tester);
           await tester.pump(const Duration(milliseconds: 100));
           await tester.tap(strip);
           await tester.pump(const Duration(milliseconds: 100));
@@ -402,7 +467,7 @@ void main() {
             const SimConfigDto(start: _boat, sogKn: 6, cogDeg: 250),
           );
           await raise(tester, _state(saveError: 'disk full'));
-          await tester.tap(chart);
+          await toChart(tester);
           await tester.pump(const Duration(milliseconds: 100));
           expect(tester.takeException(), isNull);
           expect(find.text('SIMULATOR — not real GPS'), findsOneWidget);
@@ -426,7 +491,7 @@ void main() {
 
         testWidgets('clear_needs_hold_and_confirm', (tester) async {
           await app(tester);
-          await raise(tester, _state());
+          await raiseQuiet(tester, _state());
           // A tap and a short hold do nothing.
           await tester.tap(clearHold);
           await tester.pump(const Duration(milliseconds: 100));
@@ -462,7 +527,7 @@ void main() {
           tester,
         ) async {
           await app(tester);
-          await raise(tester, _state());
+          await raiseQuiet(tester, _state());
           final gate = Completer<void>();
           api.clearMobGate = gate;
           await holdClear(tester);
@@ -490,7 +555,7 @@ void main() {
           tester,
         ) async {
           await app(tester);
-          await raise(tester, _state());
+          await raiseQuiet(tester, _state());
           api.clearMobError = const BridgeError(
             kind: BridgeErrorKind.store,
             message: 'database is locked',
@@ -515,7 +580,7 @@ void main() {
 
         testWidgets('clear_offers_route_back', (tester) async {
           await app(tester);
-          await raise(tester, _state(suspendedRoute: 'Harbour run'));
+          await raiseQuiet(tester, _state(suspendedRoute: 'Harbour run'));
           await holdClear(tester);
           await tester.tap(find.text('Clear'));
           await tester.pumpAndSettle();
@@ -530,7 +595,7 @@ void main() {
 
         testWidgets('clear_route_not_now_drops_it', (tester) async {
           await app(tester);
-          await raise(tester, _state(suspendedRoute: 'Harbour run'));
+          await raiseQuiet(tester, _state(suspendedRoute: 'Harbour run'));
           await holdClear(tester);
           await tester.tap(find.text('Clear'));
           await tester.pumpAndSettle();
@@ -542,7 +607,7 @@ void main() {
 
         testWidgets('clear_without_a_route_asks_nothing_more', (tester) async {
           await app(tester);
-          await raise(tester, _state());
+          await raiseQuiet(tester, _state());
           await holdClear(tester);
           await tester.tap(find.text('Clear'));
           await tester.pumpAndSettle();
@@ -553,7 +618,7 @@ void main() {
         testWidgets('pending_texts', (tester) async {
           await app(tester);
           // Just pressed, no fix yet.
-          await raise(
+          await raiseQuiet(
             tester,
             _state(
               marks: [_mark(1, pos: null)],
@@ -565,7 +630,7 @@ void main() {
           expect(find.byType(MobArrow), findsNothing, reason: 'no stale arrow');
           expect(find.text('247°T'), findsNothing);
           // The last known position is shown as such, never as the mark.
-          await raise(
+          await raiseQuiet(
             tester,
             _state(
               marks: [
@@ -582,7 +647,7 @@ void main() {
           );
           expect(find.text('18°55.200′ N 072°49.800′ E'), findsOneWidget);
           // After 10 minutes the mark is placed by hand.
-          await raise(
+          await raiseQuiet(
             tester,
             _state(
               marks: [_mark(1, pos: null)],
@@ -597,7 +662,7 @@ void main() {
           );
           expect(inScreen(find.text('Position pending')), findsNothing);
           // A fix that came later fills it.
-          await raise(
+          await raiseQuiet(
             tester,
             _state(marks: [_mark(1, filledLateS: 120)], tickSeq: 4),
           );
@@ -610,7 +675,7 @@ void main() {
 
         testWidgets('boat_position_pending_shows_no_arrow', (tester) async {
           await app(tester);
-          await raise(tester, _state(noGuidance: true));
+          await raiseQuiet(tester, _state(noGuidance: true));
           // The mark has a position; it is the boat that has none.
           expect(inScreen(find.text('Waiting for GPS')), findsOneWidget);
           expect(find.text('Position pending'), findsNothing);
@@ -622,7 +687,7 @@ void main() {
           await raise(tester, _state(saveError: 'disk full'));
           const text = 'MOB NOT SAVED — will be lost if Dhruva closes';
           expect(inScreen(find.text(text)), findsOneWidget);
-          await tester.tap(chart);
+          await toChart(tester);
           await tester.pump(const Duration(milliseconds: 100));
           expect(inStrip(find.text(text)), findsOneWidget);
         });
@@ -641,19 +706,26 @@ void main() {
             ),
           );
           const text = 'MOB STATE LOST ON RESTART — mark again if still needed';
-          expect(inScreen(find.text(text)), findsOneWidget);
+          // Sounding: the block names it; the header stays plain.
           expect(
-            inScreen(find.text('MAN OVERBOARD — SAVED POSITION LOST')),
-            findsOneWidget,
+            tester
+                .widget<Text>(inScreen(find.byKey(const Key('mobAlarmCause'))))
+                .data,
+            'SAVED MOB LOST',
           );
-          await tester.tap(chart);
+          expect(inScreen(find.text('MAN OVERBOARD')), findsOneWidget);
+          // Silenced: the whole sentence is on the screen.
+          await tester.tap(silence);
+          await tester.pump(const Duration(milliseconds: 100));
+          expect(inScreen(find.text(text)), findsOneWidget);
+          await toChart(tester);
           await tester.pump(const Duration(milliseconds: 100));
           expect(inStrip(find.text(text)), findsOneWidget);
         });
 
         testWidgets('restored_and_simulator_texts', (tester) async {
           await app(tester);
-          await raise(
+          await raiseQuiet(
             tester,
             _state(
               restored: true,
@@ -669,11 +741,50 @@ void main() {
           );
         });
 
+        testWidgets('sounding_keeps_the_pending_restored_and_simulator_notes', (
+          tester,
+        ) async {
+          await app(tester);
+          // Just pressed, no fix yet, the alarm sounding.
+          await raise(
+            tester,
+            _state(
+              marks: [_mark(1, pos: null)],
+              noGuidance: true,
+              elapsedS: 20,
+            ),
+          );
+          expect(silence, findsOneWidget);
+          expect(inScreen(find.text('Position pending')), findsOneWidget);
+          expect(find.byType(MobArrow), findsNothing, reason: 'no stale arrow');
+          // The mark has a position; the boat has none.
+          await raise(tester, _state(noGuidance: true, tickSeq: 2));
+          expect(inScreen(find.text('Waiting for GPS')), findsOneWidget);
+          expect(find.text('Position pending'), findsNothing);
+          expect(find.byType(MobArrow), findsNothing);
+          // Restored after a restart, on a simulator.
+          await raise(
+            tester,
+            _state(
+              restored: true,
+              simulatorNote: true,
+              marks: [_mark(1, simulated: true)],
+              tickSeq: 3,
+            ),
+          );
+          expect(inScreen(find.text('Restored after restart')), findsOneWidget);
+          expect(inScreen(find.text('SIMULATED')), findsOneWidget);
+          expect(
+            inScreen(find.text('SIMULATOR ON — MOB uses the device GPS')),
+            findsOneWidget,
+          );
+        });
+
         testWidgets('placed_by_hand_survives_restart', (tester) async {
           await app(tester);
           // The engine's state after a restart: the flag comes from the
           // saved mark, not from anything the app kept.
-          await raise(
+          await raiseQuiet(
             tester,
             _state(restored: true, marks: [_mark(1, placedByHand: true)]),
           );
@@ -685,14 +796,17 @@ void main() {
           await app(tester);
           // Filled by a late fix, then moved by hand: the engine says
           // moved and gives no late-fill time.
-          await raise(tester, _state(marks: [_mark(1, movedByHand: true)]));
+          await raiseQuiet(
+            tester,
+            _state(marks: [_mark(1, movedByHand: true)]),
+          );
           expect(inScreen(find.text('Moved by hand')), findsOneWidget);
           expect(find.textContaining('after the press'), findsNothing);
         });
 
         testWidgets('two_marks_target_switch', (tester) async {
           await app(tester);
-          await raise(tester, _state(marks: [_mark(1), _mark(2)]));
+          await raiseQuiet(tester, _state(marks: [_mark(1), _mark(2)]));
           expect(find.text('Target: MOB 2'), findsOneWidget);
           await tester.tap(find.byKey(const Key('mobTarget_m1')));
           await tester.pump(const Duration(milliseconds: 100));
@@ -776,6 +890,16 @@ void main() {
           await app(tester);
           await raise(tester, _state());
           await tester.pump(mobSilenceLimit + const Duration(seconds: 1));
+          // Sounding: the block names it.
+          expect(
+            tester
+                .widget<Text>(inScreen(find.byKey(const Key('mobAlarmCause'))))
+                .data,
+            'MOB NOT MONITORED',
+          );
+          // Silenced: the whole sentence is on the screen.
+          await tester.tap(silence);
+          await tester.pump(const Duration(milliseconds: 100));
           expect(
             inScreen(
               find.text(
@@ -784,7 +908,7 @@ void main() {
             ),
             findsOneWidget,
           );
-          await tester.tap(chart);
+          await toChart(tester);
           await tester.pump(const Duration(milliseconds: 100));
           expect(
             inStrip(
@@ -801,14 +925,34 @@ void main() {
           await app(tester);
           await raise(tester, _state());
           await tester.pump(const Duration(milliseconds: 100));
+          // While it sounds, the screen says the alarm has no sound.
           expect(
             inScreen(find.textContaining('THE MOB ALARM SOUND FAILED')),
             findsOneWidget,
           );
+          // Silence works at the engine, but the player cannot stop: the
+          // screen keeps Silence and says so.
+          player.failStop = StateError('player hung');
+          await tester.tap(silence);
+          await tester.pump(const Duration(milliseconds: 100));
+          expect(silence, findsOneWidget);
+          expect(
+            inScreen(find.textContaining('could not be stopped')),
+            findsOneWidget,
+          );
+          // On the chart, with the strip, a failed stop shows there too.
+          player.failStop = null;
+          await tester.tap(silence);
+          await tester.pump(const Duration(milliseconds: 100));
           await tester.tap(chart);
           await tester.pump(const Duration(milliseconds: 100));
+          api.emitMob(_silenced(api.mob, sounding: true));
+          await tester.pump(const Duration(milliseconds: 100));
+          player.failStop = StateError('player hung');
+          api.emitMob(_silenced(api.mob));
+          await tester.pump(const Duration(milliseconds: 100));
           expect(
-            inStrip(find.textContaining('THE MOB ALARM SOUND FAILED')),
+            inStrip(find.textContaining('could not be stopped')),
             findsOneWidget,
           );
         });
@@ -816,7 +960,7 @@ void main() {
         testWidgets('strip_shows_the_alarm_limitation_once', (tester) async {
           await app(tester);
           await raise(tester, _state());
-          await tester.tap(chart);
+          await toChart(tester);
           await tester.pump(const Duration(milliseconds: 100));
           // The test host is not Android, so the text applies.
           expect(alarmLimitation, isNotNull);
@@ -826,7 +970,7 @@ void main() {
         testWidgets('press_error_sits_with_the_strip', (tester) async {
           await app(tester);
           await raise(tester, _state());
-          await tester.tap(chart);
+          await toChart(tester);
           await tester.pump(const Duration(milliseconds: 100));
           api.markMobError = StateError('engine gone');
           final g = await tester.startGesture(
@@ -958,7 +1102,7 @@ void main() {
         testWidgets('strip_shows_on_pushed_settings_page', (tester) async {
           await app(tester);
           await raise(tester, _state());
-          await tester.tap(chart);
+          await toChart(tester);
           await tester.pump(const Duration(milliseconds: 100));
           await openSettings(tester);
           expect(find.byKey(const Key('backButton')), findsOneWidget);
@@ -1116,6 +1260,8 @@ void main() {
           await tester.tap(find.text('Marks'));
           await tester.pumpAndSettle();
           expect(button, findsOneWidget, reason: 'Marks page');
+          await tester.tap(find.byKey(const Key('pageMenu')));
+          await tester.pumpAndSettle();
           await tester.tap(find.byKey(const Key('importGpxButton')));
           await tester.pumpAndSettle();
           expect(
@@ -1130,7 +1276,7 @@ void main() {
           await tester.pumpAndSettle();
           await raise(tester, _state());
           expect(button, findsOneWidget, reason: 'MOB screen');
-          await tester.tap(chart);
+          await toChart(tester);
           await tester.pump(const Duration(milliseconds: 100));
           expect(button, findsOneWidget, reason: 'chart under the strip');
           api.emitAnchor(
@@ -1154,7 +1300,8 @@ void main() {
         final pickBar = find.byKey(const Key('pickBar'));
         final pickCross = find.byKey(const Key('pickCrosshair'));
         LatLonDto centre(WidgetTester tester) {
-          final c = MapCamera.of(tester.element(find.byType(TileLayer))).center;
+          final c = MapCamera.of(tester.element(find.byType(TileLayer).first))
+              .center;
           return LatLonDto(lat: c.latitude, lon: c.longitude);
         }
 
@@ -1166,7 +1313,7 @@ void main() {
 
         testWidgets('place_pending_mark_by_hand', (tester) async {
           await app(tester);
-          await raise(
+          await raiseQuiet(
             tester,
             _state(
               marks: [_mark(1, pos: null)],
@@ -1200,7 +1347,7 @@ void main() {
             tester,
             _state(marks: [_mark(1, pos: null)], noGuidance: true),
           );
-          await tester.tap(chart);
+          await toChart(tester);
           await tester.pump(const Duration(milliseconds: 100));
           final place = find.byKey(const Key('mobStripPlaceButton'));
           expect(place, findsOneWidget);
@@ -1218,7 +1365,7 @@ void main() {
         ) async {
           await app(tester);
           await raise(tester, _state(marks: [_mark(1, pos: null)]));
-          await tester.tap(chart);
+          await toChart(tester);
           await tester.pump(const Duration(milliseconds: 100));
           unawaited(
             showDialog<void>(
@@ -1255,7 +1402,7 @@ void main() {
           );
           await app(tester);
           await raise(tester, _state(marks: [_mark(1, pos: null)]));
-          await tester.tap(chart);
+          await toChart(tester);
           await tester.pump(const Duration(milliseconds: 100));
           api.emitAnchor(
             const AnchorStateDto(
@@ -1284,7 +1431,7 @@ void main() {
             tester,
             _state(marks: [_mark(1, pos: null)], noGuidance: true),
           );
-          await tester.tap(chart);
+          await toChart(tester);
           await tester.pump(const Duration(milliseconds: 100));
           await openSettings(tester);
           await tester.tap(find.byKey(const Key('mobStripPlaceButton')));
@@ -1303,7 +1450,7 @@ void main() {
             ),
           );
           await raise(tester, _state(marks: [_mark(1, pos: _farMark)]));
-          await tester.tap(chart);
+          await toChart(tester);
           await tester.pump(const Duration(milliseconds: 100));
           await tester.tap(find.byKey(const Key('mobMark_m1')));
           await tester.pumpAndSettle();
@@ -1329,8 +1476,8 @@ void main() {
               source: FixSourceDto.device,
             ),
           );
-          await raise(tester, _state(marks: [_mark(1, pos: _farMark)]));
-          await tester.tap(chart);
+          await raiseQuiet(tester, _state(marks: [_mark(1, pos: _farMark)]));
+          await toChart(tester);
           await tester.pump(const Duration(milliseconds: 100));
           await tester.tap(find.byKey(const Key('mobMark_m1')));
           await tester.pumpAndSettle();
@@ -1363,7 +1510,7 @@ void main() {
             ),
           );
           await raise(tester, _state(marks: [_mark(1, pos: _farMark)]));
-          await tester.tap(chart);
+          await toChart(tester);
           await tester.pump(const Duration(milliseconds: 100));
           api.moveMobMarkError = const BridgeError(
             kind: BridgeErrorKind.store,
@@ -1386,7 +1533,7 @@ void main() {
         // C.
         testWidgets('clear_label_is_exactly_clear_mob', (tester) async {
           await app(tester);
-          await raise(tester, _state());
+          await raiseQuiet(tester, _state());
           expect(inScreen(find.text('Clear MOB')), findsOneWidget);
           expect(inScreen(find.textContaining('Hold 1 s')), findsOneWidget);
         });
@@ -1400,7 +1547,7 @@ void main() {
             pos: null,
             pressedAtMs: first.pressedAtMs + 700 * 1000,
           );
-          await raise(
+          await raiseQuiet(
             tester,
             _state(
               marks: [first, second],
@@ -1414,7 +1561,7 @@ void main() {
             inScreen(find.text('No position — place the mark by hand')),
             findsNothing,
           );
-          await raise(
+          await raiseQuiet(
             tester,
             _state(
               marks: [first, second],
@@ -1433,7 +1580,7 @@ void main() {
 
         testWidgets('last_known_age_is_the_age_now', (tester) async {
           await app(tester);
-          await raise(
+          await raiseQuiet(
             tester,
             _state(
               marks: [
@@ -1481,7 +1628,7 @@ void main() {
                 .opacity,
             lessThan(1),
           );
-          await tester.tap(chart);
+          await toChart(tester);
           await tester.pump(const Duration(milliseconds: 100));
           expect(inStrip(find.text(lost)), findsOneWidget);
           expect(
@@ -1534,7 +1681,7 @@ void main() {
 
         testWidgets('scroll_from_clear_does_not_ask', (tester) async {
           await app(tester);
-          await raise(tester, _state());
+          await raiseQuiet(tester, _state());
           final g = await tester.startGesture(tester.getCenter(clearHold));
           await g.moveBy(const Offset(0, -60));
           await tester.pump(mobHoldDuration * 2);
@@ -1554,7 +1701,7 @@ void main() {
             ),
           );
           await raise(tester, _state(marks: [_mark(1, pos: _markPos)]));
-          await tester.tap(chart);
+          await toChart(tester);
           await tester.pump(const Duration(milliseconds: 100));
           expect(find.byKey(const Key('mobMark_m1')), findsOneWidget);
           expect(find.byKey(const Key('mobRing_m1')), findsOneWidget);
@@ -1605,7 +1752,7 @@ void main() {
             expect(found, isNotEmpty);
             expect(found.where(_isWhite), isEmpty, reason: 'screen: $found');
             // Silence is the screen's red-on-black button.
-            await tester.tap(chart);
+            await toChart(tester);
             await tester.pump(const Duration(milliseconds: 100));
             found.clear();
             collect(tester.element(strip));
@@ -1629,7 +1776,7 @@ void main() {
                 source: FixSourceDto.device,
               ),
             );
-            await raise(tester, _state(marks: [_mark(1, pos: _farMark)]));
+            await raiseQuiet(tester, _state(marks: [_mark(1, pos: _farMark)]));
             // The Clear confirm dialog.
             await holdClear(tester);
             expect(find.byType(AlertDialog), findsOneWidget);
@@ -1639,7 +1786,7 @@ void main() {
             await tester.tap(find.text('Cancel'));
             await tester.pumpAndSettle();
             // The mark's sheet.
-            await tester.tap(chart);
+            await toChart(tester);
             await tester.pump(const Duration(milliseconds: 100));
             await tester.tap(find.byKey(const Key('mobMark_m1')));
             await tester.pumpAndSettle();
@@ -1669,7 +1816,7 @@ void main() {
 
           testWidgets('night_cleared_panel_has_no_white', (tester) async {
             await app(tester);
-            await raise(
+            await raiseQuiet(
               tester,
               _state(
                 suspendedRoute: 'Harbour run',
@@ -1708,8 +1855,8 @@ void main() {
               ),
             );
             await raise(tester, _state(saveError: 'disk full'));
+            // With the anchor alarm up, Silence leaves the MOB screen for it.
             await tester.tap(silence);
-            await tester.tap(chart);
             await tester.pump(const Duration(milliseconds: 100));
             expect(find.byKey(const Key('alarmScreen')), findsOneWidget);
             expect(strip, findsOneWidget);
@@ -1798,15 +1945,12 @@ void main() {
         );
         // No tick for a while: the monitor is lost.
         await tester.pump(mobSilenceLimit + const Duration(seconds: 1));
-        // A failed press.
-        api.markMobError = StateError('engine gone');
-        await tester.sendKeyEvent(LogicalKeyboardKey.pause);
-        await tester.pump(const Duration(milliseconds: 100));
         expect(tester.takeException(), isNull);
-        // The screen: Silence is 56 and on screen, so is the MOB button.
+        // The screen while it sounds: Silence is 56 and on screen, so is the
+        // MOB button, and nothing else is there to tap.
         expectOnScreen(tester, silence, 'silence');
         expect(tester.getSize(silence).height, 56);
-        expectOnScreen(tester, chart, 'chart button');
+        expect(chart, findsNothing);
         expectOnScreen(
           tester,
           find.byKey(const Key('mobButton')).hitTestable(),
@@ -1816,6 +1960,20 @@ void main() {
           tester
               .getRect(find.byKey(const Key('mobButton')).hitTestable())
               .overlaps(tester.getRect(silence)),
+          isFalse,
+        );
+        // Silenced: Chart is pinned and on screen, a failed press shows.
+        await tester.tap(silence);
+        await tester.pump(const Duration(milliseconds: 100));
+        api.markMobError = StateError('engine gone');
+        await tester.sendKeyEvent(LogicalKeyboardKey.pause);
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(tester.takeException(), isNull);
+        expectOnScreen(tester, chart, 'chart button');
+        expect(
+          tester
+              .getRect(find.byKey(const Key('mobButton')).hitTestable())
+              .overlaps(tester.getRect(chart)),
           isFalse,
         );
         // The strip.
@@ -1961,10 +2119,21 @@ void main() {
           await tester.tap(find.byKey(const Key('instrumentsFolded')));
           await tester.pump(const Duration(milliseconds: 400));
         }
-        // A modal sheet.
-        await tester.tap(find.byKey(const Key('menuButton')));
-        await tester.pumpAndSettle();
-        expectButtonOverlapsNothing(tester, 'menu sheet');
+        // A modal sheet on a narrow window. A wide one has the menu in the
+        // sidebar: its MOB is the one to keep clear (the first check above
+        // already did), then a sheet from the Charts row.
+        if (find.byKey(const Key('menuButton')).evaluate().isNotEmpty) {
+          await tester.tap(find.byKey(const Key('menuButton')));
+          await tester.pumpAndSettle();
+          expectButtonOverlapsNothing(tester, 'menu sheet');
+        } else {
+          await tester.tap(find.byKey(const Key('menuPlace_charts')));
+          await tester.pumpAndSettle();
+          expectButtonOverlapsNothing(tester, 'charts sheet in the sidebar');
+          // The sheet is in the sidebar now: ‹ closes it.
+          await tester.tap(find.byKey(const Key('backButton')));
+          await tester.pumpAndSettle();
+        }
         // A pushed page.
         await tester.tap(find.text('Settings'));
         await tester.pumpAndSettle();
@@ -2034,10 +2203,17 @@ void main() {
           ),
         );
         await tester.pump(mobSilenceLimit + const Duration(seconds: 1));
-        api.markMobError = StateError('engine gone');
-        await tester.sendKeyEvent(LogicalKeyboardKey.pause);
+        // Silence, then Chart. The strip is worst-case with the alarm still
+        // sounding (no new cause, so the screen stays shrunk), and a press
+        // that failed on the chart.
+        await tester.tap(silence);
         await tester.pump(const Duration(milliseconds: 100));
         await tester.tap(chart);
+        await tester.pump(const Duration(milliseconds: 100));
+        api.emitMob(_silenced(api.mob, sounding: true));
+        await tester.pump(const Duration(milliseconds: 100));
+        api.markMobError = StateError('engine gone');
+        await tester.sendKeyEvent(LogicalKeyboardKey.pause);
         await tester.pump(const Duration(milliseconds: 100));
         final overflow = tester.takeException();
         if (!pageMayOverflow) expect(overflow, isNull);
@@ -2275,52 +2451,26 @@ void main() {
         }) async {
           if (everyMobLine) {
             await allStripsUp(tester, view, asLinux: asLinux, mode: mode);
+            if (monitorLost) {
+              unawaited(api.close());
+              await tester.pump(const Duration(milliseconds: 100));
+            }
+            // The "More below" cue shows on the frame after layout.
+            await tester.pump();
           } else {
-            api.boat = true;
-            api.config = const AnchorConfigDto(anchor: _boat, radiusM: 40);
-            api.anchor = const AnchorStateDto(
-              kind: AnchorStateKind.watching,
-              isAlarm: false,
-              distanceM: 5,
-              bearingDeg: 0,
-            );
-            await pumpApp(
+            await stripsBesideUp(
               tester,
-              run,
-              mode: mode,
-              view: view,
-              asLinux: asLinux,
-            );
-            await raise(
-              tester,
-              _state(
-                marks: [
-                  _mark(2, pos: null, lastKnown: _markPos, lastKnownAgeS: 60),
-                ],
-                targetId: 'm2',
-                noGuidance: true,
-                causes: const [
-                  MobCauseDto(
-                    kind: MobCauseKind.gpsLost,
-                    acknowledged: false,
-                    sinceMs: 1,
-                  ),
-                ],
+              api,
+              monitorLost: monitorLost,
+              pump: () => pumpApp(
+                tester,
+                run,
+                mode: mode,
+                view: view,
+                asLinux: asLinux,
               ),
             );
-            await tester.tap(chart);
-            await tester.pump(const Duration(milliseconds: 100));
-            api.setSimulator(
-              const SimConfigDto(start: _boat, sogKn: 6, cogDeg: 250),
-            );
-            await tester.pump(const Duration(milliseconds: 100));
           }
-          if (monitorLost) {
-            unawaited(api.close());
-            await tester.pump(const Duration(milliseconds: 100));
-          }
-          // The "More below" cue shows on the frame after layout.
-          await tester.pump();
         }
 
         /// Each of [items] is on the screen and never cut: whole in view,
@@ -2630,6 +2780,8 @@ void main() {
             await tester.tap(find.byKey(const Key('closeAlarmButton')));
             await tester.pumpAndSettle();
           }
+          // The MOB's own stop works: only the anchor's sound may be on.
+          player.failStop = null;
           api.setSimulator(
             const SimConfigDto(start: _boat, sogKn: 6, cogDeg: 250),
           );
@@ -2651,7 +2803,7 @@ void main() {
                 ],
               ),
             );
-            await tester.tap(chart);
+            await toChart(tester);
           }
           await tester.pump(const Duration(milliseconds: 100));
           tester.view.physicalSize = view;
@@ -2935,7 +3087,7 @@ void main() {
               ],
             ),
           );
-          await tester.tap(chart);
+          await toChart(tester);
           await tester.pump(const Duration(milliseconds: 100));
           final place = find.byKey(const Key('mobStripPlaceButton'));
           expect(place, findsOneWidget);
@@ -2958,7 +3110,7 @@ void main() {
           tester,
         ) async {
           await pumpApp(tester, run, asLinux: true);
-          await raise(
+          await raiseQuiet(
             tester,
             _state(
               marks: [
@@ -2993,11 +3145,13 @@ void main() {
         expectSafetyLinesVisible(tester, phone);
       });
 
-      testWidgets('clear_is_far_from_silence_when_scrolled_to_the_end', (
+      testWidgets('clear_is_far_from_chart_when_scrolled_to_the_end', (
         tester,
       ) async {
         await pumpApp(tester, run, view: view, bearings: BearingMode.both);
-        await raise(tester, _state(marks: [_mark(1), _mark(2)]));
+        // Silenced: Clear and Chart are on the screen (neither shows while
+        // it sounds).
+        await raiseQuiet(tester, _state(marks: [_mark(1), _mark(2)]));
         final position = tester
             .state<ScrollableState>(
               find.descendant(of: screen, matching: find.byType(Scrollable)),
@@ -3009,7 +3163,7 @@ void main() {
           await tester.pump(const Duration(milliseconds: 100));
         }
         final c = tester.getRect(clearHold);
-        final s = tester.getRect(silence);
+        final s = tester.getRect(chart);
         expect(s.top - c.bottom, greaterThanOrEqualTo(48), reason: '$c $s');
       });
     });

@@ -91,9 +91,14 @@
 //!   nothing.
 //! * The first chart scan runs on its own thread, started after the anchor
 //!   watch is restored and the tick thread runs, so a slow or huge chart
-//!   folder never delays the watch. Until it ends the chart set is empty;
-//!   it then sends `ChartsChanged`. A `set_chart_dirs` meanwhile wins: the
-//!   first scan's result is dropped if the chart set changed under it.
+//!   folder never delays the watch. Before it walks the folders it shows
+//!   the saved chart list (`charts.list`, issue #89) and the built-in base
+//!   map and sends `ChartsChanged`: no chart is opened until it is drawn.
+//!   The scan then opens only new or changed files; if it finds just what
+//!   the list held, the charts shown stay, else its result is installed
+//!   and it sends `ChartsChanged` again. A `set_chart_dirs` meanwhile
+//!   wins: the first scan's result is dropped if the chart set changed
+//!   under it. No alarm, route or MOB logic reads the charts.
 //! * After a scan is installed, prepared ENC cells (`.dpc`) no chart uses
 //!   are deleted, with only `rescan` held (so no other scan is preparing
 //!   cells meanwhile), and only if every chart folder could be read. The
@@ -147,8 +152,8 @@ use chrono::{DateTime, Duration, Utc};
 use dhruva_charts::auto_groups as auto_group_ids;
 use dhruva_charts::builtin_basemap;
 use dhruva_charts::{
-    Catalog, ChartGroup, ChartInfo, ChartKind, ChartSource, GroupElement, PREPARED_CACHE_BYTES,
-    Quilt, QuiltSettings, ScanOptions, TileRenderer,
+    Band, Catalog, ChartGroup, ChartInfo, ChartKind, ChartSource, Drawn, GroupElement,
+    PREPARED_CACHE_BYTES, Quilt, QuiltSettings, ScanOptions, TileRenderer,
 };
 use dhruva_core::WmmModel;
 use dhruva_core::{
@@ -156,7 +161,7 @@ use dhruva_core::{
 };
 use dhruva_s52::{
     CacheKey, DRAW_LIST_CACHE_BYTES, DrawList, DrawListCache, Library, PickRequest, RasterClip,
-    S52Settings, VectorRequest, build_draw_list, pick, tile_zoom,
+    S52Settings, VectorRequest, build_draw_list_ranked, pick, tile_zoom,
 };
 use dhruva_s57::catalogue::{attribute_name, describe_value, object_class_name};
 use dhruva_s57::{
@@ -169,12 +174,17 @@ use crate::data_slot::{
     Aux, DataSlot, DataStoreError, MISSING_NOTICE, MainOpen, OPENING_MESSAGE, open_main,
 };
 use crate::error::EngineError;
+use crate::folder_order::{FolderFacts, effective_order, merge_moved};
 use crate::follow::{DEFAULT_ARRIVAL_RADIUS_NM, FollowStatus, RouteFollower};
+use crate::gps_rate::{FixIntervalMeter, GpsRequest, gps_request};
+use crate::import::{self, ImportPlan, SourceEntry, StoppedImport};
+use crate::import_job::{self, JobEnd, JobObserver, JobSnapshot};
 use crate::mob::{
     LastKnown, MOB_FIX_MAX_AGE, MobMark, MobState, MobWatch, PressContext, SavedMob, merge_marks,
 };
 use crate::mob_sidecar;
 use crate::model::{Route, RouteSummary, Track, TrackPoint, TrackSummary, Waypoint};
+use crate::motion::{Motion, MotionSmoother};
 use crate::position::{FixSource, PositionFix, SimConfig, Simulator};
 use crate::safety_split::split;
 use crate::safety_store::{
@@ -289,9 +299,24 @@ const DB_FILE: &str = "dhruva.sqlite";
 /// Folder in the data folder for prepared ENC cells (`.dpc`): only a cache,
 /// kept across restarts so a cell is not parsed again.
 const PREPARED_DIR: &str = "prepared";
+/// The saved chart list (issue #89): what the last scan found, so a start
+/// shows the charts before the folders are checked again.
+const CHART_LIST_FILE: &str = "charts.list";
 /// Highest zoom a tile is drawn at (as the raster renderer).
 const MAX_ZOOM: u8 = 22;
 const KEY_CHART_DIRS: &str = "chart_dirs";
+/// The Charts folders the platform gave, with when each was last given
+/// (JSON list of `KnownLibrary`). One it no longer gives (an SD card that
+/// is out) is named as unreadable until it comes back or is forgotten.
+const KEY_LIBRARY_KNOWN: &str = "library_dirs_known";
+/// The most Charts folders remembered.
+const LIBRARY_KNOWN_MAX: usize = 8;
+/// A Charts folder not given for this long is forgotten (a card lost for
+/// good must not be named forever).
+const LIBRARY_FORGET_MS: i64 = 30 * 24 * 3600 * 1000;
+/// Start of the message for a saved folder the platform does not let the
+/// app read (a v0.1.0 folder on Android 11+).
+pub const NO_ACCESS_PREFIX: &str = "No access to ";
 const KEY_GROUP_ACTIVE: &str = "chart_group_active";
 /// "true" / "false": automatic groups per chart folder (missing: on).
 const KEY_GROUPS_AUTO: &str = "chart_groups_auto";
@@ -304,6 +329,10 @@ const KEY_CHARTS_OFF: &str = "charts_off";
 /// name. Used in "Charts here", the empty-map messages and the folder's
 /// automatic group.
 const KEY_FOLDER_NAMES: &str = "chart_folder_names";
+/// The order the user put chart folders in, top (drawn last) first, as a
+/// JSON list of folder paths. Folders not in it take their default place
+/// (`folder_order`); paths no longer folders are kept.
+const KEY_FOLDER_ORDER: &str = "chart_folder_order";
 /// S-52 display settings, as JSON.
 const KEY_S52: &str = "s52";
 /// OpenCPN's chart zoom modifier range.
@@ -366,6 +395,23 @@ pub struct EngineConfig {
     /// from). Leave at the default.
     #[doc(hidden)]
     pub plugin_hooks: crate::plugins::PluginHooks,
+    /// This device's own GPS is carried (a phone or tablet: Android's
+    /// location provider). Such a device never runs the anchor watch: it
+    /// can't be the Boat GPS and arming is refused. True on Android.
+    pub own_gps_portable: bool,
+    /// The app's own Charts folders (one per storage volume on Android;
+    /// empty on Linux). They are always chart folders: scanned in addition
+    /// to the saved `chart_dirs`, never saved into that setting, never
+    /// removed by `set_chart_dirs`, and made at open if missing. Imports
+    /// write only here.
+    pub library_dirs: Vec<PathBuf>,
+    /// Test hook: free bytes on the volume holding a path, for downloads
+    /// (`None`: the real free space).
+    #[doc(hidden)]
+    pub free_bytes_for_tests: Option<fn(&Path) -> std::io::Result<u64>>,
+    /// Test hook: downloads may use `http://127.0.0.1`.
+    #[doc(hidden)]
+    pub download_http_for_tests: bool,
 }
 
 impl EngineConfig {
@@ -381,6 +427,10 @@ impl EngineConfig {
             plugin_launcher: None,
             plugins_disabled: false,
             plugin_hooks: Default::default(),
+            own_gps_portable: cfg!(target_os = "android"),
+            library_dirs: Vec::new(),
+            free_bytes_for_tests: None,
+            download_http_for_tests: false,
         }
     }
 }
@@ -398,9 +448,13 @@ pub enum GroupNotice {
 #[derive(Debug, Clone, PartialEq)]
 pub enum EngineEvent {
     /// A fix, with the variation at the boat (`None` for a bad position).
+    ///
+    /// `fix` is the raw fix. `shown` is the smoothed speed and course for
+    /// display only.
     Fix {
         fix: PositionFix,
         var: Option<Variation>,
+        shown: Motion,
     },
     Anchor(AnchorState),
     Follow(Option<FollowStatus>),
@@ -408,6 +462,20 @@ pub enum EngineEvent {
     /// a MOB is active (for the elapsed time).
     Mob(MobState),
     ChartsChanged,
+    /// A chart import is copying: bytes copied so far across the whole
+    /// plan, and its total. At most one every 250 ms, and one at the total
+    /// before the set is moved into place.
+    ImportProgress {
+        id: String,
+        bytes_done: u64,
+        bytes_total: u64,
+    },
+    /// A chart import ended: done (the set is in place), stopped (kept, it
+    /// can resume) or cancelled.
+    ImportEnded {
+        id: String,
+        end: JobEnd,
+    },
     /// The tide library finished a (re)load.
     TidesChanged,
     /// A GPX import added marks, routes or tracks.
@@ -418,6 +486,11 @@ pub enum EngineEvent {
     /// Something changed in the plugin system. Never sent by the anchor, MOB
     /// or route paths.
     Plugins(crate::plugins::PluginEvent),
+    /// A chart download job: on every phase change, and at most every
+    /// 250 ms while it downloads.
+    Download(crate::downloads::DownloadJob),
+    /// What the GPS source should do: on every change.
+    GpsRequest(GpsRequest),
 }
 
 /// Test hook: runs inside a chart install while `charts` is held.
@@ -474,6 +547,25 @@ pub struct OpenHooks {
     /// The data-open thread cannot use the safety file (as if it were
     /// locked just for that thread): it cannot tell the safety state is new.
     pub data_thread_blind_to_safety: bool,
+    /// The first chart scan panics as soon as it starts.
+    pub first_scan_panics: bool,
+    /// Called on the first scan's thread after the saved chart list and
+    /// the base map are shown, before the chart folders are checked.
+    pub before_chart_scan: Option<InstallPause>,
+    /// Called on the download thread when a job starts its move into the
+    /// Charts folder (cancel and pause are refused from here on), before
+    /// the rename.
+    #[doc(hidden)]
+    pub before_download_commit: Option<InstallPause>,
+    /// Called on the download thread at each step of a job's commit; when
+    /// it returns true the commit stops there and touches nothing more,
+    /// as a kill at that point would.
+    #[doc(hidden)]
+    pub download_commit_step: Option<crate::downloads::CommitHook>,
+    /// Called on the background thread that deals with a discarded job's
+    /// folders, before it touches them.
+    #[doc(hidden)]
+    pub before_download_discard: Option<InstallPause>,
 }
 
 impl std::fmt::Debug for OpenHooks {
@@ -516,11 +608,23 @@ struct Core {
     /// `arm_anchor` or `disarm_anchor` ran in this run: a watch copied in
     /// late from an old file is then older than what the user did.
     anchor_touched: bool,
+    /// False on a device that never runs the anchor watch
+    /// (`EngineConfig::own_gps_portable`).
+    anchor_allowed: bool,
     boat_gps: Option<bool>,
     anchor: AnchorWatch,
     /// Last anchor state sent as an event.
     anchor_sent: AnchorState,
     last_fix: Option<PositionFix>,
+    /// Smooths speed and course of the displayed fixes, for display and the
+    /// route ETA only. Raw fixes still feed the anchor watch, MOB and track.
+    motion: MotionSmoother,
+    /// The app is on screen (starts true).
+    app_visible: bool,
+    /// Last GPS request sent as an event.
+    gps_sent: Option<GpsRequest>,
+    /// Time between device fixes.
+    fix_meter: FixIntervalMeter,
     /// When `last_fix` was received (the engine's clock).
     last_fix_at: Option<DateTime<Utc>>,
     /// The latest fix from a device (not the simulator) and when it was
@@ -698,6 +802,23 @@ fn own_folder_name(folder: &Path) -> String {
         .unwrap_or_else(|| folder.to_string_lossy().into_owned())
 }
 
+/// What [`Charts::ranks_and_bands`] works out: each chart's rank, each
+/// drawable folder's rank, and the bands (`vector`, charts), top first.
+type Ranked = (
+    HashMap<PathBuf, u32>,
+    HashMap<PathBuf, u32>,
+    Vec<(bool, HashSet<PathBuf>)>,
+);
+
+/// One layer of the chart drawing: a run of folders that draw as one
+/// family. Top first in [`Engine::chart_bands`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChartBand {
+    /// ENCs and CM93 sets, drawn by the app from draw lists; else raster
+    /// charts (KAPs, packs), drawn into tiles.
+    pub vector: bool,
+}
+
 struct Charts {
     dirs: Vec<PathBuf>,
     renderer: Arc<TileRenderer>,
@@ -722,6 +843,11 @@ struct Charts {
     auto: Vec<ChartGroup>,
     /// The platform limits what the app may read (`EngineConfig`).
     storage_limited: bool,
+    /// The app's own Charts folders: always readable, so never "limited".
+    library: Vec<PathBuf>,
+    /// Charts folders the platform gave before but not now (an SD card
+    /// that is out): each scan names them as unreadable.
+    library_out: Vec<PathBuf>,
     /// The saved automatic group that is not active because its folder
     /// could not be read. Made active again by the next scan that has it.
     /// Cleared by any pick.
@@ -752,6 +878,15 @@ struct Charts {
     off: HashSet<PathBuf>,
     /// Names the user gave chart folders (`KEY_FOLDER_NAMES`).
     folder_names: HashMap<PathBuf, String>,
+    /// The saved folder order (`KEY_FOLDER_ORDER`), as stored: it may name
+    /// folders that are not there now.
+    folder_order: Vec<PathBuf>,
+    /// The draw bands, top first, as [`Charts::chart_bands`] says; the
+    /// renderer's `render_band_png` takes them by index.
+    bands: Vec<Band>,
+    band_kinds: Vec<ChartBand>,
+    /// Each folder that can draw, with its place among them (0 on top).
+    folder_rank: HashMap<PathBuf, u32>,
     /// The chart folders (the automatic groups' folders, made whether or
     /// not those groups are on); see [`folder_of`]. Rebuilt on each install.
     folders: Vec<PathBuf>,
@@ -843,10 +978,18 @@ impl Charts {
     /// The renderer and the "Charts here" quilts, from the current state.
     fn rebuild_quilts(&mut self) {
         let (overlays, others) = self.catalog.split_overlay_paths();
+        let (rank, folder_rank, bands) = self.ranks_and_bands();
+        // Until the user has dragged, no ranks: every rank rule is as before.
+        let rank = if self.folder_order.is_empty() {
+            HashMap::new()
+        } else {
+            rank
+        };
         let settings = |hidden| QuiltSettings {
             detail: self.detail,
             group: self.group.clone(),
             hidden,
+            rank: rank.clone(),
         };
         let renderer = Arc::new(TileRenderer::new(
             self.catalog.clone(),
@@ -869,6 +1012,156 @@ impl Charts {
             Arc::new(self.catalog.quilt(settings(hidden)))
         };
         self.renderer = renderer;
+        self.folder_rank = folder_rank;
+        self.band_kinds = bands
+            .iter()
+            .map(|(vector, _)| ChartBand { vector: *vector })
+            .collect();
+        let last = bands.len().saturating_sub(1);
+        self.bands = bands
+            .into_iter()
+            .enumerate()
+            .map(|(i, (_, charts))| Band {
+                charts,
+                with_base: i == last,
+            })
+            .collect();
+    }
+
+    /// What each chart folder holds, for the default order: every folder
+    /// with a chart in the catalog (base maps are not charts).
+    fn folder_facts(&self) -> Vec<FolderFacts> {
+        let (overlays, _) = self.catalog.split_overlay_paths();
+        let mut by: BTreeMap<PathBuf, FolderFacts> = BTreeMap::new();
+        for i in self.catalog.charts() {
+            if i.kind == ChartKind::Basemap {
+                continue;
+            }
+            let path = folder_of(&self.folders, &i.path);
+            let f = by.entry(path.clone()).or_insert_with(|| FolderFacts {
+                path,
+                has_overlay_pack: false,
+                has_enc: false,
+                has_kap: false,
+                has_cm93: false,
+                best_scale: u32::MAX,
+            });
+            f.has_overlay_pack |= i.kind == ChartKind::MbTiles && overlays.contains(&i.path);
+            f.has_enc |= i.kind == ChartKind::Enc;
+            f.has_kap |= i.kind == ChartKind::Bsb;
+            f.has_cm93 |= i.kind == ChartKind::Cm93;
+            f.best_scale = f.best_scale.min(i.scale);
+        }
+        by.into_values().collect()
+    }
+
+    /// The order of every chart folder, drawable or not, top first.
+    fn effective_folder_order(&self) -> Vec<PathBuf> {
+        effective_order(&self.folder_order, &self.folder_facts())
+    }
+
+    /// Whether the drawing can use chart `i`: in the active group, not
+    /// hidden, failed or switched off. Where it is is not asked.
+    fn can_draw(&self, i: &ChartInfo) -> bool {
+        i.kind != ChartKind::Basemap
+            && !self.hidden.contains(&i.path)
+            && !self.failed_cells.contains(&i.path)
+            && !self.off.contains(&i.path)
+            && self
+                .group
+                .as_ref()
+                .is_none_or(|g| dhruva_charts::quilt::in_group(&i.path, g))
+    }
+
+    /// The rank of each chart (its folder's place among the folders that
+    /// can draw, 0 on top) and the draw bands, top first: `(vector, charts)`.
+    ///
+    /// With no saved order the bands are today's three: overlay packs
+    /// (left out when there are none), then every ENC and CM93 set (left out
+    /// when there are none), then every other chart with the base map.
+    ///
+    /// With a saved order, a folder's ENCs and CM93 sets are a vector part
+    /// above its other charts, and runs of one family merge. An overlay
+    /// pack's raster part merges only with another overlay-only part. The
+    /// lowest band is a raster band (one is added when the lowest is
+    /// vector, or when there is no chart at all); only that one draws the
+    /// base maps.
+    fn ranks_and_bands(&self) -> Ranked {
+        let (overlays, _) = self.catalog.split_overlay_paths();
+        let mut in_folder: HashMap<PathBuf, Vec<ChartInfo>> = HashMap::new();
+        for i in self.catalog.charts() {
+            if self.can_draw(i) {
+                in_folder
+                    .entry(folder_of(&self.folders, &i.path))
+                    .or_default()
+                    .push(i.clone());
+            }
+        }
+        let is_vector = |i: &ChartInfo| matches!(i.kind, ChartKind::Enc | ChartKind::Cm93);
+        let mut rank: HashMap<PathBuf, u32> = HashMap::new();
+        let mut folder_rank: HashMap<PathBuf, u32> = HashMap::new();
+        let mut at = 0u32;
+        for folder in self.effective_folder_order() {
+            let Some(charts) = in_folder.get(&folder) else {
+                continue;
+            };
+            rank.extend(charts.iter().map(|i| (i.path.clone(), at)));
+            folder_rank.insert(folder, at);
+            at += 1;
+        }
+        if self.folder_order.is_empty() {
+            let all = || in_folder.values().flatten();
+            let set = |f: &dyn Fn(&ChartInfo) -> bool| -> HashSet<PathBuf> {
+                all().filter(|i| f(i)).map(|i| i.path.clone()).collect()
+            };
+            let overlay = set(&|i| overlays.contains(&i.path));
+            let vector = set(&|i| is_vector(i));
+            let rest = set(&|i| !is_vector(i) && !overlays.contains(&i.path));
+            let mut bands = Vec::new();
+            if !overlay.is_empty() {
+                bands.push((false, overlay));
+            }
+            if !vector.is_empty() {
+                bands.push((true, vector));
+            }
+            bands.push((false, rest));
+            return (rank, folder_rank, bands);
+        }
+        // (vector, overlay class, charts). Overlay class of a raster part:
+        // 0 no overlay pack, 1 overlay packs among others (never merges),
+        // 2 overlay packs only.
+        let mut bands: Vec<(bool, u8, HashSet<PathBuf>)> = Vec::new();
+        for folder in self.effective_folder_order() {
+            let Some(charts) = in_folder.get(&folder) else {
+                continue;
+            };
+            for vector in [true, false] {
+                let part: Vec<&ChartInfo> =
+                    charts.iter().filter(|i| is_vector(i) == vector).collect();
+                if part.is_empty() {
+                    continue;
+                }
+                let n = part.iter().filter(|i| overlays.contains(&i.path)).count();
+                let class = match n {
+                    0 => 0u8,
+                    n if n == part.len() => 2,
+                    _ => 1,
+                };
+                let paths = part.iter().map(|i| i.path.clone());
+                match bands.last_mut() {
+                    Some((v, c, set)) if *v == vector && *c == class && class != 1 => {
+                        set.extend(paths)
+                    }
+                    _ => bands.push((vector, class, paths.collect())),
+                }
+            }
+        }
+        let mut bands: Vec<(bool, HashSet<PathBuf>)> =
+            bands.into_iter().map(|(v, _, s)| (v, s)).collect();
+        if bands.last().is_none_or(|(vector, _)| *vector) {
+            bands.push((false, HashSet::new()));
+        }
+        (rank, folder_rank, bands)
     }
 
     /// The charts that are on and under `centre`: in the active group, not
@@ -877,17 +1170,7 @@ impl Charts {
         self.catalog
             .charts()
             .into_iter()
-            .filter(|i| {
-                i.kind != ChartKind::Basemap
-                    && !self.hidden.contains(&i.path)
-                    && !self.failed_cells.contains(&i.path)
-                    && !self.off.contains(&i.path)
-                    && self
-                        .group
-                        .as_ref()
-                        .is_none_or(|g| dhruva_charts::quilt::in_group(&i.path, g))
-                    && i.bounds.contains(centre)
-            })
+            .filter(|i| self.can_draw(i) && i.bounds.contains(centre))
             .map(|i| i.path.clone())
             .collect()
     }
@@ -902,6 +1185,21 @@ impl Charts {
         self.errors.push((
             path.to_path_buf(),
             format!("vector chart could not be loaded: {why}"),
+        ));
+        self.rebuild();
+        true
+    }
+
+    /// Record that the chart at `path`, from the saved chart list, could
+    /// not be opened when drawn: listed in the chart errors and left out
+    /// of the quilt. True when it is new.
+    fn chart_failed(&mut self, path: &Path, why: String) -> bool {
+        if !self.failed_cells.insert(path.to_path_buf()) {
+            return false;
+        }
+        self.errors.push((
+            path.to_path_buf(),
+            format!("chart could not be opened: {why}"),
         ));
         self.rebuild();
         true
@@ -1011,6 +1309,27 @@ impl Charts {
         self.rebuild();
     }
 
+    /// Show `catalog` (the saved chart list and the built-in base map)
+    /// before the first scan ends. As `install`, but the scan is not done:
+    /// `scanned` stays false, so the first scan still installs, and no
+    /// group is settled.
+    fn install_early(&mut self, catalog: Arc<Catalog>, errors: Vec<(PathBuf, String)>) {
+        self.catalog = catalog;
+        self.errors = errors;
+        self.failed_cells.clear();
+        self.cm93_bad.clear();
+        self.rebuild_auto();
+        if let Some(g) = self
+            .group
+            .as_ref()
+            .filter(|g| auto_group_ids::is_auto(&g.id))
+            .and_then(|g| self.auto.iter().find(|a| a.id == g.id))
+        {
+            self.group = Some(g.clone());
+        }
+        self.rebuild();
+    }
+
     /// After `install`: settle the active group against the new scan (see
     /// `settle_auto_group`), and rebuild if that changed it. Called with
     /// `data` (`store`) and `charts` both held, `data` first. Reads the
@@ -1043,10 +1362,13 @@ impl Charts {
             .map(|u| normalise(u))
             .any(|u| folder.starts_with(&u) || u.starts_with(&folder))
             || (self.storage_limited
-                && self
-                    .dirs
-                    .iter()
-                    .any(|d| !d.as_os_str().is_empty() && folder.starts_with(normalise(d)))
+                && self.dirs.iter().any(|d| {
+                    let d = normalise(d);
+                    // The Charts folders are the app's own: always readable.
+                    !d.as_os_str().is_empty()
+                        && !self.library.iter().any(|l| d.starts_with(normalise(l)))
+                        && folder.starts_with(&d)
+                })
                 && !self
                     .catalog
                     .charts()
@@ -1144,6 +1466,8 @@ impl Charts {
 
 /// What `charts_here` reads of the chart state, copied under the lock.
 struct HereSnapshot {
+    /// [`Charts::folder_rank`].
+    folder_rank: HashMap<PathBuf, u32>,
     group: Option<ChartGroup>,
     hidden: HashSet<PathBuf>,
     failed: HashSet<PathBuf>,
@@ -1244,7 +1568,7 @@ fn opening_error() -> DataStoreError {
     }
 }
 
-struct Inner {
+pub(crate) struct Inner {
     clock: Clock,
     /// Changes waiting for a person's yes (plugin design §9.5).
     drafts: Arc<crate::drafts::Drafts>,
@@ -1280,6 +1604,8 @@ struct Inner {
     safety_up_cv: Condvar,
     /// Test hook: the data-open thread cannot use the safety file.
     data_thread_blind: bool,
+    /// Test hook: `OpenHooks::before_chart_scan`.
+    before_chart_scan: Option<InstallPause>,
     /// The magnetic model in use. Never held together with `core`.
     model: RwLock<ModelState>,
     /// Where the user's `WMM.COF` lives.
@@ -1289,6 +1615,21 @@ struct Inner {
     first_scan: Condvar,
     /// Held for a whole `set_chart_dirs` so two rescans do not interleave.
     rescan: Mutex<()>,
+    /// The app's own Charts folders (`EngineConfig::library_dirs`), as the
+    /// platform gives them now (see `Engine::set_library_dirs`). Read only
+    /// through `library_dirs()`; never held across a scan or a copy.
+    library: RwLock<Vec<PathBuf>>,
+    /// Chart download jobs (see `crate::downloads`).
+    pub(crate) downloads: Arc<crate::downloads::Downloads>,
+    /// Staging folders a killed import left, found at open and deleted by
+    /// the first scan thread (taken by `start_first_scan`).
+    stale_staging: Mutex<Vec<PathBuf>>,
+    /// The plan of an import that is planned and not started yet. Once it
+    /// starts, the process-wide job (`crate::import_job`) owns it. Held only
+    /// for a moment.
+    import: Mutex<Option<OpenImport>>,
+    /// Deletes of aborted new imports (see `Inner::delete_aborted`).
+    import_deletes: Arc<ImportDeletes>,
     /// Held for a whole load or remove of the magnetic model file, so the
     /// file and the model in use stay together. Never taken while `core`
     /// is held.
@@ -1311,6 +1652,8 @@ struct Inner {
     /// Test hook: `delete_route` returns `Err` after it stopped following,
     /// before main is touched, as a crash would.
     stop_route_delete: AtomicBool,
+    /// Test hook: the first chart scan panics (`OpenHooks`).
+    first_scan_panics: bool,
     /// Held for a whole GPX import, so two imports never run together.
     /// Never held while `aux` is taken; `core` is taken under it only to
     /// send `DataChanged` (no path takes this lock while holding `core`).
@@ -1328,7 +1671,7 @@ struct Inner {
 
 /// The engine. `Send + Sync`; every method takes `&self`.
 pub struct Engine {
-    inner: Arc<Inner>,
+    pub(crate) inner: Arc<Inner>,
     stop: Option<Sender<()>>,
     ticker: Option<JoinHandle<()>>,
     /// Closing it tells the track writer to finish and stop.
@@ -1344,7 +1687,7 @@ pub struct Engine {
 
 /// Lock, recovering from a poisoned mutex: a panic elsewhere must not stop
 /// the anchor watch.
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -1441,6 +1784,9 @@ struct Scanned {
     complete: bool,
     /// Folders that could not be read (see `ScanReport::unreadable`).
     unreadable: Vec<PathBuf>,
+    /// The scan found what the saved list held (see
+    /// `ScanReport::same_as_list`).
+    same_as_list: bool,
 }
 
 /// Scan `dirs`, ENC cells prepared in `options.prepared_dir` (kept across
@@ -1463,7 +1809,144 @@ fn scan(dirs: &[PathBuf], options: &ScanOptions, builtin_dir: &Path) -> Scanned 
         errors,
         complete: report.complete,
         unreadable: report.unreadable,
+        same_as_list: report.same_as_list,
     }
+}
+
+/// `dirs` plus every library folder not in it.
+fn with_library(mut dirs: Vec<PathBuf>, library: &[PathBuf]) -> Vec<PathBuf> {
+    for l in library {
+        let n = normalise(l);
+        if !dirs.iter().any(|d| normalise(d) == n) {
+            dirs.push(l.clone());
+        }
+    }
+    dirs
+}
+
+/// `dirs` without the library folders (what is saved as `chart_dirs`).
+fn without_library(dirs: &[PathBuf], library: &[PathBuf]) -> Vec<PathBuf> {
+    let lib: Vec<PathBuf> = library.iter().map(|l| normalise(l)).collect();
+    dirs.iter()
+        .filter(|d| !lib.contains(&normalise(d)))
+        .cloned()
+        .collect()
+}
+
+/// [`scan`] of `dirs` (library folders included). While the platform
+/// limits reading, a saved folder outside every library folder that could
+/// not be read or shows no chart is listed as `No access to <folder>`:
+/// the app cannot see it, so it is not an empty folder.
+fn scan_library(
+    dirs: &[PathBuf],
+    library: &[PathBuf],
+    storage_limited: bool,
+    options: &ScanOptions,
+    builtin_dir: &Path,
+) -> Scanned {
+    let mut scanned = scan(dirs, options, builtin_dir);
+    if !storage_limited {
+        return scanned;
+    }
+    let lib: Vec<PathBuf> = library.iter().map(|l| normalise(l)).collect();
+    for d in without_library(dirs, library) {
+        let n = normalise(&d);
+        if n.as_os_str().is_empty() || lib.iter().any(|l| n.starts_with(l)) {
+            continue;
+        }
+        let seen = scanned
+            .catalog
+            .charts()
+            .iter()
+            .any(|c| c.kind != ChartKind::Basemap && c.path.starts_with(&n));
+        let unreadable = scanned.unreadable.iter().any(|u| normalise(u) == n);
+        if unreadable || !seen {
+            scanned.errors.retain(|(p, _)| normalise(p) != n);
+            scanned
+                .errors
+                .push((d.clone(), format!("{NO_ACCESS_PREFIX}{}", d.display())));
+        }
+    }
+    scanned
+}
+
+/// Name the Charts folders that are out (see `Charts::library_out`) as
+/// unreadable: never scanned (a card's empty mount point must not look
+/// like a folder with no charts), so the scan is incomplete, its prepared
+/// cells stay and an automatic group there waits for it.
+fn add_library_out(scanned: &mut Scanned, out: &[PathBuf]) {
+    for o in out {
+        scanned.errors.retain(|(p, _)| p != o);
+        scanned.errors.push((
+            o.clone(),
+            format!(
+                "Cannot find {}. If it is on a memory card, put the card back in.",
+                o.display()
+            ),
+        ));
+        if !scanned.unreadable.contains(o) {
+            scanned.unreadable.push(o.clone());
+        }
+        scanned.complete = false;
+    }
+}
+
+/// One remembered Charts folder (`KEY_LIBRARY_KNOWN`).
+#[derive(serde::Serialize, serde::Deserialize, Clone, PartialEq, Debug)]
+struct KnownLibrary {
+    path: PathBuf,
+    /// When the platform last gave it, ms since 1970 UTC.
+    seen_ms: i64,
+}
+
+/// Remember the Charts folders given now and return those given before
+/// but not now, unless not given for `LIBRARY_FORGET_MS`. Bounded by
+/// `LIBRARY_KNOWN_MAX`. A store that cannot be read or written only costs
+/// the naming.
+fn remember_library(store: &Store, current: &[PathBuf], now_ms: i64) -> Vec<PathBuf> {
+    let known: Vec<KnownLibrary> = match store.get_setting(KEY_LIBRARY_KNOWN) {
+        Ok(Some(json)) => serde_json::from_str(&json).unwrap_or_else(|e| {
+            eprintln!("dhruva: stored Charts folders are unreadable ({e}): {json}");
+            Vec::new()
+        }),
+        Ok(None) => Vec::new(),
+        Err(e) => {
+            eprintln!("dhruva: stored Charts folders could not be read: {e}");
+            Vec::new()
+        }
+    };
+    let mut next: Vec<KnownLibrary> = Vec::new();
+    for p in current {
+        if !next.iter().any(|k| normalise(&k.path) == normalise(p)) {
+            next.push(KnownLibrary {
+                path: p.clone(),
+                seen_ms: now_ms,
+            });
+        }
+    }
+    let mut out = Vec::new();
+    for k in known {
+        let given = next
+            .iter()
+            .any(|n| normalise(&n.path) == normalise(&k.path));
+        if given || now_ms.saturating_sub(k.seen_ms) > LIBRARY_FORGET_MS {
+            continue;
+        }
+        if next.len() >= LIBRARY_KNOWN_MAX {
+            break;
+        }
+        out.push(k.path.clone());
+        next.push(k);
+    }
+    match serde_json::to_string(&next) {
+        Ok(json) => {
+            if let Err(e) = store.set_setting(KEY_LIBRARY_KNOWN, &json) {
+                eprintln!("dhruva: could not save the Charts folders: {e}");
+            }
+        }
+        Err(e) => eprintln!("dhruva: could not save the Charts folders: {e}"),
+    }
+    out
 }
 
 /// Delete the prepared cells (`.dpc`) in `options.prepared_dir` that no
@@ -1512,6 +1995,10 @@ type LoadedCells = Vec<(PathBuf, Arc<PreparedCell>)>;
 /// What [`load_vector_cells`] found for a tile.
 struct Loaded {
     cells: LoadedCells,
+    /// The folder rank of each cell (parallel to `cells`) for a band's
+    /// tile, so a raster chart cuts only cells of folders below it; empty
+    /// for the whole map, where every raster chart may cut.
+    ranks: Vec<u32>,
     clip_out: Vec<RasterClip>,
     /// ENC cells that could not be loaded, with why (the list is not
     /// cached, and the chart is left out of the quilt).
@@ -1525,14 +2012,24 @@ struct Loaded {
 /// and each CM93 set replaced, in its place, by its cells for the tile
 /// (coarse to fine too), and where raster charts win. A cell that cannot
 /// be loaded is left out and listed, with why.
-fn load_vector_cells(renderer: &TileRenderer, tile: TileId) -> Loaded {
-    let (sources, clip_out) = renderer.vector_cells_for(tile);
+fn load_vector_cells(
+    renderer: &TileRenderer,
+    tile: TileId,
+    only: Option<&HashSet<PathBuf>>,
+) -> Loaded {
+    let (sources, clip_out) = match only {
+        Some(only) => renderer.vector_cells_in_band(tile, only),
+        None => renderer.vector_cells_for(tile),
+    };
     let mut failed: Vec<(PathBuf, String)> = Vec::new();
     let mut cm93_bad: Cm93BadCells = Vec::new();
     let mut cells: LoadedCells = Vec::new();
+    let mut ranks: Vec<u32> = Vec::new();
     for s in &sources {
+        let rank = renderer.folder_rank(&s.info().path);
         if let Some(set) = s.as_cm93() {
             let got = set.cells_for(tile, renderer.detail());
+            ranks.extend(got.cells.iter().map(|_| rank));
             cells.extend(got.cells);
             for (cell, why) in got.newly_bad {
                 eprintln!("dhruva: CM93 cell skipped: {}: {why}", cell.display());
@@ -1540,18 +2037,31 @@ fn load_vector_cells(renderer: &TileRenderer, tile: TileId) -> Loaded {
             }
             continue;
         }
-        let Some(enc) = s.as_vector() else { continue };
+        let Some(enc) = s.as_vector() else {
+            // A chart from the saved list that could not be opened.
+            if let Some(why) = s.open_error() {
+                failed.push((s.info().path.clone(), why));
+            }
+            continue;
+        };
         let path = s.info().path.clone();
         match enc.prepared() {
-            Ok(cell) => cells.push((path, cell)),
+            Ok(cell) => {
+                cells.push((path, cell));
+                ranks.push(rank);
+            }
             Err(e) => {
                 eprintln!("dhruva: vector chart skipped: {e}");
                 failed.push((path, e.to_string()));
             }
         }
     }
+    if only.is_none() {
+        ranks.clear();
+    }
     Loaded {
         cells,
+        ranks,
         clip_out,
         failed,
         cm93_bad,
@@ -1766,7 +2276,7 @@ impl Engine {
             match serde_json::from_str::<AnchorConfig>(&json) {
                 Ok(c) => {
                     // With no fix yet, the watch goes GpsLost after 30 s.
-                    if let Err(e) = anchor.arm(c, now) {
+                    if let Err(e) = anchor.restore(c, now, !cfg.own_gps_portable) {
                         let msg = format!("stored anchor watch not restored: {e}");
                         eprintln!("dhruva: {msg}");
                         anchor_restore_error = Some(msg);
@@ -1838,7 +2348,33 @@ impl Engine {
 
         // The chart folders and settings are read from main when it opens
         // (see `data_open_loop`); until then these are the defaults.
-        let dirs = cfg.chart_dirs.clone();
+        // The library folders are made, and what a killed import left is
+        // dealt with, before any import can start. Only the cheap part runs
+        // here (finishing committed updates, naming the rest); the first
+        // scan thread deletes the named folders, so a big half copy never
+        // delays the tick loop or a restored anchor alarm. A folder that
+        // cannot be made is named by the scan.
+        let library_dirs = cfg.library_dirs.clone();
+        let mut stale_staging = Vec::new();
+        for lib in &library_dirs {
+            if let Err(e) = std::fs::create_dir_all(lib) {
+                eprintln!("dhruva: cannot make {}: {e}", lib.display());
+                continue;
+            }
+            stale_staging.extend(import::list_stale(lib));
+        }
+        // Paused downloads (`.download-*`) are never cleaned: each becomes a
+        // paused job the user can resume or discard. Their staging folders
+        // are in `stale_staging` like any other.
+        let downloads = Arc::new(crate::downloads::Downloads::open(
+            &library_dirs,
+            &mut stale_staging,
+            &cfg.data_dir,
+            cfg.free_bytes_for_tests.unwrap_or(import::free_bytes),
+            cfg.download_http_for_tests,
+            &hooks,
+        ));
+        let dirs = with_library(cfg.chart_dirs.clone(), &library_dirs);
         // Charts come from a background scan started after main's first try.
         let catalog = Arc::new(Catalog::default());
         let detail = 0;
@@ -1856,6 +2392,7 @@ impl Engine {
                 detail,
                 group: group.clone(),
                 hidden: hidden.clone(),
+                rank: HashMap::new(),
             },
         ));
 
@@ -1876,6 +2413,7 @@ impl Engine {
             db_path,
             scan_options: ScanOptions {
                 cell_cache_bytes: cfg.prepared_cache_bytes.unwrap_or(PREPARED_CACHE_BYTES),
+                list_file: Some(cfg.data_dir.join(CHART_LIST_FILE)),
                 ..ScanOptions::new(cfg.data_dir.join(PREPARED_DIR))
             },
             builtin_dir: cfg.data_dir.join(BUILTIN_BASEMAP_DIR),
@@ -1888,10 +2426,15 @@ impl Engine {
                 mob_track_id,
                 recording_deferred: None,
                 anchor_touched: false,
+                anchor_allowed: !cfg.own_gps_portable,
                 boat_gps,
                 anchor,
                 anchor_sent,
                 last_fix: None,
+                motion: MotionSmoother::new(),
+                app_visible: true,
+                gps_sent: None,
+                fix_meter: FixIntervalMeter::new(),
                 last_fix_at: None,
                 last_device_fix: None,
                 clock_seen: opened_at,
@@ -1946,6 +2489,8 @@ impl Engine {
             safety_up: Mutex::new(!safety_waiting),
             safety_up_cv: Condvar::new(),
             data_thread_blind: hooks.data_thread_blind_to_safety,
+            first_scan_panics: hooks.first_scan_panics,
+            before_chart_scan: hooks.before_chart_scan.clone(),
             model: RwLock::new(model),
             model_path,
             charts: Mutex::new(Charts {
@@ -1960,6 +2505,8 @@ impl Engine {
                 auto_on,
                 auto: Vec::new(),
                 storage_limited: cfg.storage_limited,
+                library: library_dirs.clone(),
+                library_out: Vec::new(),
                 pending_auto: None,
                 notice: None,
                 hidden,
@@ -1970,6 +2517,13 @@ impl Engine {
                 failed_cells: HashSet::new(),
                 off: HashSet::new(),
                 folder_names: HashMap::new(),
+                folder_order: Vec::new(),
+                bands: vec![Band {
+                    charts: HashSet::new(),
+                    with_base: true,
+                }],
+                band_kinds: vec![ChartBand { vector: false }],
+                folder_rank: HashMap::new(),
                 folders: Vec::new(),
                 listing_chart_quilt: renderer_quilts.0,
                 listing_overlay_quilt: renderer_quilts.1,
@@ -1977,6 +2531,11 @@ impl Engine {
             }),
             first_scan: Condvar::new(),
             rescan: Mutex::new(()),
+            library: RwLock::new(library_dirs.clone()),
+            downloads,
+            stale_staging: Mutex::new(stale_staging),
+            import: Mutex::new(None),
+            import_deletes: Arc::new(ImportDeletes::default()),
             model_files: Mutex::new(()),
             subscribers: Mutex::new(Vec::new()),
             tick_panic: Mutex::new(None),
@@ -2071,6 +2630,14 @@ impl Engine {
         // A main file that opens at once is open when `open` returns, so
         // the caller can read marks and settings. A slow or broken one does
         // not hold `open` up: the engine runs without it.
+        // A job an earlier engine started is still copying: this engine takes
+        // over its progress and its final move.
+        let observer = Arc::downgrade(&inner) as Weak<dyn JobObserver>;
+        for lib in inner.library_dirs() {
+            if let Some(job) = import_job::running_in(&lib) {
+                job.attach(observer.clone());
+            }
+        }
         inner.wait_for_first_try(OPEN_WAIT);
         // Last: nothing above waits for plugins. The plugin threads only
         // listen to the engine's events (like any subscriber) and never
@@ -2315,11 +2882,127 @@ impl Engine {
 
     /// PNG bytes of one 256 px Web-Mercator tile.
     pub fn render_tile(&self, z: u8, x: u32, y: u32, mode: ColourMode) -> Result<Vec<u8>> {
-        let renderer = lock(&self.inner.charts).renderer.clone();
-        renderer
-            .render_png(TileId { z, x, y }, mode)
-            .map(|png| png.as_ref().clone())
-            .map_err(|e| EngineError::Chart(e.to_string()))
+        self.render_tile_full(z, x, y, mode).map(|d| d.png)
+    }
+
+    /// [`Engine::render_tile`], and whether the tile is final. A tile drawn
+    /// while a chart failed (not for damaged data) is not complete: the
+    /// engine does not cache it, and the app must not keep it either, so
+    /// the next draw tries that chart again (#110).
+    pub fn render_tile_full(
+        &self,
+        z: u8,
+        x: u32,
+        y: u32,
+        mode: ColourMode,
+    ) -> Result<Drawn<Vec<u8>>> {
+        let (renderer, catalog) = self.inner.renderer_and_catalog();
+        let png = renderer
+            .render_png_full(TileId { z, x, y }, mode)
+            .map(|d| Drawn {
+                png: d.png.as_ref().clone(),
+                complete: d.complete,
+            })
+            .map_err(|e| EngineError::Chart(e.to_string()));
+        self.inner.note_open_failures(&catalog);
+        png
+    }
+
+    /// PNG bytes of draw band `band` (see [`Engine::chart_bands`]) for one
+    /// tile, on a transparent canvas (the lowest band starts as sea and
+    /// holds the base maps); `None` when none of its charts is there. A
+    /// band out of range is `InvalidInput`.
+    pub fn render_band_tile(
+        &self,
+        band: u32,
+        z: u8,
+        x: u32,
+        y: u32,
+        mode: ColourMode,
+    ) -> Result<Option<Vec<u8>>> {
+        self.render_band_tile_full(band, z, x, y, mode)
+            .map(|d| d.png)
+    }
+
+    /// [`Engine::render_band_tile`], and whether the tile is final (see
+    /// [`Engine::render_tile_full`]).
+    pub fn render_band_tile_full(
+        &self,
+        band: u32,
+        z: u8,
+        x: u32,
+        y: u32,
+        mode: ColourMode,
+    ) -> Result<Drawn<Option<Vec<u8>>>> {
+        let (renderer, catalog, b) = {
+            let c = lock(&self.inner.charts);
+            let b = c
+                .bands
+                .get(band as usize)
+                .ok_or_else(|| EngineError::InvalidInput(format!("no chart band {band}")))?
+                .clone();
+            (c.renderer.clone(), c.catalog.clone(), b)
+        };
+        let png = renderer
+            .render_band_png_full(TileId { z, x, y }, mode, band, &b)
+            .map(|d| Drawn {
+                png: d.png.map(|png| png.as_ref().clone()),
+                complete: d.complete,
+            })
+            .map_err(|e| EngineError::Chart(e.to_string()));
+        self.inner.note_open_failures(&catalog);
+        png
+    }
+
+    /// The draw bands, top first: each a run of ENC and CM93 charts
+    /// (`vector`) or of raster charts. There is always a raster band at the
+    /// bottom. Before the user saves an order they are today's three:
+    /// overlay packs, ENC and CM93, then the other rasters.
+    /// Hidden, switched-off and failed charts and charts outside the active
+    /// group are not in any band. Changes with the order and with what is
+    /// drawn (`ChartsChanged`).
+    pub fn chart_bands(&self) -> Vec<ChartBand> {
+        lock(&self.inner.charts).band_kinds.clone()
+    }
+
+    /// The order the chart folders draw in, top first: every folder with a
+    /// chart, drawable or not.
+    pub fn chart_folder_order(&self) -> Vec<PathBuf> {
+        lock(&self.inner.charts).effective_folder_order()
+    }
+
+    /// The user dragged chart folders: `folders` is the moved list, the
+    /// folders the sheet shows in their new order. They take, in that
+    /// order, the places the same folders held; the rest stay. A path that
+    /// is not a chart folder is `InvalidInput` and nothing changes, nor
+    /// does it when the save fails. The order is saved, the chart generation
+    /// moves (so tiles are drawn again) and `ChartsChanged` is sent.
+    pub fn set_chart_folder_order(&self, folders: &[PathBuf]) -> Result<()> {
+        let moved: Vec<PathBuf> = folders.iter().map(|f| normalise(f)).collect();
+        // `data` before `charts`, as every setter.
+        let mut data = lock_data(&self.inner.data);
+        let (saved, effective) = {
+            let c = lock(&self.inner.charts);
+            let known = c.effective_folder_order();
+            if let Some(bad) = moved.iter().find(|f| !known.contains(f)) {
+                return Err(EngineError::InvalidInput(format!(
+                    "{} is not a chart folder",
+                    bad.display()
+                )));
+            }
+            (c.folder_order.clone(), known)
+        };
+        let new = merge_moved(&saved, &effective, &moved);
+        let json = serde_json::to_string(&new).map_err(|e| EngineError::Store(e.to_string()))?;
+        data.store()?.set_setting(KEY_FOLDER_ORDER, &json)?;
+        {
+            let mut c = lock(&self.inner.charts);
+            c.folder_order = new;
+            c.rebuild();
+        }
+        drop(data);
+        self.inner.emit(EngineEvent::ChartsChanged);
+        Ok(())
     }
 
     /// PNG bytes of the overlay packs (`type=overlay`) for one tile, on a
@@ -2332,11 +3015,28 @@ impl Engine {
         y: u32,
         mode: ColourMode,
     ) -> Result<Option<Vec<u8>>> {
-        let renderer = lock(&self.inner.charts).renderer.clone();
-        renderer
-            .render_overlay_png(TileId { z, x, y }, mode)
-            .map(|o| o.map(|png| png.as_ref().clone()))
-            .map_err(|e| EngineError::Chart(e.to_string()))
+        self.render_overlay_tile_full(z, x, y, mode).map(|d| d.png)
+    }
+
+    /// [`Engine::render_overlay_tile`], and whether the tile is final (see
+    /// [`Engine::render_tile_full`]).
+    pub fn render_overlay_tile_full(
+        &self,
+        z: u8,
+        x: u32,
+        y: u32,
+        mode: ColourMode,
+    ) -> Result<Drawn<Option<Vec<u8>>>> {
+        let (renderer, catalog) = self.inner.renderer_and_catalog();
+        let png = renderer
+            .render_overlay_png_full(TileId { z, x, y }, mode)
+            .map(|d| Drawn {
+                png: d.png.map(|png| png.as_ref().clone()),
+                complete: d.complete,
+            })
+            .map_err(|e| EngineError::Chart(e.to_string()));
+        self.inner.note_open_failures(&catalog);
+        png
     }
 
     /// Whether any overlay pack is selected (the app then asks for overlay
@@ -2363,7 +3063,21 @@ impl Engine {
         y: u32,
         px_per_mm: f32,
     ) -> Result<Option<Arc<Vec<u8>>>> {
-        self.vector_tile_gen(z, x, y, px_per_mm, None)
+        self.vector_tile_gen(z, x, y, px_per_mm, None, None)
+    }
+
+    /// [`Engine::vector_tile`] for the ENCs of draw band `band` only (see
+    /// [`Engine::chart_bands`]); `None` when it holds none there. A band
+    /// out of range is `InvalidInput`. Cached by band.
+    pub fn vector_band_tile(
+        &self,
+        band: u32,
+        z: u8,
+        x: u32,
+        y: u32,
+        px_per_mm: f32,
+    ) -> Result<Option<Arc<Vec<u8>>>> {
+        self.vector_tile_gen(z, x, y, px_per_mm, None, Some(band))
     }
 
     /// [`Engine::vector_tile`] for a draw that began at chart generation
@@ -2377,23 +3091,39 @@ impl Engine {
         y: u32,
         px_per_mm: f32,
         started_at: Option<u64>,
+        band: Option<u32>,
     ) -> Result<Option<Arc<Vec<u8>>>> {
         let tile = checked_tile(z, x, y)?;
-        let (renderer, settings, key) = {
+        let (renderer, settings, key, only) = {
             let mut c = lock(&self.inner.charts);
-            let key = CacheKey::new(tile, &c.s52, px_per_mm, started_at.unwrap_or(c.generation));
+            let only = match band {
+                Some(b) => Some(
+                    c.bands
+                        .get(b as usize)
+                        .ok_or_else(|| EngineError::InvalidInput(format!("no chart band {b}")))?
+                        .charts
+                        .clone(),
+                ),
+                None => None,
+            };
+            let mut key =
+                CacheKey::new(tile, &c.s52, px_per_mm, started_at.unwrap_or(c.generation));
+            if let Some(b) = band {
+                key = key.with_band(b);
+            }
             if let Some(hit) = c.vectors.get(&key) {
                 return Ok((!hit.is_empty()).then_some(hit));
             }
-            (c.renderer.clone(), c.s52.clone(), key)
+            (c.renderer.clone(), c.s52.clone(), key, only)
         };
         // Built with no lock held.
         let Loaded {
             cells,
+            ranks,
             clip_out,
             failed,
             cm93_bad,
-        } = load_vector_cells(&renderer, tile);
+        } = load_vector_cells(&renderer, tile, only.as_ref());
         let bytes = if cells.is_empty() {
             Arc::new(Vec::new())
         } else {
@@ -2405,7 +3135,7 @@ impl Engine {
             };
             let refs: Vec<_> = cells.iter().map(|(_, c)| c.as_ref()).collect();
             let list = catch_unwind(AssertUnwindSafe(|| {
-                build_draw_list(&refs, &req, Library::builtin()).encode()
+                build_draw_list_ranked(&refs, &ranks, &req, Library::builtin()).encode()
             }))
             .map_err(|_| {
                 EngineError::Chart(format!("vector tile {z}/{x}/{y} could not be drawn"))
@@ -2470,7 +3200,8 @@ impl Engine {
             clip_out,
             failed,
             cm93_bad,
-        } = load_vector_cells(&renderer, tile);
+            ..
+        } = load_vector_cells(&renderer, tile, None);
         let found = if cells.is_empty() {
             nothing
         } else {
@@ -2564,7 +3295,7 @@ impl Engine {
         px_per_mm: f32,
         generation: u64,
     ) -> Result<Option<Arc<Vec<u8>>>> {
-        self.vector_tile_gen(z, x, y, px_per_mm, Some(generation))
+        self.vector_tile_gen(z, x, y, px_per_mm, Some(generation), None)
     }
 
     /// Test hook: CM93 cell files read from disk so far, all sets.
@@ -2781,15 +3512,333 @@ impl Engine {
         }
     }
 
+    /// The saved chart folders. The library folders are always scanned too
+    /// but are not listed here.
     pub fn chart_dirs(&self) -> Vec<PathBuf> {
-        lock(&self.inner.charts).dirs.clone()
+        without_library(&lock(&self.inner.charts).dirs, &self.inner.library_dirs())
+    }
+
+    /// The platform's Charts folders now: an SD card put in or taken out
+    /// while the app runs. Returns whether the list changed (compared in
+    /// order, as normalised paths); if not, the folders are only noted
+    /// as seen now and nothing is scanned. A folder that is not given any
+    /// more is named "Cannot find" by the next scan, and one given again
+    /// is scanned again. With `rescan` the
+    /// charts are scanned again here (`ChartsChanged` follows); otherwise
+    /// the caller rescans right after (`set_chart_dirs`) to get the errors.
+    pub fn set_library_dirs(&self, dirs: Vec<PathBuf>, rescan: bool) -> bool {
+        self.inner.set_library_dirs(dirs, rescan)
     }
 
     /// Save the chart folders, rescan them and return every file or folder
     /// that failed. A failure to save the setting is returned in the list too
     /// (against the database path).
     pub fn set_chart_dirs(&self, dirs: Vec<PathBuf>) -> Vec<(PathBuf, String)> {
-        self.inner.set_chart_dirs(dirs, true)
+        self.inner.set_chart_dirs(dirs, true, false)
+    }
+
+    /// Open every chart in the chart folders again and save a new chart
+    /// list, as OpenCPN's forced chart database rebuild does; prepared ENC
+    /// cells are made again too. The check at each start trusts a chart
+    /// file whose size and time are unchanged; this is for the rare file
+    /// changed without either. Returns every file or folder that failed.
+    pub fn rebuild_chart_list(&self) -> Vec<(PathBuf, String)> {
+        let dirs = lock(&self.inner.charts).dirs.clone();
+        self.inner.set_chart_dirs(dirs, false, true)
+    }
+
+    // Chart import (see `crate::import` and `crate::import_job`). A plan is
+    // opened, started as a job that outlives this engine, driven by workers
+    // that ask for the next file and hand its bytes over, and finished.
+
+    /// Plan an import of a picked folder into `<root>/<name>`. `root` must
+    /// be a library folder. `source` identifies the picked folder; a folder
+    /// from the same source is updated, not copied again. Nothing is
+    /// written until `import_start`. Fails with `ImportBusy` while another
+    /// plan is open, a job runs in any library folder, or a stopped import is
+    /// waiting in any (resume or discard it first). The plan stays open until
+    /// `import_start` or `import_abort`.
+    pub fn import_plan(
+        &self,
+        root: &Path,
+        name: &str,
+        source: &str,
+        entries: Vec<SourceEntry>,
+    ) -> Result<ImportPlan> {
+        self.inner.open_import(root, None, |root| {
+            import::plan(root, name, source, entries, import::free_bytes)
+        })
+    }
+
+    /// Plan an update of the existing folder `<root>/<folder>`: only new
+    /// or changed files are copied. Otherwise as `import_plan`.
+    pub fn import_update_plan(
+        &self,
+        root: &Path,
+        folder: &str,
+        source: &str,
+        entries: Vec<SourceEntry>,
+    ) -> Result<ImportPlan> {
+        self.inner.open_import(root, None, |root| {
+            import::plan_update(root, folder, source, entries, import::free_bytes)
+        })
+    }
+
+    /// Plan an import of single picked files into the folder
+    /// `Imported files` of `root`, next to files imported before. Two
+    /// picked files with one name are both kept (see `import::plan_files`).
+    /// Otherwise as `import_plan`.
+    pub fn import_files_plan(&self, root: &Path, entries: Vec<SourceEntry>) -> Result<ImportPlan> {
+        self.inner.open_import(root, None, |root| {
+            import::plan_files(root, entries, import::free_bytes)
+        })
+    }
+
+    /// Start the copy of the open plan `id` as a process-wide job and
+    /// attach this engine to it: it then sends `ImportProgress` and
+    /// `ImportEnded`, and moves the set into place (under the catalog lock,
+    /// then rescans) when `import_finish` runs. On an error the plan stays
+    /// open.
+    pub fn import_start(&self, id: &str) -> Result<()> {
+        let mut slot = lock(&self.inner.import);
+        if !slot.as_ref().is_some_and(|o| o.plan.id == id) {
+            return Err(EngineError::NotFound);
+        }
+        self.inner.start_open(&mut slot).map(drop)
+    }
+
+    /// The next file of job `id` nobody has taken, with its document URI,
+    /// or `None` when none is left or the job was stopped or failed.
+    pub fn import_next(&self, id: &str) -> Result<Option<(usize, String)>> {
+        Ok(self.inner.job(id)?.next())
+    }
+
+    /// Copy file `index` of job `id` from `fd` (opened read only by the
+    /// caller) into staging. Runs on the caller's thread and holds no engine
+    /// lock while it copies. After a failure the job is stopped with the
+    /// file named; `import_finish` says so.
+    pub fn import_file(&self, id: &str, index: usize, fd: std::fs::File) -> Result<()> {
+        // shim until Task 4 (#173): the old callers never start the job.
+        let job = self.inner.job_or_start(id)?;
+        Ok(job.copy(index, fd)?)
+    }
+
+    /// File `index` of job `id` could not be opened: the job stops with it
+    /// named. An unknown job does nothing.
+    pub fn import_fail(&self, id: &str, index: usize, message: &str) {
+        if let Ok(job) = self.inner.job(id) {
+            job.fail(index, message);
+        }
+    }
+
+    /// End job `id`; call once, after every worker has returned. When all is
+    /// copied the set is moved into place and the library rescanned
+    /// (`ChartsChanged`); a cancelled job deletes its staging folder; any
+    /// other end keeps staging for a resume. Always sends `ImportEnded`.
+    pub fn import_finish(&self, id: &str) -> Result<JobEnd> {
+        Ok(self.inner.job(id)?.finish())
+    }
+
+    /// Ask job `id` to stop, keeping what is copied. Workers end at their
+    /// next chunk; `import_finish` then gives `Stopped(None)`.
+    pub fn import_stop(&self, id: &str) -> Result<()> {
+        self.inner.job(id)?.stop();
+        Ok(())
+    }
+
+    /// Ask job `id` to cancel. `import_finish` then deletes its staging
+    /// folder. `NotFound` when no job runs under `id`.
+    pub fn import_cancel(&self, id: &str) -> Result<()> {
+        self.inner.job(id)?.cancel();
+        Ok(())
+    }
+
+    /// The import now running or waiting to resume, if any: a job in any
+    /// library folder first, else the newest stopped import of each.
+    pub fn import_state(&self) -> Option<ImportState> {
+        let libs = self.inner.library_dirs();
+        for lib in &libs {
+            if let Some(job) = import_job::running_in(lib) {
+                return Some(ImportState::Running {
+                    id: job.id().to_owned(),
+                    dest: job.plan().dest.clone(),
+                    snapshot: job.snapshot(),
+                });
+            }
+        }
+        libs.iter()
+            .find_map(|lib| import::stopped_import(lib))
+            .map(ImportState::Stopped)
+    }
+
+    /// Open the plan for the rest of the stopped import `id`, from a new
+    /// listing of its source (see `import::resume_plan`). It holds the
+    /// plan slot until `import_start` or `import_abort`; aborting it keeps
+    /// the stopped import.
+    pub fn import_resume_plan(&self, id: &str, entries: Vec<SourceEntry>) -> Result<ImportPlan> {
+        let root = self
+            .inner
+            .library_dirs()
+            .into_iter()
+            .find(|lib| import::stopped_import(lib).is_some_and(|s| s.id == id))
+            .ok_or(EngineError::NotFound)?;
+        self.inner.open_import(&root, Some(id), |root| {
+            import::resume_plan(root, id, entries, import::free_bytes)
+        })
+    }
+
+    /// Every file the stopped import `id` was to copy, as its `JOB` keeps
+    /// them (rel path, document URI, size, time): a resume of picked
+    /// files has no folder to list again.
+    pub fn import_stopped_entries(&self, id: &str) -> Result<Vec<SourceEntry>> {
+        let stopped = self
+            .inner
+            .library_dirs()
+            .iter()
+            .filter_map(|lib| import::stopped_import(lib))
+            .find(|s| s.id == id)
+            .ok_or(EngineError::NotFound)?;
+        import::read_job(&stopped.staging)
+            .map(|j| j.entries)
+            .ok_or(EngineError::NotFound)
+    }
+
+    /// Delete the stopped import `id` with everything it copied. Returns the
+    /// bytes freed. It stops being a stopped import at once (the next
+    /// import may be planned); its files go on a thread of its own.
+    pub fn import_discard(&self, id: &str) -> Result<u64> {
+        if import_job::get(id).is_some() || lock(&self.inner.import).is_some() {
+            return Err(EngineError::ImportBusy);
+        }
+        let stopped = self
+            .inner
+            .library_dirs()
+            .iter()
+            .filter_map(|lib| import::stopped_import(lib))
+            .find(|s| s.id == id)
+            .ok_or(EngineError::NotFound)?;
+        let bytes = dir_bytes(&stopped.staging);
+        // Without `JOB` it is not an import to resume, whatever happens to
+        // the delete: the next start deletes what is left.
+        std::fs::remove_file(stopped.staging.join(import::JOB_NAME)).map_err(|source| {
+            EngineError::Import(import::ImportError::Folder {
+                what: import::JOB_NAME.to_owned(),
+                source,
+            })
+        })?;
+        self.inner.delete_aborted(stopped.staging);
+        Ok(bytes)
+    }
+
+    /// Forget the plan `id` that was never started (nothing was written;
+    /// a resume plan leaves its stopped import alone). Never fails; an
+    /// unknown `id` does nothing. A started import ends with
+    /// `import_cancel` and `import_finish`.
+    pub fn import_abort(&self, id: &str) {
+        let mut slot = lock(&self.inner.import);
+        if slot.as_ref().is_some_and(|o| o.plan.id == id) {
+            *slot = None;
+        }
+    }
+
+    /// Test hook: while `on`, deletes of discarded imports wait.
+    #[doc(hidden)]
+    pub fn hold_import_deletes(&self, on: bool) {
+        let d = &self.inner.import_deletes;
+        lock(&d.state).0 = on;
+        d.cv.notify_all();
+    }
+
+    /// Test hook: wait up to `timeout` until no delete of a discarded
+    /// import is running. True if none is.
+    #[doc(hidden)]
+    pub fn wait_for_import_deletes(&self, timeout: std::time::Duration) -> bool {
+        let d = &self.inner.import_deletes;
+        let (g, _) =
+            d.cv.wait_timeout_while(lock(&d.state), timeout, |s| s.1 > 0)
+                .unwrap_or_else(|e| e.into_inner());
+        g.1 == 0
+    }
+
+    /// Test hook: what a chart download's commit sees as "an import is
+    /// open" (a plan waiting or a job running).
+    #[doc(hidden)]
+    pub fn import_open_for_tests(&self) -> bool {
+        self.inner.with_library_locked(|open| open)
+    }
+
+    /// Every set in a library folder: each direct sub-folder (staging
+    /// folders left out) with its size in bytes and where it was imported
+    /// from, if it was imported.
+    pub fn library_sets(&self) -> Vec<(PathBuf, u64, Option<String>)> {
+        let mut sets = Vec::new();
+        for lib in &self.inner.library_dirs() {
+            let Ok(rd) = std::fs::read_dir(lib) else {
+                continue;
+            };
+            for ent in rd.flatten() {
+                let name = ent.file_name();
+                let staging = name.to_str().is_none_or(dhruva_core::names::is_work_dir);
+                if staging || !ent.file_type().is_ok_and(|t| t.is_dir()) {
+                    continue;
+                }
+                let path = ent.path();
+                let bytes = dir_bytes(&path);
+                let source = import::read_source(&path);
+                sets.push((path, bytes, source));
+            }
+        }
+        sets.sort_by(|a, b| a.0.cmp(&b.0));
+        sets
+    }
+
+    /// Delete one set: a folder directly inside a library folder (not a
+    /// staging folder, not a link). Returns the bytes freed, then rescans.
+    /// Refused with `ImportBusy` while a plan is open or an import runs.
+    pub fn remove_library_set(&self, path: &Path) -> Result<u64> {
+        let bad = |why: &str| EngineError::InvalidInput(format!("{}: {why}", path.display()));
+        let parent = path.parent().ok_or_else(|| bad("not a chart set"))?;
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| bad("not a chart set"))?;
+        let in_library = self
+            .inner
+            .library_dirs()
+            .iter()
+            .any(|l| normalise(l) == normalise(parent));
+        if !in_library || dhruva_core::names::is_work_dir(name) {
+            return Err(bad("not a chart set in the Charts folder"));
+        }
+        // Lock order: `rescan`, then `import`, so a long scan never makes
+        // `import_plan` or `import_cancel` wait. `import` is held for the
+        // whole removal: no import can start meanwhile.
+        let rescan = lock(&self.inner.rescan);
+        let slot = lock(&self.inner.import);
+        if slot.is_some()
+            || self
+                .inner
+                .library_dirs()
+                .iter()
+                .any(|l| import_job::running_in(l).is_some())
+        {
+            return Err(EngineError::ImportBusy);
+        }
+        match std::fs::symlink_metadata(path) {
+            Ok(m) if m.is_dir() => {}
+            _ => return Err(bad("not a folder")),
+        }
+        let bytes = dir_bytes(path);
+        std::fs::remove_dir_all(path).map_err(|source| {
+            EngineError::Import(import::ImportError::Folder {
+                what: path.display().to_string(),
+                source,
+            })
+        })?;
+        drop(slot);
+        drop(rescan);
+        self.inner.rescan_library();
+        Ok(bytes)
     }
 
     pub fn charts(&self) -> Vec<ChartInfo> {
@@ -2812,9 +3861,9 @@ impl Engine {
     /// Automatic groups, one per chart folder (empty while the switch is
     /// off). They change with each scan.
     ///
-    /// Before the first scan ends the list is empty; if an automatic
-    /// group was restored as active, that one is listed, so the app can
-    /// name it.
+    /// Before the first scan ends the list holds the groups of the saved
+    /// chart list, or with no list is empty; then, if an automatic group
+    /// was restored as active, that one is listed, so the app can name it.
     pub fn list_auto_chart_groups(&self) -> Vec<ChartGroup> {
         let c = lock(&self.inner.charts);
         if c.auto.is_empty()
@@ -3473,6 +4522,7 @@ impl Engine {
                 c.listing_overlay_quilt.clone(),
                 (c.renderer.chart_quilt(), c.renderer.overlay_quilt()),
                 HereSnapshot {
+                    folder_rank: c.folder_rank.clone(),
                     group: c.group.clone(),
                     hidden: c.hidden.clone(),
                     failed: c.failed_cells.clone(),
@@ -3552,7 +4602,12 @@ impl Engine {
                 }
             })
             .collect();
-        out.sort_by(|a, b| (a.info.scale, &a.info.path).cmp(&(b.info.scale, &b.info.path)));
+        // By folder (top first; a folder with no place goes last), then
+        // most detailed first.
+        let place = |c: &ChartHere| snap.folder_rank.get(&c.folder).copied().unwrap_or(u32::MAX);
+        out.sort_by(|a, b| {
+            (place(a), a.info.scale, &a.info.path).cmp(&(place(b), b.info.scale, &b.info.path))
+        });
         out
     }
 
@@ -3603,6 +4658,9 @@ impl Engine {
         let mut core = lock_core(&self.inner.core);
         let was_off = core.sim.is_none();
         core.sim = cfg.map(|c| Simulator::new(c, now));
+        if was_off != core.sim.is_none() {
+            core.motion.reset();
+        }
         if was_off && core.sim.is_some() {
             core.sim_latched_out = false;
             core.device_since_sim_start = false;
@@ -3618,8 +4676,33 @@ impl Engine {
         }
     }
 
+    /// The app is on screen (`true`) or not. Off screen the GPS is read
+    /// less often unless a MOB or the anchor watch needs it.
+    pub fn set_app_visible(&self, visible: bool) {
+        let mut core = lock_core(&self.inner.core);
+        core.app_visible = visible;
+        self.inner.send_gps_request(&mut core);
+    }
+
+    /// What the GPS source should do now.
+    pub fn gps_request(&self) -> GpsRequest {
+        let core = lock_core(&self.inner.core);
+        self.inner.gps_request_of(&core)
+    }
+
+    /// The median time between device fixes, in seconds (`None` until two
+    /// gaps are known). Simulator fixes do not count.
+    pub fn fix_interval_s(&self) -> Option<f64> {
+        lock_core(&self.inner.core).fix_meter.median_s()
+    }
+
     pub fn last_fix(&self) -> Option<PositionFix> {
         lock_core(&self.inner.core).last_fix.clone()
+    }
+
+    /// The smoothed speed and course shown with the last displayed fix.
+    pub fn last_motion(&self) -> Motion {
+        lock_core(&self.inner.core).motion.current()
     }
 
     // Magnetic variation.
@@ -3711,14 +4794,33 @@ impl Engine {
 
     /// Whether this device's GPS is the boat's GPS; `None` until the user
     /// has answered.
+    /// `Some(false)` on a device that never runs the anchor watch, whatever
+    /// was saved.
     pub fn boat_gps(&self) -> Option<bool> {
-        lock_core(&self.inner.core).boat_gps
+        let core = lock_core(&self.inner.core);
+        if core.anchor_allowed {
+            core.boat_gps
+        } else {
+            Some(false)
+        }
+    }
+
+    /// Whether this device may run the anchor watch: false when its own GPS
+    /// is carried (`EngineConfig::own_gps_portable`). The anchor watch then
+    /// runs on a fixed, always-on device aboard.
+    pub fn anchor_allowed(&self) -> bool {
+        lock_core(&self.inner.core).anchor_allowed
     }
 
     /// Setting this to `false` while the anchor watch is armed does not
     /// disarm it: fixes stop reaching it and it raises GpsLost after 30 s.
+    /// `true` is refused (`NotBoatGps`) on a device that never runs the
+    /// anchor watch.
     pub fn set_boat_gps(&self, v: bool) -> Result<()> {
         let mut core = lock_core(&self.inner.core);
+        if v && !core.anchor_allowed {
+            return Err(EngineError::NotBoatGps);
+        }
         core.safety
             .set(KEY_BOAT_GPS, if v { "true" } else { "false" })?;
         core.boat_gps = Some(v);
@@ -3734,7 +4836,7 @@ impl Engine {
     pub fn arm_anchor(&self, at: Option<LatLon>, radius_m: f64) -> Result<()> {
         let now = (self.inner.clock)();
         let mut core = lock_core(&self.inner.core);
-        if core.boat_gps != Some(true) {
+        if !core.anchor_allowed || core.boat_gps != Some(true) {
             return Err(EngineError::NotBoatGps);
         }
         let anchor = match at {
@@ -3843,8 +4945,15 @@ impl Engine {
         lock_data(&self.inner.data).store()?.delete_waypoint(id)
     }
 
+    /// Save a route. The followed route is not changed (the app activates
+    /// it again), but the route a MOB suspended takes the new points: it
+    /// cannot be activated during the MOB, and its resume must follow
+    /// what the chart shows (issue #141).
     pub fn save_route(&self, r: &Route) -> Result<()> {
-        lock_data(&self.inner.data).store()?.save_route(r)
+        lock_data(&self.inner.data).store()?.save_route(r)?;
+        // `data` is let go before `core` is taken.
+        refresh_suspended_route(&self.inner, r);
+        Ok(())
     }
 
     /// Reads on the second connection: `core` is not held.
@@ -3916,6 +5025,7 @@ impl Engine {
             self.inner.nav_pub.set_active(None);
             self.inner.emit(EngineEvent::Follow(None));
         }
+        self.inner.send_gps_request(&mut core);
         if suspended {
             core.suspended = None;
             self.inner.nav_pub.drop_suspended();
@@ -3942,6 +5052,7 @@ impl Engine {
         save_follow(&mut core, (self.inner.clock)());
         self.inner.nav_pub.set_active(Some(info));
         self.inner.emit(EngineEvent::Follow(None));
+        self.inner.send_gps_request(&mut core);
         Ok(())
     }
 
@@ -4206,6 +5317,7 @@ impl Engine {
         resume_saved_follow(&mut core, (self.inner.clock)());
         self.inner.nav_pub.resume_active();
         self.inner.emit(EngineEvent::Follow(None));
+        self.inner.send_gps_request(&mut core);
         Ok(())
     }
 
@@ -4315,6 +5427,7 @@ impl Engine {
         reconcile_follow(&mut core, (self.inner.clock)());
         self.inner.nav_pub.set_active(None);
         self.inner.emit(EngineEvent::Follow(None));
+        self.inner.send_gps_request(&mut core);
     }
 
     /// Id of the route being followed, if any. A copy of the route is kept
@@ -4324,6 +5437,17 @@ impl Engine {
             .follower
             .as_ref()
             .map(RouteFollower::route_id)
+    }
+
+    /// The route being followed, as the engine has it: its own copy, which
+    /// can differ from main (a refused re-activation after an edit) or be
+    /// gone from it. The chart draws this, so it shows the points that are
+    /// followed. Under `core` only.
+    pub fn active_route(&self) -> Option<Route> {
+        lock_core(&self.inner.core)
+            .follower
+            .as_ref()
+            .map(|f| f.route().clone())
     }
 
     /// A note about a followed route that came back after a restart, until
@@ -4363,6 +5487,7 @@ impl Engine {
                     name: name.to_string(),
                     started: (self.inner.clock)(),
                 });
+                self.inner.send_gps_request(&mut core);
                 return Ok(id);
             }
         }
@@ -4385,6 +5510,7 @@ impl Engine {
         let mut core = lock_core(&self.inner.core);
         core.recording = None;
         self.inner.tracks.push(TrackOp::Stop);
+        self.inner.send_gps_request(&mut core);
         Ok(())
     }
 
@@ -4428,6 +5554,7 @@ impl Engine {
             if core.recording.as_ref().is_some_and(|r| r.id == id) {
                 core.recording = None;
                 self.inner.tracks.push(TrackOp::Stop);
+                self.inner.send_gps_request(&mut core);
             }
         }
         let mut batch = crate::store::Batcher::new(crate::store::DELETE_CHUNK);
@@ -4562,6 +5689,9 @@ impl Engine {
 
 impl Drop for Engine {
     fn drop(&mut self) {
+        // The download job stops first: it may be waiting on a scan or the
+        // import slot, and must not write after the engine is gone.
+        self.inner.downloads.shutdown();
         // Closing the channel wakes the tick thread at once; at most one
         // tick in progress is waited for.
         self.stop.take();
@@ -4601,12 +5731,124 @@ impl Drop for Engine {
     }
 }
 
+/// The one planned import that has not started (see `Engine::import_plan`).
+struct OpenImport {
+    plan: ImportPlan,
+}
+
+/// The import the engine knows of (see `Engine::import_state`).
+#[derive(Debug, Clone)]
+pub enum ImportState {
+    /// A job is copying (it may have been started by an earlier engine).
+    Running {
+        id: String,
+        dest: PathBuf,
+        snapshot: JobSnapshot,
+    },
+    /// An import stopped with its staging folder kept; it can resume.
+    Stopped(StoppedImport),
+}
+
+impl JobObserver for Inner {
+    fn progress(&self, id: &str, bytes_done: u64, bytes_total: u64) {
+        self.emit(EngineEvent::ImportProgress {
+            id: id.to_owned(),
+            bytes_done: bytes_done.min(bytes_total),
+            bytes_total,
+        });
+    }
+
+    /// Move the set into place with the catalog quiet, then rescan.
+    fn commit(&self, plan: &ImportPlan) -> std::result::Result<PathBuf, import::ImportError> {
+        // The first scan does not hold `rescan`: let it end, so it cannot
+        // walk an update that is moving files.
+        self.wait_first_scan();
+        let res = {
+            let _rescan = lock(&self.rescan);
+            import::commit(plan)
+        };
+        if res.is_ok() {
+            self.rescan_library();
+        }
+        res
+    }
+
+    fn ended(&self, id: &str, end: &JobEnd) {
+        self.emit(EngineEvent::ImportEnded {
+            id: id.to_owned(),
+            end: end.clone(),
+        });
+    }
+}
+
+/// Deletes of aborted imports, run off the caller's thread. Tests can hold
+/// them, and wait for them.
+#[derive(Default)]
+struct ImportDeletes {
+    /// (held by a test, deletes running).
+    state: Mutex<(bool, usize)>,
+    cv: Condvar,
+}
+
+/// Bytes of the files below `dir` (links are not followed).
+fn dir_bytes(dir: &Path) -> u64 {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    rd.flatten()
+        .map(|e| match e.file_type() {
+            Ok(t) if t.is_dir() => dir_bytes(&e.path()),
+            Ok(t) if t.is_file() => e.metadata().map_or(0, |m| m.len()),
+            _ => 0,
+        })
+        .sum()
+}
+
 /// The chart scan started by `open`. Holds no engine reference while
 /// scanning, so dropping the engine is not delayed by it.
-fn first_scan(weak: Weak<Inner>, dirs: Vec<PathBuf>, options: ScanOptions, builtin_dir: PathBuf) {
-    let scanned = scan(&dirs, &options, &builtin_dir);
+#[allow(clippy::too_many_arguments)] // Everything the thread owns; no engine reference.
+fn first_scan(
+    weak: Weak<Inner>,
+    dirs: Vec<PathBuf>,
+    library: Vec<PathBuf>,
+    library_out: Vec<PathBuf>,
+    storage_limited: bool,
+    options: ScanOptions,
+    builtin_dir: PathBuf,
+    panic_hook: bool,
+    stale: Vec<PathBuf>,
+) {
+    // However this ends, a panic included, the scan counts as done: an
+    // import waiting for it must not hang.
+    let _done = FirstScanEnd(weak.clone());
+    // Only the folders named at open: a staging folder of an import started
+    // since is not in the list. Scans skip staging folders anyway.
+    import::remove_stale(&stale);
+    if panic_hook {
+        panic!("test hook: the first chart scan panics");
+    }
+    // After the cleanup: the saved list never names a staging folder, but
+    // the charts shown early should not sit beside a folder being deleted.
+    let early = show_saved_list(&weak, &dirs, &options, &builtin_dir);
+    // Old editions and finished job folders recovery named at open: a
+    // whole edition may take a while, so it is deleted here, not in open.
+    let later = weak.upgrade().map(|i| i.downloads.take_later());
+    if let Some(later) = later {
+        crate::downloads::remove_later(later);
+    }
+    let mut scanned = scan_library(&dirs, &library, storage_limited, &options, &builtin_dir);
+    add_library_out(&mut scanned, &library_out);
     let Some(inner) = weak.upgrade() else { return };
-    inner.apply_cm93_offsets(&scanned.catalog);
+    // Nothing changed since the list was saved, errors included: the
+    // charts shown are the charts, and stay (with their open files and
+    // drawn tiles).
+    let kept = early
+        .filter(|(_, errors)| scanned.same_as_list && *errors == scanned.errors)
+        .map(|(catalog, _)| catalog);
+    match &kept {
+        Some(catalog) => scanned.catalog = catalog.clone(),
+        None => inner.apply_cm93_offsets(&scanned.catalog),
+    }
     let pause = lock(&inner.install_pause).clone();
     let fresh = {
         // The install holds `charts` only (see `set_chart_dirs`).
@@ -4615,7 +5857,10 @@ fn first_scan(weak: Weak<Inner>, dirs: Vec<PathBuf>, options: ScanOptions, built
         // generation bumps (settings) do not count: the renderer is built
         // here, from the settings as they are now.
         let fresh = !c.scanned;
-        if fresh {
+        if fresh && kept.is_some() && Arc::ptr_eq(&c.catalog, &scanned.catalog) {
+            // Its errors are the list's; cells that failed since stay.
+            c.scanned = true;
+        } else if fresh {
             c.install(scanned.catalog.clone(), scanned.errors, pause.as_deref());
         }
         fresh
@@ -4645,8 +5890,65 @@ fn first_scan(weak: Weak<Inner>, dirs: Vec<PathBuf>, options: ScanOptions, built
             prune(&scanned.catalog, scanned.complete, &options);
         }
     }
-    lock(&inner.charts).first_scan_done = true;
-    inner.first_scan.notify_all();
+}
+
+/// Marks the first chart scan done when dropped, on every exit.
+struct FirstScanEnd(Weak<Inner>);
+
+impl Drop for FirstScanEnd {
+    fn drop(&mut self) {
+        if let Some(inner) = self.0.upgrade() {
+            lock(&inner.charts).first_scan_done = true;
+            inner.first_scan.notify_all();
+        }
+    }
+}
+
+/// What `show_saved_list` showed: the catalog and its errors.
+type Shown = (Arc<Catalog>, Vec<(PathBuf, String)>);
+
+/// Before the first scan: show the charts of the saved chart list (none is
+/// opened until drawn) and the built-in base map, so the screen is never
+/// blank and the first chart shows as soon as its own file is read. Only
+/// while no scan has been installed. Sets no `scanned`, settles no group
+/// and prunes nothing: the scan that follows does all of that. Returns the
+/// catalog shown and the errors listed with it, if it came from the list.
+fn show_saved_list(
+    weak: &Weak<Inner>,
+    dirs: &[PathBuf],
+    options: &ScanOptions,
+    builtin_dir: &Path,
+) -> Option<Shown> {
+    let saved = Catalog::from_saved_list(dirs, options);
+    let from_list = saved.is_some();
+    let (mut catalog, mut errors) = match saved {
+        Some(s) => (s.catalog, s.errors),
+        None => (Catalog::default(), Vec::new()),
+    };
+    match builtin_basemap::open(builtin_dir) {
+        Ok(b) => catalog.add_builtin(Arc::new(b)),
+        Err(e) => errors.push((builtin_dir.to_path_buf(), e.to_string())),
+    }
+    let catalog = Arc::new(catalog);
+    let inner = weak.upgrade()?;
+    inner.apply_cm93_offsets(&catalog);
+    let shown = {
+        let mut c = lock(&inner.charts);
+        let shown = !c.scanned;
+        if shown {
+            c.install_early(catalog.clone(), errors.clone());
+        }
+        shown
+    };
+    if shown {
+        inner.emit(EngineEvent::ChartsChanged);
+    }
+    let pause = inner.before_chart_scan.clone();
+    drop(inner);
+    if let Some(p) = pause {
+        p();
+    }
+    (shown && from_list).then_some((catalog, errors))
 }
 
 /// Tracks filled per lock of `aux`: small, so list calls never wait behind
@@ -4909,6 +6211,7 @@ struct MainSettings {
     hidden: HashSet<PathBuf>,
     off: HashSet<PathBuf>,
     folder_names: HashMap<PathBuf, String>,
+    folder_order: Vec<PathBuf>,
     auto_on: bool,
     group: Option<ChartGroup>,
     s52: S52Settings,
@@ -4984,6 +6287,15 @@ fn read_main_settings(store: &Store) -> MainSettings {
             }),
         None => HashMap::new(),
     };
+    let folder_order: Vec<PathBuf> = match get(KEY_FOLDER_ORDER) {
+        Some(json) => serde_json::from_str::<Vec<PathBuf>>(&json)
+            .map(|v| v.iter().map(|p| normalise(p)).collect())
+            .unwrap_or_else(|e| {
+                eprintln!("dhruva: stored chart folder order is unreadable ({e}): {json}");
+                Vec::new()
+            }),
+        None => Vec::new(),
+    };
     let auto_on = get(KEY_GROUPS_AUTO).as_deref() != Some("false");
     // A stored active group that no longer exists is no group. An automatic
     // one is built from its folder, so it holds before the first scan ends;
@@ -5050,6 +6362,7 @@ fn read_main_settings(store: &Store) -> MainSettings {
         hidden,
         off,
         folder_names,
+        folder_order,
         auto_on,
         group,
         s52,
@@ -5133,11 +6446,35 @@ impl Inner {
     fn start_first_scan(self: &Arc<Inner>) {
         let dirs = lock(&self.charts).dirs.clone();
         let weak = Arc::downgrade(self);
-        let options = self.scan_options.clone();
+        // Only the start skips folders unchanged since the list was saved
+        // (issue #107); "Rescan charts" and every later scan read them all.
+        let options = ScanOptions {
+            skip_unchanged_folders: true,
+            ..self.scan_options.clone()
+        };
         let builtin_dir = self.builtin_dir.clone();
+        let library = self.library_dirs();
+        let (limited, library_out) = {
+            let c = lock(&self.charts);
+            (c.storage_limited, c.library_out.clone())
+        };
+        let panic_hook = self.first_scan_panics;
+        let stale = std::mem::take(&mut *lock(&self.stale_staging));
         let spawned = std::thread::Builder::new()
             .name("dhruva-scan".into())
-            .spawn(move || first_scan(weak, dirs, options, builtin_dir));
+            .spawn(move || {
+                first_scan(
+                    weak,
+                    dirs,
+                    library,
+                    library_out,
+                    limited,
+                    options,
+                    builtin_dir,
+                    panic_hook,
+                    stale,
+                )
+            });
         if let Err(e) = spawned {
             let msg = format!("cannot start chart scan: {e}");
             eprintln!("dhruva: {msg}");
@@ -5155,6 +6492,11 @@ impl Inner {
     /// `first_try_done`); a later one rescans, with the settings main holds.
     fn install_main(self: &Arc<Inner>, store: Store, notice: bool, first: bool) {
         let settings = read_main_settings(&store);
+        let library_out = remember_library(
+            &store,
+            &self.library_dirs(),
+            (self.clock)().timestamp_millis(),
+        );
         // `data` is held while the settings apply, so a setter cannot be
         // overwritten by an older stored value.
         let data = lock_data(&self.data);
@@ -5164,13 +6506,15 @@ impl Inner {
             c.hidden = settings.hidden;
             c.off = settings.off;
             c.folder_names = settings.folder_names;
+            c.folder_order = settings.folder_order;
+            c.library_out = library_out;
             c.auto_on = settings.auto_on;
             c.group = settings.group;
             c.name_auto_groups();
             c.s52 = settings.s52;
             c.s52_restore_error = settings.s52_restore_error;
             if let Some(d) = &settings.dirs {
-                c.dirs = d.clone();
+                c.dirs = with_library(d.clone(), &self.library_dirs());
             }
             c.rebuild();
             c.drawing_changed();
@@ -5198,6 +6542,7 @@ impl Inner {
                     core.recording_deferred = Some(id);
                 }
             }
+            self.send_gps_request(&mut core);
         }
         if notice {
             lock(&self.data_state).notice = Some(MISSING_NOTICE.to_string());
@@ -5244,7 +6589,7 @@ impl Inner {
                 .name("dhruva-rescan".into())
                 .spawn(move || {
                     if let Some(inner) = weak.upgrade() {
-                        inner.set_chart_dirs(dirs, false);
+                        inner.set_chart_dirs(dirs, false, false);
                     }
                 });
         }
@@ -5289,7 +6634,7 @@ impl Inner {
             match c.safety.get(KEY_ANCHOR) {
                 Ok(Some(json)) => match serde_json::from_str::<AnchorConfig>(&json) {
                     Ok(cfg) => {
-                        if let Err(e) = c.anchor.arm(cfg, now) {
+                        if let Err(e) = c.anchor.restore(cfg, now, c.anchor_allowed) {
                             let msg = format!("stored anchor watch not restored: {e}");
                             eprintln!("dhruva: {msg}");
                             c.anchor_restore_error = Some(msg);
@@ -5529,7 +6874,7 @@ impl Inner {
         if matches!(c.anchor.state(), AnchorState::Disarmed) && !c.anchor_touched {
             match stored_anchor {
                 Some(json) => match serde_json::from_str::<AnchorConfig>(&json) {
-                    Ok(cfg) => match c.anchor.arm(cfg, now) {
+                    Ok(cfg) => match c.anchor.restore(cfg, now, c.anchor_allowed) {
                         Ok(()) => c.anchor_restore_error = None,
                         Err(e) => {
                             let msg = format!("stored anchor watch not restored: {e}");
@@ -5629,7 +6974,7 @@ impl Inner {
         if let Some(f) = follow
             && (f.follower.is_some() || f.suspended.is_some() || f.note.is_some())
         {
-            check_route = f.follower.is_some();
+            check_route = f.follower.is_some() || f.suspended.is_some();
             c.follower = f.follower;
             c.suspended = f.suspended;
             c.follow_note = f.note;
@@ -5643,6 +6988,7 @@ impl Inner {
         c.safety = SafetySlot::Open(store);
         self.send_anchor(&mut core, false);
         self.send_mob(&mut core, now, false);
+        self.send_gps_request(&mut core);
         drop(core);
         if check_route {
             check_followed_route_exists(self);
@@ -5793,13 +7139,241 @@ fn tick_loop(weak: Weak<Inner>, stop: Receiver<()>) {
 }
 
 impl Inner {
+    /// Open an import: `root` must be a library folder, no plan may be open,
+    /// no job may run and no stopped import wait in any library folder
+    /// (but the one named by `resume`). `make` plans it (nothing is written).
+    fn open_import(
+        &self,
+        root: &Path,
+        resume: Option<&str>,
+        make: impl FnOnce(&Path) -> std::result::Result<ImportPlan, import::ImportError>,
+    ) -> Result<ImportPlan> {
+        if !self
+            .library_dirs()
+            .iter()
+            .any(|l| normalise(l) == normalise(root))
+        {
+            return Err(EngineError::InvalidInput(format!(
+                "{} is not a Charts folder",
+                root.display()
+            )));
+        }
+        let mut slot = lock(&self.import);
+        if slot.is_some() {
+            return Err(EngineError::ImportBusy);
+        }
+        // One import at a time across every library folder.
+        for lib in self.library_dirs() {
+            if import_job::running_in(&lib).is_some() {
+                return Err(EngineError::ImportBusy);
+            }
+            if import::stopped_import(&lib).is_some_and(|s| resume != Some(s.id.as_str())) {
+                return Err(EngineError::ImportBusy);
+            }
+        }
+        let plan = make(root)?;
+        *slot = Some(OpenImport { plan: plan.clone() });
+        Ok(plan)
+    }
+
+    /// The job `id`, or `NotFound`.
+    fn job(&self, id: &str) -> Result<Arc<import_job::Job>> {
+        import_job::get(id).ok_or(EngineError::NotFound)
+    }
+
+    /// The job `id`; a plan open under `id` is started first.
+    fn job_or_start(self: &Arc<Inner>, id: &str) -> Result<Arc<import_job::Job>> {
+        let mut slot = lock(&self.import);
+        if slot.as_ref().is_some_and(|o| o.plan.id == id) {
+            return self.start_open(&mut slot);
+        }
+        drop(slot);
+        self.job(id)
+    }
+
+    /// Start the open plan as a job and attach this engine. On an error the
+    /// plan stays open. Called with the plan slot held, so a second caller
+    /// finds the job and not a gap.
+    fn start_open(
+        self: &Arc<Inner>,
+        slot: &mut Option<OpenImport>,
+    ) -> Result<Arc<import_job::Job>> {
+        let open = slot.take().ok_or(EngineError::NotFound)?;
+        match import_job::start(open.plan.clone()) {
+            Ok(job) => {
+                let me = Arc::downgrade(self) as Weak<dyn JobObserver>;
+                job.attach(me);
+                Ok(job)
+            }
+            Err(e) => {
+                *slot = Some(open);
+                Err(match e {
+                    import::ImportError::Folder {
+                        ref what,
+                        ref source,
+                    } if what == "import" && source.kind() == std::io::ErrorKind::AlreadyExists => {
+                        EngineError::ImportBusy
+                    }
+                    e => e.into(),
+                })
+            }
+        }
+    }
+
+    /// The first chart scan after open has ended.
+    pub(crate) fn first_scan_done(&self) -> bool {
+        lock(&self.charts).first_scan_done
+    }
+
+    /// Wait until the first chart scan has ended.
+    pub(crate) fn wait_first_scan(&self) {
+        let c = lock(&self.charts);
+        drop(
+            self.first_scan
+                .wait_while(c, |c| !c.first_scan_done)
+                .unwrap_or_else(|e| e.into_inner()),
+        );
+    }
+
+    /// Delete the staging folder of a discarded import on a thread of its
+    /// own (here if no thread can be made).
+    fn delete_aborted(&self, staging: PathBuf) {
+        let deletes = self.import_deletes.clone();
+        lock(&deletes.state).1 += 1;
+        let run = move || {
+            {
+                let d = &deletes;
+                drop(
+                    d.cv.wait_while(lock(&d.state), |s| s.0)
+                        .unwrap_or_else(|e| e.into_inner()),
+                );
+            }
+            import::remove_stale(&[staging]);
+            lock(&deletes.state).1 -= 1;
+            deletes.cv.notify_all();
+        };
+        let spare = run.clone();
+        if std::thread::Builder::new()
+            .name("dhruva-import-delete".into())
+            .spawn(run)
+            .is_err()
+        {
+            spare();
+        }
+    }
+
+    /// Run `f` with `rescan` and then the import slot held, the lock order
+    /// of `remove_library_set`. `f` is told whether an import is open: a
+    /// plan waits, or a job runs in a library folder.
+    pub(crate) fn with_library_locked<T>(&self, f: impl FnOnce(bool) -> T) -> T {
+        let _rescan = lock(&self.rescan);
+        let slot = lock(&self.import);
+        let running = self
+            .library_dirs()
+            .iter()
+            .any(|l| import_job::running_in(l).is_some());
+        f(slot.is_some() || running)
+    }
+
+    /// The charts the catalog has below `dir`, and the scan errors of files
+    /// below it (path, message). Holds `charts` for the count only.
+    pub(crate) fn charts_below(&self, dir: &Path) -> (u64, Vec<(PathBuf, String)>) {
+        let c = lock(&self.charts);
+        let added = c
+            .catalog
+            .charts()
+            .iter()
+            .filter(|i| i.path.starts_with(dir))
+            .count() as u64;
+        let errors = c
+            .errors
+            .iter()
+            .filter(|(p, _)| p.starts_with(dir))
+            .cloned()
+            .collect();
+        (added, errors)
+    }
+
+    /// The Charts folders now (a copy; the lock is not held after).
+    pub(crate) fn library_dirs(&self) -> Vec<PathBuf> {
+        self.library
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// `Engine::set_library_dirs`.
+    fn set_library_dirs(&self, dirs: Vec<PathBuf>, rescan: bool) -> bool {
+        {
+            // Lock order: `rescan`, then `data`, then `charts`.
+            let _rescan = lock(&self.rescan);
+            let old = self.library_dirs();
+            let same = old.len() == dirs.len()
+                && old
+                    .iter()
+                    .zip(&dirs)
+                    .all(|(a, b)| normalise(a) == normalise(b));
+            if same {
+                // Still given now: a device that runs for months with the
+                // card in must not forget it (`LIBRARY_FORGET_MS`).
+                if let Ok(store) = lock_data(&self.data).store() {
+                    remember_library(store, &dirs, (self.clock)().timestamp_millis());
+                }
+                return false;
+            }
+            for lib in &dirs {
+                if let Err(e) = std::fs::create_dir_all(lib) {
+                    eprintln!("dhruva: cannot make {}: {e}", lib.display());
+                }
+            }
+            *self.library.write().unwrap_or_else(|e| e.into_inner()) = dirs.clone();
+            let mut data = lock_data(&self.data);
+            let out = match data.store() {
+                Ok(store) => Some(remember_library(
+                    store,
+                    &dirs,
+                    (self.clock)().timestamp_millis(),
+                )),
+                // Not open yet: `install_main` remembers the list later.
+                Err(_) => None,
+            };
+            let mut c = lock(&self.charts);
+            c.library = dirs.clone();
+            if let Some(out) = out {
+                c.library_out = out;
+            }
+            c.dirs = with_library(without_library(&c.dirs, &old), &dirs);
+        }
+        if rescan {
+            self.rescan_library();
+        }
+        true
+    }
+
+    /// Scan the folders again (with the library) and send `ChartsChanged`.
+    pub(crate) fn rescan_library(&self) {
+        let dirs = lock(&self.charts).dirs.clone();
+        self.set_chart_dirs(dirs, false, false);
+    }
+
     /// `Engine::set_chart_dirs`. With `save` off the folders are not saved
     /// (they came from the saved setting).
-    fn set_chart_dirs(&self, dirs: Vec<PathBuf>, save: bool) -> Vec<(PathBuf, String)> {
+    /// `rebuild`: ignore the saved chart list and open every chart.
+    fn set_chart_dirs(
+        &self,
+        dirs: Vec<PathBuf>,
+        save: bool,
+        rebuild: bool,
+    ) -> Vec<(PathBuf, String)> {
         let _rescan = lock(&self.rescan);
         let mut errors = Vec::new();
+        // `rescan` is held, so the list cannot change until this scan ends.
+        let library = self.library_dirs();
+        // The library folders are always scanned and never saved.
+        let saved_dirs = without_library(&dirs, &library);
+        let dirs = with_library(dirs, &library);
         let saved = if save {
-            serde_json::to_string(&dirs)
+            serde_json::to_string(&saved_dirs)
                 .map_err(|e| EngineError::Store(e.to_string()))
                 .and_then(|json| {
                     lock_data(&self.data)
@@ -5815,7 +7389,25 @@ impl Inner {
                 format!("could not save chart folders: {e}"),
             ));
         }
-        let scanned = scan(&dirs, &self.scan_options, &self.builtin_dir);
+        let rebuilt;
+        let options = if rebuild {
+            // Prepared cells trust size and time as the list does: make
+            // them again too. `rescan` is held, so no scan is writing them.
+            prune_prepared(&self.scan_options.prepared_dir, &[]);
+            rebuilt = ScanOptions {
+                rebuild_list: true,
+                ..self.scan_options.clone()
+            };
+            &rebuilt
+        } else {
+            &self.scan_options
+        };
+        let (limited, library_out) = {
+            let c = lock(&self.charts);
+            (c.storage_limited, c.library_out.clone())
+        };
+        let mut scanned = scan_library(&dirs, &library, limited, options, &self.builtin_dir);
+        add_library_out(&mut scanned, &library_out);
         errors.extend(scanned.errors.iter().cloned());
         self.apply_cm93_offsets(&scanned.catalog);
         let pause = lock(&self.install_pause).clone();
@@ -5965,6 +7557,7 @@ impl Inner {
             reconcile_follow(&mut core, now);
         }
         track_gone(&mut core, &self.tracks);
+        self.send_gps_request(&mut core);
     }
 
     fn handle_fix(
@@ -5976,15 +7569,23 @@ impl Inner {
     ) {
         core.rebase(now);
         let simulated = fix.source == FixSource::Simulator;
+        // Smoothed motion, before the MOB path so `mob_view` sees it. Only
+        // for a fix that will be displayed.
+        let shown = if core.sim.is_some() == simulated {
+            Some(core.motion.update(&fix))
+        } else {
+            None
+        };
         if !simulated {
             core.sim_latched_out = true;
             core.device_since_sim_start = true;
             core.last_device_fix = Some((fix.clone(), now));
+            core.fix_meter.on_fix(now);
         }
 
         // Anchor path: see the module docs.
         let to_anchor = !simulated || !core.sim_latched_out;
-        if to_anchor && core.boat_gps == Some(true) {
+        if to_anchor && core.anchor_allowed && core.boat_gps == Some(true) {
             core.anchor.on_fix(&fix, now);
             self.send_anchor(core, false);
         }
@@ -6021,14 +7622,15 @@ impl Inner {
         }
 
         // Display and navigation: simulator fixes only while it runs.
-        if core.sim.is_some() != simulated {
+        let Some(shown) = shown else {
             return;
-        }
+        };
         core.last_fix = Some(fix.clone());
         core.last_fix_at = Some(now);
         self.emit(EngineEvent::Fix {
             fix: fix.clone(),
             var: var.clone(),
+            shown,
         });
 
         // During a MOB the follower is suspended and the track takes the
@@ -6037,10 +7639,23 @@ impl Inner {
             return;
         }
         if let Some(f) = core.follower.as_mut() {
-            let mut st = f.update(&fix);
+            let mut st = f.update(&fix, shown.sog_kn);
             st.var = var;
-            core.follow_status = Some(st.clone());
+            if st.finished {
+                // Arrived at the last point: following ends here, in memory
+                // and in the safety file, so a restart does not bring the
+                // route back (issue #142). The arrival is sent once.
+                core.follow_touched = true;
+                core.follower = None;
+                core.follow_status = None;
+                core.follow_note = None;
+                core.follow_last = None;
+                reconcile_follow(core, now);
+            } else {
+                core.follow_status = Some(st.clone());
+            }
             self.emit(EngineEvent::Follow(Some(st)));
+            self.send_gps_request(core);
         }
         save_follow(core, now);
         record_track_point(core, &self.tracks, &fix);
@@ -6267,6 +7882,16 @@ impl Inner {
                 g.bearing_mag_deg = v.to_magnetic(g.bearing_deg);
                 g.var = Some(v.clone());
             }
+            // Speed and course over ground are the smoothed ones, when the
+            // guidance comes from the fix on display. Boat, distance and
+            // bearing stay raw.
+            if let Some(g) = a.guidance.as_mut()
+                && core.last_fix.as_ref().is_some_and(|f| f.source == g.source)
+            {
+                let m = core.motion.current();
+                g.cog_deg = m.cog_deg;
+                g.sog_kn = m.sog_kn;
+            }
             a.simulator_note = core.sim.is_some()
                 && core
                     .last_device_fix
@@ -6290,6 +7915,27 @@ impl Inner {
             core.mob_sent = st.clone();
             self.emit(EngineEvent::Mob(st));
         }
+        self.send_gps_request(core);
+    }
+
+    /// The GPS request for the current state.
+    fn gps_request_of(&self, core: &Core) -> GpsRequest {
+        gps_request(
+            core.app_visible,
+            core.mob.is_active(),
+            core.anchor.state() != AnchorState::Disarmed,
+            core.recording.is_some(),
+            core.follower.is_some(),
+        )
+    }
+
+    /// Send the GPS request if it differs from the last one sent.
+    fn send_gps_request(&self, core: &mut Core) {
+        let req = self.gps_request_of(core);
+        if core.gps_sent != Some(req) {
+            core.gps_sent = Some(req);
+            self.emit(EngineEvent::GpsRequest(req));
+        }
     }
 
     /// Send the anchor state if it, or its restore error, changed since
@@ -6302,9 +7948,10 @@ impl Inner {
             core.anchor_sent = st.clone();
             self.emit(EngineEvent::Anchor(st));
         }
+        self.send_gps_request(core);
     }
 
-    fn emit(&self, ev: EngineEvent) {
+    pub(crate) fn emit(&self, ev: EngineEvent) {
         lock(&self.subscribers).retain(|s| s.send(ev.clone()).is_ok());
     }
 
@@ -6349,6 +7996,32 @@ impl Inner {
                 let offsets = Self::read_cm93_offsets(&mut lock_data(&self.data), set.set_id());
                 set.set_offsets(offsets);
             }
+        }
+    }
+
+    /// The renderer and the catalog it draws, taken together.
+    fn renderer_and_catalog(&self) -> (Arc<TileRenderer>, Arc<Catalog>) {
+        let c = lock(&self.charts);
+        (c.renderer.clone(), c.catalog.clone())
+    }
+
+    /// Report the charts of `catalog` (from the saved list) that failed to
+    /// open while drawing, if it is still the chart set: named in the chart
+    /// errors and left out (`ChartsChanged` is sent).
+    fn note_open_failures(&self, catalog: &Arc<Catalog>) {
+        if !catalog.has_open_failures() {
+            return;
+        }
+        let failed = catalog.take_open_failures();
+        let new = {
+            let mut c = lock(&self.charts);
+            Arc::ptr_eq(&c.catalog, catalog)
+                && failed
+                    .into_iter()
+                    .fold(false, |new, (path, why)| c.chart_failed(&path, why) | new)
+        };
+        if new {
+            self.emit(EngineEvent::ChartsChanged);
         }
     }
 
@@ -6562,6 +8235,30 @@ fn restore_follow(safety: &mut SafetyStore, mob_active: bool) -> Result<FollowRe
         }
         f
     }
+    let mut saved_suspended = safety.get(KEY_FOLLOW_SUSPENDED)?;
+    let mut saved_follow = safety.get(KEY_FOLLOW)?;
+    // A finished route is not followed any more (issue #142): one saved
+    // by an older version goes from the file. If that delete fails it is
+    // still not followed, and the next open tries again.
+    let mut finished: Vec<&str> = Vec::new();
+    for (key, json) in [
+        (KEY_FOLLOW_SUSPENDED, &mut saved_suspended),
+        (KEY_FOLLOW, &mut saved_follow),
+    ] {
+        if json
+            .as_deref()
+            .and_then(|j| serde_json::from_str::<crate::follow::SavedFollow>(j).ok())
+            .is_some_and(|f| f.finished)
+        {
+            *json = None;
+            finished.push(key);
+        }
+    }
+    if !finished.is_empty()
+        && let Err(e) = safety.write(&[], &finished)
+    {
+        eprintln!("dhruva: could not forget the finished route: {e}");
+    }
     let mut out = FollowRestore {
         follower: None,
         suspended: None,
@@ -6569,13 +8266,13 @@ fn restore_follow(safety: &mut SafetyStore, mob_active: bool) -> Result<FollowRe
         last: None,
     };
     let mut unreadable = false;
-    if let Some(json) = safety.get(KEY_FOLLOW_SUSPENDED)? {
+    if let Some(json) = saved_suspended {
         match parse(KEY_FOLLOW_SUSPENDED, &json) {
             Some(f) => out.suspended = Some(f),
             None => unreadable = true,
         }
     }
-    if let Some(json) = safety.get(KEY_FOLLOW)? {
+    if let Some(json) = saved_follow {
         match parse(KEY_FOLLOW, &json) {
             Some(f) if mob_active => {
                 if out.suspended.is_none() && !unreadable {
@@ -6603,10 +8300,54 @@ fn restore_follow(safety: &mut SafetyStore, mob_active: bool) -> Result<FollowRe
     Ok(out)
 }
 
+/// The route a MOB suspended was saved in main. Other points or places:
+/// the suspended copy becomes the new route, followed from its first point
+/// as after any edit. Only names changed (or a position by its last digit,
+/// as a copy back from JSON can): the copy takes them and keeps its
+/// progress. Under `core`; a failed write is retried by the tick.
+fn refresh_suspended_route(inner: &Inner, r: &Route) {
+    let mut core = lock_core(&inner.core);
+    let Some(f) = core.suspended.as_mut() else {
+        return;
+    };
+    if f.route_id() != r.id || f.route() == r {
+        return;
+    }
+    if f.same_course(r) {
+        f.set_route(r.clone());
+    } else {
+        *f = RouteFollower::new(r.clone(), DEFAULT_ARRIVAL_RADIUS_NM);
+    }
+    core.follow_touched = true;
+    reconcile_follow(&mut core, (inner.clock)());
+    // The MOB view names the suspended route.
+    let now = (inner.clock)();
+    inner.send_mob(&mut core, now, false);
+}
+
+/// After main is open: the route a MOB suspended takes the points main has
+/// for it, in case it was edited during the MOB and the safety file missed
+/// the change (a failed write, then a kill). Gone from main or unreadable,
+/// the copy is kept.
+fn check_suspended_route(inner: &Inner) {
+    let Some(id) = lock_core(&inner.core)
+        .suspended
+        .as_ref()
+        .map(RouteFollower::route_id)
+    else {
+        return;
+    };
+    let route = lock_data(&inner.data).store().and_then(|s| s.get_route(id));
+    if let Ok(r) = route {
+        refresh_suspended_route(inner, &r);
+    }
+}
+
 /// After main is open: a followed route that is gone from main is still
 /// followed from the saved copy, and the note says so. Main is read with
 /// `core` not held. A read error changes nothing.
 fn check_followed_route_exists(inner: &Inner) {
+    check_suspended_route(inner);
     let Some(id) = lock_core(&inner.core)
         .follower
         .as_ref()

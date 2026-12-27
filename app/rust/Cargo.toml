@@ -14,6 +14,8 @@ dhruva-charts = { path = "../../crates/dhruva-charts" }
 dhruva-s52 = { path = "../../crates/dhruva-s52" }
 dhruva-tides = { path = "../../crates/dhruva-tides" }
 dhruva-plugin-protocol = { path = "../../crates/dhruva-plugin-protocol" }
+dhruva-download = { path = "../../crates/dhruva-download" }
+serde_json.workspace = true
 flutter_rust_bridge = "=2.13.0"
 chrono.workspace = true
 uuid.workspace = true
@@ -22,6 +24,9 @@ uuid.workspace = true
 futures-channel = "0.3"
 # The Android plugin-host launcher calls the Kotlin shim through JNI
 # (src/android_launcher.rs; compiled everywhere, used on Android).
+jni = "0.21"
+
+[target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
 
 [lints.rust]

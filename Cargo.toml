@@ -1,10 +1,10 @@
 [workspace]
 resolver = "3"
-members = ["crates/dhruva-core", "crates/dhruva-charts", "crates/dhruva-s57", "crates/dhruva-s52", "crates/dhruva-engine", "crates/dhruva-tides", "crates/dhruva-gpx", "crates/dhruva-cm93", "app/rust", "crates/dhruva-plugin-api", "crates/dhruva-plugin-protocol", "crates/dhruva-plugin-host"]
+members = ["crates/dhruva-core", "crates/dhruva-charts", "crates/dhruva-s57", "crates/dhruva-s52", "crates/dhruva-engine", "crates/dhruva-tides", "crates/dhruva-gpx", "crates/dhruva-cm93", "crates/dhruva-download", "app/rust", "crates/dhruva-plugin-api", "crates/dhruva-plugin-protocol", "crates/dhruva-plugin-host"]
 exclude = ["crates/dhruva-tides/fuzz", "crates/dhruva-plugin-sdk", "crates/dhruva-plugin-testkit", "crates/dhruva-engine/hooks-check", "plugins"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.3.0-beta.2"
 edition = "2024"
 license = "GPL-3.0-or-later"
 
@@ -28,6 +28,10 @@ lyon_tessellation = "1"
 fontdue = "0.9"
 lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "xz"] }
 geo = { version = "0.34", default-features = false }
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+sevenz-rust2 = { version = "=0.30.0", default-features = false }
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
 # Dependencies are built optimised even in dev and test builds, so tests and
 # timing checks run faster. Our own crates stay at opt-level 0 and rebuild

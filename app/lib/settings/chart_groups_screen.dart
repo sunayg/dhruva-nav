@@ -5,6 +5,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
+import '../layout/places.dart';
 import '../theme.dart';
 import '../widgets/dhruva_page.dart';
 import 'chart_group_edit_screen.dart';
@@ -144,10 +145,9 @@ class _ChartGroupsScreenState extends State<ChartGroupsScreen> {
   }
 
   Future<void> _edit(ChartGroupDto g) async {
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => ChartGroupEditScreen(api: _api, group: g),
-      ),
+    await openPlace<void>(
+      context,
+      (_) => ChartGroupEditScreen(api: _api, group: g),
     );
     if (mounted) await _reload();
   }

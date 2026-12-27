@@ -44,8 +44,9 @@ any large change. Later designs and plans sit next to it in
   shows and asks.
 - Position enters the engine only through `Engine::push_fix` or the
   simulator. A simulator fix is used exactly like a device fix.
-- The anchor alarm only uses the device marked "Boat GPS". Arming on any
-  other device is refused.
+- The anchor watch runs only on an always-on device with a fixed GPS
+  marked "Boat GPS", never a phone's or tablet's own GPS. Arming on any
+  other source is refused.
 - Dart reaches the engine through the abstract `EngineApi`
   (`app/lib/engine/engine_api.dart`). Widget tests use `FakeEngineApi`
   (`app/test/fakes/`).
@@ -104,6 +105,19 @@ Every screen, tool and control must work in both Compact and Comfortable.
 - Any change near the anchor alarm needs a test for the failure path, not
   only the happy path.
 
+## Bug severity
+Every bug issue gets one label. Features get none.
+- `sev 1: safety`: an alarm, MOB, GPS loss or route following fails in
+  normal use. Blocks a release; fix it first, with a failure-path test.
+- `sev 2: broken`: a normal task fails or the app shows wrong
+  information. Blocks a release.
+- `sev 3: polish`: extreme setups (huge text, split screen, tiny
+  windows), gaps of a few milliseconds, flaky tests, looks. No milestone;
+  fix it only when there's time.
+
+A review finding blocks a merge only if it is Sev 1 or 2. File Sev 3
+findings as issues with the label, and merge.
+
 ## Code and tests
 - Licence GPL-3.0-or-later. Every source file starts with an SPDX header
   (`SPDX-License-Identifier: GPL-3.0-or-later`). Exception, decided
@@ -150,8 +164,10 @@ Every screen, tool and control must work in both Compact and Comfortable.
 ## Git
 - Commit messages: a short plain-English subject, with a feature prefix
   when it helps ("Anchor watch: …", "MBTiles: …"). Say why in the body.
-- Work on a branch and open a pull request into `main`. Push, open PRs and
-  merge only when the user asks.
+- Work on a branch and open a pull request into `main`. A fix for the
+  0.x line goes into `release/0.x` instead (fixes only there), and
+  `release/0.x` is then merged into `main`. See `docs/releasing.md`.
+  Push, open PRs and merge only when the user asks.
 - Plain, short English in docs, UI text and messages.
 
 ## Design docs and notes

@@ -6,6 +6,7 @@ pub mod basemap_shp;
 pub mod bsb;
 pub mod builtin_basemap;
 pub mod catalog;
+mod chart_list;
 pub mod cm93;
 pub mod enc;
 pub mod error;
@@ -20,13 +21,14 @@ pub use basemap_gshhs::GshhsBasemap;
 pub use basemap_shp::ShapeBasemap;
 pub use bsb::BsbChart;
 pub use builtin_basemap::BuiltinBasemap;
-pub use catalog::{Catalog, ScanOptions, ScanReport};
+pub use catalog::{Catalog, SavedCatalog, ScanOptions, ScanReport};
+pub use chart_list::LIST_MAX_ENTRIES;
 pub use cm93::{Cm93Set, Cm93Tile};
 pub use enc::{EncChart, PREPARED_CACHE_BYTES, PreparedCache};
 pub use error::ChartError;
 pub use mbtiles::MbTilesChart;
 pub use quilt::{ChartGroup, GroupElement, Quilt, QuiltSettings};
-pub use render::TileRenderer;
+pub use render::{Band, Drawn, TileRenderer};
 pub use source::{ChartInfo, ChartKind, ChartSource};
 
 /// Most chart files (KAP files and MBTiles databases together) held open at

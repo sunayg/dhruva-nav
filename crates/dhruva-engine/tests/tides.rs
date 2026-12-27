@@ -29,6 +29,10 @@ fn config(dir: &Path) -> EngineConfig {
         plugin_launcher: None,
         plugins_disabled: false,
         plugin_hooks: Default::default(),
+        own_gps_portable: false,
+        library_dirs: vec![],
+        free_bytes_for_tests: None,
+        download_http_for_tests: false,
     }
 }
 
@@ -621,6 +625,8 @@ fn no_tides_starts_no_load_and_sends_no_event() {
         plugin_launcher: None,
         plugins_disabled: false,
         plugin_hooks: Default::default(),
+        own_gps_portable: false,
+        library_dirs: vec![],
         ..config(dir.path())
     })
     .unwrap();

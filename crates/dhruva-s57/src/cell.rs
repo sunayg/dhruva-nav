@@ -577,7 +577,7 @@ fn inner_point(rings: &[Vec<LatLon>]) -> Option<LatLon> {
         xs.extend((0..n).filter_map(|i| {
             let (a, b) = (ring[i], ring[(i + 1) % n]);
             ((a.lat > lat) != (b.lat > lat))
-                .then(|| a.lon + (lat - a.lat) / (b.lat - a.lat) * (b.lon - a.lon))
+                .then_some(a.lon + (lat - a.lat) / (b.lat - a.lat) * (b.lon - a.lon))
         }));
     }
     if xs.iter().any(|x| !x.is_finite()) {

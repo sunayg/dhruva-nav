@@ -95,9 +95,10 @@ void main() {
           await tester.pump(const Duration(milliseconds: 100));
           // Arm, drag, fail the stop three times, close anyway: the anchor
           // strip and "sound may be on" show.
+          api.boat = true;
           await tester.tap(find.byKey(const Key('menuButton')));
           await tester.pumpAndSettle();
-          await tester.tap(find.text('Anchor'));
+          await tester.tap(find.byKey(const Key('menuAnchor')));
           await tester.pumpAndSettle();
           await tester.tap(find.byKey(const Key('dropAnchorButton')));
           await tester.pumpAndSettle();
@@ -126,9 +127,14 @@ void main() {
               bearingDeg: 0,
             ),
           );
+          // The MOB's own stop works: only the anchor's sound may be on.
+          player.failStop = null;
           gps.value = 'Location is off';
           api.setDataStoreError(_broken);
           api.emitMob(_activeMob);
+          await tester.pump(const Duration(milliseconds: 100));
+          // The alarm sounds: Silence first, then Chart.
+          await tester.tap(find.byKey(const Key('mobSilenceButton')));
           await tester.pump(const Duration(milliseconds: 100));
           await tester.tap(find.byKey(const Key('mobChartButton')));
           tester.view.physicalSize = view;

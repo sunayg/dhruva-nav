@@ -26,10 +26,131 @@ abstract class EngineApi {
 
   Stream<EngineEventDto> events();
 
+  // Chart import (issues #81, #173). Plans write nothing. `importStart`
+  // turns a plan into a job that the Android import service copies; the
+  // end comes as an `ImportEnded` event.
+  Future<ImportPlanDto> importPlan(
+    String root,
+    String name,
+    String source,
+    List<SourceEntryDto> entries,
+  );
+  Future<ImportPlanDto> importUpdatePlan(
+    String root,
+    String folder,
+    String source,
+    List<SourceEntryDto> entries,
+  );
+  Future<ImportPlanDto> importFilesPlan(
+    String root,
+    List<SourceEntryDto> entries,
+  );
+  Future<void> importStart(String id);
+
+  /// Stop import [id] and keep what is copied, so it can resume.
+  Future<void> importStop(String id);
+
+  /// Cancel import [id]: the copy is thrown away.
+  Future<void> importCancel(String id);
+
+  /// The import running, or the stopped one that waits to resume.
+  Future<ImportStateDto?> importState();
+
+  /// Plan the rest of the stopped import [id] from a new listing.
+  Future<ImportPlanDto> importResumePlan(
+    String id,
+    List<SourceEntryDto> entries,
+  );
+
+  /// What the stopped import [id] was to copy, as its journal keeps it.
+  Future<List<SourceEntryDto>> importStoppedEntries(String id);
+
+  /// Delete the stopped import [id] and what it copied. Returns the bytes
+  /// freed.
+  Future<int> importDiscard(String id);
+
+  /// Forget a plan that was never started. Never touches a running or a
+  /// stopped import.
+  Future<void> importAbort(String id);
+  Future<List<LibrarySetDto>> librarySets();
+  Future<int> removeLibrarySet(String path);
+
+  // Chart downloads (issue #36). All logic is in the engine. Only
+  // [refreshChartSources], [checkPack], [downloadPack], [resumeDownload]
+  // and [checkUpdates] use the network, and only when a person tapped.
+  // Errors are [BridgeError]s: noInternet, noAnswer, serverError, noRoom,
+  // badArchive, meteredUpdate, busy (the message is shown as it is).
+
+  /// The chart sources: the newer list from "Refresh list", else the
+  /// built-in one. No network.
+  Future<List<SourceDto>> chartSources();
+
+  /// Fetch the newest source list. True when it was newer and is now
+  /// used; a broken list is badFile and the old list stays.
+  Future<bool> refreshChartSources();
+
+  /// The size check before a download.
+  Future<PackCheckDto> checkPack(String sourceId, String packId);
+
+  /// Queue a pack's download; returns the job id at once. [metered]: the
+  /// user agreed to use mobile data. [replace]: the user said yes to
+  /// "Replace?"; without it, a pack whose folder holds other downloaded
+  /// charts is refused with replaceNeeded (the message is the folder).
+  /// [waitForWifi]: "Wait for Wi-Fi". The job is listed paused and runs
+  /// when the user taps Resume; only this job waits (#121).
+  Future<String> downloadPack(
+    String sourceId,
+    String packId, {
+    required bool metered,
+    bool replace = false,
+    bool waitForWifi = false,
+  });
+  Future<void> pauseDownload(String id);
+
+  /// Pause a job because Android's time limit for the service ran out.
+  Future<void> pauseForTimeout(String id);
+
+  /// Pause a job because Android refused the background service.
+  Future<void> pauseForServiceRefused(String id);
+
+  /// Run a paused or failed job again. [replace] as in [downloadPack].
+  Future<void> resumeDownload(
+    String id, {
+    required bool metered,
+    bool replace = false,
+  });
+  Future<void> cancelDownload(String id);
+
+  /// Every job: queued, running, paused, failed and recently finished.
+  /// Changes arrive as `download` events.
+  Future<List<DownloadJobDto>> downloads();
+
+  /// Pack folders a download made.
+  Future<List<InstalledPackDto>> installedPacks();
+
+  /// "Check for updates": one result per installed pack. Downloads
+  /// nothing.
+  Future<List<PackUpdateDto>> checkUpdates();
+
+  /// Tell the engine whether the network is metered (mobile data).
+  Future<void> setMetered(bool metered);
+
   // Charts.
-  Future<Uint8List> renderTile(int z, int x, int y, ColourModeDto mode);
+
+  /// One chart tile. A tile that is not `complete` (a chart failed to
+  /// draw into it) is shown but must not be kept: ask again next time.
+  Future<TileDto> renderTile(int z, int x, int y, ColourModeDto mode);
   List<String> chartDirs();
   Future<List<ChartErrorDto>> setChartDirs(List<String> dirs);
+
+  /// The platform's Charts folders now (an SD card put in or taken out).
+  /// True if the list changed. With [rescan] the engine scans the charts
+  /// again; otherwise the caller rescans (`setChartDirs`) right after.
+  Future<bool> setLibraryDirs(List<String> dirs, {bool rescan = false});
+
+  /// Open every chart again and save a new chart list (the rare forced
+  /// rebuild); returns every file or folder that failed.
+  Future<List<ChartErrorDto>> rebuildChartList();
   List<ChartInfoDto> charts();
   List<ChartErrorDto> chartErrors();
 
@@ -128,6 +249,38 @@ abstract class EngineApi {
   /// last chart on at the centre cannot go off (invalidInput).
   Future<void> setChartOn(String path, bool on, double lat, double lon);
 
+  /// The chart folders in the order they draw, top first.
+  List<String> chartFolderOrder();
+
+  /// Saves a new folder order. [folders] is the moved list: the folders the
+  /// sheet shows, in their new order. A folder with no chart is
+  /// invalidInput and nothing changes.
+  Future<void> setChartFolderOrder(List<String> folders);
+
+  /// The bands of the chart stack, top first: runs of folders drawn the same
+  /// way. The `band` of the two tile calls below indexes this list.
+  List<ChartBandDto> chartBands();
+
+  /// PNG of one raster band for one tile; null when it draws nothing there.
+  /// A band out of range is invalidInput. See [renderTile] for `complete`.
+  Future<TileDto?> renderBandTile(
+    int band,
+    int z,
+    int x,
+    int y,
+    ColourModeDto mode,
+  );
+
+  /// Draw list of one vector band for one tile; null when it draws nothing
+  /// there. A band out of range, or a tile off the world, is invalidInput.
+  Future<Uint8List?> vectorBandTile(
+    int band,
+    int z,
+    int x,
+    int y,
+    double pxPerMm,
+  );
+
   /// Switches every chart in [folder] on or off, saved, as [setChartOn].
   Future<void> setFolderOn(String folder, bool on, double lat, double lon);
 
@@ -150,8 +303,9 @@ abstract class EngineApi {
   /// Whether any `type=overlay` pack is selected.
   bool overlayPacksOn();
 
-  /// PNG of the overlay packs for one tile; null when none covers it.
-  Future<Uint8List?> renderOverlayTile(int z, int x, int y, ColourModeDto mode);
+  /// PNG of the overlay packs for one tile; null when none covers it. See
+  /// [renderTile] for `complete`.
+  Future<TileDto?> renderOverlayTile(int z, int x, int y, ColourModeDto mode);
 
   /// OpenCPN's chart zoom modifier, -5 to 5; outside that is invalidInput.
   int chartDetail();
@@ -175,7 +329,22 @@ abstract class EngineApi {
   void setSimulator(SimConfigDto? cfg);
   PositionFixDto? lastFix();
 
+  /// The smoothed speed and course shown with the last fix.
+  MotionDto lastMotion();
+
+  /// The app is on screen (`true`) or not.
+  void setAppVisible(bool visible);
+
+  /// What the GPS source should do now.
+  GpsRequestDto gpsRequest();
+
+  /// Median seconds between device fixes (null until known).
+  double? fixIntervalS();
+
   // Boat GPS.
+  /// False on a phone or tablet: its own GPS is carried, so it never runs
+  /// the anchor watch.
+  bool anchorAllowed();
   bool? boatGps();
   void setBoatGps(bool v);
 
@@ -247,6 +416,11 @@ abstract class EngineApi {
   void deactivateRoute();
   FollowStatusDto? followStatus();
   String? activeRouteId();
+
+  /// The followed route as the engine has it: its own copy, with the
+  /// points it follows (they can differ from [getRoute]'s). Async: a route
+  /// can be big.
+  Future<RouteDto?> activeRoute();
 
   // Man overboard. Every call is sync, so a press is never queued behind
   // an async call.
@@ -472,18 +646,34 @@ class BridgeEngineApi extends EngineApi {
   ///
   /// [pluginHost] overrides where the plugin-host program is; leave it out
   /// to use the one that ships with the app ([defaultPluginHost]).
+  /// [e2eChartSources] is for the end-to-end tests only (null in the app).
   static Future<BridgeEngineApi> open({
     required String dataDir,
     required List<String> chartDirs,
     bool storageLimited = false,
+    List<String> libraryDirs = const [],
     String? pluginHost,
+    String? e2eChartSources,
+    int e2eFirstScanHoldS = 0,
   }) async => BridgeEngineApi._(
-    await DhruvaEngine.open(
-      dataDir: dataDir,
-      chartDirs: chartDirs,
-      storageLimited: storageLimited,
-      pluginHost: pluginHost ?? defaultPluginHost(),
-    ),
+    e2eChartSources == null
+        ? await DhruvaEngine.open(
+            dataDir: dataDir,
+            chartDirs: chartDirs,
+            storageLimited: storageLimited,
+            libraryDirs: libraryDirs,
+            pluginHost: pluginHost ?? defaultPluginHost(),
+          )
+        // End-to-end tests only: see `e2eChartSources` in main.dart.
+        : await DhruvaEngine.openForE2ETests(
+            dataDir: dataDir,
+            chartDirs: chartDirs,
+            storageLimited: storageLimited,
+            libraryDirs: libraryDirs,
+            pluginHost: pluginHost ?? defaultPluginHost(),
+            sourcesJson: e2eChartSources,
+            firstScanHoldS: e2eFirstScanHoldS,
+          ),
   );
 
   /// The plugin-host program next to the app: on Linux
@@ -522,13 +712,121 @@ class BridgeEngineApi extends EngineApi {
   }
 
   @override
-  Future<Uint8List> renderTile(int z, int x, int y, ColourModeDto mode) =>
+  Future<ImportPlanDto> importPlan(
+    String root,
+    String name,
+    String source,
+    List<SourceEntryDto> entries,
+  ) => _engine.importPlan(
+    root: root,
+    name: name,
+    source: source,
+    entries: entries,
+  );
+  @override
+  Future<ImportPlanDto> importUpdatePlan(
+    String root,
+    String folder,
+    String source,
+    List<SourceEntryDto> entries,
+  ) => _engine.importUpdatePlan(
+    root: root,
+    folder: folder,
+    source: source,
+    entries: entries,
+  );
+  @override
+  Future<ImportPlanDto> importFilesPlan(
+    String root,
+    List<SourceEntryDto> entries,
+  ) => _engine.importFilesPlan(root: root, entries: entries);
+  @override
+  Future<void> importStart(String id) => _engine.importStart(id: id);
+  @override
+  Future<void> importStop(String id) => _engine.importStop(id: id);
+  @override
+  Future<void> importCancel(String id) => _engine.importCancel(id: id);
+  @override
+  Future<ImportStateDto?> importState() => _engine.importState();
+  @override
+  Future<ImportPlanDto> importResumePlan(
+    String id,
+    List<SourceEntryDto> entries,
+  ) => _engine.importResumePlan(id: id, entries: entries);
+  @override
+  Future<List<SourceEntryDto>> importStoppedEntries(String id) =>
+      _engine.importStoppedEntries(id: id);
+  @override
+  Future<int> importDiscard(String id) async =>
+      (await _engine.importDiscard(id: id)).toInt();
+  @override
+  Future<void> importAbort(String id) => _engine.importAbort(id: id);
+  @override
+  Future<List<LibrarySetDto>> librarySets() => _engine.librarySets();
+  @override
+  Future<int> removeLibrarySet(String path) async =>
+      (await _engine.removeLibrarySet(path: path)).toInt();
+
+  @override
+  Future<List<SourceDto>> chartSources() => _engine.chartSources();
+  @override
+  Future<bool> refreshChartSources() => _engine.refreshChartSources();
+  @override
+  Future<PackCheckDto> checkPack(String sourceId, String packId) =>
+      _engine.checkPack(sourceId: sourceId, packId: packId);
+  @override
+  Future<String> downloadPack(
+    String sourceId,
+    String packId, {
+    required bool metered,
+    bool replace = false,
+    bool waitForWifi = false,
+  }) => _engine.downloadPack(
+    sourceId: sourceId,
+    packId: packId,
+    metered: metered,
+    replace: replace,
+    waitForWifi: waitForWifi,
+  );
+  @override
+  Future<void> pauseDownload(String id) => _engine.pauseDownload(id: id);
+
+  @override
+  Future<void> pauseForTimeout(String id) => _engine.pauseForTimeout(id: id);
+
+  @override
+  Future<void> pauseForServiceRefused(String id) =>
+      _engine.pauseForServiceRefused(id: id);
+  @override
+  Future<void> resumeDownload(
+    String id, {
+    required bool metered,
+    bool replace = false,
+  }) => _engine.resumeDownload(id: id, metered: metered, replace: replace);
+  @override
+  Future<void> cancelDownload(String id) => _engine.cancelDownload(id: id);
+  @override
+  Future<List<DownloadJobDto>> downloads() => _engine.downloads();
+  @override
+  Future<List<InstalledPackDto>> installedPacks() => _engine.installedPacks();
+  @override
+  Future<List<PackUpdateDto>> checkUpdates() => _engine.checkUpdates();
+  @override
+  Future<void> setMetered(bool metered) => _engine.setMetered(metered: metered);
+
+  @override
+  Future<TileDto> renderTile(int z, int x, int y, ColourModeDto mode) =>
       _engine.renderTile(z: z, x: x, y: y, mode: mode);
   @override
   List<String> chartDirs() => _engine.chartDirs();
   @override
   Future<List<ChartErrorDto>> setChartDirs(List<String> dirs) =>
       _engine.setChartDirs(dirs: dirs);
+  @override
+  Future<bool> setLibraryDirs(List<String> dirs, {bool rescan = false}) =>
+      _engine.setLibraryDirs(dirs: dirs, rescan: rescan);
+  @override
+  Future<List<ChartErrorDto>> rebuildChartList() => _engine.rebuildChartList();
   @override
   List<ChartInfoDto> charts() => _engine.charts();
   @override
@@ -544,6 +842,43 @@ class BridgeEngineApi extends EngineApi {
         message: 'tile $z/$x/$y is off the world',
       );
     }
+  }
+
+  @override
+  List<String> chartFolderOrder() => _engine.chartFolderOrder();
+
+  @override
+  Future<void> setChartFolderOrder(List<String> folders) =>
+      _engine.setChartFolderOrder(folders: folders);
+
+  @override
+  List<ChartBandDto> chartBands() => _engine.chartBands();
+
+  @override
+  Future<TileDto?> renderBandTile(
+    int band,
+    int z,
+    int x,
+    int y,
+    ColourModeDto mode,
+  ) => _engine.renderBandTile(band: band, z: z, x: x, y: y, mode: mode);
+
+  @override
+  Future<Uint8List?> vectorBandTile(
+    int band,
+    int z,
+    int x,
+    int y,
+    double pxPerMm,
+  ) async {
+    _checkTile(z, x, y);
+    return _engine.vectorBandTile(
+      band: band,
+      z: z,
+      x: x,
+      y: y,
+      pxPerMm: pxPerMm,
+    );
   }
 
   @override
@@ -666,12 +1001,8 @@ class BridgeEngineApi extends EngineApi {
   @override
   bool overlayPacksOn() => _engine.overlayPacksOn();
   @override
-  Future<Uint8List?> renderOverlayTile(
-    int z,
-    int x,
-    int y,
-    ColourModeDto mode,
-  ) => _engine.renderOverlayTile(z: z, x: x, y: y, mode: mode);
+  Future<TileDto?> renderOverlayTile(int z, int x, int y, ColourModeDto mode) =>
+      _engine.renderOverlayTile(z: z, x: x, y: y, mode: mode);
   @override
   int chartDetail() => _engine.chartDetail();
   @override
@@ -716,6 +1047,20 @@ class BridgeEngineApi extends EngineApi {
   @override
   PositionFixDto? lastFix() => _engine.lastFix();
 
+  @override
+  MotionDto lastMotion() => _engine.lastMotion();
+
+  @override
+  void setAppVisible(bool visible) => _engine.setAppVisible(visible: visible);
+
+  @override
+  GpsRequestDto gpsRequest() => _engine.gpsRequest();
+
+  @override
+  double? fixIntervalS() => _engine.fixIntervalS();
+
+  @override
+  bool anchorAllowed() => _engine.anchorAllowed();
   @override
   bool? boatGps() => _engine.boatGps();
   @override
@@ -795,6 +1140,8 @@ class BridgeEngineApi extends EngineApi {
   FollowStatusDto? followStatus() => _engine.followStatus();
   @override
   String? activeRouteId() => _engine.activeRouteId();
+  @override
+  Future<RouteDto?> activeRoute() => _engine.activeRoute();
 
   @override
   MobStateDto markMob() => _engine.markMob();

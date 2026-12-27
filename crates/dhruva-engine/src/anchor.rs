@@ -36,14 +36,17 @@
 //!
 //! # Precedence
 //! 1. `Disarmed` (not armed).
-//! 2. `Dragging` (latched): an active alarm is never replaced by another
+//! 2. `NotOnThisDevice`: a saved watch restored on a device whose own GPS
+//!    is carried (a phone or tablet), which never runs the anchor watch.
+//!    It stays until `disarm`; fixes and time do not change it.
+//! 3. `Dragging` (latched): an active alarm is never replaced by another
 //!    state, so a later `GpsLost` or good fix back inside the radius does not
 //!    change it. Its distance keeps following the latest good fix.
-//! 3. `GpsLost`, then `PoorAccuracy` (mutually exclusive by definition), as
+//! 4. `GpsLost`, then `PoorAccuracy` (mutually exclusive by definition), as
 //!    the timers find them now.
-//! 4. The held `GpsLost` or `PoorAccuracy` (the latest one raised), until a
+//! 5. The held `GpsLost` or `PoorAccuracy` (the latest one raised), until a
 //!    good fix inside the radius.
-//! 5. `Watching`.
+//! 6. `Watching`.
 //!
 //! Only the config is persisted by the engine. After a restart the engine
 //! re-arms with it; a drag latch is not persisted, but a boat that is still
@@ -70,10 +73,23 @@ pub struct AnchorConfig {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum AnchorState {
     Disarmed,
-    Watching { distance_m: f64, bearing_deg: f64 },
-    Dragging { distance_m: f64 },
-    GpsLost { since: DateTime<Utc> },
-    PoorAccuracy { accuracy_m: f64 },
+    Watching {
+        distance_m: f64,
+        bearing_deg: f64,
+    },
+    Dragging {
+        distance_m: f64,
+    },
+    GpsLost {
+        since: DateTime<Utc>,
+    },
+    PoorAccuracy {
+        accuracy_m: f64,
+    },
+    /// A saved watch came back on a device that may not run the anchor
+    /// watch (its own GPS is carried, not fixed on the boat). An alarm, so
+    /// the watch never ends silently.
+    NotOnThisDevice,
 }
 
 impl AnchorState {
@@ -83,6 +99,7 @@ impl AnchorState {
             AnchorState::Dragging { .. }
                 | AnchorState::GpsLost { .. }
                 | AnchorState::PoorAccuracy { .. }
+                | AnchorState::NotOnThisDevice
         )
     }
 }
@@ -102,6 +119,9 @@ pub struct AnchorWatch {
     /// The latest `GpsLost` or `PoorAccuracy` raised, kept until a good fix
     /// inside the radius.
     held: Option<AnchorState>,
+    /// Restored on a device that may not run the watch: see
+    /// [`AnchorState::NotOnThisDevice`].
+    not_here: bool,
 }
 
 impl Default for AnchorWatch {
@@ -120,6 +140,7 @@ impl AnchorWatch {
             last_good_pos: None,
             latched: false,
             held: None,
+            not_here: false,
         }
     }
 
@@ -147,6 +168,23 @@ impl AnchorWatch {
         Ok(())
     }
 
+    /// Bring back a saved watch. On a device that may not run the anchor
+    /// watch (`allowed_here` false) it does not watch: it raises
+    /// `NotOnThisDevice` until `disarm`.
+    pub fn restore(
+        &mut self,
+        cfg: AnchorConfig,
+        now: DateTime<Utc>,
+        allowed_here: bool,
+    ) -> Result<(), EngineError> {
+        self.arm(cfg, now)?;
+        if !allowed_here {
+            self.not_here = true;
+            self.update_state();
+        }
+        Ok(())
+    }
+
     pub fn disarm(&mut self) {
         *self = Self::new();
     }
@@ -165,6 +203,9 @@ impl AnchorWatch {
         let Some(cfg) = self.cfg else {
             return AnchorState::Disarmed;
         };
+        if self.not_here {
+            return self.state();
+        }
         self.advance(now);
         let rx = now;
 
@@ -234,6 +275,9 @@ impl AnchorWatch {
         if self.cfg.is_none() {
             return AnchorState::Disarmed;
         }
+        if self.not_here {
+            return AnchorState::NotOnThisDevice;
+        }
         let (distance_m, bearing) = self.last_good_pos.unwrap_or((0.0, 0.0));
         if self.latched {
             return AnchorState::Dragging { distance_m };
@@ -276,6 +320,39 @@ mod tests {
             lon: 73.8,
         }
     }
+    #[test]
+    fn restored_where_not_allowed_alarms_until_disarmed() {
+        let cfg = AnchorConfig {
+            anchor: anchor(),
+            radius_m: R,
+        };
+        let mut w = AnchorWatch::new();
+        w.restore(cfg, t0(), false).unwrap();
+        assert_eq!(w.state(), AnchorState::NotOnThisDevice);
+        assert!(w.state().is_alarm());
+        assert_eq!(w.config(), Some(cfg));
+        for s in 1..60 {
+            assert_eq!(
+                w.on_fix(&fix(s, 0.0, Some(3.0)), at(s)),
+                AnchorState::NotOnThisDevice
+            );
+            assert_eq!(w.on_tick(at(s)), AnchorState::NotOnThisDevice);
+        }
+        w.disarm();
+        assert_eq!(w.state(), AnchorState::Disarmed);
+        // Allowed: a plain restore.
+        w.restore(cfg, t0(), true).unwrap();
+        assert!(matches!(w.state(), AnchorState::Watching { .. }));
+        // A bad config is still refused.
+        let mut w = AnchorWatch::new();
+        let bad = AnchorConfig {
+            radius_m: -1.0,
+            ..cfg
+        };
+        assert!(w.restore(bad, t0(), false).is_err());
+        assert_eq!(w.state(), AnchorState::Disarmed);
+    }
+
     fn armed() -> AnchorWatch {
         let mut w = AnchorWatch::new();
         w.arm(

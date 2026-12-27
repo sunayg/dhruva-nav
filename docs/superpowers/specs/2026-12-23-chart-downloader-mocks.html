@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<html><head><meta charset="utf-8"><title>Dhruva #36 chart downloader mocks</title>
+<style>
+:root{--pg:#ecebe6}
+body{font-family:system-ui,sans-serif;background:var(--pg);margin:20px;color:#222}
+h1{font-size:18px;font-weight:500;margin:0 0 6px}
+.intro{font-size:13px;color:#555;max-width:900px;line-height:1.5}
+.ctl{position:sticky;top:0;z-index:9;background:var(--pg);padding:10px 0;display:flex;gap:18px;flex-wrap:wrap;font-size:13px}
+.ctl button{font:inherit;border:1px solid #8886;background:#fff;border-radius:6px;padding:6px 10px;cursor:pointer}
+.ctl button.on{background:#0B3D91;color:#fff;border-color:#0B3D91}
+.g{display:grid;grid-template-columns:repeat(auto-fill,minmax(var(--cardw),1fr));gap:16px;margin-top:8px}
+.card{background:#dddcd6;border-radius:12px;padding:10px}
+.t{font-size:13px;font-weight:600;margin:0 2px 6px}
+.cap{font-size:12.5px;color:#444;margin:8px 2px 0;line-height:1.45}
+
+/* themes: values from app/lib/theme.dart */
+.day  {--bg:#F4F4F0;--tx:#101010;--mu:#5a5a55;--ac:#0B3D91;--on:#FFFFFF;--ct:#E2E2DC;--ln:#0000001f;--wa:#8A5300;--wabg:#f3e6cf;--land:#e8dfc4;--sea:#cfe3ef;--pk:#0B3D91;--pksel:#C00060;--ban:#FFD600;--bantx:#000}
+.dusk {--bg:#1A2226;--tx:#E0C48A;--mu:#a8946a;--ac:#E0C48A;--on:#1A2226;--ct:#2A3439;--ln:#E0C48A26;--wa:#FFB300;--wabg:#3a3020;--land:#3a3a2c;--sea:#1f2c33;--pk:#E0C48A;--pksel:#E07030;--ban:#FFD600;--bantx:#000}
+.night{--bg:#000000;--tx:#B00000;--mu:#7a0000;--ac:#B00000;--on:#000000;--ct:#1a0000;--ln:#B0000040;--wa:#B00000;--wabg:#1a0000;--land:#1c0000;--sea:#000000;--pk:#B00000;--pksel:#ff2a2a;--ban:#3a0000;--bantx:#B00000}
+
+/* sizes: Comfortable (touch, Android) vs Compact (laptop) */
+.comfortable{--fs:14px;--fss:12px;--row:56px;--btn:48px;--pad:14px;--scrw:320px;--scrh:620px;--cardw:340px;--bar:52px}
+.compact    {--fs:12.5px;--fss:11px;--row:40px;--btn:40px;--pad:10px;--scrw:420px;--scrh:520px;--cardw:440px;--bar:40px}
+
+.scr{position:relative;width:var(--scrw);max-width:100%;height:var(--scrh);border-radius:14px;overflow:hidden;background:var(--bg);color:var(--tx);border:1px solid #0003;font-size:var(--fs);display:flex;flex-direction:column}
+.bar{height:var(--bar);display:flex;align-items:center;gap:8px;padding:0 var(--pad);font-weight:600;border-bottom:1px solid var(--ln);flex:none}
+.bar .sp{flex:1}
+.bar .lk{font-weight:500;color:var(--ac);font-size:var(--fss)}
+.body{flex:1;overflow:hidden}
+.hd{color:var(--mu);font-size:var(--fss);margin:10px var(--pad) 2px;text-transform:uppercase;letter-spacing:.04em}
+.row{min-height:var(--row);display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px var(--pad);border-bottom:1px solid var(--ln);box-sizing:border-box}
+.row .m{flex:1;min-width:0}
+.row small{display:block;color:var(--mu);font-size:var(--fss);margin-top:2px}
+.row .sz{font-variant-numeric:tabular-nums;white-space:nowrap}
+.tag{display:inline-block;border:1px solid var(--mu);color:var(--mu);border-radius:4px;padding:0 4px;font-size:calc(var(--fss) - 1px);margin-right:3px;line-height:1.5}
+.tag.of{border-color:var(--ac);color:var(--ac)}
+.tag.pl{border-color:var(--wa);color:var(--wa)}
+.pb,.sb{display:inline-flex;align-items:center;justify-content:center;min-height:var(--btn);min-width:var(--btn);padding:0 14px;border-radius:8px;box-sizing:border-box;font-weight:500}
+.pb{background:var(--ac);color:var(--on)}
+.sb{border:1px solid var(--ac);color:var(--ac)}
+.pb.off{opacity:.38}
+.btns{display:flex;gap:8px;padding:10px var(--pad);flex-wrap:wrap}
+.kv{display:flex;justify-content:space-between;padding:4px var(--pad);font-variant-numeric:tabular-nums}
+.kv span:first-child{color:var(--mu)}
+.kv.big{font-weight:600}
+.warn{background:var(--wabg);color:var(--wa);border-radius:8px;padding:8px 10px;margin:8px var(--pad);line-height:1.45;font-size:var(--fss)}
+.note{font-size:var(--fss);color:var(--mu);padding:4px var(--pad);line-height:1.45}
+.track{height:8px;background:var(--ct);border-radius:4px;overflow:hidden;margin:6px 0 4px}
+.fill{height:100%;background:var(--ac)}
+.seg{display:flex;margin:8px var(--pad);border:1px solid var(--ac);border-radius:8px;overflow:hidden}
+.seg span{flex:1;text-align:center;min-height:calc(var(--btn) - 8px);display:flex;align-items:center;justify-content:center;color:var(--ac)}
+.seg span.on{background:var(--ac);color:var(--on)}
+.map{position:relative;height:calc(var(--scrh) * .42);background:var(--sea);border-bottom:1px solid var(--ln);flex:none}
+.map svg{position:absolute;inset:0;width:100%;height:100%}
+.strip{background:var(--ban);color:var(--bantx);font-weight:600;padding:6px var(--pad);display:flex;justify-content:space-between;align-items:center;flex:none;font-size:var(--fss)}
+.sim{background:var(--ban);color:var(--bantx);text-align:center;font-weight:700;font-size:var(--fss);padding:3px;flex:none}
+.dim{position:absolute;inset:0;background:#0008}
+.dlg{position:absolute;left:var(--pad);right:var(--pad);top:22%;background:var(--bg);border:1px solid var(--ln);border-radius:12px;padding:6px 0;line-height:1.45}
+.grey{opacity:.45}
+.attr{position:absolute;left:6px;bottom:6px;font-size:10px;color:var(--mu);background:var(--bg);opacity:.9;padding:2px 5px;border-radius:4px}
+.notif{background:#2b2b2b;color:#eee;border-radius:14px;padding:10px 12px;font-size:12px;margin:10px}
+.night .notif{background:#120000;color:#B00000}
+.notif .track{background:#555}.night .notif .track{background:#300}
+.notif .fill{background:#8ab4f8}.night .notif .fill{background:#B00000}
+</style></head>
+<body class="day comfortable">
+<h1>Dhruva #36: built-in chart downloader (mocks)</h1>
+<p class="intro">Screens for Release 0 with OpenSeaMap KAP bundles as the first source. Use the buttons to switch Day / Dusk / Night (colours from <code>theme.dart</code>) and Comfortable (phone, touch) / Compact (laptop). Region names and sizes are the real OpenSeaMap files from 23 Dec 2026. Release 0 presets: OpenSeaMap (KAP and MBTiles), NOAA ENC state/district packs, finer world base map.</p>
+<div class="ctl">
+ <span>Theme: <button data-k="theme" data-v="day" class="on">Day</button> <button data-k="theme" data-v="dusk">Dusk</button> <button data-k="theme" data-v="night">Night</button></span>
+ <span>Size: <button data-k="size" data-v="comfortable" class="on">Comfortable</button> <button data-k="size" data-v="compact">Compact</button></span>
+</div>
+
+<div class="g">
+
+<!-- A map view -->
+<div class="card"><p class="t">A · Get charts: map</p>
+<div class="scr"><div class="bar">‹ Get charts<span class="sp"></span><span class="lk">Refresh list</span></div>
+<div class="seg"><span class="on">Map</span><span>List</span><span>Downloads (1)</span></div>
+<div class="map"><svg viewBox="0 0 320 240" preserveAspectRatio="xMidYMid slice">
+ <path d="M0,0 L320,0 L320,60 C290,70 270,55 250,80 C235,100 250,130 230,150 L210,140 C200,120 180,110 170,130 L160,170 C150,190 120,200 100,190 L80,160 C60,150 40,170 20,160 L0,150 Z" fill="var(--land)"/>
+ <path d="M0,240 L0,205 C30,200 60,215 90,210 C130,205 160,225 200,215 C240,205 280,225 320,215 L320,240 Z" fill="var(--land)"/>
+ <rect x="150" y="20" width="160" height="150" fill="none" stroke="var(--pksel)" stroke-width="2.5"/>
+ <text x="156" y="36" font-size="11" fill="var(--pksel)" font-weight="600">Baltic</text>
+ <rect x="20" y="40" width="140" height="130" fill="none" stroke="var(--pk)" stroke-width="1.5" stroke-dasharray="5 3"/>
+ <text x="26" y="56" font-size="11" fill="var(--pk)">North Sea</text>
+ <rect x="4" y="8" width="312" height="226" fill="none" stroke="var(--pk)" stroke-width="1" stroke-dasharray="2 3"/>
+ <text x="10" y="228" font-size="10" fill="var(--pk)">Europa1</text>
+ <path d="M160 112 h12 M166 106 v12" stroke="var(--tx)" stroke-width="1.5"/>
+</svg></div>
+<div class="body">
+<div class="hd">Packs here · smallest first</div>
+<div class="row"><div class="m">Baltic<small><span class="tag">OpenSeaMap</span><span class="tag pl">Planning only</span>2026-05-25</small></div><span class="sz">815 MB</span></div>
+<div class="row"><div class="m">North Sea<small><span class="tag">OpenSeaMap</span><span class="tag pl">Planning only</span>Downloaded</small></div><span class="sz">829 MB</span></div>
+<div class="row"><div class="m">Europa1<small><span class="tag">OpenSeaMap</span><span class="tag pl">Planning only</span>covers both</small></div><span class="sz">2.2 GB</span></div>
+</div></div>
+<p class="cap">Pan the map to your waters. Outlines show what each pack covers; the list shows packs under the cross. Tap an outline or a row to open its Download screen.</p></div>
+
+<!-- B list view -->
+<div class="card"><p class="t">B · Get charts: list</p>
+<div class="scr"><div class="bar">‹ Get charts<span class="sp"></span><span class="lk">Check for updates</span></div>
+<div class="seg"><span>Map</span><span class="on">List</span><span>Downloads (1)</span></div>
+<div class="body">
+<div class="hd">OpenSeaMap · not official · planning only</div>
+<div class="note" style="padding-top:0">Tiles CC BY-SA 2.0, data ODbL · from ftp.gwdg.de</div>
+<div class="row"><div class="m">Adria<small>2026-05-11</small></div><span class="sz">358 MB</span></div>
+<div class="row"><div class="m">Arabian Sea<small>2026-05-12</small></div><span class="sz">396 MB</span></div>
+<div class="row"><div class="m">Baltic<small>2026-05-25</small></div><span class="sz">815 MB</span></div>
+<div class="row"><div class="m">North Sea<small>Downloaded · <b style="color:var(--wa);font-weight:600">newer on server</b></small></div><span class="sz">829 MB</span></div>
+<div class="note">… 21 more</div>
+<div class="hd">NOAA ENC · official (NOAA) · public domain</div>
+<div class="row"><div class="m">California<small>S-57 · state pack</small></div><span class="sz">50 MB</span></div>
+<div class="hd grey">Open Waters Seamap</div>
+<div class="row grey"><div class="m">Needs a newer Dhruva<small>vector PMTiles · CC BY 4.0 / ODbL</small></div></div>
+</div></div>
+<p class="cap">Sources come from the bundled list, or a newer one after Refresh. Each source states its licence and whether it is official.</p></div>
+
+<!-- C confirm -->
+<div class="card"><p class="t">C · Download a pack</p>
+<div class="scr"><div class="bar">‹ Baltic</div>
+<div class="body">
+<div class="note" style="padding-top:10px"><span class="tag">OpenSeaMap</span><span class="tag pl">Not official</span><span class="tag pl">Planning only</span></div>
+<div class="warn">"OpenSeaMap is for use with other charts and cannot replace official charts." <u>Full text</u></div>
+<div class="seg"><span class="on">Smaller download · KAP</span><span>Single file · MBTiles</span></div>
+<div class="kv"><span>Download</span><span>815 MB</span></div>
+<div class="kv"><span>On this device after unpacking</span><span>1.6 GB</span></div>
+<div class="kv"><span>Free space</span><span>23.4 GB</span></div>
+<div class="kv"><span>Edition</span><span>25 May 2026</span></div>
+<div class="kv"><span>Licence</span><span>CC BY-SA 2.0 · ODbL</span></div>
+<div class="kv"><span>Saved to</span><span>Charts / OpenSeaMap Baltic</span></div>
+<div class="btns"><span class="pb">Download</span><span class="sb">Cancel</span></div>
+<div class="note">Uninstalling Dhruva deletes downloaded charts.<br>Size checked with the server just now.</div>
+</div></div>
+<p class="cap">Same region in two forms: KAP (smaller download, unpacked here) or MBTiles (one 1.8 GB file, nothing to unpack). Opening this screen makes one size check (a HEAD request and a small read of the 7z header). Nothing downloads until Download is tapped.</p></div>
+
+<!-- C2 no room / mobile data -->
+<div class="card"><p class="t">C2 · Not enough space, and mobile data</p>
+<div class="scr"><div class="bar">‹ Europa1</div>
+<div class="body">
+<div class="note" style="padding-top:10px"><span class="tag">OpenSeaMap</span><span class="tag pl">Not official</span><span class="tag pl">Planning only</span></div>
+<div class="kv"><span>Download</span><span>2.2 GB</span></div>
+<div class="kv"><span>On this device after unpacking</span><span>4.3 GB</span></div>
+<div class="kv"><span>Free space</span><span>5.1 GB</span></div>
+<div class="warn"><b>Needs 1.6 GB more space.</b> Unpacking needs the download and the charts at once, plus a safety margin. Free some space or pick a smaller pack.</div>
+<div class="btns"><span class="pb off">Download</span></div>
+<div class="hd">If space is fine but you are on mobile data</div>
+<div class="warn">You are on mobile data. This uses <b>815 MB</b> of data.</div>
+<div class="btns"><span class="pb">Use mobile data</span><span class="sb">Wait for Wi-Fi</span></div>
+</div></div>
+<p class="cap">A first download on mobile data is allowed after this warning. Updates never use mobile data.</p></div>
+
+<!-- D downloads -->
+<div class="card"><p class="t">D · Downloads</p>
+<div class="scr"><div class="bar">‹ Get charts</div>
+<div class="seg"><span>Map</span><span>List</span><span class="on">Downloads (4)</span></div>
+<div class="body">
+<div class="row" style="display:block;padding-top:8px;padding-bottom:8px"><div>Baltic · downloading</div>
+<div class="track"><div class="fill" style="width:42%"></div></div>
+<div style="display:flex;justify-content:space-between;font-size:var(--fss);color:var(--mu)"><span>342 of 815 MB · 4.1 MB/s</span><span>about 2 min left</span></div>
+<div style="display:flex;gap:8px;margin-top:6px"><span class="sb">Pause</span><span class="sb">Cancel</span></div></div>
+<div class="row"><div class="m">Gulf of Biscay<small>Waiting · starts after Baltic</small></div><span class="sb">Remove</span></div>
+<div class="row" style="display:block;padding-top:8px;padding-bottom:8px"><div>Channel · paused</div>
+<div class="track"><div class="fill" style="width:30%"></div></div>
+<div style="font-size:var(--fss);color:var(--mu)">95 of 316 MB · connection lost</div>
+<div style="display:flex;gap:8px;margin-top:6px"><span class="pb">Resume</span><span class="sb">Discard</span></div></div>
+<div class="row" style="display:block;padding-top:8px;padding-bottom:8px"><div>North Sea · paused</div>
+<div class="track"><div class="fill" style="width:15%"></div></div>
+<div style="font-size:var(--fss);color:var(--mu)">120 of 829 MB · Waiting for Wi-Fi</div>
+<div style="font-size:var(--fss);color:var(--mu)">Starts when you open Dhruva on Wi-Fi.</div>
+<div style="display:flex;gap:8px;margin-top:6px"><span class="pb">Resume</span><span class="sb">Discard</span></div></div>
+<div class="note">You can leave this screen or the app. Paused downloads stay until you resume or discard them.</div>
+</div></div>
+<p class="cap">One download runs at a time. After a restart, paused downloads wait here for a tap; they never resume on their own.</p></div>
+
+<!-- D2 unpack + fail -->
+<div class="card"><p class="t">D2 · Checking, unpacking, failed</p>
+<div class="scr"><div class="bar">‹ Get charts</div>
+<div class="seg"><span>Map</span><span>List</span><span class="on">Downloads (2)</span></div>
+<div class="body">
+<div class="row" style="display:block;padding-top:8px;padding-bottom:8px"><div>Baltic · unpacking</div>
+<div class="track"><div class="fill" style="width:70%"></div></div>
+<div style="display:flex;justify-content:space-between;font-size:var(--fss);color:var(--mu)"><span>212 of 300 charts</span><span>L14-…-8-8_14.kap</span></div>
+<div style="display:flex;gap:8px;margin-top:6px"><span class="sb">Cancel</span></div></div>
+<div class="row" style="display:block;padding-top:8px;padding-bottom:8px"><div style="color:var(--wa);font-weight:600">Adria · download damaged</div>
+<div style="font-size:var(--fss);color:var(--mu);margin:3px 0 6px">Check failed for L12-…_12.kap. Nothing was added.</div>
+<div style="display:flex;gap:8px"><span class="pb">Download again</span><span class="sb">Dismiss</span></div></div>
+<div class="row" style="display:block;padding-top:8px;padding-bottom:8px"><div style="color:var(--wa);font-weight:600">Saimaa · not enough space</div>
+<div style="font-size:var(--fss);color:var(--mu);margin:3px 0 6px">Needs 210 MB more. The download is kept.</div>
+<div style="display:flex;gap:8px"><span class="pb">Unpack again</span><span class="sb">Discard</span></div></div>
+</div></div>
+<p class="cap">Charts appear only when a pack is fully unpacked and checked. A failed pack leaves nothing half-done on the chart.</p></div>
+
+<!-- E result -->
+<div class="card"><p class="t">E · Done</p>
+<div class="scr"><div class="bar">‹ Get charts</div>
+<div class="body">
+<div style="padding:16px var(--pad) 4px;font-weight:600">Baltic: 300 charts added</div>
+<div class="kv"><span>On this device</span><span>1.6 GB</span></div>
+<div class="kv"><span>Skipped (not chart files)</span><span>0</span></div>
+<div class="kv"><span>Could not be read</span><span>1</span></div>
+<div class="note">L16-…-8-16_16.kap: bad header. Skipped; every other chart loads.</div>
+<div class="btns"><span class="pb">Show on chart</span><span class="sb">Done</span></div>
+<div class="hd">Credit</div>
+<div class="note">© OpenStreetMap contributors, © OpenSeaMap. Shown on the chart while these charts are on screen. <u>info.txt</u></div>
+</div></div>
+<p class="cap">"Show on chart" moves the map to the pack's area. The folder appears in the chart sheet as one row, on by default (#83).</p></div>
+
+<!-- F updates -->
+<div class="card"><p class="t">F · Updates</p>
+<div class="scr"><div class="bar">‹ Get charts<span class="sp"></span><span class="lk">Check for updates</span></div>
+<div class="seg"><span>Map</span><span class="on">List</span><span>Downloads</span></div>
+<div class="body">
+<div class="note" style="padding-top:8px">Checked just now · 3 downloaded packs</div>
+<div class="row"><div class="m">North Sea<small>Yours: 2026-03-02 · server: 2026-06-14 · 829 MB</small></div><span class="pb off" style="font-size:var(--fss)">Update on Wi-Fi</span></div>
+<div class="row"><div class="m">Baltic<small>Up to date · 2026-05-25</small></div></div>
+<div class="row"><div class="m">California (NOAA)<small>Yours: 2026-11-30 · newer on server · 50 MB</small></div><span class="pb off" style="font-size:var(--fss)">Update on Wi-Fi</span></div>
+<div class="warn">You are on mobile data. Updates download on Wi-Fi only. Your current charts keep working.</div>
+<div class="note">Dhruva checks only when you tap "Check for updates". The old edition stays in use until the new one is fully unpacked.</div>
+</div></div>
+<p class="cap">"Newer on server" means the server's file changed since your download (date, size or tag). On Wi-Fi the button reads "Update · 829 MB".</p></div>
+
+<!-- G offline -->
+<div class="card"><p class="t">G · Offline</p>
+<div class="scr"><div class="bar">‹ Get charts<span class="sp"></span><span class="lk grey">Refresh list</span></div>
+<div class="seg"><span>Map</span><span class="on">List</span><span>Downloads</span></div>
+<div class="body">
+<div class="warn">No internet. Showing the saved list (from 23 Dec 2026). Your charts, alarms and routes work as usual.</div>
+<div class="row"><div class="m">Baltic<small>OpenSeaMap · 2026-05-25</small></div><span class="sz">815 MB</span></div>
+<div class="row"><div class="m">Bodensee<small>OpenSeaMap · 2026-06-14</small></div><span class="sz">32 MB</span></div>
+<div class="row"><div class="m">Caribbean<small>OpenSeaMap · 2026-05-12</small></div><span class="sz">531 MB</span></div>
+<div class="note">Tapping a pack shows its saved size; Download says "No internet".</div>
+</div></div>
+<p class="cap">The bundled list ships with the app, so this works on first start at sea.</p></div>
+
+<!-- H chart with strip + attribution + notification -->
+<div class="card"><p class="t">H · Chart while a download runs</p>
+<div class="scr">
+<div class="strip"><span>⚓ Anchor watch on · 18 m</span><span>Open</span></div>
+<div class="sim">SIMULATOR</div>
+<div class="map" style="flex:1;height:auto"><svg viewBox="0 0 320 400" preserveAspectRatio="xMidYMid slice">
+ <path d="M0,0 L200,0 C180,60 220,120 190,180 C170,230 200,300 160,400 L0,400 Z" fill="var(--land)"/>
+ <path d="M240 210 l-10 26 l10 -7 l10 7 Z" fill="var(--pksel)"/>
+</svg>
+<div class="notif" style="position:absolute;left:0;right:0;top:0"><b>Dhruva · Downloading Baltic</b>
+<div class="track"><div class="fill" style="width:42%"></div></div>342 of 815 MB · Pause · Cancel</div>
+<div class="attr">© OpenStreetMap contributors, © OpenSeaMap · Not for primary navigation</div>
+</div></div>
+<p class="cap">The download shows only as an Android notification (the pulled-down shade is drawn on top here). Safety strips and the SIMULATOR banner stay; the credit line shows while OpenSeaMap charts are on screen.</p></div>
+
+</div>
+<script>
+document.querySelectorAll('.ctl button').forEach(b=>b.onclick=()=>{
+ const k=b.dataset.k, v=b.dataset.v, set=k==='theme'?['day','dusk','night']:['comfortable','compact'];
+ set.forEach(c=>document.body.classList.remove(c)); document.body.classList.add(v);
+ document.querySelectorAll(`.ctl button[data-k="${k}"]`).forEach(x=>x.classList.toggle('on',x===b));
+});
+</script>
+</body></html>

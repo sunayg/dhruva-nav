@@ -30,6 +30,9 @@ round badge with the count. Tap it to zoom in.
 4. Tap **Done** to save, or **Cancel** to leave. Dhruva asks before it
    throws away a route of two or more points.
 
+On a laptop the bar is in the sidebar: the route's points with their legs,
+**Undo point** (takes off the last point), **Cancel** and **Done**.
+
 A new route is named "Route" with the date. Route points are copies of
 positions: moving or deleting a mark never changes a route.
 

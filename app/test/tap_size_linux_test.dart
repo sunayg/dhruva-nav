@@ -119,7 +119,7 @@ void main() {
         semantics.dispose();
       });
 
-      for (final item in ['Marks', 'Routes', 'Tracks', 'Anchor', 'Settings']) {
+      for (final item in ['Marks', 'Routes', 'Tracks', 'Settings']) {
         testWidgets('${item.toLowerCase()}_page', (tester) async {
           final semantics = await pumpApp(tester);
           await openFromMenu(tester, item);
@@ -129,21 +129,49 @@ void main() {
         });
       }
 
-      for (final (key, page) in const [
-        ('chartGroupsButton', 'Chart groups'),
-        ('chartListButton', 'Charts'),
-        ('tideDataTile', 'Tide data'),
+      testWidgets('anchor_page', (tester) async {
+        final semantics = await pumpApp(tester);
+        api.boat = true;
+        await tester.tap(find.byKey(const Key('menuButton')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('menuAnchor')));
+        await tester.pumpAndSettle();
+        await expectFloorScrolled(tester, 'Anchor');
+        await back(tester);
+        semantics.dispose();
+      });
+
+      testWidgets('settings_list', (tester) async {
+        final semantics = await pumpApp(tester);
+        await openFromMenu(tester, 'Settings');
+        await expectFloorScrolled(tester, 'Settings');
+        semantics.dispose();
+      });
+
+      // Each Settings page, and the pages some of them open.
+      for (final (row, key, page) in const [
+        ('charts', null, 'Charts'),
+        ('gps', null, 'GPS'),
+        ('display', null, 'Display'),
+        ('tides', null, 'Tides'),
+        ('about', null, 'About'),
+        ('charts', 'chartGroupsButton', 'Chart groups'),
+        ('charts', 'chartListButton', 'Show or hide charts'),
       ]) {
-        testWidgets('settings_${key}_page', (tester) async {
+        testWidgets('settings_${row}_${key ?? 'page'}', (tester) async {
           final semantics = await pumpApp(tester);
           await openFromMenu(tester, 'Settings');
-          await tester.scrollUntilVisible(
-            find.byKey(Key(key)),
-            300,
-            scrollable: find.byType(Scrollable).first,
-          );
-          await tester.tap(find.byKey(Key(key)));
+          await tester.tap(find.byKey(Key('settingsRow_$row')));
           await tester.pumpAndSettle();
+          if (key != null) {
+            await tester.scrollUntilVisible(
+              find.byKey(Key(key)),
+              300,
+              scrollable: find.byType(Scrollable).first,
+            );
+            await tester.tap(find.byKey(Key(key)));
+            await tester.pumpAndSettle();
+          }
           await expectFloorScrolled(tester, page);
           semantics.dispose();
         });

@@ -4,12 +4,12 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
-import '../engine/engine_api.dart';
+import '../layout/sidebar.dart';
 import '../mob/mob_button.dart';
 import '../theme.dart';
 import 'group_button.dart';
 
-/// The MOB button first, the chart group button, then Menu, Colour and Centre over the chart: big
+/// The MOB button first, the chart group button, then Menu and Centre over the chart: big
 /// round buttons in Comfortable, a slim toolbar in Compact. Same keys and
 /// tooltips in both.
 ///
@@ -19,21 +19,14 @@ import 'group_button.dart';
 class MapButtons extends StatelessWidget {
   const MapButtons({
     super.key,
-    required this.mode,
     required this.following,
-    required this.groupName,
     required this.onGroup,
     this.groupMarked = false,
     required this.onMenu,
-    required this.onCycleMode,
     required this.onCentre,
     required this.onMob,
   });
 
-  final ColourModeDto mode;
-
-  /// The active chart group's name, or "All charts", and the way to choose.
-  final String groupName;
   final VoidCallback onGroup;
 
   /// Some charts are switched off: the group button carries a mark.
@@ -42,12 +35,29 @@ class MapButtons extends StatelessWidget {
   /// Whether the chart follows the boat.
   final bool following;
   final VoidCallback onMenu;
-  final VoidCallback onCycleMode;
   final VoidCallback onCentre;
 
   /// The MOB button was held long enough. The button is first, outside
   /// anything that folds, and never hidden.
   final VoidCallback onMob;
+
+  /// The width the buttons take in a box of [height] × [width] (the room
+  /// [MapButtons] is given), every column included. Worked out from the
+  /// same plan the layout uses, so the credit line can keep clear of the
+  /// buttons in the same frame.
+  static double widthFor(DhruvaSizes sizes, double height, double width) {
+    final p = _Plan(sizes, height, width, _toolbar);
+    if (p.scrolls) {
+      return math.max(sizes.mobButton, p.small ?? sizes.fab);
+    }
+    if (p.wraps) {
+      return _columnsWidth(sizes, height, p.spacing, p.runGap, _toolbar);
+    }
+    return math.max(sizes.mobButton, sizes.fab);
+  }
+
+  /// Menu and Centre: the buttons under the group button.
+  static const _toolbar = 2;
 
   /// Distance from the chart's right and bottom edges.
   static double inset(BuildContext context) =>
@@ -57,16 +67,6 @@ class MapButtons extends StatelessWidget {
   Widget build(BuildContext context) {
     final buttons = [
       (const Key('menuButton'), 'Menu', Icons.menu, onMenu),
-      (
-        const Key('colourModeButton'),
-        'Colour: ${mode.name}',
-        switch (mode) {
-          ColourModeDto.day => Icons.light_mode,
-          ColourModeDto.dusk => Icons.wb_twilight,
-          ColourModeDto.night => Icons.dark_mode,
-        },
-        onCycleMode,
-      ),
       (
         const Key('centreButton'),
         following ? 'Following boat' : 'Centre on boat',
@@ -121,41 +121,31 @@ class MapButtons extends StatelessWidget {
   ) {
     final sizes = DhruvaSizes.of(context);
     final gap = sizes.mapButtonGap;
-    // Comfortable: four round buttons with gaps. Compact: the group button,
-    // a gap, then the toolbar of three.
-    final oneColumn =
-        sizes.mobButton +
-        gap +
-        (sizes.isCompact ? 4 * sizes.fab + gap : 4 * sizes.fab + 3 * gap);
-    // A phone with banners up leaves a map too short for one column. The
-    // others then shrink to the smallest touch size (48) and the gaps with
-    // them, so every button, MOB first, still fits on the screen.
-    final squeezed = !sizes.isCompact && height < oneColumn;
-    final small = squeezed ? sizes.squeezedButton : null;
-    final spacing = squeezed ? sizes.squeezedGap : gap;
+    final plan = _Plan(sizes, height, width, buttons.length);
+    final small = plan.small;
+    final spacing = plan.spacing;
     Widget fit(Widget w) =>
         small == null ? w : SizedBox.square(dimension: small, child: w);
     // MOB keeps its full size: only the others give way.
-    // While a sheet or page is over the chart, the app's own MOB button
-    // above everything is the one to press: this one keeps its space (so
-    // nothing moves) but is not drawn, so exactly one MOB button shows.
+    // While a sheet, page, dialog or menu is over the chart, another MOB
+    // button is the one to press (the sheet's or page's own, or the app's,
+    // above a dialog, at this place): this one keeps its space (so nothing
+    // moves) but is not drawn, so exactly one MOB button shows.
     final covered = ModalRoute.of(context)?.isCurrent == false;
-    final mob = Visibility(
-      visible: !covered,
-      maintainSize: true,
-      maintainAnimation: true,
-      maintainState: true,
-      child: MobButton(onPressed: onMob),
+    // The place stays marked, so the app's MOB over a dialog sits here.
+    final mob = MobPlace(
+      child: Visibility(
+        visible: !covered,
+        maintainSize: true,
+        maintainAnimation: true,
+        maintainState: true,
+        child: MobButton(onPressed: onMob),
+      ),
     );
     final group = GroupButton(
       key: const Key('groupButton'),
-      name: groupName,
       onPressed: onGroup,
       marked: groupMarked,
-      // In two or more columns the name would push the rest off screen.
-      // Also when the named button (up to groupButtonMaxWidth wide) would
-      // not fit the chart's width.
-      iconOnly: height < oneColumn || width < sizes.groupButtonMaxWidth,
     );
     final groupFit = fit(group);
     // The runs go from the right edge to the left, so MOB, first, is in the
@@ -174,8 +164,8 @@ class MapButtons extends StatelessWidget {
       runSpacing: gap,
       children: children,
     );
-    // The buttons under MOB: Comfortable, the group button and four round
-    // ones; Compact, the group button and the toolbar of three.
+    // The buttons under MOB: Comfortable, the group button and two round
+    // ones; Compact, the group button and the toolbar of two.
     final theme = Theme.of(context);
     final rest = sizes.isCompact
         ? [
@@ -223,9 +213,7 @@ class MapButtons extends StatelessWidget {
     // between the strips and the screen's insets): MOB stays pinned at the
     // top and the others scroll in one column under it, each whole and
     // tappable, never cut off at the edge.
-    final runGap = sizes.isCompact ? gap : spacing;
-    if (height < oneColumn &&
-        width < _columnsWidth(sizes, height, spacing, runGap, buttons.length)) {
+    if (plan.scrolls) {
       return Align(
         alignment: Alignment.topRight,
         child: Column(
@@ -289,4 +277,57 @@ class _ScrollColumnState extends State<_ScrollColumn> {
       ),
     ),
   );
+}
+
+/// How the map buttons lay out in a box of [height] × [width]: shared by
+/// the layout and by [MapButtons.widthFor].
+class _Plan {
+  factory _Plan(DhruvaSizes sizes, double height, double width, int toolbar) {
+    final gap = sizes.mapButtonGap;
+    // Comfortable: the group button and the toolbar as round buttons with
+    // gaps. Compact: the group button, a gap, then the toolbar.
+    final oneColumn =
+        sizes.mobButton +
+        gap +
+        (sizes.isCompact
+            ? (1 + toolbar) * sizes.fab + gap
+            : (1 + toolbar) * sizes.fab + toolbar * gap);
+    final wraps = height < oneColumn;
+    // A phone with banners up leaves a map too short for one column. The
+    // others then shrink to the smallest touch size (48) and the gaps with
+    // them, so every button, MOB first, still fits on the screen.
+    final squeezed = !sizes.isCompact && wraps;
+    final spacing = squeezed ? sizes.squeezedGap : gap;
+    final runGap = sizes.isCompact ? gap : spacing;
+    return _Plan._(
+      wraps: wraps,
+      small: squeezed ? sizes.squeezedButton : null,
+      spacing: spacing,
+      runGap: runGap,
+      // Too short for one column and too narrow for the columns.
+      scrolls:
+          wraps &&
+          width <
+              MapButtons._columnsWidth(sizes, height, spacing, runGap, toolbar),
+    );
+  }
+
+  const _Plan._({
+    required this.wraps,
+    required this.small,
+    required this.spacing,
+    required this.runGap,
+    required this.scrolls,
+  });
+
+  /// Too short for one column: the buttons wrap into more.
+  final bool wraps;
+
+  /// The size of the buttons under MOB when squeezed; null at full size.
+  final double? small;
+  final double spacing;
+  final double runGap;
+
+  /// Too narrow for the columns as well: MOB pinned, the rest scroll.
+  final bool scrolls;
 }

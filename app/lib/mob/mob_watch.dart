@@ -15,6 +15,7 @@ import 'package:flutter/services.dart';
 
 import '../alarm/alarm_hub.dart';
 import '../engine/engine_api.dart';
+import 'mob_text.dart';
 
 /// How long the MOB button is held before it marks.
 const mobHoldDuration = Duration(seconds: 1);
@@ -53,17 +54,14 @@ String _errorText(Object e) => switch (e) {
   _ => '$e',
 };
 
-/// Why the alarm sounds, in capitals so it reads from across a cabin.
-String mobReason(MobStateDto s) {
-  final c =
-      s.causes.where((c) => !c.acknowledged).firstOrNull ??
-      s.causes.firstOrNull;
-  return switch (c?.kind) {
-    MobCauseKind.gpsLost => 'MAN OVERBOARD — GPS LOST',
-    MobCauseKind.poorAccuracy => 'MAN OVERBOARD — POOR GPS ACCURACY',
-    MobCauseKind.stateLost => 'MAN OVERBOARD — SAVED POSITION LOST',
-    _ => 'MAN OVERBOARD',
-  };
+/// The alarm's words for the lock screen and the notification, as
+/// "title\nbody". The cause is the engine's; this only picks the words.
+String mobReason(MobStateDto s) =>
+    _reasonText(mobStateCause(s) ?? MobAlarmCause.press, s);
+
+String _reasonText(MobAlarmCause c, MobStateDto s) {
+  final n = mobNotificationText(c, s);
+  return '${n.title}\n${n.body}';
 }
 
 class MobWatch extends ChangeNotifier {
@@ -82,6 +80,7 @@ class MobWatch extends ChangeNotifier {
   StreamSubscription<EngineEventDto>? _sub;
   StreamSubscription<void>? _playerSub;
   StreamSubscription<void>? _recoveredSub;
+  StreamSubscription<AlarmKind>? _stopTapSub;
 
   /// The engine's latest MOB state.
   MobStateDto state = _inactive;
@@ -169,6 +168,14 @@ class MobWatch extends ChangeNotifier {
   bool _lostAcked = false;
   Timer? _resound;
 
+  /// The alarm sounds: the engine says so, or the monitor is lost and the
+  /// crew has not silenced that.
+  bool get alarmSounding =>
+      state.active && (state.sounding || monitorLostSounding);
+
+  /// The "not monitored" alarm sounds (not silenced).
+  bool get monitorLostSounding => monitorLost && !_lostAcked;
+
   /// The engine's events no longer reach the watch while a MOB is active.
   bool get monitorLost => state.active && (_eventsDone || _silent);
 
@@ -181,6 +188,9 @@ class MobWatch extends ChangeNotifier {
 
   /// Subscribe to engine events FIRST, then read the state, as the anchor
   /// watch does. Never throws.
+  /// [start] read the engine's MOB state: whether one is active is known.
+  bool stateRead = false;
+
   void start() {
     try {
       _sub = api.events().listen(
@@ -194,6 +204,11 @@ class MobWatch extends ChangeNotifier {
     }
     hub.addListener(_notify);
     _playerSub = hub.interrupted.listen((_) => _onPlayerInterrupted());
+    // Stop on the MOB alarm notification: the same as the screen's
+    // Silence. The MOB stays active.
+    _stopTapSub = hub.stopTaps.listen((kind) {
+      if (kind == AlarmKind.mob && !_disposed && state.active) silence();
+    });
     _recoveredSub = hub.recovered.listen((_) {
       if (soundError == null || !_soundOn) return;
       soundError = null;
@@ -206,6 +221,7 @@ class MobWatch extends ChangeNotifier {
     }
     try {
       _apply(api.mobState(), heard: true);
+      stateRead = true;
     } catch (e) {
       // The MOB may be active but unseen: say so where the crew will see it.
       debugPrint('MOB watch: could not read the state: $e');
@@ -222,6 +238,7 @@ class MobWatch extends ChangeNotifier {
     _sub?.cancel();
     _playerSub?.cancel();
     _recoveredSub?.cancel();
+    _stopTapSub?.cancel();
     _watchdog?.cancel();
     _resound?.cancel();
     _placeNoticeTimer?.cancel();
@@ -335,8 +352,8 @@ class MobWatch extends ChangeNotifier {
       _resound?.cancel();
       _resound = null;
     }
-    final want = state.active && (state.sounding || (lost && !_lostAcked));
-    final text = state.sounding ? mobReason(state) : mobMonitorLostText;
+    final want = alarmSounding;
+    final text = _reasonText(mobAlarmCause(this) ?? MobAlarmCause.press, state);
     if (want) {
       if (!_soundOn) {
         _soundOn = true;

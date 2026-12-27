@@ -343,6 +343,8 @@ void main() {
         alarmText: Color(0xFFB00000),
         alarmButtonBackground: Color(0xFF000000),
         alarmButtonText: Color(0xFFB00000),
+        alarmSilenceBackground: Color(0xFFB00000),
+        alarmSilenceText: Color(0xFFB00000),
         tideCurve: Color(0xFFB00000),
         tideFill: Color(0x33B00000),
         tideNow: Color(0xFFB00000),

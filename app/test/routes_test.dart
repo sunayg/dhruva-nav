@@ -3,15 +3,23 @@
 import 'dart:async';
 
 import 'package:dhruva/app.dart';
+import 'package:dhruva/layout/wide.dart';
+import 'package:dhruva/map/bounds.dart';
+import 'package:dhruva/routes/routes_screen.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/map/overlays.dart';
+import 'package:dhruva/routes/route_edit_mode.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:latlong2/latlong.dart';
+import 'package:dhruva/theme.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'fakes/fake_engine_api.dart';
+import 'fakes/night_buttons.dart';
 import 'fakes/test_view.dart';
 
 WaypointDto wp(String id, String name, double lat, double lon) => WaypointDto(
@@ -38,6 +46,32 @@ void main() {
     await tester.tap(find.byKey(const Key('menuButton')));
     await tester.pumpAndSettle();
     await tester.tap(find.text(label));
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> tapRoute(WidgetTester tester, String id) async {
+    // The header: an open row's centre is in its buttons.
+    await tester.tap(
+      find
+          .descendant(
+            of: find.byKey(Key('routeRow_$id')),
+            matching: find.byType(InkWell),
+          )
+          .first,
+    );
+    await tester.pumpAndSettle();
+  }
+
+  /// Open the row's ⋯ menu and choose [item] ('export' or 'delete').
+  Future<void> routeMore(WidgetTester tester, String id, String item) async {
+    await tester.tap(
+      find.descendant(
+        of: find.byKey(Key('routeRow_$id')),
+        matching: find.byTooltip('More'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(Key('${item}_$id')));
     await tester.pumpAndSettle();
   }
 
@@ -120,6 +154,257 @@ void main() {
     expect(api.savedRoutes.single.name, startsWith('Route 20'));
   });
 
+  testWidgets('undo_point_removes_last', (tester) async {
+    await pumpApp(tester);
+    await openMenuItem(tester, 'New route');
+    // The narrow bar has no Undo point: it is as it was.
+    expect(find.byKey(const Key('undoPointButton')), findsNothing);
+
+    // The bar itself: Undo point is off with no points, and removes the
+    // last one added.
+    final edit = RouteEdit();
+    addTearDown(edit.dispose);
+    var undone = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          bottomNavigationBar: RouteEditBar(
+            edit: edit,
+            api: api,
+            onDone: () {},
+            onCancel: () {},
+            onUndoPoint: () {
+              undone++;
+              edit.removeAt(edit.points.length - 1);
+            },
+          ),
+        ),
+      ),
+    );
+    final undo = find.byKey(const Key('undoPointButton'));
+    expect(tester.widget<ButtonStyleButton>(undo).onPressed, isNull);
+    edit.add(const LatLng(18.9, 72.8));
+    edit.add(const LatLng(19.0, 72.9));
+    await tester.pump();
+    await tester.tap(undo);
+    await tester.pump();
+    expect(undone, 1);
+    expect(edit.points.map((p) => p.name), ['WP1']);
+    await tester.tap(undo);
+    await tester.pump();
+    expect(edit.points, isEmpty);
+    expect(tester.widget<ButtonStyleButton>(undo).onPressed, isNull);
+  });
+
+  testWidgets('sidebar_edit_list_stays_put_unless_a_point_is_added', (
+    tester,
+  ) async {
+    final edit = RouteEdit();
+    addTearDown(edit.dispose);
+    for (var i = 0; i < 20; i++) {
+      edit.add(LatLng(18.9 + i * 0.01, 72.8));
+    }
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            height: 400,
+            child: RouteEditBar(
+              edit: edit,
+              api: api,
+              onDone: () {},
+              onCancel: () {},
+              onUndoPoint: () {},
+              inSidebar: true,
+            ),
+          ),
+        ),
+      ),
+    );
+    for (var i = 0; i < 4; i++) {
+      await tester.pump();
+    }
+    final position = tester
+        .state<ScrollableState>(find.byType(Scrollable))
+        .position;
+    expect(position.maxScrollExtent, greaterThan(0));
+    // Rows differ in height, so the end moves a little as they are laid out.
+    expect(position.pixels, closeTo(position.maxScrollExtent, 40));
+    // A person scrolls up to look at an early point; a point is moved.
+    position.jumpTo(0);
+    edit.move(2, const LatLng(18.5, 72.5));
+    await tester.pump();
+    await tester.pump();
+    expect(position.pixels, 0, reason: 'a change that adds no point');
+    // A new point is the one to see.
+    edit.add(const LatLng(19.5, 72.8));
+    for (var i = 0; i < 4; i++) {
+      await tester.pump();
+    }
+    expect(position.pixels, greaterThan(position.maxScrollExtent - 100));
+  });
+
+  for (final ui in [UiSize.comfortable, UiSize.compact]) {
+    for (final linux in [false, true]) {
+      final where = '${ui.name}_${linux ? 'linux' : 'default'}';
+
+      testWidgets('route_edit_bar_in_sidebar_on_wide_$where', (tester) async {
+        if (linux) {
+          debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+          addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        }
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        await tester.pumpWidget(
+          DhruvaApp(initialChartView: testView, api: api, initialSize: ui),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.tap(find.byKey(const Key('menuNewRoute')));
+        await tester.pumpAndSettle();
+
+        final side = find.byKey(const Key('sidebar'));
+        Finder inSide(String key) =>
+            find.descendant(of: side, matching: find.byKey(Key(key)));
+        // The bar is in the sidebar, not under the chart.
+        expect(inSide('doneButton'), findsOneWidget);
+        expect(inSide('cancelEditButton'), findsOneWidget);
+        expect(inSide('undoPointButton'), findsOneWidget);
+        expect(inSide('editRouteName'), findsOneWidget);
+        expect(find.byKey(const Key('doneButton')), findsOneWidget);
+        expect(
+          tester.getBottomLeft(find.byType(FlutterMap)).dy,
+          tester.getBottomLeft(side).dy,
+          reason: 'the chart keeps the full height',
+        );
+        // MOB and Centre stay at the top of the sidebar, above the bar.
+        expect(
+          find.byKey(const Key('mobButton')).hitTestable(),
+          findsOneWidget,
+        );
+        expect(find.byKey(const Key('mobEdit')), findsNothing);
+        expect(
+          tester.getTopLeft(find.byKey(const Key('centreButton'))).dy,
+          lessThan(tester.getTopLeft(inSide('doneButton')).dy),
+        );
+        // Done is large, undo is at the tap floor.
+        final s = DhruvaSizes.of(tester.element(side));
+        expect(
+          tester.getSize(inSide('doneButton')).height,
+          greaterThanOrEqualTo(s.bigButton),
+        );
+        expect(
+          tester.getSize(inSide('undoPointButton')).height,
+          greaterThanOrEqualTo(s.tapFloor),
+        );
+        expect(tester.takeException(), isNull);
+
+        // Points are listed with their legs; Undo point takes the last off.
+        final c = tester.getCenter(find.byType(FlutterMap));
+        await tapChart(tester, c + const Offset(-150, -100));
+        await tapChart(tester, c + const Offset(100, 100));
+        expect(inSide('editPointRow_0'), findsOneWidget);
+        expect(inSide('editPointRow_1'), findsOneWidget);
+        expect(inSide('legBearing'), findsOneWidget);
+        await tester.tap(inSide('undoPointButton'));
+        await tester.pump();
+        expect(inSide('editPointRow_1'), findsNothing);
+        expect(inSide('editPointRow_0'), findsOneWidget);
+
+        // Cancel is how it ends: the menu is back, the chart untouched.
+        await tester.tap(inSide('cancelEditButton'));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('doneButton')), findsNothing);
+        expect(find.byKey(const Key('menuNewRoute')), findsOneWidget);
+        expect(api.savedRoutes, isEmpty);
+
+        // Done saves it.
+        await tester.tap(find.byKey(const Key('menuNewRoute')));
+        await tester.pumpAndSettle();
+        await tapChart(tester, c);
+        await tester.tap(inSide('doneButton'));
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(api.savedRoutes, hasLength(1));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('menuNewRoute')), findsOneWidget);
+      });
+    }
+  }
+
+  testWidgets('route_edit_sidebar_ignores_esc_and_has_no_fold', (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(DhruvaApp(initialChartView: testView, api: api));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(find.byKey(const Key('menuNewRoute')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('sidebarFold')), findsNothing);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('doneButton')), findsOneWidget);
+    expect(find.byKey(const Key('sidebar')), findsOneWidget);
+  });
+
+  testWidgets('route_edit_survives_the_window_crossing_the_cut_off', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(DhruvaApp(initialChartView: testView, api: api));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(find.byKey(const Key('menuNewRoute')));
+    await tester.pumpAndSettle();
+    await tapChart(tester, tester.getCenter(find.byType(FlutterMap)));
+    // Narrow: today's bar under the chart, with MOB in its own place.
+    tester.view.physicalSize = const Size(600, 900);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('sidebar')), findsNothing);
+    expect(find.byKey(const Key('doneButton')), findsOneWidget);
+    expect(find.byKey(const Key('mobEdit')), findsOneWidget);
+    expect(find.byKey(const Key('mobButton')).hitTestable(), findsOneWidget);
+    // And back: the bar is in the sidebar again, with its point.
+    tester.view.physicalSize = const Size(1280, 800);
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('sidebar')),
+        matching: find.byKey(const Key('editPointRow_0')),
+      ),
+      findsOneWidget,
+    );
+    expect(find.byKey(const Key('mobButton')).hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('route_edit_in_a_short_wide_window_does_not_overflow', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1100, 480);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(DhruvaApp(initialChartView: testView, api: api));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(find.byKey(const Key('menuNewRoute')));
+    await tester.pumpAndSettle();
+    final c = tester.getCenter(find.byType(FlutterMap));
+    for (var i = 0; i < 5; i++) {
+      await tapChart(tester, c + Offset(-100.0 + i * 40, 0));
+    }
+    expect(tester.takeException(), isNull);
+    expect(find.byKey(const Key('doneButton')).hitTestable(), findsOneWidget);
+    expect(find.byKey(const Key('mobButton')).hitTestable(), findsOneWidget);
+  });
+
+  testWidgets('narrow_edit_bar_stays_under_the_chart', (tester) async {
+    await pumpApp(tester);
+    await openMenuItem(tester, 'New route');
+    expect(find.byKey(const Key('sidebar')), findsNothing);
+    expect(find.byKey(const Key('mobEdit')), findsOneWidget);
+    expect(find.byKey(const Key('doneButton')), findsOneWidget);
+  });
+
   testWidgets('done_button_is_at_least_56dp_high', (tester) async {
     await pumpApp(tester);
     await openMenuItem(tester, 'New route');
@@ -173,6 +458,7 @@ void main() {
 
     expect(find.text('Harbour'), findsOneWidget);
     expect(find.textContaining('2 points'), findsOneWidget);
+    await tapRoute(tester, 'r1');
     await tester.tap(find.byKey(const Key('activate_r1')));
     await tester.pumpAndSettle();
 
@@ -190,8 +476,8 @@ void main() {
     await pumpApp(tester);
     await openMenuItem(tester, 'Routes');
 
-    await tester.tap(find.byKey(const Key('delete_r1')));
-    await tester.pumpAndSettle();
+    await tapRoute(tester, 'r1');
+    await routeMore(tester, 'r1', 'delete');
     expect(find.byType(AlertDialog), findsOneWidget);
     expect(api.deletedRoutes, isEmpty);
 
@@ -200,8 +486,7 @@ void main() {
     expect(api.deletedRoutes, isEmpty);
     expect(find.text('Harbour'), findsOneWidget);
 
-    await tester.tap(find.byKey(const Key('delete_r1')));
-    await tester.pumpAndSettle();
+    await routeMore(tester, 'r1', 'delete');
     await tester.tap(find.byKey(const Key('confirmDeleteButton')));
     await tester.pumpAndSettle();
     expect(api.deletedRoutes, ['r1']);
@@ -211,14 +496,14 @@ void main() {
   testWidgets('stop_recording_calls_engine', (tester) async {
     api.recording = 'rec0';
     await pumpApp(tester);
-    await openMenuItem(tester, 'Stop recording');
+    await openMenuItem(tester, 'Stop track · recording');
 
     expect(api.stops, 1);
   });
 
   testWidgets('start_recording_calls_engine', (tester) async {
     await pumpApp(tester);
-    await openMenuItem(tester, 'Start recording');
+    await openMenuItem(tester, 'Start track');
 
     expect(api.startedTracks, hasLength(1));
     expect(api.startedTracks.single, startsWith('Track 20'));
@@ -230,6 +515,15 @@ void main() {
     await openMenuItem(tester, 'Tracks');
 
     expect(find.text('Morning'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('trackRow_t1')));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(
+        of: find.byKey(const Key('trackRow_t1')),
+        matching: find.byTooltip('More'),
+      ),
+    );
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('delete_t1')));
     await tester.pumpAndSettle();
     expect(api.deletedTracks, isEmpty);
@@ -251,6 +545,8 @@ void main() {
     );
     await pumpApp(tester);
     await openMenuItem(tester, 'Tracks');
+    await tester.tap(find.byKey(const Key('trackRow_t1')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('show_t1')));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
@@ -298,11 +594,13 @@ void main() {
     api.routes['r1'] = twoPoints();
     await pumpApp(tester);
     await openMenuItem(tester, 'Routes');
+    await tapRoute(tester, 'r1');
     await tester.tap(find.byKey(const Key('activate_r1')));
     await tester.pumpAndSettle();
     expect(api.followedCopy!.points, hasLength(2));
 
     await openMenuItem(tester, 'Routes');
+    // The followed route is open already.
     await tester.tap(find.byKey(const Key('edit_r1')));
     await tester.pumpAndSettle();
     final c = tester.getCenter(find.byType(FlutterMap));
@@ -318,15 +616,16 @@ void main() {
     api.routes['r1'] = twoPoints();
     await pumpApp(tester);
     await openMenuItem(tester, 'Routes');
+    await tapRoute(tester, 'r1');
     await tester.tap(find.byKey(const Key('activate_r1')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('routePoint0')), findsOneWidget);
 
     await openMenuItem(tester, 'Routes');
-    await tester.tap(find.byKey(const Key('delete_r1')));
-    await tester.pumpAndSettle();
+    await routeMore(tester, 'r1', 'delete');
     await tester.tap(find.byKey(const Key('confirmDeleteButton')));
     await tester.pumpAndSettle();
+    // The list stays, as after any delete.
     await tester.tap(find.byKey(const Key('backButton')));
     await tester.pumpAndSettle();
 
@@ -354,7 +653,7 @@ void main() {
       message: 'disk full',
     );
     await pumpApp(tester);
-    await openMenuItem(tester, 'Stop recording');
+    await openMenuItem(tester, 'Stop track · recording');
     await tester.pump();
 
     expect(find.text('disk full'), findsOneWidget);
@@ -423,6 +722,7 @@ void main() {
     api.routes['r1'] = twoPoints();
     await pumpApp(tester);
     await openMenuItem(tester, 'Routes');
+    await tapRoute(tester, 'r1');
     await tester.tap(find.byKey(const Key('activate_r1')));
     await tester.pumpAndSettle();
     expect(
@@ -435,6 +735,413 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.byKey(const Key('routePoint0')), findsNothing);
   });
+
+  // Part 4: quiet rows.
+  RouteDto other() => RouteDto(
+    id: 'r2',
+    name: 'Coast',
+    points: [wp('c', 'C1', 18.8, 72.7), wp('d', 'C2', 18.9, 72.9)],
+  );
+
+  testWidgets('active_route_first_and_open', (tester) async {
+    api.routes['r0'] = RouteDto(
+      id: 'r0',
+      name: 'Aaa first by order',
+      points: [wp('e', 'E', 18.8, 72.7), wp('f', 'F', 18.9, 72.9)],
+    );
+    api.routes['r1'] = twoPoints();
+    api.activeId = 'r1';
+    await pumpApp(tester);
+    await openMenuItem(tester, 'Routes');
+    final y1 = tester.getTopLeft(find.byKey(const Key('routeRow_r1'))).dy;
+    final y0 = tester.getTopLeft(find.byKey(const Key('routeRow_r0'))).dy;
+    expect(y1, lessThan(y0), reason: 'the followed route sits first');
+    expect(find.text('FOLLOWING'), findsOneWidget);
+    expect(find.textContaining('ACTIVE'), findsNothing);
+    expect(find.byKey(const Key('leg_r1_0')), findsOneWidget);
+    expect(find.byKey(const Key('leg_r0_0')), findsNothing);
+    expect(find.text('Stop following'), findsOneWidget);
+    expect(find.byKey(const Key('stopFollowingButton')), findsNothing);
+  });
+
+  testWidgets('follow_from_open_row', (tester) async {
+    api.routes['r1'] = twoPoints();
+    await pumpApp(tester);
+    // Menu, Routes, row, Follow: four taps from the chart.
+    await openMenuItem(tester, 'Routes');
+    await tester.tap(find.byKey(const Key('routeRow_r1')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('activate_r1')));
+    await tester.pumpAndSettle();
+    expect(api.activated, ['r1']);
+    expect(find.byType(FlutterMap), findsOneWidget);
+    expect(find.byKey(const Key('newRouteButton')), findsNothing);
+    expect(find.byKey(const Key('routePoint0')), findsOneWidget);
+  });
+
+  testWidgets('stop_following_from_row', (tester) async {
+    api.routes['r1'] = twoPoints();
+    api.activeId = 'r1';
+    await pumpApp(tester);
+    await openMenuItem(tester, 'Routes');
+    await tester.tap(find.byKey(const Key('activate_r1')));
+    await tester.pumpAndSettle();
+    expect(api.activeId, isNull);
+    expect(api.deactivations, 1);
+    expect(find.byKey(const Key('newRouteButton')), findsNothing);
+    expect(find.byKey(const Key('routePoint0')), findsNothing);
+  });
+
+  testWidgets('delete_active_asks_to_stop_first', (tester) async {
+    api.routes['r1'] = twoPoints();
+    api.activeId = 'r1';
+    await pumpApp(tester);
+    await openMenuItem(tester, 'Routes');
+    await routeMore(tester, 'r1', 'delete');
+    expect(find.text('Stop following and delete Harbour?'), findsOneWidget);
+    // Cancel: still followed, nothing deleted.
+    await tester.tap(find.byKey(const Key('cancelButton')));
+    await tester.pumpAndSettle();
+    expect(api.deletedRoutes, isEmpty);
+    expect(api.deactivations, 0);
+    expect(api.activeId, 'r1');
+    expect(find.text('FOLLOWING'), findsOneWidget);
+    // Yes: the engine stops following and deletes; Dart does not.
+    await routeMore(tester, 'r1', 'delete');
+    await tester.tap(find.byKey(const Key('confirmDeleteButton')));
+    await tester.pumpAndSettle();
+    expect(api.deletedRoutes, ['r1']);
+    expect(api.activeId, isNull);
+    expect(api.routes, isEmpty);
+    // Only the delete is asked of the engine; it stops following itself.
+    expect(api.deactivations, 0);
+    expect(api.routeCalls, ['delete']);
+    // The sailor asked to delete, not to leave: the list is still there.
+    expect(find.byKey(const Key('newRouteButton')), findsOneWidget);
+  });
+
+  testWidgets('failed_delete_of_active_keeps_following', (tester) async {
+    api.routes['r1'] = twoPoints();
+    api.activeId = 'r1';
+    api.failDeleteRoute = const BridgeError(
+      kind: BridgeErrorKind.store,
+      message: 'file busy',
+    );
+    await pumpApp(tester);
+    await openMenuItem(tester, 'Routes');
+    await routeMore(tester, 'r1', 'delete');
+    await tester.tap(find.byKey(const Key('confirmDeleteButton')));
+    await tester.pumpAndSettle();
+    expect(api.deactivations, 0);
+    expect(api.activeId, 'r1');
+    expect(find.text('FOLLOWING'), findsOneWidget);
+    expect(find.text('file busy'), findsOneWidget);
+    expect(find.byKey(const Key('newRouteButton')), findsOneWidget);
+    expect(find.byKey(const Key('routeRow_r1')), findsOneWidget);
+  });
+
+  testWidgets('changes_tick_follows_active_route', (tester) async {
+    api.routes['r1'] = twoPoints();
+    api.activeId = 'r1';
+    String? now = 'r1';
+    final tick = ValueNotifier<int>(0);
+    addTearDown(tick.dispose);
+    tester.view.physicalSize = const Size(800, 1200);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: DhruvaTheme.of(
+          ColourModeDto.day,
+          density: UiDensity.comfortable,
+        ),
+        home: RoutesScreen(
+          api: api,
+          activeId: 'r1',
+          changes: tick,
+          readActiveId: () => now,
+          onActivate: (_) {},
+          onEdit: (_) {},
+          onNew: () {},
+          onStopFollowing: () {},
+          onRouteDeleted: (_) {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('FOLLOWING'), findsOneWidget);
+    // Stopped on the chart, or arrived: the list follows.
+    now = null;
+    tick.value++;
+    await tester.pumpAndSettle();
+    expect(find.text('FOLLOWING'), findsNothing);
+    // Followed again from elsewhere.
+    now = 'r1';
+    tick.value++;
+    await tester.pumpAndSettle();
+    expect(find.text('FOLLOWING'), findsOneWidget);
+  });
+
+  testWidgets('stop_keeps_a_pinned_row_listed_until_reload', (tester) async {
+    // More routes than one page, the followed one beyond it.
+    for (var i = 0; i < routesPageSize + 5; i++) {
+      api.routes['q$i'] = RouteDto(id: 'q$i', name: 'Q$i', points: const []);
+    }
+    api.routes['z'] = RouteDto(
+      id: 'z',
+      name: 'Zulu',
+      points: [wp('a', 'WP1', 18.9, 72.8), wp('b', 'WP2', 19.0, 72.7)],
+    );
+    api.activeId = 'z';
+    final map = MapController();
+    addTearDown(map.dispose);
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      DhruvaApp(initialChartView: testView, api: api, mapController: map),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.ensureVisible(find.byKey(const Key('menuPlace_routes')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('menuPlace_routes')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('routeRow_z')), findsOneWidget);
+    expect(find.text('FOLLOWING'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('activate_z')));
+    await tester.pumpAndSettle();
+    expect(api.activeId, isNull);
+    expect(find.byKey(const Key('routeRow_z')), findsOneWidget);
+    expect(find.text('FOLLOWING'), findsNothing);
+    expect(find.text('Follow'), findsOneWidget);
+  });
+
+  testWidgets('narrow_stop_closes_to_the_chart', (tester) async {
+    api.routes['r1'] = twoPoints();
+    api.activeId = 'r1';
+    await pumpApp(tester);
+    await openMenuItem(tester, 'Routes');
+    await tester.tap(find.byKey(const Key('activate_r1')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('newRouteButton')), findsNothing);
+  });
+
+  testWidgets('wide_preview_across_the_date_line_takes_the_short_way', (
+    tester,
+  ) async {
+    api.routes['r1'] = RouteDto(
+      id: 'r1',
+      name: 'Fiji',
+      points: [wp('a', 'A', -17.0, 179.0), wp('b', 'B', -17.0, -179.0)],
+    );
+    final map = MapController();
+    addTearDown(map.dispose);
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      DhruvaApp(initialChartView: testView, api: api, mapController: map),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.ensureVisible(find.byKey(const Key('menuPlace_routes')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('menuPlace_routes')));
+    await tester.pumpAndSettle();
+    await tapRoute(tester, 'r1');
+    final lon = map.camera.center.longitude;
+    expect(lon.abs(), greaterThan(178), reason: 'around 180, not around 0');
+    expect(map.camera.zoom, greaterThan(5));
+  });
+
+  test('bounds_of_points_takes_the_shorter_longitude_span', () {
+    LatLonDto p(double lat, double lon) => LatLonDto(lat: lat, lon: lon);
+    final one = boundsOfPoints([p(10, 20)]);
+    expect([one.south, one.west, one.north, one.east], [10, 20, 10, 20]);
+    final plain = boundsOfPoints([p(1, 10), p(5, 30), p(3, 20)]);
+    expect([plain.south, plain.west, plain.north, plain.east], [1, 10, 5, 30]);
+    final across = boundsOfPoints([p(-17, 179), p(-16, -179), p(-18, 180)]);
+    expect([across.south, across.north], [-18, -16]);
+    expect(across.west, 179);
+    expect(across.east, -179);
+  });
+
+  testWidgets('a_plain_route_asks_as_before', (tester) async {
+    api.routes['r1'] = twoPoints();
+    await pumpApp(tester);
+    await openMenuItem(tester, 'Routes');
+    await tapRoute(tester, 'r1');
+    await routeMore(tester, 'r1', 'delete');
+    expect(
+      find.text('"Harbour" will be deleted. This cannot be undone.'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('wide_tap_previews', (tester) async {
+    api.routes['r1'] = twoPoints();
+    api.routes['r2'] = RouteDto(
+      id: 'r2',
+      name: 'Single',
+      points: [wp('s', 'S', 17.0, 71.0)],
+    );
+    final map = MapController();
+    addTearDown(map.dispose);
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      DhruvaApp(initialChartView: testView, api: api, mapController: map),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.ensureVisible(find.byKey(const Key('menuPlace_routes')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('menuPlace_routes')));
+    await tester.pumpAndSettle();
+    await tapRoute(tester, 'r1');
+    expect(map.camera.center.latitude, closeTo(18.95, 0.2));
+    expect(map.camera.center.longitude, closeTo(72.75, 0.2));
+    // The list stays; a one-point route is a point box.
+    await tapRoute(tester, 'r2');
+    expect(map.camera.center.latitude, closeTo(17.0, 1e-6));
+    expect(map.camera.center.longitude, closeTo(71.0, 1e-6));
+    expect(find.byKey(const Key('newRouteButton')), findsOneWidget);
+    // Follow keeps the list open and the row updates.
+    await tester.tap(find.byKey(const Key('activate_r2')));
+    await tester.pumpAndSettle();
+    expect(api.activated, ['r2']);
+    expect(find.byKey(const Key('newRouteButton')), findsOneWidget);
+    expect(find.text('FOLLOWING'), findsOneWidget);
+    expect(find.text('Stop following'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('activate_r2')));
+    await tester.pumpAndSettle();
+    expect(api.activeId, isNull);
+    expect(find.text('FOLLOWING'), findsNothing);
+    expect(find.text('Follow'), findsOneWidget);
+    expect(find.byKey(const Key('newRouteButton')), findsOneWidget);
+  });
+
+  testWidgets('wide_window_but_page_not_in_sidebar_acts_narrow', (
+    tester,
+  ) async {
+    api.routes['r1'] = twoPoints();
+    final calls = <String>[];
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: DhruvaTheme.of(
+          ColourModeDto.day,
+          density: UiDensity.comfortable,
+        ),
+        home: WideScope(
+          child: RoutesScreen(
+            api: api,
+            activeId: null,
+            onPreview: (_) => calls.add('preview'),
+            onActivate: (_) => calls.add('activate'),
+            onEdit: (_) {},
+            onNew: () {},
+            onStopFollowing: () => calls.add('stop'),
+            onRouteDeleted: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tapRoute(tester, 'r1');
+    expect(calls, isEmpty, reason: 'a row tap moves no hidden chart');
+  });
+
+  for (final run in ['comfortable', 'compact', 'linux']) {
+    for (final mode in [ColourModeDto.day, ColourModeDto.night]) {
+      testWidgets('open_row_sizes_and_no_white_${run}_${mode.name}', (
+        tester,
+      ) async {
+        if (run == 'linux') {
+          debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+          addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        }
+        final min = run == 'comfortable' ? 48.0 : 40.0;
+        api.routes['r1'] = twoPoints();
+        api.routes['r2'] = other();
+        api.activeId = 'r1';
+        tester.view.physicalSize = const Size(800, 1200);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        await tester.pumpWidget(
+          DhruvaApp(
+            initialChartView: testView,
+            api: api,
+            initialMode: mode,
+            initialSize: switch (run) {
+              'comfortable' => UiSize.comfortable,
+              'compact' => UiSize.compact,
+              _ => UiSize.auto,
+            },
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+        await openMenuItem(tester, 'Routes');
+        expectOnlyMobFilledAtNight(
+          tester,
+          find.byType(RoutesScreen),
+          night: mode == ColourModeDto.night,
+        );
+        for (final k in ['activate_r1', 'edit_r1', 'pageMenu']) {
+          final size = tester.getSize(find.byKey(Key(k)));
+          expect(size.height, greaterThanOrEqualTo(min), reason: k);
+        }
+        final more = find.descendant(
+          of: find.byKey(const Key('routeRow_r1')),
+          matching: find.byTooltip('More'),
+        );
+        expect(tester.getSize(more).height, greaterThanOrEqualTo(min));
+        await tester.tap(more);
+        await tester.pumpAndSettle();
+        for (final k in ['export_r1', 'delete_r1']) {
+          expect(
+            tester.getSize(find.byKey(Key(k))).height,
+            greaterThanOrEqualTo(min),
+            reason: k,
+          );
+        }
+        if (mode == ColourModeDto.night) {
+          final white = <String>[];
+          void walk(Element e) {
+            final w = e.widget;
+            void check(Color? c, String what) {
+              if (c != null && c.a > 0 && c.r > 0.5 && c.g > 0.5 && c.b > 0.5) {
+                white.add('$what $c');
+              }
+            }
+
+            if (w is Material) check(w.color, 'Material');
+            if (w is DecoratedBox && w.decoration is BoxDecoration) {
+              check((w.decoration as BoxDecoration).color, 'Box');
+            }
+            if (w is RichText) check(w.text.style?.color, 'Text');
+            if (w is Icon) check(w.color ?? IconTheme.of(e).color, 'Icon');
+            e.visitChildren(walk);
+          }
+
+          walk(tester.element(find.byType(RoutesScreen)));
+          walk(
+            tester.element(
+              find
+                  .ancestor(
+                    of: find.byKey(const Key('delete_r1')),
+                    matching: find.byType(Material),
+                  )
+                  .first,
+            ),
+          );
+          expect(white, isEmpty);
+        }
+        expect(tester.takeException(), isNull);
+      });
+    }
+  }
 
   // Final review: a list that cannot be read is told, not a red screen.
   for (final (item, fail) in [
@@ -492,7 +1199,7 @@ void main() {
         final t = api.rangeBearing(rb.$1, rb.$2).bearingDeg;
         expect(t, closeTo(90, 5));
         final shown = tester.widget<Text>(find.byKey(const Key('legBearing')));
-        expect(shown.data, contains('${(t + 10).round()}°M'));
+        expect(shown.data, contains('${(t - 10).round()}°M'));
         expect(shown.data, contains('${t.round()}°T'));
       });
 
@@ -533,15 +1240,15 @@ void main() {
             .widget<Text>(find.byKey(const Key('leg_r1_1')))
             .data!;
         expect(one, matches(r'^Leg 1: \d{3}°T / \d{3}°M · \d+\.\d+ nm$'));
-        // Leg 1 starts west (+10), leg 2 starts east (-20).
+        // Leg 1 starts where the variation is 10 E (magnetic = true - 10),
+        // leg 2 where it is 20 W (magnetic = true + 20).
         final m1 = RegExp(r'(\d{3})°T / (\d{3})°M').firstMatch(one)!;
-        expect((int.parse(m1.group(2)!) - int.parse(m1.group(1)!)) % 360, 10);
+        expect((int.parse(m1.group(2)!) - int.parse(m1.group(1)!)) % 360, 350);
         final m2 = RegExp(r'(\d{3})°T / (\d{3})°M').firstMatch(two)!;
-        expect((int.parse(m2.group(2)!) - int.parse(m2.group(1)!)) % 360, 340);
+        expect((int.parse(m2.group(2)!) - int.parse(m2.group(1)!)) % 360, 20);
         expect(two, startsWith('Leg 2: 000°T'));
         // Folds again.
-        await tester.tap(find.byKey(const Key('routeRow_r1')));
-        await tester.pump();
+        await tapRoute(tester, 'r1');
         expect(find.byKey(const Key('leg_r1_0')), findsNothing);
       });
 
@@ -561,9 +1268,232 @@ void main() {
           contains('—°M'),
         );
       });
+
+      // #138: after a stop the chart shows what the engine follows.
+      Future<void> followR1(WidgetTester tester) async {
+        api.routes['r1'] = twoPoints();
+        await pumpLegs(tester, BearingMode.trueOnly);
+        await openMenuItem(tester, 'Routes');
+        await tapRoute(tester, 'r1');
+        await tester.tap(find.byKey(const Key('activate_r1')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('routePoint0')), findsOneWidget);
+      }
+
+      /// Open Routes (the followed route is open already) and press its
+      /// Stop following; narrow goes back to the chart.
+      Future<void> pressStop(WidgetTester tester) async {
+        await openMenuItem(tester, 'Routes');
+        expect(stopLabel(), findsOneWidget);
+        await tester.tap(find.byKey(const Key('activate_r1')));
+        await tester.pumpAndSettle();
+      }
+
+      testWidgets('stop_following_clears_the_route_$where', (tester) async {
+        await followR1(tester);
+        await pressStop(tester);
+
+        expect(api.activeId, isNull);
+        expect(find.byKey(const Key('routePoint0')), findsNothing);
+        await openMenuItem(tester, 'Routes');
+        await tapRoute(tester, 'r1');
+        expect(stopLabel(), findsNothing);
+      });
+
+      testWidgets('refused_stop_keeps_the_followed_route_$where', (
+        tester,
+      ) async {
+        await followR1(tester);
+        api.failDeactivate = _storeError;
+        await pressStop(tester);
+
+        expect(find.text('database locked'), findsOneWidget);
+        expect(api.activeId, 'r1');
+        expect(find.byKey(const Key('routePoint0')), findsOneWidget);
+        await openMenuItem(tester, 'Routes');
+        expect(stopLabel(), findsOneWidget);
+      });
+
+      testWidgets(
+        'refused_reactivation_after_edit_keeps_the_old_route_$where',
+        (tester) async {
+          await followR1(tester);
+          await openMenuItem(tester, 'Routes');
+          await tester.tap(find.byKey(const Key('edit_r1')));
+          await tester.pumpAndSettle();
+          final c = tester.getCenter(find.byType(FlutterMap));
+          await tapChart(tester, c + const Offset(0, 200));
+          api.failActivate = _storeError;
+          await tester.tap(find.byKey(const Key('doneButton')));
+          await tester.pumpAndSettle();
+
+          // The engine still follows its copy of the old two points.
+          expect(api.activeId, 'r1');
+          expect(api.followedCopy!.points, hasLength(2));
+          expect(find.byKey(const Key('routePoint0')), findsOneWidget);
+          expect(find.byKey(const Key('routePoint2')), findsNothing);
+          await openMenuItem(tester, 'Routes');
+          expect(stopLabel(), findsOneWidget);
+        },
+      );
+
+      // Wide: the list stays open after Stop and must show the engine's
+      // answer too.
+      testWidgets('refused_stop_in_the_sidebar_keeps_stop_following_$where', (
+        tester,
+      ) async {
+        if (linux) {
+          debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+          addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        }
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        api.routes['r1'] = twoPoints();
+        api.activeId = 'r1';
+        await tester.pumpWidget(
+          DhruvaApp(initialChartView: testView, api: api, initialSize: size),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+        final routes = find.byKey(const Key('menuPlace_routes'));
+        await tester.ensureVisible(routes);
+        await tester.pumpAndSettle();
+        await tester.tap(routes);
+        await tester.pumpAndSettle();
+        expect(stopLabel(), findsOneWidget);
+
+        api.failDeactivate = _storeError;
+        await tester.tap(find.byKey(const Key('activate_r1')));
+        await tester.pumpAndSettle();
+        expect(api.activeId, 'r1');
+        expect(stopLabel(), findsOneWidget);
+        expect(find.byKey(const Key('routePoint0')), findsOneWidget);
+      });
+
+      // #141: after a MOB the chart shows the route the engine follows
+      // again, with the engine's points.
+      Future<void> mobThenResume(
+        WidgetTester tester, {
+        RouteDto? editTo,
+      }) async {
+        await followR1(tester);
+        api.markMob();
+        await tester.pumpAndSettle();
+        // Suspended: nothing is followed or drawn.
+        expect(api.activeId, isNull);
+        expect(find.byKey(const Key('routePoint0')), findsNothing);
+        if (editTo != null) await api.saveRoute(editTo);
+        await api.clearMob();
+        await tester.pumpAndSettle();
+        api.resumeSuspendedRoute();
+        await tester.pumpAndSettle();
+      }
+
+      testWidgets('route_resumed_after_mob_is_drawn_again_$where', (
+        tester,
+      ) async {
+        await mobThenResume(tester);
+        expect(api.activeId, 'r1');
+        expect(find.byKey(const Key('routePoint0')), findsOneWidget);
+        expect(find.byKey(const Key('routePoint1')), findsOneWidget);
+        // The followed route's row is open, with its Stop following.
+        await openMenuItem(tester, 'Routes');
+        expect(stopLabel(), findsOneWidget);
+      });
+
+      testWidgets(
+        'route_edited_during_mob_resumes_with_its_new_points_$where',
+        (tester) async {
+          final edited = RouteDto(
+            id: 'r1',
+            name: 'Harbour',
+            points: [...twoPoints().points, wp('c', 'WP3', 18.95, 72.75)],
+          );
+          await mobThenResume(tester, editTo: edited);
+          expect(api.followedCopy!.points, hasLength(3));
+          for (final i in [0, 1, 2]) {
+            expect(find.byKey(Key('routePoint$i')), findsOneWidget);
+          }
+        },
+      );
+
+      testWidgets('route_followed_from_the_engine_copy_is_drawn_$where', (
+        tester,
+      ) async {
+        // The data file lost the route during the MOB: the engine resumes
+        // its own copy, and the chart draws that, not nothing.
+        await followR1(tester);
+        api.markMob();
+        await tester.pumpAndSettle();
+        api.routes.remove('r1');
+        await api.clearMob();
+        await tester.pumpAndSettle();
+        api.resumeSuspendedRoute();
+        await tester.pumpAndSettle();
+        expect(api.activeId, 'r1');
+        expect(find.byKey(const Key('routePoint1')), findsOneWidget);
+      });
+
+      testWidgets('refused_resume_draws_nothing_$where', (tester) async {
+        await followR1(tester);
+        api.markMob();
+        await tester.pumpAndSettle();
+        await api.clearMob();
+        await tester.pumpAndSettle();
+        api.failResume = _storeError;
+        expect(api.resumeSuspendedRoute, throwsA(isA<BridgeError>()));
+        await tester.pumpAndSettle();
+        expect(api.activeId, isNull);
+        expect(find.byKey(const Key('routePoint0')), findsNothing);
+      });
+
+      testWidgets('unreadable_engine_route_keeps_the_line_$where', (
+        tester,
+      ) async {
+        // Resumed, but the engine's copy cannot be read: the line drawn
+        // stays rather than hide a followed route.
+        await followR1(tester);
+        api.failActiveRoute = _storeError;
+        api.activeId = 'r1';
+        api.emit(const EngineEventDto(kind: EngineEventKind.follow));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('routePoint0')), findsOneWidget);
+      });
+
+      // #142: the arrival at the last point ends following on the chart.
+      testWidgets('finished_route_is_cleared_$where', (tester) async {
+        await followR1(tester);
+        api.activeId = null; // the engine drops a finished route
+        api.followedCopy = null;
+        api.emit(
+          const EngineEventDto(
+            kind: EngineEventKind.follow,
+            follow: FollowStatusDto(
+              nextIndex: 1,
+              nextName: 'WP2',
+              dtwNm: 0,
+              btwDeg: 0,
+              xteNm: 0,
+              finished: true,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('routePoint0')), findsNothing);
+        await openMenuItem(tester, 'Routes');
+        await tapRoute(tester, 'r1');
+        expect(find.byKey(const Key('activate_r1')), findsOneWidget);
+        expect(stopLabel(), findsNothing);
+      });
     }
   }
 }
+
+/// The followed route's Stop following button, on its open row.
+Finder stopLabel() => find.descendant(
+  of: find.byKey(const Key('activate_r1')),
+  matching: find.text('Stop following'),
+);
 
 const _storeError = BridgeError(
   kind: BridgeErrorKind.store,

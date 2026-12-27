@@ -19,9 +19,11 @@ With no charts yet you see the built-in world base map: land outlines,
 enough to find your way round the globe but not for navigation.
 
 **On Android** Dhruva asks for your location. Allow it, or the boat
-position, the anchor watch and MOB get nothing from the device GPS.
-Dhruva also asks to show notifications the first time the anchor watch
-or a MOB starts; allow that too, so the alarm can show on the lock screen.
+position and MOB get nothing from the device GPS. (A phone or tablet
+does not run the anchor watch: see
+[Anchor watch](anchor-watch.md#where-it-runs).) Dhruva also asks to show
+notifications the first time a MOB starts; allow that too, so the alarm
+can show on the lock screen.
 
 **On Linux** the position comes from the system location service
 (GeoClue). Many laptops have no GPS; they may show no position or only a
@@ -39,9 +41,11 @@ Next: [add your charts](charts.md).
 
 The simulator is a pretend boat, for trying Dhruva on land.
 
-1. Open **Menu → Settings** and scroll to **Simulator**.
-2. Type a **Speed (kn)** (0 to 99) and a **Course (°)** (0 to 360).
-3. Turn on the **Simulator** switch.
+1. Open **Menu → Settings → GPS**.
+2. Turn on the **Simulator** switch.
+3. Change **Speed (kn)** (0 to 99) and **Course (°T)** (0 to 360) if you
+   like. They save when you leave the box, and the boat carries on from
+   where it is.
 
 The pretend boat starts at the centre of the chart and sails at that speed
 and course. While it runs, a banner at the top of every screen says

@@ -17,10 +17,11 @@ import 'group_button.dart';
 
 /// The one sheet for what the chart shows, opened from the group button:
 /// the groups, the layers (tides) and the charts here, one row per chart
-/// folder. Pops with the chosen group's id, [allChartsChoice], or null.
-/// Chart and folder switches and folder names are saved. [centre],
-/// [bounds] and [zoom] are the map view when it opened; "Charts here" is
-/// read for that view only.
+/// folder (a [ChartsPanel]). Pops with the chosen group's id,
+/// [allChartsChoice], or null. [centre], [bounds] and [zoom] are the map
+/// view when it opened; "Charts here" is read for that view only. With [getCharts], "All charts" says "No charts
+/// here" with a "Get charts" button when no chart covers the view; it pops
+/// [getChartsChoice].
 Future<String?> showChartSheet(
   BuildContext context, {
   required EngineApi api,
@@ -29,7 +30,19 @@ Future<String?> showChartSheet(
   required LatLngBounds bounds,
   required int zoom,
   required TidePrefsController tidePrefs,
+  bool getCharts = false,
 }) {
+  // The sheet's view does not move while it is up: a camera that stays put.
+  final camera = ValueNotifier<MapCamera>(
+    MapCamera(
+      crs: const Epsg3857(),
+      center: centre,
+      zoom: zoom.toDouble(),
+      rotation: 0,
+      nonRotatedSize: const Size(1, 1),
+      bounds: bounds,
+    ),
+  );
   return showDhruvaSheet<String>(
     bodyScrolls: true,
     context: context,
@@ -37,39 +50,67 @@ Future<String?> showChartSheet(
     constraints: BoxConstraints(
       maxHeight: MediaQuery.sizeOf(context).height * 0.5,
     ),
-    builder: (sheet) => _ChartSheet(
+    builder: (sheet) => ChartsPanel(
       api: api,
       active: active,
-      centre: centre,
-      bounds: bounds,
-      zoom: zoom,
+      camera: camera,
       tidePrefs: tidePrefs,
+      onGroup: (id) => Navigator.of(sheet).pop(id ?? allChartsChoice),
+      onGetCharts: getCharts
+          ? () => Navigator.of(sheet).pop(getChartsChoice)
+          : null,
     ),
   );
 }
 
-class _ChartSheet extends StatefulWidget {
-  const _ChartSheet({
+/// What the chart shows, as one panel: the groups, the layers (tides) and
+/// the charts here, one row per chart folder. It sits in the Charts sheet
+/// (narrow) or in the sidebar (wide). A tap on a group calls [onGroup]
+/// (null is "All charts") and moves the tick; the host decides whether the
+/// panel then closes. "Charts here" is read for the [camera]'s view, and
+/// again once the camera has been still for 300 ms. With [onGetCharts],
+/// "All charts" says "No charts here" with a "Get charts" button when no
+/// chart covers the view. Chart and folder switches and folder names are
+/// saved.
+class ChartsPanel extends StatefulWidget {
+  const ChartsPanel({
+    super.key,
     required this.api,
     required this.active,
-    required this.centre,
-    required this.bounds,
-    required this.zoom,
+    required this.camera,
     required this.tidePrefs,
+    required this.onGroup,
+    this.onGetCharts,
   });
 
   final EngineApi api;
+
+  /// The active group's id; null for all charts.
   final String? active;
-  final LatLng centre;
-  final LatLngBounds bounds;
-  final int zoom;
+
+  /// The chart's view.
+  final ValueListenable<MapCamera> camera;
   final TidePrefsController tidePrefs;
 
+  /// A group was chosen (null: all charts).
+  final ValueChanged<String?> onGroup;
+
+  /// Offers "Get charts" when no chart covers the view; null: no offer.
+  final VoidCallback? onGetCharts;
+
+  /// How long the camera must be still before "Charts here" is read again.
+  static const settle = Duration(milliseconds: 300);
+
   @override
-  State<_ChartSheet> createState() => _ChartSheetState();
+  State<ChartsPanel> createState() => _ChartsPanelState();
 }
 
-class _ChartSheetState extends State<_ChartSheet> {
+class _ChartsPanelState extends State<ChartsPanel> {
+  late String? _active = widget.active;
+  Timer? _settle;
+
+  LatLng get _centre => widget.camera.value.center;
+
   List<ChartGroupDto> _groups = const [];
   List<ChartGroupDto> _auto = const [];
   List<ChartHereDto> _here = const [];
@@ -87,6 +128,7 @@ class _ChartSheetState extends State<_ChartSheet> {
   @override
   void initState() {
     super.initState();
+    widget.camera.addListener(_cameraMoved);
     _read();
     unawaited(_loadPlugins());
     _sub = widget.api.events().listen((e) {
@@ -104,26 +146,46 @@ class _ChartSheetState extends State<_ChartSheet> {
   }
 
   @override
+  void didUpdateWidget(ChartsPanel old) {
+    super.didUpdateWidget(old);
+    if (old.camera != widget.camera) {
+      old.camera.removeListener(_cameraMoved);
+      widget.camera.addListener(_cameraMoved);
+    }
+    if (old.active != widget.active) _active = widget.active;
+  }
+
+  @override
   void dispose() {
+    _settle?.cancel();
+    widget.camera.removeListener(_cameraMoved);
     _sub.cancel();
     super.dispose();
   }
 
-  /// Both lists as the engine has them now, for the view the sheet opened
-  /// at.
+  /// The chart moved: read again once it has been still.
+  void _cameraMoved() {
+    _settle?.cancel();
+    _settle = Timer(ChartsPanel.settle, () {
+      if (mounted) setState(_read);
+    });
+  }
+
+  /// Both lists as the engine has them now, for the chart's view now.
   void _read() {
     final api = widget.api;
     try {
       _auto = api.listAutoChartGroups();
-      final b = widget.bounds;
+      final cam = widget.camera.value;
+      final b = cam.visibleBounds;
       _here = api.chartsHere(
-        widget.centre.latitude,
-        widget.centre.longitude,
+        cam.center.latitude,
+        cam.center.longitude,
         b.south,
         b.west,
         b.north,
         b.east,
-        widget.zoom,
+        cam.zoom.round(),
       );
       _covers.clear();
     } on BridgeError {
@@ -167,11 +229,12 @@ class _ChartSheetState extends State<_ChartSheet> {
   int _loadGen = 0;
 
   /// The hand-made groups and where each covers the view come from the
-  /// data file, off the UI isolate. Until they arrive the sheet shows the
+  /// data file, off the UI isolate. Until they arrive the panel shows the
   /// previous list, and a group counts as covering.
   Future<void> _loadGroups() async {
     final gen = ++_loadGen;
     final api = widget.api;
+    final centre = _centre;
     try {
       final groups = await api.listChartGroups();
       if (!mounted || gen != _loadGen) return;
@@ -181,7 +244,7 @@ class _ChartSheetState extends State<_ChartSheet> {
       final covers = await Future.wait([
         for (final id in ids)
           api
-              .groupCovers(id, widget.centre.latitude, widget.centre.longitude)
+              .groupCovers(id, centre.latitude, centre.longitude)
               .then((c) => c, onError: (_) => true),
       ]);
       if (!mounted || gen != _loadGen) return;
@@ -203,8 +266,8 @@ class _ChartSheetState extends State<_ChartSheet> {
       await widget.api.setChartOn(
         path,
         on,
-        widget.centre.latitude,
-        widget.centre.longitude,
+        _centre.latitude,
+        _centre.longitude,
       );
     } on BridgeError {
       // Show what the engine has.
@@ -217,8 +280,8 @@ class _ChartSheetState extends State<_ChartSheet> {
       await widget.api.setFolderOn(
         folder,
         on,
-        widget.centre.latitude,
-        widget.centre.longitude,
+        _centre.latitude,
+        _centre.longitude,
       );
     } on BridgeError {
       // Show what the engine has.
@@ -259,14 +322,20 @@ class _ChartSheetState extends State<_ChartSheet> {
       c.state != ChartHereStateDto.off &&
       c.state != ChartHereStateDto.hiddenInSettings;
 
-  /// One folder in "Charts here": its name, how many charts, the most
-  /// detailed scale, one switch for all of them, and › to its charts.
-  Widget _folderRow(String folder, List<ChartHereDto> charts) {
+  /// One folder in "Charts here": an eye to show or hide all of its charts,
+  /// its name, how many charts and the most detailed scale, and a handle to
+  /// drag it up or down the draw order. Tapping the row opens the folder.
+  Widget _folderRow(
+    String folder,
+    List<ChartHereDto> charts,
+    int index,
+    bool canDrag,
+  ) {
+    final sizes = DhruvaSizes.of(context);
     final scale = charts
         .map((c) => c.info.scale)
         .reduce((a, b) => a < b ? a : b);
     final n = charts.length;
-    final onTop = charts.every((c) => c.onTop);
     final switchable = charts
         .where((c) => c.state != ChartHereStateDto.hiddenInSettings)
         .toList();
@@ -276,29 +345,68 @@ class _ChartSheetState extends State<_ChartSheet> {
     final locked = charts.any(
       (c) => c.folderHoldsLast || c.state == ChartHereStateDto.onlyChartHere,
     );
+    final lockedOn = on && locked;
+    // The row's own height, so the eye and the handle fill it.
+    final box = Size(sizes.sheetRow, sizes.sheetRow);
     return ListTile(
       key: Key('folderRow_$folder'),
+      leading: IconButton(
+        key: Key('folderEye_$folder'),
+        tooltip: on ? 'Hide' : 'Show',
+        style: IconButton.styleFrom(
+          minimumSize: box,
+          fixedSize: box,
+          visualDensity: VisualDensity.standard,
+          tapTargetSize: MaterialTapTargetSize.padded,
+        ),
+        icon: Icon(
+          lockedOn
+              ? Icons.lock
+              : on
+              ? Icons.visibility
+              : Icons.visibility_off,
+        ),
+        onPressed: switchable.isEmpty || lockedOn
+            ? null
+            : () => _toggleFolder(folder, !on),
+      ),
       title: Text(charts.first.folderName),
       subtitle: Text(
         '$n ${n == 1 ? 'chart' : 'charts'} · 1:$scale'
-        '${onTop ? ' · on top' : ''}'
-        '${on && locked ? (n == 1 ? ' · only chart here' : ' · only charts here') : ''}',
+        '${on ? '' : ' · hidden'}'
+        '${lockedOn ? (n == 1 ? ' · only chart here' : ' · only charts here') : ''}',
       ),
       onTap: () => setState(() => _folder = folder),
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Switch(
-            key: Key('folderSwitch_$folder'),
-            value: on,
-            onChanged: switchable.isEmpty || (on && locked)
-                ? null
-                : (v) => _toggleFolder(folder, v),
-          ),
-          const Icon(Icons.chevron_right),
-        ],
-      ),
+      trailing: canDrag
+          ? ReorderableDragStartListener(
+              index: index,
+              child: SizedBox.fromSize(
+                key: Key('folderHandle_$folder'),
+                size: box,
+                child: const Icon(Icons.drag_indicator),
+              ),
+            )
+          : null,
     );
+  }
+
+  /// A folder was dragged: show the new order at once, tell the engine, then
+  /// read what it has (the old order again if it refused).
+  Future<void> _reorder(List<String> order, int from, int to) async {
+    if (from == to) return;
+    final moved = [...order];
+    moved.insert(to, moved.removeAt(from));
+    setState(() {
+      final rank = {for (var i = 0; i < moved.length; i++) moved[i]: i};
+      _here = [..._here]
+        ..sort((a, b) => rank[a.folder]!.compareTo(rank[b.folder]!));
+    });
+    try {
+      await widget.api.setChartFolderOrder(moved);
+    } on BridgeError {
+      // Show what the engine has.
+    }
+    if (mounted) setState(_read);
   }
 
   /// One folder opened: back, its name with Rename, then its charts.
@@ -362,7 +470,7 @@ class _ChartSheetState extends State<_ChartSheet> {
     // The row's place in the group list is fixed here, not when the lazy
     // list builds the row, so scrolling cannot change the key hints.
     Widget groupItem(String? id, String name, int n) {
-      final current = id == widget.active;
+      final current = id == _active;
       final key = id ?? 'all';
       final here = _covered(id);
       final grey = here ? null : theme.disabledColor;
@@ -376,11 +484,31 @@ class _ChartSheetState extends State<_ChartSheet> {
         title: Text(name, style: grey == null ? null : TextStyle(color: grey)),
         subtitle: here
             ? null
+            : id == null && widget.onGetCharts != null
+            // Nothing at all covers this view: offer to get charts.
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('No charts here', style: TextStyle(color: grey)),
+                  TextButton(
+                    key: const Key('getCharts_all'),
+                    style: TextButton.styleFrom(
+                      minimumSize: Size(sizes.tapFloor, sizes.tapFloor),
+                      padding: EdgeInsets.symmetric(horizontal: sizes.gapSmall),
+                    ),
+                    onPressed: widget.onGetCharts,
+                    child: const Text('Get charts'),
+                  ),
+                ],
+              )
             : Text('No charts here', style: TextStyle(color: grey)),
         trailing: current
             ? Icon(Icons.check, key: Key('groupCurrent_$key'))
             : null,
-        onTap: () => Navigator.of(context).pop(id ?? allChartsChoice),
+        onTap: () {
+          setState(() => _active = id);
+          widget.onGroup(id);
+        },
       );
     }
 
@@ -415,26 +543,43 @@ class _ChartSheetState extends State<_ChartSheet> {
       );
     }
     rows.add((_) => heading('Charts here'));
+    // The engine sends the charts in draw order, top first; the map keeps
+    // that order.
     final folders = <String, List<ChartHereDto>>{};
     for (final c in _here) {
       folders.putIfAbsent(c.folder, () => []).add(c);
     }
     final open = _folder == null ? null : folders[_folder];
-    if (open != null) {
-      rows.addAll(_folderRows(open));
-    } else {
-      for (final e in folders.entries) {
-        rows.add((_) => _folderRow(e.key, e.value));
-      }
-    }
+    final here = folders.entries.toList();
+    if (open != null) rows.addAll(_folderRows(open));
+    final order = [for (final e in here) e.key];
     return SafeArea(
       child: ListTileTheme(
         data: ListTileThemeData(minTileHeight: sizes.sheetRow),
-        child: ListView.builder(
+        // One scroll area: the groups and layers, then the folder rows.
+        child: CustomScrollView(
           key: const Key('groupSheet'),
           shrinkWrap: true,
-          itemCount: rows.length,
-          itemBuilder: (context, i) => rows[i](context),
+          slivers: [
+            SliverList.builder(
+              itemCount: rows.length,
+              itemBuilder: (context, i) => rows[i](context),
+            ),
+            if (open == null)
+              SliverReorderableList(
+                itemCount: here.length,
+                onReorderItem: (from, to) => _reorder(order, from, to),
+                // The dragged row floats in the overlay, outside the sheet's
+                // Material.
+                proxyDecorator: (child, index, animation) => Material(
+                  color: theme.colorScheme.surface,
+                  elevation: 4,
+                  child: child,
+                ),
+                itemBuilder: (context, i) =>
+                    _folderRow(here[i].key, here[i].value, i, here.length > 1),
+              ),
+          ],
         ),
       ),
     );

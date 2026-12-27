@@ -4,6 +4,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
@@ -12,15 +13,25 @@ import 'package:material_ui/material_ui.dart';
 import '../anchor/alarm_service.dart' show alarmLimitation;
 import '../anchor/anchor_sheet.dart';
 import '../anchor/anchor_watch.dart';
+import '../downloads/downloads_controller.dart';
+import '../downloads/get_charts_screen.dart';
+import '../downloads/network_state.dart';
+import '../downloads/pack_credit.dart';
 import '../engine/engine_api.dart';
 import '../engine/ids.dart';
 import '../gpx/gpx_actions.dart';
+import '../layout/places.dart';
+import '../layout/sidebar.dart';
+import '../layout/wide.dart';
 import '../routes/route_edit_mode.dart';
 import '../routes/routes_screen.dart';
+import '../settings/chart_import_controller.dart';
 import '../settings/chart_view.dart';
+import '../settings/settings_deps.dart';
 import '../settings/settings_platform.dart';
 import '../settings/settings_screen.dart';
 import '../settings/ui_prefs.dart';
+import '../settings/vector_charts_page.dart';
 import '../settings/vector_settings_section.dart' show s52RestoreNotice;
 import '../theme.dart';
 import '../tides/tide_layer.dart';
@@ -29,6 +40,7 @@ import '../tides/tide_prefs.dart';
 import '../tides/tide_refresh.dart';
 import '../widgets/dhruva_sheet.dart';
 import '../tracks/tracks_screen.dart';
+import '../marks/mark_here.dart';
 import '../marks/marks_screen.dart';
 import '../plugins/draft_sheet.dart';
 import '../plugins/drafts_strip.dart';
@@ -47,6 +59,7 @@ import '../widgets/data_store_strip.dart';
 import '../widgets/dhruva_page.dart';
 import '../widgets/instrument_strip.dart';
 import '../widgets/position_panel.dart';
+import '../widgets/page_strips.dart';
 import '../widgets/side_strips.dart';
 import '../widgets/simulator_banner.dart';
 import 'chart_objects_sheet.dart';
@@ -55,6 +68,7 @@ import 'cm93_offset_sheet.dart';
 import 'engine_tile_provider.dart';
 import 'group_button.dart';
 import 'map_buttons.dart';
+import 'main_menu.dart';
 import 'overlays.dart';
 import 'vector/draw_list.dart' show logicalPxPerMm;
 import 'vector/vector_layer.dart';
@@ -71,15 +85,17 @@ class ChartScreen extends StatefulWidget {
     required this.watch,
     required this.mob,
     required this.mode,
-    required this.onCycleMode,
     required this.modeListenable,
     required this.onSetMode,
     required this.sizeListenable,
     required this.onSetSize,
     this.bearingsListenable,
     this.onSetBearings,
+    this.settingsPlatform,
     required this.foldedListenable,
     required this.onSetFolded,
+    this.sidebarFoldedListenable,
+    this.onSetSidebarFolded,
     this.mapController,
     this.initialView,
     this.onViewChanged,
@@ -88,8 +104,15 @@ class ChartScreen extends StatefulWidget {
     this.gpxFiles,
     this.openedGpx,
     this.noticeSound,
-    this.settingsPlatform,
+    this.chartImport,
+    this.downloads,
+    this.network,
+    this.strips,
   });
+
+  /// How the app shows the chart's safety strips above a full page (#124).
+  /// None in tests that build the chart alone.
+  final ChartStripsLink? strips;
 
   /// Where the chart opens when there is no fix: the place it was last
   /// looking at. The whole world when null (a first run).
@@ -106,11 +129,16 @@ class ChartScreen extends StatefulWidget {
   /// real one when null.
   final NoticeSound? noticeSound;
 
-  /// The file picker a plugin's file request opens; the real one when null.
-  final SettingsPlatform? settingsPlatform;
-
   /// GPX files opened from outside, already copied to the cache.
   final Stream<OpenedFile>? openedGpx;
+
+  /// The app's one chart import (Android); handed to the settings screen.
+  final ChartImportController? chartImport;
+
+  /// Get charts: the downloads and the network. Without them Settings and
+  /// the chart sheet offer no "Get charts".
+  final DownloadsController? downloads;
+  final NetworkState? network;
 
   final EngineApi api;
 
@@ -124,7 +152,6 @@ class ChartScreen extends StatefulWidget {
   final MobWatch mob;
 
   final ColourModeDto mode;
-  final VoidCallback onCycleMode;
 
   /// The same colour mode as a listenable, for pages that stay open while
   /// it changes, and the way to set it directly.
@@ -139,10 +166,19 @@ class ChartScreen extends StatefulWidget {
   final ValueListenable<BearingMode>? bearingsListenable;
   final ValueChanged<BearingMode>? onSetBearings;
 
+  /// What Settings asks of the device, and the file picker a plugin's file
+  /// request opens; the real one when null (tests).
+  final SettingsPlatform? settingsPlatform;
+
   /// Whether the instrument strip is folded (Compact only), and the way to
   /// fold or unfold it.
   final ValueListenable<bool> foldedListenable;
   final ValueChanged<bool> onSetFolded;
+
+  /// Whether the sidebar (wide windows) is folded, and the way to fold or
+  /// open it. The chart keeps its own when null (tests).
+  final ValueListenable<bool>? sidebarFoldedListenable;
+  final ValueChanged<bool>? onSetSidebarFolded;
   final MapController? mapController;
 
   /// The tide preferences (the app owns them); defaults if none.
@@ -160,21 +196,14 @@ class ChartScreen extends StatefulWidget {
 
 class _ChartScreenState extends State<ChartScreen> {
   late final MapController _map = widget.mapController ?? MapController();
-  late final EngineTileProvider _tiles = EngineTileProvider(
-    widget.api,
-    () => widget.mode,
-    () => _chartsGeneration,
-  );
-  late final EngineTileProvider _overlayTiles = EngineTileProvider(
-    widget.api,
-    () => widget.mode,
-    () => _chartsGeneration,
-    layer: EngineTileLayer.overlayPacks,
-  );
+
+  /// One tile provider per raster band, made when the bands are read.
+  final _bandTiles = <int, EngineTileProvider>{};
   StreamSubscription<EngineEventDto>? _sub;
   StreamSubscription<OpenedFile>? _openedSub;
   late final GpxFiles _gpx = widget.gpxFiles ?? const DefaultGpxFiles();
   bool _mapReady = false;
+  final _ownBearings = ValueNotifier(BearingMode.trueOnly);
   late final TidePrefsController _tidePrefs =
       widget.tidePrefs ?? TidePrefsController();
   String? _tidePanelId; // the station in the side panel
@@ -198,11 +227,35 @@ class _ChartScreenState extends State<ChartScreen> {
   /// sends chartsChanged for both), to rebuild the tile layers.
   int _chartsGeneration = 0;
 
-  /// Whether any overlay pack is on; the overlay tile layer is in the tree
-  /// only then. Read at start and on each chartsChanged.
-  bool _overlayPacksOn = false;
+  /// The draw bands, top first. Read at start and on each chartsChanged,
+  /// never in build().
+  List<ChartBandDto> _bands = const [];
+
+  /// The bands could not be read: draw the whole stack as before bands
+  /// (one raster layer, one vector layer, the overlay packs above them).
+  bool _bandsFailed = false;
 
   PositionFixDto? _fix;
+
+  /// The smoothed speed and course the engine shows. Null until the engine
+  /// has said: the strip and the boat then use the raw fix.
+  MotionDto? _shown;
+
+  /// The radius being set on the anchor sheet (metres), drawn around the
+  /// boat. Display only.
+  final _anchorPreview = ValueNotifier<double?>(null);
+
+  /// The pack outlines Get charts asks the chart to draw while it is open
+  /// beside it. Display only; empty when the page goes.
+  final _packOutlines = ValueNotifier<List<PackOutline>>(const []);
+
+  /// What the chart shows, as Get charts reads it: set once the camera has
+  /// been still for a moment, so the list does not flicker while panning.
+  final _stillView = ValueNotifier<LatLngBounds>(
+    LatLngBounds(const LatLng(-90, -180), const LatLng(90, 180)),
+  );
+  Timer? _stillTimer;
+  static const _stillFor = Duration(milliseconds: 300);
   FollowStatusDto? _follow;
 
   /// The variation at the boat and the course as a magnetic bearing, from
@@ -228,9 +281,14 @@ class _ChartScreenState extends State<ChartScreen> {
   String? _s52RestoreError;
   DataStoreErrorDto? _dataStoreError;
 
-  /// The route being followed, drawn thick. Set when the user activates a
+  /// The route being followed, drawn thick: the engine's own copy, so the
+  /// line shows the points it follows. Set when the user activates a
   /// route; cleared when following stops or the route is finished.
   RouteDto? _activeRoute;
+
+  /// Counts reads of the followed route and changes to it: a read that
+  /// finishes after a newer one (or a change) is dropped.
+  int _routeRead = 0;
 
   /// The chart groups in order and the active one (null: all charts).
   List<ChartGroupDto> _groups = const [];
@@ -240,6 +298,30 @@ class _ChartScreenState extends State<ChartScreen> {
 
   /// The engine's active group id as last read.
   String? _activeRaw;
+
+  /// [_activeGroup], for the Charts place in the sidebar to follow.
+  final _activeNote = ValueNotifier<String?>(null);
+
+  /// The chart's view, for the Charts place in the sidebar: it reads
+  /// "Charts here" again when this has been still for a moment.
+  late final _cameraNote = ValueNotifier<MapCamera>(_firstCamera());
+
+  /// Where the chart looks before the map is up.
+  MapCamera _firstCamera() {
+    final c = _startCentre;
+    return MapCamera(
+      crs: const Epsg3857(),
+      center: c,
+      zoom: 10,
+      rotation: 0,
+      nonRotatedSize: const Size(1, 1),
+      bounds: LatLngBounds(
+        LatLng(c.latitude - 0.1, c.longitude - 0.1),
+        LatLng(c.latitude + 0.1, c.longitude + 0.1),
+      ),
+    );
+  }
+
   bool _groupsLoaded = false;
 
   /// The active group; none when it no longer exists. Until the hand-made
@@ -248,6 +330,17 @@ class _ChartScreenState extends State<ChartScreen> {
       !_groupsLoaded || _allGroups.any((g) => g.id == _activeRaw)
       ? _activeRaw
       : null;
+
+  /// The credits of downloaded packs, by chart box. Read at start and on
+  /// each chartsChanged; a map move only checks the boxes.
+  PackCredits _credits = PackCredits.empty;
+
+  /// The credit line for the charts in view; null when none needs one.
+  final ValueNotifier<String?> _credit = ValueNotifier(null);
+
+  /// A pan or zoom by the user (not the follow-the-boat move: that has no
+  /// gesture), for the fading credit.
+  final StreamController<void> _userMoved = StreamController<void>.broadcast();
 
   /// Some charts are switched off for this session (the group button's
   /// mark). Read at start and on each chartsChanged.
@@ -281,6 +374,97 @@ class _ChartScreenState extends State<ChartScreen> {
 
   /// The draft drawn on the chart while its sheet is open.
   final _draftOnChart = ValueNotifier<DraftDto?>(null);
+
+  /// How places find the sidebar, if the app has one.
+  SidebarPlaces? get _places => SidebarMobLinkScope.maybeOf(context)?.places;
+
+  /// Whether the window was wide at the last look; null before the first.
+  bool? _wasWide;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final wide = isWide(context);
+    final was = _wasWide;
+    _wasWide = wide;
+    if (was == null || was == wide) return;
+    if (wide) {
+      _placesToSidebar();
+    } else {
+      _placesToRoot();
+    }
+  }
+
+  /// The window turned narrow: the pages open in the sidebar open again as
+  /// full pages, in order, so Back goes the same way. A sheet there just
+  /// closes (it goes with the sidebar). This is read now, while the sidebar
+  /// is still up; the pages open after the frame that takes it away.
+  void _placesToRoot() {
+    final pages = _places?.pages() ?? const <PlaceRoute<dynamic>>[];
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _wasWide != false) return;
+      if (pages.isNotEmpty) {
+        // A dialog or menu over a sidebar page sits on the app's Navigator:
+        // the page it belonged to is going to be above it, so it would stay
+        // open and hidden. It closes with the sidebar.
+        Navigator.of(context).popUntil((r) => !coversMob(r));
+      }
+      for (final page in pages) {
+        unawaited(openPlace<void>(context, page.place, instant: true));
+      }
+      _afterCrossing();
+    });
+  }
+
+  /// The window turned wide: the pages on the app's Navigator open again in
+  /// the sidebar, in order; a sheet over the chart closes.
+  void _placesToSidebar() {
+    final places = _places;
+    final routes = places?.rootRoutes?.call() ?? const <Route<dynamic>>[];
+    final root = Navigator.of(context);
+    final top = routes.isEmpty ? null : routes.last;
+    final pages = top is PlaceRoute && !top.sheet
+        ? placePages(routes)
+        : const <PlaceRoute<dynamic>>[];
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final places = _places;
+      if (!mounted || places == null) return;
+      if (pages.isNotEmpty && places.usable) {
+        for (final page in pages) {
+          if (page.isActive) root.removeRoute(page);
+        }
+        for (final page in pages) {
+          unawaited(
+            places.push(PlaceRoute<void>(place: page.place, instant: true)),
+          );
+        }
+      } else if (top is ModalBottomSheetRoute &&
+          top.isActive &&
+          top.isCurrent) {
+        root.pop();
+      }
+      _afterCrossing();
+    });
+  }
+
+  /// What the closed futures of the pages would have reloaded (they never
+  /// finish when the sidebar goes away): marks, the route and the charts.
+  void _afterCrossing() {
+    _reloadMarks();
+    unawaited(_readActiveRoute());
+    _readGroups();
+    _readBands();
+  }
+
+  /// Closes the sheet on top of the sidebar, or else the one over the chart.
+  void _closeSheet() {
+    final places = _places;
+    if (places != null && places.topIsSheet) {
+      places.navigator!.pop();
+    } else {
+      Navigator.of(context).pop();
+    }
+  }
 
   @override
   void initState() {
@@ -319,6 +503,7 @@ class _ChartScreenState extends State<ChartScreen> {
       onDetach: () => widget.api.setForeground(false),
     );
     _openedSub = widget.openedGpx?.listen(_importOpened);
+    widget.strips?.attach(_safetyStrips);
     _readState();
     _applySystemUi();
     // The one-off notices need a Scaffold, so they wait for the first frame.
@@ -327,32 +512,49 @@ class _ChartScreenState extends State<ChartScreen> {
   }
 
   void _readState() {
-    _readOverlayPacks();
+    unawaited(_readCredits());
+    _readBands();
     _readGroups();
     _readS52RestoreError();
     _readDataStoreError();
     unawaited(_readPlugins());
     _readDrafts();
     _fix = widget.api.lastFix();
+    _shown = _motionOrNull(widget.api.lastMotion());
     _follow = widget.api.followStatus();
     _readMagnetic();
     // Not through [_try]: no snackbar is possible before the first build.
     unawaited(_readActiveRoute());
   }
 
-  /// The route the engine follows, read in the background (a route can be
-  /// big). A change that came meanwhile wins.
+  /// The route the engine follows, as the engine has it (not as the data
+  /// file has it: after a refused re-activation, or a route deleted behind
+  /// its back, the engine follows its own copy). Read in the background (a
+  /// route can be big); a newer read or change that came meanwhile wins.
+  /// If it cannot be read, the line drawn stays.
   Future<void> _readActiveRoute() async {
+    final read = ++_routeRead;
     try {
-      final id = widget.api.activeRouteId();
-      if (id == null) return;
-      final route = await widget.api.getRoute(id);
-      if (!mounted || (_activeRoute != null && _activeRoute?.id != id)) return;
+      final route = await widget.api.activeRoute();
+      if (!mounted || read != _routeRead) return;
       setState(() => _activeRoute = route);
     } on BridgeError {
-      if (mounted) setState(() => _activeRoute = null);
+      return;
     }
   }
+
+  /// Draw [route] as followed now (the user just activated it).
+  void _setFollowed(RouteDto route) {
+    _routeRead++;
+    setState(() => _activeRoute = route);
+  }
+
+  /// An engine motion with nothing in it (no fix yet) counts as none.
+  static MotionDto? _motionOrNull(MotionDto m) =>
+      m.sogKn == null && m.cogDeg == null && m.lastCogDeg == null ? null : m;
+
+  /// The course the boat icon points at.
+  double? get _boatCogDeg => _shown != null ? _shown!.lastCogDeg : _fix?.cogDeg;
 
   /// The variation and magnetic course for the last fix, read once at the
   /// start; fix events then bring them.
@@ -362,7 +564,7 @@ class _ChartScreenState extends State<ChartScreen> {
       final f = _fix;
       if (f == null) return;
       _var = widget.api.variationAt(f.pos.lat, f.pos.lon);
-      final cog = f.cogDeg;
+      final cog = _shown != null ? _shown!.cogDeg : f.cogDeg;
       _cogMag = cog == null
           ? null
           : widget.api.magneticBearing(f.pos.lat, f.pos.lon, cog);
@@ -380,6 +582,7 @@ class _ChartScreenState extends State<ChartScreen> {
       _autoGroups = widget.api.listAutoChartGroups();
       final active = widget.api.activeChartGroup();
       _activeRaw = active;
+      _activeNote.value = _activeGroup;
       _chartsSwitched = widget.api.anyChartSwitched();
     } on BridgeError {
       // Keep what is shown.
@@ -399,6 +602,7 @@ class _ChartScreenState extends State<ChartScreen> {
     setState(() {
       _groups = groups;
       _groupsLoaded = true;
+      _activeNote.value = _activeGroup;
     });
   }
 
@@ -415,6 +619,10 @@ class _ChartScreenState extends State<ChartScreen> {
 
   Future<void> _openGroups() async {
     _readGroups();
+    if (opensInSidebar(context)) {
+      await _openChartsPlace();
+      return;
+    }
     final LatLng centre;
     final LatLngBounds bounds;
     final int zoom;
@@ -439,9 +647,14 @@ class _ChartScreenState extends State<ChartScreen> {
       bounds: bounds,
       zoom: zoom,
       tidePrefs: _tidePrefs,
+      getCharts: widget.downloads != null,
     );
     if (mounted) setState(_readGroups);
     if (!mounted) return;
+    if (choice == getChartsChoice) {
+      _openGetCharts(centre);
+      return;
+    }
     if (choice == null) {
       // Switches may have changed in the sheet: say if that emptied the
       // map, but not that there was never a chart here.
@@ -449,6 +662,36 @@ class _ChartScreenState extends State<ChartScreen> {
       return;
     }
     await _switchGroup(choice == allChartsChoice ? null : choice);
+  }
+
+  /// The Charts place, in the sidebar (wide). A group is switched at once and
+  /// the place stays open; it reads "Charts here" again as the chart moves.
+  Future<void> _openChartsPlace() async {
+    await openPlace<void>(
+      context,
+      (page) => DhruvaPage(
+        api: widget.api,
+        title: 'Charts',
+        child: ValueListenableBuilder<String?>(
+          valueListenable: _activeNote,
+          builder: (context, active, _) => ChartsPanel(
+            api: widget.api,
+            active: active,
+            camera: _cameraNote,
+            tidePrefs: _tidePrefs,
+            onGroup: (id) => unawaited(_switchGroup(id)),
+            onGetCharts: widget.downloads == null
+                ? null
+                : () => _openGetCharts(_cameraNote.value.center),
+          ),
+        ),
+      ),
+    );
+    if (!mounted) return;
+    setState(_readGroups);
+    // Switches may have changed there: say if that emptied the map, but not
+    // that there was never a chart here.
+    await _sayWhyEmpty(quietWhenNothing: true);
   }
 
   /// Why the active automatic group was dropped, once per notice.
@@ -468,52 +711,68 @@ class _ChartScreenState extends State<ChartScreen> {
     });
   }
 
-  Future<void> _switchGroup(String? id) async {
-    if (id == _activeGroup) return;
+  /// True when the group was switched. [onSwitched] runs after a switch
+  /// with whether a why-empty message was shown.
+  Future<bool> _switchGroup(
+    String? id, {
+    void Function(bool said)? onSwitched,
+    bool nameGroup = false,
+  }) async {
+    if (id == _activeGroup) return false;
     try {
       await widget.api.setActiveChartGroup(id);
     } on BridgeError catch (e) {
-      if (!mounted) return;
+      if (!mounted) return false;
       // E.g. the group was deleted meanwhile: show what the engine has.
       setState(_readGroups);
       _say(e.message.isEmpty ? 'Engine error: ${e.kind.name}' : e.message);
-      return;
+      return false;
     }
-    if (!mounted) return;
+    if (!mounted) return false;
     setState(_readGroups);
-    await _sayWhyEmpty();
+    final said = await _sayWhyEmpty(nameGroup: nameGroup);
+    if (mounted) onSwitched?.call(said);
+    return true;
   }
 
   /// When the map shows no chart of the active group, say why: charts
   /// drawn only closer in (with their folder's outline and "Zoom to"),
   /// charts switched off (with "Switch on"), or no chart here at all
-  /// (unless [quietWhenNothing]).
-  Future<void> _sayWhyEmpty({bool quietWhenNothing = false}) async {
+  /// (unless [quietWhenNothing]). With [nameGroup] (a key switch, which
+  /// shows no group button text) the zoom-in and switched-off messages
+  /// start with the group's name.
+  Future<bool> _sayWhyEmpty({
+    bool quietWhenNothing = false,
+    bool nameGroup = false,
+  }) async {
     final at = _mapReady ? _map.camera.center : _startCentre;
     final zoom = _mapReady ? _map.camera.zoom.round() : _startZoom.round();
     final ViewCoverageDto why;
     try {
       why = await widget.api.viewCoverage(at.latitude, at.longitude, zoom);
     } on BridgeError {
-      return;
+      return false;
     }
-    if (!mounted) return;
+    if (!mounted) return false;
     switch (why.kind) {
       case ViewCoverageKind.shown:
-        return;
+        return false;
       case ViewCoverageKind.nothing:
-        if (quietWhenNothing) return;
+        if (quietWhenNothing) return false;
         _say('No charts in $_groupName cover this area');
+        return true;
       case ViewCoverageKind.zoomIn:
         final folder = why.folder;
-        if (folder == null) return;
+        if (folder == null) return false;
         final area = LatLngBounds(
           LatLng(why.south, why.west),
           LatLng(why.north, why.east),
         );
         _folderOutline.value = area;
         _say(
-          'Zoom in to see your charts',
+          nameGroup
+              ? '$_groupName: zoom in to see your charts'
+              : 'Zoom in to see your charts',
           duration: const Duration(seconds: 10),
           action: (
             label: 'Zoom to ${folder.name}',
@@ -522,11 +781,14 @@ class _ChartScreenState extends State<ChartScreen> {
         ).closed.then((_) {
           if (_folderOutline.value == area) _folderOutline.value = null;
         });
+        return true;
       case ViewCoverageKind.off:
         final folders = why.offFolders;
-        if (folders.isEmpty) return;
+        if (folders.isEmpty) return false;
         _say(
-          'Your charts here are switched off',
+          nameGroup
+              ? '$_groupName: your charts here are switched off'
+              : 'Your charts here are switched off',
           duration: const Duration(seconds: 10),
           action: (
             label: folders.length == 1
@@ -535,6 +797,7 @@ class _ChartScreenState extends State<ChartScreen> {
             onPressed: () => _switchFoldersOn(folders),
           ),
         );
+        return true;
     }
   }
 
@@ -614,8 +877,21 @@ class _ChartScreenState extends State<ChartScreen> {
     _readGroups();
     final all = _allGroups;
     if (n > all.length) return false;
-    unawaited(_switchGroup(n == 0 ? null : all[n - 1].id));
+    unawaited(_switchByKey(n == 0 ? null : all[n - 1].id));
     return true;
+  }
+
+  /// A key switch has no button text to show the group: say it. The group
+  /// is named after the switch, from the engine's active group.
+  Future<void> _switchByKey(String? id) async {
+    // A why-empty message names the group and keeps its action.
+    await _switchGroup(
+      id,
+      nameGroup: true,
+      onSwitched: (said) {
+        if (!said) _say('Group: $_groupName');
+      },
+    );
   }
 
   /// The marks may have changed: the marks layer asks the engine again.
@@ -706,6 +982,7 @@ class _ChartScreenState extends State<ChartScreen> {
 
   @override
   void dispose() {
+    widget.strips?.detach(_safetyStrips);
     HardwareKeyboard.instance.removeHandler(_onKey);
     _viewTimer?.cancel();
     _sub?.cancel();
@@ -718,6 +995,17 @@ class _ChartScreenState extends State<ChartScreen> {
     _draftOnChart.dispose();
     _folderOutline.dispose();
     _hover.dispose();
+    _ownBearings.dispose();
+    _credit.dispose();
+    unawaited(_userMoved.close());
+    _menuTick.dispose();
+    _activeNote.dispose();
+    _cameraNote.dispose();
+    _ownSidebarFolded.dispose();
+    _anchorPreview.dispose();
+    _stillTimer?.cancel();
+    _packOutlines.dispose();
+    _stillView.dispose();
     _edit?.dispose();
     _areaEdit?.dispose();
     if (_areaDone case final c? when !c.isCompleted) c.complete(null);
@@ -738,10 +1026,19 @@ class _ChartScreenState extends State<ChartScreen> {
     if (!mounted) return;
     switch (e.kind) {
       case EngineEventKind.fix:
+      case EngineEventKind.dataChanged:
+      case EngineEventKind.dataStore:
+        _menuTick.value++;
+      default:
+        break;
+    }
+    switch (e.kind) {
+      case EngineEventKind.fix:
         final f = e.fix;
         if (f == null) return;
         setState(() {
           _fix = f;
+          _shown = e.shown;
           _var = e.var_;
           _cogMag = e.cogMagDeg;
         });
@@ -749,14 +1046,17 @@ class _ChartScreenState extends State<ChartScreen> {
       case EngineEventKind.follow:
         setState(() {
           _follow = e.follow;
+          // Arrived: the engine has stopped following.
           if (e.follow?.finished ?? false) {
-            _activeRoute = null;
-          } else if (e.follow == null && !_stillFollowed()) {
-            // No status: activation (still followed) or the engine
-            // stopped following, e.g. the route was deleted.
+            _routeRead++;
             _activeRoute = null;
           }
         });
+        // No status: following started, stopped or came back (after a
+        // MOB, maybe with new points). Show what the engine follows now.
+        if (e.follow == null) _showFollowed();
+        // After the state is set: the Routes page reads it.
+        _menuTick.value++;
       case EngineEventKind.anchor:
         // Followed by AnchorWatch; this screen listens to that.
         break;
@@ -768,8 +1068,9 @@ class _ChartScreenState extends State<ChartScreen> {
         // tile layer renders afresh instead of reusing old-chart images.
         setState(() {
           _chartsGeneration++;
-          _readOverlayPacks();
+          _readBands();
           _readGroups();
+          unawaited(_readCredits());
           _readS52RestoreError();
         });
         _sayGroupNotice();
@@ -799,6 +1100,14 @@ class _ChartScreenState extends State<ChartScreen> {
         if (k == PluginEventKind.pickFile) {
           if (e.plugin case final p?) unawaited(_filePicks.handle(p));
         }
+      case EngineEventKind.importProgress:
+      case EngineEventKind.importEnded:
+      case EngineEventKind.download:
+        // Shown by the import and download screens, not here.
+        break;
+      case EngineEventKind.gpsRequest:
+        // Applied by the GPS source, not this screen.
+        break;
     }
   }
 
@@ -850,15 +1159,103 @@ class _ChartScreenState extends State<ChartScreen> {
     }
   }
 
-  void _readOverlayPacks() {
+  void _readBands() {
     try {
-      _overlayPacksOn = widget.api.overlayPacksOn();
+      _bands = widget.api.chartBands();
+      _bandsFailed = false;
     } catch (e) {
-      // Fail safe: no overlay layer, the charts are unaffected.
-      debugPrint('Could not read the overlay packs: $e');
-      _overlayPacksOn = false;
+      // Fail safe: the whole stack, as before bands.
+      debugPrint('Could not read the chart bands: $e');
+      _bands = const [];
+      _bandsFailed = true;
+    }
+    _bandTiles.removeWhere((band, _) => band >= _bands.length);
+    if (_bandsFailed) {
+      try {
+        _overlayPacksOn = widget.api.overlayPacksOn();
+      } catch (e) {
+        debugPrint('Could not read the overlay packs: $e');
+        _overlayPacksOn = false;
+      }
     }
   }
+
+  /// Whether any overlay pack is on; read only when the bands could not be.
+  bool _overlayPacksOn = false;
+
+  late final EngineTileProvider _wholeTiles = EngineTileProvider(
+    widget.api,
+    () => widget.mode,
+    () => _chartsGeneration,
+  );
+  late final EngineTileProvider _wholeOverlayTiles = EngineTileProvider(
+    widget.api,
+    () => widget.mode,
+    () => _chartsGeneration,
+    layer: EngineTileLayer.overlayPacks,
+  );
+
+  /// The layers when the bands cannot be read: today's whole stack. Raster
+  /// charts, vector charts, then the overlay packs.
+  List<Widget> _wholeStackLayers() => [
+    TileLayer(
+      key: ValueKey((widget.mode, _chartsGeneration)),
+      tileProvider: _wholeTiles,
+      maxNativeZoom: 20,
+      tileDisplay: const TileDisplay.instantaneous(),
+    ),
+    VectorChartLayer(
+      key: const ValueKey('vectorWhole'),
+      api: widget.api,
+      mode: widget.mode,
+      generation: _chartsGeneration,
+    ),
+    if (_overlayPacksOn)
+      TileLayer(
+        key: ValueKey((widget.mode, _chartsGeneration, 'overlay')),
+        tileProvider: _wholeOverlayTiles,
+        maxNativeZoom: 20,
+        tileDisplay: const TileDisplay.instantaneous(),
+      ),
+  ];
+
+  EngineTileProvider _bandProvider(int band) => _bandTiles.putIfAbsent(
+    band,
+    () => EngineTileProvider(
+      widget.api,
+      () => widget.mode,
+      () => _chartsGeneration,
+      band: band,
+    ),
+  );
+
+  /// One layer per band, bottom band first. The bottom band is always
+  /// raster (it holds the base map and sea); the rest stay see-through
+  /// where they draw nothing.
+  List<Widget> _bandLayers() => _bandsFailed
+      ? _wholeStackLayers()
+      : [
+          for (var i = _bands.length - 1; i >= 0; i--)
+            if (_bands[i].vector)
+              VectorChartLayer(
+                // Keyed by band only: it keeps its style across mode changes and
+                // drops its tiles itself when the generation or band changes.
+                key: ValueKey(('vectorBand', i)),
+                api: widget.api,
+                mode: widget.mode,
+                generation: _chartsGeneration,
+                band: i,
+              )
+            else
+              TileLayer(
+                // A new layer per mode, chart set and band: no tile of the old
+                // mode, charts or order stays on screen.
+                key: ValueKey((widget.mode, _chartsGeneration, i)),
+                tileProvider: _bandProvider(i),
+                maxNativeZoom: 20,
+                tileDisplay: const TileDisplay.instantaneous(),
+              ),
+        ];
 
   void _readDataStoreError() {
     try {
@@ -929,17 +1326,6 @@ class _ChartScreenState extends State<ChartScreen> {
     }
   }
 
-  /// The engine still follows the route drawn as active.
-  bool _stillFollowed() {
-    final drawn = _activeRoute;
-    if (drawn == null) return false;
-    try {
-      return widget.api.activeRouteId() == drawn.id;
-    } catch (_) {
-      return true; // unknown: keep the line rather than hide a route
-    }
-  }
-
   void _centreOn(PositionFixDto f) {
     if (!_mapReady) return;
     _map.move(toLatLng(f.pos), _map.camera.zoom);
@@ -955,10 +1341,47 @@ class _ChartScreenState extends State<ChartScreen> {
     if (f != null) _centreOn(f);
   }
 
+  /// The installed packs and the chart list, for the credit line. Local
+  /// reads only, at start and when the charts change.
+  Future<void> _readCredits() async {
+    final List<InstalledPackDto> packs;
+    try {
+      packs = await widget.api.installedPacks();
+    } on BridgeError {
+      return;
+    }
+    if (!mounted) return;
+    _credits = PackCredits.of(packs, widget.api.charts());
+    _updateCredit();
+  }
+
+  /// The credit line for the view: box checks only, no engine call.
+  void _updateCredit([MapCamera? camera]) {
+    if (camera == null && !_mapReady) return;
+    final text = _credits.at((camera ?? _map.camera).visibleBounds);
+    if (text == _credit.value) return;
+    // The map may move while it lays out: set the line after the frame.
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _updateCredit();
+      });
+      return;
+    }
+    _credit.value = text;
+  }
+
   void _onMapMoved(MapCamera camera, bool hasGesture) {
+    _cameraNote.value = camera;
+    _updateCredit(camera);
+    if (hasGesture) _userMoved.add(null);
     if (hasGesture && _following) setState(() => _following = false);
     _tides.viewChanged(TideView.fromCamera(camera));
     _saveViewSoon(camera);
+    _stillTimer?.cancel();
+    _stillTimer = Timer(_stillFor, () {
+      if (mounted && _mapReady) _stillView.value = _map.camera.visibleBounds;
+    });
   }
 
   Timer? _viewTimer;
@@ -1015,6 +1438,43 @@ class _ChartScreenState extends State<ChartScreen> {
     if (!await _tryAsync(() => widget.api.saveWaypoint(mark))) return;
     _reloadMarks();
     _say('${mark.name} dropped');
+  }
+
+  /// "Mark here": a mark at the boat's last fix, named from the local time,
+  /// with an Undo that deletes exactly that mark.
+  Future<void> _markHere() async {
+    final fix = widget.api.lastFix();
+    // The menu read this when it opened: the GPS may have dropped since.
+    final blocked = markHereBlockedReason(
+      fix: fix,
+      gpsOff: widget.gpsOff?.value,
+      simulating: widget.api.simulating.value,
+    );
+    if (blocked != null || fix == null) {
+      _say(blocked ?? 'No GPS position');
+      return;
+    }
+    final mark = WaypointDto(
+      id: newId(),
+      name: markHereName(DateTime.now()),
+      pos: fix.pos,
+    );
+    if (!await _tryAsync(() => widget.api.saveWaypoint(mark))) return;
+    if (!mounted) return;
+    _reloadMarks();
+    _say(
+      '${mark.name} dropped',
+      duration: const Duration(seconds: 8),
+      action: (
+        label: 'Undo',
+        onPressed: () async {
+          if (!await _tryAsync(() => widget.api.deleteWaypoint(mark.id))) {
+            return;
+          }
+          if (mounted) _reloadMarks();
+        },
+      ),
+    );
   }
 
   /// A MOB mark's sheet: where it is, and "Move mark here", which opens the
@@ -1232,7 +1692,7 @@ class _ChartScreenState extends State<ChartScreen> {
       await _tryAsync(() => widget.api.deleteRoute(route.id));
       return;
     }
-    setState(() => _activeRoute = route);
+    _setFollowed(route);
   }
 
   // Routes.
@@ -1254,6 +1714,9 @@ class _ChartScreenState extends State<ChartScreen> {
 
   /// A context under the Scaffold, for sheets that sit on it.
   final _bodyKey = GlobalKey();
+
+  /// Keeps the page's state when the window crosses the wide cut-off.
+  final _scaffoldKey = GlobalKey();
 
   /// The outline of the CM93 area being adjusted; null when none is.
   final _cm93Outline = ValueNotifier<List<LatLng>?>(null);
@@ -1300,7 +1763,7 @@ class _ChartScreenState extends State<ChartScreen> {
       found,
       onAdjust: (area) {
         // Close the modal sheet first: nothing modal stays over the chart.
-        Navigator.of(context).pop();
+        _closeSheet();
         final at = _bodyKey.currentContext;
         if (at == null) return;
         unawaited(
@@ -1353,10 +1816,13 @@ class _ChartScreenState extends State<ChartScreen> {
       stillActive = false;
     }
     if (!mounted) return;
+    if (stillActive) _routeRead++;
     setState(() {
       _edit = null;
-      if (wasActive) _activeRoute = stillActive ? route : null;
+      if (stillActive) _activeRoute = route;
     });
+    // Refused: the engine may still follow its copy of the old points.
+    if (wasActive && !stillActive) _showFollowed();
     edit.dispose();
     _say('${route.name} saved');
   }
@@ -1384,18 +1850,30 @@ class _ChartScreenState extends State<ChartScreen> {
   /// * in route edit mode, leave edit mode;
   /// * while the alarm screen is up, do nothing (only Stop silences it);
   /// * while armed, go to the background and keep watching;
+  /// * while a download needs the service, go to the background so it
+  ///   goes on;
   /// * otherwise leave the app.
   void _onBack() {
     if (_cm93Sheet case final sheet?) {
       sheet.close();
     } else if (_areaEdit != null) {
       _finishArea(save: false);
+    } else if (_places case final places?
+        when places.usable &&
+            (places.navigator?.canPop() ?? false) &&
+            ModalRoute.of(context)?.isCurrent == true) {
+      // A place in the sidebar: Back leaves it first.
+      // maybePop: the page's PopScope decides, as for the ‹.
+      unawaited(places.navigator!.maybePop());
     } else if (_edit != null) {
       _cancelEdit();
     } else if (widget.watch.showAlarmScreen) {
       return;
     } else if (widget.watch.armed) {
       widget.watch.moveToBackground();
+    } else if (widget.downloads?.moveToBack case final toBack?) {
+      // If the move fails, leave as before rather than do nothing.
+      unawaited(toBack().catchError((Object _) => SystemNavigator.pop()));
     } else {
       SystemNavigator.pop();
     }
@@ -1403,16 +1881,39 @@ class _ChartScreenState extends State<ChartScreen> {
 
   void _stopFollowing() {
     _try(widget.api.deactivateRoute);
-    setState(() {
-      _activeRoute = null;
-      _follow = null;
-    });
+    _showFollowed();
   }
 
-  /// A route was deleted from the list: stop following it if active.
+  /// After a call or event that may have changed following: show the
+  /// route the engine follows now, with its points, not the one the call
+  /// meant to leave. If the engine cannot be read, keep the line rather
+  /// than hide a route.
+  void _showFollowed() {
+    final String? id;
+    try {
+      id = widget.api.activeRouteId();
+    } on BridgeError {
+      return;
+    }
+    if (!mounted) return;
+    if (id != _activeRoute?.id) {
+      _routeRead++;
+      setState(() {
+        _activeRoute = null;
+        _follow = null;
+      });
+      _menuTick.value++;
+    }
+    // The same route can come back with other points (edited during a
+    // MOB): read the engine's copy whenever something is followed.
+    if (id != null) unawaited(_readActiveRoute());
+  }
+
+  /// A route was deleted from the list. The engine has already stopped
+  /// following it: show what it follows now.
   void _routeDeleted(String id) {
     if (_activeRoute?.id != id) return;
-    _stopFollowing();
+    _showFollowed();
   }
 
   // Tracks.
@@ -1434,51 +1935,92 @@ class _ChartScreenState extends State<ChartScreen> {
         _say('Recording $name');
       }
     }
+    if (mounted) _menuTick.value++;
   }
 
+  /// Told when what the menu shows may have changed (a fix, a data change,
+  /// a track started or stopped): the menu in the sidebar stays open.
+  final _menuTick = ValueNotifier<int>(0);
+
+  /// The sidebar's fold, when the app does not own it (tests).
+  final _ownSidebarFolded = ValueNotifier<bool>(false);
+
+  /// The menu. [choose] wraps a choice: the bottom sheet closes first, the
+  /// sidebar just goes on. It reads the state each time it is built, so the
+  /// menu is right while it stays open.
+  Widget _menu({
+    required void Function(VoidCallback then) choose,
+    required bool showCharts,
+  }) => ListenableBuilder(
+    listenable: Listenable.merge([
+      widget.modeListenable,
+      widget.watch,
+      widget.gpsOff,
+      widget.api.simulating,
+      _menuTick,
+    ]),
+    builder: (context, _) {
+      bool? boatGps;
+      try {
+        boatGps = widget.api.boatGps();
+      } on BridgeError {
+        boatGps = null;
+      }
+      final anchor = anchorButtonFor(
+        allowedHere: widget.watch.allowedHere,
+        boatGps: boatGps,
+        armed: widget.watch.armed,
+      );
+      final markHereBlocked = markHereBlockedReason(
+        fix: widget.api.lastFix(),
+        gpsOff: widget.gpsOff?.value,
+        simulating: widget.api.simulating.value,
+      );
+      return MainMenu(
+        mode: widget.modeListenable.value,
+        onSetMode: (m) => choose(() => widget.onSetMode(m)),
+        recording: _isRecording(),
+        onMarkHere: () => choose(_markHere),
+        markHereBlocked: markHereBlocked,
+        onToggleTrack: () => choose(_toggleRecording),
+        onNewRoute: () => choose(_startEdit),
+        anchor: anchor,
+        onAnchor: () => choose(_openAnchor),
+        showCharts: showCharts,
+        onPlace: (p) => choose(switch (p) {
+          MenuPlace.charts => _openGroups,
+          MenuPlace.marks => _openMarks,
+          MenuPlace.routes => _openRoutes,
+          MenuPlace.tracks => _openTracks,
+          MenuPlace.settings => _openSettings,
+        }),
+        // One row for each panel a plugin offers, by plugin name.
+        extras: [
+          for (final p in _pluginPanels)
+            (
+              id: '${p.plugin}/${p.panel}',
+              label: _panelRowName(p),
+              onTap: () => choose(() => _openPluginPanel(p)),
+            ),
+        ],
+      );
+    },
+  );
+
   void _openMenu() {
-    final recording = _isRecording();
     showDhruvaSheet<void>(
       bodyScrolls: true,
       context: context,
       isScrollControlled: true,
-      builder: (sheet) {
-        void choose(VoidCallback then) {
-          Navigator.of(sheet).pop();
-          then();
-        }
-
-        Widget item(IconData icon, String name, VoidCallback onTap) => ListTile(
-          leading: Icon(icon),
-          title: Text(name),
-          onTap: () => choose(onTap),
-        );
-        return SafeArea(
-          child: ListView(
-            shrinkWrap: true,
-            children: [
-              item(Icons.place, 'Marks', _openMarks),
-              item(Icons.route, 'Routes', _openRoutes),
-              item(Icons.add_location_alt, 'New route', _startEdit),
-              item(Icons.timeline, 'Tracks', _openTracks),
-              item(
-                recording ? Icons.stop_circle : Icons.fiber_manual_record,
-                recording ? 'Stop recording' : 'Start recording',
-                _toggleRecording,
-              ),
-              item(Icons.anchor, 'Anchor', _openAnchor),
-              item(Icons.settings, 'Settings', _openSettings),
-              // One row for each panel a plugin offers, by plugin name.
-              for (final p in _pluginPanels)
-                item(
-                  Icons.extension,
-                  _panelRowName(p),
-                  () => _openPluginPanel(p),
-                ),
-            ],
-          ),
-        );
-      },
+      builder: (sheet) => SingleChildScrollView(
+        child: _menu(
+          choose: (then) {
+            Navigator.of(sheet).pop();
+            then();
+          },
+          showCharts: false,
+        ),
+      ),
     );
   }
 
@@ -1572,32 +2114,112 @@ class _ChartScreenState extends State<ChartScreen> {
     return LatLonDto(lat: c.latitude, lon: c.longitude);
   }
 
+  void _openGetCharts(LatLng centre) {
+    final downloads = widget.downloads;
+    if (downloads == null) return;
+    unawaited(
+      openGetCharts(
+        context,
+        api: widget.api,
+        downloads: downloads,
+        network: widget.network ?? const DefaultNetworkState(),
+        mode: widget.modeListenable,
+        centre: centre,
+        onShowOnChart: _showPackArea,
+        chart: _chartLink(),
+      ),
+    );
+  }
+
+  /// What Get charts beside the chart needs from it.
+  ChartLink _chartLink() {
+    if (_mapReady) _stillView.value = _map.camera.visibleBounds;
+    return ChartLink(
+      view: _stillView,
+      onOutlines: (o) {
+        if (mounted) _packOutlines.value = o;
+      },
+      onFit: _fitPackArea,
+    );
+  }
+
+  /// "Show on chart" of a finished download: the pack's area.
+  void _showPackArea(PackBoxDto b) => _showBounds(
+    BoundsDto(
+      south: b.southDeg,
+      west: b.westDeg,
+      north: b.northDeg,
+      east: b.eastDeg,
+    ),
+  );
+
+  /// What the Settings pages need, from what the chart screen holds.
+  SettingsDeps _settingsDeps() => SettingsDeps(
+    api: widget.api,
+    watch: widget.watch,
+    mode: widget.modeListenable,
+    size: widget.sizeListenable,
+    onSizeChanged: widget.onSetSize,
+    bearings: widget.bearingsListenable ?? _ownBearings,
+    onBearingsChanged: widget.onSetBearings ?? (b) => _ownBearings.value = b,
+    mapCentre: () => _mapReady ? _map.camera.center : _startCentre,
+    platform: widget.settingsPlatform ?? DefaultSettingsPlatform(),
+    tidePrefs: _tidePrefs,
+    chartImport: widget.chartImport,
+    downloads: widget.downloads,
+    network: widget.network,
+    onShowOnChart: _showPackArea,
+    chart: _chartLink,
+  );
+
   void _openSettings() {
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (page) => SettingsScreen(
+    unawaited(
+      openPlace<void>(
+        context,
+        (page) => SettingsScreen(
           api: widget.api,
           watch: widget.watch,
           mode: widget.modeListenable,
-          onModeChanged: widget.onSetMode,
           size: widget.sizeListenable,
           onSizeChanged: widget.onSetSize,
           bearings: widget.bearingsListenable,
           onBearingsChanged: widget.onSetBearings,
+          platform: widget.settingsPlatform,
           tidePrefs: _tidePrefs,
+          chartImport: widget.chartImport,
+          downloads: widget.downloads,
+          network: widget.network,
           mapCentre: () => _mapReady ? _map.camera.center : _startCentre,
+          onShowOnChart: _showPackArea,
+          chart: _chartLink,
         ),
       ),
     );
   }
 
+  /// The depth settings, straight from the restore strip.
+  void _openVectorCharts() {
+    unawaited(
+      openPlace<void>(
+        context,
+        (page) => VectorChartsPage(deps: _settingsDeps()),
+      ),
+    );
+  }
+
   void _openAnchor() {
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (page) => AnchorSheet(
+    // From a strip above the Anchor page: it is open already.
+    if (widget.strips?.anchorOnTop ?? false) return;
+    unawaited(
+      openPlace<void>(
+        context,
+        (page) => AnchorSheet(
           api: widget.api,
           watch: widget.watch,
           limitation: alarmLimitation,
+          onPreviewRadius: (r) {
+            if (mounted) _anchorPreview.value = r;
+          },
         ),
       ),
     );
@@ -1622,20 +2244,26 @@ class _ChartScreenState extends State<ChartScreen> {
   }
 
   void _openMarks() {
-    Navigator.of(context)
-        .push(
-          MaterialPageRoute<void>(
-            builder: (page) => MarksScreen(
-              api: widget.api,
-              files: _gpx,
-              onShowBounds: _showBounds,
-            ),
-          ),
-        )
-        .then((_) {
-          // Marks may have been deleted there (the engine sends no event).
-          if (mounted) _reloadMarks();
-        });
+    unawaited(
+      openPlace<void>(
+        context,
+        (page) => MarksScreen(
+          api: widget.api,
+          files: _gpx,
+          onShowBounds: _showBounds,
+          onPreview: _fitBounds,
+          onChanged: _reloadMarks,
+          onGoTo: (mark) {
+            // Narrow: back to the chart. Wide: the list stays.
+            if (SidebarScope.maybeOf(page) == null) Navigator.of(page).pop();
+            unawaited(_goTo(mark));
+          },
+        ),
+      ).then((_) {
+        // Marks may have been deleted there (the engine sends no event).
+        if (mounted) _reloadMarks();
+      }),
+    );
   }
 
   /// Zoom the chart to the box of an import. The pages are closed first.
@@ -1643,7 +2271,29 @@ class _ChartScreenState extends State<ChartScreen> {
   /// back, so the way round stays the short one.
   void _showBounds(BoundsDto b) {
     Navigator.of(context).popUntil((r) => r.isFirst);
+    _places?.popToMenu();
+    _fitBounds(b);
+  }
+
+  /// Get charts: a tap on a pack's name moves the chart to it; the place
+  /// stays open.
+  void _fitPackArea(PackBoxDto b) => _fitBounds(
+    BoundsDto(
+      south: b.southDeg,
+      west: b.westDeg,
+      north: b.northDeg,
+      east: b.eastDeg,
+    ),
+  );
+
+  void _fitBounds(BoundsDto b) {
     if (!_mapReady) return;
+    if (b.south == b.north && b.west == b.east) {
+      // A point: centre on it; zoom in to 12 if further out, never out.
+      setState(() => _following = false);
+      _map.move(LatLng(b.south, b.west), math.max(_map.camera.zoom, 12));
+      return;
+    }
     final span = b.west <= b.east ? b.east - b.west : b.east - b.west + 360;
     final centreLon = ((b.west + span / 2 + 180) % 360 + 360) % 360 - 180;
     final fit = CameraFit.bounds(
@@ -1659,17 +2309,21 @@ class _ChartScreenState extends State<ChartScreen> {
   }
 
   void _openRoutes() {
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (page) => RoutesScreen(
+    unawaited(
+      openPlace<void>(
+        context,
+        (page) => RoutesScreen(
           files: _gpx,
           onShowBounds: _showBounds,
           api: widget.api,
           bearings: widget.bearingsListenable,
           activeId: _activeRoute?.id,
+          onPreview: _fitBounds,
           onActivate: (route) {
-            setState(() => _activeRoute = route);
-            Navigator.of(page).pop();
+            _setFollowed(route);
+            _menuTick.value++;
+            // Narrow: back to the chart. Wide: the list stays.
+            if (SidebarScope.maybeOf(page) == null) Navigator.of(page).pop();
           },
           onEdit: (route) {
             Navigator.of(page).pop();
@@ -1680,9 +2334,11 @@ class _ChartScreenState extends State<ChartScreen> {
             _startEdit();
           },
           onRouteDeleted: _routeDeleted,
+          changes: _menuTick,
+          readActiveId: () => _activeRoute?.id,
           onStopFollowing: () {
+            // The page closes itself (or stays) as its own button decides.
             _stopFollowing();
-            Navigator.of(page).pop();
           },
         ),
       ),
@@ -1690,23 +2346,31 @@ class _ChartScreenState extends State<ChartScreen> {
   }
 
   void _openTracks() {
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (page) => TracksScreen(
+    unawaited(
+      openPlace<void>(
+        context,
+        (page) => TracksScreen(
           files: _gpx,
           onShowBounds: _showBounds,
           api: widget.api,
           shownId: _shownTrack?.id,
+          onToggleTrack: _toggleRecording,
+          changes: _menuTick,
+          onRecordingMaybeChanged: () => _menuTick.value++,
+          onPreview: _fitBounds,
           onShow: (track) {
             setState(() => _shownTrack = track);
-            Navigator.of(page).pop();
+            // Narrow: back to the chart. Wide: the list stays.
+            if (SidebarScope.maybeOf(page) == null) Navigator.of(page).pop();
           },
           onHide: () {
             setState(() => _shownTrack = null);
-            Navigator.of(page).pop();
+            if (SidebarScope.maybeOf(page) == null) Navigator.of(page).pop();
           },
           onDeleted: (id) {
             if (_shownTrack?.id == id) setState(() => _shownTrack = null);
+            // Deleting the recorded track stops it: the menu follows.
+            _menuTick.value++;
           },
         ),
       ),
@@ -1744,6 +2408,41 @@ class _ChartScreenState extends State<ChartScreen> {
     );
   }
 
+  /// The safety strips, in their order (the SIMULATOR banner goes above
+  /// them). The app shows the same ones above a full page (#124).
+  List<Widget> _safetyStrips() => [
+    if (widget.watch.soundMayBeOn) SoundMayBeOnStrip(watch: widget.watch),
+    if (widget.watch.soundPlayerWarning case final why?)
+      SoundPlayerStrip(text: why),
+    if (widget.gpsOff?.value case final why?) GpsOffBanner(why: why),
+    if (widget.watch.restoreError != null)
+      RestoreErrorBanner(watch: widget.watch, onOpen: _openAnchor),
+    if (_s52RestoreError != null) S52RestoreStrip(onOpen: _openVectorCharts),
+    if (widget.watch.monitorLost) const MonitorLostStrip(),
+    if (widget.watch.armed)
+      AnchorStrip(watch: widget.watch, onTap: _openAnchor),
+    // Last: under every safety strip, which keep priority. In the side
+    // column it is reached by scrolling.
+    if (_dataStoreError case final err?)
+      DataStoreStrip(
+        error: err,
+        onStartNew: _startNewDataFile,
+        dialogContext: () => context,
+      ),
+  ];
+
+  /// The chart-only strips' state the app was last told of.
+  (String?, DataStoreErrorDto?)? _toldStrips;
+
+  /// Tells the app when a strip only the chart knows of came or went, so
+  /// the copy above a page follows.
+  void _tellStrips() {
+    final now = (_s52RestoreError, _dataStoreError);
+    if (_toldStrips == now) return;
+    _toldStrips = now;
+    widget.strips?.changed();
+  }
+
   /// [build] with the Bearings choice; True when the app gives none.
   Widget _withBearings(Widget Function(BearingMode) build) {
     final l = widget.bearingsListenable;
@@ -1757,7 +2456,9 @@ class _ChartScreenState extends State<ChartScreen> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final wide = isWide(context);
     final initial = _startCentre;
+    _tellStrips();
     return PopScope(
       // Back is decided in _onBack, never by a canPop that could be stale.
       canPop: false,
@@ -1785,6 +2486,7 @@ class _ChartScreenState extends State<ChartScreen> {
                 builder: (context, folded, _) => _withBearings(
                   (mode) => InstrumentStrip(
                     fix: _fix,
+                    shown: _shown,
                     follow: _follow,
                     folded: folded,
                     onFoldChanged: widget.onSetFolded,
@@ -1798,40 +2500,7 @@ class _ChartScreenState extends State<ChartScreen> {
               ),
             ),
             children: [
-              if (widget.watch.soundMayBeOn)
-                SoundMayBeOnStrip(watch: widget.watch),
-              if (widget.watch.soundPlayerWarning case final why?)
-                SoundPlayerStrip(text: why),
-              if (widget.gpsOff?.value case final why?) GpsOffBanner(why: why),
-              if (widget.watch.restoreError != null)
-                RestoreErrorBanner(watch: widget.watch, onOpen: _openAnchor),
-              if (_s52RestoreError != null)
-                S52RestoreStrip(onOpen: _openSettings),
-              if (widget.watch.monitorLost)
-                Material(
-                  color: Theme.of(context).colorScheme.primary,
-                  child: Padding(
-                    padding: EdgeInsets.all(isShortScreen(context) ? 6 : 12),
-                    child: Text(
-                      monitorLostText,
-                      key: const Key('monitorLost'),
-                      style:
-                          (isShortScreen(context)
-                                  ? Theme.of(context).textTheme.titleMedium
-                                  : Theme.of(context).textTheme.titleLarge)
-                              ?.copyWith(
-                                color: Theme.of(context).colorScheme.onPrimary,
-                                fontWeight: FontWeight.w900,
-                              ),
-                    ),
-                  ),
-                ),
-              if (widget.watch.armed)
-                AnchorStrip(watch: widget.watch, onTap: _openAnchor),
-              // Last: under every safety strip, which keep priority. In the
-              // side column it is reached by scrolling.
-              if (_dataStoreError case final err?)
-                DataStoreStrip(error: err, onStartNew: _startNewDataFile),
+              ..._safetyStrips(),
               // Plugins, after everything above: they never push a safety
               // strip or the SIMULATOR banner away.
               if (_drafts.isNotEmpty)
@@ -1853,280 +2522,424 @@ class _ChartScreenState extends State<ChartScreen> {
                 NoticeBanner(notice: n, onClose: _notices.dismiss),
             ],
           ),
-          child: Scaffold(
-            backgroundColor: theme.scaffoldBackgroundColor,
-            body: Column(
-              key: _bodyKey,
-              children: [
-                TideBeside(
-                  api: widget.api,
-                  prefs: _tidePrefs,
-                  stationId: _tidePanelId,
-                  onClose: () => setState(() => _tidePanelId = null),
-                  sidePanel: _pluginSidePanel,
-                  child: Stack(
-                    children: [
-                      MouseRegion(
-                        onHover: (e) {
-                          if (_mapReady) {
-                            _hover.value = _map.camera.screenOffsetToLatLng(
-                              e.localPosition,
-                            );
-                          }
-                        },
-                        onExit: (_) => _hover.value = null,
-                        child: FlutterMap(
-                          mapController: _map,
-                          options: MapOptions(
-                            initialCenter: initial,
-                            initialZoom: _startZoom,
-                            minZoom: 2,
-                            maxZoom: 20,
-                            backgroundColor: theme.scaffoldBackgroundColor,
-                            interactionOptions: const InteractionOptions(
-                              flags:
-                                  InteractiveFlag.all & ~InteractiveFlag.rotate,
-                            ),
-                            onMapReady: () {
-                              _mapReady = true;
-                              _tides.viewChanged(
-                                TideView.fromCamera(_map.camera),
+          child: _withSidebar(
+            wide,
+            Scaffold(
+              key: _scaffoldKey,
+              backgroundColor: theme.scaffoldBackgroundColor,
+              body: Column(
+                key: _bodyKey,
+                children: [
+                  TideBeside(
+                    api: widget.api,
+                    prefs: _tidePrefs,
+                    stationId: _tidePanelId,
+                    onClose: () => setState(() => _tidePanelId = null),
+                    sidePanel: _pluginSidePanel,
+                    child: Stack(
+                      children: [
+                        MouseRegion(
+                          onHover: (e) {
+                            if (_mapReady) {
+                              _hover.value = _map.camera.screenOffsetToLatLng(
+                                e.localPosition,
                               );
-                            },
-                            onPositionChanged: _onMapMoved,
-                            onTap: (_, at) => _onMapTap(at),
-                            onLongPress: (_, at) => _dropMark(at),
-                          ),
-                          children: [
-                            TileLayer(
-                              // A new layer per mode and chart set: no tile of the
-                              // old mode or old charts stays on screen.
-                              key: ValueKey((widget.mode, _chartsGeneration)),
-                              tileProvider: _tiles,
-                              maxNativeZoom: 20,
-                              tileDisplay: const TileDisplay.instantaneous(),
-                            ),
-                            // Vector charts (S-57), above the raster tiles and
-                            // below every overlay. Not keyed: it keeps its tile
-                            // cache across mode changes and drops it itself when
-                            // the generation changes.
-                            VectorChartLayer(
-                              api: widget.api,
-                              mode: widget.mode,
-                              generation: _chartsGeneration,
-                            ),
-                            // See-through packs (type=overlay) above the vector
-                            // charts and below the tide and other overlays. Not
-                            // in the tree while no overlay pack is on.
-                            if (_overlayPacksOn)
-                              TileLayer(
-                                key: ValueKey((
-                                  'overlayPacks',
-                                  widget.mode,
-                                  _chartsGeneration,
-                                )),
-                                tileProvider: _overlayTiles,
-                                maxNativeZoom: 20,
-                                tileDisplay: const TileDisplay.instantaneous(),
+                            }
+                          },
+                          onExit: (_) => _hover.value = null,
+                          child: FlutterMap(
+                            mapController: _map,
+                            options: MapOptions(
+                              initialCenter: initial,
+                              initialZoom: _startZoom,
+                              minZoom: 2,
+                              maxZoom: 20,
+                              backgroundColor: theme.scaffoldBackgroundColor,
+                              interactionOptions: const InteractionOptions(
+                                flags:
+                                    InteractiveFlag.all &
+                                    ~InteractiveFlag.rotate,
                               ),
-                            // Plugin layers: above the charts and packs, below
-                            // the track, tides, marks, anchor ring and boat.
-                            PluginLayers(api: widget.api, mode: widget.mode),
-                            ValueListenableBuilder<List<LatLng>?>(
-                              valueListenable: _cm93Outline,
-                              builder: (context, pts, _) => pts == null
-                                  ? const SizedBox.shrink()
-                                  : PolylineLayer(
-                                      polylines: [
-                                        Polyline(
-                                          points: _closed(pts),
-                                          strokeWidth: DhruvaSizes.of(context)
-                                              .outlineWidth,
-                                          color: Theme.of(context)
-                                              .colorScheme
-                                              .primary,
-                                        ),
-                                      ],
-                                    ),
+                              onMapReady: () {
+                                _mapReady = true;
+                                _cameraNote.value = _map.camera;
+                                _updateCredit();
+                                _tides.viewChanged(
+                                  TideView.fromCamera(_map.camera),
+                                );
+                              },
+                              onPositionChanged: _onMapMoved,
+                              onTap: (_, at) => _onMapTap(at),
+                              onLongPress: (_, at) => _dropMark(at),
                             ),
-                            ValueListenableBuilder<LatLngBounds?>(
-                              valueListenable: _folderOutline,
-                              builder: (context, b, _) => b == null
-                                  ? const SizedBox.shrink()
-                                  : PolylineLayer(
-                                      key: const Key('folderOutline'),
-                                      polylines: [
-                                        Polyline(
-                                          points: [
-                                            b.northWest,
-                                            b.northEast,
-                                            b.southEast,
-                                            b.southWest,
-                                            b.northWest,
-                                          ],
-                                          strokeWidth: DhruvaSizes.of(context)
-                                              .outlineWidth,
-                                          color: Theme.of(context)
-                                              .colorScheme
-                                              .primary,
-                                          pattern: StrokePattern.dashed(
-                                            segments: [
-                                              DhruvaSizes.of(context)
-                                                      .outlineWidth *
-                                                  4,
-                                              DhruvaSizes.of(context)
-                                                      .outlineWidth *
-                                                  3,
-                                            ],
+                            children: [
+                              ..._bandLayers(),
+                              // Plugin layers: above the charts and packs,
+                              // below the track, tides, marks, anchor ring and
+                              // boat.
+                              PluginLayers(api: widget.api, mode: widget.mode),
+                              ValueListenableBuilder<List<LatLng>?>(
+                                valueListenable: _cm93Outline,
+                                builder: (context, pts, _) => pts == null
+                                    ? const SizedBox.shrink()
+                                    : PolylineLayer(
+                                        polylines: [
+                                          Polyline(
+                                            points: _closed(pts),
+                                            strokeWidth: DhruvaSizes.of(context)
+                                                .outlineWidth,
+                                            color: Theme.of(context)
+                                                .colorScheme
+                                                .primary,
                                           ),
-                                        ),
-                                      ],
-                                    ),
-                            ),
-                            if (_shownTrack != null)
-                              TrackLayer(track: _shownTrack!),
-                            TideStationsLayer(
-                              controller: _tides,
-                              onTap: (id) => showTidePanel(
-                                context,
-                                api: widget.api,
-                                prefs: _tidePrefs,
-                                id: id,
-                                openSide: (id) => setState(() {
-                                  _pluginSide = null;
-                                  _tidePanelId = id;
-                                }),
+                                        ],
+                                      ),
                               ),
-                            ),
-                            MarksLayer(
-                              api: widget.api,
-                              version: _marksVersion,
-                              onTap: _openMark,
-                              onError: (e) => _say(
-                                'Could not read the marks: ${errorText(e)}',
+                              ValueListenableBuilder<LatLngBounds?>(
+                                valueListenable: _folderOutline,
+                                builder: (context, b, _) => b == null
+                                    ? const SizedBox.shrink()
+                                    : PolylineLayer(
+                                        key: const Key('folderOutline'),
+                                        polylines: [
+                                          Polyline(
+                                            points: [
+                                              b.northWest,
+                                              b.northEast,
+                                              b.southEast,
+                                              b.southWest,
+                                              b.northWest,
+                                            ],
+                                            strokeWidth: DhruvaSizes.of(context)
+                                                .outlineWidth,
+                                            color: Theme.of(context)
+                                                .colorScheme
+                                                .primary,
+                                            pattern: StrokePattern.dashed(
+                                              segments: [
+                                                DhruvaSizes.of(context)
+                                                        .outlineWidth *
+                                                    4,
+                                                DhruvaSizes.of(context)
+                                                        .outlineWidth *
+                                                    3,
+                                              ],
+                                            ),
+                                          ),
+                                        ],
+                                      ),
                               ),
-                            ),
-                            // The followed route is above the marks and their
-                            // clusters: a badge never covers a route point.
-                            if (_activeRoute != null)
-                              ActiveRouteLayer(
-                                route: _activeRoute!,
-                                nextIndex: _follow?.nextIndex,
-                              ),
-                            ValueListenableBuilder<DraftDto?>(
-                              valueListenable: _draftOnChart,
-                              builder: (context, d, _) => d == null
-                                  ? const SizedBox.shrink()
-                                  : DraftChartLayer(draft: d),
-                            ),
-                            MobLayer(mob: widget.mob, onTapMark: _openMobMark),
-                            if (widget.watch.config case final cfg?)
-                              ...anchorLayers(
-                                context,
-                                cfg,
-                                alarm: widget.watch.state.isAlarm,
-                              ),
-                            if (_edit != null)
-                              ListenableBuilder(
-                                listenable: _edit!,
-                                builder: (context, _) => RouteEditLayer(
-                                  edit: _edit!,
-                                  onTapPoint: _tapEditPoint,
+                              if (_shownTrack != null)
+                                TrackLayer(track: _shownTrack!),
+                              TideStationsLayer(
+                                controller: _tides,
+                                onTap: (id) => showTidePanel(
+                                  context,
+                                  api: widget.api,
+                                  prefs: _tidePrefs,
+                                  id: id,
+                                  openSide: (id) => setState(() {
+                                    _pluginSide = null;
+                                    _tidePanelId = id;
+                                  }),
                                 ),
                               ),
-                            if (_areaEdit != null)
-                              AreaEditLayer(edit: _areaEdit!),
-                            BoatLayer(fix: _fix),
-                          ],
+                              MarksLayer(
+                                api: widget.api,
+                                version: _marksVersion,
+                                onTap: _openMark,
+                                onError: (e) => _say(
+                                  'Could not read the marks: ${errorText(e)}',
+                                ),
+                              ),
+                              // The followed route is above the marks and their
+                              // clusters: a badge never covers a route point.
+                              if (_activeRoute != null)
+                                ActiveRouteLayer(
+                                  route: _activeRoute!,
+                                  nextIndex: _follow?.nextIndex,
+                                ),
+                              ValueListenableBuilder<DraftDto?>(
+                                valueListenable: _draftOnChart,
+                                builder: (context, d, _) => d == null
+                                    ? const SizedBox.shrink()
+                                    : DraftChartLayer(draft: d),
+                              ),
+                              MobLayer(
+                                mob: widget.mob,
+                                onTapMark: _openMobMark,
+                              ),
+                              if (widget.watch.config case final cfg?)
+                                ...anchorLayers(
+                                  context,
+                                  cfg,
+                                  alarm: widget.watch.state.isAlarm,
+                                ),
+                              ValueListenableBuilder<double?>(
+                                valueListenable: _anchorPreview,
+                                builder: (context, radius, _) {
+                                  final fix = _fix;
+                                  if (radius == null || fix == null) {
+                                    return const SizedBox.shrink();
+                                  }
+                                  return anchorPreviewLayer(
+                                    context,
+                                    toLatLng(fix.pos),
+                                    radius,
+                                  );
+                                },
+                              ),
+                              ValueListenableBuilder<List<PackOutline>>(
+                                valueListenable: _packOutlines,
+                                builder: (context, outlines, _) =>
+                                    packOutlinesLayer(context, outlines),
+                              ),
+                              if (_edit != null)
+                                ListenableBuilder(
+                                  listenable: _edit!,
+                                  builder: (context, _) => RouteEditLayer(
+                                    edit: _edit!,
+                                    onTapPoint: _tapEditPoint,
+                                  ),
+                                ),
+                              if (_areaEdit != null)
+                                AreaEditLayer(edit: _areaEdit!),
+                              BoatLayer(fix: _fix, cogDeg: _boatCogDeg),
+                            ],
+                          ),
                         ),
-                      ),
-                      if (_fix != null)
-                        Positioned(
-                          left: DhruvaSizes.of(context).gap,
-                          top: DhruvaSizes.of(context).gap,
-                          child: IgnorePointer(
-                            child: ValueListenableBuilder<LatLng?>(
-                              valueListenable: _hover,
-                              builder: (context, at, _) => at == null
-                                  ? const SizedBox.shrink()
-                                  : _PointerReadout(
-                                      api: widget.api,
-                                      boat: _fix!.pos,
-                                      at: LatLonDto(
-                                        lat: at.latitude,
-                                        lon: at.longitude,
-                                      ),
-                                      bearings: widget.bearingsListenable,
+                        // The credit, bottom-left. Licences (CC BY-SA,
+                        // ODbL) need it seen: it ends short of the map
+                        // buttons' real width, every column included. On
+                        // wide it sits in the sidebar, and over the chart
+                        // only while the sidebar is folded.
+                        ValueListenableBuilder<bool>(
+                          valueListenable:
+                              widget.sidebarFoldedListenable ??
+                              _ownSidebarFolded,
+                          builder: (context, folded, _) {
+                            if (wide &&
+                                !((folded && _edit == null) ||
+                                    _sidebarTooNarrow)) {
+                              return const SizedBox.shrink();
+                            }
+                            return Positioned.fill(
+                              child: LayoutBuilder(
+                                builder: (context, box) {
+                                  // The map buttons' box: the chart less
+                                  // their inset and the safe area (as laid
+                                  // out below). None on wide.
+                                  final sizes = DhruvaSizes.of(context);
+                                  final inset = MapButtons.inset(context);
+                                  final pad = MediaQuery.paddingOf(context);
+                                  final buttons = wide
+                                      ? 0.0
+                                      : _edit != null
+                                      ? sizes.mobButton
+                                      : MapButtons.widthFor(
+                                          sizes,
+                                          box.maxHeight - inset - pad.vertical,
+                                          box.maxWidth - inset - pad.horizontal,
+                                        );
+                                  return Padding(
+                                    padding: EdgeInsets.only(
+                                      left: sizes.gapSmall,
+                                      bottom: sizes.gapSmall,
+                                      right: wide
+                                          ? sizes.gapSmall
+                                          : inset +
+                                                pad.right +
+                                                buttons +
+                                                sizes.gapSmall,
                                     ),
+                                    child: SafeArea(
+                                      top: false,
+                                      right: false,
+                                      child: Align(
+                                        alignment: Alignment.bottomLeft,
+                                        child: ValueListenableBuilder<String?>(
+                                          valueListenable: _credit,
+                                          builder: (context, text, _) =>
+                                              FadingCredit(
+                                                text: text,
+                                                mapMoved: _userMoved.stream,
+                                              ),
+                                        ),
+                                      ),
+                                    ),
+                                  );
+                                },
+                              ),
+                            );
+                          },
+                        ),
+                        if (_fix != null)
+                          Positioned(
+                            left: DhruvaSizes.of(context).gap,
+                            top: DhruvaSizes.of(context).gap,
+                            child: IgnorePointer(
+                              child: ValueListenableBuilder<LatLng?>(
+                                valueListenable: _hover,
+                                builder: (context, at, _) => at == null
+                                    ? const SizedBox.shrink()
+                                    : _PointerReadout(
+                                        api: widget.api,
+                                        boat: _fix!.pos,
+                                        at: LatLonDto(
+                                          lat: at.latitude,
+                                          lon: at.longitude,
+                                        ),
+                                        bearings: widget.bearingsListenable,
+                                      ),
+                              ),
                             ),
                           ),
-                        ),
-                      if (_edit == null)
-                        Positioned(
-                          key: const ValueKey('mapButtons'),
-                          // Full width, so the buttons know how much room
-                          // there is (see [MapButtons]); they sit at the
-                          // right edge.
-                          left: 0,
-                          right: MapButtons.inset(context),
-                          bottom: MapButtons.inset(context),
-                          // Bounded height, so the buttons wrap into another
-                          // column on a short screen instead of going off it.
-                          top: 0,
-                          child: SafeArea(
-                            child: MapButtons(
-                              mode: widget.mode,
-                              following: _following,
-                              groupName: _groupName,
-                              onGroup: _openGroups,
-                              groupMarked: _chartsSwitched,
-                              onMenu: _openMenu,
-                              onCycleMode: widget.onCycleMode,
-                              onCentre: _onCentrePressed,
-                              onMob: widget.mob.press,
+                        // On a wide window MOB, Centre and the menu are in the
+                        // sidebar.
+                        if (wide)
+                          const SizedBox.shrink()
+                        else if (_edit == null)
+                          Positioned(
+                            key: const ValueKey('mapButtons'),
+                            // Full width, so the buttons know how much room
+                            // there is (see [MapButtons]); they sit at the
+                            // right edge.
+                            left: 0,
+                            right: MapButtons.inset(context),
+                            bottom: MapButtons.inset(context),
+                            // Bounded height, so the buttons wrap into another
+                            // column on a short screen instead of going off it.
+                            top: 0,
+                            child: SafeArea(
+                              child: MapButtons(
+                                following: _following,
+                                onGroup: _openGroups,
+                                groupMarked: _chartsSwitched,
+                                onMenu: _openMenu,
+                                onCentre: _onCentrePressed,
+                                onMob: widget.mob.press,
+                              ),
+                            ),
+                          )
+                        else
+                          // Route editing has no map buttons, but MOB stays, in
+                          // a place of its own.
+                          Positioned(
+                            key: const ValueKey('mobEdit'),
+                            right: MapButtons.inset(context),
+                            bottom: MapButtons.inset(context),
+                            child: SafeArea(
+                              // Over it a sheet, page, dialog or menu brings
+                              // another MOB; this keeps its place, unseen.
+                              child: MobPlace(
+                                child: Visibility(
+                                  visible:
+                                      ModalRoute.of(context)?.isCurrent !=
+                                      false,
+                                  maintainSize: true,
+                                  maintainAnimation: true,
+                                  maintainState: true,
+                                  child: MobButton(onPressed: widget.mob.press),
+                                ),
+                              ),
                             ),
                           ),
-                        )
-                      else
-                        // Route editing has no map buttons, but MOB stays, in
-                        // a place of its own.
-                        Positioned(
-                          key: const ValueKey('mobEdit'),
-                          right: MapButtons.inset(context),
-                          bottom: MapButtons.inset(context),
-                          child: SafeArea(
-                            child: MobButton(onPressed: widget.mob.press),
-                          ),
+                        _PickMode(
+                          mob: widget.mob,
+                          onPlace: _placePicked,
+                          onCancel: widget.mob.cancelPlacing,
                         ),
-                      _PickMode(
-                        mob: widget.mob,
-                        onPlace: _placePicked,
-                        onCancel: widget.mob.cancelPlacing,
-                      ),
-                    ],
-                  ),
-                ),
-                if (_areaEdit != null)
-                  AreaEditBar(
-                    edit: _areaEdit!,
-                    onDone: () => _finishArea(save: true),
-                    onCancel: () => _finishArea(save: false),
-                  ),
-                if (_edit != null)
-                  _withBearings(
-                    (mode) => RouteEditBar(
-                      edit: _edit!,
-                      api: widget.api,
-                      bearings: mode,
-                      onDone: _finishEdit,
-                      onCancel: _cancelEdit,
+                      ],
                     ),
                   ),
-              ],
+                  if (_areaEdit != null)
+                    AreaEditBar(
+                      edit: _areaEdit!,
+                      onDone: () => _finishArea(save: true),
+                      onCancel: () => _finishArea(save: false),
+                    ),
+                  // On a wide window the bar is in the sidebar instead.
+                  if (_edit != null && !(wide && !_sidebarTooNarrow))
+                    _editBar(sidebar: false),
+                ],
+              ),
             ),
           ),
         ),
       ),
+    );
+  }
+
+  /// The sidebar has no room beside the chart, so a route is edited under it.
+  bool _sidebarTooNarrow = false;
+
+  /// The route edit bar: under the chart, or (wide) in the sidebar.
+  Widget _editBar({required bool sidebar}) => _withBearings(
+    (mode) => RouteEditBar(
+      edit: _edit!,
+      api: widget.api,
+      bearings: mode,
+      inSidebar: sidebar,
+      onUndoPoint: sidebar ? _edit!.removeLast : null,
+      onDone: _finishEdit,
+      onCancel: _cancelEdit,
+    ),
+  );
+
+  /// On a wide window the chart and the sidebar side by side. The sidebar
+  /// folds by itself when the chart would be left under
+  /// [DhruvaSizes.sideChartFloor] (the strips' column is already out of this
+  /// width); that fold is not saved. Narrow: the chart alone, as ever.
+  Widget _withSidebar(bool wide, Widget chart) {
+    if (!wide) return chart;
+    final sizes = DhruvaSizes.of(context);
+    final foldedListenable =
+        widget.sidebarFoldedListenable ?? _ownSidebarFolded;
+    return LayoutBuilder(
+      builder: (context, box) {
+        final tooNarrow =
+            box.maxWidth - sizes.sidebarWidth < sizes.sideChartFloor;
+        if (tooNarrow != _sidebarTooNarrow) {
+          // The edit bar moves between the sidebar and the chart's foot.
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) setState(() => _sidebarTooNarrow = tooNarrow);
+          });
+        }
+        final editing = _edit != null && !tooNarrow;
+        final places = _places;
+        if (places != null) {
+          places.editing = editing;
+          places.tooNarrow = tooNarrow;
+          places.foldedNow = () => foldedListenable.value;
+          places.unfold = () =>
+              (widget.onSetSidebarFolded ?? (v) => _ownSidebarFolded.value = v)(
+                false,
+              );
+        }
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(child: chart),
+            ListenableBuilder(
+              listenable: Listenable.merge([foldedListenable, _credit]),
+              builder: (context, _) => Sidebar(
+                onMob: widget.mob.press,
+                onCentre: _onCentrePressed,
+                following: _following,
+                menu: _menu(choose: (then) => then(), showCharts: true),
+                // Editing a route shows the sidebar, folded or not (that is
+                // not saved).
+                folded: (foldedListenable.value && !editing) || tooNarrow,
+                editing: editing ? _editBar(sidebar: true) : null,
+                onFolded: (f) =>
+                    (widget.onSetSidebarFolded ??
+                    (v) => _ownSidebarFolded.value = v)(f),
+                credit: _credit.value,
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 }
@@ -2206,9 +3019,16 @@ class _SafetyStripsState extends State<_SafetyStrips> {
         sizes.sideStripWidth,
         math.max(sizes.sideStripMin, forButton),
       );
+      // On a wide window the folded sidebar's room is the chart's too.
       final stripsMax = math.max(
         stripsMin,
-        math.min(pageWidth - left - sizes.sideChartFloor, forButton),
+        math.min(
+          pageWidth -
+              left -
+              sizes.sideChartFloor -
+              (isWide(context) ? sizes.sidebarFoldedWidth : 0),
+          forButton,
+        ),
       );
       top = Material(
         key: const Key('sideStrips'),
@@ -2270,6 +3090,8 @@ class _SafetyStripsState extends State<_SafetyStrips> {
         floor: _floor ?? sizes.instrumentFloor,
         minInstruments: sizes.gapSmall + MediaQuery.paddingOf(context).bottom,
         pageMin: _mobRoom(sizes),
+        // On a wide window the sidebar, with its MOB, is in the page.
+        pageMinBelow: isWide(context) ? sidebarFloor(sizes) : 0,
         tallest: (_tallest ?? 0) + stripsPad,
         hasStrips: strips.isNotEmpty,
       ),
@@ -2343,6 +3165,7 @@ class _SafetyLayout extends MultiChildLayoutDelegate {
     required this.floor,
     required this.minInstruments,
     required this.pageMin,
+    required this.pageMinBelow,
     required this.tallest,
     required this.hasStrips,
   });
@@ -2353,6 +3176,11 @@ class _SafetyLayout extends MultiChildLayoutDelegate {
 
   /// Beside the chart: the least height the page keeps for its buttons.
   final double pageMin;
+
+  /// Strips across the top: the least height the page keeps under them
+  /// (on a wide window, the sidebar's top row with MOB). The strips and the
+  /// instruments scroll in what is left.
+  final double pageMinBelow;
   final double tallest;
   final bool hasStrips;
 
@@ -2362,10 +3190,11 @@ class _SafetyLayout extends MultiChildLayoutDelegate {
     final h = size.height;
     // The strips win, but leave a sliver (and the bottom inset) for the
     // instruments, so they are still there to scroll to.
+    final keep = beside ? 0.0 : pageMinBelow;
     final stripRoom = hasStrips
         ? math.max(
             0.0,
-            math.min(h - minInstruments, math.max(h - floor, tallest)),
+            math.min(h - minInstruments - keep, math.max(h - floor, tallest)),
           )
         : 0.0;
     final t = layoutChild(
@@ -2385,7 +3214,7 @@ class _SafetyLayout extends MultiChildLayoutDelegate {
           0,
           beside
               ? math.min(h - t.height, math.max(floor, h - t.height - pageMin))
-              : h - t.height,
+              : h - t.height - keep,
         ),
       ),
     );
@@ -2407,13 +3236,42 @@ class _SafetyLayout extends MultiChildLayoutDelegate {
       floor != old.floor ||
       minInstruments != old.minInstruments ||
       pageMin != old.pageMin ||
+      pageMinBelow != old.pageMinBelow ||
       tallest != old.tallest ||
       hasStrips != old.hasStrips;
 }
 
+/// The engine's events ended: the watch is no longer being monitored.
+class MonitorLostStrip extends StatelessWidget {
+  const MonitorLostStrip({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final short = isShortScreen(context);
+    return Material(
+      color: theme.colorScheme.primary,
+      child: Padding(
+        padding: EdgeInsets.all(short ? 6 : 12),
+        child: Text(
+          monitorLostText,
+          key: const Key('monitorLost'),
+          style:
+              (short ? theme.textTheme.titleMedium : theme.textTheme.titleLarge)
+                  ?.copyWith(
+                    color: theme.colorScheme.onPrimary,
+                    fontWeight: FontWeight.w900,
+                  ),
+        ),
+      ),
+    );
+  }
+}
+
 /// The saved depth settings (shallow, safety, deep) could not be read, so
 /// the charts use the defaults, which may be shallower than the boat
-/// needs. Tapping it opens Settings; a save there clears it.
+/// needs. Tapping it opens Settings > Charts > Vector charts; a save there
+/// clears it.
 class S52RestoreStrip extends StatelessWidget {
   const S52RestoreStrip({super.key, required this.onOpen});
 

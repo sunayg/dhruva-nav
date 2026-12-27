@@ -21,7 +21,9 @@ use dhruva_s57::PACK_OVER_CM93_RANK;
 use image::codecs::png::PngEncoder;
 use image::{ExtendedColorType, ImageEncoder};
 use lru::LruCache;
+use std::collections::HashSet;
 use std::num::NonZeroUsize;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -35,6 +37,20 @@ const MASK_MARGIN_PX: f64 = 16.0;
 type Cache = LruCache<(TileId, ColourMode), Arc<Vec<u8>>>;
 /// `None` is a cached "no overlay pack here".
 type OverlayCache = LruCache<(TileId, ColourMode), Option<Arc<Vec<u8>>>>;
+/// A band's tile; `None` is a cached "nothing of this band here". Keyed by
+/// the band's index: the renderer is built anew whenever the folder order
+/// or the bands change, so an index always means the same band.
+type BandCache = LruCache<(TileId, ColourMode, u32), Option<Arc<Vec<u8>>>>;
+
+/// One run of chart folders drawn as a single raster layer by
+/// [`TileRenderer::render_band_png`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Band {
+    /// The charts (by path) of the band's folders.
+    pub charts: HashSet<PathBuf>,
+    /// The bottom band also draws the sea and the base maps.
+    pub with_base: bool,
+}
 
 /// Tile packs (MBTiles): drawn above the base map, under every KAP.
 fn is_pack(c: &Arc<dyn ChartSource>) -> bool {
@@ -66,7 +82,18 @@ pub struct TileRenderer {
     overlay_quilt: Arc<Quilt>,
     cache: Mutex<Cache>,
     overlay_cache: Mutex<OverlayCache>,
+    band_cache: Mutex<BandCache>,
     chart_failures: AtomicU64,
+}
+
+/// A drawn tile and whether it is final.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Drawn<T> {
+    pub png: T,
+    /// False when a chart failed to draw into it in a way that may pass
+    /// (not damaged data): the tile is not cached and should be asked for
+    /// again later, not kept (#110).
+    pub complete: bool,
 }
 
 impl TileRenderer {
@@ -85,6 +112,9 @@ impl TileRenderer {
             )),
             overlay_cache: Mutex::new(LruCache::new(
                 NonZeroUsize::new(OVERLAY_CACHE_TILES).expect("non-zero"),
+            )),
+            band_cache: Mutex::new(LruCache::new(
+                NonZeroUsize::new(CACHE_TILES).expect("non-zero"),
             )),
             chart_failures: AtomicU64::new(0),
         }
@@ -142,9 +172,43 @@ impl TileRenderer {
     /// - overlay packs are not in this quilt: they never cut anything;
     /// - base maps never cut.
     pub fn vector_cells_for(&self, tile: TileId) -> (Vec<Arc<dyn ChartSource>>, Vec<RasterClip>) {
+        self.vector_cells_in(tile, None)
+    }
+
+    /// The folder rank of the chart at `path` (0 is the top; `u32::MAX`
+    /// when it has none, as with no saved order).
+    pub fn folder_rank(&self, path: &std::path::Path) -> u32 {
+        self.quilt.rank_of(path)
+    }
+
+    /// [`Self::vector_cells_for`] for the vector charts of one draw band
+    /// (`only`, by path). The coarsest scale, whether a CM93 set is there
+    /// and so which rasters cut are worked out over those cells alone. Each
+    /// clip carries its chart's folder rank, and the builder applies it per
+    /// cell (`build_draw_list_ranked`, with [`Self::folder_rank`] of each
+    /// cell): a KAP below a cell's folder never cuts it. With no saved
+    /// order all ranks are `u32::MAX` and every raster chart may cut, as
+    /// without bands. The cells come lowest folder first, a folder's cells
+    /// together.
+    pub fn vector_cells_in_band(
+        &self,
+        tile: TileId,
+        only: &HashSet<PathBuf>,
+    ) -> (Vec<Arc<dyn ChartSource>>, Vec<RasterClip>) {
+        self.vector_cells_in(tile, Some(only))
+    }
+
+    fn vector_cells_in(
+        &self,
+        tile: TileId,
+        only: Option<&HashSet<PathBuf>>,
+    ) -> (Vec<Arc<dyn ChartSource>>, Vec<RasterClip>) {
         let charts = self.catalog.charts_for(tile, &self.quilt);
-        let cells: Vec<Arc<dyn ChartSource>> =
-            charts.iter().filter(|c| is_vector(c)).cloned().collect();
+        let cells: Vec<Arc<dyn ChartSource>> = charts
+            .iter()
+            .filter(|c| is_vector(c) && only.is_none_or(|o| o.contains(&c.info().path)))
+            .cloned()
+            .collect();
         let Some(coarsest) = cells.iter().map(|c| c.info().scale).max() else {
             return (Vec::new(), Vec::new());
         };
@@ -160,11 +224,13 @@ impl TileRenderer {
                     // it never cuts an ENC (ruling R22); it cuts CM93 only.
                     return has_cm93.then(|| RasterClip {
                         scale: PACK_OVER_CM93_RANK,
+                        rank: self.quilt.rank_of(&c.info().path),
                         rings: c.coverage(),
                     });
                 }
                 (c.info().scale < coarsest).then(|| RasterClip {
                     scale: c.info().scale,
+                    rank: self.quilt.rank_of(&c.info().path),
                     rings: c.coverage(),
                 })
             })
@@ -178,10 +244,22 @@ impl TileRenderer {
     /// ENC of equal or finer scale covers. A chart that fails (or panics)
     /// is skipped for that tile.
     pub fn render_png(&self, tile: TileId, mode: ColourMode) -> Result<Arc<Vec<u8>>, ChartError> {
+        self.render_png_full(tile, mode).map(|d| d.png)
+    }
+
+    /// [`Self::render_png`], and whether the tile is final.
+    pub fn render_png_full(
+        &self,
+        tile: TileId,
+        mode: ColourMode,
+    ) -> Result<Drawn<Arc<Vec<u8>>>, ChartError> {
         check_tile(tile)?;
         let key = (tile, mode);
         if let Some(hit) = self.lock().get(&key) {
-            return Ok(hit.clone());
+            return Ok(Drawn {
+                png: hit.clone(),
+                complete: true,
+            });
         }
         // The lock is not held while drawing.
         let mut canvas = tiny_skia::Pixmap::new(256, 256)
@@ -190,15 +268,11 @@ impl TileRenderer {
         canvas.fill(tiny_skia::Color::from_rgba8(s[0], s[1], s[2], s[3]));
         let mut all_ok = true;
         let charts = self.catalog.charts_for(tile, &self.quilt);
-        // Selected ENCs, coarse to fine.
+        // Selected ENCs.
         let encs: Vec<&Arc<dyn ChartSource>> =
             charts.iter().filter(|c| c.as_vector().is_some()).collect();
-        // Charts come coarse to fine, so each raster chart is clipped by a
-        // shorter tail of `encs`: one mask per tail length, built lazily.
-        let mut mask_for: Option<(usize, Clip)> = None;
-        // Order: base maps, packs, then KAPs. Each group comes coarse to
-        // fine, as `charts_for` returns it. Overlay packs are not in this
-        // quilt.
+        // Order: base maps, packs, then KAPs. Each group comes in the
+        // quilt's order. Overlay packs are not in this quilt.
         let rank = |c: &Arc<dyn ChartSource>| -> u8 {
             if c.info().kind == ChartKind::Basemap {
                 0
@@ -211,22 +285,63 @@ impl TileRenderer {
         let mut raster: Vec<&Arc<dyn ChartSource>> =
             charts.iter().filter(|c| !is_vector(c)).collect();
         raster.sort_by_key(|c| rank(c));
-        for chart in raster {
-            // Packs never clip anything and are never clipped: they sit under
-            // the KAPs, and a vector chart draws over them anyway.
-            if is_pack(chart) {
-                let drawn = catch_panic(|| chart.render_into(tile, mode, &mut canvas));
-                self.note_drawn(drawn, &mut all_ok);
+        self.draw_charts(tile, mode, &mut canvas, &raster, &encs, &mut all_ok);
+        let png = Arc::new(encode_png(&canvas)?);
+        if all_ok {
+            // Two threads may draw the same tile; keep the first result so
+            // both callers share one Arc afterwards.
+            let mut cache = self.lock();
+            if let Some(hit) = cache.get(&key) {
+                return Ok(Drawn {
+                    png: hit.clone(),
+                    complete: true,
+                });
+            }
+            cache.put(key, png.clone());
+        }
+        Ok(Drawn {
+            png,
+            complete: all_ok,
+        })
+    }
+
+    /// Draw `charts` (none of them ENCs) into `canvas`, in order. Packs and
+    /// CM93 sets are never clipped. A KAP is clipped out where a selected
+    /// ENC of `encs` covers that is of equal or finer scale and draws above
+    /// it (a lower folder rank) or in its folder (the same rank): an ENC
+    /// below the KAP never cuts it. A chart that fails or panics is skipped;
+    /// `all_ok` goes false when that failure may pass (see `note_drawn`).
+    fn draw_charts(
+        &self,
+        tile: TileId,
+        mode: ColourMode,
+        canvas: &mut tiny_skia::Pixmap,
+        charts: &[&Arc<dyn ChartSource>],
+        encs: &[&Arc<dyn ChartSource>],
+        all_ok: &mut bool,
+    ) {
+        // One mask per set of ENCs that clip; the set changes seldom.
+        let mut mask_for: Option<(Vec<usize>, Clip)> = None;
+        for chart in charts {
+            let info = chart.info();
+            if is_pack(chart) || info.kind == ChartKind::Cm93 {
+                let drawn = catch_panic(|| chart.render_into(tile, mode, canvas));
+                self.note_drawn(drawn, all_ok);
                 continue;
             }
-            let scale = chart.info().scale;
-            let first = encs.partition_point(|e| e.info().scale > scale);
-            let over = &encs[first..];
+            let rank = self.quilt.rank_of(&info.path);
+            let over: Vec<usize> = (0..encs.len())
+                .filter(|&i| {
+                    let e = encs[i].info();
+                    e.scale <= info.scale && self.quilt.rank_of(&e.path) <= rank
+                })
+                .collect();
             let clip = if over.is_empty() {
                 Clip::None
             } else {
-                if mask_for.as_ref().is_none_or(|(n, _)| *n != over.len()) {
-                    mask_for = Some((over.len(), coverage_clip_of(tile, over)));
+                if mask_for.as_ref().is_none_or(|(n, _)| *n != over) {
+                    let list: Vec<&Arc<dyn ChartSource>> = over.iter().map(|&i| encs[i]).collect();
+                    mask_for = Some((over, coverage_clip_of(tile, &list)));
                 }
                 mask_for.as_ref().map_or(Clip::None, |(_, c)| c.clone())
             };
@@ -236,23 +351,120 @@ impl TileRenderer {
                 Clip::Part(_) => Some(canvas.clone()),
             };
             // A panic in one chart's reader skips that chart, like an error.
-            let drawn = catch_panic(|| chart.render_into(tile, mode, &mut canvas));
+            let drawn = catch_panic(|| chart.render_into(tile, mode, canvas));
             if let (Some(before), Clip::Part(mask)) = (before, &clip) {
-                restore_under(&mut canvas, &before, mask);
+                restore_under(canvas, &before, mask);
             }
-            self.note_drawn(drawn, &mut all_ok);
+            self.note_drawn(drawn, all_ok);
         }
-        let png = Arc::new(encode_png(&canvas)?);
+    }
+
+    /// PNG bytes of one band of chart folders for `tile`, or `None` when
+    /// none of the band's charts is selected there (and `!band.with_base`).
+    /// The canvas is transparent; with `with_base` it starts as sea and the
+    /// base maps draw first. Raster charts (KAPs, packs, CM93 sets) of the
+    /// band draw in the quilt's order, taken from the chart quilt and the
+    /// overlay quilt together. ENCs are never drawn here (the app draws
+    /// them), but they still cut KAPs: see [`Self::draw_charts`]. A chart
+    /// that fails or panics is skipped for that tile.
+    pub fn render_band_png(
+        &self,
+        tile: TileId,
+        mode: ColourMode,
+        band_index: u32,
+        band: &Band,
+    ) -> Result<Option<Arc<Vec<u8>>>, ChartError> {
+        self.render_band_png_full(tile, mode, band_index, band)
+            .map(|d| d.png)
+    }
+
+    /// [`Self::render_band_png`], and whether the tile is final.
+    pub fn render_band_png_full(
+        &self,
+        tile: TileId,
+        mode: ColourMode,
+        band_index: u32,
+        band: &Band,
+    ) -> Result<Drawn<Option<Arc<Vec<u8>>>>, ChartError> {
+        check_tile(tile)?;
+        let key = (tile, mode, band_index);
+        if let Some(hit) = self.lock_band().get(&key) {
+            return Ok(Drawn {
+                png: hit.clone(),
+                complete: true,
+            });
+        }
+        let selected = self.catalog.charts_for(tile, &self.quilt);
+        let encs: Vec<&Arc<dyn ChartSource>> = selected
+            .iter()
+            .filter(|c| c.as_vector().is_some())
+            .collect();
+        let mut seen: HashSet<&std::path::Path> = HashSet::new();
+        let overlay = self.catalog.charts_for(tile, &self.overlay_quilt);
+        let overlay_paths: HashSet<&std::path::Path> =
+            overlay.iter().map(|c| c.info().path.as_path()).collect();
+        let mut raster: Vec<&Arc<dyn ChartSource>> = selected
+            .iter()
+            .chain(overlay.iter())
+            .filter(|c| c.as_vector().is_none() && seen.insert(c.info().path.as_path()))
+            .filter(|c| {
+                if c.info().kind == ChartKind::Basemap {
+                    band.with_base
+                } else {
+                    band.charts.contains(&c.info().path)
+                }
+            })
+            .collect();
+        // The order of `Quilt::select`: base maps, then lowest folder first;
+        // in a folder CM93, packs, then KAPs, coarse to fine, and last the
+        // overlay packs: they draw over every other chart of their rank.
+        raster.sort_by_key(|c| {
+            let i = c.info();
+            let base = i.kind == ChartKind::Basemap;
+            let tier = if overlay_paths.contains(i.path.as_path()) {
+                3u8
+            } else {
+                match i.kind {
+                    ChartKind::Cm93 => 0,
+                    ChartKind::MbTiles => 1,
+                    _ => 2,
+                }
+            };
+            (
+                !base,
+                std::cmp::Reverse(self.quilt.rank_of(&i.path)),
+                tier,
+                std::cmp::Reverse(i.scale),
+            )
+        });
+        let any_chart = raster.iter().any(|c| c.info().kind != ChartKind::Basemap);
+        let mut all_ok = true;
+        let result = if !any_chart && !band.with_base {
+            None
+        } else {
+            let mut canvas = tiny_skia::Pixmap::new(256, 256)
+                .ok_or_else(|| ChartError::Unsupported("cannot allocate tile".into()))?;
+            if band.with_base {
+                let s = sea(mode);
+                canvas.fill(tiny_skia::Color::from_rgba8(s[0], s[1], s[2], s[3]));
+            }
+            self.draw_charts(tile, mode, &mut canvas, &raster, &encs, &mut all_ok);
+            Some(Arc::new(encode_png(&canvas)?))
+        };
         if all_ok {
-            // Two threads may draw the same tile; keep the first result so
-            // both callers share one Arc afterwards.
-            let mut cache = self.lock();
+            let mut cache = self.lock_band();
             if let Some(hit) = cache.get(&key) {
-                return Ok(hit.clone());
+                return Ok(Drawn {
+                    png: hit.clone(),
+                    complete: true,
+                });
             }
-            cache.put(key, png.clone());
+            cache.put(key, result.clone());
         }
-        Ok(png)
+        Ok(Drawn {
+            png: result,
+            complete: all_ok,
+        })
     }
 
     /// Whether any overlay pack is in the catalog (and not hidden or
@@ -270,13 +482,28 @@ impl TileRenderer {
         tile: TileId,
         mode: ColourMode,
     ) -> Result<Option<Arc<Vec<u8>>>, ChartError> {
+        self.render_overlay_png_full(tile, mode).map(|d| d.png)
+    }
+
+    /// [`Self::render_overlay_png`], and whether the tile is final.
+    pub fn render_overlay_png_full(
+        &self,
+        tile: TileId,
+        mode: ColourMode,
+    ) -> Result<Drawn<Option<Arc<Vec<u8>>>>, ChartError> {
         check_tile(tile)?;
+        let done = |png| {
+            Ok(Drawn {
+                png,
+                complete: true,
+            })
+        };
         if !self.overlay_quilt.has_charts() {
-            return Ok(None);
+            return done(None);
         }
         let key = (tile, mode);
         if let Some(hit) = self.lock_overlay().get(&key) {
-            return Ok(hit.clone());
+            return done(hit.clone());
         }
         let packs: Vec<Arc<dyn ChartSource>> = self
             .catalog
@@ -290,20 +517,25 @@ impl TileRenderer {
         } else {
             let mut canvas = tiny_skia::Pixmap::new(256, 256)
                 .ok_or_else(|| ChartError::Unsupported("cannot allocate tile".into()))?;
-            for pack in &packs {
-                let drawn = catch_panic(|| pack.render_into(tile, mode, &mut canvas));
-                self.note_drawn(drawn, &mut all_ok);
-            }
+            let packs: Vec<&Arc<dyn ChartSource>> = packs.iter().collect();
+            self.draw_charts(tile, mode, &mut canvas, &packs, &[], &mut all_ok);
             Some(Arc::new(encode_png(&canvas)?))
         };
         if all_ok {
             let mut cache = self.lock_overlay();
             if let Some(hit) = cache.get(&key) {
-                return Ok(hit.clone());
+                return done(hit.clone());
             }
             cache.put(key, result.clone());
         }
-        Ok(result)
+        Ok(Drawn {
+            png: result,
+            complete: all_ok,
+        })
+    }
+
+    fn lock_band(&self) -> std::sync::MutexGuard<'_, BandCache> {
+        self.band_cache.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn lock_overlay(&self) -> std::sync::MutexGuard<'_, OverlayCache> {
