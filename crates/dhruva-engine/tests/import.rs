@@ -24,6 +24,7 @@ fn entry(rel: &str, size: u64, modified_ms: i64) -> SourceEntry {
         rel_path: rel.to_owned(),
         size,
         modified_ms,
+        doc: String::new(),
     }
 }
 

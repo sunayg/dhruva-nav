@@ -1815,6 +1815,7 @@ fn source_entries(entries: Vec<SourceEntryDto>) -> Result<Vec<SourceEntry>, Brid
                 rel_path: e.rel_path,
                 size,
                 modified_ms: e.modified_ms,
+                doc: String::new(),
             })
         })
         .collect()
@@ -4881,6 +4882,7 @@ mod tests {
             rel_path: n.into(),
             size: 1,
             modified_ms: 1,
+            doc: String::new(),
         };
         let p = dhruva_engine::import::plan_files(d.path(), vec![e("a.kap"), e("a.kap")], |_| {
             Ok(1 << 40)
@@ -4992,6 +4994,8 @@ mod tests {
             copy: vec![],
             sources: vec![],
             skipped: 2,
+            done: vec![],
+            total_bytes: 1_000_000_000,
             bytes: 1_000_000_000,
             free_bytes: 900_000_000,
             fits: false,

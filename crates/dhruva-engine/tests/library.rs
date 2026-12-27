@@ -83,6 +83,7 @@ impl Fx {
                 rel_path: name,
                 size,
                 modified_ms: 1_700_000_000_000,
+                doc: String::new(),
             });
         }
         (src, v)
@@ -343,6 +344,7 @@ fn cancel_works_while_a_file_is_copying() {
         rel_path: "big.kap".into(),
         size: 10_000_000,
         modified_ms: 1,
+        doc: String::new(),
     }];
     let p = e.import_plan(&f.lib, "Big", SRC, entries).unwrap();
     // A socket whose far end says nothing: the copy blocks in read.
@@ -381,6 +383,7 @@ fn commit_and_abort_wait_for_a_running_copy() {
         rel_path: "big.kap".into(),
         size: 100,
         modified_ms: 1,
+        doc: String::new(),
     }];
     let p = e.import_plan(&f.lib, "Big", SRC, entries).unwrap();
     let (mut tx, rx) = UnixStream::pair().unwrap();
@@ -639,6 +642,7 @@ fn abort_open_cancels_a_running_copy() {
         rel_path: "big.kap".into(),
         size: 100,
         modified_ms: 1,
+        doc: String::new(),
     }];
     let p = e.import_plan(&f.lib, "Big", SRC, entries.clone()).unwrap();
     let (mut tx, rx) = UnixStream::pair().unwrap();
@@ -729,6 +733,7 @@ fn progress_across_many_files_is_throttled() {
                 rel_path: name,
                 size: 4,
                 modified_ms: 1_700_000_000_000,
+                doc: String::new(),
             }
         })
         .collect();
@@ -847,6 +852,7 @@ fn a_rolled_forward_update_is_finished_by_the_first_scan() {
         rel_path: "c0.kap".into(),
         size: 5,
         modified_ms: 1_700_000_000_001,
+        doc: String::new(),
     }];
     let p = dhruva_engine::import::plan_update(&f.lib, "Set", SRC, new.clone(), |_| Ok(1 << 40))
         .unwrap();
