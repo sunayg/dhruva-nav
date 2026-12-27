@@ -3470,8 +3470,8 @@ impl Engine {
     /// be a library folder. `source` identifies the picked folder; a folder
     /// from the same source is updated, not copied again. Nothing is
     /// written until `import_start`. Fails with `ImportBusy` while another
-    /// plan is open, a job runs in `root`, or a stopped import is waiting
-    /// there (resume or discard it first). The plan stays open until
+    /// plan is open, a job runs in any library folder, or a stopped import is
+    /// waiting in any (resume or discard it first). The plan stays open until
     /// `import_start` or `import_abort`.
     pub fn import_plan(
         &self,
@@ -7011,8 +7011,8 @@ fn tick_loop(weak: Weak<Inner>, stop: Receiver<()>) {
 
 impl Inner {
     /// Open an import: `root` must be a library folder, no plan may be open,
-    /// no job may run in `root` and no stopped import wait there (but the
-    /// one named by `resume`). `make` plans it (nothing is written).
+    /// no job may run and no stopped import wait in any library folder
+    /// (but the one named by `resume`). `make` plans it (nothing is written).
     fn open_import(
         &self,
         root: &Path,
@@ -7030,11 +7030,17 @@ impl Inner {
             )));
         }
         let mut slot = lock(&self.import);
-        if slot.is_some() || import_job::running_in(root).is_some() {
+        if slot.is_some() {
             return Err(EngineError::ImportBusy);
         }
-        if import::stopped_import(root).is_some_and(|s| resume != Some(s.id.as_str())) {
-            return Err(EngineError::ImportBusy);
+        // One import at a time across every library folder.
+        for lib in self.library_dirs() {
+            if import_job::running_in(&lib).is_some() {
+                return Err(EngineError::ImportBusy);
+            }
+            if import::stopped_import(&lib).is_some_and(|s| resume != Some(s.id.as_str())) {
+                return Err(EngineError::ImportBusy);
+            }
         }
         let plan = make(root)?;
         *slot = Some(OpenImport { plan: plan.clone() });

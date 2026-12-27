@@ -89,6 +89,8 @@ class FakeEngineApi extends EngineApi {
     sources: Uint32List(0),
     skipped: 0,
     bytes: BigInt.zero,
+    totalBytes: BigInt.zero,
+    doneFiles: 0,
     freeBytes: BigInt.from(8000000000),
     needsBytes: BigInt.zero,
     fits: true,

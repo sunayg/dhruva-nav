@@ -265,6 +265,7 @@ class ChartImportController extends ChangeNotifier {
           relPath: f.relPath,
           size: f.size,
           modifiedMs: f.modifiedMs,
+          docUri: f.docUri,
         ),
     ];
     final root = _root!;

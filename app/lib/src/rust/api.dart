@@ -7,8 +7,8 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `adjusted_areas_of`, `chart_errors`, `export_check`, `forward_events`, `from_engine`, `from_ms`, `invalid`, `known_accuracy`, `new`, `parse_id`, `source_entries`, `sources_dto`, `tile_dto`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`, `try_from`
+// These functions are ignored because they are not marked as `pub`: `adjusted_areas_of`, `chart_errors`, `export_check`, `forward_events`, `from_engine`, `from_ms`, `from_state`, `invalid`, `known_accuracy`, `new`, `new`, `parse_id`, `source_entries`, `sources_dto`, `tile_dto`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`, `try_from`
 
 /// A fresh id (UUID v4 string) for a new chart group. Ids are made here
 /// because the Dart side has no uuid dependency.
@@ -196,20 +196,24 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// unchanged.
   Future<void> importAbort({required String id});
 
-  /// Abort whatever import is open (the app is leaving the screen).
+  /// A no-op: a running import outlives the screen, and cancelling it
+  /// here would throw away its copy.
   Future<void> importAbortOpen();
 
-  /// Ask the running copy of import `id` to stop. It ends with
-  /// `ImportCancelled`.
+  /// Ask the running import `id` to cancel: it ends with `ImportEnded`
+  /// (`cancelled`) and its staging folder is deleted.
   Future<void> importCancel({required String id});
 
   /// Move the copied files into place and rescan. Returns the set's
-  /// folder. Blocks while it moves and rescans.
+  /// folder.
   Future<String> importCommit({required String id});
 
+  /// Delete the stopped import `id` and everything it copied. Returns
+  /// the bytes freed.
+  Future<BigInt> importDiscard({required String id});
+
   /// Copy file `index` of the plan from the open descriptor `fd`. Blocks
-  /// until the file is copied; sends `ImportProgress`. After any error
-  /// the caller calls `import_abort`.
+  /// until the file is copied.
   ///
   /// Ownership: `fd` is a descriptor Kotlin detached (`detachFd`), so
   /// nothing else closes it. It is owned by Rust from this call on and is
@@ -235,6 +239,29 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
     required String source,
     required List<SourceEntryDto> entries,
   });
+
+  /// Plan the rest of the stopped import `id` from a new listing of its
+  /// source. Files already copied (same size and time) are `done`; files
+  /// the listing no longer has are left out. Start it with
+  /// `import_start`.
+  Future<ImportPlanDto> importResumePlan({
+    required String id,
+    required List<SourceEntryDto> entries,
+  });
+
+  /// Start the copy of the open plan `id` as a job that outlives the
+  /// app's screens. The Android import service (or a test) then takes
+  /// its files one by one; this engine sends `ImportProgress` and
+  /// `ImportEnded`. On an error the plan stays open.
+  Future<void> importStart({required String id});
+
+  /// The import running now, or the one that stopped and waits to
+  /// resume (`running` tells which). `None` when there is none.
+  Future<ImportStateDto?> importState();
+
+  /// Ask import `id` to stop and keep what is copied, so it can resume.
+  /// It ends with `ImportEnded` (neither `done` nor `cancelled`).
+  Future<void> importStop({required String id});
 
   /// Plan updating the existing set `<root>/<folder>`: only new or
   /// changed files are copied.
@@ -1390,6 +1417,9 @@ class EngineEventDto {
   /// How far an import has copied (ImportProgress only).
   final ImportProgressDto? importProgress;
 
+  /// How an import ended (ImportEnded only).
+  final ImportEndDto? importEnd;
+
   /// The download job that changed (Download only).
   final DownloadJobDto? download;
 
@@ -1407,6 +1437,7 @@ class EngineEventDto {
     this.mob,
     this.dataStore,
     this.importProgress,
+    this.importEnd,
     this.download,
     this.gpsRequest,
   });
@@ -1423,6 +1454,7 @@ class EngineEventDto {
       mob.hashCode ^
       dataStore.hashCode ^
       importProgress.hashCode ^
+      importEnd.hashCode ^
       download.hashCode ^
       gpsRequest.hashCode;
 
@@ -1441,6 +1473,7 @@ class EngineEventDto {
           mob == other.mob &&
           dataStore == other.dataStore &&
           importProgress == other.importProgress &&
+          importEnd == other.importEnd &&
           download == other.download &&
           gpsRequest == other.gpsRequest;
 }
@@ -1466,6 +1499,9 @@ enum EngineEventKind {
 
   /// Bytes of an import copied so far. `import_progress` is set.
   importProgress,
+
+  /// An import ended. `import_end` says how.
+  importEnded,
 
   /// The main data file became unusable, or usable again. `data_store`
   /// is the reason, or `None` when it is fine.
@@ -1768,6 +1804,48 @@ enum GroupNoticeKind {
   unreadable,
 }
 
+/// How import `id` ended. At most one of `done` and `cancelled` is true; with
+/// neither it stopped and can resume (`why` names the file and the problem
+/// when it failed; none for a stop the user or Android asked for).
+class ImportEndDto {
+  final String id;
+
+  /// The set is in place; `dest` is its folder.
+  final bool done;
+
+  /// Cancelled: the staging folder is gone.
+  final bool cancelled;
+  final String? why;
+  final String? dest;
+
+  const ImportEndDto({
+    required this.id,
+    required this.done,
+    required this.cancelled,
+    this.why,
+    this.dest,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      done.hashCode ^
+      cancelled.hashCode ^
+      why.hashCode ^
+      dest.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ImportEndDto &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          done == other.done &&
+          cancelled == other.cancelled &&
+          why == other.why &&
+          dest == other.dest;
+}
+
 /// What an import will do; nothing is written yet.
 class ImportPlanDto {
   final String id;
@@ -1786,7 +1864,15 @@ class ImportPlanDto {
 
   /// Files left alone (unchanged since the last import).
   final int skipped;
+
+  /// Bytes still to copy (a resumed import leaves out what is done).
   final BigInt bytes;
+
+  /// Bytes of all of `files`, done or not.
+  final BigInt totalBytes;
+
+  /// How many of `files` are done already (a resumed import).
+  final int doneFiles;
   final BigInt freeBytes;
 
   /// 0 if it fits; else how many bytes must be freed (size plus the
@@ -1804,6 +1890,8 @@ class ImportPlanDto {
     required this.sources,
     required this.skipped,
     required this.bytes,
+    required this.totalBytes,
+    required this.doneFiles,
     required this.freeBytes,
     required this.needsBytes,
     required this.fits,
@@ -1818,6 +1906,8 @@ class ImportPlanDto {
       sources.hashCode ^
       skipped.hashCode ^
       bytes.hashCode ^
+      totalBytes.hashCode ^
+      doneFiles.hashCode ^
       freeBytes.hashCode ^
       needsBytes.hashCode ^
       fits.hashCode ^
@@ -1834,6 +1924,8 @@ class ImportPlanDto {
           sources == other.sources &&
           skipped == other.skipped &&
           bytes == other.bytes &&
+          totalBytes == other.totalBytes &&
+          doneFiles == other.doneFiles &&
           freeBytes == other.freeBytes &&
           needsBytes == other.needsBytes &&
           fits == other.fits &&
@@ -1863,6 +1955,68 @@ class ImportProgressDto {
           id == other.id &&
           bytesDone == other.bytesDone &&
           bytesTotal == other.bytesTotal;
+}
+
+/// The import that is running now or waits to resume. One at a time.
+class ImportStateDto {
+  final String id;
+
+  /// The set's folder name.
+  final String name;
+
+  /// `true` while it copies; `false` when it stopped and can resume.
+  final bool running;
+
+  /// Counts include what was copied before a resume.
+  final BigInt bytesDone;
+  final BigInt bytesTotal;
+  final int filesDone;
+  final int filesTotal;
+
+  /// The picked folder's URI, as kept in the import's journal.
+  final String source;
+
+  /// The set already exists and is being updated.
+  final bool update;
+
+  const ImportStateDto({
+    required this.id,
+    required this.name,
+    required this.running,
+    required this.bytesDone,
+    required this.bytesTotal,
+    required this.filesDone,
+    required this.filesTotal,
+    required this.source,
+    required this.update,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      name.hashCode ^
+      running.hashCode ^
+      bytesDone.hashCode ^
+      bytesTotal.hashCode ^
+      filesDone.hashCode ^
+      filesTotal.hashCode ^
+      source.hashCode ^
+      update.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ImportStateDto &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          name == other.name &&
+          running == other.running &&
+          bytesDone == other.bytesDone &&
+          bytesTotal == other.bytesTotal &&
+          filesDone == other.filesDone &&
+          filesTotal == other.filesTotal &&
+          source == other.source &&
+          update == other.update;
 }
 
 /// A pack folder in the Charts folder that a download made.
@@ -3037,14 +3191,20 @@ class SourceEntryDto {
   /// Modification time, ms since the Unix epoch.
   final PlatformInt64 modifiedMs;
 
+  /// The provider's document URI of the file; the import service opens
+  /// it from this.
+  final String docUri;
+
   const SourceEntryDto({
     required this.relPath,
     required this.size,
     required this.modifiedMs,
+    required this.docUri,
   });
 
   @override
-  int get hashCode => relPath.hashCode ^ size.hashCode ^ modifiedMs.hashCode;
+  int get hashCode =>
+      relPath.hashCode ^ size.hashCode ^ modifiedMs.hashCode ^ docUri.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -3053,7 +3213,8 @@ class SourceEntryDto {
           runtimeType == other.runtimeType &&
           relPath == other.relPath &&
           size == other.size &&
-          modifiedMs == other.modifiedMs;
+          modifiedMs == other.modifiedMs &&
+          docUri == other.docUri;
 }
 
 /// What kind of charts a source gives.

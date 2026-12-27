@@ -1005,6 +1005,7 @@ class _ChartScreenState extends State<ChartScreen> {
       case EngineEventKind.tidesChanged:
         _tides.refreshNow();
       case EngineEventKind.importProgress:
+      case EngineEventKind.importEnded:
       case EngineEventKind.download:
         // Shown by the import and download screens, not here.
         break;

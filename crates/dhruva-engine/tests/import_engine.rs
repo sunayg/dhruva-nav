@@ -232,6 +232,43 @@ fn plan_refused_while_running_or_stopped() {
 }
 
 #[test]
+fn plan_refused_while_other_folder_busy() {
+    let f = fx();
+    let lib2 = f.dir.path().join("lib2");
+    fs::create_dir_all(&f.lib).unwrap();
+    fs::create_dir_all(&lib2).unwrap();
+    let mut c = f.cfg();
+    c.library_dirs = vec![f.lib.clone(), lib2.clone()];
+    let e = open(c);
+    let (src, p) = start(&e, &f, "A", 3);
+    let (_, entries) = f.source(1);
+    // Running in the first folder: the second is refused too.
+    assert!(matches!(
+        e.import_plan(&lib2, "B", SRC, entries.clone()),
+        Err(EngineError::ImportBusy)
+    ));
+    assert!(matches!(
+        e.import_files_plan(&lib2, entries.clone()),
+        Err(EngineError::ImportBusy)
+    ));
+    // Stopped in the first folder: still refused.
+    drive(&e, &p.id, &src, &p, Some(1));
+    e.import_stop(&p.id).unwrap();
+    assert_eq!(e.import_finish(&p.id).unwrap(), JobEnd::Stopped(None));
+    assert!(matches!(
+        e.import_plan(&lib2, "B", SRC, entries.clone()),
+        Err(EngineError::ImportBusy)
+    ));
+    assert!(matches!(
+        e.import_update_plan(&lib2, "B", SRC, entries.clone()),
+        Err(EngineError::ImportBusy)
+    ));
+    // Discarded: free.
+    e.import_discard(&p.id).unwrap();
+    e.import_plan(&lib2, "B", SRC, entries).unwrap();
+}
+
+#[test]
 fn stopped_import_survives_reopen() {
     let f = fx();
     let (src, p, done_bytes) = {

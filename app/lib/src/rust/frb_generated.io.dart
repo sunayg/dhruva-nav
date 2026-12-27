@@ -121,7 +121,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PlatformInt64 dco_decode_box_autoadd_i_64(dynamic raw);
 
   @protected
+  ImportEndDto dco_decode_box_autoadd_import_end_dto(dynamic raw);
+
+  @protected
   ImportProgressDto dco_decode_box_autoadd_import_progress_dto(dynamic raw);
+
+  @protected
+  ImportStateDto dco_decode_box_autoadd_import_state_dto(dynamic raw);
 
   @protected
   LatLonDto dco_decode_box_autoadd_lat_lon_dto(dynamic raw);
@@ -283,10 +289,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int dco_decode_i_8(dynamic raw);
 
   @protected
+  ImportEndDto dco_decode_import_end_dto(dynamic raw);
+
+  @protected
   ImportPlanDto dco_decode_import_plan_dto(dynamic raw);
 
   @protected
   ImportProgressDto dco_decode_import_progress_dto(dynamic raw);
+
+  @protected
+  ImportStateDto dco_decode_import_state_dto(dynamic raw);
 
   @protected
   InstalledPackDto dco_decode_installed_pack_dto(dynamic raw);
@@ -501,9 +513,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PlatformInt64? dco_decode_opt_box_autoadd_i_64(dynamic raw);
 
   @protected
+  ImportEndDto? dco_decode_opt_box_autoadd_import_end_dto(dynamic raw);
+
+  @protected
   ImportProgressDto? dco_decode_opt_box_autoadd_import_progress_dto(
     dynamic raw,
   );
+
+  @protected
+  ImportStateDto? dco_decode_opt_box_autoadd_import_state_dto(dynamic raw);
 
   @protected
   LatLonDto? dco_decode_opt_box_autoadd_lat_lon_dto(dynamic raw);
@@ -798,7 +816,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PlatformInt64 sse_decode_box_autoadd_i_64(SseDeserializer deserializer);
 
   @protected
+  ImportEndDto sse_decode_box_autoadd_import_end_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   ImportProgressDto sse_decode_box_autoadd_import_progress_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ImportStateDto sse_decode_box_autoadd_import_state_dto(
     SseDeserializer deserializer,
   );
 
@@ -990,12 +1018,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int sse_decode_i_8(SseDeserializer deserializer);
 
   @protected
+  ImportEndDto sse_decode_import_end_dto(SseDeserializer deserializer);
+
+  @protected
   ImportPlanDto sse_decode_import_plan_dto(SseDeserializer deserializer);
 
   @protected
   ImportProgressDto sse_decode_import_progress_dto(
     SseDeserializer deserializer,
   );
+
+  @protected
+  ImportStateDto sse_decode_import_state_dto(SseDeserializer deserializer);
 
   @protected
   InstalledPackDto sse_decode_installed_pack_dto(SseDeserializer deserializer);
@@ -1280,7 +1314,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PlatformInt64? sse_decode_opt_box_autoadd_i_64(SseDeserializer deserializer);
 
   @protected
+  ImportEndDto? sse_decode_opt_box_autoadd_import_end_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   ImportProgressDto? sse_decode_opt_box_autoadd_import_progress_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ImportStateDto? sse_decode_opt_box_autoadd_import_state_dto(
     SseDeserializer deserializer,
   );
 
@@ -1646,8 +1690,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_import_end_dto(
+    ImportEndDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_import_progress_dto(
     ImportProgressDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_import_state_dto(
+    ImportStateDto self,
     SseSerializer serializer,
   );
 
@@ -1907,11 +1963,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_i_8(int self, SseSerializer serializer);
 
   @protected
+  void sse_encode_import_end_dto(ImportEndDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_import_plan_dto(ImportPlanDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_import_progress_dto(
     ImportProgressDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_import_state_dto(
+    ImportStateDto self,
     SseSerializer serializer,
   );
 
@@ -2279,8 +2344,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_import_end_dto(
+    ImportEndDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_import_progress_dto(
     ImportProgressDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_import_state_dto(
+    ImportStateDto? self,
     SseSerializer serializer,
   );
 

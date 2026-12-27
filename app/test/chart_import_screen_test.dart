@@ -34,11 +34,18 @@ ImportPlanDto _plan({
   dest: '/data/Charts/Maps',
   files: [
     for (var i = 0; i < files; i++)
-      SourceEntryDto(relPath: 'f$i.kap', size: bytes ~/ files, modifiedMs: 1),
+      SourceEntryDto(
+        relPath: 'f$i.kap',
+        size: bytes ~/ files,
+        modifiedMs: 1,
+        docUri: 'doc://x',
+      ),
   ],
   sources: Uint32List.fromList([for (var i = 0; i < files; i++) i]),
   skipped: 0,
   bytes: BigInt.from(bytes),
+  totalBytes: BigInt.from(bytes),
+  doneFiles: 0,
   freeBytes: BigInt.from(free),
   needsBytes: BigInt.from(needs),
   fits: fits,
