@@ -107,6 +107,9 @@ void main() {
             await tester.pump(const Duration(milliseconds: 100));
             api.emitMob(_mob);
             await tester.pump(const Duration(milliseconds: 100));
+            // The alarm sounds: Silence first, then Chart.
+            await tester.tap(find.byKey(const Key('mobSilenceButton')));
+            await tester.pump(const Duration(milliseconds: 100));
             await tester.tap(find.byKey(const Key('mobChartButton')));
             const view = Size(640, 360);
             tester.view.physicalSize = view;

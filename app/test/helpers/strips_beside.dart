@@ -67,6 +67,9 @@ Future<void> stripsBesideUp(
   );
   await tester.pump(const Duration(milliseconds: 100));
   // From the MOB screen to the chart, the strips beside it.
+  // The alarm sounds: Silence first, then Chart.
+  await tester.tap(find.byKey(const Key('mobSilenceButton')));
+  await tester.pump(const Duration(milliseconds: 100));
   await tester.tap(find.byKey(const Key('mobChartButton')));
   await tester.pump(const Duration(milliseconds: 100));
   api.setSimulator(const SimConfigDto(start: _boat, sogKn: 6, cogDeg: 250));

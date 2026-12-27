@@ -131,6 +131,9 @@ void main() {
           api.setDataStoreError(_broken);
           api.emitMob(_activeMob);
           await tester.pump(const Duration(milliseconds: 100));
+          // The alarm sounds: Silence first, then Chart.
+          await tester.tap(find.byKey(const Key('mobSilenceButton')));
+          await tester.pump(const Duration(milliseconds: 100));
           await tester.tap(find.byKey(const Key('mobChartButton')));
           tester.view.physicalSize = view;
           await tester.pumpAndSettle();

@@ -408,6 +408,33 @@ void main() {
             );
             expect(r.width, greaterThanOrEqualTo(floor), reason: '${e.widget}');
           }
+          // While it sounds there is no Clear and no elapsed row: Silence is
+          // the one thing to tap. Bearing and distance are 40 or more.
+          expect(find.byKey(const Key('mobClearButton')), findsNothing);
+          expect(find.byKey(const Key('mobChartButton')), findsNothing);
+          for (final t in ['200°T', '0.30 nm']) {
+            expect(
+              tester.widget<Text>(find.text(t)).style!.fontSize,
+              greaterThanOrEqualTo(40),
+              reason: t,
+            );
+          }
+          // After Silence: the guidance screen, with Clear and the elapsed
+          // time, and Chart pinned.
+          await tester.tap(find.byKey(const Key('mobSilenceButton')));
+          await tester.pump(const Duration(milliseconds: 100));
+          expect(find.byKey(const Key('mobSilenceButton')), findsNothing);
+          expect(
+            tester.getSize(find.byKey(const Key('mobChartButton'))).height,
+            56,
+          );
+          await tester.scrollUntilVisible(
+            find.byKey(const Key('mobClearButton')),
+            200,
+            scrollable: find
+                .descendant(of: screen, matching: find.byType(Scrollable))
+                .first,
+          );
           final clear = tester.getSize(find.byKey(const Key('mobClearButton')));
           expect(clear.height, greaterThanOrEqualTo(floor));
           expect(
