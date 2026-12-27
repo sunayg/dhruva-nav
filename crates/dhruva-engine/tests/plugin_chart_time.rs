@@ -273,6 +273,23 @@ fn a_plugin_that_starts_is_told_the_current_chart_time_even_if_the_command_was_l
     assert_eq!(next_time_event(&h, A), TimeEvent::ChartTimeChanged(777));
 }
 
+/// The wake-up alone makes a running plugin hear the shared value.
+#[test]
+fn the_next_wake_up_sends_a_running_plugin_the_shared_value_not_a_stale_one() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = up_wants(&r, &[(A, vec![EventKind::ChartTime])], &[]);
+    r.engine.set_chart_time(Some(1000));
+    assert_eq!(next_time_event(&h, A), TimeEvent::ChartTimeChanged(1000));
+    // A later change whose command was lost, then a bare wake-up.
+    r.engine
+        .plugin_test_set_chart_time_without_command(Some(2000));
+    r.engine.plugin_test_wake_chart_time();
+    assert_eq!(next_time_event(&h, A), TimeEvent::ChartTimeChanged(2000));
+    r.engine.plugin_test_set_chart_time_without_command(None);
+    r.engine.plugin_test_wake_chart_time();
+    assert_eq!(next_time_event(&h, A), TimeEvent::ChartTimeNow);
+}
+
 // ---------------------------------------------------------------- events
 
 #[test]

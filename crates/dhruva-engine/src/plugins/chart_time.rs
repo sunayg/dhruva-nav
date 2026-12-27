@@ -48,9 +48,20 @@ impl Engine {
     /// Set the chart time but send no command to the supervisor, as if the
     /// control queue had been full. Test hook.
     #[doc(hidden)]
+    #[cfg(feature = "test-hooks")]
     pub fn plugin_test_set_chart_time_without_command(&self, utc_ms: Option<i64>) {
         if let Some(m) = self.plugin_manager() {
             *lock(&m.shared.chart_time) = utc_ms;
+        }
+    }
+
+    /// Send the supervisor the chart-time wake-up alone (the value is not
+    /// touched). Test hook.
+    #[doc(hidden)]
+    #[cfg(feature = "test-hooks")]
+    pub fn plugin_test_wake_chart_time(&self) {
+        if let Some(m) = self.plugin_manager() {
+            m.wake_chart_time();
         }
     }
 

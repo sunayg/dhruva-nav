@@ -74,6 +74,16 @@
 //!
 //! ```compile_fail
 //! use dhruva_engine::Engine;
+//! fn _gone(e: &Engine) { let _ = e.plugin_test_set_chart_time_without_command(None); }
+//! ```
+//!
+//! ```compile_fail
+//! use dhruva_engine::Engine;
+//! fn _gone(e: &Engine) { e.plugin_test_wake_chart_time(); }
+//! ```
+//!
+//! ```compile_fail
+//! use dhruva_engine::Engine;
 //! fn _gone(e: &Engine) { let _ = e.plugin_file_counts("a"); }
 //! ```
 //!

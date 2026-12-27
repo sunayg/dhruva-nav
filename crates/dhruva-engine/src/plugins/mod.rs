@@ -515,6 +515,11 @@ impl PluginManager {
         }
     }
 
+    #[cfg(feature = "test-hooks")]
+    pub(crate) fn wake_chart_time(&self) {
+        self.shared.inbox.push_ctl(supervisor::Cmd::ChartTime);
+    }
+
     pub fn set_colour_mode(&self, mode: ColourModeKind) {
         self.shared.layers.set_night(mode == ColourModeKind::Night);
         self.shared.inbox.push_ctl(supervisor::Cmd::Colour(mode));
