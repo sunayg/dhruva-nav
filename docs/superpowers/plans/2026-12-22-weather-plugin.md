@@ -82,7 +82,7 @@ the engine's existing draw-list format and painters, Flutter 3.50.3 and
 - **Checks to pass.**
   - Rust: `cargo fmt --check`, `cargo clippy --workspace -- -D warnings`, `cargo test --workspace`.
   - Flutter in `app/`: `flutter analyze`, `dart format`, `flutter test -j 1`.
-  - Heavy local builds run as `flock /tmp/dhruva-build.lock nice -n 10 …` with `CARGO_BUILD_JOBS=4`.
+  - Every cargo and flutter build or test runs through `JOBS=2 dhruva-build …` (Wasmtime is in the workspace), one heavy run at a time. Gradle runs with `--no-daemon`. Local checks stay targeted to what changed; CI runs the full suite.
   - No build output goes in `/tmp`: target folders go under `~/.cache/dhruva-scratch/`.
 - **Tests stay offline.** No test touches the network: network tests use recorded replies (the stage 4 test kit) or fixtures in `testdata/`.
 
@@ -281,131 +281,220 @@ These cases come from the spec but no single feature test reaches them. Each has
 
 ## Part B: the engine and app side (in `dhruva-nav`)
 
-Branch: cut `claude/stage5-weather-host` from `claude/plugins-design-1a133b` once that branch's Tasks 21–24 are done. Those tasks give the 1.0 enum cases, the `fields` WIT shape, the reserved-id and slow-download rules, and the test kit. Stage 4 stays unmerged until the user says (memory: stage 4 no merge), and this branch rides on top of it.
+**Branch:** `claude/weather-part-b`, cut from `origin/main` after stage 4 was merged (PR #185, 2026-12-28). Main is the 1.0 line (Android min API 29). `release/0.x` is not touched.
+
+**What stage 4 already gives** (checked against the code on 2026-12-28; file:line notes are in the shared notes, `weather-part-b-code-map.md`):
+- **The `fields` WIT** is fully shaped in `crates/dhruva-plugin-api/wit/reserved.wit` (`@unstable(feature = fields)`), with its rules in the doc block at the top: grid layout, antimeridian `part`s, bad numbers, limits and big calls. It is not in the `plugin` world. Only the test kit links it, through `dhruva-plugin-host/wit-testkit/world.wit`, and answers it with `FakeFields` (`dhruva-plugin-testkit/src/fields.rs`).
+- **`time-events`** (`reserved.wit`, `@unstable(feature = chart-time)`) is only a variant type. No guest export delivers it.
+- **The protocol** already has these: `Request::Reserved(ReservedService::Fields)`, which the engine answers `Unavailable`; `EventKind::ChartTime` and `FieldsChanged`; `TimeEvent`; and `Permission::FieldsRead` (manifest name `fields_read`). `PROTOCOL_VERSION` is 4.
+- **Big requests** are split as layers are: `caps::layer_requests` gives `LayerPart` messages and a `LayerCommit`. Replies are never split today.
+- **Timed layers** (stage 4 Task 25) give `plugin_layers_at(Option<i64>)`, `plugin_layer_tile_at(…, chart_time_ms)`, `plugin_layer_times` and `plugin_time_steps()` in `engine_api.rs`. There is no stored chart time, and the app calls `plugin_layer_tile` (now).
+- **Drawing:** `DDL2` draw lists, the plugin palette (`dhruva-s52/src/plugin_palette.rs`: DAY, DUSK and NIGHT with roles `ramp0`–`ramp9`), a 2-worker tile pool with a 500 ms budget, and its own `DrawListCache`. The fill caps are `FILL_ALPHA_CAP` 128 and `FILL_ALPHA_CAP_NIGHT` 89. There is no raster (PNG) path for plugins.
+- **App:** plugin layers are painted by `app/lib/plugins/plugin_layer.dart`. Their rows are `_PluginLayerRow` under "Layers" in `app/lib/map/chart_sheet.dart`. There is no "Overlays" sheet: every "Overlays row" in the spec means these rows. The object sheet is `showChartObjectsSheet` in `chart_objects_sheet.dart`. Safety strips are laid out by `_SafetyStrips` and `_SafetyLayout` in `chart_screen.dart`.
+- **Anchor-safety tests** for plugins live in `crates/dhruva-engine/tests/plugin_supervisor.rs` (`Rig`, `hostile_host_never_delays_anchor`, `a_storage_flood_on_a_stuck_disk_never_delays_the_anchor`).
+
+**Rulings for Part B** (taken 2026-12-28; each is in the ledger):
+- **Step limit:** at most 241 steps per field, as the WIT says. The 500 this plan once had is wrong.
+- **Licence:** the frozen `field-meta` has no licence. The plugin puts the short licence in `source`, for example "ECMWF IFS 0.25° · CC BY 4.0". Rows and "Weather here" show `source`.
+- **Time events** reach a plugin through a new exported interface, `time-guest { on-time-event: func(e: time-event) }`, at `@since(version = 1.0.0)`. The export is optional: the host looks it up when it loads the component. A plugin that asks for the `chart-time` or `fields-changed` event kinds without exporting it gets a named load problem. The SDK gives a default handler that does nothing.
+- **The field store is not kept across restarts** (spec §5.4). Its disk part is a spill folder, `<data_dir>/field-cache/`, emptied when the engine starts.
+- **Shading** gets a new raster path: the engine returns an RGBA PNG tile, and the app paints it with a tile provider like `map/engine_tile_provider.dart`.
 
 ### Task B1: The field store and the `fields` host services
 
 **Files:**
-- Create `crates/dhruva-engine/src/plugins/fields.rs`.
-- Modify `crates/dhruva-plugin-protocol/src/msg.rs` (`FieldPart`, `FieldsRead`, `FieldsReadPart`), the host's `fields` imports, and `crates/dhruva-plugin-api/wit/` (move `fields` out of `@unstable` into the world).
-- Test: `crates/dhruva-engine/tests/plugin_fields.rs`.
+- Create `crates/dhruva-engine/src/plugins/fields.rs` (the store) and a sample guest `plugins/field-probe/` that publishes, lists, samples and reads fields through the SDK.
+- Modify:
+  - `crates/dhruva-plugin-api/wit/` (`fields` out of `@unstable`, `import fields;` in `world.wit`);
+  - `wit-testkit/world.wit` (`fields` removed there; `chart-query` stays);
+  - `crates/dhruva-plugin-host/src/{linker.rs,caps.rs}` (a `fields::Host` impl; `publish` and `replace` split like layers; `read-grid` replies in parts);
+  - `crates/dhruva-plugin-protocol/src/msg.rs`;
+  - `supervisor.rs` (wiring);
+  - the test kit (it now answers the main world's `fields` with `FakeFields`);
+  - `dhruva-plugin-sdk` (a `fields` wrapper);
+  - `scripts/build-plugins.sh` (adds `field-probe`).
+- Test: `crates/dhruva-engine/tests/plugin_fields.rs`, plus anchor tests in `plugin_supervisor.rs`.
 
 **Interfaces:**
-- Produces:
-  - `FieldStore::publish(plugin, meta, parts)`.
-  - `list(filter) -> Vec<FieldMeta>`.
-  - `read_grid(id, area, from_ms, to_ms) -> parts iterator`.
-  - `sample(ids, points, time_ms) -> Vec<Vec<f32>>`.
-  - `remove(plugin, id)`.
-  - `remove_dataset(plugin, dataset)`.
-- **Big data is split into parts (G1).** The host splits `publish` and `read-grid` into parts no larger than `MAX_HOST_MSG_BODY`, as `LayerPart` does, and the guest sees one call.
-- **Budget (G15).** Fields are kept on disk in app cache with a RAM cache (sizes in Global Constraints). The least recently used datasets are evicted first, never the dataset shown at the chart time. When a field is evicted its owner gets `fields-changed`.
-- **Checks.** Every grid must have `columns*rows` values matching its byte count, finite bounds, longitudes in −180…180, `valid_ms` strictly increasing, and at most 500 steps.
-- **Times.** Times are interpolated linearly. Vectors are interpolated as u and v.
+- Protocol, at version 5:
+  - `Request::FieldPart{seq, …}` and `FieldCommit{…}` for `publish` and `replace`, each part at most `MAX_HOST_MSG_BODY`;
+  - `Request::FieldsRead{id, area, from_ms, to_ms, part}`, whose reply is one part of the grid set plus how many parts there are; the host asks for parts until it has them all, and the guest sees one call;
+  - `FieldsList`, `FieldsSample`, `FieldRemove` and `FieldRemoveDataset`.
+- `FieldStore` in `fields.rs`:
+  - `publish(plugin, meta, grids) -> Result<FieldId>`;
+  - `replace(plugin, id, meta, grids)`;
+  - `list(reader, may_read_others) -> Vec<FieldInfo>`;
+  - `read_grid(id, area, from_ms, to_ms) -> GridSet`;
+  - `sample(ids, points, time_ms) -> Vec<Vec<f32>>`;
+  - `remove(plugin, id)`;
+  - `remove_dataset(plugin, dataset)`;
+  - `values_at(lat, lon, time_ms)`, which B4 uses.
+- **Rules:** every check and limit in the `fields` doc block of `reserved.wit`, word for word. Plugins publish and remove only their own fields. `fields_read` is needed to see or read another plugin's fields. Field ids are made by the engine and the publisher is stamped by the engine. Two plugins that publish the same quantity are both listed.
+- **Budget (G15):**
+  - On disk: 256 MiB on Linux, 128 MiB on Android. In RAM: 64 MiB on Linux, 32 MiB on Android.
+  - Each plugin gets at most half, which is the WIT's 128 or 64 MiB.
+  - The least recently used dataset is evicted first, never one that is shown at the chart time.
+  - An evicted field's owner and its readers get `field-dropped`, once B2's delivery exists. Until then they get the stage 4 `fields-changed` kind.
+- **Sampling:** bilinear in space and linear in time. Vectors are sampled as u and v. Wave directions are interpolated as angles. Outside the area or time range the value is NaN. Parts 0 and 1 are joined at 180°.
+- **Threads:** store work runs on the plugin worker threads (`file_pool` or a new bounded pool), never under `core` and never on an alarm path.
 
 - [ ] **Step 1: Write the failing tests:**
-  - `publish_large_field_arrives_in_parts_and_reads_back_equal`: 4.7 MB.
+  - `publish_large_field_arrives_in_parts_and_reads_back_equal`: 4.7 MB through `field-probe`.
+  - `read_grid_reply_in_parts_equals_store`.
   - `store_evicts_lru_within_budget_and_tells_owner`.
   - `shown_dataset_never_evicted`.
-  - `bad_grid_refused_with_reason`: a size mismatch, NaN bounds, longitude 200, or times going backwards.
+  - `bad_grid_refused_with_reason`: a size mismatch, NaN bounds, longitude 200, times going backwards, and 242 steps.
   - `sample_between_steps_is_linear`.
+  - `sample_wave_direction_wraps_through_north`.
   - `sample_outside_range_is_nan` (Review Focus 3).
+  - `parts_joined_at_antimeridian` (Review Focus 1).
   - `fields_read_needs_permission`.
   - `publisher_stamped_by_engine`.
-  - `host_flooding_field_parts_never_delays_anchor_alarm`, a failure path next to the alarm, as CLAUDE.md asks.
-- [ ] **Step 2–4:** Fail, implement, pass.
+  - `field_cache_emptied_at_start`.
+  - `host_flooding_field_parts_never_delays_anchor_alarm` (in `plugin_supervisor.rs`, with the same `Rig`), a failure path next to the alarm, as CLAUDE.md asks.
+- [ ] **Step 2–4:** Fail, implement, pass. The stage 4 test `fields_read_and_chart_query_answer_unavailable_in_stage_4` changes: `fields` now answers, and `chart-query` still answers `Unavailable`.
 - [ ] **Step 5: Commit** `Plugins: field store and fields services`.
 
-### Task B2: Chart time
+### Task B2: Chart time and time events
 
 **Files:**
 - Create `crates/dhruva-engine/src/plugins/chart_time.rs`.
-- Modify `engine_api.rs` and the host event path (`time-events`, export `on-time-event`).
+- Modify:
+  - `engine_api.rs`;
+  - `reserved.wit` (`time-events` out of `@unstable`; a new `time-guest` export at `@since(version = 1.0.0)`);
+  - the host's optional-export lookup and its `Call::TimeEvent`;
+  - `supervisor.rs` (`PQueue` gets a latest-only `chart_time` slot, like `colour`);
+  - the SDK's default handler.
 - Test: `crates/dhruva-engine/tests/plugin_chart_time.rs`.
 
 **Interfaces:**
-- Produces:
-  - `Engine::chart_time() -> ChartTime { utc_ms, is_now: bool }`.
-  - `set_chart_time(Option<i64>)`, where `None` means now.
-  - `chart_time_steps() -> Vec<i64>`: the union of `valid_ms` across the fields that are on.
-  - A `chart-time` event to plugins that want it, coalesced to the latest.
+- `Engine::chart_time() -> ChartTime { utc_ms, is_now: bool }`.
+- `Engine::set_chart_time(Option<i64>)`, where `None` means now.
+- `Engine::chart_time_steps() -> Vec<i64>`: the union of `plugin_time_steps()` and the valid times of the field layers that are on, sorted with no duplicates.
+- Every tile and layer call that already takes a chart time is given the stored one.
+- A plugin that asked for the `chart-time` kind gets `chart-time-changed(ms)` or `chart-time-now`, coalesced to the latest. A reader of a field gets `field-replaced` and `field-dropped`.
 
 - [ ] **Step 1: Write the failing tests:**
   - `default_is_now`.
   - `set_then_now`.
-  - `steps_are_union_of_shown_fields`.
+  - `steps_are_union_of_shown_fields_and_timed_layers`.
   - `event_sent_only_to_wanting_plugins_and_coalesced`.
-- [ ] **Step 2–4.** **Step 5: Commit** `Plugins: chart time`.
+  - `asking_chart_time_without_export_is_a_load_problem`.
+  - `reader_told_when_field_replaced_or_dropped`.
+- [ ] **Step 2–4.** **Step 5: Commit** `Plugins: chart time and time events`.
 
-### Task B3: Field renderers
+### Task B3: Field tiles: the tile call, ramps and shading
 
 **Files:**
-- Create in `crates/dhruva-engine/src/plugins/`:
-  - `field_render/mod.rs`;
-  - `field_render/barbs.rs`;
-  - `field_render/arrows.rs`;
-  - `field_render/isolines.rs` (contours, labels, H and L marks; the contour approach may be ported from grib_pi, keeping its GPL notice);
-  - `field_render/shading.rs` (raster tiles with a transparent background);
-  - `field_render/ramps.rs` (Day, Dusk and Night tables per quantity).
+- Create in `crates/dhruva-engine/src/plugins/field_render/`:
+  - `mod.rs`: field layers, looks, the tile call and the cache;
+  - `ramps.rs`: Day, Dusk and Night tables per quantity, built on the plugin palette;
+  - `shading.rs`: RGBA PNG with a transparent background.
 - Test: `crates/dhruva-engine/tests/plugin_field_render.rs`.
 
 **Interfaces:**
-- Produces `Engine::field_tile(layer, look, z, x, y, px_per_mm, mode) -> Result<Option<Arc<Vec<u8>>>>`. Lines, barbs and labels come back as a `DDL2` draw list using the plugin palette; shading comes back as an RGBA PNG.
-- `look` is one of: `barbs | arrows | isolines | shading | numbers`.
-- **Defaults per quantity** (spec §5.2 table):
-  - Wind: barbs, WMO style, in knots (5 kn half, 10 kn full, 50 kn pennant), at a fixed spacing in mm.
-  - Pressure: isobars every 4 hPa with labels and H and L marks.
-  - Wave height: shading.
-  - Wave direction and period: arrows (from direction), length by period.
-  - Rain: shading, with nothing below 0.1 mm/h.
-  - Current: arrows coloured by speed.
-  - Gust: shading.
+- **Field layers:** a field layer is one (publisher, dataset, quantity, level), with its parts joined. It has an id, an on/off pref and a look pref, stored like `LayerPref`. `Engine::field_layers() -> Vec<FieldLayerInfo{id, quantity, source, run_ms, valid_times, on, look, looks, in_range_at_chart_time}>` and `set_field_layer(id, on, look)`.
+- `Engine::field_tile(layer, z, x, y, px_per_mm, mode) -> Result<Option<FieldTile>>`, at the stored chart time, where `FieldTile` is `DrawList(Arc<Vec<u8>>)` (DDL2, plugin palette) or `Png(Arc<Vec<u8>>)`.
+- `look` is one of `barbs | arrows | isolines | shading | numbers`. This task builds `shading` and `numbers`; B3b builds the others.
+- **Defaults per quantity** (spec §5.2 table): wind barbs; gust shading; pressure isolines; wave-height shading; wave direction and period arrows; rain shading with nothing below 0.1 mm/h; current arrows. Until B3b lands, a default it hasn't built falls back to `numbers`.
 - **Night:** at most 6 bands, dark red on black, no white and no hue.
-- **Opacity:** shading is capped at 50 % (Day, Dusk) and 35 % (Night).
-- **Cache:** tiles have a byte-bounded cache of their own, keyed by dataset, look, time, tile, `px_per_mm` and mode. It is never the chart's cache.
+- **Opacity:** shading is capped at the plugin caps (`FILL_ALPHA_CAP` 128, `FILL_ALPHA_CAP_NIGHT` 89).
+- **Cache:** a byte-bounded cache of its own (8 MiB, or 4 MiB on Android), keyed by layer, look, chart time, tile, `px_per_mm` and mode. It is never the chart's cache.
+- **Threads:** tiles render on the existing plugin tile pool, under its 500 ms budget.
+
+- [ ] **Step 1: Write the failing tests:**
+  - `night_tables_have_no_white_and_at_most_6_bands`: no channel above the plugin NIGHT palette's ceiling.
+  - `shading_alpha_capped`.
+  - `rain_below_0_1_mm_h_transparent`.
+  - `tile_across_180_has_no_gap` (Review Focus 1).
+  - `outside_time_range_draws_nothing` (Review Focus 3).
+  - `field_cache_never_touches_chart_cache`.
+  - `field_cache_is_bounded`.
+  - `numbers_in_knots_for_wind`.
+- [ ] **Step 2–4.** **Step 5: Commit** `Plugins: field tiles, ramps and shading`.
+
+### Task B3b: Field tiles: barbs, arrows and isobars
+
+**Files:**
+- Create in `field_render/`:
+  - `barbs.rs`;
+  - `arrows.rs`;
+  - `isolines.rs`: contours, labels, and H and L marks. The contour approach may be ported from grib_pi, keeping its GPL notice.
+- Test: in `plugin_field_render.rs`.
+
+**Interfaces:**
+- **Wind barbs:** WMO style, in knots (5 kn half, 10 kn full, 50 kn pennant), at a fixed spacing in mm.
+- **Pressure:** isobars every 4 hPa (2 hPa as an option), labelled, with H and L marks.
+- **Arrows:** waves from their direction, with length by period; current coloured by speed.
 
 - [ ] **Step 1: Write the failing tests:**
   - `barb_for_25_kn_has_two_full_one_half`.
+  - `barb_for_65_kn_has_pennant_one_full_one_half`.
   - `barbs_spacing_fixed_in_mm_at_two_zooms`.
   - `isobars_every_4_hpa_labelled`.
   - `high_and_low_marked`.
-  - `night_tables_have_no_white_and_at_most_6_bands`: no channel of any colour is above the night ceiling the S-52 night table uses.
-  - `shading_alpha_capped`.
-  - `tile_across_180_has_no_gap` (Review Focus 1).
-  - `field_cache_never_touches_chart_cache`.
+  - `wave_arrow_points_away_from_from_direction`.
   - `app_and_headless_paint_same_lists`.
-- [ ] **Step 2–4.** **Step 5: Commit** `Plugins: field renderers for the sailing set`.
+- [ ] **Step 2–4.** **Step 5: Commit** `Plugins: barbs, arrows and isobars`.
 
 ### Task B4: Tap to read
 
-**Files:** Modify `engine_api.rs` (`weather_at(lat_lon, chart_time) -> Vec<WeatherValue>`). Test in `plugin_fields.rs`.
+**Files:** Modify `engine_api.rs`. Test in `plugin_fields.rs`.
 
-**Interfaces:** `WeatherValue { quantity, value: f32 or (u, v), model, run_ms, step_offset_h, licence }`, in SI units. The app converts them to the user's units.
+**Interfaces:**
+- `Engine::weather_at(lat, lon) -> Vec<WeatherValue>`, at the stored chart time.
+- `WeatherValue { quantity, value: f32 or (u, v), source, run_ms, valid_ms, step_offset_h }`, in SI units.
+- Only field layers that are on are read. The app converts the values to the user's units.
 
-- [ ] **Step 1:** Failing tests `weather_at_point_reads_every_shown_field` and `weather_at_outside_dataset_is_empty`. **Step 2–4.** **Step 5: Commit** `Plugins: weather values at a point`.
+- [ ] **Step 1:** Write the failing tests `weather_at_point_reads_every_shown_field` and `weather_at_outside_dataset_is_empty`.
+- [ ] **Step 2–4.**
+- [ ] **Step 5: Commit** `Plugins: weather values at a point`.
 
 ### Task B5: App: time bar, field rows and "Weather here"
 
 **Files:**
-- Create `app/lib/plugins/time_bar.dart` and `app/lib/plugins/field_overlay_row.dart`.
-- Modify `app/lib/map/{chart_screen.dart,overlays.dart,chart_objects_sheet.dart}`, `app/lib/theme.dart` (new `DhruvaSizes` fields `timeBarHeight` and `timeBarButton`, both sizes), `app/rust/src/api.rs` plus the generated code, `engine_api.dart`, and `fake_engine_api.dart`.
-- Test: `app/test/plugins/time_bar_test.dart`, `field_overlay_row_test.dart`, `weather_here_test.dart`.
+- Create `app/lib/plugins/time_bar.dart`, `app/lib/plugins/field_layer.dart` (paints field tiles: DDL2 through the existing painter, PNG through a tile provider) and `app/lib/plugins/field_layer_row.dart`.
+- Modify:
+  - `app/lib/map/chart_screen.dart` (mounts the time bar and the field layers);
+  - `app/lib/map/chart_sheet.dart` (field rows under "Layers");
+  - `app/lib/map/chart_objects_sheet.dart` ("Weather here");
+  - `app/lib/plugins/plugin_layer.dart` (uses the chart time);
+  - `app/lib/theme.dart` (new `DhruvaSizes` fields `timeBarHeight` and `timeBarButton`, with Compact and Comfortable values);
+  - `app/rust/src/api.rs` plus the generated code;
+  - `app/lib/engine/engine_api.dart`;
+  - `app/test/fakes/fake_engine_api.dart`.
+- Test: `app/test/plugins/time_bar_test.dart`, `field_layer_row_test.dart` and `weather_here_test.dart`.
 
 **Interfaces:**
-- **Time bar** (spec §5.3): Previous, Next, Now, Play and a slider with day ticks; local time and "+N h from now". When the chart time is not now it shows "Showing Tue 14:00, not now" in the `caution` role. Play moves 1 h of forecast every 0.5 s. It shows only while a time-based layer is on.
-- **Field row:** a switch, a choice of look, a legend in the user's units, the model, run and age ("run 06Z, 9 h ago"), the licence text, "(stopped)", and "No forecast for …" outside the range.
-- **"Weather here" block** in the object sheet, from `weather_at`.
+- **Time bar** (spec §5.3):
+  - Previous, Next, Now, Play, and a slider with day ticks.
+  - It shows local time and "+N h from now".
+  - When the chart time is not now it shows "Showing Tue 14:00, not now" in the `caution` role.
+  - Play moves 1 h of forecast every 0.5 s.
+  - It shows only while a time-based layer is on.
+  - It sits above the instrument strip, inside the page, and never covers a safety strip, the SIMULATOR banner, the alarm screen or the MOB screen.
+- **Field row:**
+  - a switch;
+  - a choice of look;
+  - a legend in the user's units;
+  - `source` (with the licence), the run and age ("run 06Z, 9 h ago");
+  - "(stopped)";
+  - "No forecast for …" outside the range;
+  - `caution` when the step shown is more than 3 h from any step, or the run is more than 24 h old.
+- **"Weather here":** a block in the object sheet, filled from `weather_at`.
+- **UI check:** use the ui-simplicity skill for the time bar and the rows. Check on the Android emulator in Compact and Comfortable, and in Day, Dusk and Night.
 
 - [ ] **Step 1: Write the failing tests:**
   - `time_bar_never_covers_safety_strips` (all strips up, both sizes).
   - `not_now_caution_shown`.
   - `play_steps_one_hour_per_half_second`.
   - `buttons_meet_tap_floor_in_both_sizes`.
-  - `field_row_shows_licence_and_age`.
+  - `field_row_shows_source_and_age`.
   - `no_forecast_text_outside_range` (Review Focus 3).
   - `weather_here_in_knots_and_hpa`.
   - `Night: no white` for all three widgets.
-- [ ] **Step 2–4** (run codegen, then `flutter analyze`, `dart format` and `flutter test -j 1` on these files). **Step 5: Commit** `App: time bar, weather rows and Weather here`.
+- [ ] **Step 2–4:** run codegen, then `flutter analyze`, `dart format` and `flutter test -j 1` on these files.
+- [ ] **Step 5: Commit** `App: time bar, weather rows and Weather here`.
 
 ---
 
@@ -510,7 +599,7 @@ The SDK and test kit are pinned to the git commit of the Part B branch (spec §7
 ## Order and parallel work
 
 - **Now:** A1, then A2. A3 and A7 can run in parallel after A2 (A7 doesn't depend on A2). Then A4, A5, A6.
-- **After stage 4 Tasks 21–24:** B1, then B2. B3 follows B1. B4 follows B1 and B2. B5 follows B2, B3 and B4.
+- **Part B (stage 4 merged 2026-12-28):** B1, B2, B3, B3b, B4, B5, in that order, one at a time.
 - **After B and stage 4 Task 24:** C1, C2, C3, C4.
 
 ## Self-review notes
