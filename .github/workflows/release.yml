@@ -6,7 +6,8 @@
 # publishes it by hand. Dhruva is a navigation app: no automatic releases.
 #
 # The builds are the Deliver jobs (deliver.yml), called through
-# workflow_call, so a release is built exactly like every merge to main.
+# workflow_call, so a release is built exactly like every merge to main
+# or to a release branch.
 # See docs/releasing.md.
 
 name: Release
@@ -35,12 +36,17 @@ jobs:
             exit 1
           fi
           echo "Tag $tag matches version $version."
-      - name: Tagged commit is on main
+      - name: Tagged commit is on main or a release branch
+        # 0.x fixes are released from release/0.x; main carries 1.0.
         run: |
-          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
-            echo "::error::Tag $GITHUB_REF_NAME points at a commit that is not on main. Release only from main."
-            exit 1
-          fi
+          for b in $(git for-each-ref --format='%(refname)' refs/remotes/origin/main 'refs/remotes/origin/release/*'); do
+            if git merge-base --is-ancestor "$GITHUB_SHA" "$b"; then
+              echo "Tag $GITHUB_REF_NAME is on ${b#refs/remotes/origin/}."
+              exit 0
+            fi
+          done
+          echo "::error::Tag $GITHUB_REF_NAME points at a commit that is not on main or a release/ branch. Release only from those."
+          exit 1
       - name: Android version code from the tag
         id: code
         run: |

@@ -20,19 +20,31 @@ is a navigation app.
   interface has its own version number.
 - Only tags become releases. A build from `main` is a nightly build.
 
+## Branches
+
+- `release/0.x` is the 0.x line: fixes only, no new features. 0.x
+  releases (`v0.3.0`, `v0.3.1`, `v0.3.1-beta.1`…) are tagged on it.
+- `main` is the way to 1.0 (plugins). New features go there.
+- A 0.x fix: open the pull request into `release/0.x`. After it merges,
+  merge `release/0.x` into `main` (a merge, never a rebase or force
+  push), so `main` has every fix.
+- The `Release` workflow accepts a tag on `main` or on a `release/`
+  branch.
+
 ## Steps
 
 1. Set `version:` in `app/pubspec.yaml` to the new version, for example
    `version: 0.2.0-beta.1+2`, and `version` under `[workspace.package]`
    in `Cargo.toml` to the same version without the `+` part
    (`0.2.0-beta.1`), then run `cargo update --workspace` to update
-   `Cargo.lock`. Merge that change into `main`. (The number after `+` is
+   `Cargo.lock`. Merge that change into the branch you release from. (The number after `+` is
    only for builds from `main`; a release takes its Android version code
    from the tag, see below.)
-2. Tag the merged commit on `main` and push the tag:
+2. Tag the merged commit on its branch (`release/0.x` for 0.x) and push
+   the tag:
 
    ```bash
-   git switch main && git pull && git tag -a v0.2.0-beta.1 -m "Dhruva 0.2.0-beta.1" && git push origin v0.2.0-beta.1
+   git switch release/0.x && git pull && git tag -a v0.2.0-beta.1 -m "Dhruva 0.2.0-beta.1" && git push origin v0.2.0-beta.1
    ```
 
 3. The `Release` workflow (`.github/workflows/release.yml`) runs. It
