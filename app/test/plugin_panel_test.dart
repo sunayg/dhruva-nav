@@ -230,6 +230,22 @@ UiNodeDto everyKind() => n(
   ],
 );
 
+/// The menu row of the rings panel.
+const panelRowKey = Key('menuExtra_$ringsId/$_panel');
+
+/// Taps [key] in the chart's menu: in the sheet the Menu button opens
+/// (narrow windows) or in the sidebar, where the menu always is (wide).
+Future<void> tapInMenu(WidgetTester tester, Key key) async {
+  final menu = find.byKey(const Key('menuButton')).hitTestable();
+  if (menu.evaluate().isNotEmpty) {
+    await tester.tap(menu);
+    await tester.pumpAndSettle();
+  }
+  await tester.ensureVisible(find.byKey(key));
+  await tester.pumpAndSettle();
+  await tester.tap(find.byKey(key));
+}
+
 void main() {
   late FakeEngineApi api;
 
@@ -724,16 +740,16 @@ void main() {
     testWidgets('a wide screen opens the panel beside the chart', (
       tester,
     ) async {
-      // 2 x 360 = 720 <= 1000.
-      await pumpChart(tester, const Size(1000, 800), UiSize.compact);
-      await tester.tap(find.byKey(const Key('menuButton')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Range rings'));
+      // A wide window: the sidebar beside the chart page, and still
+      // 2 x 360 = 720 of the page left for the panel.
+      await pumpChart(tester, const Size(1400, 800), UiSize.compact);
+      await tapInMenu(tester, panelRowKey);
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('pluginSidePanel')), findsOneWidget);
       expect(find.text('Panel body'), findsOneWidget);
-      // The chart is still there beside it, and the menu button stays.
-      expect(find.byKey(const Key('menuButton')), findsOneWidget);
+      // The chart is still there beside it, and the menu stays in the
+      // sidebar.
+      expect(find.byKey(panelRowKey).hitTestable(), findsOneWidget);
       await tester.tap(find.byKey(const Key('pluginPanelClose')));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('pluginSidePanel')), findsNothing);
@@ -802,9 +818,7 @@ void main() {
       tester,
     ) async {
       await pumpChart(tester, const Size(500, 900), UiSize.compact);
-      await tester.tap(find.byKey(const Key('menuButton')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Range rings'));
+      await tapInMenu(tester, panelRowKey);
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('pluginSidePanel')), findsNothing);
       expect(find.byKey(const Key('pluginPanelSheet')), findsOneWidget);
@@ -821,7 +835,7 @@ void main() {
         (tester) async {
           await pumpChart(
             tester,
-            wide ? const Size(1000, 800) : const Size(500, 900),
+            wide ? const Size(1400, 800) : const Size(500, 900),
             UiSize.compact,
           );
           api.panels[(ringsId, _panel)] = n(
@@ -829,9 +843,7 @@ void main() {
             UiKindDto.column,
             children: [n('a', UiKindDto.area, label: 'Routing area')],
           );
-          await tester.tap(find.byKey(const Key('menuButton')));
-          await tester.pumpAndSettle();
-          await tester.tap(find.text('Range rings'));
+          await tapInMenu(tester, panelRowKey);
           await tester.pumpAndSettle();
           expect(
             find.byKey(Key(wide ? 'pluginSidePanel' : 'pluginPanelSheet')),
@@ -867,20 +879,16 @@ void main() {
     // Route editing and area drawing both take the chart's taps, so only one
     // can be live: starting one while the other runs does nothing.
     testWidgets('a route being edited refuses the area picker', (tester) async {
-      await pumpChart(tester, const Size(1000, 800), UiSize.compact);
+      await pumpChart(tester, const Size(1400, 800), UiSize.compact);
       api.panels[(ringsId, _panel)] = n(
         'root',
         UiKindDto.column,
         children: [n('a', UiKindDto.area, label: 'Routing area')],
       );
       // The panel is open beside the chart; then a route edit starts.
-      await tester.tap(find.byKey(const Key('menuButton')));
+      await tapInMenu(tester, panelRowKey);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Range rings'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('menuButton')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('New route'));
+      await tapInMenu(tester, const Key('menuNewRoute'));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('doneButton')), findsOneWidget);
       await tester.tap(find.byKey(const Key('areaDraw_a')));
@@ -892,22 +900,18 @@ void main() {
     });
 
     testWidgets('drawing an area refuses a new route', (tester) async {
-      await pumpChart(tester, const Size(1000, 800), UiSize.compact);
+      await pumpChart(tester, const Size(1400, 800), UiSize.compact);
       api.panels[(ringsId, _panel)] = n(
         'root',
         UiKindDto.column,
         children: [n('a', UiKindDto.area, label: 'Routing area')],
       );
-      await tester.tap(find.byKey(const Key('menuButton')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Range rings'));
+      await tapInMenu(tester, panelRowKey);
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('areaDraw_a')));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('areaCorner0')), findsOneWidget);
-      await tester.tap(find.byKey(const Key('menuButton')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('New route'));
+      await tapInMenu(tester, const Key('menuNewRoute'));
       await tester.pumpAndSettle();
       // Still drawing the area, and no route edit began.
       expect(find.byKey(const Key('areaCorner0')), findsOneWidget);
@@ -917,15 +921,13 @@ void main() {
     testWidgets('an area started while a mark number is read drops no mark', (
       tester,
     ) async {
-      await pumpChart(tester, const Size(1000, 800), UiSize.compact);
+      await pumpChart(tester, const Size(1400, 800), UiSize.compact);
       api.panels[(ringsId, _panel)] = n(
         'root',
         UiKindDto.column,
         children: [n('a', UiKindDto.area, label: 'Routing area')],
       );
-      await tester.tap(find.byKey(const Key('menuButton')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Range rings'));
+      await tapInMenu(tester, panelRowKey);
       await tester.pumpAndSettle();
       api.listMarksPageGate = Completer<void>();
       await tester.longPressAt(const Offset(300, 400));
@@ -940,15 +942,13 @@ void main() {
     });
 
     testWidgets('Cancel while drawing an area sends nothing', (tester) async {
-      await pumpChart(tester, const Size(1000, 800), UiSize.compact);
+      await pumpChart(tester, const Size(1400, 800), UiSize.compact);
       api.panels[(ringsId, _panel)] = n(
         'root',
         UiKindDto.column,
         children: [n('a', UiKindDto.area, label: 'Routing area')],
       );
-      await tester.tap(find.byKey(const Key('menuButton')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Range rings'));
+      await tapInMenu(tester, panelRowKey);
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('areaDraw_a')));
       await tester.pumpAndSettle();

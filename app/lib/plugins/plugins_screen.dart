@@ -158,6 +158,7 @@ class _PluginsScreenState extends State<PluginsScreen> {
     final sizes = DhruvaSizes.of(context);
     final theme = Theme.of(context);
     return DhruvaPage(
+      key: const Key('pluginsPage'),
       api: _api,
       title: 'Plugins',
       child: SingleChildScrollView(

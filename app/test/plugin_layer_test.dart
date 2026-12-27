@@ -199,7 +199,10 @@ void main() {
   testWidgets('the colour mode is told to the plugin system', (tester) async {
     await pumpApp(tester, mode: ColourModeDto.dusk);
     expect(api.pluginColourMode, ColourModeDto.dusk);
-    await tester.tap(find.byKey(const Key('colourModeButton')));
+    // The colour mode is chosen in the menu.
+    await tester.tap(find.byKey(const Key('menuButton')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('colourChoice_night')));
     await tester.pump();
     await tester.pump(const Duration(seconds: 1));
     expect(api.pluginColourMode, ColourModeDto.night);
