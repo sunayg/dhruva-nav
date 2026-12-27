@@ -130,6 +130,13 @@ nothing.
 
 Importing copies. It never changes or deletes your original files.
 
+The import goes on when you leave Dhruva or lock the phone. If it stops
+(Android ended Dhruva, a file could not be read, or the phone ran out of
+space), what it copied is kept. Open **Settings → Charts**, tap the
+"stopped" line, then **Resume** to carry on from where it stopped, or
+**Discard** to delete the copy so far (Dhruva asks first). **Cancel** while
+copying throws the copy away; it cannot be resumed.
+
 To pick up new or changed files from the same folder later, tap **Update**
 on its row; the picker opens at that folder again. Imported files has no
 Update, because single files have no folder to read again. **Remove** deletes Dhruva's copy; your originals stay.

@@ -746,6 +746,10 @@ class _ChartSettingsPageState extends State<ChartSettingsPage> {
         'Importing ${c.sourceName ?? 'files'}: '
             '${(c.fraction * 100).floor()}%. Tap to see it.',
       ChartImportState.done => 'Import finished. Tap to see it.',
+      ChartImportState.stopped =>
+        'Import of ${c.sourceName ?? 'files'} stopped at '
+            '${c.stoppedBytesTotal <= 0 ? 0 : (c.stoppedBytesDone * 100 ~/ c.stoppedBytesTotal)}%. '
+            'Tap to resume.',
       ChartImportState.failed => 'Import stopped. Tap to see why.',
       ChartImportState.cancelled => 'Import cancelled. Tap to see it.',
       _ => null,

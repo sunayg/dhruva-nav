@@ -381,6 +381,35 @@ void main() {
     });
   }
 
+  for (final (d, m) in variants) {
+    testWidgets('chartsLineOffersResume ${d.name} ${m.name}', (tester) async {
+      await pump(tester, d, m);
+      api.state = ImportStateDto(
+        id: 'imp1',
+        name: 'set173',
+        running: false,
+        bytesDone: BigInt.from(1300000000),
+        bytesTotal: BigInt.from(3000000000),
+        filesDone: 1,
+        filesTotal: 3,
+        source: 'content://tree/maps',
+        update: false,
+      );
+      await controller.load();
+      await tester.pump();
+      await tester.pump();
+      expect(
+        find.text('Import of set173 stopped at 43%. Tap to resume.'),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const Key('importProgressLine')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.byType(ChartImportProgressScreen), findsOneWidget);
+      expect(find.byKey(const Key('importResumeButton')), findsOneWidget);
+    });
+  }
+
   // An SD card put back (or taken out) is told to the engine before the
   // scan, so Rescan sees it (#168).
   testWidgets('rescan_tells_the_engine_the_current_charts_folders', (

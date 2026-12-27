@@ -52,6 +52,18 @@ ImportPlanDto _plan({
   update: false,
 );
 
+ImportStateDto _stopped() => ImportStateDto(
+  id: 'imp1',
+  name: 'Maps',
+  running: false,
+  bytesDone: BigInt.from(13 * _gb ~/ 10),
+  bytesTotal: BigInt.from(3 * _gb),
+  filesDone: 1,
+  filesTotal: 3,
+  source: 'content://tree/maps',
+  update: false,
+);
+
 void main() {
   late FakeEngineApi api;
   late FakeChartImportPlatform platform;
@@ -280,20 +292,69 @@ void main() {
         expect(controller.state, ChartImportState.done);
       });
 
-      testWidgets('a stopped import names the file in the result', (
-        tester,
-      ) async {
+      testWidgets('stoppedScreenShowsResumeAndDiscard', (tester) async {
         await controller.prepare(const ImportFolder());
         await controller.begin();
+        api.emitImportProgress('imp1', 13 * _gb ~/ 10, 14 * _gb ~/ 10);
+        await tester.pump();
         api.emitImportEnded('imp1', why: 'f1.kap: read failed');
         await pumpProgress(tester, density, mode);
         expect(find.text('Import stopped'), findsOneWidget);
-        expect(find.textContaining('f1.kap'), findsWidgets);
         expect(
-          find.text('Nothing from this import was added.'),
+          find.text('1.3 GB of 1.4 GB copied. Resume carries on from there.'),
           findsOneWidget,
         );
+        expect(find.text('f1.kap: read failed'), findsOneWidget);
+        expect(find.byKey(const Key('importResumeButton')), findsOneWidget);
+        expect(find.byKey(const Key('importDiscardButton')), findsOneWidget);
+        expect(
+          find.text('Your original files stay where they are.'),
+          findsOneWidget,
+        );
+        expect(find.text('Nothing from this import was added.'), findsNothing);
+        expect(find.byKey(const Key('importDoneButton')), findsNothing);
         if (mode == ColourModeDto.night) await expectNoWhite(tester);
+      });
+
+      testWidgets('discardAsksFirst', (tester) async {
+        api.state = _stopped();
+        await controller.load();
+        await pumpProgress(tester, density, mode);
+        await tester.tap(find.byKey(const Key('importDiscardButton')));
+        await tester.pumpAndSettle();
+        expect(find.text('Discard the 1.3 GB copied so far?'), findsOneWidget);
+        expect(
+          find.text('Your original files stay where they are.'),
+          findsNWidgets(2),
+        );
+        if (mode == ColourModeDto.night) await expectNoWhite(tester);
+        // Keep leaves everything as it was.
+        await tester.tap(find.byKey(const Key('discardKeep')));
+        await tester.pumpAndSettle();
+        expect(api.importCalls, isNot(contains('importDiscard imp1')));
+        expect(controller.state, ChartImportState.stopped);
+        // Discard deletes it and leaves the screen.
+        await tester.tap(find.byKey(const Key('importDiscardButton')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('discardConfirm')));
+        await tester.pumpAndSettle();
+        expect(api.importCalls, contains('importDiscard imp1'));
+        expect(controller.state, ChartImportState.idle);
+        expect(find.byType(ChartImportProgressScreen), findsNothing);
+      });
+
+      testWidgets('copyingLineSaysImportGoesOn', (tester) async {
+        await controller.prepare(const ImportFolder());
+        unawaited(controller.begin());
+        await pumpProgress(tester, density, mode);
+        expect(
+          find.text(
+            'You can leave Dhruva or lock the phone. The import goes on.',
+          ),
+          findsOneWidget,
+        );
+        api.emitImportEnded('imp1', done: true);
+        await tester.pumpAndSettle();
       });
     });
   }
@@ -385,6 +446,69 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Import done'), findsOneWidget);
   });
+
+  testWidgets(
+    'Resume short of space shows the check; Back returns to stopped',
+    (tester) async {
+      api.state = _stopped();
+      await controller.load();
+      api.resumePlan = _plan(
+        free: 1 * _gb,
+        fits: false,
+        needs: 600 * 1000 * 1000,
+      );
+      await pumpProgress(tester, UiDensity.comfortable, ColourModeDto.day);
+      await tester.tap(find.byKey(const Key('importResumeButton')));
+      await tester.pumpAndSettle();
+      expect(controller.state, ChartImportState.checking);
+      expect(find.text('Needs 600 MB more'), findsOneWidget);
+      expect(api.importCalls, isNot(contains('importStart imp1')));
+      await tester.tap(find.byKey(const Key('backButton')));
+      await tester.pumpAndSettle();
+      expect(controller.state, ChartImportState.stopped);
+      expect(find.byType(ChartImportProgressScreen), findsOneWidget);
+      expect(find.text('Import stopped'), findsOneWidget);
+      expect(find.byKey(const Key('importResumeButton')), findsOneWidget);
+      expect(api.importCalls, isNot(contains('importDiscard imp1')));
+    },
+  );
+
+  for (final (density, floor) in const [
+    (UiDensity.comfortable, 48.0),
+    (UiDensity.compact, 40.0),
+  ]) {
+    testWidgets('${density.name} as Linux: stopped screen tap targets', (
+      tester,
+    ) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final semantics = tester.ensureSemantics();
+      api.state = _stopped();
+      await controller.load();
+      await pumpProgress(tester, density, ColourModeDto.day);
+      final g = MinimumTapTargetGuideline(
+        size: Size(floor, floor),
+        link: 'CLAUDE.md: tap targets',
+      );
+      await expectLater(tester, meetsGuideline(g), reason: 'stopped');
+      for (final k in const ['importResumeButton', 'importDiscardButton']) {
+        expect(
+          tester.getSize(find.byKey(Key(k))).height,
+          greaterThanOrEqualTo(floor),
+        );
+      }
+      await tester.tap(find.byKey(const Key('importDiscardButton')));
+      await tester.pumpAndSettle();
+      await expectLater(tester, meetsGuideline(g), reason: 'confirm');
+      for (final k in const ['discardKeep', 'discardConfirm']) {
+        expect(
+          tester.getSize(find.byKey(Key(k))).height,
+          greaterThanOrEqualTo(floor),
+        );
+      }
+      semantics.dispose();
+    });
+  }
 
   for (final (density, floor) in const [
     (UiDensity.comfortable, 48.0),
