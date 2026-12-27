@@ -64,6 +64,7 @@ fn field_messages_round_trip() {
         head: None,
         values_le: vec![],
     }));
+    round_trip(Request::FieldAbort { upload: 9 });
     round_trip(Request::FieldCommit {
         upload: 3,
         parts: 2,

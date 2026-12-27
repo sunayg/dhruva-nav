@@ -3912,7 +3912,10 @@ impl Sup {
     ) -> Result<(), HostError> {
         if !matches!(
             request,
-            Request::FieldPart(_) | Request::FieldCommit { .. } | Request::FieldsRead { .. }
+            Request::FieldPart(_)
+                | Request::FieldCommit { .. }
+                | Request::FieldAbort { .. }
+                | Request::FieldsRead { .. }
         ) {
             self.rate_ok(id, now)?;
         }
@@ -4198,6 +4201,7 @@ fn is_field_request(r: &Request) -> bool {
         r,
         Request::FieldPart(_)
             | Request::FieldCommit { .. }
+            | Request::FieldAbort { .. }
             | Request::FieldsList
             | Request::FieldsRead { .. }
             | Request::FieldsSample { .. }
@@ -4215,6 +4219,10 @@ fn run_fields(
 ) -> Result<Reply, HostError> {
     match request {
         Request::FieldPart(part) => fields.upload_part(plugin, part).map(|()| Reply::Done),
+        Request::FieldAbort { upload } => {
+            fields.abort_upload(plugin, upload);
+            Ok(Reply::Done)
+        }
         Request::FieldCommit { upload, parts } => fields
             .upload_commit(plugin, upload, parts)
             .map(Reply::FieldId),

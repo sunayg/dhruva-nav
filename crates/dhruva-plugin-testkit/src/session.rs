@@ -390,6 +390,7 @@ impl Shared {
             // (it never sends these); a request that comes anyway is told so.
             Request::FieldPart(_)
             | Request::FieldCommit { .. }
+            | Request::FieldAbort { .. }
             | Request::FieldsList
             | Request::FieldsRead { .. }
             | Request::FieldsSample { .. }

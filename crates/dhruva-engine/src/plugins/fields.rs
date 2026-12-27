@@ -41,8 +41,6 @@ use super::lock;
 /// A field's id, made by the engine.
 pub type FieldId = String;
 
-/// Uploads one plugin may have half sent at once.
-const MAX_UPLOADS_PER_PLUGIN: usize = 2;
 /// Notices kept for the supervisor; the oldest go first.
 const MAX_NOTICES: usize = 1024;
 /// Upload numbers the store makes for its own callers start here (a host
@@ -265,8 +263,6 @@ struct Inner {
     fields: BTreeMap<u64, Field>,
     by_id: HashMap<FieldId, u64>,
     uploads: HashMap<(String, u32), Upload>,
-    /// The order uploads began in, for dropping the oldest of a plugin.
-    upload_order: VecDeque<(String, u32)>,
     pinned: BTreeSet<(String, String)>,
     notices: VecDeque<FieldNotice>,
     next_id: u64,
@@ -314,18 +310,6 @@ impl Inner {
             .sum()
     }
 
-    fn field_count(&self, plugin: &str) -> usize {
-        self.fields
-            .values()
-            .filter(|f| f.publisher == plugin)
-            .count()
-            + self
-                .uploads
-                .iter()
-                .filter(|((p, _), u)| p == plugin && u.head.replaces.is_none())
-                .count()
-    }
-
     fn find(&self, id: &str) -> Option<&Field> {
         self.by_id.get(id).and_then(|k| self.fields.get(k))
     }
@@ -349,7 +333,6 @@ impl Inner {
 
     fn drop_upload(&mut self, key: &(String, u32)) {
         self.uploads.remove(key);
-        self.upload_order.retain(|k| k != key);
     }
 
     fn push_notice(&mut self, n: FieldNotice) {
@@ -660,22 +643,9 @@ impl FieldStore {
             .and_then(|n| n.checked_mul(4))
             .ok_or(HostError::TooLarge)?;
         let mut g = lock(&self.inner);
-        // A half-sent upload of the same number is dropped.
-        g.drop_upload(&key);
-        // The oldest of a plugin's uploads goes when it starts a third.
-        let mine: Vec<(String, u32)> = g
-            .upload_order
-            .iter()
-            .filter(|(p, _)| p == plugin)
-            .cloned()
-            .collect();
-        if mine.len() >= MAX_UPLOADS_PER_PLUGIN
-            && let Some(old) = mine.first()
-        {
-            let old = old.clone();
-            g.drop_upload(&old);
-        }
-        // Identity rules, now and again at the commit.
+        // Identity and count rules first, so a bad first part never costs
+        // the plugin an upload that is fine. The plugin's other half-sent
+        // uploads are about to go, so only its fields count.
         let freed = match &head.replaces {
             Some(id) => {
                 let Some(f) = g.find(id).filter(|f| f.publisher == plugin) else {
@@ -692,12 +662,25 @@ impl FieldStore {
                 if g.same_identity(plugin, &head.meta).is_some() {
                     return Err(invalid("this field exists: use replace"));
                 }
-                if g.field_count(plugin) >= MAX_FIELDS_PER_PLUGIN {
+                let stored = g.fields.values().filter(|f| f.publisher == plugin).count();
+                if stored >= MAX_FIELDS_PER_PLUGIN {
                     return Err(HostError::TooLarge);
                 }
                 0
             }
         };
+        // A plugin sends one field at a time, so a new first part makes its
+        // older half-sent uploads stale (one whose abort was lost, or whose
+        // next part got "busy"): they stop holding budget and disk.
+        let stale: Vec<(String, u32)> = g
+            .uploads
+            .keys()
+            .filter(|(p, _)| p == plugin)
+            .cloned()
+            .collect();
+        for k in stale {
+            g.drop_upload(&k);
+        }
         let keep = vec![(plugin.to_string(), head.meta.dataset.clone())];
         self.make_room(&mut g, plugin, expected, freed, &keep)?;
         g.next_file += 1;
@@ -723,7 +706,6 @@ impl FieldStore {
                 })),
             },
         );
-        g.upload_order.push_back(order_key.clone());
         drop(g);
         // The values of part 0.
         let (file, _) = {
@@ -821,7 +803,6 @@ impl FieldStore {
             let Some(u) = g.uploads.remove(&key) else {
                 return Err(invalid("no field is being sent"));
             };
-            g.upload_order.retain(|k| *k != key);
             u
         };
         // The file is complete: move it to its place.

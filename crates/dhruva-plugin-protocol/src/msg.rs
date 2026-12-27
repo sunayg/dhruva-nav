@@ -294,9 +294,10 @@ pub enum Request {
     /// answers `Unavailable`.
     Reserved(ReservedService),
     /// One part of a field (`publish` or `replace`) too big for one
-    /// message. Part 0 carries the head and opens the upload, dropping any
-    /// half-sent one with the same `upload` number; parts follow in order;
-    /// nothing is stored until [`Request::FieldCommit`].
+    /// message. Part 0 carries the head and opens the upload, dropping every
+    /// older half-sent upload of the plugin (a plugin sends one field at a
+    /// time); parts follow in order; nothing is stored until
+    /// [`Request::FieldCommit`].
     FieldPart(crate::fields::FieldPart),
     /// The last message of a field sent in parts: `parts` is how many were
     /// sent. The engine checks the count and the values, then stores the
@@ -304,6 +305,12 @@ pub enum Request {
     FieldCommit {
         upload: u32,
         parts: u32,
+    },
+    /// The host gives up a field it was sending (a part got an error): the
+    /// engine drops the upload and the room it held. Always `Reply::Done`,
+    /// also when there is no such upload.
+    FieldAbort {
+        upload: u32,
     },
     /// `list-fields`. Answer: `Reply::Fields`.
     FieldsList,

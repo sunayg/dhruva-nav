@@ -649,7 +649,13 @@ impl PluginState {
         let mut id = None;
         for r in parts {
             match self.ask(r)? {
-                Err(e) => return Ok(Err(e.into())),
+                Err(e) => {
+                    // Tell the engine to drop what it holds of this field
+                    // (its answer does not matter: a lost abort is covered
+                    // by the next field's first part).
+                    let _ = self.ask(p::Request::FieldAbort { upload })?;
+                    return Ok(Err(e.into()));
+                }
                 Ok(p::Reply::FieldId(i)) => id = Some(i),
                 Ok(_) => {}
             }

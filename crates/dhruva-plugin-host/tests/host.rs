@@ -1668,3 +1668,60 @@ fn a_picked_file_is_read_by_number_and_closed_by_number() {
     );
     assert!(!h.seen_faults());
 }
+
+/// A part that the engine answers with an error ends the field: the host
+/// tells the engine to drop the half-sent upload, so it never holds budget
+/// for data that will not arrive, and nothing is committed.
+#[test]
+fn a_failed_field_part_is_followed_by_an_abort_and_no_commit() {
+    let mut h = Harness::start_with(
+        dhruva_plugin_host::HostConfig {
+            workers: 3,
+            ..Default::default()
+        },
+        Box::new(|req| match req {
+            Request::FieldPart(p) if p.seq == 1 => Some(Err(HostError::Busy)),
+            _ => Some(Ok(Reply::Done)),
+        }),
+    );
+    h.load("org.test.fp", "field-probe").expect("loads");
+    h.call(
+        1,
+        "org.test.fp",
+        Call::Job {
+            job: 1,
+            name: "big".into(),
+            args: vec![],
+        },
+    );
+    let _ = h.wait_done(1, S(60)).expect("done");
+    let reqs = h.requests();
+    let first = reqs
+        .iter()
+        .find_map(|r| match r {
+            Request::FieldPart(p) if p.seq == 0 => Some(p.upload),
+            _ => None,
+        })
+        .expect("part 0 was sent");
+    let aborts: Vec<u32> = reqs
+        .iter()
+        .filter_map(|r| match r {
+            Request::FieldAbort { upload } => Some(*upload),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(aborts, vec![first], "one abort, for that upload");
+    assert!(
+        !reqs
+            .iter()
+            .any(|r| matches!(r, Request::FieldCommit { .. })),
+        "nothing was committed"
+    );
+    // No part after the failed one.
+    assert!(
+        !reqs
+            .iter()
+            .any(|r| matches!(r, Request::FieldPart(p) if p.seq > 1))
+    );
+    assert!(!h.seen_faults());
+}

@@ -726,7 +726,8 @@ fn an_upload_is_checked_part_by_part() {
     s.upload_part(A, part(0, Some(head.clone()), 32)).unwrap();
     s.upload_part(A, part(0, Some(head.clone()), 0)).unwrap();
     assert_eq!(s.pending_uploads(), 1);
-    // A third upload of a plugin drops its oldest.
+    // A new part 0 makes the plugin's older half-sent uploads stale: only
+    // the newest is kept (the host sends one field at a time).
     let mut h2 = head.clone();
     h2.meta.dataset = "up2".into();
     let mut h3 = head.clone();
@@ -739,6 +740,7 @@ fn an_upload_is_checked_part_by_part() {
         },
     )
     .unwrap();
+    assert_eq!(s.pending_uploads(), 1);
     s.upload_part(
         A,
         FieldPart {
@@ -747,7 +749,7 @@ fn an_upload_is_checked_part_by_part() {
         },
     )
     .unwrap();
-    assert_eq!(s.pending_uploads(), 2);
+    assert_eq!(s.pending_uploads(), 1);
     // A stopped plugin's half-sent uploads go, and their files.
     s.abort_uploads(A);
     assert_eq!(s.pending_uploads(), 0);
@@ -1384,4 +1386,166 @@ fn bad_fields_from_a_real_guest_are_refused_by_the_host_and_store_nothing() {
             .iter()
             .any(|(i, s)| i == A && *s == PluginState::Running)
     );
+}
+
+// ---------------------------------------------------------------- abandoned uploads
+
+/// The head of a field of `cols` x `rows` points, one step.
+fn head_of(dataset: &str, cols: u32, rows: u32) -> FieldHead {
+    FieldHead {
+        replaces: None,
+        meta: meta(dataset, FieldQuantity::PressureMslPa, 0, 1),
+        area: bbox(0.0, 0.0, 10.0, 10.0),
+        columns: cols,
+        rows,
+    }
+}
+
+fn part0(upload: u32, head: FieldHead, bytes: usize) -> FieldPart {
+    FieldPart {
+        upload,
+        seq: 0,
+        head: Some(head),
+        values_le: vec![0u8; bytes],
+    }
+}
+
+/// 4,000 bytes of disk: 2,000 for a plugin.
+fn tight() -> (TempDir, FieldStore) {
+    let d = TempDir::new().unwrap();
+    let s = store_with(d.path(), 4_000, 4_000);
+    (d, s)
+}
+
+fn publish_small(s: &FieldStore, ds: &str) -> Result<String, HostError> {
+    // 10 x 10 points: 400 bytes.
+    s.publish(
+        A,
+        meta(ds, FieldQuantity::PressureMslPa, 0, 1),
+        vec![grid(bbox(0.0, 0.0, 10.0, 10.0), 10, 10, 1, |_, r, c| {
+            (r + c) as f32
+        })],
+    )
+}
+
+#[test]
+fn abandoned_upload_never_costs_a_good_dataset() {
+    let (_d, s) = tight();
+    publish_small(&s, "keep").unwrap();
+    // A big field of which only part 0 ever arrives (part 1 got "busy" and
+    // the host's abort was lost): 15 x 25 points, 1,500 bytes held.
+    s.upload_part(A, part0(1, head_of("ghost", 15, 25), 400))
+        .unwrap();
+    assert_eq!(s.pending_uploads(), 1);
+    assert_eq!(s.plugin_bytes(A), 400 + 1_500);
+    // The plugin publishes again. 400 + 1,500 + 400 is over its 2,000, but
+    // the ghost is stale, so the good dataset stays.
+    publish_small(&s, "next").unwrap();
+    let names: Vec<String> = s
+        .list(A, false)
+        .into_iter()
+        .map(|f| f.meta.dataset)
+        .collect();
+    assert!(names.contains(&"keep".to_string()), "{names:?}");
+    assert!(names.contains(&"next".to_string()), "{names:?}");
+    assert_eq!(s.pending_uploads(), 0);
+    assert_eq!(s.plugin_bytes(A), 800);
+    assert_eq!(s.take_notices().len(), 0, "nothing was evicted");
+}
+
+#[test]
+fn a_bad_part_zero_keeps_the_good_upload() {
+    let (_d, s) = tight();
+    publish_small(&s, "have").unwrap();
+    s.upload_part(A, part0(1, head_of("good", 10, 10), 200))
+        .unwrap();
+    // A first part for a dataset that exists, one with a bad grid and one
+    // that replaces a field that is not there: each refused, none costs the
+    // good upload anything.
+    let r = s.upload_part(A, part0(2, head_of("have", 10, 10), 0));
+    assert!(matches!(r, Err(HostError::InvalidInput(_))), "{r:?}");
+    let r = s.upload_part(A, part0(3, head_of("bad", 1, 1), 0));
+    assert!(r.is_err());
+    let mut rep = head_of("other", 10, 10);
+    rep.replaces = Some("fld-99".into());
+    assert!(s.upload_part(A, part0(4, rep, 0)).is_err());
+    assert_eq!(s.pending_uploads(), 1);
+    s.upload_part(
+        A,
+        FieldPart {
+            upload: 1,
+            seq: 1,
+            head: None,
+            values_le: vec![0u8; 200],
+        },
+    )
+    .unwrap();
+    s.upload_commit(A, 1, 2).unwrap();
+    assert_eq!(s.field_count(), 2);
+}
+
+#[test]
+fn a_new_part_zero_stales_only_the_same_plugins_uploads() {
+    let (_d, s) = tight();
+    s.upload_part(A, part0(1, head_of("a1", 10, 10), 0))
+        .unwrap();
+    s.upload_part(B, part0(1, head_of("b1", 10, 10), 0))
+        .unwrap();
+    assert_eq!(s.pending_uploads(), 2);
+    s.upload_part(A, part0(2, head_of("a2", 10, 10), 0))
+        .unwrap();
+    assert_eq!(s.pending_uploads(), 2, "A's old one went, B's stayed");
+    // A's old upload number is gone: its next part is refused.
+    let r = s.upload_part(
+        A,
+        FieldPart {
+            upload: 1,
+            seq: 1,
+            head: None,
+            values_le: vec![0u8; 4],
+        },
+    );
+    assert!(r.is_err());
+    // B's carries on.
+    s.upload_part(
+        B,
+        FieldPart {
+            upload: 1,
+            seq: 1,
+            head: None,
+            values_le: vec![0u8; 400],
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn field_abort_request_drops_the_upload_and_its_file() {
+    let r = Rig::new(vec![plug(A, &[])]);
+    let h = r.up(&[A]);
+    let store = r.engine.plugin_fields().unwrap();
+    let p = FieldPart {
+        upload: 5,
+        seq: 0,
+        head: Some(head_of("ab", 100, 100)),
+        values_le: vec![0u8; 400],
+    };
+    assert!(matches!(
+        r.ask(&h, A, Request::FieldPart(p)),
+        Ok(Reply::Done)
+    ));
+    assert_eq!(store.pending_uploads(), 1);
+    assert_eq!(store.disk_used(), 40_000);
+    assert!(matches!(
+        r.ask(&h, A, Request::FieldAbort { upload: 5 }),
+        Ok(Reply::Done)
+    ));
+    assert_eq!(store.pending_uploads(), 0);
+    assert_eq!(store.disk_used(), 0);
+    assert_eq!(std::fs::read_dir(store.dir()).unwrap().count(), 0);
+    // An abort of an upload that is not there is not an error.
+    assert!(matches!(
+        r.ask(&h, A, Request::FieldAbort { upload: 5 }),
+        Ok(Reply::Done)
+    ));
 }
