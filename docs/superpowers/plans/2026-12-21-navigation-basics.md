@@ -259,7 +259,7 @@ one. Each line names the task that owns its test.
       pub zone: MagZone, pub uncertainty_deg: f64, pub manual: bool,
       pub expired: bool, pub date_suspect: bool, pub model_name: String }
   impl Variation {
-      /// (true + var) wrapped to [0, 360); None in Blackout unless manual.
+      /// (true - var) wrapped to [0, 360); None in Blackout unless manual.
       pub fn to_magnetic(&self, true_deg: f64) -> Option<f64>;
   }
   // engine.rs

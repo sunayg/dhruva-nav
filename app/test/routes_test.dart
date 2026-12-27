@@ -1199,7 +1199,7 @@ void main() {
         final t = api.rangeBearing(rb.$1, rb.$2).bearingDeg;
         expect(t, closeTo(90, 5));
         final shown = tester.widget<Text>(find.byKey(const Key('legBearing')));
-        expect(shown.data, contains('${(t + 10).round()}°M'));
+        expect(shown.data, contains('${(t - 10).round()}°M'));
         expect(shown.data, contains('${t.round()}°T'));
       });
 
@@ -1240,11 +1240,12 @@ void main() {
             .widget<Text>(find.byKey(const Key('leg_r1_1')))
             .data!;
         expect(one, matches(r'^Leg 1: \d{3}°T / \d{3}°M · \d+\.\d+ nm$'));
-        // Leg 1 starts west (+10), leg 2 starts east (-20).
+        // Leg 1 starts where the variation is 10 E (magnetic = true - 10),
+        // leg 2 where it is 20 W (magnetic = true + 20).
         final m1 = RegExp(r'(\d{3})°T / (\d{3})°M').firstMatch(one)!;
-        expect((int.parse(m1.group(2)!) - int.parse(m1.group(1)!)) % 360, 10);
+        expect((int.parse(m1.group(2)!) - int.parse(m1.group(1)!)) % 360, 350);
         final m2 = RegExp(r'(\d{3})°T / (\d{3})°M').firstMatch(two)!;
-        expect((int.parse(m2.group(2)!) - int.parse(m2.group(1)!)) % 360, 340);
+        expect((int.parse(m2.group(2)!) - int.parse(m2.group(1)!)) % 360, 20);
         expect(two, startsWith('Leg 2: 000°T'));
         // Folds again.
         await tapRoute(tester, 'r1');
