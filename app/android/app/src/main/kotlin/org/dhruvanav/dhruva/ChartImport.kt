@@ -3,14 +3,19 @@
 package org.dhruvanav.dhruva
 
 import android.app.Activity
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.database.ContentObserver
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
 import io.flutter.plugin.common.BinaryMessenger
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
@@ -25,6 +30,18 @@ import java.util.concurrent.TimeUnit
  */
 internal fun openFailedMessage(e: Exception): String =
     e.message?.takeIf { it.isNotBlank() } ?: "could not be opened"
+
+/**
+ * The broadcasts that say a storage volume (an SD card) came or went. The
+ * receiver needs `addDataScheme("file")` or none of them arrive.
+ */
+internal val VOLUME_ACTIONS = listOf(
+    Intent.ACTION_MEDIA_MOUNTED,
+    Intent.ACTION_MEDIA_UNMOUNTED,
+    Intent.ACTION_MEDIA_REMOVED,
+    Intent.ACTION_MEDIA_BAD_REMOVAL,
+    Intent.ACTION_MEDIA_EJECT,
+)
 
 /**
  * Channel `org.dhruvanav.dhruva/chart_import` (lib/charts/...): lists a
@@ -42,6 +59,9 @@ class ChartImport(
 ) {
     companion object {
         const val CHANNEL = "org.dhruvanav.dhruva/chart_import"
+
+        /** One event per volume broadcast, while Dart listens. */
+        const val VOLUMES = "org.dhruvanav.dhruva/volumes"
         private const val REQ_TREE = 0x4331
         private const val REQ_FILES = 0x4332
 
@@ -70,8 +90,53 @@ class ChartImport(
 
     private val resolver get() = activity.contentResolver
 
+    private var volumeReceiver: BroadcastReceiver? = null
+
     init {
         MethodChannel(messenger, CHANNEL).setMethodCallHandler(::onCall)
+        EventChannel(messenger, VOLUMES).setStreamHandler(
+            object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink) {
+                    watchVolumes(events)
+                }
+
+                override fun onCancel(arguments: Any?) {
+                    stopWatchingVolumes()
+                }
+            },
+        )
+    }
+
+    // --- volume events (an SD card put in or taken out) ---
+
+    private fun watchVolumes(events: EventChannel.EventSink) {
+        stopWatchingVolumes()
+        val receiver = object : BroadcastReceiver() {
+            // Delivered on the main thread (the default handler).
+            override fun onReceive(context: Context, intent: Intent) {
+                events.success(intent.action)
+            }
+        }
+        val filter = IntentFilter().apply {
+            VOLUME_ACTIONS.forEach { addAction(it) }
+            addDataScheme("file")
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
+            activity.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            activity.registerReceiver(receiver, filter)
+        }
+        volumeReceiver = receiver
+    }
+
+    private fun stopWatchingVolumes() {
+        val r = volumeReceiver ?: return
+        volumeReceiver = null
+        try {
+            activity.unregisterReceiver(r)
+        } catch (e: IllegalArgumentException) {
+            // Already gone.
+        }
     }
 
     private fun onCall(call: MethodCall, result: MethodChannel.Result) {
@@ -357,6 +422,7 @@ class ChartImport(
     }
 
     fun dispose() {
+        stopWatchingVolumes()
         pool.shutdown()
     }
 }

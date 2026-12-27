@@ -374,6 +374,45 @@ void main() {
     });
   }
 
+  // An SD card put back (or taken out) is told to the engine before the
+  // scan, so Rescan sees it (#168).
+  testWidgets('rescan_tells_the_engine_the_current_charts_folders', (
+    tester,
+  ) async {
+    api.dirs = ['/storage/AAAA-BBBB/Maps'];
+    importPlatform.dirs = ['/data/Charts'];
+    await pump(tester, UiDensity.comfortable, ColourModeDto.day);
+    await see(tester, find.byKey(const Key('rescanButton')));
+    importPlatform.dirs = ['/data/Charts', '/sd/Charts'];
+    api.calls.clear();
+    await tester.tap(find.byKey(const Key('rescanButton')));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(api.setLibraryDirsCalls, [
+      ['/data/Charts', '/sd/Charts'],
+    ]);
+    expect(api.setLibraryDirsRescans, [false]);
+    expect(api.calls.where((c) => c.startsWith('set') && c.endsWith('Dirs')), [
+      'setLibraryDirs',
+      'setChartDirs',
+    ]);
+  });
+
+  testWidgets('rescan_goes_on_when_the_platform_cannot_name_the_folders', (
+    tester,
+  ) async {
+    api.dirs = ['/storage/AAAA-BBBB/Maps'];
+    await pump(tester, UiDensity.comfortable, ColourModeDto.day);
+    await see(tester, find.byKey(const Key('rescanButton')));
+    importPlatform.libraryDirsError = const ChartImportPlatformError(
+      'io',
+      'No storage',
+    );
+    await tester.tap(find.byKey(const Key('rescanButton')));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(api.setLibraryDirsCalls, isEmpty);
+    expect(api.setChartDirsCalls, hasLength(1));
+  });
+
   for (final (density, floor) in [
     (UiDensity.comfortable, 48.0),
     (UiDensity.compact, 40.0),

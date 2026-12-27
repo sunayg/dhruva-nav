@@ -267,6 +267,19 @@ class _ChartSettingsPageState extends State<ChartSettingsPage> {
     await _applyDirs([..._dirs]..removeAt(i2));
   }
 
+  /// Tell the engine which Charts folders the platform has now, so an SD
+  /// card put back (or taken out) is seen by this scan. Never sent when the
+  /// platform could not say: an empty list would mark the folders as out.
+  Future<void> _refreshLibraryDirs() async {
+    if (!_android) return;
+    try {
+      final dirs = await _deps.chartImport!.platform.libraryDirs();
+      if (dirs.isNotEmpty) await _api.setLibraryDirs(dirs);
+    } catch (e) {
+      debugPrint('Dhruva: could not refresh the Charts folders: $e');
+    }
+  }
+
   Future<void> _applyDirs(List<String> dirs) async {
     final unique = <String>[
       for (final d in dirs)
@@ -277,6 +290,7 @@ class _ChartSettingsPageState extends State<ChartSettingsPage> {
       _folderError = null;
     });
     try {
+      await _refreshLibraryDirs();
       final errors = await _api.setChartDirs(unique);
       if (!mounted) return;
       setState(() {

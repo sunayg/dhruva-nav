@@ -543,6 +543,14 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
     required double lon,
   });
 
+  /// The platform's Charts folders now (an SD card put in or taken out).
+  /// Returns whether the list changed. With `rescan` the charts are
+  /// scanned again here; otherwise the caller rescans right after.
+  Future<bool> setLibraryDirs({
+    required List<String> dirs,
+    required bool rescan,
+  });
+
   /// `Some`: a manual value, east positive, within 180 degrees
   /// (else `InvalidInput`). `None`: automatic.
   Future<void> setManualVariation({double? varDeg});

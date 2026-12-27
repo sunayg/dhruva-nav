@@ -121,6 +121,11 @@ abstract class EngineApi {
   List<String> chartDirs();
   Future<List<ChartErrorDto>> setChartDirs(List<String> dirs);
 
+  /// The platform's Charts folders now (an SD card put in or taken out).
+  /// True if the list changed. With [rescan] the engine scans the charts
+  /// again; otherwise the caller rescans (`setChartDirs`) right after.
+  Future<bool> setLibraryDirs(List<String> dirs, {bool rescan = false});
+
   /// Open every chart again and save a new chart list (the rare forced
   /// rebuild); returns every file or folder that failed.
   Future<List<ChartErrorDto>> rebuildChartList();
@@ -642,6 +647,9 @@ class BridgeEngineApi extends EngineApi {
   @override
   Future<List<ChartErrorDto>> setChartDirs(List<String> dirs) =>
       _engine.setChartDirs(dirs: dirs);
+  @override
+  Future<bool> setLibraryDirs(List<String> dirs, {bool rescan = false}) =>
+      _engine.setLibraryDirs(dirs: dirs, rescan: rescan);
   @override
   Future<List<ChartErrorDto>> rebuildChartList() => _engine.rebuildChartList();
   @override

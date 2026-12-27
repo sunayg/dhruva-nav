@@ -433,12 +433,34 @@ class FakeEngineApi extends EngineApi {
   @override
   Future<List<ChartErrorDto>> setChartDirs(List<String> d) async {
     if (failSetChartDirs != null) throw failSetChartDirs!;
+    calls.add('setChartDirs');
     setChartDirsCalls.add(List.of(d));
     dirs = List.of(d);
     // As the engine: a rescan ends with ChartsChanged.
     _chartsChanged();
     return chartErrorList;
   }
+
+  /// What the platform last gave as Charts folders, and every
+  /// [setLibraryDirs] call as (and its `rescan`). `calls` gets
+  /// `setLibraryDirs` and `setChartDirs` in order.
+  List<String> libraryDirs = [];
+  final setLibraryDirsCalls = <List<String>>[];
+  final setLibraryDirsRescans = <bool>[];
+  @override
+  Future<bool> setLibraryDirs(List<String> d, {bool rescan = false}) async {
+    calls.add('setLibraryDirs');
+    setLibraryDirsCalls.add(List.of(d));
+    setLibraryDirsRescans.add(rescan);
+    final changed = !_sameList(libraryDirs, d);
+    libraryDirs = List.of(d);
+    if (changed && rescan) _chartsChanged();
+    return changed;
+  }
+
+  static bool _sameList(List<String> a, List<String> b) =>
+      a.length == b.length &&
+      [for (var i = 0; i < a.length; i++) a[i] == b[i]].every((e) => e);
 
   /// How many times the chart list was rebuilt.
   int rebuildChartListCalls = 0;
