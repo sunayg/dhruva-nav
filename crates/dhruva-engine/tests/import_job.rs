@@ -523,3 +523,46 @@ fn a_stopped_import_without_flock_is_found_and_kept_by_start_up() {
     assert!(p.staging.exists());
     assert!(stopped_import(d.path()).is_some());
 }
+
+// ---- F2: the disk-full stop shows the figures of that moment -----------------
+
+fn stopped_msg(job: &Arc<Job>) -> String {
+    let JobEnd::Stopped(Some(msg)) = drive(job, 1, &new_opens()) else {
+        panic!("not stopped with a reason")
+    };
+    msg
+}
+
+#[test]
+fn disk_full_message_shows_free_space_now_and_what_is_left() {
+    let d = tempfile::tempdir().unwrap();
+    let p = set_of(d.path(), 4);
+    // Planning saw plenty of room (1 << 40); at the error 500 bytes are left.
+    assert!(p.free_bytes > 1 << 30);
+    let job = import_job::start(p.clone()).unwrap();
+    job.fail_writes_for(1);
+    job.free_now_for_test(500);
+    let msg = stopped_msg(&job);
+    let left = p.total_bytes - p.copy[0].size;
+    assert!(
+        msg.contains(&format!("need {left} bytes, 500 free")),
+        "{msg}"
+    );
+}
+
+#[test]
+fn create_and_sync_enospc_are_space_stops() {
+    for sync in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let p = set_of(d.path(), 3);
+        let job = import_job::start(p.clone()).unwrap();
+        if sync {
+            job.fail_sync_for(1);
+        } else {
+            job.fail_create_for(1);
+        }
+        let msg = stopped_msg(&job);
+        assert!(msg.contains("not enough free space"), "sync={sync}: {msg}");
+        assert!(msg.contains(&p.copy[1].rel_path), "sync={sync}: {msg}");
+    }
+}

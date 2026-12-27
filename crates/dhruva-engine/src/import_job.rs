@@ -13,7 +13,7 @@ use crate::import::{
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
@@ -82,6 +82,11 @@ pub struct Job {
     lock: Mutex<Option<import::StagingLock>>,
     /// Test hook: writes for this file index fail with a full disk.
     fail_writes: AtomicUsize,
+    /// Test hooks: creating / syncing this file index fails with ENOSPC.
+    fail_create: AtomicUsize,
+    fail_sync: AtomicUsize,
+    /// Test hook: the free space "now" (`u64::MAX`: ask the disk).
+    free_now: AtomicU64,
 }
 
 static JOBS: Mutex<Vec<Arc<Job>>> = Mutex::new(Vec::new());
@@ -164,6 +169,9 @@ pub fn start(plan: ImportPlan) -> Result<Arc<Job>, ImportError> {
         observer: Mutex::new(None),
         lock: Mutex::new(Some(file)),
         fail_writes: AtomicUsize::new(usize::MAX),
+        fail_create: AtomicUsize::new(usize::MAX),
+        fail_sync: AtomicUsize::new(usize::MAX),
+        free_now: AtomicU64::new(u64::MAX),
     });
     reg.push(job.clone());
     Ok(job)
@@ -264,14 +272,20 @@ impl Job {
             file: file.to_owned(),
             source,
         };
+        // Create and sync can hit a full disk too: a space stop, not an I/O one.
+        let space_err = |source| import::write_err(file, source);
+        let enospc = || io::Error::from(io::ErrorKind::StorageFull);
         if self.interrupt.load(Ordering::Relaxed) {
             return Err(ImportError::Cancelled);
         }
         let path = self.plan.staging.join(file);
         if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(io_err)?;
+            fs::create_dir_all(parent).map_err(space_err)?;
         }
-        let mut out = File::create(&path).map_err(io_err)?;
+        if self.fail_create.load(Ordering::Relaxed) == index {
+            return Err(space_err(enospc()));
+        }
+        let mut out = File::create(&path).map_err(space_err)?;
         let mut progress = |n: u64| {
             lock(&self.state).inflight[index] = n;
             self.report(false);
@@ -291,7 +305,10 @@ impl Job {
             // A time we cannot set only costs a re-copy on the next update.
             let _ = out.set_modified(UNIX_EPOCH + Duration::from_millis(t));
         }
-        out.sync_all().map_err(io_err)?;
+        if self.fail_sync.load(Ordering::Relaxed) == index {
+            return Err(space_err(enospc()));
+        }
+        out.sync_all().map_err(space_err)?;
         let mut st = lock(&self.state);
         st.done_log.add(entry).map_err(io_err)?;
         st.done[index] = true;
@@ -307,14 +324,18 @@ impl Job {
     fn record(&self, index: usize, err: ImportError) -> ImportError {
         let rel = &self.plan.copy[index].rel_path;
         let err = match err {
-            // The disk filled while writing: say what the plan needed.
-            ImportError::NoRoom { need_bytes: 0, .. } => ImportError::NoRoom {
-                need_bytes: self
-                    .plan
-                    .bytes
-                    .saturating_add(margin_bytes(self.plan.bytes)),
-                free_bytes: self.plan.free_bytes,
-            },
+            // The disk filled while writing: say what is still to copy and
+            // what is free right now, not what planning saw.
+            ImportError::NoRoom { need_bytes: 0, .. } => {
+                let left = {
+                    let st = lock(&self.state);
+                    self.plan.total_bytes.saturating_sub(st.bytes_done)
+                };
+                ImportError::NoRoom {
+                    need_bytes: left,
+                    free_bytes: self.free_now(),
+                }
+            }
             e => e,
         };
         let msg = match &err {
@@ -326,6 +347,14 @@ impl Job {
         st.inflight[index] = 0;
         st.error.get_or_insert(msg);
         err
+    }
+
+    /// Free bytes on the volume of the staging folder at this moment.
+    fn free_now(&self) -> u64 {
+        match self.free_now.load(Ordering::Relaxed) {
+            u64::MAX => import::free_bytes(&self.plan.staging).unwrap_or(0),
+            n => n,
+        }
     }
 
     /// The source file could not be opened.
@@ -437,5 +466,23 @@ impl Job {
     #[doc(hidden)]
     pub fn fail_writes_for(&self, index: usize) {
         self.fail_writes.store(index, Ordering::Relaxed);
+    }
+
+    /// Make creating file `index` fail with a full disk. For tests only.
+    #[doc(hidden)]
+    pub fn fail_create_for(&self, index: usize) {
+        self.fail_create.store(index, Ordering::Relaxed);
+    }
+
+    /// Make syncing file `index` fail with a full disk. For tests only.
+    #[doc(hidden)]
+    pub fn fail_sync_for(&self, index: usize) {
+        self.fail_sync.store(index, Ordering::Relaxed);
+    }
+
+    /// Fix the free space the disk-full message reports. For tests only.
+    #[doc(hidden)]
+    pub fn free_now_for_test(&self, bytes: u64) {
+        self.free_now.store(bytes, Ordering::Relaxed);
     }
 }

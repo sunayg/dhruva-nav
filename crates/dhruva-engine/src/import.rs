@@ -460,7 +460,7 @@ fn read_err(file: &str, source: io::Error) -> ImportError {
 
 /// An error from the writing side: a full disk or quota is `NoRoom` (the
 /// sizes are filled in by [`copy_file`]), anything else names the file.
-fn write_err(file: &str, source: io::Error) -> ImportError {
+pub(crate) fn write_err(file: &str, source: io::Error) -> ImportError {
     if matches!(
         source.kind(),
         io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded
