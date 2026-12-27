@@ -340,3 +340,144 @@ fn kill_mid_copy_recopies_unfinished() {
     assert_eq!(opens.lock().unwrap().len(), 2);
     check_set(&p.dest, &p);
 }
+
+const JOURNAL: [&str; 4] = ["JOB", "JOB.tmp", "DONE", "LOCK"];
+
+fn no_journal(dir: &Path) {
+    for n in JOURNAL {
+        assert!(!dir.join(n).exists(), "{n} in {}", dir.display());
+    }
+}
+
+/// An update of `Set` with changed contents, as a plan.
+fn update_of(root: &Path) -> ImportPlan {
+    let es = (0..3)
+        .map(|i| {
+            let mut e = entry(&format!("f{i:03}.kap"), 500 + i * 100);
+            e.modified_ms += 5_000;
+            e
+        })
+        .collect();
+    let p = import::plan_update(root, "Set", SRC, es, plenty).unwrap();
+    assert!(p.update);
+    p
+}
+
+#[test]
+fn update_through_job_leaves_no_journal() {
+    let d = tempfile::tempdir().unwrap();
+    let first = set_of(d.path(), 3);
+    let job = import_job::start(first.clone()).unwrap();
+    assert!(matches!(drive(&job, 2, &new_opens()), JobEnd::Done(_)));
+    let p = update_of(d.path());
+    let job = import_job::start(p.clone()).unwrap();
+    assert!(matches!(drive(&job, 2, &new_opens()), JobEnd::Done(_)));
+    check_set(&p.dest, &p);
+    no_journal(&p.dest);
+    assert!(!p.staging.exists());
+}
+
+#[test]
+fn partial_update_then_clean_stale_leaves_no_journal() {
+    let d = tempfile::tempdir().unwrap();
+    let first = set_of(d.path(), 3);
+    let job = import_job::start(first).unwrap();
+    assert!(matches!(drive(&job, 1, &new_opens()), JobEnd::Done(_)));
+    let p = update_of(d.path());
+    let job = import_job::start(p.clone()).unwrap();
+    let opens = new_opens();
+    while let Some((i, _)) = job.next() {
+        job.copy(i, reader(&job, i, &opens)).unwrap();
+    }
+    // The app dies one rename into the update.
+    job.forget();
+    let _ = import::commit_update_partial(&p, 1);
+    assert!(p.staging.join("MOVES").exists());
+    import::clean_stale(d.path());
+    assert!(!p.staging.exists());
+    check_set(&p.dest, &p);
+    no_journal(&p.dest);
+}
+
+#[test]
+fn crash_after_rename_before_strip_is_cleaned_at_start() {
+    let d = tempfile::tempdir().unwrap();
+    let p = set_of(d.path(), 3);
+    let job = import_job::start(p.clone()).unwrap();
+    let opens = new_opens();
+    while let Some((i, _)) = job.next() {
+        job.copy(i, reader(&job, i, &opens)).unwrap();
+    }
+    // Rename by hand, as commit does, then die before the strip.
+    import::commit(&p).unwrap();
+    job.forget();
+    for n in JOURNAL {
+        fs::write(p.dest.join(n), b"left over").unwrap();
+    }
+    let stale = import::list_stale(d.path());
+    import::remove_stale(&stale);
+    no_journal(&p.dest);
+    check_set(&p.dest, &p);
+    // A hand-made set (no import record) keeps a file of that name.
+    let own = d.path().join("Mine");
+    fs::create_dir(&own).unwrap();
+    fs::write(own.join("DONE"), b"mine").unwrap();
+    import::list_stale(d.path());
+    assert!(own.join("DONE").exists());
+}
+
+#[test]
+fn failed_commit_keeps_a_resumable_import() {
+    let d = tempfile::tempdir().unwrap();
+    let p = set_of(d.path(), 3);
+    let job = import_job::start(p.clone()).unwrap();
+    // Something takes the destination's place before the move.
+    fs::create_dir_all(p.dest.join("x")).unwrap();
+    let end = drive(&job, 2, &new_opens());
+    assert!(matches!(end, JobEnd::Stopped(Some(_))), "{end:?}");
+    for n in ["JOB", "DONE"] {
+        assert!(p.staging.join(n).exists(), "{n} lost");
+    }
+    let s = stopped_import(d.path()).unwrap();
+    assert_eq!(s.files_done, 3);
+    fs::remove_dir_all(&p.dest).unwrap();
+    let r = resume_plan(d.path(), &s.id, p.copy.clone(), plenty).unwrap();
+    let job = import_job::start(r).unwrap();
+    let opens = new_opens();
+    assert!(matches!(drive(&job, 1, &opens), JobEnd::Done(_)));
+    assert!(opens.lock().unwrap().is_empty());
+    check_set(&p.dest, &p);
+    no_journal(&p.dest);
+}
+
+#[test]
+fn four_threads_finish_once() {
+    let d = tempfile::tempdir().unwrap();
+    let p = set_of(d.path(), 20);
+    let job = import_job::start(p.clone()).unwrap();
+    let obs = Arc::new(Obs::default());
+    let weak: Weak<Obs> = Arc::downgrade(&obs);
+    job.attach(weak);
+    let opens = new_opens();
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| {
+                while let Some((i, _)) = job.next() {
+                    let _ = job.copy(i, reader(&job, i, &opens));
+                }
+            });
+        }
+    });
+    let ends: Vec<JobEnd> = std::thread::scope(|s| {
+        let hs: Vec<_> = (0..4).map(|_| s.spawn(|| job.finish())).collect();
+        hs.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    assert!(
+        ends.iter().all(|e| *e == JobEnd::Done(p.dest.clone())),
+        "{ends:?}"
+    );
+    assert_eq!(obs.commits.lock().unwrap().len(), 1);
+    assert_eq!(obs.ended.lock().unwrap().len(), 1);
+    check_set(&p.dest, &p);
+    no_journal(&p.dest);
+}

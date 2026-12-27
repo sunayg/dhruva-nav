@@ -624,7 +624,6 @@ pub fn commit(plan: &ImportPlan) -> Result<PathBuf, ImportError> {
         });
     }
     sync_tree(&plan.staging).map_err(folder("staging folder"))?;
-    drop_journal(&plan.staging).map_err(folder("staging folder"))?;
     fs::rename(&plan.staging, &plan.dest).map_err(folder("move into place"))?;
     if let Some(root) = plan.dest.parent() {
         // Best effort: the rename is done; this only makes it durable.
@@ -632,23 +631,42 @@ pub fn commit(plan: &ImportPlan) -> Result<PathBuf, ImportError> {
             let _ = d.sync_all();
         }
     }
+    // The held lock follows the folder. Best effort: start-up strips what
+    // is left.
+    let _ = strip_journal(&plan.dest);
     Ok(plan.dest.clone())
 }
 
-/// Remove the journal (`DONE`, `LOCK`, `JOB.tmp`, then `JOB`) from a staging
-/// folder about to become a chart set, and make that durable. A crash after
-/// this leaves a folder without `JOB`, which the next start deletes; a crash
-/// before it leaves a stopped import that can resume. The set itself never
-/// holds a journal file. An open `LOCK` is fine on Unix.
-fn drop_journal(staging: &Path) -> io::Result<()> {
+/// Remove the journal files (`JOB`, `JOB.tmp`, `DONE`, `LOCK`) from the top
+/// of a set that was just moved into place, and make that durable. Done
+/// after the rename, so a crash or a failed rename leaves a whole resumable
+/// import; a crash before this ends leaves journal files that the next start
+/// strips ([`strip_journal_leftovers`]). The set never needs them.
+fn strip_journal(dir: &Path) -> io::Result<()> {
     for name in [DONE_NAME, LOCK_NAME, JOB_TMP_NAME, JOB_NAME] {
-        match fs::remove_file(staging.join(name)) {
+        match fs::remove_file(dir.join(name)) {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
     }
-    File::open(staging)?.sync_all()
+    File::open(dir)?.sync_all()
+}
+
+/// Strip journal files left in a committed import after a crash. Only a
+/// folder that holds an import record (and is not a download, and has no held
+/// `LOCK`) is touched: a hand-made set may have a file of that name.
+pub fn strip_journal_leftovers(dir: &Path) {
+    let Some(rec) = read_record(dir) else { return };
+    if rec.source.starts_with("download:") || is_locked(dir) {
+        return;
+    }
+    if [DONE_NAME, LOCK_NAME, JOB_TMP_NAME, JOB_NAME]
+        .iter()
+        .any(|n| fs::symlink_metadata(dir.join(n)).is_ok())
+    {
+        let _ = strip_journal(dir);
+    }
 }
 
 /// Every file of the plan is in the staging folder, else an error naming
@@ -975,6 +993,9 @@ pub fn list_stale(root: &Path) -> Vec<PathBuf> {
             .to_str()
             .is_some_and(|n| n.starts_with(STAGING_PREFIX));
         let is_dir = ent.file_type().is_ok_and(|t| t.is_dir());
+        if is_dir && !is_staging {
+            strip_journal_leftovers(&ent.path());
+        }
         if !(is_staging && is_dir) {
             continue;
         }

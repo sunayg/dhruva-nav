@@ -65,7 +65,6 @@ struct State {
     done_log: DoneLog,
     error: Option<String>,
     last_progress: Option<Instant>,
-    ended: Option<JobEnd>,
 }
 
 pub struct Job {
@@ -76,6 +75,8 @@ pub struct Job {
     stop: AtomicBool,
     cancel: AtomicBool,
     ending: AtomicBool,
+    /// Held across the whole of `finish`; holds the end once there is one.
+    finished: Mutex<Option<JobEnd>>,
     state: Mutex<State>,
     observer: Mutex<Option<Weak<dyn JobObserver>>>,
     lock: Mutex<Option<File>>,
@@ -150,7 +151,6 @@ pub fn start(plan: ImportPlan) -> Result<Arc<Job>, ImportError> {
         done_log,
         error: None,
         last_progress: None,
-        ended: None,
     };
     let job = Arc::new(Job {
         plan,
@@ -159,6 +159,7 @@ pub fn start(plan: ImportPlan) -> Result<Arc<Job>, ImportError> {
         stop: AtomicBool::new(false),
         cancel: AtomicBool::new(false),
         ending: AtomicBool::new(false),
+        finished: Mutex::new(None),
         state: Mutex::new(state),
         observer: Mutex::new(None),
         lock: Mutex::new(Some(file)),
@@ -384,7 +385,9 @@ impl Job {
     /// releases the lock, unregisters, and tells the observer.
     pub fn finish(&self) -> JobEnd {
         self.ending.store(true, Ordering::Relaxed);
-        if let Some(e) = lock(&self.state).ended.clone() {
+        // One caller commits; later ones get the same end, no second event.
+        let mut finished = lock(&self.finished);
+        if let Some(e) = finished.clone() {
             return e;
         }
         let (all_done, error) = {
@@ -409,7 +412,7 @@ impl Job {
             let _ = lock(&self.state).done_log.sync();
             JobEnd::Stopped(error)
         };
-        lock(&self.state).ended = Some(end.clone());
+        *finished = Some(end.clone());
         self.release();
         if let Some(o) = observer {
             o.ended(&self.plan.id, &end);
