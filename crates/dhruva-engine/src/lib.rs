@@ -11,6 +11,7 @@ pub mod follow;
 pub mod gps_rate;
 pub mod gpx;
 pub mod import;
+pub mod import_job;
 pub mod mob;
 mod mob_sidecar;
 pub mod model;

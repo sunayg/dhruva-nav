@@ -248,3 +248,50 @@ fn resume_plan_space_counts_only_remaining() {
     let short = resume_plan(d.path(), &p.id, es, |_| Ok(need - 1)).unwrap();
     assert!(!short.fits);
 }
+
+#[test]
+fn job_stores_a_folder_name_not_a_path() {
+    let d = tempfile::tempdir().unwrap();
+    let p = planned(d.path(), vec![entry("a.kap", 10, 5)]);
+    write_job(&p).unwrap();
+    let text = fs::read_to_string(p.staging.join(JOB_NAME)).unwrap();
+    assert!(text.lines().next().unwrap().contains("\"dest\":\"Set\""));
+    // A path, or a name that is not allowed, is no job.
+    for bad in ["../Set", "/etc/x", ".importing-x", ""] {
+        fs::write(
+            p.staging.join(JOB_NAME),
+            text.replace("\"dest\":\"Set\"", &format!("\"dest\":{bad:?}")),
+        )
+        .unwrap();
+        assert!(read_job(&p.staging).is_none(), "{bad}");
+    }
+    // The folder moves with the Charts folder.
+    fs::write(p.staging.join(JOB_NAME), &text).unwrap();
+    assert_eq!(read_job(&p.staging).unwrap().dest, d.path().join("Set"));
+}
+
+#[test]
+fn our_own_names_are_refused_without_case() {
+    let d = tempfile::tempdir().unwrap();
+    for rel in ["job", "Done", "lock", "moves", "Moves.TMP", "JOB.tmp"] {
+        let r = plan(d.path(), "Set", SRC, vec![entry(rel, 1, 1)], plenty);
+        assert!(
+            matches!(r, Err(ImportError::BadName(_))),
+            "{rel}: {:?}",
+            r.map(|p| p.copy.len())
+        );
+    }
+    // Only the top level is ours.
+    assert!(plan(d.path(), "Set", SRC, vec![entry("sub/job", 1, 1)], plenty).is_ok());
+}
+
+#[test]
+fn resume_plan_refuses_a_committed_move_list() {
+    let d = tempfile::tempdir().unwrap();
+    let es = vec![entry("a.kap", 10, 5)];
+    let p = planned(d.path(), es.clone());
+    write_job(&p).unwrap();
+    fs::write(p.staging.join("MOVES"), "{\"dest\":\"Set\"}\n\"a.kap\"\n").unwrap();
+    let r = resume_plan(d.path(), &p.id, es, plenty);
+    assert!(matches!(r, Err(ImportError::Folder { ref what, .. }) if what == "import"));
+}

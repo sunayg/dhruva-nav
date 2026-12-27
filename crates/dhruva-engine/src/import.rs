@@ -186,12 +186,17 @@ pub fn free_bytes(_path: &Path) -> io::Result<u64> {
 fn rel_ok(rel: &str) -> bool {
     dhruva_core::names::rel_ok(rel)
         // Our own files at the top of a staging folder.
-        && rel != MOVES_NAME
-        && rel != MOVES_TMP_NAME
-        && rel != JOB_NAME
-        && rel != JOB_TMP_NAME
-        && rel != DONE_NAME
-        && rel != LOCK_NAME
+        && ![
+            MOVES_NAME,
+            MOVES_TMP_NAME,
+            JOB_NAME,
+            JOB_TMP_NAME,
+            DONE_NAME,
+            LOCK_NAME,
+        ]
+        .iter()
+        // The Charts folder on Android is case-insensitive.
+        .any(|n| rel.eq_ignore_ascii_case(n))
 }
 
 /// Make the data and the folder entries below `dir` durable.
@@ -619,6 +624,7 @@ pub fn commit(plan: &ImportPlan) -> Result<PathBuf, ImportError> {
         });
     }
     sync_tree(&plan.staging).map_err(folder("staging folder"))?;
+    drop_journal(&plan.staging).map_err(folder("staging folder"))?;
     fs::rename(&plan.staging, &plan.dest).map_err(folder("move into place"))?;
     if let Some(root) = plan.dest.parent() {
         // Best effort: the rename is done; this only makes it durable.
@@ -627,6 +633,22 @@ pub fn commit(plan: &ImportPlan) -> Result<PathBuf, ImportError> {
         }
     }
     Ok(plan.dest.clone())
+}
+
+/// Remove the journal (`DONE`, `LOCK`, `JOB.tmp`, then `JOB`) from a staging
+/// folder about to become a chart set, and make that durable. A crash after
+/// this leaves a folder without `JOB`, which the next start deletes; a crash
+/// before it leaves a stopped import that can resume. The set itself never
+/// holds a journal file. An open `LOCK` is fine on Unix.
+fn drop_journal(staging: &Path) -> io::Result<()> {
+    for name in [DONE_NAME, LOCK_NAME, JOB_TMP_NAME, JOB_NAME] {
+        match fs::remove_file(staging.join(name)) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    File::open(staging)?.sync_all()
 }
 
 /// Every file of the plan is in the staging folder, else an error naming
@@ -1015,7 +1037,8 @@ pub fn remove_stale(dirs: &[PathBuf]) {
 struct JobHeader {
     v: u32,
     id: String,
-    dest: PathBuf,
+    /// Name of the destination folder below the Charts folder.
+    dest: String,
     update: bool,
     source: String,
     created_ms: i64,
@@ -1059,10 +1082,16 @@ pub fn write_job(plan: &ImportPlan) -> Result<(), ImportError> {
         what: JOB_NAME.to_owned(),
         source: io::Error::other(e),
     };
+    let dest = plan
+        .dest
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| part_ok(n))
+        .ok_or_else(|| ImportError::BadName(plan.dest.display().to_string()))?;
     let head = JobHeader {
         v: 1,
         id: plan.id.clone(),
-        dest: plan.dest.clone(),
+        dest: dest.to_owned(),
         update: plan.update,
         source: plan.source.clone(),
         created_ms: now_ms(),
@@ -1104,9 +1133,10 @@ pub fn read_job(staging: &Path) -> Option<JobFile> {
     if name.strip_prefix(STAGING_PREFIX)? != head.id {
         return None;
     }
-    if head.dest.parent()? != staging.parent()? || !part_ok(head.dest.file_name()?.to_str()?) {
+    if !part_ok(&head.dest) {
         return None;
     }
+    let dest = staging.parent()?.join(&head.dest);
     let mut entries = Vec::new();
     for l in lines {
         let j: JobLine = serde_json::from_str(l).ok()?;
@@ -1122,7 +1152,7 @@ pub fn read_job(staging: &Path) -> Option<JobFile> {
     }
     Some(JobFile {
         id: head.id,
-        dest: head.dest,
+        dest,
         update: head.update,
         source: head.source,
         entries,
@@ -1143,6 +1173,11 @@ pub struct DoneLog {
 }
 
 impl DoneLog {
+    /// Make the lines written so far durable.
+    pub fn sync(&self) -> io::Result<()> {
+        self.file.sync_all()
+    }
+
     pub fn open(staging: &Path) -> io::Result<DoneLog> {
         let file = fs::OpenOptions::new()
             .create(true)
@@ -1256,6 +1291,13 @@ pub fn resume_plan(
         what: JOB_NAME.to_owned(),
         source: io::ErrorKind::NotFound.into(),
     })?;
+    // A committed update is rolled forward at start, never resumed.
+    if staging.join(MOVES_NAME).exists() {
+        return Err(ImportError::Folder {
+            what: "import".to_owned(),
+            source: io::Error::other("the import is already being moved into place"),
+        });
+    }
     if entries.is_empty() {
         return Err(ImportError::Io {
             file: job
