@@ -1451,8 +1451,10 @@ impl Charts {
 
 /// What `charts_here` reads of the chart state, copied under the lock.
 struct HereSnapshot {
-    /// [`Charts::folder_rank`].
-    folder_rank: HashMap<PathBuf, u32>,
+    /// Each folder's place in the person's folder order, top first. Unlike
+    /// [`Charts::folder_rank`] it counts folders that are switched off, so
+    /// a hidden folder keeps its row.
+    folder_place: HashMap<PathBuf, u32>,
     group: Option<ChartGroup>,
     hidden: HashSet<PathBuf>,
     failed: HashSet<PathBuf>,
@@ -4437,7 +4439,7 @@ impl Engine {
                 c.listing_overlay_quilt.clone(),
                 (c.renderer.chart_quilt(), c.renderer.overlay_quilt()),
                 HereSnapshot {
-                    folder_rank: c.folder_rank.clone(),
+                    folder_place: c.effective_folder_order().into_iter().zip(0u32..).collect(),
                     group: c.group.clone(),
                     hidden: c.hidden.clone(),
                     failed: c.failed_cells.clone(),
@@ -4517,9 +4519,15 @@ impl Engine {
                 }
             })
             .collect();
-        // By folder (top first; a folder with no place goes last), then
-        // most detailed first.
-        let place = |c: &ChartHere| snap.folder_rank.get(&c.folder).copied().unwrap_or(u32::MAX);
+        // By folder (the person's order, top first; a folder with no place
+        // goes last), then most detailed first. Switched-off folders keep
+        // their place.
+        let place = |c: &ChartHere| {
+            snap.folder_place
+                .get(&c.folder)
+                .copied()
+                .unwrap_or(u32::MAX)
+        };
         out.sort_by(|a, b| {
             (place(a), a.info.scale, &a.info.path).cmp(&(place(b), b.info.scale, &b.info.path))
         });

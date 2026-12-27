@@ -1113,6 +1113,7 @@ mod groups {
 
     const RED: [u8; 4] = [200, 20, 20, 255];
     const GREEN: [u8; 4] = [20, 200, 20, 255];
+    const BLUE: [u8; 4] = [20, 20, 200, 255];
 
     /// A one-tile MBTiles pack (zoom 0, world) of a single colour.
     fn pack(dir: &Path, colour: [u8; 4]) -> PathBuf {
@@ -2245,6 +2246,45 @@ mod groups {
         assert!(!a.on_top);
         assert_eq!(b.folder, f.b);
         assert!(b.on_top);
+    }
+
+    /// The folders on the Charts sheet keep their order when a folder (or
+    /// one chart in it) is switched off: the sheet follows the person's
+    /// folder order, not the draw rank (#181).
+    #[test]
+    fn charts_here_folder_order_survives_a_switch_off() {
+        let f = fixture();
+        let c = f.charts.join("c");
+        pack(&c, BLUE);
+        let e = open_fx(&f);
+        let order = || -> Vec<PathBuf> {
+            let mut seen: Vec<PathBuf> = Vec::new();
+            for r in e.charts_here(view_at(here(), 0)) {
+                if !seen.contains(&r.folder) {
+                    seen.push(r.folder);
+                }
+            }
+            seen
+        };
+        e.set_chart_folder_order(&[f.a.clone(), f.b.clone(), c.clone()])
+            .unwrap();
+        let before = order();
+        assert_eq!(before, vec![f.a.clone(), f.b.clone(), c.clone()]);
+        // Hide the middle folder: it stays in the middle.
+        e.set_folder_on(&f.b, false, here()).unwrap();
+        assert_eq!(order(), before);
+        // Hide the top one as well, then switch one chart off in the last.
+        e.set_folder_on(&f.a, false, here()).unwrap();
+        assert_eq!(order(), before);
+        e.set_folder_on(&f.a, true, here()).unwrap();
+        e.set_chart_on(&c.join("pack.mbtiles"), false, here())
+            .unwrap();
+        assert_eq!(order(), before);
+        // And a single chart off in the middle folder.
+        e.set_folder_on(&f.b, true, here()).unwrap();
+        e.set_chart_on(&f.b.join("pack.mbtiles"), false, here())
+            .unwrap();
+        assert_eq!(order(), before);
     }
 
     /// Charts a level or more below a folder of the chart folder (a NOAA
