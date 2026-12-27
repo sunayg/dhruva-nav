@@ -913,6 +913,12 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
         let s = shared.clone();
         time.set_waker(Arc::new(move || s.inbox.wake()));
     }
+    if let Some(prefs) = &store {
+        // What is shown is safe from eviction as soon as it is published.
+        shared
+            .fields
+            .set_pin_source(super::field_render::pin_source(prefs.clone()));
+    }
     let manager = Arc::new(PluginManager::from_parts(shared.clone(), launcher.clone()));
     let (Some(store), Some(launcher)) = (store, launcher) else {
         // `events` is dropped: the engine stops sending to it.

@@ -615,3 +615,68 @@ fn other_quantities_are_not_layers() {
     );
     assert!(r.engine.field_layers().is_empty(), "not in the sailing set");
 }
+
+// ------------------------------------------------------- follow-ups (B3)
+
+/// The pref is on in the plugin store and the app has not called: the
+/// engine's own store still treats the dataset as shown once published.
+#[test]
+fn a_dataset_whose_pref_is_on_is_pinned_on_publish() {
+    let r = rig();
+    dhruva_engine::PluginStore::open(&r.data())
+        .unwrap()
+        .set_field_layer_pref(A, "org.a/run/WindMps/surface", true, "barbs")
+        .unwrap();
+    publish(&r, &wide("run", FieldQuantity::WindMps), &|comp, _, _| {
+        if comp == 0 { 10.0 } else { 0.0 }
+    });
+    let shown = r
+        .engine
+        .plugin_fields()
+        .unwrap()
+        .values_at(20.0, 20.0, T0 + HOUR)
+        .unwrap();
+    assert_eq!(shown.len(), 1, "pinned with no call from the app");
+}
+
+#[test]
+fn busy_and_over_budget_log_lines_are_rate_limited() {
+    use std::sync::{Arc, Mutex};
+    let r = rig();
+    publish(&r, &wide("run", FieldQuantity::WindMps), &|comp, _, _| {
+        if comp == 0 { 6.0 } else { 8.0 }
+    });
+    let id = layer_of(&r, FieldQuantity::WindMps);
+    switch(&r, &id, FieldLook::Numbers);
+    let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+    let sink = lines.clone();
+    r.engine
+        .plugin_set_log_sink(Arc::new(move |l: &str| sink.lock().unwrap().push(l.into())));
+    // A budget of nothing: every tile "took over".
+    r.engine.plugin_set_tile_budget_ms(0);
+    let started = std::time::Instant::now();
+    let mut calls = 0;
+    for x in 0..64 {
+        for y in 20..24 {
+            assert!(
+                r.engine
+                    .field_tile(&id, 6, x, y, PPM, ColourMode::Day)
+                    .unwrap()
+                    .is_none()
+            );
+            calls += 1;
+        }
+    }
+    let said = lines
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|l| l.contains("field layer") && !l.contains("dropped"))
+        .count();
+    let secs = started.elapsed().as_secs() as usize;
+    assert!(said >= 1, "the first lines are written");
+    assert!(
+        said <= 100 * (secs + 1),
+        "{said} lines for {calls} calls in {secs} s"
+    );
+}

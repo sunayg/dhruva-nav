@@ -525,6 +525,24 @@ impl Layers {
         }
     }
 
+    /// Write a line about `plugin` through the log's rate limit (the one the
+    /// skipped-fill lines use): at most [`LOG_LINES_PER_SECOND`] a second,
+    /// and one line saying how many were dropped when the second is over.
+    pub(crate) fn log_limited(&self, plugin: &str, line: &str, log: &dyn Fn(&str)) {
+        let admit = lock(&self.gates)
+            .entry(plugin.to_string())
+            .or_default()
+            .admit(self.epoch.elapsed());
+        if let Some(n) = admit.summary {
+            log(&format!(
+                "dhruva: plugin {plugin}: {n} log lines dropped (more than {LOG_LINES_PER_SECOND} a second)"
+            ));
+        }
+        if admit.write {
+            log(line);
+        }
+    }
+
     /// Test hook: every feature of a tile takes this much longer.
     pub fn set_feature_delay_us(&self, us: u64) {
         self.hooks.delay_us.store(us, Ordering::Relaxed);

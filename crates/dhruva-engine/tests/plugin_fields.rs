@@ -662,6 +662,31 @@ fn shown_dataset_never_evicted() {
     assert!(!s.list(A, false).iter().any(|f| f.id == a1));
 }
 
+/// A layer whose pref is on is shown with no call from the app: the store
+/// pins its dataset as soon as it is published (after a restart the app has
+/// not asked yet).
+#[test]
+fn pins_follow_the_prefs_on_publish_with_no_app_call() {
+    let d = TempDir::new().unwrap();
+    let plugins = PluginStore::open(d.path()).unwrap();
+    // Layer id: publisher/dataset/quantity/level.
+    plugins
+        .set_field_layer_pref(A, "org.a/shown/PressureMslPa/surface", true, "isolines")
+        .unwrap();
+    let plugins = Arc::new(plugins);
+    // A's half (50,000) holds one 40,000 field.
+    let s = store_with(d.path(), 100_000, 50_000);
+    s.set_pin_source(dhruva_engine::plugins::field_render::pin_source(plugins));
+    let a1 = small(&s, A, "shown").unwrap();
+    // Nothing else asked: a second dataset must not push it out.
+    assert_eq!(small(&s, A, "next"), Err(HostError::TooLarge));
+    let ids: Vec<String> = s.list(A, true).iter().map(|f| f.id.clone()).collect();
+    assert_eq!(ids, vec![a1.clone()]);
+    // Removing it takes the pin with it: the next one fits.
+    s.remove(A, &a1).unwrap();
+    small(&s, A, "next").expect("room again");
+}
+
 #[test]
 fn the_ram_budget_keeps_hot_fields_in_memory_and_drops_the_oldest() {
     let d = TempDir::new().unwrap();

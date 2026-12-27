@@ -424,7 +424,14 @@ pub struct FieldStore {
     budget: Budget,
     inner: Mutex<Inner>,
     internal_upload: AtomicU64,
+    /// Says which datasets are shown; asked after every change to the set
+    /// of fields (see [`FieldStore::set_pin_source`]).
+    pin_source: Mutex<Option<PinSource>>,
 }
+
+/// Works out the shown datasets, as (publisher, dataset), from what the
+/// store holds now. It is called with no store lock held.
+pub type PinSource = Arc<dyn Fn(&FieldStore) -> Vec<(String, String)> + Send + Sync>;
 
 fn host_io(e: &std::io::Error) -> HostError {
     if e.raw_os_error() == Some(libc::ENOSPC) || e.raw_os_error() == Some(libc::EDQUOT) {
@@ -459,6 +466,7 @@ impl FieldStore {
             budget,
             inner: Mutex::new(Inner::default()),
             internal_upload: AtomicU64::new(0),
+            pin_source: Mutex::new(None),
         }
     }
 
@@ -484,6 +492,23 @@ impl FieldStore {
     /// never evicted. The engine sets this (empty until a field is drawn).
     pub fn set_pinned(&self, datasets: Vec<(String, String)>) {
         lock(&self.inner).pinned = datasets.into_iter().collect();
+    }
+
+    /// Set where the shown datasets come from. Whenever a field is
+    /// published, replaced or removed, the store asks it and pins the
+    /// answer, so a dataset the person has on is safe from eviction before
+    /// the app asks for anything (after a restart, say).
+    pub fn set_pin_source(&self, source: PinSource) {
+        *lock(&self.pin_source) = Some(source);
+        self.repin();
+    }
+
+    /// Ask the pin source again. Never called with the store locked.
+    fn repin(&self) {
+        let source = lock(&self.pin_source).clone();
+        if let Some(f) = source {
+            self.set_pinned(f(self));
+        }
     }
 
     /// Take what is waiting to be told to plugins (oldest first).
@@ -823,6 +848,14 @@ impl FieldStore {
         upload: u32,
         parts: u32,
     ) -> Result<FieldId, HostError> {
+        let r = self.commit_upload(plugin, upload, parts);
+        if r.is_ok() {
+            self.repin();
+        }
+        r
+    }
+
+    fn commit_upload(&self, plugin: &str, upload: u32, parts: u32) -> Result<FieldId, HostError> {
         self.need_usable()?;
         let key = (plugin.to_string(), upload);
         let up = {
@@ -940,57 +973,67 @@ impl FieldStore {
 
     /// Remove a field `plugin` published.
     pub fn remove(&self, plugin: &str, id: &str) -> Result<(), HostError> {
-        let mut g = lock(&self.inner);
-        let key = g
-            .by_id
-            .get(id)
-            .copied()
-            .filter(|k| g.fields.get(k).is_some_and(|f| f.publisher == plugin));
-        match key {
-            Some(k) => {
-                g.drop_told(k, FieldNoticeKind::Removed);
-                Ok(())
+        let r = {
+            let mut g = lock(&self.inner);
+            let key = g
+                .by_id
+                .get(id)
+                .copied()
+                .filter(|k| g.fields.get(k).is_some_and(|f| f.publisher == plugin));
+            match key {
+                Some(k) => {
+                    g.drop_told(k, FieldNoticeKind::Removed);
+                    Ok(())
+                }
+                None => Err(invalid("no such field of yours")),
             }
-            None => Err(invalid("no such field of yours")),
-        }
+        };
+        self.repin();
+        r
     }
 
     /// Remove every field of `dataset` that `plugin` published.
     pub fn remove_dataset(&self, plugin: &str, dataset: &str) -> Result<(), HostError> {
-        let mut g = lock(&self.inner);
-        let keys: Vec<u64> = g
-            .fields
-            .iter()
-            .filter(|(_, f)| f.publisher == plugin && f.meta.dataset == dataset)
-            .map(|(k, _)| *k)
-            .collect();
-        for k in keys {
-            g.drop_told(k, FieldNoticeKind::Removed);
+        {
+            let mut g = lock(&self.inner);
+            let keys: Vec<u64> = g
+                .fields
+                .iter()
+                .filter(|(_, f)| f.publisher == plugin && f.meta.dataset == dataset)
+                .map(|(k, _)| *k)
+                .collect();
+            for k in keys {
+                g.drop_told(k, FieldNoticeKind::Removed);
+            }
         }
+        self.repin();
         Ok(())
     }
 
     /// Everything of a plugin goes (it was turned off, updated or removed).
     pub fn remove_plugin(&self, plugin: &str) {
-        let mut g = lock(&self.inner);
-        let keys: Vec<u64> = g
-            .fields
-            .iter()
-            .filter(|(_, f)| f.publisher == plugin)
-            .map(|(k, _)| *k)
-            .collect();
-        for k in keys {
-            g.drop_told(k, FieldNoticeKind::Removed);
+        {
+            let mut g = lock(&self.inner);
+            let keys: Vec<u64> = g
+                .fields
+                .iter()
+                .filter(|(_, f)| f.publisher == plugin)
+                .map(|(k, _)| *k)
+                .collect();
+            for k in keys {
+                g.drop_told(k, FieldNoticeKind::Removed);
+            }
+            let ups: Vec<(String, u32)> = g
+                .uploads
+                .keys()
+                .filter(|(p, _)| p == plugin)
+                .cloned()
+                .collect();
+            for k in ups {
+                g.drop_upload(&k);
+            }
         }
-        let ups: Vec<(String, u32)> = g
-            .uploads
-            .keys()
-            .filter(|(p, _)| p == plugin)
-            .cloned()
-            .collect();
-        for k in ups {
-            g.drop_upload(&k);
-        }
+        self.repin();
     }
 
     // -------------------------------------------------------- list

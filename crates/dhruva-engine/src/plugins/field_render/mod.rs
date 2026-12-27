@@ -38,6 +38,7 @@ use dhruva_s52::drawlist::{DrawItem, DrawList};
 
 use super::fields::FieldStore;
 use super::lock;
+use super::store::PluginStore;
 use crate::engine::{Engine, checked_tile};
 use crate::error::EngineError;
 
@@ -378,6 +379,31 @@ fn layer_id(publisher: &str, dataset: &str, q: FieldQuantity, level: FieldLevel)
     format!("{publisher}/{dataset}/{q:?}/{}", level_text(level))
 }
 
+/// The shown datasets from the layer prefs, for
+/// [`FieldStore::set_pin_source`]: every dataset that has a layer that is
+/// on. Layer ids are made from the field's identity, so the answer needs
+/// no field to be read.
+pub fn pin_source(prefs: Arc<PluginStore>) -> super::fields::PinSource {
+    Arc::new(move |fields: &FieldStore| {
+        let mut shown: Vec<(String, String)> = Vec::new();
+        for (info, _) in fields.list_with_generation() {
+            let m = &info.meta;
+            if !is_layer_quantity(m.quantity) {
+                continue;
+            }
+            let id = layer_id(&info.publisher, &m.dataset, m.quantity, m.level);
+            let on = prefs
+                .field_layer_pref(&info.publisher, &id)
+                .is_some_and(|(on, _)| on);
+            let key = (info.publisher.clone(), m.dataset.clone());
+            if on && !shown.contains(&key) {
+                shown.push(key);
+            }
+        }
+        shown
+    })
+}
+
 /// A layer, with what the person chose.
 struct Entry {
     group: Group,
@@ -626,8 +652,15 @@ impl Engine {
             };
             let _ = tx.send(out);
         });
+        // A map that is scrolled asks for many tiles a second: the lines
+        // go through the plugin log's rate limit, as the layers' do.
+        let say = |line: String| {
+            m.shared
+                .layers
+                .log_limited(&e.group.publisher, &line, &|l| m.log_line(l));
+        };
         if !m.shared.layers.submit(job) {
-            m.log_line(&format!(
+            say(format!(
                 "dhruva: field layer {layer}: tile {z}/{x}/{y} skipped, tiling is busy"
             ));
             return Ok(None);
@@ -635,14 +668,14 @@ impl Engine {
         match rx.recv_timeout(budget + Duration::from_secs(2)) {
             Ok(Ok(bytes)) => Ok((!bytes.is_empty()).then(|| wrap(bytes))),
             Ok(Err(Over::Time)) | Err(_) => {
-                m.log_line(&format!(
+                say(format!(
                     "dhruva: field layer {layer}: tile {z}/{x}/{y} left out, it took over {} ms",
                     budget.as_millis()
                 ));
                 Ok(None)
             }
             Ok(Err(Over::Failed)) => {
-                m.log_line(&format!(
+                say(format!(
                     "dhruva: field layer {layer}: tile {z}/{x}/{y} left out, the field could not be read"
                 ));
                 Ok(None)
