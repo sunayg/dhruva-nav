@@ -201,7 +201,9 @@ Future<_Started> _openEngine() async {
     chartImport: ChartImportController(api: api, platform: importPlatform),
     // An SD card put in or taken out while the app runs (#168).
     libraryWatcher: Platform.isAndroid
-        ? LibraryDirsWatcher(api: api, platform: importPlatform)
+        // Once now too: a card put in or taken out since the folders were
+        // read above is seen without waiting for the next event.
+        ? (LibraryDirsWatcher(api: api, platform: importPlatform)..refresh())
         : null,
     downloads: downloads,
     network: network,

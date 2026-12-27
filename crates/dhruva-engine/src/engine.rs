@@ -3423,9 +3423,10 @@ impl Engine {
 
     /// The platform's Charts folders now: an SD card put in or taken out
     /// while the app runs. Returns whether the list changed (compared in
-    /// order, as normalised paths); if not, nothing happens. A folder that
-    /// is not given any more is named "Cannot find" by the next scan, and
-    /// one given again is scanned as a plain folder. With `rescan` the
+    /// order, as normalised paths); if not, the folders are only noted
+    /// as seen now and nothing is scanned. A folder that is not given any
+    /// more is named "Cannot find" by the next scan, and one given again
+    /// is scanned again. With `rescan` the
     /// charts are scanned again here (`ChartsChanged` follows); otherwise
     /// the caller rescans right after (`set_chart_dirs`) to get the errors.
     pub fn set_library_dirs(&self, dirs: Vec<PathBuf>, rescan: bool) -> bool {
@@ -7119,6 +7120,11 @@ impl Inner {
                     .zip(&dirs)
                     .all(|(a, b)| normalise(a) == normalise(b));
             if same {
+                // Still given now: a device that runs for months with the
+                // card in must not forget it (`LIBRARY_FORGET_MS`).
+                if let Ok(store) = lock_data(&self.data).store() {
+                    remember_library(store, &dirs, (self.clock)().timestamp_millis());
+                }
                 return false;
             }
             for lib in &dirs {

@@ -1010,6 +1010,33 @@ fn a_card_taken_out_while_running_is_named_and_its_group_waits() {
     assert_eq!(e.active_chart_group(), Some(id));
 }
 
+/// An always-on device that runs for more than a month with the card in
+/// still names the card when it is taken out: each refresh counts as
+/// "given", even when the list did not change.
+#[test]
+fn a_card_in_for_over_a_month_without_a_restart_is_still_named_when_out() {
+    let f = fx();
+    let card = f.dir.path().join("card");
+    let out = f.dir.path().join("card-out");
+    let card_lib = card.join("Charts");
+    let with = vec![f.lib.clone(), card_lib.clone()];
+    let mut c = f.cfg();
+    c.storage_limited = true;
+    c.library_dirs = with.clone();
+    fs::create_dir_all(card_lib.join("Set")).unwrap();
+    kap(&card_lib.join("Set/a.kap"), 70.0);
+    let e = open(c);
+    assert_eq!(nc(&e), 1);
+    f.clock.advance(31 * 24 * 3600);
+    // A resume: the same list, so nothing to scan.
+    assert!(!e.set_library_dirs(with.clone(), true));
+    fs::rename(&card, &out).unwrap();
+    assert!(e.set_library_dirs(vec![f.lib.clone()], false));
+    let errs = e.set_chart_dirs(vec![]);
+    let msg = error_for(&errs, &card_lib).unwrap_or_else(|| panic!("{errs:?}"));
+    assert!(msg.contains("Cannot find"), "{msg}");
+}
+
 /// `set_library_dirs` with `rescan` scans on its own and tells listeners.
 #[test]
 fn set_library_dirs_with_rescan_scans_and_sends_charts_changed() {
