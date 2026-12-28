@@ -22,8 +22,8 @@ use dhruva_plugin_protocol::{
     Call, CallId, CallOutput, ColourModeKind, Event, EventKind, FaultKind, FixData, FollowState,
     FollowStatus, FrameError, FromHost, HostError, LatLon, Level, Limits, MAX_FILE_PART_BYTES,
     MAX_FRAME_BYTES, MAX_HOST_MSG_COST, Offers, PROTOCOL_VERSION, Permission, PluginId, Reply,
-    ReqId, Request, ReservedService, SampleValues, StorageOp, StoredFile, TimeEvent, ToHost,
-    floats_to_le, read_frame_no_fds_measured, write_frame,
+    ReqId, Request, SampleValues, StorageOp, StoredFile, TimeEvent, ToHost, floats_to_le,
+    read_frame_no_fds_measured, write_frame,
 };
 
 use sha2::{Digest as _, Sha256};
@@ -84,6 +84,17 @@ const FILE_POOL: PoolLimits = PoolLimits {
     per_plugin_waiting: 8,
     global_waiting: 24,
     thread_name: "dhruva-plugin-files",
+};
+
+/// The chart worker: one thread for every plugin (the work is CPU, and the
+/// service has its own budget besides), one call of a plugin at a time and a
+/// short queue for each. Each waiting call holds up to 20,000 segments.
+const CHART_POOL: PoolLimits = PoolLimits {
+    per_plugin_running: 1,
+    global_running: 1,
+    per_plugin_waiting: 4,
+    global_waiting: 8,
+    thread_name: "dhruva-plugin-charts",
 };
 
 /// Most control commands waiting.
@@ -838,6 +849,7 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
         nav,
         nav_pub,
         drafts,
+        charts,
     } = args;
     let time = hooks.time.unwrap_or_else(PluginTime::real);
     #[cfg(feature = "test-hooks")]
@@ -848,6 +860,16 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
     let project_keys = hooks.project_keys;
     #[cfg(feature = "test-hooks")]
     let storage_hook = hooks.storage_hook;
+    #[cfg(feature = "test-hooks")]
+    let (charts, chart_limits) = (hooks.charts.or(charts), hooks.chart_limits);
+    #[cfg(not(feature = "test-hooks"))]
+    let chart_limits = None;
+    let charts = charts.map(|d| {
+        Arc::new(match chart_limits {
+            Some(l) => super::chart_query::ChartQuery::with_limits(d, l),
+            None => super::chart_query::ChartQuery::new(d),
+        })
+    });
     let mut status = PluginsStatus::default();
     let mut store = None;
     match &launcher {
@@ -893,6 +915,8 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
         ui: Mutex::new(BTreeMap::new()),
         fetches: Arc::new(net::FetchPool::default()),
         file_pool: Arc::new(net::FetchPool::with_limits(FILE_POOL)),
+        chart_pool: Arc::new(net::FetchPool::with_limits(CHART_POOL)),
+        charts,
         fields: Arc::new(super::fields::FieldStore::new(
             data_dir.join("field-cache"),
             super::fields::Budget::platform(),
@@ -3508,21 +3532,16 @@ impl Sup {
                 Err(e) => Served::Now(Err(e)),
             };
         }
-        // The stage 5 services: the permission is checked as for any request,
-        // then the answer is "not built yet". No strike either way.
-        if let Request::Reserved(service) = &request {
-            let need = match service {
-                ReservedService::ChartQuery => Permission::ChartQuery,
+        // `chart-query`: checked here (permission, rate, the numbers and
+        // limits), done by the chart worker, which answers into the host's
+        // outbox. Never on this thread: it can take seconds.
+        if let Some(req) = req
+            && is_chart_request(&request)
+        {
+            return match self.queue_charts(kind, id, req, request, now) {
+                Ok(()) => Served::Queued,
+                Err(e) => Served::Now(Err(e)),
             };
-            return Served::Now(
-                self.rate_ok(id, now)
-                    .and_then(|()| self.may(id, need))
-                    .and_then(|()| {
-                        Err(HostError::Unavailable(
-                            "this service is not in this version of Dhruva".into(),
-                        ))
-                    }),
-            );
         }
         let perm = match &request {
             Request::ReadRoutes
@@ -4001,6 +4020,82 @@ impl Sup {
         );
     }
 
+    /// A `chart-query` request: checked here, done by the chart worker. The
+    /// worker is one thread for all plugins (a plugin may have 1 call running
+    /// and 4 waiting, then `Busy`), so a flood of calls takes one core at
+    /// most and never delays the supervisor, the file workers or an alarm.
+    fn queue_charts(
+        &mut self,
+        kind: HostKind,
+        id: &str,
+        req: ReqId,
+        request: Request,
+        now: Duration,
+    ) -> Result<(), HostError> {
+        self.rate_ok(id, now)?;
+        self.may(id, Permission::ChartQuery)?;
+        // The numbers and the limits, before a worker is asked.
+        match &request {
+            Request::ChartCheck { segments, options } => {
+                dhruva_plugin_protocol::check_chart_options(options)?;
+                if segments.len() > dhruva_plugin_protocol::MAX_CHECK_SEGMENTS {
+                    return Err(HostError::TooLarge);
+                }
+            }
+            Request::ChartMask {
+                area,
+                cell_deg,
+                options,
+            } => {
+                dhruva_plugin_protocol::check_mask_request(area, *cell_deg, options)?;
+            }
+            _ => {}
+        }
+        let svc = self
+            .shared
+            .charts
+            .clone()
+            .ok_or_else(|| HostError::Unavailable("no charts are available".into()))?;
+        let p = self.plugs.get(id).ok_or(HostError::NotAllowed)?;
+        let outbox = self.slots[si(kind)]
+            .conn
+            .as_ref()
+            .map(|c| c.outbox.clone())
+            .ok_or_else(|| HostError::Unavailable("not available".into()))?;
+        let (epoch, want) = (p.epoch.clone(), p.epoch.load(Ordering::SeqCst));
+        self.shared.chart_pool.submit(
+            id,
+            Box::new(move || {
+                if epoch.load(Ordering::SeqCst) != want {
+                    return;
+                }
+                let result = catch_unwind(AssertUnwindSafe(|| match request {
+                    Request::ChartCheck { segments, options } => svc
+                        .check_segments(&segments, &options)
+                        .map(Reply::ChartResults),
+                    Request::ChartMask {
+                        area,
+                        cell_deg,
+                        options,
+                    } => svc
+                        .safety_mask(&area, cell_deg, &options)
+                        .map(Reply::ChartGrid),
+                    _ => Ok(Reply::ChartDepth(svc.safety_depth_m())),
+                }))
+                .unwrap_or_else(|_| Err(HostError::Failed("the chart check failed".into())));
+                if epoch.load(Ordering::SeqCst) != want {
+                    return;
+                }
+                if outbox.push(ToHost::Reply { req, result }).is_err() {
+                    let _ = outbox.push(ToHost::Reply {
+                        req,
+                        result: Err(HostError::Busy),
+                    });
+                }
+            }),
+        )
+    }
+
     /// A field request: checked here (permission, rate), done by the file
     /// workers, which answer into the host's outbox. Parts of a field and
     /// of a read are not held to the 100 requests a second (a field of
@@ -4303,7 +4398,16 @@ type FileWork = Box<dyn FnOnce() -> Result<Reply, HostError> + Send>;
 /// file or a field call. If it cannot be served, it is refused, not left
 /// waiting.
 fn is_file_request(r: &Request) -> bool {
-    matches!(r, Request::Storage(_) | Request::PickedRead { .. }) || is_field_request(r)
+    matches!(r, Request::Storage(_) | Request::PickedRead { .. })
+        || is_field_request(r)
+        || is_chart_request(r)
+}
+
+fn is_chart_request(r: &Request) -> bool {
+    matches!(
+        r,
+        Request::ChartCheck { .. } | Request::ChartMask { .. } | Request::ChartSafetyDepth
+    )
 }
 
 fn is_field_request(r: &Request) -> bool {

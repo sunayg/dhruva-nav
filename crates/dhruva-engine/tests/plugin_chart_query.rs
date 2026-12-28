@@ -1,0 +1,869 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The `chart-query` service on charts built in memory (plan Task B1).
+//! Real-ENC tests are at the end and `#[ignore]`d unless `DHRUVA_TEST_ENC`
+//! points at a folder of S-57 cells.
+
+#[path = "support/synth_charts.rs"]
+mod synth;
+
+use dhruva_engine::plugins::chart_query::{ChartQuery, Limits};
+use dhruva_plugin_protocol::{HostError, SegmentClass, SegmentResult};
+use std::sync::Arc;
+use std::time::Duration;
+use synth::*;
+
+const LAND: u8 = 1;
+const OPEN: u8 = 2;
+const OPEN_UNCHARTED: u8 = 3;
+
+fn svc(s: Synth) -> ChartQuery {
+    ChartQuery::new(s.arc())
+}
+
+fn one(
+    q: &ChartQuery,
+    a: (f64, f64),
+    b: (f64, f64),
+    min_depth: f64,
+    clearance: f64,
+) -> SegmentResult {
+    q.check_segments(&[seg(a, b)], &opts(min_depth, clearance))
+        .expect("checked")
+        .remove(0)
+}
+
+fn near(p: Option<dhruva_plugin_protocol::LatLon>, lat: f64, lon: f64, tol_deg: f64) -> bool {
+    p.is_some_and(|p| (p.lat_deg - lat).abs() < tol_deg && (p.lon_deg - lon).abs() < tol_deg)
+}
+
+/// A general cell with a block of land, and a harbour cell over part of it.
+fn general_and_harbour() -> Synth {
+    let general = cell(
+        "GENERAL1",
+        90_000,
+        (50.00, 5.00, 50.20, 5.30),
+        vec![
+            depare(50.00, 5.00, 50.20, 5.30, 20.0),
+            lndare(50.08, 5.08, 50.12, 5.22),
+        ],
+    );
+    let harbour = water_cell("HARBOUR1", 5_000, (50.09, 5.10, 50.11, 5.20), 12.0, vec![]);
+    Synth::new(vec![general, harbour])
+}
+
+#[test]
+fn harbour_cell_beats_general_cell() {
+    let q = svc(general_and_harbour());
+    // Inside the harbour cell the general cell's land does not count.
+    let r = one(&q, (50.10, 5.11), (50.10, 5.19), 5.0, 0.0);
+    assert_eq!(r.class, SegmentClass::Clear, "{r:?}");
+    assert!(r.first_fail.is_none() && !r.base_map_only);
+    // Outside it the general cell's land is land, and the leg says where it
+    // starts (the land edge at 5.08).
+    let r = one(&q, (50.10, 5.05), (50.10, 5.15), 5.0, 0.0);
+    assert_eq!(r.class, SegmentClass::Land, "{r:?}");
+    assert!(near(r.first_fail, 50.10, 5.08, 2e-4), "{r:?}");
+    assert!(!r.base_map_only);
+    // The clearance looks past the harbour cell's edge into the general
+    // cell's land (700 m from the edge, a clearance of 3 km).
+    let r = one(&q, (50.10, 5.11), (50.10, 5.19), 5.0, 3000.0);
+    assert_eq!(r.class, SegmentClass::Land, "{r:?}");
+    // The other way round: a finer chart's land beats a coarser chart's
+    // water.
+    let finer_land = cell(
+        "HARBOUR2",
+        5_000,
+        (50.09, 5.10, 50.11, 5.20),
+        vec![
+            depare(50.09, 5.10, 50.11, 5.20, 12.0),
+            lndare(50.0995, 5.149, 50.1005, 5.151),
+        ],
+    );
+    let coarse_water = water_cell("GENERAL2", 90_000, (50.00, 5.00, 50.20, 5.30), 20.0, vec![]);
+    let q = svc(Synth::new(vec![coarse_water, finer_land]));
+    let r = one(&q, (50.10, 5.11), (50.10, 5.19), 5.0, 0.0);
+    assert_eq!(r.class, SegmentClass::Land, "{r:?}");
+    assert!(near(r.first_fail, 50.10, 5.149, 2e-4), "{r:?}");
+    // CM93 never beats an ENC: its land under an ENC's water does not
+    // count, and its land beyond the ENC's edge does. The CM93 land runs
+    // from 5.12 to 5.25; the ENC covers up to 5.20.
+    let cm = cm93_cell(
+        "CM93A",
+        7,
+        (50.00, 5.00, 50.20, 5.30),
+        vec![
+            depare(50.00, 5.00, 50.20, 5.30, 20.0),
+            lndare(50.095, 5.12, 50.105, 5.25),
+        ],
+    );
+    let enc = water_cell("ENC1", 22_000, (50.08, 5.10, 50.12, 5.20), 9.0, vec![]);
+    let q = svc(Synth::new(vec![cm, enc]));
+    assert_eq!(
+        one(&q, (50.10, 5.11), (50.10, 5.19), 5.0, 0.0).class,
+        SegmentClass::Clear
+    );
+    let r = one(&q, (50.10, 5.22), (50.10, 5.28), 5.0, 0.0);
+    assert_eq!(r.class, SegmentClass::Land, "{r:?}");
+    assert!(near(r.first_fail, 50.10, 5.22, 2e-4), "{r:?}");
+    assert!(!r.base_map_only);
+    // A finer CM93 level beats a coarser one, and an ENC beats both.
+    let coarse = cm93_cell(
+        "CM93C",
+        2,
+        (50.00, 5.00, 50.20, 5.30),
+        vec![depare(50.00, 5.00, 50.20, 5.30, 20.0)],
+    );
+    let fine = cm93_cell(
+        "CM93F",
+        7,
+        (50.09, 5.10, 50.11, 5.20),
+        vec![
+            depare(50.09, 5.10, 50.11, 5.20, 20.0),
+            lndare(50.0995, 5.149, 50.1005, 5.151),
+        ],
+    );
+    let q = svc(Synth::new(vec![coarse, fine]));
+    let r = one(&q, (50.10, 5.11), (50.10, 5.19), 5.0, 0.0);
+    assert_eq!(r.class, SegmentClass::Land, "{r:?}");
+}
+
+#[test]
+fn drying_area_is_shallow() {
+    let c = cell(
+        "DRY1",
+        22_000,
+        (50.00, 5.00, 50.20, 5.30),
+        vec![
+            depare(50.00, 5.00, 50.20, 5.30, 12.0),
+            // A drying bank: DRVAL1 below 0 (it dries by 1.2 m).
+            depare(50.10, 5.10, 50.12, 5.20, -1.2),
+        ],
+    );
+    let q = svc(Synth::new(vec![c]));
+    // Across the bank: shallow, even when only 0 m is asked for. It is
+    // shallow, not land.
+    let r = one(&q, (50.11, 5.05), (50.11, 5.25), 0.0, 0.0);
+    assert_eq!(r.class, SegmentClass::Shallow, "{r:?}");
+    assert!(near(r.first_fail, 50.11, 5.10, 2e-4), "{r:?}");
+    // Past it, in deep water.
+    let r = one(&q, (50.05, 5.05), (50.05, 5.25), 5.0, 0.0);
+    assert_eq!(r.class, SegmentClass::Clear, "{r:?}");
+    // The clearance reaches the bank from 200 m off.
+    assert_eq!(
+        one(&q, (50.0982, 5.05), (50.0982, 5.25), 2.0, 300.0).class,
+        SegmentClass::Shallow
+    );
+    assert_eq!(
+        one(&q, (50.0982, 5.05), (50.0982, 5.25), 2.0, 100.0).class,
+        SegmentClass::Clear
+    );
+    // A bank no shallower than the depth asked is no trouble.
+    let c = cell(
+        "DEEPER",
+        22_000,
+        (50.00, 5.00, 50.20, 5.30),
+        vec![
+            depare(50.00, 5.00, 50.20, 5.30, 12.0),
+            depare(50.10, 5.10, 50.12, 5.20, 4.0),
+        ],
+    );
+    let q = svc(Synth::new(vec![c]));
+    assert_eq!(
+        one(&q, (50.11, 5.05), (50.11, 5.25), 4.0, 0.0).class,
+        SegmentClass::Clear
+    );
+    assert_eq!(
+        one(&q, (50.11, 5.05), (50.11, 5.25), 4.5, 0.0).class,
+        SegmentClass::Shallow
+    );
+}
+
+#[test]
+fn wreck_within_clearance_is_shallow() {
+    let c = water_cell(
+        "WRECK1",
+        22_000,
+        (50.00, 5.00, 50.20, 5.30),
+        30.0,
+        vec![wreck(50.10, 5.10, 4.0), rock(50.15, 5.15, 1.0)],
+    );
+    let q = svc(Synth::new(vec![c]));
+    // 78 m off the wreck (4 m over it), asked for 6 m.
+    let (a, b) = ((50.1007, 5.05), (50.1007, 5.15));
+    assert_eq!(one(&q, a, b, 6.0, 100.0).class, SegmentClass::Shallow);
+    assert_eq!(one(&q, a, b, 6.0, 50.0).class, SegmentClass::Clear);
+    // Deep enough for the wreck: no trouble however close.
+    assert_eq!(one(&q, a, b, 3.0, 500.0).class, SegmentClass::Clear);
+    // Straight over it (a point is never stepped over). A meridian is a
+    // great circle, so the leg really passes over the wreck.
+    let r = one(&q, (50.05, 5.10), (50.15, 5.10), 6.0, 0.0);
+    assert_eq!(r.class, SegmentClass::Shallow, "{r:?}");
+    assert!(near(r.first_fail, 50.10, 5.10, 1e-4), "{r:?}");
+    // A rock 1 m under, hit exactly with no clearance, at a slant.
+    let r = one(&q, (50.12, 5.15), (50.18, 5.15), 2.0, 0.0);
+    assert_eq!(r.class, SegmentClass::Shallow, "{r:?}");
+    // A sounding is a danger like a rock.
+    let c = water_cell(
+        "SOUND1",
+        22_000,
+        (50.00, 5.00, 50.20, 5.30),
+        30.0,
+        vec![sounding(50.10, 5.10, 2.5)],
+    );
+    let q = svc(Synth::new(vec![c]));
+    assert_eq!(
+        one(&q, (50.1005, 5.05), (50.1005, 5.15), 5.0, 100.0).class,
+        SegmentClass::Shallow
+    );
+}
+
+#[test]
+fn raster_only_area_is_unknown_never_clear() {
+    // Raster charts are not vector charts: the service never sees them, so a
+    // place only a raster covers is a place with no vector chart.
+    let q = svc(Synth::new(vec![]));
+    let r = one(&q, (50.10, 5.05), (50.10, 5.15), 0.0, 0.0);
+    assert_eq!(r.class, SegmentClass::Unknown, "{r:?}");
+    assert!(r.base_map_only);
+    assert!(near(r.first_fail, 50.10, 5.05, 1e-9), "{r:?}");
+    // A leg inside a vector chart whose clearance reaches uncharted water is
+    // at best unknown.
+    let c = water_cell("EDGE1", 22_000, (50.00, 5.00, 50.20, 5.30), 20.0, vec![]);
+    let q = svc(Synth::new(vec![c]));
+    assert_eq!(
+        one(&q, (50.10, 5.05), (50.10, 5.25), 5.0, 100.0).class,
+        SegmentClass::Clear
+    );
+    let r = one(&q, (50.1996, 5.05), (50.1996, 5.25), 5.0, 1000.0);
+    assert_eq!(r.class, SegmentClass::Unknown, "{r:?}");
+    assert!(r.base_map_only);
+    // A leg that leaves the chart: unknown from where the clearance reaches
+    // the edge.
+    let r = one(&q, (50.10, 5.20), (50.10, 5.40), 5.0, 0.0);
+    assert_eq!(r.class, SegmentClass::Unknown, "{r:?}");
+    assert!(near(r.first_fail, 50.10, 5.30, 2e-4), "{r:?}");
+    // A gap inside a vector chart (no depth area there: unsurveyed, a pontoon
+    // or damaged data) is unknown too, and not a base-map matter.
+    let c = cell(
+        "GAP1",
+        22_000,
+        (50.00, 5.00, 50.20, 5.30),
+        vec![depare(50.00, 5.00, 50.20, 5.15, 20.0)],
+    );
+    let q = svc(Synth::new(vec![c]));
+    let r = one(&q, (50.10, 5.05), (50.10, 5.25), 5.0, 0.0);
+    assert_eq!(r.class, SegmentClass::Unknown, "{r:?}");
+    assert!(!r.base_map_only, "{r:?}");
+    assert!(near(r.first_fail, 50.10, 5.15, 2e-4), "{r:?}");
+    // A depth area with no DRVAL1 is not a depth.
+    let broken = area(
+        "DEPARE",
+        vec![ring(50.0, 5.0, 50.2, 5.3)],
+        &[("DRVAL2", "30")],
+    );
+    let q = svc(Synth::new(vec![cell(
+        "BROKEN",
+        22_000,
+        (50.00, 5.00, 50.20, 5.30),
+        vec![broken],
+    )]));
+    assert_eq!(
+        one(&q, (50.10, 5.05), (50.10, 5.25), 0.0, 0.0).class,
+        SegmentClass::Unknown
+    );
+}
+
+#[test]
+fn base_map_land_gets_2_nm() {
+    // Base-map land, and no vector chart anywhere.
+    let q = svc(Synth::new(vec![]).with_base(vec![(50.00, 5.00, 50.05, 5.10)]));
+    let nm = 1852.0 / 111_195.0; // degrees of latitude in a nautical mile
+    // 1.6 nm off: land (the berth is 2 nm), and said to be the base map's.
+    let r = one(
+        &q,
+        (50.05 + 1.6 * nm, 5.0),
+        (50.05 + 1.6 * nm, 5.1),
+        0.0,
+        0.0,
+    );
+    assert_eq!(r.class, SegmentClass::Land, "{r:?}");
+    assert!(r.base_map_only);
+    // 2.4 nm off: not land, but unknown (the base map has no depths).
+    let r = one(
+        &q,
+        (50.05 + 2.4 * nm, 5.0),
+        (50.05 + 2.4 * nm, 5.1),
+        0.0,
+        0.0,
+    );
+    assert_eq!(r.class, SegmentClass::Unknown, "{r:?}");
+    // A clearance above 2 nm is the berth.
+    let r = one(
+        &q,
+        (50.05 + 2.4 * nm, 5.0),
+        (50.05 + 2.4 * nm, 5.1),
+        0.0,
+        3.0 * 1852.0,
+    );
+    assert_eq!(r.class, SegmentClass::Land, "{r:?}");
+    // A leg along the coast comes within the berth where the coast turns.
+    let r = one(&q, (50.20, 5.05), (50.04, 5.05), 0.0, 0.0);
+    assert_eq!(r.class, SegmentClass::Land, "{r:?}");
+    assert!(r.base_map_only);
+    // Where an ENC covers, the base map is not used: its land is not looked
+    // for under the chart, and the chart's water is clear.
+    let c = water_cell("ENC2", 22_000, (50.00, 5.00, 50.20, 5.10), 20.0, vec![]);
+    let q = svc(Synth::new(vec![c]).with_base(vec![(50.00, 5.00, 50.05, 5.10)]));
+    let r = one(&q, (50.10, 5.01), (50.10, 5.09), 5.0, 0.0);
+    assert_eq!(r.class, SegmentClass::Clear, "{r:?}");
+    // …but base-map coast just past the ENC's edge is land (the leg says so).
+    let q = svc(Synth::new(vec![water_cell(
+        "ENC3",
+        22_000,
+        (50.10, 5.00, 50.20, 5.10),
+        20.0,
+        vec![],
+    )])
+    .with_base(vec![(50.00, 5.00, 50.095, 5.10)]));
+    let r = one(&q, (50.15, 5.01), (50.15, 5.09), 5.0, 100.0);
+    assert_eq!(r.class, SegmentClass::Clear, "{r:?}");
+    let r = one(&q, (50.103, 5.01), (50.103, 5.09), 5.0, 100.0);
+    assert_eq!(r.class, SegmentClass::Land, "{r:?}");
+    assert!(r.base_map_only, "{r:?}");
+}
+
+#[test]
+fn mask_open_only_where_all_charted_and_deep() {
+    let c = cell(
+        "MASK1",
+        22_000,
+        (49.90, 4.90, 50.10, 5.10),
+        vec![
+            depare(49.90, 4.90, 50.10, 5.10, 20.0),
+            // A shoal and an island in it.
+            depare(49.96, 4.96, 49.98, 5.00, 1.0),
+            lndare(50.00, 5.02, 50.08, 5.10),
+        ],
+    );
+    let q = svc(Synth::new(vec![c]));
+    let area = whole((49.88, 4.88, 50.12, 5.12));
+    let g = q.safety_mask(&area, 0.02, &opts(5.0, 0.0)).unwrap();
+    let expect = |span: f64| (span / 0.02_f64).ceil() as u32;
+    assert_eq!(
+        (g.columns, g.rows),
+        (
+            expect(area.east_deg - area.west_deg),
+            expect(area.north_deg - area.south_deg)
+        )
+    );
+    let at = |lat: f64, lon: f64| {
+        let row = ((area.north_deg - lat) / 0.02).floor() as u32;
+        let col = ((lon - area.west_deg) / 0.02).floor() as u32;
+        cell_value(&g, row, col)
+    };
+    // Deep, charted water away from everything: open.
+    assert_eq!(at(49.93, 5.07), OPEN);
+    assert_eq!(at(50.07, 4.93), OPEN);
+    // The shoal and the island are never open; the island is land.
+    assert_ne!(at(49.97, 4.98), OPEN);
+    assert_eq!(at(50.04, 5.06), LAND);
+    // Uncharted water far from the chart is not open (it is "open-uncharted"
+    // or "check", never "open").
+    assert_ne!(at(50.11, 5.11), OPEN);
+    assert_ne!(at(49.89, 4.89), OPEN);
+    // Every open cell is clear by `check-segments`, every land cell land.
+    for row in 0..g.rows {
+        for col in 0..g.columns {
+            let v = cell_value(&g, row, col);
+            let n = area.north_deg - f64::from(row) * 0.02;
+            let w = area.west_deg + f64::from(col) * 0.02;
+            let (a, b) = ((n - 0.0005, w + 0.0005), (n - 0.0195, w + 0.0195));
+            let r = one(&q, a, b, 5.0, 0.0);
+            match v {
+                OPEN => assert_eq!(r.class, SegmentClass::Clear, "({row},{col}) {r:?}"),
+                LAND => assert_eq!(r.class, SegmentClass::Land, "({row},{col}) {r:?}"),
+                OPEN_UNCHARTED => assert_eq!(r.class, SegmentClass::Unknown, "({row},{col}) {r:?}"),
+                _ => {}
+            }
+        }
+    }
+    // A bigger clearance only ever makes fewer cells open.
+    let g2 = q.safety_mask(&area, 0.02, &opts(5.0, 3000.0)).unwrap();
+    let count = |g: &dhruva_plugin_protocol::SafetyGrid| {
+        (0..g.rows)
+            .flat_map(|r| (0..g.columns).map(move |c| (r, c)))
+            .filter(|(r, c)| cell_value(g, *r, *c) == OPEN)
+            .count()
+    };
+    assert!(count(&g2) < count(&g), "{} {}", count(&g2), count(&g));
+    // The padding past the edge, and the wrap: a box across 180 degrees is
+    // one call.
+    let wrap = whole((50.0, 179.875, 50.125, -179.875));
+    let g = q.safety_mask(&wrap, 0.0625, &opts(0.0, 0.0)).unwrap();
+    assert_eq!((g.columns, g.rows), (4, 2));
+    assert_eq!(g.cells.len(), 2);
+}
+
+#[test]
+fn ten_thousand_and_one_segments_refused() {
+    let q = svc(Synth::new(vec![]));
+    let one_seg = seg((50.0, 5.0), (50.0, 5.1));
+    let ok = vec![one_seg; 10_000];
+    // 10,000 is allowed (nothing is charted, so each is unknown).
+    let r = q.check_segments(&ok, &opts(0.0, 0.0)).unwrap();
+    assert_eq!(r.len(), 10_000);
+    assert!(r.iter().all(|r| r.class == SegmentClass::Unknown));
+    let too = vec![one_seg; 10_001];
+    assert_eq!(
+        q.check_segments(&too, &opts(0.0, 0.0)).unwrap_err(),
+        HostError::TooLarge
+    );
+}
+
+#[test]
+fn mask_over_cap_refused() {
+    let q = svc(Synth::new(vec![]));
+    // 4,000,001 cells is over the cap, and is refused before any work.
+    let big = whole((0.0, 0.0, 20.0, 20.002));
+    assert_eq!(
+        q.safety_mask(&big, 0.01, &opts(0.0, 0.0)).unwrap_err(),
+        HostError::TooLarge
+    );
+    assert_eq!(q.tiles_built(), 0);
+    // Bad numbers are invalid-input, and are told before the size.
+    for (area, cell_deg) in [
+        (whole((10.0, 0.0, 10.0, 1.0)), 0.1),
+        (whole((10.0, 5.0, 11.0, 5.0)), 0.1),
+        (whole((10.0, 179.0, 11.0, 181.0)), 0.1),
+        (whole((10.0, 0.0, 11.0, 1.0)), 0.0),
+        (whole((10.0, 0.0, 11.0, 1.0)), f64::NAN),
+        (whole((10.0, 180.0, 11.0, -180.0)), 0.1),
+    ] {
+        assert!(
+            matches!(
+                q.safety_mask(&area, cell_deg, &opts(0.0, 0.0)),
+                Err(HostError::InvalidInput(_))
+            ),
+            "{area:?} {cell_deg}"
+        );
+    }
+    assert!(matches!(
+        q.safety_mask(&whole((10.0, 0.0, 11.0, 1.0)), 0.1, &opts(-1.0, 0.0)),
+        Err(HostError::InvalidInput(_))
+    ));
+}
+
+#[test]
+fn bad_numbers_are_invalid_input() {
+    let q = svc(Synth::new(vec![]));
+    for s in [
+        seg((f64::NAN, 0.0), (1.0, 1.0)),
+        seg((91.0, 0.0), (1.0, 1.0)),
+        seg((1.0, 181.0), (1.0, 1.0)),
+        seg((1.0, 0.0), (1.0, f64::INFINITY)),
+        // Exactly opposite: no shorter arc.
+        seg((0.0, 0.0), (0.0, 180.0)),
+    ] {
+        assert!(
+            matches!(
+                q.check_segments(&[s], &opts(0.0, 0.0)),
+                Err(HostError::InvalidInput(_))
+            ),
+            "{s:?}"
+        );
+    }
+    for o in [
+        opts(-1.0, 0.0),
+        opts(0.0, f64::NAN),
+        opts(f64::INFINITY, 0.0),
+    ] {
+        assert!(matches!(
+            q.check_segments(&[seg((1.0, 1.0), (1.0, 2.0))], &o),
+            Err(HostError::InvalidInput(_))
+        ));
+    }
+    // One result for each segment, in order, and a zero-length leg is one
+    // point.
+    let r = q
+        .check_segments(
+            &[seg((1.0, 1.0), (1.0, 1.0)), seg((1.0, 1.0), (1.0, 2.0))],
+            &opts(0.0, 0.0),
+        )
+        .unwrap();
+    assert_eq!(r.len(), 2);
+}
+
+#[test]
+fn busy_budget_returns_busy_not_wrong() {
+    let cells = || {
+        vec![water_cell(
+            "BUSY1",
+            22_000,
+            (50.00, 5.00, 50.20, 5.30),
+            20.0,
+            vec![lndare(50.10, 5.20, 50.12, 5.22)],
+        )]
+    };
+    let mut slow = Synth::new(cells());
+    slow.delay = Duration::from_millis(60);
+    // A call over its time is told busy, never part of an answer.
+    let limits = Limits {
+        call_deadline: Duration::from_millis(100),
+        ..Limits::default()
+    };
+    let q = ChartQuery::with_limits(slow.arc(), limits);
+    let legs: Vec<_> = (0..30)
+        .map(|i| {
+            let lon = 5.01 + f64::from(i) * 0.0095;
+            seg((50.05, lon), (50.15, lon + 0.004))
+        })
+        .collect();
+    let first = q.check_segments(&legs, &opts(5.0, 0.0));
+    assert_eq!(first.unwrap_err(), HostError::Busy);
+    let built = q.tiles_built();
+    assert!(built > 0, "the tiles it built are kept");
+    // The same service answers right once its tiles are there (a few tries:
+    // each keeps what it built).
+    let mut answer = None;
+    for _ in 0..40 {
+        match q.check_segments(&legs, &opts(5.0, 0.0)) {
+            Ok(r) => {
+                answer = Some(r);
+                break;
+            }
+            Err(HostError::Busy) => {}
+            Err(e) => panic!("{e:?}"),
+        }
+    }
+    let answer = answer.expect("it finishes with its tiles cached");
+    let fresh = svc(Synth::new(cells()));
+    assert_eq!(
+        answer,
+        fresh.check_segments(&legs, &opts(5.0, 0.0)).unwrap()
+    );
+    // The CPU budget: once spent, calls are refused before any work.
+    let mut slow = Synth::new(cells());
+    slow.delay = Duration::from_millis(40);
+    let limits = Limits {
+        call_deadline: Duration::from_secs(30),
+        budget_burst_ms: 20.0,
+        budget_refill_ms_per_s: 0.001,
+    };
+    let q = ChartQuery::with_limits(slow.arc(), limits);
+    let r = q.check_segments(&legs[..3], &opts(5.0, 0.0)).unwrap();
+    assert_eq!(r.len(), 3);
+    assert!(q.budget().left_ms() < 0.0);
+    let built = q.tiles_built();
+    assert_eq!(
+        q.check_segments(&legs[..3], &opts(5.0, 0.0)).unwrap_err(),
+        HostError::Busy
+    );
+    assert_eq!(
+        q.safety_mask(&whole((50.0, 5.0, 50.1, 5.1)), 0.05, &opts(0.0, 0.0))
+            .unwrap_err(),
+        HostError::Busy
+    );
+    assert_eq!(q.tiles_built(), built, "refused before any work");
+}
+
+#[test]
+fn the_tile_cache_is_bounded() {
+    let c = water_cell("BIG1", 22_000, (40.0, 0.0, 60.0, 20.0), 20.0, vec![]);
+    let q = svc(Synth::new(vec![c]));
+    // A long leg touches many tiles; the cache never holds more than its
+    // entry bound or its byte bound.
+    let r = one(&q, (45.0, 1.0), (45.0, 19.0), 5.0, 0.0);
+    assert_eq!(r.class, SegmentClass::Clear);
+    assert!(q.tiles_held() <= 2048);
+    assert!(q.tile_bytes() <= 96 << 20);
+    assert!(q.tiles_built() > 100);
+}
+
+/// A small, fast, repeatable random number generator (no dependency).
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn f(&mut self, lo: f64, hi: f64) -> f64 {
+        lo + (hi - lo) * ((self.next() >> 11) as f64 / (1u64 << 53) as f64)
+    }
+    fn pick<T: Copy>(&mut self, xs: &[T]) -> T {
+        xs[(self.next() % xs.len() as u64) as usize]
+    }
+    fn rect(&mut self, lat: (f64, f64), lon: (f64, f64), max: f64) -> (f64, f64, f64, f64) {
+        let (s, w) = (self.f(lat.0, lat.1), self.f(lon.0, lon.1));
+        (s, w, s + self.f(0.001, max), w + self.f(0.001, max))
+    }
+}
+
+/// Random charts: cells of several scales (equal ones too) that overlap and
+/// leave gaps, depth areas with holes between them, land, islets, rocks,
+/// wrecks, soundings, drying banks, and base-map coasts.
+fn random_charts(rng: &mut Rng, lat0: f64, lon0: f64) -> Synth {
+    let span = 0.30;
+    let mut cells = Vec::new();
+    for ci in 0..rng.pick(&[1usize, 2, 3, 3]) {
+        let cover = rng.rect((lat0, lat0 + 0.1), (lon0, lon0 + 0.1), span);
+        let cover = (
+            cover.0,
+            cover.1,
+            cover.2.max(cover.0 + 0.08),
+            cover.3.max(cover.1 + 0.08),
+        );
+        let scale = rng.pick(&[5_000u32, 22_000, 22_000, 90_000, 350_000]);
+        let mut f = Vec::new();
+        for _ in 0..rng.pick(&[1usize, 2, 4, 6]) {
+            let r = rng.rect((cover.0, cover.2), (cover.1, cover.3), 0.12);
+            let d = rng.pick(&[-1.5, 0.5, 2.0, 5.0, 12.0, 30.0]);
+            f.push(depare(r.0, r.1, r.2, r.3, d));
+        }
+        if !rng.next().is_multiple_of(3) {
+            f.push(depare(
+                cover.0,
+                cover.1,
+                cover.2,
+                cover.3,
+                rng.pick(&[8.0, 20.0]),
+            ));
+        }
+        for _ in 0..rng.pick(&[0usize, 1, 2]) {
+            let r = rng.rect((cover.0, cover.2), (cover.1, cover.3), 0.03);
+            f.push(lndare(r.0, r.1, r.2, r.3));
+        }
+        for _ in 0..rng.pick(&[0usize, 2, 5]) {
+            let (la, lo) = (rng.f(cover.0, cover.2), rng.f(cover.1, cover.3));
+            match rng.next() % 4 {
+                0 => f.push(rock(la, lo, rng.pick(&[0.5, 3.0, 9.0]))),
+                1 => f.push(wreck(la, lo, rng.pick(&[2.0, 6.0, 15.0]))),
+                2 => f.push(islet(la, lo)),
+                _ => f.push(sounding(la, lo, rng.pick(&[1.0, 4.0, 10.0]))),
+            }
+        }
+        cells.push(cell(&format!("RND{ci}"), scale, cover, f));
+    }
+    let mut base = Vec::new();
+    for _ in 0..rng.pick(&[0usize, 1, 2]) {
+        base.push(rng.rect((lat0, lat0 + 0.2), (lon0, lon0 + 0.2), 0.08));
+    }
+    Synth::new(cells).with_base(base)
+}
+
+/// The mask is never more optimistic than `check-segments` (WIT
+/// `safety-grid`): over random charts, a segment lying wholly in an `open`
+/// cell checks `clear`, one in an `open-uncharted` cell never checks `land`
+/// or `shallow` (and is never clear), one in a `land` cell checks `land`.
+#[test]
+fn mask_is_never_more_optimistic_than_check() {
+    let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+    let mut seen = [0usize; 4];
+    for round in 0..14 {
+        let (lat0, lon0) = if round % 7 == 6 {
+            // Across 180 degrees.
+            (rng.f(-10.0, 10.0), 179.9)
+        } else {
+            (rng.f(-60.0, 60.0), rng.f(-170.0, 170.0))
+        };
+        let q = svc(random_charts(&mut rng, lat0, lon0));
+        let cell_deg = rng.pick(&[0.01, 0.02, 0.04]);
+        let min_depth = rng.pick(&[0.0, 3.0, 8.0]);
+        let clearance = rng.pick(&[0.0, 60.0, 400.0, 2500.0]);
+        let o = opts(min_depth, clearance);
+        let west = lon0 - 0.04;
+        let east = if west + 0.5 > 180.0 {
+            west + 0.5 - 360.0
+        } else {
+            west + 0.5
+        };
+        let area = whole((lat0 - 0.04, west, lat0 + 0.46, east));
+        let g = q.safety_mask(&area, cell_deg, &o).unwrap();
+        for row in 0..g.rows {
+            for col in 0..g.columns {
+                let v = cell_value(&g, row, col);
+                seen[v as usize] += 1;
+                if v == 0 {
+                    continue;
+                }
+                let n = area.north_deg - f64::from(row) * cell_deg;
+                let s = n - cell_deg;
+                let w = area.west_deg + f64::from(col) * cell_deg;
+                let mut legs = Vec::new();
+                for _ in 0..4 {
+                    let p = |rng: &mut Rng| {
+                        let lon = w + rng.f(0.0, cell_deg);
+                        let lon = if lon > 180.0 { lon - 360.0 } else { lon };
+                        (rng.f(s, n), lon)
+                    };
+                    let (a, b) = (p(&mut rng), p(&mut rng));
+                    legs.push(seg(a, b));
+                }
+                // The corners and the centre as points.
+                for (la, lo) in [(s, w), (n, w + cell_deg / 2.0), (s + cell_deg / 2.0, w)] {
+                    let lo = if lo > 180.0 { lo - 360.0 } else { lo };
+                    legs.push(seg((la, lo), (la, lo)));
+                }
+                let res = q.check_segments(&legs, &o).unwrap();
+                for (leg, r) in legs.iter().zip(&res) {
+                    match v {
+                        OPEN => assert_eq!(
+                            r.class,
+                            SegmentClass::Clear,
+                            "round {round} open cell ({row},{col}) {leg:?} {r:?} {o:?}"
+                        ),
+                        OPEN_UNCHARTED => assert_eq!(
+                            r.class,
+                            SegmentClass::Unknown,
+                            "round {round} uncharted cell ({row},{col}) {leg:?} {r:?} {o:?}"
+                        ),
+                        LAND => assert_eq!(
+                            r.class,
+                            SegmentClass::Land,
+                            "round {round} land cell ({row},{col}) {leg:?} {r:?} {o:?}"
+                        ),
+                        _ => unreachable!(),
+                    }
+                }
+            }
+        }
+    }
+    // The generator reaches every kind of cell.
+    assert!(seen[OPEN as usize] > 0, "{seen:?}");
+    assert!(seen[LAND as usize] > 0, "{seen:?}");
+    assert!(seen[0] > 0, "{seen:?}");
+    let _ = (Arc::new(0), seen[OPEN_UNCHARTED as usize]);
+}
+
+/// Every `.000` file under `dir`, at any depth, sorted.
+fn base_cells(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        let Ok(entries) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                todo.push(p);
+            } else if p.extension().is_some_and(|x| x == "000") {
+                out.push(p);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// On real ENCs (up to 12 cells of `DHRUVA_TEST_ENC`): the edge of every
+/// land area is land; a batch of 2,000 legs inside the cells is answered
+/// with one result each; the mask over a cell never claims what a check of
+/// a leg in an open cell does not bear out. Timing is printed; in a
+/// release build a batch of 2,000 legs must take under 10 s.
+#[test]
+#[ignore = "needs DHRUVA_TEST_ENC: a folder of S-57 cells (<CELL>/ENC_ROOT/<CELL>/<CELL>.000)"]
+fn real_enc_land_is_land_and_the_mask_agrees() {
+    let Some(root) = std::env::var_os("DHRUVA_TEST_ENC") else {
+        panic!("set DHRUVA_TEST_ENC to a folder of ENC cells");
+    };
+    let cache = tempfile::tempdir().unwrap();
+    let mut cells = Vec::new();
+    for path in base_cells(std::path::Path::new(&root)).into_iter().take(12) {
+        let Ok(c) = dhruva_s57::open_prepared(&path, cache.path()) else {
+            continue;
+        };
+        let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+        let scale = c.cell.compilation_scale;
+        cells.push(dhruva_engine::plugins::chart_query::CellRef {
+            name,
+            rank: dhruva_engine::plugins::chart_query::enc_rank(scale),
+            cell: Arc::new(c),
+        });
+    }
+    assert!(!cells.is_empty(), "no cell under the folder");
+    let bounds: Vec<_> = cells.iter().map(|c| c.cell.cell.bounds).collect();
+    let q = svc(Synth::new(cells.clone()));
+    let mut rng = Rng(0x1234_5678_9abc_def1);
+    for c in &cells {
+        // The finest chart at a place decides: a land edge of a coarse cell
+        // that a finer cell covers may be water there, so only edges no
+        // finer cell covers are held to it.
+        let finer_covers = |lat: f64, lon: f64| {
+            cells.iter().any(|o| {
+                o.rank > c.rank
+                    && o.cell.cell.bounds.south <= lat
+                    && lat <= o.cell.cell.bounds.north
+                    && o.cell.cell.bounds.west <= lon
+                    && lon <= o.cell.cell.bounds.east
+            })
+        };
+        let mut checked = 0;
+        for f in &c.cell.cell.features {
+            if f.class != "LNDARE" {
+                continue;
+            }
+            if let dhruva_s57::Geometry::Area(rings) = &f.geometry {
+                for p in rings.iter().flatten().take(40) {
+                    if finer_covers(p.lat, p.lon) {
+                        continue;
+                    }
+                    let r = one(&q, (p.lat, p.lon), (p.lat, p.lon), 0.0, 0.0);
+                    assert_eq!(r.class, SegmentClass::Land, "{}: {p:?} {r:?}", c.name);
+                    checked += 1;
+                }
+            }
+        }
+        eprintln!("{}: {checked} land edge points are land", c.name);
+    }
+    let started = std::time::Instant::now();
+    let mut legs = Vec::new();
+    for i in 0..2000 {
+        let b = bounds[i % bounds.len()];
+        let (la, lo) = (rng.f(b.south, b.north), rng.f(b.west, b.east));
+        legs.push(seg(
+            (la, lo),
+            (la + rng.f(-0.02, 0.02), lo + rng.f(-0.02, 0.02)),
+        ));
+    }
+    let res = q.check_segments(&legs, &opts(5.0, 100.0)).unwrap();
+    let took = started.elapsed();
+    eprintln!("2000 legs in {took:?}");
+    assert_eq!(res.len(), 2000);
+    if !cfg!(debug_assertions) {
+        assert!(took < Duration::from_secs(10), "{took:?}");
+    }
+    for b in bounds.iter().take(3) {
+        let area = whole((
+            b.south,
+            b.west,
+            b.north.min(b.south + 0.2),
+            b.east.min(b.west + 0.2),
+        ));
+        let o = opts(5.0, 100.0);
+        let g = q.safety_mask(&area, 0.002, &o).unwrap();
+        let mut tested = 0;
+        for row in 0..g.rows {
+            for col in 0..g.columns {
+                if cell_value(&g, row, col) != OPEN || tested >= 300 {
+                    continue;
+                }
+                let n = area.north_deg - f64::from(row) * 0.002;
+                let w = area.west_deg + f64::from(col) * 0.002;
+                let r = one(
+                    &q,
+                    (n - 0.0001, w + 0.0001),
+                    (n - 0.0019, w + 0.0019),
+                    5.0,
+                    100.0,
+                );
+                assert_eq!(r.class, SegmentClass::Clear, "({row},{col}) {r:?}");
+                tested += 1;
+            }
+        }
+        eprintln!("mask: {tested} open cells bear out");
+    }
+}

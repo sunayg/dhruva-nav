@@ -385,6 +385,25 @@ fn check_storage(op: &mut p::StorageOp) -> Result<(), HostError> {
 /// (a panel under 256 KiB).
 pub fn check_request(req: &mut p::Request) -> Result<(), HostError> {
     match req {
+        // `chart-query`: the numbers and the sizes, before anything is sent
+        // (the engine checks them again).
+        p::Request::ChartCheck { segments, options } => {
+            p::check_chart_options(options)?;
+            if segments.len() > p::MAX_CHECK_SEGMENTS {
+                return Err(too_large());
+            }
+            for (i, s) in segments.iter().enumerate() {
+                p::check_chart_position(&s.from, &format!("segment {i} from"))?;
+                p::check_chart_position(&s.to, &format!("segment {i} to"))?;
+            }
+        }
+        p::Request::ChartMask {
+            area,
+            cell_deg,
+            options,
+        } => {
+            p::check_mask_request(area, *cell_deg, options)?;
+        }
         p::Request::ReadMarksInBox {
             south_deg,
             west_deg,

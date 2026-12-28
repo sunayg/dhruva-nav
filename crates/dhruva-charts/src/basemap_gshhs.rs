@@ -362,6 +362,52 @@ impl ChartSource for GshhsBasemap {
         &self.info
     }
 
+    fn land_in(&self, bounds: &Bounds) -> Vec<Vec<Vec<LatLon>>> {
+        // The finest level present.
+        let Some(level) = self.levels.iter().rev().flatten().next() else {
+            return Vec::new();
+        };
+        let Ok(loaded) = level.loaded() else {
+            return Vec::new();
+        };
+        let lon0 = (bounds.west - CELL_MARGIN).floor() as i32;
+        let lon1 = ((bounds.east + CELL_MARGIN).ceil() as i32).max(lon0 + 1);
+        let lat0 = ((bounds.south - CELL_MARGIN).floor() as i32).max(-90);
+        let lat1 = ((bounds.north + CELL_MARGIN).ceil() as i32).min(90);
+        let mut out = Vec::new();
+        for clon in lon0..lon1 {
+            // Cells are stored 0..360; the rings are shifted to this side of
+            // the antimeridian.
+            let clonx = clon.rem_euclid(360);
+            let dx = f64::from(clon - clonx);
+            for clat in lat0..lat1 {
+                let idx = clonx as u32 * LAT_CELLS as u32 + (clat + 90) as u32;
+                // A cell that cannot be read is left out, as the drawing does.
+                let Ok(cell) = loaded.cell(idx, &level.path) else {
+                    continue;
+                };
+                // All the contours of a cell read even-odd (land, lakes,
+                // islands in lakes and ponds nest).
+                let rings: Vec<Vec<LatLon>> = cell
+                    .contours
+                    .iter()
+                    .map(|c| {
+                        c.iter()
+                            .map(|p| LatLon {
+                                lat: p[1],
+                                lon: p[0] + dx,
+                            })
+                            .collect()
+                    })
+                    .collect();
+                if !rings.is_empty() {
+                    out.push(rings);
+                }
+            }
+        }
+        out
+    }
+
     fn render_into(
         &self,
         tile: TileId,

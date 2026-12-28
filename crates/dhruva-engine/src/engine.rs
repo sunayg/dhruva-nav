@@ -2668,6 +2668,7 @@ impl Engine {
                 })),
                 nav_pub: inner.nav_pub.clone(),
                 drafts: inner.drafts.clone(),
+                charts: Some(Arc::new(EngineCharts::new(Arc::downgrade(&inner)))),
             });
             let _ = inner.plugins.set(manager);
         }
@@ -8726,6 +8727,148 @@ fn active_info(route: &Route) -> crate::plugins::services::ActiveInfo {
         legs: u32::try_from(route.points.len().saturating_sub(1)).unwrap_or(u32::MAX),
         length_nm,
         points,
+    }
+}
+
+/// The charts as `chart-query` reads them (plugin spec §7.5): every ENC and
+/// CM93 cell on the device and every base map, whatever the groups and the
+/// hidden list say (those are about what is drawn). Calls come from the
+/// plugin chart worker; the `charts` lock is held only to clone what is
+/// needed, never `core`.
+struct EngineCharts {
+    inner: Weak<Inner>,
+    snap: Mutex<Option<Arc<ChartSnap>>>,
+    seq: AtomicU64,
+}
+
+/// What a catalog holds that `chart-query` reads, listed once for a
+/// catalog.
+struct ChartSnap {
+    catalog: Arc<Catalog>,
+    seq: u64,
+    enc: Vec<(Arc<dyn ChartSource>, dhruva_core::Bounds, u32)>,
+    cm93: Vec<Arc<dyn ChartSource>>,
+    basemaps: Vec<Arc<dyn ChartSource>>,
+}
+
+impl EngineCharts {
+    fn new(inner: Weak<Inner>) -> EngineCharts {
+        EngineCharts {
+            inner,
+            snap: Mutex::new(None),
+            seq: AtomicU64::new(0),
+        }
+    }
+
+    /// The listing for the catalog now installed (made again after a scan
+    /// installs another).
+    fn snap(&self) -> Option<Arc<ChartSnap>> {
+        let inner = self.inner.upgrade()?;
+        let catalog = lock(&inner.charts).catalog.clone();
+        let mut held = lock(&self.snap);
+        if let Some(s) = held.as_ref()
+            && Arc::ptr_eq(&s.catalog, &catalog)
+        {
+            return Some(s.clone());
+        }
+        let (mut enc, mut cm93, mut basemaps) = (Vec::new(), Vec::new(), Vec::new());
+        for src in catalog.sources() {
+            let info = src.info();
+            if src.as_vector().is_some() {
+                enc.push((src.clone(), info.bounds, info.scale));
+            } else if src.as_cm93().is_some() {
+                cm93.push(src.clone());
+            } else if info.kind == dhruva_charts::ChartKind::Basemap {
+                basemaps.push(src.clone());
+            }
+        }
+        let s = Arc::new(ChartSnap {
+            catalog,
+            seq: self.seq.fetch_add(1, Ordering::Relaxed) + 1,
+            enc,
+            cm93,
+            basemaps,
+        });
+        *held = Some(s.clone());
+        Some(s)
+    }
+}
+
+impl crate::plugins::chart_query::ChartData for EngineCharts {
+    fn generation(&self) -> u64 {
+        let Some(s) = self.snap() else { return 0 };
+        // A change of CM93 offsets moves the cells, so it is a new
+        // generation too.
+        let offsets: u64 = s
+            .cm93
+            .iter()
+            .filter_map(|c| c.as_cm93().map(|c| c.offset_version()))
+            .sum();
+        (s.seq << 32) | (offsets & 0xffff_ffff)
+    }
+
+    fn cells_in(&self, b: &dhruva_core::Bounds) -> Vec<crate::plugins::chart_query::CellRef> {
+        let Some(s) = self.snap() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (src, bounds, scale) in &s.enc {
+            if !bounds.intersects(b) {
+                continue;
+            }
+            // A cell that cannot be read is left out, so its area counts as
+            // not covered.
+            // A reader that panics on a bad file is a bad cell too.
+            let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                src.as_vector().map(|e| e.prepared())
+            }));
+            let Ok(Some(Ok(cell))) = got else {
+                continue;
+            };
+            out.push(crate::plugins::chart_query::CellRef {
+                name: src.info().name.clone(),
+                rank: crate::plugins::chart_query::enc_rank(*scale),
+                cell,
+            });
+        }
+        out
+    }
+
+    fn cells_for_tile(&self, id: dhruva_core::TileId) -> Vec<crate::plugins::chart_query::CellRef> {
+        let mut out = self.cells_in(&dhruva_core::tile_bounds(id));
+        let Some(s) = self.snap() else { return out };
+        for set in &s.cm93 {
+            let Some(set) = set.as_cm93() else { continue };
+            let got =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| set.finest_cells_for(id)));
+            for (level, path, cell) in got.unwrap_or_default() {
+                out.push(crate::plugins::chart_query::CellRef {
+                    name: path.display().to_string(),
+                    rank: crate::plugins::chart_query::cm93_rank(level),
+                    cell,
+                });
+            }
+        }
+        out
+    }
+
+    fn base_land(&self, b: &dhruva_core::Bounds) -> Vec<Vec<Vec<LatLon>>> {
+        let Some(s) = self.snap() else {
+            return Vec::new();
+        };
+        s.basemaps
+            .iter()
+            .filter(|m| m.info().bounds.intersects(b))
+            .flat_map(|m| m.land_in(b))
+            .collect()
+    }
+
+    fn safety_depth_m(&self) -> f64 {
+        self.inner
+            .upgrade()
+            .map_or(S52Settings::default().safety_m, |i| {
+                lock(&i.charts).s52.safety_m
+            })
     }
 }
 

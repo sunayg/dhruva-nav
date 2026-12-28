@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+// A plugin world that also imports the reserved, unstable `drafts-later`
+// interface (stage 6). The host refuses it at load.
+package dhruva:drafts-later-stub-test;
+
+world drafts-later-stub {
+    include dhruva:plugin/plugin@0.1.0;
+    import dhruva:plugin/drafts-later@0.1.0;
+}

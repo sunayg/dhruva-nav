@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 [package]
-name = "chart-query-stub"
-description = "Stub that checks segments and reads the safety depth through the unstable chart-query interface; it only has to build (the host refuses it at load in stage 4)"
+name = "drafts-later-stub"
+description = "Stub that proposes a stage 6 draft through the unstable drafts-later interface; it only has to build (the host refuses it at load)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

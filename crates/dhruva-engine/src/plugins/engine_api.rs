@@ -320,6 +320,20 @@ impl Engine {
         self.plugin_manager().is_none_or(|m| m.file_pool_idle())
     }
 
+    /// Nothing runs or waits on the chart worker. Test hook.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn plugin_chart_pool_idle(&self) -> bool {
+        self.plugin_manager().is_none_or(|m| m.chart_pool_idle())
+    }
+
+    /// Chart calls of a plugin that run and wait. Test hook.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn plugin_chart_counts(&self, id: &str) -> (usize, usize) {
+        self.plugin_manager().map_or((0, 0), |m| m.chart_counts(id))
+    }
+
     /// File tasks of a plugin that run and wait. Test hook.
     #[cfg(feature = "test-hooks")]
     #[doc(hidden)]

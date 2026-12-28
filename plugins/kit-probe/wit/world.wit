@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
-// The probe uses `fields` (in the plugin world) and imports the reserved,
-// unstable `chart-query`. A real host refuses it at load; the test kit
-// (crates/dhruva-plugin-testkit) links fakes for both.
+// The probe uses `fields` and `chart-query`, both in the plugin world. The
+// test kit (crates/dhruva-plugin-testkit) answers them with fakes.
 package dhruva:kit-probe-test;
 
 world kit-probe {
     include dhruva:plugin/plugin@0.1.0;
-    import dhruva:plugin/chart-query@0.1.0;
 }

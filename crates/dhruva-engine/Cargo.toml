@@ -23,6 +23,9 @@ dhruva-tides = { path = "../dhruva-tides" }
 dhruva-gpx = { path = "../dhruva-gpx" }
 dhruva-plugin-protocol = { path = "../dhruva-plugin-protocol" }
 dhruva-plugin-host = { path = "../dhruva-plugin-host", optional = true }
+# Boolean operations on polygons (also used by dhruva-cm93 through `geo`):
+# the chart-query service cuts chart shapes to the finest chart.
+i_overlay = "9.4"
 libc = "0.2"
 rustix = { version = "1", features = ["fs", "std"] }
 postcard.workspace = true

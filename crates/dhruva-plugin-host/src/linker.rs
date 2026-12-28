@@ -23,23 +23,9 @@ pub mod bindings {
     });
 }
 
-/// Bindings for the reserved, unstable interfaces, for the test kit's fakes
-/// (feature `testkit`). The types of `types` are the ones above.
-#[cfg(feature = "testkit")]
-pub mod unstable_bindings {
-    wasmtime::component::bindgen!({
-        path: "wit-testkit",
-        world: "unstable-services",
-        imports: { default: trappable },
-        with: {
-            "dhruva:plugin/types": crate::linker::bindings::dhruva::plugin::types,
-        },
-    });
-}
-
 use bindings::dhruva::plugin::{
-    drafts, fields, files, jobs, layers, log, nav, net, notices, route_drafts, routes, settings,
-    storage, timed_layers, types as w, ui,
+    chart_query, drafts, fields, files, jobs, layers, log, nav, net, notices, route_drafts, routes,
+    settings, storage, timed_layers, types as w, ui,
 };
 
 /// The API version told to a plugin in `init-context`.
@@ -50,14 +36,7 @@ const WAIT_POLL: Duration = Duration::from_millis(50);
 
 /// The linker for every plugin: WASI 0.2 without network, env, args, stdin
 /// or any folder, and the Dhruva interfaces.
-///
-/// `unstable` (only with the `testkit` feature) also links the reserved
-/// `chart-query` interface, answered by the test kit's fake. (`fields` is in
-/// the world; the test kit answers it from its own fake when it gave one.)
-pub fn build_linker(
-    engine: &wasmtime::Engine,
-    unstable: bool,
-) -> wasmtime::Result<Linker<PluginState>> {
+pub fn build_linker(engine: &wasmtime::Engine) -> wasmtime::Result<Linker<PluginState>> {
     let mut linker = Linker::new(engine);
     // WASI 0.2, with what a plugin may not do switched off in its context
     // (`WasiCtx`: no sockets or name lookup, no env, args or stdin, and no
@@ -92,18 +71,6 @@ pub fn build_linker(
     )?;
     linker.allow_shadowing(false);
     bindings::Plugin::add_to_linker::<PluginState, HasSelf<PluginState>>(&mut linker, |s| s)?;
-    #[cfg(feature = "testkit")]
-    if unstable {
-        let mut opts = unstable_bindings::LinkOptions::default();
-        opts.chart_query(true);
-        unstable_bindings::UnstableServices::add_to_linker::<PluginState, HasSelf<PluginState>>(
-            &mut linker,
-            &opts,
-            |s| s,
-        )?;
-    }
-    #[cfg(not(feature = "testkit"))]
-    let _ = unstable;
     Ok(linker)
 }
 
@@ -846,46 +813,66 @@ impl fields::Host for PluginState {
     }
 }
 
-// ---------------------------------------------------------------- reserved interfaces
+// ---------------------------------------------------------------- chart-query
 
-/// The reserved interfaces exist in the linker only when the test kit gave
-/// the host its fakes; they are never offered otherwise.
-#[cfg(feature = "testkit")]
-impl PluginState {
-    fn unstable(&self) -> Result<&dyn crate::testkit::UnstableServices, w::HostError> {
-        match &self.host.unstable {
-            Some(u) => Ok(&*u.0),
-            None => Err(w::HostError::Unavailable(
-                "this service is not available yet".into(),
-            )),
-        }
-    }
-}
-
-#[cfg(feature = "testkit")]
-impl unstable_bindings::dhruva::plugin::chart_query::Host for PluginState {
+impl chart_query::Host for PluginState {
     fn check_segments(
         &mut self,
-        segments: Vec<unstable_bindings::dhruva::plugin::chart_query::Segment>,
-        options: unstable_bindings::dhruva::plugin::chart_query::CheckOptions,
-    ) -> Hosted<Vec<unstable_bindings::dhruva::plugin::chart_query::SegmentResult>> {
-        Ok(self
-            .unstable()
-            .and_then(|u| u.check_segments(segments, options)))
+        segments: Vec<chart_query::Segment>,
+        options: chart_query::CheckOptions,
+    ) -> Hosted<Vec<chart_query::SegmentResult>> {
+        #[cfg(feature = "testkit")]
+        if let Some(u) = self.kit() {
+            return Ok(u.check_segments(segments, options));
+        }
+        let want = segments.len();
+        let req = p::Request::ChartCheck {
+            segments: segments.into_iter().map(Into::into).collect(),
+            options: options.into(),
+        };
+        self.ask_with(req, |r| match r {
+            // One answer per segment, or the call fails.
+            p::Reply::ChartResults(v) if v.len() == want => {
+                Some(v.into_iter().map(Into::into).collect())
+            }
+            _ => None,
+        })
     }
 
     fn safety_mask(
         &mut self,
-        area: unstable_bindings::dhruva::plugin::chart_query::MaskArea,
+        area: chart_query::MaskArea,
         cell_deg: f64,
-        options: unstable_bindings::dhruva::plugin::chart_query::CheckOptions,
-    ) -> Hosted<unstable_bindings::dhruva::plugin::chart_query::SafetyGrid> {
-        Ok(self
-            .unstable()
-            .and_then(|u| u.safety_mask(area, cell_deg, options)))
+        options: chart_query::CheckOptions,
+    ) -> Hosted<chart_query::SafetyGrid> {
+        #[cfg(feature = "testkit")]
+        if let Some(u) = self.kit() {
+            return Ok(u.safety_mask(area, cell_deg, options));
+        }
+        let req = p::Request::ChartMask {
+            area: area.into(),
+            cell_deg,
+            options: options.into(),
+        };
+        let area_asked: p::MaskArea = area.into();
+        self.ask_with(req, |r| match r {
+            p::Reply::ChartGrid(g) if g.area == area_asked && g.cell_deg == cell_deg => {
+                // The cells must be as many as the grid says.
+                let n = u64::from(g.columns) * u64::from(g.rows);
+                (g.cells.len() as u64 == n.div_ceil(4)).then(|| g.into())
+            }
+            _ => None,
+        })
     }
 
     fn safety_depth_m(&mut self) -> Hosted<f64> {
-        Ok(self.unstable().and_then(|u| u.safety_depth_m()))
+        #[cfg(feature = "testkit")]
+        if let Some(u) = self.kit() {
+            return Ok(u.safety_depth_m());
+        }
+        self.ask_with(p::Request::ChartSafetyDepth, |r| match r {
+            p::Reply::ChartDepth(d) if d.is_finite() => Some(d),
+            _ => None,
+        })
     }
 }

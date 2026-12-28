@@ -475,6 +475,12 @@ impl Catalog {
         });
     }
 
+    /// Every chart source, in the order they were added: for readers of the
+    /// chart data that are not drawing (`chart-query`).
+    pub fn sources(&self) -> Vec<Arc<dyn ChartSource>> {
+        self.entries.iter().map(|e| e.source.clone()).collect()
+    }
+
     pub fn charts(&self) -> Vec<&ChartInfo> {
         self.entries.iter().map(|e| e.source.info()).collect()
     }

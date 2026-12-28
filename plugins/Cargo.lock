@@ -29,13 +29,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 
 [[package]]
-name = "chart-query-stub"
-version = "0.1.0"
-dependencies = [
- "wit-bindgen",
-]
-
-[[package]]
 name = "chart-time-no-export"
 version = "0.1.0"
 dependencies = [
@@ -51,6 +44,13 @@ dependencies = [
 
 [[package]]
 name = "dhruva-plugin-sdk"
+version = "0.1.0"
+dependencies = [
+ "wit-bindgen",
+]
+
+[[package]]
+name = "drafts-later-stub"
 version = "0.1.0"
 dependencies = [
  "wit-bindgen",

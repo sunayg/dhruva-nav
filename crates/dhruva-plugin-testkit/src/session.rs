@@ -383,20 +383,21 @@ impl Shared {
                 lock(&self.published).progress.push((job, fraction, text));
                 done(Ok(()))
             }
-            Request::Reserved(_) => reply(Err(HostError::Unavailable(
-                "this service is not available yet".into(),
-            ))),
-            // `fields` is answered by the kit's `FakeFields` inside the host
-            // (it never sends these); a request that comes anyway is told so.
+            // `fields` and `chart-query` are answered by the kit's fakes
+            // inside the host (it never sends these); a request that comes
+            // anyway is told so.
             Request::FieldPart(_)
             | Request::FieldCommit { .. }
             | Request::FieldAbort { .. }
             | Request::FieldsList
+            | Request::ChartCheck { .. }
+            | Request::ChartMask { .. }
+            | Request::ChartSafetyDepth
             | Request::FieldsRead { .. }
             | Request::FieldsSample { .. }
             | Request::FieldRemove(_)
             | Request::FieldRemoveDataset(_) => reply(Err(HostError::Unavailable(
-                "fields are answered by the kit's fake".into(),
+                "fields and charts are answered by the kit's fakes".into(),
             ))),
         }
     }

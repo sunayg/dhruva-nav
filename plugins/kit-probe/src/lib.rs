@@ -1,14 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 //! Test plugin for the test kit (`crates/dhruva-plugin-testkit`). Each
 //! command does one thing with the host API and answers with a short text,
-//! so a test can say exactly what it expects. A stage 4 host refuses it at
-//! load (it imports the unstable `fields` and `chart-query`); the kit does
-//! not.
+//! so a test can say exactly what it expects.
 
 wit_bindgen::generate!({
     world: "kit-probe",
     path: "wit",
-    features: ["chart-query"],
     generate_all,
 });
 

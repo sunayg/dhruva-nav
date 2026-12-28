@@ -409,6 +409,58 @@ impl ChartSource for ShapeBasemap {
         &self.info
     }
 
+    fn land_in(&self, bounds: &Bounds) -> Vec<Vec<Vec<LatLon>>> {
+        // The finest level the map has: the coarse ones have a wider coast,
+        // but a check wants the truest one it can get.
+        let Some((level_no, level)) = self
+            .levels
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(i, l)| l.as_ref().map(|l| (i as u8, l)))
+        else {
+            return Vec::new();
+        };
+        let Ok(loaded) = level.loaded() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (i, en) in loaded.index.iter().enumerate() {
+            let [bw, bs, be, bn] = en.bbox.map(f64::from);
+            // A margin for the box being stored as f32.
+            if bw > bounds.east + BBOX_MARGIN
+                || be < bounds.west - BBOX_MARGIN
+                || bs > bounds.north + BBOX_MARGIN
+                || bn < bounds.south - BBOX_MARGIN
+            {
+                continue;
+            }
+            // A record that cannot be read is left out, as the drawing does.
+            let Ok(rec) = loaded.record(&self.cache, level_no, i, &level.shp) else {
+                continue;
+            };
+            let rings: Vec<Vec<LatLon>> = rec
+                .parts
+                .iter()
+                .enumerate()
+                .map(|(k, &start)| {
+                    let end = rec.parts.get(k + 1).copied().unwrap_or(rec.pts.len());
+                    rec.pts[start..end]
+                        .iter()
+                        .map(|p| LatLon {
+                            lat: p[1],
+                            lon: p[0],
+                        })
+                        .collect()
+                })
+                .collect();
+            if !rings.is_empty() {
+                out.push(rings);
+            }
+        }
+        out
+    }
+
     fn render_into(
         &self,
         tile: TileId,
