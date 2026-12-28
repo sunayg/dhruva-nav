@@ -507,8 +507,9 @@ impl FieldStore {
 
     // -------------------------------------------------------- shown set
 
-    /// The datasets that are shown now, as (publisher, dataset): they are
-    /// never evicted. The engine sets this (empty until a field is drawn).
+    /// The datasets that are kept safe now, as (publisher, dataset): they
+    /// are never evicted. For a layer that is on, that is the run its row
+    /// names; a run of another area may be drawn without being here. The engine sets this (empty until a field is drawn).
     pub fn set_pinned(&self, datasets: Vec<(String, String)>) {
         let ticket = self.pin_ticket();
         self.set_pinned_ticket(ticket, datasets);
@@ -1499,10 +1500,9 @@ impl FieldStore {
         Ok(out)
     }
 
-    /// Every value the shown datasets have at one point and time, for the
-    /// engine's "weather here". One entry for each field (the two halves of
+    /// Every value the pinned datasets have at one point and time. One entry for each field (the two halves of
     /// an antimeridian pair count as one); fields with no data there are
-    /// left out. Empty while nothing is shown ([`FieldStore::set_pinned`]).
+    /// left out. Empty while nothing is pinned ([`FieldStore::set_pinned`]).
     pub fn values_at(
         &self,
         lat_deg: f64,

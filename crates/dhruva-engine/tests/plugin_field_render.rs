@@ -1122,6 +1122,68 @@ fn the_steps_of_another_area_are_kept() {
 }
 
 #[test]
+fn the_row_gives_the_age_of_the_oldest_run_on_the_chart() {
+    let r = rig();
+    let old = T0 - 120 * HOUR;
+    let steps = vec![T0, T0 + 3 * HOUR];
+    let (west, east) = (area(0.0, 0.0, 40.0, 20.0), area(0.0, 25.0, 40.0, 45.0));
+    publish_area(&r, "west", old, steps.clone(), west, 10.0);
+    publish_area(&r, "east", T0, steps.clone(), east, 20.0);
+    // The row must not call the chart fresh while five-day-old wind is on it.
+    assert_eq!(winds(&r)[0].run_ms, old);
+    // A new run over the old one's area hides it: the row is fresh again.
+    publish_area(&r, "west2", T0 + HOUR, steps, west, 30.0);
+    assert_eq!(winds(&r)[0].run_ms, T0);
+}
+
+#[test]
+fn a_broken_wave_period_of_one_run_does_not_blank_the_other() {
+    let r = rig();
+    let wave = |dataset: &'static str, q, a, from: i64| {
+        let p = Pub {
+            dataset,
+            quantity: q,
+            part: 0,
+            area: a,
+            cols: 21,
+            rows: 21,
+            times: vec![from, T0 + 3 * HOUR],
+        };
+        let v = if q == FieldQuantity::WavePeriodMeanS {
+            8.0
+        } else {
+            270.0
+        };
+        publish(&r, &p, &|_, _, _| v)
+    };
+    let (west, east) = (area(0.0, 0.0, 40.0, 20.0), area(0.0, 25.0, 40.0, 45.0));
+    let (dir, period) = (
+        FieldQuantity::WaveDirMeanFromDeg,
+        FieldQuantity::WavePeriodMeanS,
+    );
+    wave("west", dir, west, T0 - HOUR);
+    let broken = wave("west", period, west, T0 - HOUR);
+    wave("east", dir, east, T0);
+    wave("east", period, east, T0);
+    r.engine
+        .plugin_fields()
+        .unwrap()
+        .plugin_test_break_field(&broken);
+    let id = layer_of(&r, dir);
+    switch(&r, &id, FieldLook::Arrows);
+    let items = list(tile(&r, &id, TILE, ColourMode::Day)).items;
+    let xs: Vec<f32> = items
+        .iter()
+        .filter_map(|i| match i {
+            DrawItem::Line { points, .. } => Some(points[0][0] / 16.0),
+            _ => None,
+        })
+        .collect();
+    assert!(xs.iter().any(|x| *x < 114.0), "west, at the default length");
+    assert!(xs.iter().any(|x| *x > 142.0), "east");
+}
+
+#[test]
 fn two_models_of_one_plugin_keep_their_own_choices() {
     let r = rig();
     publish_run(&r, "gfs", "GFS", T0, vec![T0, T0 + 3 * HOUR], 10.0);

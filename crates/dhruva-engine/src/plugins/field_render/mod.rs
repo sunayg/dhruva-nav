@@ -9,8 +9,8 @@
 //! one run is shown (`Layer::shown`): the newest readable run that has a
 //! forecast at that time and has the place in its area, so an older run
 //! fills in where the newest has none, or when the newest cannot be read,
-//! and two areas of one model are both on the chart. The row names the
-//! newest of them (`Layer::pick`), and only that one is pinned; the others
+//! and two areas of one model are both on the chart. The row gives the
+//! age of the oldest of them; only the newest (`Layer::pick`) is pinned, the others
 //! are left to the store's own room rules and are never deleted at once.
 //! An upload still arriving is no run.
 //! The user's choice for a layer (on or off, and the look) is kept in the
@@ -302,6 +302,7 @@ pub struct FieldLayerInfo {
     pub level: FieldLevel,
     /// The source text the plugin gave ("GFS 0.25° · NOAA").
     pub source: String,
+    /// The run on the chart at the chart time; of several areas, the oldest.
     pub run_ms: i64,
     /// The steps of the field, UTC milliseconds.
     pub valid_times: Vec<i64>,
@@ -893,7 +894,15 @@ impl Engine {
                     looks: looks_of(e.layer.quantity),
                     dataset: g.dataset.clone(),
                     source: g.source.clone(),
-                    run_ms: g.run_ms,
+                    // The oldest on the chart: the row must not call it
+                    // fresh while an old run of another area is drawn.
+                    run_ms: e
+                        .layer
+                        .shown(at)
+                        .iter()
+                        .map(|s| s.run_ms)
+                        .min()
+                        .unwrap_or(g.run_ms),
                     valid_times: e.layer.steps(),
                     id: e.layer.id,
                     publisher: e.layer.publisher,
@@ -1211,11 +1220,13 @@ fn has_point(areas: &[Bbox], lat: f64, lon: f64) -> bool {
 /// The values at points (lat, lon), `comps` for each, from the first of
 /// `runs` (newest first) that has the point in its area; NaN where none
 /// has, or where that one has no data. `field` is the field of a run that
-/// is read; a run with none gives NaN.
+/// is read; a run with none gives NaN. So does one that cannot be read, if
+/// the field is `optional`: it must not blank the other runs.
 fn sample_shown(
     store: &FieldStore,
     runs: &[Shown],
     field: fn(&Shown) -> Option<&String>,
+    optional: bool,
     comps: usize,
     points: &[(f64, f64)],
     at_ms: i64,
@@ -1231,9 +1242,11 @@ fn sample_shown(
             continue;
         };
         let at: Vec<(f64, f64)> = here.iter().map(|&i| points[i]).collect();
-        let got = store
-            .sample(std::slice::from_ref(id), &at, at_ms)
-            .map_err(|_| Over::Failed)?;
+        let got = match store.sample(std::slice::from_ref(id), &at, at_ms) {
+            Ok(v) => v,
+            Err(_) if optional => continue,
+            Err(_) => return Err(Over::Failed),
+        };
         let values = got.first().ok_or(Over::Failed)?;
         if values.len() != at.len() * comps {
             return Err(Over::Failed);
@@ -1261,23 +1274,27 @@ impl Job<'_> {
     /// The field's values at points (lat, lon), `comps` for each, in chunks
     /// the store accepts; NaN where there is no data.
     fn sample(&self, points: &[(f64, f64)]) -> std::result::Result<Vec<f32>, Over> {
-        self.sample_field(|r| Some(&r.id), self.q.components(), points)
+        self.sample_field(|r| Some(&r.id), false, self.q.components(), points)
     }
 
-    /// The wave periods that go with a wave direction, at points.
+    /// The wave periods that go with a wave direction, at points: NaN where
+    /// there is none or it cannot be read (the arrows have a length for it).
     fn sample_aux(&self, points: &[(f64, f64)]) -> std::result::Result<Vec<f32>, Over> {
-        self.sample_field(|r| r.aux.as_ref(), 1, points)
+        self.sample_field(|r| r.aux.as_ref(), true, 1, points)
     }
 
     fn sample_field(
         &self,
         field: fn(&Shown) -> Option<&String>,
+        optional: bool,
         comps: usize,
         points: &[(f64, f64)],
     ) -> std::result::Result<Vec<f32>, Over> {
         let mut out = Vec::with_capacity(points.len() * comps);
         for chunk in points.chunks(SAMPLE_POINTS) {
-            let values = sample_shown(self.store, self.runs, field, comps, chunk, self.at_ms)?;
+            let values = sample_shown(
+                self.store, self.runs, field, optional, comps, chunk, self.at_ms,
+            )?;
             out.extend_from_slice(&values);
             self.check_time()?;
         }
@@ -1385,7 +1402,7 @@ fn shaded(
                 points.push((p.lat, p.lon));
             }
         }
-        let values = sample_shown(store, runs, |r| Some(&r.id), comps, &points, at_ms)?;
+        let values = sample_shown(store, runs, |r| Some(&r.id), false, comps, &points, at_ms)?;
         for (i, v) in values.chunks_exact(comps).enumerate() {
             let d = display_of(q, v);
             blocks[row0 * BLOCKS + i] = if ramps::is_sane(q, d) { d } else { f32::NAN };
