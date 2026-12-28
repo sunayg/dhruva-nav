@@ -292,10 +292,8 @@ fn chart(c: &CellSummary, chars: usize) -> Chart {
         update: c.update,
         issue_date: (!c.issue_date.is_empty()).then(|| named(&c.issue_date)),
         scale: c.scale,
-        warning: c
-            .warning
-            .as_ref()
-            .map(|w| w.chars().take(2 * chars).collect()),
+        // One of the engine's two fixed sentences.
+        warning: c.warning.clone(),
     }
 }
 
@@ -736,12 +734,15 @@ mod tests {
     #[test]
     fn long_names_never_push_the_objects_out() {
         let name = "é".repeat(600);
+        // The engine's own sentence: never cut.
+        let warning = "This chart is out of date: some of its update files could not be applied.\
+                       Look for newer ones.";
         let attrs = [("INFORM", name.as_str())];
         let mut f = found((0..150).map(|_| feature("OBSTRN", &attrs)).collect());
         f.charts = (0..40)
             .map(|_| CellSummary {
                 issue_date: name.clone(),
-                warning: Some(name.clone()),
+                warning: Some(warning.into()),
                 source_label: Some(name.clone()),
                 ..summary(&name)
             })
@@ -776,6 +777,7 @@ mod tests {
         );
         assert_eq!(v["charts_used"], 40);
         assert_eq!(v["charts"][0]["text_cut"], true);
+        assert_eq!(v["charts"][0]["warning"], warning);
     }
 
     #[test]
