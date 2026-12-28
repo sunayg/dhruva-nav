@@ -46,7 +46,7 @@ uuid = { workspace = true, optional = true }
 
 [dev-dependencies]
 # inotify: proves the safety file is never opened, also when run as root.
-rustix = { version = "1", features = ["fs", "process", "std"] }
+rustix = { version = "1", features = ["fs", "net", "process", "std"] }
 rusqlite.workspace = true
 tempfile.workspace = true
 uuid.workspace = true

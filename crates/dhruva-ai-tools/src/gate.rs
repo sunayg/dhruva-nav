@@ -12,6 +12,8 @@ use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use rustix::fs::{FlockOperation, OFlags, flock};
@@ -24,12 +26,13 @@ const LIST_FILE: &str = "connected_apps.json";
 const DAMAGED_FILE: &str = "connected_apps.json.damaged";
 const TEMP_FILE: &str = "connected_apps.json.tmp";
 const LOCK_FILE: &str = "connected_apps.lock";
+const KEY_LOCK_FILE: &str = ".lock";
+/// The longest wait for another process to let go of a lock.
+const LOCK_TIME: Duration = Duration::from_secs(2);
 const LIST_VERSION: u32 = 1;
 /// A longer list is not read, so it is never written either.
 const MAX_LIST_BYTES: usize = 256 * 1024;
 const MAX_NAME_CHARS: usize = 40;
-/// How many servers may run at once under one name.
-const MAX_SAME_NAME: u32 = 64;
 
 #[derive(Debug, thiserror::Error)]
 pub enum GateError {
@@ -41,8 +44,10 @@ pub enum GateError {
     NoSuchApp,
     #[error("That is not a key hash.")]
     BadKeyHash,
-    #[error("Too many AI apps with this name are running.")]
-    TooManyKeys,
+    #[error("These choices changed in another window. Look again, then change them.")]
+    Changed,
+    #[error("Another program is using the connected apps files. Try again.")]
+    InUse,
     #[error("Another Dhruva window has this open.")]
     AnotherWindow,
     #[error("Connecting has closed. Tap Connect an AI app again.")]
@@ -174,11 +179,17 @@ impl Grants {
         Ok(app)
     }
 
-    pub fn set_allow(&self, id: Uuid, allow: Allow) -> Result<(), GateError> {
+    /// Change what an app may use from `shown`, what the person was looking
+    /// at, to `wanted`. Refused when the list no longer says `shown`.
+    pub fn set_allow(&self, id: Uuid, shown: Allow, wanted: Allow) -> Result<(), GateError> {
         let _lock = self.lock()?;
         let mut apps = self.list()?;
         let app = apps.iter_mut().find(|a| a.id == id);
-        app.ok_or(GateError::NoSuchApp)?.allow = allow;
+        let app = app.ok_or(GateError::NoSuchApp)?;
+        if app.allow != shown {
+            return Err(GateError::Changed);
+        }
+        app.allow = wanted;
         self.save(apps)
     }
 
@@ -201,9 +212,7 @@ impl Grants {
     /// lose each other's change. Let go when the file is dropped.
     fn lock(&self) -> Result<File, GateError> {
         make_private_folder(self.folder())?;
-        let file = open_lock_file(&self.folder().join(LOCK_FILE))?;
-        flock(&file, FlockOperation::LockExclusive)?;
-        Ok(file)
+        lock_file(&self.folder().join(LOCK_FILE))
     }
 
     /// Replace the list in one step. Only under [`Grants::lock`].
@@ -221,17 +230,7 @@ impl Grants {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
             _ => {}
         }
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&temp)?;
-        // The umask may have taken bits away.
-        file.set_permissions(Permissions::from_mode(0o600))?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        fs::rename(&temp, &self.path)?;
-        File::open(self.folder())?.sync_all()?;
+        replace_file(&temp, &self.path, &bytes)?;
         Ok(())
     }
 }
@@ -239,8 +238,6 @@ impl Grants {
 /// An app's secret: 32 random bytes. Never printed.
 pub struct AppKey {
     bytes: [u8; 32],
-    /// The lock on the key file, held as long as the key is.
-    _lock: Option<File>,
 }
 
 impl fmt::Debug for AppKey {
@@ -251,54 +248,83 @@ impl fmt::Debug for AppKey {
 
 impl AppKey {
     pub fn from_bytes(bytes: [u8; 32]) -> AppKey {
-        AppKey { bytes, _lock: None }
+        AppKey { bytes }
     }
 
-    /// The key of the app called `name`, kept under `folder`. While this key
-    /// is held, another server with the same name gets another key.
+    /// The key of the app called `name`, kept under `folder`. Names that show
+    /// the same have one key, however many servers run.
     pub fn load_or_make(folder: &Path, name: &str) -> Result<AppKey, GateError> {
         let keys = folder.join("keys");
         make_private_folder(&keys)?;
-        let stem = hex(&Sha256::digest(name.as_bytes()));
-        for n in 0..MAX_SAME_NAME {
-            let file = open_lock_file(&keys.join(format!("{stem}.{n}.key")))?;
-            match flock(&file, FlockOperation::NonBlockingLockExclusive) {
-                Ok(()) => return AppKey::from_file(file),
-                Err(Errno::WOULDBLOCK) => continue,
-                Err(e) => return Err(e.into()),
-            }
+        let stem = hex(&Sha256::digest(clean_name(name).as_bytes()));
+        let path = keys.join(format!("{stem}.key"));
+        if let Some(bytes) = read_key(&path)? {
+            return Ok(AppKey { bytes });
         }
-        Err(GateError::TooManyKeys)
-    }
-
-    /// Read the key in a locked key file, or put a new one there when it is
-    /// empty, cut short, or could have been read by others.
-    fn from_file(mut file: File) -> Result<AppKey, GateError> {
-        let private = is_private(&file.metadata()?);
-        let mut held = Vec::new();
-        (&mut file).take(33).read_to_end(&mut held)?;
-        let bytes = match <[u8; 32]>::try_from(held) {
-            Ok(bytes) if private => bytes,
-            _ => {
-                let mut bytes = [0; 32];
-                getrandom::fill(&mut bytes).map_err(|e| io::Error::other(e.to_string()))?;
-                file.set_permissions(Permissions::from_mode(0o600))?;
-                file.set_len(0)?;
-                std::os::unix::fs::FileExt::write_all_at(&file, &bytes, 0)?;
-                file.sync_all()?;
-                bytes
-            }
-        };
-        Ok(AppKey {
-            bytes,
-            _lock: Some(file),
-        })
+        let _lock = lock_file(&keys.join(KEY_LOCK_FILE))?;
+        // Again: another server may have made it while we waited.
+        if let Some(bytes) = read_key(&path)? {
+            return Ok(AppKey { bytes });
+        }
+        let mut bytes = [0; 32];
+        getrandom::fill(&mut bytes).map_err(|e| io::Error::other(e.to_string()))?;
+        let temp = keys.join(format!(".{}.tmp", Uuid::new_v4()));
+        replace_file(&temp, &path, &bytes)?;
+        Ok(AppKey { bytes })
     }
 
     /// The hash Dhruva keeps: 64 lowercase hex digits.
     pub fn sha256(&self) -> String {
         hex(&Sha256::digest(self.bytes))
     }
+}
+
+/// The key in the file at `path`. `None` when there is no file, or what is
+/// there is cut short or could have been read by others: it is to be replaced.
+fn read_key(path: &Path) -> io::Result<Option<[u8; 32]>> {
+    // Not following a link, and not waiting on a pipe put there.
+    let opened = OpenOptions::new()
+        .read(true)
+        .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
+        .open(path);
+    let file = match opened {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let meta = file.metadata()?;
+    if !meta.is_file() || !is_private(&meta) {
+        return Ok(None);
+    }
+    let mut held = Vec::new();
+    file.take(33).read_to_end(&mut held)?;
+    Ok(held.try_into().ok())
+}
+
+/// Put `bytes` at `path` in one step, by way of `temp`, which must not exist.
+/// Nothing is ever cut short in place.
+fn replace_file(temp: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(temp)?;
+    let written = file
+        // The umask may have taken bits away.
+        .set_permissions(Permissions::from_mode(0o600))
+        .and_then(|()| file.write_all(bytes))
+        .and_then(|()| file.sync_all())
+        .and_then(|()| fs::rename(temp, path));
+    if written.is_err() {
+        let _ = fs::remove_file(temp);
+        return written;
+    }
+    // The change is made. A folder that can't be synced must not report it
+    // as failed.
+    if let Some(folder) = path.parent() {
+        let _ = File::open(folder).and_then(|folder| folder.sync_all());
+    }
+    Ok(())
 }
 
 /// The 4 digits a person compares: the first 4 bytes of the key's hash, big
@@ -314,15 +340,26 @@ pub fn clean_name(name: &str) -> String {
     let hidden = |c: char| {
         c.is_control()
             || matches!(c,
-                '\u{061c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+                '\u{00ad}' | '\u{061c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
                 | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}')
     };
     let seen: String = name.chars().filter(|c| !hidden(*c)).collect();
     let cut: String = seen.trim().chars().take(MAX_NAME_CHARS).collect();
-    match cut.trim_end() {
-        "" => "Unnamed app".to_string(),
-        name => name.to_string(),
+    if cut.chars().all(is_blank) {
+        return "Unnamed app".to_string();
     }
+    cut.trim_end().to_string()
+}
+
+/// Shows as nothing: space, and the blank and default-ignorable characters
+/// that are not taken out, since some have a use inside a name.
+fn is_blank(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(c,
+            '\u{034f}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
+            | '\u{180b}'..='\u{180f}' | '\u{2800}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}'
+            | '\u{ffa0}' | '\u{fff0}'..='\u{fff8}' | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
 }
 
 /// The MCP server's own folder.
@@ -356,6 +393,24 @@ fn is_private(meta: &fs::Metadata) -> bool {
 
 pub(crate) fn make_private_folder(folder: &Path) -> io::Result<()> {
     DirBuilder::new().recursive(true).mode(0o700).create(folder)
+}
+
+/// Lock the file at `path` until the result is dropped. Gives up after
+/// [`LOCK_TIME`], so a stuck process can't hang this one.
+fn lock_file(path: &Path) -> Result<File, GateError> {
+    let file = open_lock_file(path)?;
+    let until = Instant::now() + LOCK_TIME;
+    loop {
+        match flock(&file, FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => return Ok(file),
+            Err(Errno::WOULDBLOCK) if Instant::now() < until => {
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(Errno::WOULDBLOCK) => return Err(GateError::InUse),
+            Err(Errno::INTR) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
 }
 
 /// Open a file to `flock`, making it if need be. Its content is left alone.

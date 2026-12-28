@@ -3,6 +3,7 @@
 //! The socket: nothing happens with the gate shut, and no caller can get in
 //! without a person's yes.
 
+use std::collections::VecDeque;
 use std::fs;
 use std::io::{Read, Write};
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
@@ -11,18 +12,23 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use dhruva_ai_tools::gate::{Allow, AppKey, GateError, Grants, code};
 use dhruva_ai_tools::pairing::{Asked, PairingEvent, Window, ask};
+use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
 use uuid::Uuid;
 
 const WAIT: Duration = Duration::from_secs(5);
 
 fn key(n: u8) -> AppKey {
     AppKey::from_bytes([n; 32])
+}
+
+fn me() -> u32 {
+    rustix::process::getuid().as_raw()
 }
 
 fn sock(folder: &Path) -> PathBuf {
@@ -173,7 +179,7 @@ fn closes_by_itself_after_ten_minutes() {
     let secs = Arc::new(AtomicU64::new(1000));
     let clock = secs.clone();
     let (tx, events) = channel();
-    let window = Window::open_with_clock(dir.path(), tx, move || {
+    let window = Window::open_with_clock(dir.path(), tx, me(), move || {
         Duration::from_secs(clock.load(Ordering::SeqCst))
     })
     .unwrap();
@@ -206,7 +212,7 @@ fn a_late_caller_gets_nothing_even_before_the_window_notices() {
     let secs = Arc::new(AtomicU64::new(0));
     let clock = secs.clone();
     let (tx, events) = channel();
-    let _window = Window::open_with_clock(dir.path(), tx, move || {
+    let _window = Window::open_with_clock(dir.path(), tx, me(), move || {
         Duration::from_secs(clock.load(Ordering::SeqCst))
     })
     .unwrap();
@@ -253,6 +259,78 @@ fn flood_nonsense_and_a_silent_caller_do_not_block_an_honest_one() {
     let (_, name, _) = request(&events);
     assert_eq!(name, "Honest", "nothing else became a request");
     assert!(events.try_recv().is_err());
+}
+
+#[test]
+fn an_honest_app_is_answered_while_the_flood_goes_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_window, events) = open(dir.path());
+    let stop = AtomicBool::new(false);
+    let sent = AtomicU64::new(0);
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| {
+                // Some are kept open and silent, the others send nonsense.
+                let mut held = VecDeque::new();
+                let address = SocketAddrUnix::new(sock(dir.path())).unwrap();
+                while !stop.load(Ordering::SeqCst) {
+                    // Never waits, so it takes each place as it comes free.
+                    let socket = rustix::net::socket_with(
+                        AddressFamily::UNIX,
+                        SocketType::STREAM,
+                        SocketFlags::NONBLOCK,
+                        None,
+                    )
+                    .unwrap();
+                    if rustix::net::connect(&socket, &address).is_err() {
+                        continue;
+                    }
+                    let mut stream = UnixStream::from(socket);
+                    if sent.fetch_add(1, Ordering::SeqCst) % 2 == 0 {
+                        let _ = stream.write_all(b"hello\n");
+                    }
+                    held.push_back(stream);
+                    if held.len() > 40 {
+                        held.pop_front();
+                    }
+                }
+            });
+        }
+        while sent.load(Ordering::SeqCst) < 200 {
+            std::thread::yield_now();
+        }
+        let start = Instant::now();
+        let asked = ask(dir.path(), "Honest", &key(1));
+        let took = start.elapsed();
+        let before = sent.load(Ordering::SeqCst);
+        // The flood was still going when the answer came.
+        while sent.load(Ordering::SeqCst) < before + 20 {
+            std::thread::yield_now();
+        }
+        stop.store(true, Ordering::SeqCst);
+        assert_eq!(asked, waiting(&key(1)));
+        assert!(took < Duration::from_secs(3), "{took:?}");
+    });
+    let (_, name, _) = request(&events);
+    assert_eq!(name, "Honest");
+}
+
+#[test]
+fn a_gate_nobody_is_watching_shuts() {
+    let dir = tempfile::tempdir().unwrap();
+    let (window, events) = open(dir.path());
+    drop(events);
+    assert_ne!(ask(dir.path(), "A", &key(1)), waiting(&key(1)));
+    let start = Instant::now();
+    while sock(dir.path()).exists() {
+        assert!(start.elapsed() < WAIT, "the socket is still there");
+        std::thread::yield_now();
+    }
+    assert_eq!(ask(dir.path(), "A", &key(1)), Asked::Shut);
+    assert!(matches!(
+        window.answer(Uuid::new_v4(), Some(Allow::default())),
+        Err(GateError::Shut)
+    ));
 }
 
 #[test]
@@ -379,7 +457,10 @@ fn other_user_child() {
     let Some(folder) = std::env::var_os("DHRUVA_PAIRING_CHILD") else {
         return;
     };
-    assert_ne!(ask(Path::new(&folder), "Other", &key(5)), waiting(&key(5)));
+    let folder = Path::new(&folder);
+    // It does get through to the socket, and is closed there.
+    assert_eq!(send(folder, line("Other", &key(5).sha256()).as_bytes()), "");
+    assert_eq!(ask(folder, "Other", &key(5)), Asked::Busy);
 }
 
 #[test]
@@ -407,6 +488,42 @@ fn another_user_is_not_heard() {
         .unwrap();
     assert!(status.success());
     assert!(events.try_recv().is_err(), "no request from another user");
+}
+
+/// Runs as any user: the window is told to expect someone else.
+#[test]
+fn a_caller_with_another_uid_is_dropped_without_an_event() {
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, events) = channel();
+    let clock = || Duration::ZERO;
+    let _window = Window::open_with_clock(dir.path(), tx, me() + 1, clock).unwrap();
+    assert_eq!(send(dir.path(), line("A", &key(1).sha256()).as_bytes()), "");
+    assert_eq!(ask(dir.path(), "A", &key(1)), Asked::Busy);
+    assert!(events.try_recv().is_err());
+}
+
+#[test]
+fn a_panic_on_the_gate_thread_shuts_the_gate() {
+    let dir = tempfile::tempdir().unwrap();
+    let armed = Arc::new(AtomicBool::new(false));
+    let theirs = armed.clone();
+    let (tx, events) = channel();
+    let window = Window::open_with_clock(dir.path(), tx, me(), move || {
+        let gate = std::thread::current().name() == Some("ai-gate");
+        assert!(!(gate && theirs.load(Ordering::SeqCst)), "test panic");
+        Duration::ZERO
+    })
+    .unwrap();
+    assert!(sock(dir.path()).exists());
+
+    armed.store(true, Ordering::SeqCst);
+    assert_eq!(events.recv_timeout(WAIT).unwrap(), PairingEvent::Closed);
+    assert!(!sock(dir.path()).exists());
+    assert!(matches!(
+        window.answer(Uuid::new_v4(), Some(Allow::default())),
+        Err(GateError::Shut)
+    ));
+    assert_eq!(ask(dir.path(), "A", &key(1)), Asked::Shut);
 }
 
 #[test]

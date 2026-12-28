@@ -3,10 +3,11 @@
 //! The list of let-in apps and their keys: anything unexpected lets nobody in.
 
 use std::fs;
-use std::io::{BufRead, BufReader};
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Barrier;
+use std::time::{Duration, Instant};
 
 use dhruva_ai_tools::gate::{Allow, AppKey, GateError, Grants, clean_name, code};
 
@@ -63,7 +64,7 @@ fn missing_damaged_huge_or_open_list_lets_nobody_in() {
         assert!(grants.find(&key(1)).is_none(), "{start}");
         assert!(
             matches!(
-                grants.set_allow(app.id, Allow::default()),
+                grants.set_allow(app.id, Allow::default(), Allow::default()),
                 Err(GateError::Damaged)
             ),
             "{start}"
@@ -135,7 +136,7 @@ fn made_up_key_and_removed_key_find_nothing() {
     assert!(grants.list().unwrap().is_empty());
     assert!(matches!(grants.remove(app.id), Err(GateError::NoSuchApp)));
     assert!(matches!(
-        grants.set_allow(app.id, Allow::default()),
+        grants.set_allow(app.id, Allow::default(), Allow::default()),
         Err(GateError::NoSuchApp)
     ));
 }
@@ -159,9 +160,37 @@ fn new_app_has_routes_and_position_off() {
         routes: true,
         position: false,
     };
-    grants.set_allow(app.id, routes).unwrap();
+    grants.set_allow(app.id, allow, routes).unwrap();
     assert_eq!(grants.find(&key(1)).unwrap().allow, routes);
     assert_eq!(mode(&data.join(LIST)), 0o600);
+}
+
+#[test]
+fn a_window_that_shows_old_choices_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (first, second) = (Grants::at(dir.path()), Grants::at(dir.path()));
+    let off = Allow::default();
+    let app = first.add("A", &key(1).sha256(), off).unwrap();
+    let position = Allow {
+        routes: false,
+        position: true,
+    };
+    let routes = Allow {
+        routes: true,
+        position: false,
+    };
+    // Both show "off". The first window turns position on.
+    first.set_allow(app.id, off, position).unwrap();
+    let err = second.set_allow(app.id, off, routes).unwrap_err();
+    assert!(matches!(err, GateError::Changed), "{err}");
+    assert_eq!(
+        err.to_string(),
+        "These choices changed in another window. Look again, then change them."
+    );
+    assert_eq!(second.find(&key(1)).unwrap().allow, position);
+    // Having looked again, it can.
+    second.set_allow(app.id, position, routes).unwrap();
+    assert_eq!(first.find(&key(1)).unwrap().allow, routes);
 }
 
 #[test]
@@ -241,12 +270,7 @@ fn key_is_never_in_debug_text_or_the_list() {
     assert_eq!(format!("{made:?}"), "AppKey(..)");
     assert_eq!(format!("{:?}", key(171)), "AppKey(..)");
 
-    let file = fs::read_dir(dir.path().join("keys"))
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
+    let file = key_file(dir.path());
     assert_eq!(mode(&file), 0o600);
     assert_eq!(mode(&dir.path().join("keys")), 0o700);
     let bytes: [u8; 32] = fs::read(&file).unwrap().try_into().unwrap();
@@ -264,48 +288,144 @@ fn key_is_never_in_debug_text_or_the_list() {
     assert!(list.contains(&made.sha256()));
 }
 
+/// The one key file in `folder`.
+fn key_file(folder: &Path) -> PathBuf {
+    let mut keys: Vec<PathBuf> = fs::read_dir(folder.join("keys"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "key"))
+        .collect();
+    assert_eq!(keys.len(), 1, "{keys:?}");
+    keys.remove(0)
+}
+
+/// Sixteen servers start at once; they must all end with the key on disk.
+fn start_together(folder: &Path) -> String {
+    let barrier = Barrier::new(16);
+    let hashes: Vec<String> = std::thread::scope(|s| {
+        let started: Vec<_> = (0..16)
+            .map(|_| {
+                s.spawn(|| {
+                    barrier.wait();
+                    AppKey::load_or_make(folder, "AI").unwrap().sha256()
+                })
+            })
+            .collect();
+        started.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    let bytes: [u8; 32] = fs::read(key_file(folder)).unwrap().try_into().unwrap();
+    let on_disk = AppKey::from_bytes(bytes).sha256();
+    for hash in &hashes {
+        assert_eq!(hash, &on_disk);
+    }
+    // No half made files are left beside it.
+    assert_eq!(fs::read_dir(folder.join("keys")).unwrap().count(), 2);
+    on_disk
+}
+
 #[test]
-fn two_running_apps_with_one_name_get_two_keys() {
+fn one_name_is_one_key_also_when_started_together() {
+    for _ in 0..20 {
+        let dir = tempfile::tempdir().unwrap();
+        start_together(dir.path());
+    }
+}
+
+#[test]
+fn a_damaged_key_is_replaced_once_when_started_together() {
+    for _ in 0..20 {
+        let dir = tempfile::tempdir().unwrap();
+        AppKey::load_or_make(dir.path(), "AI").unwrap();
+        write_private(&key_file(dir.path()), "half");
+        start_together(dir.path());
+    }
+}
+
+#[test]
+fn names_that_show_the_same_share_a_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let load = |name: &str| AppKey::load_or_make(dir.path(), name).unwrap();
+    // Both held at once, as by two running servers.
+    let (first, second) = (load("AI"), load("AI"));
+    assert_eq!(first.sha256(), second.sha256());
+    assert_eq!(load("AI ").sha256(), first.sha256());
+    assert_eq!(load(" A\u{202e}I").sha256(), first.sha256());
+}
+
+#[test]
+fn another_name_is_another_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let load = |name: &str| AppKey::load_or_make(dir.path(), name).unwrap();
+    assert_ne!(load("Other").sha256(), load("AI").sha256());
+}
+
+/// Hold a lock as another program might, and see the wait give up.
+fn held<T>(lock: &Path, work: impl FnOnce() -> T) -> T {
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(lock)
+        .unwrap();
+    rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::scope(|s| {
+        // Lets go after 6 s, so that a wait with no end fails, not hangs.
+        s.spawn(move || {
+            let _ = rx.recv_timeout(Duration::from_secs(6));
+            drop(file);
+        });
+        let start = Instant::now();
+        let got = work();
+        let took = start.elapsed();
+        tx.send(()).unwrap();
+        assert!(took >= Duration::from_millis(1900), "{took:?}");
+        assert!(took < Duration::from_secs(4), "{took:?}");
+        got
+    })
+}
+
+#[test]
+fn a_lock_held_by_someone_else_is_given_up_on() {
     let dir = tempfile::tempdir().unwrap();
     let grants = Grants::at(dir.path());
-    let first = AppKey::load_or_make(dir.path(), "AI").unwrap();
-    let second = AppKey::load_or_make(dir.path(), "AI").unwrap();
-    let other = AppKey::load_or_make(dir.path(), "Other").unwrap();
-    assert_ne!(first.sha256(), second.sha256());
-    assert_ne!(first.sha256(), other.sha256());
-
-    let a = grants.add("AI", &first.sha256(), Allow::default()).unwrap();
-    assert!(grants.find(&second).is_none(), "a separate request");
-    grants
-        .add("AI", &second.sha256(), Allow::default())
-        .unwrap();
-    grants.remove(a.id).unwrap();
-    assert!(grants.find(&first).is_none());
-    assert!(grants.find(&second).is_some());
-
-    // The held key keeps its file; once let go, the next start takes it again.
-    let (one, two) = (first.sha256(), second.sha256());
-    drop(first);
-    assert_eq!(
-        AppKey::load_or_make(dir.path(), "AI").unwrap().sha256(),
-        one
+    let app = grants.add("A", &key(1).sha256(), Allow::default()).unwrap();
+    let lock = dir.path().join("connected_apps.lock");
+    assert!(
+        held(&lock, || grants.add(
+            "B",
+            &key(2).sha256(),
+            Allow::default()
+        ))
+        .is_err()
     );
-    drop(second);
-    let again = AppKey::load_or_make(dir.path(), "AI").unwrap();
-    let next = AppKey::load_or_make(dir.path(), "AI").unwrap();
-    assert_eq!((again.sha256(), next.sha256()), (one, two));
+    assert!(held(&lock, || grants.remove(app.id)).is_err());
+    assert_eq!(grants.list().unwrap(), vec![app]);
+
+    fs::create_dir(dir.path().join("keys")).unwrap();
+    let lock = dir.path().join("keys/.lock");
+    assert!(held(&lock, || AppKey::load_or_make(dir.path(), "AI")).is_err());
+}
+
+#[test]
+fn a_saved_change_is_not_reported_as_failed() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let grants = Grants::at(&data);
+    grants.add("A", &key(1).sha256(), Allow::default()).unwrap();
+    // The folder can be written but not opened to sync it. (Root can.)
+    set_mode(&data, 0o300);
+    let added = grants.add("B", &key(2).sha256(), Allow::default());
+    set_mode(&data, 0o700);
+    added.unwrap();
+    assert!(grants.find(&key(2)).is_some());
 }
 
 #[test]
 fn a_broken_or_open_key_file_gives_a_new_key() {
     let dir = tempfile::tempdir().unwrap();
     let old = AppKey::load_or_make(dir.path(), "AI").unwrap().sha256();
-    let file = fs::read_dir(dir.path().join("keys"))
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
+    let file = key_file(dir.path());
 
     set_mode(&file, 0o644);
     let new = AppKey::load_or_make(dir.path(), "AI").unwrap().sha256();
@@ -327,6 +447,25 @@ fn names_are_cleaned() {
     );
     assert_eq!(clean_name(""), "Unnamed app");
     assert_eq!(clean_name(" \u{202e}\t "), "Unnamed app");
+    for blank in [
+        '\u{3164}',
+        '\u{115f}',
+        '\u{1160}',
+        '\u{ffa0}',
+        '\u{ad}',
+        '\u{2800}',
+        '\u{34f}',
+        '\u{17b4}',
+        '\u{180b}',
+        '\u{fe0f}',
+        '\u{1d173}',
+        '\u{e0100}',
+    ] {
+        let name = format!(" {blank} {blank}");
+        assert_eq!(clean_name(&name), "Unnamed app", "{blank:?}");
+    }
+    assert_eq!(clean_name("so\u{ad}ft"), "soft");
+    assert_eq!(clean_name("\u{2764}\u{fe0f}"), "\u{2764}\u{fe0f}");
     assert_eq!(clean_name(&"å".repeat(100)), "å".repeat(40));
     assert_eq!(clean_name(&format!("{} b", "a".repeat(39))), "a".repeat(39));
 
@@ -345,21 +484,11 @@ fn saving_child() {
         return;
     };
     let grants = Grants::at(Path::new(&folder));
-    for i in 0..100_000u32 {
+    for _ in 0..100_000 {
         let app = grants
-            .add("Child", &format!("{i:064x}"), Allow::default())
+            .add("Child", &key(3).sha256(), Allow::default())
             .unwrap();
-        if i % 2 == 0 {
-            grants.remove(app.id).unwrap();
-        }
-        if grants.list().unwrap().len() > 30 {
-            for app in grants.list().unwrap() {
-                if app.name == "Child" {
-                    grants.remove(app.id).unwrap();
-                }
-            }
-        }
-        println!("saved");
+        grants.remove(app.id).unwrap();
     }
 }
 
@@ -367,36 +496,50 @@ fn saving_child() {
 fn killed_while_saving_keeps_the_old_list() {
     let dir = tempfile::tempdir().unwrap();
     let grants = Grants::at(dir.path());
-    let kept = grants
-        .add("Kept", &key(1).sha256(), Allow::default())
-        .unwrap();
+    let temp = dir.path().join("connected_apps.json.tmp");
+    // A long list, so that each save takes a while.
+    for i in 0..300u32 {
+        let hash = format!("{i:064x}");
+        grants.add("Kept", &hash, Allow::default()).unwrap();
+    }
+    let kept = grants.list().unwrap();
 
-    for saves in [1, 3, 7, 20, 41] {
+    let mut mid_save = 0;
+    for _ in 0..200 {
         let mut child = Command::new(std::env::current_exe().unwrap())
-            .args(["saving_child", "--exact", "--nocapture"])
+            .args(["saving_child", "--exact"])
             .env("DHRUVA_GATE_CHILD", dir.path())
-            .stdout(Stdio::piped())
+            .stdout(Stdio::null())
             .spawn()
             .unwrap();
-        let out = BufReader::new(child.stdout.take().unwrap());
-        let seen = out
-            .lines()
-            .map(Result::unwrap)
-            .filter(|line| line.contains("saved"))
-            .take(saves)
-            .count();
-        assert_eq!(seen, saves);
+        // The temporary file is there only while a save is under way.
+        let start = Instant::now();
+        while !temp.exists() {
+            assert!(start.elapsed() < Duration::from_secs(10), "no save seen");
+        }
         child.kill().unwrap();
         child.wait().unwrap();
-        assert!(grants.list().unwrap().contains(&kept), "after {saves}");
+
+        let now = grants.list().unwrap();
+        assert!(now.len() == 300 || now.len() == 301, "{}", now.len());
+        assert_eq!(now[..300], kept[..]);
+        // Still there: the kill came before the save was done.
+        if temp.exists() {
+            mid_save += 1;
+            fs::remove_file(&temp).unwrap();
+        }
+        if mid_save == 5 {
+            break;
+        }
     }
+    assert_eq!(mid_save, 5, "kills that landed inside a save");
 
     // A half written file left by a kill changes nothing and is replaced.
-    write_private(&dir.path().join("connected_apps.json.tmp"), "{\"v\":1,");
-    assert!(grants.list().unwrap().contains(&kept));
+    write_private(&temp, "{\"v\":1,");
+    assert_eq!(grants.list().unwrap()[..300], kept[..]);
     grants
         .add("Next", &key(2).sha256(), Allow::default())
         .unwrap();
     assert!(grants.find(&key(2)).is_some());
-    assert!(!dir.path().join("connected_apps.json.tmp").exists());
+    assert!(!temp.exists());
 }
