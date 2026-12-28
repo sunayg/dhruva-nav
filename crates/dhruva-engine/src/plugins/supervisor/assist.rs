@@ -12,14 +12,9 @@ use super::super::assist::{Ask, AssistRefused, AssistState, AssistTool, RUN_LIMI
 use super::super::jobs::line;
 use super::*;
 
-const PERSON: &str = "A person is using this plugin. Ask again later.";
 pub(super) const TOO_LONG: &str = "The run took over 5 minutes and was stopped.";
-/// Of a run that was never sent to the plugin.
-const NOT_STARTED: &str = "Dhruva is busy. Ask again later.";
 /// A quick tool waits this long for the plugin and a worker.
 const HELD_LIMIT: Duration = Duration::from_secs(10);
-const BROKE: &str = "The plugin broke on this question.";
-const STOPPED: &str = "The plugin stopped.";
 /// A host has this long to answer a quick call of an AI app, or a job of one
 /// that it was told to cancel (it gives a job 5 s itself). After that it is a
 /// bad host.
@@ -41,7 +36,55 @@ pub(super) struct Going {
     /// The call, once it is sent (the plugin was free).
     call: Option<CallId>,
     /// Why it was told to stop; its answer no longer counts.
-    stop: Option<&'static str>,
+    stop: Option<Why>,
+}
+
+/// Why the engine itself ended a run or a question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Why {
+    Person,
+    TooLong,
+    /// A run that was never sent to the plugin.
+    NotStarted,
+    NoAnswer,
+    Cancelled,
+    Stopped,
+    Broke,
+}
+
+impl Why {
+    /// What a run says of it.
+    fn text(self) -> &'static str {
+        match self {
+            Why::Person => "A person is using this plugin. Ask again later.",
+            Why::TooLong => TOO_LONG,
+            Why::NotStarted => "Dhruva is busy. Ask again later.",
+            Why::NoAnswer => "The plugin did not answer in time.",
+            Why::Cancelled => "cancelled",
+            Why::Stopped => "The plugin stopped.",
+            Why::Broke => "The plugin broke on this question.",
+        }
+    }
+
+    /// What the caller of a question is told.
+    fn refused(self) -> AssistRefused {
+        match self {
+            Why::Person => AssistRefused::Person,
+            Why::TooLong | Why::NotStarted | Why::NoAnswer => AssistRefused::TooLate,
+            Why::Cancelled | Why::Stopped => AssistRefused::Stopped,
+            Why::Broke => AssistRefused::Broke,
+        }
+    }
+}
+
+/// How a run or a question did not get its answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Failure {
+    Engine(Why),
+    /// The answer breaks a rule.
+    Bad(String),
+    /// The plugin's own words.
+    Plugin(String),
 }
 
 enum What {
@@ -65,18 +108,45 @@ fn is_object(json: &str) -> bool {
 }
 
 /// The answer of a run, checked: the host is not trusted.
-fn answer_of(result: Result<CallOutput, String>) -> Result<String, String> {
+fn answer_of(result: Result<CallOutput, String>) -> Result<String, Failure> {
+    let bad = |why: &str| Err(Failure::Bad(why.to_string()));
     match result {
         Ok(CallOutput::Value(Value::Text(t))) if t.len() <= MAX_ASSIST_ANSWER_BYTES => Ok(t),
-        Ok(CallOutput::Value(Value::Text(_))) => Err("The plugin's answer is over 48 KiB.".into()),
-        Ok(_) => Err("The plugin gave no answer.".into()),
-        Err(t) => Err(validate::clip(&t, MAX_TEXT_CHARS)),
+        Ok(CallOutput::Value(Value::Text(_))) => bad("The plugin's answer is over 48 KiB."),
+        Ok(_) => bad("The plugin gave no answer."),
+        Err(t) => Err(Failure::Plugin(validate::clip(&t, MAX_TEXT_CHARS))),
     }
 }
 
-/// The line a person is asked, checked again: the host is not trusted.
-fn asked(line: Result<String, String>) -> Result<String, String> {
-    line.and_then(|l| check_ask_line(&l).map(|()| l))
+/// What a question's caller gets. The line a person is asked is checked
+/// again: the host is not trusted.
+fn asked(line: Result<String, Failure>) -> Result<String, AssistRefused> {
+    match line {
+        Ok(l) => check_ask_line(&l).map(|()| l).map_err(AssistRefused::Bad),
+        Err(Failure::Engine(why)) => Err(why.refused()),
+        Err(Failure::Bad(why)) => Err(AssistRefused::Bad(why)),
+        Err(Failure::Plugin(why)) => Err(AssistRefused::Plugin(why)),
+    }
+}
+
+/// The backstop on a host for an AI's call. Its time starts once a worker
+/// was free for the call, so that a healthy host is not stopped for being
+/// busy; while the host loads a plugin it is not judged. `others`: the other
+/// calls that run or wait in the host. Gives the new time to answer by, and
+/// whether it is past.
+fn backstop(
+    due: Option<Duration>,
+    now: Duration,
+    others: usize,
+    workers: usize,
+    loading: bool,
+) -> (Option<Duration>, bool) {
+    match due {
+        Some(_) if loading => (Some(now + ANSWER_WITHIN), false),
+        Some(due) => (Some(due), now >= due),
+        None if loading || others >= workers => (None, false),
+        None => (Some(now + ANSWER_WITHIN), false),
+    }
 }
 
 /// May an AI's run or question be sent to a host now? It takes one worker at
@@ -105,7 +175,7 @@ impl Sup {
                 && self.plugs.get(&g.plugin).is_some_and(|p| p.kind() == kind)
         });
         if holds && self.peoples_jobs(kind) + 1 > job_slots(self.workers) {
-            self.assist_stop(PERSON);
+            self.assist_stop(Why::Person);
         }
     }
 
@@ -339,12 +409,12 @@ impl Sup {
     }
 
     /// End the run or question with this answer.
-    fn assist_end(&mut self, result: Result<String, String>) {
+    fn assist_end(&mut self, result: Result<String, Failure>) {
         let Some(g) = self.going.take() else {
             return;
         };
         let result = match g.stop {
-            Some(why) => Err(why.to_string()),
+            Some(why) => Err(Failure::Engine(why)),
             None => result,
         };
         match g.what {
@@ -356,20 +426,21 @@ impl Sup {
                             AssistState::Failed("The plugin's answer is not a JSON object.".into())
                         }
                     },
-                    Err(why) => AssistState::Failed(why),
+                    Err(Failure::Engine(why)) => AssistState::Failed(why.text().into()),
+                    Err(Failure::Bad(why) | Failure::Plugin(why)) => AssistState::Failed(why),
                 };
                 let now = self.now();
                 lock(&self.shared.assist).ended(run, state, now);
             }
             What::Question { reply, .. } => {
-                let _ = reply.send(asked(result).map_err(AssistRefused::Bad));
+                let _ = reply.send(asked(result));
             }
         }
     }
 
     /// Stop what is going: a job that was sent is told to cancel and ends
     /// when it returns (the host gives it 5 s), a call not sent ends now.
-    fn assist_stop(&mut self, why: &'static str) {
+    fn assist_stop(&mut self, why: Why) {
         let Some(g) = self.going.as_mut() else {
             return;
         };
@@ -378,7 +449,7 @@ impl Sup {
         }
         if g.call.is_none() {
             g.stop = Some(why);
-            self.assist_end(Err(why.into()));
+            self.assist_end(Err(Failure::Engine(why)));
             return;
         }
         // A quick call is over in 2 s anyway: its answer stands.
@@ -416,26 +487,28 @@ impl Sup {
             p.state == PluginState::Running && g.call.is_none_or(|c| p.inflight == Some(c))
         });
         if !alive {
-            self.assist_end(Err(STOPPED.into()));
+            self.assist_end(Err(Failure::Engine(Why::Stopped)));
             return;
         }
         let why = match &g.what {
             // Its app cancelled it.
-            What::Run { run, .. } if !lock(&self.shared.assist).has(*run) => Some("cancelled"),
-            What::Run { deadline, .. } if now >= *deadline && g.call.is_none() => Some(NOT_STARTED),
+            What::Run { run, .. } if !lock(&self.shared.assist).has(*run) => Some(Why::Cancelled),
+            What::Run { deadline, .. } if now >= *deadline && g.call.is_none() => {
+                Some(Why::NotStarted)
+            }
             // A quick call that was sent has its own limit (`expect_answer`).
             What::Run {
                 deadline,
                 is_job: true,
                 ..
-            } if now >= *deadline => Some(TOO_LONG),
+            } if now >= *deadline => Some(Why::TooLong),
             What::Question { until, .. } if g.call.is_none() && Instant::now() >= *until => {
-                Some("The plugin did not answer in time.")
+                Some(Why::NoAnswer)
             }
             _ => None,
         };
         // The person comes first.
-        let why = why.or_else(|| self.person_waiting(&id).then_some(PERSON));
+        let why = why.or_else(|| self.person_waiting(&id).then_some(Why::Person));
         if let Some(why) = why {
             self.assist_stop(why);
         }
@@ -501,17 +574,36 @@ impl Sup {
         true
     }
 
+    /// The other calls that run or wait in the host of `id`.
+    fn others_running(&self, kind: HostKind, id: &str) -> usize {
+        self.plugs
+            .iter()
+            .filter(|(other, p)| *other != id && p.kind() == kind && p.running())
+            .count()
+    }
+
     /// The AI's call that this plugin has running must be answered within
-    /// [`ANSWER_WITHIN`] (`slot_timers`). Does nothing for any other call.
+    /// [`ANSWER_WITHIN`] of a worker being free for it (`slot_timers`). Does
+    /// nothing for any other call.
     pub(super) fn expect_answer(&mut self, id: &str, now: Duration) {
         if !self.answers_ai(id) {
             return;
         }
+        let Some(kind) = self.plugs.get(id).map(Plug::kind) else {
+            return;
+        };
+        let (due, _) = backstop(
+            None,
+            now,
+            self.others_running(kind, id),
+            self.workers,
+            false,
+        );
         if let Some(p) = self.plugs.get_mut(id)
             && let Some(call) = p.inflight
             && p.answer_by.is_none_or(|(c, _)| c != call)
         {
-            p.answer_by = Some((call, now + ANSWER_WITHIN));
+            p.answer_by = Some((call, due));
         }
     }
 
@@ -522,18 +614,23 @@ impl Sup {
             .plugs
             .values()
             .any(|p| p.kind() == kind && p.load_sent_at.is_some());
+        let waiting: Vec<(String, CallId, Option<Duration>)> = self
+            .plugs
+            .iter()
+            .filter_map(|(id, p)| {
+                let (call, due) = p.answer_by?;
+                (p.kind() == kind && p.inflight == Some(call)).then(|| (id.clone(), call, due))
+            })
+            .collect();
         let mut late = None;
-        for (id, p) in &mut self.plugs {
-            let Some((call, due)) = p.answer_by else {
-                continue;
-            };
-            if p.kind() != kind || p.inflight != Some(call) {
-                continue;
+        for (id, call, due) in waiting {
+            let others = self.others_running(kind, &id);
+            let (due, past) = backstop(due, now, others, self.workers, loading);
+            if let Some(p) = self.plugs.get_mut(&id) {
+                p.answer_by = Some((call, due));
             }
-            if loading {
-                p.answer_by = Some((call, now + ANSWER_WITHIN));
-            } else if now >= due {
-                late = Some(id.clone());
+            if past {
+                late = Some(id);
             }
         }
         late
@@ -596,7 +693,7 @@ impl Sup {
     pub(super) fn assist_broke(&mut self, id: &str) {
         lock(&self.shared.assist).broke(id);
         if self.going.as_ref().is_some_and(|g| g.plugin == id) {
-            self.assist_end(Err(BROKE.into()));
+            self.assist_end(Err(Failure::Engine(Why::Broke)));
         }
     }
 
@@ -653,8 +750,47 @@ mod tests {
     #[test]
     fn a_line_from_the_host_is_checked_again() {
         assert_eq!(asked(Ok("Get it".into())), Ok("Get it".into()));
-        assert!(asked(Ok("a".repeat(201))).is_err());
-        assert!(asked(Ok("a\nb".into())).is_err());
-        assert_eq!(asked(Err("no".into())), Err("no".into()));
+        for line in ["a".repeat(201), "a\nb".into()] {
+            assert!(matches!(asked(Ok(line)), Err(AssistRefused::Bad(_))));
+        }
+    }
+
+    #[test]
+    fn only_the_plugins_own_words_are_the_plugins_refusal() {
+        let got = asked(Err(Failure::Plugin("no".into())));
+        assert_eq!(got, Err(AssistRefused::Plugin("no".into())));
+        for (why, refused) in [
+            (Why::Person, AssistRefused::Person),
+            (Why::NoAnswer, AssistRefused::TooLate),
+            (Why::Stopped, AssistRefused::Stopped),
+            (Why::Broke, AssistRefused::Broke),
+        ] {
+            assert_eq!(asked(Err(Failure::Engine(why))), Err(refused));
+        }
+    }
+
+    #[test]
+    fn the_time_to_answer_starts_when_a_worker_was_free() {
+        let s = Duration::from_secs;
+        // Every worker taken by others: not started, however long it is.
+        assert_eq!(backstop(None, s(0), 2, 2, false), (None, false));
+        assert_eq!(backstop(None, s(100), 2, 2, false), (None, false));
+        // One free: ten seconds from now.
+        assert_eq!(backstop(None, s(100), 1, 2, false), (Some(s(110)), false));
+        // Started, others come after: it is not put off.
+        assert_eq!(
+            backstop(Some(s(110)), s(105), 2, 2, false),
+            (Some(s(110)), false)
+        );
+        assert_eq!(
+            backstop(Some(s(110)), s(110), 2, 2, false),
+            (Some(s(110)), true)
+        );
+        // A load is not judged.
+        assert_eq!(
+            backstop(Some(s(110)), s(200), 0, 2, true),
+            (Some(s(210)), false)
+        );
+        assert_eq!(backstop(None, s(200), 0, 2, true), (None, false));
     }
 }

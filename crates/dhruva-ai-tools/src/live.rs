@@ -84,6 +84,10 @@ pub mod words {
     pub const NO_SUCH_RUN: &str = "There is no such run. A result is kept for 10 minutes.";
     pub const PLUGIN_BUSY: &str = "That plugin is busy. Ask again in a moment.";
     pub const PLUGIN_NOT_RUNNING: &str = "That plugin is not running.";
+    pub const PLUGIN_PERSON: &str = "A person is using that plugin. Ask again later.";
+    pub const PLUGIN_LATE: &str = "The plugin did not answer in time.";
+    pub const PLUGIN_STOPPED: &str = "The plugin stopped.";
+    pub const PLUGIN_BROKE: &str = "The plugin broke on this question.";
     pub const PLUGIN_BROKEN: &str = "That plugin broke on an AI app's question. It is closed \
          to AI apps until Dhruva restarts.";
     pub const NEEDS_YES: &str = "A person says yes to that in Dhruva first.";

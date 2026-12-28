@@ -5,6 +5,7 @@
 //! so does the MCP server from its copy of the plugins while Dhruva is
 //! closed: both say the same.
 
+use std::collections::BTreeMap;
 use std::f64::consts::PI;
 use std::time::Instant;
 
@@ -13,17 +14,51 @@ use dhruva_engine::Engine;
 use dhruva_engine::plugins::assist::{AssistPlugin, AssistRefused, AssistState, RunForecast};
 use dhruva_engine::plugins::forecast::ForecastValue;
 use dhruva_plugin_protocol::{FieldLevel, FieldQuantity, HostError};
+use uuid::Uuid;
 
 use crate::gate::AppGrant;
 use crate::live::words::{
     MAX_PLUGIN_LIST_BYTES, MAX_WEATHER_ASKS, MAX_WEATHER_BYTES, NEEDS_YES, NO_SUCH_RUN,
-    NO_SUCH_TOOL, NOT_SWITCHED_ON, PLUGIN_BROKEN, PLUGIN_BUSY, PLUGIN_NOT_RUNNING, PLUGIN_REFUSED,
-    TOO_MANY_PLACES, TOO_MUCH_WEATHER,
+    NO_SUCH_TOOL, NOT_SWITCHED_ON, PLUGIN_BROKE, PLUGIN_BROKEN, PLUGIN_BUSY, PLUGIN_LATE,
+    PLUGIN_NOT_RUNNING, PLUGIN_PERSON, PLUGIN_REFUSED, PLUGIN_STOPPED, TOO_MANY_PLACES,
+    TOO_MUCH_WEATHER,
 };
 use crate::live::{
     ForecastNow, No, PluginNow, PluginsNow, RunNow, Told, ToolNow, WeatherAsk, WeatherNow,
     WeatherValue,
 };
+
+/// Runs remembered for one app: the engine keeps 8 ended ones, and one goes.
+const RUNS_PER_APP: usize = 9;
+
+/// The runs apps started, by the number the app was told: which app, and with
+/// which plugin.
+pub type Runs = BTreeMap<u64, (Uuid, String)>;
+
+/// Remember a run. One app's runs never push out another's.
+pub fn remember_run(runs: &mut Runs, run: u64, app: Uuid, plugin: &str) {
+    let mut its = runs.iter().filter(|(_, (of, _))| *of == app);
+    let oldest = its.next().map(|(run, _)| *run);
+    if its.count() + 1 >= RUNS_PER_APP
+        && let Some(oldest) = oldest
+    {
+        runs.remove(&oldest);
+    }
+    runs.insert(run, (app, plugin.to_string()));
+}
+
+/// Forget the runs of `app` with `plugin`; their numbers.
+pub fn take_runs(runs: &mut Runs, app: Uuid, plugin: &str) -> Vec<u64> {
+    let its: Vec<u64> = runs
+        .iter()
+        .filter(|(_, (of, with))| *of == app && with == plugin)
+        .map(|(run, _)| *run)
+        .collect();
+    its.iter().for_each(|run| {
+        runs.remove(run);
+    });
+    its
+}
 
 /// The most characters of a forecast's source.
 const MAX_SOURCE_CHARS: usize = 200;
@@ -191,7 +226,12 @@ pub fn not_run(why: AssistRefused) -> No {
         AssistRefused::NeedsYes => refused(NEEDS_YES),
         // A network tool is never run here.
         AssistRefused::InternetOff => refused(PLUGIN_REFUSED),
-        AssistRefused::Bad(why) => No::Plugin(why),
+        AssistRefused::Bad(why) => No::Refused(why),
+        AssistRefused::Plugin(why) => No::Plugin(why),
+        AssistRefused::Person => refused(PLUGIN_PERSON),
+        AssistRefused::TooLate => refused(PLUGIN_LATE),
+        AssistRefused::Stopped => refused(PLUGIN_STOPPED),
+        AssistRefused::Broke => refused(PLUGIN_BROKE),
     }
 }
 

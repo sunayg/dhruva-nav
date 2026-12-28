@@ -16,6 +16,7 @@ use dhruva_ai_tools::gate::{Allow, AppGrant, Grants};
 use dhruva_ai_tools::live::words::{NOT_SWITCHED_ON, PLUGIN_REFUSED};
 use dhruva_ai_tools::live::{Ask, Live, No, PluginsNow, Reached, RunNow, Told, ask_dhruva};
 use dhruva_core::LatLon;
+use dhruva_engine::plugins::assist::AssistState;
 use dhruva_engine::plugins::{InProcessLauncher, PluginCode, PluginHooks};
 use dhruva_engine::{
     AnchorState, DraftKind, Engine, EngineConfig, EngineEvent, FixSource, HostKind, InstallSource,
@@ -27,6 +28,7 @@ use tempfile::TempDir;
 use uuid::Uuid;
 
 use crate::connected_apps::ConnectedApps;
+use crate::live_desk::lock;
 use crate::live_desk::tests::key;
 
 /// Long, for the first compile of the component in a debug build.
@@ -75,46 +77,53 @@ struct Rig {
 
 impl Rig {
     fn new() -> Rig {
+        Rig::with(&[ID])
+    }
+
+    /// The probe installed under each of `ids` (the first is [`ID`]).
+    fn with(ids: &[&str]) -> Rig {
         let dir = TempDir::new().unwrap();
         let data = dir.path().join("engine");
-        let folder = data.join("plugins").join(ID);
-        std::fs::create_dir_all(folder.join("data")).unwrap();
-        std::fs::write(
-            folder.join("plugin.toml"),
-            format!(
-                "id = \"{ID}\"\nname = \"Probe\"\nversion = \"1.0.0\"\napi = \"0.1.0\"\n\
+        for &id in ids {
+            let folder = data.join("plugins").join(id);
+            std::fs::create_dir_all(folder.join("data")).unwrap();
+            std::fs::write(
+                folder.join("plugin.toml"),
+                format!(
+                    "id = \"{id}\"\nname = \"Probe\"\nversion = \"1.0.0\"\napi = \"0.1.0\"\n\
                  author = \"A\"\nlicence = \"MIT\"\nsource = \"https://example.org/p\"\n\
                  description = \"A test.\"\n[permissions]\nnetwork = \"A reason\"\n\
                  [network]\nhosts = [\"grib.example.org\", \"*.example.net\"]\n\
                  [files]\n\"plugin.wasm\" = \"{}\"\n",
-                "00".repeat(32)
-            ),
-        )
-        .unwrap();
-        PluginStore::open(&data)
-            .unwrap()
-            .upsert(&InstalledPlugin {
-                id: ID.to_string(),
-                version: "1.0.0".into(),
-                sha256: [1; 32],
-                key: Some([7; 32]),
-                source: InstallSource::File,
-                on: true,
-                granted: vec![
-                    Permission::Position,
-                    Permission::RoutesRead,
-                    Permission::Notices,
-                    Permission::Network,
-                    Permission::FieldsRead,
-                ],
-                revoked: vec![],
-                memory_bytes: 128 << 20,
-                storage_bytes: 64 << 20,
-                licence: "MIT".into(),
-                host: HostKind::Gpl,
-                notices_muted: false,
-            })
+                    "00".repeat(32)
+                ),
+            )
             .unwrap();
+            PluginStore::open(&data)
+                .unwrap()
+                .upsert(&InstalledPlugin {
+                    id: id.to_string(),
+                    version: "1.0.0".into(),
+                    sha256: [1; 32],
+                    key: Some([7; 32]),
+                    source: InstallSource::File,
+                    on: true,
+                    granted: vec![
+                        Permission::Position,
+                        Permission::RoutesRead,
+                        Permission::Notices,
+                        Permission::Network,
+                        Permission::FieldsRead,
+                    ],
+                    revoked: vec![],
+                    memory_bytes: 128 << 20,
+                    storage_bytes: 64 << 20,
+                    licence: "MIT".into(),
+                    host: HostKind::Gpl,
+                    notices_muted: false,
+                })
+                .unwrap();
+        }
         let later_s = Arc::new(AtomicUsize::new(0));
         let start = Utc::now();
         let clock = later_s.clone();
@@ -139,7 +148,9 @@ impl Rig {
             apps,
             later_s,
         };
-        wait_until("the probe runs", || !rig.engine.assist_plugins().is_empty());
+        wait_until("the probe runs", || {
+            rig.engine.assist_plugins().len() == ids.len()
+        });
         rig
     }
 
@@ -744,4 +755,85 @@ fn alarm_mob_and_arrival_on_time_with_a_run_going() {
         caller.join().unwrap();
     }
     r.engine.assist_cancel(app.id);
+}
+
+#[test]
+fn the_line_is_only_for_the_file_it_was_asked_about() {
+    let r = Rig::new();
+    let app = r.switched_on(1);
+    let id = r.leave(&app, json!({"say": "Get B"}), TimeDelta::zero());
+    // The file was swapped between the plugin's line and the queue.
+    let asked = super::plugins::Asked {
+        proposal: Proposal::PluginRun {
+            plugin: ID.into(),
+            tool: "get".into(),
+            args: json!({"say": "Get A"}),
+        },
+        line: "Get A".into(),
+    };
+    let desk = r.apps.live().unwrap();
+    let got = desk.offer(&mut lock(&desk.book), &app, id, true, Some(asked));
+    assert_eq!(got.map(|_| ()), Err(No::Busy));
+    assert_eq!(r.drafts(), 0);
+}
+
+#[test]
+fn one_apps_runs_do_not_push_out_anothers() {
+    let r = Rig::new();
+    let first = r.switched_on(1);
+    let second = r.switched_on(2);
+    let kept = r.run(&first, "echo", json!({"a": 1})).unwrap().run;
+    r.ended(&first, kept);
+    for _ in 0..70 {
+        let run = r.run(&second, "echo", json!({})).unwrap().run;
+        r.ended(&second, run);
+    }
+    let done = r.result(&first, kept).unwrap();
+    assert_eq!(done.answer, Some(json!({"echo": {"a": 1}})));
+}
+
+#[test]
+fn turning_one_plugin_off_cancels_only_its_runs() {
+    const OTHER: &str = "org.example.other";
+    let r = Rig::with(&[ID, OTHER]);
+    let app = r.switched_on(1);
+    r.apps.set_plugin(&app.id.to_string(), OTHER, true).unwrap();
+    let app = r.grant(app.id);
+    let kept = r.run(&app, "echo", json!({})).unwrap().run;
+    r.ended(&app, kept);
+    let ask = Ask::PluginRun {
+        plugin: OTHER.into(),
+        tool: "slow".into(),
+        args: json!({"ms": 600_000}),
+    };
+    let Ok(Told::Run(going)) = r.ask(&app, ask) else {
+        panic!("no run");
+    };
+    r.apps
+        .set_plugin(&app.id.to_string(), OTHER, false)
+        .unwrap();
+    let app = r.grant(app.id);
+    wait_until("its run is cancelled", || {
+        r.engine.assist_state(app.id, going.run) == AssistState::Gone
+    });
+    assert!(r.result(&app, kept).unwrap().answer.is_some());
+}
+
+#[test]
+fn a_download_the_engine_refuses_leaves_the_file_to_the_server() {
+    let r = Rig::new();
+    let app = r.switched_on(1);
+    let ask = Proposal::PluginRun {
+        plugin: ID.into(),
+        tool: "echo".into(),
+        args: json!({}),
+    };
+    let id = DraftBox::at(&r.own(), app.id)
+        .put(&app.key_sha256, &ask, None, Utc::now())
+        .unwrap();
+    let got = r.ask(&app, Ask::Draft { id });
+    // The engine's words, not the plugin's, and no end in the file.
+    let why = "That tool does not use the network.";
+    assert_eq!(got, Err(No::Refused(why.into())));
+    assert_eq!((r.drafts(), r.state(&app, id)), (0, DraftState::Waiting));
 }

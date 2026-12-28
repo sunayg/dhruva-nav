@@ -25,7 +25,10 @@ use dhruva_engine::plugins::{
     ExitReason, HostConn, HostLauncher, HostMemory, InProcessLauncher, PluginCode, PluginHooks,
     PluginState, PluginTime,
 };
-use dhruva_engine::{AnchorState, Engine, HostKind, InstallSource, InstalledPlugin, PluginStore};
+use dhruva_engine::{
+    AiDraft, AiDraftData, AnchorState, Engine, HostKind, InstallSource, InstalledPlugin,
+    PluginStore,
+};
 use dhruva_plugin_protocol::{Permission, UiAction, UiKind, UiNode};
 use net_server::{Server, respond};
 use tempfile::TempDir;
@@ -914,8 +917,12 @@ fn a_line_a_person_could_misread_is_refused() {
         "  ".into(),
     ] {
         r.engine.plugins_barrier();
+        // The host refuses it first, the engine if the host does not.
         assert!(
-            matches!(ask(say.clone()), Err(AssistRefused::Bad(_))),
+            matches!(
+                ask(say.clone()),
+                Err(AssistRefused::Bad(_) | AssistRefused::Plugin(_))
+            ),
             "{say:?}"
         );
     }
@@ -995,4 +1002,74 @@ fn a_host_over_memory_while_an_ai_runs_elsewhere_strikes_nobody() {
         store.strikes(SECOND)
     );
     assert!(store.strikes(ID).is_empty());
+}
+
+#[test]
+fn a_press_ends_a_waiting_question_and_it_is_not_the_plugins_no() {
+    const THIRD: &str = "org.example.third";
+    // Three workers: with two taken by the person's downloads, no question
+    // of an AI's is sent to the last.
+    let r = Rig::with(&[ID, SECOND, THIRD], Some(3));
+    wait_until("all run", || r.engine.assist_plugins().len() == 3);
+    let url = format!(r#"{{"url":"https://{HOST}:{}/hold"}}"#, r.server.port());
+    for id in [SECOND, THIRD] {
+        r.engine.assist_approved(id, "get", &url).unwrap();
+    }
+    wait_until("both downloads wait", || r.server.requests().len() == 2);
+    let engine = &r.engine;
+    let got = std::thread::scope(|scope| {
+        let url = r.url();
+        let asked = scope.spawn(move || engine.assist_ask(ID, "get", &url, Instant::now() + WAIT));
+        std::thread::sleep(Duration::from_millis(500));
+        engine.plugins_barrier();
+        assert!(!asked.is_finished(), "the question was not kept waiting");
+        r.press("go");
+        asked.join().unwrap()
+    });
+    assert_eq!(got, Err(AssistRefused::Person));
+    for _ in 0..2 {
+        r.release.send(()).unwrap();
+    }
+}
+
+#[test]
+fn a_changed_plugin_ends_its_download_draft() {
+    let r = Rig::new();
+    let data = r.dir.path().join("data");
+    let waiting = || {
+        let d = r
+            .engine
+            .add_ai_draft(&AiDraft {
+                id: Uuid::new_v4(),
+                app: APP,
+                app_name: "Test app".into(),
+                made: r.clock.now(),
+                what: AiDraftData::PluginRun {
+                    plugin: ID.into(),
+                    tool: "get".into(),
+                    args: r.url(),
+                    asks: "Get it".into(),
+                },
+                note: None,
+            })
+            .unwrap();
+        r.engine.draft(d.id).unwrap()
+    };
+    let d = waiting();
+    let store = PluginStore::open(&data).unwrap();
+    let mut row = store.get(ID).unwrap().unwrap();
+    // As an update that names the same sites does.
+    row.sha256 = [2; 32];
+    store.upsert(&row).unwrap();
+    let why = r
+        .engine
+        .approve_draft(d.id, d.hash)
+        .unwrap_err()
+        .to_string();
+    assert!(why.contains("The plugin has changed"), "{why}");
+    assert!(r.engine.draft(d.id).is_none());
+    assert!(r.server.requests().is_empty());
+    // The new one may be proposed, and runs.
+    let d = waiting();
+    r.engine.approve_draft(d.id, d.hash).unwrap();
 }

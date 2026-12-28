@@ -513,8 +513,9 @@ struct Plug {
     approved_until: Option<Duration>,
     /// It was told to: its answer no longer counts.
     approved_late: bool,
-    /// The AI's call that must be answered by this time (`assist.rs`).
-    answer_by: Option<(CallId, Duration)>,
+    /// The AI's call that must be answered by this time, `None` until a
+    /// worker was free for it (`assist.rs`).
+    answer_by: Option<(CallId, Option<Duration>)>,
 }
 
 /// A job that `jobs.start` accepted and that waits for its plugin's `on-ui`
@@ -1340,7 +1341,7 @@ impl Sup {
                 if let Some(t) = p.load_sent_at {
                     due(t + LOAD_TIMEOUT);
                 }
-                if let Some((call, t)) = p.answer_by
+                if let Some((call, Some(t))) = p.answer_by
                     && p.inflight == Some(call)
                 {
                     due(t);
@@ -1825,7 +1826,7 @@ impl Sup {
             if fg && p.load_sent_at.is_some() {
                 p.load_sent_at = Some(now);
             }
-            if fg && let Some((_, due)) = &mut p.answer_by {
+            if fg && let Some((_, Some(due))) = &mut p.answer_by {
                 *due = now + assist::ANSWER_WITHIN;
             }
             if p.state == PluginState::Running {
