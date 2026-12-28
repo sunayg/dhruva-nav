@@ -81,6 +81,35 @@ const _broken = DataStoreErrorDto(
   canStartNew: true,
 );
 
+const _asks =
+    'Weather wants to download: wind and pressure for the Arabian Sea, '
+    'three days, every three hours\nFrom grib.bosun.io, nomads.ncep.noaa.gov';
+
+DraftDto downloadDraft({String sourceName = 'My AI app'}) => DraftDto(
+  id: 'd1',
+  plugin: '',
+  sourceName: sourceName,
+  kind: DraftKindDto.pluginRun,
+  name: 'Weather',
+  points: const [],
+  pointCount: 0,
+  summary: _asks,
+  createdMs: 1766000000000,
+  hash: Uint8List.fromList(List.filled(32, 5)),
+  fromAi: true,
+);
+
+/// An engine that will not start a download just now; the draft waits.
+class _NoInternetApi extends FakeEngineApi {
+  @override
+  Future<void> approveDraft(String id, Uint8List hash) async {
+    throw const BridgeError(
+      kind: BridgeErrorKind.invalidInput,
+      message: 'Plugins may not use the internet',
+    );
+  }
+}
+
 const _activeMob = MobStateDto(
   active: true,
   marks: [
@@ -284,6 +313,113 @@ void main() {
       }
     }
   }
+
+  eachVariant('the download draft names the app, the plugin and the sites', (
+    tester,
+    v,
+  ) async {
+    await pumpApp(tester, v);
+    await drafted(tester, [downloadDraft()]);
+    final line = 'AI app “My AI app” proposes: $_asks · Show';
+    expectWhole(tester, find.byKey(const Key('draftsStrip')), line);
+    await open(tester);
+    final sheet = find.byKey(const Key('draftSheet'));
+    expect(find.text('AI app “My AI app” proposes'), findsOneWidget);
+    expect(find.text('Download: Weather'), findsOneWidget);
+    expectWhole(tester, sheet, _asks);
+    final yes = find.byKey(const Key('draftApprove'));
+    expect(
+      find.descendant(of: yes, matching: find.text('Download')),
+      findsOneWidget,
+    );
+    expect(find.text('Approve'), findsNothing);
+    expect(find.byKey(const Key('draftOnChart')), findsNothing);
+  });
+
+  for (final linux in [false, true]) {
+    for (final density in UiDensity.values) {
+      for (final mode in ColourModeDto.values) {
+        final v = Variant(density, linux, mode);
+        testWidgets('the download draft is never cut, has no white at night '
+            'and keeps its tap targets [${v.name}]', (tester) async {
+          if (linux) {
+            debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+          }
+          tester.platformDispatcher.textScaleFactorTestValue = 2;
+          addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+          try {
+            final draft = downloadDraft(sourceName: _longApp);
+            await pumpPage(
+              tester,
+              v,
+              Scaffold(
+                body: SingleChildScrollView(
+                  child: Column(
+                    children: [
+                      DraftsStrip(draft: draft, more: 0, onShow: () {}),
+                      DraftSheetBody(
+                        draft: draft,
+                        busy: false,
+                        error: 'Plugins may not use the internet',
+                        onApprove: () {},
+                        onDismiss: () {},
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+            expectWhole(
+              tester,
+              find.byKey(const Key('draftsStrip')),
+              'AI app “$_longApp” proposes: $_asks · Show',
+            );
+            expectFloor(tester, v.floor, 'download strip ${v.name}');
+            await expectNoWhite(tester, v);
+            await tester.ensureVisible(find.byKey(const Key('draftApprove')));
+            await tester.pumpAndSettle();
+            // The word on the button is in one piece.
+            final word = tester.renderObject<RenderParagraph>(
+              find.descendant(
+                of: find.text('Download'),
+                matching: find.byType(RichText),
+              ),
+            );
+            expect(
+              word.size.width,
+              greaterThanOrEqualTo(word.getMinIntrinsicWidth(double.infinity)),
+            );
+            expectFloor(tester, v.floor, 'download sheet ${v.name}');
+            await expectNoWhite(tester, v);
+            expect(tester.takeException(), isNull);
+          } finally {
+            debugDefaultTargetPlatformOverride = null;
+          }
+        });
+      }
+    }
+  }
+
+  eachVariant('a refused download keeps the sheet open with the reason', (
+    tester,
+    v,
+  ) async {
+    api = _NoInternetApi();
+    await pumpApp(tester, v);
+    await drafted(tester, [downloadDraft()]);
+    await open(tester);
+    await approve(tester);
+    expect(find.byKey(const Key('draftSheet')), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('draftError')),
+        matching: find.textContaining('Plugins may not use the internet'),
+        matchRoot: true,
+      ),
+      findsOneWidget,
+    );
+    expect(find.byKey(const Key('draftApprove')), findsOneWidget);
+  });
 
   eachVariant('no white at night, tap targets hold', (tester, v) async {
     final draft = aiDraft(sourceName: _longApp, kind: DraftKindDto.startRoute);

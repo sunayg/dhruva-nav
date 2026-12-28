@@ -190,14 +190,15 @@ mod linux {
             .collect();
         for g in &app.plugins {
             if !facts.iter().any(|p| p.id == g.id) {
+                let (name, network) = live
+                    .and_then(|l| l.installed(&g.id))
+                    .unwrap_or_else(|| (g.id.clone(), g.network));
                 rows.push(AppPlugin {
                     id: g.id.clone(),
-                    name: live
-                        .and_then(|l| l.plugin_name(&g.id))
-                        .unwrap_or_else(|| g.id.clone()),
+                    name,
                     on: true,
                     needs: Vec::new(),
-                    network: g.network,
+                    network,
                 });
             }
         }

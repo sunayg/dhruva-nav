@@ -84,6 +84,24 @@ class DraftSheetBody extends StatelessWidget {
   final VoidCallback onApprove;
   final VoidCallback onDismiss;
 
+  Widget _yes(DhruvaSizes sizes, String label) => FilledButton(
+    key: const Key('draftApprove'),
+    style: FilledButton.styleFrom(
+      minimumSize: Size(sizes.buttonMinWidth, sizes.button),
+    ),
+    onPressed: busy || held ? null : onApprove,
+    child: Text(label),
+  );
+
+  Widget _no(DhruvaSizes sizes) => OutlinedButton(
+    key: const Key('draftDismiss'),
+    style: OutlinedButton.styleFrom(
+      minimumSize: Size(sizes.buttonMinWidth, sizes.button),
+    ),
+    onPressed: busy ? null : onDismiss,
+    child: const Text('Dismiss'),
+  );
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -191,31 +209,20 @@ class DraftSheetBody extends StatelessWidget {
                 ),
                 SizedBox(height: sizes.gapSmall),
               ],
-              Row(
-                children: [
-                  Expanded(
-                    child: FilledButton(
-                      key: const Key('draftApprove'),
-                      style: FilledButton.styleFrom(
-                        minimumSize: Size(sizes.buttonMinWidth, sizes.button),
-                      ),
-                      onPressed: busy || held ? null : onApprove,
-                      child: const Text('Approve'),
-                    ),
-                  ),
-                  SizedBox(width: sizes.gap),
-                  Expanded(
-                    child: OutlinedButton(
-                      key: const Key('draftDismiss'),
-                      style: OutlinedButton.styleFrom(
-                        minimumSize: Size(sizes.buttonMinWidth, sizes.button),
-                      ),
-                      onPressed: busy ? null : onDismiss,
-                      child: const Text('Dismiss'),
-                    ),
-                  ),
-                ],
-              ),
+              // "Download" breaks in two beside Dismiss at large text, so a
+              // download's answers are one under the other.
+              if (draft.kind == DraftKindDto.pluginRun) ...[
+                _yes(sizes, 'Download'),
+                SizedBox(height: sizes.gap),
+                _no(sizes),
+              ] else
+                Row(
+                  children: [
+                    Expanded(child: _yes(sizes, 'Approve')),
+                    SizedBox(width: sizes.gap),
+                    Expanded(child: _no(sizes)),
+                  ],
+                ),
             ],
           ),
         ],
@@ -565,6 +572,8 @@ class DraftChartLayer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // A download has nothing to draw.
+    if (draft.kind == DraftKindDto.pluginRun) return const SizedBox.shrink();
     final sizes = DhruvaSizes.of(context);
     final colour = Theme.of(context).extension<DhruvaColors>()!.warning;
     final pts = [for (final p in draft.points) LatLng(p.at.lat, p.at.lon)];
