@@ -8,6 +8,9 @@
 
 mod cli;
 mod mcp;
+// Until `serve` uses it.
+#[cfg_attr(not(test), expect(dead_code))]
+mod net;
 mod pace;
 
 use std::fs::{self, File, OpenOptions};

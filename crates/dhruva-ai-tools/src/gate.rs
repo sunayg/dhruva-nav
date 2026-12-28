@@ -74,6 +74,17 @@ pub struct Allow {
     pub position: bool,
 }
 
+/// Which way an app comes in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Via {
+    /// On this computer, with a key the MCP server made.
+    #[default]
+    Computer,
+    /// On another device, over the VPN, with a key Dhruva made.
+    Vpn,
+}
+
 /// One let-in app.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppGrant {
@@ -82,6 +93,9 @@ pub struct AppGrant {
     pub key_sha256: String,
     pub allow: Allow,
     pub added: DateTime<Utc>,
+    /// A list from before the VPN has none: those apps are on this computer.
+    #[serde(default)]
+    pub via: Via,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -143,16 +157,49 @@ impl Grants {
         Ok(list.apps)
     }
 
-    /// The app that holds `key`, if it was let in. Any error: `None`.
+    /// The app on this computer that holds `key`, if it was let in. Any
+    /// error: `None`.
     pub fn find(&self, key: &AppKey) -> Option<AppGrant> {
-        // Digests are compared, so timing tells nothing about a key.
-        let hash = key.sha256();
-        self.list().ok()?.into_iter().find(|a| a.key_sha256 == hash)
+        self.holder(&key.sha256(), Via::Computer)
     }
 
-    /// Let an app in. A key that is already listed keeps its id and gets the
+    /// The app on another device whose key has this hash, if it was let in.
+    /// Any error: `None`.
+    pub fn find_vpn(&self, key_sha256: &str) -> Option<AppGrant> {
+        self.holder(key_sha256, Via::Vpn)
+    }
+
+    fn holder(&self, key_sha256: &str, via: Via) -> Option<AppGrant> {
+        // Digests are compared, so timing tells nothing about a key.
+        self.list()
+            .ok()?
+            .into_iter()
+            .find(|a| a.via == via && a.key_sha256 == key_sha256)
+    }
+
+    /// Let an app on this computer in. A key that is already listed keeps its id and gets the
     /// new name and choices. A damaged list is set aside and a new one begun.
     pub fn add(&self, name: &str, key_sha256: &str, allow: Allow) -> Result<AppGrant, GateError> {
+        self.put(name, key_sha256, allow, Via::Computer)
+    }
+
+    /// The same for an app on another device.
+    pub fn add_vpn(
+        &self,
+        name: &str,
+        key_sha256: &str,
+        allow: Allow,
+    ) -> Result<AppGrant, GateError> {
+        self.put(name, key_sha256, allow, Via::Vpn)
+    }
+
+    fn put(
+        &self,
+        name: &str,
+        key_sha256: &str,
+        allow: Allow,
+        via: Via,
+    ) -> Result<AppGrant, GateError> {
         if !is_key_hash(key_sha256) {
             return Err(GateError::BadKeyHash);
         }
@@ -176,6 +223,7 @@ impl Grants {
             key_sha256: key_sha256.to_string(),
             allow,
             added: Utc::now(),
+            via,
         };
         apps.push(app.clone());
         self.save(apps)?;
@@ -399,7 +447,7 @@ fn data_dir_from(xdg: Option<OsString>, home: Option<OsString>, name: &str) -> O
 }
 
 /// Ours, and nobody else can read or write it.
-fn is_private(meta: &fs::Metadata) -> bool {
+pub(crate) fn is_private(meta: &fs::Metadata) -> bool {
     meta.mode() & 0o077 == 0 && meta.uid() == rustix::process::getuid().as_raw()
 }
 

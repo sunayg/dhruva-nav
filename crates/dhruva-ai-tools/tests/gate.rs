@@ -9,7 +9,8 @@ use std::process::{Command, Stdio};
 use std::sync::Barrier;
 use std::time::{Duration, Instant};
 
-use dhruva_ai_tools::gate::{Allow, AppKey, GateError, Grants, clean_name, code};
+use dhruva_ai_tools::gate::{Allow, AppKey, GateError, Grants, Via, clean_name, code};
+use dhruva_ai_tools::vpn::VpnKey;
 
 const LIST: &str = "connected_apps.json";
 
@@ -556,4 +557,58 @@ fn a_name_keeps_at_most_two_marks_in_a_row() {
     // Marks in ordinary writing stay.
     let hindi = "\u{939}\u{93f}\u{902}\u{926}\u{940}";
     assert_eq!(clean_name(hindi), hindi);
+}
+
+#[test]
+fn a_vpn_key_is_not_found_as_a_computer_key_nor_the_other_way() {
+    let dir = tempfile::tempdir().unwrap();
+    let grants = Grants::at(dir.path());
+    let phone = VpnKey::make().unwrap();
+    let here = grants.add("A", &key(1).sha256(), Allow::default()).unwrap();
+    let there = grants
+        .add_vpn("Phone", &phone.sha256(), Allow::default())
+        .unwrap();
+    assert_eq!((here.via, there.via), (Via::Computer, Via::Vpn));
+
+    assert_eq!(grants.find(&key(1)), Some(here));
+    assert_eq!(grants.find_vpn(&phone.sha256()), Some(there.clone()));
+    assert_eq!(grants.find_vpn(&key(1).sha256()), None);
+    assert_eq!(grants.find_vpn(""), None);
+    // The same hash, listed for the other way in.
+    let dir = tempfile::tempdir().unwrap();
+    let grants = Grants::at(dir.path());
+    grants
+        .add_vpn("A", &key(1).sha256(), Allow::default())
+        .unwrap();
+    assert_eq!(grants.find(&key(1)), None);
+    assert!(matches!(
+        grants.add_vpn("B", "abc", Allow::default()),
+        Err(GateError::BadKeyHash)
+    ));
+
+    // A way in this Dhruva doesn't know lets nobody in.
+    let list = dir.path().join(LIST);
+    let text = fs::read_to_string(&list).unwrap();
+    assert!(text.contains("\"via\":\"vpn\""), "{text}");
+    write_private(&list, &text.replace("\"vpn\"", "\"radio\""));
+    assert!(matches!(grants.list(), Err(GateError::Damaged)));
+}
+
+#[test]
+fn a_list_from_part_1_reads_as_computer_apps() {
+    let dir = tempfile::tempdir().unwrap();
+    let grants = Grants::at(dir.path());
+    let hash = key(1).sha256();
+    write_private(
+        &dir.path().join(LIST),
+        &format!(
+            "{{\"v\":1,\"apps\":[{{\"id\":\"{}\",\"name\":\"A\",\"key_sha256\":\"{hash}\",\
+             \"allow\":{{\"routes\":true,\"position\":false}},\"added\":\"2026-12-01T10:00:00Z\"}}]}}",
+            uuid::Uuid::new_v4()
+        ),
+    );
+    let app = grants.find(&key(1)).unwrap();
+    assert_eq!(app.via, Via::Computer);
+    assert!(app.allow.routes);
+    assert_eq!(grants.find_vpn(&hash), None);
 }
