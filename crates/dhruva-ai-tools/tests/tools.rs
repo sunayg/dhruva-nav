@@ -426,22 +426,39 @@ fn chart_at_gives_depths_dangers_and_the_chart() {
     let v = at(&w, 40.05, -73.95, Some(2.0));
     let text = v.to_string();
     // Soundings are not in the chart's standard display: still given.
-    for depth in ["4.2", "7.5", "12.3"] {
+    for depth in ["4.2", "7.5"] {
         assert!(text.contains(&format!("\"depth_m\":{depth}")), "{text}");
     }
+    // This one is 2.6 nm away.
+    assert!(!text.contains("12.3"), "{text}");
     for class in ["DEPARE", "LNDARE", "BOYLAT"] {
         assert!(text.contains(class), "{class}: {text}");
     }
-    let area = v["objects"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|o| o["class"] == "DEPARE")
-        .unwrap();
+    let objects = v["objects"].as_array().unwrap();
+    let area = objects.iter().find(|o| o["class"] == "DEPARE").unwrap();
     assert_eq!(
         (area["drval1_m"].clone(), area["drval2_m"].clone()),
         (json!(10.0), json!(20.0))
     );
+    // The point is in the hole of the water, which is the land.
+    assert_eq!(area["centre_inside"], false);
+    let land = objects.iter().find(|o| o["class"] == "LNDARE").unwrap();
+    assert_eq!(land["centre_inside"], true);
+    assert_eq!(land["distance_nm"], 0.0);
+    // The buoy, 0.02 degrees north.
+    let buoy = objects.iter().find(|o| o["class"] == "BOYLAT").unwrap();
+    assert_eq!(
+        buoy["position"],
+        json!({"lat_deg": 40.07, "lon_deg": -73.95})
+    );
+    assert_eq!(buoy["bearing_deg"], 0);
+    let nm = buoy["distance_nm"].as_f64().unwrap();
+    assert!((nm - 1.2).abs() < 0.002, "{nm}");
+    assert_eq!(v["shallowest"]["depth_m"], 4.2);
+    assert_eq!(v["shallowest"]["class"], "SOUNDG");
+    // Named, not listed.
+    assert_eq!(v["classes_left_out"]["M_COVR"], "Coverage");
+    assert_eq!(v["objects_found"], v["objects_listed"]);
     assert_eq!(v["charts"][0]["scale"], 22000);
     assert_eq!(v["charts"][0]["edition"], 7);
     assert_eq!(v["charts"][0]["text_from_files"], "DH5TEST1");
@@ -449,7 +466,11 @@ fn chart_at_gives_depths_dangers_and_the_chart() {
     assert_eq!(v["list_cut"], false);
 
     let none = at(&w, 10.0, 10.0, None);
-    assert_eq!(none["depths"], "No chart with depths here");
+    assert_eq!(
+        none["depths"],
+        "No vector chart covers this place. The depths are not known."
+    );
+    assert_eq!(none["shallowest"], Value::Null);
     assert_eq!(none["radius_nm"], 0.25);
     for radius in [0.0, 2.1, f64::NAN] {
         bad(chart_at(
@@ -460,6 +481,82 @@ fn chart_at_gives_depths_dangers_and_the_chart() {
             },
         ));
     }
+}
+
+#[test]
+fn chart_at_says_what_it_does_not_know() {
+    let w = world(Setup {
+        more_dirs: vec!["gone"],
+        ..Setup::default()
+    });
+    let warned = |v: &Value, text: &str| v["warnings"].to_string().contains(text);
+    // Whole in the chart.
+    let v = at(&w, 40.02, -73.95, Some(0.5));
+    assert!(
+        !warned(&v, "covers part") && !warned(&v, "85 degrees"),
+        "{v}"
+    );
+    assert!(warned(&v, "could not be read at all"), "{v}");
+    // Across its edge.
+    let v = at(&w, 40.0, -73.95, Some(0.5));
+    assert!(warned(&v, "No vector chart covers part"), "{v}");
+    let v = at(&w, 86.0, 0.0, None);
+    assert!(warned(&v, "85 degrees"), "{v}");
+}
+
+#[test]
+fn chart_at_is_short_enough_and_says_what_it_cut() {
+    let tmp = TempDir::new().unwrap();
+    // Many charts of one scale over the same water: many objects.
+    let charts = tmp.path().join("charts");
+    std::fs::create_dir_all(&charts).unwrap();
+    for i in 0..60 {
+        let name = format!("DH5TES{i:02}");
+        write_cell(
+            &charts.join(format!("{name}.000")),
+            CellSpec {
+                name,
+                ..CellSpec::default()
+            },
+        );
+    }
+    let reader = Reader::new(ReaderConfig {
+        own_dir: tmp.path().join("own"),
+        dhruva_data: None,
+        charts: vec![charts],
+        tides: Vec::new(),
+    });
+    assert_eq!(reader.ready(WAIT), Ok(()));
+    let ctx = Ctx {
+        reader: &reader,
+        saved: None,
+        allow: NONE,
+        now: now(),
+    };
+    let text = text(chart_at(
+        &ctx,
+        ChartAtArgs {
+            point: pt(40.05, -73.95),
+            radius_nm: Some(2.0),
+        },
+    ));
+    assert!(text.len() <= 60 * 1024, "{}", text.len());
+    let v: Value = serde_json::from_str(&text).unwrap();
+    let count = |key: &str| v[key].as_u64().unwrap();
+    let listed = v["objects"].as_array().unwrap().len() as u64;
+    assert_eq!(count("objects_listed"), listed);
+    assert!((1..=150).contains(&listed), "{listed}");
+    let cut: u64 = v["cut_by_class"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|n| n.as_u64().unwrap())
+        .sum();
+    assert_eq!(count("objects_found"), listed + cut);
+    assert_eq!(v["list_cut"], true);
+    // The shallow end of the water is 0 m: it stays, first in the list.
+    assert_eq!(v["objects"][0]["depth_m"], 0.0);
+    assert_eq!(v["shallowest"]["depth_m"], 0.0);
 }
 
 #[test]
@@ -667,7 +764,8 @@ fn missing_folder_is_said_first() {
     );
 
     let v = at(&w, 40.02, -73.95, None);
-    assert_eq!(v["some_spots_have_no_chart_data"], false);
+    let warnings = v["warnings"].to_string();
+    assert!(!warnings.contains("covers part"), "{warnings}");
     assert_eq!(
         v["missing_chart_folders"][0]["text_from_files"],
         "unplugged"

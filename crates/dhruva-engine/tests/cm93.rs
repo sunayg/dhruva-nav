@@ -698,3 +698,56 @@ fn save_during_rescan_is_not_lost() {
     );
     assert_eq!(e.cm93_adjusted_areas(&f.set), 1);
 }
+
+/// The list of depths and dangers has CM93 objects where the chart draws
+/// them, with the user's offset.
+#[test]
+fn features_near_use_the_corrected_position() {
+    let f = home_fixture(false);
+    let e = open(&f);
+    let at = buoy_at(home_index());
+    let buoy = |e: &Engine| {
+        let r = e.chart_features_near(at, 0.5, 100).unwrap();
+        let b = r.features.iter().find(|f| f.object.class == "BOYLAT");
+        b.expect("the buoy").clone()
+    };
+    assert!(buoy(&e).distance_nm < 1e-6);
+    e.set_cm93_offset(&home_area_key(&e), 100.0, 0.0).unwrap();
+    let moved = buoy(&e);
+    let off_m = moved.distance_nm * dhruva_core::M_PER_NM;
+    assert!((off_m - 100.0).abs() < 1.0, "{off_m}");
+    assert!((moved.bearing_deg.unwrap() - 90.0).abs() < 0.5);
+    assert!(
+        pick(&e, moved.nearest, 2.0)
+            .objects
+            .iter()
+            .any(|o| o.class == "BOYLAT"),
+        "where the chart draws it"
+    );
+}
+
+/// A damaged cell is named on every call, not only on the one that met it
+/// first.
+#[test]
+fn features_near_name_a_damaged_cell_each_time() {
+    let idx = home_index();
+    let f = fixture(
+        &[
+            (rel(idx, '0'), cell_bytes(idx, true)),
+            (rel(idx, 'A'), b"not a cell at all".to_vec()),
+        ],
+        false,
+    );
+    let e = open(&f);
+    for _ in 0..2 {
+        let r = e
+            .chart_features_near(buoy_at(idx), 0.25, 100)
+            .expect("read");
+        assert_eq!(r.failed.len(), 1, "{:?}", r.failed);
+        assert!(r.failed[0].name.starts_with("CM93 cell A"));
+        assert!(r.features.iter().any(|f| f.object.class == "BOYLAT"));
+        // The set has no depths there.
+        assert!(r.depth_gap);
+    }
+    assert_eq!(cm93_errors(&e).len(), 1);
+}

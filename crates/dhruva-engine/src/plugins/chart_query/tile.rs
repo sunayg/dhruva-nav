@@ -32,7 +32,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 pub const TILE_ZOOM: u8 = 12;
 /// Smaller than this (m²), a piece left by cutting is a sliver of rounding
 /// along a shared edge, not a place.
-const SLIVER_M2: f64 = 50.0;
+pub(crate) const SLIVER_M2: f64 = 50.0;
 
 pub struct TileHaz {
     /// No vector chart covers any of the tile (open sea, far from charts).
@@ -79,11 +79,11 @@ fn pt_in_frame(p: LatLon, mid: f64) -> Pt {
     [p.lon + 360.0 * ((mid - p.lon) / 360.0).round(), p.lat]
 }
 
-fn rings_in_frame(rings: &[Vec<LatLon>], mid: f64) -> Vec<Ring> {
+pub(crate) fn rings_in_frame(rings: &[Vec<LatLon>], mid: f64) -> Vec<Ring> {
     rings.iter().filter_map(|r| ring_in_frame(r, mid)).collect()
 }
 
-fn num(f: &Feature, key: &str) -> Option<f64> {
+pub(crate) fn num(f: &Feature, key: &str) -> Option<f64> {
     f.attrs
         .get(key)
         .and_then(|s| s.trim().parse::<f64>().ok())
@@ -120,13 +120,13 @@ fn area_depth(f: &Feature) -> Option<f64> {
 /// is taken as above water and counts as land. `BRIDGE` is left out (its
 /// span is meant to be sailed under; its piers are `PILPNT`), and so are
 /// buildings, cranes and landmarks, which stand on land.
-const STRUCTURES: &[&str] = &[
+pub(crate) const STRUCTURES: &[&str] = &[
     "OFSPLF", "PILPNT", "MORFAC", "SLCONS", "DAMCON", "FSHFAC", "PONTON", "PYLONS", "CAUSWY",
     "HULKES", "FLODOC", "GATCON", "FORSTC", "BCNCAR", "BCNISD", "BCNLAT", "BCNSAW", "BCNSPP",
 ];
 
 /// The depth of a structure that is under water, `None` when it is above.
-fn structure_depth(f: &Feature) -> Option<f64> {
+pub(crate) fn structure_depth(f: &Feature) -> Option<f64> {
     let under = num(f, "VALSOU").is_some()
         || num(f, "WATLEV").is_some_and(|w| [3.0, 4.0, 5.0].contains(&w));
     under.then(|| danger_depth(f))
@@ -163,17 +163,17 @@ fn canon_even_odd(rings: &[Ring]) -> Shapes {
 }
 
 /// What one cell gives inside its part `f` of the tile.
-struct CellOut {
+pub(crate) struct CellOut {
     land_polys: Vec<Vec<Ring>>,
     land_lines: Vec<Vec<Pt>>,
     land_points: Vec<Pt>,
     depth_polys: Vec<(Vec<Ring>, f64)>,
     points: Vec<(Pt, f64)>,
     lines: Vec<(Vec<Pt>, f64)>,
-    charted: Vec<Shapes>,
+    pub charted: Vec<Shapes>,
 }
 
-fn extract(cell: &CellRef, mid: f64, b: &Bounds) -> CellOut {
+pub(crate) fn extract(cell: &CellRef, mid: f64, b: &Bounds) -> CellOut {
     let mut out = CellOut {
         land_polys: Vec::new(),
         land_lines: Vec::new(),
@@ -269,14 +269,21 @@ fn extract(cell: &CellRef, mid: f64, b: &Bounds) -> CellOut {
     out
 }
 
-/// Builds the hazards of `id` from the charts of `data`.
-pub fn build_tile(data: &dyn ChartData, id: TileId) -> TileHaz {
-    let b = tile_bounds(id);
-    let w: BBox = [b.west, b.south, b.east, b.north];
-    let mid = (b.west + b.east) / 2.0;
-    let wrect = normalize(&[rect(w)]);
-    let cells = data.cells_for_tile(id);
+/// Which cell decides where, in one window.
+pub(crate) struct Judged {
+    /// Each cell (an index) with the part of the window it is judged by,
+    /// the finest first. Cells of equal rank may overlap.
+    pub parts: Vec<(usize, Shapes)>,
+    /// What the cells cover together, and the rest of the window.
+    pub covered: Shapes,
+    pub uncovered: Shapes,
+    /// Cells whose coverage could not be read.
+    pub bad: Vec<usize>,
+}
 
+/// Splits the window `w` (longitudes round `mid`; `wrect` is `w` as shapes)
+/// between `cells`: the finest chart decides, place by place.
+pub(crate) fn judge(cells: &[CellRef], mid: f64, w: BBox, wrect: &Shapes) -> Judged {
     // Phase 1: what each cell covers here. A cell that cannot be read is
     // dropped: its area counts as not covered.
     struct Cov {
@@ -285,8 +292,9 @@ pub fn build_tile(data: &dyn ChartData, id: TileId) -> TileHaz {
         shapes: Shapes,
     }
     let mut covs: Vec<Cov> = Vec::new();
+    let mut bad = Vec::new();
     for (idx, c) in cells.iter().enumerate() {
-        let got = catch_unwind(AssertUnwindSafe(|| cover_of(c, mid, w, &wrect)));
+        let got = catch_unwind(AssertUnwindSafe(|| cover_of(c, mid, w, wrect)));
         match got {
             Ok(shapes) if !shapes.is_empty() => covs.push(Cov {
                 idx,
@@ -294,7 +302,10 @@ pub fn build_tile(data: &dyn ChartData, id: TileId) -> TileHaz {
                 shapes,
             }),
             Ok(_) => {}
-            Err(_) => eprintln!("dhruva: chart-query: cell {} skipped (bad data)", c.name),
+            Err(_) => {
+                eprintln!("dhruva: chart-query: cell {} skipped (bad data)", c.name);
+                bad.push(idx);
+            }
         }
     }
     covs.sort_by_key(|c| std::cmp::Reverse(c.rank));
@@ -325,7 +336,28 @@ pub fn build_tile(data: &dyn ChartData, id: TileId) -> TileHaz {
         i = j;
     }
     let covered = finer;
-    let uncovered = drop_small(difference(&wrect, &covered), SLIVER_M2);
+    let uncovered = drop_small(difference(wrect, &covered), SLIVER_M2);
+    Judged {
+        parts: judged,
+        covered,
+        uncovered,
+        bad,
+    }
+}
+
+/// Builds the hazards of `id` from the charts of `data`.
+pub fn build_tile(data: &dyn ChartData, id: TileId) -> TileHaz {
+    let b = tile_bounds(id);
+    let w: BBox = [b.west, b.south, b.east, b.north];
+    let mid = (b.west + b.east) / 2.0;
+    let wrect = normalize(&[rect(w)]);
+    let cells = data.cells_for_tile(id);
+
+    let Judged {
+        parts: judged,
+        uncovered,
+        ..
+    } = judge(&cells, mid, w, &wrect);
 
     // Phase 3: each cell's features inside its part.
     let mut land = RegionBuilder::default();
@@ -349,17 +381,7 @@ pub fn build_tile(data: &dyn ChartData, id: TileId) -> TileHaz {
                 && p[1] <= w[3]
                 && (full || shapes_contain(f, p))
         };
-        let clip = |rings: &Vec<Ring>| -> Shapes {
-            let bb = bbox_of_rings(rings);
-            if !bbox_meets(&bb, &fbox) {
-                return Vec::new();
-            }
-            if full && bb[0] >= w[0] && bb[2] <= w[2] && bb[1] >= w[1] && bb[3] <= w[3] {
-                // Whole inside the tile and the cell: no cutting.
-                return vec![rings.clone()];
-            }
-            intersection(&canon(rings), f)
-        };
+        let clip = |rings: &[Ring]| clip_area(rings, f, &fbox, w, full);
         for r in &out.land_polys {
             let s = clip(r);
             land.add_shapes(&s, 0.0);
@@ -436,6 +458,20 @@ pub fn build_tile(data: &dyn ChartData, id: TileId) -> TileHaz {
     }
 }
 
+/// The part of an area (rings read even-odd) inside the cell's part `f` of
+/// the window `w`. `fbox` is the box of `f`; `full`: `f` is all of `w`.
+pub(crate) fn clip_area(rings: &[Ring], f: &Shapes, fbox: &BBox, w: BBox, full: bool) -> Shapes {
+    let bb = bbox_of_rings(rings);
+    if !bbox_meets(&bb, fbox) {
+        return Vec::new();
+    }
+    if full && bb[0] >= w[0] && bb[2] <= w[2] && bb[1] >= w[1] && bb[3] <= w[3] {
+        // Whole inside the window and the cell: no cutting.
+        return vec![rings.to_vec()];
+    }
+    intersection(&canon(rings), f)
+}
+
 /// The part of segment `a`-`b` inside the box `w`, as the two ends of the
 /// piece (`None` when it misses the box).
 fn clip_to_box(a: Pt, b: Pt, w: BBox) -> Option<(Pt, Pt)> {
@@ -494,22 +530,31 @@ fn crossings(a: Pt, b: Pt, f: &Shapes, out: &mut Vec<f64>) {
 /// at the part's edges, however long it is, and a piece is judged by its
 /// middle, so a line along a chart edge is kept in the finer chart only.
 fn add_inside_line(r: &mut RegionBuilder, pts: &[Pt], tag: f64, w: BBox, f: &Shapes, full: bool) {
-    let inside_pt = |p: Pt| {
-        p[0] >= w[0]
-            && p[0] <= w[2]
-            && p[1] >= w[1]
-            && p[1] <= w[3]
-            && (full || shapes_contain(f, p))
-    };
+    let inside = |p: Pt| full || shapes_contain(f, p);
+    cut_line(pts, w, f, full, inside, |piece| r.add_line(piece, tag));
+}
+
+/// Gives `emit` the pieces of [`add_inside_line`], each two points (one for
+/// a line of one point). `inside` says if a place in `w` is in the part.
+pub(crate) fn cut_line(
+    pts: &[Pt],
+    w: BBox,
+    f: &Shapes,
+    full: bool,
+    inside: impl Fn(Pt) -> bool,
+    mut emit: impl FnMut(&[Pt]),
+) {
+    let inside_pt =
+        |p: Pt| p[0] >= w[0] && p[0] <= w[2] && p[1] >= w[1] && p[1] <= w[3] && inside(p);
     if pts.len() == 1 && inside_pt(pts[0]) {
-        r.add_point(pts[0], tag);
+        emit(&[pts[0]]);
     }
     for seg in pts.windows(2) {
         let Some((a, b)) = clip_to_box(seg[0], seg[1], w) else {
             continue;
         };
         if full {
-            r.add_line(&[a, b], tag);
+            emit(&[a, b]);
             continue;
         }
         let mut ts = vec![0.0, 1.0];
@@ -519,7 +564,7 @@ fn add_inside_line(r: &mut RegionBuilder, pts: &[Pt], tag: f64, w: BBox, f: &Sha
         for pair in ts.windows(2) {
             let mid = at((pair[0] + pair[1]) / 2.0);
             if inside_pt(mid) {
-                r.add_line(&[at(pair[0]), at(pair[1])], tag);
+                emit(&[at(pair[0]), at(pair[1])]);
             }
         }
     }

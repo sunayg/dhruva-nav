@@ -63,6 +63,10 @@ pub struct FinestCells {
     pub cells: Vec<(u8, PathBuf, Arc<PreparedCell>)>,
     /// Cells that failed to load in this call, with the reason.
     pub newly_bad: Vec<(PathBuf, String)>,
+    /// Every cell of the tile that could not be read, now or before.
+    pub bad: Vec<PathBuf>,
+    /// The tile needed more than 64 cell files; the coarsest were left out.
+    pub capped: bool,
 }
 
 type Offsets = Arc<HashMap<String, (f64, f64)>>;
@@ -314,7 +318,7 @@ impl Cm93Set {
     /// [`Cm93Set::cells_for`]: only the first reader is told, so the caller
     /// must pass it on.
     pub fn finest_cells_for(&self, tile: TileId) -> FinestCells {
-        let (t, ids) = self.cells_from(tile, Level::G);
+        let (t, ids, bad) = self.cells_from(tile, Level::G);
         FinestCells {
             cells: t
                 .cells
@@ -323,10 +327,12 @@ impl Cm93Set {
                 .map(|((p, c), l)| (l, p, c))
                 .collect(),
             newly_bad: t.newly_bad,
+            bad,
+            capped: t.capped,
         }
     }
 
-    fn cells_from(&self, tile: TileId, first: Level) -> (Cm93Tile, Vec<u8>) {
+    fn cells_from(&self, tile: TileId, first: Level) -> (Cm93Tile, Vec<u8>, Vec<PathBuf>) {
         // Version and offsets are read together: a cell loaded under this
         // version is cached under this version, even if a save comes midway.
         let (version, offsets) = {
@@ -338,6 +344,7 @@ impl Cm93Set {
         // The level of each entry of `levels`, 0 for `Z` to 7 for `G`.
         let mut level_ids: Vec<u8> = Vec::new();
         let mut newly_bad = Vec::new();
+        let mut bad = Vec::new();
         let mut files = 0usize;
         let mut capped = false;
         let mut level = Some(first);
@@ -352,6 +359,7 @@ impl Cm93Set {
                         break;
                     };
                     if lock(&self.bad).contains(&path) {
+                        bad.push(path);
                         continue;
                     }
                     if files >= MAX_FILES_PER_TILE {
@@ -367,6 +375,7 @@ impl Cm93Set {
                             here.push((path, c));
                         }
                         Err(e) => {
+                            bad.push(path.clone());
                             // Reported once, even if two threads fail on it.
                             if self.mark_bad(&path, rel) {
                                 newly_bad.push((path, e.to_string()));
@@ -406,6 +415,7 @@ impl Cm93Set {
                 capped,
             },
             ids,
+            bad,
         )
     }
 }

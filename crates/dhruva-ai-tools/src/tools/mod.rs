@@ -17,7 +17,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use dhruva_core::{Bounds, LatLon, M_PER_NM};
+use dhruva_core::{Bounds, LatLon};
 use dhruva_engine::EngineError;
 use dhruva_plugin_protocol::HostError;
 use schemars::JsonSchema;
@@ -273,9 +273,11 @@ fn nm(v: f64) -> f64 {
 }
 
 /// A chart depth in metres: rounded down, so never deeper than charted. A
-/// drying height (below zero) comes out drier.
+/// drying height (below zero) comes out drier. The small term only undoes
+/// the noise of 4.2 as a binary number (a thousandth of a millimetre).
 fn depth_m(v: f64) -> f64 {
-    (v * 10.0).floor() / 10.0 + 0.0
+    // Not -0.0.
+    (v * 10.0 + 1e-5).floor() / 10.0 + 0.0
 }
 
 /// A tide height in metres, to the nearest centimetre.
@@ -309,11 +311,6 @@ fn json(answer: &impl Serialize) -> Result<String, ToolError> {
 
 fn text(answer: &impl Serialize) -> Result<Answer, ToolError> {
     json(answer).map(Answer::Text)
-}
-
-/// Metres in `nm` nautical miles.
-fn nm_to_m(nm: f64) -> f64 {
-    nm * M_PER_NM
 }
 
 #[cfg(test)]

@@ -21,6 +21,32 @@ pub struct CellRef {
     pub cell: Arc<PreparedCell>,
 }
 
+/// A vector chart that could not be read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FailedChart {
+    /// The chart's name or file name, never a path.
+    pub name: String,
+    /// Where it lies, when that is known.
+    pub bounds: Option<Bounds>,
+}
+
+/// The vector cells of one tile, and the charts there that failed.
+#[derive(Default)]
+pub struct TileCells {
+    pub cells: Vec<CellRef>,
+    pub failed: Vec<FailedChart>,
+}
+
+/// A raster chart. Its depths are a picture, so nothing is read from it.
+#[derive(Clone, Debug)]
+pub struct RasterRef {
+    pub name: String,
+    /// 1:`scale`.
+    pub scale: u32,
+    /// Rings read even-odd.
+    pub coverage: Vec<Vec<LatLon>>,
+}
+
 /// The rank of an ENC cell compiled at 1:`scale`.
 pub fn enc_rank(scale: u32) -> u64 {
     (1u64 << 40) + u64::from(u32::MAX - scale)
@@ -47,6 +73,20 @@ pub trait ChartData: Send + Sync {
     /// ask each CM93 set for its finest cells there.
     fn cells_for_tile(&self, id: TileId) -> Vec<CellRef> {
         self.cells_in(&tile_bounds(id))
+    }
+
+    /// As `cells_for_tile`, and which charts there could not be read, on
+    /// every call and not only the first.
+    fn tile_cells(&self, id: TileId) -> TileCells {
+        TileCells {
+            cells: self.cells_for_tile(id),
+            failed: Vec::new(),
+        }
+    }
+
+    /// The raster charts whose box meets `bounds`.
+    fn rasters_in(&self, _bounds: &Bounds) -> Vec<RasterRef> {
+        Vec::new()
     }
 
     /// Base-map land meeting `bounds`: polygons, each a list of rings read

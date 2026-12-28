@@ -35,11 +35,11 @@
 //! Chart data that cannot be read never panics the service: a cell that
 //! fails is skipped and its area counts as not covered.
 
-mod geom;
+pub(crate) mod geom;
 mod source;
-mod tile;
+pub(crate) mod tile;
 
-pub use source::{CellRef, ChartData, cm93_rank, enc_rank};
+pub use source::{CellRef, ChartData, FailedChart, RasterRef, TileCells, cm93_rank, enc_rank};
 
 use dhruva_core::{LatLon, lonlat_to_world_px};
 use dhruva_plugin_protocol::{
@@ -78,7 +78,7 @@ const CAP_EXTRA_M: f64 = 3000.0;
 const MAX_TILES_PER_QUERY: i64 = 1024;
 /// The Web Mercator limit: beyond it there are no tiles, and a place there is
 /// not charted.
-const MAX_TILE_LAT: f64 = 85.0;
+pub(crate) const MAX_TILE_LAT: f64 = 85.0;
 
 // The cell values of the WIT (`mask-cell`). `check` is 0, so a zeroed byte
 // is the cautious value.
@@ -272,6 +272,11 @@ impl ChartQuery {
         self.data.safety_depth_m()
     }
 
+    /// The charts the service reads.
+    pub(crate) fn data(&self) -> &dyn ChartData {
+        &*self.data
+    }
+
     pub fn budget(&self) -> &CpuBudget {
         &self.budget
     }
@@ -425,6 +430,44 @@ fn tile_mid_lon(x: u32) -> f64 {
     -180.0 + (f64::from(x) + 0.5) * 360.0 / n
 }
 
+/// The tiles `(x, y)` a disk of `radius_m` round `(lat, lon)` touches.
+pub(crate) fn tile_range(lat: f64, lon: f64, radius_m: f64) -> Result<Vec<(u32, u32)>, HostError> {
+    let n = i64::from(1u32 << TILE_ZOOM);
+    let dlat = radius_m / DEG_M;
+    let c = (lat.abs() + dlat).min(89.9).to_radians().cos().max(1e-6);
+    let dlon = dlat / c;
+    let at = |la: f64, lo: f64| {
+        let (px, py) = lonlat_to_world_px(
+            LatLon {
+                lat: la.clamp(-MAX_TILE_LAT, MAX_TILE_LAT),
+                lon: lo,
+            },
+            TILE_ZOOM,
+        );
+        ((px / 256.0).floor() as i64, (py / 256.0).floor() as i64)
+    };
+    let (x0, y1) = at(lat - dlat, lon - dlon);
+    let (x1, y0) = at(lat + dlat, lon + dlon);
+    let (y0, y1) = (y0.clamp(0, n - 1), y1.clamp(0, n - 1));
+    // The world wraps; a disk wider than the world touches every column.
+    let (x0, x1) = if dlon >= 180.0 || x1 - x0 + 1 >= n {
+        (0, n - 1)
+    } else {
+        (x0, x1)
+    };
+    if (x1 - x0 + 1) * (y1 - y0 + 1) > MAX_TILES_PER_QUERY {
+        return Err(HostError::TooLarge);
+    }
+    let mut out = Vec::new();
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            out.push((x.rem_euclid(n) as u32, y as u32));
+        }
+    }
+    out.dedup();
+    Ok(out)
+}
+
 impl View<'_> {
     fn out_of_time(&self) -> Result<(), HostError> {
         if Instant::now() > self.deadline {
@@ -453,44 +496,6 @@ impl View<'_> {
         Ok(t)
     }
 
-    /// The tiles `(x, y)` a disk of `radius_m` round `(lat, lon)` touches.
-    fn tile_range(lat: f64, lon: f64, radius_m: f64) -> Result<Vec<(u32, u32)>, HostError> {
-        let n = i64::from(1u32 << TILE_ZOOM);
-        let dlat = radius_m / DEG_M;
-        let c = (lat.abs() + dlat).min(89.9).to_radians().cos().max(1e-6);
-        let dlon = dlat / c;
-        let at = |la: f64, lo: f64| {
-            let (px, py) = lonlat_to_world_px(
-                LatLon {
-                    lat: la.clamp(-MAX_TILE_LAT, MAX_TILE_LAT),
-                    lon: lo,
-                },
-                TILE_ZOOM,
-            );
-            ((px / 256.0).floor() as i64, (py / 256.0).floor() as i64)
-        };
-        let (x0, y1) = at(lat - dlat, lon - dlon);
-        let (x1, y0) = at(lat + dlat, lon + dlon);
-        let (y0, y1) = (y0.clamp(0, n - 1), y1.clamp(0, n - 1));
-        // The world wraps; a disk wider than the world touches every column.
-        let (x0, x1) = if dlon >= 180.0 || x1 - x0 + 1 >= n {
-            (0, n - 1)
-        } else {
-            (x0, x1)
-        };
-        if (x1 - x0 + 1) * (y1 - y0 + 1) > MAX_TILES_PER_QUERY {
-            return Err(HostError::TooLarge);
-        }
-        let mut out = Vec::new();
-        for y in y0..=y1 {
-            for x in x0..=x1 {
-                out.push((x.rem_euclid(n) as u32, y as u32));
-            }
-        }
-        out.dedup();
-        Ok(out)
-    }
-
     /// Metres from `(lat, lon)` to the nearest hazard of `class` (0 inside
     /// it), or `cap_m` when none is nearer.
     fn level(&mut self, class: Class, lat: f64, lon: f64, cap_m: f64) -> Result<f64, HostError> {
@@ -509,7 +514,7 @@ impl View<'_> {
             // not charted, however far the cap looks.
             best = best.min((MAX_TILE_LAT - lat.abs()) * DEG_M);
         }
-        for (x, y) in Self::tile_range(lat, lon, cap_m)? {
+        for (x, y) in tile_range(lat, lon, cap_m)? {
             let t = self.tile(x, y)?;
             let mid = tile_mid_lon(x);
             let p = [lon + 360.0 * ((mid - lon) / 360.0).round(), lat];
@@ -724,7 +729,7 @@ impl View<'_> {
     /// The disk of `r` metres round the point is inside one tile and the
     /// point is inside `class` with no edge of it within `r`.
     fn wholly_in(&mut self, class: Class, lat: f64, lon: f64, r: f64) -> Result<bool, HostError> {
-        let tiles = Self::tile_range(lat, lon, r)?;
+        let tiles = tile_range(lat, lon, r)?;
         let [(x, y)] = tiles[..] else {
             return Ok(false);
         };
@@ -744,7 +749,7 @@ impl View<'_> {
     /// Every place of the disk of `r` metres round the point is uncharted
     /// (no vector chart covers it, or the chart gives no depth there).
     fn wholly_unknown(&mut self, lat: f64, lon: f64, r: f64) -> Result<bool, HostError> {
-        let tiles = Self::tile_range(lat, lon, r)?;
+        let tiles = tile_range(lat, lon, r)?;
         let mut all = true;
         for (x, y) in &tiles {
             if !self.tile(*x, *y)?.all_uncovered {
