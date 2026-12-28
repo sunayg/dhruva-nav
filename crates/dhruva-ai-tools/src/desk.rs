@@ -390,6 +390,9 @@ struct Shared {
     freed: Condvar,
     asking: Mutex<Asking>,
     asked: Condvar,
+    /// Held while Dhruva is asked about an app on another device, so that
+    /// unknown keys are taken one at a time.
+    asking_vpn: Mutex<()>,
 }
 
 /// The one question at Dhruva's socket, shared by all who wait for it.
@@ -487,6 +490,7 @@ impl Desk {
                 freed: Condvar::new(),
                 asking: Mutex::default(),
                 asked: Condvar::new(),
+                asking_vpn: Mutex::default(),
             }),
         })
     }
@@ -660,6 +664,7 @@ impl Shared {
         if !read_switch(&self.dhruva_data).on {
             return Asked::Shut;
         }
+        let _one = lock(&self.asking_vpn);
         ask_vpn(&self.dhruva_data, key_sha256, device)
     }
 

@@ -9,6 +9,7 @@ license.workspace = true
 [dependencies]
 base64 = "0.22"
 dhruva-ai-tools = { path = "../dhruva-ai-tools", features = ["reader"] }
+http = "1"
 # The version netlink-packet-route is built on.
 netlink-packet-core = "0.9"
 netlink-packet-route = "0.34"

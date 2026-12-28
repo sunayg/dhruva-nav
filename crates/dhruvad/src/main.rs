@@ -7,6 +7,9 @@
 //! other commands talk to a person on standard output. Never a key.
 
 mod cli;
+// Until `serve` uses it.
+#[cfg_attr(not(test), expect(dead_code))]
+mod guard;
 mod mcp;
 // Until `serve` uses it.
 #[cfg_attr(not(test), expect(dead_code))]

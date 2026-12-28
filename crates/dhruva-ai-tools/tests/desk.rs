@@ -8,6 +8,7 @@ mod s57_writer;
 use std::fs;
 use std::net::IpAddr;
 use std::os::unix::fs::symlink;
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, channel};
@@ -1233,4 +1234,30 @@ fn an_app_not_let_in_opens_no_reader() {
     assert_eq!(ran.load(Ordering::SeqCst), 0);
     assert!(!w.reader_opened());
     assert!(!w.own().join("look-ups").exists());
+}
+
+#[test]
+fn unknown_keys_are_asked_about_one_at_a_time() {
+    let w = World::new();
+    let (known, _) = let_in_vpn(&w, ALL);
+    // A Dhruva that takes calls and never answers: each question waits 2 s.
+    let _silent = UnixListener::bind(w.data().join("ai.sock")).unwrap();
+    let desk = Arc::new(vpn_desk(&w, DeskHooks::default()));
+    let start = Instant::now();
+    let asking: Vec<_> = (0..2)
+        .map(|_| {
+            let desk = desk.clone();
+            let hash = VpnKey::make().unwrap().sha256();
+            thread::spawn(move || desk.entry(&hash, phone()))
+        })
+        .collect();
+    // A known key does not wait behind them.
+    thread::sleep(Duration::from_millis(200));
+    let before = Instant::now();
+    assert_eq!(desk.entry(&known, phone()), Entry::In);
+    assert!(before.elapsed() < Duration::from_secs(1), "{before:?}");
+    for thread in asking {
+        assert_eq!(thread.join().unwrap(), Entry::Out);
+    }
+    assert!(start.elapsed() >= Duration::from_millis(3900), "{start:?}");
 }

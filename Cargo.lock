@@ -1139,6 +1139,7 @@ version = "1.0.0-dev"
 dependencies = [
  "base64 0.22.1",
  "dhruva-ai-tools",
+ "http",
  "netlink-packet-core",
  "netlink-packet-route",
  "netlink-sys",
