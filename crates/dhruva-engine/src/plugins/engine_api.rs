@@ -215,13 +215,12 @@ impl Engine {
             Some(_) => return Err(EngineError::InvalidInput("plugin is not running".into())),
             None => return Err(EngineError::NotFound),
         }
-        m.shared
-            .panels
-            .check_action(id, panel, node, &action)
-            .map_err(|e| match e {
-                ActionError::NoPanel | ActionError::NoNode => EngineError::NotFound,
-                ActionError::Misfit(why) => EngineError::InvalidInput(why.into()),
-            })?;
+        match m.shared.panels.check_action(id, panel, node, &action) {
+            Ok(()) => {}
+            Err(ActionError::Off) => return Ok(()),
+            Err(ActionError::NoPanel | ActionError::NoNode) => return Err(EngineError::NotFound),
+            Err(ActionError::Misfit(why)) => return Err(EngineError::InvalidInput(why.into())),
+        }
         {
             let mut ui = super::lock(&m.shared.ui);
             let q = ui.entry(id.to_string()).or_default();

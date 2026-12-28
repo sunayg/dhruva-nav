@@ -24,8 +24,8 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use dhruva_plugin_protocol::{
-    Cell, LatLon, MAX_PANEL_DEPTH, MAX_PANEL_NODES, MAX_TEXT_FIELD_CHARS, UiAction, UiKind, UiNode,
-    tree_depth,
+    Cell, LatLon, MAX_LABEL_CHARS, MAX_PANEL_DEPTH, MAX_PANEL_NODES, MAX_TEXT_FIELD_CHARS,
+    UiAction, UiKind, UiNode, tree_depth,
 };
 
 use super::lock;
@@ -133,7 +133,6 @@ fn clean_kind(k: &mut UiKind) {
         UiKind::Toggle { label, .. }
         | UiKind::Number { label, .. }
         | UiKind::DateTime { label, .. }
-        | UiKind::Position { label, .. }
         | UiKind::Button { label, .. } => c(label),
         UiKind::Choice { label, options, .. } => {
             c(label);
@@ -143,7 +142,7 @@ fn clean_kind(k: &mut UiKind) {
             c(label);
             c(value);
         }
-        UiKind::File { label, name } => {
+        UiKind::File { label, name } | UiKind::Position { label, name, .. } => {
             c(label);
             if let Some(n) = name {
                 c(n);
@@ -157,6 +156,13 @@ fn clean_tree(root: &mut UiNode) {
     let mut todo: Vec<&mut UiNode> = vec![root];
     while let Some(n) = todo.pop() {
         clean_kind(&mut n.kind);
+        if let Some(why) = &mut n.off {
+            *why = strip_text(why);
+        }
+        for (name, value) in &mut n.hints {
+            *name = strip_text(name);
+            *value = strip_text(value);
+        }
         todo.extend(n.children.iter_mut());
     }
 }
@@ -264,7 +270,7 @@ impl Panels {
         text: &str,
         now: Duration,
     ) -> Option<(String, Result<bool, PanelError>)> {
-        let (panel, id) = {
+        let (panel, mut node) = {
             let g = lock(&self.m);
             g.iter()
                 .filter(|((p, _), _)| p == plugin)
@@ -272,22 +278,27 @@ impl Panels {
                     let mut stack = vec![&e.tree];
                     while let Some(n) = stack.pop() {
                         if matches!(n.kind, UiKind::Progress { job: Some(j), .. } if j == job) {
-                            return Some((panel.clone(), n.id.clone()));
+                            let mut new = UiNode::new(
+                                n.id.clone(),
+                                UiKind::Progress {
+                                    job: Some(job),
+                                    fraction,
+                                    text: String::new(),
+                                },
+                                vec![],
+                            );
+                            new.off = n.off.clone();
+                            new.hints = n.hints.clone();
+                            return Some((panel.clone(), new));
                         }
                         stack.extend(n.children.iter());
                     }
                     None
                 })?
         };
-        let node = UiNode::new(
-            id,
-            UiKind::Progress {
-                job: Some(job),
-                fraction,
-                text: text.to_string(),
-            },
-            vec![],
-        );
+        if let UiKind::Progress { text: t, .. } = &mut node.kind {
+            *t = text.to_string();
+        }
         let r = self.update_node(plugin, &panel, node, now);
         Some((panel, r))
     }
@@ -331,7 +342,7 @@ impl Panels {
         lock(&self.m).retain(|(p, _), _| p != plugin);
     }
 
-    /// Does `action` fit the node `node` of this panel?
+    /// Does `action` fit the node `node` of this panel, and may it be done?
     pub fn check_action(
         &self,
         plugin: &str,
@@ -339,12 +350,21 @@ impl Panels {
         node: &str,
         action: &UiAction,
     ) -> Result<(), ActionError> {
-        let mut g = lock(&self.m);
+        let g = lock(&self.m);
         let e = g
-            .get_mut(&(plugin.to_string(), panel.to_string()))
+            .get(&(plugin.to_string(), panel.to_string()))
             .ok_or(ActionError::NoPanel)?;
         let path = path_to(&e.tree, node).ok_or(ActionError::NoNode)?;
-        let n = at_path(&mut e.tree, &path);
+        // A node is off when it, or anything it is in, is off.
+        let mut n = &e.tree;
+        let mut off = n.off.is_some();
+        for i in &path {
+            n = &n.children[*i];
+            off |= n.off.is_some();
+        }
+        if off {
+            return Err(ActionError::Off);
+        }
         action_fits(&n.kind, action).map_err(ActionError::Misfit)
     }
 }
@@ -354,6 +374,9 @@ impl Panels {
 pub enum ActionError {
     NoPanel,
     NoNode,
+    /// The node is greyed out: the action is dropped, and it is not an error
+    /// (the tap and the panel crossed on the way).
+    Off,
     Misfit(&'static str),
 }
 
@@ -397,10 +420,16 @@ fn action_fits(kind: &UiKind, action: &UiAction) -> Result<(), &'static str> {
         }
         (UiKind::DateTime { .. }, UiAction::SetDateTime(_)) => Ok(()),
         (UiKind::Position { .. }, UiAction::SetPosition(p)) => {
-            if latlon_ok(p) {
-                Ok(())
-            } else {
+            if !latlon_ok(&p.at) {
                 Err("that position is off the globe")
+            } else if p
+                .name
+                .as_ref()
+                .is_some_and(|n| n.chars().count() > MAX_LABEL_CHARS)
+            {
+                Err("that name is too long")
+            } else {
+                Ok(())
             }
         }
         (UiKind::Area { .. }, UiAction::SetArea(b)) => {
