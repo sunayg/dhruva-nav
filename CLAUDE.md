@@ -49,7 +49,7 @@ any large change. Later designs and plans sit next to it in
   other source is refused.
 - Dart reaches the engine through the abstract `EngineApi`
   (`app/lib/engine/engine_api.dart`). Widget tests use `FakeEngineApi`
-  (`app/test/fakes/`).
+  (`app/packages/dhruva_fakes/`).
 
 ## Scope
 - Platforms: Linux desktop and Android (min API 29, Android 10: Wasmtime needs membarrier, which Android 8–9 lack or block), plus the Zepp OS

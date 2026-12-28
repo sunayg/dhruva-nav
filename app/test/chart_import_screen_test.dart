@@ -18,8 +18,8 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'fakes/fake_chart_import_platform.dart';
-import 'fakes/fake_engine_api.dart';
+import 'package:dhruva_fakes/fake_chart_import_platform.dart';
+import 'package:dhruva_fakes/fake_engine_api.dart';
 
 const _gb = 1000000000;
 

@@ -8,7 +8,7 @@ import 'package:flutter/foundation.dart' show setEquals;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'fakes/fake_alarm.dart';
+import 'package:dhruva_fakes/fake_alarm.dart';
 
 /// The calls without repeats of the same set in a row (the hub tells the
 /// service again after a start).

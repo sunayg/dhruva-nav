@@ -13,13 +13,16 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
     show PlatformInt64Util;
 import 'package:material_ui/material_ui.dart';
 
-import 'fakes/fake_alarm.dart';
-import 'fakes/fake_engine_api.dart';
-import 'fakes/fake_gpx_files.dart';
-import 'fakes/fake_network_state.dart';
-import 'fakes/fake_notice_sound.dart';
-import 'fakes/fake_settings_platform.dart';
+import 'package:dhruva_fakes/fake_alarm.dart';
+import 'package:dhruva_fakes/fake_gpx_files.dart';
+import 'package:dhruva_fakes/fake_network_state.dart';
+import 'package:dhruva_fakes/fake_notice_sound.dart';
+import 'package:dhruva_fakes/fake_settings_platform.dart';
+
 import 'look.dart';
+import 'plugin_sim.dart';
+import 'routing_sim.dart';
+import 'weather_sim.dart';
 
 const _start = LatLonDto(lat: 50.80, lon: -1.30);
 const _nmPerDegLat = 60.0;
@@ -30,7 +33,7 @@ class World {
     _clock = Timer.periodic(const Duration(seconds: 1), (_) => _tick());
   }
 
-  final api = FakeEngineApi();
+  final api = PluginApi();
   final alarmService = FakeAlarmService();
   final alarmPlayer = FakeAlarmPlayer();
   final gpsOff = ValueNotifier<String?>(null);
@@ -45,6 +48,18 @@ class World {
   LatLonDto boat = _start;
   double sogKn = 5;
   double cogDeg = 80;
+
+  /// The plugins played in Dart, when a use case adds them.
+  WeatherSim? weather;
+  RoutingSim? routing;
+
+  /// Adds the weather plugin (its panel is in the Menu).
+  void addWeather({bool routeActive = true}) => unawaited(
+    api.addSim(weather = WeatherSim(boat: boat, routeActive: routeActive)),
+  );
+
+  /// Adds the weather routing plugin.
+  void addRouting() => unawaited(api.addSim(routing = RoutingSim(boat: boat)));
 
   /// Where the MOB mark is (where the boat was at the press).
   LatLonDto? mobAt;
@@ -135,6 +150,7 @@ class World {
 
   void dispose() {
     _clock.cancel();
+    api.disposeSims();
     gpsOff.dispose();
     unawaited(api.close());
   }

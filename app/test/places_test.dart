@@ -23,7 +23,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'fakes/fake_engine_api.dart';
+import 'package:dhruva_fakes/fake_engine_api.dart';
 import 'fakes/test_view.dart';
 
 final _mob = find.byKey(const Key('mobButton'));

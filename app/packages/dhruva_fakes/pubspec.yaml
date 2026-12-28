@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Fakes of the engine and the platform, shared by the app's tests and the
+# Widgetbook prototypes (prototypes/widgetbook). Not shipped in the app.
+name: dhruva_fakes
+description: Fake engine and platform services for Dhruva tests and prototypes.
+publish_to: none
+version: 0.0.0
+
+environment:
+  sdk: ^3.14.3
+
+dependencies:
+  flutter:
+    sdk: flutter
+  dhruva:
+    path: ../..

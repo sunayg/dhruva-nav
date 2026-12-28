@@ -1,37 +1,86 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-# Widgetbook spike (2026-12-28)
+# Widgetbook prototypes
 
-A trial: can Widgetbook give clickable prototypes of Dhruva screens, on
-the web, that open on a phone and a laptop? Not part of the app or CI.
+Clickable prototypes of Dhruva screens, on the web, for a phone and a
+laptop. The whole app (`DhruvaApp`) runs inside Widgetbook on the fake
+engine (`app/packages/dhruva_fakes`, shared with the app's tests). Nothing
+here ships in the app. CI builds it so it can't silently break.
+
+Use it for new states and flows built from the app's own widgets. A screen
+that does not exist in Dart yet is often faster as a single HTML file.
 
 ## What is here
 
-- The whole app (`DhruvaApp`) runs inside Widgetbook, fed by the app's
-  fake engine (`app/test/fakes`, linked here as `lib/fakes`). A small
-  `World` moves the boat (one fix a second) and computes MOB guidance.
-- Side-panel toggles: Colour (day, dusk, night), Size (comfortable,
-  compact), Viewport (Phone 393×851, Laptop 1280×800, which shows the
-  sidebar). The app reads the look only at start, so it is rebuilt on a
-  toggle; the fake engine keeps its state.
-- Use cases: Man overboard (played sequence: hold MOB, alarm, Silence,
-  Chart, strip; or the alarm sounding), and Safety strips (played: anchor
-  strip, open Marks, GPS off over the page, anchor drags, Stop alarm; or
-  knobs for GPS off and anchor drags).
-- `lib/script.dart`: a Play / Reset bar. Steps send fake-engine events
-  and press the app's real buttons by key (pointer events, so the MOB
-  hold ring and button states animate as with a finger).
+- `lib/main.dart`: the Widgetbook tree and its side-panel toggles: Colour
+  (day, dusk, night), Size (comfortable, compact) and Viewport (Phone
+  393×851, Laptop 1280×800, which shows the sidebar). The app reads the
+  look only at start, so it is rebuilt on a toggle; the fake engine keeps
+  its state.
+- `lib/world.dart`: `World`, the fake engine plus a boat that sails (one
+  fix a second) and MOB guidance.
+- `lib/script.dart`: the Play / Reset bar. Steps send fake-engine events
+  and press the app's real buttons by key, with pointer events, so hold
+  rings and button states animate as with a finger.
+- `lib/use_cases.dart`: Man overboard (alarm, Silence, strip) and Safety
+  strips (anchor and GPS-off strips over a page, anchor drags, Stop).
+- `tool/frb_web_int.sh`: the bridge patch (see below).
+- `tool/serve.py`: serves the build gzipped, on one address.
 
-## Build and serve
+## Build
+
+From `prototypes/widgetbook`:
 
 ```bash
-tool/frb_web_int.sh          # once, and after a flutter_rust_bridge bump
+tool/frb_web_int.sh
 flutter pub get
 dhruva-build flutter build web --release --no-web-resources-cdn --no-wasm-dry-run
-python3 tool/serve.py "$(tailscale ip -4)" 8765   # gzips the 11 MB of code to about 4 MB for phones
 ```
 
 `--no-web-resources-cdn` keeps CanvasKit local: nothing loads from
-Google, and it works with no internet.
+Google, and it works with no internet. To try it on this computer only,
+`flutter run -d chrome` works too.
+
+## Serve over Tailscale
+
+```bash
+python3 tool/serve.py "$(tailscale ip -4)" 8765
+```
+
+Open `http://<tailscale-ip>:8765` on a phone or laptop in your tailnet.
+
+- Use the IP address, with `http://` typed out. Chrome forces `*.ts.net`
+  names to https, which this server does not speak.
+- The server gzips the code (11 MB to about 4 MB); a phone on LTE dropped
+  the plain download. The first load still takes several seconds.
+- It binds only to the Tailscale address. Don't use `tailscale funnel`,
+  which puts it on the open internet.
+
+## Add a use case
+
+1. In `lib/use_cases.dart`, add a `WidgetbookUseCase` under a folder and
+   component, and build a `WorldStage`.
+2. `setUp` puts the fake engine in its starting state (`world.api`, e.g.
+   `world.armAnchor()`).
+3. `steps` is the played sequence: `ScriptStep(at, label, run)`. A step
+   sends an event (`world.api.emit…`, `world.gpsOff.value = true`) or
+   taps a real button with `driver.press(const Key('…'))`. Give the
+   button a key in the app if it has none. Keep the label a short
+   sentence: it is the caption.
+4. Knobs (`context.knobs.boolean`) suit states to flip by hand.
+5. Build, then check it in all three colours, both sizes and both
+   viewports.
+
+## Bridge upgrades
+
+`tool/frb_web_int.sh` patches a copy of `flutter_rust_bridge` (version
+taken from `app/pubspec.yaml`). When the app moves to a new bridge
+version:
+
+1. Set the same version in this `pubspec.yaml`.
+2. Run `tool/frb_web_int.sh`. Its asserts fail loudly if a patched line
+   moved; fix the patterns there, never the generated files in
+   `app/lib/src/rust/`.
+3. Build for the web and play both sequences.
 
 ## What blocks a web build of the app
 

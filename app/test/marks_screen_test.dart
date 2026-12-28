@@ -17,10 +17,10 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'fakes/fake_engine_api.dart';
+import 'package:dhruva_fakes/fake_engine_api.dart';
 import 'fakes/night_buttons.dart';
 import 'fakes/test_view.dart';
-import 'fakes/fake_gpx_files.dart';
+import 'package:dhruva_fakes/fake_gpx_files.dart';
 
 enum _Run { comfortable, compact, linux }
 

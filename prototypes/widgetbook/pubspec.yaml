@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Spike: Widgetbook as a clickable prototype of Dhruva screens, on the web,
-# fed only by the app's fake engine. Not part of the app or CI.
+# Clickable prototypes of Dhruva screens in Widgetbook, on the web, fed
+# only by the app's fake engine. Not shipped; CI builds it (flutter.yml).
 name: dhruva_widgetbook
-description: "Widgetbook spike: Dhruva screens with the fake engine."
+description: "Dhruva screen prototypes in Widgetbook, with the fake engine."
 publish_to: 'none'
 version: 0.0.1
 
@@ -14,9 +14,11 @@ dependencies:
     sdk: flutter
   dhruva:
     path: ../../app
+  dhruva_fakes:
+    path: ../../app/packages/dhruva_fakes
   widgetbook: ^3.25.0
   material_ui: ^1.1.0
-  flutter_rust_bridge: 2.13.0
+  flutter_rust_bridge: 2.13.0  # same as app/pubspec.yaml
 
 flutter:
   uses-material-design: true

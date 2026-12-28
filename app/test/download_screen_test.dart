@@ -16,8 +16,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'fakes/download_fixtures.dart';
-import 'fakes/fake_engine_api.dart';
-import 'fakes/fake_network_state.dart';
+import 'package:dhruva_fakes/fake_engine_api.dart';
+import 'package:dhruva_fakes/fake_network_state.dart';
 
 /// Its size check fails with something that is not a [BridgeError].
 class _ThrowingApi extends FakeEngineApi {

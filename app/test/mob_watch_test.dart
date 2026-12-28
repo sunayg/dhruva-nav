@@ -6,8 +6,8 @@ import 'package:dhruva/mob/mob_watch.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'fakes/fake_alarm.dart';
-import 'fakes/fake_engine_api.dart';
+import 'package:dhruva_fakes/fake_alarm.dart';
+import 'package:dhruva_fakes/fake_engine_api.dart';
 
 MobStateDto _mob({
   bool active = true,

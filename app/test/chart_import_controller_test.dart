@@ -8,8 +8,8 @@ import 'package:dhruva/settings/chart_import_controller.dart';
 import 'package:dhruva/settings/chart_import_platform.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'fakes/fake_chart_import_platform.dart';
-import 'fakes/fake_engine_api.dart';
+import 'package:dhruva_fakes/fake_chart_import_platform.dart';
+import 'package:dhruva_fakes/fake_engine_api.dart';
 
 PickedFile _f(String rel, int size) =>
     PickedFile(relPath: rel, docUri: 'doc://$rel', size: size, modifiedMs: 1);

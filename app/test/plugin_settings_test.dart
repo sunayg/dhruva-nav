@@ -11,7 +11,7 @@ import 'package:dhruva/plugins/plugin_settings_page.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'fakes/fake_engine_api.dart';
+import 'package:dhruva_fakes/fake_engine_api.dart';
 import 'plugin_ui_support.dart';
 
 const _schema = '''

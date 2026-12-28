@@ -7,7 +7,10 @@
 # prototypes: everything goes through the fake engine.
 set -eu
 cd "$(dirname "$0")/.."
-src="$HOME/.pub-cache/hosted/pub.dev/flutter_rust_bridge-2.13.0"
+# The version the app pins. Re-check this patch when it changes (README).
+ver="$(sed -n 's/^  flutter_rust_bridge: *\([0-9.]*\)$/\1/p' ../../app/pubspec.yaml)"
+[ -n "$ver" ] || { echo "no flutter_rust_bridge version in app/pubspec.yaml" >&2; exit 1; }
+src="${PUB_CACHE:-$HOME/.pub-cache}/hosted/pub.dev/flutter_rust_bridge-$ver"
 [ -d "$src" ] || (cd ../../app && flutter pub get)
 rm -rf .frb_web_int
 cp -r "$src" .frb_web_int

@@ -61,15 +61,62 @@ class ScriptDriver {
     return hit;
   }
 
-  Offset? _centre(Key key) {
-    final box = find(key)?.renderObject;
+  /// The first element whose widget passes [test].
+  Element? findWhere(bool Function(Widget w) test) {
+    Element? hit;
+    void visit(Element e) {
+      if (hit != null) return;
+      if (test(e.widget)) {
+        hit = e;
+        return;
+      }
+      e.visitChildElements(visit);
+    }
+
+    _root.currentContext?.visitChildElements(visit);
+    return hit;
+  }
+
+  /// A tap on the first text that reads [label] (a button's, say).
+  /// Scrolled into view first, as a person would scroll to it.
+  Future<bool> pressText(String label) async {
+    bool isIt(Widget w) => w is Text && w.data == label;
+    final e = findWhere(isIt);
+    if (e == null) return false;
+    await Scrollable.ensureVisible(
+      e,
+      alignment: 0.5,
+      duration: const Duration(milliseconds: 300),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 400));
+    return _pressAt(_centreOf(findWhere(isIt)));
+  }
+
+  Offset? _centre(Key key) => _centreOf(find(key));
+
+  /// Scrolls [key] into view (a row low in a menu, say), then taps it.
+  Future<bool> scrollAndPress(Key key) async {
+    final e = find(key);
+    if (e == null) return false;
+    await Scrollable.ensureVisible(
+      e,
+      duration: const Duration(milliseconds: 300),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 400));
+    return press(key);
+  }
+
+  Offset? _centreOf(Element? e) {
+    final box = e?.renderObject;
     if (box is! RenderBox || !box.attached || !box.hasSize) return null;
     return box.localToGlobal(box.size.center(Offset.zero));
   }
 
   /// A finger down on [key] for [hold], then up. False if it is not shown.
-  Future<bool> press(Key key, {Duration hold = Duration.zero}) async {
-    final at = _centre(key);
+  Future<bool> press(Key key, {Duration hold = Duration.zero}) =>
+      _pressAt(_centre(key), hold: hold);
+
+  Future<bool> _pressAt(Offset? at, {Duration hold = Duration.zero}) async {
     if (at == null) return false;
     final id = _pointer++;
     final binding = GestureBinding.instance;

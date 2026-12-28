@@ -19,9 +19,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'fakes/fake_engine_api.dart';
+import 'package:dhruva_fakes/fake_engine_api.dart';
 import 'fakes/test_view.dart';
-import 'fakes/fake_gpx_files.dart';
+import 'package:dhruva_fakes/fake_gpx_files.dart';
 
 enum _Run { comfortable, compact, linux }
 
