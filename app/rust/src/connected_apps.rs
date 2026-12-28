@@ -54,7 +54,10 @@ mod linux {
     fn failed(e: GateError) -> BridgeError {
         let kind = match e {
             GateError::Changed => BridgeErrorKind::InvalidInput,
-            GateError::NoSuchApp | GateError::NoRequest => BridgeErrorKind::NotFound,
+            // What was asked about is gone.
+            GateError::NoSuchApp | GateError::NoRequest | GateError::Shut => {
+                BridgeErrorKind::NotFound
+            }
             GateError::InUse | GateError::AnotherWindow => BridgeErrorKind::Busy,
             _ => BridgeErrorKind::Store,
         };
@@ -272,9 +275,9 @@ mod other {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::mpsc::{Receiver, channel};
+    use std::sync::{Arc, Mutex};
     use std::thread;
     use std::time::{Duration, Instant};
 
@@ -291,7 +294,7 @@ mod tests {
     use uuid::Uuid;
 
     use super::ConnectedApps;
-    use crate::api::{AppAllow, GateEvent, GateEventKind};
+    use crate::api::{AppAllow, BridgeErrorKind, GateEvent, GateEventKind};
 
     const OFF: AppAllow = AppAllow {
         routes: false,
@@ -361,6 +364,8 @@ mod tests {
             err.message,
             "Connecting has closed. Tap Connect an AI app again."
         );
+        // The page takes this as "go back to the button".
+        assert_eq!(err.kind, BridgeErrorKind::NotFound);
     }
 
     #[test]
@@ -447,38 +452,66 @@ mod tests {
         Engine::open(cfg).unwrap()
     }
 
-    /// The gate has its own lock and knows nothing of the engine.
+    /// The gate has its own lock and knows nothing of the engine: it opens,
+    /// answers and closes while the engine's `data` and `core` locks are held.
     #[test]
     fn gate_calls_take_no_engine_lock() {
         let dir = TempDir::new().unwrap();
-        let _engine = engine(&dir, Arc::default());
-        let (apps, events) = apps(&dir);
-        let locks = || {
-            (
-                Engine::core_locks_on_this_thread(),
-                Engine::data_locks_on_this_thread(),
-                Engine::main_ways_on_this_thread(),
-                Engine::aux_gets_on_this_thread(),
-            )
+        // `start_track` reads the clock with both locks held. After the pause
+        // before it, the holder's next reading of the clock waits.
+        let armed = Arc::new(AtomicBool::new(false));
+        let (held_tx, held) = channel();
+        let (release, released) = channel::<()>();
+        let released = Mutex::new(released);
+        let mut cfg = EngineConfig::new(dir.path().join("data"), vec![]);
+        cfg.no_tides = true;
+        let in_clock = armed.clone();
+        cfg.clock = Some(Arc::new(move || {
+            if thread::current().name() == Some("holder") && in_clock.swap(false, Ordering::SeqCst)
+            {
+                held_tx.send(()).unwrap();
+                let _ = released.lock().unwrap().recv();
+            }
+            Utc::now()
+        }));
+        let engine = Arc::new(Engine::open(cfg).unwrap());
+        assert!(engine.wait_for_data_open(WAIT));
+        engine.set_start_track_pause(Some(Arc::new(move || {
+            armed.store(true, Ordering::SeqCst);
+        })));
+        let holder = {
+            let engine = engine.clone();
+            thread::Builder::new()
+                .name("holder".to_string())
+                .spawn(move || engine.start_track("T").map(|_| ()))
+                .unwrap()
         };
-        let before = locks();
-        apps.open().unwrap();
-        ask(&dir.path().join("data"), "AI app", &key(1));
-        let e = events.recv_timeout(WAIT).unwrap();
-        apps.answer(&e.id, Some(OFF)).unwrap();
-        let id = apps.list().unwrap()[0].id.clone();
-        apps.set(
-            &id,
-            OFF,
-            AppAllow {
+        held.recv_timeout(WAIT).unwrap();
+        assert!(engine.core_held() && engine.data_lock_held());
+
+        // On its own thread, so a gate that waited would fail, not hang.
+        let (done_tx, done) = channel();
+        let gate = thread::spawn(move || {
+            let (apps, events) = apps(&dir);
+            apps.open().unwrap();
+            ask(&dir.path().join("data"), "AI app", &key(1));
+            let e = events.recv_timeout(WAIT).unwrap();
+            apps.answer(&e.id, Some(OFF)).unwrap();
+            let id = apps.list().unwrap()[0].id.clone();
+            let on = AppAllow {
                 routes: true,
                 position: false,
-            },
-        )
-        .unwrap();
-        apps.remove(&id).unwrap();
-        apps.close();
-        assert_eq!(locks(), before);
+            };
+            apps.set(&id, OFF, on).unwrap();
+            apps.remove(&id).unwrap();
+            apps.close();
+            done_tx.send(()).unwrap();
+        });
+        let result = done.recv_timeout(Duration::from_secs(20));
+        release.send(()).unwrap();
+        holder.join().unwrap().unwrap();
+        gate.join().unwrap();
+        result.unwrap();
     }
 
     fn at(east_m: f64) -> LatLon {

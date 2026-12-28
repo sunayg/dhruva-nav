@@ -2,7 +2,7 @@
 
 /// Settings → Connected apps: the AI apps a person let in, what each may
 /// use, and the one place where a new one gets that yes. The gate is open
-/// only while this page is here.
+/// only while this page is in sight inside Dhruva.
 library;
 
 import 'dart:async';
@@ -11,6 +11,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
+import '../layout/sidebar.dart';
 import '../plugins/plugin_widgets.dart';
 import '../theme.dart';
 import '../widgets/dhruva_page.dart';
@@ -56,6 +57,10 @@ class _ConnectedAppsPageState extends State<ConnectedAppsPage> {
   String? _error;
   bool _busy = false;
 
+  /// The page's own Remove question is open. It covers the page, but the
+  /// person has not left it.
+  bool _confirming = false;
+
   /// The gate is open, or opening.
   bool _open = false;
   int _left = 0;
@@ -76,6 +81,29 @@ class _ConnectedAppsPageState extends State<ConnectedAppsPage> {
     super.initState();
     _sub = _api.gateEvents().listen(_onGate);
     _load();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _shutIfHidden();
+  }
+
+  /// Out of sight, the gate shuts: a yes must never be waiting on a page the
+  /// person can't see. Another window taking the focus is not this: the
+  /// person has to go to the AI app. No `setState`: a build follows.
+  void _shutIfHidden() {
+    final side = SidebarScope.maybeOf(context);
+    final current = ModalRoute.of(context)?.isCurrent ?? true;
+    final shown =
+        (side?.shown ?? true) &&
+        (_confirming || (current && (side?.onTop ?? true)));
+    if (shown || !_open) return;
+    _timer?.cancel();
+    _open = false;
+    _request = null;
+    _error = null;
+    unawaited(_shut());
   }
 
   @override
@@ -151,9 +179,12 @@ class _ConnectedAppsPageState extends State<ConnectedAppsPage> {
   }
 
   String get _line {
-    final path = _api.dhruvadPath;
-    final program = path.contains(' ') ? '"$path"' : path;
-    return '$program mcp --name "$_shownName"';
+    // Quoted always, with what still means something inside quotes escaped.
+    final path = _api.dhruvadPath.replaceAllMapped(
+      RegExp(r'[\\"$`]'),
+      (m) => '\\${m[0]}',
+    );
+    return '"$path" mcp --name "$_shownName"';
   }
 
   Future<void> _connect() async {
@@ -178,9 +209,10 @@ class _ConnectedAppsPageState extends State<ConnectedAppsPage> {
       }
       return;
     }
-    // Left while it was opening: the close may have gone first.
-    if (!mounted) {
+    // Left or hidden while it was opening: the close may have gone first.
+    if (!mounted || !_open) {
       await _shut();
+      if (mounted) setState(() => _busy = false);
       return;
     }
     setState(() => _busy = false);
@@ -215,19 +247,20 @@ class _ConnectedAppsPageState extends State<ConnectedAppsPage> {
       failed = errorText(e);
       gone = e is BridgeError && e.kind == BridgeErrorKind.notFound;
     }
-    // One yes for each tap on Connect.
-    if (allow && failed == null) await _shut();
+    final same = _request?.id == request.id;
+    // One yes for each tap on Connect. A request or a gate that has gone
+    // ends it too.
+    final done = (allow && failed == null) || (gone && same);
+    if (done) await _shut();
     await _load();
     if (!mounted) return;
     setState(() => _busy = false);
-    if (allow && failed == null) {
-      _closed();
+    if (done) {
+      _closed(failed);
     } else {
       setState(() {
         _error = failed;
-        if ((failed == null || gone) && _request?.id == request.id) {
-          _request = null;
-        }
+        if (failed == null && _request?.id == request.id) _request = null;
       });
     }
   }
@@ -255,13 +288,20 @@ class _ConnectedAppsPageState extends State<ConnectedAppsPage> {
   }
 
   Future<void> _remove(ConnectedApp app) async {
+    _confirming = true;
     final ok = await settingsConfirm(
       context,
       title: 'Remove "${app.name}"?',
       body: 'It will need your yes to connect again.',
       okLabel: 'Remove',
     );
-    if (ok && mounted) {
+    _confirming = false;
+    if (!mounted) return;
+    // Once the question is gone: still in sight?
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) setState(_shutIfHidden);
+    });
+    if (ok) {
       await _change(() => _api.removeConnectedApp(app.id));
     }
   }
@@ -365,7 +405,7 @@ class _ConnectedAppsPageState extends State<ConnectedAppsPage> {
           decoration: const InputDecoration(labelText: 'Name'),
           // Nothing that ends the quotes, or means something in a shell.
           inputFormatters: [
-            FilteringTextInputFormatter.deny(RegExp(r'["\\$`]')),
+            FilteringTextInputFormatter.deny(RegExp(r'["\\$`!]')),
             LengthLimitingTextInputFormatter(40),
           ],
           onChanged: (_) => setState(() => _copied = false),
@@ -397,11 +437,32 @@ class _ConnectedAppsPageState extends State<ConnectedAppsPage> {
         PluginNotice(
           key: const Key('appRequest'),
           children: [
-            Text('"${request.name}" wants to connect.', style: title),
-            Text(
-              'Code ${request.code}',
-              style: title?.copyWith(fontWeight: FontWeight.w800),
+            // The code first, on its own: a name can say anything.
+            Column(
+              key: const Key('requestCode'),
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Code', style: detail),
+                Text(
+                  request.code,
+                  style: title?.copyWith(fontWeight: FontWeight.w800),
+                ),
+              ],
             ),
+            SizedBox(height: sizes.gap),
+            // Clipped, so no letter can be drawn over the lines around it.
+            ClipRect(
+              child: Text(
+                request.name,
+                key: const Key('requestName'),
+                style: title,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            Text('wants to connect.', style: title),
+            if (_apps.any((a) => a.name == request.name))
+              Text('An app with this name is already let in.', style: detail),
             SizedBox(height: sizes.gap),
             Text('Charts, tides, weather', style: title),
             Text('Always', style: detail),
@@ -410,14 +471,14 @@ class _ConnectedAppsPageState extends State<ConnectedAppsPage> {
               title: 'Routes and marks',
               detail: _routes ? 'On' : 'Off',
               value: _routes,
-              onChanged: (on) => setState(() => _routes = on),
+              onChanged: _busy ? null : (on) => setState(() => _routes = on),
             ),
             PluginSwitchRow(
               switchKey: const Key('requestPositionSwitch'),
               title: 'Boat position and tracks',
               detail: _position ? 'On' : 'Off',
               value: _position,
-              onChanged: (on) => setState(() => _position = on),
+              onChanged: _busy ? null : (on) => setState(() => _position = on),
             ),
             Text(
               'It may send what it reads to its own service.',
@@ -468,13 +529,17 @@ class _ConnectedAppsPageState extends State<ConnectedAppsPage> {
         switchKey: Key('appRoutes_${app.id}'),
         title: 'Routes and marks',
         value: app.routes,
-        onChanged: (on) => change(AppAllow(routes: on, position: app.position)),
+        onChanged: _busy
+            ? null
+            : (on) => change(AppAllow(routes: on, position: app.position)),
       ),
       PluginSwitchRow(
         switchKey: Key('appPosition_${app.id}'),
         title: 'Position and tracks',
         value: app.position,
-        onChanged: (on) => change(AppAllow(routes: app.routes, position: on)),
+        onChanged: _busy
+            ? null
+            : (on) => change(AppAllow(routes: app.routes, position: on)),
       ),
       Align(
         alignment: Alignment.centerLeft,

@@ -96,6 +96,12 @@ class FakeEngineApi extends EngineApi {
   /// The next [setConnectedApp] throws this.
   BridgeError? setAppError;
 
+  /// Holds [answerRequest] open until it completes.
+  Future<void>? answerWait;
+
+  /// The next [answerRequest] throws this.
+  BridgeError? answerError;
+
   /// The request last sent, which an "allow" adds to [apps].
   GateEvent? _asking;
 
@@ -187,6 +193,12 @@ class FakeEngineApi extends EngineApi {
   }) async {
     gateCalls.add('answer $id $allow $routes $position');
     final asked = _asking;
+    await answerWait;
+    final error = answerError;
+    if (error != null) {
+      answerError = null;
+      throw error;
+    }
     if (allow && asked != null && asked.id == id) {
       apps = [
         ...apps,
@@ -198,7 +210,7 @@ class FakeEngineApi extends EngineApi {
         ),
       ];
     }
-    _asking = null;
+    if (_asking?.id == id) _asking = null;
   }
 
   // Chart import. Script [nextPlan], [startError], [state] and

@@ -61,15 +61,19 @@ fn read(path: &Path) -> Option<Vec<LookUp>> {
     Some(list)
 }
 
+fn lock(folder: &Path) -> io::Result<fs::File> {
+    lock_file(&folder.join(LOCK_FILE)).map_err(|e| match e {
+        GateError::Io(e) => e,
+        e => io::Error::other(e.to_string()),
+    })
+}
+
 /// Put `look_up` at the head of the app's list.
 pub fn add_look_up(own_dir: &Path, app: Uuid, mut look_up: LookUp) -> io::Result<()> {
     let folder = own_dir.join(FOLDER);
     make_private_folder(&folder)?;
     // Held over the read and the write, so two servers lose nothing.
-    let _lock = lock_file(&folder.join(LOCK_FILE)).map_err(|e| match e {
-        GateError::Io(e) => e,
-        e => io::Error::other(e.to_string()),
-    })?;
+    let _lock = lock(&folder)?;
     if let Some((end, _)) = look_up.tool.char_indices().nth(MAX_TOOL_CHARS) {
         look_up.tool.truncate(end);
     }
@@ -84,6 +88,10 @@ pub fn add_look_up(own_dir: &Path, app: Uuid, mut look_up: LookUp) -> io::Result
 
 /// Forget the app's look-ups, when it is removed.
 pub fn remove_look_ups(own_dir: &Path, app: Uuid) -> io::Result<()> {
+    let folder = own_dir.join(FOLDER);
+    make_private_folder(&folder)?;
+    // As for a write, or one under way would put the file back.
+    let _lock = lock(&folder)?;
     match fs::remove_file(file(own_dir, app)) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),

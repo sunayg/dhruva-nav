@@ -25,11 +25,20 @@ class SidebarScope extends InheritedWidget {
   const SidebarScope({
     super.key,
     required this.navigatorOf,
+    this.shown = true,
+    this.onTop = true,
     required super.child,
   });
 
   /// Finds the sidebar's Navigator.
   final NavigatorState Function() navigatorOf;
+
+  /// Its pages are in sight: not folded away, no route being edited.
+  final bool shown;
+
+  /// Nothing is over the chart page the sidebar is on: no page, sheet or
+  /// dialog.
+  final bool onTop;
 
   /// The sidebar's Navigator. Only call it after the first frame.
   NavigatorState get navigator => navigatorOf();
@@ -38,7 +47,8 @@ class SidebarScope extends InheritedWidget {
       context.dependOnInheritedWidgetOfExactType<SidebarScope>();
 
   @override
-  bool updateShouldNotify(SidebarScope old) => false;
+  bool updateShouldNotify(SidebarScope old) =>
+      shown != old.shown || onTop != old.onTop;
 }
 
 /// Links the sidebar's MOB slot to the app, so that one MOB button stays
@@ -420,6 +430,8 @@ class _SidebarState extends State<Sidebar> {
       key: _navigatorKey,
       child: SidebarScope(
         navigatorOf: () => _observer.navigator!,
+        shown: !widget.folded && widget.editing == null,
+        onTop: !covered,
         child: Navigator(
           key: const Key('sidebarNavigator'),
           observers: [_observer],
