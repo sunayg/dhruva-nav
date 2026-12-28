@@ -349,6 +349,30 @@ binary for Rust-heavy work like routing nor a typed API.
     host first sets a cancel flag the plugin can read, and after 5 s bumps
     the epoch so the plugin traps. A job's time and progress show in the
     plugin's panel.
+  - **Starting a job from the panel** (`jobs.start`, added in stage 5 by
+    the routing work, 2026-12-28; the user chose it over a button that
+    names a job). A plugin calls `jobs.start(name, args) -> result<u64,
+    host-error>` from inside `on-ui`, so a press on its own panel button
+    (routing's Compute, weather's Download) starts one of its jobs.
+    Rules:
+    - Only during `on-ui`, that is, only right after a person pressed
+      something. From `init`, `on-event`, `run-command` or a job it is
+      refused (`denied`), so a plugin cannot start work nobody asked for.
+    - `name` must be a command the plugin offered with `is-job`; `args`
+      are checked against that command's declared arguments
+      (`invalid-input` otherwise).
+    - At most one job per plugin, running or waiting. A second start
+      while one is running or waiting is refused (`busy`); the plugin
+      shows that and the user can cancel the first.
+    - No extra permission: the job can only use what the plugin's
+      permissions already give, and its effect class is the command's.
+    - It returns the job id at once. The job runs after `on-ui` returns
+      (one call at a time per plugin), with the usual progress, cancel
+      and crash handling. The job itself updates the panel and layers
+      as it goes and when it ends.
+    Why: commands were meant to be how panels ask a plugin to do
+    something, but nothing let a panel press reach a job, so Compute and
+    Download could not run.
 - **One call at a time per plugin**, so a plugin needs no locks. Different
   plugins run in parallel on a worker pool of at most (CPU cores − 1),
   with one worker kept for quick calls so a long job never makes another
@@ -563,7 +587,7 @@ permission where marked. The engine enforces every permission (§6.7). The
 | `files` | ask the user to pick a file (for example a GRIB file); the plugin reads that file only, in parts, through the engine | `files` | 4 |
 | `net` | HTTP GET/POST through the engine's broker, only to the hosts in its manifest (§10.2) | `network` | 4 |
 | `fields` | publish gridded fields; read fields (§9.3) | `fields-read` to read other plugins' fields | 5 |
-| `jobs` | long jobs: progress, the cancel flag | none | 4 |
+| `jobs` | long jobs: progress, the cancel flag; `start` from a panel press (§6.3) | none | 4 (`start`: 5) |
 | `chart-query` | land and depth checks along segments, in batches (§7.5) | `chart-query` | 5 |
 
 **Never available, whatever a plugin asks:** changing settings, alarms or
