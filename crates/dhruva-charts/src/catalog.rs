@@ -91,6 +91,12 @@ pub struct ScanOptions {
     /// its files: the scan at start (issue #107). Off: every folder is
     /// read, as "Rescan charts" does. Needs `list_file`.
     pub skip_unchanged_folders: bool,
+    /// Chart folders that are not scanned because they are out (a memory
+    /// card): their charts count as unread. Needs `list_file`.
+    pub folders_out: Vec<PathBuf>,
+    /// Chart folders that may well be empty (the app's own). Any other
+    /// empty folder counts as not there: most often a card that is not in.
+    pub may_be_empty: Vec<PathBuf>,
     /// The chart readers' version (the app's). Folder fingerprints saved
     /// by another version are not used: a new reader may open what an
     /// old one could not. Test hook; [`ScanOptions::new`] sets it.
@@ -109,6 +115,8 @@ impl ScanOptions {
             list_max_entries: LIST_MAX_ENTRIES,
             rebuild_list: false,
             skip_unchanged_folders: false,
+            folders_out: Vec::new(),
+            may_be_empty: Vec::new(),
             reader_version: env!("CARGO_PKG_VERSION").to_string(),
         }
     }
@@ -213,8 +221,10 @@ impl Catalog {
             .as_ref()
             .map(|l| places_of(&l.records, &l.lost))
             .unwrap_or_default();
+        let (gone, raster_only) = gone_folders(dirs, opts, before.as_ref());
         let saved = before.filter(|_| !opts.rebuild_list);
         let saved_lost = saved.as_ref().map(|l| l.lost.clone()).unwrap_or_default();
+        let saved_raster_only = saved.as_ref().map(|l| l.raster_only.clone());
         // The saved list's parts; its records shared by all that use them.
         let (saved_dirs, saved_errors, saved_folders, saved_records) = match saved {
             Some(l) => (
@@ -310,10 +320,12 @@ impl Catalog {
                 l.bounds = places.get(&l.path).copied();
             }
         }
+        report.catalog.lost.extend(gone);
         let errors = ListFile::errors_of(&report.errors);
         report.same_as_list = saved_dirs.as_deref() == Some(dirs)
             && saved_errors == errors
             && saved_lost == report.catalog.lost
+            && saved_raster_only.as_ref() == Some(&raster_only)
             && saved_records.as_ref().is_some_and(|l| {
                 l.len() == new_records.len()
                     && l.iter().zip(&new_records).all(|(a, b)| a.same_chart(b))
@@ -334,6 +346,7 @@ impl Catalog {
                 folders: prints,
                 reader: opts.reader_version.clone(),
                 lost: report.catalog.lost.clone(),
+                raster_only,
             };
             if let Err(e) = file.write(list) {
                 eprintln!("dhruva: chart list not saved ({}): {e}", list.display());
@@ -377,7 +390,8 @@ impl Catalog {
     }
 
     /// The charts with depths that could not be read: those the scan could
-    /// not open (ENC cells, CM93 sets, sub-folders), and each cell with a
+    /// not open (ENC cells, CM93 sets, sub-folders), chart folders that
+    /// are not there, and each cell with a
     /// damaged update file, which is read but out of date. A raster chart
     /// gives no depth and is not among them.
     pub fn unread(&self) -> Vec<LostChart> {
@@ -726,6 +740,62 @@ fn lost_charts(mut paths: Vec<PathBuf>) -> Vec<LostChart> {
         .into_iter()
         .map(|path| LostChart { path, bounds: None })
         .collect()
+}
+
+/// The chart folders that are not there, as unread charts, and those of
+/// them known to have held raster charts only, which miss no depth. One
+/// entry stands for a folder: where its depth charts lay, or anywhere.
+fn gone_folders(
+    dirs: &[PathBuf],
+    opts: &ScanOptions,
+    before: Option<&ListFile>,
+) -> (Vec<LostChart>, Vec<PathBuf>) {
+    let (mut lost, mut raster_only) = (Vec::new(), Vec::new());
+    let mut seen = HashSet::new();
+    for d in dirs.iter().chain(&opts.folders_out) {
+        let gone = opts.folders_out.contains(d)
+            || match fs::read_dir(d) {
+                Ok(mut entries) => entries.next().is_none() && !opts.may_be_empty.contains(d),
+                Err(_) => true,
+            };
+        if !gone || !seen.insert(d) {
+            continue;
+        }
+        let anywhere = LostChart {
+            path: d.clone(),
+            bounds: None,
+        };
+        let Some(l) = before else {
+            lost.push(anywhere);
+            continue;
+        };
+        if l.raster_only.contains(d) {
+            raster_only.push(d.clone());
+            continue;
+        }
+        let depths = l
+            .records
+            .iter()
+            .filter(|r| r.path.starts_with(d))
+            .filter(|r| matches!(r.kind, ChartKind::Enc | ChartKind::Cm93))
+            .map(|r| Some(r.bounds))
+            .chain(
+                l.lost
+                    .iter()
+                    .filter(|c| c.path.starts_with(d))
+                    .map(|c| c.bounds),
+            )
+            .reduce(|a, b| Some(a?.union(&b?)));
+        match depths {
+            Some(bounds) => lost.push(LostChart {
+                path: d.clone(),
+                bounds,
+            }),
+            None if l.records.iter().any(|r| r.path.starts_with(d)) => raster_only.push(d.clone()),
+            None => lost.push(anywhere),
+        }
+    }
+    (lost, raster_only)
 }
 
 /// Where each chart with depths lay when last read, from a saved list.

@@ -1552,7 +1552,8 @@ impl Engine {
         if missing {
             gaps.push("A chart folder is missing. No leg is called clear.".to_string());
         }
-        if self.chart_unread_everywhere() {
+        // A missing folder has its own line.
+        if self.chart_unread_everywhere() && !missing {
             gaps.push("Some charts could not be read. No leg is called clear.".to_string());
         } else if unread {
             gaps.push("Some charts could not be read.".to_string());

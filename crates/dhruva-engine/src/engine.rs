@@ -1879,11 +1879,18 @@ fn without_library(dirs: &[PathBuf], library: &[PathBuf]) -> Vec<PathBuf> {
 fn scan_library(
     dirs: &[PathBuf],
     library: &[PathBuf],
+    library_out: &[PathBuf],
     storage_limited: bool,
     options: &ScanOptions,
     builtin_dir: &Path,
 ) -> Scanned {
-    let mut scanned = scan(dirs, options, builtin_dir);
+    let in_library = |d: &&PathBuf| library.iter().any(|l| normalise(l) == normalise(d));
+    let options = ScanOptions {
+        folders_out: library_out.to_vec(),
+        may_be_empty: dirs.iter().filter(in_library).cloned().collect(),
+        ..options.clone()
+    };
+    let mut scanned = scan(dirs, &options, builtin_dir);
     if !storage_limited {
         return scanned;
     }
@@ -6064,7 +6071,14 @@ fn first_scan(
     if let Some(later) = later {
         crate::downloads::remove_later(later);
     }
-    let mut scanned = scan_library(&dirs, &library, storage_limited, &options, &builtin_dir);
+    let mut scanned = scan_library(
+        &dirs,
+        &library,
+        &library_out,
+        storage_limited,
+        &options,
+        &builtin_dir,
+    );
     add_library_out(&mut scanned, &library_out);
     let Some(inner) = weak.upgrade() else { return };
     // Nothing changed since the list was saved, errors included: the
@@ -7634,7 +7648,14 @@ impl Inner {
             let c = lock(&self.charts);
             (c.storage_limited, c.library_out.clone())
         };
-        let mut scanned = scan_library(&dirs, &library, limited, options, &self.builtin_dir);
+        let mut scanned = scan_library(
+            &dirs,
+            &library,
+            &library_out,
+            limited,
+            options,
+            &self.builtin_dir,
+        );
         add_library_out(&mut scanned, &library_out);
         errors.extend(scanned.errors.iter().cloned());
         self.apply_cm93_offsets(&scanned.catalog);

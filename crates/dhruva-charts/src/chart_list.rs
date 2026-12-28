@@ -294,6 +294,9 @@ pub(crate) struct ListFile {
     /// The charts that scan could not read. Their places are kept here: a
     /// chart that no longer opens has no record.
     pub(crate) lost: Vec<LostChart>,
+    /// Chart folders that are not there and held raster charts only. Their
+    /// records are gone, so this is kept to know that no depth is missing.
+    pub(crate) raster_only: Vec<PathBuf>,
 }
 
 /// A list of version 2.
@@ -346,6 +349,7 @@ impl ListFile {
                 let v2: ListFileV2 = postcard::from_bytes(body).ok()?;
                 Some(ListFile {
                     lost: lost_of_errors(&v2.errors),
+                    raster_only: Vec::new(),
                     dirs: v2.dirs,
                     records: v2.records,
                     errors: v2.errors,
@@ -357,6 +361,7 @@ impl ListFile {
                 let v1: ListFileV1 = postcard::from_bytes(body).ok()?;
                 Some(ListFile {
                     lost: lost_of_errors(&v1.errors),
+                    raster_only: Vec::new(),
                     dirs: v1.dirs,
                     records: v1.records,
                     errors: v1.errors,

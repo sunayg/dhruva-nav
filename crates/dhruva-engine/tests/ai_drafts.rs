@@ -366,11 +366,13 @@ fn missing_chart_folder_never_says_clear() {
     std::fs::create_dir(&empty).unwrap();
     let id = r.add(new_route("Out", &WATER)).id;
     let said = "A chart folder is missing. No leg is called clear.";
+    // Never read, so it may hold charts of anywhere.
+    let leg = "Leg 1 has water with no chart depths.";
     for gone in [r.dir.path().join("gone"), empty] {
         r.e.set_chart_dirs(vec![charts.clone(), gone]);
         let s = r.checked(id);
-        assert_eq!(s.warning().as_deref(), Some(said));
-        assert_eq!(s.check_note().unwrap(), format!("{said} {TIDE}"));
+        assert_eq!(s.warning().as_deref(), Some(leg));
+        assert_eq!(s.check_note().unwrap(), format!("{leg} {said} {TIDE}"));
     }
     // A finding about a leg comes first.
     let s = r.checked(r.add(new_route("Over", &LAND)).id);

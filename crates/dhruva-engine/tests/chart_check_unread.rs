@@ -3,6 +3,8 @@
 //! A chart that could not be read when the folders were scanned is never
 //! taken as clear: not after a rescan, a restart or a rebuild of the list.
 
+#[path = "../../dhruva-charts/tests/support/bsb_writer.rs"]
+mod bsb_writer;
 mod common;
 #[path = "../../dhruva-s57/tests/support/s57_writer.rs"]
 mod s57_writer;
@@ -201,4 +203,87 @@ fn a_cm93_set_that_cannot_be_opened_leaves_no_leg_clear() {
     r.scan(&e);
     assert!(e.chart_unread_everywhere(), "{:?}", e.chart_errors());
     assert_eq!(classes(&e), [Unknown, Unknown]);
+}
+
+/// The fine cell alone in a folder of its own, as on a memory card.
+fn with_card(r: &Rig) -> PathBuf {
+    let card = r.dir.path().join("card");
+    std::fs::create_dir(&card).unwrap();
+    std::fs::rename(&r.fine, card.join("DH5FINE1.000")).unwrap();
+    card
+}
+
+#[test]
+fn a_missing_chart_folder_is_unknown_where_its_charts_lay() {
+    // Gone, or an empty mount point.
+    for empty in [false, true] {
+        let r = Rig::new();
+        let card = with_card(&r);
+        let e = r.start();
+        e.set_chart_dirs(vec![r.charts.clone(), card.clone()]);
+        assert_eq!(classes(&e), [Clear, Clear]);
+        let aside = r.dir.path().join("aside");
+        std::fs::rename(&card, &aside).unwrap();
+        if empty {
+            std::fs::create_dir(&card).unwrap();
+        }
+        // Twice: the place must outlast the list that no longer has them.
+        for scan in 0..2 {
+            e.set_chart_dirs(vec![r.charts.clone(), card.clone()]);
+            assert_eq!(classes(&e), [Unknown, Clear], "{empty} rescan {scan}");
+        }
+        assert!(!e.chart_unread_everywhere());
+        drop(e);
+        let e = r.start();
+        assert_eq!(classes(&e), [Unknown, Clear], "{empty} restarted");
+        e.rebuild_chart_list();
+        assert_eq!(classes(&e), [Unknown, Clear], "{empty} rebuilt");
+        if empty {
+            std::fs::remove_dir(&card).unwrap();
+        }
+        std::fs::rename(&aside, &card).unwrap();
+        e.rebuild_chart_list();
+        assert_eq!(classes(&e), [Clear, Clear], "{empty} back");
+    }
+}
+
+/// Nothing is known of a folder that was never read.
+#[test]
+fn a_chart_folder_never_read_leaves_no_leg_clear() {
+    let r = Rig::new();
+    let e = r.start();
+    e.set_chart_dirs(vec![r.charts.clone(), r.dir.path().join("never")]);
+    assert!(e.chart_unread_everywhere());
+    assert_eq!(classes(&e), [Unknown, Unknown]);
+    drop(e);
+    let e = r.start();
+    assert_eq!(classes(&e), [Unknown, Unknown], "restarted");
+}
+
+#[test]
+fn a_missing_folder_of_raster_charts_changes_nothing() {
+    let r = Rig::new();
+    let rasters = r.dir.path().join("rasters");
+    std::fs::create_dir(&rasters).unwrap();
+    let black_and_red = [[0, 0, 0], [200, 20, 20]];
+    let refs = [
+        (0.0, 0.0, 40.1, -74.0),
+        (4.0, 0.0, 40.1, -73.9),
+        (4.0, 4.0, 40.0, -73.9),
+        (0.0, 4.0, 40.0, -74.0),
+    ];
+    let kap = rasters.join("a.kap");
+    bsb_writer::write_bsb(&kap, 4, 4, 1, &black_and_red, &[1u8; 16], &refs, 20_000);
+    let e = r.start();
+    let dirs = vec![r.charts.clone(), rasters.clone()];
+    e.set_chart_dirs(dirs.clone());
+    std::fs::remove_dir_all(&rasters).unwrap();
+    for scan in 0..2 {
+        e.set_chart_dirs(dirs.clone());
+        assert!(!e.chart_unread_everywhere(), "rescan {scan}");
+        assert_eq!(classes(&e), [Clear, Clear], "rescan {scan}");
+    }
+    drop(e);
+    let e = r.start();
+    assert_eq!(classes(&e), [Clear, Clear], "restarted");
 }
