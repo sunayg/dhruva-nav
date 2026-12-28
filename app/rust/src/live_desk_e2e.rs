@@ -152,7 +152,7 @@ fn the_seven_tools_against_a_real_dhruva() {
     };
     Grants::at(&data).add(NAME, &key.sha256(), all).unwrap();
     let desk = Desk::new(DeskConfig {
-        name: NAME.into(),
+        name: Some(NAME.into()),
         dhruva_data: data.clone(),
         reader: ReaderConfig {
             own_dir: own.clone(),
