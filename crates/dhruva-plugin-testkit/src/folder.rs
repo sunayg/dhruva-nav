@@ -320,6 +320,16 @@ impl KitFolder {
         }
     }
 
+    /// What the engine checks before it fetches into a file: the folder has
+    /// room at all, and the name is one plain name.
+    pub fn precheck_download(&self, name: &str) -> Result<(), HostError> {
+        safe_file_name(name).map_err(bad)?;
+        if self.limit_bytes == 0 {
+            return Err(HostError::NotAllowed);
+        }
+        Ok(())
+    }
+
     /// A finished download: the whole body, under the same rules, with the
     /// name rule of `to-file` ([`safe_file_name`]). Over the quota or the cap
     /// on entries it is `TooLarge`, as in the engine (storage says "no

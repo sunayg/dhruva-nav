@@ -23,10 +23,65 @@ struct Stored {
     grids: Vec<Grid>,
 }
 
+/// What the plugin published, as the kit saw it: one entry for each field
+/// the plugin published, in the order of first publishing. A test reads it
+/// with `Kit::published_fields`.
+///
+/// The entry shows the field as it is now: after a `replace` the new meta
+/// and grids, with `replaced` set; after a `remove` (or `remove-dataset`)
+/// the last meta and grids, with `removed` set. Fields added with
+/// `add_foreign` are not the plugin's and are not listed.
+#[derive(Debug, Clone)]
+pub struct PublishedField {
+    /// The id the host gave the field.
+    pub id: String,
+    /// The identity: dataset, quantity, level and part.
+    pub dataset: String,
+    pub quantity: FieldQuantity,
+    pub level: FieldLevel,
+    pub part: u8,
+    /// The rest of the meta.
+    pub source: String,
+    pub run_time_ms: i64,
+    pub valid_times_ms: Vec<i64>,
+    /// The area of the grids (the same for all of them).
+    pub area: Bbox,
+    /// `(columns, rows)` of each grid, one for each valid time.
+    pub grid_shapes: Vec<(u32, u32)>,
+    /// All the values of all the grids (a wind or current point has two).
+    pub value_count: usize,
+    /// Replaced at least once by new data.
+    pub replaced: bool,
+    /// Removed by the plugin.
+    pub removed: bool,
+}
+
+impl PublishedField {
+    fn new(id: &str, meta: &FieldMeta, grids: &[Grid]) -> PublishedField {
+        PublishedField {
+            id: id.to_string(),
+            dataset: meta.dataset.clone(),
+            quantity: meta.quantity,
+            level: meta.level,
+            part: meta.part,
+            source: meta.source.clone(),
+            run_time_ms: meta.run_time_ms,
+            valid_times_ms: meta.valid_times_ms.clone(),
+            area: grids[0].area,
+            grid_shapes: grids.iter().map(|g| (g.columns, g.rows)).collect(),
+            value_count: grids.iter().map(|g| g.values.len()).sum(),
+            replaced: false,
+            removed: false,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Inner {
     fields: Vec<Stored>,
     next: u64,
+    /// What the plugin published, kept after a removal too.
+    log: Vec<PublishedField>,
 }
 
 /// The fields of one fake run. `me` is the plugin's id.
@@ -246,6 +301,7 @@ impl FakeFields {
         }
         g.next += 1;
         let id = format!("field-{}", g.next);
+        g.log.push(PublishedField::new(&id, &meta, &data));
         g.fields.push(Stored {
             id: id.clone(),
             publisher: self.me.clone(),
@@ -271,8 +327,13 @@ impl FakeFields {
                 "the identity (dataset, quantity, level, part) must stay the same",
             ));
         }
+        let mut entry = PublishedField::new(id, &meta, &data);
+        entry.replaced = true;
         s.meta = meta;
         s.grids = data;
+        if let Some(e) = g.log.iter_mut().find(|e| e.id == id) {
+            *e = entry;
+        }
         Ok(())
     }
 
@@ -283,6 +344,9 @@ impl FakeFields {
         if g.fields.len() == before {
             return Err(invalid("no such field of yours"));
         }
+        if let Some(e) = g.log.iter_mut().find(|e| e.id == id) {
+            e.removed = true;
+        }
         Ok(())
     }
 
@@ -290,7 +354,16 @@ impl FakeFields {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.fields
             .retain(|s| !(s.meta.dataset == dataset && s.publisher == self.me));
+        for e in g.log.iter_mut().filter(|e| e.dataset == dataset) {
+            e.removed = true;
+        }
         Ok(())
+    }
+
+    /// Everything the plugin published, replaced or removed.
+    pub fn published(&self) -> Vec<PublishedField> {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.log.clone()
     }
 
     pub fn sample(
@@ -435,5 +508,56 @@ impl FakeFields {
             valid_times_ms: picked.iter().map(|&i| t[i]).collect(),
             grids,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn meta(dataset: &str, steps: i64) -> FieldMeta {
+        FieldMeta {
+            dataset: dataset.into(),
+            quantity: FieldQuantity::WindMps,
+            level: FieldLevel::HeightM(10.0),
+            part: 0,
+            run_time_ms: 5,
+            valid_times_ms: (0..steps).map(|i| i * 1000).collect(),
+            source: "test".into(),
+        }
+    }
+
+    fn grids(n: usize) -> Vec<Grid> {
+        let area = Bbox {
+            south_deg: 0.0,
+            west_deg: 0.0,
+            north_deg: 1.0,
+            east_deg: 1.0,
+        };
+        (0..n)
+            .map(|_| Grid {
+                area,
+                columns: 2,
+                rows: 2,
+                values: vec![0.0; 8],
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_log_follows_replace_and_remove_dataset() {
+        let f = FakeFields::new("me", false);
+        let id = f.publish(meta("a", 1), grids(1)).unwrap();
+        f.publish(meta("b", 1), grids(1)).unwrap();
+        f.add_foreign("other", meta("c", 1), grids(1)).unwrap();
+        f.replace(&id, meta("a", 2), grids(2)).unwrap();
+        f.remove_dataset("b").unwrap();
+        let p = f.published();
+        assert_eq!(p.len(), 2, "a foreign field is not listed");
+        assert!(p[0].replaced && !p[0].removed);
+        assert_eq!(p[0].grid_shapes, [(2, 2), (2, 2)]);
+        assert_eq!(p[0].value_count, 16);
+        assert_eq!(p[0].valid_times_ms, [0, 1000]);
+        assert!(p[1].removed && !p[1].replaced);
     }
 }

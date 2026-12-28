@@ -131,3 +131,20 @@ maintainer keeps the keystore and its passwords backed up offline.
 Never replace the key. Android will not install an update signed with a
 different key over the old one: users would have to uninstall first, which
 deletes their app data, settings and an armed anchor watch with it.
+
+## Plugin packages
+
+The weather plugin's repo (`dhruva-weather`) signs its packages with the
+project plugin key (`dhruva-plugins.pub` ships in the app). A `v*` tag there
+builds, signs and attaches the package to a GitHub Release.
+
+You add these to that repo's GitHub environment `release`. Nobody else does,
+and they never go in the repository:
+
+- `DHRUVA_PLUGIN_SIGNING_KEY`: the minisign secret key file, as text.
+- `DHRUVA_PLUGIN_SIGNING_PASSWORD`: its password. Optional: leave it out for
+  a key made without one.
+
+Restrict the environment to `v*` tags and add a required reviewer, so no
+other branch or tag can sign. The job stops with an error if the key is
+missing.

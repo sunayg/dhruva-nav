@@ -56,6 +56,12 @@ Usage: $(basename "$0") <test>     run one end-to-end test on an emulator
 
 Tests are app/integration_test/e2e/<name with _>_test.dart.
 How to run and add tests: docs/e2e-tests.md
+
+Optional:
+  E2E_PUSH=<dir>    copy the files in <dir> to the device before the test,
+                    into the app's own files folder, under e2e-in/
+  E2E_KEEP_APP=1    keep the app and its data from the last run (no fresh
+                    install): to check what survives a restart
 EOF
 }
 
@@ -223,11 +229,35 @@ adb reverse "tcp:$PORT" "tcp:$host_port" >/dev/null || { echo "adb reverse faile
 
 # ---- 4. Install fresh and run ------------------------------------------
 
-echo "== Installing the app fresh"
-adb uninstall "$PKG" >/dev/null 2>&1
-adb uninstall "$PKG.test" >/dev/null 2>&1
-adb install -g "$APK" >"$RUN/install.log" 2>&1 || { cat "$RUN/install.log"; exit 1; }
-adb install -g "$TEST_APK" >>"$RUN/install.log" 2>&1 || { cat "$RUN/install.log"; exit 1; }
+if [ "${E2E_KEEP_APP:-0}" = 1 ]; then
+  # The app and its data stay from the last run: the test sees a restart.
+  echo "== Installing the app over the last run's (data kept)"
+  adb install -r -g "$APK" >"$RUN/install.log" 2>&1 || { cat "$RUN/install.log"; exit 1; }
+  adb install -r -g "$TEST_APK" >>"$RUN/install.log" 2>&1 || { cat "$RUN/install.log"; exit 1; }
+else
+  echo "== Installing the app fresh"
+  adb uninstall "$PKG" >/dev/null 2>&1
+  adb uninstall "$PKG.test" >/dev/null 2>&1
+  adb install -g "$APK" >"$RUN/install.log" 2>&1 || { cat "$RUN/install.log"; exit 1; }
+  adb install -g "$TEST_APK" >>"$RUN/install.log" 2>&1 || { cat "$RUN/install.log"; exit 1; }
+fi
+# Files a test needs (a plugin package, data files): copied into the app's
+# own files folder (files/e2e-in/), through run-as (the debug app allows it).
+if [ -n "${E2E_PUSH:-}" ]; then
+  [ -d "$E2E_PUSH" ] || { echo "E2E_PUSH: no folder $E2E_PUSH" >&2; exit 1; }
+  echo "== Copying $E2E_PUSH to the device (files/e2e-in/)"
+  adb shell run-as "$PKG" sh -c "'rm -rf files/e2e-in; mkdir -p files/e2e-in'" ||
+    { echo "run-as failed." >&2; exit 1; }
+  for f in "$E2E_PUSH"/*; do
+    [ -f "$f" ] || continue
+    b=$(basename "$f")
+    adb push "$f" "/data/local/tmp/e2e-in-$b" >>"$RUN/push.log" 2>&1 &&
+      adb shell "cat '/data/local/tmp/e2e-in-$b' | run-as $PKG sh -c 'cat > files/e2e-in/$b'" &&
+      adb shell rm -f "/data/local/tmp/e2e-in-$b" ||
+      { cat "$RUN/push.log"; echo "Could not copy $b." >&2; exit 1; }
+  done
+  adb shell run-as "$PKG" ls -l files/e2e-in >>"$RUN/push.log" 2>&1
+fi
 
 adb logcat -c
 adb logcat -v time >"$RUN/logcat.txt" 2>&1 &

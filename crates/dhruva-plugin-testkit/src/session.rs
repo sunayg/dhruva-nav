@@ -432,6 +432,17 @@ impl Shared {
         let Some(folder) = &self.folder else {
             return Err(HostError::Failed("the plugin has no data folder".into()));
         };
+        // As the engine: the name and the folder are checked first, then a
+        // reply that is not 2xx keeps no body and writes no file.
+        folder.precheck_download(name)?;
+        if !(200..300).contains(&status) {
+            return Ok(Reply::Fetched {
+                status,
+                headers,
+                body: Vec::new(),
+                file_bytes: None,
+            });
+        }
         folder.write_whole(name, body)?;
         Ok(Reply::Fetched {
             status,
@@ -684,6 +695,7 @@ impl KitBuilder {
         let mut limits = self.limits;
         limits.storage_bytes = quota;
         let services = Services::new(&self.plugin_id, charts, &self.permissions);
+        let kit_services = services.clone();
         let shared = Arc::new(Shared {
             plugin: PluginId(self.plugin_id.clone()),
             permissions: self.permissions.clone(),
@@ -738,6 +750,7 @@ impl KitBuilder {
                 wants: vec![],
             },
             call_timeout: self.call_timeout,
+            services: kit_services,
         };
         kit.load(&self.wasm, limits, &self.settings_json)?;
         Ok(kit)
@@ -797,6 +810,7 @@ pub struct Kit {
     next_call: u64,
     offers: Offers,
     call_timeout: Duration,
+    services: Arc<Services>,
 }
 
 impl Kit {
@@ -1143,6 +1157,15 @@ impl Kit {
     /// far (empty is a pass).
     pub fn problems(&self) -> Vec<String> {
         lock(&self.shared.published).problems.clone()
+    }
+
+    /// Every field the plugin published, in the order it first published
+    /// them: the identity (dataset, quantity, level, part), the meta (source,
+    /// run time, valid times), the grid shapes and the number of values.
+    /// A field the plugin replaced shows its new data with `replaced` set; a
+    /// field it removed stays in the list with `removed` set.
+    pub fn published_fields(&self) -> Vec<crate::PublishedField> {
+        self.services.fields.published()
     }
 
     /// Things that are allowed but may be a slip: today, display hints the
