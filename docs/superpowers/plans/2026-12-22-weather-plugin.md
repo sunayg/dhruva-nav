@@ -639,7 +639,37 @@ Part C was rewritten on 2026-12-28, after stage 4 and Part B were merged (main b
   - `route_area_plus_2_deg_crosses_180`.
 - Commit `Plugin: downloads from NOAA and grib.bosun.io`.
 
-### Task C1b: The panel (after the user OKs the prototype)
+### Task C1b: The panel (approved 2026-12-28, with short wording)
+
+The user approved the panel in Widgetbook on one condition: every label, status line and message uses the fewest words that still say it. Phrases, not sentences, and nothing the layout already shows. Use this wording:
+
+| Place | Text |
+| --- | --- |
+| Section headings | "Get forecast", "Saved" |
+| Area label | "Area" (with a route: "Area · around route") |
+| Area unset | "Not set" |
+| Model label | "Model"; caption "0.25° · 16 days · NOAA" (bosun models add "· community server") |
+| Length | "Length: 3 days" |
+| Extra choices toggle | "More" (Step: "Every 3 h"; "Gusts", "Pressure", "Waves", "Rain") |
+| Size and privacy | "About 6.6 MB" / caption "NOAA sees the area" |
+| Buttons | "Download", "Open file…" |
+| Ask above the limit | "34 MB. Download?" with "Download" and "Cancel" |
+| Progress | "12 of 41 steps", or for one-file models "4.1 of 9 MB"; "Cancel" |
+| Done | "Forecast ready: GFS 06Z" |
+| Stopped | "Stopped. 12 of 41 steps kept." with "Resume" |
+| Server refused | "grib.bosun.io: <reason as given>" with "Use NOAA GFS" |
+| No answer | "No answer from grib.bosun.io" with "Use NOAA GFS"; currents add "No other source" and no button |
+| Rate limit | "NOAA: too many requests. Try later." |
+| Storage full | "Storage full" |
+| Up to date | "Up to date" |
+| Opened file | "Opened: wind, pressure"; "Not shown: air temp, humidity"; "Unreadable: messages 14, 15" |
+| Saved row | title "GFS 0.25°", caption "06Z · 3 h ago · 8.4 MB", plus "· on chart" when shown; "Delete" asks in place: "Delete?" with "Delete" and "Keep" |
+| Over the keep limit | "Over 200 MB. Delete oldest (ECMWF 00Z, 41 MB)?" with "Delete" |
+| Not published | "Saved, not on chart" |
+| Footer | "49 of 200 MB" |
+
+<!-- original heading kept below for the test list -->
+#### Files and tests
 
 **Files:** create `crates/plugin/src/panel.rs`. Test: `crates/plugin/tests/panel.rs`.
 
