@@ -9,6 +9,8 @@ pub mod drafts_box;
 #[cfg(feature = "gate")]
 pub mod gate;
 #[cfg(feature = "gate")]
+pub mod live;
+#[cfg(feature = "gate")]
 pub mod look_ups;
 #[cfg(feature = "gate")]
 pub mod pairing;
@@ -16,6 +18,8 @@ pub mod pairing;
 pub mod reader;
 #[cfg(feature = "reader")]
 pub mod saved;
+#[cfg(feature = "gate")]
+mod socket;
 /// The tools themselves. Only the desk calls these: they do not look at the
 /// gate.
 #[cfg(feature = "reader")]

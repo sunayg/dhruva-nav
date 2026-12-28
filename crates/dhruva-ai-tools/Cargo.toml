@@ -102,3 +102,7 @@ required-features = ["reader"]
 [[test]]
 name = "drafts_box"
 required-features = ["gate"]
+
+[[test]]
+name = "live"
+required-features = ["gate"]
