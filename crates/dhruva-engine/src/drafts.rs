@@ -916,6 +916,8 @@ pub struct Drafts {
     /// Test hook: runs in `approve_draft` between taking the draft out and
     /// applying it, with no lock held.
     approve_pause: Mutex<Option<InstallPause>>,
+    /// Test hook: runs inside the chart check, with no lock held.
+    check_pause: Mutex<Option<InstallPause>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -928,6 +930,7 @@ impl Drafts {
             clock,
             m: Mutex::new(Inner::default()),
             approve_pause: Mutex::new(None),
+            check_pause: Mutex::new(None),
         }
     }
 
@@ -1383,8 +1386,12 @@ impl Engine {
         let Some((id, points)) = queue.next_unchecked() else {
             return false;
         };
+        let pause = lock(&queue.check_pause).clone();
         let found = catch_unwind(AssertUnwindSafe(|| {
-            self.check_draft_route(&points, key.safety_depth_m())
+            if let Some(f) = pause {
+                f();
+            }
+            self.check_draft_route(&points, key)
         }))
         .unwrap_or_else(|_| DraftCheck::Failed(CHECK_FAILED.into()));
         // If the charts changed meanwhile it stays unchecked for the next call.
@@ -1394,7 +1401,8 @@ impl Engine {
         true
     }
 
-    fn check_draft_route(&self, points: &[LatLon], min_depth_m: f64) -> DraftCheck {
+    fn check_draft_route(&self, points: &[LatLon], key: ChartCheckKey) -> DraftCheck {
+        let min_depth_m = key.safety_depth_m();
         let wire = |p: LatLon| dhruva_plugin_protocol::LatLon {
             lat_deg: p.lat,
             lon_deg: p.lon,
@@ -1434,6 +1442,11 @@ impl Engine {
         }
         let (missing, unread) = self.chart_gaps();
         let mut gaps = Vec::new();
+        if key.depth_unread() {
+            gaps.push(format!(
+                "Dhruva couldn't read your saved safety depth, so it used {min_depth_m:.1} m."
+            ));
+        }
         if missing {
             gaps.push("A chart folder is missing. No leg is called clear.".to_string());
         }
@@ -1507,6 +1520,13 @@ impl Engine {
     #[doc(hidden)]
     pub fn set_approve_pause(&self, pause: Option<InstallPause>) {
         *lock(&self.drafts_queue().approve_pause) = pause;
+    }
+
+    /// Test hook: `pause` runs inside the chart check of a draft, where a
+    /// panic is caught.
+    #[doc(hidden)]
+    pub fn set_check_pause(&self, pause: Option<InstallPause>) {
+        *lock(&self.drafts_queue().check_pause) = pause;
     }
 }
 

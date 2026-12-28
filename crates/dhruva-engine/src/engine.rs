@@ -1570,6 +1570,8 @@ pub(crate) struct ChartCheckKey {
     charts: u64,
     /// The bits of the safety depth in metres.
     safety_depth: u64,
+    /// The saved safety depth could not be read, so this is the default.
+    depth_unread: bool,
     /// How many charts could not be read: one can fail long after the scan.
     errors: usize,
 }
@@ -1577,6 +1579,10 @@ pub(crate) struct ChartCheckKey {
 impl ChartCheckKey {
     pub fn safety_depth_m(self) -> f64 {
         f64::from_bits(self.safety_depth)
+    }
+
+    pub fn depth_unread(self) -> bool {
+        self.depth_unread
     }
 }
 
@@ -2917,10 +2923,14 @@ impl Engine {
             return None;
         }
         let q = self.chart_check();
+        let safety_depth = q.safety_depth_m().to_bits();
+        let charts = q.data().generation();
+        let c = lock(&self.inner.charts);
         Some(ChartCheckKey {
-            charts: q.data().generation(),
-            safety_depth: q.safety_depth_m().to_bits(),
-            errors: lock(&self.inner.charts).errors.len(),
+            charts,
+            safety_depth,
+            depth_unread: c.s52_restore_error.is_some(),
+            errors: c.errors.len(),
         })
     }
 

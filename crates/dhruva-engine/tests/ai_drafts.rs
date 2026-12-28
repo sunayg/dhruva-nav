@@ -756,3 +756,47 @@ fn proposing_and_checking_take_no_core_while_core_is_held() {
     let s = &e.draft_summaries()[0];
     assert_eq!(s.warning().as_deref(), Some("Leg 1 crosses land."));
 }
+
+/// Close the engine, spoil the stored display settings, open it again.
+fn reopen_with_bad_settings(r: Rig) -> Rig {
+    let Rig { dir, clock, e, app } = r;
+    drop(e);
+    rusqlite::Connection::open(dir.path().join("data").join("dhruva.sqlite"))
+        .unwrap()
+        .execute("UPDATE settings SET value = '{' WHERE key = 's52'", [])
+        .unwrap();
+    let mut cfg = common::config(dir.path(), &clock);
+    cfg.plugins_disabled = true;
+    cfg.chart_dirs = vec![dir.path().join("charts")];
+    let e = common::open(cfg);
+    assert!(e.wait_for_data_open(Duration::from_secs(20)));
+    assert!(e.s52_restore_error().is_some());
+    Rig { dir, clock, e, app }
+}
+
+#[test]
+fn an_unreadable_safety_depth_is_said_and_warns() {
+    const UNREAD: &str = "Dhruva couldn't read your saved safety depth, so it used 3.0 m.";
+    let r = reopen_with_bad_settings(Rig::new());
+    let d = r.add(new_route("Water", &WATER));
+    let d = r.checked(d.id);
+    assert_eq!(d.warning().as_deref(), Some(UNREAD));
+    assert_eq!(d.check_note().unwrap(), format!("{UNREAD} {TIDE}"));
+
+    // The person confirms the same 3.0 m: checked again, without the line.
+    r.e.save_s52_depths(r.e.s52_settings()).unwrap();
+    let d = r.checked(d.id);
+    assert_eq!(d.warning(), None);
+    assert!(!d.check_note().unwrap().contains(UNREAD));
+}
+
+#[test]
+fn a_panic_inside_the_check_is_a_failed_check() {
+    let r = Rig::new();
+    r.e.set_check_pause(Some(Arc::new(|| panic!("a chart reader bug"))));
+    let d = r.add(new_route("Water", &WATER));
+    let d = r.checked(d.id);
+    let failed = "The route could not be checked.";
+    assert_eq!(d.check, Some(DraftCheck::Failed(failed.into())));
+    assert_eq!(d.warning().as_deref(), Some(failed));
+}
