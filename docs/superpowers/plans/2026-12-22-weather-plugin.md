@@ -539,16 +539,18 @@ Part C was rewritten on 2026-12-28, after stage 4 and Part B were merged (main b
 - **SDK and kit come in as git dependencies** on `sunayg/dhruva-nav`, pinned to a commit (`rev`). The SDK finds its WIT through a path relative to the checkout, so a git dependency works. The pin moves to C0's merge commit once C0 lands.
 - **A second PR in `dhruva-nav`** holds C0 and C4's guide section. The weather PR stays one PR in `dhruva-weather`.
 - **`source` text is stable per model** and carries the licence wording, for example "GFS 0.25° · NOAA" or "ECMWF IFS 0.25° · ECMWF, CC BY 4.0 · via grib.bosun.io". `field-meta` has no licence slot. Each run gets a new dataset id, `<model>-<yyyymmddhh>-<8-hex area/length hash>`, or `file-<8-hex content hash>` for an opened file.
-- **What is published at start:**
-  - Saved datasets are published newest first until the store answers too-large or the field count is reached.
-  - The rest stay saved and are listed as "saved, not on the chart".
-  - Old runs are removed from the store only when the plugin deletes them. The app already shows only the newest.
+- **What is published at start, and when.** A plugin can't start a job of its own, and `init` gets 5 s (10 s after an install). So decoding never happens at start:
+  - a download or an opened file stores its decoded grids next to the GRIB file (`datasets/<id>/grids.bin`, with the field metas in `index.json`), and `keep_mb` counts both;
+  - `init` publishes from `grids.bin`, newest run per (model, quantity, level) first, then older runs only where they cover times the newest doesn't, until the store answers too-large or the field count is reached, and within a 3 s budget;
+  - whatever is left waits in a backlog that the next calls drain (`on-event`, `on-time-event`, `on-ui`, about 1 s each);
+  - datasets that don't fit stay saved and are listed as "saved, not on the chart";
+  - old runs leave the store only when the plugin deletes them; the app already shows only the newest.
 - **A grib.bosun.io 400 needs its reason.** With `to-file` the body is lost, so on a 400 (and only a 400) the plugin repeats the same GET once in memory to read the reason. This is one extra request, not a retry. On 403 or 429 it stops and names the source.
 - **Download files:**
   - `to-file` lands under a flat name, `dl-<dataset>-<n>`.
   - The plugin checks that the head starts with `GRIB` (`check_reply`), then renames the file into `datasets/<id>/<n>.grib`.
   - Resume skips the parts already in `datasets/<id>/`.
-- **Pacing:** NOMADS gets at most one request a second (`std::thread::sleep` between fetches), and the job checks `is-cancelled` between fetches.
+- **Pacing:** NOMADS gets at most one request a second, and the job checks `is-cancelled` between fetches. A real WASI sleep works in the host. The pacing goes through a small `Pacer` trait, so native tests use a fake. Kit tests use short downloads, a few steps each, so they don't wait long.
 - **Notices:** a plugin can't tell whether the panel is open. So a notice is raised when a download ends, finished or failed, and the panel shows the same line.
 - **The panel waits for the user.** The panel (C1b) is built only after the user OKs the prototype, which the Widgetbook session is redoing with the real panel code. Everything else is built first, with panel-free logic behind plain Rust functions that are tested natively, and the job and command paths tested under the kit.
 
@@ -563,10 +565,12 @@ Part C was rewritten on 2026-12-28, after stage 4 and Part B were merged (main b
 
 ### Task C1a: Plugin skeleton, manifest, offers and settings
 
+**First step:** prove that the git dependencies resolve and build (`cargo tree` and one kit test through `JOBS=2 dhruva-build`), before anything is built on them.
+
 **Files:** create `crates/plugin/{Cargo.toml,src/lib.rs,src/offers.rs,src/settings.rs}`, `plugin.toml` and `scripts/build-plugin.sh` (builds wasm32-wasip2 in release). Test: `crates/plugin/tests/skeleton.rs`, under the kit.
 
 - **Offers:**
-  - jobs `download` (effect `network`), `open-file` (`reads`), `delete-dataset` (`computes`) and `publish-saved` (`computes`, run from `init`);
+  - jobs `download` (effect `network`), `open-file` (`reads`) and `delete-dataset` (`computes`);
   - the settings schema `ask_above_mb` (number, default 10, `x-unit` none) and `keep_mb` (number, default 200);
   - `wants` = field-dropped and field-replaced;
   - the panel `weather`, a placeholder until C1b.
@@ -586,7 +590,7 @@ Part C was rewritten on 2026-12-28, after stage 4 and Part B were merged (main b
   - It calls `pick-file("Open GRIB file", ["grb","grb2","grib","grib2","gz","bz2"])` and copies the file in 1 MiB reads into `datasets/<id>/file.grib`, with an `index.json` that holds the model or file name, run, area, size, the time it was saved, and the skipped and not-shown parameters.
   - Then it runs `grib::read_file` and publishes every field under the dataset id (part 0/1 at 180°).
   - The panel reports what was skipped or isn't shown yet.
-- **`publish-saved` at `init`:** follows the ruling above, calling `list-fields` first, then `replace` what exists and `publish` the rest.
+- **Publishing saved datasets at `init`:** follows the ruling above, calling `list-fields` first, then `replace` what exists and `publish` the rest, from `grids.bin`, with no decoding.
 - **`keep_mb`:**
   - When the folder goes over it, the result says which dataset is oldest and not shown, so the panel can offer it.
   - Nothing is deleted without `delete-dataset`.
@@ -599,6 +603,9 @@ Part C was rewritten on 2026-12-28, after stage 4 and Part B were merged (main b
   - `file_with_bad_messages_loads_good_and_names_bad` (Review Focus 2);
   - `datasets_published_again_at_init`;
   - `publish_saved_stops_at_store_limit_newest_first`;
+  - `publish_at_android_budget_prefers_newest_run`, a 64 MiB budget with two runs of one model;
+  - `init_publishes_without_decoding_within_budget`;
+  - `backlog_drained_by_later_calls`;
   - `over_keep_limit_offers_oldest_never_shown`;
   - `quota_full_says_so`;
   - `antimeridian_file_publishes_two_parts`.
@@ -660,7 +667,7 @@ Part C was rewritten on 2026-12-28, after stage 4 and Part B were merged (main b
 - It attaches the package to the GitHub Release.
 - No new key is added: the reserved id needs the shipped project key.
 
-- [ ] A failing check, `package_installs_with_project_key`, packs the plugin with a throwaway test key and installs it through the kit with that key trusted.
+- [ ] A failing check, `pack_hashes_and_signature_verify`, packs the built plugin with a throwaway minisign key, then checks that every `[files]` sha256 matches and that `minisign -V` verifies against the throwaway public key. The engine's own package and reserved-id checks are already tested in `dhruva-nav`. The real install is checked in C5, on a debug build that trusts the throwaway key through a test-hooks key folder; if there is no such hook, C5 installs an unsigned build under a test id.
 - [ ] Commit `Release: signed packages and the user guide`.
 
 ### Task C5: Check with real data on the emulator
