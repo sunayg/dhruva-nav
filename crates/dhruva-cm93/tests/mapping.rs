@@ -169,6 +169,9 @@ fn an_intertidal_area_keeps_that_it_dries() {
     assert_eq!(class, "DEPARE");
     assert_eq!(get(&a, "WATLEV"), Some("4"));
     assert_eq!(get(&a, "DRVAL1"), None, "no depth is made up");
+    // The class decides, also against a `WATLEV` that says otherwise.
+    let (_, a) = map("ITDARE", 4, &[("WATLEV", "3")]);
+    assert_eq!(get(&a, "WATLEV"), Some("4"));
     // Any other depth area says nothing of the kind.
     let (_, a) = map("DEPARE", 4, &[]);
     assert_eq!(get(&a, "WATLEV"), None);

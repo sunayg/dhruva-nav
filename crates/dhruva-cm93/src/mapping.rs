@@ -189,9 +189,7 @@ pub fn map_feature(class: &str, kind: u8, attrs: &mut BTreeMap<String, String>) 
     // class no longer says that it dries. `WATLEV` 4 (covers and uncovers)
     // does, so the chart check never takes it for a depth nobody knows.
     if class == "ITDARE" {
-        attrs
-            .entry("WATLEV".to_string())
-            .or_insert_with(|| "4".to_string());
+        attrs.insert("WATLEV".to_string(), "4".to_string());
     }
 
     // $SCODE II25 on an area outline is the background fill (3362-3368).
