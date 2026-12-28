@@ -97,6 +97,21 @@ add_custom_target(dhruva_plugin_host ALL
 add_dependencies(dhruva_plugin_host dhruva_bridge)
 add_dependencies(${BINARY_NAME} dhruva_plugin_host)
 
+# Dhruva's MCP server (crates/dhruvad): a separate program an AI app starts,
+# so the MCP library never loads into the app. It ships in lib/ (lib/dhruvad);
+# Settings > Connected apps shows that path.
+set(DHRUVAD "${DHRUVA_REPO_ROOT}/target/release/dhruvad")
+add_custom_target(dhruva_mcp_server ALL
+  COMMAND "${CARGO}" build --release -p dhruvad --bin dhruvad
+          --manifest-path "${DHRUVA_REPO_ROOT}/Cargo.toml"
+  WORKING_DIRECTORY "${DHRUVA_REPO_ROOT}"
+  BYPRODUCTS "${DHRUVAD}"
+  COMMENT "Building Dhruva's MCP server (cargo build --release -p dhruvad)"
+  USES_TERMINAL
+)
+add_dependencies(dhruva_mcp_server dhruva_plugin_host)
+add_dependencies(${BINARY_NAME} dhruva_mcp_server)
+
 # Only the install-generated bundle's copy of the executable will launch
 # correctly, since the resources must in the right relative locations. To avoid
 # people trying to run the unbundled copy, put it in a subdirectory instead of
@@ -142,6 +157,9 @@ install(FILES "${DHRUVA_BRIDGE_LIB}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
 
 # PROGRAMS, not FILES: the host must keep its executable bit.
 install(PROGRAMS "${DHRUVA_PLUGIN_HOST}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+  COMPONENT Runtime)
+
+install(PROGRAMS "${DHRUVAD}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
   COMPONENT Runtime)
 
 foreach(bundled_library ${PLUGIN_BUNDLED_LIBRARIES})

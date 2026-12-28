@@ -12,6 +12,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'anchor/alarm_screen.dart';
 import 'alarm/alarm_hub.dart';
+import 'alarm/full_screen_scope.dart';
 import 'anchor/alarm_service.dart';
 import 'gps/device_gps.dart';
 import 'gps/gps_link.dart';
@@ -450,11 +451,14 @@ class _DhruvaAppState extends State<DhruvaApp> {
                     child: Stack(
                       children: [
                         if (child != null)
-                          MobScope(
-                            onPress: _mob.press,
-                            child: ChartStripsScope(
-                              link: _chartStrips,
-                              child: child,
+                          FullScreenAlarmScope(
+                            up: mobFull || _watch.showAlarmScreen,
+                            child: MobScope(
+                              onPress: _mob.press,
+                              child: ChartStripsScope(
+                                link: _chartStrips,
+                                child: child,
+                              ),
                             ),
                           ),
                         // Over a dialog, pop-up menu or sheet without its own

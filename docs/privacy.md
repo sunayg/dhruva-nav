@@ -2,11 +2,12 @@
 
 # Dhruva privacy policy
 
-Effective date: 2026-12-24
+Effective date: 2026-12-28
 
 Dhruva is a free, open-source chart plotter. This page says what the
 Dhruva app does with your information. The short answer: nothing leaves
-your device, except the chart downloads you start yourself.
+your device, except the chart downloads you start yourself, and, on
+Linux, what an AI app you let in reads and sends on.
 
 ## What Dhruva collects
 
@@ -26,6 +27,35 @@ Dhruva uses your device's location only on the device. It uses it to
 draw the boat on the chart, to record tracks, to follow a route, and to
 run the man overboard (MOB) alarm and other alarms. Your location is
 never sent anywhere.
+
+Dhruva itself sends it nowhere. If you let an AI app in (Settings ›
+Connected apps) and allow it, that app can read your routes, marks and
+tracks, and may send them to its own service.
+
+## AI apps (Linux only)
+
+No AI app is let in until you say yes in Dhruva. Dhruva itself never
+contacts an AI service.
+
+A let-in app can ask Dhruva's MCP server, a program on your computer, for
+these things. These are its look-ups:
+
+- tide stations by name, tides and currents;
+- what the charts show around a point, and pictures of the chart;
+- a route check, and distances and times along a route;
+- your saved routes and marks, only if you allow "Routes and marks". Marks
+  can show where the boat has been;
+- your saved tracks, only if you allow "Boat position and tracks".
+
+It can't read where the boat is now, the anchor watch or the man
+overboard watch, and it can't change anything in Dhruva. What it does
+with what it reads is up to that app and its service; see their policies.
+
+Dhruva's MCP server keeps its own folder (`~/.local/share/dhruvad`) on
+your computer: a key for each app, a list of the last 50 look-ups of each
+app (which tool, when, and whether it was allowed; no position and no
+question), and prepared copies of your charts with your chart and tide
+settings. Uninstalling Dhruva may leave this folder; delete it yourself.
 
 ## What stays on your device
 
