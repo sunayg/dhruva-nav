@@ -15,12 +15,14 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::fd::OwnedFd;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::channel;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, Utc};
 use dhruva_plugin_protocol::Permission;
@@ -30,16 +32,34 @@ use serde::{Deserialize, Serialize};
 use super::code::{MANIFEST, PackageCode, WASM, sha256_file, valid_folder_id, write_atomic};
 use super::package::{MAX_MANIFEST_BYTES, MAX_WASM_BYTES};
 use super::storage::{MAX_ENTRIES, MAX_NAME_PARTS};
-use super::supervisor::Cmd;
-use super::{EverGranted, InstalledPlugin, PluginManager, PluginStore, install, lock};
+use super::store::SCHEMA_VERSION;
+use super::supervisor::{Cmd, DISK_RESUME_ABOVE};
+use super::{EverGranted, InstalledPlugin, PluginManager, PluginState, PluginStore, install, lock};
 use crate::engine::Engine;
 
 /// The list kept beside the copy.
 const LIST: &str = "plugin-copy.json";
 /// How long the hosts have to end.
 const REST_WITHIN: Duration = Duration::from_secs(15);
-/// Room left on the disk after a copy.
-const SPARE_BYTES: u64 = 64 << 20;
+/// How long the copying of the files may take.
+const COPY_WITHIN: Duration = Duration::from_secs(60);
+/// A file is copied this much at a time, with a look at the time, the stop
+/// flag and the free space before each piece.
+const PIECE_BYTES: usize = 1 << 20;
+/// A file changed this short a time ago may change again without a new
+/// change time.
+const JUST_CHANGED: Duration = Duration::from_secs(2);
+
+/// The [`CopyError::Failed`] of a database from a newer Dhruva.
+pub const NEWER_TEXT: &str =
+    "Dhruva is newer than its MCP server. Restart this computer or update.";
+/// The [`CopyError::Failed`] of a copy that took over 60 s.
+pub const TOO_SLOW_TEXT: &str = "Copying the plugins took too long.";
+/// The [`CopyError::Failed`] of a copy ended by
+/// [`Engine::plugins_stop_copy`].
+pub const STOPPED_TEXT: &str = "Copying the plugins was stopped.";
+/// Why a plugin that the copy's own engine struck off is in `skipped`.
+const STRUCK_OFF: &str = "it failed too often here and was turned off";
 
 /// What [`Engine::plugins_take_copy`] did.
 #[derive(Debug, Clone, PartialEq)]
@@ -62,7 +82,7 @@ pub enum CopyError {
     /// Dhruva's plugins changed during the copy. There is no copy now.
     Changed,
     NoSpace,
-    /// Dhruva's plugin database is of another version.
+    /// Dhruva's plugin database is of an older version.
     OpenDhruvaOnce,
     Failed(String),
 }
@@ -126,13 +146,23 @@ type Skipped = Vec<(String, String)>;
 /// The rows of the plugins that are on; none when the master switch is off
 /// or there is no database. The database is closed on return.
 fn rows(dhruva: &Path) -> Result<(Vec<Source>, Skipped), CopyError> {
-    if !dhruva.join("plugins.sqlite").exists() {
-        return Ok((Vec::new(), Vec::new()));
+    match fs::symlink_metadata(dhruva.join("plugins.sqlite")) {
+        Ok(m) if m.is_file() => {}
+        Ok(_) => {
+            return Err(CopyError::Failed(
+                "plugins.sqlite is not a plain file".into(),
+            ));
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((Vec::new(), Vec::new())),
+        Err(e) => return Err(e.into()),
     }
-    let store = PluginStore::open_read_only(dhruva).map_err(|e| match e {
-        crate::error::EngineError::DataUnavailable(_) => CopyError::OpenDhruvaOnce,
-        e => CopyError::Failed(e.to_string()),
-    })?;
+    let (store, version) = PluginStore::open_as_it_is(dhruva)?;
+    if version > SCHEMA_VERSION {
+        return Err(CopyError::Failed(NEWER_TEXT.into()));
+    }
+    if version < SCHEMA_VERSION {
+        return Err(CopyError::OpenDhruvaOnce);
+    }
     if !store.master_on() {
         return Ok((Vec::new(), Vec::new()));
     }
@@ -142,7 +172,7 @@ fn rows(dhruva: &Path) -> Result<(Vec<Source>, Skipped), CopyError> {
         out.push(Source {
             ever: store.ever_granted(&row.id)?,
             network: store.has_network(&row.id)?,
-            settings: store.settings(&row.id),
+            settings: store.settings_checked(&row.id)?,
             row,
         });
     }
@@ -152,11 +182,17 @@ fn rows(dhruva: &Path) -> Result<(Vec<Source>, Skipped), CopyError> {
 fn open_at(dir: &OwnedFd, name: &str, flags: OFlags) -> io::Result<OwnedFd> {
     // No link is followed, and a pipe does not block.
     let flags = flags | OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-    Ok(rustix::fs::openat(dir, name, flags, Mode::empty())?)
+    // Reading leaves no trace in Dhruva's folder, where we may ask for that
+    // (only the owner of a file may).
+    match rustix::fs::openat(dir, name, flags | OFlags::NOATIME, Mode::empty()) {
+        Err(rustix::io::Errno::PERM) => Ok(rustix::fs::openat(dir, name, flags, Mode::empty())?),
+        other => Ok(other?),
+    }
 }
 
+/// A folder that is not itself a link.
 fn open_dir(path: &Path) -> io::Result<OwnedFd> {
-    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     Ok(rustix::fs::open(path, flags, Mode::empty())?)
 }
 
@@ -293,6 +329,54 @@ fn look(dhruva: &Path) -> Result<Look, CopyError> {
     Ok(out)
 }
 
+impl Look {
+    /// How long until no file listed counts as just changed; `None` when
+    /// none does.
+    fn unsettled(&self) -> Option<Duration> {
+        let since_epoch = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default();
+        let now = i128::try_from(since_epoch.as_nanos()).unwrap_or(0);
+        let just = i128::try_from(JUST_CHANGED.as_nanos()).unwrap_or(0);
+        self.list
+            .values()
+            .flat_map(|l| l.files.values())
+            .map(|s| now - (i128::from(s.2) * 1_000_000_000 + i128::from(s.3)))
+            // A time far ahead is a clock that was set back, not a change.
+            .filter(|age| age.abs() < just)
+            .min()
+            .map(|age| Duration::from_nanos(u64::try_from((just - age).min(just)).unwrap_or(0)))
+    }
+}
+
+/// Bytes a plugin's copied files (and with `cache` its compiled code) take on
+/// the disk.
+fn held_by(folder: &Path, cache: bool) -> u64 {
+    fn under(path: &Path) -> u64 {
+        let Ok(m) = fs::symlink_metadata(path) else {
+            return 0;
+        };
+        if !m.is_dir() {
+            // A sparse file gives back only what it holds.
+            return m.len().min(m.blocks().saturating_mul(512));
+        }
+        fs::read_dir(path)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| under(&e.path()))
+            .sum()
+    }
+    if cache {
+        under(folder)
+    } else {
+        ["data", MANIFEST, WASM]
+            .iter()
+            .map(|n| under(&folder.join(n)))
+            .sum()
+    }
+}
+
 /// Bytes of the files of these plugins.
 fn bytes_of<'a>(listed: impl Iterator<Item = &'a Listed>) -> u64 {
     listed.flat_map(|l| l.files.values()).map(|s| s.0).sum()
@@ -309,6 +393,15 @@ fn remove_files(folder: &Path) -> io::Result<()> {
     gone(fs::remove_file(folder.join(WASM)))
 }
 
+/// The limits of one copy while its files are written.
+struct Budget {
+    until: Instant,
+    /// The stop counter at the start.
+    stop: u64,
+    /// Bytes still to write.
+    left: u64,
+}
+
 /// What one copy works on.
 struct Target {
     manager: Arc<PluginManager>,
@@ -321,6 +414,41 @@ struct Target {
 impl Target {
     fn folder(&self, id: &str) -> io::Result<PathBuf> {
         self.code.folder(id)
+    }
+
+    fn free(&self) -> Result<u64, CopyError> {
+        let hook = lock(&self.manager.shared.free_space).clone();
+        match hook {
+            Some(f) => Ok(f()),
+            None => Ok(crate::import::free_bytes(&self.data)?),
+        }
+    }
+
+    /// Room for `need` more bytes with `back` given back, and enough left for
+    /// the plugins to run.
+    fn room(&self, need: u64, back: u64) -> Result<(), CopyError> {
+        if self.free()?.saturating_add(back) < need.saturating_add(DISK_RESUME_ABOVE) {
+            return Err(CopyError::NoSpace);
+        }
+        Ok(())
+    }
+
+    fn may_go_on(&self, budget: &Budget) -> Result<(), CopyError> {
+        if self.manager.shared.copy_stop.load(Ordering::SeqCst) != budget.stop {
+            return Err(CopyError::Failed(STOPPED_TEXT.into()));
+        }
+        if Instant::now() >= budget.until {
+            return Err(CopyError::Failed(TOO_SLOW_TEXT.into()));
+        }
+        self.room(budget.left, 0)
+    }
+
+    fn within(&self) -> Duration {
+        #[cfg(feature = "test-hooks")]
+        if let Some(d) = self.manager.shared.copy_within {
+            return d;
+        }
+        COPY_WITHIN
     }
 
     /// Master off and both hosts gone.
@@ -387,11 +515,19 @@ impl Target {
     }
 
     /// Copy the files of one plugin. Never a link: plugins write in place.
-    fn copy_files(&self, dhruva: &Path, id: &str, listed: &Listed) -> io::Result<()> {
+    fn copy_files(
+        &self,
+        dhruva: &Path,
+        id: &str,
+        listed: &Listed,
+        budget: &mut Budget,
+    ) -> Result<(), CopyError> {
         let source = open_at(&open_dir(&dhruva.join("plugins"))?, id, OFlags::DIRECTORY)?;
         let folder = self.folder(id)?;
         fs::create_dir_all(folder.join("data"))?;
+        let mut piece = vec![0; PIECE_BYTES];
         for (name, stamp) in &listed.files {
+            self.may_go_on(budget)?;
             let to = folder.join(name);
             if let Some(dir) = to.parent() {
                 fs::create_dir_all(dir)?;
@@ -399,8 +535,17 @@ impl Target {
             // One byte more than listed shows a file that grew.
             let mut from = open_file(&source, name)?.take(stamp.0.saturating_add(1));
             let mut file = fs::File::create_new(&to)?;
-            io::copy(&mut from, &mut file)?;
-            file.sync_all()?;
+            loop {
+                let n = match from.read(&mut piece) {
+                    Ok(0) => break,
+                    Ok(n) => n,
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(e.into()),
+                };
+                self.may_go_on(budget)?;
+                file.write_all(&piece[..n])?;
+                budget.left = budget.left.saturating_sub(n as u64);
+            }
             #[cfg(feature = "test-hooks")]
             if let Some(hook) = &self.manager.shared.copy_hook {
                 hook(id, name);
@@ -418,9 +563,10 @@ impl Target {
         before: &Look,
         todo: &[String],
         bad: &mut Vec<(String, String)>,
+        mut budget: Budget,
     ) -> Result<(), CopyError> {
         for id in todo {
-            self.copy_files(dhruva, id, &before.list[id])?;
+            self.copy_files(dhruva, id, &before.list[id], &mut budget)?;
         }
         let after = look(dhruva)?;
         if after.list != before.list {
@@ -428,6 +574,7 @@ impl Target {
         }
         for id in todo {
             let s = &before.sources[id];
+            self.may_go_on(&budget)?;
             let (sha, _) = sha256_file(&self.folder(id)?.join(WASM))?;
             if sha != s.row.sha256 {
                 bad.push((
@@ -453,8 +600,34 @@ impl Target {
         Ok(())
     }
 
-    fn take(&self, dhruva: &Path, taken: DateTime<Utc>) -> Result<CopyReport, CopyError> {
-        let before = look(dhruva)?;
+    /// Plugins of the copy that its own engine turned off.
+    fn struck_off(&self, list: &List) -> Vec<String> {
+        let states = lock(&self.manager.shared.states);
+        list.keys()
+            .filter(|id| {
+                matches!(states.get(*id), Some(PluginState::TurnedOff { .. }))
+                    || self.store.get(id).is_ok_and(|r| r.is_some_and(|r| !r.on))
+            })
+            .cloned()
+            .collect()
+    }
+
+    fn take(
+        &self,
+        dhruva: &Path,
+        taken: DateTime<Utc>,
+        stop: u64,
+    ) -> Result<CopyReport, CopyError> {
+        let mut before = look(dhruva)?;
+        // A file written twice within a tick of the clock has one change
+        // time: wait until the newest is old enough, and look again.
+        if let Some(wait) = before.unsettled() {
+            std::thread::sleep(wait + Duration::from_millis(20));
+            before = look(dhruva)?;
+            if before.unsettled().is_some() {
+                return Err(CopyError::Changed);
+            }
+        }
         let kept = fs::read(self.data.join(LIST))
             .ok()
             .and_then(|b| serde_json::from_slice::<Kept>(&b).ok());
@@ -487,10 +660,13 @@ impl Target {
         let as_it_was = todo.is_empty() && gone.is_empty() && bad.len() == kept_bad(&kept);
         if !as_it_was {
             let need = bytes_of(todo.iter().map(|id| &before.list[id]));
-            let free = crate::import::free_bytes(&self.data)?;
-            if need.saturating_add(SPARE_BYTES) > free {
-                return Err(CopyError::NoSpace);
+            let mut back = 0u64;
+            for (ids, cache) in [(&todo, false), (&gone, true)] {
+                for id in ids.iter().filter(|id| valid_folder_id(id)) {
+                    back = back.saturating_add(held_by(&self.folder(id)?, cache));
+                }
             }
+            self.room(need, back)?;
             // Without its list a half copy counts for nothing.
             match fs::remove_file(self.data.join(LIST)) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
@@ -503,7 +679,19 @@ impl Target {
             for id in &todo {
                 self.remove(id, false)?;
             }
-            if let Err(e) = self.copy_all(dhruva, &before, &todo, &mut bad) {
+            let budget = Budget {
+                until: Instant::now() + self.within(),
+                stop,
+                left: need,
+            };
+            let done = self
+                .copy_all(dhruva, &before, &todo, &mut bad, budget)
+                // Everything is on the disk before the list says so.
+                .and_then(|()| {
+                    let dir = fs::File::open(&self.data)?;
+                    Ok(rustix::fs::syncfs(&dir).map_err(io::Error::from)?)
+                });
+            if let Err(e) = done {
                 self.drop_all()?;
                 // A file that went or changed its kind is a change too.
                 return Err(match look(dhruva) {
@@ -519,10 +707,12 @@ impl Target {
             let json = serde_json::to_vec(&kept).map_err(|e| CopyError::Failed(e.to_string()))?;
             write_atomic(&self.data.join(LIST), &json)?;
         }
-        let in_copy = before.list.len() - bad.len();
+        let mut off = self.struck_off(&before.list);
+        off.retain(|id| !bad.iter().any(|b| &b.0 == id));
+        let in_copy = before.list.len() - bad.len() - off.len();
         let copied = todo
             .iter()
-            .filter(|id| !bad.iter().any(|b| &&b.0 == id))
+            .filter(|id| !off.contains(id) && !bad.iter().any(|b| &&b.0 == id))
             .count();
         // With nothing to run, no host is started.
         let start = in_copy > 0 && !self.store.master_on();
@@ -531,6 +721,7 @@ impl Target {
         }
         let mut skipped = before.skipped;
         skipped.extend(bad);
+        skipped.extend(off.into_iter().map(|id| (id, STRUCK_OFF.to_string())));
         skipped.sort();
         Ok(CopyReport {
             copied,
@@ -576,14 +767,29 @@ impl Engine {
     /// plugin runs.
     pub fn plugins_take_copy(&self, dhruva_data: &Path) -> Result<CopyReport, CopyError> {
         let target = self.copy_target()?;
+        // Read before the wait for the lock: a stop meant for this one.
+        let stop = target.manager.shared.copy_stop.load(Ordering::SeqCst);
         let _one_at_a_time = lock(&target.manager.shared.install_lock);
         let taken = target.manager.shared.drafts.now();
-        target.take(dhruva_data, taken).inspect_err(|_| {
+        target.take(dhruva_data, taken, stop).inspect_err(|_| {
             // The old copy may be out of date in any way: nothing runs.
             if let Err(e) = target.rest() {
                 eprintln!("dhruva: {e:?}");
             }
         })
+    }
+
+    /// End the copy that goes now, from another thread: it fails with
+    /// [`STOPPED_TEXT`] and leaves no copy. Does nothing on another engine,
+    /// or with no copy going.
+    pub fn plugins_stop_copy(&self) {
+        if let Ok(target) = self.copy_target() {
+            target
+                .manager
+                .shared
+                .copy_stop
+                .fetch_add(1, Ordering::SeqCst);
+        }
     }
 
     /// Delete the copy and its compiled code, for when no AI app is let in

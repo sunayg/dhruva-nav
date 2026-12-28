@@ -142,6 +142,11 @@
 //!
 //! ```compile_fail
 //! let mut h = dhruva_engine::plugins::PluginHooks::default();
+//! h.copy_within = None;
+//! ```
+//!
+//! ```compile_fail
+//! let mut h = dhruva_engine::plugins::PluginHooks::default();
 //! h.workers = None;
 //! ```
 //!

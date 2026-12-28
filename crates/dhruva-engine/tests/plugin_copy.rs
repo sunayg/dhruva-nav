@@ -9,13 +9,15 @@ use std::collections::BTreeMap;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::FakeClock;
 use dhruva_engine::plugins::assist::{AssistRefused, AssistState};
-use dhruva_engine::plugins::copy::{CopyError, CopyReport};
+use dhruva_engine::plugins::copy::{
+    CopyError, CopyReport, NEWER_TEXT, STOPPED_TEXT, TOO_SLOW_TEXT,
+};
 use dhruva_engine::plugins::{InProcessLauncher, PluginHooks, PluginState};
 use dhruva_engine::{Engine, HostKind, InstallSource, InstalledPlugin, PluginStore};
 use dhruva_plugin_protocol::{Permission, UiAction};
@@ -81,6 +83,8 @@ struct Rig {
     dir: TempDir,
     /// Called after each file copied, with the plugin's id and the name.
     hook: Arc<Mutex<Option<Hook>>>,
+    /// How long a copy may take; none: as shipped.
+    within: Option<Duration>,
 }
 
 type Hook = Box<dyn FnMut(&str, &str) + Send>;
@@ -90,6 +94,7 @@ impl Rig {
         let rig = Rig {
             dir: TempDir::new().unwrap(),
             hook: Arc::default(),
+            within: None,
         };
         std::fs::create_dir_all(rig.dhruva()).unwrap();
         for id in ids {
@@ -158,6 +163,7 @@ impl Rig {
                     h(id, name);
                 }
             })),
+            copy_within: self.within,
             ..Default::default()
         };
         common::open(cfg)
@@ -626,4 +632,201 @@ fn the_copy_refuses_a_plugins_own_fetch_file_picker_and_proposal() {
         );
     }
     assert!(e.drafts().is_empty());
+}
+
+/// Free space the copy must leave, so its plugins run (the supervisor's).
+const LEFT_FREE: u64 = 768 << 20;
+
+fn free_space(e: &Engine, bytes: &Arc<AtomicU64>) {
+    let bytes = bytes.clone();
+    e.plugin_set_free_space(Arc::new(move || bytes.load(Ordering::SeqCst)));
+}
+
+/// A plugin with a large file of its own.
+fn with_large_file(r: &Rig, len: usize) {
+    let mut big = row(ID);
+    big.storage_bytes = 16 << 20;
+    r.store().upsert(&big).unwrap();
+    std::fs::write(r.folder(ID).join("data/large"), vec![1u8; len]).unwrap();
+}
+
+#[test]
+fn a_copy_leaves_room_for_the_plugins_to_run() {
+    let r = Rig::new(&[ID]);
+    with_large_file(&r, 4 << 20);
+    let e = r.engine(true);
+    let need = Engine::plugins_bytes_to_copy(&r.dhruva());
+    let free = Arc::new(AtomicU64::new(LEFT_FREE + need - 1));
+    free_space(&e, &free);
+    assert_eq!(r.take(&e).unwrap_err(), CopyError::NoSpace);
+    assert!(!r.copied(ID).exists());
+    free.store(LEFT_FREE + need, Ordering::SeqCst);
+    assert_eq!(r.take(&e).unwrap().copied, 1);
+    wait_up(&e, &[ID]);
+    // What the old copy gives back counts.
+    std::fs::write(r.folder(ID).join("data/large"), vec![2u8; 4 << 20]).unwrap();
+    free.store(LEFT_FREE + (1 << 20), Ordering::SeqCst);
+    let after = free.clone();
+    // Short at first; once the old files are gone, the disk has them.
+    let at_first = AtomicBool::new(true);
+    e.plugin_set_free_space(Arc::new(move || {
+        if at_first.swap(false, Ordering::SeqCst) {
+            after.load(Ordering::SeqCst)
+        } else {
+            LEFT_FREE + need
+        }
+    }));
+    assert_eq!(r.take(&e).unwrap().copied, 1);
+}
+
+#[test]
+fn a_disk_that_fills_during_the_copy_stops_it() {
+    let r = Rig::new(&[ID]);
+    let e = r.engine(true);
+    let free = Arc::new(AtomicU64::new(u64::MAX));
+    free_space(&e, &free);
+    let full = free.clone();
+    *r.hook.lock().unwrap() = Some(Box::new(move |_, _| {
+        full.store(LEFT_FREE - 1, Ordering::SeqCst);
+    }));
+    assert_eq!(r.take(&e).unwrap_err(), CopyError::NoSpace);
+    assert!(!r.copied(ID).exists());
+    assert!(!r.copy().join("plugin-copy.json").exists());
+}
+
+#[test]
+fn a_copy_that_takes_too_long_ends() {
+    let mut r = Rig::new(&[ID]);
+    r.within = Some(Duration::from_millis(500));
+    let e = r.engine(true);
+    *r.hook.lock().unwrap() = Some(Box::new(|_, _| {
+        std::thread::sleep(Duration::from_millis(600));
+    }));
+    assert_eq!(
+        r.take(&e).unwrap_err(),
+        CopyError::Failed(TOO_SLOW_TEXT.into())
+    );
+    assert!(!r.copied(ID).exists());
+    *r.hook.lock().unwrap() = None;
+    assert_eq!(r.take(&e).unwrap().copied, 1);
+}
+
+#[test]
+fn a_copy_can_be_stopped_inside_a_large_file() {
+    let r = Rig::new(&[ID]);
+    with_large_file(&r, 4 << 20);
+    let e = Arc::new(r.engine(true));
+    let copied = Arc::new(Mutex::new(Vec::new()));
+    let seen = copied.clone();
+    *r.hook.lock().unwrap() = Some(Box::new(move |_, name| {
+        seen.lock().unwrap().push(name.to_string());
+    }));
+    // The free space is looked at before each piece: stop at the third look
+    // of `data/large`, the second file.
+    let looks = AtomicUsize::new(0);
+    let engine = Arc::downgrade(&e);
+    e.plugin_set_free_space(Arc::new(move || {
+        // The room for all, `data/forecast-a` and its one piece, `data/large`
+        // and then its first piece.
+        if looks.fetch_add(1, Ordering::SeqCst) == 4
+            && let Some(e) = engine.upgrade()
+        {
+            e.plugins_stop_copy();
+        }
+        u64::MAX
+    }));
+    assert_eq!(
+        r.take(&e).unwrap_err(),
+        CopyError::Failed(STOPPED_TEXT.into())
+    );
+    assert_eq!(*copied.lock().unwrap(), ["data/forecast-a"]);
+    assert!(!r.copied(ID).exists());
+    // The stop was for that copy only.
+    assert_eq!(r.take(&e).unwrap().copied, 1);
+}
+
+#[test]
+fn a_newer_dhruva_says_so() {
+    let r = Rig::new(&[ID]);
+    let c = rusqlite::Connection::open(r.dhruva().join("plugins.sqlite")).unwrap();
+    c.pragma_update(None, "user_version", 4).unwrap();
+    drop(c);
+    let e = r.engine(true);
+    assert_eq!(
+        r.take(&e).unwrap_err(),
+        CopyError::Failed(NEWER_TEXT.into())
+    );
+}
+
+#[test]
+fn a_plugin_the_copy_turned_off_is_named() {
+    let r = Rig::new(&[ID, SECOND]);
+    let e = r.engine(true);
+    r.take(&e).unwrap();
+    wait_up(&e, &[ID, SECOND]);
+    // As the copy's engine leaves a plugin it struck off.
+    let copy = PluginStore::open(&r.copy()).unwrap();
+    let mut off = copy.get(ID).unwrap().unwrap();
+    off.on = false;
+    copy.upsert(&off).unwrap();
+    let got = r.take(&e).unwrap();
+    assert_eq!((got.copied, got.unchanged), (0, 1));
+    assert_eq!(got.skipped.len(), 1);
+    assert_eq!(got.skipped[0].0, ID);
+    assert!(got.skipped[0].1.contains("turned off"), "{:?}", got.skipped);
+}
+
+#[test]
+fn a_file_just_changed_is_looked_at_again() {
+    let r = Rig::new(&[ID]);
+    let e = r.engine(true);
+    let file = r.folder(ID).join("data/forecast-a");
+    let stop = Arc::new(AtomicBool::new(false));
+    let writer = std::thread::spawn({
+        let (stop, file) = (stop.clone(), file.clone());
+        move || {
+            while !stop.load(Ordering::SeqCst) {
+                std::fs::write(&file, "100000").unwrap();
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    });
+    let got = r.take(&e);
+    stop.store(true, Ordering::SeqCst);
+    writer.join().unwrap();
+    assert_eq!(got.unwrap_err(), CopyError::Changed);
+    // Left alone, it is waited for.
+    let from = Instant::now();
+    std::fs::write(&file, "100000").unwrap();
+    assert_eq!(r.take(&e).unwrap().copied, 1);
+    assert!(from.elapsed() >= Duration::from_secs(2));
+}
+
+#[test]
+fn a_link_in_place_of_the_folder_or_the_database_is_refused() {
+    for name in ["plugins", "plugins.sqlite"] {
+        let r = Rig::new(&[ID]);
+        let real = r.dir.path().join("elsewhere");
+        for helper in ["plugins.sqlite-wal", "plugins.sqlite-shm"] {
+            let _ = std::fs::remove_file(r.dhruva().join(helper));
+        }
+        std::fs::rename(r.dhruva().join(name), &real).unwrap();
+        symlink(&real, r.dhruva().join(name)).unwrap();
+        let e = r.engine(true);
+        let got = r.take(&e);
+        assert!(matches!(got, Err(CopyError::Failed(_))), "{name}: {got:?}");
+        assert!(!r.copied(ID).exists(), "{name}");
+    }
+}
+
+#[test]
+fn settings_that_cannot_be_read_are_an_error() {
+    let r = Rig::new(&[ID]);
+    let c = rusqlite::Connection::open(r.dhruva().join("plugins.sqlite")).unwrap();
+    c.execute("UPDATE plugin_settings SET json = X'00ff'", [])
+        .unwrap();
+    drop(c);
+    let e = r.engine(true);
+    let got = r.take(&e);
+    assert!(matches!(got, Err(CopyError::Failed(_))), "{got:?}");
 }

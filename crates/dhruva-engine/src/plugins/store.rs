@@ -19,7 +19,7 @@ use crate::error::EngineError;
 type Result<T> = std::result::Result<T, EngineError>;
 
 /// Schema version stored in `PRAGMA user_version`.
-const SCHEMA_VERSION: i64 = 3;
+pub(super) const SCHEMA_VERSION: i64 = 3;
 
 /// Strikes kept per plugin (older ones are dropped; the rule only needs
 /// the last few minutes).
@@ -758,6 +758,19 @@ impl PluginStore {
             .optional()
             .ok()
             .flatten()
+    }
+
+    /// Like [`settings`](Self::settings), but a database error or a value
+    /// that is not text is an `Err`, not "no settings".
+    pub(crate) fn settings_checked(&self, id: &str) -> Result<Option<String>> {
+        Ok(self
+            .lock()
+            .query_row(
+                "SELECT json FROM plugin_settings WHERE id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?)
     }
 
     pub fn set_settings(&self, id: &str, json: &str) -> Result<()> {
