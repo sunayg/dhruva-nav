@@ -435,6 +435,10 @@ class _TimeSliderState extends State<_TimeSlider> {
                 labelStyle: (theme.textTheme.labelSmall ?? const TextStyle())
                     .copyWith(color: theme.colorScheme.onSurface),
                 height: sizes.timeBarButton,
+                trackWidth: sizes.sliderTrackWidth,
+                nowWidth: sizes.sliderNowWidth,
+                tickWidth: sizes.sliderTickWidth,
+                labelInset: sizes.sliderLabelInset,
               ),
             ),
           ),
@@ -457,6 +461,10 @@ class _SliderPainter extends CustomPainter {
     required this.nowColour,
     required this.labelStyle,
     required this.height,
+    required this.trackWidth,
+    required this.nowWidth,
+    required this.tickWidth,
+    required this.labelInset,
   });
 
   final int from;
@@ -470,6 +478,10 @@ class _SliderPainter extends CustomPainter {
   final Color nowColour;
   final TextStyle labelStyle;
   final double height;
+  final double trackWidth;
+  final double nowWidth;
+  final double tickWidth;
+  final double labelInset;
 
   double _x(int ms, double w) => (ms - from) / (to - from) * w;
 
@@ -483,12 +495,12 @@ class _SliderPainter extends CustomPainter {
       Offset(w, trackY),
       Paint()
         ..color = track
-        ..strokeWidth = 3
+        ..strokeWidth = trackWidth
         ..strokeCap = StrokeCap.round,
     );
     final tickPaint = Paint()
       ..color = tickColour
-      ..strokeWidth = 1;
+      ..strokeWidth = tickWidth;
     for (final (ms, name) in ticks) {
       final x = _x(ms, w);
       canvas.drawLine(
@@ -504,7 +516,7 @@ class _SliderPainter extends CustomPainter {
       final left = (x - p.width / 2)
           .clamp(0.0, math.max(0.0, w - p.width))
           .toDouble();
-      p.paint(canvas, Offset(left, height - p.height - 1));
+      p.paint(canvas, Offset(left, height - p.height - labelInset));
     }
     final n = now;
     if (n != null) {
@@ -514,7 +526,7 @@ class _SliderPainter extends CustomPainter {
         Offset(x, trackY + radius * 1.2),
         Paint()
           ..color = nowColour
-          ..strokeWidth = 2,
+          ..strokeWidth = nowWidth,
       );
     }
     canvas.drawCircle(
@@ -533,5 +545,9 @@ class _SliderPainter extends CustomPainter {
       !listEquals(o.ticks, ticks) ||
       o.track != track ||
       o.thumb != thumb ||
-      o.labelStyle != labelStyle;
+      o.labelStyle != labelStyle ||
+      o.trackWidth != trackWidth ||
+      o.nowWidth != nowWidth ||
+      o.tickWidth != tickWidth ||
+      o.labelInset != labelInset;
 }

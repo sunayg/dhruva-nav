@@ -279,7 +279,7 @@ class _Legend extends StatelessWidget {
                 height: sizes.gap * 1.5,
                 color: Color(bands[i].argb),
               ),
-              SizedBox(width: sizes.shortGap + 2),
+              SizedBox(width: sizes.legendSwatchGap),
               Text(label(i), style: style),
             ],
           ),

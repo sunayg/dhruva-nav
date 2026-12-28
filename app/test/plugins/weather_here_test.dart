@@ -140,6 +140,33 @@ void main() {
       expect(b.footers, hasLength(2));
     });
 
+    test('a calm has no direction', () {
+      String wind1(WeatherValueDto v) =>
+          weatherBlock([v], w.units).lines.single.value;
+      // u and v both -0: atan2 would say 180°.
+      expect(
+        wind1(_v(FieldQuantityDto.wind, -0.0, b: -0.0, vector: true)),
+        'calm',
+      );
+      expect(wind1(wind(0.4, 90)), 'calm');
+      expect(wind1(wind(0.6, 90)), '1 kn from 090°');
+      // A current too slow to show has no direction either.
+      expect(
+        weatherBlock([
+          _v(FieldQuantityDto.current, -0.0, b: -0.0, vector: true),
+        ], w.units).lines.single.value,
+        '0 kn',
+      );
+    });
+
+    test('waves with no height still say from', () {
+      final b = weatherBlock([
+        _v(FieldQuantityDto.waveDirection, 255),
+        _v(FieldQuantityDto.wavePeriod, 7),
+      ], w.units);
+      expect(b.lines.single.value, 'from 255°, 7 s');
+    });
+
     test('nothing at the point leaves the block empty', () {
       expect(weatherBlock(const [], w.units).isEmpty, isTrue);
     });

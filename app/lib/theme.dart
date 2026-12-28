@@ -226,6 +226,11 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.editCancelWidth,
     required this.editDoneWidth,
     required this.editTextMaxScreenFraction,
+    required this.legendSwatchGap,
+    required this.sliderTrackWidth,
+    required this.sliderNowWidth,
+    required this.sliderTickWidth,
+    required this.sliderLabelInset,
   });
 
   static const comfortable = DhruvaSizes._(
@@ -313,6 +318,11 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     editCancelWidth: 110,
     editDoneWidth: 140,
     editTextMaxScreenFraction: 0.2,
+    legendSwatchGap: 4,
+    sliderTrackWidth: 3,
+    sliderNowWidth: 2,
+    sliderTickWidth: 1,
+    sliderLabelInset: 1,
   );
 
   static const compact = DhruvaSizes._(
@@ -400,6 +410,11 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     editCancelWidth: 110,
     editDoneWidth: 140,
     editTextMaxScreenFraction: 0.2,
+    legendSwatchGap: 4,
+    sliderTrackWidth: 3,
+    sliderNowWidth: 2,
+    sliderTickWidth: 1,
+    sliderLabelInset: 1,
   );
 
   static DhruvaSizes forDensity(UiDensity d) => switch (d) {
@@ -621,6 +636,16 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// The most of the screen's height the edit bar's text above those
   /// buttons takes; more (large text) scrolls, so the chart keeps its room.
   final double editTextMaxScreenFraction;
+
+  /// A forecast legend: the gap between a colour box and its number.
+  final double legendSwatchGap;
+
+  /// The time bar's slider: the widths of its track, of the "now" mark and
+  /// of the day ticks, and how far the day names sit above its foot.
+  final double sliderTrackWidth;
+  final double sliderNowWidth;
+  final double sliderTickWidth;
+  final double sliderLabelInset;
 
   /// A dialog button's minimum size.
   Size get dialogButton => Size(buttonMinWidth, button);

@@ -80,9 +80,9 @@ void main() {
     });
 
     eachVariant('no_forecast_text_outside_range', (tester, v) async {
-      // A 24 h forecast from the run; the chart is on Fri 18:00.
-      final friday = DateTime.utc(2026, 12, 31, 18).millisecondsSinceEpoch;
-      await pumpRow(tester, v, w.windLayer(hours: 24), chartMs: friday);
+      // A 24 h forecast from the run; the chart is on Thu 18:00.
+      final thursday = DateTime.utc(2026, 12, 31, 18).millisecondsSinceEpoch;
+      await pumpRow(tester, v, w.windLayer(hours: 24), chartMs: thursday);
       expect(find.text('No forecast for Thu 18:00'), findsOneWidget);
       final theme = Theme.of(tester.element(find.byType(FieldLayerRow)));
       final style = tester

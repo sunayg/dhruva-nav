@@ -246,11 +246,17 @@ String? _valueText(String kind, List<WeatherValueDto> vs, PanelUnits units) {
     case 'Wind':
       final v = vs.first;
       if (!v.vector) return null;
-      return '${_speedKn(v).round()} kn from ${_deg(_fromDeg(v.a, v.b))}';
+      final kn = _speedKn(v);
+      // Under half a knot the wind has no direction worth a number (and
+      // a zero vector has none at all).
+      if (kn < 0.5) return 'calm';
+      return '${kn.round()} kn from ${_deg(_fromDeg(v.a, v.b))}';
     case 'Current':
       final v = vs.first;
       if (!v.vector) return null;
-      return '${plainNumber(_speedKn(v))} kn to ${_deg(_towardDeg(v.a, v.b))}';
+      final kn = plainNumber(_speedKn(v));
+      if (kn == '0') return '0 kn';
+      return '$kn kn to ${_deg(_towardDeg(v.a, v.b))}';
     case 'Gust':
       return '${(vs.first.a / knotMps).round()} kn';
     case 'Pressure':
@@ -265,7 +271,7 @@ String? _valueText(String kind, List<WeatherValueDto> vs, PanelUnits units) {
       final parts = <String>[
         if (h != null)
           '${plainNumber(feet ? h.a * _feetPerMetre : h.a)} ${feet ? 'ft' : 'm'}',
-        if (d != null) '${h == null ? '' : 'from '}${_deg(d.a)}',
+        if (d != null) 'from ${_deg(d.a)}',
       ];
       var s = parts.join(' ');
       if (p != null) {
