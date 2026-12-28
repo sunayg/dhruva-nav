@@ -373,11 +373,21 @@ The classic plugin checks only land, on OpenCPN's coarse GSHHS base map
 `chart-query` (reserved in stage 4 §7.5, built in stage 5 in the main
 repo) answers from what is installed on the device:
 - **land**: the segment touches land in a vector chart (S-57 `LNDARE`,
-  CM93 land) or, where no vector chart covers it, the base map;
+  CM93 land), a fixed structure above the water (below), or, where no
+  vector chart covers it, the base map;
 - **shallow**: the segment crosses a depth area (`DEPARE`, `DRGARE`)
   whose shallow bound (`DRVAL1`) is less than the asked depth, or passes
   within the clearance of a point danger (`UWTROC`, `WRECKS`, `OBSTRN`,
   sounding) shallower than it, or of a depth contour line that marks it;
+- **fixed structures** a vessel can hit count too, as a point, a line or
+  an area: `OFSPLF`, `PILPNT`, `MORFAC`, `SLCONS`, `DAMCON`, `FSHFAC`,
+  `PONTON`, `PYLONS`, `CAUSWY`, `HULKES`, `FLODOC`, `GATCON`, `FORSTC` and
+  the beacons (`BCNCAR`, `BCNISD`, `BCNLAT`, `BCNSAW`, `BCNSPP`). With a
+  `VALSOU`, or a `WATLEV` of 3, 4 or 5, one is a danger of that depth, as
+  above; with neither it is taken as above water and counts as land. Not
+  counted: `BRIDGE` (its span is meant to be sailed under; its piers are
+  `PILPNT`), `CRANES`, buildings and landmarks (on land), and lock
+  basins;
 - **unknown**: some part of the segment has no vector chart with depths
   (raster charts and the base map only);
 - **clear**: everything else. **Unknown is never reported as clear**

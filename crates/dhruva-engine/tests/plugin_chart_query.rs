@@ -1164,3 +1164,131 @@ mod guards {
         assert_eq!(over(&q, 5.0), C::Clear);
     }
 }
+
+/// Fixed structures a vessel can hit. A leg straight across one, in 30 m
+/// water with 5 m asked for and no clearance, is never `clear`, and the
+/// mask never calls the place `open`.
+mod structures {
+    use super::*;
+    use SegmentClass as C;
+    use dhruva_s57::{Feature, Geometry};
+
+    const BOX: (f64, f64, f64, f64) = (50.0, 5.0, 50.2, 5.3);
+    /// Middle of a mask cell (0.02 degrees from the box's north edge), so
+    /// the structure is not on a cell's edge.
+    const AT: (f64, f64) = (50.11, 5.11);
+
+    /// The structure `class` as a point, a line (east-west through `AT`)
+    /// and a small area round `AT`.
+    fn shapes(class: &str, attrs: &[(&str, &str)]) -> [(&'static str, Feature); 3] {
+        let (lat, lon) = AT;
+        [
+            (
+                "point",
+                feature(class, Geometry::Point(ll(lat, lon)), attrs),
+            ),
+            (
+                "line",
+                feature(
+                    class,
+                    Geometry::Line(vec![vec![ll(lat, lon - 0.03), ll(lat, lon + 0.03)]]),
+                    attrs,
+                ),
+            ),
+            (
+                "area",
+                area(
+                    class,
+                    vec![ring(lat - 0.004, lon - 0.004, lat + 0.004, lon + 0.004)],
+                    attrs,
+                ),
+            ),
+        ]
+    }
+
+    fn query(f: Feature) -> ChartQuery {
+        ChartQuery::new(Synth::new(vec![water_cell("T", 22_000, BOX, 30.0, vec![f])]).arc())
+    }
+
+    /// A leg north through `AT`.
+    fn leg(q: &ChartQuery) -> SegmentResult {
+        one(q, (AT.0 - 0.05, AT.1), (AT.0 + 0.05, AT.1), 5.0, 0.0)
+    }
+
+    fn mask_at(q: &ChartQuery) -> u8 {
+        let area = whole(BOX);
+        let g = q.safety_mask(&area, 0.02, &opts(5.0, 0.0)).unwrap();
+        let row = ((area.north_deg - AT.0) / 0.02).floor() as u32;
+        let col = ((AT.1 - area.west_deg) / 0.02).floor() as u32;
+        cell_value(&g, row, col)
+    }
+
+    /// Every geometry of `class` blocks the leg and the mask.
+    fn blocks(class: &str, geometries: &[&str]) {
+        for (kind, f) in shapes(class, &[]) {
+            if !geometries.contains(&kind) {
+                continue;
+            }
+            let q = query(f);
+            let r = leg(&q);
+            assert_ne!(r.class, C::Clear, "{class} {kind}: {r:?}");
+            assert_ne!(mask_at(&q), OPEN, "{class} {kind}: mask");
+        }
+    }
+
+    macro_rules! structure {
+        ($name:ident, $class:literal) => {
+            #[test]
+            fn $name() {
+                blocks($class, &["point", "line", "area"]);
+            }
+        };
+    }
+
+    structure!(offshore_platform, "OFSPLF");
+    structure!(pile, "PILPNT");
+    structure!(mooring_facility, "MORFAC");
+    structure!(shoreline_construction, "SLCONS");
+    structure!(dam, "DAMCON");
+    structure!(fishing_facility, "FSHFAC");
+    structure!(pontoon, "PONTON");
+    structure!(pylon, "PYLONS");
+    structure!(causeway, "CAUSWY");
+    structure!(hulk, "HULKES");
+    structure!(floating_dock, "FLODOC");
+    structure!(gate, "GATCON");
+    structure!(fortified_structure, "FORSTC");
+    structure!(beacon_lateral, "BCNLAT");
+    structure!(beacon_cardinal, "BCNCAR");
+    structure!(beacon_isolated_danger, "BCNISD");
+    structure!(beacon_safe_water, "BCNSAW");
+    structure!(beacon_special, "BCNSPP");
+
+    #[test]
+    fn a_structure_without_levels_counts_as_land() {
+        for (kind, f) in shapes("PILPNT", &[]) {
+            let r = leg(&query(f));
+            assert_eq!(r.class, C::Land, "{kind}: {r:?}");
+        }
+    }
+
+    #[test]
+    fn a_submerged_structure_uses_its_depth() {
+        // Below the asked depth: shallow. Deeper than it: not in the way.
+        for (kind, f) in shapes("OFSPLF", &[("WATLEV", "3"), ("VALSOU", "2")]) {
+            let r = leg(&query(f));
+            assert_eq!(r.class, C::Shallow, "{kind}: {r:?}");
+        }
+        for (kind, f) in shapes("OFSPLF", &[("WATLEV", "3"), ("VALSOU", "12")]) {
+            let r = leg(&query(f));
+            assert_eq!(r.class, C::Clear, "{kind}: {r:?}");
+        }
+    }
+
+    #[test]
+    fn a_structure_far_from_the_leg_is_not_in_the_way() {
+        let f = feature("PILPNT", Geometry::Point(ll(50.11, 5.2)), &[]);
+        let r = leg(&query(f));
+        assert_eq!(r.class, C::Clear, "{r:?}");
+    }
+}

@@ -8,9 +8,10 @@
 //! The cell's land, depth areas and dangers count only there, which is the
 //! rule "the finest chart decides, place by place". Five sets come out:
 //!
-//! - `land`: vector land (`LNDARE`; areas, islets, lines);
+//! - `land`: vector land (`LNDARE`; areas, islets, lines) and fixed
+//!   structures above the water (`STRUCTURES`);
 //! - `shallow`: depth areas (`DEPARE`, `DRGARE`; the tag is `DRVAL1`),
-//!   dangers (`UWTROC`, `WRECKS`, `OBSTRN`) and soundings, each with its
+//!   dangers (`UWTROC`, `WRECKS`, `OBSTRN`, submerged `STRUCTURES`) and soundings, each with its
 //!   depth as the tag. Which are shallow depends on the depth asked;
 //! - `gap`: places a vector chart covers but gives no depth for (no
 //!   depth area, no land): not charted, so `unknown`;
@@ -99,6 +100,24 @@ fn danger_depth(f: &Feature) -> f64 {
         Some(w) if [1.0, 2.0, 4.0, 5.0].contains(&w) => -1.0,
         _ => 0.0,
     }
+}
+
+/// Fixed structures a vessel can hit, as a point, a line or an area. With
+/// a `VALSOU`, or a `WATLEV` of 3 (always under water), 4 (covers and
+/// uncovers) or 5 (awash), one is a danger of that depth; with neither it
+/// is taken as above water and counts as land. `BRIDGE` is left out (its
+/// span is meant to be sailed under; its piers are `PILPNT`), and so are
+/// buildings, cranes and landmarks, which stand on land.
+const STRUCTURES: &[&str] = &[
+    "OFSPLF", "PILPNT", "MORFAC", "SLCONS", "DAMCON", "FSHFAC", "PONTON", "PYLONS", "CAUSWY",
+    "HULKES", "FLODOC", "GATCON", "FORSTC", "BCNCAR", "BCNISD", "BCNLAT", "BCNSAW", "BCNSPP",
+];
+
+/// The depth of a structure that is under water, `None` when it is above.
+fn structure_depth(f: &Feature) -> Option<f64> {
+    let under = num(f, "VALSOU").is_some()
+        || num(f, "WATLEV").is_some_and(|w| [3.0, 4.0, 5.0].contains(&w));
+    under.then(|| danger_depth(f))
 }
 
 /// The part of the tile `cell` covers, as clean shapes. A cell with no
@@ -192,6 +211,34 @@ fn extract(cell: &CellRef, mid: f64, b: &Bounds) -> CellOut {
                         for p in parts {
                             out.lines
                                 .push((p.iter().map(|q| pt_in_frame(*q, mid)).collect(), d));
+                        }
+                    }
+                    Geometry::Soundings(_) => {}
+                }
+            }
+            (class, g) if STRUCTURES.contains(&class) => {
+                let under = structure_depth(feat);
+                match g {
+                    Geometry::Point(p) => match under {
+                        Some(d) => out.points.push((pt_in_frame(*p, mid), d)),
+                        None => out.land_points.push(pt_in_frame(*p, mid)),
+                    },
+                    Geometry::Area(rings) => {
+                        let r = rings_in_frame(rings, mid);
+                        if !r.is_empty() {
+                            match under {
+                                Some(d) => out.depth_polys.push((r, d)),
+                                None => out.land_polys.push(r),
+                            }
+                        }
+                    }
+                    Geometry::Line(parts) => {
+                        for p in parts {
+                            let l: Vec<Pt> = p.iter().map(|q| pt_in_frame(*q, mid)).collect();
+                            match under {
+                                Some(d) => out.lines.push((l, d)),
+                                None => out.land_lines.push(l),
+                            }
                         }
                     }
                     Geometry::Soundings(_) => {}
