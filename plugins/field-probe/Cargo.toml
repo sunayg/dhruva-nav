@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+[package]
+name = "field-probe"
+description = "Test plugin: publishes, lists, samples and reads back fields (4.7 MB through the whole chain)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+dhruva-plugin-sdk.workspace = true

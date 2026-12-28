@@ -3,6 +3,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
+import '../plugins/weather_format.dart';
 import '../theme.dart';
 import '../widgets/dhruva_sheet.dart';
 
@@ -14,13 +15,20 @@ import '../widgets/dhruva_sheet.dart';
 ///
 /// [onAdjust] opens the position-offset screen for a CM93 area; with none,
 /// the area headers have no Adjust button.
+///
+/// [weather] is "Weather here": what the forecasts that are on say at the
+/// tapped point. Its lines sit above the chart objects; with none the block
+/// is left out, and with no vector chart under the tap either, so is the
+/// sheet.
 Future<void> showChartObjectsSheet(
   BuildContext context,
   ObjectsAtDto found, {
   void Function(Cm93AreaDto)? onAdjust,
+  WeatherBlock? weather,
 }) {
   final cell = found.cell;
-  if (cell == null) return Future.value();
+  final block = weather == null || weather.isEmpty ? null : weather;
+  if (cell == null && block == null) return Future.value();
   final maxHeight =
       MediaQuery.sizeOf(context).height *
       DhruvaSizes.of(context).sheetMaxScreenFraction;
@@ -34,6 +42,7 @@ Future<void> showChartObjectsSheet(
       objects: found.objects,
       areas: found.areas,
       onAdjust: onAdjust,
+      weather: block,
     ),
   );
 }
@@ -45,9 +54,15 @@ class ChartObjectsSheet extends StatelessWidget {
     required this.objects,
     this.areas = const [],
     this.onAdjust,
+    this.weather,
   });
 
-  final CellSummaryDto cell;
+  /// The chart cell under the tap; null when only the weather has
+  /// something to say.
+  final CellSummaryDto? cell;
+
+  /// "Weather here", above the objects.
+  final WeatherBlock? weather;
   final List<ChartObjectDto> objects;
   final List<Cm93AreaDto> areas;
   final void Function(Cm93AreaDto)? onAdjust;
@@ -56,9 +71,10 @@ class ChartObjectsSheet extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final sizes = DhruvaSizes.of(context);
-    final warning = cell.warning;
-    final scale = cell.scale;
-    final sourceLabel = cell.sourceLabel;
+    final cell = this.cell;
+    final warning = cell?.warning;
+    final scale = cell?.scale;
+    final sourceLabel = cell?.sourceLabel;
     // Objects with no area first (as today), then one group per area.
     bool inArea(ChartObjectDto o) {
       final i = o.areaIndex;
@@ -69,52 +85,118 @@ class ChartObjectsSheet extends StatelessWidget {
       for (final o in objects)
         if (!inArea(o)) o,
     ];
+    final heading = <Widget>[
+      if (cell != null) ...[
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 24),
+          child: Text('Chart objects', style: theme.textTheme.headlineSmall),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(24, 4, 24, 8),
+          child: Text(
+            sourceLabel ??
+                '${cell.name} · edition ${cell.edition}'
+                    ' · update ${cell.update}'
+                    ' · ${scale == null ? 'scale unknown' : '1:$scale'}',
+            style: theme.textTheme.bodyMedium,
+          ),
+        ),
+      ],
+      if (warning != null)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+          child: Text(
+            warning,
+            style: theme.textTheme.bodyMedium?.copyWith(
+              color: theme.colorScheme.error,
+            ),
+          ),
+        ),
+    ];
+    final rows = <Widget>[
+      for (final o in ungrouped)
+        _ObjectRow(object: o, rowHeight: sizes.sheetRow),
+      for (var i = 0; i < areas.length; i++) ...[
+        if (objects.any((o) => o.areaIndex == i)) ...[
+          _AreaHeader(area: areas[i], onAdjust: onAdjust),
+          for (final o in objects)
+            if (o.areaIndex == i)
+              _ObjectRow(object: o, rowHeight: sizes.sheetRow),
+        ],
+      ],
+    ];
     return SafeArea(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 24),
-            child: Text('Chart objects', style: theme.textTheme.headlineSmall),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(24, 4, 24, 8),
-            child: Text(
-              sourceLabel ??
-                  '${cell.name} · edition ${cell.edition}'
-                      ' · update ${cell.update}'
-                      ' · ${scale == null ? 'scale unknown' : '1:$scale'}',
-              style: theme.textTheme.bodyMedium,
-            ),
-          ),
-          if (warning != null)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
-              child: Text(
-                warning,
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: theme.colorScheme.error,
-                ),
-              ),
-            ),
-          Flexible(
-            child: ListView(
+      child: weather == null
+          ? Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                ...heading,
+                Flexible(child: ListView(shrinkWrap: true, children: rows)),
+              ],
+            )
+          // With "Weather here" the whole sheet is one list: it scrolls
+          // together, so a short sheet never squeezes the objects out.
+          : ListView(
               shrinkWrap: true,
               children: [
-                for (final o in ungrouped)
-                  _ObjectRow(object: o, rowHeight: sizes.sheetRow),
-                for (var i = 0; i < areas.length; i++) ...[
-                  if (objects.any((o) => o.areaIndex == i)) ...[
-                    _AreaHeader(area: areas[i], onAdjust: onAdjust),
-                    for (final o in objects)
-                      if (o.areaIndex == i)
-                        _ObjectRow(object: o, rowHeight: sizes.sheetRow),
-                  ],
-                ],
+                _WeatherHere(block: weather!),
+                ...heading,
+                ...rows,
               ],
             ),
-          ),
+    );
+  }
+}
+
+/// "Weather here": one line for each thing, "what · value", then the model
+/// and run once at the foot. Directions are true; wind and waves are where
+/// they come from, a current where it goes.
+class _WeatherHere extends StatelessWidget {
+  const _WeatherHere({required this.block});
+
+  final WeatherBlock block;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final sizes = DhruvaSizes.of(context);
+    return Padding(
+      key: const Key('weatherHere'),
+      padding: EdgeInsets.fromLTRB(24, 0, 24, sizes.gapSmall),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('Weather here', style: theme.textTheme.headlineSmall),
+          SizedBox(height: sizes.gapSmall),
+          for (final l in block.lines)
+            Padding(
+              padding: EdgeInsets.symmetric(vertical: sizes.shortGap),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.baseline,
+                textBaseline: TextBaseline.alphabetic,
+                children: [
+                  SizedBox(
+                    width: sizes.tile * 1.6,
+                    child: Text(l.label, style: theme.textTheme.bodyMedium),
+                  ),
+                  Expanded(
+                    child: Text(
+                      l.value,
+                      key: Key('weatherValue_${l.label}'),
+                      style: theme.textTheme.titleMedium,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          SizedBox(height: sizes.shortGap),
+          for (final f in block.footers)
+            Text(
+              f,
+              key: const Key('weatherFooter'),
+              style: theme.textTheme.bodySmall,
+            ),
         ],
       ),
     );

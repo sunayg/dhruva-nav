@@ -53,7 +53,15 @@ class VectorChartLayer extends StatefulWidget {
     this.colourSource,
     this.inFlight = VectorChartLayerState.maxInFlight,
     this.band,
+    this.keepStale = false,
   });
+
+  /// A new [generation] does not empty the layer: the tiles of the older
+  /// generation stay drawn, each until its tile of the new one arrives (a
+  /// forecast whose time moves: no blank frame between two steps). A tile
+  /// of an older generation never lands over a newer one, and a request for
+  /// an older generation that has not started is dropped.
+  final bool keepStale;
 
   /// Draw lists from here instead of `api.vectorTile`.
   final TileSource? tileSource;
@@ -125,6 +133,15 @@ class VectorChartLayerState extends State<VectorChartLayer> {
   Timer? _retry;
   Set<VectorTileKey> _wanted = const {};
 
+  /// With [VectorChartLayer.keepStale]: the order the generations were
+  /// shown in (a later one has a higher number).
+  final _rank = <int, int>{};
+
+  /// How many generations [_rank] holds, for tests.
+  @visibleForTesting
+  int get debugRankCount => _rank.length;
+  int _nextRank = 0;
+
   /// Each tile's areas and lines as an image (ruling R36), bounded in
   /// bytes.
   final _images = VectorTileImages();
@@ -152,6 +169,7 @@ class VectorChartLayerState extends State<VectorChartLayer> {
   @override
   void initState() {
     super.initState();
+    if (widget.keepStale) _rank[widget.generation] = _nextRank++;
     _loadStyle(widget.mode);
   }
 
@@ -163,11 +181,59 @@ class VectorChartLayerState extends State<VectorChartLayer> {
         !identical(oldWidget.api, widget.api)) {
       _loadStyle(widget.mode);
     }
-    if (oldWidget.generation != widget.generation ||
+    final genChanged = oldWidget.generation != widget.generation;
+    // Only a layer that keeps old tiles needs the order of generations.
+    if (genChanged && widget.keepStale) _rank[widget.generation] = _nextRank++;
+    if (widget.keepStale &&
+        genChanged &&
+        oldWidget.band == widget.band &&
+        identical(oldWidget.api, widget.api)) {
+      _retireGeneration();
+    } else if (genChanged ||
         oldWidget.band != widget.band ||
         !identical(oldWidget.api, widget.api)) {
       _clear();
     }
+  }
+
+  /// A new generation begins and the old tiles stay as stand-ins. Failed
+  /// marks and the retry belong to the old one.
+  void _retireGeneration() {
+    _retry?.cancel();
+    _retry = null;
+    _failed.clear();
+    // Forget the order of generations no tile holds any more.
+    final held = {for (final k in _cache.keys) k.$4, widget.generation};
+    _rank.removeWhere((g, _) => !held.contains(g));
+  }
+
+  /// The newest older-generation tile at the same place, if one is cached.
+  VectorTileKey? _staleFor(int z, int x, int y, int gen) {
+    VectorTileKey? best;
+    var bestRank = -1;
+    for (final k in _cache.keys) {
+      if (k.$1 != z || k.$2 != x || k.$3 != y || k.$4 == gen) continue;
+      final r = _rank[k.$4] ?? -1;
+      if (r > bestRank) {
+        best = k;
+        bestRank = r;
+      }
+    }
+    return best;
+  }
+
+  /// Is a tile of a later generation than [key]'s cached at its place?
+  bool _newerCached(VectorTileKey key) {
+    final r = _rank[key.$4] ?? -1;
+    for (final k in _cache.keys) {
+      if (k.$1 == key.$1 &&
+          k.$2 == key.$2 &&
+          k.$3 == key.$3 &&
+          k.$4 != key.$4) {
+        if ((_rank[k.$4] ?? -1) > r) return true;
+      }
+    }
+    return false;
   }
 
   @override
@@ -264,7 +330,15 @@ class VectorChartLayerState extends State<VectorChartLayer> {
         if (tile != null) views.add(VectorTileView(z, x, y, tile));
       } else {
         if (!_pending.contains(key)) _fetch(key);
-        _standInsFor(z, x, y, gen, standIns, borrowed);
+        final stale = widget.keepStale ? _staleFor(z, key.$2, y, gen) : null;
+        if (stale != null) {
+          // The older step's tile stays until this one arrives.
+          borrowed.add(stale);
+          final tile = _cache[stale];
+          if (tile != null) views.add(VectorTileView(z, x, y, tile));
+        } else {
+          _standInsFor(z, x, y, gen, standIns, borrowed);
+        }
       }
     }
     // Stand-ins in use are not pushed out of the cache.
@@ -379,8 +453,12 @@ class VectorChartLayerState extends State<VectorChartLayer> {
       _queue.release();
       _pending.remove(key);
     }
-    // Asked before the latest chart or settings change: dropped.
-    if (!mounted || gen != widget.generation) return;
+    // Asked before the latest chart or settings change: dropped. (A layer
+    // that keeps old tiles takes a late one, unless a newer one is there.)
+    if (!mounted) return;
+    if (gen != widget.generation) {
+      if (!widget.keepStale || busy || failed || _newerCached(key)) return;
+    }
     if (busy) {
       // Nothing is kept for it: not even an empty tile. The next build asks
       // again, which this timer makes happen.
@@ -415,6 +493,22 @@ class VectorChartLayerState extends State<VectorChartLayer> {
     setState(() {
       _drop(_cache.remove(key));
       _cache[key] = tile;
+      if (widget.keepStale) {
+        // The older steps of this place are done with.
+        final r = _rank[gen] ?? -1;
+        final old = [
+          for (final k in _cache.keys)
+            if (k.$1 == z &&
+                k.$2 == x &&
+                k.$3 == y &&
+                k.$4 != gen &&
+                (_rank[k.$4] ?? -1) < r)
+              k,
+        ];
+        for (final k in old) {
+          _drop(_cache.remove(k));
+        }
+      }
       while (_cache.length > _capacity) {
         final oldest = _cache.keys.first;
         _drop(_cache.remove(oldest));
@@ -437,7 +531,6 @@ class VectorChartLayerState extends State<VectorChartLayer> {
 
   /// The tiles (x, y) at zoom [z] that the view shows, rotation included.
   /// x is not wrapped (the world may repeat); y stays on the world.
-  @visibleForTesting
   static List<(int, int)> visibleTiles(MapCamera camera, int z) {
     final size = camera.nonRotatedSize;
     if (!(size.width > 0 && size.height > 0) ||

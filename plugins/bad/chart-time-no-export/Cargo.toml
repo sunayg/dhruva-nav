@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 [package]
-name = "fields-stub"
-description = "Stub that publishes and reads a field through the unstable fields interface; it only has to build (the host refuses it at load in stage 4)"
+name = "chart-time-no-export"
+description = "Test plugin that asks for chart-time events but does not export time-guest; the host refuses it at load"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

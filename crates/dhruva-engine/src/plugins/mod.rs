@@ -44,8 +44,11 @@
 //! Nothing here is joined at shutdown (see `PluginManager::shutdown`): the
 //! threads hold no reference to the engine, only a weak emitter.
 
+pub mod chart_time;
 mod code;
 mod engine_api;
+pub mod field_render;
+pub mod fields;
 pub mod files;
 pub(crate) mod install;
 mod launcher;
@@ -72,6 +75,7 @@ use std::time::{Duration, Instant};
 
 use dhruva_plugin_protocol::{ColourModeKind, FixData, FollowState, FollowStatus, Level, UiAction};
 
+pub use chart_time::ChartTime;
 pub use install::{InstallOffer, PluginInfo};
 #[cfg(feature = "in-process-host")]
 pub use launcher::InProcessLauncher;
@@ -405,9 +409,17 @@ pub(crate) struct Shared {
     pub ui: Mutex<BTreeMap<String, VecDeque<UiCall>>>,
     /// The network broker's workers.
     pub fetches: Arc<net::FetchPool>,
-    /// The file workers: every plugin's storage and picked-file work, and
-    /// the opening of data folders (never on the supervisor's thread).
+    /// The file workers: every plugin's storage and picked-file work, the
+    /// field store's work, and the opening of data folders (never on the
+    /// supervisor's thread).
     pub file_pool: Arc<net::FetchPool>,
+    /// The field store (G15): gridded data plugins publish.
+    pub fields: Arc<fields::FieldStore>,
+    /// The chart time the person chose; `None` is "now" (see
+    /// [`chart_time`]).
+    pub chart_time: Mutex<Option<i64>>,
+    /// The field tile cache (Task B3).
+    pub field_render: field_render::FieldRender,
     /// How many picked files each plugin has open (the supervisor keeps
     /// them; this is its count, for the tests).
     #[cfg(feature = "test-hooks")]
@@ -493,6 +505,24 @@ impl PluginManager {
     pub fn set_foreground(&self, fg: bool) {
         self.shared.foreground.store(fg, Ordering::SeqCst);
         self.shared.inbox.wake();
+    }
+
+    /// Store the chart time and tell the plugins that want it.
+    pub fn set_chart_time(&self, utc_ms: Option<i64>) {
+        *lock(&self.shared.chart_time) = utc_ms;
+        // The command only wakes the supervisor, which reads the value; if
+        // the queue is full the next command or a plugin start still sees it.
+        if !self.shared.inbox.push_ctl(supervisor::Cmd::ChartTime) {
+            static LOGGED: AtomicBool = AtomicBool::new(false);
+            if !LOGGED.swap(true, Ordering::Relaxed) {
+                eprintln!("dhruva: the plugin control queue is full; a chart time change waits");
+            }
+        }
+    }
+
+    #[cfg(feature = "test-hooks")]
+    pub(crate) fn wake_chart_time(&self) {
+        self.shared.inbox.push_ctl(supervisor::Cmd::ChartTime);
     }
 
     pub fn set_colour_mode(&self, mode: ColourModeKind) {
@@ -637,6 +667,11 @@ impl PluginManager {
         if let Some(f) = sink {
             f(line);
         }
+    }
+
+    /// The field store: for the engine's own drawing and reads.
+    pub fn fields(&self) -> &Arc<fields::FieldStore> {
+        &self.shared.fields
     }
 
     pub(crate) fn store(&self) -> Option<&Arc<PluginStore>> {

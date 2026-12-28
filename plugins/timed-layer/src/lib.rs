@@ -4,6 +4,9 @@
 //! backwards (the engine leaves that one out and keeps the others).
 //! `run-command("big")` publishes 300,000 timed features, over the limit of
 //! 200,000: the host refuses it as it would a plain layer.
+//!
+//! It asks for chart-time events and exports `time-guest`: each event it gets
+//! is logged as `time-event <what>` (for the engine's tests).
 
 use dhruva_plugin_sdk::dhruva::plugin::timed_layers::{TimedFeature, TimedLayerData};
 use dhruva_plugin_sdk::prelude::*;
@@ -50,6 +53,7 @@ impl Guest for TimedLayer {
                 name: "Timed".to_string(),
             }],
             commands: vec![cmd("go"), cmd("big")],
+            wants: vec![EventKind::ChartTime],
             ..empty_offers()
         })
     }
@@ -82,4 +86,19 @@ impl Guest for TimedLayer {
     }
 }
 
-dhruva_plugin_sdk::export_plugin!(TimedLayer);
+impl TimeGuest for TimedLayer {
+    fn on_time_event(e: TimeEvent) {
+        let what = match e {
+            TimeEvent::ChartTimeChanged(ms) => format!("changed {ms}"),
+            TimeEvent::ChartTimeNow => "now".to_string(),
+            TimeEvent::FieldDropped(id) => format!("dropped {id}"),
+            TimeEvent::FieldReplaced(id) => format!("replaced {id}"),
+        };
+        log::log(&LogLine {
+            level: LogLevel::Info,
+            text: format!("time-event {what}"),
+        });
+    }
+}
+
+dhruva_plugin_sdk::export_plugin_with_time!(TimedLayer);

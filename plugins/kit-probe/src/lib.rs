@@ -8,7 +8,7 @@
 wit_bindgen::generate!({
     world: "kit-probe",
     path: "wit",
-    features: ["chart-query", "fields"],
+    features: ["chart-query"],
     generate_all,
 });
 

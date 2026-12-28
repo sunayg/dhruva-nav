@@ -22,8 +22,8 @@ use dhruva_plugin_protocol::{
     Call, CallId, CallOutput, ColourModeKind, Event, EventKind, FaultKind, FixData, FollowState,
     FollowStatus, FrameError, FromHost, HostError, LatLon, Level, Limits, MAX_FILE_PART_BYTES,
     MAX_FRAME_BYTES, MAX_HOST_MSG_COST, Offers, PROTOCOL_VERSION, Permission, PluginId, Reply,
-    ReqId, Request, ReservedService, StorageOp, StoredFile, ToHost, read_frame_no_fds_measured,
-    write_frame,
+    ReqId, Request, ReservedService, SampleValues, StorageOp, StoredFile, TimeEvent, ToHost,
+    floats_to_le, read_frame_no_fds_measured, write_frame,
 };
 
 use sha2::{Digest as _, Sha256};
@@ -149,6 +149,12 @@ fn si(k: HostKind) -> usize {
 /// A command from the engine's API.
 pub(crate) enum Cmd {
     Colour(ColourModeKind),
+    /// The chart time moved (`None`: back to now). The shared value is
+    /// already set.
+    ChartTime,
+    /// The field store has notices to deliver (a field was replaced,
+    /// removed or evicted).
+    FieldNotices,
     TurnOn(String),
     /// The user turned it off (the record already says so).
     TurnOff(String),
@@ -380,15 +386,27 @@ impl Backoff {
 
 // ---------------------------------------------------------------- state
 
-/// Events waiting for one plugin. `Fix`, `ActiveRoute` and `ColourMode` keep
-/// only the latest (spec §6.3).
+/// Events waiting for one plugin. `Fix`, `ActiveRoute`, `ColourMode` and the
+/// chart time keep only the latest (spec §6.3). The field events (dropped,
+/// replaced) are all kept, in order, within [`QUEUE_MAX`].
 #[derive(Default)]
 struct PQueue {
     fix: Option<FixData>,
     route: Option<Option<String>>,
     colour: Option<ColourModeKind>,
     follow: Option<FollowState>,
+    /// `ChartTimeChanged` or `ChartTimeNow`: the newest replaces the one
+    /// waiting.
+    chart_time: Option<TimeEvent>,
+    /// `FieldDropped` and `FieldReplaced`, oldest first.
+    time_fifo: VecDeque<TimeEvent>,
     fifo: VecDeque<Event>,
+}
+
+/// What the supervisor sends next to a plugin.
+enum Outgoing {
+    Event(Event),
+    Time(TimeEvent),
 }
 
 struct Plug {
@@ -875,6 +893,12 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
         ui: Mutex::new(BTreeMap::new()),
         fetches: Arc::new(net::FetchPool::default()),
         file_pool: Arc::new(net::FetchPool::with_limits(FILE_POOL)),
+        fields: Arc::new(super::fields::FieldStore::new(
+            data_dir.join("field-cache"),
+            super::fields::Budget::platform(),
+        )),
+        chart_time: Mutex::new(None),
+        field_render: super::field_render::FieldRender::new(),
         #[cfg(feature = "test-hooks")]
         picked_open: Mutex::new(BTreeMap::new()),
         #[cfg(feature = "test-hooks")]
@@ -889,6 +913,24 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
     {
         let s = shared.clone();
         time.set_waker(Arc::new(move || s.inbox.wake()));
+    }
+    if let Some(prefs) = &store {
+        // What is shown is safe from eviction as soon as it is published.
+        // At the chart time; weak, so the store does not keep its owner.
+        let weak = Arc::downgrade(&shared);
+        let chart_ms: Arc<dyn Fn() -> i64 + Send + Sync> = Arc::new(move || {
+            let Some(s) = weak.upgrade() else { return 0 };
+            match *lock(&s.chart_time) {
+                Some(ms) => ms,
+                None => {
+                    let now = s.drafts.now().timestamp_millis();
+                    now.saturating_sub(now.rem_euclid(60_000))
+                }
+            }
+        });
+        shared
+            .fields
+            .set_pin_source(super::field_render::pin_source(prefs.clone(), chart_ms));
     }
     let manager = Arc::new(PluginManager::from_parts(shared.clone(), launcher.clone()));
     let (Some(store), Some(launcher)) = (store, launcher) else {
@@ -1432,6 +1474,12 @@ impl Sup {
     /// A plugin's layers go (it is off, removed or updated); the app is told
     /// of each.
     fn clear_layers(&self, id: &str) {
+        // Its fields go with its layers: nothing it published stays on the
+        // chart or in the store.
+        self.shared.fields.remove_plugin(id);
+        if self.shared.fields.has_notices() {
+            self.shared.inbox.push_ctl(Cmd::FieldNotices);
+        }
         for layer in self.shared.layers.clear_plugin(id) {
             self.emit(PluginEvent::LayerChanged {
                 id: id.to_string(),
@@ -1458,6 +1506,8 @@ impl Sup {
             // A layer it was in the middle of sending is not finished by a
             // plugin that is not running. (What the app already sees stays.)
             self.shared.layers.stop_plugin(id);
+            // The same for a field it was sending. (What is stored stays.)
+            self.shared.fields.abort_uploads(id);
         }
         // Struck off or switched off: its layers go, so nothing it drew is
         // left on the chart. (After a fault they stay, marked stopped.)
@@ -2436,6 +2486,8 @@ impl Sup {
             .collect();
         self.shared.layers.set_offered(id, &named);
         let colour = self.colour;
+        // The shared value, not a copy: a command can be lost.
+        let chart_time = *lock(&self.shared.chart_time);
         let held = {
             let p = self.plugs.get_mut(id).expect("checked above");
             p.load_sent_at = None;
@@ -2446,6 +2498,13 @@ impl Sup {
                 && p.wants(EventKind::ColourMode)
             {
                 p.queue.colour = Some(m);
+            }
+            // A plugin that starts while the chart is not on "now" is told
+            // the time at once.
+            if let Some(ms) = chart_time
+                && p.wants(EventKind::ChartTime)
+            {
+                p.queue.chart_time = Some(TimeEvent::ChartTimeChanged(ms));
             }
             p.held_bytes = 0;
             std::mem::take(&mut p.held)
@@ -2796,6 +2855,31 @@ impl Sup {
         }
     }
 
+    /// Field notices (replaced, removed, evicted) go to the plugins that
+    /// asked for the `fields-changed` kind and are running, each in order.
+    fn deliver_field_notices(&mut self) {
+        use super::fields::FieldNoticeKind;
+        for n in self.shared.fields.take_notices() {
+            let Some(p) = self.plugs.get_mut(&n.plugin) else {
+                continue;
+            };
+            if p.state != PluginState::Running || !p.wants(EventKind::FieldsChanged) {
+                continue;
+            }
+            let e = match n.kind {
+                FieldNoticeKind::Replaced => TimeEvent::FieldReplaced(n.field_id),
+                FieldNoticeKind::Evicted | FieldNoticeKind::Removed => {
+                    TimeEvent::FieldDropped(n.field_id)
+                }
+            };
+            // A plugin that does not keep up misses the newest, as with its
+            // other queued events (the bound is [`QUEUE_MAX`]).
+            if p.queue.time_fifo.len() < QUEUE_MAX {
+                p.queue.time_fifo.push_back(e);
+            }
+        }
+    }
+
     fn on_cmd(&mut self, c: Cmd) {
         match c {
             Cmd::Barrier(tx) => self.barriers.push(tx),
@@ -2807,6 +2891,21 @@ impl Sup {
                     }
                 }
             }
+            Cmd::ChartTime => {
+                // The command only wakes us: the value is read here, so a
+                // lost command is made good by the next one (or by a start).
+                let t = *lock(&self.shared.chart_time);
+                let e = match t {
+                    Some(ms) => TimeEvent::ChartTimeChanged(ms),
+                    None => TimeEvent::ChartTimeNow,
+                };
+                for p in self.plugs.values_mut() {
+                    if p.state == PluginState::Running && p.wants(EventKind::ChartTime) {
+                        p.queue.chart_time = Some(e.clone());
+                    }
+                }
+            }
+            Cmd::FieldNotices => self.deliver_field_notices(),
             Cmd::Settings(id, json) => {
                 if let Some(p) = self.plugs.get_mut(&id)
                     && p.state == PluginState::Running
@@ -3153,21 +3252,25 @@ impl Sup {
         // read gives nothing.
         let mut denied = false;
         let event = if let Some(e) = p.queue.fifo.pop_front() {
-            e
+            Outgoing::Event(e)
+        } else if let Some(e) = p.queue.time_fifo.pop_front() {
+            Outgoing::Time(e)
+        } else if let Some(e) = p.queue.chart_time.take() {
+            Outgoing::Time(e)
         } else if let Some(r) = p.queue.route.take() {
             if !perms::allowed(&self.store, id, Permission::RoutesRead) {
                 denied = true;
             }
-            Event::ActiveRoute(r)
+            Outgoing::Event(Event::ActiveRoute(r))
         } else if let Some(c) = p.queue.colour.take() {
-            Event::ColourMode(c)
+            Outgoing::Event(Event::ColourMode(c))
         } else if let Some(f) = p.queue.follow.take() {
             if !perms::allowed(&self.store, id, Permission::RoutesRead)
                 || !perms::allowed(&self.store, id, Permission::Position)
             {
                 denied = true;
             }
-            Event::Follow(f)
+            Outgoing::Event(Event::Follow(f))
         } else if p.queue.fix.is_some()
             && p.last_fix_sent
                 .is_none_or(|t| now.saturating_sub(t) >= FIX_EVERY)
@@ -3178,7 +3281,7 @@ impl Sup {
                     if !perms::allowed(&self.store, id, Permission::Position) {
                         denied = true;
                     }
-                    Event::Fix(f)
+                    Outgoing::Event(Event::Fix(f))
                 }
                 None => return,
             }
@@ -3192,7 +3295,10 @@ impl Sup {
         let msg = ToHost::Call {
             id: call_id,
             plugin: PluginId(id.to_string()),
-            call: Call::Event(event.clone()),
+            call: match &event {
+                Outgoing::Event(e) => Call::Event(e.clone()),
+                Outgoing::Time(e) => Call::TimeEvent(e.clone()),
+            },
         };
         if conn.outbox.push(msg).is_ok() {
             self.next_call += 1;
@@ -3200,11 +3306,16 @@ impl Sup {
         } else {
             // Not sent: keep it for the next pass.
             match event {
-                Event::Fix(f) => p.queue.fix = Some(f),
-                Event::ActiveRoute(r) => p.queue.route = Some(r),
-                Event::ColourMode(c) => p.queue.colour = Some(c),
-                Event::Follow(f) => p.queue.follow = Some(f),
-                e => p.queue.fifo.push_front(e),
+                Outgoing::Event(Event::Fix(f)) => p.queue.fix = Some(f),
+                Outgoing::Event(Event::ActiveRoute(r)) => p.queue.route = Some(r),
+                Outgoing::Event(Event::ColourMode(c)) => p.queue.colour = Some(c),
+                Outgoing::Event(Event::Follow(f)) => p.queue.follow = Some(f),
+                Outgoing::Event(e) => p.queue.fifo.push_front(e),
+                // A newer chart time may have come meanwhile: it wins.
+                Outgoing::Time(e @ (TimeEvent::ChartTimeChanged(_) | TimeEvent::ChartTimeNow)) => {
+                    p.queue.chart_time.get_or_insert(e);
+                }
+                Outgoing::Time(e) => p.queue.time_fifo.push_front(e),
             }
         }
     }
@@ -3229,7 +3340,7 @@ impl Sup {
         let Some(p) = self.plugs.get_mut(id) else {
             // A request about a plugin we do not know: a file call is
             // refused (the host is waiting), the rest are late messages.
-            if matches!(request, Request::Storage(_) | Request::PickedRead { .. }) {
+            if is_file_request(&request) {
                 self.send(
                     kind,
                     ToHost::Reply {
@@ -3310,7 +3421,7 @@ impl Sup {
             // Stopped, off, or waiting for a host: a late message. A file
             // call is refused, not left waiting.
             _ => {
-                if matches!(request, Request::Storage(_) | Request::PickedRead { .. }) {
+                if is_file_request(&request) {
                     self.send(
                         kind,
                         ToHost::Reply {
@@ -3387,11 +3498,20 @@ impl Sup {
                 Err(e) => Served::Now(Err(e)),
             };
         }
+        // The field store: its work (disk, sampling) runs on the file
+        // workers too, never here.
+        if let Some(req) = req
+            && is_field_request(&request)
+        {
+            return match self.queue_fields(kind, id, req, request, now) {
+                Ok(()) => Served::Queued,
+                Err(e) => Served::Now(Err(e)),
+            };
+        }
         // The stage 5 services: the permission is checked as for any request,
         // then the answer is "not built yet". No strike either way.
         if let Request::Reserved(service) = &request {
             let need = match service {
-                ReservedService::Fields => Permission::FieldsRead,
                 ReservedService::ChartQuery => Permission::ChartQuery,
             };
             return Served::Now(
@@ -3881,6 +4001,72 @@ impl Sup {
         );
     }
 
+    /// A field request: checked here (permission, rate), done by the file
+    /// workers, which answer into the host's outbox. Parts of a field and
+    /// of a read are not held to the 100 requests a second (a field of
+    /// 16 MB is 16 parts); the file pool's bounds hold them (1 running and
+    /// 8 waiting for each plugin, then `Busy`).
+    fn queue_fields(
+        &mut self,
+        kind: HostKind,
+        id: &str,
+        req: ReqId,
+        request: Request,
+        now: Duration,
+    ) -> Result<(), HostError> {
+        if !matches!(
+            request,
+            Request::FieldPart(_)
+                | Request::FieldCommit { .. }
+                | Request::FieldAbort { .. }
+                | Request::FieldsRead { .. }
+        ) {
+            self.rate_ok(id, now)?;
+        }
+        let p = self.plugs.get(id).ok_or(HostError::NotAllowed)?;
+        let outbox = self.slots[si(kind)]
+            .conn
+            .as_ref()
+            .map(|c| c.outbox.clone())
+            .ok_or_else(|| HostError::Unavailable("not available".into()))?;
+        // Her own fields need no permission; other plugins' fields need
+        // `fields-read`, checked now (a revoke takes effect on the next
+        // request).
+        let may_read_others = self.may(id, Permission::FieldsRead).is_ok();
+        let (shared, plugin) = (self.shared.clone(), id.to_string());
+        let fields = self.shared.fields.clone();
+        let (inbox_shared, fields_after) = (self.shared.clone(), self.shared.fields.clone());
+        let (epoch, want) = (p.epoch.clone(), p.epoch.load(Ordering::SeqCst));
+        let work: FileWork = Box::new(move || {
+            file_hook(&shared, &plugin, "fields", None);
+            run_fields(&fields, &plugin, may_read_others, request)
+        });
+        self.shared.file_pool.submit(
+            id,
+            Box::new(move || {
+                if epoch.load(Ordering::SeqCst) != want {
+                    return;
+                }
+                let result = catch_unwind(AssertUnwindSafe(work))
+                    .unwrap_or_else(|_| Err(HostError::Failed("the field call failed".into())));
+                if epoch.load(Ordering::SeqCst) != want {
+                    return;
+                }
+                if outbox.push(ToHost::Reply { req, result }).is_err() {
+                    let _ = outbox.push(ToHost::Reply {
+                        req,
+                        result: Err(HostError::Busy),
+                    });
+                }
+                // A replace, a remove or an eviction tells the readers: the
+                // supervisor delivers it (never waits).
+                if fields_after.has_notices() {
+                    inbox_shared.inbox.push_ctl(Cmd::FieldNotices);
+                }
+            }),
+        )
+    }
+
     /// A plugin's own file call, or a read of a picked file: handed to the
     /// file pool, which answers into the host's outbox. Refused here when it
     /// cannot be served at all.
@@ -4112,6 +4298,80 @@ fn add_nav_job(lines: &mut Vec<(String, VecDeque<NavJob>)>, job: NavJob) {
 
 /// What a file task computes; it runs on a file worker.
 type FileWork = Box<dyn FnOnce() -> Result<Reply, HostError> + Send>;
+
+/// A request the file workers answer: a storage call, a read of a picked
+/// file or a field call. If it cannot be served, it is refused, not left
+/// waiting.
+fn is_file_request(r: &Request) -> bool {
+    matches!(r, Request::Storage(_) | Request::PickedRead { .. }) || is_field_request(r)
+}
+
+fn is_field_request(r: &Request) -> bool {
+    matches!(
+        r,
+        Request::FieldPart(_)
+            | Request::FieldCommit { .. }
+            | Request::FieldAbort { .. }
+            | Request::FieldsList
+            | Request::FieldsRead { .. }
+            | Request::FieldsSample { .. }
+            | Request::FieldRemove(_)
+            | Request::FieldRemoveDataset(_)
+    )
+}
+
+/// One field call, on a file worker.
+fn run_fields(
+    fields: &super::fields::FieldStore,
+    plugin: &str,
+    may_read_others: bool,
+    request: Request,
+) -> Result<Reply, HostError> {
+    match request {
+        Request::FieldPart(part) => fields.upload_part(plugin, part).map(|()| Reply::Done),
+        Request::FieldAbort { upload } => {
+            fields.abort_upload(plugin, upload);
+            Ok(Reply::Done)
+        }
+        Request::FieldCommit { upload, parts } => fields
+            .upload_commit(plugin, upload, parts)
+            .map(Reply::FieldId),
+        Request::FieldsList => Ok(Reply::Fields(fields.list(plugin, may_read_others))),
+        Request::FieldsRead {
+            id,
+            area,
+            from_ms,
+            to_ms,
+            part,
+            generation,
+        } => fields
+            .read_grid_part(
+                plugin,
+                may_read_others,
+                &id,
+                area,
+                from_ms,
+                to_ms,
+                part,
+                generation,
+            )
+            .map(Reply::GridPart),
+        Request::FieldsSample {
+            ids,
+            points,
+            time_ms,
+        } => {
+            let points: Vec<(f64, f64)> = points.iter().map(|p| (p.lat_deg, p.lon_deg)).collect();
+            let rows = fields.sample_for(plugin, may_read_others, &ids, &points, time_ms)?;
+            Ok(Reply::Samples(
+                rows.iter().map(|r| SampleValues(floats_to_le(r))).collect(),
+            ))
+        }
+        Request::FieldRemove(id) => fields.remove(plugin, &id).map(|()| Reply::Done),
+        Request::FieldRemoveDataset(d) => fields.remove_dataset(plugin, &d).map(|()| Reply::Done),
+        _ => Err(HostError::Failed("not a field call".into())),
+    }
+}
 
 /// The test hook of the file workers (nothing in a build without it).
 fn file_hook(shared: &Shared, plugin: &str, what: &str, folder: Option<&Folder>) {

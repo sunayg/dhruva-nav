@@ -74,6 +74,31 @@
 //!
 //! ```compile_fail
 //! use dhruva_engine::Engine;
+//! fn _gone(e: &Engine) { let _ = e.plugin_test_set_chart_time_without_command(None); }
+//! ```
+//!
+//! ```compile_fail
+//! use dhruva_engine::Engine;
+//! fn _gone(e: &Engine) { e.plugin_test_wake_chart_time(); }
+//! ```
+//!
+//! ```compile_fail
+//! use dhruva_engine::Engine;
+//! fn _gone(e: &Engine) { let _ = e.field_cache_stats(); }
+//! ```
+//!
+//! ```compile_fail
+//! use dhruva_engine::Engine;
+//! fn _gone(e: &Engine) { e.plugin_test_field_cache_cap(1); }
+//! ```
+//!
+//! ```compile_fail
+//! use dhruva_engine::Engine;
+//! fn _gone(e: &Engine) { let _ = e.plugin_layer_cache_entries(); }
+//! ```
+//!
+//! ```compile_fail
+//! use dhruva_engine::Engine;
 //! fn _gone(e: &Engine) { let _ = e.plugin_file_counts("a"); }
 //! ```
 //!

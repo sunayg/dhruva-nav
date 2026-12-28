@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Weather: time bar, forecast rows, Weather here — mocks</title>
+<style>
+  body { margin: 0; font-family: Roboto, "Segoe UI", system-ui, sans-serif; background: #e8e8e8; color: #222; }
+  body.page-night { background: #111; color: #c33; }
+  header.top { padding: 12px 16px; position: sticky; top: 0; background: inherit; z-index: 5; border-bottom: 1px solid #0002; }
+  h1 { font-size: 18px; margin: 0 0 8px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0; align-items: center; }
+  .bar span.k { font-size: 12px; width: 56px; opacity: .7; }
+  .bar button { font: inherit; font-size: 14px; padding: 8px 12px; border-radius: 18px; border: 1px solid #888; background: transparent; color: inherit; min-height: 36px; }
+  .bar button.on { background: #333; color: #fff; border-color: #333; }
+  body.page-night .bar button.on { background: #c33; color: #000; border-color: #c33; }
+  main { padding: 12px 16px 60px; max-width: 1300px; }
+  .why { max-width: 780px; font-size: 15px; line-height: 1.45; }
+  .why h2 { font-size: 16px; margin: 20px 0 6px; }
+  .why ul { padding-left: 20px; margin: 4px 0; }
+  .row { display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start; margin-top: 12px; }
+  .cap { font-size: 13px; font-weight: 600; margin: 0 0 6px; }
+  .note { font-size: 13px; max-width: 380px; margin: 6px 0 0; line-height: 1.4; opacity: .85; }
+
+  /* ---------- device and colours ---------- */
+  .dev { --bg: #F4F4F0; --fg: #101010; --acc: #0B3D91; --onacc: #FFFFFF; --box: #E2E2DC; --panel: rgba(244,244,240,.92);
+         --caution: #8A5300; --sea: #cfe3ee; --land: #e9dfc0; --ramp1: #440154; --ramp2: #31688e; --ramp3: #35b779; --ramp4: #fde725;
+         position: relative; background: var(--sea); color: var(--fg); overflow: hidden; box-shadow: 0 0 0 6px #222; flex: none;
+         font-family: Roboto, system-ui, sans-serif; }
+  .t-night { --bg: #000; --fg: #B00000; --acc: #B00000; --onacc: #000; --box: #200000; --panel: rgba(0,0,0,.92);
+             --caution: #FF0000; --sea: #000; --land: #1a0000; --ramp1: #320000; --ramp2: #5a0000; --ramp3: #8c0000; --ramp4: #b40000; }
+  .phone { width: 360px; height: 720px; border-radius: 18px; --s: 1; --tap: 48px; --txt: 16px; --small: 14px; }
+  .laptop { width: 760px; height: 460px; border-radius: 6px; --s: .8; --tap: 40px; --txt: 14px; --small: 12px; }
+  .land { position: absolute; background: var(--land); }
+  .strip { position: absolute; left: 0; right: 0; padding: 8px 12px; font-size: var(--txt); font-weight: 700; background: #FFD600; color: #000; }
+  .t-night .strip { background: #000; color: #B00000; border: 2px solid #B00000; }
+  .inst { position: absolute; left: 0; right: 0; bottom: 0; background: var(--panel); display: flex; justify-content: space-around; padding: 6px 4px; border-top: 1px solid var(--fg); }
+  .inst div { text-align: center; font-size: var(--small); }
+  .inst b { display: block; font-size: 40px; line-height: 1; }
+  .btns { position: absolute; right: 10px; display: flex; flex-direction: column; gap: 10px; }
+  .round { width: var(--tap); height: var(--tap); border-radius: 50%; background: var(--panel); border: 2px solid var(--fg); display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: var(--small); box-sizing: border-box; }
+  .boat { position: absolute; width: 0; height: 0; border-left: 9px solid transparent; border-right: 9px solid transparent; border-bottom: 24px solid #C00060; }
+  .t-night .boat { border-bottom-color: #B00000; }
+  .barb { position: absolute; width: 28px; height: 2px; background: var(--fg); transform-origin: left center; }
+  .barb::before { content: ""; position: absolute; left: 0; top: -9px; width: 2px; height: 10px; background: var(--fg); transform: skewX(-30deg); }
+  .barb::after { content: ""; position: absolute; left: 6px; top: -9px; width: 2px; height: 10px; background: var(--fg); transform: skewX(-30deg); }
+  .iso { position: absolute; border: 1.5px solid var(--fg); border-radius: 50%; opacity: .7; }
+  .hl { position: absolute; font-weight: 900; font-size: 22px; }
+
+  /* ---------- the time bar ---------- */
+  .tbar { position: absolute; left: 8px; right: 8px; background: var(--panel); border: 1px solid var(--fg); border-radius: 12px; padding: 6px 8px; box-sizing: border-box; }
+  .tline { display: flex; align-items: center; gap: 8px; font-size: var(--txt); min-height: 24px; }
+  .tline .when { font-weight: 700; }
+  .tline .rel { opacity: .8; }
+  .tline .caut { color: var(--caution); font-weight: 700; }
+  .tline .now { margin-left: auto; height: var(--tap); padding: 0 14px; border-radius: calc(var(--tap) / 2); border: 2px solid var(--fg); display: flex; align-items: center; font-weight: 700; box-sizing: border-box; }
+  .tctl { display: flex; align-items: center; gap: 6px; }
+  .tb { width: var(--tap); height: var(--tap); border-radius: 50%; border: 2px solid var(--fg); display: flex; align-items: center; justify-content: center; font-size: 18px; box-sizing: border-box; flex: none; }
+  .slider { flex: 1; position: relative; height: var(--tap); }
+  .slider .track { position: absolute; left: 0; right: 0; top: 50%; height: 4px; background: var(--fg); opacity: .4; border-radius: 2px; }
+  .slider .tick { position: absolute; top: calc(50% + 6px); font-size: 11px; transform: translateX(-50%); opacity: .8; }
+  .slider .tick::before { content: ""; position: absolute; left: 50%; top: -10px; width: 1px; height: 8px; background: var(--fg); }
+  .slider .knob { position: absolute; top: 50%; width: 24px; height: 24px; margin: -12px 0 0 -12px; border-radius: 50%; background: var(--acc); }
+  .slider .nowmark { position: absolute; top: calc(50% - 12px); width: 2px; height: 24px; background: var(--caution); }
+
+  /* ---------- sheets ---------- */
+  .sheet { position: absolute; left: 0; right: 0; bottom: 0; background: var(--bg); border-top-left-radius: 16px; border-top-right-radius: 16px; box-shadow: 0 -2px 8px #0005; padding: 8px 14px 14px; box-sizing: border-box; overflow: hidden; }
+  .laptop .sheet { left: auto; width: 380px; top: 0; border-radius: 0; box-shadow: -2px 0 8px #0005; }
+  .grab { width: 40px; height: 4px; border-radius: 2px; background: var(--fg); opacity: .4; margin: 0 auto 8px; }
+  .laptop .grab { display: none; }
+  .head { font-size: var(--small); font-weight: 700; opacity: .75; margin: 10px 0 4px; }
+  .lrow { display: flex; align-items: center; gap: 10px; min-height: var(--tap); border-bottom: 1px solid #8884; }
+  .lrow .name { flex: 1; font-size: var(--txt); }
+  .lrow .name small { display: block; font-size: var(--small); opacity: .8; }
+  .lrow .name small.c { color: var(--caution); opacity: 1; font-weight: 700; }
+  .sw { width: 44px; height: 26px; border-radius: 13px; border: 2px solid var(--fg); position: relative; box-sizing: border-box; flex: none; }
+  .sw::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: var(--fg); }
+  .sw.on { background: var(--acc); border-color: var(--acc); }
+  .sw.on::after { left: 21px; background: var(--onacc); }
+  .more { width: var(--tap); height: var(--tap); display: flex; align-items: center; justify-content: center; font-size: 18px; flex: none; }
+  .open { padding: 4px 0 10px 0; border-bottom: 1px solid #8884; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+  .chip { min-height: var(--tap); padding: 0 14px; border-radius: calc(var(--tap) / 2); border: 1.5px solid var(--fg); display: flex; align-items: center; font-size: var(--small); box-sizing: border-box; }
+  .chip.on { background: var(--acc); color: var(--onacc); border-color: var(--acc); }
+  .legend { display: flex; height: 12px; border-radius: 3px; overflow: hidden; margin: 8px 0 2px; }
+  .legend i { flex: 1; }
+  .lnum { display: flex; justify-content: space-between; font-size: 11px; opacity: .85; }
+  .src { font-size: var(--small); opacity: .85; margin-top: 6px; line-height: 1.35; }
+  .ttl { font-size: 18px; font-weight: 700; margin: 2px 0 4px; }
+  .wx { display: grid; grid-template-columns: auto 1fr; column-gap: 14px; row-gap: 4px; font-size: var(--txt); margin: 6px 0; }
+  .wx span:nth-child(odd) { opacity: .8; }
+  .wx span:nth-child(even) { font-weight: 700; }
+  .obj { font-size: var(--txt); padding: 10px 0; border-top: 1px solid #8884; }
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>Weather: time bar, forecast rows, "Weather here"</h1>
+  <div class="bar"><span class="k">Mode</span>
+    <button data-m="day" class="on">Day</button><button data-m="night">Night</button></div>
+  <div class="bar"><span class="k">Size</span>
+    <button data-s="phone" class="on">Phone · Comfortable</button><button data-s="laptop">Laptop · Compact</button></div>
+</header>
+<main>
+<div class="why">
+  <p>Task B5 of the weather plan (design §5.2–5.3). Three things change, and nothing else on the chart screen moves:</p>
+  <ul>
+    <li><b>Time bar</b>: shown only while a forecast or other time-based layer is on.</li>
+    <li><b>Forecast rows</b>: under "Layers" in the chart sheet, next to the existing plugin layer rows.</li>
+    <li><b>"Weather here"</b>: a few lines at the top of the sheet you get by tapping the chart.</li>
+  </ul>
+  <h2>What I left out, and why (ui-simplicity)</h2>
+  <ul>
+    <li><b>Now:</b> no "Now" button while the bar already shows now. It appears only when you have moved away, next to the caution line, so one tap brings you back.</li>
+    <li><b>Play:</b> no separate Play and Pause. One button changes between ▶ and ❚❚.</li>
+    <li><b>Row detail:</b> a forecast row shows only its switch, its name and one line (the run and its age, or what is wrong). The look, the legend and the source and licence open with the ▾ button, two levels at most.</li>
+    <li><b>Weather here:</b> no units settings, no headings per quantity. Each line is "what · value". The model and run go once, at the bottom.</li>
+  </ul>
+  <h2>Rules it keeps</h2>
+  <ul>
+    <li><b>Placement:</b> the bar sits above the instrument strip and below the chart buttons. It never covers a safety strip (the GPS-off strip is shown up), the SIMULATOR banner, the alarm or MOB.</li>
+    <li><b>Tap targets:</b> 48 px in Comfortable and 40 px in Compact. Sizes come from new <code>DhruvaSizes</code> fields: <code>timeBarHeight</code>, <code>timeBarButton</code>.</li>
+    <li><b>Night:</b> red on black, no white anywhere, and the shading legend in red steps.</li>
+    <li><b>Not now:</b> "Showing … , not now" always shows in the caution colour while the chart time is not now.</li>
+  </ul>
+</div>
+
+<h2 style="font-size:16px;margin-top:24px">1. Chart with the time bar</h2>
+<div class="row">
+  <div><p class="cap">a) Showing now</p>
+    <div class="dev phone">
+      <div class="land" style="left:0;top:0;width:150px;height:260px;border-bottom-right-radius:90px"></div>
+      <div class="strip" style="top:0">GPS off: no position for 2 min</div>
+      <div class="iso" style="left:120px;top:160px;width:220px;height:180px"></div>
+      <div class="iso" style="left:160px;top:195px;width:140px;height:110px"></div>
+      <div class="hl" style="left:220px;top:232px">L</div>
+      <div class="barb" style="left:60px;top:330px;transform:rotate(200deg)"></div>
+      <div class="barb" style="left:130px;top:380px;transform:rotate(210deg)"></div>
+      <div class="barb" style="left:220px;top:420px;transform:rotate(225deg)"></div>
+      <div class="barb" style="left:90px;top:450px;transform:rotate(205deg)"></div>
+      <div class="boat" style="left:170px;top:330px"></div>
+      <div class="btns" style="top:60px"><div class="round">☰</div><div class="round">⊕</div></div>
+      <div class="tbar" style="bottom:66px">
+        <div class="tline"><span class="when">Tue 14:00</span><span class="rel">now</span></div>
+        <div class="tctl"><div class="tb">◀</div>
+          <div class="slider"><div class="track"></div><span class="tick" style="left:12%">Tue</span><span class="tick" style="left:40%">Wed</span><span class="tick" style="left:68%">Thu</span><span class="tick" style="left:94%">Fri</span><div class="knob" style="left:6%"></div></div>
+          <div class="tb">▶</div><div class="tb">▶▶</div></div>
+      </div>
+      <div class="inst"><div><b>6.2</b>SOG kn</div><div><b>214</b>COG °T</div><div><b>3.4</b>DTW nm</div></div>
+    </div>
+    <p class="note">◀ and ▶ step to the previous or next forecast step. ▶▶ plays 1 h of forecast every 0.5 s and turns into ❚❚. The day ticks show the forecast's days. The bar keeps clear of the GPS-off strip at the top.</p>
+  </div>
+
+  <div><p class="cap">b) Moved to Wed 02:00</p>
+    <div class="dev phone">
+      <div class="land" style="left:0;top:0;width:150px;height:260px;border-bottom-right-radius:90px"></div>
+      <div class="iso" style="left:80px;top:220px;width:240px;height:190px"></div>
+      <div class="iso" style="left:130px;top:260px;width:150px;height:110px"></div>
+      <div class="hl" style="left:190px;top:296px">L</div>
+      <div class="barb" style="left:60px;top:200px;transform:rotate(250deg)"></div>
+      <div class="barb" style="left:150px;top:170px;transform:rotate(240deg)"></div>
+      <div class="barb" style="left:250px;top:200px;transform:rotate(260deg)"></div>
+      <div class="boat" style="left:170px;top:430px"></div>
+      <div class="btns" style="top:20px"><div class="round">☰</div><div class="round">⊕</div></div>
+      <div class="tbar" style="bottom:66px">
+        <div class="tline"><span class="caut">Showing Wed 02:00, not now</span><span class="rel">+12 h</span><div class="now">Now</div></div>
+        <div class="tctl"><div class="tb">◀</div>
+          <div class="slider"><div class="track"></div><span class="tick" style="left:12%">Tue</span><span class="tick" style="left:40%">Wed</span><span class="tick" style="left:68%">Thu</span><span class="tick" style="left:94%">Fri</span><div class="nowmark" style="left:6%"></div><div class="knob" style="left:22%"></div></div>
+          <div class="tb">▶</div><div class="tb">❚❚</div></div>
+      </div>
+      <div class="inst"><div><b>6.2</b>SOG kn</div><div><b>214</b>COG °T</div><div><b>3.4</b>DTW nm</div></div>
+    </div>
+    <p class="note">The caution line and the Now button show only when the chart time is not now. A thin mark on the slider shows where now is. The boat, track, route and alarms always stay at now. Only forecasts and timed layers move.</p>
+  </div>
+</div>
+
+<h2 style="font-size:16px;margin-top:24px">2. Forecast rows under Layers</h2>
+<div class="row">
+  <div><p class="cap">Chart sheet, one row opened</p>
+    <div class="dev phone" style="height:640px">
+      <div class="land" style="left:0;top:0;width:200px;height:200px;border-bottom-right-radius:90px"></div>
+      <div class="sheet" style="top:90px">
+        <div class="grab"></div>
+        <div class="head">Layers</div>
+        <div class="lrow"><div class="sw on"></div><div class="name">Range rings<small>Range rings plugin</small></div></div>
+        <div class="lrow"><div class="sw on"></div><div class="name">Wind · GFS 0.25°<small>run 06Z, 9 h ago</small></div><div class="more">▴</div></div>
+        <div class="open">
+          <div class="chips"><div class="chip on">Barbs</div><div class="chip">Arrows</div><div class="chip">Numbers</div></div>
+          <div class="src">NOAA GFS 0.25° · US government work<br>Weather plugin</div>
+        </div>
+        <div class="lrow"><div class="sw on"></div><div class="name">Pressure · GFS 0.25°<small>run 06Z, 9 h ago</small></div><div class="more">▾</div></div>
+        <div class="lrow"><div class="sw on"></div><div class="name">Wave height · ECMWF 0.25°<small class="c">No forecast for Fri 18:00</small></div><div class="more">▾</div></div>
+        <div class="lrow"><div class="sw"></div><div class="name">Rain · ICON 0.125°<small class="c">run 00Z, 30 h ago</small></div><div class="more">▾</div></div>
+      </div>
+    </div>
+    <p class="note">A new forecast starts off. The line under the name is the run and its age. It turns caution if the run is over 24 h old or the step shown is more than 3 h from any forecast step, and becomes "No forecast for …" outside the forecast's range. The ▾ button opens the look, a legend for shading, and the source with its licence.</p>
+  </div>
+
+  <div><p class="cap">A shading row opened</p>
+    <div class="dev phone" style="height:640px">
+      <div class="land" style="left:0;top:0;width:200px;height:200px;border-bottom-right-radius:90px"></div>
+      <div class="sheet" style="top:250px">
+        <div class="grab"></div>
+        <div class="head">Layers</div>
+        <div class="lrow"><div class="sw on"></div><div class="name">Wave height · ECMWF 0.25°<small>run 00Z, 14 h ago</small></div><div class="more">▴</div></div>
+        <div class="open">
+          <div class="chips"><div class="chip on">Shading</div><div class="chip">Lines</div><div class="chip">Numbers</div></div>
+          <div class="legend"><i style="background:var(--ramp1)"></i><i style="background:var(--ramp2)"></i><i style="background:var(--ramp3)"></i><i style="background:var(--ramp4)"></i></div>
+          <div class="lnum"><span>0 m</span><span>1</span><span>2</span><span>4</span><span>6+</span></div>
+          <div class="src">ECMWF IFS 0.25° · CC BY 4.0 ECMWF<br>Weather plugin · community server, best effort</div>
+        </div>
+      </div>
+    </div>
+    <p class="note">The legend's values are in the user's units: kn, m, hPa, mm/h. At Night the steps become at most 6 dark-red bands.</p>
+  </div>
+</div>
+
+<h2 style="font-size:16px;margin-top:24px">3. "Weather here" after a tap on the chart</h2>
+<div class="row">
+  <div><p class="cap">Sheet after a tap</p>
+    <div class="dev phone" style="height:640px">
+      <div class="land" style="left:0;top:0;width:200px;height:200px;border-bottom-right-radius:90px"></div>
+      <div class="sheet" style="top:230px">
+        <div class="grab"></div>
+        <div class="ttl">Weather here</div>
+        <div class="wx">
+          <span>Wind</span><span>18 kn from 240°</span>
+          <span>Gust</span><span>26 kn</span>
+          <span>Pressure</span><span>1009 hPa</span>
+          <span>Waves</span><span>1.8 m from 255°, 7 s</span>
+          <span>Rain</span><span>0.4 mm/h</span>
+        </div>
+        <div class="src">GFS 0.25°, run 06Z, +8 h · Wed 02:00</div>
+        <div class="obj">Buoy: Fl(2) Y 10s, special mark</div>
+        <div class="obj">Depth area: 12–20 m</div>
+      </div>
+    </div>
+    <p class="note">These lines sit above the chart objects that the sheet already lists. Directions are true, wind and waves "from", current "to". Only forecasts that are on are read. If two models give the same thing, each gets its own line, with the model in brackets. With no forecast at the point, the block is left out.</p>
+  </div>
+</div>
+</main>
+<script>
+  const devs = () => document.querySelectorAll('.dev');
+  document.querySelectorAll('[data-m]').forEach(b => b.onclick = () => {
+    document.querySelectorAll('[data-m]').forEach(x => x.classList.toggle('on', x === b));
+    const n = b.dataset.m === 'night';
+    document.body.classList.toggle('page-night', n);
+    devs().forEach(d => d.classList.toggle('t-night', n));
+  });
+  document.querySelectorAll('[data-s]').forEach(b => b.onclick = () => {
+    document.querySelectorAll('[data-s]').forEach(x => x.classList.toggle('on', x === b));
+    const lap = b.dataset.s === 'laptop';
+    devs().forEach(d => { d.classList.toggle('laptop', lap); d.classList.toggle('phone', !lap); });
+  });
+</script>
+</body>
+</html>

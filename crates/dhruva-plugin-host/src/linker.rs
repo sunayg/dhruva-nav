@@ -38,8 +38,8 @@ pub mod unstable_bindings {
 }
 
 use bindings::dhruva::plugin::{
-    drafts, files, jobs, layers, log, nav, net, notices, route_drafts, routes, settings, storage,
-    timed_layers, types as w, ui,
+    drafts, fields, files, jobs, layers, log, nav, net, notices, route_drafts, routes, settings,
+    storage, timed_layers, types as w, ui,
 };
 
 /// The API version told to a plugin in `init-context`.
@@ -52,7 +52,8 @@ const WAIT_POLL: Duration = Duration::from_millis(50);
 /// or any folder, and the Dhruva interfaces.
 ///
 /// `unstable` (only with the `testkit` feature) also links the reserved
-/// `fields` and `chart-query` interfaces, answered by the test kit's fakes.
+/// `chart-query` interface, answered by the test kit's fake. (`fields` is in
+/// the world; the test kit answers it from its own fake when it gave one.)
 pub fn build_linker(
     engine: &wasmtime::Engine,
     unstable: bool,
@@ -94,7 +95,7 @@ pub fn build_linker(
     #[cfg(feature = "testkit")]
     if unstable {
         let mut opts = unstable_bindings::LinkOptions::default();
-        opts.fields(true).chart_query(true);
+        opts.chart_query(true);
         unstable_bindings::UnstableServices::add_to_linker::<PluginState, HasSelf<PluginState>>(
             &mut linker,
             &opts,
@@ -616,6 +617,235 @@ impl storage::Host for PluginState {
     }
 }
 
+// ---------------------------------------------------------------- fields
+
+/// Numbers for the uploads of fields (one process, so two plugins never
+/// share one; a plugin may have two uploads in flight).
+static NEXT_UPLOAD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// How often a read starts again when the field changed between its parts.
+const READ_TRIES: u32 = 3;
+
+impl PluginState {
+    /// The test kit's own answer, when it gave one (it plays the engine).
+    #[cfg(feature = "testkit")]
+    fn kit(&self) -> Option<&dyn crate::testkit::UnstableServices> {
+        self.host.unstable.as_ref().map(|u| &*u.0)
+    }
+
+    /// A field to the engine in parts, as many as it takes: the plugin
+    /// makes one call. All rules are checked before the first part goes.
+    fn send_field(
+        &mut self,
+        replaces: Option<String>,
+        meta: fields::FieldMeta,
+        data: Vec<fields::Grid>,
+    ) -> Hosted<String> {
+        let upload = NEXT_UPLOAD.fetch_add(1, std::sync::atomic::Ordering::Relaxed) & 0x7fff_ffff;
+        let parts = match caps::field_upload(upload, replaces, meta.into(), &data) {
+            Ok(p) => p,
+            Err(e) => return Ok(Err(e.into())),
+        };
+        let mut id = None;
+        for r in parts {
+            match self.ask(r)? {
+                Err(e) => {
+                    // Tell the engine to drop what it holds of this field
+                    // (its answer does not matter: a lost abort is covered
+                    // by the next field's first part).
+                    let _ = self.ask(p::Request::FieldAbort { upload })?;
+                    return Ok(Err(e.into()));
+                }
+                Ok(p::Reply::FieldId(i)) => id = Some(i),
+                Ok(_) => {}
+            }
+        }
+        Ok(id.ok_or_else(mismatch))
+    }
+
+    /// All parts of the answer to a read, put together (the plugin makes
+    /// one call). A field that changed between two parts starts the read
+    /// again; after three tries the plugin is told "busy".
+    fn read_all(
+        &mut self,
+        id: String,
+        area: p::Bbox,
+        from_ms: i64,
+        to_ms: i64,
+    ) -> Hosted<fields::GridSet> {
+        let ask_part = |this: &mut PluginState, part: u32, generation: u64| {
+            this.ask(p::Request::FieldsRead {
+                id: id.clone(),
+                area,
+                from_ms,
+                to_ms,
+                part,
+                generation,
+            })
+        };
+        'tries: for _ in 0..READ_TRIES {
+            let first = match ask_part(self, 0, 0)? {
+                Err(e) => return Ok(Err(e.into())),
+                Ok(p::Reply::GridPart(g)) => g,
+                Ok(_) => return Ok(Err(mismatch())),
+            };
+            let Some(head) = first.head.clone() else {
+                return Ok(Err(mismatch()));
+            };
+            let (parts, generation) = (first.parts, first.generation);
+            let mut bytes = first.values_le;
+            // The answer cannot be larger than a plugin may hold.
+            let cap = usize::try_from(p::MAX_FIELD_PLUGIN_BYTES).unwrap_or(usize::MAX);
+            if parts == 0
+                || (parts as usize).saturating_mul(p::MAX_FIELD_PART_BYTES)
+                    > cap + p::MAX_FIELD_PART_BYTES
+            {
+                return Ok(Err(mismatch()));
+            }
+            for part in 1..parts {
+                match ask_part(self, part, generation)? {
+                    Err(p::HostError::Busy) => continue 'tries,
+                    Err(e) => return Ok(Err(e.into())),
+                    Ok(p::Reply::GridPart(g))
+                        if g.parts == parts && g.generation == generation && g.head.is_none() =>
+                    {
+                        bytes.extend_from_slice(&g.values_le);
+                    }
+                    Ok(_) => return Ok(Err(mismatch())),
+                }
+            }
+            let Some(values) = p::le_to_floats(&bytes) else {
+                return Ok(Err(mismatch()));
+            };
+            let steps = head.valid_times_ms.len();
+            let per = steps.max(1);
+            if steps == 0 || values.is_empty() || !values.len().is_multiple_of(per) {
+                return Ok(Err(mismatch()));
+            }
+            let each = values.len() / per;
+            let grids = values
+                .chunks(each)
+                .map(|c| fields::Grid {
+                    area: head.area.into(),
+                    columns: head.columns,
+                    rows: head.rows,
+                    values: c.to_vec(),
+                })
+                .collect();
+            return Ok(Ok(fields::GridSet {
+                run_time_ms: head.run_time_ms,
+                valid_times_ms: head.valid_times_ms,
+                grids,
+            }));
+        }
+        Ok(Err(w::HostError::Busy))
+    }
+}
+
+impl fields::Host for PluginState {
+    fn list_fields(&mut self) -> Hosted<Vec<fields::FieldInfo>> {
+        #[cfg(feature = "testkit")]
+        if let Some(u) = self.kit() {
+            return Ok(u.list_fields());
+        }
+        self.ask_with(p::Request::FieldsList, |r| match r {
+            p::Reply::Fields(v) => Some(v.into_iter().map(Into::into).collect()),
+            _ => None,
+        })
+    }
+
+    fn publish(&mut self, meta: fields::FieldMeta, data: Vec<fields::Grid>) -> Hosted<String> {
+        #[cfg(feature = "testkit")]
+        if let Some(u) = self.kit() {
+            return Ok(u.publish(meta, data));
+        }
+        self.send_field(None, meta, data)
+    }
+
+    fn replace(
+        &mut self,
+        field_id: String,
+        meta: fields::FieldMeta,
+        data: Vec<fields::Grid>,
+    ) -> Hosted<()> {
+        #[cfg(feature = "testkit")]
+        if let Some(u) = self.kit() {
+            return Ok(u.replace(field_id, meta, data));
+        }
+        if let Err(e) = p::check_short_id(&field_id, "field id") {
+            return Ok(Err(p::HostError::InvalidInput(e).into()));
+        }
+        Ok(self.send_field(Some(field_id), meta, data)?.map(|_| ()))
+    }
+
+    fn remove(&mut self, field_id: String) -> Hosted<()> {
+        #[cfg(feature = "testkit")]
+        if let Some(u) = self.kit() {
+            return Ok(u.remove(field_id));
+        }
+        self.ask_done(p::Request::FieldRemove(field_id))
+    }
+
+    fn remove_dataset(&mut self, dataset: String) -> Hosted<()> {
+        #[cfg(feature = "testkit")]
+        if let Some(u) = self.kit() {
+            return Ok(u.remove_dataset(dataset));
+        }
+        self.ask_done(p::Request::FieldRemoveDataset(dataset))
+    }
+
+    fn sample(
+        &mut self,
+        field_ids: Vec<String>,
+        points: Vec<w::LatLon>,
+        time_ms: i64,
+    ) -> Hosted<Vec<Vec<f32>>> {
+        #[cfg(feature = "testkit")]
+        if let Some(u) = self.kit() {
+            return Ok(u.sample(field_ids, points, time_ms));
+        }
+        let want = field_ids.len();
+        let req = p::Request::FieldsSample {
+            ids: field_ids,
+            points: points.into_iter().map(Into::into).collect(),
+            time_ms,
+        };
+        self.ask_with(req, |r| match r {
+            p::Reply::Samples(v) if v.len() == want => v
+                .into_iter()
+                .map(|s| p::le_to_floats(&s.0))
+                .collect::<Option<Vec<_>>>(),
+            _ => None,
+        })
+    }
+
+    fn read_grid(
+        &mut self,
+        field_id: String,
+        area: fields::Bbox,
+        from_ms: i64,
+        to_ms: i64,
+    ) -> Hosted<fields::GridSet> {
+        #[cfg(feature = "testkit")]
+        if let Some(u) = self.kit() {
+            return Ok(u.read_grid(field_id, area, from_ms, to_ms));
+        }
+        let mut req = p::Request::FieldsRead {
+            id: field_id.clone(),
+            area: area.into(),
+            from_ms,
+            to_ms,
+            part: 0,
+            generation: 0,
+        };
+        // The same checks as every request, before the first part is asked.
+        if let Err(e) = caps::check_request(&mut req) {
+            return Ok(Err(e.into()));
+        }
+        self.read_all(field_id, area.into(), from_ms, to_ms)
+    }
+}
+
 // ---------------------------------------------------------------- reserved interfaces
 
 /// The reserved interfaces exist in the linker only when the test kit gave
@@ -629,63 +859,6 @@ impl PluginState {
                 "this service is not available yet".into(),
             )),
         }
-    }
-}
-
-#[cfg(feature = "testkit")]
-impl unstable_bindings::dhruva::plugin::fields::Host for PluginState {
-    fn list_fields(&mut self) -> Hosted<Vec<unstable_bindings::dhruva::plugin::fields::FieldInfo>> {
-        Ok(self.unstable().and_then(|u| u.list_fields()))
-    }
-
-    fn publish(
-        &mut self,
-        meta: unstable_bindings::dhruva::plugin::fields::FieldMeta,
-        data: Vec<unstable_bindings::dhruva::plugin::fields::Grid>,
-    ) -> Hosted<String> {
-        Ok(self.unstable().and_then(|u| u.publish(meta, data)))
-    }
-
-    fn replace(
-        &mut self,
-        field_id: String,
-        meta: unstable_bindings::dhruva::plugin::fields::FieldMeta,
-        data: Vec<unstable_bindings::dhruva::plugin::fields::Grid>,
-    ) -> Hosted<()> {
-        Ok(self
-            .unstable()
-            .and_then(|u| u.replace(field_id, meta, data)))
-    }
-
-    fn remove(&mut self, field_id: String) -> Hosted<()> {
-        Ok(self.unstable().and_then(|u| u.remove(field_id)))
-    }
-
-    fn remove_dataset(&mut self, dataset: String) -> Hosted<()> {
-        Ok(self.unstable().and_then(|u| u.remove_dataset(dataset)))
-    }
-
-    fn sample(
-        &mut self,
-        field_ids: Vec<String>,
-        points: Vec<w::LatLon>,
-        time_ms: i64,
-    ) -> Hosted<Vec<Vec<f32>>> {
-        Ok(self
-            .unstable()
-            .and_then(|u| u.sample(field_ids, points, time_ms)))
-    }
-
-    fn read_grid(
-        &mut self,
-        field_id: String,
-        area: unstable_bindings::dhruva::plugin::fields::Bbox,
-        from_ms: i64,
-        to_ms: i64,
-    ) -> Hosted<unstable_bindings::dhruva::plugin::fields::GridSet> {
-        Ok(self
-            .unstable()
-            .and_then(|u| u.read_grid(field_id, area, from_ms, to_ms)))
     }
 }
 

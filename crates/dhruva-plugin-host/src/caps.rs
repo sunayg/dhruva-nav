@@ -6,7 +6,7 @@
 //! cause that, so every limit the decoders enforce is checked here first and
 //! the plugin gets `invalid-input` or `too-large` instead.
 
-use crate::linker::bindings::dhruva::plugin::types as w;
+use crate::linker::bindings::dhruva::plugin::{fields as wf, types as w};
 use dhruva_plugin_protocol::{self as p, HostError};
 
 /// Largest panel tree on the wire (spec §6.6).
@@ -140,6 +140,127 @@ pub fn layer_requests(data: p::LayerData) -> Result<Vec<p::Request>, HostError> 
         .collect();
     out.push(p::Request::LayerCommit { layer, parts: n });
     Ok(out)
+}
+
+/// The requests that carry one field (`publish`, or `replace` of
+/// `replaces`): the rules of the WIT are all checked here, on the plugin's own
+/// data, before part 0 goes, so a refusal sends nothing and a field over a
+/// limit never reaches the engine's decoder. Then [`FieldUpload`] gives
+/// `FieldPart`s in order and a `FieldCommit`, each made when asked for (the
+/// plugin's field is not copied whole).
+pub fn field_upload<'a>(
+    upload: u32,
+    replaces: Option<String>,
+    meta: p::FieldMeta,
+    data: &'a [wf::Grid],
+) -> Result<FieldUpload<'a>, HostError> {
+    let invalid = |t: &str| HostError::InvalidInput(t.into());
+    let Some(first) = data.first() else {
+        return Err(invalid("a field needs at least one grid"));
+    };
+    if data.len() > p::MAX_FIELD_STEPS {
+        return Err(too_large());
+    }
+    if data.len() != meta.valid_times_ms.len() {
+        return Err(invalid("one grid for each valid time"));
+    }
+    let comps = meta.quantity.components() as u64;
+    for g in data {
+        let area: p::Bbox = g.area.into();
+        p::check_bbox(&area, "a grid area")?;
+        if g.columns < 2 || g.rows < 2 {
+            return Err(invalid("a grid needs at least 2 columns and 2 rows"));
+        }
+        let n = u64::from(g.columns) * u64::from(g.rows);
+        if n > p::MAX_FIELD_POINTS {
+            return Err(too_large());
+        }
+        if g.values.len() as u64 != n * comps {
+            return Err(invalid("values do not match columns and rows"));
+        }
+        let same = g.columns == first.columns
+            && g.rows == first.rows
+            && p::Bbox::from(g.area) == p::Bbox::from(first.area);
+        if !same {
+            return Err(invalid(
+                "all grids of a field have the same area, columns and rows",
+            ));
+        }
+    }
+    let head = p::FieldHead {
+        replaces,
+        meta,
+        area: first.area.into(),
+        columns: first.columns,
+        rows: first.rows,
+    };
+    p::check_field_head(&head, p::MAX_FIELD_PLUGIN_BYTES)?;
+    let total_bytes = head
+        .total_values()
+        .and_then(|n| n.checked_mul(4))
+        .ok_or_else(too_large)?;
+    let parts = total_bytes.div_ceil(p::MAX_FIELD_PART_BYTES as u64).max(1) as u32;
+    Ok(FieldUpload {
+        upload,
+        head: Some(head),
+        data,
+        grid: 0,
+        at: 0,
+        seq: 0,
+        parts,
+    })
+}
+
+/// The requests of one field, made one at a time (see [`field_upload`]).
+pub struct FieldUpload<'a> {
+    upload: u32,
+    head: Option<p::FieldHead>,
+    data: &'a [wf::Grid],
+    grid: usize,
+    at: usize,
+    seq: u32,
+    parts: u32,
+}
+
+impl Iterator for FieldUpload<'_> {
+    type Item = p::Request;
+
+    fn next(&mut self) -> Option<p::Request> {
+        if self.seq > self.parts {
+            return None;
+        }
+        if self.seq == self.parts {
+            self.seq += 1;
+            return Some(p::Request::FieldCommit {
+                upload: self.upload,
+                parts: self.parts,
+            });
+        }
+        // Up to one part of values, across grids.
+        let mut want = p::MAX_FIELD_PART_BYTES / 4;
+        let mut bytes = Vec::new();
+        while want > 0 && self.grid < self.data.len() {
+            let g = &self.data[self.grid].values;
+            let take = want.min(g.len() - self.at);
+            for x in &g[self.at..self.at + take] {
+                bytes.extend_from_slice(&x.to_le_bytes());
+            }
+            self.at += take;
+            want -= take;
+            if self.at == g.len() {
+                self.grid += 1;
+                self.at = 0;
+            }
+        }
+        let part = p::FieldPart {
+            upload: self.upload,
+            seq: self.seq,
+            head: self.head.take(),
+            values_le: bytes,
+        };
+        self.seq += 1;
+        Some(p::Request::FieldPart(part))
+    }
 }
 
 /// Turn the flat pre-order list a plugin gives into a tree, refusing one that
@@ -336,6 +457,42 @@ pub fn check_request(req: &mut p::Request) -> Result<(), HostError> {
         }
         p::Request::SetPanel { panel, .. } | p::Request::UpdateNode { panel, .. } => {
             p::check_id(panel, "panel").map_err(HostError::InvalidInput)?;
+        }
+        // Fields: the numbers and counts of a sample or a read. (A field
+        // sent in parts is checked whole by `field_upload` before part 0.)
+        p::Request::FieldsSample {
+            ids,
+            points,
+            time_ms: _,
+        } => {
+            if ids.len() > p::MAX_SAMPLE_FIELDS || points.len() > p::MAX_SAMPLE_POINTS {
+                return Err(too_large());
+            }
+            for id in ids.iter() {
+                p::check_short_id(id, "field id").map_err(HostError::InvalidInput)?;
+            }
+            for pt in points.iter() {
+                p::check_field_point(pt.lat_deg, pt.lon_deg)?;
+            }
+        }
+        p::Request::FieldsRead {
+            id,
+            area,
+            from_ms,
+            to_ms,
+            ..
+        } => {
+            p::check_short_id(id, "field id").map_err(HostError::InvalidInput)?;
+            p::check_bbox(area, "the area")?;
+            if from_ms > to_ms {
+                return Err(HostError::InvalidInput("from-ms is above to-ms".into()));
+            }
+        }
+        p::Request::FieldRemove(id) => {
+            p::check_short_id(id, "field id").map_err(HostError::InvalidInput)?;
+        }
+        p::Request::FieldRemoveDataset(d) => {
+            p::check_dataset(d)?;
         }
         p::Request::ReadRoute(id) | p::Request::ReadMark(id) => {
             p::check_short_id(id, "id").map_err(HostError::InvalidInput)?;

@@ -1755,6 +1755,141 @@ fn a_storage_flood_on_a_stuck_disk_never_delays_the_anchor() {
     });
 }
 
+/// The first part of a big field, as the host sends it: the head and 1 MiB of
+/// values, for a field of 9 MB (so more parts would follow).
+fn field_part(plugin: &str, req: u64, upload: u32, dataset: &str) -> FromHost {
+    FromHost::Request {
+        plugin: PluginId(plugin.into()),
+        req: ReqId(req),
+        request: Request::FieldPart(FieldPart {
+            upload,
+            seq: 0,
+            head: Some(FieldHead {
+                replaces: None,
+                meta: FieldMeta {
+                    dataset: dataset.into(),
+                    quantity: FieldQuantity::PressureMslPa,
+                    level: FieldLevel::Surface,
+                    part: 0,
+                    run_time_ms: 0,
+                    valid_times_ms: vec![0],
+                    source: "flood".into(),
+                },
+                area: Bbox {
+                    south_deg: 0.0,
+                    west_deg: 0.0,
+                    north_deg: 10.0,
+                    east_deg: 10.0,
+                },
+                columns: 1500,
+                rows: 1500,
+            }),
+            values_le: vec![0u8; MAX_FIELD_PART_BYTES],
+        }),
+    }
+}
+
+/// A plugin floods the field store with parts of fields while its disk is
+/// stuck, and then without a stuck disk: the anchor watch goes on raising its
+/// alarm (field work never runs on the engine's threads), the supervisor still
+/// answers other plugins, the queue is bounded, and what was begun and never
+/// committed is bounded and dropped when the plugin is stopped.
+#[test]
+fn host_flooding_field_parts_never_delays_anchor_alarm() {
+    let disk = Disk::stuck();
+    let r = Rig::with_storage_hook(
+        vec![plug(A, &[Permission::Position]), plug(B, &[])],
+        true,
+        disk.hook_for(A),
+    );
+    r.arm_dragging_anchor();
+    for _ in 0..5 {
+        r.tick();
+    }
+    let h = r.up(&[A, B]);
+    let before = *r.anchors.lock().unwrap();
+    // 1 MiB parts, each opening a new upload, as fast as the host can send
+    // them (the queue bounds are the engine's to hold).
+    let mut req = 100;
+    for round in 0..20 {
+        for _ in 0..40 {
+            req += 1;
+            h.send(&field_part(A, req, req as u32, &format!("flood{req}")));
+        }
+        r.tick();
+        if round % 5 == 0 {
+            r.engine.plugins_barrier();
+        }
+    }
+    // The stuck plugin holds one worker and a short queue, no more.
+    let (running, waiting) = r.engine.plugin_file_counts(A);
+    assert!(running <= 1, "running {running}");
+    assert!(waiting <= 8, "waiting {waiting}");
+    // The other plugin's field calls still work, and the supervisor answers.
+    h.send(&FromHost::Request {
+        plugin: PluginId(B.into()),
+        req: ReqId(5000),
+        request: Request::FieldsList,
+    });
+    let ans = h.wait_for(
+        WAIT,
+        |m| matches!(m, ToHost::Reply { req, .. } if req.0 == 5000),
+    );
+    assert!(
+        matches!(
+            ans,
+            Some(ToHost::Reply {
+                result: Ok(Reply::Fields(_)),
+                ..
+            })
+        ),
+        "{ans:?}"
+    );
+    for _ in 0..5 {
+        r.tick();
+    }
+    assert!(
+        *r.anchors.lock().unwrap() >= before + 10,
+        "anchor events kept coming: {}",
+        r.anchors.lock().unwrap()
+    );
+    // The boat is dragging: the alarm is up, never silence.
+    assert!(r.engine.anchor_state().is_alarm());
+    // Parts that did not fit the queue were told "busy", at once.
+    let busy = h.count(|m| {
+        matches!(
+            m,
+            ToHost::Reply {
+                result: Err(HostError::Busy),
+                ..
+            }
+        )
+    });
+    assert!(busy > 0, "the excess was refused");
+    // The disk comes back: what was queued runs. A plugin never has more
+    // than two uploads half sent, and never more than its half of the
+    // budget is counted.
+    disk.open();
+    wait_until("the file workers are idle", || {
+        r.engine.plugin_file_pool_idle()
+    });
+    let fields = r.engine.plugin_fields().expect("a field store");
+    assert!(
+        fields.pending_uploads() <= 2,
+        "pending {}",
+        fields.pending_uploads()
+    );
+    assert!(fields.plugin_bytes(A) <= fields.budget().plugin_disk_bytes());
+    // A plugin that is turned off drops what it began.
+    r.engine.plugin_set_on(A, false).expect("off");
+    wait_until("the half-sent fields are dropped", || {
+        fields.pending_uploads() == 0 && fields.disk_used() == 0
+    });
+    let left: Vec<_> = std::fs::read_dir(fields.dir()).unwrap().collect();
+    assert!(left.is_empty(), "spill files left: {left:?}");
+    assert!(r.engine.anchor_state().is_alarm());
+}
+
 /// A plugin that is stopped while its disk call is stuck gets no answer when
 /// the call ends: it would reach whatever runs under its name next.
 #[test]

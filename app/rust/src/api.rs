@@ -4863,6 +4863,190 @@ impl From<dhruva_engine::plugins::PluginLayerInfo> for PluginLayerInfoDto {
     }
 }
 
+// Weather fields and the chart time (weather plan, Task B5). The engine
+// keeps the fields, the chart time and the drawing; these types carry what
+// the app shows.
+
+/// How a field layer is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FieldLookDto {
+    Barbs,
+    Arrows,
+    Isolines,
+    IsolinesFine,
+    Shading,
+    Numbers,
+}
+
+impl From<dhruva_engine::plugins::field_render::FieldLook> for FieldLookDto {
+    fn from(l: dhruva_engine::plugins::field_render::FieldLook) -> Self {
+        use dhruva_engine::plugins::field_render::FieldLook as L;
+        match l {
+            L::Barbs => FieldLookDto::Barbs,
+            L::Arrows => FieldLookDto::Arrows,
+            L::Isolines => FieldLookDto::Isolines,
+            L::IsolinesFine => FieldLookDto::IsolinesFine,
+            L::Shading => FieldLookDto::Shading,
+            L::Numbers => FieldLookDto::Numbers,
+        }
+    }
+}
+
+impl From<FieldLookDto> for dhruva_engine::plugins::field_render::FieldLook {
+    fn from(l: FieldLookDto) -> Self {
+        use dhruva_engine::plugins::field_render::FieldLook as L;
+        match l {
+            FieldLookDto::Barbs => L::Barbs,
+            FieldLookDto::Arrows => L::Arrows,
+            FieldLookDto::Isolines => L::Isolines,
+            FieldLookDto::IsolinesFine => L::IsolinesFine,
+            FieldLookDto::Shading => L::Shading,
+            FieldLookDto::Numbers => L::Numbers,
+        }
+    }
+}
+
+/// What a field holds, as far as the app tells them apart (the sailing set).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FieldQuantityDto {
+    Wind,
+    Gust,
+    Pressure,
+    WaveHeight,
+    WaveDirection,
+    WavePeriod,
+    Rain,
+    Current,
+    /// Anything else (not shown by a layer today).
+    Other,
+}
+
+impl From<proto::FieldQuantity> for FieldQuantityDto {
+    fn from(q: proto::FieldQuantity) -> Self {
+        use proto::FieldQuantity as Q;
+        match q {
+            Q::WindMps => FieldQuantityDto::Wind,
+            Q::GustMps => FieldQuantityDto::Gust,
+            Q::PressureMslPa => FieldQuantityDto::Pressure,
+            Q::WaveHeightM => FieldQuantityDto::WaveHeight,
+            Q::WaveDirMeanFromDeg | Q::WaveDirPeakFromDeg => FieldQuantityDto::WaveDirection,
+            Q::WavePeriodMeanS | Q::WavePeriodPeakS => FieldQuantityDto::WavePeriod,
+            Q::RainRateKgM2S => FieldQuantityDto::Rain,
+            Q::CurrentMps => FieldQuantityDto::Current,
+            _ => FieldQuantityDto::Other,
+        }
+    }
+}
+
+/// The row of one field layer under Layers.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FieldLayerDto {
+    pub id: String,
+    /// The id of the plugin that publishes it.
+    pub plugin: String,
+    pub quantity: FieldQuantityDto,
+    /// The source text the plugin gave ("GFS 0.25° · NOAA").
+    pub source: String,
+    /// The model run, UTC milliseconds.
+    pub run_ms: i64,
+    /// The steps of the field, UTC milliseconds.
+    pub valid_times: Vec<i64>,
+    pub on: bool,
+    pub look: FieldLookDto,
+    /// The looks the quantity has, the default first.
+    pub looks: Vec<FieldLookDto>,
+    /// The chart time falls within the field's steps.
+    pub in_range_at_chart_time: bool,
+    /// The plugin that publishes it was stopped by a fault: the field is
+    /// kept, not updated.
+    pub stopped: bool,
+    /// Changes whenever the layer's data does, even with the same run (a
+    /// replace): tiles asked before are of old data. Only compare it.
+    pub generation: i64,
+}
+
+impl From<dhruva_engine::plugins::field_render::FieldLayerInfo> for FieldLayerDto {
+    fn from(l: dhruva_engine::plugins::field_render::FieldLayerInfo) -> Self {
+        FieldLayerDto {
+            id: l.id,
+            plugin: l.publisher,
+            quantity: l.quantity.into(),
+            source: l.source,
+            run_ms: l.run_ms,
+            valid_times: l.valid_times,
+            on: l.on,
+            look: l.look.into(),
+            looks: l.looks.into_iter().map(Into::into).collect(),
+            in_range_at_chart_time: l.in_range_at_chart_time,
+            stopped: l.stopped,
+            // The bits as they are: only compared.
+            generation: l.generation as i64,
+        }
+    }
+}
+
+/// One field tile: a draw list (colour ids index `plugin_palette`) or a
+/// PNG (RGBA, 256 px).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FieldTileDto {
+    pub png: bool,
+    pub bytes: Vec<u8>,
+}
+
+/// One step of a shading legend: from `lo` (in the unit people read:
+/// knots, hPa, metres, mm/h) up, drawn in `argb`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FieldLegendBandDto {
+    pub lo: f32,
+    pub argb: u32,
+}
+
+/// The moment the chart shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChartTimeDto {
+    pub utc_ms: i64,
+    /// The chart follows the clock.
+    pub is_now: bool,
+}
+
+/// What one shown field says at a point, in SI units: wind and current in
+/// m/s, pressure in Pa, waves in m, s and degrees true, rain in kg m-2 s-1.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WeatherValueDto {
+    pub quantity: FieldQuantityDto,
+    /// A vector (wind, current): `a` is u (east) and `b` is v (north).
+    /// Otherwise `a` is the value and `b` is 0.
+    pub vector: bool,
+    pub a: f32,
+    pub b: f32,
+    pub source: String,
+    pub run_ms: i64,
+    /// The chart time that was read, UTC milliseconds.
+    pub valid_ms: i64,
+    /// Hours from the run to `valid_ms`.
+    pub step_offset_h: f32,
+}
+
+impl From<dhruva_engine::plugins::field_render::WeatherValue> for WeatherValueDto {
+    fn from(w: dhruva_engine::plugins::field_render::WeatherValue) -> Self {
+        use dhruva_engine::plugins::field_render::WeatherNumber as N;
+        let (vector, a, b) = match w.value {
+            N::Scalar(x) => (false, x, 0.0),
+            N::Vector { u, v } => (true, u, v),
+        };
+        WeatherValueDto {
+            quantity: w.quantity.into(),
+            vector,
+            a,
+            b,
+            source: w.source,
+            run_ms: w.run_ms,
+            valid_ms: w.valid_ms,
+            step_offset_h: w.step_offset_h,
+        }
+    }
+}
+
 /// A notice for the banner. `plugin` is empty for one from the plugin
 /// system itself.
 #[derive(Debug, Clone, PartialEq)]
@@ -5180,6 +5364,47 @@ impl DhruvaEngine {
     }
 }
 
+type FieldTileAnswer = Result<Option<FieldTileDto>, BridgeError>;
+
+impl DhruvaEngine {
+    /// Queue one field tile on the plugin pool. A full queue is an error,
+    /// never an empty answer.
+    #[allow(clippy::too_many_arguments)]
+    fn start_field_tile(
+        &self,
+        layer: String,
+        z: u8,
+        x: u32,
+        y: u32,
+        px_per_mm: f32,
+        mode: ColourMode,
+        time_ms: i64,
+    ) -> Result<futures_channel::oneshot::Receiver<FieldTileAnswer>, BridgeError> {
+        let (tx, rx) = futures_channel::oneshot::channel();
+        let engine = self.engine.clone();
+        self.tiles.submit(Box::new(move || {
+            use dhruva_engine::plugins::field_render::FieldTile;
+            let answer: FieldTileAnswer = engine
+                .field_tile(&layer, z, x, y, px_per_mm, mode, time_ms)
+                .map(|o| {
+                    o.map(|t| match t {
+                        FieldTile::DrawList(b) => FieldTileDto {
+                            png: false,
+                            bytes: b.as_ref().clone(),
+                        },
+                        FieldTile::Png(b) => FieldTileDto {
+                            png: true,
+                            bytes: b.as_ref().clone(),
+                        },
+                    })
+                })
+                .map_err(Into::into);
+            let _ = tx.send(answer);
+        }))?;
+        Ok(rx)
+    }
+}
+
 // The plugin calls.
 
 impl DhruvaEngine {
@@ -5456,6 +5681,115 @@ impl DhruvaEngine {
         opacity: f32,
     ) -> Result<(), BridgeError> {
         Ok(self.engine.set_plugin_layer(&plugin, &layer, on, opacity)?)
+    }
+
+    /// The weather field layers, for the rows under Layers.
+    pub fn field_layers(&self) -> Vec<FieldLayerDto> {
+        self.engine
+            .field_layers()
+            .into_iter()
+            .map(Into::into)
+            .collect()
+    }
+
+    /// Turn a field layer on or off and choose its look. The engine sends
+    /// no event for this: read `field_layers` again.
+    pub fn set_field_layer(
+        &self,
+        id: String,
+        on: bool,
+        look: FieldLookDto,
+    ) -> Result<(), BridgeError> {
+        Ok(self.engine.set_field_layer(&id, on, look.into())?)
+    }
+
+    /// One tile of a field layer at `time_ms`, UTC milliseconds (pass the
+    /// chart time the tile is shown for: it is drawn at exactly that time,
+    /// even if the chart time moved on while it was made): a draw list or
+    /// a PNG; none when the layer is off, `time_ms` is outside its steps or
+    /// the tile has nothing. Runs on the plugin tile pool; when that is busy
+    /// this fails with `invalidInput` ("plugin layers are busy"): ask again.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn field_tile(
+        &self,
+        layer: String,
+        z: u8,
+        x: u32,
+        y: u32,
+        px_per_mm: f32,
+        mode: ColourModeDto,
+        time_ms: i64,
+    ) -> Result<Option<FieldTileDto>, BridgeError> {
+        let rx = self.start_field_tile(layer, z, x, y, px_per_mm, mode.into(), time_ms)?;
+        rx.await
+            .map_err(|_| invalid("plugin layers stopped".into()))?
+    }
+
+    /// The colour steps of a shaded field layer in `mode`, in the unit
+    /// people read (knots, hPa, metres, mm/h). Empty for a layer that has
+    /// no shading.
+    pub fn field_legend(&self, layer: String, mode: ColourModeDto) -> Vec<FieldLegendBandDto> {
+        use dhruva_engine::plugins::field_render::ramps;
+        let Some(info) = self
+            .engine
+            .field_layers()
+            .into_iter()
+            .find(|l| l.id == layer)
+        else {
+            return Vec::new();
+        };
+        let mode: ColourMode = mode.into();
+        let Some(ramp) = ramps::ramp(info.quantity, mode) else {
+            return Vec::new();
+        };
+        let palette = self.engine.plugin_palette(mode);
+        ramp.bands
+            .iter()
+            .filter_map(|b| {
+                let at = b.colour as usize * 4;
+                let c = palette.get(at..at + 4)?;
+                Some(FieldLegendBandDto {
+                    lo: b.lo,
+                    argb: (u32::from(c[3]) << 24)
+                        | (u32::from(c[0]) << 16)
+                        | (u32::from(c[1]) << 8)
+                        | u32::from(c[2]),
+                })
+            })
+            .collect()
+    }
+
+    /// The moment the chart shows. Without plugins it is always now.
+    #[frb(sync)]
+    pub fn chart_time(&self) -> ChartTimeDto {
+        let t = self.engine.chart_time();
+        ChartTimeDto {
+            utc_ms: t.utc_ms,
+            is_now: t.is_now,
+        }
+    }
+
+    /// Move the chart time to `utc_ms`, or back to now with none. With no
+    /// plugin system this does nothing: read `chart_time` for what holds.
+    #[frb(sync)]
+    pub fn set_chart_time(&self, utc_ms: Option<i64>) {
+        self.engine.set_chart_time(utc_ms);
+    }
+
+    /// The steps of the time bar: the forecast steps of the layers that
+    /// are on, sorted, no repeats.
+    pub fn chart_time_steps(&self) -> Vec<i64> {
+        self.engine.chart_time_steps()
+    }
+
+    /// What the shown forecasts say at a point and the chart time ("Weather
+    /// here"), in SI units, in the order the sailing set is read.
+    pub fn weather_at(&self, lat_deg: f64, lon_deg: f64) -> Vec<WeatherValueDto> {
+        self.engine
+            .weather_at(lat_deg, lon_deg)
+            .into_iter()
+            .map(Into::into)
+            .collect()
     }
 
     /// The drafts waiting for a yes, newest first, without their points
@@ -6218,6 +6552,9 @@ mod tests {
             "plugin_set_colour_mode",
             e.plugin_set_colour_mode(ColourModeDto::Dusk)
         );
+        // The sync weather calls.
+        call!("set_chart_time", e.set_chart_time(Some(1_000)));
+        call!("chart_time", e.chart_time());
         call!("set_foreground", e.set_foreground(true));
         call!("drafts", e.drafts());
         call!("dismiss_draft", e.dismiss_draft(Uuid::new_v4().to_string()));

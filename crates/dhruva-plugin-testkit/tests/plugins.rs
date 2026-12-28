@@ -422,3 +422,47 @@ fn notices_and_drafts_need_their_permissions() {
     assert!(kit.layer("probe").is_some());
     assert!(kit.notices().is_empty());
 }
+
+// ------------------------------------------------------------ time events
+
+#[test]
+fn the_kit_sends_time_events_to_a_real_guest_in_order() {
+    // timed-layer asks for chart-time and logs each time event it gets.
+    let mut kit = plugin("timed-layer").start().expect("starts");
+    kit.chart_time_changed(5_000).unwrap();
+    kit.chart_time_now().unwrap();
+    kit.field_dropped("fld-1").unwrap();
+    kit.field_replaced("fld-2").unwrap();
+    kit.time_event(dhruva_plugin_testkit::protocol::TimeEvent::ChartTimeChanged(7))
+        .unwrap();
+    let got: Vec<String> = kit
+        .logs()
+        .into_iter()
+        .map(|l| l.text)
+        .filter(|t| t.starts_with("time-event "))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            "time-event changed 5000",
+            "time-event now",
+            "time-event dropped fld-1",
+            "time-event replaced fld-2",
+            "time-event changed 7",
+        ]
+    );
+}
+
+#[test]
+fn a_time_event_for_a_guest_without_the_export_is_an_error_not_a_panic() {
+    let mut kit = plugin("chart-time-no-export")
+        .settings_json(r#"{"no-wants": true}"#)
+        .start()
+        .expect("loads: it asks for no time events");
+    match kit.chart_time_now() {
+        Err(CallError::Failed(t)) => assert!(t.contains("time-guest"), "{t}"),
+        other => panic!("{other:?}"),
+    }
+    // The plugin is fine afterwards.
+    assert!(kit.faults().is_empty());
+}

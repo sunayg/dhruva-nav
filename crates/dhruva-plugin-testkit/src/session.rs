@@ -386,6 +386,18 @@ impl Shared {
             Request::Reserved(_) => reply(Err(HostError::Unavailable(
                 "this service is not available yet".into(),
             ))),
+            // `fields` is answered by the kit's `FakeFields` inside the host
+            // (it never sends these); a request that comes anyway is told so.
+            Request::FieldPart(_)
+            | Request::FieldCommit { .. }
+            | Request::FieldAbort { .. }
+            | Request::FieldsList
+            | Request::FieldsRead { .. }
+            | Request::FieldsSample { .. }
+            | Request::FieldRemove(_)
+            | Request::FieldRemoveDataset(_) => reply(Err(HostError::Unavailable(
+                "fields are answered by the kit's fake".into(),
+            ))),
         }
     }
 
@@ -906,6 +918,34 @@ impl Kit {
     /// Delivers an event as is.
     pub fn event(&mut self, e: Event) -> Result<(), CallError> {
         self.call(Call::Event(e)).map(|_| ())
+    }
+
+    /// Delivers a chart-time or field event to the guest's `time-guest`
+    /// export, as the engine does. The kit sends it whatever the plugin
+    /// `want`s. A guest without the export gets `Err(CallError::Failed(..))`
+    /// whose text names `time-guest`; nothing panics.
+    pub fn time_event(&mut self, e: dhruva_plugin_protocol::TimeEvent) -> Result<(), CallError> {
+        self.call(Call::TimeEvent(e)).map(|_| ())
+    }
+
+    /// The person moved the time bar to `utc_ms`.
+    pub fn chart_time_changed(&mut self, utc_ms: i64) -> Result<(), CallError> {
+        self.time_event(dhruva_plugin_protocol::TimeEvent::ChartTimeChanged(utc_ms))
+    }
+
+    /// The person went back to "now".
+    pub fn chart_time_now(&mut self) -> Result<(), CallError> {
+        self.time_event(dhruva_plugin_protocol::TimeEvent::ChartTimeNow)
+    }
+
+    /// A field this plugin read was dropped.
+    pub fn field_dropped(&mut self, id: &str) -> Result<(), CallError> {
+        self.time_event(dhruva_plugin_protocol::TimeEvent::FieldDropped(id.into()))
+    }
+
+    /// A field this plugin read was replaced by new data.
+    pub fn field_replaced(&mut self, id: &str) -> Result<(), CallError> {
+        self.time_event(dhruva_plugin_protocol::TimeEvent::FieldReplaced(id.into()))
     }
 
     /// A press, a toggle, a typed value in one of the plugin's panels.

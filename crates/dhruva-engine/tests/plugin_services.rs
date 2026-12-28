@@ -339,36 +339,58 @@ fn perms_allowed_is_granted_and_not_revoked() {
 }
 
 #[test]
-fn fields_read_and_chart_query_answer_unavailable_in_stage_4() {
+fn fields_answer_and_chart_query_still_answers_unavailable() {
     let r = Rig::new(vec![
         plug(A, &[]),
         plug(B, &[Permission::FieldsRead, Permission::ChartQuery]),
     ]);
     let h = r.up(&[A, B]);
-    // Not granted: refused, whatever the host says.
-    for s in [ReservedService::Fields, ReservedService::ChartQuery] {
-        assert_eq!(
-            r.ask(&h, A, Request::Reserved(s)),
-            Err(HostError::NotAllowed)
-        );
-        // Granted: the service is not built yet.
-        assert!(matches!(
-            r.ask(&h, B, Request::Reserved(s)),
-            Err(HostError::Unavailable(_))
-        ));
-    }
-    // Each service needs its own permission.
-    r.engine
-        .plugin_revoke(B, Permission::FieldsRead, true)
-        .unwrap();
+    // `fields` is built: a plugin lists its own fields with no permission
+    // at all, and one with `fields-read` also asks for those of others.
+    assert!(matches!(
+        r.ask(&h, A, Request::FieldsList),
+        Ok(Reply::Fields(v)) if v.is_empty()
+    ));
+    assert!(matches!(
+        r.ask(&h, B, Request::FieldsList),
+        Ok(Reply::Fields(v)) if v.is_empty()
+    ));
+    // A field that is not there is `invalid-input`, whatever the permission.
+    assert!(matches!(
+        r.ask(&h, B, Request::FieldRemove("fld-0".into())),
+        Err(HostError::InvalidInput(_))
+    ));
+    // `chart-query` is not built yet. Not granted: refused, whatever the
+    // host says.
     assert_eq!(
-        r.ask(&h, B, Request::Reserved(ReservedService::Fields)),
+        r.ask(&h, A, Request::Reserved(ReservedService::ChartQuery)),
         Err(HostError::NotAllowed)
     );
+    // Granted: the service is not built yet.
     assert!(matches!(
         r.ask(&h, B, Request::Reserved(ReservedService::ChartQuery)),
         Err(HostError::Unavailable(_))
     ));
+    // Each service needs its own permission: taking `fields-read` back does
+    // not touch `chart-query`, and the plugin's own fields still list.
+    r.engine
+        .plugin_revoke(B, Permission::FieldsRead, true)
+        .unwrap();
+    assert!(matches!(
+        r.ask(&h, B, Request::FieldsList),
+        Ok(Reply::Fields(_))
+    ));
+    assert!(matches!(
+        r.ask(&h, B, Request::Reserved(ReservedService::ChartQuery)),
+        Err(HostError::Unavailable(_))
+    ));
+    r.engine
+        .plugin_revoke(B, Permission::ChartQuery, true)
+        .unwrap();
+    assert_eq!(
+        r.ask(&h, B, Request::Reserved(ReservedService::ChartQuery)),
+        Err(HostError::NotAllowed)
+    );
     assert_eq!(state_of(&r, B), Some(PluginState::Running), "no strike");
 }
 

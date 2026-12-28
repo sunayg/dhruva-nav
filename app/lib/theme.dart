@@ -196,6 +196,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.rowPadV,
     required this.squeezedButton,
     required this.tapFloor,
+    required this.timeBarHeight,
+    required this.timeBarButton,
     required this.shortGap,
     required this.pageHeaderPad,
     required this.textButtonPadH,
@@ -224,6 +226,11 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.editCancelWidth,
     required this.editDoneWidth,
     required this.editTextMaxScreenFraction,
+    required this.legendSwatchGap,
+    required this.sliderTrackWidth,
+    required this.sliderNowWidth,
+    required this.sliderTickWidth,
+    required this.sliderLabelInset,
   });
 
   static const comfortable = DhruvaSizes._(
@@ -281,6 +288,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     rowPadV: 4,
     squeezedButton: 48,
     tapFloor: 48,
+    timeBarHeight: 92,
+    timeBarButton: 48,
     shortGap: 2,
     pageHeaderPad: 8,
     textButtonPadH: 12,
@@ -309,6 +318,11 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     editCancelWidth: 110,
     editDoneWidth: 140,
     editTextMaxScreenFraction: 0.2,
+    legendSwatchGap: 4,
+    sliderTrackWidth: 3,
+    sliderNowWidth: 2,
+    sliderTickWidth: 1,
+    sliderLabelInset: 1,
   );
 
   static const compact = DhruvaSizes._(
@@ -366,6 +380,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     rowPadV: 2,
     squeezedButton: 40,
     tapFloor: 40,
+    timeBarHeight: 74,
+    timeBarButton: 40,
     shortGap: 2,
     pageHeaderPad: 8,
     textButtonPadH: 12,
@@ -394,6 +410,11 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     editCancelWidth: 110,
     editDoneWidth: 140,
     editTextMaxScreenFraction: 0.2,
+    legendSwatchGap: 4,
+    sliderTrackWidth: 3,
+    sliderNowWidth: 2,
+    sliderTickWidth: 1,
+    sliderLabelInset: 1,
   );
 
   static DhruvaSizes forDensity(UiDensity d) => switch (d) {
@@ -535,6 +556,11 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// The smallest height of anything tappable, whatever the type size.
   final double tapFloor;
 
+  /// The forecast time bar: its height (the line of text and the row of
+  /// buttons) and the side of its buttons.
+  final double timeBarHeight;
+  final double timeBarButton;
+
   /// Short screens (see [isShortScreen]): the gap between lines, the side
   /// padding of the MOB strip, the padding of its error line and the height
   /// of its scrolling notes.
@@ -610,6 +636,16 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// The most of the screen's height the edit bar's text above those
   /// buttons takes; more (large text) scrolls, so the chart keeps its room.
   final double editTextMaxScreenFraction;
+
+  /// A forecast legend: the gap between a colour box and its number.
+  final double legendSwatchGap;
+
+  /// The time bar's slider: the widths of its track, of the "now" mark and
+  /// of the day ticks, and how far the day names sit above its foot.
+  final double sliderTrackWidth;
+  final double sliderNowWidth;
+  final double sliderTickWidth;
+  final double sliderLabelInset;
 
   /// A dialog button's minimum size.
   Size get dialogButton => Size(buttonMinWidth, button);

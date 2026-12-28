@@ -21,8 +21,8 @@ interface types {
         propose,
         files,
         network,
-        /// Read fields other plugins publish. Stage 5: until then the
-        /// engine answers `unavailable`.
+        /// Read fields other plugins publish (a plugin needs none for
+        /// its own).
         fields-read,
         /// Land and depth checks. Stage 5: until then `unavailable`.
         chart-query,

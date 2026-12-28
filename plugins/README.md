@@ -28,6 +28,17 @@ panel text. `scripts/pack-test-plugin.sh` packs it for
 `app/integration_test/plugins_test.dart`. Its id is `org.example.storage-probe`
 (`org.dhruva.*` and `org.dhruvanav.*` are reserved and refused unsigned).
 
+## `field-probe`: the `fields` plugin
+
+Drives the `fields` interface through the whole chain (guest, host, engine,
+field store). One job, `script`, whose name picks the scenario: `big`
+publishes a wind field of 4.7 MB (more than two messages' worth), lists,
+samples and reads it back and says whether every value is equal; `bad`
+publishes five fields that each break a rule; `small:<dataset>`, `list`,
+`sample:<id>`, `read:<id>` and `remove:<id>` do one call each. Each step is
+one log line, `script <name> <step> <result>`. Used by the engine's
+`plugin_fields` tests.
+
 ## `bad/*`: plugins that misbehave on purpose
 
 For the host's tests. Each does one thing, and nothing else.
@@ -48,9 +59,7 @@ For the host's tests. Each does one thing, and nothing else.
 | `fs-open` | opens the file named by `path` with `std::fs`: the host has no folder, so it always fails | `run-command("go")` |
 | `storage-ops` | drives `storage` and `files`: write, read, set-size, size, list, remove, rename, fill, fill-files, read-all, pick, pick-read, pick-drop, picks | `run-command("go")`; jobs `script` (the fixed scripts, job `read-big` for the perf test) |
 | `host-block` | makes one host call (a log line) in `go` and in the job `work`; the tests block that call | `run-command("go")`, job `work` |
-| `needs-fields` | built against a world that imports the `@unstable` `fields`; the host refuses it at load | load |
 | `old-interface` | built for a made-up `dhruva:plugin@0.0.9`; the host refuses it at load with "Rebuild this plugin for this Dhruva" | load |
-| `fields-stub` | publishes a field, samples it and reads its grid (`fields`, stage 5); only has to build, the host refuses it at load | load |
 | `chart-query-stub` | checks a segment, asks for a safety mask and reads the safety depth (`chart-query`, stage 5); only has to build, the host refuses it at load | load |
 
 ## `kit-probe`: for the test kit

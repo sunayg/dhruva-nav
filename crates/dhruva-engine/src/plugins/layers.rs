@@ -525,6 +525,24 @@ impl Layers {
         }
     }
 
+    /// Write a line about `plugin` through the log's rate limit (the one the
+    /// skipped-fill lines use): at most [`LOG_LINES_PER_SECOND`] a second,
+    /// and one line saying how many were dropped when the second is over.
+    pub(crate) fn log_limited(&self, plugin: &str, line: &str, log: &dyn Fn(&str)) {
+        let admit = lock(&self.gates)
+            .entry(plugin.to_string())
+            .or_default()
+            .admit(self.epoch.elapsed());
+        if let Some(n) = admit.summary {
+            log(&format!(
+                "dhruva: plugin {plugin}: {n} log lines dropped (more than {LOG_LINES_PER_SECOND} a second)"
+            ));
+        }
+        if admit.write {
+            log(line);
+        }
+    }
+
     /// Test hook: every feature of a tile takes this much longer.
     pub fn set_feature_delay_us(&self, us: u64) {
         self.hooks.delay_us.store(us, Ordering::Relaxed);
@@ -1061,6 +1079,26 @@ impl Layers {
                 Some(tx)
             })
             .as_ref()
+    }
+
+    /// Run `job` on the tile workers. `false`: the queue is full (or there
+    /// are no workers) and the job was not taken.
+    pub(crate) fn submit(&self, job: Box<dyn FnOnce() + Send>) -> bool {
+        match self.pool() {
+            Some(p) => p.try_send(job).is_ok(),
+            None => false,
+        }
+    }
+
+    /// The time one tile may take.
+    pub(crate) fn budget(&self) -> Duration {
+        Duration::from_millis(self.budget_ms.load(Ordering::Relaxed))
+    }
+
+    /// Entries of the draw-list cache. Test hook.
+    #[doc(hidden)]
+    pub fn cache_entries(&self) -> usize {
+        lock(&self.cache).len()
     }
 
     /// One tile of a layer: a `DDL2` draw list whose colour ids index

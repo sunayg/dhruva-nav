@@ -60,13 +60,15 @@ use std::time::Duration;
 ///
 /// The engine and the app never turn the feature on and `HostConfig` has no
 /// way to ask for it without it, so a real host never offers the reserved
-/// (stage 5) `fields` and `chart-query` interfaces; a plugin cannot reach
-/// this. The kit is a separate cargo workspace, so the feature cannot be
+/// (stage 5) `chart-query` interface; a plugin cannot reach
+/// this. (`fields` is in the plugin world, and the kit answers it from its own
+/// fake when it gave one; `chart-query` is the reserved one.) The kit is a separate cargo workspace, so the feature cannot be
 /// switched on by unification with the engine's build either.
 #[cfg(feature = "testkit")]
 pub mod testkit {
+    pub use crate::linker::bindings::dhruva::plugin::fields;
     pub use crate::linker::bindings::dhruva::plugin::types::{HostError, LatLon};
-    pub use crate::linker::unstable_bindings::dhruva::plugin::{chart_query, fields};
+    pub use crate::linker::unstable_bindings::dhruva::plugin::chart_query;
 
     /// Answers the reserved interfaces. Calls come from the plugin's worker
     /// thread, one plugin at a time per plugin, several plugins at once.

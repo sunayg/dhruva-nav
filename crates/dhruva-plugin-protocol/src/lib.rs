@@ -15,11 +15,13 @@
 
 pub mod bounds;
 pub mod data_check;
+pub mod fields;
 pub mod frame;
 pub mod msg;
 
 pub use bounds::*;
 pub use data_check::*;
+pub use fields::*;
 pub use frame::*;
 pub use msg::*;
 
@@ -31,8 +33,12 @@ pub use msg::*;
 /// handle crosses the socket any more (`Load.data_dir`, `Reply::File` and the
 /// handles in frames are gone), `Request::Storage`, `PickedRead` and
 /// `PickedClose` and `Reply::Bytes`, `Size`, `Stored` and `Picked` are new,
-/// and `Limits` no longer carries a used-bytes count.
-pub const PROTOCOL_VERSION: u16 = 4;
+/// and `Limits` no longer carries a used-bytes count. 5 after the field store:
+/// `Request::FieldPart` and `FieldCommit` (a field in parts), `FieldsList`,
+/// `FieldsRead` (the answer in parts), `FieldsSample`, `FieldRemove` and
+/// `FieldRemoveDataset`, with `Reply::FieldId`, `Fields`, `GridPart` and
+/// `Samples`; `ReservedService::Fields` is gone.
+pub const PROTOCOL_VERSION: u16 = 5;
 /// Largest frame body, checked before allocating.
 pub const MAX_FRAME_BYTES: u32 = 16 * 1024 * 1024;
 /// Largest body of any one message a host sends to the engine (a `Loaded`

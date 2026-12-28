@@ -716,11 +716,6 @@ fn every_storage_and_picked_message_round_trips() {
     }
 }
 
-#[test]
-fn the_protocol_is_version_4() {
-    assert_eq!(PROTOCOL_VERSION, 4);
-}
-
 fn chain(levels: usize) -> UiNode {
     let mut node = UiNode::new("leaf", UiKind::Divider, vec![]);
     for _ in 0..levels {
@@ -1056,9 +1051,7 @@ fn every_new_case_round_trips() {
             )],
         ),
     });
-    for s in [ReservedService::Fields, ReservedService::ChartQuery] {
-        round_trip(Request::Reserved(s));
-    }
+    round_trip(Request::Reserved(ReservedService::ChartQuery));
 }
 
 #[test]
@@ -1069,7 +1062,15 @@ fn time_events_round_trip_including_field_replaced() {
         TimeEvent::FieldDropped("wind".into()),
         TimeEvent::FieldReplaced("wind".into()),
     ] {
-        round_trip(e);
+        round_trip(e.clone());
+        // Sent to a plugin as a call: the case goes at the end of `Call`.
+        let call = Call::TimeEvent(e);
+        assert_eq!(postcard::to_allocvec(&call).unwrap()[0], 5);
+        round_trip(ToHost::Call {
+            id: CallId(9),
+            plugin: PluginId("org.a".into()),
+            call,
+        });
     }
 }
 
