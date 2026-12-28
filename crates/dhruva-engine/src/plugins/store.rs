@@ -19,7 +19,7 @@ use crate::error::EngineError;
 type Result<T> = std::result::Result<T, EngineError>;
 
 /// Schema version stored in `PRAGMA user_version`.
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 /// Strikes kept per plugin (older ones are dropped; the rule only needs
 /// the last few minutes).
@@ -100,6 +100,19 @@ CREATE TABLE field_choices (
     look     TEXT NOT NULL,
     PRIMARY KEY (plugin, source, quantity, level)
 );
+";
+
+/// What version 4 adds: marks that a plugin was once granted Position or
+/// Routes. It may remember what it read, so revoking, or an update that asks
+/// for less, clears neither; only removing the plugin does. Rows from before
+/// are marked from what is granted now (a revoked permission is still in
+/// `granted`).
+const SCHEMA_V4: &str = "
+ALTER TABLE plugins ADD COLUMN ever_position INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE plugins ADD COLUMN ever_routes INTEGER NOT NULL DEFAULT 0;
+UPDATE plugins SET
+    ever_position = instr(',' || granted || ',', ',position,') > 0,
+    ever_routes = instr(',' || granted || ',', ',routes_read,') > 0;
 ";
 
 /// Move the version 2 choices (by layer id: `publisher/dataset/quantity/
@@ -264,6 +277,13 @@ impl Default for LayerPref {
     }
 }
 
+/// What a plugin was ever granted that it may remember.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EverGranted {
+    pub position: bool,
+    pub routes: bool,
+}
+
 /// The plugin store. `Send + Sync`; every call takes the store's own lock.
 #[derive(Debug)]
 pub struct PluginStore {
@@ -396,6 +416,10 @@ impl PluginStore {
                 migrate_field_choices(&tx)?;
                 tx.pragma_update(None, "user_version", 3)?;
             }
+            if version < 4 {
+                tx.execute_batch(SCHEMA_V4)?;
+                tx.pragma_update(None, "user_version", 4)?;
+            }
             tx.commit()?;
         }
         Ok(PluginStore {
@@ -465,15 +489,24 @@ impl PluginStore {
         raw.map(RawRow::check).transpose()
     }
 
-    /// Insert or replace a plugin.
+    /// Insert or replace a plugin. A grant of Position or Routes is
+    /// remembered ([`ever_granted`](Self::ever_granted)).
     pub fn upsert(&self, p: &InstalledPlugin) -> Result<()> {
         let mem = to_i64(p.memory_bytes, "memory_bytes")?;
         let sto = to_i64(p.storage_bytes, "storage_bytes")?;
         let conn = self.lock();
         conn.execute(
             &format!(
-                "INSERT OR REPLACE INTO plugins ({PLUGIN_COLS}) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"
+                "INSERT INTO plugins ({PLUGIN_COLS}, ever_position, ever_routes) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15) \
+                 ON CONFLICT(id) DO UPDATE SET \
+                 version = excluded.version, sha256 = excluded.sha256, key = excluded.key, \
+                 source = excluded.source, on_ = excluded.on_, granted = excluded.granted, \
+                 revoked = excluded.revoked, memory_bytes = excluded.memory_bytes, \
+                 storage_bytes = excluded.storage_bytes, licence = excluded.licence, \
+                 host = excluded.host, notices_muted = excluded.notices_muted, \
+                 ever_position = ever_position OR excluded.ever_position, \
+                 ever_routes = ever_routes OR excluded.ever_routes"
             ),
             params![
                 p.id,
@@ -489,9 +522,30 @@ impl PluginStore {
                 p.licence,
                 p.host.as_str(),
                 p.notices_muted,
+                p.granted.contains(&Permission::Position),
+                p.granted.contains(&Permission::RoutesRead),
             ],
         )?;
         Ok(())
+    }
+
+    /// Was the plugin ever granted Position or Routes, since it was
+    /// installed? No row: no.
+    pub fn ever_granted(&self, id: &str) -> Result<EverGranted> {
+        let ever = self
+            .lock()
+            .query_row(
+                "SELECT ever_position, ever_routes FROM plugins WHERE id = ?1",
+                [id],
+                |r| {
+                    Ok(EverGranted {
+                        position: r.get::<_, i64>(0)? != 0,
+                        routes: r.get::<_, i64>(1)? != 0,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(ever.unwrap_or_default())
     }
 
     /// Forget a plugin, its settings, layer choices and strikes. The

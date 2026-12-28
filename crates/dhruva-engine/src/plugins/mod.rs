@@ -85,7 +85,7 @@ pub use install::{InstallOffer, PluginInfo};
 pub use launcher::InProcessLauncher;
 pub use launcher::{ExitReason, HostConn, HostLauncher, HostMemory, ProcessLauncher};
 pub use layers::{LayerStats, PluginLayerInfo};
-pub use store::{HostKind, InstallSource, InstalledPlugin, LayerPref, PluginStore};
+pub use store::{EverGranted, HostKind, InstallSource, InstalledPlugin, LayerPref, PluginStore};
 #[cfg(test)]
 pub(crate) use supervisor::MSG_COST_MAX;
 

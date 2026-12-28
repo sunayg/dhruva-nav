@@ -810,3 +810,16 @@ fn a_line_a_person_could_misread_is_refused() {
         );
     }
 }
+
+#[test]
+fn a_permission_the_plugin_no_longer_asks_for_is_still_listed() {
+    let r = Rig::new();
+    let store = PluginStore::open(&r.dir.path().join("data")).unwrap();
+    let mut row = store.get(ID).unwrap().unwrap();
+    // As after an update that asks for neither.
+    row.granted
+        .retain(|p| !matches!(p, Permission::Position | Permission::RoutesRead));
+    store.upsert(&row).unwrap();
+    let p = &r.engine.assist_plugins()[0];
+    assert!(p.needs_position && p.needs_routes);
+}

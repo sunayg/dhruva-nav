@@ -166,7 +166,7 @@ fn newer_schema_is_refused() {
     assert!(PluginStore::open(dir.path()).is_err());
 }
 
-/// A version 2 file (field layer choices by layer id) opens as version 3:
+/// A version 2 file (field layer choices by layer id) is moved on:
 /// one choice for each plugin, quantity and level, the latest kept. The old
 /// rows had no model: they stand for any model until one is chosen.
 #[test]
@@ -176,6 +176,8 @@ fn v2_field_layer_prefs_become_v3_choices() {
     let c = Connection::open(dir.path().join("plugins.sqlite")).unwrap();
     c.execute_batch(
         "DROP TABLE field_choices;
+         ALTER TABLE plugins DROP COLUMN ever_position;
+         ALTER TABLE plugins DROP COLUMN ever_routes;
          CREATE TABLE field_layer_prefs (
              plugin TEXT NOT NULL,
              layer  TEXT NOT NULL,
@@ -217,7 +219,7 @@ fn v2_field_layer_prefs_become_v3_choices() {
     let version: i64 = c
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 3);
+    assert_eq!(version, 4);
     let rows: i64 = c
         .query_row("SELECT COUNT(*) FROM field_choices", [], |r| r.get(0))
         .unwrap();
@@ -326,4 +328,63 @@ fn bad_stored_values_fall_back_safely() {
     .unwrap();
     let p = s.layer_pref("p", "l");
     assert!(p.opacity.is_finite() && (0.0..=1.0).contains(&p.opacity));
+}
+
+/// (ever granted Position, ever granted Routes)
+fn ever(s: &PluginStore, id: &str) -> (bool, bool) {
+    let e = s.ever_granted(id).unwrap();
+    (e.position, e.routes)
+}
+
+#[test]
+fn once_granted_position_or_routes_stays_marked_until_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = PluginStore::open(dir.path()).unwrap();
+    assert_eq!(ever(&s, "a.b"), (false, false));
+    let mut p = sample("a.b");
+    p.granted = vec![Permission::Notices];
+    s.upsert(&p).unwrap();
+    assert_eq!(ever(&s, "a.b"), (false, false));
+    p.granted = vec![Permission::Position];
+    s.upsert(&p).unwrap();
+    assert_eq!(ever(&s, "a.b"), (true, false));
+    // An update that asks for something else: the files stay, so does the mark.
+    p.granted = vec![Permission::RoutesRead];
+    s.upsert(&p).unwrap();
+    p.granted = vec![];
+    s.upsert(&p).unwrap();
+    drop(s);
+    let s = PluginStore::open(dir.path()).unwrap();
+    assert_eq!(ever(&s, "a.b"), (true, true));
+    s.remove("a.b").unwrap();
+    s.upsert(&p).unwrap();
+    assert_eq!(ever(&s, "a.b"), (false, false));
+}
+
+#[test]
+fn a_row_from_before_is_marked_from_what_is_granted_now() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let s = PluginStore::open(dir.path()).unwrap();
+        let mut p = sample("a.b");
+        // Revoked, but it was granted: it may remember.
+        p.granted = vec![Permission::Position, Permission::Notices];
+        p.revoked = vec![Permission::Position];
+        s.upsert(&p).unwrap();
+        p.id = "c.d".into();
+        p.granted = vec![Permission::RoutesRead];
+        p.revoked = vec![];
+        s.upsert(&p).unwrap();
+    }
+    let c = Connection::open(dir.path().join("plugins.sqlite")).unwrap();
+    c.execute_batch(
+        "ALTER TABLE plugins DROP COLUMN ever_position;
+         ALTER TABLE plugins DROP COLUMN ever_routes;
+         PRAGMA user_version = 3;",
+    )
+    .unwrap();
+    drop(c);
+    let s = PluginStore::open(dir.path()).unwrap();
+    assert_eq!(ever(&s, "a.b"), (true, false));
+    assert_eq!(ever(&s, "c.d"), (false, true));
 }
