@@ -7,6 +7,7 @@
 //! Nothing here takes `core`, so no alarm, MOB or route following ever
 //! waits for a run.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
@@ -25,8 +26,10 @@ use crate::engine::Engine;
 pub(crate) const RUN_LIMIT: Duration = Duration::from_secs(300);
 /// How long the result of an ended run is kept.
 const KEPT_FOR: Duration = Duration::from_secs(600);
-/// Most ended runs kept (their answers are up to 48 KiB each).
-const KEPT_MAX: usize = 32;
+/// Most ended runs kept (their answers are up to 48 KiB each), in all and
+/// for one app: one app can't push out the others' results.
+const KEPT_MAX: usize = 64;
+const KEPT_PER_APP: usize = 8;
 /// A plugin that broke this often on an AI's question is closed to AI apps.
 const BROKEN_MAX: u8 = 2;
 /// How long a caller waits for the supervisor to take its request.
@@ -182,14 +185,22 @@ impl Book {
     pub fn prune(&mut self, now: Duration) {
         self.runs
             .retain(|_, r| r.ended_at.is_none_or(|t| now.saturating_sub(t) < KEPT_FOR));
-        let ended: BTreeSet<(Duration, u64)> = self
+        // Newest first.
+        let ended: BTreeSet<Reverse<(Duration, u64, Uuid)>> = self
             .runs
             .iter()
-            .filter_map(|(n, r)| Some((r.ended_at?, *n)))
+            .filter_map(|(n, r)| Some(Reverse((r.ended_at?, *n, r.app))))
             .collect();
-        let over = ended.len().saturating_sub(KEPT_MAX);
-        for (_, n) in ended.into_iter().take(over) {
-            self.runs.remove(&n);
+        let mut of_app: BTreeMap<Uuid, usize> = BTreeMap::new();
+        let mut kept = 0;
+        for Reverse((_, n, app)) in ended {
+            let mine = of_app.entry(app).or_default();
+            if *mine < KEPT_PER_APP && kept < KEPT_MAX {
+                *mine += 1;
+                kept += 1;
+            } else {
+                self.runs.remove(&n);
+            }
         }
     }
 
@@ -205,10 +216,18 @@ impl Book {
 /// What a run may ask of the engine. A run without a person's yes only
 /// reads, logs and reports progress (an allow-list, so a new kind of request
 /// starts refused). An approved one has the plugin's own permissions, but
-/// can't propose or open the file picker.
-pub(crate) fn allowed(approved: bool, request: &Request) -> bool {
+/// can't propose or open the file picker. A saved track shows where the boat
+/// has been: without a yes it is for a plugin that was ever granted Position
+/// (`had_position`).
+pub(crate) fn allowed(approved: bool, had_position: bool, request: &Request) -> bool {
     if approved {
         return !matches!(request, Request::Propose(_) | Request::PickFile { .. });
+    }
+    if matches!(
+        request,
+        Request::ReadTracks { .. } | Request::ReadTrack { .. }
+    ) {
+        return had_position;
     }
     matches!(
         request,
@@ -220,8 +239,6 @@ pub(crate) fn allowed(approved: bool, request: &Request) -> bool {
             | Request::ReadRoute(_)
             | Request::ReadMarksInBox { .. }
             | Request::ReadMark(_)
-            | Request::ReadTracks { .. }
-            | Request::ReadTrack { .. }
             | Request::ReadActive { .. }
             | Request::PickedRead { .. }
             | Request::PickedClose { .. }
@@ -385,5 +402,38 @@ impl Engine {
                 last_valid_ms,
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn eight_results_are_kept_for_an_app_and_64_in_all() {
+        let mut book = Book::default();
+        let now = Duration::from_secs(1);
+        let apps: Vec<Uuid> = (1..=9).map(Uuid::from_u128).collect();
+        let mut run = 0;
+        for app in &apps {
+            for _ in 0..10 {
+                run += 1;
+                book.started(run, *app);
+                book.ended(run, AssistState::Failed("x".into()), now);
+            }
+        }
+        let of = |book: &Book, app: Uuid| {
+            let v = book.runs.iter().filter(|(_, r)| r.app == app);
+            v.map(|(n, _)| *n).collect::<Vec<_>>()
+        };
+        assert_eq!(book.runs.len(), 64);
+        // The newest of each app stay; the oldest app of all has none left.
+        assert_eq!(of(&book, apps[8]), (83..=90).collect::<Vec<_>>());
+        assert_eq!(of(&book, apps[1]), (13..=20).collect::<Vec<_>>());
+        assert!(of(&book, apps[0]).is_empty());
+        // A run that goes is not a kept result.
+        book.started(100, apps[8]);
+        book.prune(now);
+        assert_eq!(of(&book, apps[8]).len(), 9);
     }
 }

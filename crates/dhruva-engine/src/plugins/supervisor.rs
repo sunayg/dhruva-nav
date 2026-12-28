@@ -513,6 +513,8 @@ struct Plug {
     approved_until: Option<Duration>,
     /// It was told to: its answer no longer counts.
     approved_late: bool,
+    /// The AI's call that must be answered by this time (`assist.rs`).
+    answer_by: Option<(CallId, Duration)>,
 }
 
 /// A job that `jobs.start` accepted and that waits for its plugin's `on-ui`
@@ -582,6 +584,7 @@ impl Plug {
             ai_call: None,
             approved_until: None,
             approved_late: false,
+            answer_by: None,
         }
     }
 
@@ -666,6 +669,7 @@ impl Plug {
         self.ai_call = None;
         self.approved_until = None;
         self.approved_late = false;
+        self.answer_by = None;
     }
 
     /// It is turned on or updated: what held it stopped is over.
@@ -1330,6 +1334,11 @@ impl Sup {
                 if let Some(t) = p.load_sent_at {
                     due(t + LOAD_TIMEOUT);
                 }
+                if let Some((call, t)) = p.answer_by
+                    && p.inflight == Some(call)
+                {
+                    due(t);
+                }
                 if p.queue.fix.is_some()
                     && let Some(t) = p.last_fix_sent
                 {
@@ -1810,6 +1819,9 @@ impl Sup {
             if fg && p.load_sent_at.is_some() {
                 p.load_sent_at = Some(now);
             }
+            if fg && let Some((_, due)) = &mut p.answer_by {
+                *due = now + assist::ANSWER_WITHIN;
+            }
             if p.state == PluginState::Running {
                 let (kind, event) = if fg {
                     (EventKind::Resumed, Event::Resumed)
@@ -1857,6 +1869,11 @@ impl Sup {
         if let Some(id) = late {
             eprintln!("dhruva: plugin {id} did not finish loading in 180 s");
             self.kill_host(kind, Cause::LoadTimeout(id));
+            return;
+        }
+        if let Some(id) = self.unanswered(kind, now) {
+            eprintln!("dhruva: plugin {id}: the host did not answer an AI app's call in 10 s");
+            self.kill_host(kind, Cause::Bad(Some(id)));
             return;
         }
         if now.saturating_sub(self.slots[i].last_mem) >= MEMORY_EVERY {
@@ -1954,13 +1971,13 @@ impl Sup {
                 if e.kind() == std::io::ErrorKind::NotFound {
                     lock(&self.shared.status).error = Some(HOST_NOT_FOUND_TEXT.to_string());
                 }
-                self.after_death(kind, now, true);
+                self.after_death(kind, now, Some(true));
             }
             Ok(conn) => {
                 if let Err(e) = self.attach(kind, conn_gen, conn, now) {
                     eprintln!("dhruva: cannot use the plugin host: {e}");
                     self.launcher.kill(kind);
-                    self.after_death(kind, now, true);
+                    self.after_death(kind, now, Some(true));
                 }
             }
         }
@@ -2112,10 +2129,13 @@ impl Sup {
         }
         if let Some(p) = self.plugs.get_mut(id) {
             // A new run starts: what the last one held goes, except the
-            // folder just opened for this one.
+            // folder just opened for this one, and a yes that waits for it
+            // (`assist.rs`, `put_back`).
             let folder = p.folder.take();
+            let yes = p.pending_job.take();
             p.reset_runtime();
             p.folder = folder;
+            p.pending_job = yes;
             p.cancel_job.set(None);
             p.load_sent_at = Some(now);
             p.wasm_sha = Some(wasm_sha);
@@ -2911,6 +2931,11 @@ impl Sup {
             .filter(|id| self.answers_ai(id))
             .cloned()
             .collect();
+        // What a person pressed or said yes to while the AI's call ran.
+        let waiting: Vec<_> = asked_by_ai
+            .iter()
+            .map(|id| (id.clone(), self.take_waiting(id)))
+            .collect();
         for p in self.plugs.values_mut().filter(|p| p.kind() == kind) {
             p.reset_runtime();
         }
@@ -2926,6 +2951,9 @@ impl Sup {
             .collect();
         for id in ids {
             self.set_state(&id, PluginState::Starting);
+        }
+        for (id, w) in waiting {
+            self.put_back(&id, w);
         }
         if !running.is_empty() {
             self.emit(PluginEvent::HostRestarted {
@@ -2964,31 +2992,30 @@ impl Sup {
                 }
             },
         };
-        // A death laid on a plugin that was answering an AI strikes nobody
-        // and counts against its AI use only.
-        let sole = match running.as_slice() {
-            [id] if asked_by_ai.contains(id) => Some(id.clone()),
-            _ => None,
+        // A death while an AI's call was in flight never counts towards
+        // turning off the person's plugins: what would, counts against the
+        // AI use of the plugins that were answering it.
+        let ai_in_flight = !asked_by_ai.is_empty();
+        let blamed = match &verdict {
+            Verdict::Strike(id) if asked_by_ai.contains(id) => vec![id.clone()],
+            Verdict::Unclear => asked_by_ai,
+            Verdict::Nobody if reason == ExitReason::Stuck && running.len() == 1 => asked_by_ai,
+            _ => Vec::new(),
         };
-        let ai = match &verdict {
-            Verdict::Strike(id) if asked_by_ai.contains(id) => Some(id.clone()),
-            Verdict::Strike(_) => None,
-            Verdict::Unclear => sole,
-            Verdict::Nobody => sole.filter(|_| reason == ExitReason::Stuck),
-        };
-        let verdict = match ai {
-            Some(id) => {
-                self.assist_broke(&id);
-                Verdict::Nobody
+        let verdict = if blamed.is_empty() {
+            verdict
+        } else {
+            for id in &blamed {
+                self.assist_broke(id);
             }
-            None => verdict,
+            Verdict::Nobody
         };
         match verdict {
             Verdict::Strike(id) => self.strike(&id, now),
             Verdict::Unclear => self.unclear_death(now),
             Verdict::Nobody => {}
         }
-        self.after_death(kind, now, loading);
+        self.after_death(kind, now, (!ai_in_flight).then_some(loading));
     }
 
     fn unclear_death(&mut self, now: Duration) {
@@ -3009,12 +3036,13 @@ impl Sup {
     }
 
     /// Back-off and the start check, after a host ended or could not start.
-    fn after_death(&mut self, kind: HostKind, now: Duration, loading: bool) {
+    /// `loading` is `None` for a death that says nothing about loading.
+    fn after_death(&mut self, kind: HostKind, now: Duration, loading: Option<bool>) {
         let s = &mut self.slots[si(kind)];
-        if loading {
-            s.loading_deaths += 1;
-        } else {
-            s.loading_deaths = 0;
+        match loading {
+            Some(true) => s.loading_deaths += 1,
+            Some(false) => s.loading_deaths = 0,
+            None => {}
         }
         s.next_start = now + s.backoff.on_death(now);
         if s.loading_deaths >= LOADING_DEATHS_FOR_SAFE_START {
@@ -3181,6 +3209,8 @@ impl Sup {
                     let kind = p.kind();
                     let tell = self.shared.jobs.stopping(&plugin, job, self.now());
                     self.jobs_changed(tell);
+                    let now = self.now();
+                    self.expect_answer(&plugin, now);
                     self.send(
                         kind,
                         ToHost::Cancel {
@@ -3810,7 +3840,12 @@ impl Sup {
                 .get(id)
                 .and_then(|p| p.ai_call)
                 .is_some_and(|(_, yes)| yes);
-            if !super::assist::allowed(approved, &request) {
+            // Looked up only for the requests it decides.
+            let had_position = matches!(
+                request,
+                Request::ReadTracks { .. } | Request::ReadTrack { .. }
+            ) && self.store.ever_granted(id).is_ok_and(|ever| ever.position);
+            if !super::assist::allowed(approved, had_position, &request) {
                 return Served::Now(Err(HostError::NotAllowed));
             }
             if !approved && let Request::Progress { text, .. } = &request {

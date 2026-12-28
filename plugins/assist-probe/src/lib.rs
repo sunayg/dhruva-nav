@@ -2,7 +2,8 @@
 //! Test plugin: the tools a plugin may offer to AI apps.
 //!
 //! - `echo`: gives its arguments back. `{"bytes": n}` answers n bytes of
-//!   JSON, `{"raw": text}` answers the text as it is.
+//!   JSON, `{"raw": text}` answers the text as it is, `{"tracks": true}` says
+//!   what reading the saved tracks got.
 //! - `slow`: a job that takes `{"ms": n}` and checks for cancel. With
 //!   `"write": true` it writes a file after the wait.
 //! - `stubborn`: a job that never ends and never checks.
@@ -16,6 +17,9 @@
 //!
 //! With a saved file `fetch-too`, `init` and each event also try the
 //! internet and save what they got in `tried-init` and `tried-event`.
+//!
+//! A press of `go` while it has a file `reach` tries to use the internet, to
+//! open the file picker and to propose, and logs what each try got.
 //!
 //! As the Weather plugin does, it publishes one saved forecast at `init` and
 //! the others on later events.
@@ -211,6 +215,11 @@ impl Guest for AssistProbe {
     fn on_ui(_panel: String, node: String, _action: UiAction) {
         if node == "work" {
             let _ = jobs::start("work", &[]);
+        } else if storage::list().is_ok_and(|l| l.iter().any(|f| f.name == "reach")) {
+            log::log(&LogLine {
+                level: LogLevel::Info,
+                text: format!("reach {}", reach()),
+            });
         } else {
             let _ = ui::set_panel("main", &panel("pressed"));
         }
@@ -323,6 +332,33 @@ fn field() -> Result<serde_json::Value, String> {
         "run_time_ms": f.meta.run_time_ms,
         "value": v.first().and_then(|v| v.first()),
     }))
+}
+
+/// What the plugin itself, outside any run, asks of the world and a person.
+fn reach() -> serde_json::Value {
+    let fetch = FetchRequest {
+        method: HttpMethod::Get,
+        url: "https://nowhere.invalid/reach".to_string(),
+        headers: Vec::new(),
+        body: Vec::new(),
+        to_file: None,
+    };
+    let mark = MarkData {
+        id: String::new(),
+        name: "Reach".to_string(),
+        at: LatLon {
+            lat_deg: 0.5,
+            lon_deg: 0.5,
+        },
+    };
+    serde_json::json!({
+        "fetch": tried(net::fetch(&fetch)),
+        "pick_file": tried(files::pick_file("Reach", &[])),
+        "propose": tried(drafts::propose(&DraftProposal {
+            data: ProposedData::NewMarks(vec![mark]),
+            note: None,
+        })),
+    })
 }
 
 /// What an approved run may still not do, and one thing it may.
@@ -445,7 +481,14 @@ impl AssistantGuest for AssistProbe {
                 if let Some(raw) = args["raw"].as_str() {
                     return Ok(raw.to_string());
                 }
-                serde_json::json!({ "echo": args })
+                if args["tracks"].as_bool() == Some(true) {
+                    serde_json::json!({
+                        "list": tried(routes::list_tracks(0, 10)),
+                        "read": tried(routes::read_track("no-such-track", None, None, 10)),
+                    })
+                } else {
+                    serde_json::json!({ "echo": args })
+                }
             }
             "slow" => {
                 let waited = sleep_checking(job, args["ms"].as_u64().unwrap_or(10_000))?;

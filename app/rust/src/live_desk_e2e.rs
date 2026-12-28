@@ -160,6 +160,7 @@ fn the_seven_tools_against_a_real_dhruva() {
             dhruva_data: Some(data.clone()),
             charts: Vec::new(),
             tides: Vec::new(),
+            plugin_host: None,
         },
     })
     .unwrap();
@@ -366,6 +367,7 @@ fn weather_along_25_points_with_two_winds_waves_and_current_is_whole() {
             dhruva_data: Some(data.clone()),
             charts: Vec::new(),
             tides: Vec::new(),
+            plugin_host: None,
         },
     })
     .unwrap();
