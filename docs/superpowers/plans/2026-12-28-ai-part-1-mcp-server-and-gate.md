@@ -269,7 +269,7 @@ impl Reader {
     pub fn tile_png(&self, z: u8, x: u32, y: u32, mode: ColourMode) -> Result<Vec<u8>>;
     pub fn check(&self, legs: &[ChartSegment], o: &ChartOptions) -> std::result::Result<Vec<SegmentResult>, HostError>;
     pub fn safety_depth_m(&self) -> f64;                     // the person's own: s52_settings().safety_m
-    pub fn stations_in(&self, b: Bounds, at: DateTime<Utc>, max: usize) -> Vec<StationState>;
+    pub fn stations_in(&self, b: Bounds, at: DateTime<Utc>, max: usize) -> Result<Vec<StationState>>;
     pub fn prediction(&self, id: &str, from: DateTime<Utc>, to: DateTime<Utc>) -> Result<Prediction>;
 }
 ```
