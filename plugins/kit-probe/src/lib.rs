@@ -93,10 +93,12 @@ impl Guest for KitProbe {
                 id: "main".to_string(),
                 title: "Probe".to_string(),
             }],
-            commands: ["check", "mask", "depth", "fields", "fetch", "show", "messy"]
-                .into_iter()
-                .map(cmd)
-                .collect(),
+            commands: [
+                "check", "mask", "depth", "fields", "fetch", "download", "show", "messy",
+            ]
+            .into_iter()
+            .map(cmd)
+            .collect(),
             settings_schema: None,
             wants: vec![EventKind::Fix],
         })
@@ -203,6 +205,24 @@ impl Guest for KitProbe {
                     "{} {}",
                     r.status,
                     String::from_utf8_lossy(&r.body)
+                )))
+            }
+            // download url name: GET it into the data folder, answer
+            // "status file-bytes body-length"
+            "download" => {
+                let req = FetchRequest {
+                    method: HttpMethod::Get,
+                    url: text(&args, "url")?,
+                    headers: Vec::new(),
+                    body: Vec::new(),
+                    to_file: Some(text(&args, "name")?),
+                };
+                let r = net::fetch(&req).map_err(|e| format!("{e:?}"))?;
+                Ok(Value::Text(format!(
+                    "{} {:?} {}",
+                    r.status,
+                    r.file_bytes,
+                    r.body.len()
                 )))
             }
             // A layer, a panel, a notice and a draft.

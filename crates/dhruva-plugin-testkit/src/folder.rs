@@ -328,6 +328,16 @@ impl KitFolder {
     /// it needs room for the whole new body while the old file is still there;
     /// the kit counts only what the file grows by, so a replacing download
     /// that the engine would refuse for room can pass here.
+    /// What the engine checks before it fetches into a file: the folder has
+    /// room at all, and the name is one plain name.
+    pub fn precheck_download(&self, name: &str) -> Result<(), HostError> {
+        safe_file_name(name).map_err(bad)?;
+        if self.limit_bytes == 0 {
+            return Err(HostError::NotAllowed);
+        }
+        Ok(())
+    }
+
     pub fn write_whole(&self, name: &str, body: &[u8]) -> Result<(), HostError> {
         if self.limit_bytes == 0 {
             return Err(HostError::NotAllowed);

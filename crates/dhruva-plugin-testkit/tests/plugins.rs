@@ -362,6 +362,70 @@ fn a_guest_publishing_and_sampling_a_field() {
     assert_eq!(kit.command("fields", &[]).unwrap(), Value::Float(2.5));
 }
 
+#[test]
+fn kit_lists_published_fields() {
+    use dhruva_plugin_testkit::PublishedField;
+    use dhruva_plugin_testkit::field_types::{FieldLevel, FieldQuantity};
+    let mut kit = plugin("field-probe").start().unwrap();
+    assert!(kit.published_fields().is_empty());
+    kit.job(1, "small:alpha", &[]).unwrap();
+    kit.job(2, "small:beta", &[]).unwrap();
+    kit.job(3, "remove:field-1", &[]).unwrap();
+    let got: Vec<PublishedField> = kit.published_fields();
+    assert_eq!(got.len(), 2, "{got:?}");
+    // In the order they were first published; a removed field stays, marked.
+    let (alpha, beta) = (&got[0], &got[1]);
+    assert_eq!(alpha.id, "field-1");
+    assert_eq!(alpha.dataset, "alpha");
+    assert!(alpha.removed && !alpha.replaced);
+    assert_eq!(beta.id, "field-2");
+    assert_eq!(beta.dataset, "beta");
+    assert!(!beta.removed && !beta.replaced);
+    assert_eq!(beta.quantity, FieldQuantity::PressureMslPa);
+    assert!(matches!(beta.level, FieldLevel::HeightM(h) if h == 10.0));
+    assert_eq!(beta.part, 0);
+    assert_eq!(beta.source, "field-probe");
+    assert_eq!(beta.run_time_ms, 0);
+    assert_eq!(beta.valid_times_ms, [0]);
+    assert_eq!(beta.grid_shapes, [(2, 2)]);
+    assert_eq!(beta.value_count, 4);
+}
+
+#[test]
+fn kit_to_file_non_2xx_writes_nothing() {
+    const URL: &str = "https://api.example.org/model.grib2";
+    let replies = format!(
+        r#"[{{"request": {{"url": "{URL}"}}, "reply": {{"status": 429, "body": "slow down"}}}},
+            {{"request": {{"url": "{URL}?ok"}}, "reply": {{"status": 200, "body": "GRIB1234"}}}}]"#
+    );
+    let mut kit = plugin("kit-probe")
+        .permissions(&[Permission::Network])
+        .recorded_replies(&replies)
+        .storage_bytes(1 << 20)
+        .start()
+        .unwrap();
+    let args = |url: &str| {
+        [
+            ("url", Value::Text(url.into())),
+            ("name", Value::Text("m.grib2".into())),
+        ]
+    };
+    // Not 2xx: no body, no file, `file-bytes: none`, as the engine does.
+    assert_eq!(
+        text(kit.command("download", &args(URL)).unwrap()),
+        "429 None 0"
+    );
+    let dir = kit.data_path().unwrap().to_path_buf();
+    assert!(!dir.join("m.grib2").exists());
+    // 2xx: the file is written.
+    let ok = format!("{URL}?ok");
+    assert_eq!(
+        text(kit.command("download", &args(&ok)).unwrap()),
+        "200 Some(8) 0"
+    );
+    assert_eq!(std::fs::read(dir.join("m.grib2")).unwrap(), b"GRIB1234");
+}
+
 // ------------------------------------------------------------ published data
 
 #[test]

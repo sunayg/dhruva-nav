@@ -39,6 +39,7 @@ pub use dhruva_plugin_protocol as protocol;
 pub use dhruva_plugin_protocol::{
     Call, CallOutput, Event, FaultKind, FixData, LatLon, Permission, UiAction, Value,
 };
+pub use fields::PublishedField;
 pub use replies::RecordedReplies;
 pub use services::Services;
 pub use session::{CallError, Kit, KitBuilder, KitError, PublishedDraft, Stamped};

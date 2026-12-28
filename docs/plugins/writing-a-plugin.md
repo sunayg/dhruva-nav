@@ -583,6 +583,9 @@ fn draws_three_rings() {
   download over the room is `too-large`, as in the engine. One difference: a
   download that replaces a file needs room only for what the file grows by
   in the kit; the engine needs room for the whole new body.
+  As in the engine, a download answered with a status that is not 2xx
+  (403, 429, 503, …) writes no file and keeps no body: the reply has the
+  status and `file-bytes: none`.
   `.picked_file(name, bytes)` queues a file the person picks, held in
   memory; each `pick_file` of the plugin takes the next one, and when none
   is left the picker is cancelled. It needs the `files` permission and
@@ -594,6 +597,12 @@ and draft is also checked when it arrives for what a person would call a
 bug (two features with one id, a polygon of two points, two panel nodes with
 one id, an empty notice, a route of one point); `kit.problems()` is the list.
 `kit.approve_draft(id)` and `kit.reject_draft(id)` play the person.
+
+`kit.published_fields()` lists every field the plugin published, in the order
+it first published them: dataset, quantity, level and part, the source, run
+time and valid times, the shape of each grid and the number of values. A field
+the plugin replaced shows its new data with `replaced` set; a removed one stays
+in the list with `removed` set.
 
 **Faults are results, not panics.** `Kit::start()` returns
 `KitError::LoadFailed { fault, .. }` when `init` crashes. A command, event or
