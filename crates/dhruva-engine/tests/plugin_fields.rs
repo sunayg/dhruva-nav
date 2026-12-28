@@ -1746,4 +1746,50 @@ mod weather_at {
         let v = r.engine.weather_at(5.0, 5.0);
         assert_eq!(quantities(&v), vec![FieldQuantity::CurrentMps]);
     }
+
+    #[test]
+    fn weather_at_wraps_longitude() {
+        let r = rig();
+        publish(&r, A, "gfs", FieldQuantity::WindMps, |c| [3.0, 4.0][c]);
+        on(&r, FieldQuantity::WindMps, A);
+        let here = r.engine.weather_at(5.0, 5.0);
+        assert_eq!(here.len(), 1);
+        // 365° is 5°: the same point, not "not on Earth".
+        assert_eq!(r.engine.weather_at(5.0, 365.0), here);
+        assert_eq!(r.engine.weather_at(5.0, -355.0), here);
+        // 190° is -170°: off this area, but a point all the same.
+        assert!(r.engine.weather_at(5.0, 190.0).is_empty());
+    }
+
+    #[test]
+    fn weather_at_skips_a_field_that_cannot_be_read() {
+        let r = rig();
+        publish(&r, A, "gfs", FieldQuantity::PressureMslPa, |_| 101_300.0);
+        publish(&r, A, "gfs", FieldQuantity::WaveHeightM, |_| 2.0);
+        on(&r, FieldQuantity::PressureMslPa, A);
+        on(&r, FieldQuantity::WaveHeightM, A);
+        // Damage one field's file before anything reads it: only that
+        // field goes missing.
+        let cache = r.dir.path().join("data").join("field-cache");
+        let mut files: Vec<_> = std::fs::read_dir(&cache)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        files.sort();
+        assert!(files.len() >= 2, "{files:?}");
+        for f in &files {
+            let bytes = std::fs::metadata(f).unwrap().len();
+            // The larger-valued field is not told apart by size, so cut
+            // the first file and see that exactly one field is left.
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(f)
+                .unwrap()
+                .set_len(bytes / 2)
+                .unwrap();
+            break;
+        }
+        let v = r.engine.weather_at(5.0, 5.0);
+        assert_eq!(v.len(), 1, "{v:?}");
+    }
 }

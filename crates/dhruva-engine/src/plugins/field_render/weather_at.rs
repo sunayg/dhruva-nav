@@ -68,6 +68,12 @@ impl Engine {
         if on.is_empty() {
             return Vec::new();
         }
+        // Longitudes come from a map that can wrap: 190° is -170°.
+        let lon_deg = if lon_deg.is_finite() && !(-180.0..=180.0).contains(&lon_deg) {
+            (lon_deg + 180.0).rem_euclid(360.0) - 180.0
+        } else {
+            lon_deg
+        };
         let at = self.field_time_ms();
         let Ok(points) = self.plugin_field_values_at(lat_deg, lon_deg, Some(at)) else {
             return Vec::new();

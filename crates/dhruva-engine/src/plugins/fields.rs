@@ -1416,7 +1416,14 @@ impl FieldStore {
         };
         let mut out = Vec::new();
         for (id, meta, publisher) in firsts {
-            let v = self.sample(std::slice::from_ref(&id), &[(lat_deg, lon_deg)], time_ms)?;
+            // One field that cannot be read is left out; the others stay.
+            let v = match self.sample(std::slice::from_ref(&id), &[(lat_deg, lon_deg)], time_ms) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("dhruva: weather here: field {id:?} skipped: {e:?}");
+                    continue;
+                }
+            };
             let values = v.into_iter().next().unwrap_or_default();
             if values.is_empty() || values.iter().all(|x| x.is_nan()) {
                 continue;
