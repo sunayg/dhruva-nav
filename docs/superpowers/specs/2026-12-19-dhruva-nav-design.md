@@ -29,7 +29,8 @@ using Dhruva's data, without OpenCPN.
    OpenCPN does (see 5.5).
 4. Weather (GRIB) display and weather routing, reusing the author's existing routing work.
 5. "AI-ready": a Model Context Protocol (MCP) server so any AI assistant can use Dhruva,
-   and a built-in assistant that works with any model.
+   and a built-in assistant that works with any model. (Since 2026-12-28 no built-in
+   assistant: see `2026-12-28-ai-stage-design.md`.)
 6. The engine runs headless (no screen), so it can serve MCP and alarms from a server,
    laptop or, later, a Raspberry Pi aboard.
 
@@ -152,6 +153,10 @@ AI: tying the assistant to Claude was considered and rejected in favour of MCP +
 
 ### 7.1 AI
 
+> **Replaced 2026-12-28 by `2026-12-28-ai-stage-design.md`:** no built-in assistant; AI apps connect
+> to Dhruva's MCP server through a gate; a yes counts only in Dhruva; no alarms or
+> settings for an AI. The text below is kept for history.
+
 - **MCP server** (part of the engine, available in app and headless). Tools in three tiers:
   - *Read*: position, charts/depths around a point, weather along a route, saved
     routes and tracks, tide/current predictions, chart image of an area.
@@ -222,7 +227,7 @@ Each stage ends in something usable on land.
    the Apache-2.0 SuperCPN parts keep their notice. First scope: isochrone routing with polars
    and safety check. Later: climatology, departure-time optimisation.
 6. **AI.** MCP server (read → compute → change with approvals), `dhruvad` headless,
-   built-in any-model assistant.
+   built-in any-model assistant. (Replaced 2026-12-28 by `2026-12-28-ai-stage-design.md`.)
 7. **Phone, Linux desktop and watch.** Adaptive layouts; Zepp watch app showing SOG, COG,
    next waypoint, anchor-drag buzz. Preceded by the offline watch-link spike. (Since #86
    the anchor-drag buzz comes from the boat's fixed device, through the connection to it,

@@ -554,6 +554,9 @@ Apache-2.0 OR MIT) wraps the bindings for Rust.
 
 ### 7.3 The world (sketch, not final WIT)
 
+> **Changed 2026-12-28 by `2026-12-28-ai-stage-design.md`:** an AI app may run a plugin's commands only through
+> tools a person allowed.
+
 What the **plugin exports** (the host calls these):
 
 - `init(ctx)`: called once after load, with the API version, the plugin's
@@ -918,6 +921,9 @@ plugins, F-Droid may mark the app with its "Non-Free Addons" anti-feature
 
 ### 9.5 Drafts: plugin changes wait for a yes
 
+> **Changed 2026-12-28 by `2026-12-28-ai-stage-design.md`:** an AI may draft a new route, marks or following a saved
+> route, never arming the anchor watch.
+
 This is the engine's **drafts queue**. Stage 4 builds it; stage 6's AI uses
 the same queue (main design §7.1), so there is one approval path, not two
 (my call).
@@ -1281,6 +1287,8 @@ either way; this only changes licences and where code lives.
 
 ## 12. What stage 4 builds, and what waits
 
+> **Changed 2026-12-28 by `2026-12-28-ai-stage-design.md`:** there is no arm-anchor draft for AI.
+
 So stage 4 does not build stage 5 or 6 early (CLAUDE.md), it builds:
 - the plugin host (Linux process, Android isolated service, or the C
   fallback), the supervisor, faults and strikes, and the untrusted-message
@@ -1469,6 +1477,8 @@ five of them turn plugins off instead).
 - Linux sandboxing of the host (landlock, seccomp), best effort.
 
 ## 18. How stage 5 and stage 6 fit
+
+> **Changed 2026-12-28 by `2026-12-28-ai-stage-design.md`:** AI apps connect through Dhruva's MCP server and its gate.
 
 **Stage 5, GRIB:** a built-in plugin `org.dhruva.weather` with `files`,
 `network` (to the GRIB sources the user picks), and `notices`. It

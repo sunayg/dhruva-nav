@@ -14,8 +14,10 @@ any large change. Later designs and plans sit next to it in
   person saying yes. AI changes are drafts that wait for approval.
 - Dhruva looks and feels like OpenCPN with new paint: no menu bar, no
   toolbar of small icons; the chart fills the screen.
-- Dhruva is tied to one AI vendor. The assistant speaks the
-  OpenAI-compatible API and works through MCP.
+- Dhruva is tied to one AI vendor. It has no assistant of its own: any AI
+  app connects through Dhruva's MCP server, and only after a person lets it
+  in.
+- Dhruva's MCP server is reachable from the public internet.
 
 ## Layout and architecture
 - `crates/dhruva-core`: geodesy, tile maths, colour mode.

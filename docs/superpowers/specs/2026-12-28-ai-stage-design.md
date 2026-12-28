@@ -1,8 +1,8 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # AI (stage 6): design
 
-Date: 2026-12-28, fourth version. Status: **draft, waiting for the user's
-approval. Nothing is built.** Builds on `2026-12-19-dhruva-nav-design.md` §7.1
+Date: 2026-12-28, fourth version. Status: **approved by the user, 2026-12-28.
+Nothing is built yet.** Builds on `2026-12-19-dhruva-nav-design.md` §7.1
 and §8 ("main design") and `2026-12-21-plugin-system-design.md` ("plugin
 design"). The plugin API question is settled: `2026-12-28-plugin-api-for-ai.md`.
 
@@ -181,10 +181,14 @@ part gets its own security review before it ships.
   `dhruvad`. It has no screen.
 - **The tool desk** (new crate, `dhruva-ai-tools`) is the only way in. It holds
   the tools and checks the gate on every call.
-- **It reads the files itself.** This is a reader, not a second engine. It opens
-  the main data file read-only and never opens the safety file.
+- **It reads the files itself.** It opens Dhruva's main data file read-only and
+  never opens Dhruva's safety file. To read charts and tides it runs its own copy
+  of the engine on **its own folder**, with no plugins and no GPS, and nothing
+  that can arm an alarm. (Reworded while planning part 1, 2026-12-28.)
 - **It writes only in its own folder:** keys, prepared charts, waiting drafts and
-  the list of look-ups. It changes nothing in Dhruva's data folder.
+  the list of look-ups. In Dhruva's data folder it changes nothing. SQLite itself
+  may leave two helper files beside the main data file (`-wal`, `-shm`), the same
+  ones Dhruva uses.
 - **Dhruva need not be set up on that computer.** `--charts` and `--tides` can
   name the folders.
 - **When Dhruva is open,** calls for the position, alarm state, weather and drafts
@@ -437,8 +441,8 @@ poor, they wait for weather routing in part 4.
   route following still work on time.
 - The MCP server reading while Dhruva starts: no delay to the start, the alarms or
   a restored anchor watch. Killed halfway through a read: nothing is damaged.
-- The MCP server changes no file in Dhruva's data folder and never opens the
-  safety file.
+- The MCP server changes no file in Dhruva's data folder (SQLite's two helper
+  files aside, §5) and never opens the safety file.
 - Dhruva opening or closing halfway through a call; an older app.
 - The gate: shut, open, timed out, refused, wrong code, a key from a removed app,
   a made-up key, a flood of requests, and the list missing or damaged. Each gives
@@ -467,7 +471,7 @@ kept; two tool calls at once; the gate stays open 10 minutes; 20 wrong keys a
 minute; only new routes, never edits; a route draft over land warns and is not
 refused.
 
-**What this replaces once approved:** `CLAUDE.md`, where it says the assistant
+**What this replaces:** `CLAUDE.md`, where it says the assistant
 speaks the OpenAI-compatible API (MCP alone keeps Dhruva free of one vendor);
 main design goal 5 (the built-in assistant), §7.1 and §8 stage 6, where goal 6
 (no screen) loses its alarms for now; plugin design §7.3 (an AI may run
