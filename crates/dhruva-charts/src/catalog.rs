@@ -10,8 +10,8 @@ use crate::basemap_gshhs::GshhsBasemap;
 use crate::basemap_shp::ShapeBasemap;
 use crate::bsb::BsbChart;
 use crate::chart_list::{
-    FileStamp, Fingerprint, FolderPrint, LIST_MAX_ENTRIES, ListFile, ListedChart, MAX_ERRORS,
-    OpenFailures, Opener, Record, file_stamps,
+    FileStamp, Fingerprint, FolderPrint, LIST_MAX_ENTRIES, ListFile, ListedChart, LostChart,
+    MAX_ERRORS, OpenFailures, Opener, Record, file_stamps, is_cell,
 };
 use crate::cm93::Cm93Set;
 use crate::enc::{EncChart, PREPARED_CACHE_BYTES, PreparedCache};
@@ -54,6 +54,8 @@ pub struct Catalog {
     entries: Vec<Entry>,
     /// Charts from the saved list that failed to open when drawn.
     failures: Arc<OpenFailures>,
+    /// Charts with depths that the scan could not read.
+    lost: Vec<LostChart>,
 }
 
 /// A catalog made from the saved chart list (see
@@ -205,11 +207,14 @@ impl Catalog {
         opts: &ScanOptions,
     ) -> ScanReport {
         let max_entries = opts.list_max_entries;
-        let saved = if opts.rebuild_list {
-            None
-        } else {
-            ListFile::read(list)
-        };
+        let before = ListFile::read(list);
+        // Where each chart lay when last read: kept for a rebuild too.
+        let places = before
+            .as_ref()
+            .map(|l| places_of(&l.records, &l.lost))
+            .unwrap_or_default();
+        let saved = before.filter(|_| !opts.rebuild_list);
+        let saved_lost = saved.as_ref().map(|l| l.lost.clone()).unwrap_or_default();
         // The saved list's parts; its records shared by all that use them.
         let (saved_dirs, saved_errors, saved_folders, saved_records) = match saved {
             Some(l) => (
@@ -299,9 +304,16 @@ impl Catalog {
                 }
             })
             .collect();
+        for (i, l) in report.catalog.lost.iter_mut().enumerate() {
+            // The one past the most kept stands for all that were cut.
+            if i < MAX_LOST {
+                l.bounds = places.get(&l.path).copied();
+            }
+        }
         let errors = ListFile::errors_of(&report.errors);
         report.same_as_list = saved_dirs.as_deref() == Some(dirs)
             && saved_errors == errors
+            && saved_lost == report.catalog.lost
             && saved_records.as_ref().is_some_and(|l| {
                 l.len() == new_records.len()
                     && l.iter().zip(&new_records).all(|(a, b)| a.same_chart(b))
@@ -321,6 +333,7 @@ impl Catalog {
                 errors,
                 folders: prints,
                 reader: opts.reader_version.clone(),
+                lost: report.catalog.lost.clone(),
             };
             if let Err(e) = file.write(list) {
                 eprintln!("dhruva: chart list not saved ({}): {e}", list.display());
@@ -354,9 +367,32 @@ impl Catalog {
             })
             .collect();
         Some(SavedCatalog {
-            catalog: Catalog { entries, failures },
+            catalog: Catalog {
+                entries,
+                failures,
+                lost: list.lost,
+            },
             errors: list.errors,
         })
+    }
+
+    /// The charts with depths that could not be read: those the scan could
+    /// not open (ENC cells, CM93 sets, sub-folders), and each cell with a
+    /// damaged update file, which is read but out of date. A raster chart
+    /// gives no depth and is not among them.
+    pub fn unread(&self) -> Vec<LostChart> {
+        let stale = self.entries.iter().filter_map(|e| {
+            let info = e.source.info();
+            let damaged = info.kind == ChartKind::Enc
+                && issue_errors(&info.path, e.source.as_ref())
+                    .iter()
+                    .any(|(_, e)| matches!(e, ChartError::Corrupt(_)));
+            damaged.then(|| LostChart {
+                path: info.path.clone(),
+                bounds: Some(info.bounds),
+            })
+        });
+        self.lost.iter().cloned().chain(stale).collect()
     }
 
     /// Whether a chart from the saved list has failed to open since the
@@ -427,6 +463,7 @@ impl Catalog {
         let mut complete = true;
         let mut unreadable = Vec::new();
         let (mut read, mut skipped) = (0, 0);
+        let mut lost = Vec::new();
         for d in dirs {
             let mut w = Walk {
                 top: d,
@@ -438,9 +475,19 @@ impl Catalog {
                 folders: folders.as_deref_mut(),
                 read: &mut read,
                 skipped: &mut skipped,
+                lost: &mut lost,
             };
             walk(d, 0, &mut cat, &mut w);
         }
+        // A cell's error stands for the cell, whether it was read now or
+        // taken from the list.
+        lost.extend(
+            errors
+                .iter()
+                .filter(|(p, _)| is_cell(p))
+                .map(|(p, _)| p.clone()),
+        );
+        cat.lost = lost_charts(lost);
         // Stable order whatever the file system returned.
         cat.entries
             .sort_by(|a, b| a.source.info().path.cmp(&b.source.info().path));
@@ -572,6 +619,8 @@ struct Walk<'a> {
     /// Folders read, and skipped as unchanged.
     read: &'a mut usize,
     skipped: &'a mut usize,
+    /// CM93 sets and sub-folders that could not be read.
+    lost: &'a mut Vec<PathBuf>,
 }
 
 /// What makes a folder the same folder however it is reached.
@@ -664,6 +713,33 @@ fn saved_by_folder(
     by
 }
 
+/// Most unread charts kept one by one.
+const MAX_LOST: usize = MAX_ERRORS;
+
+/// The unread charts at `paths`, their places not yet known. Past
+/// [`MAX_LOST`] the last stands for the rest, so it is anywhere.
+fn lost_charts(mut paths: Vec<PathBuf>) -> Vec<LostChart> {
+    paths.sort();
+    paths.dedup();
+    paths.truncate(MAX_LOST + 1);
+    paths
+        .into_iter()
+        .map(|path| LostChart { path, bounds: None })
+        .collect()
+}
+
+/// Where each chart with depths lay when last read, from a saved list.
+fn places_of(records: &[Record], lost: &[LostChart]) -> HashMap<PathBuf, dhruva_core::Bounds> {
+    let lost = lost
+        .iter()
+        .filter_map(|l| Some((l.path.clone(), l.bounds?)));
+    let records = records
+        .iter()
+        .filter(|r| matches!(r.kind, ChartKind::Enc | ChartKind::Cm93))
+        .map(|r| (r.path.clone(), r.bounds));
+    lost.chain(records).collect()
+}
+
 /// What a folder entry is.
 enum Kind {
     Dir,
@@ -745,6 +821,10 @@ impl Walk<'_> {
     fn fail(&mut self, dir: &Path, e: std::io::Error) {
         self.errors.push((dir.to_path_buf(), e.into()));
         *self.complete = false;
+        // A chart folder itself that is not there is told as missing.
+        if dir != self.top {
+            self.lost.push(dir.to_path_buf());
+        }
         if !self.unreadable.iter().any(|p| p == dir) {
             self.unreadable.push(dir.to_path_buf());
         }
@@ -811,12 +891,14 @@ fn walk(dir: &Path, depth: usize, cat: &mut Catalog, w: &mut Walk) {
                 }
                 Ok(Some(Err(e))) | Err(e) => {
                     w.errors.push((dir.to_path_buf(), e));
+                    w.lost.push(dir.to_path_buf());
                     return;
                 }
                 // Not really a set: walk on.
                 Ok(None) => {}
             }
         } else {
+            w.lost.push(dir.to_path_buf());
             w.errors.push((
                 dir.to_path_buf(),
                 ChartError::Unsupported("CM93 set without its dictionary files".into()),

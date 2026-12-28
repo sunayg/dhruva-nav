@@ -167,7 +167,15 @@ struct Checked {
 }
 
 /// The first line: what could not be read, then the worst there is.
-fn summary(results: &[SegmentResult], asked: Asked, missing: bool, skipped: bool) -> String {
+/// `everywhere`: an unread chart may lie anywhere. All legs are never
+/// called clear with a chart unread.
+fn summary(
+    results: &[SegmentResult],
+    asked: Asked,
+    missing: bool,
+    skipped: bool,
+    everywhere: bool,
+) -> String {
     // Only the worst kind is told here: the legs hold the rest.
     let worst = [
         SegmentClass::Land,
@@ -189,12 +197,14 @@ fn summary(results: &[SegmentResult], asked: Asked, missing: bool, skipped: bool
     if missing {
         line.push("A chart folder is missing. No leg is called clear.".to_string());
     }
-    if skipped {
+    if everywhere && !missing {
+        line.push("Some charts could not be read. No leg is called clear.".to_string());
+    } else if skipped || everywhere {
         line.push("Some charts could not be read.".to_string());
     }
     match worst {
         Some(worst) => line.push(worst),
-        None if !missing => line.push(all_clear(asked)),
+        None if !missing && !skipped && !everywhere => line.push(all_clear(asked)),
         None => {}
     }
     line.join(" ")
@@ -256,6 +266,8 @@ pub fn check_route(ctx: &Ctx, args: CheckRouteArgs) -> Result<Answer, ToolError>
     if results.len() != segments.len() {
         return Err(ToolError::Failed("the chart check was not complete".into()));
     }
+    // Before `gaps`, which refuses if the engine has been replaced.
+    let everywhere = ctx.reader.chart_unread_everywhere();
     let gaps = gaps(ctx.reader, engine)?;
     let missing = !gaps.missing_chart_folders.is_empty();
     // Before clear legs are taken back below: they have nothing to name.
@@ -263,8 +275,9 @@ pub fn check_route(ctx: &Ctx, args: CheckRouteArgs) -> Result<Answer, ToolError>
         min_depth_m,
         clearance_m,
     };
-    let summary = summary(&results, asked, missing, !gaps.skipped_charts.is_empty());
-    if missing {
+    let skipped = !gaps.skipped_charts.is_empty();
+    let summary = summary(&results, asked, missing, skipped, everywhere);
+    if missing || everywhere {
         // What is not there may hold a danger.
         for r in &mut results {
             if r.class == SegmentClass::Clear {

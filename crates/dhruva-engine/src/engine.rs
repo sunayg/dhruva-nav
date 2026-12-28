@@ -2946,6 +2946,7 @@ impl Engine {
 
     /// Whether a chart folder is missing, and whether a chart (or a folder
     /// inside one) could not be read. Reads the folders, with no lock held.
+    /// See also [`Engine::chart_unread_everywhere`].
     pub(crate) fn chart_gaps(&self) -> (bool, bool) {
         let library = self.inner.library_dirs();
         let (dirs, out, errors) = {
@@ -2971,6 +2972,13 @@ impl Engine {
             *p != self.inner.db_path && !missing.iter().any(|d| normalise(d) == normalise(p))
         });
         (!missing.is_empty(), unread)
+    }
+
+    /// Whether a chart that could not be read has no known place, so no
+    /// leg anywhere is called clear.
+    pub fn chart_unread_everywhere(&self) -> bool {
+        let catalog = lock(&self.inner.charts).catalog.clone();
+        catalog.unread().iter().any(|c| c.bounds.is_none())
     }
 
     fn chart_check(&self) -> &crate::plugins::chart_query::ChartQuery {
@@ -5094,10 +5102,16 @@ impl Engine {
     /// cannot be activated during the MOB, and its resume must follow
     /// what the chart shows (issue #141).
     pub fn save_route(&self, r: &Route) -> Result<()> {
-        lock_data(&self.inner.data).store()?.save_route(r)?;
+        let dropped = {
+            let mut data = lock_data(&self.inner.data);
+            data.store()?.save_route(r)?;
+            // Before `data` is let go: whoever reads the new route, or
+            // starts the old one later, finds the drafts dropped.
+            self.mark_follow_drafts(Some(r.id), DraftEnd::RouteChanged)
+        };
         // `data` is let go before `core` is taken.
         refresh_suspended_route(&self.inner, r);
-        self.drop_follow_drafts(Some(r.id), DraftEnd::RouteChanged);
+        self.tell_follow_drafts(dropped);
         Ok(())
     }
 
@@ -5124,17 +5138,18 @@ impl Engine {
         if self.inner.stop_route_delete.load(Ordering::SeqCst) {
             return Err(EngineError::Store("route delete stopped for a test".into()));
         }
-        {
+        let dropped = {
             let mut data = lock_data(&self.inner.data);
             self.inner.pause_in_main();
             data.store()?.delete_route(id)?;
-        }
+            self.mark_follow_drafts(Some(id), DraftEnd::RouteChanged)
+        };
         // A route activated while main was busy: stop it again. The route is
         // gone already, so a failure here is only logged.
         if let Err(e) = self.stop_following_route(id) {
             eprintln!("dhruva: could not stop following the deleted route: {e}");
         }
-        self.drop_follow_drafts(Some(id), DraftEnd::RouteChanged);
+        self.tell_follow_drafts(dropped);
         Ok(())
     }
 
@@ -5227,8 +5242,10 @@ impl Engine {
         self.inner.nav_pub.set_active(Some(info));
         self.inner.emit(EngineEvent::Follow(None));
         self.inner.send_gps_request(&mut core);
+        // Under `core`: a draft out of the queue reads its mark there.
+        let dropped = self.mark_follow_drafts(None, DraftEnd::RouteStarted);
         drop(core);
-        self.drop_follow_drafts(None, DraftEnd::RouteStarted);
+        self.tell_follow_drafts(dropped);
         Ok(())
     }
 
@@ -5494,8 +5511,10 @@ impl Engine {
         self.inner.nav_pub.resume_active();
         self.inner.emit(EngineEvent::Follow(None));
         self.inner.send_gps_request(&mut core);
+        // Under `core`: a draft out of the queue reads its mark there.
+        let dropped = self.mark_follow_drafts(None, DraftEnd::RouteStarted);
         drop(core);
-        self.drop_follow_drafts(None, DraftEnd::RouteStarted);
+        self.tell_follow_drafts(dropped);
         Ok(())
     }
 
@@ -8961,7 +8980,8 @@ struct ChartSnap {
     enc: Vec<(Arc<dyn ChartSource>, dhruva_core::Bounds, u32)>,
     cm93: Vec<Arc<dyn ChartSource>>,
     basemaps: Vec<Arc<dyn ChartSource>>,
-    /// Vector charts of the saved chart list that could not be opened.
+    /// Charts with depths that could not be read: those of the scan, and
+    /// those of the saved chart list that could not be opened.
     lost: Vec<crate::plugins::chart_query::FailedChart>,
 }
 
@@ -8986,7 +9006,18 @@ impl EngineCharts {
             return Some(s.clone());
         }
         let (mut enc, mut cm93, mut basemaps) = (Vec::new(), Vec::new(), Vec::new());
-        let mut lost = Vec::new();
+        // The scan's own, listed with the catalog they belong to.
+        let mut lost: Vec<_> = catalog
+            .unread()
+            .into_iter()
+            .map(|c| {
+                let name = c.path.file_name().unwrap_or(c.path.as_os_str());
+                crate::plugins::chart_query::FailedChart {
+                    name: name.to_string_lossy().into_owned(),
+                    bounds: c.bounds,
+                }
+            })
+            .collect();
         for src in catalog.sources() {
             let info = src.info();
             if src.as_vector().is_some() {
@@ -9161,8 +9192,17 @@ impl crate::plugins::chart_query::ChartData for EngineCharts {
 
     fn bad_cell(&self, name: &str) {
         let Some(s) = self.snap() else { return };
+        // An ENC cell is known here by its name, a CM93 cell by its path.
+        let path = s
+            .enc
+            .iter()
+            .find(|(src, _, _)| src.info().name == name)
+            .map_or_else(
+                || PathBuf::from(name),
+                |(src, _, _)| src.info().path.clone(),
+            );
         self.record(&s, |c| {
-            c.check_failed(PathBuf::from(name), "vector chart could not be checked")
+            c.check_failed(path, "vector chart could not be checked")
         });
     }
 

@@ -314,6 +314,13 @@ impl Reader {
             .collect()
     }
 
+    /// [`Engine::chart_unread_everywhere`]. True while there is no engine
+    /// to ask, so that nothing is called clear.
+    pub fn chart_unread_everywhere(&self) -> bool {
+        self.with_engine(Engine::chart_unread_everywhere)
+            .unwrap_or(true)
+    }
+
     /// Charts the engine skipped, as "file name: reason", at most 20. Empty
     /// while the engine is not there.
     pub fn chart_errors(&self) -> Vec<String> {
