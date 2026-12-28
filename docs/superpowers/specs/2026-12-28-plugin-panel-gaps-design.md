@@ -1,7 +1,8 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Plugin panel gaps to close before 1.0: design
 
-Date: 2026-12-28. Status: **draft, waiting for approval. Nothing is built.**
+Date: 2026-12-28. Status: **approved by the user, 2026-12-28, display hints
+included. Nothing is built yet.** Plan: `../plans/2026-12-28-plugin-panel-gaps.md`.
 Prototype: `2026-12-28-plugin-panel-gaps-mocks.html`.
 Extends `2026-12-21-plugin-system-design.md` (called "base" here).
 
@@ -16,7 +17,7 @@ The plugin API freezes at 1.0. Four things go in before that:
 | 3 | **Job chip** on the chart when a panel is closed | No |
 | 4 | **"Forecasts changed"** (#197), for the app and for plugins | Plugins: yes, one event. App: no |
 
-And one more, recommended: **display hints** (§6), a small open slot on
+And one more: **display hints** (§6), a small open slot on
 every panel item. It lets most of the other gaps be added later without a
 second panel interface.
 
@@ -208,7 +209,7 @@ variant time-event {
 - A plugin may update its panel on it. It cannot start a job from it
   (`jobs.start` refuses), so a new forecast never starts a run by itself.
 
-## 6. Display hints (recommended)
+## 6. Display hints
 
 `hints` in §3 is a short list of name and value pairs, such as
 `("folded", "yes")`. **1.0 defines none.** The app ignores a name it does
