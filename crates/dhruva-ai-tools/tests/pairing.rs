@@ -6,6 +6,7 @@
 use std::collections::VecDeque;
 use std::fs;
 use std::io::{Read, Write};
+use std::net::IpAddr;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
@@ -16,8 +17,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use dhruva_ai_tools::gate::{Allow, AppKey, GateError, Grants, code};
-use dhruva_ai_tools::pairing::{Asked, PairingEvent, Window, ask};
+use dhruva_ai_tools::gate::{Allow, AppKey, GateError, Grants, Via, code};
+use dhruva_ai_tools::pairing::{Asked, PairingEvent, Window, ask, ask_vpn};
+use dhruva_ai_tools::vpn::VpnKey;
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
 use uuid::Uuid;
 
@@ -43,7 +45,7 @@ fn open(folder: &Path) -> (Window, Receiver<PairingEvent>) {
 /// The next event, which must be a request: its id, name and code.
 fn request(events: &Receiver<PairingEvent>) -> (Uuid, String, String) {
     match events.recv_timeout(WAIT).unwrap() {
-        PairingEvent::Request { id, name, code } => (id, name, code),
+        PairingEvent::Request { id, name, code, .. } => (id, name, code),
         PairingEvent::Closed => panic!("closed"),
     }
 }
@@ -553,4 +555,143 @@ fn silent_callers_holding_every_place_do_not_shut_out_a_slower_one() {
     late.read_to_string(&mut reply).unwrap();
     assert_eq!(reply, "{\"v\":1,\"state\":\"waiting\"}\n");
     request(&events);
+}
+
+fn phone() -> IpAddr {
+    "100.101.102.103".parse().unwrap()
+}
+
+fn vpn_waiting(key: &VpnKey) -> Asked {
+    Asked::Waiting {
+        code: code(&key.sha256()),
+    }
+}
+
+#[test]
+fn the_expected_key_makes_a_request_with_name_and_device() {
+    let dir = tempfile::tempdir().unwrap();
+    let (window, events) = open(dir.path());
+    let key = VpnKey::make().unwrap();
+    window.expect(" My\u{202e} phone ", &key).unwrap();
+    let asked = ask_vpn(dir.path(), &key.sha256(), phone());
+    assert_eq!(asked, vpn_waiting(&key));
+    match events.recv_timeout(WAIT).unwrap() {
+        PairingEvent::Request {
+            name,
+            code: shown,
+            device,
+            ..
+        } => {
+            assert_eq!(name, "My phone");
+            assert_eq!(shown, code(&key.sha256()));
+            assert_eq!(device, Some(phone()));
+        }
+        PairingEvent::Closed => panic!("closed"),
+    }
+    assert!(Grants::at(dir.path()).find_vpn(&key.sha256()).is_none());
+}
+
+#[test]
+fn another_key_is_unknown_and_shows_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (window, events) = open(dir.path());
+    let other = VpnKey::make().unwrap();
+    // With no key expected, and with another one.
+    assert_eq!(
+        ask_vpn(dir.path(), &other.sha256(), phone()),
+        Asked::Unknown
+    );
+    window.expect("Phone", &VpnKey::make().unwrap()).unwrap();
+    assert_eq!(
+        ask_vpn(dir.path(), &other.sha256(), phone()),
+        Asked::Unknown
+    );
+    assert!(events.try_recv().is_err());
+    // And it does not stand in the way of an app on this computer.
+    assert_eq!(ask(dir.path(), "A", &key(1)), waiting(&key(1)));
+}
+
+#[test]
+fn the_expected_key_from_this_computer_is_unknown() {
+    let dir = tempfile::tempdir().unwrap();
+    let (window, events) = open(dir.path());
+    let secret = VpnKey::make().unwrap();
+    window.expect("Phone", &secret).unwrap();
+    // The line an app on this computer sends: a hash and no device.
+    let reply = send(dir.path(), line("A", &secret.sha256()).as_bytes());
+    assert_eq!(reply, "{\"v\":1,\"state\":\"unknown\"}\n");
+    assert!(events.try_recv().is_err());
+}
+
+#[test]
+fn a_new_key_ends_the_earlier_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let (window, events) = open(dir.path());
+    let first = VpnKey::make().unwrap();
+    let second = VpnKey::make().unwrap();
+    window.expect("First", &first).unwrap();
+    ask_vpn(dir.path(), &first.sha256(), phone());
+    let (id, ..) = request(&events);
+    window.expect("Second", &second).unwrap();
+    // The request already shown goes with its key.
+    assert!(matches!(
+        window.answer(id, Some(Allow::default())),
+        Err(GateError::NoRequest)
+    ));
+    assert_eq!(
+        ask_vpn(dir.path(), &first.sha256(), phone()),
+        Asked::Unknown
+    );
+    let asked = ask_vpn(dir.path(), &second.sha256(), phone());
+    assert_eq!(asked, vpn_waiting(&second));
+    assert_eq!(request(&events).1, "Second");
+    assert!(Grants::at(dir.path()).list().unwrap().is_empty());
+}
+
+#[test]
+fn closing_the_window_ends_an_unused_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let (window, _events) = open(dir.path());
+    let secret = VpnKey::make().unwrap();
+    window.expect("Phone", &secret).unwrap();
+    drop(window);
+    assert_eq!(ask_vpn(dir.path(), &secret.sha256(), phone()), Asked::Shut);
+    let (_window, events) = open(dir.path());
+    assert_eq!(
+        ask_vpn(dir.path(), &secret.sha256(), phone()),
+        Asked::Unknown
+    );
+    assert!(events.try_recv().is_err());
+}
+
+#[test]
+fn a_yes_adds_a_vpn_app_and_a_no_adds_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let grants = Grants::at(dir.path());
+    let (window, events) = open(dir.path());
+    let no = VpnKey::make().unwrap();
+    window.expect("No", &no).unwrap();
+    ask_vpn(dir.path(), &no.sha256(), phone());
+    let (id, ..) = request(&events);
+    window.answer(id, None).unwrap();
+    assert!(grants.list().unwrap().is_empty());
+    assert_eq!(ask_vpn(dir.path(), &no.sha256(), phone()), Asked::Refused);
+
+    let yes = VpnKey::make().unwrap();
+    window.expect("Phone", &yes).unwrap();
+    ask_vpn(dir.path(), &yes.sha256(), phone());
+    let (id, ..) = request(&events);
+    let allow = Allow {
+        routes: true,
+        position: false,
+    };
+    window.answer(id, Some(allow)).unwrap();
+    let app = grants.find_vpn(&yes.sha256()).unwrap();
+    assert_eq!(
+        (app.name.as_str(), app.allow, app.via),
+        ("Phone", allow, Via::Vpn)
+    );
+    // Used up: it can not ask a second time.
+    grants.remove(app.id).unwrap();
+    assert_eq!(ask_vpn(dir.path(), &yes.sha256(), phone()), Asked::Unknown);
 }

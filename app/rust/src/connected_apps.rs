@@ -129,7 +129,7 @@ mod linux {
 
     fn event(e: PairingEvent) -> GateEvent {
         match e {
-            PairingEvent::Request { id, name, code } => GateEvent {
+            PairingEvent::Request { id, name, code, .. } => GateEvent {
                 kind: GateEventKind::Request,
                 id: id.to_string(),
                 name,

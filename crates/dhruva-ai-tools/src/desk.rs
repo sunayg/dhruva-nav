@@ -573,9 +573,8 @@ impl Shared {
             Ok(Some(Asked::Waiting { code })) => {
                 format!("Check that Dhruva shows {code}, then tap Allow there and ask again.")
             }
-            Ok(Some(Asked::Shut | Asked::Refused | Asked::Busy) | None) | Err(_) => {
-                NOT_CONNECTED.to_string()
-            }
+            Ok(Some(Asked::Shut | Asked::Refused | Asked::Busy | Asked::Unknown) | None)
+            | Err(_) => NOT_CONNECTED.to_string(),
         };
         let mut asking = lock(&self.asking);
         asking.running = false;

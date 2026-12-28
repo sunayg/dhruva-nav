@@ -4,10 +4,15 @@
 //! person holds the gate open, and it gives nothing away: it only puts a
 //! request in front of the person. Being let in is read from the list.
 //!
+//! A question with a device comes from the server for other devices. Only the
+//! key Dhruva is waiting for makes a request then, under the name the person
+//! typed in Dhruva.
+//!
 //! One line of JSON each way. Nothing here takes an engine lock.
 
 use std::collections::{HashSet, VecDeque};
 use std::io::{self, Read, Write};
+use std::net::IpAddr;
 use std::os::unix::net::UnixStream;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
@@ -26,6 +31,7 @@ use uuid::Uuid;
 
 use crate::gate::{Allow, AppKey, GateError, Grants, clean_name, code, is_key_hash};
 use crate::socket::{Listening, connect_by, is_user};
+use crate::vpn::VpnKey;
 
 const SOCKET_FILE: &str = "ai.sock";
 const LOCK_FILE: &str = "ai.sock.lock";
@@ -45,6 +51,8 @@ pub enum PairingEvent {
         id: Uuid,
         name: String,
         code: String,
+        /// Its VPN address, for an app on another device.
+        device: Option<IpAddr>,
     },
     /// The gate has shut.
     Closed,
@@ -54,9 +62,13 @@ pub enum PairingEvent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Asked {
     Shut,
-    Waiting { code: String },
+    Waiting {
+        code: String,
+    },
     Refused,
     Busy,
+    /// Not a key Dhruva is waiting for. Nothing was shown.
+    Unknown,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -65,6 +77,9 @@ struct Question {
     v: u32,
     name: String,
     key_sha256: String,
+    /// The VPN address of the other device, if that is where the app is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    device: Option<IpAddr>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -80,6 +95,7 @@ enum State {
     Waiting,
     Refused,
     Busy,
+    Unknown,
 }
 
 /// Time since some fixed point. It never goes back.
@@ -96,12 +112,21 @@ struct Pending {
     id: Uuid,
     name: String,
     key_sha256: String,
+    device: Option<IpAddr>,
+}
+
+/// The key Dhruva made for an app on another device, not used yet.
+struct Expected {
+    name: String,
+    key_sha256: String,
 }
 
 #[derive(Default)]
 struct Requests {
     /// The one request a person is being shown.
     pending: Option<Pending>,
+    /// The one key from another device that may ask.
+    expected: Option<Expected>,
     /// Keys a person refused. Only a person's tap adds one.
     refused: HashSet<String>,
 }
@@ -188,6 +213,21 @@ impl Window {
         })
     }
 
+    /// Let the app on another device that holds `key` ask, under `name`. An
+    /// earlier key that was not let in is forgotten.
+    pub fn expect(&self, name: &str, key: &VpnKey) -> Result<(), GateError> {
+        let mut requests = self.shared.requests();
+        if self.shared.is_shut() {
+            return Err(GateError::Shut);
+        }
+        requests.pending.take_if(|p| p.device.is_some());
+        requests.expected = Some(Expected {
+            name: clean_name(name),
+            key_sha256: key.sha256(),
+        });
+        Ok(())
+    }
+
     /// The person's answer to `request`: what the app may use, or `None` to
     /// refuse it.
     pub fn answer(&self, request: Uuid, yes: Option<Allow>) -> Result<(), GateError> {
@@ -200,6 +240,12 @@ impl Window {
             _ => return Err(GateError::NoRequest),
         };
         match yes {
+            Some(allow) if pending.device.is_some() => {
+                self.grants
+                    .add_vpn(&pending.name, &pending.key_sha256, allow)?;
+                // Used up.
+                requests.expected = None;
+            }
             Some(allow) => {
                 self.grants.add(&pending.name, &pending.key_sha256, allow)?;
             }
@@ -346,6 +392,17 @@ fn take(line: &[u8], shared: &Shared, on: &Sender<PairingEvent>) -> Option<State
         return None;
     }
     let mut requests = shared.requests();
+    // From another device only the key Dhruva made may ask, and that key only
+    // from another device: a stranger can't make Dhruva show anything.
+    let expected = requests
+        .expected
+        .as_ref()
+        .filter(|e| e.key_sha256 == question.key_sha256);
+    let name = match (question.device, expected) {
+        (None, None) => clean_name(&question.name),
+        (Some(_), Some(expected)) => expected.name.clone(),
+        _ => return Some(State::Unknown),
+    };
     if requests.refused.contains(&question.key_sha256) {
         return Some(State::Refused);
     }
@@ -358,13 +415,15 @@ fn take(line: &[u8], shared: &Shared, on: &Sender<PairingEvent>) -> Option<State
     }
     let pending = Pending {
         id: Uuid::new_v4(),
-        name: clean_name(&question.name),
+        name,
         key_sha256: question.key_sha256,
+        device: question.device,
     };
     let event = PairingEvent::Request {
         id: pending.id,
         name: pending.name.clone(),
         code: code(&pending.key_sha256),
+        device: pending.device,
     };
     // Nobody is watching the gate any more: shut it.
     if on.send(event).is_err() {
@@ -379,17 +438,39 @@ fn take(line: &[u8], shared: &Shared, on: &Sender<PairingEvent>) -> Option<State
 /// The MCP server's side: put a request in front of the person, if Dhruva has
 /// the gate open. Takes at most 2 seconds.
 pub fn ask(dhruva_data: &Path, name: &str, key: &AppKey) -> Asked {
+    put(
+        dhruva_data,
+        Question {
+            v: 1,
+            name: clean_name(name),
+            key_sha256: key.sha256(),
+            device: None,
+        },
+    )
+}
+
+/// The same for an app on another device, at `device`. Dhruva shows a request
+/// only for the key it made and is waiting for.
+pub fn ask_vpn(dhruva_data: &Path, key_sha256: &str, device: IpAddr) -> Asked {
+    put(
+        dhruva_data,
+        Question {
+            v: 1,
+            // Dhruva uses the name the person typed there.
+            name: String::new(),
+            key_sha256: key_sha256.to_string(),
+            device: Some(device),
+        },
+    )
+}
+
+/// One question to Dhruva's gate, and its answer.
+fn put(dhruva_data: &Path, question: Question) -> Asked {
     let until = Instant::now() + LINE_TIME;
     let mut stream = match connect_by(dhruva_data, SOCKET_FILE, until) {
         Ok(stream) => stream,
         Err(Errno::AGAIN) => return Asked::Busy,
         Err(_) => return Asked::Shut,
-    };
-    let hash = key.sha256();
-    let question = Question {
-        v: 1,
-        name: clean_name(name),
-        key_sha256: hash.clone(),
     };
     let Ok(mut line) = serde_json::to_vec(&question) else {
         return Asked::Shut;
@@ -422,9 +503,12 @@ pub fn ask(dhruva_data: &Path, name: &str, key: &AppKey) -> Asked {
     }
     match serde_json::from_slice::<Reply>(&reply) {
         Ok(Reply { v: 1, state }) => match state {
-            State::Waiting => Asked::Waiting { code: code(&hash) },
+            State::Waiting => Asked::Waiting {
+                code: code(&question.key_sha256),
+            },
             State::Refused => Asked::Refused,
             State::Busy => Asked::Busy,
+            State::Unknown => Asked::Unknown,
         },
         _ => Asked::Shut,
     }
