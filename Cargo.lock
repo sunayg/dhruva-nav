@@ -872,6 +872,8 @@ dependencies = [
  "chrono",
  "dhruva-core",
  "dhruva-engine",
+ "dhruva-plugin-protocol",
+ "dhruva-s52",
  "getrandom 0.4.4",
  "rusqlite",
  "rustix",

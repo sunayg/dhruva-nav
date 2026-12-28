@@ -1,0 +1,688 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The MCP server's own chart and tide reader: an [`Engine`] of its own, on
+//! its own folder. It copies from Dhruva the chart and tide settings, the
+//! chart groups, the user's tide files and the saved chart list, and copies
+//! them again when they change. It writes nothing in Dhruva's folder.
+//!
+//! The engine is opened on a thread of low priority, so a large chart set
+//! does not slow Dhruva down and [`Reader::ready`] can answer in time.
+
+use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use chrono::{DateTime, Utc};
+use dhruva_core::{Bounds, ColourMode, LatLon};
+use dhruva_engine::engine::{
+    CHART_LIST_FILE, DB_FILE, KEY_CHART_DIRS, KEY_CM93_OFFSETS, KEY_GROUP_ACTIVE,
+    KEY_LIBRARY_KNOWN, PREPARED_DIR,
+};
+use dhruva_engine::tides::{KEY_FILES, USER_DIR};
+use dhruva_engine::{
+    ChartGroup, Engine, EngineConfig, EngineError, ObjectsAt, OpenHooks, Prediction, StationState,
+    Store,
+};
+use dhruva_plugin_protocol::{ChartOptions, ChartSegment, HostError, SegmentResult};
+use dhruva_s52::{LOGICAL_PX_PER_MM, S52Settings};
+use rustix::fs::{FlockOperation, flock};
+
+use crate::saved::{COPIED_KEYS, Saved};
+
+type Result<T> = std::result::Result<T, EngineError>;
+
+/// The engine folders in `own_dir`: one for each AI app at a time.
+const SLOTS: [&str; 2] = ["engine", "engine-2"];
+const BOTH_IN_USE: &str = "Two AI apps are using Dhruva's charts already.";
+const NO_SPACE: &str = "Not enough free space to prepare the charts.";
+const IN_DHRUVA: &str =
+    "The MCP server's folder is in Dhruva's folder. It needs a folder of its own.";
+const NOT_READY: &str = "The charts are not ready.";
+/// Free space wanted on top of what the prepared charts take.
+const SPARE_BYTES: u64 = 1 << 30;
+/// Dhruva's own Charts folder, in its data folder.
+const DHRUVA_CHARTS: &str = "Charts";
+/// The wait for the engine's own data file.
+const DATA_WAIT: Duration = Duration::from_secs(60);
+
+/// Where the reader works and what it reads.
+#[derive(Debug, Clone)]
+pub struct ReaderConfig {
+    /// The MCP server's own folder.
+    pub own_dir: PathBuf,
+    /// Dhruva's data folder, if there is one to copy from.
+    pub dhruva_data: Option<PathBuf>,
+    /// Chart folders to read instead of Dhruva's (none: Dhruva's).
+    pub charts: Vec<PathBuf>,
+    /// Tide files to read instead of the user's files in Dhruva (none:
+    /// Dhruva's).
+    pub tides: Vec<PathBuf>,
+}
+
+/// Test hooks.
+#[doc(hidden)]
+#[derive(Debug, Clone, Default)]
+pub struct ReaderHooks {
+    /// Free bytes on the volume holding a path (`None`: the real number).
+    pub free_bytes: Option<fn(&Path) -> io::Result<u64>>,
+    pub open: OpenHooks,
+}
+
+/// Why the reader can't answer yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotReady {
+    /// The charts are still being prepared. Ask again: the work goes on.
+    Preparing,
+    Failed(String),
+}
+
+/// Charts and tides for the MCP server. See the module docs.
+pub struct Reader {
+    shared: Arc<Shared>,
+}
+
+struct Shared {
+    /// Held for writing while the engine is replaced, so that no answer
+    /// comes from an engine whose folder is being filled again. First, so
+    /// that it is closed before the folder's lock is let go.
+    engine: RwLock<Option<Engine>>,
+    cfg: ReaderConfig,
+    hooks: ReaderHooks,
+    state: Mutex<State>,
+    done: Condvar,
+}
+
+struct State {
+    worker: Option<JoinHandle<()>>,
+    running: bool,
+    /// The fingerprint of what the open engine was made from.
+    opened: Option<u64>,
+    /// Why the last open failed.
+    error: Option<String>,
+    /// No caller has been told `error` yet.
+    untold: bool,
+    /// The chart folders (and named tide files) that must be there.
+    wanted: Vec<PathBuf>,
+    safety_m: f64,
+    slot: Option<Slot>,
+}
+
+/// An engine folder, held for as long as the reader lives.
+#[derive(Clone)]
+struct Slot {
+    dir: PathBuf,
+    _lock: Arc<File>,
+}
+
+/// What an engine is made from.
+struct Plan {
+    rows: Vec<(String, String)>,
+    groups: Vec<ChartGroup>,
+    dirs: Vec<PathBuf>,
+    /// Changes when the engine must be made again.
+    fingerprint: u64,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Reader {
+    /// Cheap: opens nothing.
+    pub fn new(cfg: ReaderConfig) -> Reader {
+        Reader::with_hooks(cfg, ReaderHooks::default())
+    }
+
+    #[doc(hidden)]
+    pub fn with_hooks(cfg: ReaderConfig, hooks: ReaderHooks) -> Reader {
+        Reader {
+            shared: Arc::new(Shared {
+                cfg,
+                hooks,
+                state: Mutex::new(State {
+                    worker: None,
+                    running: false,
+                    opened: None,
+                    error: None,
+                    untold: false,
+                    wanted: Vec::new(),
+                    safety_m: S52Settings::default().safety_m,
+                    slot: None,
+                }),
+                done: Condvar::new(),
+                engine: RwLock::new(None),
+            }),
+        }
+    }
+
+    /// Open the engine, or open it again if what it was made from has
+    /// changed, and wait for it for at most `wait`.
+    pub fn ready(&self, wait: Duration) -> std::result::Result<(), NotReady> {
+        let shared = &self.shared;
+        let deadline = Instant::now() + wait;
+        let mut waited = false;
+        loop {
+            let mut state = lock(&shared.state);
+            while state.running {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return Err(NotReady::Preparing);
+                }
+                waited = true;
+                state = shared
+                    .done
+                    .wait_timeout(state, left)
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0;
+            }
+            if let Some(worker) = state.worker.take() {
+                // It has finished its work; let it go fully.
+                let _ = worker.join();
+            }
+            if let Some(why) = state.error.clone()
+                && (waited || state.untold)
+            {
+                state.untold = false;
+                return Err(NotReady::Failed(why));
+            }
+            drop(state);
+
+            let plan = plan(&shared.cfg).map_err(|e| NotReady::Failed(e.to_string()))?;
+            let mut state = lock(&shared.state);
+            if state.running {
+                continue;
+            }
+            state.wanted = plan.dirs.iter().chain(&shared.cfg.tides).cloned().collect();
+            if state.opened == Some(plan.fingerprint) {
+                return Ok(());
+            }
+            state.opened = None;
+            state.error = None;
+            state.running = true;
+            let me = shared.clone();
+            let spawned = std::thread::Builder::new()
+                .name("dhruva-reader".into())
+                .spawn(move || me.work(plan));
+            match spawned {
+                Ok(worker) => state.worker = Some(worker),
+                Err(e) => {
+                    state.running = false;
+                    return Err(NotReady::Failed(format!("cannot start a thread: {e}")));
+                }
+            }
+        }
+    }
+
+    /// The chart folders, and tide files named in the config, that can't be
+    /// read now (an unplugged disk). Known from the first [`Reader::ready`].
+    pub fn missing_folders(&self) -> Vec<PathBuf> {
+        let wanted = lock(&self.shared.state).wanted.clone();
+        let tides = &self.shared.cfg.tides;
+        wanted
+            .into_iter()
+            .filter(|p| {
+                if tides.contains(p) {
+                    !p.is_file()
+                } else {
+                    fs::read_dir(p).is_err()
+                }
+            })
+            .collect()
+    }
+
+    fn with_engine<T>(&self, f: impl FnOnce(&Engine) -> T) -> Option<T> {
+        let engine = self
+            .shared
+            .engine
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        engine.as_ref().map(f)
+    }
+
+    fn engine_result<T>(&self, f: impl FnOnce(&Engine) -> Result<T>) -> Result<T> {
+        self.with_engine(f)
+            .unwrap_or_else(|| Err(EngineError::DataUnavailable(NOT_READY.into())))
+    }
+
+    /// [`Engine::objects_at`].
+    pub fn objects_at(&self, at: LatLon, zoom: f64, radius_px: f32) -> Result<ObjectsAt> {
+        self.engine_result(|e| e.objects_at(at, zoom, radius_px, LOGICAL_PX_PER_MM))
+    }
+
+    /// One chart tile as a PNG.
+    pub fn tile_png(&self, z: u8, x: u32, y: u32, mode: ColourMode) -> Result<Vec<u8>> {
+        self.engine_result(|e| e.render_tile_with_vectors(z, x, y, mode, LOGICAL_PX_PER_MM))
+    }
+
+    /// [`Engine::check_chart_segments`].
+    pub fn check(
+        &self,
+        legs: &[ChartSegment],
+        o: &ChartOptions,
+    ) -> std::result::Result<Vec<SegmentResult>, HostError> {
+        self.with_engine(|e| e.check_chart_segments(legs, o))
+            .unwrap_or_else(|| Err(HostError::Unavailable(NOT_READY.into())))
+    }
+
+    /// The person's own safety depth, as of the last [`Reader::ready`].
+    pub fn safety_depth_m(&self) -> f64 {
+        lock(&self.shared.state).safety_m
+    }
+
+    /// [`Engine::tide_stations_in`].
+    pub fn stations_in(&self, b: Bounds, at: DateTime<Utc>, max: usize) -> Vec<StationState> {
+        self.with_engine(|e| e.tide_stations_in(b, at, max))
+            .unwrap_or_default()
+    }
+
+    /// The curve and events of a tide station.
+    pub fn prediction(
+        &self,
+        id: &str,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Result<Prediction> {
+        self.engine_result(|e| e.tide_prediction(id, from, to).map(|(p, _)| p))
+    }
+
+    /// What the engine holds of the safety state: it must be nothing.
+    #[doc(hidden)]
+    pub fn safety_state_for_tests(
+        &self,
+    ) -> Option<(
+        dhruva_engine::AnchorState,
+        Option<String>,
+        dhruva_engine::MobState,
+    )> {
+        self.with_engine(|e| (e.anchor_state(), e.anchor_restore_error(), e.mob_state()))
+    }
+}
+
+impl Shared {
+    /// The worker thread: replace the engine with one made from `plan`.
+    fn work(&self, plan: Plan) {
+        // Dhruva comes first. The engine's threads inherit this.
+        let _ = rustix::process::setpriority_process(None, 10);
+        let made = catch_unwind(AssertUnwindSafe(|| {
+            let mut engine = self.engine.write().unwrap_or_else(PoisonError::into_inner);
+            // Closed before its folder is filled again.
+            *engine = None;
+            let new = self.open(&plan)?;
+            let safety_m = new.s52_settings().safety_m;
+            *engine = Some(new);
+            Ok::<f64, EngineError>(safety_m)
+        }));
+        let mut state = lock(&self.state);
+        match made {
+            Ok(Ok(safety_m)) => {
+                state.safety_m = safety_m;
+                state.opened = Some(plan.fingerprint);
+            }
+            Ok(Err(e)) => {
+                state.error = Some(match e {
+                    EngineError::InvalidInput(text) => text,
+                    e => e.to_string(),
+                });
+                state.untold = true;
+            }
+            Err(_) => {
+                state.error = Some("The charts could not be prepared.".into());
+                state.untold = true;
+            }
+        }
+        state.running = false;
+        drop(state);
+        self.done.notify_all();
+    }
+
+    fn open(&self, plan: &Plan) -> Result<Engine> {
+        let slot = self.slot()?;
+        self.check_space(&slot.dir)?;
+        private_folder(&slot.dir)?;
+        self.copy(plan, &slot.dir)?;
+
+        let mut cfg = EngineConfig::new(slot.dir, plan.dirs.clone());
+        cfg.plugins_disabled = true;
+        cfg.no_tick_thread = true;
+        cfg.plugin_launcher = None;
+        cfg.library_dirs = Vec::new();
+        let engine = Engine::open_with_hooks(cfg, self.hooks.open.clone())?;
+        if !engine.wait_for_data_open(DATA_WAIT) {
+            return Err(EngineError::Store(
+                "the MCP server's own data file can't be opened".into(),
+            ));
+        }
+        // A large chart set takes as long as it takes.
+        while !engine.wait_for_first_chart_scan(DATA_WAIT) {}
+        while !engine.wait_for_tides(DATA_WAIT) {}
+        Ok(engine)
+    }
+
+    /// The engine folder of this reader: the one it has, or a free one.
+    fn slot(&self) -> Result<Slot> {
+        if let Some(slot) = lock(&self.state).slot.clone() {
+            return Ok(slot);
+        }
+        let own = &self.cfg.own_dir;
+        self.refuse_dhruvas(own)?;
+        private_folder(own)?;
+        fs::set_permissions(own, Permissions::from_mode(0o700)).map_err(|e| cannot(own, e))?;
+        for name in SLOTS {
+            let path = own.join(format!("{name}.lock"));
+            let file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .mode(0o600)
+                .open(&path)
+                .map_err(|e| cannot(&path, e))?;
+            if flock(&file, FlockOperation::NonBlockingLockExclusive).is_err() {
+                continue;
+            }
+            let dir = own.join(name);
+            self.refuse_dhruvas(&dir)?;
+            let slot = Slot {
+                dir,
+                _lock: Arc::new(file),
+            };
+            lock(&self.state).slot = Some(slot.clone());
+            return Ok(slot);
+        }
+        Err(EngineError::InvalidInput(BOTH_IN_USE.into()))
+    }
+
+    fn refuse_dhruvas(&self, folder: &Path) -> Result<()> {
+        match &self.cfg.dhruva_data {
+            Some(dhruva) if real_path(folder).starts_with(real_path(dhruva)) => {
+                Err(EngineError::InvalidInput(IN_DHRUVA.into()))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Prepared charts take as much room here as in Dhruva's folder.
+    fn check_space(&self, dir: &Path) -> Result<()> {
+        let theirs = self
+            .cfg
+            .dhruva_data
+            .as_ref()
+            .map_or(0, |d| folder_bytes(&d.join(PREPARED_DIR)));
+        let need = theirs.saturating_sub(folder_bytes(&dir.join(PREPARED_DIR))) + SPARE_BYTES;
+        let free_bytes = self
+            .hooks
+            .free_bytes
+            .unwrap_or(dhruva_engine::import::free_bytes);
+        // The folder may not be there yet: ask about the one that will hold it.
+        let there = dir.ancestors().find(|p| p.exists()).unwrap_or(dir);
+        // Where free space can't be told, go on.
+        match free_bytes(there) {
+            Ok(free) if free < need => Err(EngineError::InvalidInput(NO_SPACE.into())),
+            _ => Ok(()),
+        }
+    }
+
+    /// Fill the engine folder `dir` with what `plan` and Dhruva hold.
+    fn copy(&self, plan: &Plan, dir: &Path) -> Result<()> {
+        let mut store = Store::open(&dir.join(DB_FILE))?;
+        // Nothing Dhruva no longer has may stay.
+        for key in COPIED_KEYS {
+            store.delete_setting(key)?;
+        }
+        for (key, _) in store.settings_with_prefix(KEY_CM93_OFFSETS)? {
+            store.delete_setting(&key)?;
+        }
+        for group in store.list_chart_groups()? {
+            store.delete_chart_group(&group.id)?;
+        }
+        for (key, value) in &plan.rows {
+            store.set_setting(key, value)?;
+        }
+        for group in &plan.groups {
+            store.save_chart_group(group)?;
+        }
+        drop(store);
+
+        let tides = dir.join(USER_DIR);
+        match fs::remove_dir_all(&tides) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(cannot(&tides, e)),
+            _ => {}
+        }
+        if self.cfg.tides.is_empty() {
+            if let Some(dhruva) = &self.cfg.dhruva_data {
+                for file in files_in(&dhruva.join(USER_DIR)) {
+                    copy_into(&file, &tides)?;
+                }
+            }
+        } else {
+            for file in self.cfg.tides.iter().filter(|p| p.is_file()) {
+                copy_into(file, &tides)?;
+                // An IDX file goes with the HARMONIC file beside it.
+                if let Some(harmonic) = harmonic_of(file).filter(|p| p.is_file()) {
+                    copy_into(&harmonic, &tides)?;
+                }
+            }
+        }
+
+        // Saves opening every chart again. Ours stays if Dhruva has none.
+        if let Some(dhruva) = &self.cfg.dhruva_data
+            && self.cfg.charts.is_empty()
+        {
+            let list = dhruva.join(CHART_LIST_FILE);
+            if list.is_file() {
+                fs::copy(&list, dir.join(CHART_LIST_FILE)).map_err(|e| cannot(&list, e))?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// What the engine would be made from now.
+fn plan(cfg: &ReaderConfig) -> Result<Plan> {
+    let saved = cfg.dhruva_data.as_deref().map(Saved::at);
+    let (mut rows, groups) = match saved.filter(Saved::exists) {
+        Some(saved) => {
+            let s = saved.reader_settings()?;
+            (s.rows, s.groups)
+        }
+        None => (Vec::new(), Vec::new()),
+    };
+    let saved_dirs: Option<Vec<PathBuf>> = rows
+        .iter()
+        .find(|(k, _)| k == KEY_CHART_DIRS)
+        .and_then(|(_, json)| serde_json::from_str(json).ok());
+    // The engine here has no library folders: it would name Dhruva's as
+    // lost. Dhruva's Charts folder is one of the chart folders instead.
+    // The chart folders are set below.
+    rows.retain(|(k, _)| k != KEY_LIBRARY_KNOWN && k != KEY_CHART_DIRS);
+
+    let dirs = if cfg.charts.is_empty() {
+        let mut dirs = saved_dirs.unwrap_or_else(|| {
+            default_chart_dirs(
+                std::env::var("DHRUVA_CHART_DIRS").ok(),
+                std::env::var_os("HOME").map(PathBuf::from),
+            )
+        });
+        if let Some(dhruva) = &cfg.dhruva_data {
+            let own = dhruva.join(DHRUVA_CHARTS);
+            if own.is_dir() && !dirs.contains(&own) {
+                dirs.push(own);
+            }
+        }
+        dirs
+    } else {
+        // A group of Dhruva's folders would hide the named ones.
+        rows.retain(|(k, _)| k != KEY_GROUP_ACTIVE);
+        cfg.charts.clone()
+    };
+    let json = |v| serde_json::to_string(v).map_err(|e| EngineError::Store(e.to_string()));
+    rows.push((KEY_CHART_DIRS.into(), json(&dirs)?));
+    if !cfg.tides.is_empty() {
+        rows.retain(|(k, _)| k != KEY_FILES);
+        // A HARMONIC file named with its IDX is not a source of its own.
+        let companions: Vec<PathBuf> = cfg.tides.iter().filter_map(|p| harmonic_of(p)).collect();
+        let names: Vec<PathBuf> = cfg
+            .tides
+            .iter()
+            .filter(|p| p.is_file() && !companions.contains(p))
+            .filter_map(|p| p.file_name().map(PathBuf::from))
+            .collect();
+        rows.push((KEY_FILES.into(), json(&names)?));
+    }
+
+    let mut h = DefaultHasher::new();
+    rows.hash(&mut h);
+    for g in &groups {
+        (&g.id, &g.name).hash(&mut h);
+        for e in &g.elements {
+            (&e.path, &e.excluded).hash(&mut h);
+        }
+    }
+    // A chart folder that comes or goes, or gets a new chart.
+    for dir in &dirs {
+        (dir, fs::read_dir(dir).is_ok()).hash(&mut h);
+        hash_file(dir, &mut h);
+    }
+    for file in &cfg.tides {
+        hash_file(file, &mut h);
+    }
+    if let Some(dhruva) = &cfg.dhruva_data {
+        hash_file(&dhruva.join(CHART_LIST_FILE), &mut h);
+        for file in files_in(&dhruva.join(USER_DIR)) {
+            file.hash(&mut h);
+            hash_file(&file, &mut h);
+        }
+    }
+    Ok(Plan {
+        rows,
+        groups,
+        dirs,
+        fingerprint: h.finish(),
+    })
+}
+
+/// The chart folders of a Dhruva that has saved none, as the app picks them
+/// (`_defaultChartDirs` in `app/lib/main.dart`).
+fn default_chart_dirs(env: Option<String>, home: Option<PathBuf>) -> Vec<PathBuf> {
+    if let Some(env) = env.filter(|e| !e.is_empty()) {
+        return env
+            .split(':')
+            .filter(|d| !d.is_empty())
+            .map(PathBuf::from)
+            .collect();
+    }
+    home.map(|h| h.join("Documents/Charts"))
+        .filter(|d| d.is_dir())
+        .into_iter()
+        .collect()
+}
+
+/// Add the size and modified time of `path` to `h`.
+fn hash_file(path: &Path, h: &mut DefaultHasher) {
+    fs::metadata(path)
+        .ok()
+        .map(|m| (m.len(), m.modified().ok()))
+        .hash(h);
+}
+
+/// The files in `dir`, in name order. None if it can't be read.
+fn files_in(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut files: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file())
+        .collect();
+    files.sort();
+    files
+}
+
+/// The bytes of the files under `dir`; links are not followed.
+fn folder_bytes(dir: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .map(|e| match e.metadata() {
+            Ok(m) if m.is_dir() => folder_bytes(&e.path()),
+            Ok(m) => m.len(),
+            Err(_) => 0,
+        })
+        .sum()
+}
+
+fn harmonic_of(path: &Path) -> Option<PathBuf> {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("idx"))
+        .then(|| path.with_extension(""))
+}
+
+fn copy_into(file: &Path, dir: &Path) -> Result<()> {
+    let Some(name) = file.file_name() else {
+        return Ok(());
+    };
+    private_folder(dir)?;
+    fs::copy(file, dir.join(name)).map_err(|e| cannot(file, e))?;
+    Ok(())
+}
+
+fn private_folder(dir: &Path) -> Result<()> {
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+        .map_err(|e| cannot(dir, e))
+}
+
+fn cannot(path: &Path, e: io::Error) -> EngineError {
+    EngineError::Store(format!("cannot use {}: {e}", path.display()))
+}
+
+/// `path` with the links of the part that exists followed.
+fn real_path(path: &Path) -> PathBuf {
+    for there in path.ancestors() {
+        if let Ok(real) = there.canonicalize() {
+            return match path.strip_prefix(there) {
+                Ok(rest) if !rest.as_os_str().is_empty() => real.join(rest),
+                _ => real,
+            };
+        }
+    }
+    path.to_path_buf()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_chart_folders_are_those_of_the_app() {
+        let home = tempfile::tempdir().unwrap();
+        let h = || Some(home.path().to_path_buf());
+        assert!(default_chart_dirs(None, h()).is_empty());
+        let docs = home.path().join("Documents/Charts");
+        fs::create_dir_all(&docs).unwrap();
+        assert_eq!(default_chart_dirs(None, h()), std::slice::from_ref(&docs));
+        assert_eq!(default_chart_dirs(Some(String::new()), h()), [docs]);
+        assert_eq!(
+            default_chart_dirs(Some("/a::/b".into()), h()),
+            [PathBuf::from("/a"), PathBuf::from("/b")]
+        );
+    }
+
+    fn assert_send_sync<T: Send + Sync>() {}
+
+    #[test]
+    fn two_threads_may_share_a_reader() {
+        assert_send_sync::<Reader>();
+    }
+}

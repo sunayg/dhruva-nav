@@ -21,7 +21,7 @@ type Result<T> = std::result::Result<T, EngineError>;
 /// The only settings the server takes from Dhruva, besides the CM93 offsets
 /// (every key starting [`KEY_CM93_OFFSETS`]). Nothing else may be copied,
 /// above all nothing of the anchor watch or route following.
-const COPIED_KEYS: [&str; 12] = [
+pub(crate) const COPIED_KEYS: [&str; 12] = [
     KEY_CHART_DIRS,
     KEY_LIBRARY_KNOWN,
     KEY_GROUP_ACTIVE,

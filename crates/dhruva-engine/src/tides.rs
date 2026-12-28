@@ -28,7 +28,7 @@ use crate::error::EngineError;
 type Result<T> = std::result::Result<T, EngineError>;
 
 const BUILTIN_DIR: &str = "builtin-tides";
-const USER_DIR: &str = "user-tides";
+pub const USER_DIR: &str = "user-tides";
 pub const KEY_FILES: &str = "tide_files";
 pub const KEY_BUILTIN_OFF: &str = "tides_builtin_off";
 

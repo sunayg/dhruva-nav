@@ -298,10 +298,10 @@ const BUILTIN_BASEMAP_DIR: &str = "builtin-basemap";
 pub const DB_FILE: &str = "dhruva.sqlite";
 /// Folder in the data folder for prepared ENC cells (`.dpc`): only a cache,
 /// kept across restarts so a cell is not parsed again.
-const PREPARED_DIR: &str = "prepared";
+pub const PREPARED_DIR: &str = "prepared";
 /// The saved chart list (issue #89): what the last scan found, so a start
 /// shows the charts before the folders are checked again.
-const CHART_LIST_FILE: &str = "charts.list";
+pub const CHART_LIST_FILE: &str = "charts.list";
 /// Highest zoom a tile is drawn at (as the raster renderer).
 const MAX_ZOOM: u8 = 22;
 pub const KEY_CHART_DIRS: &str = "chart_dirs";

@@ -7,4 +7,6 @@ pub mod gate;
 #[cfg(feature = "gate")]
 pub mod pairing;
 #[cfg(feature = "reader")]
+pub mod reader;
+#[cfg(feature = "reader")]
 pub mod saved;
