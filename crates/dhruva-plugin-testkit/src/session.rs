@@ -1106,6 +1106,7 @@ impl Kit {
         self.next_run = Run::None;
         match r? {
             CallOutput::Value(Value::Text(t)) => Ok(t),
+            CallOutput::BadLine(why) => Err(CallError::Failed(why)),
             _ => Err(CallError::Failed("the tool gave no text".into())),
         }
     }
@@ -1126,7 +1127,9 @@ impl Kit {
             args,
         })? {
             CallOutput::Value(v) => Ok(v),
-            CallOutput::Done => Err(CallError::Failed("the command gave no value".into())),
+            CallOutput::Done | CallOutput::BadLine(_) => {
+                Err(CallError::Failed("the command gave no value".into()))
+            }
         }
     }
 
@@ -1149,7 +1152,9 @@ impl Kit {
             args,
         })? {
             CallOutput::Value(v) => Ok(v),
-            CallOutput::Done => Err(CallError::Failed("the job gave no value".into())),
+            CallOutput::Done | CallOutput::BadLine(_) => {
+                    Err(CallError::Failed("the job gave no value".into()))
+                }
         }
     }
 
@@ -1229,7 +1234,9 @@ impl Kit {
             })
             .and_then(|o| match o {
                 CallOutput::Value(v) => Ok(v),
-                CallOutput::Done => Err(CallError::Failed("the job gave no value".into())),
+                CallOutput::Done | CallOutput::BadLine(_) => {
+                    Err(CallError::Failed("the job gave no value".into()))
+                }
             });
         lock(&self.shared.started).push(StartedJob {
             job: p.job,

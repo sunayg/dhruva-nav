@@ -18,18 +18,24 @@ use uuid::Uuid;
 
 use crate::gate::AppGrant;
 use crate::live::words::{
-    MAX_PLUGIN_LIST_BYTES, MAX_WEATHER_ASKS, MAX_WEATHER_BYTES, NEEDS_YES, NO_SUCH_RUN,
-    NO_SUCH_TOOL, NOT_SWITCHED_ON, PLUGIN_BROKE, PLUGIN_BROKEN, PLUGIN_BUSY, PLUGIN_LATE,
-    PLUGIN_NOT_RUNNING, PLUGIN_PERSON, PLUGIN_REFUSED, PLUGIN_STOPPED, TOO_MANY_PLACES,
-    TOO_MUCH_WEATHER,
+    MAX_PLUGIN_LIST_BYTES, MAX_WEATHER_ASKS, MAX_WEATHER_BYTES, NEEDS_BOTH, NEEDS_POSITION,
+    NEEDS_ROUTES, NEEDS_YES, NO_SUCH_RUN, NO_SUCH_TOOL, NOT_SWITCHED_ON, PLUGIN_BROKE,
+    PLUGIN_BROKEN, PLUGIN_BUSY, PLUGIN_LATE, PLUGIN_NOT_RUNNING, PLUGIN_PERSON, PLUGIN_REFUSED,
+    PLUGIN_STOPPED, TOO_MANY_PLACES, TOO_MUCH_WEATHER,
 };
 use crate::live::{
-    ForecastNow, No, PluginNow, PluginsNow, RunNow, Told, ToolNow, WeatherAsk, WeatherNow,
+    ForecastNow, LeftOut, No, PluginNow, PluginsNow, RunNow, Told, ToolNow, WeatherAsk, WeatherNow,
     WeatherValue,
 };
 
 /// Runs remembered for one app: the engine keeps 8 ended ones, and one goes.
 const RUNS_PER_APP: usize = 9;
+
+/// Where the run numbers told to apps start: somewhere else each time, so
+/// that a number from before a restart names no other run.
+pub fn run_base() -> u64 {
+    u64::from(Uuid::new_v4().as_fields().0)
+}
 
 /// The runs apps started, by the number the app was told: which app, and with
 /// which plugin.
@@ -188,7 +194,8 @@ pub enum May {
     /// Switched on for it, but the plugin is not running: nothing to check
     /// it against.
     NotRunning,
-    No,
+    /// Why not.
+    No(&'static str),
 }
 
 /// `facts`: the running plugins, just read.
@@ -197,9 +204,19 @@ pub fn switched(app: &AppGrant, id: &str, facts: &[AssistPlugin]) -> May {
         Some(p) if app.may_use(&p.id, p.key.as_deref(), p.needs_position, p.needs_routes) => {
             May::Yes(p.clone())
         }
-        Some(_) => May::No,
+        // Switched on for it: what it lacks may be told.
+        Some(p) if app.plugins.iter().any(|g| g.id == p.id && g.key == p.key) => {
+            let position = p.needs_position && !app.allow.position;
+            let routes = p.needs_routes && !app.allow.routes;
+            May::No(match (position, routes) {
+                (true, true) => NEEDS_BOTH,
+                (true, false) => NEEDS_POSITION,
+                _ => NEEDS_ROUTES,
+            })
+        }
+        Some(_) => May::No(NOT_SWITCHED_ON),
         None if app.plugins.iter().any(|p| p.id == id) => May::NotRunning,
-        None => May::No,
+        None => May::No(NOT_SWITCHED_ON),
     }
 }
 
@@ -212,7 +229,7 @@ pub fn usable(may: May) -> Result<AssistPlugin, No> {
     match may {
         May::Yes(p) => Ok(p),
         May::NotRunning => Err(refused(PLUGIN_NOT_RUNNING)),
-        May::No => Err(refused(NOT_SWITCHED_ON)),
+        May::No(why) => Err(refused(why)),
     }
 }
 
@@ -235,8 +252,26 @@ pub fn not_run(why: AssistRefused) -> No {
     }
 }
 
+/// A plugin's tools without their schemas.
+fn listed(p: &AssistPlugin) -> PluginNow {
+    PluginNow {
+        id: p.id.clone(),
+        name: p.name.clone(),
+        tools: p
+            .tools
+            .iter()
+            .map(|t| ToolNow {
+                name: t.name.clone(),
+                description: t.description.clone(),
+                needs_yes: t.uses_network,
+                input_schema: None,
+            })
+            .collect(),
+    }
+}
+
 /// The plugins `app` may use, without the schemas of their tools. Those that
-/// don't fit are named.
+/// don't fit are given by id and name.
 pub fn plugin_list(app: &AppGrant, facts: &[AssistPlugin]) -> Result<PluginsNow, No> {
     let mut list = PluginsNow {
         plugins: Vec::new(),
@@ -247,29 +282,27 @@ pub fn plugin_list(app: &AppGrant, facts: &[AssistPlugin]) -> Result<PluginsNow,
         if p.blocked || !matches!(switched(app, &p.id, facts), May::Yes(_)) {
             continue;
         }
-        let plugin = PluginNow {
-            id: p.id.clone(),
-            name: p.name.clone(),
-            tools: p
-                .tools
-                .iter()
-                .map(|t| ToolNow {
-                    name: t.name.clone(),
-                    description: t.description.clone(),
-                    needs_yes: t.uses_network,
-                    input_schema: None,
-                })
-                .collect(),
-        };
+        let plugin = listed(p);
         let size = serde_json::to_vec(&plugin).map_err(|_| No::Failed)?.len();
         if bytes + size > MAX_PLUGIN_LIST_BYTES {
-            list.left_out.push(plugin.name);
+            list.left_out.push(LeftOut {
+                id: plugin.id,
+                name: plugin.name,
+            });
         } else {
             bytes += size;
             list.plugins.push(plugin);
         }
     }
     Ok(list)
+}
+
+/// One plugin, asked for by its id: it needs no list.
+pub fn plugin_one(plugin: &AssistPlugin) -> Result<PluginNow, No> {
+    if plugin.blocked {
+        return Err(refused(PLUGIN_BROKEN));
+    }
+    Ok(listed(plugin))
 }
 
 /// One tool with the schema of its arguments.

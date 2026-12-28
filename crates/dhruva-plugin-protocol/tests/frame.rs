@@ -455,6 +455,10 @@ fn round_trips_every_message_kind() {
             id: CallId(3),
             result: Err("boom".into()),
         },
+        FromHost::CallDone {
+            id: CallId(4),
+            result: Ok(CallOutput::BadLine("too long".into())),
+        },
         FromHost::Fault {
             plugin: p.clone(),
             kind: FaultKind::Deadline,

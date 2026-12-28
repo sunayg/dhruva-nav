@@ -109,6 +109,8 @@ pub(crate) struct LiveDesk {
     book: Mutex<Book>,
     /// The plugin runs apps started. A leaf lock.
     runs: Mutex<plugins::Runs>,
+    /// The number an app is told for the engine's run 0.
+    run_base: u64,
     /// This window stopped answering: it shows no AI draft until it answers
     /// again.
     lost: AtomicBool,
@@ -143,6 +145,7 @@ impl LiveDesk {
             reads: AtomicUsize::new(0),
             book: Mutex::default(),
             runs: Mutex::default(),
+            run_base: dhruva_ai_tools::engine_side::run_base(),
             lost: AtomicBool::new(false),
             drop_due: AtomicBool::new(false),
             checking: Arc::default(),
@@ -577,6 +580,7 @@ impl Live for LiveDesk {
             Ask::Draft { .. } => true,
             // Each plugin needs what it may remember: seen for each.
             Ask::Plugins
+            | Ask::PluginOne { .. }
             | Ask::PluginTool { .. }
             | Ask::PluginRun { .. }
             | Ask::PluginResult { .. } => true,
@@ -592,6 +596,7 @@ impl Live for LiveDesk {
                 engine_side::weather(&engine, &asks, until)
             }
             Ask::Plugins => self.plugin_list(app.id),
+            Ask::PluginOne { plugin } => self.plugin_one(app.id, &plugin),
             Ask::PluginTool { plugin, tool } => self.plugin_tool(app.id, &plugin, &tool),
             Ask::PluginRun { plugin, tool, args } => self.plugin_run(app.id, &plugin, &tool, &args),
             Ask::PluginResult { run } => self.plugin_result(app.id, run),

@@ -113,6 +113,8 @@ fn answer_of(result: Result<CallOutput, String>) -> Result<String, Failure> {
     match result {
         Ok(CallOutput::Value(Value::Text(t))) if t.len() <= MAX_ASSIST_ANSWER_BYTES => Ok(t),
         Ok(CallOutput::Value(Value::Text(_))) => bad("The plugin's answer is over 48 KiB."),
+        // Refused by the host: Dhruva's reason, not the plugin's.
+        Ok(CallOutput::BadLine(why)) => bad(&validate::clip(&why, MAX_TEXT_CHARS)),
         Ok(_) => bad("The plugin gave no answer."),
         Err(t) => Err(Failure::Plugin(validate::clip(&t, MAX_TEXT_CHARS))),
     }
@@ -757,6 +759,10 @@ mod tests {
 
     #[test]
     fn only_the_plugins_own_words_are_the_plugins_refusal() {
+        // A line the host would not pass on is Dhruva's reason.
+        let why = "the line to ask a person is empty".to_string();
+        let got = asked(answer_of(Ok(CallOutput::BadLine(why.clone()))));
+        assert_eq!(got, Err(AssistRefused::Bad(why)));
         let got = asked(Err(Failure::Plugin("no".into())));
         assert_eq!(got, Err(AssistRefused::Plugin("no".into())));
         for (why, refused) in [

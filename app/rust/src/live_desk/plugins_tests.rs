@@ -219,6 +219,12 @@ impl Rig {
         }
     }
 
+    /// How the engine says the run an app knows as `run` stands.
+    fn run_state(&self, app: Uuid, run: u64) -> AssistState {
+        let run = self.apps.live().unwrap().engine_run(run);
+        self.engine.assist_state(app, run)
+    }
+
     fn ended(&self, app: &AppGrant, run: u64) -> RunNow {
         let mut now = None;
         wait_until("the run ends", || {
@@ -352,7 +358,7 @@ fn switched_off_or_removed_half_way_gives_nothing_and_cancels() {
     };
     let cancelled = |app: Uuid, run| {
         wait_until("the run is cancelled", || {
-            r.engine.assist_state(app, run) == dhruva_engine::plugins::assist::AssistState::Gone
+            r.run_state(app, run) == AssistState::Gone
         });
     };
     // Switched off in Dhruva.
@@ -591,10 +597,14 @@ fn the_row_of_a_stopped_plugin_reads_network_from_the_installed_plugin() {
     let mut old = app.plugins[0].clone();
     old.network = false;
     grants.set_plugin(app.id, &app.plugins, old, true).unwrap();
+    let running = r.apps.list().unwrap()[0].plugins[0].needs.clone();
+    assert!(!running.is_empty());
     r.engine.plugin_set_on(ID, false).unwrap();
     wait_until("the probe stops", || r.engine.assist_plugins().is_empty());
     let row = r.apps.list().unwrap()[0].plugins[0].clone();
     assert_eq!((row.id.as_str(), row.on, row.network), (ID, true, true));
+    // What it was ever granted is still said of it.
+    assert_eq!(row.needs, running);
 }
 
 #[test]
@@ -814,7 +824,7 @@ fn turning_one_plugin_off_cancels_only_its_runs() {
         .unwrap();
     let app = r.grant(app.id);
     wait_until("its run is cancelled", || {
-        r.engine.assist_state(app.id, going.run) == AssistState::Gone
+        r.run_state(app.id, going.run) == AssistState::Gone
     });
     assert!(r.result(&app, kept).unwrap().answer.is_some());
 }

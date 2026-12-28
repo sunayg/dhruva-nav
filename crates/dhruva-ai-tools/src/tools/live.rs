@@ -12,11 +12,11 @@ use dhruva_core::{LatLon, distance_nm};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::plugins::{INCOMPLETE, closed_line, either, freshness};
+use super::plugins::{INCOMPLETE, age_h, closed_line, either, freshness};
 use super::route::{MAX_SPEED_KN, MIN_SPEED_KN, resolve};
 use super::{
     Answer, Ctx, Dhruva, FromFiles, NAVIGATION, Point, Pos, RouteRef, ToolError, clean, degrees,
-    from_files, json, nm, pos, round, text, time_arg, utc,
+    from_files, is_cut, json, nm, pos, round, text, time_arg, utc,
 };
 use crate::live::words::{
     ANCHOR_DRAGGING, ANCHOR_GPS_LOST, ANCHOR_NOT_ON_THIS_DEVICE, ANCHOR_OFF, ANCHOR_POOR_ACCURACY,
@@ -511,12 +511,15 @@ fn places(ctx: &Ctx, args: WeatherArgs) -> Result<Places, ToolError> {
 #[derive(Serialize)]
 pub(super) struct Source {
     source: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    text_cut: bool,
 }
 
 impl Source {
     pub(super) fn new(source: &str) -> Source {
         Source {
             source: clean(source),
+            text_cut: is_cut(source),
         }
     }
 }
@@ -525,7 +528,8 @@ impl Source {
 struct Forecast {
     data_from_plugin: Source,
     run_utc: Option<String>,
-    age_h: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    age_h: Option<f64>,
 }
 
 #[derive(Serialize)]
@@ -689,7 +693,7 @@ pub fn weather(ctx: &Ctx, args: WeatherArgs) -> Result<Answer, ToolError> {
             .map(|(source, run_ms)| Forecast {
                 data_from_plugin: Source::new(&source),
                 run_utc: time_of(run_ms),
-                age_h: round(now_ms.saturating_sub(run_ms) as f64 / 3_600_000.0, 1),
+                age_h: age_h(now_ms, run_ms),
             })
             .collect(),
         places,

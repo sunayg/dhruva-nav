@@ -209,6 +209,14 @@ fn clean(text: &str) -> String {
         .collect()
 }
 
+/// Whether [`clean`] leaves the end of `text` out.
+fn is_cut(text: &str) -> bool {
+    text.chars()
+        .filter(|c| !is_hidden(*c))
+        .nth(MAX_TEXT_CHARS)
+        .is_some()
+}
+
 fn from_files(text: &str) -> FromFiles {
     from_files_up_to(text, MAX_TEXT_CHARS)
 }

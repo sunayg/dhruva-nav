@@ -19,11 +19,11 @@ use serde_json::{Map, Value, json};
 
 use super::live::{CLOSED, Source, ask, how_long, told};
 use super::propose::{MUST_OPEN_DOWNLOAD, propose};
-use super::{Answer, Ctx, Dhruva, NAVIGATION, ToolError, clean, round, text, utc};
+use super::{Answer, Ctx, Dhruva, NAVIGATION, ToolError, clean, is_cut, round, text, utc};
 use crate::drafts_box::Proposal;
 use crate::engine_side::{
-    May, Runs, not_run, plugin_list, remember_run, run_now, started, switched, take_runs, tool_now,
-    usable, weather,
+    May, Runs, not_run, plugin_list, plugin_one, remember_run, run_base, run_now, started,
+    switched, take_runs, tool_now, usable, weather,
 };
 use crate::gate::AppGrant;
 use crate::live::words::{NO_SUCH_RUN, NOT_SWITCHED_ON, PLUGIN_REFUSED};
@@ -44,6 +44,7 @@ const DAY_S: i64 = 24 * 3600;
 /// How far ahead of the clock a forecast's time may be.
 const AHEAD_S: i64 = 60;
 
+const NOT_ALL_FIT: &str = "Not all plugins fit here. Ask for one by its id.";
 const NO_TOOLS: &str = "No plugin offers tools to AI apps. A plugin may need an update.";
 const PREPARING: &str = "Still preparing the plugins. Ask again in a minute.";
 const NOT_COPIED: &str = "The plugins can't be copied.";
@@ -52,6 +53,8 @@ const CANT_RUN: &str = "The plugins can't run while Dhruva is closed.";
 const OPENED: &str = "Dhruva has opened. Ask again.";
 pub(super) const INCOMPLETE: &str = "The list of forecasts may not be complete.";
 const OLD: &str = "This forecast is old. Get a new one in Dhruva before you rely on it.";
+const SOME_OLD: &str =
+    "Some of these forecasts are old. Get new ones in Dhruva before you rely on them.";
 const CLOCK: &str = "This computer's clock may be wrong: a forecast is dated later than now.";
 const ENDED: &str = "These forecasts end before now.";
 const ON_HAND: &str = "Forecasts on hand. Dhruva can't tell which one the plugin used \
@@ -62,12 +65,25 @@ const FROM_OPEN: &str = "A plugin in Dhruva, open on this computer.";
 const FROM_COPY: &str = "A plugin running in Dhruva's MCP server, on a copy.";
 
 /// The runs started in the server's copy of the plugins.
-#[derive(Debug, Default)]
-pub struct ClosedRuns(Mutex<Runs>);
+#[derive(Debug)]
+pub struct ClosedRuns {
+    runs: Mutex<Runs>,
+    /// The number an app is told for the engine's run 0.
+    base: u64,
+}
+
+impl Default for ClosedRuns {
+    fn default() -> ClosedRuns {
+        ClosedRuns {
+            runs: Mutex::default(),
+            base: COPY_RUNS + run_base(),
+        }
+    }
+}
 
 impl ClosedRuns {
     fn lock(&self) -> MutexGuard<'_, Runs> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.runs.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -109,6 +125,14 @@ pub(super) fn closed_line(taken: DateTime<Utc>) -> String {
     )
 }
 
+/// The first words of an answer from the copy that holds no forecast.
+fn copy_line(taken: DateTime<Utc>) -> String {
+    format!(
+        "Dhruva is closed. This is its plugins' copy, read {}.",
+        taken.format("%Y-%m-%dT%H:%MZ")
+    )
+}
+
 /// How old the forecasts are, and what is wrong with them. `runs`: the run
 /// time of each; `last_valid_ms`: the latest time any of them speaks of.
 pub(super) fn freshness(now_ms: i64, runs: &[i64], last_valid_ms: Option<i64>) -> Vec<String> {
@@ -130,7 +154,8 @@ pub(super) fn freshness(now_ms: i64, runs: &[i64], last_valid_ms: Option<i64>) -
             )
         });
         if oldest > DAY_S {
-            said.push(OLD.to_string());
+            let old = if runs.len() == 1 { OLD } else { SOME_OLD };
+            said.push(old.to_string());
         }
     }
     if ages.min().is_some_and(|s| s < -AHEAD_S) {
@@ -153,25 +178,48 @@ fn cleaned(v: &Value) -> Value {
     }
 }
 
-/// Whether an answer holds places, which may be a route.
-fn has_places(v: &Value) -> bool {
+/// The age of a forecast in hours. None for one dated ahead of the clock by
+/// more than a little: it has no age.
+pub(super) fn age_h(now_ms: i64, run_ms: i64) -> Option<f64> {
+    let s = now_ms.saturating_sub(run_ms) / 1000;
+    (s >= -AHEAD_S).then(|| round(s.max(0) as f64 / 3600.0, 1))
+}
+
+/// Text longer than this may spell out a route.
+const LONG_TEXT: usize = 200;
+
+/// Whether an answer may hold places, which may be a route: a number, in
+/// any form, a key about places, or a long text.
+fn may_hold_places(v: &Value) -> bool {
     match v {
-        Value::Array(a) => a.iter().any(has_places),
+        Value::Number(_) => true,
+        Value::String(s) => s.chars().any(|c| c.is_numeric()) || s.chars().nth(LONG_TEXT).is_some(),
+        Value::Array(a) => a.iter().any(may_hold_places),
         Value::Object(o) => o.iter().any(|(k, v)| {
             let k = k.to_ascii_lowercase();
-            k.starts_with("lat") || k.contains("route") || k == "coordinates" || has_places(v)
+            k.starts_with("lat") || k.contains("route") || k == "coordinates" || may_hold_places(v)
         }),
+        _ => false,
+    }
+}
+
+/// Whether [`cleaned`] cut a text short.
+fn cut(v: &Value) -> bool {
+    match v {
+        Value::String(s) => is_cut(s),
+        Value::Array(a) => a.iter().any(cut),
+        Value::Object(o) => o.iter().any(|(k, v)| is_cut(k) || cut(v)),
         _ => false,
     }
 }
 
 /// The answer to a call that a plugin refused, in its words.
 pub(crate) fn plugin_refusal(why: &str) -> String {
-    json!({
-        "refused": PLUGIN_REFUSED,
-        "data_from_plugin": { "why": clean(why) },
-    })
-    .to_string()
+    let mut data = json!({ "why": clean(why) });
+    if is_cut(why) {
+        data["text_cut"] = Value::Bool(true);
+    }
+    json!({ "refused": PLUGIN_REFUSED, "data_from_plugin": data }).to_string()
 }
 
 fn refused(why: &str) -> ToolError {
@@ -276,6 +324,10 @@ fn from_copy(ctx: &Ctx, d: &Dhruva, what: Ask, end: Instant) -> Result<Told, Too
                 .map(Told::Plugins)
                 .map_err(no)
         }
+        Ask::PluginOne { plugin } => {
+            let p = may_use_copy(ctx, d, &plugin)?;
+            plugin_one(&p).map(Told::PluginOne).map_err(no)
+        }
         Ask::PluginTool { plugin, tool } => {
             let p = may_use_copy(ctx, d, &plugin)?;
             tool_now(&p, &tool).map(Told::PluginTool).map_err(no)
@@ -290,7 +342,7 @@ fn from_copy(ctx: &Ctx, d: &Dhruva, what: Ask, end: Instant) -> Result<Told, Too
                 e.assist_start(app, &plugin, &tool, &args.to_string())
             })?
             .map_err(|why| no(not_run(why)))?;
-            let run = COPY_RUNS + run;
+            let run = d.runs.base + run;
             remember_run(&mut d.runs.lock(), run, app, &plugin);
             // Taken away while the run was being started.
             if let Err(e) = may_use_copy(ctx, d, &plugin) {
@@ -321,7 +373,7 @@ fn cancel_runs(ctx: &Ctx, d: &Dhruva, plugin: &str) {
     let gone = take_runs(&mut d.runs.lock(), app, plugin);
     let _ = ctx.reader.with_plugins(|e| {
         for run in gone {
-            e.assist_cancel_run(app, run - COPY_RUNS);
+            e.assist_cancel_run(app, run - d.runs.base);
         }
     });
 }
@@ -334,14 +386,17 @@ fn copy_result(ctx: &Ctx, d: &Dhruva, run: u64) -> Result<RunNow, ToolError> {
         _ => return Err(refused(NO_SUCH_RUN)),
     };
     let (state, forecasts) = on_copy(ctx, |e| {
-        (e.assist_state(app, run - COPY_RUNS), e.forecasts_on_hand())
+        (
+            e.assist_state(app, run - d.runs.base),
+            e.forecasts_on_hand(),
+        )
     })?;
     // After reading, so that nothing read is told once it is taken away.
     let facts = on_copy(ctx, Engine::assist_plugins)?;
     let running = match switched(&grant_now(d)?, &plugin, &facts) {
         May::Yes(_) => true,
         May::NotRunning => false,
-        May::No => {
+        May::No(_) => {
             cancel_runs(ctx, d, &plugin);
             return Err(refused(NOT_SWITCHED_ON));
         }
@@ -354,7 +409,7 @@ struct Listed {
     #[serde(skip_serializing_if = "Option::is_none")]
     summary: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    message: Option<&'static str>,
+    message: Option<String>,
     data_from_plugin: Value,
     note: &'static str,
 }
@@ -365,78 +420,125 @@ fn tool_value(t: &ToolNow) -> Value {
         "description": clean(&t.description),
         "a_person_is_asked": t.needs_yes,
     });
+    let mut was_cut = is_cut(&t.name) || is_cut(&t.description);
     if let Some(schema) = &t.input_schema {
         tool["args_schema"] = cleaned(schema);
+        was_cut |= cut(schema);
+    }
+    if was_cut {
+        tool["text_cut"] = Value::Bool(true);
     }
     tool
 }
 
+fn plugin_value(id: &str, name: &str, tools: Option<Vec<Value>>) -> Value {
+    let mut plugin = json!({ "id": clean(id), "name": clean(name) });
+    if let Some(tools) = tools {
+        plugin["tools"] = Value::Array(tools);
+    }
+    if is_cut(name) {
+        plugin["text_cut"] = Value::Bool(true);
+    }
+    plugin
+}
+
+fn listing(
+    taken: Option<DateTime<Utc>>,
+    message: Option<String>,
+    data_from_plugin: Value,
+) -> Result<Answer, ToolError> {
+    text(&Listed {
+        summary: taken.map(copy_line),
+        message,
+        data_from_plugin,
+        note: NAVIGATION,
+    })
+}
+
+/// Why none of the plugins switched on for the app is listed.
+fn why_none(ctx: &Ctx) -> Result<String, ToolError> {
+    let Some(d) = ctx.dhruva.as_ref().filter(|d| !d.app.plugins.is_empty()) else {
+        return Ok(NOT_SWITCHED_ON.to_string());
+    };
+    let mut why: Vec<String> = Vec::new();
+    for g in &d.app.plugins {
+        let what = Ask::PluginOne {
+            plugin: g.id.clone(),
+        };
+        match either(ctx, what) {
+            Ok(_) => {}
+            Err(ToolError::Refused(one)) => {
+                if !why.contains(&one) {
+                    why.push(one);
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(if why.is_empty() {
+        NO_TOOLS.to_string()
+    } else {
+        why.join(" ")
+    })
+}
+
 pub fn plugin_tools(ctx: &Ctx, args: PluginToolsArgs) -> Result<Answer, ToolError> {
-    let (Told::Plugins(list), taken) = either(ctx, Ask::Plugins)? else {
-        return Err(ToolError::NotReady(super::NO_ANSWER.into()));
-    };
-    let summary = taken.map(closed_line);
-    let listed = |message, data_from_plugin| {
-        text(&Listed {
-            summary: summary.clone(),
-            message,
-            data_from_plugin,
-            note: NAVIGATION,
-        })
-    };
     let Some(wanted) = args.plugin else {
-        let switched = ctx
-            .dhruva
-            .as_ref()
-            .is_some_and(|d| !d.app.plugins.is_empty());
-        let empty = list.plugins.is_empty() && list.left_out.is_empty();
-        let message = empty.then_some(if switched { NO_TOOLS } else { NOT_SWITCHED_ON });
+        let (Told::Plugins(list), taken) = either(ctx, Ask::Plugins)? else {
+            return Err(ToolError::NotReady(super::NO_ANSWER.into()));
+        };
+        let message = if !list.left_out.is_empty() {
+            Some(NOT_ALL_FIT.to_string())
+        } else if list.plugins.is_empty() {
+            Some(why_none(ctx)?)
+        } else {
+            None
+        };
         let plugins: Vec<Value> = list
             .plugins
             .iter()
             .map(|p| {
-                let tools: Vec<Value> = p.tools.iter().map(tool_value).collect();
-                json!({ "id": clean(&p.id), "name": clean(&p.name), "tools": tools })
+                let tools = p.tools.iter().map(tool_value).collect();
+                plugin_value(&p.id, &p.name, Some(tools))
             })
             .collect();
-        let left_out: Vec<String> = list.left_out.iter().map(|n| clean(n)).collect();
         let mut data = json!({ "plugins": plugins });
-        if !left_out.is_empty() {
-            data["not_listed_for_room"] = json!(left_out);
+        if !list.left_out.is_empty() {
+            let left_out = list.left_out.iter();
+            data["not_listed_for_room"] = left_out
+                .map(|p| plugin_value(&p.id, &p.name, None))
+                .collect();
         }
-        return listed(message, data);
+        return listing(taken, message, data);
     };
-    // One plugin's tools, each with its schema.
-    let schema = |tool: &str| {
-        let what = Ask::PluginTool {
-            plugin: wanted.clone(),
-            tool: tool.to_string(),
-        };
-        match either(ctx, what)? {
-            (Told::PluginTool(t), _) => Ok(t),
-            _ => Err(ToolError::NotReady(super::NO_ANSWER.into())),
-        }
+    // One plugin's tools, each with its schema. The list is not needed.
+    let what = Ask::PluginOne {
+        plugin: wanted.clone(),
     };
-    let Some(plugin) = list.plugins.iter().find(|p| p.id == wanted) else {
-        // Ask for no tool: the answer says why the plugin is not listed.
-        schema("")?;
-        return listed(Some(NO_TOOLS), json!({ "plugins": [] }));
+    let (Told::PluginOne(plugin), taken) = either(ctx, what)? else {
+        return Err(ToolError::NotReady(super::NO_ANSWER.into()));
     };
     let mut tools = Vec::new();
     for t in &plugin.tools {
-        tools.push(tool_value(&schema(&t.name)?));
+        let what = Ask::PluginTool {
+            plugin: wanted.clone(),
+            tool: t.name.clone(),
+        };
+        let (Told::PluginTool(t), _) = either(ctx, what)? else {
+            return Err(ToolError::NotReady(super::NO_ANSWER.into()));
+        };
+        tools.push(tool_value(&t));
     }
-    listed(
-        None,
-        json!({ "plugins": [{ "id": clean(&plugin.id), "name": clean(&plugin.name), "tools": tools }] }),
-    )
+    let plugin = plugin_value(&plugin.id, &plugin.name, Some(tools));
+    listing(taken, None, json!({ "plugins": [plugin] }))
 }
 
 #[derive(Serialize)]
 struct OnHand {
     data_from_plugin: Source,
     run_utc: Option<String>,
-    age_h: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    age_h: Option<f64>,
 }
 
 #[derive(Serialize)]
@@ -464,26 +566,40 @@ fn run_answer(ctx: &Ctx, now: RunNow, taken: Option<DateTime<Utc>>) -> Result<An
     let now_ms = at.timestamp_millis();
     let runs: Vec<i64> = now.forecasts.iter().map(|f| f.run_ms).collect();
     let last = now.forecasts.iter().map(|f| f.last_valid_ms).max();
-    let mut summary: Vec<String> = taken.map(closed_line).into_iter().collect();
+    let line = if runs.is_empty() {
+        copy_line
+    } else {
+        closed_line
+    };
+    let mut summary: Vec<String> = taken.map(line).into_iter().collect();
     summary.extend(freshness(now_ms, &runs, last));
     // Only the copy may have stopped putting its forecasts back.
     if now.run >= COPY_RUNS && ctx.reader.forecasts_incomplete() {
         summary.push(INCOMPLETE.to_string());
     }
     let mut data = Map::new();
-    let route_note = now.answer.as_ref().filter(|a| has_places(a));
+    let route_note = now.answer.as_ref().filter(|a| may_hold_places(a));
     let route_note = route_note.map(|_| NOT_CHECKED);
     let state = if now.running {
         if !now.text.is_empty() {
             data.insert("progress".into(), Value::String(clean(&now.text)));
+            if is_cut(&now.text) {
+                data.insert("text_cut".into(), Value::Bool(true));
+            }
         }
         "running"
     } else if let Some(why) = &now.failed {
         data.insert("error".into(), Value::String(clean(why)));
+        if is_cut(why) {
+            data.insert("text_cut".into(), Value::Bool(true));
+        }
         "failed"
     } else {
         if let Some(answer) = &now.answer {
             data.insert("answer".into(), cleaned(answer));
+            if cut(answer) {
+                data.insert("text_cut".into(), Value::Bool(true));
+            }
         }
         "done"
     };
@@ -500,7 +616,7 @@ fn run_answer(ctx: &Ctx, now: RunNow, taken: Option<DateTime<Utc>>) -> Result<An
             .map(|f| OnHand {
                 data_from_plugin: Source::new(&f.source),
                 run_utc: DateTime::from_timestamp_millis(f.run_ms).map(utc),
-                age_h: round(now_ms.saturating_sub(f.run_ms) as f64 / 3_600_000.0, 1),
+                age_h: age_h(now_ms, f.run_ms),
             })
             .collect(),
         route_note,
@@ -534,6 +650,7 @@ fn wait_for(ctx: &Ctx, d: &Dhruva, mut now: RunNow, copy: bool) -> Result<RunNow
             match ask(d, &Ask::PluginResult { run: now.run }) {
                 Reached::Told(Told::Run(next)) => next,
                 Reached::No(why @ (No::Refused(_) | No::Plugin(_))) => return Err(no(why)),
+                Reached::Closed => return Err(ToolError::NotReady(CLOSED.to_string())),
                 // Not told this time: the number still serves.
                 _ => now,
             }

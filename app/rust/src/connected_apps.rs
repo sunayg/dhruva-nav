@@ -168,36 +168,33 @@ mod linux {
     /// switched on that are not running.
     fn rows(app: &AppGrant, facts: &[AssistPlugin], live: Option<&LiveDesk>) -> Vec<AppPlugin> {
         let on = |p: &AssistPlugin| app.plugins.iter().any(|g| g.id == p.id && g.key == p.key);
+        let needs = |position: bool, routes: bool| -> Vec<String> {
+            [(position, "Position"), (routes, "Routes and marks")]
+                .into_iter()
+                .filter(|(needed, _)| *needed)
+                .map(|(_, name)| name.to_string())
+                .collect()
+        };
         let mut rows: Vec<AppPlugin> = facts
             .iter()
-            .map(|p| {
-                let needs = [
-                    (p.needs_position, "Position"),
-                    (p.needs_routes, "Routes and marks"),
-                ];
-                AppPlugin {
-                    id: p.id.clone(),
-                    name: p.name.clone(),
-                    on: on(p),
-                    needs: needs
-                        .into_iter()
-                        .filter(|(needed, _)| *needed)
-                        .map(|(_, name)| name.to_string())
-                        .collect(),
-                    network: p.network,
-                }
+            .map(|p| AppPlugin {
+                id: p.id.clone(),
+                name: p.name.clone(),
+                on: on(p),
+                needs: needs(p.needs_position, p.needs_routes),
+                network: p.network,
             })
             .collect();
         for g in &app.plugins {
             if !facts.iter().any(|p| p.id == g.id) {
-                let (name, network) = live
+                let (name, network, (position, routes)) = live
                     .and_then(|l| l.installed(&g.id))
-                    .unwrap_or_else(|| (g.id.clone(), g.network));
+                    .unwrap_or_else(|| (g.id.clone(), g.network, (false, false)));
                 rows.push(AppPlugin {
                     id: g.id.clone(),
                     name,
                     on: true,
-                    needs: Vec::new(),
+                    needs: needs(position, routes),
                     network,
                 });
             }

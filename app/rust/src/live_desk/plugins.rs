@@ -11,7 +11,7 @@ use dhruva_ai_tools::drafts_box::{DraftBox, DraftState, Proposal};
 pub(crate) use dhruva_ai_tools::engine_side::May;
 pub(super) use dhruva_ai_tools::engine_side::Runs;
 use dhruva_ai_tools::engine_side::{
-    self, not_run, remember_run, run_now, started, switched, take_runs, usable,
+    self, not_run, plugin_one, remember_run, run_now, started, switched, take_runs, usable,
 };
 use dhruva_ai_tools::gate::AppGrant;
 use dhruva_ai_tools::live::words::{NO_SUCH_RUN, NOT_SWITCHED_ON, PLUGIN_REFUSED};
@@ -44,16 +44,23 @@ impl LiveDesk {
             .map_or_else(Vec::new, |e| e.assist_plugins())
     }
 
-    /// The installed plugin's name, and whether it may use the internet,
-    /// running or not.
-    pub(crate) fn installed(&self, id: &str) -> Option<(String, bool)> {
-        let plugins = self.engine.upgrade()?.plugins();
+    /// The installed plugin's name, whether it may use the internet, and
+    /// whether it was ever granted Position and Routes, running or not.
+    pub(crate) fn installed(&self, id: &str) -> Option<(String, bool, (bool, bool))> {
+        let engine = self.engine.upgrade()?;
+        let plugins = engine.plugins();
         let p = plugins.into_iter().find(|p| p.id == id)?;
         let network = p
             .permissions
             .iter()
             .any(|(permission, _, granted)| *permission == Permission::Network && *granted);
-        Some((p.name, network))
+        Some((p.name, network, engine.plugin_ever_granted(id)))
+    }
+
+    /// The engine's own number of the run an app knows as `run`.
+    #[cfg(test)]
+    pub(crate) fn engine_run(&self, run: u64) -> u64 {
+        run - self.run_base
     }
 
     /// The app as the list has it now.
@@ -67,7 +74,7 @@ impl LiveDesk {
         let facts = self.assist_facts();
         match self.grant(app) {
             Some(app) => switched(&app, id, &facts),
-            None => May::No,
+            None => May::No(NOT_SWITCHED_ON),
         }
     }
 
@@ -75,6 +82,11 @@ impl LiveDesk {
         let facts = self.assist_facts();
         let app = self.grant(app).ok_or(No::NotAllowed)?;
         engine_side::plugin_list(&app, &facts).map(Told::Plugins)
+    }
+
+    pub(super) fn plugin_one(&self, app: Uuid, plugin: &str) -> Result<Told, No> {
+        let p = usable(self.may_use_now(app, plugin))?;
+        plugin_one(&p).map(Told::PluginOne)
     }
 
     pub(super) fn plugin_tool(&self, app: Uuid, plugin: &str, tool: &str) -> Result<Told, No> {
@@ -100,8 +112,9 @@ impl LiveDesk {
             self.cancel_runs(&engine, app, plugin);
             return Err(no);
         }
-        remember_run(&mut lock(&self.runs), run, app, plugin);
-        Ok(Told::Run(started(run)))
+        let told = self.run_base + run;
+        remember_run(&mut lock(&self.runs), told, app, plugin);
+        Ok(Told::Run(started(told)))
     }
 
     pub(super) fn plugin_result(&self, app: Uuid, run: u64) -> Result<Told, No> {
@@ -110,13 +123,13 @@ impl LiveDesk {
             _ => return Err(refused(NO_SUCH_RUN)),
         };
         let engine = self.engine.upgrade().ok_or(No::Failed)?;
-        let state = engine.assist_state(app, run);
+        let state = engine.assist_state(app, run - self.run_base);
         let forecasts = engine.forecasts_on_hand();
         // After reading, so that nothing read is told once it is taken away.
         let running = match self.may_use_now(app, &plugin) {
             May::Yes(_) => true,
             May::NotRunning => false,
-            May::No => {
+            May::No(_) => {
                 self.cancel_runs(&engine, app, &plugin);
                 return Err(refused(NOT_SWITCHED_ON));
             }
@@ -130,7 +143,7 @@ impl LiveDesk {
     /// Cancel the app's runs with this plugin, and no others.
     fn cancel_runs(&self, engine: &Engine, app: Uuid, plugin: &str) {
         for run in take_runs(&mut lock(&self.runs), app, plugin) {
-            engine.assist_cancel_run(app, run);
+            engine.assist_cancel_run(app, run - self.run_base);
         }
     }
 
@@ -151,7 +164,7 @@ impl LiveDesk {
                     engine.assist_cancel(app);
                     lock(&self.runs).retain(|_, (of, _)| *of != app);
                 }
-                Some(a) if matches!(switched(a, &plugin, facts), May::No) => {
+                Some(a) if matches!(switched(a, &plugin, facts), May::No(_)) => {
                     self.cancel_runs(engine, app, &plugin);
                 }
                 Some(_) => {}
@@ -165,7 +178,7 @@ impl LiveDesk {
         plugin: Option<&str>,
         facts: &[AssistPlugin],
     ) -> bool {
-        plugin.is_some_and(|id| !matches!(switched(app, id, facts), May::No))
+        plugin.is_some_and(|id| !matches!(switched(app, id, facts), May::No(_)))
     }
 
     /// The line a download draft asks the person with, from its plugin, and

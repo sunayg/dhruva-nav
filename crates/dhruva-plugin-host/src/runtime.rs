@@ -590,8 +590,10 @@ fn assist_answer(r: Result<String, String>) -> Result<CallOutput, String> {
 /// What `ask-person` gave: also a line a person can read as it is.
 fn ask_answer(r: Result<String, String>) -> Result<CallOutput, String> {
     let out = assist_answer(r)?;
-    if let CallOutput::Value(p::Value::Text(line)) = &out {
-        p::check_ask_line(line)?;
+    if let CallOutput::Value(p::Value::Text(line)) = &out
+        && let Err(why) = p::check_ask_line(line)
+    {
+        return Ok(CallOutput::BadLine(why));
     }
     Ok(out)
 }
@@ -640,6 +642,7 @@ fn bound_result(r: Result<CallOutput, String>) -> Result<CallOutput, String> {
             }
         }
         Ok(CallOutput::Done) => Ok(CallOutput::Done),
+        Ok(CallOutput::BadLine(why)) => Ok(CallOutput::BadLine(why)),
     }
 }
 
@@ -687,6 +690,15 @@ fn time_val(e: &p::TimeEvent) -> Val {
 mod tests {
     use super::*;
     use crate::store::Outbox;
+
+    #[test]
+    fn a_line_that_cannot_be_shown_is_the_hosts_reason_not_a_refusal() {
+        for line in ["".to_string(), "a".repeat(201), "a\nb".to_string()] {
+            let got = ask_answer(Ok(line));
+            assert!(matches!(got, Ok(CallOutput::BadLine(_))), "{got:?}");
+        }
+        assert_eq!(ask_answer(Err("no".into())), Err("no".to_string()));
+    }
 
     /// A failed load must not leave the plugin with an open execution
     /// window: the watchdog would judge a later, healthy call by the dead

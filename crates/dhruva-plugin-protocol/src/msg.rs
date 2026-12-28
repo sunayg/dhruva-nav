@@ -227,6 +227,9 @@ pub enum FromHost {
 pub enum CallOutput {
     Done,
     Value(Value),
+    /// `ask-person` gave a line that can't be shown, and why, in the host's
+    /// words: the plugin did not refuse.
+    BadLine(String),
 }
 
 /// A plugin asking the engine for something (host interfaces of spec §7.3).

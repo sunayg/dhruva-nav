@@ -27,8 +27,9 @@ use chrono::Utc;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
-use crate::gate::{Allow, AppGrant, AppKey, GateError, Grants, make_private_folder};
-use crate::look_ups::{LookUp, add_look_up};
+use crate::gate::{Allow, AppGrant, AppKey, GateError, Grants, PluginGrant, make_private_folder};
+use crate::live::words::{NEEDS_BOTH, NEEDS_POSITION, NEEDS_ROUTES, NOT_SWITCHED_ON};
+use crate::look_ups::{LookUp, add_look_up, refuse_look_up};
 use crate::pairing::{Asked, ask, ask_vpn};
 use crate::reader::{NotReady, Reader, ReaderConfig, ReaderHooks, real_path};
 use crate::saved::Saved;
@@ -55,6 +56,8 @@ const STILL_WORKING: &str = "Still working. Ask again in a minute.";
 const PREPARING: &str = "Still preparing the charts. Ask again in a minute.";
 const WENT_WRONG: &str = "Something went wrong in Dhruva's MCP server. Try again.";
 const FAILED: &str = "Dhruva's MCP server could not do that. Try again.";
+/// The answers that say a plugin may not be used.
+const NOT_ALLOWED_PLUGIN: [&str; 4] = [NOT_SWITCHED_ON, NEEDS_POSITION, NEEDS_ROUTES, NEEDS_BOTH];
 const REFUSED: &str = "Dhruva refused this. Look at my_drafts.";
 const NO_CHARTS: &str = "The charts could not be prepared.";
 const NOT_READY: &str = "The charts are not ready. Ask again.";
@@ -256,21 +259,17 @@ impl Call {
         }
     }
 
-    /// The tool, with the plugin it names. Never the arguments, and nothing
-    /// that isn't written as a plugin's id is.
-    fn logged(&self) -> String {
+    /// The tool, with the plugin it names if that is one switched on for
+    /// the app. Never the arguments.
+    fn logged(&self, switched: &[PluginGrant]) -> String {
         let plugin = match self {
             Call::PluginTools(a) => a.plugin.as_deref(),
             Call::PluginRun(a) => Some(a.plugin.as_str()),
             _ => None,
         };
-        let is_id = |p: &&str| {
-            (1..=128).contains(&p.len())
-                && p.chars()
-                    .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
-        };
-        match plugin.filter(is_id) {
-            Some(plugin) => format!("{} {plugin}", self.name()),
+        match plugin {
+            Some(id) if switched.iter().any(|p| p.id == id) => format!("{} {id}", self.name()),
+            Some(_) => format!("{} another plugin", self.name()),
             None => self.name().to_string(),
         }
     }
@@ -636,15 +635,13 @@ impl Desk {
         };
         // No position and nothing asked. A log that can't be written must not
         // fail the call.
-        let _ = add_look_up(
-            &shared.own_dir,
-            app.id,
-            LookUp {
-                at: Utc::now(),
-                tool: call.logged(),
-                allowed: call.uses().permitted(app.allow),
-            },
-        );
+        let look_up = LookUp {
+            at: Utc::now(),
+            tool: call.logged(&app.plugins),
+            allowed: call.uses().permitted(app.allow),
+        };
+        let run = matches!(call, Call::PluginRun(_)).then(|| (look_up.at, look_up.tool.clone()));
+        let _ = add_look_up(&shared.own_dir, app.id, look_up);
         let Some(slot) = self.slot(place, deadline) else {
             return shared.gave_up(caller, call.late(false));
         };
@@ -666,9 +663,16 @@ impl Desk {
             return shared.gave_up(caller, FAILED);
         }
         let left = deadline.saturating_duration_since(Instant::now());
-        answer
+        let reply = answer
             .recv_timeout(left)
-            .unwrap_or_else(|_| shared.gave_up(caller, late))
+            .unwrap_or_else(|_| shared.gave_up(caller, late));
+        if let Some((at, tool)) = run
+            && reply.is_error
+            && matches!(&reply.answer, Answer::Text(t) if NOT_ALLOWED_PLUGIN.contains(&t.as_str()))
+        {
+            let _ = refuse_look_up(&shared.own_dir, app.id, at, &tool);
+        }
+        reply
     }
 
     /// A slot if one is free, else the caller's turn to wait. `None`: this

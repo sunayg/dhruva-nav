@@ -82,6 +82,12 @@ pub mod words {
          in Dhruva, under Settings › Connected apps.";
     pub const NO_SUCH_TOOL: &str = "That plugin has no such tool.";
     pub const NO_SUCH_RUN: &str = "There is no such run. A result is kept for 10 minutes.";
+    /// Said of a plugin that is switched on for the app, which lacks what it
+    /// needs.
+    pub const NEEDS_POSITION: &str = "That plugin needs Position, which is off for this app.";
+    pub const NEEDS_ROUTES: &str = "That plugin needs Routes and marks, which is off for this app.";
+    pub const NEEDS_BOTH: &str =
+        "That plugin needs Position and Routes and marks, which are off for this app.";
     pub const PLUGIN_BUSY: &str = "That plugin is busy. Ask again in a moment.";
     pub const PLUGIN_NOT_RUNNING: &str = "That plugin is not running.";
     pub const PLUGIN_PERSON: &str = "A person is using that plugin. Ask again later.";
@@ -139,6 +145,10 @@ pub enum Ask {
     },
     /// The plugins this app may use.
     Plugins,
+    /// One plugin the app may use, without the schemas of its tools.
+    PluginOne {
+        plugin: String,
+    },
     /// One tool with the schema of its arguments.
     PluginTool {
         plugin: String,
@@ -164,6 +174,7 @@ pub enum Told {
     Weather(WeatherNow),
     Draft(DraftNow),
     Plugins(PluginsNow),
+    PluginOne(PluginNow),
     PluginTool(ToolNow),
     Run(RunNow),
 }
@@ -261,8 +272,15 @@ pub struct DraftNow {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PluginsNow {
     pub plugins: Vec<PluginNow>,
-    /// Names of plugins that did not fit in the answer.
-    pub left_out: Vec<String>,
+    /// Plugins that did not fit in the answer.
+    pub left_out: Vec<LeftOut>,
+}
+
+/// A plugin that did not fit in the list: it is asked for by its id.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LeftOut {
+    pub id: String,
+    pub name: String,
 }
 
 /// A plugin the app may use. Its names and descriptions are its own words.
@@ -915,6 +933,7 @@ fn exchange(
                 | (Told::Weather(_), Ask::Weather(_))
                 | (Told::Draft(_), Ask::Draft { .. })
                 | (Told::Plugins(_), Ask::Plugins)
+                | (Told::PluginOne(_), Ask::PluginOne { .. })
                 | (Told::PluginTool(_), Ask::PluginTool { .. })
                 | (
                     Told::Run(_),

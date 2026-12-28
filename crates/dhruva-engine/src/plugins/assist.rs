@@ -317,6 +317,14 @@ impl Engine {
             .collect()
     }
 
+    /// Whether the installed plugin was ever granted Position, and Routes,
+    /// running or not.
+    pub fn plugin_ever_granted(&self, id: &str) -> (bool, bool) {
+        let store = self.plugin_manager().and_then(|m| m.store().cloned());
+        let ever = store.and_then(|s| s.ever_granted(id).ok());
+        ever.map_or((false, false), |e| (e.position, e.routes))
+    }
+
     /// The line a person is asked about a `uses-network` tool
     /// (`ask-person`). Waits for the plugin until `until`.
     pub fn assist_ask(

@@ -18,8 +18,8 @@ use dhruva_ai_tools::desk::{Call, Caller, Desk, DeskConfig, DeskHooks, Reply};
 use dhruva_ai_tools::drafts_box::{DraftBox, DraftState};
 use dhruva_ai_tools::gate::{Allow, AppGrant, AppKey, Grants, PluginGrant};
 use dhruva_ai_tools::live::{
-    Ask, DraftNow, ForecastNow, Live, No, OpenDesk, PluginNow, PluginsNow, RunNow, Told, ToolNow,
-    WeatherNow, WeatherValue, words,
+    Ask, DraftNow, ForecastNow, LeftOut, Live, No, OpenDesk, PluginNow, PluginsNow, RunNow, Told,
+    ToolNow, WeatherNow, WeatherValue, words,
 };
 use dhruva_ai_tools::look_ups::look_ups;
 use dhruva_ai_tools::reader::ReaderConfig;
@@ -37,13 +37,17 @@ const NAV: &str = "Check it on the chart. Not for primary navigation.";
 const FIXED: &str = "Not connected. In Dhruva, open Settings › Connected apps.";
 const NOT_ON: &str = "This app may not use that plugin. A person can allow it in Dhruva, \
      under Settings › Connected apps.";
-const NO_TOOLS: &str = "No plugin offers tools to AI apps. A plugin may need an update.";
 const MUST_OPEN: &str = "Dhruva must be open to download. A person says yes there.";
 const OLD: &str = "This forecast is old. Get a new one in Dhruva before you rely on it.";
 const CLOCK: &str = "This computer's clock may be wrong: a forecast is dated later than now.";
 const ENDED: &str = "These forecasts end before now.";
 const ON_HAND: &str = "Forecasts on hand. Dhruva can't tell which one the plugin used \
      unless its answer says so.";
+const NEEDS_POSITION: &str = "That plugin needs Position, which is off for this app.";
+const NOT_RUNNING: &str = "That plugin is not running.";
+const NOT_ALL_FIT: &str = "Not all plugins fit here. Ask for one by its id.";
+const SOME_OLD: &str =
+    "Some of these forecasts are old. Get new ones in Dhruva before you rely on them.";
 const NOT_CHECKED: &str = "Not checked by Dhruva. Use check_route or propose_route.";
 const INCOMPLETE: &str = "The list of forecasts may not be complete.";
 const ALL: Allow = Allow {
@@ -356,7 +360,7 @@ fn open_goes_to_dhruva_and_closed_to_the_copy() {
     let summary = got["summary"].as_str().unwrap();
     let begins = |t: chrono::DateTime<Utc>| {
         format!(
-            "Dhruva is closed. These are its forecasts as saved, read {}.",
+            "Dhruva is closed. This is its plugins' copy, read {}.",
             t.format("%Y-%m-%dT%H:%MZ")
         )
     };
@@ -391,7 +395,7 @@ fn an_app_without_the_switch_learns_no_plugin_name() {
         .set_plugin(app.id, &[], grant_of("org.example.other"), true)
         .unwrap();
     let got = ok(when_ready(&desk, "plugin_tools", json!({})));
-    assert_eq!(got["message"], NO_TOOLS);
+    assert_eq!(got["message"], NOT_RUNNING);
     assert!(!got.to_string().contains("Probe"), "{got}");
     for (name, args) in &every {
         let text = error(when_ready(&desk, name, args.clone()));
@@ -424,10 +428,22 @@ fn a_plugin_that_can_read_the_position_needs_position() {
     // Closed, without Position.
     let got = ok(when_ready(&desk, "plugin_tools", json!({})));
     assert!(!got.to_string().contains("Probe"), "{got}");
-    assert_eq!(
-        error(call(&desk, "plugin_run", run("echo", json!({})))),
-        NOT_ON
-    );
+    assert_eq!(got["message"], NEEDS_POSITION);
+    for (name, args) in [
+        ("plugin_tools", json!({ "plugin": ID })),
+        ("plugin_run", run("echo", json!({}))),
+    ] {
+        assert_eq!(error(call(&desk, name, args)), NEEDS_POSITION);
+    }
+    // And the look-up says it was not allowed.
+    let logged = look_ups(&w.own(), app.id);
+    assert_eq!(logged[0].tool, format!("plugin_run {ID}"));
+    assert!(!logged[0].allowed);
+    let other = json!({ "plugin": "org.example.secret", "tool": "echo" });
+    assert_eq!(error(call(&desk, "plugin_run", other)), NOT_ON);
+    let logged = look_ups(&w.own(), app.id);
+    assert_eq!(logged[0].tool, "plugin_run another plugin");
+    assert!(!logged[0].allowed);
     // With it, and taken away again while a run goes.
     let grants = Grants::at(&w.data());
     let without = app.allow;
@@ -521,7 +537,15 @@ fn plugin_text_stays_in_data_from_plugin() {
                     name: long.clone(),
                     tools: vec![bad_tool()],
                 }],
-                left_out: vec![long.clone()],
+                left_out: vec![LeftOut {
+                    id: "other".into(),
+                    name: long.clone(),
+                }],
+            }),
+            Ask::PluginOne { .. } => Told::PluginOne(PluginNow {
+                id: ID.into(),
+                name: long.clone(),
+                tools: vec![bad_tool()],
             }),
             Ask::PluginTool { tool, .. } if tool == "refuse" => {
                 return Err(No::Plugin(long));
@@ -565,7 +589,7 @@ fn an_old_forecast_is_said_first() {
     let both = summary_of(&[(-3 * H, 48 * H), (-30 * H, 48 * H)]);
     assert_eq!(
         both,
-        format!("The newest forecast is 3 hours old, the oldest 30 hours. {OLD}")
+        format!("The newest forecast is 3 hours old, the oldest 30 hours. {SOME_OLD}")
     );
     let ended = summary_of(&[(-25 * H, -H)]);
     assert!(ended.ends_with(&format!("{OLD} {ENDED}")), "{ended}");
@@ -890,6 +914,8 @@ fn a_run_of_the_copy_is_not_lost_when_dhruva_opens() {
         run("echo", json!({ "a": 1 })),
     ));
     let number = got["run"].as_u64().unwrap();
+    // Numbers start somewhere else in each server.
+    assert!(number > (1 << 40) + 1000, "{number}");
     let ask = json!({ "run": number });
     {
         let (_open, _) = w.open(fake(|_, _| Err(No::Refused(words::NO_SUCH_RUN.into()))));
@@ -905,4 +931,110 @@ fn a_run_of_the_copy_is_not_lost_when_dhruva_opens() {
         again["data_from_plugin"]["answer"],
         got["data_from_plugin"]["answer"]
     );
+}
+
+#[test]
+fn any_answer_with_a_number_is_said_not_to_be_checked() {
+    let w = World::new();
+    w.let_in(ALL, &[ID]);
+    let long = "north, then east past the point, and on to the bay. ".repeat(5);
+    for (answer, noted) in [
+        (json!({ "waypoints": [[18.9, 72.8], [19.0, 72.7]] }), true),
+        (json!({ "advice": "Go to 18.9 N 72.8 E, then on." }), true),
+        (json!({ "advice": long }), true),
+        (json!({ "route": "past the point" }), true),
+        (json!({ "answer": "yes", "sure": true }), false),
+    ] {
+        let told = answer.clone();
+        let (_open, _) = w.open(fake(move |_, _| Ok(run_done(told.clone(), &[]))));
+        let got = ok(call(&w.desk(), "plugin_result", json!({ "run": 4 })));
+        let note = noted.then(|| json!(NOT_CHECKED));
+        assert_eq!(got.get("route_note"), note.as_ref(), "{answer}");
+    }
+}
+
+#[test]
+fn a_long_text_from_a_plugin_says_it_was_cut() {
+    let w = World::new();
+    w.let_in(ALL, &[ID]);
+    for (length, cut) in [(500, None), (501, Some(json!(true)))] {
+        let (_open, _) = w.open(fake(move |_, _| {
+            Ok(run_done(json!({ "a": "x".repeat(length) }), &[]))
+        }));
+        let got = ok(call(&w.desk(), "plugin_result", json!({ "run": 4 })));
+        assert_eq!(got["data_from_plugin"].get("text_cut"), cut.as_ref());
+    }
+}
+
+#[test]
+fn only_some_old_forecasts_are_said_so_and_none_is_younger_than_now() {
+    let summary = summary_of(&[(-26 * 60, 600), (-60, 600)]);
+    assert!(summary.contains(SOME_OLD), "{summary}");
+    let w = World::new();
+    w.let_in(ALL, &[ID]);
+    let (_open, _) = w.open(fake(|_, _| {
+        Ok(run_done(json!({}), &[(0, 600), (120, 600)]))
+    }));
+    let got = ok(call(&w.desk(), "plugin_result", json!({ "run": 4 })));
+    assert_eq!(got["forecasts"][0]["age_h"], 0.0, "{got}");
+    assert_eq!(got["forecasts"][1].get("age_h"), None, "{got}");
+}
+
+#[test]
+fn a_list_that_does_not_fit_names_the_rest_and_one_is_asked_by_its_id() {
+    let w = World::new();
+    w.let_in(ALL, &[ID]);
+    let (_open, _) = w.open(fake(|_, ask| {
+        Ok(match ask {
+            Ask::Plugins => Told::Plugins(PluginsNow {
+                plugins: vec![],
+                left_out: vec![LeftOut {
+                    id: ID.into(),
+                    name: "Probe".into(),
+                }],
+            }),
+            Ask::PluginOne { .. } => Told::PluginOne(PluginNow {
+                id: ID.into(),
+                name: "Probe".into(),
+                tools: vec![tool("echo", false)],
+            }),
+            _ => Told::PluginTool(tool("echo", false)),
+        })
+    }));
+    let desk = w.desk();
+    let got = ok(call(&desk, "plugin_tools", json!({})));
+    assert_eq!(got["message"], NOT_ALL_FIT);
+    assert_eq!(
+        got["data_from_plugin"]["not_listed_for_room"],
+        json!([{ "id": ID, "name": "Probe" }])
+    );
+    let got = ok(call(&desk, "plugin_tools", json!({ "plugin": ID })));
+    let one = &got["data_from_plugin"]["plugins"][0];
+    assert_eq!(one["tools"][0]["args_schema"]["type"], "object", "{got}");
+}
+
+#[test]
+fn dhruva_closing_during_the_wait_is_said() {
+    let w = World::new();
+    w.let_in(ALL, &[ID]);
+    let (open, _) = w.open(fake(|_, ask| {
+        Ok(match ask {
+            Ask::PluginTool { .. } => Told::PluginTool(tool("slow", false)),
+            _ => Told::Run(RunNow {
+                run: 9,
+                running: true,
+                text: String::new(),
+                answer: None,
+                failed: None,
+                forecasts: vec![],
+            }),
+        })
+    }));
+    let closing = thread::spawn(move || {
+        thread::sleep(Duration::from_secs(2));
+        drop(open);
+    });
+    let text = error(call(&w.desk(), "plugin_run", run("slow", json!({}))));
+    closing.join().unwrap();
+    assert!(text.contains("Dhruva is not open"), "{text}");
 }

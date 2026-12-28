@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 
 use dhruva_ai_tools::gate::{Allow, AppGrant, AppKey, Grants};
 use dhruva_ai_tools::live::{
-    AlarmsNow, Ask, BoatNow, DraftNow, ForecastNow, Live, No, OpenDesk, PluginsNow, Reached,
-    RunNow, Told, ToolNow, WeatherAsk, WeatherNow, ask_dhruva,
+    AlarmsNow, Ask, BoatNow, DraftNow, ForecastNow, LeftOut, Live, No, OpenDesk, PluginNow,
+    PluginsNow, Reached, RunNow, Told, ToolNow, WeatherAsk, WeatherNow, ask_dhruva,
 };
 use dhruva_ai_tools::pairing::{Asked, PairingEvent, Window, ask};
 use dhruva_ai_tools::vpn::{Switch, save_switch};
@@ -122,7 +122,15 @@ fn plain() -> Arc<Fake> {
             }),
             Ask::Plugins => Told::Plugins(PluginsNow {
                 plugins: vec![],
-                left_out: vec!["Big".into()],
+                left_out: vec![LeftOut {
+                    id: "big".into(),
+                    name: "Big".into(),
+                }],
+            }),
+            Ask::PluginOne { plugin } => Told::PluginOne(PluginNow {
+                id: plugin.clone(),
+                name: "Probe".into(),
+                tools: vec![],
             }),
             Ask::PluginTool { tool, .. } => Told::PluginTool(ToolNow {
                 name: tool.clone(),
@@ -175,7 +183,7 @@ fn the_plugin_questions_cross_with_8_kib_of_arguments() {
         "{told:?}"
     );
     let told = call(dir.path(), &app, 1, &Ask::Plugins);
-    assert!(matches!(told, Reached::Told(Told::Plugins(p)) if p.left_out == ["Big"]));
+    assert!(matches!(told, Reached::Told(Told::Plugins(p)) if p.left_out[0].name == "Big"));
     let told = call(dir.path(), &app, 1, &Ask::PluginTool { plugin, tool });
     assert!(matches!(told, Reached::Told(Told::PluginTool(t)) if t.input_schema.is_some()));
     let told = call(dir.path(), &app, 1, &Ask::PluginResult { run: 7 });

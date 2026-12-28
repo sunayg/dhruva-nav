@@ -87,6 +87,23 @@ pub fn add_look_up(own_dir: &Path, app: Uuid, mut look_up: LookUp) -> io::Result
     replace_file(&temp, &path, &bytes)
 }
 
+/// Mark the look-up of `tool` made `at` as one that was not allowed: seen
+/// only once it was answered.
+pub fn refuse_look_up(own_dir: &Path, app: Uuid, at: DateTime<Utc>, tool: &str) -> io::Result<()> {
+    let folder = own_dir.join(FOLDER);
+    make_private_folder(&folder)?;
+    let _lock = lock(&folder)?;
+    let path = file(own_dir, app);
+    let mut list = read(&path).unwrap_or_default();
+    let Some(one) = list.iter_mut().find(|l| l.at == at && l.tool == tool) else {
+        return Ok(());
+    };
+    one.allowed = false;
+    let bytes = serde_json::to_vec(&list)?;
+    let temp = folder.join(format!(".{}.tmp", Uuid::new_v4()));
+    replace_file(&temp, &path, &bytes)
+}
+
 /// Forget the app's look-ups, when it is removed.
 pub fn remove_look_ups(own_dir: &Path, app: Uuid) -> io::Result<()> {
     let folder = own_dir.join(FOLDER);
