@@ -19,7 +19,7 @@ use crate::error::EngineError;
 type Result<T> = std::result::Result<T, EngineError>;
 
 /// Schema version stored in `PRAGMA user_version`.
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 /// Strikes kept per plugin (older ones are dropped; the rule only needs
 /// the last few minutes).
@@ -82,6 +82,51 @@ CREATE TABLE field_layer_prefs (
     PRIMARY KEY (plugin, layer)
 );
 ";
+
+/// What version 3 changes: the choice for a field layer is kept for the
+/// plugin, quantity and level, not for one dataset, so a new download of
+/// the same thing (a new dataset id) is shown as the last one was. The
+/// rows are as many as the things a plugin publishes, not its downloads.
+const SCHEMA_V3: &str = "
+CREATE TABLE field_choices (
+    plugin   TEXT NOT NULL,
+    quantity TEXT NOT NULL,
+    level    TEXT NOT NULL,
+    on_      INTEGER NOT NULL,
+    look     TEXT NOT NULL,
+    PRIMARY KEY (plugin, quantity, level)
+);
+";
+
+/// Move the version 2 choices (by layer id: `publisher/dataset/quantity/
+/// level`) to version 3. Several datasets of one thing become one choice:
+/// the latest made (`INSERT OR REPLACE` gave it the highest rowid). A row
+/// whose id does not parse is dropped.
+fn migrate_field_choices(tx: &rusqlite::Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch(SCHEMA_V3)?;
+    let rows: Vec<(String, String, i64, String)> = {
+        let mut stmt =
+            tx.prepare("SELECT plugin, layer, on_, look FROM field_layer_prefs ORDER BY rowid")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        rows.filter_map(|r| r.ok()).collect()
+    };
+    for (plugin, layer, on, look) in rows {
+        // The quantity and the level are the last two parts; a dataset id
+        // has no '/' but the publisher's part is not trusted either.
+        let mut parts = layer.rsplit('/');
+        let (Some(level), Some(quantity), Some(_)) = (parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        tx.execute(
+            "INSERT OR REPLACE INTO field_choices (plugin, quantity, level, on_, look) \
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![plugin, quantity, level, on != 0, look],
+        )?;
+    }
+    tx.execute_batch("DROP TABLE field_layer_prefs;")?;
+    Ok(())
+}
 
 /// Where a plugin came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -343,6 +388,10 @@ impl PluginStore {
                 tx.execute_batch(SCHEMA_V2)?;
                 tx.pragma_update(None, "user_version", 2)?;
             }
+            if version < 3 {
+                migrate_field_choices(&tx)?;
+                tx.pragma_update(None, "user_version", 3)?;
+            }
             tx.commit()?;
         }
         Ok(PluginStore {
@@ -449,7 +498,7 @@ impl PluginStore {
         tx.execute("DELETE FROM plugins WHERE id = ?1", [id])?;
         tx.execute("DELETE FROM plugin_settings WHERE id = ?1", [id])?;
         tx.execute("DELETE FROM layer_prefs WHERE plugin = ?1", [id])?;
-        tx.execute("DELETE FROM field_layer_prefs WHERE plugin = ?1", [id])?;
+        tx.execute("DELETE FROM field_choices WHERE plugin = ?1", [id])?;
         tx.execute("DELETE FROM strikes WHERE id = ?1", [id])?;
         tx.commit()?;
         Ok(())
@@ -547,13 +596,21 @@ impl PluginStore {
         Ok(())
     }
 
-    /// The user's choice for a field layer of `plugin`: on or off, and the
-    /// name of the look. `None` when nothing was chosen.
-    pub fn field_layer_pref(&self, plugin: &str, layer: &str) -> Option<(bool, String)> {
+    /// The user's choice for the field layers of `plugin` with this
+    /// quantity and level (any dataset: a new download keeps it): on or
+    /// off, and the name of the look. `None` when nothing was chosen. The
+    /// names are the engine's (`field_render::choice_key`).
+    pub fn field_choice(
+        &self,
+        plugin: &str,
+        quantity: &str,
+        level: &str,
+    ) -> Option<(bool, String)> {
         self.lock()
             .query_row(
-                "SELECT on_, look FROM field_layer_prefs WHERE plugin = ?1 AND layer = ?2",
-                params![plugin, layer],
+                "SELECT on_, look FROM field_choices \
+                 WHERE plugin = ?1 AND quantity = ?2 AND level = ?3",
+                params![plugin, quantity, level],
                 |r| Ok((r.get::<_, i64>(0)? != 0, r.get::<_, String>(1)?)),
             )
             .optional()
@@ -561,17 +618,18 @@ impl PluginStore {
             .flatten()
     }
 
-    pub fn set_field_layer_pref(
+    pub fn set_field_choice(
         &self,
         plugin: &str,
-        layer: &str,
+        quantity: &str,
+        level: &str,
         on: bool,
         look: &str,
     ) -> Result<()> {
         self.lock().execute(
-            "INSERT OR REPLACE INTO field_layer_prefs (plugin, layer, on_, look) \
-             VALUES (?1, ?2, ?3, ?4)",
-            params![plugin, layer, on, look],
+            "INSERT OR REPLACE INTO field_choices (plugin, quantity, level, on_, look) \
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![plugin, quantity, level, on, look],
         )?;
         Ok(())
     }

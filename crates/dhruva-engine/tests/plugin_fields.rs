@@ -671,9 +671,9 @@ fn shown_dataset_never_evicted() {
 fn pins_follow_the_prefs_on_publish_with_no_app_call() {
     let d = TempDir::new().unwrap();
     let plugins = PluginStore::open(d.path()).unwrap();
-    // Layer id: publisher/dataset/quantity/level.
+    // The choice is kept for the plugin, quantity and level.
     plugins
-        .set_field_layer_pref(A, "org.a/shown/PressureMslPa/surface", true, "isolines")
+        .set_field_choice(A, "PressureMslPa", "surface", true, "isolines")
         .unwrap();
     let plugins = Arc::new(plugins);
     // A's half (50,000) holds one 40,000 field.

@@ -725,6 +725,57 @@ fn other_quantities_are_not_layers() {
     assert!(r.engine.field_layers().is_empty(), "not in the sailing set");
 }
 
+/// Wind of a new dataset (a new download) from the same plugin.
+fn publish_wind(r: &Rig, dataset: &str) -> String {
+    publish(r, &wide(dataset, FieldQuantity::WindMps), &|comp, _, _| {
+        if comp == 0 { 10.0 } else { 0.0 }
+    })
+}
+
+fn wind_of(r: &Rig, dataset: &str) -> dhruva_engine::plugins::field_render::FieldLayerInfo {
+    r.engine
+        .field_layers()
+        .into_iter()
+        .find(|l| l.quantity == FieldQuantity::WindMps && l.dataset == dataset)
+        .expect("a wind layer")
+}
+
+fn choice_rows(r: &Rig) -> i64 {
+    let c = rusqlite::Connection::open(r.data().join("plugins.sqlite")).unwrap();
+    c.query_row("SELECT COUNT(*) FROM field_choices", [], |row| row.get(0))
+        .unwrap()
+}
+
+#[test]
+fn a_new_download_keeps_the_choice_of_on_and_look() {
+    let r = rig();
+    let first = publish_wind(&r, "run1");
+    let a = wind_of(&r, "run1");
+    assert!(!a.on, "never chosen: off");
+    switch(&r, &a.id, FieldLook::Shading);
+    // The next download: a new dataset id, the old one removed.
+    publish_wind(&r, "run2");
+    r.engine.plugin_fields().unwrap().remove(A, &first).unwrap();
+    let b = wind_of(&r, "run2");
+    assert_ne!(b.id, a.id);
+    assert!(b.on, "the new download is shown as the old one was");
+    assert_eq!(b.look, FieldLook::Shading);
+    // Many downloads later the choices are still one row.
+    for k in 3..20 {
+        publish_wind(&r, &format!("run{k}"));
+    }
+    assert_eq!(choice_rows(&r), 1);
+    // Off is kept the same way.
+    r.engine
+        .set_field_layer(&wind_of(&r, "run19").id, false, FieldLook::Barbs)
+        .unwrap();
+    publish_wind(&r, "run20");
+    let c = wind_of(&r, "run20");
+    assert!(!c.on);
+    assert_eq!(c.look, FieldLook::Barbs);
+    assert_eq!(choice_rows(&r), 1);
+}
+
 // ------------------------------------------------------- follow-ups (B3)
 
 /// The pref is on in the plugin store and the app has not called: the
@@ -734,7 +785,7 @@ fn a_dataset_whose_pref_is_on_is_pinned_on_publish() {
     let r = rig();
     dhruva_engine::PluginStore::open(&r.data())
         .unwrap()
-        .set_field_layer_pref(A, "org.a/run/WindMps/surface", true, "barbs")
+        .set_field_choice(A, "WindMps", "surface", true, "barbs")
         .unwrap();
     publish(&r, &wide("run", FieldQuantity::WindMps), &|comp, _, _| {
         if comp == 0 { 10.0 } else { 0.0 }

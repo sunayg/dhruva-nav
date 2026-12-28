@@ -6,7 +6,9 @@
 //! antimeridian parts 0 and 1 joined. Its id is made from that identity, so
 //! it is the same for as long as the field lives and across a `replace`.
 //! The user's choice for it (on or off, and the look) is kept in the plugin
-//! store, like a plugin layer's. A layer that was never chosen is off, with
+//! store for the publisher, quantity and level, not the dataset
+//! ([`choice_key`]): every download has a new dataset id, and the next one
+//! is shown as the last was. A layer that was never chosen is off, with
 //! the quantity's default look.
 //!
 //! A **look** is `barbs`, `arrows`, `isolines` (`isolines_fine` is the same
@@ -541,6 +543,22 @@ fn layer_id(publisher: &str, dataset: &str, q: FieldQuantity, level: FieldLevel)
     format!("{publisher}/{dataset}/{q:?}/{}", level_text(level))
 }
 
+/// The names the plugin store keeps a layer's choice under, with its
+/// publisher: (quantity, level). The dataset is not in it.
+pub fn choice_key(q: FieldQuantity, level: FieldLevel) -> (String, String) {
+    (format!("{q:?}"), level_text(level))
+}
+
+fn choice_of(
+    prefs: &PluginStore,
+    publisher: &str,
+    q: FieldQuantity,
+    level: FieldLevel,
+) -> Option<(bool, String)> {
+    let (quantity, level) = choice_key(q, level);
+    prefs.field_choice(publisher, &quantity, &level)
+}
+
 /// The shown datasets from the layer prefs, for
 /// [`FieldStore::set_pin_source`]: every dataset that has a layer that is
 /// on. Layer ids are made from the field's identity, so the answer needs
@@ -553,10 +571,8 @@ pub fn pin_source(prefs: Arc<PluginStore>) -> super::fields::PinSource {
             if !is_layer_quantity(m.quantity) {
                 continue;
             }
-            let id = layer_id(&info.publisher, &m.dataset, m.quantity, m.level);
-            let on = prefs
-                .field_layer_pref(&info.publisher, &id)
-                .is_some_and(|(on, _)| on);
+            let on =
+                choice_of(&prefs, &info.publisher, m.quantity, m.level).is_some_and(|(on, _)| on);
             let key = (info.publisher.clone(), m.dataset.clone());
             if on && !shown.contains(&key) {
                 shown.push(key);
@@ -669,7 +685,7 @@ impl Engine {
                 let looks = looks_of(group.quantity);
                 let pref = m
                     .store()
-                    .and_then(|s| s.field_layer_pref(&group.publisher, &group.id));
+                    .and_then(|s| choice_of(&s, &group.publisher, group.quantity, group.level));
                 let (on, look) = match pref {
                     Some((on, look)) => (
                         on,
@@ -747,9 +763,10 @@ impl Engine {
                 look.as_str()
             )));
         }
+        let (quantity, level) = choice_key(e.group.quantity, e.group.level);
         m.store()
             .ok_or_else(|| EngineError::InvalidInput("plugins are not available".into()))?
-            .set_field_layer_pref(&e.group.publisher, id, on, look.as_str())?;
+            .set_field_choice(&e.group.publisher, &quantity, &level, on, look.as_str())?;
         // The shown set changed.
         self.field_entries();
         Ok(())
