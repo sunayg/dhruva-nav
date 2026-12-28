@@ -160,6 +160,8 @@ fn si(k: HostKind) -> usize {
     }
 }
 
+mod assist;
+
 // ---------------------------------------------------------------- inbox
 
 /// A command from the engine's API.
@@ -214,6 +216,8 @@ pub(crate) enum Cmd {
     /// Answered once everything before it has been handled and the timers
     /// have been looked at. Tests.
     Barrier(Sender<()>),
+    /// A run or a question for an AI app.
+    Assist(super::assist::Ask),
 }
 
 /// Something that came from a host connection.
@@ -500,6 +504,9 @@ struct Plug {
     cancel_job: Cell<Option<u64>>,
     /// When a refusal of this plugin's request data was last logged.
     refusal_logged: Option<Duration>,
+    /// The call with an AI's question, and whether a person said yes to it
+    /// (compared with `inflight`, so it needs no clearing).
+    ai_call: Option<(CallId, bool)>,
 }
 
 /// A job that `jobs.start` accepted and that waits for its plugin's `on-ui`
@@ -508,6 +515,9 @@ struct PendingJob {
     job: u64,
     name: String,
     args: Vec<(String, Value)>,
+    /// `Some`: not a command but a tool for an AI app that a person said
+    /// yes to, with its arguments.
+    assist: Option<String>,
 }
 
 /// Where a folder opened on the file pool leaves its result for the
@@ -563,6 +573,7 @@ impl Plug {
             pending_job: None,
             cancel_job: Cell::new(None),
             refusal_logged: None,
+            ai_call: None,
         }
     }
 
@@ -644,6 +655,7 @@ impl Plug {
         // A job that waited for its `on-ui` call is not the next run's.
         self.pending_job = None;
         self.ui_call = None;
+        self.ai_call = None;
     }
 
     /// It is turned on or updated: what held it stopped is over.
@@ -804,6 +816,8 @@ struct Sup {
     last_disk: Option<Duration>,
     /// The disk is nearly full: plugins stay stopped.
     disk_low: bool,
+    /// The one run or question for an AI app.
+    going: Option<assist::Going>,
 }
 
 /// A `PickFile` waiting for the person.
@@ -943,6 +957,7 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
         offered_layers: Mutex::new(BTreeMap::new()),
         offered_panels: Mutex::new(BTreeMap::new()),
         schemas: Mutex::new(BTreeMap::new()),
+        assist: Mutex::default(),
         nav,
         log_sink: Mutex::new(None),
         free_space: Mutex::new(None),
@@ -1168,6 +1183,7 @@ impl Sup {
             next_picked: 1,
             last_disk: None,
             disk_low: false,
+            going: None,
         };
         let (list, skipped) = sup.store.list_with_errors();
         for (id, why) in &skipped {
@@ -1362,6 +1378,7 @@ impl Sup {
             self.emit(PluginEvent::LayerChanged { id, layer });
         }
         self.settle_drafts();
+        self.assist_pass(now);
         let ids: Vec<String> = self.plugs.keys().cloned().collect();
         for id in ids {
             self.pump(&id, now);
@@ -1589,6 +1606,7 @@ impl Sup {
             lock(&self.shared.offered_layers).remove(id);
             lock(&self.shared.offered_panels).remove(id);
             lock(&self.shared.schemas).remove(id);
+            lock(&self.shared.assist).tools.remove(id);
             // What people did in its panels is not for a plugin that is
             // not running.
             lock(&self.shared.ui).remove(id);
@@ -1652,21 +1670,6 @@ impl Sup {
         self.emit(PluginEvent::Notice(view));
     }
 
-    /// The name of a plugin for its notices: the one in its manifest, or its
-    /// id if there is none (it is plain text, 80 characters at most).
-    fn plugin_name(&self, id: &str) -> String {
-        let name = self
-            .shared
-            .files
-            .as_ref()
-            .and_then(|f| f.folder(id).ok())
-            .and_then(|d| std::fs::read(d.join(super::code::MANIFEST)).ok())
-            .and_then(|b| super::package::read_manifest(&b).ok())
-            .map(|m| m.name)
-            .filter(|n| !n.trim().is_empty());
-        super::notices::clean_title(name.as_deref().unwrap_or(id))
-    }
-
     /// Show a notice: it is told to the app and kept among the latest. The
     /// sound is a wish that the person's mute (read from the store each time,
     /// so it holds over a restart) and the Notices permission can both turn
@@ -1681,7 +1684,7 @@ impl Sup {
             // Cannot tell: quiet.
             _ => true,
         };
-        let name = self.plugin_name(&s.plugin);
+        let name = self.shared.plugin_name(&s.plugin);
         let view = self.shared.notices.publish(|id| NoticeView {
             id,
             plugin: s.plugin.clone(),
@@ -2447,8 +2450,8 @@ impl Sup {
                 plugin,
                 offers,
                 compiled,
-                tools: _,
-            } => self.on_loaded(kind, &plugin.0, offers, compiled),
+                tools,
+            } => self.on_loaded(kind, &plugin.0, offers, compiled, tools),
             FromHost::LoadFailed { plugin, text } => self.on_load_failed(kind, &plugin.0, &text),
             FromHost::CallDone { id, result } => self.on_call_done(kind, id, result),
             FromHost::Fault {
@@ -2502,7 +2505,14 @@ impl Sup {
         }
     }
 
-    fn on_loaded(&mut self, kind: HostKind, id: &str, offers: Offers, compiled: Option<Vec<u8>>) {
+    fn on_loaded(
+        &mut self,
+        kind: HostKind,
+        id: &str,
+        offers: Offers,
+        compiled: Option<Vec<u8>>,
+        tools: Vec<super::assist::AssistTool>,
+    ) {
         let Some(p) = self.plugs.get(id) else {
             return;
         };
@@ -2609,6 +2619,7 @@ impl Sup {
             std::mem::take(&mut p.held)
         };
         self.set_state(id, PluginState::Running);
+        self.set_assist_tools(id, tools);
         let now = self.now();
         // Already answered "done"; now they are checked against the offers.
         for (_req, request) in held {
@@ -2661,7 +2672,9 @@ impl Sup {
             .find(|(_, p)| p.kind() == kind && p.inflight == Some(id))
             .map(|(pid, p)| {
                 p.inflight = None;
-                (pid.clone(), p.job.take())
+                // A yes: the answer is not kept, so the chip gets none of it.
+                let approved = p.ai_call == Some((id, true));
+                (pid.clone(), p.job.take(), approved)
             });
         // A host answers only calls it was given. A call of the other host is
         // not ours to clear: that host is lying.
@@ -2670,22 +2683,23 @@ impl Sup {
             return;
         }
         match owner {
-            Some((pid, job)) => {
+            Some((pid, job, approved)) => {
                 if let Some(job) = job {
                     let ended = match &result {
-                        Ok(CallOutput::Value(Value::Text(t))) => Ok(Some(t.as_str())),
+                        Ok(CallOutput::Value(Value::Text(t))) if !approved => Ok(Some(t.as_str())),
                         Ok(_) => Ok(None),
                         Err(t) => Err(t.as_str()),
                     };
                     let tell = self.shared.jobs.ended(&pid, job, ended, self.now());
                     self.jobs_changed(tell);
                 }
-                if let Err(text) = result {
+                if let Err(text) = &result {
                     eprintln!(
                         "dhruva: plugin {pid}: a call failed: {}",
-                        validate::clip(&text, MAX_TEXT_CHARS)
+                        validate::clip(text, MAX_TEXT_CHARS)
                     );
                 }
+                self.assist_done(id, result);
             }
             // An answer for a call we gave up on (the plugin stopped first):
             // fine. One we never made: the host is lying.
@@ -2710,6 +2724,10 @@ impl Sup {
         };
         let text = validate::clip(text, MAX_TEXT_CHARS);
         eprintln!("dhruva: plugin {id} v{}: {reason}: {text}", p.info.version);
+        if self.answers_ai(id) {
+            self.assist_fault(id);
+            return;
+        }
         if let Some(p) = self.plugs.get_mut(id) {
             p.reset_runtime();
         }
@@ -2832,6 +2850,12 @@ impl Sup {
             self.code.discard_compiled(id);
         }
         self.gone.retain(|(k, _)| *k != si(kind));
+        // Asked before the calls are forgotten.
+        let asked_by_ai: Vec<String> = running
+            .iter()
+            .filter(|id| self.answers_ai(id))
+            .cloned()
+            .collect();
         for p in self.plugs.values_mut().filter(|p| p.kind() == kind) {
             p.reset_runtime();
         }
@@ -2882,6 +2906,25 @@ impl Sup {
                     }
                 }
             },
+        };
+        // A death laid on a plugin that was answering an AI strikes nobody
+        // and counts against its AI use only.
+        let sole = match running.as_slice() {
+            [id] if asked_by_ai.contains(id) => Some(id.clone()),
+            _ => None,
+        };
+        let ai = match &verdict {
+            Verdict::Strike(id) if asked_by_ai.contains(id) => Some(id.clone()),
+            Verdict::Strike(_) => None,
+            Verdict::Unclear => sole,
+            Verdict::Nobody => sole.filter(|_| reason == ExitReason::Stuck),
+        };
+        let verdict = match ai {
+            Some(id) => {
+                self.assist_broke(&id);
+                Verdict::Nobody
+            }
+            None => verdict,
         };
         match verdict {
             Verdict::Strike(id) => self.strike(&id, now),
@@ -3003,6 +3046,7 @@ impl Sup {
     fn on_cmd(&mut self, c: Cmd) {
         match c {
             Cmd::Barrier(tx) => self.barriers.push(tx),
+            Cmd::Assist(ask) => self.assist_cmd(ask),
             Cmd::Colour(m) => {
                 self.colour = Some(m);
                 for p in self.plugs.values_mut() {
@@ -3216,6 +3260,7 @@ impl Sup {
         lock(&self.shared.states).remove(id);
         lock(&self.shared.offered_layers).remove(id);
         lock(&self.shared.offered_panels).remove(id);
+        lock(&self.shared.assist).tools.remove(id);
         lock(&self.shared.ui).remove(id);
         self.clear_layers(id);
         self.shared.panels.clear_plugin(id);
@@ -3365,16 +3410,25 @@ impl Sup {
             let msg = ToHost::Call {
                 id: call_id,
                 plugin: PluginId(id.to_string()),
-                call: Call::Job {
-                    job: j.job,
-                    name: j.name.clone(),
-                    args: j.args.clone(),
+                call: match &j.assist {
+                    Some(args) => Call::Assist {
+                        job: j.job,
+                        name: j.name.clone(),
+                        args: args.clone(),
+                        is_job: true,
+                    },
+                    None => Call::Job {
+                        job: j.job,
+                        name: j.name.clone(),
+                        args: j.args.clone(),
+                    },
                 },
             };
             if conn.outbox.push(msg).is_ok() {
                 self.next_call += 1;
                 p.inflight = Some(call_id);
                 p.job = Some(j.job);
+                p.ai_call = j.assist.is_some().then_some((call_id, true));
                 let tell = self.shared.jobs.running(id, j.job, now);
                 self.jobs_changed(tell);
             } else {
@@ -3413,6 +3467,16 @@ impl Sup {
             }
             return;
         }
+        // An AI's run comes after the person, before events.
+        if self.assist_send(id) {
+            return;
+        }
+        let Some(p) = self.plugs.get_mut(id) else {
+            return;
+        };
+        let Some(conn) = self.slots[si(kind)].conn.as_ref() else {
+            return;
+        };
         if p.queue.fields && !p.wants(EventKind::FieldsChanged) {
             p.queue.fields = false;
         }
@@ -3662,6 +3726,25 @@ impl Sup {
         request: Request,
         now: Duration,
     ) -> Served {
+        // A plugin answers one call at a time, so what comes while a call
+        // with an AI's question runs belongs to it. Refused before any work.
+        if self.answers_ai(id) {
+            let approved = self
+                .plugs
+                .get(id)
+                .and_then(|p| p.ai_call)
+                .is_some_and(|(_, yes)| yes);
+            if !super::assist::allowed(approved, &request) {
+                return Served::Now(Err(HostError::NotAllowed));
+            }
+            if !approved && let Request::Progress { text, .. } = &request {
+                let r = self.rate_ok(id, now).map(|()| {
+                    self.assist_progress(text);
+                    Reply::Done
+                });
+                return Served::Now(r);
+            }
+        }
         if let Some(req) = req
             && matches!(request, Request::Fetch(_) | Request::PickFile { .. })
         {
@@ -3866,6 +3949,7 @@ impl Sup {
             job: next,
             name: name.to_string(),
             args: args.to_vec(),
+            assist: None,
         });
         let tell = self.shared.jobs.started(id, next, Some(pressed), now);
         self.jobs_changed(tell);
@@ -3981,7 +4065,7 @@ impl Sup {
         let (data, note) =
             crate::drafts::build(d, drafts.now()).map_err(HostError::InvalidInput)?;
         let draft = drafts
-            .add(source, self.plugin_name(id), data, note)
+            .add(source, self.shared.plugin_name(id), data, note)
             .map_err(|e| match e {
                 crate::drafts::AddError::TooMany => too_many_drafts(),
                 crate::drafts::AddError::TooMuch => too_much_in_drafts(),
