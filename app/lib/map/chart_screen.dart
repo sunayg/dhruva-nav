@@ -1722,6 +1722,8 @@ class _ChartScreenState extends State<ChartScreen> {
   void _startEdit([RouteDto? route]) {
     // Drawing an area takes the chart's taps: one mode at a time.
     if (_areaEdit != null) return;
+    // Play must not run on unseen while a route is drawn.
+    _chartTime.stopPlay();
     setState(() {
       _following = false;
       _edit = RouteEdit(
@@ -2126,6 +2128,7 @@ class _ChartScreenState extends State<ChartScreen> {
         LatLonDto(lat: c.latitude + 0.5, lon: c.longitude + 0.5),
       );
     }
+    _chartTime.stopPlay();
     setState(() {
       _areaEdit?.dispose();
       _areaEdit = edit;
@@ -2899,15 +2902,15 @@ class _ChartScreenState extends State<ChartScreen> {
                   ),
                   // The time bar: under the chart, above the instrument strip
                   // (which is outside this column), so it covers no strip.
-                  // Not while a route is drawn: that bar needs the room.
-                  if (_edit == null && _areaEdit == null)
-                    ValueListenableBuilder<TidePrefs>(
-                      valueListenable: _tidePrefs,
-                      builder: (context, prefs, _) => TimeBar(
-                        controller: _chartTime,
-                        units: PanelUnits.fromPrefs(prefs),
-                      ),
+                  // It stays while a route or area is drawn: the chart time
+                  // may not be now, and that must stay in view.
+                  ValueListenableBuilder<TidePrefs>(
+                    valueListenable: _tidePrefs,
+                    builder: (context, prefs, _) => TimeBar(
+                      controller: _chartTime,
+                      units: PanelUnits.fromPrefs(prefs),
                     ),
+                  ),
                   if (_areaEdit != null)
                     AreaEditBar(
                       edit: _areaEdit!,

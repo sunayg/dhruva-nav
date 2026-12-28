@@ -4,6 +4,8 @@
 // says when the chart is not at now, plays an hour every half second, never
 // covers a safety strip, and works in both UI sizes and in Night.
 
+import 'dart:async';
+
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/map/chart_screen.dart' show AnchorStrip;
@@ -14,6 +16,7 @@ import 'package:dhruva/widgets/instrument_strip.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../fakes/fake_alarm.dart';
 import '../fakes/fake_engine_api.dart';
 import '../plugin_ui_support.dart';
 import 'weather_support.dart' as w;
@@ -219,7 +222,98 @@ void main() {
     });
   });
 
+  group('while a route is drawn', () {
+    for (final density in UiDensity.values) {
+      for (final size in const [
+        Size(500, 900),
+        Size(1000, 600),
+        Size(640, 360),
+      ]) {
+        testWidgets('edit_keeps_the_bar_and_stops_play '
+            '[${density.name} ${size.width.toInt()}x${size.height.toInt()}]', (
+          tester,
+        ) async {
+          tester.view.physicalSize = size;
+          tester.view.devicePixelRatio = 1;
+          addTearDown(tester.view.reset);
+          await tester.pumpWidget(
+            DhruvaApp(
+              api: api,
+              initialSize: density == UiDensity.compact
+                  ? UiSize.compact
+                  : UiSize.comfortable,
+            ),
+          );
+          await tester.pump(const Duration(milliseconds: 100));
+          // Not now, and playing.
+          await tester.tap(find.byKey(const Key('timeBarNext')));
+          await tester.pump();
+          await tester.tap(find.byKey(const Key('timeBarPlay')));
+          await tester.pump(const Duration(milliseconds: 500));
+          expect(find.byIcon(Icons.pause), findsOneWidget);
+          final menu = find.byKey(const Key('menuButton')).hitTestable();
+          if (menu.evaluate().isNotEmpty) {
+            await tester.tap(menu);
+            await tester.pumpAndSettle();
+          }
+          await tester.ensureVisible(find.byKey(const Key('menuNewRoute')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const Key('menuNewRoute')));
+          await tester.pumpAndSettle();
+          expect(find.byKey(const Key('doneButton')), findsOneWidget);
+          // Play stopped: the time does not move on.
+          final at = api.chartTimeMs;
+          await tester.pump(const Duration(seconds: 2));
+          expect(api.chartTimeMs, at);
+          expect(find.byIcon(Icons.pause), findsNothing);
+          // The bar still says not now, with Now, and the edit bar is
+          // whole on the screen with it.
+          expect(find.byKey(const Key('timeBar')), findsOneWidget);
+          expect(find.textContaining('not now'), findsOneWidget);
+          expect(find.byKey(const Key('timeBarNow')), findsOneWidget);
+          final screen = Offset.zero & size;
+          for (final k in const ['doneButton', 'cancelEditButton']) {
+            final r = tester.getRect(find.byKey(Key(k)));
+            expect(screen.contains(r.topLeft), isTrue, reason: '$k $r');
+            expect(
+              screen.contains(r.bottomRight - const Offset(0.1, 0.1)),
+              isTrue,
+              reason: '$k $r',
+            );
+          }
+        });
+      }
+    }
+  });
+
   group('on the chart page', () {
+    const mob = MobStateDto(
+      active: true,
+      marks: [
+        MobMarkDto(
+          id: 'a',
+          number: 1,
+          pressedAtMs: 1,
+          pos: LatLonDto(lat: 15, lon: 73.8),
+          placedByHand: false,
+          movedByHand: false,
+          simulated: false,
+        ),
+      ],
+      targetId: 'a',
+      guidance: MobGuidanceDto(
+        distanceNm: 0.3,
+        bearingDeg: 200,
+        bearingMagDeg: 204,
+        boat: LatLonDto(lat: 15.1, lon: 73.8),
+      ),
+      causes: [MobCauseDto(kind: MobCauseKind.press, acknowledged: false)],
+      sounding: true,
+      elapsedS: 65,
+      tickSeq: 1,
+      restored: false,
+      simulatorNote: false,
+    );
     final strips = [
       for (final density in UiDensity.values)
         for (final beside in [false, true]) (density, beside),
@@ -231,6 +325,7 @@ void main() {
       ) async {
         final gps = ValueNotifier<String?>(null);
         addTearDown(gps.dispose);
+        final player = FakeAlarmPlayer();
         api.boat = true;
         api.fix = const PositionFixDto(
           pos: LatLonDto(lat: 15, lon: 73.8),
@@ -250,6 +345,8 @@ void main() {
           DhruvaApp(
             api: api,
             gpsOff: gps,
+            alarmService: FakeAlarmService(),
+            alarmPlayer: player,
             initialInstrumentsFolded: false,
             initialSize: density == UiDensity.compact
                 ? UiSize.compact
@@ -257,14 +354,40 @@ void main() {
           ),
         );
         await tester.pump(const Duration(milliseconds: 100));
+        // Arm, drag, fail the stop three times, close anyway: the anchor
+        // strip and "sound may be on" show.
         await tester.tap(find.byKey(const Key('menuButton')));
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const Key('menuAnchor')));
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const Key('dropAnchorButton')));
         await tester.pumpAndSettle();
+        api.emitAnchor(
+          const AnchorStateDto(
+            kind: AnchorStateKind.dragging,
+            isAlarm: true,
+            distanceM: 87,
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+        player.failStop = StateError('player hung');
+        for (var i = 0; i < 3; i++) {
+          await tester.tap(find.byKey(const Key('stopAlarmButton')));
+          await tester.pumpAndSettle();
+        }
+        await tester.tap(find.byKey(const Key('closeAlarmButton')));
+        await tester.pumpAndSettle();
         await tester.tap(find.byKey(const Key('backButton')));
         await tester.pumpAndSettle();
+        api.emitAnchor(
+          const AnchorStateDto(
+            kind: AnchorStateKind.watching,
+            isAlarm: false,
+            distanceM: 0,
+            bearingDeg: 0,
+          ),
+        );
+        player.failStop = null;
         gps.value = 'Location is off';
         api.setDataStoreError(
           const DataStoreErrorDto(
@@ -272,7 +395,12 @@ void main() {
             canStartNew: true,
           ),
         );
+        // A MOB: its screen first, then the chart with its strip.
+        api.emitMob(mob);
         await tester.pump(const Duration(milliseconds: 100));
+        await tester.tap(find.byKey(const Key('mobSilenceButton')));
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.tap(find.byKey(const Key('mobChartButton')));
         tester.view.physicalSize = beside
             ? const Size(1300, 800)
             : const Size(700, 1300);
@@ -280,16 +408,40 @@ void main() {
         expect(find.byKey(const Key('timeBar')), findsNothing);
 
         final safety = <Finder>[
-          find.text('SIMULATOR — not real GPS'),
+          find.text('SIMULATOR — not real GPS').first,
           find.byKey(const Key('gpsOffBanner')),
           find.byKey(const Key('s52RestoreStrip')),
           find.byKey(const Key('dataStoreStrip')),
+          find.byKey(const Key('soundMayBeOnStrip')),
+          find.byKey(const Key('mobStrip')),
           find.byType(AnchorStrip),
         ];
         for (final f in safety) {
           expect(f, findsOneWidget);
         }
         final before = [for (final f in safety) tester.getRect(f)];
+
+        void check(String when, List<Finder> all, List<Rect> was) {
+          final bar = tester.getRect(find.byKey(const Key('timeBar')));
+          final instruments = tester.getRect(find.byType(InstrumentStrip));
+          for (var i = 0; i < all.length; i++) {
+            expect(all[i], findsOneWidget, reason: '$when $i');
+            final now = tester.getRect(all[i]);
+            expect(
+              now.top,
+              closeTo(was[i].top, 0.5),
+              reason: '$when: moved $i',
+            );
+            expect(
+              now.overlaps(bar),
+              isFalse,
+              reason: '$when: strip $i $now under the bar $bar',
+            );
+          }
+          // Above the instrument strip, not over it.
+          expect(bar.bottom, lessThanOrEqualTo(instruments.top + 0.5));
+          expect(bar.height, greaterThan(0));
+        }
 
         // A forecast is switched on: the engine says a plugin changed.
         api.fieldLayerList = [w.windLayer()];
@@ -302,22 +454,23 @@ void main() {
         );
         await tester.pump(const Duration(milliseconds: 100));
         await tester.pumpAndSettle();
-        final bar = tester.getRect(find.byKey(const Key('timeBar')));
-        final instruments = tester.getRect(find.byType(InstrumentStrip));
+        check('forecast on', safety, before);
 
-        for (var i = 0; i < safety.length; i++) {
-          expect(safety[i], findsOneWidget, reason: '$i');
-          final now = tester.getRect(safety[i]);
-          expect(now.top, closeTo(before[i].top, 0.5), reason: 'moved $i');
+        // The engine's events end: the monitor-lost strip joins them.
+        unawaited(api.close());
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.pumpAndSettle();
+        final monitor = find.byKey(const Key('monitorLost'));
+        expect(monitor, findsOneWidget);
+        final all = [...safety, monitor];
+        final bar = tester.getRect(find.byKey(const Key('timeBar')));
+        for (final f in all) {
           expect(
-            now.overlaps(bar),
+            tester.getRect(f).overlaps(bar),
             isFalse,
-            reason: 'strip $i $now under the bar $bar',
+            reason: 'monitor lost: $f under the bar',
           );
         }
-        // Above the instrument strip, not over it.
-        expect(bar.bottom, lessThanOrEqualTo(instruments.top + 0.5));
-        expect(bar.height, greaterThan(0));
       });
     }
   });
