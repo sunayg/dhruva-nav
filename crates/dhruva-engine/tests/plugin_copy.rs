@@ -18,7 +18,7 @@ use dhruva_engine::plugins::assist::{AssistRefused, AssistState};
 use dhruva_engine::plugins::copy::{CopyError, CopyReport};
 use dhruva_engine::plugins::{InProcessLauncher, PluginHooks, PluginState};
 use dhruva_engine::{Engine, HostKind, InstallSource, InstalledPlugin, PluginStore};
-use dhruva_plugin_protocol::Permission;
+use dhruva_plugin_protocol::{Permission, UiAction};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 use uuid::Uuid;
@@ -549,4 +549,81 @@ fn killed_half_way_the_next_copy_is_whole() {
     assert_eq!(r.take(&e).unwrap().copied, 2);
     wait_up(&e, &[ID, SECOND]);
     assert_eq!(done(&e, SECOND, "field")["value"], 100000.0);
+}
+
+#[test]
+fn a_failed_copy_leaves_nothing_running_and_nothing_answering() {
+    let r = Rig::new(&[ID]);
+    let e = r.engine(true);
+    r.take(&e).unwrap();
+    wait_up(&e, &[ID]);
+    assert!(!e.forecasts_on_hand().is_empty());
+    let version = |v: Option<i64>| {
+        let c = rusqlite::Connection::open(r.dhruva().join("plugins.sqlite")).unwrap();
+        let old: i64 = c
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        if let Some(v) = v {
+            c.pragma_update(None, "user_version", v).unwrap();
+        }
+        old
+    };
+    let good = version(Some(3));
+    assert_eq!(r.take(&e).unwrap_err(), CopyError::OpenDhruvaOnce);
+    e.plugins_barrier();
+    assert!(ids(&e).is_empty());
+    assert!(
+        !e.plugin_states()
+            .iter()
+            .any(|s| s.1 == PluginState::Running)
+    );
+    assert!(e.forecasts_on_hand().is_empty());
+    assert_eq!(
+        e.assist_start(APP, ID, "echo", "{}"),
+        Err(AssistRefused::NotRunning)
+    );
+    version(Some(good));
+    assert_eq!(r.take(&e).unwrap().unchanged, 1);
+    wait_up(&e, &[ID]);
+}
+
+#[test]
+fn the_copy_refuses_a_plugins_own_fetch_file_picker_and_proposal() {
+    let r = Rig::new(&[ID]);
+    std::fs::write(r.folder(ID).join("data/reach"), "x").unwrap();
+    let manifest = r.folder(ID).join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap().replace(
+        "[files]\n",
+        "[permissions]\nnetwork = \"A reason\"\n[network]\nhosts = [\"nowhere.invalid\"]\n[files]\n",
+    );
+    std::fs::write(&manifest, text).unwrap();
+    let e = r.engine(true);
+    r.take(&e).unwrap();
+    wait_up(&e, &[ID]);
+    // As if the copy's store had gone wrong: all of it is allowed there.
+    e.plugins_rest();
+    let copy = PluginStore::open(&r.copy()).unwrap();
+    copy.upsert(&row(ID)).unwrap();
+    copy.set_internet_on(true).unwrap();
+    assert_eq!(r.take(&e).unwrap().unchanged, 1);
+    wait_up(&e, &[ID]);
+    let logs = Arc::new(Mutex::new(Vec::new()));
+    let sink = logs.clone();
+    e.plugin_set_log_sink(Arc::new(move |l: &str| {
+        sink.lock().unwrap().push(l.to_string())
+    }));
+    e.plugin_ui(ID, "main", "go", UiAction::Press).unwrap();
+    let said = || {
+        let logs = logs.lock().unwrap();
+        logs.iter().find(|l| l.contains("reach ")).cloned()
+    };
+    wait_until("the plugin tried", || said().is_some());
+    let said = said().unwrap();
+    for name in ["fetch", "pick_file", "propose"] {
+        assert!(
+            said.contains(&format!("\"{name}\":\"NotAllowed\"")),
+            "{said}"
+        );
+    }
+    assert!(e.drafts().is_empty());
 }

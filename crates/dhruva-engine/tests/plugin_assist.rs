@@ -119,6 +119,11 @@ impl Rig {
     /// The probe installed under each of `ids` (the first is [`ID`]), and
     /// hosts with `workers` threads.
     fn with(ids: &[&str], workers: Option<usize>) -> Rig {
+        Rig::build(ids, workers, &PERMS)
+    }
+
+    /// As [`Rig::with`], with these permissions granted.
+    fn build(ids: &[&str], workers: Option<usize>, perms: &[Permission]) -> Rig {
         let dir = TempDir::new().unwrap();
         let data = dir.path().join("data");
         for &id in ids {
@@ -146,7 +151,7 @@ impl Rig {
                         key: Some([7; 32]),
                         source: InstallSource::File,
                         on: true,
-                        granted: PERMS.to_vec(),
+                        granted: perms.to_vec(),
                         revoked: vec![],
                         memory_bytes: 128 << 20,
                         storage_bytes: 64 << 20,
@@ -594,10 +599,6 @@ fn one_run_at_a_time_and_results_go_after_10_minutes() {
             .assist_ask(ID, "get", &r.url(), Instant::now() + WAIT),
         Err(AssistRefused::Busy)
     );
-    assert_eq!(
-        r.engine.assist_approved(ID, "get", &r.url()),
-        Err(AssistRefused::Busy)
-    );
     r.engine.assist_cancel(APP);
     assert_eq!(r.state_of(slow), AssistState::Gone);
     let next = Mutex::new(None);
@@ -630,6 +631,69 @@ fn a_running_job_of_the_person_makes_a_run_busy() {
     r.release.send(()).unwrap();
     wait_until("the job is done", || r.jobs()[0].state == JobState::Done);
     r.done("echo", "{}");
+}
+
+#[test]
+fn a_yes_is_the_persons_job_and_stops_another_apps_run() {
+    let r = Rig::new();
+    for stubborn in [false, true] {
+        let asked = r.server.requests().len();
+        let run = if stubborn {
+            r.stubborn()
+        } else {
+            r.start("slow", r#"{"ms":600000}"#)
+        };
+        let from = Instant::now();
+        // Another app's run goes: the yes is taken all the same.
+        r.engine.assist_approved(ID, "get", &r.url()).unwrap();
+        // Busy now with the person's own job.
+        assert_eq!(
+            r.engine.assist_approved(ID, "get", &r.url()),
+            Err(AssistRefused::Busy)
+        );
+        assert_eq!(r.failed(run), PERSON);
+        wait_until("the approved job is done", || {
+            r.jobs().first().is_some_and(|j| j.state == JobState::Done)
+        });
+        assert!(from.elapsed() < Duration::from_secs(20));
+        assert_eq!(r.server.requests().len(), asked + 1);
+        r.wait_up();
+    }
+    assert_eq!(r.strikes(), 0);
+}
+
+#[test]
+fn a_press_that_waits_is_not_lost_when_the_host_dies_in_a_run() {
+    let r = Rig::new();
+    r.stubborn();
+    r.press("go");
+    r.engine.plugins_barrier();
+    r.launcher.kill(HostKind::Gpl);
+    wait_until("the host is gone", || {
+        r.state() != Some(PluginState::Running)
+    });
+    // Past the back-off before the host is started again.
+    r.jump(10);
+    wait_until("the press runs in the new host", || r.line() == "pressed");
+    assert_eq!(r.strikes(), 0);
+}
+
+#[test]
+fn saved_tracks_need_position_in_a_run() {
+    let tracks =
+        |perms: &[Permission]| Rig::build(&[ID], None, perms).done("echo", r#"{"tracks":true}"#);
+    let had = tracks(&PERMS);
+    assert_eq!(had["list"], "ok", "{had}");
+    assert_ne!(had["read"], "NotAllowed", "{had}");
+    let routes_only: Vec<_> = PERMS
+        .into_iter()
+        .filter(|p| *p != Permission::Position)
+        .collect();
+    let got = tracks(&routes_only);
+    assert_eq!(
+        got,
+        serde_json::json!({ "list": "NotAllowed", "read": "NotAllowed" })
+    );
 }
 
 #[test]
@@ -675,6 +739,17 @@ fn runs_take_no_core() {
         r.engine.assist_cancel(APP);
     });
     assert_eq!(takes, 0, "state, lists and cancel");
+    r.engine.plugins_barrier();
+    wait_until("the plugin is free", || {
+        let (got, takes) = core_takes(|| {
+            let until = Instant::now() + WAIT;
+            r.engine.assist_ask(ID, "get", &r.url(), until)
+        });
+        assert_eq!(takes, 0, "ask");
+        got.is_ok()
+    });
+    let (got, takes) = core_takes(|| r.engine.assist_approved(ID, "get", &r.url()));
+    assert_eq!((got, takes), (Ok(()), 0), "approved");
 }
 
 #[test]

@@ -568,12 +568,18 @@ impl Engine {
 
     /// Make this engine's plugins a copy of those of `dhruva_data` that are
     /// on there, and run them. Only an engine opened with `plugin_copies`.
-    /// With nothing changed, nothing is stopped or copied.
+    /// With nothing changed, nothing is stopped or copied. After an error no
+    /// plugin runs.
     pub fn plugins_take_copy(&self, dhruva_data: &Path) -> Result<CopyReport, CopyError> {
         let target = self.copy_target()?;
         let _one_at_a_time = lock(&target.manager.shared.install_lock);
         let taken = target.manager.shared.drafts.now();
-        target.take(dhruva_data, taken)
+        target.take(dhruva_data, taken).inspect_err(|_| {
+            // The old copy may be out of date in any way: nothing runs.
+            if let Err(e) = target.rest() {
+                eprintln!("dhruva: {e:?}");
+            }
+        })
     }
 
     /// Delete the copy and its compiled code, for when no AI app is let in

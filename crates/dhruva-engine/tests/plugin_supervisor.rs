@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use common::{FakeClock, fix_at};
 use dhruva_core::LatLon as CoreLatLon;
+use dhruva_engine::plugins::assist::{AssistRefused, AssistState};
 use dhruva_engine::plugins::{
     ExitReason, HostMemory, PluginCode, PluginEvent, PluginHooks, PluginState, PluginTime,
     StorageHook,
@@ -30,6 +31,7 @@ use dhruva_plugin_protocol::*;
 use fake_host::{FakeHost, FakeLauncher};
 use serde::Serialize;
 use tempfile::TempDir;
+use uuid::Uuid;
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -2236,4 +2238,170 @@ fn chart_query_on_the_engines_own_base_map() {
     assert_eq!(coast.class, SegmentClass::Land, "{coast:?}");
     let first = coast.first_fail.expect("where it starts");
     assert!(first.lon_deg < -4.6, "{first:?}");
+}
+
+// ------------------------------------------------------------ AI apps
+
+const AI: Uuid = Uuid::from_u128(1);
+
+fn ai_tool(name: &str, is_job: bool) -> AssistTool {
+    AssistTool {
+        name: name.into(),
+        description: "A tool.".into(),
+        input_schema: r#"{"type":"object"}"#.into(),
+        is_job,
+        uses_network: false,
+    }
+}
+
+impl Rig {
+    /// The next host, with each plugin loaded that has tools for AI apps,
+    /// but not the one named `loading`.
+    fn up_ai(&self, ids: &[&str], loading: Option<&str>) -> FakeHost {
+        let h = self.host();
+        h.wait_for(WAIT, |m| matches!(m, ToHost::Hello { .. }))
+            .expect("hello");
+        for _ in ids {
+            let Some(ToHost::Load { plugin, .. }) = h.wait_for(WAIT, is_load) else {
+                panic!("no load")
+            };
+            if loading == Some(plugin.0.as_str()) {
+                continue;
+            }
+            h.send(&FromHost::Loaded {
+                plugin,
+                offers: offers(),
+                compiled: None,
+                tools: vec![ai_tool("quick", false), ai_tool("long", true)],
+            });
+        }
+        for id in ids.iter().filter(|id| loading != Some(**id)) {
+            self.wait_state(id, |s| *s == PluginState::Running);
+        }
+        self.engine.plugins_barrier();
+        h
+    }
+
+    /// Starts `tool` and waits until the host has the call.
+    fn ai_run(&self, h: &FakeHost, id: &str, tool: &str) -> (u64, CallId) {
+        let run = self.engine.assist_start(AI, id, tool, "{}").unwrap();
+        let sent = h.wait_for(WAIT, |m| {
+            matches!(
+                m,
+                ToHost::Call {
+                    call: Call::Assist { .. },
+                    ..
+                }
+            )
+        });
+        let Some(ToHost::Call { id: call, .. }) = sent else {
+            panic!("no call")
+        };
+        (run, call)
+    }
+
+    /// Plugin time passes a second at a time, so the heartbeat holds.
+    fn seconds(&self, n: u64) {
+        for _ in 0..n {
+            self.advance(1);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn ai_running(&self, run: u64) -> bool {
+        matches!(
+            self.engine.assist_state(AI, run),
+            AssistState::Running { .. }
+        )
+    }
+}
+
+#[test]
+fn a_host_that_does_not_answer_a_quick_ai_call_is_stopped() {
+    let r = Rig::new(vec![plug(A, &[])]);
+    let h = r.up_ai(&[A], None);
+    // Answered in time: nothing happens later.
+    let (run, call) = r.ai_run(&h, A, "quick");
+    h.send(&FromHost::CallDone {
+        id: call,
+        result: Ok(CallOutput::Value(Value::Text("{}".into()))),
+    });
+    wait_until("the run is done", || !r.ai_running(run));
+    r.seconds(12);
+    assert_eq!(r.launcher.kills(), 0);
+
+    let (run, _) = r.ai_run(&h, A, "quick");
+    r.seconds(9);
+    assert_eq!(r.launcher.kills(), 0);
+    assert!(r.ai_running(run));
+    r.seconds(1);
+    wait_until("the host is stopped", || r.launcher.kills() == 1);
+    wait_until("the run failed", || !r.ai_running(run));
+    assert!(matches!(
+        r.engine.assist_state(AI, run),
+        AssistState::Failed(_)
+    ));
+    assert_eq!(r.strikes(A), 0);
+}
+
+#[test]
+fn a_host_that_does_not_answer_a_cancel_is_stopped() {
+    let r = Rig::new(vec![plug(A, &[])]);
+    let h = r.up_ai(&[A], None);
+    let (run, _) = r.ai_run(&h, A, "long");
+    // A job may take its time.
+    r.seconds(12);
+    assert_eq!(r.launcher.kills(), 0);
+    r.engine.assist_cancel(AI);
+    h.wait_for(WAIT, |m| matches!(m, ToHost::Cancel { .. }))
+        .expect("a cancel");
+    r.seconds(9);
+    assert_eq!(r.launcher.kills(), 0);
+    r.seconds(1);
+    wait_until("the host is stopped", || r.launcher.kills() == 1);
+    assert_eq!(r.engine.assist_state(AI, run), AssistState::Gone);
+    assert_eq!(r.strikes(A), 0);
+}
+
+#[test]
+fn a_quick_ai_call_is_not_judged_while_the_host_loads_a_plugin() {
+    let r = Rig::new(vec![plug(A, &[]), plug(B, &[])]);
+    let h = r.up_ai(&[A, B], Some(B));
+    let (run, _) = r.ai_run(&h, A, "quick");
+    r.seconds(12);
+    assert_eq!(r.launcher.kills(), 0);
+    assert!(r.ai_running(run));
+}
+
+/// Five deaths in ten minutes, each while an AI's call was in flight and
+/// another plugin was loading: neither the rule for deaths nobody is to
+/// blame for nor the one for deaths during loading turns anything off.
+#[test]
+fn deaths_during_ai_calls_never_turn_the_persons_plugins_off() {
+    let (c, d) = ("org.c", "org.d");
+    let all = [A, B, c, d];
+    let r = Rig::new(all.iter().map(|id| plug(id, &[])).collect());
+    let wait = [2, 6, 31, 301, 301];
+    let mut h = r.up_ai(&all, Some(B));
+    for (n, id) in [A, A, c, c, d].into_iter().enumerate() {
+        let (run, _) = r.ai_run(&h, id, "long");
+        h.die();
+        wait_until("the run failed", || !r.ai_running(run));
+        r.advance(wait[n]);
+        h = r.up_ai(&all, Some(B));
+    }
+    for id in [A, c, d] {
+        assert_eq!(r.state(id), Some(PluginState::Running), "{id}");
+        assert_eq!(r.strikes(id), 0, "{id}");
+    }
+    assert_eq!(r.state(B), Some(PluginState::Starting));
+    for id in [A, c] {
+        assert_eq!(
+            r.engine.assist_start(AI, id, "long", "{}"),
+            Err(AssistRefused::Blocked),
+            "{id}"
+        );
+    }
+    // Broke once: still open to AI apps.
+    r.ai_run(&h, d, "long");
 }

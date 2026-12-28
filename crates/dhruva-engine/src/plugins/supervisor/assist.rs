@@ -4,7 +4,8 @@
 //! one run or question there is at a time, from the check to its end.
 
 use dhruva_plugin_protocol::{
-    MAX_ASSIST_ANSWER_BYTES, MAX_ASSIST_ARGS_BYTES, check_ask_line, check_assist_tools, job_slots,
+    MAX_ASSIST_ANSWER_BYTES, MAX_ASSIST_ARGS_BYTES, UiAction, check_ask_line, check_assist_tools,
+    job_slots,
 };
 
 use super::super::assist::{Ask, AssistRefused, AssistState, AssistTool, RUN_LIMIT};
@@ -15,6 +16,17 @@ const PERSON: &str = "A person is using this plugin. Ask again later.";
 pub(super) const TOO_LONG: &str = "The run took over 5 minutes and was stopped.";
 const BROKE: &str = "The plugin broke on this question.";
 const STOPPED: &str = "The plugin stopped.";
+/// A host has this long to answer a quick call of an AI app, or a job of one
+/// that it was told to cancel (it gives a job 5 s itself). After that it is a
+/// bad host.
+pub(super) const ANSWER_WITHIN: Duration = Duration::from_secs(10);
+
+/// What of the person's waits for a plugin: what they pressed, and a run they
+/// said yes to.
+pub(super) struct Waiting {
+    presses: Option<VecDeque<(String, String, UiAction)>>,
+    job: Option<PendingJob>,
+}
 
 /// The one run or question for an AI app.
 pub(super) struct Going {
@@ -106,6 +118,7 @@ impl Sup {
             }
         }
         for (id, kind, job) in late {
+            self.expect_answer(&id, now);
             self.send(
                 kind,
                 ToHost::Cancel {
@@ -143,8 +156,12 @@ impl Sup {
 
     /// The plugin has work of the person's, or a run.
     fn assist_busy(&self, id: &str) -> bool {
-        self.going.as_ref().is_some_and(|g| g.plugin == id)
-            || self.person_waiting(id)
+        self.going.as_ref().is_some_and(|g| g.plugin == id) || self.person_busy(id)
+    }
+
+    /// The plugin has work of the person's (an approved run is theirs).
+    fn person_busy(&self, id: &str) -> bool {
+        self.person_waiting(id)
             || self.plugs.get(id).is_some_and(|p| {
                 p.job.is_some()
                     || p.ui_call
@@ -279,7 +296,9 @@ impl Sup {
                     .and_then(|_| {
                         if self.shared.copies || !self.store.internet_on() {
                             Err(AssistRefused::InternetOff)
-                        } else if self.assist_busy(&plugin) {
+                        } else if self.person_busy(&plugin) {
+                            // A run in this plugin gives way (`assist_pass`),
+                            // as to a press.
                             Err(AssistRefused::Busy)
                         } else {
                             Ok(())
@@ -365,6 +384,8 @@ impl Sup {
         };
         g.stop = Some(why);
         let plugin = g.plugin.clone();
+        let now = self.now();
+        self.expect_answer(&plugin, now);
         if let Some(kind) = self.plugs.get(&plugin).map(Plug::kind) {
             self.send(
                 kind,
@@ -421,6 +442,8 @@ impl Sup {
             .filter(|p| p.kind() == kind && p.running())
             .count();
         let (workers, people) = (self.workers, self.peoples_jobs(kind));
+        // Read before the call leaves: its time to be answered starts here.
+        let now = self.now();
         let Some(g) = self
             .going
             .as_mut()
@@ -461,7 +484,75 @@ impl Sup {
         p.inflight = Some(call_id);
         p.ai_call = Some((call_id, false));
         g.call = Some(call_id);
+        // A job may take minutes; anything else is quick.
+        if !is_job {
+            self.expect_answer(id, now);
+        }
         true
+    }
+
+    /// The AI's call that this plugin has running must be answered within
+    /// [`ANSWER_WITHIN`] (`slot_timers`). Does nothing for any other call.
+    pub(super) fn expect_answer(&mut self, id: &str, now: Duration) {
+        if !self.answers_ai(id) {
+            return;
+        }
+        if let Some(p) = self.plugs.get_mut(id)
+            && let Some(call) = p.inflight
+            && p.answer_by.is_none_or(|(c, _)| c != call)
+        {
+            p.answer_by = Some((call, now + ANSWER_WITHIN));
+        }
+    }
+
+    /// A plugin of this host that did not answer in time. While the host
+    /// loads a plugin its workers may all be taken: not judged then.
+    pub(super) fn unanswered(&mut self, kind: HostKind, now: Duration) -> Option<String> {
+        let loading = self
+            .plugs
+            .values()
+            .any(|p| p.kind() == kind && p.load_sent_at.is_some());
+        let mut late = None;
+        for (id, p) in &mut self.plugs {
+            let Some((call, due)) = p.answer_by else {
+                continue;
+            };
+            if p.kind() != kind || p.inflight != Some(call) {
+                continue;
+            }
+            if loading {
+                p.answer_by = Some((call, now + ANSWER_WITHIN));
+            } else if now >= due {
+                late = Some(id.clone());
+            }
+        }
+        late
+    }
+
+    /// Take what of the person's waits for a plugin, before its run is reset.
+    pub(super) fn take_waiting(&mut self, id: &str) -> Waiting {
+        Waiting {
+            presses: lock(&self.shared.ui).remove(id),
+            job: self
+                .plugs
+                .get_mut(id)
+                .and_then(|p| p.pending_job.take_if(|j| j.assist.is_some())),
+        }
+    }
+
+    /// Give it back: the plugin's next run gets it.
+    pub(super) fn put_back(&mut self, id: &str, waiting: Waiting) {
+        if let Some(q) = waiting.presses {
+            lock(&self.shared.ui).insert(id.to_string(), q);
+        }
+        if let Some(j) = waiting.job {
+            let now = self.now();
+            let tell = self.shared.jobs.started(id, j.job, None, now);
+            if let Some(p) = self.plugs.get_mut(id) {
+                p.pending_job = Some(j);
+            }
+            self.jobs_changed(tell);
+        }
     }
 
     /// The call `id` ended: if it was the run's or the question's, its end.
@@ -514,17 +605,16 @@ impl Sup {
             let tell = self.shared.jobs.ended(id, job, Err(TOO_LONG), now);
             self.jobs_changed(tell);
         }
+        // A press or a yes that waits is still the person's: the new run gets
+        // it.
+        let waiting = self.take_waiting(id);
         let Some(p) = self.plugs.get_mut(id) else {
             return;
         };
         let kind = p.kind();
         p.reset_runtime();
-        // A press that waits is still the person's: the new run gets it.
-        let pressed = lock(&self.shared.ui).remove(id);
         self.set_state(id, PluginState::Starting);
-        if let Some(q) = pressed {
-            lock(&self.shared.ui).insert(id.to_string(), q);
-        }
+        self.put_back(id, waiting);
         if self.slots[si(kind)].hello {
             let now = self.now();
             self.send_load(id, now);
