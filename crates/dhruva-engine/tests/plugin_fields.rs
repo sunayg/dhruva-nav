@@ -1680,6 +1680,8 @@ mod weather_at {
         on(&r, FieldQuantity::PressureMslPa, A);
         on(&r, FieldQuantity::PressureMslPa, B);
         on(&r, FieldQuantity::WindMps, A);
+        // No plugin has a fault: no layer is marked stopped.
+        assert!(r.engine.field_layers().iter().all(|l| !l.stopped));
         // The gust and the wave height are published but not shown, though
         // they are in a dataset that has layers on.
         let v = r.engine.weather_at(5.0, 5.0);
@@ -1777,18 +1779,14 @@ mod weather_at {
             .collect();
         files.sort();
         assert!(files.len() >= 2, "{files:?}");
-        for f in &files {
-            let bytes = std::fs::metadata(f).unwrap().len();
-            // The larger-valued field is not told apart by size, so cut
-            // the first file and see that exactly one field is left.
-            std::fs::OpenOptions::new()
-                .write(true)
-                .open(f)
-                .unwrap()
-                .set_len(bytes / 2)
-                .unwrap();
-            break;
-        }
+        let f = &files[0];
+        let bytes = std::fs::metadata(f).unwrap().len();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(f)
+            .unwrap()
+            .set_len(bytes / 2)
+            .unwrap();
         let v = r.engine.weather_at(5.0, 5.0);
         assert_eq!(v.len(), 1, "{v:?}");
     }

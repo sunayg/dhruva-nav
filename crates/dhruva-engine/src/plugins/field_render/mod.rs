@@ -51,8 +51,8 @@ use dhruva_s52::LOGICAL_PX_PER_MM;
 use dhruva_s52::drawlist::{DrawItem, DrawList};
 
 use super::fields::FieldStore;
-use super::lock;
 use super::store::PluginStore;
+use super::{PluginState, lock};
 use crate::engine::{Engine, checked_tile};
 use crate::error::EngineError;
 
@@ -299,6 +299,9 @@ pub struct FieldLayerInfo {
     /// Does the chart time fall within the steps? (Outside, nothing is
     /// drawn and the row says "No forecast for …".)
     pub in_range_at_chart_time: bool,
+    /// The publishing plugin was stopped by a fault: the field is kept, not
+    /// updated.
+    pub stopped: bool,
 }
 
 /// A field tile: a `DDL2` draw list (plugin palette) or an RGBA PNG.
@@ -692,9 +695,17 @@ impl Engine {
     /// sailing set, parts joined. Their rows are in the app.
     pub fn field_layers(&self) -> Vec<FieldLayerInfo> {
         let at = self.field_time_ms();
+        let states = self
+            .plugin_manager()
+            .map(|m| lock(&m.shared.states).clone())
+            .unwrap_or_default();
         self.field_entries()
             .into_iter()
             .map(|e| FieldLayerInfo {
+                stopped: matches!(
+                    states.get(&e.group.publisher),
+                    Some(PluginState::Stopped { .. } | PluginState::TurnedOff { .. })
+                ),
                 in_range_at_chart_time: e.group.in_range(at),
                 looks: looks_of(e.group.quantity),
                 id: e.group.id,
