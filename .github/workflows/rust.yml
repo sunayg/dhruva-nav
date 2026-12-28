@@ -83,7 +83,7 @@ jobs:
       - run: scripts/build-plugins.sh
       - run: wasm-tools component wit target/plugins/range-rings.wasm | grep -q 'dhruva:plugin@0.1.0'
       # The WIT with every @unstable feature on, so reserved.wit is parsed too.
-      - run: wasm-tools component wit crates/dhruva-plugin-api/wit --features fields,chart-query,chart-time,stage6-drafts > /dev/null
+      - run: wasm-tools component wit crates/dhruva-plugin-api/wit --features fields,chart-query,chart-time,assistant,stage6-drafts > /dev/null
       # Plugin code outside the root workspace.
       - run: cargo fmt --check --manifest-path plugins/Cargo.toml --all
       - run: cargo fmt --check --manifest-path crates/dhruva-plugin-sdk/Cargo.toml
@@ -193,6 +193,12 @@ jobs:
             | tee "$RUNNER_TEMP/devices.log"
           grep -q '1 passed' "$RUNNER_TEMP/devices.log"
           sudo env DHRUVA_TEST_NETNS=1 "$two" --test-threads=1
+          # Only root can call Dhruva as another user: here the test can.
+          pairing="$(cargo test -p dhruva-ai-tools --test pairing --no-run --message-format=json \
+            | jq -r 'select(.executable != null and .profile.test and .target.name == "pairing") | .executable')"
+          sudo env DHRUVA_TEST_NETNS=1 "$pairing" --exact another_user_is_not_heard \
+            | tee "$RUNNER_TEMP/pairing.log"
+          grep -q '1 passed' "$RUNNER_TEMP/pairing.log"
 
   check:
     # The one status to wait for. Keep this name; it is what the merge

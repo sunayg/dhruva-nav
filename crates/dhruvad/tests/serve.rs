@@ -198,7 +198,9 @@ fn big_slow_and_silent_callers_are_cut_off() {
     let bearer = format!("Bearer {key}");
     let too_big = 65 * 1024;
 
-    // A body of 65 KiB, told or not told in advance.
+    // A body of 65 KiB, told or not told in advance. Only just over the limit
+    // is sent: bytes the server never reads could reset the connection and
+    // lose its answer.
     let mut stream = server.connect();
     let length = too_big.to_string();
     let told = [
@@ -206,35 +208,30 @@ fn big_slow_and_silent_callers_are_cut_off() {
         ("Content-Length", &length),
     ];
     stream.write_all(head(at, &told).as_bytes()).unwrap();
-    let _ = stream.write_all(&vec![b' '; too_big]);
-    if let Some((status, body)) = answer(&mut stream) {
-        assert_eq!((status, body.as_str()), (413, "Refused."));
-    }
+    stream.write_all(&vec![b' '; 64 * 1024 + 1]).unwrap();
+    let refused = answer(&mut stream).expect("closed with no 413");
+    assert_eq!(refused, (413, "Refused.".to_string()));
     let mut stream = server.connect();
     let chunked = [
         ("Authorization", bearer.as_str()),
         ("Transfer-Encoding", "chunked"),
     ];
     stream.write_all(head(at, &chunked).as_bytes()).unwrap();
-    for _ in 0..65 {
-        let chunk = format!("400\r\n{}\r\n", " ".repeat(1024));
-        if stream.write_all(chunk.as_bytes()).is_err() {
-            break;
-        }
+    let chunk = format!("400\r\n{}\r\n", " ".repeat(1024));
+    for _ in 0..64 {
+        stream.write_all(chunk.as_bytes()).unwrap();
     }
-    let _ = stream.write_all(b"0\r\n\r\n");
-    if let Some((status, body)) = answer(&mut stream) {
-        assert_eq!((status, body.as_str()), (413, "Refused."));
-    }
+    stream.write_all(b"1\r\n \r\n").unwrap();
+    let refused = answer(&mut stream).expect("closed with no 413");
+    assert_eq!(refused, (413, "Refused.".to_string()));
 
     // A head of over 16 KiB gets nothing done.
     let mut stream = server.connect();
     let long = "x".repeat(20 * 1024);
     let headers = [("Authorization", bearer.as_str()), ("X-Long", &long)];
     let _ = stream.write_all(head(at, &headers).as_bytes());
-    if let Some((status, _)) = answer(&mut stream) {
-        assert_eq!(status, 431);
-    }
+    let (status, _) = answer(&mut stream).expect("closed with no 431");
+    assert_eq!(status, 431);
 
     // Nothing at all: 5 seconds.
     let silent = thread::spawn({

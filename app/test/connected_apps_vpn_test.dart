@@ -29,7 +29,8 @@ const _url = 'http://100.101.2.3:8725/mcp';
 const _key = '7k3m-q2xd-9f4h-b6np-3rtv-c8wz-5jgs';
 const _onLine =
     'On 100.101.2.3 (tailscale0). Works with Dhruva closed, '
-    'until you log out or restart this computer.';
+    'until you restart this computer. It may stop when you log out. To be '
+    'sure, turn this off.';
 const _forwarded =
     'Something on this computer, such as Tailscale Funnel, is passing calls '
     'on to Dhruva. They are refused. Turn it off.';

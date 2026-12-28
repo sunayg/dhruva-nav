@@ -23,6 +23,11 @@ macro_rules! nothing {
     };
 }
 const NOTHING: &str = nothing!();
+/// What the strip says of a route until its check is done.
+const NOT_CHECKED_YET: &str = "Not checked yet.";
+/// What the app is told instead: it is not for the app to check.
+const CHECKS_NOW: &str =
+    "Dhruva checks it now and shows the result to the person before they approve.";
 const NOT_SET_UP: &str = "Dhruva is not set up on this computer, so nobody could approve a \
      proposal. Nothing was made.";
 const WAITS: &str = "The draft waits. A person sees it when Dhruva next opens on this computer.";
@@ -260,7 +265,10 @@ pub(super) fn propose(ctx: &Ctx, what: Proposal, note: Option<&str>) -> Result<A
             DraftState::Waiting,
             made.map(|_| ALREADY_WAITS),
             Some(from_files(&told.summary)),
-            told.warning.as_deref().map(clean),
+            told.warning.as_deref().map(|w| match w {
+                NOT_CHECKED_YET => CHECKS_NOW.to_string(),
+                w => clean(w),
+            }),
         ),
         Reached::Closed if follow => cant(MUST_BE_OPEN),
         Reached::Closed if download => cant(MUST_OPEN_DOWNLOAD),
@@ -366,7 +374,11 @@ pub fn my_drafts(ctx: &Ctx) -> Result<Answer, ToolError> {
                 made_utc: l.made.map(utc),
                 age_min: l.made.map(|m| (ctx.now - m).num_minutes().max(0)),
                 what: from_files(&l.what),
-                state: l.state,
+                // It tells that a route was started: that is the boat's doing.
+                state: match l.state {
+                    DraftState::RouteStarted if !ctx.allow.position => DraftState::Approved,
+                    state => state,
+                },
                 saved_ids: l.saved,
                 reason: l.why.as_deref().map(clean),
             })

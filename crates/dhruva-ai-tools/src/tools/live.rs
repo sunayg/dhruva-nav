@@ -49,6 +49,8 @@ macro_rules! unknown {
     };
 }
 const UNKNOWN: &str = unknown!();
+const SIMULATED_WATCH: &str =
+    "The anchor watch is watching a SIMULATED position. The real boat is not watched.";
 const UNKNOWN_ANCHOR: &str = concat!(unknown!(), " The anchor alarm is on.");
 const UNKNOWN_MOB: &str = concat!(unknown!(), " A man overboard is active.");
 const UNKNOWN_BOTH: &str = concat!(
@@ -65,7 +67,8 @@ const SIM_UNKNOWN_BOTH: &str = concat!(
     " The anchor alarm is on. A man overboard is active."
 );
 const ASK_AGAIN: &str = "Dhruva was opened or closed meanwhile. Ask again.";
-const NO_WEATHER: &str = "No downloaded weather covers this place and time.";
+const NO_WEATHER: &str = "No downloaded weather covers this place and time. \
+     A person can download a forecast in Dhruva's weather plugin.";
 const WEATHER_OFF: &str =
     "Dhruva has no weather to give: the weather plugin is off, as all plugins are.";
 const NONE_RUNNING: &str = "Dhruva has no weather to give: no weather plugin is running.";
@@ -200,12 +203,19 @@ fn off_track(r: &RouteNow) -> (Option<f64>, Option<&'static str>) {
 }
 
 /// The followed route in words. No names: those are text from files.
-fn progress_words(r: &RouteNow) -> String {
+/// `fresh`: there is a position that is not old.
+fn progress_words(r: &RouteNow, fresh: bool) -> String {
     if r.finished {
         return "The followed route is finished.".to_string();
     }
     let Some(next) = r.next_point else {
-        return "A route is followed, but there is no position for it yet.".to_string();
+        // Progress is worked out at the next position after following starts.
+        return if fresh {
+            "A route is followed. It has just started; ask again in a second."
+        } else {
+            "A route is followed, but there is no position for it yet."
+        }
+        .to_string();
     };
     let mut words = format!("Following a route: next is point {next} of {}", r.points);
     if let Some(away) = r.to_next_nm {
@@ -283,7 +293,8 @@ pub fn boat_status(ctx: &Ctx) -> Result<Answer, ToolError> {
         None => first.push("Can't tell where the boat is: Dhruva has no position.".to_string()),
     }
     if let Some(r) = &boat.route {
-        first.push(progress_words(r));
+        let fresh = boat.fix.as_ref().is_some_and(|f| f.age_s <= OLD_S);
+        first.push(progress_words(r, fresh));
     }
     // Names are for an app that may read routes.
     let name = |n: &Option<String>| n.as_deref().filter(|_| ctx.allow.routes).map(from_files);
@@ -358,6 +369,9 @@ fn alarms(a: AlarmsNow) -> Result<Answer, ToolError> {
     };
     let mut first = Vec::new();
     if a.simulator {
+        if !matches!(a.anchor.as_str(), ANCHOR_OFF | ANCHOR_NOT_ON_THIS_DEVICE) {
+            first.push(SIMULATED_WATCH);
+        }
         first.push(SIMULATOR);
     }
     if a.anchor_alarm {

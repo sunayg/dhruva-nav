@@ -424,6 +424,20 @@ fn tracks_are_listed_and_thinned() {
 }
 
 #[test]
+fn chart_at_takes_a_radius_of_3_nm_and_no_more() {
+    let w = world(Setup::default());
+    // The object 2.6 nm away is inside.
+    let v = at(&w, 40.05, -73.95, Some(3.0));
+    assert!(v.to_string().contains("12.3"), "{v}");
+    let args = ChartAtArgs {
+        point: pt(40.05, -73.95),
+        radius_nm: Some(3.1),
+    };
+    let no = format!("{:?}", chart_at(&w.ctx(NONE), args));
+    assert!(no.contains("at most 3."), "{no}");
+}
+
+#[test]
 fn chart_at_gives_depths_dangers_and_the_chart() {
     let w = world(Setup::default());
     let v = at(&w, 40.05, -73.95, Some(2.0));
@@ -475,7 +489,7 @@ fn chart_at_gives_depths_dangers_and_the_chart() {
     );
     assert_eq!(none["shallowest"], Value::Null);
     assert_eq!(none["radius_nm"], 0.25);
-    for radius in [0.0, 2.1, f64::NAN] {
+    for radius in [0.0, 3.1, f64::NAN] {
         bad(chart_at(
             &w.ctx(NONE),
             ChartAtArgs {
