@@ -288,6 +288,21 @@ fn log_prints_last_look_ups() {
 }
 
 #[test]
+fn allow_vpn_is_refused_where_dhruva_is_set_up() {
+    let w = World::new();
+    fs::create_dir_all(w.theirs()).unwrap();
+    fs::write(w.theirs().join("dhruva.sqlite"), b"").unwrap();
+    let o = run(&w, &["allow", "--vpn", "--name", NAME]);
+    assert_eq!(o.status.code(), Some(1));
+    assert_eq!(
+        errors(&o),
+        "Dhruva is set up on this computer. Let the app in from Settings › Connected apps.\n"
+    );
+    assert_eq!(said_out(&o), "");
+    assert!(!w.own().join("connected_apps.json").exists());
+}
+
+#[test]
 fn help_is_printed_on_standard_output() {
     let w = World::new();
     for args in [["--help"], ["-h"], ["help"]] {

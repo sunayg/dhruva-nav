@@ -506,6 +506,24 @@ impl Shared {
         notices::clean_title(name.as_deref().unwrap_or(id))
     }
 
+    /// The sites a plugin's manifest names, as it writes them. None when
+    /// the manifest can't be read.
+    pub(crate) fn plugin_hosts(&self, id: &str) -> Vec<String> {
+        self.files
+            .as_ref()
+            .and_then(|f| f.folder(id).ok())
+            .and_then(|d| std::fs::read(d.join(code::MANIFEST)).ok())
+            .and_then(|b| package::read_manifest(&b).ok())
+            .map(|m| m.hosts)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|h| match h {
+                package::HostRule::Exact(name) => name,
+                package::HostRule::Wildcard(under) => format!("*.{under}"),
+            })
+            .collect()
+    }
+
     /// The project keys in force: the test hook's, else the shipped ones.
     /// Without the `test-hooks` feature only the shipped ones exist.
     pub(crate) fn project_keys(&self) -> &package::ProjectKeys {

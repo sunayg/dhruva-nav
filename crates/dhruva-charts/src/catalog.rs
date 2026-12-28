@@ -392,16 +392,17 @@ impl Catalog {
     /// The charts with depths that could not be read: those the scan could
     /// not open (ENC cells, CM93 sets, sub-folders), chart folders that
     /// are not there, and each cell with a
-    /// damaged update file, which is read but out of date. A raster chart
-    /// gives no depth and is not among them.
+    /// damaged update file, which is read but out of date, or one its
+    /// producer cancelled. A raster chart gives no depth and is not among
+    /// them.
     pub fn unread(&self) -> Vec<LostChart> {
         let stale = self.entries.iter().filter_map(|e| {
             let info = e.source.info();
-            let damaged = info.kind == ChartKind::Enc
+            let not_to_rely_on = info.kind == ChartKind::Enc
                 && issue_errors(&info.path, e.source.as_ref())
                     .iter()
-                    .any(|(_, e)| matches!(e, ChartError::Corrupt(_)));
-            damaged.then(|| LostChart {
+                    .any(|(_, e)| matches!(e, ChartError::Corrupt(_) | ChartError::Cancelled(_)));
+            not_to_rely_on.then(|| LostChart {
                 path: info.path.clone(),
                 bounds: Some(info.bounds),
             })

@@ -705,3 +705,45 @@ fn killed_while_writing_leaves_no_half_draft() {
         .collect();
     assert!(left.is_empty(), "{left:?}");
 }
+
+#[test]
+fn a_download_draft_keeps_its_args_and_lasts_15_minutes() {
+    let dir = tempfile::tempdir().unwrap();
+    let drafts = DraftBox::at(dir.path(), Uuid::new_v4());
+    let download = |args: serde_json::Value| Proposal::PluginRun {
+        plugin: "org.example.weather".into(),
+        tool: "download".into(),
+        args,
+    };
+    let p = download(serde_json::json!({"area": "north", "days": [1, 2.5]}));
+    let id = drafts.put(KEY, &p, Some("please"), now()).unwrap();
+    let waiting = drafts.read(id, KEY, after(15 * 60)).unwrap();
+    assert_eq!(waiting.proposal, p);
+    assert_eq!(
+        drafts.read(id, KEY, after(15 * 60 + 1)).err().unwrap(),
+        EXPIRED
+    );
+    // As values in the file, not as text inside text.
+    let file = fs::read_to_string(waiting_file(dir.path(), app_id(dir.path()), id)).unwrap();
+    let body: serde_json::Value = serde_json::from_str(&file).unwrap();
+    let body: serde_json::Value = serde_json::from_str(body["body"].as_str().unwrap()).unwrap();
+    assert_eq!(body["proposal"]["plugin_run"]["args"]["area"], "north");
+
+    let big = serde_json::json!({"a": "x".repeat(8 * 1024)});
+    for args in [big, serde_json::json!([1]), serde_json::json!("text")] {
+        let bad = drafts.put(KEY, &download(args), None, now());
+        assert!(matches!(bad, Err(BoxError::Bad(_))), "{bad:?}");
+    }
+    let nameless = Proposal::PluginRun {
+        plugin: String::new(),
+        tool: "download".into(),
+        args: serde_json::json!({}),
+    };
+    let bad = drafts.put(KEY, &nameless, None, now());
+    assert!(matches!(bad, Err(BoxError::Bad(_))), "{bad:?}");
+}
+
+/// The one app with a folder in `own`.
+fn app_id(own: &Path) -> Uuid {
+    apps_with_drafts(own)[0]
+}

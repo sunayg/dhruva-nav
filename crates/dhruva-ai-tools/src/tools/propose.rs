@@ -14,7 +14,7 @@ use super::{
     from_files, text, utc,
 };
 use crate::drafts_box::{BoxError, BoxPoint, DraftBox, DraftState, Proposal};
-use crate::live::words::{NO_ROOM, STARTING, TOO_MANY};
+use crate::live::words::{NO_ROOM, PLUGIN_REFUSED, STARTING, TOO_MANY};
 use crate::live::{Ask, No, Reached, Told};
 
 macro_rules! nothing {
@@ -229,6 +229,9 @@ fn propose(ctx: &Ctx, what: Proposal, note: Option<&str>) -> Result<Answer, Tool
             Some(message) if !follow => waiting(Some(message)),
             _ => Err(ToolError::Refused(format!("{why} {NOTHING}"))),
         },
+        Reached::No(No::Plugin(_)) => {
+            Err(ToolError::Refused(format!("{PLUGIN_REFUSED} {NOTHING}")))
+        }
         Reached::No(No::NotAllowed | No::Failed) => cant(COULD_NOT),
     }
 }

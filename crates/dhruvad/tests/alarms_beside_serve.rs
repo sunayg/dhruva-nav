@@ -87,6 +87,7 @@ fn serve(w: &World) -> (SocketAddr, Receiver<()>) {
                 plugin_host: None,
             },
         },
+        usual: None,
         device: None,
         port: address.port(),
     };

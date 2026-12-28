@@ -24,6 +24,8 @@ const PATH: &str = "/mcp";
 const MOST_WRONG: usize = 20;
 const WRONG_WITHIN: Duration = Duration::from_secs(60);
 const IGNORED_FOR: Duration = Duration::from_secs(10 * 60);
+/// How long Dhruva saying it is busy is not asked about again.
+const BUSY_FOR: Duration = Duration::from_secs(1);
 /// Devices remembered. The key can't be guessed anyway: this is about load.
 const MOST_DEVICES: usize = 1024;
 
@@ -42,6 +44,9 @@ pub struct Tries {
     devices: HashMap<IpAddr, Device>,
     /// The same devices, the one seen longest ago first.
     seen: BTreeSet<(Instant, IpAddr)>,
+    /// Until when a device's key is not asked about, at most
+    /// [`MOST_DEVICES`] of them.
+    busy: HashMap<(IpAddr, String), Instant>,
 }
 
 impl Tries {
@@ -51,6 +56,23 @@ impl Tries {
             .get(&from.to_canonical())
             .and_then(|d| d.ignored_until)
             .is_some_and(|until| now < until)
+    }
+
+    /// Whether Dhruva was busy about this key of `from` just now.
+    fn busy(&self, from: IpAddr, key_sha256: &str, now: Instant) -> bool {
+        self.busy
+            .get(&(from, key_sha256.to_string()))
+            .is_some_and(|until| now < *until)
+    }
+
+    fn was_busy(&mut self, from: IpAddr, key_sha256: String, now: Instant) {
+        if self.busy.len() >= MOST_DEVICES {
+            self.busy.retain(|_, until| now < *until);
+        }
+        if self.busy.len() >= MOST_DEVICES {
+            self.busy.clear();
+        }
+        self.busy.insert((from, key_sha256), now + BUSY_FOR);
     }
 
     /// Count a wrong key from `from`.
@@ -150,6 +172,9 @@ pub fn check(
     };
     if let Some(key) = key {
         let key_sha256 = key.sha256();
+        if lock(tries).busy(from, &key_sha256, Instant::now()) {
+            return refused;
+        }
         // The table is not held here: Dhruva may take its time.
         match entry(&key_sha256, from) {
             // It may have got itself ignored meanwhile.
@@ -163,7 +188,10 @@ pub fn check(
                 });
             }
             // Not in, and not a wrong key.
-            Entry::Busy => return refused,
+            Entry::Busy => {
+                lock(tries).was_busy(from, key_sha256, Instant::now());
+                return refused;
+            }
             Entry::Out => {}
         }
     }
@@ -426,15 +454,37 @@ mod tests {
     }
 
     #[test]
-    fn a_busy_dhruva_refuses_and_counts_nothing() {
+    fn a_busy_dhruva_refuses_counts_nothing_and_is_left_alone() {
         let tries = Mutex::new(Tries::default());
-        for _ in 0..100 {
-            let got = check(&with_key(RIGHT), ip(PHONE), here(), &[], &tries, |_, _| {
-                Entry::Busy
-            });
+        let asked = Cell::new(0);
+        let busy = |_: &str, _: IpAddr| {
+            asked.set(asked.get() + 1);
+            Entry::Busy
+        };
+        let ask = |from: &str, key: &str| {
+            let got = check(&with_key(key), ip(from), here(), &[], &tries, busy);
             assert_eq!(got, answer(StatusCode::UNAUTHORIZED));
+            asked.get()
+        };
+        for _ in 0..100 {
+            assert_eq!(ask(PHONE, RIGHT), 1, "once within a second");
         }
+        // Another key or device is another question.
+        assert_eq!(ask(PHONE, WRONG), 2);
+        assert_eq!(ask("100.101.2.9", RIGHT), 3);
+        // No key was counted as wrong, and after a second it is asked again.
+        std::thread::sleep(BUSY_FOR);
         assert_eq!(checked(&with_key(RIGHT), PHONE, &tries), pass());
+    }
+
+    #[test]
+    fn what_was_busy_takes_bounded_memory() {
+        let now = Instant::now();
+        let mut tries = Tries::default();
+        for n in 0..5000 {
+            tries.was_busy(ip(PHONE), n.to_string(), now);
+            assert!(tries.busy.len() <= MOST_DEVICES);
+        }
     }
 
     fn minutes(n: u64) -> Duration {

@@ -147,7 +147,13 @@ fn over_vpn(
             return ExitCode::FAILURE;
         }
     };
-    let done = runtime.block_on(serve::run(ServeConfig { desk, device, port }));
+    let cfg = ServeConfig {
+        desk,
+        usual: dhruva_data_dir(),
+        device,
+        port,
+    };
+    let done = runtime.block_on(serve::run(cfg));
     // A call still at work is not waited for.
     runtime.shutdown_background();
     done

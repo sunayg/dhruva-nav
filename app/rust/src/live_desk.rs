@@ -6,6 +6,10 @@
 //! anything, and nothing here is on an alarm path: it reads the engine by
 //! one call at a time and holds no engine lock between them.
 
+pub(crate) mod plugins;
+#[cfg(test)]
+mod plugins_tests;
+
 use std::collections::{HashSet, VecDeque};
 use std::f64::consts::PI;
 use std::fs;
@@ -110,6 +114,8 @@ pub(crate) struct LiveDesk {
     /// Times the engine's state was read.
     reads: AtomicUsize,
     book: Mutex<Book>,
+    /// The plugin runs apps started. A leaf lock.
+    runs: Mutex<plugins::Runs>,
     /// This window stopped answering: it shows no AI draft until it answers
     /// again.
     lost: AtomicBool,
@@ -143,6 +149,7 @@ impl LiveDesk {
             snapshot: Mutex::default(),
             reads: AtomicUsize::new(0),
             book: Mutex::default(),
+            runs: Mutex::default(),
             lost: AtomicBool::new(false),
             drop_due: AtomicBool::new(false),
             checking: Arc::default(),
@@ -249,11 +256,22 @@ impl LiveDesk {
         let engine = self.engine.upgrade()?;
         let apps = self.apps();
         // An unreadable list allows nothing, and no file is touched for it.
-        engine.settle_ai_drafts(&|app, kind| {
-            apps.iter()
-                .flatten()
-                .any(|a| a.id == app && (kind != DraftKind::StartRoute || a.allow.routes))
+        // The plugins' facts, read once for drafts and runs. Only needed
+        // while a plugin is switched on.
+        let switched = apps.iter().flatten().any(|a| !a.plugins.is_empty());
+        let facts = if switched {
+            engine.assist_plugins()
+        } else {
+            Vec::new()
+        };
+        engine.settle_ai_drafts(&|app, kind, plugin| {
+            apps.iter().flatten().any(|a| {
+                a.id == app
+                    && (kind != DraftKind::StartRoute || a.allow.routes)
+                    && (kind != DraftKind::PluginRun || Self::keeps_download(a, plugin, &facts))
+            })
         });
+        self.settle_runs(&engine, apps.as_deref(), &facts);
         // A follow that was taken back (its server got no answer in time).
         if let Some(own) = &self.own_dir {
             engine.drop_ai_follows(&|app, draft| !DraftBox::at(own, app).is_waiting(draft));
@@ -324,10 +342,12 @@ impl LiveDesk {
             }
             if !apps.iter().any(|a| a.id == *app) {
                 // A switched-off app is still listed, and keeps its files.
-                let listed = Grants::at(&self.data_dir)
+                // Only a list that was read can say an app is gone.
+                let unlisted = Grants::at(&self.data_dir)
                     .list()
-                    .is_ok_and(|list| list.iter().any(|a| a.id == *app));
-                if !listed && unused_since(&own.join("drafts").join(app.to_string()), STRANGER_KEPT)
+                    .is_ok_and(|list| !list.iter().any(|a| a.id == *app));
+                if unlisted
+                    && unused_since(&own.join("drafts").join(app.to_string()), STRANGER_KEPT)
                 {
                     let _ = remove_box(own, *app);
                 }
@@ -347,19 +367,21 @@ impl LiveDesk {
                     return;
                 }
                 // A refusal is written to the file; the rest wait.
-                let _ = self.offer(&mut book, &grant, id, false);
+                let _ = self.offer(&mut book, &grant, id, false, None);
             }
         }
     }
 
     /// Queue the draft `id` of `app`, or say why not. `asked`: the MCP server
-    /// asked for it over the socket, just after making it.
+    /// asked for it over the socket, just after making it. `line`: what a
+    /// download's plugin asks the person, from [`LiveDesk::ask_the_plugin`].
     fn offer(
         &self,
         book: &mut Book,
         app: &AppGrant,
         id: Uuid,
         asked: bool,
+        line: Option<String>,
     ) -> Result<DraftNow, No> {
         let refused = |why: &str| No::Refused(why.to_string());
         if book.ended.contains(&(app.id, id)) {
@@ -402,13 +424,18 @@ impl LiveDesk {
             }
         };
         let follow = matches!(waiting.proposal, Proposal::Follow { .. });
-        if follow {
-            if !asked {
-                if (Utc::now() - waiting.made).num_seconds() >= FOLLOW_GRACE_S {
-                    end(book, &files, app, id, DraftState::Expired, EXPIRED);
-                }
-                return Err(refused(EXPIRED));
+        let download = match &waiting.proposal {
+            Proposal::PluginRun { plugin, .. } => Some(plugin.clone()),
+            _ => None,
+        };
+        // These two are only offered just after they were asked for.
+        if (follow || download.is_some()) && !asked {
+            if (Utc::now() - waiting.made).num_seconds() >= FOLLOW_GRACE_S {
+                end(book, &files, app, id, DraftState::Expired, EXPIRED);
             }
+            return Err(refused(EXPIRED));
+        }
+        if follow {
             if !app.allow.routes {
                 return Err(No::NotAllowed);
             }
@@ -417,7 +444,14 @@ impl LiveDesk {
             }
             book.followed = Some(Instant::now());
         }
-        match engine.add_ai_draft(&ai_draft(app, waiting)) {
+        if let Some(plugin) = &download {
+            // A file that changed since the plugin was asked.
+            if line.is_none() {
+                return Err(No::Busy);
+            }
+            self.may_queue(app.id, plugin)?;
+        }
+        match engine.add_ai_draft(&ai_draft(app, waiting, line)) {
             Ok(d) => Ok(draft_now(&d)),
             Err(why) => Err(match why {
                 AiDraftRefused::TooMany => refused(TOO_MANY),
@@ -425,6 +459,7 @@ impl LiveDesk {
                 AiDraftRefused::Following => refused(FOLLOWING),
                 AiDraftRefused::Mob => refused(MOB),
                 AiDraftRefused::NoSuchRoute => refused(NO_SUCH_ROUTE),
+                AiDraftRefused::Plugin(why) => No::Refused(why),
                 AiDraftRefused::Expired => {
                     end(book, &files, app, id, DraftState::Expired, EXPIRED);
                     refused(EXPIRED)
@@ -432,7 +467,8 @@ impl LiveDesk {
                 AiDraftRefused::Bad(why) => {
                     // Not the file's fault: it waits. A follow file is taken
                     // back by the server.
-                    if !follow && why != ALREADY_KNOWN && why != TOO_LARGE {
+                    let kept = follow || download.is_some();
+                    if !kept && why != ALREADY_KNOWN && why != TOO_LARGE {
                         end(book, &files, app, id, DraftState::Refused, &why);
                     }
                     No::Refused(engine_reason(&why))
@@ -455,7 +491,7 @@ impl LiveDesk {
         // How drafts ended first: dropping these records no end.
         self.settle(&mut book, Some(Instant::now() + LOST_FLUSH));
         if let Some(engine) = self.engine.upgrade() {
-            engine.settle_ai_drafts(&|_, _| false);
+            engine.settle_ai_drafts(&|_, _, _| false);
         }
         // They are offered again as soon as this window answers.
         book.offered = None;
@@ -584,6 +620,11 @@ impl Live for LiveDesk {
             Ask::Weather(_) => true,
             // A follow draft needs routes: seen once its file is read.
             Ask::Draft { .. } => true,
+            // Each plugin needs what it may remember: seen for each.
+            Ask::Plugins
+            | Ask::PluginTool { .. }
+            | Ask::PluginRun { .. }
+            | Ask::PluginResult { .. } => true,
         };
         if !allowed {
             return Err(No::NotAllowed);
@@ -592,7 +633,12 @@ impl Live for LiveDesk {
             Ask::Boat => Ok(Told::Boat(boat_now(&self.snapshot()?, app.allow.routes))),
             Ask::Alarms => Ok(Told::Alarms(alarms_now(&self.snapshot()?))),
             Ask::Weather(asks) => self.weather(&asks, until),
+            Ask::Plugins => self.plugin_list(app.id),
+            Ask::PluginTool { plugin, tool } => self.plugin_tool(app.id, &plugin, &tool),
+            Ask::PluginRun { plugin, tool, args } => self.plugin_run(app.id, &plugin, &tool, &args),
+            Ask::PluginResult { run } => self.plugin_result(app.id, run),
             Ask::Draft { id } => {
+                let line = self.ask_the_plugin(app, id, until)?;
                 let told = {
                     let mut book = lock(&self.book);
                     // The wait may have been long: the server has gone, or
@@ -602,7 +648,7 @@ impl Live for LiveDesk {
                     }
                     let app = self.apps().into_iter().flatten().find(|a| a.id == app.id);
                     let app = app.ok_or(No::NotAllowed)?;
-                    self.offer(&mut book, &app, id, true)
+                    self.offer(&mut book, &app, id, true, line)
                 };
                 self.wake_checker();
                 told.map(Told::Draft)
@@ -689,7 +735,7 @@ fn unused_since(folder: &Path, long: Duration) -> bool {
         .is_some_and(|age| age > long)
 }
 
-fn ai_draft(app: &AppGrant, w: Waiting) -> AiDraft {
+fn ai_draft(app: &AppGrant, w: Waiting, asks: Option<String>) -> AiDraft {
     let wire = |lat_deg, lon_deg| WireLatLon { lat_deg, lon_deg };
     let what = match w.proposal {
         Proposal::Route { name, points } => {
@@ -717,6 +763,12 @@ fn ai_draft(app: &AppGrant, w: Waiting) -> AiDraft {
                 .collect(),
         )),
         Proposal::Follow { route } => AiDraftData::StartRoute(route),
+        Proposal::PluginRun { plugin, tool, args } => AiDraftData::PluginRun {
+            plugin,
+            tool,
+            args: args.to_string(),
+            asks: asks.unwrap_or_default(),
+        },
     };
     AiDraft {
         id: w.id,
@@ -1310,6 +1362,19 @@ pub(crate) mod tests {
         assert!(folder.exists());
     }
 
+    #[test]
+    fn a_list_that_cannot_be_read_takes_no_folder_for_a_strangers() {
+        let r = Rig::new();
+        let app = r.app(1, NONE);
+        r.put(&app, &marks(), TimeDelta::zero());
+        let folder = r.own().join(format!("drafts/{}", app.id));
+        age_folder(&folder, 8);
+        // The list breaks after who is in was read.
+        fs::write(r.data().join("connected_apps.json"), "rubbish").unwrap();
+        r.desk.offer_all(&[]);
+        assert!(folder.exists());
+    }
+
     fn age_folder(folder: &Path, days: u64) {
         let then = SystemTime::now() - Duration::from_secs(days * 86_400);
         let old = |p: &Path| fs::File::open(p).unwrap().set_modified(then).unwrap();
@@ -1698,10 +1763,11 @@ pub(crate) mod tests {
         let files = DraftBox::at(&own, app.id);
         let p = Proposal::Follow { route: saved.id };
         let id = files.put(&app.key_sha256, &p, None, Utc::now()).unwrap();
-        apps.may_approve(app.id, id, DraftKind::StartRoute).unwrap();
+        apps.may_approve(app.id, id, DraftKind::StartRoute, None)
+            .unwrap();
         files.take_back(id).unwrap();
         let err = apps
-            .may_approve(app.id, id, DraftKind::StartRoute)
+            .may_approve(app.id, id, DraftKind::StartRoute, None)
             .unwrap_err();
         assert_eq!(err.message, "That proposal is gone.");
         assert_eq!(err.kind, crate::api::BridgeErrorKind::NotFound);

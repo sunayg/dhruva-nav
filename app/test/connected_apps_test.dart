@@ -79,6 +79,7 @@ ConnectedApp _app(
   position: position,
   lastUsedMs: lastUsedMs,
   overVpn: false,
+  plugins: const [],
 );
 
 void main() {

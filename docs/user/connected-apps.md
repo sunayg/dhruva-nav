@@ -3,9 +3,10 @@
 # Connected apps: letting an AI app in
 
 On a Linux computer, an AI app can ask Dhruva about your charts, tides,
-weather and routes, and propose routes and marks. It does this through Dhruva's MCP server, a small program
-called `dhruvad` that comes with Dhruva (`lib/dhruvad` in the Dhruva
-folder). The AI app has to support MCP. Android has no such thing.
+weather and routes, and propose routes and marks. It does this through
+Dhruva's MCP server, a small program called `dhruvad` that comes with Dhruva
+(`lib/dhruvad` in the Dhruva folder). The AI app has to support MCP. Android
+has no such thing.
 
 No AI app gets anything until you say yes in Dhruva. Nothing in Dhruva
 needs an AI app: alarms, the chart and route following work without one.
@@ -62,7 +63,7 @@ for where its settings are.
 
 ## What each switch gives
 
-| | The app can read | At first |
+| | What the app can do | At first |
 |---|---|---|
 | Charts and tides | Depths and dangers around a point, pictures of the chart, tide stations, tides and currents, route checks, distances and times, downloaded weather. It can also propose a route or marks. | On for every let-in app |
 | **Routes and marks** | Your saved routes and marks. They can show where the boat has been. It can also propose following a saved route. | Off |

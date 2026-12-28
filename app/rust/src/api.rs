@@ -2425,6 +2425,21 @@ pub struct ConnectedApp {
     pub last_used_ms: Option<i64>,
     /// It is on another device and comes in over the VPN.
     pub over_vpn: bool,
+    /// The plugins it can be let use: those with tools for AI apps.
+    pub plugins: Vec<AppPlugin>,
+}
+
+/// One plugin's switch for one app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppPlugin {
+    pub id: String,
+    /// The plugin's own name.
+    pub name: String,
+    pub on: bool,
+    /// What the app must be allowed first: "Position", "Routes and marks".
+    pub needs: Vec<String>,
+    /// The plugin may use the internet.
+    pub network: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2624,6 +2639,12 @@ impl DhruvaEngine {
 
     pub fn remove_connected_app(&self, id: String) -> Result<(), BridgeError> {
         self.apps.remove(&id)
+    }
+
+    /// Let the app use one plugin's tools, or stop it. Turning it on needs
+    /// what the plugin may remember to be allowed for the app.
+    pub fn set_app_plugin(&self, id: String, plugin: String, on: bool) -> Result<(), BridgeError> {
+        self.apps.set_plugin(&id, &plugin, on)
     }
 
     /// Take requests from new apps for 10 minutes.
@@ -5400,6 +5421,8 @@ pub enum DraftKindDto {
     Track,
     /// Follow a saved route.
     StartRoute,
+    /// Let a plugin download something.
+    PluginRun,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -5461,6 +5484,7 @@ impl From<dhruva_engine::DraftSummary> for DraftDto {
                 DraftKind::Marks => DraftKindDto::Marks,
                 DraftKind::Track => DraftKindDto::Track,
                 DraftKind::StartRoute => DraftKindDto::StartRoute,
+                DraftKind::PluginRun => DraftKindDto::PluginRun,
             },
             name: d.name,
             points: Vec::new(),
@@ -5501,6 +5525,7 @@ fn draft_points_of(d: dhruva_engine::Draft) -> Vec<DraftPointDto> {
                 eta_ms: None,
             })
             .collect(),
+        DraftData::PluginRun { .. } => Vec::new(),
         DraftData::NewTrack(t) => t
             .points
             .into_iter()
@@ -5754,7 +5779,9 @@ impl DhruvaEngine {
 
     /// Delete a plugin, its settings, its files and its compiled code.
     pub fn plugin_remove(&self, id: String) -> Result<(), BridgeError> {
-        Ok(self.engine.plugin_remove(&id)?)
+        self.engine.plugin_remove(&id)?;
+        self.apps.forget_plugin(&id);
+        Ok(())
     }
 
     /// Turn one plugin on or off.
@@ -6062,18 +6089,20 @@ impl DhruvaEngine {
         let id = parse_id(&id)?;
         let ai = self.engine.draft(id).and_then(|d| {
             let d = dhruva_engine::DraftSummary::from(&d);
-            Some((d.source.ai()?, d.kind))
+            Some((d.source.ai()?, d.kind, d.run_plugin))
         });
-        if let Some((app, kind)) = ai
-            && let Err(e) = self.apps.may_approve(app, id, kind)
+        if let Some((app, kind, plugin)) = &ai
+            && let (app, kind) = (*app, *kind)
+            && let Err(e) = self.apps.may_approve(app, id, kind, plugin.as_deref())
         {
             self.apps.drafts_changed();
             return Err(e);
         }
         // Written down first, so that a kill here does not offer it again.
-        let marked = ai.is_some_and(|(app, _)| self.apps.approving(app, id));
+        let ai = ai.map(|(app, ..)| app);
+        let marked = ai.is_some_and(|app| self.apps.approving(app, id));
         let done = self.engine.approve_draft(id, hash);
-        if let Some((app, _)) = ai {
+        if let Some(app) = ai {
             // A mark made by another call for this draft stays.
             if done.is_err() && marked {
                 self.apps.not_approved(app, id);
@@ -6153,6 +6182,7 @@ mod tests {
             source_name: "AI app".into(),
             kind: dhruva_engine::DraftKind::StartRoute,
             name: Some("Bay".into()),
+            run_plugin: None,
             point_count: 1,
             summary: "Start following".into(),
             note: None,

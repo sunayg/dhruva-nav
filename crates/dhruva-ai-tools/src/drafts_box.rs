@@ -26,7 +26,7 @@ use crate::gate::{
     GateError, hex, is_key_hash, lock_file, make_private_folder, open_lock_file, replace_file,
     unhex,
 };
-use crate::live::words::{CANT_TELL_MARKS, CANT_TELL_ROUTE, TOO_MANY};
+use crate::live::words::{CANT_TELL_DOWNLOAD, CANT_TELL_MARKS, CANT_TELL_ROUTE, TOO_MANY};
 /// Why [`DraftBox::read`] refuses a draft that is only too old, and one that
 /// has ended. The first ends as [`DraftState::Expired`], the second has its
 /// end already; every other reason ends as [`DraftState::Refused`].
@@ -49,6 +49,10 @@ const MAX_NOTE_CHARS: usize = 300;
 const MAX_WHY_CHARS: usize = 300;
 const MAX_WHAT_NAME_CHARS: usize = 60;
 const MAX_SAVED: usize = 500;
+/// As the engine's limits of a plugin's tool.
+const MAX_PLUGIN_ID_BYTES: usize = 128;
+const MAX_TOOL_BYTES: usize = 64;
+const MAX_ARGS_BYTES: usize = 8 * 1024;
 const LIFE: TimeDelta = TimeDelta::hours(24);
 const FOLLOW_LIFE: TimeDelta = TimeDelta::minutes(15);
 /// How far ahead of the clock a draft may be dated.
@@ -65,9 +69,22 @@ pub struct BoxPoint {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Proposal {
-    Route { name: String, points: Vec<BoxPoint> },
-    Marks { marks: Vec<BoxPoint> },
-    Follow { route: Uuid },
+    Route {
+        name: String,
+        points: Vec<BoxPoint>,
+    },
+    Marks {
+        marks: Vec<BoxPoint>,
+    },
+    Follow {
+        route: Uuid,
+    },
+    /// Run a plugin's tool that uses the internet, after a person's yes.
+    PluginRun {
+        plugin: String,
+        tool: String,
+        args: serde_json::Value,
+    },
 }
 
 /// A draft fit to be shown to a person.
@@ -291,15 +308,15 @@ impl DraftBox {
         if !self.is_marked(id) || self.has_ended(id) {
             return None;
         }
-        let marks = read_private(&self.waiting_path(id), MAX_BYTES)
+        let proposal = read_private(&self.waiting_path(id), MAX_BYTES)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Signed>(&bytes).ok())
             .and_then(|signed| serde_json::from_str::<Body>(&signed.body).ok())
-            .is_some_and(|body| matches!(body.proposal, Proposal::Marks { .. }));
-        Some(if marks {
-            CANT_TELL_MARKS
-        } else {
-            CANT_TELL_ROUTE
+            .map(|body| body.proposal);
+        Some(match proposal {
+            Some(Proposal::Marks { .. }) => CANT_TELL_MARKS,
+            Some(Proposal::PluginRun { .. }) => CANT_TELL_DOWNLOAD,
+            _ => CANT_TELL_ROUTE,
         })
     }
 
@@ -458,7 +475,7 @@ impl DraftBox {
             return Found::Bad("It is dated ahead of the clock.");
         }
         let life = match body.proposal {
-            Proposal::Follow { .. } => FOLLOW_LIFE,
+            Proposal::Follow { .. } | Proposal::PluginRun { .. } => FOLLOW_LIFE,
             _ => LIFE,
         };
         let waiting = Waiting {
@@ -652,6 +669,18 @@ fn check(proposal: &Proposal, note: Option<&str>) -> Result<(), &'static str> {
         Proposal::Route { points, .. } => points.as_slice(),
         Proposal::Marks { marks } => marks.as_slice(),
         Proposal::Follow { .. } => &[],
+        Proposal::PluginRun { plugin, tool, args } => {
+            if plugin.is_empty() || plugin.len() > MAX_PLUGIN_ID_BYTES {
+                return Err("That is not a plugin.");
+            }
+            if tool.is_empty() || tool.len() > MAX_TOOL_BYTES {
+                return Err("That is not a tool.");
+            }
+            if !args.is_object() || args.to_string().len() > MAX_ARGS_BYTES {
+                return Err("The arguments are not an object of at most 8 KiB.");
+            }
+            &[]
+        }
     };
     let on_earth =
         |p: &BoxPoint| (-90.0..=90.0).contains(&p.lat_deg) && (-180.0..=180.0).contains(&p.lon_deg);
@@ -678,6 +707,7 @@ fn what(proposal: &Proposal) -> String {
         Proposal::Marks { marks } if marks.len() == 1 => "1 mark".to_string(),
         Proposal::Marks { marks } => format!("{} marks", marks.len()),
         Proposal::Follow { .. } => "Follow a saved route".to_string(),
+        Proposal::PluginRun { .. } => "Download by a plugin".to_string(),
     }
 }
 

@@ -43,6 +43,7 @@ String _kindName(DraftKindDto k) => switch (k) {
   DraftKindDto.marks => 'Marks',
   DraftKindDto.track => 'Track',
   DraftKindDto.startRoute => 'Start following',
+  DraftKindDto.pluginRun => 'Download',
 };
 
 /// What the sheet shows, with its two buttons.

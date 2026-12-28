@@ -4,12 +4,15 @@
 //! of the test's own, on loopback, and is told that a caller at 127.0.0.N is
 //! the device 100.64.0.N. The rest runs the built program.
 
+#[path = "../../dhruva-s57/tests/support/s57_writer.rs"]
+mod s57_writer;
 mod support;
 
 use std::collections::HashSet;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::sync::mpsc::{Receiver, channel};
@@ -21,7 +24,9 @@ use dhruva_ai_tools::desk::{DeskConfig, DeskHooks};
 use dhruva_ai_tools::gate::{Allow, Grants};
 use dhruva_ai_tools::reader::ReaderConfig;
 use dhruva_ai_tools::vpn::{Switch, VpnKey, VpnState, read_status, save_switch};
+use dhruva_engine::{Engine, EngineConfig};
 use dhruvad::serve::{Hooks, ServeConfig, run_with};
+use s57_writer::{CellSpec, write_cell};
 use serde_json::{Value, json};
 use support::http::*;
 use support::*;
@@ -79,6 +84,7 @@ fn start(w: &World, desk: DeskHooks) -> Running {
         },
         device: None,
         port: at.port(),
+        usual: None,
     };
     let hooks = Hooks {
         listener,
@@ -533,4 +539,100 @@ fn without_a_vpn_nothing_listens() {
             assert!(!sockets.contains(inode), "{table}: {line}");
         }
     }
+}
+
+#[test]
+fn a_device_never_holds_more_than_four_checks() {
+    let w = World::new();
+    set_up(&w);
+    // Dhruva's gate hears the question and says nothing: each check waits.
+    let gate = UnixListener::bind(w.theirs().join("ai.sock")).unwrap();
+    let server = start(&w, DeskHooks::default());
+    let held: Vec<TcpStream> = (0..4)
+        .map(|_| {
+            let mut stream = server.connect();
+            let unknown = VpnKey::make().unwrap().shown();
+            send(&mut stream, server.at, Some(&unknown), None, &list()).unwrap();
+            stream
+        })
+        .collect();
+    let question = gate.accept().unwrap();
+    // The callers go; their checks go on, and keep their places.
+    drop(held);
+    thread::sleep(Duration::from_millis(300));
+    assert!(turned_away(server.connect()));
+    drop(question);
+}
+
+#[test]
+fn an_ignored_device_is_closed_as_it_connects() {
+    let w = World::new();
+    phone(&w.own());
+    let server = start(&w, DeskHooks::default());
+    for _ in 0..20 {
+        let wrong = VpnKey::make().unwrap().shown();
+        server.post(&wrong, None, &list()).unwrap();
+    }
+    // Before it has sent anything.
+    assert!(turned_away(server.connect()));
+}
+
+#[test]
+fn another_folder_does_not_get_round_the_switch() {
+    let w = World::new();
+    set_up(&w);
+    switch_off(&w);
+    let elsewhere = w.tmp.path().join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    let mut server = Stop(
+        w.command(&[
+            "serve",
+            "--device",
+            "nosuchvpn0",
+            "--dhruva-data",
+            elsewhere.to_str().unwrap(),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap(),
+    );
+    assert!(ended(&mut server.0, secs(5)).success());
+    let (out, err) = output(&mut server.0);
+    let how = "Turn on Allow over a VPN in Dhruva, Settings › Connected apps.\n";
+    assert_eq!((out.as_str(), err.as_str()), (how, ""));
+}
+
+#[test]
+fn off_ends_in_a_second_with_a_chart_engine_open() {
+    let w = World::new();
+    // Dhruva's data file, as Dhruva makes it.
+    let mut cfg = EngineConfig::new(w.theirs(), Vec::new());
+    cfg.no_tick_thread = true;
+    cfg.plugins_disabled = true;
+    let engine = Engine::open(cfg).unwrap();
+    assert!(engine.wait_for_data_open(WAIT));
+    drop(engine);
+    let on = Switch {
+        on: true,
+        device: None,
+    };
+    save_switch(&w.theirs(), &on).unwrap();
+    let key = phone(&w.theirs()).0;
+    let cell = CellSpec {
+        name: "DH5TEST1".into(),
+        depare_m: (10.0, 20.0),
+        ..CellSpec::default()
+    };
+    write_cell(&w.charts().join("DH5TEST1.000"), cell);
+    let server = start(&w, DeskHooks::default());
+    let args = json!({"point": {"lat_deg": 40.02, "lon_deg": -73.95}});
+    let ask = call(3, "chart_at", args);
+    let (text, is_error) = said(&json_of(server.post(&key, Some("2026-07-28"), &ask)));
+    assert!(!is_error && text.contains("DH5TEST1"), "{text}");
+    let start = Instant::now();
+    switch_off(&w);
+    server.ended.lock().unwrap().recv_timeout(WAIT).unwrap();
+    assert!(start.elapsed() < secs(1), "{:?}", start.elapsed());
 }

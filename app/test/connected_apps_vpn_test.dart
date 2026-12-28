@@ -77,6 +77,7 @@ ConnectedApp _app(String id, String name, {bool overVpn = false}) =>
       routes: false,
       position: false,
       overVpn: overVpn,
+      plugins: const [],
     );
 
 /// The next second, when the page asks the server again.
