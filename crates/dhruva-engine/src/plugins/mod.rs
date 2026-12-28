@@ -305,6 +305,11 @@ pub struct PluginHooks {
     /// Compiled only with the `test-hooks` feature.
     #[cfg(feature = "test-hooks")]
     pub chart_limits: Option<chart_query::Limits>,
+    /// How many worker threads the hosts run, when the test's launcher says
+    /// another number than this device's. Compiled only with the
+    /// `test-hooks` feature.
+    #[cfg(feature = "test-hooks")]
+    pub workers: Option<usize>,
 }
 
 /// See [`PluginHooks::storage_hook`].

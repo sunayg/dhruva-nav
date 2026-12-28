@@ -149,6 +149,24 @@ fn round_trips_every_message_kind() {
                 args: vec![("n".into(), Value::Int(3))],
             },
         },
+        ToHost::Call {
+            id: CallId(6),
+            plugin: p.clone(),
+            call: Call::AssistAsk {
+                name: "get".into(),
+                args: "{}".into(),
+            },
+        },
+        ToHost::Call {
+            id: CallId(7),
+            plugin: p.clone(),
+            call: Call::Assist {
+                job: 10,
+                name: "get".into(),
+                args: "{}".into(),
+                is_job: true,
+            },
+        },
         ToHost::Reply {
             req: ReqId(7),
             result: Ok(Reply::Fix(Some(fix()))),
@@ -413,7 +431,13 @@ fn round_trips_every_message_kind() {
             plugin: p.clone(),
             offers: offers(),
             compiled: Some(vec![1]),
-            tools: Vec::new(),
+            tools: vec![AssistTool {
+                name: "get".into(),
+                description: "Gets a forecast.".into(),
+                input_schema: "{}".into(),
+                is_job: true,
+                uses_network: true,
+            }],
         },
         FromHost::LoadFailed {
             plugin: p.clone(),

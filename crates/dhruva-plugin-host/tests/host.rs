@@ -1994,7 +1994,12 @@ fn tools_are_listed_and_run() {
 
 #[test]
 fn bad_tool_lists_give_no_tools_and_the_plugin_runs() {
-    for (case, why) in [("many", "16"), ("twice", "twice"), ("schema", "schema")] {
+    for (case, why) in [
+        ("many", "16"),
+        ("twice", "twice"),
+        ("schema", "schema"),
+        ("trap", "tools() failed"),
+    ] {
         let mut h = Harness::start();
         let mut spec = LoadSpec::new("org.test.bad", plugin_wasm("assist-bad"));
         spec.settings_json = format!(r#"{{"case":"{case}"}}"#);

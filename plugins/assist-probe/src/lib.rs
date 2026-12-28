@@ -3,13 +3,16 @@
 //!
 //! - `echo`: gives its arguments back. `{"bytes": n}` answers n bytes of
 //!   JSON, `{"raw": text}` answers the text as it is.
-//! - `slow`: a job that takes `{"ms": n}` and checks for cancel.
+//! - `slow`: a job that takes `{"ms": n}` and checks for cancel. With
+//!   `"write": true` it writes a file after the wait.
 //! - `stubborn`: a job that never ends and never checks.
 //! - `touch`: tries everything a run may not do, and says what each try got.
 //! - `field`: reads a saved forecast.
 //! - `get`: uses the internet: gets `{"url": ...}`, saves the body (a number)
 //!   as a forecast and publishes it. `{"try": true}` instead tries to
-//!   propose, to open the file picker and to send a notice.
+//!   propose, to open the file picker and to send a notice. `{"stuck": true}`
+//!   never ends and `{"crash": true}` crashes. When asked (`ask-person`),
+//!   `{"say": text}` is the line.
 //!
 //! As the Weather plugin does, it publishes one saved forecast at `init` and
 //! the others on later events.
@@ -400,6 +403,9 @@ impl AssistantGuest for AssistProbe {
         if let Some(n) = args["bytes"].as_u64() {
             return Ok("a".repeat(n as usize));
         }
+        if let Some(line) = args["say"].as_str() {
+            return Ok(line.to_string());
+        }
         let url = args["url"].as_str().ok_or("url is missing")?;
         Ok(format!("Get a forecast from {url} (at most 4 kB)"))
     }
@@ -417,7 +423,13 @@ impl AssistantGuest for AssistProbe {
                 }
                 serde_json::json!({ "echo": args })
             }
-            "slow" => sleep_checking(job, args["ms"].as_u64().unwrap_or(10_000))?,
+            "slow" => {
+                let waited = sleep_checking(job, args["ms"].as_u64().unwrap_or(10_000))?;
+                if args["write"].as_bool() == Some(true) {
+                    let _ = storage::write("late", 0, b"x");
+                }
+                waited
+            }
             "stubborn" => {
                 // For the engine's tests: from here on a cancel meets it
                 // running.
@@ -432,6 +444,10 @@ impl AssistantGuest for AssistProbe {
             "touch" => touch(),
             "field" => field()?,
             "get" if args["try"].as_bool() == Some(true) => after_a_yes(),
+            "get" if args["crash"].as_bool() == Some(true) => panic!("asked to crash"),
+            "get" if args["stuck"].as_bool() == Some(true) => loop {
+                std::hint::black_box(());
+            },
             "get" => get(args["url"].as_str().ok_or("url is missing")?)?,
             other => return Err(format!("no tool named {other}")),
         };

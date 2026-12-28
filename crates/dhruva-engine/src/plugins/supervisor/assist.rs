@@ -3,14 +3,16 @@
 //! The supervisor's side of a run for an AI app (`plugins/assist.rs`): the
 //! one run or question there is at a time, from the check to its end.
 
-use dhruva_plugin_protocol::{MAX_ASSIST_ANSWER_BYTES, MAX_ASSIST_ARGS_BYTES, check_assist_tools};
+use dhruva_plugin_protocol::{
+    MAX_ASSIST_ANSWER_BYTES, MAX_ASSIST_ARGS_BYTES, check_ask_line, check_assist_tools, job_slots,
+};
 
 use super::super::assist::{Ask, AssistRefused, AssistState, AssistTool, RUN_LIMIT};
 use super::super::jobs::line;
 use super::*;
 
 const PERSON: &str = "A person is using this plugin. Ask again later.";
-const TOO_LONG: &str = "The run took over 5 minutes and was stopped.";
+pub(super) const TOO_LONG: &str = "The run took over 5 minutes and was stopped.";
 const BROKE: &str = "The plugin broke on this question.";
 const STOPPED: &str = "The plugin stopped.";
 
@@ -55,7 +57,65 @@ fn answer_of(result: Result<CallOutput, String>) -> Result<String, String> {
     }
 }
 
+/// The line a person is asked, checked again: the host is not trusted.
+fn asked(line: Result<String, String>) -> Result<String, String> {
+    line.and_then(|l| check_ask_line(&l).map(|()| l))
+}
+
+/// May an AI's run or question be sent to a host now? It takes one worker at
+/// most (there is one at a time), and never the last free one if there are
+/// more than two. A job waits while people's jobs hold the job slots, or it
+/// would stand in the host's queue before the next one of theirs.
+fn room_for_ai(workers: usize, busy: usize, people: usize, is_job: bool) -> bool {
+    (workers <= 2 || busy + 1 < workers) && !(is_job && people >= job_slots(workers))
+}
+
 impl Sup {
+    /// The person's jobs that run or wait in this host.
+    fn peoples_jobs(&self, kind: HostKind) -> usize {
+        self.plugs
+            .values()
+            .filter(|p| p.kind() == kind && p.job.is_some())
+            .count()
+    }
+
+    /// A job of the person's was just sent. If the AI's run holds the slot
+    /// it needs, the run is told to stop.
+    pub(super) fn make_room_for_person(&mut self, kind: HostKind) {
+        let holds = self.going.as_ref().is_some_and(|g| {
+            g.call.is_some()
+                && matches!(g.what, What::Run { is_job: true, .. })
+                && self.plugs.get(&g.plugin).is_some_and(|p| p.kind() == kind)
+        });
+        if holds && self.peoples_jobs(kind) + 1 > job_slots(self.workers) {
+            self.assist_stop(PERSON);
+        }
+    }
+
+    /// An approved run is the person's job, but it too is told to stop after
+    /// [`RUN_LIMIT`].
+    fn stop_late_runs(&mut self, now: Duration) {
+        let mut late = Vec::new();
+        for (id, p) in &mut self.plugs {
+            if p.approved_until.is_some_and(|d| now >= d)
+                && let Some(job) = p.job
+            {
+                p.approved_until = None;
+                p.approved_late = true;
+                late.push((id.clone(), p.info.host, job));
+            }
+        }
+        for (id, kind, job) in late {
+            self.send(
+                kind,
+                ToHost::Cancel {
+                    plugin: PluginId(id),
+                    job,
+                },
+            );
+        }
+    }
+
     /// The tools of a plugin that has just loaded. A list that breaks a rule
     /// gives it none.
     pub(super) fn set_assist_tools(&mut self, id: &str, tools: Vec<AssistTool>) {
@@ -277,7 +337,7 @@ impl Sup {
                 lock(&self.shared.assist).ended(run, state, now);
             }
             What::Question { reply, .. } => {
-                let _ = reply.send(result.map_err(AssistRefused::Bad));
+                let _ = reply.send(asked(result).map_err(AssistRefused::Bad));
             }
         }
     }
@@ -319,6 +379,7 @@ impl Sup {
     /// Looked at on every pass, before anything is sent.
     pub(super) fn assist_pass(&mut self, now: Duration) {
         lock(&self.shared.assist).prune(now);
+        self.stop_late_runs(now);
         let Some(g) = self.going.as_ref() else {
             return;
         };
@@ -351,6 +412,15 @@ impl Sup {
 
     /// Send the waiting run or question of this plugin, which is free.
     pub(super) fn assist_send(&mut self, id: &str) -> bool {
+        let Some(kind) = self.plugs.get(id).map(Plug::kind) else {
+            return false;
+        };
+        let busy = self
+            .plugs
+            .values()
+            .filter(|p| p.kind() == kind && p.running())
+            .count();
+        let (workers, people) = (self.workers, self.peoples_jobs(kind));
         let Some(g) = self
             .going
             .as_mut()
@@ -358,6 +428,10 @@ impl Sup {
         else {
             return false;
         };
+        let is_job = matches!(g.what, What::Run { is_job: true, .. });
+        if !room_for_ai(workers, busy, people, is_job) {
+            return false;
+        }
         let Some(p) = self.plugs.get_mut(id) else {
             return false;
         };
@@ -429,6 +503,17 @@ impl Sup {
     /// person's plugin.
     pub(super) fn assist_fault(&mut self, id: &str) {
         self.assist_broke(id);
+        // An approved run that ran out of time: its chip says so.
+        if let Some(job) = self
+            .plugs
+            .get(id)
+            .filter(|p| p.approved_late)
+            .and_then(|p| p.job)
+        {
+            let now = self.now();
+            let tell = self.shared.jobs.ended(id, job, Err(TOO_LONG), now);
+            self.jobs_changed(tell);
+        }
         let Some(p) = self.plugs.get_mut(id) else {
             return;
         };
@@ -444,5 +529,32 @@ impl Sup {
             let now = self.now();
             self.send_load(id, now);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_ai_run_never_takes_the_last_free_worker_of_more_than_two() {
+        // Two workers: one is always kept from jobs by the host.
+        assert!(room_for_ai(2, 1, 0, false));
+        assert!(room_for_ai(2, 0, 0, true));
+        assert!(!room_for_ai(2, 1, 1, true), "the person holds the job slot");
+        // More: one free worker is left alone.
+        assert!(room_for_ai(3, 1, 0, false));
+        assert!(!room_for_ai(3, 2, 0, false));
+        assert!(!room_for_ai(3, 2, 2, true));
+        assert!(!room_for_ai(5, 4, 1, true));
+        assert!(room_for_ai(5, 3, 1, true));
+    }
+
+    #[test]
+    fn a_line_from_the_host_is_checked_again() {
+        assert_eq!(asked(Ok("Get it".into())), Ok("Get it".into()));
+        assert!(asked(Ok("a".repeat(201))).is_err());
+        assert!(asked(Ok("a\nb".into())).is_err());
+        assert_eq!(asked(Err("no".into())), Err("no".into()));
     }
 }

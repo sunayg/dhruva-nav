@@ -456,28 +456,42 @@ work. An AI proposes routes itself, never your tool.
 
 A tool with `uses_network` runs only after a person says yes in Dhruva, each
 time. `ask_person` checks the arguments and says in one line what you will
-fetch, how much and for where. After the yes the run is the person's own job,
-with its chip and Cancel. It still cannot propose or open the file picker. The
-AI does not get its answer: it asks a reading tool what arrived.
+fetch, how much and for where. That line is refused, not cut, if it is over
+200 characters or holds line breaks or characters that change the direction of
+text. After the yes the run is the person's own job, with its chip and Cancel.
+It still cannot propose or open the file picker. It is cancelled after 5
+minutes. Dhruva throws its answer away: the AI asks a reading tool what
+arrived.
 
-The person comes first: a press in your panel cancels an AI's run.
+Do not put work off to get round the yes. A tool without `uses_network` must
+not leave something for a later event to fetch or send, for example an address
+saved in a file. A plugin with the network can fetch on its own events, but
+never because an AI asked.
+
+The person comes first: a press in your panel cancels an AI's run, and so does
+a job of theirs, in any plugin, that would have to wait for it. Check
+`jobs::is_cancelled` often. A run that ignores it is stopped, and your plugin
+loaded again, after 5 s.
 
 | What | Limit |
 |---|---|
 | Tools | 16; a name is 1 to 64 of `a-z`, `0-9`, `_`, each once |
-| Description | 1,000 characters |
-| Input schema | a JSON object, 8 KiB |
+| Description | 300 characters |
+| Input schema | a JSON object, 2 KiB |
 | Arguments | a JSON object, 8 KiB |
 | Answer | a JSON object, 48 KiB |
 | A tool that is no job | the quick deadline, 2 s |
-| A job (`is_job`) | cancelled after 5 minutes; check `jobs::is_cancelled` |
+| A job (`is_job`), also after a yes | cancelled after 5 minutes; check `jobs::is_cancelled` |
+| The line of `ask_person` | 200 characters, one line |
 | Runs | one at a time in all; a result is kept 10 minutes |
 
 A list that breaks a rule gives your plugin **no tools**; its log says why.
-The text of your tools and answers reaches the AI marked as data from a
-plugin, with control characters removed and long strings cut to 500
-characters. A run that crashes is no strike against your plugin, but after
-the second one AI apps cannot use it until Dhruva restarts.
+So does a crash inside `tools()`: the plugin is then loaded again, so `init`
+runs twice. The text of your tools and answers reaches the AI marked as data
+from a plugin, with control characters removed. Your list of tools is never
+cut; long strings in an answer are cut to 500 characters. A run that crashes
+or runs out of time is no strike against your plugin, also after a yes, but
+after the second one AI apps cannot use it until Dhruva restarts.
 
 ## The manifest, `plugin.toml`
 
@@ -762,7 +776,7 @@ fn draws_three_rings() {
   `CallError::TimedOut`; test cancel on the real app.
 
 **Tools for AI apps.** `kit.assist_tools()` is your list (empty if it broke a
-rule; see `kit.logs()`). `kit.assist_run("wind_at", r#"{"lat_deg":60}"#)` runs
+rule; see `kit.logs()`). `kit.assist_run("wind_at", r#"{"lat_deg":60,"lon_deg":5}"#)` runs
 a tool with the engine's limits for a run: what a run may not do is refused
 with `not-allowed`, and the answer must be a JSON object.
 `kit.assist_ask(tool, args)` gives the line a person would see, and

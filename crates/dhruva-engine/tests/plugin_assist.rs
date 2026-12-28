@@ -33,6 +33,7 @@ use uuid::Uuid;
 const WAIT: Duration = Duration::from_secs(180);
 const ID: &str = "org.example.probe";
 const HOST: &str = "tiles.example.org";
+const SECOND: &str = "org.example.second";
 const APP: Uuid = Uuid::from_u128(1);
 const OTHER: Uuid = Uuid::from_u128(2);
 const PERSON: &str = "A person is using this plugin. Ask again later.";
@@ -112,41 +113,49 @@ struct Rig {
 
 impl Rig {
     fn new() -> Rig {
+        Rig::with(&[ID], None)
+    }
+
+    /// The probe installed under each of `ids` (the first is [`ID`]), and
+    /// hosts with `workers` threads.
+    fn with(ids: &[&str], workers: Option<usize>) -> Rig {
         let dir = TempDir::new().unwrap();
         let data = dir.path().join("data");
-        let folder = data.join("plugins").join(ID);
-        std::fs::create_dir_all(folder.join("data")).unwrap();
-        std::fs::write(folder.join("data/forecast-a"), "100000").unwrap();
-        std::fs::write(
-            folder.join("plugin.toml"),
-            format!(
-                "id = \"{ID}\"\nname = \"Probe\"\nversion = \"1.0.0\"\napi = \"0.1.0\"\n\
+        for &id in ids {
+            let folder = data.join("plugins").join(id);
+            std::fs::create_dir_all(folder.join("data")).unwrap();
+            std::fs::write(folder.join("data/forecast-a"), "100000").unwrap();
+            std::fs::write(
+                folder.join("plugin.toml"),
+                format!(
+                    "id = \"{id}\"\nname = \"Probe\"\nversion = \"1.0.0\"\napi = \"0.1.0\"\n\
                  author = \"A\"\nlicence = \"MIT\"\nsource = \"https://example.org/p\"\n\
                  description = \"A test.\"\n[permissions]\nnetwork = \"A reason\"\n\
                  [network]\nhosts = [\"{HOST}\"]\n[files]\n\"plugin.wasm\" = \"{}\"\n",
-                "00".repeat(32)
-            ),
-        )
-        .unwrap();
-        {
-            let store = PluginStore::open(&data).unwrap();
-            store
-                .upsert(&InstalledPlugin {
-                    id: ID.to_string(),
-                    version: "1.0.0".into(),
-                    sha256: [1; 32],
-                    key: Some([7; 32]),
-                    source: InstallSource::File,
-                    on: true,
-                    granted: PERMS.to_vec(),
-                    revoked: vec![],
-                    memory_bytes: 128 << 20,
-                    storage_bytes: 64 << 20,
-                    licence: "MIT".into(),
-                    host: HostKind::Gpl,
-                    notices_muted: false,
-                })
-                .unwrap();
+                    "00".repeat(32)
+                ),
+            )
+            .unwrap();
+            {
+                let store = PluginStore::open(&data).unwrap();
+                store
+                    .upsert(&InstalledPlugin {
+                        id: id.to_string(),
+                        version: "1.0.0".into(),
+                        sha256: [1; 32],
+                        key: Some([7; 32]),
+                        source: InstallSource::File,
+                        on: true,
+                        granted: PERMS.to_vec(),
+                        revoked: vec![],
+                        memory_bytes: 128 << 20,
+                        storage_bytes: 64 << 20,
+                        licence: "MIT".into(),
+                        host: HostKind::Gpl,
+                        notices_muted: false,
+                    })
+                    .unwrap();
+            }
         }
         let (release, held) = channel::<()>();
         let held = Mutex::new(held);
@@ -161,10 +170,14 @@ impl Rig {
         );
         let clock = FakeClock::new();
         let time = PluginTime::test();
-        let launcher = Arc::new(InProcessLauncher::new());
+        let launcher = Arc::new(match workers {
+            Some(n) => InProcessLauncher::with_workers(n),
+            None => InProcessLauncher::new(),
+        });
         let mut cfg = common::config(dir.path(), &clock);
         cfg.plugin_launcher = Some(launcher.clone());
         cfg.plugin_hooks = PluginHooks {
+            workers,
             time: Some(time.clone()),
             code: Some(Arc::new(Code {
                 wasm: wasm(),
@@ -693,4 +706,107 @@ fn the_anchor_alarm_and_mob_do_not_wait_for_a_run_that_never_ends() {
     assert!(from.elapsed() < Duration::from_secs(1));
     assert!(matches!(r.state_of(run), AssistState::Running { .. }));
     r.engine.assist_cancel(APP);
+}
+
+const TOO_LONG: &str = "The run took over 5 minutes and was stopped.";
+
+#[test]
+fn a_persons_job_cancels_the_run_that_holds_the_job_slot() {
+    // Two workers: one may run a job.
+    let r = Rig::with(&[ID, SECOND], Some(2));
+    wait_until("both run", || r.engine.assist_plugins().len() == 2);
+    let run = r.start("slow", r#"{"ms":600000}"#);
+    r.engine.plugins_barrier();
+    let pressed = Instant::now();
+    r.engine
+        .plugin_ui(SECOND, "main", "work", UiAction::Press)
+        .unwrap();
+    wait_until("the person's job is done", || {
+        r.jobs().first().is_some_and(|j| j.state == JobState::Done)
+    });
+    assert!(pressed.elapsed() < Duration::from_secs(6));
+    assert_eq!(r.failed(run), PERSON);
+    // Runs and jobs are numbered by one counter.
+    assert_ne!(r.jobs()[0].job, run);
+    assert_eq!(r.strikes(), 0);
+}
+
+#[test]
+fn a_press_in_a_run_that_ignores_the_cancel_keeps_the_last_result() {
+    let r = Rig::new();
+    r.press("work");
+    wait_until("the person's own job", || {
+        r.jobs().first().is_some_and(|j| j.state == JobState::Done)
+    });
+    let last = r.jobs();
+    let run = r.stubborn();
+    r.press("go");
+    assert_eq!(r.failed(run), PERSON);
+    wait_until("the press runs after the reload", || r.line() == "pressed");
+    assert_eq!(r.jobs(), last);
+    assert_eq!(r.strikes(), 0);
+}
+
+#[test]
+fn an_approved_run_over_its_time_is_stopped() {
+    let r = Rig::new();
+    let url = format!(r#"{{"url":"https://{HOST}:{}/hold"}}"#, r.server.port());
+    r.engine.assist_approved(ID, "get", &url).unwrap();
+    wait_until("the request is at the server", || {
+        !r.server.requests().is_empty()
+    });
+    r.jump(299);
+    assert_eq!(r.jobs()[0].state, JobState::Running);
+    r.jump(2);
+    r.release.send(()).unwrap();
+    wait_until("the chip says why", || {
+        r.jobs()
+            .first()
+            .is_some_and(|j| j.state == JobState::Failed)
+    });
+    assert_eq!(r.jobs()[0].text, TOO_LONG);
+    assert_eq!(r.strikes(), 0);
+    assert_eq!(r.state(), Some(PluginState::Running));
+}
+
+#[test]
+fn an_approved_run_that_ignores_the_stop_or_crashes_leaves_no_strike() {
+    let r = Rig::new();
+    r.engine
+        .assist_approved(ID, "get", r#"{"stuck":true}"#)
+        .unwrap();
+    r.engine.plugins_barrier();
+    r.jump(301);
+    wait_until("the chip says why", || {
+        r.jobs().first().is_some_and(|j| j.text == TOO_LONG)
+    });
+    r.wait_up();
+    assert_eq!(r.strikes(), 0);
+    r.engine
+        .assist_approved(ID, "get", r#"{"crash":true}"#)
+        .unwrap();
+    wait_until("it broke", || {
+        r.jobs()
+            .first()
+            .is_some_and(|j| j.state == JobState::Failed)
+    });
+    r.wait_up();
+    assert_eq!(r.strikes(), 0);
+}
+
+#[test]
+fn a_line_a_person_could_misread_is_refused() {
+    let r = Rig::new();
+    let ask = |say: String| {
+        let args = serde_json::json!({ "say": say }).to_string();
+        r.engine.assist_ask(ID, "get", &args, Instant::now() + WAIT)
+    };
+    assert_eq!(ask("a".repeat(200)), Ok("a".repeat(200)));
+    for say in ["a".repeat(201), "a\nb".into(), "a\u{202e}b".into()] {
+        r.engine.plugins_barrier();
+        assert!(
+            matches!(ask(say.clone()), Err(AssistRefused::Bad(_))),
+            "{say:?}"
+        );
+    }
 }

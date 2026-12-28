@@ -13,9 +13,9 @@ interface assistant-guest {
     record tool {
         /// 1 to 64 of `a-z`, `0-9` and `_`, each name once.
         name: string,
-        /// At most 1,000 characters.
+        /// At most 300 characters.
         description: string,
-        /// JSON Schema of the arguments, an object. At most 8 KiB.
+        /// JSON Schema of the arguments, an object. At most 2 KiB.
         input-schema: string,
         is-job: bool,
         uses-network: bool,
@@ -27,7 +27,8 @@ interface assistant-guest {
 
     /// For a `uses-network` tool, before a person is asked: check the
     /// arguments and say in one line what will be fetched, how much and for
-    /// where.
+    /// where. Dhruva refuses a line over 200 characters, or with line breaks
+    /// or direction characters.
     @unstable(feature = assistant)
     ask-person: func(name: string, args: string) -> result<string, string>;
 

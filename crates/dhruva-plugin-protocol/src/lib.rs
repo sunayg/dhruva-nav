@@ -52,6 +52,19 @@ pub use msg::*;
 /// `FromHost::Loaded` has `tools`, and `Call::AssistAsk` and `Call::Assist`
 /// are new.
 pub const PROTOCOL_VERSION: u16 = 9;
+/// Worker threads a plugin host runs plugin code on, on this device. The
+/// engine counts on the same number to keep a worker free for people.
+pub fn default_workers() -> usize {
+    let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
+    cores.saturating_sub(1).max(2)
+}
+
+/// How many of `workers` may run jobs at once: one is always kept for quick
+/// calls.
+pub fn job_slots(workers: usize) -> usize {
+    workers.saturating_sub(1).max(1)
+}
+
 /// Largest frame body, checked before allocating.
 pub const MAX_FRAME_BYTES: u32 = 16 * 1024 * 1024;
 /// Largest body of any one message a host sends to the engine (a `Loaded`

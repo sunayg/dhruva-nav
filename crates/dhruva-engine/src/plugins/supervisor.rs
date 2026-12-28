@@ -507,6 +507,10 @@ struct Plug {
     /// The call with an AI's question, and whether a person said yes to it
     /// (compared with `inflight`, so it needs no clearing).
     ai_call: Option<(CallId, bool)>,
+    /// When (plugin time) the approved run that goes is told to stop.
+    approved_until: Option<Duration>,
+    /// It was told to: its answer no longer counts.
+    approved_late: bool,
 }
 
 /// A job that `jobs.start` accepted and that waits for its plugin's `on-ui`
@@ -574,6 +578,8 @@ impl Plug {
             cancel_job: Cell::new(None),
             refusal_logged: None,
             ai_call: None,
+            approved_until: None,
+            approved_late: false,
         }
     }
 
@@ -656,6 +662,8 @@ impl Plug {
         self.pending_job = None;
         self.ui_call = None;
         self.ai_call = None;
+        self.approved_until = None;
+        self.approved_late = false;
     }
 
     /// It is turned on or updated: what held it stopped is over.
@@ -816,6 +824,8 @@ struct Sup {
     last_disk: Option<Duration>,
     /// The disk is nearly full: plugins stay stopped.
     disk_low: bool,
+    /// Worker threads of each host.
+    workers: usize,
     /// The one run or question for an AI app.
     going: Option<assist::Going>,
 }
@@ -1033,11 +1043,14 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
         }
     }
 
+    #[cfg(feature = "test-hooks")]
+    let workers = hooks.workers;
     let sh = shared.clone();
     let spawned = std::thread::Builder::new()
         .name("dhruva-plugin-events".into())
         .spawn(move || events_loop(events, sh, nav_pub));
-    let sup = Sup::new(
+    #[allow(unused_mut)]
+    let mut sup = Sup::new(
         shared.clone(),
         launcher,
         store,
@@ -1046,6 +1059,10 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
         emit,
         wall_now_ms - i64::try_from(time.now().as_millis()).unwrap_or(0),
     );
+    #[cfg(feature = "test-hooks")]
+    if let Some(n) = workers {
+        sup.workers = n;
+    }
     let spawned2 = spawned.and_then(|_| {
         std::thread::Builder::new()
             .name("dhruva-plugins".into())
@@ -1168,6 +1185,7 @@ impl Sup {
             jit: None,
             next_call: 1,
             next_job: 1,
+            workers: dhruva_plugin_protocol::default_workers(),
             fields_gate: Gate::default(),
             next_generation: 0,
             foreground: true,
@@ -2674,7 +2692,10 @@ impl Sup {
                 p.inflight = None;
                 // A yes: the answer is not kept, so the chip gets none of it.
                 let approved = p.ai_call == Some((id, true));
-                (pid.clone(), p.job.take(), approved)
+                let late = approved && p.approved_late;
+                p.approved_until = None;
+                p.approved_late = false;
+                (pid.clone(), p.job.take(), approved, late)
             });
         // A host answers only calls it was given. A call of the other host is
         // not ours to clear: that host is lying.
@@ -2683,7 +2704,12 @@ impl Sup {
             return;
         }
         match owner {
-            Some((pid, job, approved)) => {
+            Some((pid, job, approved, late)) => {
+                let result = if late {
+                    Err(assist::TOO_LONG.to_string())
+                } else {
+                    result
+                };
                 if let Some(job) = job {
                     let ended = match &result {
                         Ok(CallOutput::Value(Value::Text(t))) if !approved => Ok(Some(t.as_str())),
@@ -3429,8 +3455,11 @@ impl Sup {
                 p.inflight = Some(call_id);
                 p.job = Some(j.job);
                 p.ai_call = j.assist.is_some().then_some((call_id, true));
+                p.approved_until = j.assist.is_some().then(|| now + super::assist::RUN_LIMIT);
+                p.approved_late = false;
                 let tell = self.shared.jobs.running(id, j.job, now);
                 self.jobs_changed(tell);
+                self.make_room_for_person(kind);
             } else {
                 p.pending_job = Some(j);
             }
