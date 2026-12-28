@@ -277,7 +277,7 @@ impl Sup {
                 let checked = self
                     .assist_check(&plugin, &tool, &args, true)
                     .and_then(|_| {
-                        if !self.store.internet_on() {
+                        if self.shared.copies || !self.store.internet_on() {
                             Err(AssistRefused::InternetOff)
                         } else if self.assist_busy(&plugin) {
                             Err(AssistRefused::Busy)

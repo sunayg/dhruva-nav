@@ -45,6 +45,8 @@ pub struct AssistPlugin {
     pub needs_position: bool,
     /// The same for Routes.
     pub needs_routes: bool,
+    /// It may use the internet (in Dhruva, also when this is a copy).
+    pub network: bool,
     /// It broke twice on an AI's question: no AI may use it until Dhruva
     /// restarts.
     pub blocked: bool,
@@ -261,6 +263,7 @@ fn plugin(shared: &Shared, id: String, tools: Vec<AssistTool>) -> Option<AssistP
         key: row.key.map(|k| hex(&Sha256::digest(k))),
         needs_position: ever.position,
         needs_routes: ever.routes,
+        network: shared.store.as_ref()?.has_network(&id).ok()?,
         blocked: lock(&shared.assist).blocked(&id),
         tools,
         id,

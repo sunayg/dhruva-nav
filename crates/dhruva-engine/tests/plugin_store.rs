@@ -178,6 +178,7 @@ fn v2_field_layer_prefs_become_v3_choices() {
         "DROP TABLE field_choices;
          ALTER TABLE plugins DROP COLUMN ever_position;
          ALTER TABLE plugins DROP COLUMN ever_routes;
+         ALTER TABLE plugins DROP COLUMN network_fact;
          CREATE TABLE field_layer_prefs (
              plugin TEXT NOT NULL,
              layer  TEXT NOT NULL,
@@ -380,6 +381,7 @@ fn a_row_from_before_is_marked_from_what_is_granted_now() {
     c.execute_batch(
         "ALTER TABLE plugins DROP COLUMN ever_position;
          ALTER TABLE plugins DROP COLUMN ever_routes;
+         ALTER TABLE plugins DROP COLUMN network_fact;
          PRAGMA user_version = 3;",
     )
     .unwrap();

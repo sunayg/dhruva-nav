@@ -218,6 +218,8 @@ pub(crate) enum Cmd {
     Barrier(Sender<()>),
     /// A run or a question for an AI app.
     Assist(super::assist::Ask),
+    /// Master off and both hosts gone; then the sender is answered.
+    Rest(Sender<()>),
 }
 
 /// Something that came from a host connection.
@@ -736,6 +738,8 @@ enum Cause {
     Version,
     /// Nothing is wrong: no plugin is wanted any more.
     Quiet,
+    /// A copy of the plugins is to rest: it is started again when asked.
+    Rest,
 }
 
 enum Verdict {
@@ -810,6 +814,8 @@ struct Sup {
     /// dropped quietly (no strike, no kill).
     gone: std::collections::BTreeSet<(usize, String)>,
     barriers: Vec<Sender<()>>,
+    /// Who waits for the hosts to be gone (`Cmd::Rest`).
+    resting: Vec<Sender<()>>,
     /// Navigation reads run on their own thread: a slow query never holds
     /// up the supervisor, and the supervisor never waits for one.
     nav: Option<SyncSender<NavJob>>,
@@ -912,6 +918,7 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
         nav_pub,
         drafts,
         charts,
+        copies,
     } = args;
     let time = hooks.time.unwrap_or_else(PluginTime::real);
     #[cfg(feature = "test-hooks")]
@@ -922,6 +929,8 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
     let project_keys = hooks.project_keys;
     #[cfg(feature = "test-hooks")]
     let storage_hook = hooks.storage_hook;
+    #[cfg(feature = "test-hooks")]
+    let copy_hook = hooks.copy_hook;
     #[cfg(feature = "test-hooks")]
     let (charts, chart_limits) = (hooks.charts.or(charts), hooks.chart_limits);
     #[cfg(not(feature = "test-hooks"))]
@@ -936,7 +945,14 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
     let mut store = None;
     match &launcher {
         None => status.error = Some(HOST_NOT_FOUND_TEXT.to_string()),
-        Some(_) => match PluginStore::open(&data_dir) {
+        Some(_) => match PluginStore::open(&data_dir).and_then(|s| {
+            // Copies run only once `plugins_take_copy` says so.
+            if copies {
+                s.set_master_on(false)?;
+                s.set_internet_on(false)?;
+            }
+            Ok(s)
+        }) {
             Ok(s) => store = Some(Arc::new(s)),
             Err(e) => {
                 eprintln!("dhruva: plugins are off: {e}");
@@ -968,6 +984,9 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
         offered_panels: Mutex::new(BTreeMap::new()),
         schemas: Mutex::new(BTreeMap::new()),
         assist: Mutex::default(),
+        copies,
+        #[cfg(feature = "test-hooks")]
+        copy_hook,
         nav,
         log_sink: Mutex::new(None),
         free_space: Mutex::new(None),
@@ -1194,6 +1213,7 @@ impl Sup {
             unclear: VecDeque::new(),
             gone: Default::default(),
             barriers: Vec::new(),
+            resting: Vec::new(),
             nav: nav_tx,
             scans,
             picks: BTreeMap::new(),
@@ -1254,6 +1274,15 @@ impl Sup {
                         Some("Plugins are off: an internal error stopped them".into());
                     self.shared.inbox.close();
                     break;
+                }
+            }
+            // Rested: no host, and no file task of a plugin is still going.
+            if !self.resting.is_empty()
+                && self.slots.iter().all(|s| s.conn.is_none())
+                && self.shared.file_pool.quiet()
+            {
+                for r in self.resting.drain(..) {
+                    let _ = r.send(());
                 }
             }
             // A barrier is answered once nothing is left waiting.
@@ -2909,6 +2938,8 @@ impl Sup {
                 // Never restarted: the version will not change.
                 return;
             }
+            // Ended on purpose: the next start waits for nothing.
+            Some(Cause::Rest) => return,
             Some(Cause::Quiet) => Verdict::Nobody,
             Some(Cause::Bad(Some(id)))
             | Some(Cause::Memory(Some(id)))
@@ -3073,6 +3104,13 @@ impl Sup {
         match c {
             Cmd::Barrier(tx) => self.barriers.push(tx),
             Cmd::Assist(ask) => self.assist_cmd(ask),
+            Cmd::Rest(tx) => {
+                self.set_master(false);
+                for k in KINDS {
+                    self.kill_host(k, Cause::Rest);
+                }
+                self.resting.push(tx);
+            }
             Cmd::Colour(m) => {
                 self.colour = Some(m);
                 for p in self.plugs.values_mut() {
@@ -3755,6 +3793,15 @@ impl Sup {
         request: Request,
         now: Duration,
     ) -> Served {
+        // Copies never reach out or ask a person for anything.
+        if self.shared.copies
+            && matches!(
+                request,
+                Request::Fetch(_) | Request::PickFile { .. } | Request::Propose(_)
+            )
+        {
+            return Served::Now(Err(HostError::NotAllowed));
+        }
         // A plugin answers one call at a time, so what comes while a call
         // with an AI's question runs belongs to it. Refused before any work.
         if self.answers_ai(id) {

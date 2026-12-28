@@ -54,6 +54,7 @@ fn exporting_100k_marks_holds_only_a_page_of_them() {
         storage_limited: false,
         plugin_launcher: None,
         plugins_disabled: false,
+        plugin_copies: false,
         plugin_hooks: Default::default(),
         own_gps_portable: false,
         library_dirs: vec![],

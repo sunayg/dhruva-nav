@@ -393,6 +393,11 @@ pub struct EngineConfig {
     pub plugin_launcher: Option<Arc<dyn crate::plugins::HostLauncher>>,
     /// `--no-plugins`: no plugin thread starts and no plugin file is opened.
     pub plugins_disabled: bool,
+    /// This engine runs copies of another Dhruva's plugins
+    /// ([`Engine::plugins_take_copy`]): it starts with the master switch off
+    /// and never installs, fetches, proposes or opens a file picker,
+    /// whatever its plugin store says.
+    pub plugin_copies: bool,
     /// Test hooks for the plugin supervisor (a clock, where code comes
     /// from). Leave at the default.
     #[doc(hidden)]
@@ -428,6 +433,7 @@ impl EngineConfig {
             storage_limited: false,
             plugin_launcher: None,
             plugins_disabled: false,
+            plugin_copies: false,
             plugin_hooks: Default::default(),
             own_gps_portable: cfg!(target_os = "android"),
             library_dirs: Vec::new(),
@@ -2701,6 +2707,7 @@ impl Engine {
                 wall_now_ms: (inner.clock)().timestamp_millis(),
                 launcher: cfg.plugin_launcher,
                 hooks: cfg.plugin_hooks,
+                copies: cfg.plugin_copies,
                 events,
                 emit,
                 nav: Some(Arc::new(EngineNav {

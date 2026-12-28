@@ -8,7 +8,7 @@
 # chart_query_for_tests,
 # plugin_test_set_chart_time_without_command and plugin_test_wake_chart_time,
 # field_cache_stats, plugin_test_field_cache_cap and plugin_layer_cache_entries,
-# FetchPool::idle, NetTest,
+# FetchPool::idle, NetTest, PluginHooks::copy_hook and workers,
 # ProjectKeys::with_key, Folder::fail_next_write_full and _after, QuotaCell::set_mid_scan_hook) and no in-process plugin host.
 #  1. No normal dependency path of the app's Rust crate (dhruva_bridge) turns
 #     `test-hooks` or `in-process-host` on for dhruva-engine (`cargo tree`,

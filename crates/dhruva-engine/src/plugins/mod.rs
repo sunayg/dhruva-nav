@@ -48,6 +48,7 @@ pub mod assist;
 pub mod chart_query;
 pub mod chart_time;
 mod code;
+pub mod copy;
 mod engine_api;
 pub mod field_render;
 pub mod fields;
@@ -310,7 +311,15 @@ pub struct PluginHooks {
     /// `test-hooks` feature.
     #[cfg(feature = "test-hooks")]
     pub workers: Option<usize>,
+    /// Called after each file of a copy of the plugins (plugin id, name).
+    /// Compiled only with the `test-hooks` feature.
+    #[cfg(feature = "test-hooks")]
+    pub copy_hook: Option<CopyHook>,
 }
+
+/// See [`PluginHooks::copy_hook`].
+#[cfg(feature = "test-hooks")]
+pub type CopyHook = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
 /// See [`PluginHooks::storage_hook`].
 #[cfg(feature = "test-hooks")]
@@ -325,6 +334,8 @@ pub struct StartArgs {
     pub wall_now_ms: i64,
     pub launcher: Option<Arc<dyn HostLauncher>>,
     pub hooks: PluginHooks,
+    /// The engine runs copies of plugins (`EngineConfig::plugin_copies`).
+    pub copies: bool,
     /// A subscription to the engine's own events.
     pub events: Receiver<EngineEvent>,
     pub emit: Emitter,
@@ -415,6 +426,10 @@ pub(crate) struct Shared {
     pub schemas: Mutex<BTreeMap<String, String>>,
     /// The tools for AI apps and their runs (`assist.rs`).
     pub assist: Mutex<assist::Book>,
+    /// The plugins are copies: no install, fetch, proposal or file picker.
+    pub copies: bool,
+    #[cfg(feature = "test-hooks")]
+    pub copy_hook: Option<CopyHook>,
     /// Reads of marks, routes, tracks and variation (the engine's).
     pub nav: Option<Arc<dyn services::NavSource>>,
     /// Test hook: a second place for plugin log lines.
