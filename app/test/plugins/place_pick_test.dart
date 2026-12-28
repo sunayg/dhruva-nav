@@ -378,6 +378,25 @@ void main() {
     expect(find.byKey(const Key('pluginPanelSheet')), findsNothing);
   });
 
+  testWidgets('an anchor alarm ends the pick, and no panel comes back', (
+    tester,
+  ) async {
+    await startPick(tester, size: _narrow);
+    api.emitAnchor(
+      const AnchorStateDto(
+        kind: AnchorStateKind.dragging,
+        isAlarm: true,
+        distanceM: 60,
+        bearingDeg: 0,
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.byKey(_bar), findsNothing);
+    expect(api.uiActions, isEmpty);
+    expect(find.byKey(const Key('pluginPanelSheet')), findsNothing);
+  });
+
   testWidgets('a slow mark lookup after Cancel sends nothing', (tester) async {
     await startPick(tester);
     final gate = Completer<void>();

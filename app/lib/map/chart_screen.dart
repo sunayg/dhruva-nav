@@ -47,6 +47,7 @@ import '../plugins/drafts_strip.dart';
 import '../plugins/field_layer.dart';
 import '../plugins/time_bar.dart';
 import '../plugins/weather_format.dart';
+import '../plugins/job_chips.dart';
 import '../plugins/notice_banner.dart';
 import '../plugins/notice_sound.dart';
 import '../plugins/area_pick.dart';
@@ -222,6 +223,14 @@ class _ChartScreenState extends State<ChartScreen> {
   /// The plugin panel beside the chart, if one is open (never together with
   /// a tide panel).
   ({String plugin, String panel})? _pluginSide;
+
+  /// Whether that panel is really beside the chart (there may be no room),
+  /// and the plugin whose panel is up as a sheet.
+  final _sideShown = ValueNotifier<bool>(false);
+  String? _sheetPlugin;
+
+  /// The plugins' long jobs, for the chips on the chart.
+  List<PluginJobDto> _jobs = const [];
 
   /// What the Menu lists: the panels of running plugins and the plugins'
   /// names.
@@ -536,6 +545,7 @@ class _ChartScreenState extends State<ChartScreen> {
     _readDataStoreError();
     unawaited(_readPlugins());
     _readDrafts();
+    _readJobs();
     _fix = widget.api.lastFix();
     _shown = _motionOrNull(widget.api.lastMotion());
     _follow = widget.api.followStatus();
@@ -1017,6 +1027,7 @@ class _ChartScreenState extends State<ChartScreen> {
     _draftOnChart.dispose();
     _folderOutline.dispose();
     _hover.dispose();
+    _sideShown.dispose();
     _ownBearings.dispose();
     _credit.dispose();
     unawaited(_userMoved.close());
@@ -1126,6 +1137,10 @@ class _ChartScreenState extends State<ChartScreen> {
             k == PluginEventKind.hostRestarted) {
           unawaited(_chartTime.refresh());
         }
+        if (k == PluginEventKind.jobsChanged ||
+            k == PluginEventKind.hostRestarted) {
+          _readJobs();
+        }
         if (k == PluginEventKind.draftsChanged) _readDrafts();
         if (k == PluginEventKind.notice) {
           if (e.plugin?.notice case final n?) _notices.raise(n);
@@ -1141,6 +1156,39 @@ class _ChartScreenState extends State<ChartScreen> {
       case EngineEventKind.gpsRequest:
         // Applied by the GPS source, not this screen.
         break;
+    }
+  }
+
+  /// The plugin whose panel is open, beside the chart or as a sheet.
+  String? get _openPanelPlugin =>
+      _sheetPlugin ?? (_sideShown.value ? _pluginSide?.plugin : null);
+
+  void _readJobs() {
+    if (!mounted) return;
+    try {
+      final jobs = widget.api.pluginJobs();
+      setState(() => _jobs = jobs);
+      // The open panel shows the result itself: no chip for it later. Each
+      // one taken away brings an event, and this runs again.
+      final open = _openPanelPlugin;
+      for (final j in jobs) {
+        if (j.plugin == open && jobEnded(j)) {
+          widget.api.pluginDismissJob(j.plugin, j.job);
+        }
+      }
+    } catch (e) {
+      // Plugins are an extra: the chart is unaffected.
+      debugPrint('Could not read the plugin jobs: $e');
+    }
+  }
+
+  /// A chip was tapped: the panel the job was started from.
+  void _openJobPanel(PluginJobDto j) {
+    for (final p in _pluginPanels) {
+      if (p.plugin == j.plugin && p.panel == j.panel) {
+        _openPluginPanel(p);
+        return;
+      }
     }
   }
 
@@ -2105,7 +2153,9 @@ class _ChartScreenState extends State<ChartScreen> {
       });
       return;
     }
-    showPluginPanelSheet(
+    setState(() => _sheetPlugin = p.plugin);
+    _readJobs();
+    final closed = showPluginPanelSheet(
       context,
       api: widget.api,
       plugin: p.plugin,
@@ -2129,6 +2179,11 @@ class _ChartScreenState extends State<ChartScreen> {
         return box;
       },
       units: PanelUnits.fromPrefs(_tidePrefs.value),
+    );
+    unawaited(
+      closed.whenComplete(() {
+        if (mounted) setState(() => _sheetPlugin = null);
+      }),
     );
   }
 
@@ -2509,12 +2564,87 @@ class _ChartScreenState extends State<ChartScreen> {
     );
   }
 
+  /// The chart's top left corner: the plugins' job chips, then the pointer
+  /// readout. The chips keep to the left of the map buttons, and are away
+  /// while the chart's taps are for something else.
+  Widget _topLeft(bool wide) => Positioned.fill(
+    child: SafeArea(
+      child: LayoutBuilder(
+        builder: (context, box) {
+          final sizes = DhruvaSizes.of(context);
+          final inset = MapButtons.inset(context);
+          final buttons = wide
+              ? 0.0
+              : inset +
+                    MapButtons.widthFor(
+                      sizes,
+                      box.maxHeight - inset,
+                      box.maxWidth - inset,
+                    );
+          return Padding(
+            padding: EdgeInsets.only(
+              left: sizes.gap,
+              top: sizes.gap,
+              right: buttons + sizes.gap,
+            ),
+            child: Align(
+              alignment: Alignment.topLeft,
+              child: ListenableBuilder(
+                listenable: widget.mob,
+                builder: (context, _) => JobChips(
+                  jobs:
+                      _edit != null ||
+                          _areaEdit != null ||
+                          _placePick != null ||
+                          widget.mob.placingId != null
+                      ? const []
+                      : _jobs,
+                  names: _pluginNames,
+                  openPanel: _openPanelPlugin,
+                  onOpen: _openJobPanel,
+                  onCancel: (j) =>
+                      _try(() => widget.api.pluginCancelJob(j.plugin, j.job)),
+                  onDismiss: (j) =>
+                      _try(() => widget.api.pluginDismissJob(j.plugin, j.job)),
+                  below: _fix == null ? null : _readout(),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    ),
+  );
+
+  Widget _readout() => IgnorePointer(
+    child: ValueListenableBuilder<LatLng?>(
+      valueListenable: _hover,
+      builder: (context, at, _) => at == null
+          ? const SizedBox.shrink()
+          : _PointerReadout(
+              api: widget.api,
+              boat: _fix!.pos,
+              at: LatLonDto(lat: at.latitude, lon: at.longitude),
+              bearings: widget.bearingsListenable,
+            ),
+    ),
+  );
+
   /// The plugin panel beside the chart, if one is open.
   Widget? _pluginSidePanel(double pageWidth) {
     final side = _pluginSide;
     // No room (strips came up beside the chart): the chart wins, and the
     // panel waits until there is.
-    if (side == null || !panelBesideChart(context, pageWidth)) return null;
+    final shown = side != null && panelBesideChart(context, pageWidth);
+    if (shown != _sideShown.value) {
+      // This runs while the page is laid out: told after the frame.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        setState(() => _sideShown.value = shown);
+        if (shown) _readJobs();
+      });
+    }
+    if (!shown) return null;
     PluginPanelInfoDto? info;
     for (final p in _pluginPanels) {
       if (p.plugin == side.plugin && p.panel == side.panel) info = p;
@@ -2930,27 +3060,7 @@ class _ChartScreenState extends State<ChartScreen> {
                             );
                           },
                         ),
-                        if (_fix != null)
-                          Positioned(
-                            left: DhruvaSizes.of(context).gap,
-                            top: DhruvaSizes.of(context).gap,
-                            child: IgnorePointer(
-                              child: ValueListenableBuilder<LatLng?>(
-                                valueListenable: _hover,
-                                builder: (context, at, _) => at == null
-                                    ? const SizedBox.shrink()
-                                    : _PointerReadout(
-                                        api: widget.api,
-                                        boat: _fix!.pos,
-                                        at: LatLonDto(
-                                          lat: at.latitude,
-                                          lon: at.longitude,
-                                        ),
-                                        bearings: widget.bearingsListenable,
-                                      ),
-                              ),
-                            ),
-                          ),
+                        _topLeft(wide),
                         // On a wide window MOB, Centre and the menu are in the
                         // sidebar.
                         if (wide)
