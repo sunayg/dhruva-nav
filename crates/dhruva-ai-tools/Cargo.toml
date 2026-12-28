@@ -17,6 +17,7 @@ gate = [
     "dep:serde_json",
     "dep:sha2",
     "dep:thiserror",
+    "dep:unicode-normalization",
     "dep:uuid",
 ]
 # The MCP server's side: Dhruva's data file, charts and tides.
@@ -53,6 +54,7 @@ serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 sha2 = { version = "0.10", optional = true }
 thiserror = { workspace = true, optional = true }
+unicode-normalization = { version = "0.1", optional = true }
 uuid = { workspace = true, optional = true }
 
 [dev-dependencies]

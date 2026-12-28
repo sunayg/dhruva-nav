@@ -20,6 +20,7 @@ use rustix::fs::{FlockOperation, OFlags, flock};
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use unicode_normalization::char::is_combining_mark;
 use uuid::Uuid;
 
 const LIST_FILE: &str = "connected_apps.json";
@@ -33,6 +34,8 @@ const LIST_VERSION: u32 = 1;
 /// A longer list is not read, so it is never written either.
 const MAX_LIST_BYTES: usize = 256 * 1024;
 const MAX_NAME_CHARS: usize = 40;
+/// More stacked on one letter would be drawn over the lines around it.
+const MAX_MARKS: usize = 2;
 
 #[derive(Debug, thiserror::Error)]
 pub enum GateError {
@@ -335,7 +338,8 @@ pub fn code(key_sha256: &str) -> String {
     format!("{:04}", number % 10_000)
 }
 
-/// A name fit to show: no control or direction characters, at most 40 long.
+/// A name fit to show: no control or direction characters, at most two
+/// combining marks in a row, at most 40 long.
 pub fn clean_name(name: &str) -> String {
     let hidden = |c: char| {
         c.is_control()
@@ -343,7 +347,15 @@ pub fn clean_name(name: &str) -> String {
                 '\u{00ad}' | '\u{061c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
                 | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}')
     };
-    let seen: String = name.chars().filter(|c| !hidden(*c)).collect();
+    let mut marks = 0;
+    let seen: String = name
+        .chars()
+        .filter(|c| !hidden(*c))
+        .filter(|c| {
+            marks = if is_combining_mark(*c) { marks + 1 } else { 0 };
+            marks <= MAX_MARKS
+        })
+        .collect();
     let cut: String = seen.trim().chars().take(MAX_NAME_CHARS).collect();
     if cut.chars().all(is_blank) {
         return "Unnamed app".to_string();

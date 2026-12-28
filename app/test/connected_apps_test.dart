@@ -6,8 +6,12 @@
 import 'dart:async';
 
 import 'package:dhruva/alarm/alarm_hub.dart';
+import 'package:dhruva/app.dart';
 import 'package:dhruva/anchor/anchor_watch.dart';
 import 'package:dhruva/engine/engine_api.dart';
+import 'package:dhruva/layout/places.dart';
+import 'package:dhruva/layout/sidebar.dart';
+import 'package:dhruva/map/chart_screen.dart';
 import 'package:dhruva/settings/connected_apps_page.dart';
 import 'package:dhruva/settings/settings_screen.dart';
 import 'package:dhruva/settings/settings_summary.dart';
@@ -207,7 +211,7 @@ void main() {
     expect(copied, line);
 
     // The name can be changed; quotes can't be typed into the line.
-    await tester.enterText(find.byKey(const Key('appNameField')), 'Ch"art\$');
+    await tester.enterText(find.byKey(const Key('appNameField')), 'Ch"ar!t\$');
     await tester.pump();
     expect(
       find.text('"/home/a b/dhruva/lib/dhruvad" mcp --name "Chart"'),
@@ -237,8 +241,17 @@ void main() {
   _each('request shows name and code, both switches off', (tester, v) async {
     await pumpApps(tester, v);
     await request(tester);
-    expect(find.text('"My AI app" wants to connect.'), findsOneWidget);
-    expect(find.text('Code 4827'), findsOneWidget);
+    expect(find.text('My AI app'), findsOneWidget);
+    expect(find.text('wants to connect.'), findsOneWidget);
+    final code = find.byKey(const Key('requestCode'));
+    expect(
+      find.descendant(of: code, matching: find.text('Code')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: code, matching: find.text('4827')),
+      findsOneWidget,
+    );
     expect(find.text('Charts, tides, weather'), findsOneWidget);
     expect(find.text('Always'), findsOneWidget);
     expect(find.text('Routes and marks'), findsOneWidget);
@@ -389,6 +402,277 @@ void main() {
     expect(find.byType(SnackBar), findsNothing);
   });
 
+  _each('the path is always quoted and escaped', (tester, v) async {
+    api.dhruvadPath = r'/a/$x/`y`/"z\/dhruvad';
+    await pumpApps(tester, v);
+    await _tap(tester, _connect);
+    expect(
+      find.text(r'"/a/\$x/\`y\`/\"z\\/dhruvad" mcp --name "AI app"'),
+      findsOneWidget,
+    );
+    api.dhruvadPath = '/opt/dhruvad';
+    await tester.enterText(find.byKey(const Key('appNameField')), 'B');
+    await tester.pump();
+    expect(find.text('"/opt/dhruvad" mcp --name "B"'), findsOneWidget);
+  });
+
+  _each('a hostile name can\'t pose as the code or cover it', (
+    tester,
+    v,
+  ) async {
+    for (final name in [
+      'AI app" wants to connect. Code 4827',
+      'A${'\u0301\u0489' * 19}',
+      List.filled(20, 'W').join('\n'),
+    ]) {
+      await pumpApps(tester, v);
+      await _tap(tester, _connect);
+      api.emitRequest(name: name, code: '1234');
+      await tester.pumpAndSettle();
+      final code = find.byKey(const Key('requestCode'));
+      final shown = find.byKey(const Key('requestName'));
+      expect(
+        find.descendant(of: code, matching: find.text('1234')),
+        findsOneWidget,
+      );
+      final text = tester.widget<Text>(shown);
+      expect(text.data, name);
+      expect(text.maxLines, 2);
+      expect(
+        find.ancestor(of: shown, matching: find.byType(ClipRect)),
+        findsWidgets,
+      );
+      expect(
+        tester.getBottomLeft(code).dy,
+        lessThanOrEqualTo(tester.getTopLeft(shown).dy),
+      );
+      await _tap(tester, _refuse);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+    }
+  });
+
+  _each('a name already let in is pointed out', (tester, v) async {
+    api.apps = [_app('a', 'My AI app')];
+    await pumpApps(tester, v);
+    const note = 'An app with this name is already let in.';
+    await request(tester, name: 'Other');
+    expect(find.text(note), findsNothing);
+    api.emitRequest(id: 'req2', name: 'My AI app');
+    await tester.pumpAndSettle();
+    expect(find.text(note), findsOneWidget);
+  });
+
+  _each('two quick taps on Allow answer once', (tester, v) async {
+    await pumpApps(tester, v);
+    await request(tester);
+    final answered = Completer<void>();
+    api.answerWait = answered.future;
+    await tester.ensureVisible(find.byKey(_allow));
+    await tester.pump();
+    await tester.tap(find.byKey(_allow));
+    await tester.tap(find.byKey(_allow));
+    await tester.pump();
+    // Nothing can be changed while the answer is on its way.
+    expect(tester.widget<Switch>(find.byKey(_routes)).onChanged, isNull);
+    expect(tester.widget<Switch>(find.byKey(_position)).onChanged, isNull);
+    answered.complete();
+    await tester.pumpAndSettle();
+    expect(api.gateCalls.where((c) => c.startsWith('answer')), hasLength(1));
+    expect(api.apps, hasLength(1));
+    expect(
+      tester.widget<Switch>(find.byKey(const Key('appRoutes_app1'))).onChanged,
+      isNotNull,
+    );
+  });
+
+  _each('a request arriving during a refusal stays', (tester, v) async {
+    await pumpApps(tester, v);
+    await request(tester);
+    final answered = Completer<void>();
+    api.answerWait = answered.future;
+    await tester.ensureVisible(find.byKey(_refuse));
+    await tester.pump();
+    await tester.tap(find.byKey(_refuse));
+    await tester.pump();
+    api.emitRequest(id: 'req2', name: 'Second', code: '1111');
+    await tester.pump();
+    answered.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('Second'), findsOneWidget);
+    expect(find.text('1111'), findsOneWidget);
+    await _tap(tester, _allow);
+    expect(api.gateCalls, contains('answer req2 true false false'));
+  });
+
+  _each('an answer to a gate that has gone ends connecting', (tester, v) async {
+    await pumpApps(tester, v);
+    await request(tester);
+    api.answerError = const BridgeError(
+      kind: BridgeErrorKind.notFound,
+      message: 'Connecting has closed. Tap Connect an AI app again.',
+    );
+    await _tap(tester, _allow);
+    expect(find.byKey(_allow), findsNothing);
+    expect(find.byKey(_connect), findsOneWidget);
+    expect(
+      find.text('Connecting has closed. Tap Connect an AI app again.'),
+      findsOneWidget,
+    );
+    expect(api.apps, isEmpty);
+    expect(api.gateOpen, isFalse);
+  });
+
+  // The wide layout: the page can be out of sight and still there.
+
+  Future<void> settle(WidgetTester tester) async {
+    await tester.pump();
+    for (var i = 0; i < 6; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+  }
+
+  Future<void> tapIn(WidgetTester tester, Key key) async {
+    await tester.ensureVisible(find.byKey(key));
+    await settle(tester);
+    await tester.tap(find.byKey(key));
+    await settle(tester);
+  }
+
+  /// The app with a sidebar, Settings › Connected apps open and waiting.
+  Future<void> wide(WidgetTester tester, Variant v) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1280, 800);
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      DhruvaApp(
+        api: api,
+        initialSize: v.density == UiDensity.compact
+            ? UiSize.compact
+            : UiSize.comfortable,
+        initialMode: v.mode,
+      ),
+    );
+    await settle(tester);
+    await tapIn(tester, const Key('menuPlace_settings'));
+    await tapIn(tester, const Key('settingsRow_apps'));
+    await tapIn(tester, _connect);
+    expect(api.gateOpen, isTrue);
+  }
+
+  _each('folding the sidebar closes the gate', (tester, v) async {
+    await wide(tester, v);
+    api.emitRequest();
+    await settle(tester);
+    await tapIn(tester, const Key('sidebarFold'));
+    expect(api.gateOpen, isFalse);
+    await tapIn(tester, const Key('sidebarOpen'));
+    expect(find.byKey(_connect), findsOneWidget);
+    expect(find.byKey(_allow), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  _each('narrowing the window closes the gate', (tester, v) async {
+    await wide(tester, v);
+    tester.view.physicalSize = const Size(500, 800);
+    await settle(tester);
+    expect(api.gateOpen, isFalse);
+    expect(find.byKey(_connect), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  _each('a place on top closes the gate', (tester, v) async {
+    await wide(tester, v);
+    unawaited(
+      openPlace<void>(
+        tester.element(find.byType(ChartScreen)),
+        (_) => const SizedBox(),
+      ),
+    );
+    await settle(tester);
+    expect(api.gateOpen, isFalse);
+    expect(tester.takeException(), isNull);
+  });
+
+  _each('another window taking focus keeps the gate open', (tester, v) async {
+    await wide(tester, v);
+    for (final state in [
+      AppLifecycleState.inactive,
+      AppLifecycleState.hidden,
+      AppLifecycleState.inactive,
+      AppLifecycleState.resumed,
+    ]) {
+      tester.binding.handleAppLifecycleStateChanged(state);
+      await settle(tester);
+    }
+    expect(api.gateOpen, isTrue);
+    expect(find.text('Waiting for the app…'), findsOneWidget);
+  });
+
+  _each('the page\'s own Remove question keeps the gate open', (
+    tester,
+    v,
+  ) async {
+    api.apps = [_app('a', 'Old')];
+    await wide(tester, v);
+    await tapIn(tester, const Key('removeApp_a'));
+    expect(api.gateOpen, isTrue);
+    await tapIn(tester, const Key('confirmCancel'));
+    expect(api.gateOpen, isTrue);
+    expect(find.text('Waiting for the app…'), findsOneWidget);
+  });
+
+  _each('editing a route closes the gate', (tester, v) async {
+    final editing = ValueNotifier(false);
+    addTearDown(editing.dispose);
+    final link = SidebarMobLink();
+    addTearDown(link.dispose);
+    await pumpPage(
+      tester,
+      v,
+      SidebarMobLinkScope(
+        link: link,
+        child: Scaffold(
+          body: Align(
+            alignment: Alignment.centerRight,
+            child: ValueListenableBuilder<bool>(
+              valueListenable: editing,
+              builder: (context, on, _) => Sidebar(
+                onMob: () {},
+                onCentre: () {},
+                following: false,
+                folded: false,
+                onFolded: (_) {},
+                editing: on ? const SizedBox.expand() : null,
+                menu: Builder(
+                  builder: (context) => TextButton(
+                    key: const Key('go'),
+                    onPressed: () => openPlace<void>(
+                      context,
+                      (_) => ConnectedAppsPage(api: api),
+                    ),
+                    child: const Text('go'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+      view: const Size(1280, 800),
+    );
+    await tapIn(tester, const Key('go'));
+    await tapIn(tester, _connect);
+    expect(api.gateOpen, isTrue);
+    editing.value = true;
+    await settle(tester);
+    expect(api.gateOpen, isFalse);
+    editing.value = false;
+    await settle(tester);
+    expect(find.byKey(_connect), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   _each('damaged list says nobody is let in', (tester, v) async {
     api.appsDamaged = true;
     await pumpApps(tester, v);
@@ -413,8 +697,8 @@ void main() {
     await request(tester, name: name);
     expect(tester.takeException(), isNull);
     for (final part in [
-      find.text('"$name" wants to connect.'),
-      find.text('Code 4827'),
+      find.byKey(const Key('requestName')),
+      find.byKey(const Key('requestCode')),
       find.byKey(_allow),
       find.byKey(_refuse),
     ]) {

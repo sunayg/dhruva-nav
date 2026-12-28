@@ -93,3 +93,25 @@ fn removing_an_app_deletes_its_file() {
     remove_look_ups(dir.path(), app).unwrap();
     assert!(!file(dir.path(), app).exists());
 }
+
+#[test]
+fn removing_waits_for_the_writers_lock() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let app = uuid::Uuid::new_v4();
+    let look_up = LookUp {
+        at: chrono::Utc::now(),
+        tool: "tides".into(),
+        allowed: true,
+    };
+    add_look_up(dir.path(), app, look_up).unwrap();
+    // As a server that is writing this file holds it.
+    let lock = std::fs::File::open(dir.path().join("look-ups/.lock")).unwrap();
+    lock.lock().unwrap();
+    let own = dir.path().to_path_buf();
+    let removing = std::thread::spawn(move || remove_look_ups(&own, app));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(look_ups(dir.path(), app).len(), 1);
+    lock.unlock().unwrap();
+    removing.join().unwrap().unwrap();
+    assert!(look_ups(dir.path(), app).is_empty());
+}

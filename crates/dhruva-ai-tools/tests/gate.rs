@@ -543,3 +543,17 @@ fn killed_while_saving_keeps_the_old_list() {
     assert!(grants.find(&key(2)).is_some());
     assert!(!temp.exists());
 }
+
+#[test]
+fn a_name_keeps_at_most_two_marks_in_a_row() {
+    let stacked = format!("A{}b{}", "\u{301}".repeat(20), "\u{489}".repeat(3));
+    assert_eq!(clean_name(&stacked), "A\u{301}\u{301}b\u{489}\u{489}");
+    // A hidden character between them doesn't start a new run.
+    assert_eq!(
+        clean_name("A\u{301}\u{301}\u{200b}\u{301}"),
+        "A\u{301}\u{301}"
+    );
+    // Marks in ordinary writing stay.
+    let hindi = "\u{939}\u{93f}\u{902}\u{926}\u{940}";
+    assert_eq!(clean_name(hindi), hindi);
+}
