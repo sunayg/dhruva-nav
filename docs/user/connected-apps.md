@@ -2,8 +2,8 @@
 
 # Connected apps: letting an AI app in
 
-On a Linux computer, an AI app can ask Dhruva about your charts, tides
-and routes. It does this through Dhruva's MCP server, a small program
+On a Linux computer, an AI app can ask Dhruva about your charts, tides,
+weather and routes, and propose routes and marks. It does this through Dhruva's MCP server, a small program
 called `dhruvad` that comes with Dhruva (`lib/dhruvad` in the Dhruva
 folder). The AI app has to support MCP. Android has no such thing.
 
@@ -64,12 +64,43 @@ for where its settings are.
 
 | | The app can read | At first |
 |---|---|---|
-| Charts and tides | Depths and dangers around a point, pictures of the chart, tide stations, tides and currents, route checks, distances and times | On for every let-in app |
-| **Routes and marks** | Your saved routes and marks. They can show where the boat has been. | Off |
-| **Boat position and tracks** | Your saved tracks, which are past positions, and the one being recorded: its last point is about where the boat is now | Off |
+| Charts and tides | Depths and dangers around a point, pictures of the chart, tide stations, tides and currents, route checks, distances and times, downloaded weather. It can also propose a route or marks. | On for every let-in app |
+| **Routes and marks** | Your saved routes and marks. They can show where the boat has been. It can also propose following a saved route. | Off |
+| **Boat position and tracks** | Your saved tracks, which are past positions, and the one being recorded: its last point is about where the boat is now. While Dhruva is open, also the live position, progress along a followed route, the anchor watch and man overboard. | Off |
 
-The app can't read the anchor watch or the man overboard watch. It can't
-change anything in Dhruva.
+No app can arm, move, silence or turn off the anchor watch, mark or clear a
+man overboard, stop following, delete anything, change settings or approve
+its own proposal. There is no switch for these.
+
+## When Dhruva is closed
+
+The live position, the alarm state, downloaded weather and proposals to
+follow a route need Dhruva open on this computer. With Dhruva closed, the
+answer about alarms is "can't tell". That never means all is well.
+
+**An AI app is no anchor watch.** Asking it gives one look at one moment. It
+wakes nobody. Use the [anchor watch](anchor-watch.md) and look at Dhruva.
+
+## Proposals
+
+An AI app can only propose. What it proposes is a draft, and nothing is
+saved or started until a person approves it in Dhruva.
+
+- A draft shows in a strip over the chart: "AI app “name” proposes: …". Tap
+  it to see it drawn on the chart, then tap **Approve** or **Dismiss**.
+- Read the warning. Dhruva checks every proposed route against its charts
+  and says what is wrong: land, shallow water, no depths, or not checked
+  yet. It warns and does not refuse, so you decide.
+- A route or marks proposed while Dhruva is closed waits and shows when
+  Dhruva next opens. It lasts **24 hours** from when it was made.
+- A proposal to follow a saved route lasts **15 minutes** and needs Dhruva
+  open. It is refused while a route is being followed: stop following
+  yourself first. It can't be approved while a man overboard is active. The
+  way from the boat to the first point is not checked.
+- Each app can have 20 proposals waiting.
+- Removing the app drops its proposals.
+- If Dhruva is open twice, only the first window answers AI apps and shows
+  their proposals.
 
 Depths are chart depths. The tide is not added. A part of a route with no
 chart depths is "unknown", not "clear". Check what the AI app tells you on
@@ -113,7 +144,7 @@ a harmful program.
 | An AI app nobody let in | A harmful program running as the same computer user. It can read Dhruva's files without asking, copy an app's key, or change the list itself. |
 | A let-in app asking for more than you allowed | An AI app that may run commands or edit files on the computer, if it goes around the gate the same way |
 | Other users of the computer | An AI app that controls the mouse and screen. It could tap **Allow** itself. |
-| An AI app changing anything in Dhruva through these tools | What an AI app does with data after it was allowed to read it |
+| An AI app changing anything in Dhruva through these tools without a person's yes | What an AI app does with data after it was allowed to read it |
 
 **Don't let an AI app both control the screen and use Dhruva.**
 

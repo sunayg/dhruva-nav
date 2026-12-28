@@ -39,20 +39,27 @@ A let-in app can ask Dhruva's MCP server, a program on your computer, for
 these things. These are its look-ups:
 
 - tide stations by name, tides and currents;
+- downloaded weather, while Dhruva is open. It downloads nothing;
 - what the charts show around a point, and pictures of the chart;
 - a route check, and distances and times along a route;
 - your saved routes and marks, only if you allow "Routes and marks". Marks
   can show where the boat has been;
 - your saved tracks, only if you allow "Boat position and tracks". This
   includes the track being recorded, whose last point is about where the
-  boat is now.
+  boat is now;
+- the live position and the alarm state, while Dhruva is open, only if you
+  allow "Boat position and tracks": position, speed, course, progress along
+  a followed route, the anchor watch, man overboard and any problem Dhruva
+  reports. The man overboard position is not given.
 
 Answers can name chart folders and files that are missing or were
 skipped.
 
-It can't read the anchor watch or the man overboard watch, and it can't
-change anything in Dhruva. What it does
-with what it reads is up to that app and its service; see their policies.
+It can propose a route, marks, or following a saved route. A proposal
+changes nothing until you approve it in Dhruva. It can't change the anchor
+watch, man overboard or settings, stop following, or delete anything. What it
+does with what it reads is up to that app and its service; see their
+policies.
 
 Dhruva stores a list of the connected apps on your computer: each app's
 name, a hash of its key, what it may read and when it was last used.
@@ -60,7 +67,8 @@ name, a hash of its key, what it may read and when it was last used.
 Dhruva's MCP server keeps its own folder (`~/.local/share/dhruvad`) on
 your computer: a key for each app, a list of the last 50 look-ups of each
 app (which tool, when, and whether it was allowed; no position and no
-question), and prepared copies of your charts with your chart and tide
+question), the proposals waiting for you or lately ended, and prepared
+copies of your charts with your chart and tide
 settings. Uninstalling Dhruva may leave this folder; delete it yourself.
 
 ## What stays on your device
