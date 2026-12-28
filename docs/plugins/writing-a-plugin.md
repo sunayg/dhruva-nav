@@ -357,7 +357,8 @@ on `interface fields` in `host.wit`.
   `source` text the same from one download to the next.
 - Of several runs of one model, quantity and level, the app shows the
   newest (by `run_time_ms`) that has a forecast at the time shown; an
-  older run fills in where the newest has none. Older runs are not
+  older run fills in where the newest has none, in time or in area: two
+  areas of one model are both shown. Older runs are not
   removed for you: remove them when you no longer need them, or the store
   drops them when it needs room.
 - Limits: at most 64 fields a plugin, 4,000,000 points a grid, 241 time
