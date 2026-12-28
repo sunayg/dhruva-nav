@@ -28,9 +28,11 @@
 //!   ([`Engine::check_ai_draft`]). The hash covers what it found, so a yes to
 //!   an older answer is refused. A finding warns; the person decides.
 //!
-//! The queue has its own small lock. It is never held together with the
-//! engine's `core` lock. A proposal never takes `core`, but for one to follow
-//! a route, which reads one snapshot. The chart check never takes it.
+//! The queue has its own small lock, a leaf: it may be taken while the
+//! engine's `core` or `data` lock is held, and nothing is taken while it is
+//! held. `core` waits for it, so no draft is hashed under it. A proposal never
+//! takes `core`, but for one to follow a route, which reads one snapshot. The
+//! chart check never takes it.
 
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -448,12 +450,10 @@ fn core_pos(p: &dhruva_plugin_protocol::LatLon) -> std::result::Result<LatLon, S
 /// Longest name in a summary, in characters.
 pub const MAX_SUMMARY_NAME_CHARS: usize = 40;
 
-/// A name as it is shown: plain text, no quote marks (they would let a name
-/// close the summary's own quotes), whitespace runs made one space, at most
-/// 200 characters, or `fallback`.
-fn clean_name(s: &str, fallback: &str) -> String {
-    let plain: String = strip_text(s)
-        .chars()
+/// Quote marks made plain apostrophes: a name or a note shown in quotes must
+/// not close them.
+fn plain_quotes(s: &str) -> String {
+    s.chars()
         .map(|c| {
             if matches!(
                 c,
@@ -472,7 +472,14 @@ fn clean_name(s: &str, fallback: &str) -> String {
                 c
             }
         })
-        .collect();
+        .collect()
+}
+
+/// A name as it is shown: plain text, no quote marks (they would let a name
+/// close the summary's own quotes), whitespace runs made one space, at most
+/// 200 characters, or `fallback`.
+fn clean_name(s: &str, fallback: &str) -> String {
+    let plain = plain_quotes(&strip_text(s));
     let one_line = plain.split_whitespace().collect::<Vec<_>>().join(" ");
     let n = cut_chars(&one_line, MAX_LABEL_CHARS);
     if n.trim().is_empty() {
@@ -502,7 +509,7 @@ fn clean_point_note(s: &Option<String>) -> Option<String> {
 }
 
 fn clean_text_to(s: &str, max: usize) -> Option<String> {
-    let n = cut_chars(&strip_text(s), max);
+    let n = cut_chars(&plain_quotes(&strip_text(s)), max);
     if n.trim().is_empty() { None } else { Some(n) }
 }
 
@@ -967,13 +974,6 @@ impl Item {
         made.saturating_sub(now_ms) > MAX_AHEAD_MS
             || self.age.at(made, now_ms) >= lifetime_ms(&self.draft.data)
     }
-
-    fn set_check(&mut self, check: DraftCheck, against: Option<ChartCheckKey>) {
-        self.draft.check = Some(check);
-        self.draft.hash = self.draft.compute_hash();
-        self.checked = against;
-        self.retry_ms = None;
-    }
 }
 
 /// A draft that is out of the queue.
@@ -1193,12 +1193,15 @@ impl Drafts {
     /// Mark the drafts not checked against `now` as not checked. True if
     /// there was one.
     fn stale(&self, now: ChartCheckKey) -> bool {
+        let old: Vec<Draft> = lock(&self.m)
+            .items
+            .iter()
+            .filter(|i| i.checked.is_some_and(|c| c != now))
+            .map(|i| i.draft.clone())
+            .collect();
         let mut any = false;
-        for i in &mut lock(&self.m).items {
-            if i.checked.is_some_and(|c| c != now) {
-                i.set_check(DraftCheck::NotYet, None);
-                any = true;
-            }
+        for d in old {
+            any |= self.put_check_on(d, DraftCheck::NotYet, None, None);
         }
         any
     }
@@ -1234,13 +1237,42 @@ impl Drafts {
     fn set_check(&self, id: Uuid, check: DraftCheck, against: ChartCheckKey) -> bool {
         let busy = matches!(&check, DraftCheck::Failed(why) if why == CHECK_BUSY);
         let retry_ms = busy.then(|| self.now().timestamp_millis() + BUSY_AGAIN_MS);
-        let mut g = lock(&self.m);
-        let Some(i) = g.items.iter_mut().find(|i| i.draft.id == id) else {
+        let Some(draft) = self.get(id) else {
             return false;
         };
-        i.set_check(check, Some(against));
+        self.put_check_on(draft, check, Some(against), retry_ms)
+    }
+
+    /// Give the queued draft that is still `draft` this check. The hash is
+    /// made with no lock held. False if it has gone or changed meanwhile.
+    fn put_check_on(
+        &self,
+        mut draft: Draft,
+        check: DraftCheck,
+        against: Option<ChartCheckKey>,
+        retry_ms: Option<i64>,
+    ) -> bool {
+        let was = draft.hash;
+        draft.check = Some(check);
+        let hash = draft.compute_hash();
+        let mut g = lock(&self.m);
+        let Some(i) = g
+            .items
+            .iter_mut()
+            .find(|i| i.draft.id == draft.id && i.draft.hash == was)
+        else {
+            return false;
+        };
+        i.draft.check = draft.check;
+        i.draft.hash = hash;
+        i.checked = against;
         i.retry_ms = retry_ms;
         true
+    }
+
+    /// Whether a queued draft is one the charts are checked for.
+    fn has_checks(&self) -> bool {
+        lock(&self.m).items.iter().any(|i| i.draft.check.is_some())
     }
 
     /// Every draft, newest first.
@@ -1267,15 +1299,20 @@ impl Drafts {
     /// Take a draft out to apply it. The hash must be the one the person
     /// saw, and the draft must still hash to it.
     pub(crate) fn take(&self, id: Uuid, hash: [u8; 32]) -> Result<Taken> {
+        let changed = || EngineError::InvalidInput("draft changed".into());
+        // Hashed with no lock held.
+        let seen = self.get(id).ok_or(EngineError::NotFound)?;
+        if seen.hash != hash || seen.compute_hash() != hash {
+            return Err(changed());
+        }
         let mut g = lock(&self.m);
         let at = g
             .items
             .iter()
             .position(|i| i.draft.id == id)
             .ok_or(EngineError::NotFound)?;
-        let d = &g.items[at].draft;
-        if d.hash != hash || d.compute_hash() != hash {
-            return Err(EngineError::InvalidInput("draft changed".into()));
+        if g.items[at].draft.hash != hash {
+            return Err(changed());
         }
         let item = g.items.remove(at);
         let follow = match &item.draft.data {
@@ -1661,6 +1698,13 @@ impl Engine {
     /// charts are not read yet. Takes seconds for a long route, so it is
     /// called on a thread of its own. Never takes `core`.
     pub fn check_ai_draft(&self) -> bool {
+        self.check_ai_draft_unless(&|| false)
+    }
+
+    /// [`Engine::check_ai_draft`], given up (false, the draft stays
+    /// unchecked) as soon as `stop` says so: it is asked between parts of a
+    /// long route and between tries, so a window that closes is not held.
+    pub fn check_ai_draft_unless(&self, stop: &dyn Fn() -> bool) -> bool {
         let Some(key) = self.drop_old_checks() else {
             return false;
         };
@@ -1673,9 +1717,12 @@ impl Engine {
             if let Some(f) = pause {
                 f();
             }
-            self.check_draft_route(&points, key)
+            self.check_draft_route(&points, key, stop)
         }))
-        .unwrap_or_else(|_| DraftCheck::Failed(CHECK_FAILED.into()));
+        .unwrap_or_else(|_| Some(DraftCheck::Failed(CHECK_FAILED.into())));
+        let Some(found) = found else {
+            return false;
+        };
         // If the charts changed meanwhile it stays unchecked for the next call.
         if self.chart_check_key() == Some(key) && queue.set_check(id, found, key) {
             self.emit_drafts_changed();
@@ -1683,7 +1730,13 @@ impl Engine {
         true
     }
 
-    fn check_draft_route(&self, points: &[LatLon], key: ChartCheckKey) -> DraftCheck {
+    /// `None`: `stop` said to give up.
+    fn check_draft_route(
+        &self,
+        points: &[LatLon],
+        key: ChartCheckKey,
+        stop: &dyn Fn() -> bool,
+    ) -> Option<DraftCheck> {
         let min_depth_m = key.safety_depth_m();
         let wire = |p: LatLon| dhruva_plugin_protocol::LatLon {
             lat_deg: p.lat,
@@ -1698,7 +1751,7 @@ impl Engine {
             .collect();
         let too_long = || DraftCheck::Failed("The route is too long to check.".into());
         if segments.len() > MAX_CHECK_SEGMENTS {
-            return too_long();
+            return Some(too_long());
         }
         let asked = asked(min_depth_m);
         let options = ChartOptions {
@@ -1709,6 +1762,9 @@ impl Engine {
         let mut results = Vec::with_capacity(segments.len());
         for legs in segments.chunks(CHECK_CHUNK) {
             loop {
+                if stop() {
+                    return None;
+                }
                 let test_busy = self.drafts_queue().check_busy.load(Ordering::SeqCst);
                 let answer = if test_busy {
                     Err(HostError::Busy)
@@ -1723,9 +1779,9 @@ impl Engine {
                     Err(HostError::Busy) if !test_busy && started.elapsed() < CHECK_LIMIT => {
                         std::thread::sleep(CHECK_RETRY);
                     }
-                    Err(HostError::Busy) => return DraftCheck::Failed(CHECK_BUSY.into()),
-                    Err(HostError::TooLarge) => return too_long(),
-                    Ok(_) | Err(_) => return DraftCheck::Failed(CHECK_FAILED.into()),
+                    Err(HostError::Busy) => return Some(DraftCheck::Failed(CHECK_BUSY.into())),
+                    Err(HostError::TooLarge) => return Some(too_long()),
+                    Ok(_) | Err(_) => return Some(DraftCheck::Failed(CHECK_FAILED.into())),
                 }
             }
         }
@@ -1753,16 +1809,20 @@ impl Engine {
             gaps.push("Some charts could not be read.".to_string());
         }
         let with_gaps = |legs: usize| findings_and_gaps(&results, asked, legs, &gaps, everywhere);
-        DraftCheck::Done {
+        Some(DraftCheck::Done {
             worst: with_gaps(WARNING_LEGS).into_iter().next(),
             findings: with_gaps(NOTE_LEGS),
             min_depth_m,
-        }
+        })
     }
 
     /// What drafts are checked against now (`None` before the first chart
     /// scan has ended). A check against anything else no longer counts.
     fn drop_old_checks(&self) -> Option<ChartCheckKey> {
+        // Finding out what the charts are opens them: not for nothing.
+        if !self.drafts_queue().has_checks() {
+            return None;
+        }
         let key = self.chart_check_key()?;
         if self.drafts_queue().stale(key) {
             self.emit_drafts_changed();

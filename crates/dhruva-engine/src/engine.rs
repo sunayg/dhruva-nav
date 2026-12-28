@@ -1585,6 +1585,9 @@ struct DataState {
     notice: Option<String>,
 }
 
+/// The tiles of the engine's own chart check (drafts, the MCP server).
+const OWN_CHECK_TILE_BYTES: usize = 16 << 20;
+
 /// What a chart check read (see `Engine::chart_check_key`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ChartCheckKey {
@@ -1955,6 +1958,44 @@ fn add_library_out(scanned: &mut Scanned, out: &[PathBuf]) {
             scanned.unreadable.push(o.clone());
         }
         scanned.complete = false;
+    }
+}
+
+/// What a chart error says of a folder that route checks miss.
+const NOT_CLEAR_WITHOUT: &str =
+    "Route checks can't say clear until this folder is back or removed.";
+
+/// Tell people, in the chart errors, of each chart folder in `folders` that
+/// is missing, empty or was never read, and may hold depths. Route checks
+/// call no leg there clear.
+fn name_lost_folders<'a>(
+    errors: &mut Vec<(PathBuf, String)>,
+    catalog: &Catalog,
+    folders: impl IntoIterator<Item = &'a PathBuf>,
+) {
+    let lost = catalog.unread();
+    for folder in folders {
+        if !lost.iter().any(|c| c.path == *folder) {
+            continue;
+        }
+        let n = normalise(folder);
+        match errors.iter_mut().find(|(p, _)| normalise(p) == n) {
+            Some((_, m)) if m.ends_with(NOT_CLEAR_WITHOUT) => {}
+            Some((_, m)) => {
+                if !m.ends_with('.') {
+                    m.push('.');
+                }
+                m.push(' ');
+                m.push_str(NOT_CLEAR_WITHOUT);
+            }
+            None => errors.push((
+                folder.clone(),
+                format!(
+                    "No charts found in this folder. If it is on a memory card, \
+                     put the card back in. {NOT_CLEAR_WITHOUT}"
+                ),
+            )),
+        }
     }
 }
 
@@ -3001,9 +3042,21 @@ impl Engine {
             .filter(|d| failed(d) || gone(d))
             .chain(&out)
             .collect();
+        let catalog = lock(&self.inner.charts).catalog.clone();
+        let lost = catalog.unread();
+        // A chart the catalog holds or once read counts, whatever is in its
+        // file now.
+        let never_a_chart = |p: &Path| {
+            dhruva_charts::catalog::not_s57(p)
+                && !lost.iter().any(|c| c.path == p)
+                && !catalog.charts().iter().any(|c| c.path == p)
+        };
         let unread = errors.iter().any(|(p, _)| {
-            // The data file's own error is in the list too.
-            *p != self.inner.db_path && !missing.iter().any(|d| normalise(d) == normalise(p))
+            // The data file's own error is in the list too, and a `.000`
+            // file that is not S-57 at all is no chart.
+            *p != self.inner.db_path
+                && !missing.iter().any(|d| normalise(d) == normalise(p))
+                && !never_a_chart(p)
         });
         (missing.into_iter().cloned().collect(), unread)
     }
@@ -3025,7 +3078,14 @@ impl Engine {
     fn chart_check(&self) -> &crate::plugins::chart_query::ChartQuery {
         self.inner.chart_check.get_or_init(|| {
             let charts = EngineCharts::new(Arc::downgrade(&self.inner));
-            crate::plugins::chart_query::ChartQuery::new(Arc::new(charts))
+            // Small limits: the plugins' service has its own tiles, and
+            // chart memory must not be doubled.
+            let limits = crate::plugins::chart_query::Limits {
+                call_tile_bytes: OWN_CHECK_TILE_BYTES,
+                cache_tile_bytes: OWN_CHECK_TILE_BYTES,
+                ..Default::default()
+            };
+            crate::plugins::chart_query::ChartQuery::with_limits(Arc::new(charts), limits)
         })
     }
 
@@ -6114,6 +6174,11 @@ fn first_scan(
         &builtin_dir,
     );
     add_library_out(&mut scanned, &library_out);
+    name_lost_folders(
+        &mut scanned.errors,
+        &scanned.catalog,
+        dirs.iter().chain(&library_out),
+    );
     let Some(inner) = weak.upgrade() else { return };
     // Nothing changed since the list was saved, errors included: the
     // charts shown are the charts, and stay (with their open files and
@@ -6205,6 +6270,8 @@ fn show_saved_list(
         Ok(b) => catalog.add_builtin(Arc::new(b)),
         Err(e) => errors.push((builtin_dir.to_path_buf(), e.to_string())),
     }
+    // As the scan will say it, so that nothing changed reads as unchanged.
+    name_lost_folders(&mut errors, &catalog, dirs);
     let catalog = Arc::new(catalog);
     let inner = weak.upgrade()?;
     inner.apply_cm93_offsets(&catalog);
@@ -7691,6 +7758,11 @@ impl Inner {
             &self.builtin_dir,
         );
         add_library_out(&mut scanned, &library_out);
+        name_lost_folders(
+            &mut scanned.errors,
+            &scanned.catalog,
+            dirs.iter().chain(&library_out),
+        );
         errors.extend(scanned.errors.iter().cloned());
         self.apply_cm93_offsets(&scanned.catalog);
         let pause = lock(&self.install_pause).clone();

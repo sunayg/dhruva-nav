@@ -163,7 +163,8 @@ fn a_cell_damaged_while_dhruva_was_closed_is_unknown() {
 fn a_chart_never_read_leaves_no_leg_clear() {
     let r = Rig::new();
     let e = r.start();
-    std::fs::write(r.charts.join("DH5NEVER.000"), b"not a chart").unwrap();
+    // Starts as a chart does, and is cut short.
+    std::fs::write(r.charts.join("DH5NEVER.000"), b"00120 ").unwrap();
     r.scan(&e);
     assert!(e.chart_unread_everywhere());
     assert_eq!(classes(&e), [Unknown, Unknown]);
@@ -333,4 +334,71 @@ fn a_folder_with_no_access_is_unknown_where_its_charts_lay() {
     drop(e);
     let e = r.start_with(limited);
     assert_eq!(classes(&e), [Unknown, Clear], "restarted");
+}
+
+const TOLD: &str = "Route checks can't say clear until this folder is back or removed.";
+
+fn told(e: &Engine) -> Vec<PathBuf> {
+    let all = e.chart_errors().into_iter();
+    all.filter(|(_, m)| m.ends_with(TOLD))
+        .map(|(p, _)| p)
+        .collect()
+}
+
+#[test]
+fn missing_empty_and_never_read_folders_are_told_to_people() {
+    let r = Rig::new();
+    let card = with_card(&r);
+    let never = r.dir.path().join("never");
+    let own = r.dir.path().join("own");
+    std::fs::create_dir(&own).unwrap();
+    let e = r.start_with(|cfg| cfg.library_dirs = vec![own.clone()]);
+    let dirs = vec![r.charts.clone(), card.clone(), never.clone()];
+    e.set_chart_dirs(dirs.clone());
+    // The app's own empty Charts folder is fine.
+    assert_eq!(
+        told(&e),
+        std::slice::from_ref(&never),
+        "{:?}",
+        e.chart_errors()
+    );
+    // The card is out: its mount point is left, empty.
+    std::fs::remove_file(card.join("DH5FINE1.000")).unwrap();
+    for scan in 0..2 {
+        let returned = e.set_chart_dirs(dirs.clone());
+        assert_eq!(told(&e), [never.clone(), card.clone()], "rescan {scan}");
+        assert_eq!(returned, e.chart_errors());
+    }
+    drop(e);
+    let e = r.start();
+    assert_eq!(told(&e), [never, card], "restarted");
+}
+
+/// A file named like a cell that was never a chart takes nothing from the
+/// route checks.
+#[test]
+fn a_file_that_is_not_s57_is_no_unread_chart() {
+    let r = Rig::new();
+    let e = r.start();
+    let other = r.charts.join("BACKUP.000");
+    std::fs::write(&other, b"the first part of some split archive").unwrap();
+    r.scan(&e);
+    assert!(e.chart_errors().iter().any(|(p, _)| *p == other));
+    assert!(!e.chart_unread_everywhere());
+    assert_eq!(classes(&e), [Clear, Clear]);
+    let said = note(&e, FAR);
+    assert!(!said.contains(SOME), "{said}");
+    drop(e);
+    let e = r.start();
+    assert_eq!(classes(&e), [Clear, Clear], "restarted");
+}
+
+/// A broken copy of a chart may be empty: it still counts.
+#[test]
+fn an_empty_cell_file_is_an_unread_chart() {
+    let r = Rig::new();
+    let e = r.start();
+    std::fs::write(r.charts.join("DH5EMPTY.000"), b"").unwrap();
+    r.scan(&e);
+    assert!(e.chart_unread_everywhere());
 }

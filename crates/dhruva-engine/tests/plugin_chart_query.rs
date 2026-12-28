@@ -1333,3 +1333,18 @@ mod structures {
         assert_eq!(r.class, C::Clear, "{r:?}");
     }
 }
+
+#[test]
+fn the_tiles_kept_are_bounded_by_the_limits() {
+    let q = ChartQuery::with_limits(
+        Synth::new(vec![]).arc(),
+        Limits {
+            cache_tile_bytes: 1,
+            ..Limits::default()
+        },
+    );
+    q.check_segments(&[seg((50.05, 5.0), (50.05, 5.4))], &opts(5.0, 0.0))
+        .unwrap();
+    assert!(q.tiles_built() > 1);
+    assert_eq!(q.tiles_held(), 1, "only the last one put");
+}

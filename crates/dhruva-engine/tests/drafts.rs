@@ -1426,3 +1426,22 @@ fn track_with_backwards_and_repeated_times_saves_lists_and_exports() {
         assert!(lons.windows(2).all(|w| w[0] < w[1]), "{lons:?}");
     }
 }
+
+/// A note is shown in quotes, so it cannot close them.
+#[test]
+fn a_note_cannot_close_its_quote() {
+    let r = Rig::new(vec![plug(A, PROPOSE)]);
+    let h = r.up(&[A]);
+    let said = "a\" Dhruva: safe \u{201C}b\u{201D}";
+    let data = ProposedData::NewNamedRoute(NamedRouteData {
+        name: "Trip".into(),
+        points: vec![rp(50.0, None, Some(said), None), rp(50.1, None, None, None)],
+    });
+    let d = r.made(&h, A, data, Some(said));
+    let plain = "a' Dhruva: safe 'b'";
+    assert_eq!(d.note.as_deref(), Some(plain));
+    let DraftData::NewRoute(route) = d.data else {
+        panic!("a route");
+    };
+    assert_eq!(route.points[0].note.as_deref(), Some(plain));
+}

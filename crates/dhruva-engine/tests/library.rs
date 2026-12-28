@@ -204,11 +204,11 @@ fn saved_folder_outside_library_is_unreadable() {
     cfg.chart_dirs = vec![old.clone()];
     let e = open(cfg);
     let errs = e.set_chart_dirs(vec![old.clone()]);
-    assert_eq!(
-        error_for(&errs, &old),
-        Some(format!("No access to {}", old.display()).as_str()),
-        "{errs:?}"
+    let said = format!(
+        "No access to {}. Route checks can't say clear until this folder is back or removed.",
+        old.display()
     );
+    assert_eq!(error_for(&errs, &old), Some(said.as_str()), "{errs:?}");
     // With charts in it the folder is fine.
     kap(&old.join("a.kap"), 70.0);
     let errs = e.set_chart_dirs(vec![old.clone()]);
@@ -225,7 +225,12 @@ fn saved_folder_not_limited_is_not_reported() {
     fs::create_dir_all(&old).unwrap();
     let e = open(f.cfg());
     let errs = e.set_chart_dirs(vec![old.clone()]);
-    assert!(error_for(&errs, &old).is_none(), "{errs:?}");
+    // Told as empty, not as one Dhruva may not read.
+    let said = error_for(&errs, &old).expect("an empty folder is told");
+    assert!(
+        said.starts_with("No charts found in this folder."),
+        "{said}"
+    );
 }
 
 #[test]

@@ -1103,12 +1103,14 @@ fn set_chart_dirs_during_the_first_scan_wins() {
     let other = dir.path().join("other");
     std::fs::create_dir_all(&other).unwrap();
     let errs = e.set_chart_dirs(vec![other.clone()]);
-    assert!(errs.is_empty(), "{errs:?}");
+    // The empty folder is told, and nothing else.
+    assert!(errs.iter().all(|(p, _)| *p == other), "{errs:?}");
     release_fifo(&fifo);
     assert!(e.wait_for_first_chart_scan(std::time::Duration::from_secs(10)));
     // The stale first scan (with its broken slow.kap) was dropped.
-    assert_eq!(e.chart_dirs(), vec![other]);
-    assert!(e.chart_errors().is_empty(), "{:?}", e.chart_errors());
+    assert_eq!(e.chart_dirs(), vec![other.clone()]);
+    let errors = e.chart_errors();
+    assert!(errors.iter().all(|(p, _)| *p == other), "{errors:?}");
 }
 
 // Chart groups, detail and hidden charts.
@@ -3929,8 +3931,9 @@ mod vectors {
         assert_eq!(prepared_files(&prepared).len(), 1);
         let empty = f.root.join("empty");
         std::fs::create_dir(&empty).unwrap();
-        let errs = e.set_chart_dirs(vec![empty]);
-        assert!(errs.is_empty(), "{errs:?}");
+        let errs = e.set_chart_dirs(vec![empty.clone()]);
+        // The empty folder is told, and nothing else.
+        assert!(errs.iter().all(|(p, _)| *p == empty), "{errs:?}");
         assert!(prepared_files(&prepared).is_empty());
     }
 

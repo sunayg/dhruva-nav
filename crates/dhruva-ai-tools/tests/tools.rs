@@ -800,7 +800,8 @@ fn dhruvas_empty_charts_folder_is_not_a_missing_one() {
 #[test]
 fn a_skipped_chart_is_named() {
     let w = world(Setup::default());
-    std::fs::write(w.tmp.path().join("charts/BROKEN.000"), b"not a chart").unwrap();
+    // Starts as a chart does, and is cut short.
+    std::fs::write(w.tmp.path().join("charts/BROKEN.000"), b"00120 ").unwrap();
     assert_eq!(w.reader.ready(WAIT), Ok(()));
     let v = at(&w, 40.02, -73.95, None);
     assert!(

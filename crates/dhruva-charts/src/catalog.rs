@@ -311,7 +311,8 @@ impl Catalog {
                 Some(r)
             }
         };
-        let mut report = Self::scan_walk(dirs, &open, Some(&mut folders));
+        let was_chart = |p: &Path| places.contains_key(p);
+        let mut report = Self::scan_walk(dirs, &open, Some(&mut folders), &was_chart);
         report.catalog.failures = failures;
         report.opened = opened.load(Ordering::Relaxed);
 
@@ -534,7 +535,7 @@ impl Catalog {
     /// [`Catalog::scan`] with another way to open files. Test hook.
     #[doc(hidden)]
     pub fn scan_with(dirs: &[PathBuf], open: &FileOpener) -> ScanReport {
-        Self::scan_walk(dirs, open, None)
+        Self::scan_walk(dirs, open, None, &|_| false)
     }
 
     /// The walk of every scan; `folders` to fingerprint folders and skip
@@ -543,6 +544,7 @@ impl Catalog {
         dirs: &[PathBuf],
         open: &FileOpener,
         mut folders: Option<&mut Folders>,
+        was_chart: &dyn Fn(&Path) -> bool,
     ) -> ScanReport {
         let mut cat = Catalog::default();
         let mut errors = Vec::new();
@@ -567,11 +569,11 @@ impl Catalog {
             walk(d, 0, &mut cat, &mut w);
         }
         // A cell's error stands for the cell, whether it was read now or
-        // taken from the list.
+        // taken from the list. A file that never was a chart is no cell.
         lost.extend(
             errors
                 .iter()
-                .filter(|(p, _)| is_cell(p))
+                .filter(|(p, _)| is_cell(p) && (was_chart(p) || !not_s57(p)))
                 .map(|(p, _)| p.clone()),
         );
         cat.lost = lost_charts(lost);
@@ -798,6 +800,29 @@ fn saved_by_folder(
         }
     }
     by
+}
+
+/// Whether `path` is a `.000` file that is not S-57 at all: it does not
+/// start as an ISO 8211 file does. False when in doubt: it cannot be read,
+/// or is empty or all zeros, as a broken copy of a chart may be.
+pub fn not_s57(path: &Path) -> bool {
+    use std::io::Read;
+    // Only a plain file is opened: a pipe would block.
+    if !is_cell(path) || !fs::metadata(path).is_ok_and(|m| m.is_file()) {
+        return false;
+    }
+    let mut head = Vec::with_capacity(24);
+    let read = fs::File::open(path).and_then(|f| f.take(24).read_to_end(&mut head));
+    if read.is_err() || head.iter().all(|b| *b == 0) {
+        return false;
+    }
+    let digits = |b: &[u8]| b.iter().all(u8::is_ascii_digit);
+    // The leader: the record length, `L` for the first record, and where its
+    // fields start. Of a file cut inside it, the length alone.
+    match head.get(..17) {
+        Some(h) if head.len() == 24 => !(digits(&h[..5]) && h[6] == b'L' && digits(&h[12..])),
+        _ => !digits(&head[..head.len().min(5)]),
+    }
 }
 
 /// Most unread charts kept one by one.

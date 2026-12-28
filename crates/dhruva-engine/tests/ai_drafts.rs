@@ -382,7 +382,8 @@ fn missing_chart_folder_never_says_clear() {
     assert_eq!(s.warning().as_deref(), Some("Leg 1 crosses land."));
     assert!(s.check_note().unwrap().contains(&missing("card")));
     // A chart that cannot be read is a finding too.
-    std::fs::write(charts.join("BAD00001.000"), b"not a chart").unwrap();
+    // Starts as a chart does, and is cut short.
+    std::fs::write(charts.join("BAD00001.000"), b"00120 ").unwrap();
     let errors = r.e.set_chart_dirs(vec![charts]);
     assert_eq!(errors.len(), 1, "{errors:?}");
     let s = r.checked(id);
@@ -975,4 +976,47 @@ fn a_download_that_no_plugin_offers_is_not_queued() {
         Err(AiDraftRefused::Plugin("That plugin is not running.".into()))
     );
     assert!(r.e.draft_summaries().is_empty());
+}
+
+/// Finding out what the charts are opens them, so it waits for a draft.
+#[test]
+fn a_let_in_app_without_a_draft_opens_no_chart() {
+    let r = Rig::new();
+    let Rig {
+        dir,
+        clock,
+        e,
+        app: _,
+    } = r;
+    drop(e);
+    // A start from the saved chart list: no chart is opened yet.
+    let mut cfg = common::config(dir.path(), &clock);
+    cfg.plugins_disabled = true;
+    cfg.chart_dirs = vec![dir.path().join("charts")];
+    let e = common::open(cfg);
+    assert!(e.wait_for_first_chart_scan(Duration::from_secs(30)));
+    // Opening it now would fail and be named.
+    std::fs::write(dir.path().join("charts/DH5TEST1.000"), b"damaged since").unwrap();
+    assert!(!e.ai_draft_check_due());
+    assert!(!e.check_ai_draft());
+    assert_eq!(e.chart_errors(), Vec::new());
+}
+
+#[test]
+fn a_check_is_given_up_between_parts_of_a_route() {
+    let r = Rig::new();
+    // Two parts of 100 legs.
+    let points: Vec<_> = (0..150).map(|i| WATER[i % 2]).collect();
+    let d = r.add(new_route("Long", &points));
+    assert!(!r.e.check_ai_draft_unless(&|| true));
+    let asked = Cell::new(0);
+    let second_time = || {
+        asked.set(asked.get() + 1);
+        asked.get() > 1
+    };
+    assert!(!r.e.check_ai_draft_unless(&second_time));
+    assert_eq!(asked.get(), 2);
+    assert_eq!(r.now(d.id).check, Some(DraftCheck::NotYet));
+    assert!(r.e.check_ai_draft_unless(&|| false));
+    assert!(matches!(r.now(d.id).check, Some(DraftCheck::Done { .. })));
 }

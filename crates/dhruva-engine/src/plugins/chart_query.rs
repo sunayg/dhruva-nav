@@ -99,6 +99,8 @@ pub struct Limits {
     pub budget_refill_ms_per_s: f64,
     /// Most bytes of tiles one call holds at once, apart from the cache.
     pub call_tile_bytes: usize,
+    /// Most bytes of tiles kept for later calls.
+    pub cache_tile_bytes: usize,
 }
 
 impl Default for Limits {
@@ -110,6 +112,7 @@ impl Default for Limits {
             budget_burst_ms: 4000.0,
             budget_refill_ms_per_s: 600.0,
             call_tile_bytes: CALL_TILE_BYTES,
+            cache_tile_bytes: TILE_CACHE_BYTES,
         }
     }
 }
@@ -195,7 +198,7 @@ impl TileCache {
         }
     }
 
-    fn put(&mut self, key: (u32, u32), generation: u64, haz: Shared<TileHaz>) {
+    fn put(&mut self, key: (u32, u32), generation: u64, haz: Shared<TileHaz>, max: usize) {
         self.tick += 1;
         let bytes = haz.bytes();
         if let Some(old) = self.map.remove(&key) {
@@ -212,9 +215,7 @@ impl TileCache {
         );
         self.bytes += bytes;
         // Least recently used first; the tile just put stays.
-        while (self.bytes > TILE_CACHE_BYTES || self.map.len() > TILE_CACHE_ENTRIES)
-            && self.map.len() > 1
-        {
+        while (self.bytes > max || self.map.len() > TILE_CACHE_ENTRIES) && self.map.len() > 1 {
             let oldest = self
                 .map
                 .iter()
@@ -404,7 +405,12 @@ impl ChartQuery {
         ));
         self.built
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        lock(&self.cache).put((x, y), generation, haz.clone());
+        lock(&self.cache).put(
+            (x, y),
+            generation,
+            haz.clone(),
+            self.limits.cache_tile_bytes,
+        );
         haz
     }
 }
