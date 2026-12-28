@@ -47,6 +47,8 @@ pub enum GateError {
     NoSuchApp,
     #[error("That is not a key hash.")]
     BadKeyHash,
+    #[error("That key is already listed for another way in.")]
+    OtherWayIn,
     #[error("These choices changed in another window. Look again, then change them.")]
     Changed,
     #[error("Another program is using the connected apps files. Try again.")]
@@ -177,7 +179,7 @@ impl Grants {
             .find(|a| a.via == via && a.key_sha256 == key_sha256)
     }
 
-    /// Let an app on this computer in. A key that is already listed keeps its id and gets the
+    /// Let an app on this computer in. A listed key keeps its id and gets the
     /// new name and choices. A damaged list is set aside and a new one begun.
     pub fn add(&self, name: &str, key_sha256: &str, allow: Allow) -> Result<AppGrant, GateError> {
         self.put(name, key_sha256, allow, Via::Computer)
@@ -214,6 +216,7 @@ impl Grants {
             Err(e) => return Err(e),
         };
         let id = match apps.iter().position(|a| a.key_sha256 == key_sha256) {
+            Some(i) if apps[i].via != via => return Err(GateError::OtherWayIn),
             Some(i) => apps.remove(i).id,
             None => Uuid::new_v4(),
         };

@@ -522,7 +522,12 @@ impl Desk {
     /// [`Desk::call`] of the tool named `tool`, with its arguments as they
     /// came. They are read only for an app that is let in.
     pub fn call_raw(&self, tool: &str, args: Map<String, Value>) -> Reply {
-        self.gated(&Caller::Computer, || Call::parse(tool, args))
+        self.call_raw_for(&Caller::Computer, tool, args)
+    }
+
+    /// The same for `caller`.
+    pub fn call_raw_for(&self, caller: &Caller, tool: &str, args: Map<String, Value>) -> Reply {
+        self.gated(caller, || Call::parse(tool, args))
     }
 
     /// The gate, then the call `question` gives.

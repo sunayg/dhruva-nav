@@ -581,6 +581,19 @@ fn a_vpn_key_is_not_found_as_a_computer_key_nor_the_other_way() {
         .add_vpn("A", &key(1).sha256(), Allow::default())
         .unwrap();
     assert_eq!(grants.find(&key(1)), None);
+    // Never moved to the other way in, either way round.
+    let before = grants.list().unwrap();
+    assert!(matches!(
+        grants.add("B", &key(1).sha256(), Allow::default()),
+        Err(GateError::OtherWayIn)
+    ));
+    assert_eq!(grants.list().unwrap(), before);
+    let here = grants.add("C", &key(2).sha256(), Allow::default()).unwrap();
+    assert!(matches!(
+        grants.add_vpn("D", &key(2).sha256(), Allow::default()),
+        Err(GateError::OtherWayIn)
+    ));
+    assert_eq!(grants.find(&key(2)), Some(here));
     assert!(matches!(
         grants.add_vpn("B", "abc", Allow::default()),
         Err(GateError::BadKeyHash)

@@ -18,7 +18,8 @@ use netlink_packet_route::link::{LinkAttribute, LinkFlags, LinkInfo, LinkMessage
 use netlink_sys::protocols::NETLINK_ROUTE;
 use netlink_sys::{AsyncSocket, Socket, SocketAddr, TokioSocket};
 use rustix::io::Errno;
-use tokio::time::{Instant as Deadline, sleep, timeout_at};
+use rustix::net::sockopt::{Timeout, set_socket_timeout};
+use tokio::time::{Instant as Deadline, sleep_until, timeout_at};
 
 use dhruva_ai_tools::vpn::Found;
 
@@ -35,6 +36,9 @@ const LOOK_AGAIN: Duration = Duration::from_secs(5);
 const TRIES: u32 = 3;
 /// Messages taken from [`Changes`] in one go.
 const MOST_AT_ONCE: u32 = 1024;
+
+/// The longest wait for each answer of the kernel.
+const KERNEL_WAIT: Duration = Duration::from_secs(1);
 
 /// A network device of this computer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +64,15 @@ pub enum Pick {
     None,
 }
 
+/// The device the person picked.
+#[derive(Debug, Clone, Copy)]
+pub enum Wanted<'a> {
+    /// Kept in the switch: its name and its address must both still be so.
+    Saved(&'a Found),
+    /// Typed for this one run: the name is enough.
+    Named(&'a str),
+}
+
 /// Every network device, with this computer's addresses on it.
 pub fn links() -> io::Result<Vec<Link>> {
     let mut tries = 1;
@@ -71,9 +84,16 @@ pub fn links() -> io::Result<Vec<Link>> {
     }
 }
 
-fn dump_links() -> io::Result<Vec<Link>> {
+/// A socket to ask the kernel with, which never waits for it for ever.
+fn ask_socket() -> io::Result<Socket> {
     let mut socket = Socket::new(NETLINK_ROUTE)?;
     socket.bind_auto()?;
+    set_socket_timeout(&socket, Timeout::Recv, Some(KERNEL_WAIT))?;
+    Ok(socket)
+}
+
+fn dump_links() -> io::Result<Vec<Link>> {
+    let socket = ask_socket()?;
     let mut links = Vec::new();
     let ask = RouteNetlinkMessage::GetLink(LinkMessage::default());
     dump(&socket, ask, |answer| {
@@ -141,41 +161,66 @@ fn send(socket: &Socket, message: RouteNetlinkMessage, flags: u16) -> io::Result
     Ok(())
 }
 
-/// Ask for a whole list and give each entry to `take`. Anything unexpected is
-/// an error: half a list could hide one of our own addresses.
+/// Ask for a whole list and give each entry to `take`.
 fn dump(
     socket: &Socket,
     ask: RouteNetlinkMessage,
-    mut take: impl FnMut(RouteNetlinkMessage),
+    take: impl FnMut(RouteNetlinkMessage),
 ) -> io::Result<()> {
     send(socket, ask, NLM_F_REQUEST | NLM_F_DUMP)?;
+    answers(socket, take)
+}
+
+/// The kernel's answers, until it says that was all.
+fn answers(socket: &Socket, mut take: impl FnMut(RouteNetlinkMessage)) -> io::Result<()> {
     let mut changed = false;
     loop {
-        let (bytes, from) = socket.recv_from_full()?;
+        let (bytes, from) = socket.recv_from_full().map_err(|e| match e.kind() {
+            io::ErrorKind::WouldBlock => io::Error::new(
+                io::ErrorKind::TimedOut,
+                "the kernel did not answer in time about its devices",
+            ),
+            _ => e,
+        })?;
         if from.port_number() != 0 {
             continue;
         }
-        let mut rest = bytes.as_slice();
-        while !rest.is_empty() {
-            let message = NetlinkMessage::<RouteNetlinkMessage>::deserialize(rest)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
-            changed |= message.header.flags & NLM_F_DUMP_INTR != 0;
-            let length = (message.header.length as usize).next_multiple_of(4);
-            if length == 0 {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
-            rest = rest.get(length..).unwrap_or_default();
-            match message.payload {
-                NetlinkPayload::InnerMessage(answer) => take(answer),
-                NetlinkPayload::Done(_) if changed => {
-                    return Err(io::ErrorKind::Interrupted.into());
-                }
-                NetlinkPayload::Done(done) if done.code == 0 => return Ok(()),
-                NetlinkPayload::Noop => {}
-                _ => return Err(io::Error::other("the kernel gave no list of devices")),
-            }
+        if read_answers(&bytes, &mut changed, &mut take)? {
+            return Ok(());
         }
     }
+}
+
+/// The messages in one answer; `true` when the list ends here. Anything
+/// unexpected is an error: half a list could hide one of our own addresses.
+/// `changed` is set when the kernel says the list changed while it was made.
+fn read_answers(
+    mut rest: &[u8],
+    changed: &mut bool,
+    take: &mut impl FnMut(RouteNetlinkMessage),
+) -> io::Result<bool> {
+    while !rest.is_empty() {
+        let message = NetlinkMessage::<RouteNetlinkMessage>::deserialize(rest).map_err(|e| {
+            let why = format!("the kernel told of a device that can't be read: {e}");
+            io::Error::new(io::ErrorKind::InvalidData, why)
+        })?;
+        *changed |= message.header.flags & NLM_F_DUMP_INTR != 0;
+        let length = (message.header.length as usize).next_multiple_of(4);
+        if length == 0 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        rest = rest.get(length..).unwrap_or_default();
+        match message.payload {
+            NetlinkPayload::InnerMessage(answer) => take(answer),
+            NetlinkPayload::Done(_) if *changed => {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            NetlinkPayload::Done(done) if done.code == 0 => return Ok(true),
+            NetlinkPayload::Noop => {}
+            _ => return Err(io::Error::other("the kernel gave no list of devices")),
+        }
+    }
+    Ok(false)
 }
 
 fn is_vpn(link: &Link) -> bool {
@@ -198,11 +243,15 @@ fn in_shared_range(address: IpAddr) -> bool {
     matches!(address, IpAddr::V4(a) if a.octets()[0] == 100 && a.octets()[1] & 0xc0 == 64)
 }
 
+/// In Tailscale's own IPv6 range, fd7a:115c:a1e0::/48.
+fn has_tailscale_prefix(address: &IpAddr) -> bool {
+    matches!(address, IpAddr::V6(a) if a.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0])
+}
+
 /// In a range Tailscale gives out. Only looked at on a tunnel: a phone network
-/// uses the IPv4 one too.
+/// uses the IPv4 one too, and so do other VPNs.
 fn is_tailscale(address: IpAddr) -> bool {
-    in_shared_range(address)
-        || matches!(address, IpAddr::V6(a) if a.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0])
+    in_shared_range(address) || has_tailscale_prefix(&address)
 }
 
 /// The address to use on a VPN's device: Tailscale's before another, and IPv4,
@@ -216,32 +265,54 @@ fn best(link: &Link) -> Option<IpAddr> {
 }
 
 /// The VPN to listen on. `wanted` is the device the person picked: when it is
-/// gone, or no VPN any more, no other one takes its place.
-pub fn pick(links: &[Link], wanted: Option<&str>) -> Pick {
-    let vpns: Vec<(u32, Found)> = links
+/// gone, or no VPN any more, no other one takes its place. With none picked,
+/// only Tailscale is taken by itself, known by its IPv6 prefix.
+pub fn pick(links: &[Link], wanted: Option<Wanted>) -> Pick {
+    let vpns: Vec<(&Link, IpAddr)> = links
         .iter()
         .filter(|link| is_vpn(link))
-        .filter_map(|link| {
-            let found = Found {
-                device: link.name.clone(),
-                address: best(link)?,
-            };
-            Some((link.index, found))
-        })
+        .filter_map(|link| Some((link, best(link)?)))
         .collect();
-    let meant = |(_, found): &&(u32, Found)| match wanted {
-        Some(name) => found.device == name,
-        None => is_tailscale(found.address),
-    };
-    let mut meant = vpns.iter().filter(meant);
-    match (meant.next(), meant.next()) {
-        (Some((index, found)), None) => Pick::Use {
-            index: *index,
-            device: found.device.clone(),
-            address: found.address,
+    let named = |name: &str| vpns.iter().find(|(link, _)| link.name == name).copied();
+    let meant = match wanted {
+        Some(Wanted::Named(name)) => match named(name) {
+            Some(vpn) => Some(vpn),
+            None => return Pick::None,
         },
-        _ if wanted.is_some() || vpns.is_empty() => Pick::None,
-        _ => Pick::Choose(vpns.into_iter().map(|(_, found)| found).collect()),
+        Some(Wanted::Saved(saved)) => {
+            let Some((link, _)) = named(&saved.device) else {
+                return Pick::None;
+            };
+            let address = saved.address.to_canonical();
+            let still =
+                is_private(address) && link.addresses.iter().any(|a| a.to_canonical() == address);
+            still.then_some((link, address))
+        }
+        None => {
+            let mut tailscale = vpns
+                .iter()
+                .filter(|(link, _)| link.addresses.iter().any(has_tailscale_prefix));
+            match (tailscale.next(), tailscale.next()) {
+                (Some(vpn), None) => Some(*vpn),
+                _ => None,
+            }
+        }
+    };
+    match meant {
+        Some((link, address)) => Pick::Use {
+            index: link.index,
+            device: link.name.clone(),
+            address,
+        },
+        None if vpns.is_empty() => Pick::None,
+        None => Pick::Choose(
+            vpns.iter()
+                .map(|(link, address)| Found {
+                    device: link.name.clone(),
+                    address: *address,
+                })
+                .collect(),
+        ),
     }
 }
 
@@ -276,22 +347,31 @@ impl Changes {
     /// Returns when a link or an address has changed, or 5 s after it last
     /// returned. A wait broken off, as by `select!`, loses nothing.
     pub async fn next(&mut self) {
-        let news = poll_fn(|cx| self.socket.poll_recv_from_full(cx));
-        if let Ok(mut news) = timeout_at(self.due, news).await {
+        let socket = &mut self.socket;
+        let news = async move {
+            let mut news = poll_fn(|cx| socket.poll_recv_from_full(cx)).await;
             // What changed doesn't matter: all of it is read again, so take
             // all that waits.
             let mut left = MOST_AT_ONCE;
             while left > 0 && !matches!(&news, Err(e) if !lost_some(e)) {
-                news = self.socket.socket_ref().recv_from_full();
+                news = socket.socket_ref().recv_from_full();
                 left -= 1;
             }
-            if news.is_err_and(|e| e.kind() != io::ErrorKind::WouldBlock) {
-                // Never a busy loop.
-                sleep(Duration::from_secs(1)).await;
-            }
-        }
-        self.due = Deadline::now() + LOOK_AGAIN;
+            news.is_err_and(|e| e.kind() != io::ErrorKind::WouldBlock)
+        };
+        wait_for(&mut self.due, news).await;
     }
+}
+
+/// Waits for `news` of the devices, at most until `due`, and sets the next
+/// `due`. `news` is `true` when the socket only gave an error.
+async fn wait_for(due: &mut Deadline, news: impl Future<Output = bool>) {
+    if let Ok(true) = timeout_at(*due, news).await {
+        // Never a busy loop. Never past `due` either: a caller that keeps
+        // breaking this off must still get its look.
+        sleep_until((Deadline::now() + Duration::from_secs(1)).min(*due)).await;
+    }
+    *due = Deadline::now() + LOOK_AGAIN;
 }
 
 /// The kernel had more to say than there was room for: that is a change too.
@@ -353,13 +433,21 @@ mod tests {
         }
     }
 
+    fn named(name: &str) -> Option<Wanted<'_>> {
+        Some(Wanted::Named(name))
+    }
+
     fn wifi() -> Link {
         link(2, "wlan0", None, ETHER, &["192.168.1.20", "fd00::20"])
     }
 
     #[test]
     fn tailscale_is_picked_by_itself() {
-        let ts = tun(7, "tailscale0", &["fe80::1", "100.101.2.3"]);
+        let ts = tun(
+            7,
+            "tailscale0",
+            &["fe80::1", "100.101.2.3", "fd7a:115c:a1e0::3"],
+        );
         let other = tun(8, "tun0", &["10.8.0.2"]);
         let links = [wifi(), other.clone(), ts];
         assert_eq!(pick(&links, None), used(7, "tailscale0", "100.101.2.3"));
@@ -376,12 +464,120 @@ mod tests {
         assert_eq!(pick(&both, None), used(7, "ts", "100.64.0.9"));
 
         // The person's own pick counts over Tailscale.
-        assert_eq!(pick(&links, Some("tun0")), used(8, "tun0", "10.8.0.2"));
+        assert_eq!(pick(&links, named("tun0")), used(8, "tun0", "10.8.0.2"));
 
         // Two of them: which one can't be told.
-        let two = [tun(7, "a", &["100.101.2.3"]), tun(9, "b", &["100.99.0.1"])];
+        let two = [
+            tun(7, "a", &["100.101.2.3", "fd7a:115c:a1e0::a"]),
+            tun(9, "b", &["100.99.0.1", "fd7a:115c:a1e0::b"]),
+        ];
         let choice = vec![found("a", "100.101.2.3"), found("b", "100.99.0.1")];
         assert_eq!(pick(&two, None), Pick::Choose(choice));
+    }
+
+    #[test]
+    fn a_100_address_alone_on_a_tunnel_waits_for_a_choice() {
+        // Other VPNs use the range too: only Tailscale's own prefix tells.
+        let links = [wifi(), tun(7, "tailscale0", &["100.101.2.3", "fd00::1"])];
+        let choice = Pick::Choose(vec![found("tailscale0", "100.101.2.3")]);
+        assert_eq!(pick(&links, None), choice);
+        // One that has the prefix is taken beside one that has not.
+        let links = [
+            tun(7, "a", &["100.101.2.3"]),
+            tun(9, "b", &["100.99.0.1", "fd7a:115c:a1e0::b"]),
+        ];
+        assert_eq!(pick(&links, None), used(9, "b", "100.99.0.1"));
+    }
+
+    #[test]
+    fn a_saved_pick_needs_the_same_name_and_address() {
+        let links = [wifi(), tun(4, "wg0", &["10.8.0.2", "fd00::8"])];
+        let saved = found("wg0", "10.8.0.2");
+        assert_eq!(
+            pick(&links, Some(Wanted::Saved(&saved))),
+            used(4, "wg0", "10.8.0.2")
+        );
+        // Any address the device still has, not only the first choice.
+        let saved = found("wg0", "fd00::8");
+        assert_eq!(
+            pick(&links, Some(Wanted::Saved(&saved))),
+            used(4, "wg0", "fd00::8")
+        );
+
+        // The same name with another address is another VPN.
+        let saved = found("wg0", "10.9.0.2");
+        let choice = Pick::Choose(vec![found("wg0", "10.8.0.2")]);
+        assert_eq!(pick(&links, Some(Wanted::Saved(&saved))), choice);
+        // Also when Tailscale is there to be had.
+        let both = [
+            tun(4, "wg0", &["10.8.0.2"]),
+            tun(7, "ts", &["100.101.2.3", "fd7a:115c:a1e0::5"]),
+        ];
+        assert!(matches!(
+            pick(&both, Some(Wanted::Saved(&saved))),
+            Pick::Choose(_)
+        ));
+
+        // Gone: nothing takes its place.
+        let saved = found("wg1", "10.8.0.2");
+        assert_eq!(pick(&links, Some(Wanted::Saved(&saved))), Pick::None);
+    }
+
+    #[test]
+    fn a_socket_error_does_not_put_off_looking_again() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let failing = || std::future::ready(true);
+            let start = Deadline::now();
+            let mut due = start + LOOK_AGAIN;
+            // Broken off again and again, as in a `select!`.
+            let often = Duration::from_millis(250);
+            while tokio::time::timeout(often, wait_for(&mut due, failing()))
+                .await
+                .is_err()
+            {
+                assert!(start.elapsed() < Duration::from_secs(8));
+            }
+            assert!(start.elapsed() >= Duration::from_millis(4900));
+            assert!(start.elapsed() < Duration::from_secs(6));
+
+            // Left alone, it is still no busy loop.
+            let start = Deadline::now();
+            wait_for(&mut due, failing()).await;
+            assert!(start.elapsed() >= Duration::from_secs(1));
+            assert!(start.elapsed() < Duration::from_millis(1100));
+        });
+    }
+
+    #[test]
+    fn a_kernel_that_says_nothing_is_an_error() {
+        let socket = ask_socket().unwrap();
+        let start = Instant::now();
+        let error = answers(&socket, |_| {}).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut, "{error}");
+        assert!(start.elapsed() >= Duration::from_millis(900), "{start:?}");
+        assert!(start.elapsed() < Duration::from_secs(5), "{start:?}");
+    }
+
+    #[test]
+    fn a_device_that_cannot_be_read_is_an_error_that_says_why() {
+        let mut link = LinkMessage::default();
+        link.attributes = vec![LinkAttribute::IfName("zz".into())];
+        let mut message = NetlinkMessage::from(RouteNetlinkMessage::NewLink(link));
+        message.finalize();
+        let mut bytes = vec![0; message.buffer_len()];
+        message.serialize(&mut bytes);
+        // A name that is no text, as Linux allows.
+        let at = bytes.windows(3).position(|w| w == b"zz\0").unwrap();
+        bytes[at..at + 2].copy_from_slice(&[0xff, 0xfe]);
+        let error = read_answers(&bytes, &mut false, &mut |_| {}).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        let said = error.to_string();
+        assert!(said.contains("device") && said.contains("UTF-8"), "{said}");
     }
 
     #[test]
@@ -390,7 +586,7 @@ mod tests {
             let links = [wifi(), link(4, "wg0", Some(kind), NONE, &["10.8.0.2"])];
             let choice = Pick::Choose(vec![found("wg0", "10.8.0.2")]);
             assert_eq!(pick(&links, None), choice, "{kind}");
-            assert_eq!(pick(&links, Some("wg0")), used(4, "wg0", "10.8.0.2"));
+            assert_eq!(pick(&links, named("wg0")), used(4, "wg0", "10.8.0.2"));
         }
         for address in [
             "172.16.0.1",
@@ -400,11 +596,11 @@ mod tests {
             "fdff::1",
         ] {
             let links = [tun(4, "wg0", &[address])];
-            assert_eq!(pick(&links, Some("wg0")), used(4, "wg0", address));
+            assert_eq!(pick(&links, named("wg0")), used(4, "wg0", address));
         }
         // An IPv4 address written as IPv6 is read as what it is.
         let links = [tun(4, "wg0", &["::ffff:10.8.0.2"])];
-        assert_eq!(pick(&links, Some("wg0")), used(4, "wg0", "10.8.0.2"));
+        assert_eq!(pick(&links, named("wg0")), used(4, "wg0", "10.8.0.2"));
     }
 
     #[test]
@@ -422,7 +618,7 @@ mod tests {
             ] {
                 let links = [link(3, name, kind, link_type, &["100.101.2.3", "10.0.0.2"])];
                 assert_eq!(pick(&links, None), Pick::None, "{name} {kind:?}");
-                assert_eq!(pick(&links, Some(name)), Pick::None, "{name} {kind:?}");
+                assert_eq!(pick(&links, named(name)), Pick::None, "{name} {kind:?}");
             }
         }
         let mut down = tun(3, "tailscale0", &["100.101.2.3"]);
@@ -438,7 +634,7 @@ mod tests {
             [link(3, "eth0", None, ETHER, &["100.70.1.2"])],
         ] {
             assert_eq!(pick(&links, None), Pick::None);
-            assert_eq!(pick(&links, Some(&links[0].name)), Pick::None);
+            assert_eq!(pick(&links, named(&links[0].name)), Pick::None);
         }
     }
 
@@ -461,17 +657,17 @@ mod tests {
         ] {
             let links = [tun(3, "tun0", &[address])];
             assert_eq!(pick(&links, None), Pick::None, "{address}");
-            assert_eq!(pick(&links, Some("tun0")), Pick::None, "{address}");
+            assert_eq!(pick(&links, named("tun0")), Pick::None, "{address}");
         }
     }
 
     #[test]
     fn a_chosen_device_that_is_gone_is_not_replaced() {
         let ts = tun(7, "tailscale0", &["100.101.2.3"]);
-        assert_eq!(pick(std::slice::from_ref(&ts), Some("wg0")), Pick::None);
+        assert_eq!(pick(std::slice::from_ref(&ts), named("wg0")), Pick::None);
         // Still there, but no VPN any more.
         let tap = link(8, "wg0", Some("tun"), ETHER, &["10.8.0.2"]);
-        assert_eq!(pick(&[ts, tap], Some("wg0")), Pick::None);
+        assert_eq!(pick(&[ts, tap], named("wg0")), Pick::None);
     }
 
     #[test]
@@ -594,13 +790,23 @@ os.execv(sys.argv[1], sys.argv[1:])
         assert!(!ts.addresses.contains(&ip("100.64.0.1")), "{ts:?}");
         let tap = named("tap0");
         assert_eq!((tap.kind.as_deref(), tap.link_type), (Some("tun"), ETHER));
-        assert_eq!(pick(&all, None), used(ts.index, "ts0", "100.64.0.2"));
+        // By itself only with Tailscale's IPv6 prefix.
+        if std::path::Path::new("/proc/net/if_inet6").exists() {
+            assert_eq!(pick(&all, None), used(ts.index, "ts0", "100.64.0.2"));
+        } else {
+            assert!(matches!(pick(&all, None), Pick::Choose(_)));
+        }
+        let typed = |name| Some(Wanted::Named(name));
         assert_eq!(
-            pick(&all, Some("tun0")),
+            pick(&all, typed("ts0")),
+            used(ts.index, "ts0", "100.64.0.2")
+        );
+        assert_eq!(
+            pick(&all, typed("tun0")),
             used(named("tun0").index, "tun0", "10.8.0.2")
         );
-        assert_eq!(pick(&all, Some("tap0")), Pick::None);
-        assert_eq!(pick(&all, Some("lo")), Pick::None);
+        assert_eq!(pick(&all, typed("tap0")), Pick::None);
+        assert_eq!(pick(&all, typed("lo")), Pick::None);
 
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -624,7 +830,7 @@ os.execv(sys.argv[1], sys.argv[1:])
             changes.next().await;
             assert!(start.elapsed() < Duration::from_secs(1), "{start:?}");
             let after = links().unwrap();
-            assert_eq!(pick(&after, Some("ts0")), Pick::None);
+            assert_eq!(pick(&after, Some(Wanted::Named("ts0"))), Pick::None);
         });
     }
 

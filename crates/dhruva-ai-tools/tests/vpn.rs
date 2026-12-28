@@ -107,7 +107,10 @@ fn missing_damaged_or_open_switch_is_off() {
 
     let on = Switch {
         on: true,
-        device: Some("wg0".into()),
+        device: Some(Found {
+            device: "wg0".into(),
+            address: "10.8.0.2".parse().unwrap(),
+        }),
     };
     save_switch(&data, &on).unwrap();
     assert_eq!(read_switch(&data), on);
@@ -121,6 +124,9 @@ fn missing_damaged_or_open_switch_is_off() {
         good[..good.len() - 1].to_string(),
         good.replace("\"v\":1", "\"v\":2"),
         good.replace("true", "\"yes\""),
+        // A device remembered by name alone, and half of a pick.
+        r#"{"v":1,"on":true,"device":"wg0"}"#.into(),
+        r#"{"v":1,"on":true,"device":{"device":"wg0"}}"#.into(),
         good.clone() + &" ".repeat(4096),
     ] {
         write_private(&file, &text);
@@ -200,4 +206,33 @@ fn status_without_a_running_server_is_none() {
     write_private(&file, &text);
     drop(lock);
     assert_eq!(read_status(own), None);
+}
+
+#[test]
+fn turning_off_works_even_when_nothing_can_be_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path();
+    let file = data.join(SWITCH);
+    let on = Switch {
+        on: true,
+        device: None,
+    };
+    let off = Switch::default();
+    save_switch(data, &on).unwrap();
+
+    // A folder where the new file goes: nothing can be written.
+    let temp = data.join("vpn.json.tmp");
+    fs::create_dir(&temp).unwrap();
+    fs::write(temp.join("x"), "x").unwrap();
+    assert!(save_switch(data, &on).is_err());
+    assert_eq!(read_switch(data), on);
+    save_switch(data, &off).unwrap();
+    assert!(!file.exists());
+    assert_eq!(read_switch(data), off);
+    // Already gone is off too.
+    save_switch(data, &off).unwrap();
+
+    // Nor can it be taken away: that must be told.
+    fs::create_dir(&file).unwrap();
+    assert!(save_switch(data, &off).is_err());
 }
