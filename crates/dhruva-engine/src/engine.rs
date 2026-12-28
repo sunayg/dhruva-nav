@@ -3008,6 +3008,13 @@ impl Engine {
         (missing.into_iter().cloned().collect(), unread)
     }
 
+    /// Whether the chart folder `dir` is known to hold no depth chart, so
+    /// no depth is missing when it is out.
+    pub(crate) fn holds_no_depths(&self, dir: &Path) -> bool {
+        let catalog = lock(&self.inner.charts).catalog.clone();
+        catalog.holds_no_depths(dir)
+    }
+
     /// Whether a chart that could not be read has no known place, so no
     /// leg anywhere is called clear.
     pub fn chart_unread_everywhere(&self) -> bool {

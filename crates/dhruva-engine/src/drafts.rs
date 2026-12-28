@@ -1729,7 +1729,9 @@ impl Engine {
                 }
             }
         }
-        let (missing, unread) = self.chart_gaps();
+        let (mut missing, unread) = self.chart_gaps();
+        // A card of pictures only takes no depth with it.
+        missing.retain(|d| !self.holds_no_depths(d));
         let mut gaps = Vec::new();
         if key.depth_unread() {
             gaps.push(format!(

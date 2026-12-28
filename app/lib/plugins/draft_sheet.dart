@@ -35,6 +35,10 @@ const _listHeightShare = 0.4;
 /// the old text does nothing.
 const _approvePause = Duration(seconds: 1);
 
+/// Above this text scale the two answers no longer fit side by side on a
+/// narrow phone.
+const _stackAbove = 1.2;
+
 const _gone = 'That proposal is gone.';
 const _changedText = 'This proposal changed. Look at it again.';
 
@@ -209,10 +213,16 @@ class DraftSheetBody extends StatelessWidget {
                 ),
                 SizedBox(height: sizes.gapSmall),
               ],
-              // "Download" breaks in two beside Dismiss at large text, so a
-              // download's answers are one under the other.
-              if (draft.kind == DraftKindDto.pluginRun) ...[
-                _yes(sizes, 'Download'),
+              // A word breaks in two beside another button at large text, so
+              // the answers are then one under the other; a download's
+              // always are.
+              if (draft.kind == DraftKindDto.pluginRun ||
+                  MediaQuery.textScalerOf(context).scale(16) >
+                      16 * _stackAbove) ...[
+                _yes(
+                  sizes,
+                  draft.kind == DraftKindDto.pluginRun ? 'Download' : 'Approve',
+                ),
                 SizedBox(height: sizes.gap),
                 _no(sizes),
               ] else
@@ -479,15 +489,34 @@ class _DraftSheetState extends State<_DraftSheet> {
     });
   }
 
+  /// What to say of a download that was approved: the engine's own word on
+  /// the job it made ([before] holds the jobs there were).
+  String _downloadSaid(Set<int> before) {
+    final job = widget.api
+        .pluginJobs()
+        .where((j) => !before.contains(j.job.toInt()))
+        .firstOrNull;
+    return switch (job?.state) {
+      PluginJobState.waiting => 'Download is waiting to start',
+      PluginJobState.failed => 'Download failed: ${job!.text}',
+      _ => 'Download started',
+    };
+  }
+
   Future<void> _approve() async {
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
+      final download = _draft.kind == DraftKindDto.pluginRun;
+      final before = {
+        if (download)
+          for (final j in widget.api.pluginJobs()) j.job.toInt(),
+      };
       // The hash of the draft shown here, never a fresh one.
       await widget.api.approveDraft(_draft.id, _draft.hash);
-      widget.say('Approved');
+      widget.say(download ? _downloadSaid(before) : 'Approved');
       _close();
     } catch (e) {
       if (mounted) _refused(e);

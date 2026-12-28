@@ -3,6 +3,8 @@
 //! engine checks every route itself, and a draft to follow a route never
 //! replaces a followed one and never starts during a MOB.
 
+#[path = "../../dhruva-charts/tests/support/bsb_writer.rs"]
+mod bsb_writer;
 mod common;
 #[path = "../../dhruva-s57/tests/support/s57_writer.rs"]
 mod s57_writer;
@@ -365,7 +367,7 @@ fn missing_chart_folder_never_says_clear() {
     let empty = r.dir.path().join("card");
     std::fs::create_dir(&empty).unwrap();
     let id = r.add(new_route("Out", &WATER)).id;
-    let missing = |name| format!("A chart folder is missing: {name}. No leg is called clear.");
+    let missing = |name| format!("A chart folder is missing: \"{name}\". No leg is called clear.");
     // Never read, so it may hold charts of anywhere.
     let leg = "Leg 1 can't be checked.";
     for (gone, name) in [(r.dir.path().join("gone"), "gone"), (empty, "card")] {
@@ -390,6 +392,29 @@ fn missing_chart_folder_never_says_clear() {
     let note = s.check_note().unwrap();
     assert!(note.contains(&format!("{said} {leg}")), "{note}");
     assert!(!note.contains("All legs are clear"), "{note}");
+}
+
+#[test]
+fn a_card_of_pictures_only_is_not_named_as_missing() {
+    let r = Rig::new();
+    let charts = r.dir.path().join("charts");
+    let card = r.dir.path().join("card");
+    std::fs::create_dir(&card).unwrap();
+    let corners = [
+        (0.0, 0.0, 41.0, -75.0),
+        (4.0, 0.0, 41.0, -73.0),
+        (4.0, 4.0, 39.0, -73.0),
+        (0.0, 4.0, 39.0, -75.0),
+    ];
+    let colours = [[0, 0, 0], [200, 20, 20]];
+    let kap = card.join("a.kap");
+    bsb_writer::write_bsb(&kap, 4, 4, 1, &colours, &[1u8; 16], &corners, 200_000);
+    assert!(r.e.set_chart_dirs(vec![charts, card.clone()]).is_empty());
+    let id = r.add(new_route("Out", &WATER)).id;
+    std::fs::remove_dir_all(&card).unwrap();
+    let s = r.checked(id);
+    assert_eq!(s.warning(), None);
+    assert!(!s.check_note().unwrap().contains("missing"));
 }
 
 #[test]

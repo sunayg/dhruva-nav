@@ -20111,7 +20111,8 @@ class DhruvaEngineImpl extends RustOpaque implements DhruvaEngine {
       .crateApiDhruvaEngineSetSimulator(that: this, cfg: cfg);
 
   /// Turn Allow over a VPN on or off. `pick` is the VPN the person
-  /// picked from `choices`, refused when it is not on offer any more. Turning off waits up to 2 s for the server.
+  /// picked from `choices`, refused when it is not on offer any more.
+  /// Turning it off waits up to 2 s for the server.
   Future<void> setVpnAllowed({required bool allowed, VpnChoice? pick}) =>
       RustLib.instance.api.crateApiDhruvaEngineSetVpnAllowed(
         that: this,

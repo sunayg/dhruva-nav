@@ -745,7 +745,7 @@ fn missing_folder_is_said_first() {
     });
     let v = check(&w, points(&[(40.02, -73.96), (40.02, -73.93)]), None);
     let summary = v["summary"].as_str().unwrap();
-    let said = "A chart folder is missing: unplugged. No leg is called clear.";
+    let said = "A chart folder is missing: \"unplugged\". No leg is called clear.";
     assert!(summary.starts_with(said), "{summary}");
     assert_eq!(v["legs"][0]["result"], "unknown");
     assert_eq!(
@@ -763,8 +763,15 @@ fn missing_folder_is_said_first() {
     // A leg that would be clear is not, and no other fault is made up.
     assert_eq!(
         v["summary"],
-        "A chart folder is missing: unplugged. No leg is called clear. Leg 1 can't be checked."
+        "A chart folder is missing: \"unplugged\". No leg is called clear. Leg 1 can't be checked."
     );
+
+    // Where the leg is not known, nothing says there are no depths.
+    let unread = check(&w, points(&[(30.0, -50.0), (30.0, -49.9)]), None);
+    assert_eq!(unread["legs"][0]["result"], "unknown", "{unread}");
+    let legs = unread["legs"].to_string();
+    assert!(legs.contains("can't be checked"), "{legs}");
+    assert!(!legs.contains("no chart"), "{legs}");
 
     let v = at(&w, 40.02, -73.95, None);
     let warnings = v["warnings"].to_string();

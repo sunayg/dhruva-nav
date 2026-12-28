@@ -496,3 +496,22 @@ fn a_rebuild_ignores_the_list_and_opens_every_chart() {
         .unwrap();
     assert_eq!(c.scale, 40_000);
 }
+
+#[test]
+fn an_emptied_card_that_had_depths_is_not_taken_to_hold_none() {
+    let mut s = set();
+    let card = s.charts.clone();
+    s.opts.may_be_empty = vec![card.clone()];
+    let scan = |s: &Set| Catalog::scan_with_options(&s.dirs(), &s.opts).catalog;
+    scan(&s);
+    // The card is out, and its mount point is left, empty.
+    fs::remove_dir_all(&card).unwrap();
+    fs::create_dir(&card).unwrap();
+    scan(&s);
+    scan(&s);
+    // And now the folder is gone too: depths are missing.
+    fs::remove_dir(&card).unwrap();
+    let gone = scan(&s);
+    assert!(gone.unread().iter().any(|c| c.path == card));
+    assert!(!gone.holds_no_depths(&card));
+}

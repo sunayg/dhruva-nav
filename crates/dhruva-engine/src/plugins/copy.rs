@@ -601,14 +601,19 @@ impl Target {
     }
 
     /// Plugins of the copy that its own engine turned off.
-    fn struck_off(&self, list: &List) -> Vec<String> {
+    fn struck_off(&self, list: &List) -> Vec<(String, String)> {
         let states = lock(&self.manager.shared.states);
         list.keys()
-            .filter(|id| {
-                matches!(states.get(*id), Some(PluginState::TurnedOff { .. }))
-                    || self.store.get(id).is_ok_and(|r| r.is_some_and(|r| !r.on))
+            .filter_map(|id| {
+                let why = match states.get(id) {
+                    Some(PluginState::TurnedOff { reason }) => reason.clone(),
+                    _ if self.store.get(id).is_ok_and(|r| r.is_some_and(|r| !r.on)) => {
+                        STRUCK_OFF.to_string()
+                    }
+                    _ => return None,
+                };
+                Some((id.clone(), why))
             })
-            .cloned()
             .collect()
     }
 
@@ -713,11 +718,11 @@ impl Target {
             write_atomic(&self.data.join(LIST), &json)?;
         }
         let mut off = self.struck_off(&before.list);
-        off.retain(|id| !bad.iter().any(|b| &b.0 == id));
+        off.retain(|(id, _)| !bad.iter().any(|b| &b.0 == id));
         let in_copy = before.list.len() - bad.len() - off.len();
         let copied = todo
             .iter()
-            .filter(|id| !off.contains(id) && !bad.iter().any(|b| &&b.0 == id))
+            .filter(|id| !off.iter().any(|o| &&o.0 == id) && !bad.iter().any(|b| &&b.0 == id))
             .count();
         // With nothing to run, no host is started.
         let start = in_copy > 0 && !self.store.master_on();
@@ -726,7 +731,7 @@ impl Target {
         }
         let mut skipped = before.skipped;
         skipped.extend(bad);
-        skipped.extend(off.into_iter().map(|id| (id, STRUCK_OFF.to_string())));
+        skipped.extend(off);
         skipped.sort();
         Ok(CopyReport {
             copied,

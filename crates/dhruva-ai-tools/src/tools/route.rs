@@ -294,30 +294,39 @@ pub fn check_route(ctx: &Ctx, args: CheckRouteArgs) -> Result<Answer, ToolError>
         .iter()
         .zip(route.points.windows(2))
         .enumerate()
-        .map(|(i, (r, w))| Leg {
-            leg: i + 1,
-            from: pos(w[0]),
-            to: pos(w[1]),
-            result: match r.class {
-                SegmentClass::Land => "land",
-                SegmentClass::Shallow => "shallow",
-                SegmentClass::Unknown => "unknown",
-                SegmentClass::Clear => "clear",
-            },
-            first_bad_point: r.first_fail.map(|p| {
-                pos(LatLon {
-                    lat: p.lat_deg,
-                    lon: p.lon_deg,
-                })
-            }),
-            first_bad_point_note: r
-                .first_fail
-                .and(asked.fault(r.class, r.base_map_only))
-                .map(|(one, _)| format!("First point where this leg {one}.")),
-            base_map_only: r.base_map_only,
-            base_map_note: r
-                .base_map_only
-                .then_some("Checked only on the coarse base map: no chart with depths here."),
+        .map(|(i, (r, w))| {
+            // A chart that may lie anywhere was not read: not known is all
+            // there is to say, and not that there are no depths.
+            let unread = everywhere && r.class == SegmentClass::Unknown;
+            Leg {
+                leg: i + 1,
+                from: pos(w[0]),
+                to: pos(w[1]),
+                result: match r.class {
+                    SegmentClass::Land => "land",
+                    SegmentClass::Shallow => "shallow",
+                    SegmentClass::Unknown => "unknown",
+                    SegmentClass::Clear => "clear",
+                },
+                first_bad_point: r.first_fail.map(|p| {
+                    pos(LatLon {
+                        lat: p.lat_deg,
+                        lon: p.lon_deg,
+                    })
+                }),
+                first_bad_point_note: r.first_fail.and(asked.fault(r.class, r.base_map_only)).map(
+                    |(one, _)| {
+                        let one = if unread { "can't be checked" } else { &one };
+                        format!("First point where this leg {one}.")
+                    },
+                ),
+                base_map_only: r.base_map_only,
+                base_map_note: r.base_map_only.then_some(if unread {
+                    "This leg can't be checked."
+                } else {
+                    "Checked only on the coarse base map: no chart with depths here."
+                }),
+            }
         })
         .collect();
     text(&Checked {

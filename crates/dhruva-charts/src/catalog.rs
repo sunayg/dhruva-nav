@@ -56,6 +56,8 @@ pub struct Catalog {
     failures: Arc<OpenFailures>,
     /// Charts with depths that the scan could not read.
     lost: Vec<LostChart>,
+    /// Chart folders known to hold no depths.
+    no_depths: Vec<PathBuf>,
 }
 
 /// A catalog made from the saved chart list (see
@@ -233,6 +235,15 @@ impl Catalog {
             .iter()
             .map(|d| (d, gone_folder(d, before.as_ref())))
             .collect();
+        // May-be-empty folders that had depths, or charts not read, and were
+        // not known since to hold none: an empty one may be a card that is
+        // out, so it is not taken to hold no depths.
+        let held_depths: HashSet<PathBuf> = opts
+            .may_be_empty
+            .iter()
+            .filter(|d| before.as_ref().is_some_and(|l| held_depths(d, l)))
+            .cloned()
+            .collect();
         let saved = before.filter(|_| !opts.rebuild_list);
         let saved_lost = saved.as_ref().map(|l| l.lost.clone()).unwrap_or_default();
         let saved_raster_only = saved.as_ref().map(|l| l.raster_only.clone());
@@ -335,6 +346,7 @@ impl Catalog {
         // is missing when it is out later.
         for d in dirs.iter().filter(|d| opts.may_be_empty.contains(d)) {
             if !raster_only.contains(d)
+                && !held_depths.contains(d)
                 && fs::read_dir(d).is_ok()
                 && !report.unreadable.iter().any(|u| u.starts_with(d))
                 && !report.catalog.lost.iter().any(|l| l.path.starts_with(d))
@@ -359,6 +371,7 @@ impl Catalog {
             }
         }
         report.catalog.lost.extend(gone);
+        report.catalog.no_depths = raster_only.clone();
         let errors = ListFile::errors_of(&report.errors);
         report.same_as_list = saved_dirs.as_deref() == Some(dirs)
             && saved_errors == errors
@@ -422,6 +435,7 @@ impl Catalog {
                 entries,
                 failures,
                 lost: list.lost,
+                no_depths: list.raster_only,
             },
             errors: list.errors,
         })
@@ -446,6 +460,26 @@ impl Catalog {
             })
         });
         self.lost.iter().cloned().chain(stale).collect()
+    }
+
+    /// Whether the chart folder `d` is known to hold no depth chart: the
+    /// last scan found it so, or all it read there were charts without
+    /// depths.
+    pub fn holds_no_depths(&self, d: &Path) -> bool {
+        if self.no_depths.iter().any(|x| x == d) {
+            return true;
+        }
+        let mut kinds = self
+            .entries
+            .iter()
+            .filter(|e| !e.builtin)
+            .map(|e| e.source.info())
+            .filter(|i| i.path.starts_with(d))
+            .map(|i| i.kind)
+            .peekable();
+        kinds.peek().is_some()
+            && kinds.all(|k| !matches!(k, ChartKind::Enc | ChartKind::Cm93))
+            && !self.unread().iter().any(|c| c.path.starts_with(d))
     }
 
     /// Whether a chart from the saved list has failed to open since the
@@ -842,6 +876,17 @@ fn gone_folder(d: &Path, before: Option<&ListFile>) -> Option<LostChart> {
         None if l.records.iter().any(|r| r.path.starts_with(d)) => None,
         None => Some(anywhere),
     }
+}
+
+/// Whether the list `l` knows of depths under `d`, or of charts there that
+/// it could not read; or left `d` for that reason before.
+fn held_depths(d: &Path, l: &ListFile) -> bool {
+    let records = || l.records.iter().filter(|r| r.path.starts_with(d));
+    records().any(|r| matches!(r.kind, ChartKind::Enc | ChartKind::Cm93))
+        || l.lost.iter().any(|c| c.path.starts_with(d))
+        || (l.dirs.iter().any(|x| x == d)
+            && !l.raster_only.iter().any(|x| x == d)
+            && records().next().is_none())
 }
 
 /// Where each chart with depths lay when last read, from a saved list.

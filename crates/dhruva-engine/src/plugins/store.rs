@@ -127,6 +127,8 @@ CREATE TABLE field_choices (
 /// plugins on. That one neither writes nor removes marks, so each open marks
 /// from what is granted now (a revoked permission is still in `granted`). A
 /// mark left over from a plugin it removed only holds an AI app to more.
+/// A version older than this kept no record: what one of its updates took
+/// away is not known.
 const SCHEMA_MARKS: &str = "
 CREATE TABLE IF NOT EXISTS plugin_marks (
     id       TEXT PRIMARY KEY NOT NULL,

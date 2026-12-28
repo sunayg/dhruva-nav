@@ -2663,7 +2663,8 @@ impl DhruvaEngine {
     }
 
     /// Turn Allow over a VPN on or off. `pick` is the VPN the person
-    /// picked from `choices`, refused when it is not on offer any more. Turning off waits up to 2 s for the server.
+    /// picked from `choices`, refused when it is not on offer any more.
+    /// Turning it off waits up to 2 s for the server.
     pub fn set_vpn_allowed(
         &self,
         allowed: bool,

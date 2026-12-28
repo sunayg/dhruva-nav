@@ -110,6 +110,28 @@ class _NoInternetApi extends FakeEngineApi {
   }
 }
 
+/// An engine that starts a download's job when it is approved.
+class _StartingApi extends FakeEngineApi {
+  _StartingApi(this.jobState);
+
+  final PluginJobState jobState;
+
+  @override
+  Future<void> approveDraft(String id, Uint8List hash) async {
+    await super.approveDraft(id, hash);
+    emitPluginJobs([
+      PluginJobDto(plugin: 'weather', job: 9, state: jobState, text: ''),
+    ]);
+  }
+}
+
+const _manyHosts =
+    'Weather wants to download: wind, pressure, waves, swell, rain and sea '
+    'temperature for the whole of the Arabian Sea, ten days, every hour\n'
+    'From grib.bosun.io, nomads.ncep.noaa.gov, ftp.weather.example.org, '
+    'tiles.example.org, mirror.example.net, archive.example.com, '
+    'data.example.org, cdn.example.net';
+
 const _activeMob = MobStateDto(
   active: true,
   marks: [
@@ -305,6 +327,155 @@ void main() {
                   .clearSnackBars();
               await tester.pumpAndSettle();
             }
+          } finally {
+            FlutterError.onError = report;
+            debugDefaultTargetPlatformOverride = null;
+          }
+        });
+      }
+    }
+  }
+
+  for (final linux in [false, true]) {
+    for (final density in UiDensity.values) {
+      final v = Variant(density, linux, ColourModeDto.day);
+      for (final scale in [1.3, 1.5, 2.0]) {
+        testWidgets('Approve and Dismiss are in one piece at large text '
+            '[${v.name} $scale]', (tester) async {
+          if (linux) {
+            debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+          }
+          tester.platformDispatcher.textScaleFactorTestValue = scale;
+          addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+          try {
+            await pumpPage(
+              tester,
+              v,
+              Scaffold(
+                body: SingleChildScrollView(
+                  child: DraftSheetBody(
+                    draft: aiDraft(),
+                    busy: false,
+                    error: null,
+                    onApprove: () {},
+                    onDismiss: () {},
+                  ),
+                ),
+              ),
+            );
+            for (final label in ['Approve', 'Dismiss']) {
+              final word = tester.renderObject<RenderParagraph>(
+                find.descendant(
+                  of: find.text(label),
+                  matching: find.byType(RichText),
+                ),
+              );
+              expect(
+                word.size.width,
+                greaterThanOrEqualTo(
+                  word.getMinIntrinsicWidth(double.infinity),
+                ),
+                reason: label,
+              );
+            }
+            expectFloor(tester, v.floor, 'answers ${v.name}');
+            expect(tester.takeException(), isNull);
+          } finally {
+            debugDefaultTargetPlatformOverride = null;
+          }
+        });
+      }
+    }
+  }
+
+  for (final (state, said) in [
+    (PluginJobState.running, 'Download started'),
+    (PluginJobState.waiting, 'Download is waiting to start'),
+  ]) {
+    eachVariant('an approved download says "$said"', (tester, v) async {
+      await api.close();
+      api = _StartingApi(state);
+      await pumpApp(tester, v);
+      await drafted(tester, [downloadDraft()]);
+      await open(tester);
+      await tester.ensureVisible(find.byKey(const Key('draftApprove')));
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('draftApprove')));
+      // A running job's chip never stops turning, so nothing settles.
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.text(said), findsOneWidget);
+      expect(find.text('Approved'), findsNothing);
+    });
+  }
+
+  for (final linux in [false, true]) {
+    for (final density in UiDensity.values) {
+      for (final mode in [ColourModeDto.day, ColourModeDto.night]) {
+        final v = Variant(density, linux, mode);
+        testWidgets('a long download line on the chart leaves the armed '
+            'anchor strip [${v.name}]', (tester) async {
+          if (linux) {
+            debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+          }
+          api.boat = true;
+          api.fix = const PositionFixDto(
+            pos: LatLonDto(lat: 15, lon: 73.8),
+            sogKn: 0,
+            accuracyM: 5,
+            timeMs: 1766000000000,
+            source: FixSourceDto.device,
+          );
+          final report = FlutterError.onError!;
+          // The instrument row is wider than this phone at this text scale
+          // (not this feature's). Every other layout error still fails.
+          FlutterError.onError = (d) {
+            if (!d.toString().contains('instrument_strip.dart')) report(d);
+          };
+          try {
+            await pumpApp(tester, v, view: const Size(360, 900));
+            await tester.tap(find.byKey(const Key('menuButton')));
+            await tester.pumpAndSettle();
+            await tester.tap(find.byKey(const Key('menuAnchor')));
+            await tester.pumpAndSettle();
+            await tester.tap(find.byKey(const Key('dropAnchorButton')));
+            await tester.pumpAndSettle();
+            await tester.tap(find.byKey(const Key('backButton')));
+            await tester.pumpAndSettle();
+            tester.platformDispatcher.textScaleFactorTestValue = 2;
+            addTearDown(
+              tester.platformDispatcher.clearTextScaleFactorTestValue,
+            );
+            await tester.pumpAndSettle();
+            expect(find.byType(AnchorStrip), findsOneWidget);
+            final before = tester.getRect(find.byType(AnchorStrip));
+
+            final draft = DraftDto(
+              id: 'd2',
+              plugin: '',
+              sourceName: _longApp,
+              kind: DraftKindDto.pluginRun,
+              name: 'Weather',
+              points: const [],
+              pointCount: 0,
+              summary: _manyHosts,
+              createdMs: 1766000000000,
+              hash: Uint8List.fromList(List.filled(32, 5)),
+              fromAi: true,
+            );
+            await drafted(tester, [draft]);
+            await tester.pumpAndSettle();
+            final strip = find.byKey(const Key('draftsStrip'));
+            expectWhole(
+              tester,
+              strip,
+              'AI app “$_longApp” proposes: $_manyHosts · Show',
+            );
+            expect(tester.getRect(find.byType(AnchorStrip)), before);
+            expect(
+              tester.getRect(strip).top,
+              greaterThanOrEqualTo(before.bottom - 0.5),
+            );
+            expect(tester.takeException(), isNull);
           } finally {
             FlutterError.onError = report;
             debugDefaultTargetPlatformOverride = null;

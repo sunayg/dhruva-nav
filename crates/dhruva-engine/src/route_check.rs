@@ -68,7 +68,11 @@ pub fn folders_missing<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
     let mut named: Vec<String> = names
         .by_ref()
         .take(MAX_NAMED_FOLDERS)
-        .map(|n| cut_chars(&strip_text(n), MAX_FOLDER_CHARS))
+        // In quotation marks, so that a name can't pass for Dhruva's words.
+        .map(|n| {
+            let name = cut_chars(&strip_text(n), MAX_FOLDER_CHARS);
+            format!("\"{}\"", name.replace('"', "'"))
+        })
         .collect();
     let more = names.count();
     if more > 0 {
@@ -232,12 +236,12 @@ mod tests {
         let long = "x".repeat(200);
         assert_eq!(
             folders_missing(["card\u{202E}one"]),
-            "A chart folder is missing: card one. No leg is called clear."
+            "A chart folder is missing: \"card one\". No leg is called clear."
         );
         assert_eq!(
             folders_missing([long.as_str(), "b", "c", "d", "e"]),
             format!(
-                "A chart folder is missing: {}, b, c, 2 more. No leg is called clear.",
+                "A chart folder is missing: \"{}\", \"b\", \"c\", 2 more. No leg is called clear.",
                 "x".repeat(MAX_FOLDER_CHARS)
             )
         );
