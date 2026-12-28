@@ -84,6 +84,7 @@ fn serve(w: &World) -> (SocketAddr, Receiver<()>) {
                 dhruva_data: Some(w.theirs()),
                 charts: vec![w.charts()],
                 tides: Vec::new(),
+                plugin_host: None,
             },
         },
         device: None,

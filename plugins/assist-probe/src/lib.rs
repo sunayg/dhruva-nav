@@ -14,6 +14,9 @@
 //!   never ends and `{"crash": true}` crashes. When asked (`ask-person`),
 //!   `{"say": text}` is the line.
 //!
+//! With a saved file `fetch-too`, `init` and each event also try the
+//! internet and save what they got in `tried-init` and `tried-event`.
+//!
 //! As the Weather plugin does, it publishes one saved forecast at `init` and
 //! the others on later events.
 
@@ -89,6 +92,25 @@ fn publish_next() {
     }
 }
 
+/// For the test that no run of this plugin opens a network socket.
+fn try_the_internet(into: &str) {
+    let saved = storage::list().unwrap_or_default();
+    if !saved.iter().any(|f| f.name == "fetch-too") {
+        return;
+    }
+    let got = match net::fetch(&FetchRequest {
+        method: HttpMethod::Get,
+        url: "https://tiles.example.org/touch".to_string(),
+        headers: Vec::new(),
+        body: Vec::new(),
+        to_file: None,
+    }) {
+        Ok(_) => "ok".to_string(),
+        Err(e) => format!("{e:?}"),
+    };
+    let _ = storage::write(into, 0, got.as_bytes());
+}
+
 fn node(id: &str, kind: UiKind, child_count: u32) -> UiFlatNode {
     UiFlatNode {
         id: id.to_string(),
@@ -153,6 +175,7 @@ impl Guest for AssistProbe {
         saved.sort_by(|a, b| b.cmp(a));
         WAITING.with(|w| *w.borrow_mut() = saved);
         publish_next();
+        try_the_internet("tried-init");
         let _ = layers::set_layer(&dot(0.0));
         let _ = ui::set_panel("main", &panel("ready"));
         let command = |name: &str, effect, is_job| CommandInfo {
@@ -182,6 +205,7 @@ impl Guest for AssistProbe {
 
     fn on_event(_e: Event) {
         publish_next();
+        try_the_internet("tried-event");
     }
 
     fn on_ui(_panel: String, node: String, _action: UiAction) {

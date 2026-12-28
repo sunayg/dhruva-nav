@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The MCP server's own chart and tide reader: an [`Engine`] of its own, on
-//! its own folder. It copies from Dhruva the chart and tide settings, the
+//! its own folder. It also runs a copy of Dhruva's plugins while Dhruva is
+//! closed (see [`Reader::plugins_ready`]). It copies from Dhruva the chart and tide settings, the
 //! chart groups, the user's tide files and the saved chart list, and copies
 //! them again when they change. It writes nothing in Dhruva's folder.
 //!
@@ -16,8 +17,9 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{
-    Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock, RwLockWriteGuard, TryLockError,
+    Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock, RwLockWriteGuard, TryLockError, Weak,
 };
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -29,10 +31,14 @@ use dhruva_engine::engine::{
     CHART_LIST_FILE, DB_FILE, KEY_CHART_DIRS, KEY_CM93_OFFSETS, KEY_GROUP_ACTIVE,
     KEY_LIBRARY_KNOWN, KEY_S52, PREPARED_DIR,
 };
+use dhruva_engine::plugins::copy::CopyError;
+use dhruva_engine::plugins::{
+    ExitReason, HostConn, HostLauncher, HostMemory, PluginState, ProcessLauncher,
+};
 use dhruva_engine::tides::{KEY_FILES, USER_DIR};
 use dhruva_engine::{
-    ChartGroup, Engine, EngineConfig, EngineError, ObjectsAt, OpenHooks, Prediction, StationInfo,
-    StationState, Store,
+    ChartGroup, Engine, EngineConfig, EngineError, HostKind, ObjectsAt, OpenHooks, Prediction,
+    StationInfo, StationState, Store,
 };
 use dhruva_plugin_protocol::{ChartOptions, ChartSegment, HostError, SegmentResult};
 use dhruva_s52::{DisplayCategory, LOGICAL_PX_PER_MM, S52Settings};
@@ -59,6 +65,26 @@ const DHRUVA_CHARTS: &str = "Charts";
 /// The wait for the engine's own data file.
 const DATA_WAIT: Duration = Duration::from_secs(60);
 
+const NO_HOST: &str = "The plugin host was not found, so plugins can't run while Dhruva is closed.";
+const NO_DHRUVA: &str = "Dhruva's folder was not found, so there are no plugins to run.";
+const PLUGINS_OFF: &str = "No plugin is on in Dhruva.";
+const NO_PLUGIN_SPACE: &str = "Not enough free space to prepare the plugins.";
+const OPEN_ONCE: &str = "Open Dhruva once, then ask again.";
+const NOT_COPIED: &str = "The plugins can't be copied.";
+const NOT_STARTED: &str = "The plugins did not start.";
+/// How long the plugins run with no question about them.
+const IDLE: Duration = Duration::from_secs(600);
+/// How often the plugins are told their settings while they settle.
+const RESEND_EVERY: Duration = Duration::from_secs(1);
+/// The list of forecasts has settled when it was the same this long.
+const SAME_FOR: Duration = Duration::from_secs(3);
+/// Settling ends after this long at most.
+const SETTLE_WITHIN: Duration = Duration::from_secs(30);
+/// A plugin whose list changed after more resends than this gets no more.
+const MAX_CHANGES: u32 = 5;
+/// The plugin host is stopped before Dhruva when memory runs out.
+const OOM_SCORE: i32 = 500;
+
 /// Where the reader works and what it reads.
 #[derive(Debug, Clone)]
 pub struct ReaderConfig {
@@ -71,6 +97,8 @@ pub struct ReaderConfig {
     /// Tide files to read instead of the user's files in Dhruva (none:
     /// Dhruva's).
     pub tides: Vec<PathBuf>,
+    /// The plugin host program; `None`: no plugin runs here.
+    pub plugin_host: Option<PathBuf>,
 }
 
 /// Test hooks.
@@ -84,6 +112,8 @@ pub struct ReaderHooks {
     pub before_check: Option<fn()>,
     /// Runs after the engine answered a question about charts.
     pub after_query: Option<fn()>,
+    /// How long the plugins run with no question (`None`: 10 minutes).
+    pub idle: Option<Duration>,
 }
 
 /// Where [`Reader::safety_depth_m`] came from.
@@ -105,9 +135,21 @@ pub enum NotReady {
     Failed(String),
 }
 
+/// Why the copied plugins can't answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PluginsNotReady {
+    /// They are still being copied or loading. Ask again: the work goes on.
+    Preparing,
+    /// Ask Dhruva.
+    DhruvaIsOpen,
+    None(String),
+}
+
 /// Charts and tides for the MCP server. See the module docs.
 pub struct Reader {
     shared: Arc<Shared>,
+    /// Stops the idle thread when the reader goes.
+    idle: Mutex<Option<Sender<()>>>,
 }
 
 struct Shared {
@@ -121,6 +163,25 @@ struct Shared {
     hooks: ReaderHooks,
     state: Mutex<State>,
     done: Condvar,
+    /// The plugin host's starter, kept over engines.
+    launcher: Option<Arc<dyn HostLauncher>>,
+    plugins: Mutex<Plugins>,
+    plugins_done: Condvar,
+}
+
+/// The copied plugins. Its lock is never held while they are worked on.
+struct Plugins {
+    /// A thread is copying, settling, resting or deleting.
+    busy: bool,
+    /// What the last copy came to: when Dhruva's files were read.
+    outcome: std::result::Result<DateTime<Utc>, PluginsNotReady>,
+    /// The engine whose plugins may be asked.
+    ready: Option<u64>,
+    /// The engine whose plugins have loaded and put their forecasts back.
+    settled: Option<u64>,
+    /// The list of forecasts may not be complete.
+    incomplete: bool,
+    last_used: Instant,
 }
 
 struct State {
@@ -196,8 +257,23 @@ impl Reader {
 
     #[doc(hidden)]
     pub fn with_hooks(cfg: ReaderConfig, hooks: ReaderHooks) -> Reader {
+        let launcher = cfg
+            .plugin_host
+            .clone()
+            .map(|exe| Arc::new(GivesWay(ProcessLauncher::new(exe))) as Arc<dyn HostLauncher>);
         Reader {
+            idle: Mutex::new(None),
             shared: Arc::new(Shared {
+                launcher,
+                plugins: Mutex::new(Plugins {
+                    busy: false,
+                    outcome: Err(PluginsNotReady::Preparing),
+                    ready: None,
+                    settled: None,
+                    incomplete: false,
+                    last_used: Instant::now(),
+                }),
+                plugins_done: Condvar::new(),
                 cfg,
                 hooks,
                 state: Mutex::new(State {
@@ -270,6 +346,121 @@ impl Reader {
                 }
             }
             mine = true;
+        }
+    }
+
+    /// Copy Dhruva's plugins, run them and wait for them for at most
+    /// `wait`: when Dhruva's files were read. Looks at Dhruva's plugins at
+    /// every call. `dhruva_open` is asked before the copy and after it.
+    pub fn plugins_ready(
+        &self,
+        dhruva_open: &dyn Fn() -> bool,
+        wait: Duration,
+    ) -> std::result::Result<DateTime<Utc>, PluginsNotReady> {
+        let shared = &self.shared;
+        let deadline = Instant::now() + wait;
+        if dhruva_open() {
+            return Err(PluginsNotReady::DhruvaIsOpen);
+        }
+        match self.ready(wait) {
+            Ok(()) => {}
+            Err(NotReady::Preparing) => return Err(PluginsNotReady::Preparing),
+            Err(NotReady::Failed(why)) => return Err(PluginsNotReady::None(why)),
+        }
+        self.watch_idle();
+        let mut plugins = lock(&shared.plugins);
+        let mut mine = false;
+        loop {
+            while plugins.busy {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return Err(PluginsNotReady::Preparing);
+                }
+                plugins = shared
+                    .plugins_done
+                    .wait_timeout(plugins, left)
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0;
+            }
+            if mine {
+                break;
+            }
+            plugins.busy = true;
+            plugins.last_used = Instant::now();
+            mine = true;
+            let me = shared.clone();
+            let spawned = std::thread::Builder::new()
+                .name("dhruva-reader-plugins".into())
+                .spawn(move || me.plugins_work());
+            if let Err(e) = spawned {
+                plugins.busy = false;
+                return Err(PluginsNotReady::None(format!("cannot start a thread: {e}")));
+            }
+        }
+        let outcome = plugins.outcome.clone();
+        drop(plugins);
+        // Dhruva opened meanwhile: what was copied may be half old.
+        if outcome.is_ok() && dhruva_open() {
+            lock(&shared.plugins).ready = None;
+            return Err(PluginsNotReady::DhruvaIsOpen);
+        }
+        outcome
+    }
+
+    /// Ask the engine about its plugins. `None` until
+    /// [`Reader::plugins_ready`] has succeeded, and again once they rest or
+    /// the engine is made anew.
+    pub fn with_plugins<T>(&self, f: impl FnOnce(&Engine) -> T) -> Option<T> {
+        let id = {
+            let mut plugins = lock(&self.shared.plugins);
+            plugins.last_used = Instant::now();
+            plugins.ready?
+        };
+        self.with_engine(|e| (self.engine_id() == id).then(|| f(e)))
+            .flatten()
+    }
+
+    /// The plugins did not finish putting their forecasts back: an answer
+    /// about weather says that the list may not be complete.
+    pub fn forecasts_incomplete(&self) -> bool {
+        lock(&self.shared.plugins).incomplete
+    }
+
+    /// Delete the copied plugins and what they made, for when no AI app is
+    /// let in any more. Also what an earlier server left.
+    pub fn drop_plugin_copy(&self) {
+        let shared = &self.shared;
+        let mut plugins = lock(&shared.plugins);
+        while plugins.busy {
+            plugins = shared
+                .plugins_done
+                .wait(plugins)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        plugins.busy = true;
+        plugins.ready = None;
+        plugins.settled = None;
+        drop(plugins);
+        shared.drop_copies();
+        lock(&shared.plugins).busy = false;
+        shared.plugins_done.notify_all();
+    }
+
+    /// The thread that stops idle plugins, started once.
+    fn watch_idle(&self) {
+        let mut idle = lock(&self.idle);
+        if idle.is_some() {
+            return;
+        }
+        let (tx, rx) = channel();
+        let shared = Arc::downgrade(&self.shared);
+        let after = self.shared.hooks.idle.unwrap_or(IDLE);
+        let spawned = std::thread::Builder::new()
+            .name("dhruva-reader-idle".into())
+            .spawn(move || rest_when_idle(&shared, after, &rx));
+        // Without the thread the hosts stay until the server ends.
+        if spawned.is_ok() {
+            *idle = Some(tx);
         }
     }
 
@@ -494,6 +685,236 @@ impl Shared {
         self.done.notify_all();
     }
 
+    /// The plugin thread: [`Shared::take_plugins`].
+    fn plugins_work(&self) {
+        // Dhruva comes first. The plugin threads inherit this.
+        let _ = rustix::process::setpriority_process(None, 10);
+        let outcome = catch_unwind(AssertUnwindSafe(|| self.take_plugins()))
+            .unwrap_or_else(|_| Err(PluginsNotReady::None(NOT_STARTED.into())));
+        let mut plugins = lock(&self.plugins);
+        if outcome.is_err() {
+            plugins.ready = None;
+        }
+        plugins.outcome = outcome;
+        plugins.last_used = Instant::now();
+        plugins.busy = false;
+        drop(plugins);
+        self.plugins_done.notify_all();
+    }
+
+    /// Run `f` on the engine `id`; `Preparing` once it is replaced.
+    fn on_engine<T>(
+        &self,
+        id: u64,
+        f: impl FnOnce(&Engine) -> T,
+    ) -> std::result::Result<T, PluginsNotReady> {
+        let engine = self.engine.read().unwrap_or_else(PoisonError::into_inner);
+        engine
+            .as_ref()
+            .filter(|_| self.engine_id.load(Ordering::SeqCst) == id)
+            .map(f)
+            .ok_or(PluginsNotReady::Preparing)
+    }
+
+    /// Make the engine's plugins a copy of Dhruva's as they are now, and
+    /// wait until they have loaded.
+    fn take_plugins(&self) -> std::result::Result<DateTime<Utc>, PluginsNotReady> {
+        let none = |why: &str| PluginsNotReady::None(why.into());
+        if !self.cfg.plugin_host.as_ref().is_some_and(|p| p.is_file()) {
+            return Err(none(NO_HOST));
+        }
+        let dhruva = self.cfg.dhruva_data.as_deref().filter(|d| d.is_dir());
+        let dhruva = dhruva.ok_or_else(|| none(NO_DHRUVA))?;
+        let slot = lock(&self.state).slot.clone();
+        let dir = slot.ok_or(PluginsNotReady::Preparing)?.dir;
+        let id = self.engine_id.load(Ordering::SeqCst);
+
+        if !self.room_for_plugins(dhruva, &dir) {
+            self.on_engine(id, Engine::plugins_rest)?;
+            return Err(none(NO_PLUGIN_SPACE));
+        }
+        let report = match self.on_engine(id, |e| e.plugins_take_copy(dhruva))? {
+            Ok(report) => report,
+            Err(e) => {
+                // What still runs may be what Dhruva has turned off.
+                self.on_engine(id, Engine::plugins_rest)?;
+                return Err(match e {
+                    CopyError::Changed => PluginsNotReady::Preparing,
+                    CopyError::NoSpace => none(NO_PLUGIN_SPACE),
+                    CopyError::OpenDhruvaOnce => none(OPEN_ONCE),
+                    CopyError::Failed(why) => {
+                        eprintln!("dhruva: cannot copy the plugins: {why}");
+                        none(NOT_COPIED)
+                    }
+                    CopyError::NotForCopies => none(NOT_COPIED),
+                });
+            }
+        };
+        if report.copied + report.unchanged == 0 {
+            return Err(match report.skipped.first() {
+                None => none(PLUGINS_OFF),
+                Some((plugin, why)) => PluginsNotReady::None(format!(
+                    "No plugin could be copied. {plugin}: {}",
+                    without_paths(why)
+                )),
+            });
+        }
+        let settle = {
+            let mut plugins = lock(&self.plugins);
+            if report.restarted {
+                plugins.settled = None;
+            }
+            let settle = plugins.settled != Some(id);
+            if settle {
+                plugins.ready = None;
+            }
+            settle
+        };
+        let incomplete = if settle {
+            match self.settle(id) {
+                Ok(incomplete) => Some(incomplete),
+                Err(e) => {
+                    self.on_engine(id, Engine::plugins_rest)?;
+                    return Err(e);
+                }
+            }
+        } else {
+            None
+        };
+        let mut plugins = lock(&self.plugins);
+        if let Some(incomplete) = incomplete {
+            plugins.incomplete = incomplete;
+        }
+        plugins.settled = Some(id);
+        plugins.ready = Some(id);
+        Ok(report.taken)
+    }
+
+    /// Room for what of Dhruva's plugins is not copied yet, and the spare.
+    fn room_for_plugins(&self, dhruva: &Path, dir: &Path) -> bool {
+        let copied: u64 = fs::read_dir(dir.join("plugins"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| {
+                let file = |n| fs::metadata(e.path().join(n)).map_or(0, |m| m.len());
+                folder_bytes(&e.path().join("data")) + file("plugin.wasm") + file("plugin.toml")
+            })
+            .sum();
+        let need = Engine::plugins_bytes_to_copy(dhruva).saturating_sub(copied) + SPARE_BYTES;
+        let free_bytes = self
+            .hooks
+            .free_bytes
+            .unwrap_or(dhruva_engine::import::free_bytes);
+        // Where free space can't be told, go on.
+        !matches!(free_bytes(dir), Ok(free) if free < need)
+    }
+
+    /// Wait until no plugin is starting and the list of forecasts stays the
+    /// same. A plugin may put its forecasts back only on later events, and
+    /// the one every plugin gets is "settings changed": each is told its own
+    /// again, once a second. True: the list may not be complete.
+    fn settle(&self, id: u64) -> std::result::Result<bool, PluginsNotReady> {
+        let end = Instant::now() + SETTLE_WITHIN;
+        let mut changes: HashMap<String, u32> = HashMap::new();
+        // The list of each plugin when it was last told.
+        let mut told: HashMap<String, Vec<String>> = HashMap::new();
+        let mut same: Option<(Vec<String>, Instant)> = None;
+        let mut incomplete = false;
+        let mut resend_at = Instant::now();
+        loop {
+            let (states, list, error) = self.on_engine(id, |e| {
+                e.plugins_barrier();
+                (
+                    e.plugin_states(),
+                    forecast_list(e),
+                    e.plugins_status().error,
+                )
+            })?;
+            if let Some(why) = error {
+                return Err(PluginsNotReady::None(without_paths(&why).to_string()));
+            }
+            let starting = states.iter().any(|(_, s)| *s == PluginState::Starting);
+            let running = states.iter().any(|(_, s)| *s == PluginState::Running);
+            let now = Instant::now();
+            match &same {
+                Some((last, _)) if !starting && *last == list => {}
+                _ => same = Some((list.clone(), now)),
+            }
+            let settled = !starting
+                && same
+                    .as_ref()
+                    .is_some_and(|(_, since)| now - *since >= SAME_FOR);
+            if settled || now >= end {
+                return if running {
+                    Ok(incomplete || !settled)
+                } else {
+                    Err(PluginsNotReady::None(NOT_STARTED.into()))
+                };
+            }
+            if now >= resend_at {
+                resend_at = now + RESEND_EVERY;
+                for (plugin, state) in &states {
+                    if *state != PluginState::Running {
+                        continue;
+                    }
+                    let prefix = format!("{plugin} ");
+                    let its: Vec<String> = list
+                        .iter()
+                        .filter(|f| f.starts_with(&prefix))
+                        .cloned()
+                        .collect();
+                    let count = changes.entry(plugin.clone()).or_default();
+                    if told.get(plugin).is_some_and(|before| *before != its) {
+                        *count += 1;
+                    }
+                    if *count > MAX_CHANGES {
+                        incomplete = true;
+                        told.remove(plugin);
+                        continue;
+                    }
+                    told.insert(plugin.clone(), its);
+                    // Settings that no longer fit the plugin's page are
+                    // not sent: it has what it loaded with.
+                    let _ = self.on_engine(id, |e| {
+                        e.plugin_settings(plugin)
+                            .and_then(|json| e.plugin_set_settings(plugin, &json))
+                    })?;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// Delete the copy in every engine folder no other server holds.
+    fn drop_copies(&self) {
+        let slot = lock(&self.state).slot.clone();
+        if let Some(slot) = &slot {
+            let engine = self.engine.read().unwrap_or_else(PoisonError::into_inner);
+            match engine.as_ref() {
+                Some(e) => {
+                    if let Err(e) = e.plugins_drop_copy() {
+                        eprintln!("dhruva: cannot delete the copied plugins: {e:?}");
+                    }
+                }
+                None => remove_copy(&slot.dir),
+            }
+        }
+        let own = &self.cfg.own_dir;
+        for name in SLOTS {
+            let dir = own.join(name);
+            if slot.as_ref().is_some_and(|s| s.dir == dir) || self.refuse_dhruvas(&dir).is_err() {
+                continue;
+            }
+            let Ok(file) = File::open(own.join(format!("{name}.lock"))) else {
+                continue;
+            };
+            if flock(&file, FlockOperation::NonBlockingLockExclusive).is_ok() {
+                remove_copy(&dir);
+            }
+        }
+    }
+
     /// Replace the engine if what it is made from has changed.
     fn refresh(&self) -> Result<()> {
         if let Some(hook) = self.hooks.before_check {
@@ -572,9 +993,11 @@ impl Shared {
         self.copy(plan, &dir)?;
 
         let mut cfg = EngineConfig::new(dir, plan.dirs.clone());
-        cfg.plugins_disabled = true;
+        // Its plugins are copies, and off until a question needs them.
+        cfg.plugins_disabled = false;
+        cfg.plugin_copies = true;
         cfg.no_tick_thread = true;
-        cfg.plugin_launcher = None;
+        cfg.plugin_launcher = self.launcher.clone();
         cfg.library_dirs = Vec::new();
         let engine = Engine::open_with_hooks(cfg, self.hooks.open.clone())?;
         if !engine.wait_for_data_open(DATA_WAIT) {
@@ -712,6 +1135,98 @@ impl Shared {
             }
         }
         Ok(())
+    }
+}
+
+/// Stop the plugins once nothing was asked about them for `after`.
+fn rest_when_idle(shared: &Weak<Shared>, after: Duration, stop: &Receiver<()>) {
+    let mut wait = after;
+    while let Err(RecvTimeoutError::Timeout) = stop.recv_timeout(wait) {
+        let Some(shared) = shared.upgrade() else {
+            return;
+        };
+        let mut plugins = lock(&shared.plugins);
+        let idle = plugins.last_used.elapsed();
+        if plugins.busy || plugins.settled.is_none() || idle < after {
+            wait = after.saturating_sub(idle).max(after / 10);
+            continue;
+        }
+        plugins.busy = true;
+        plugins.ready = None;
+        plugins.settled = None;
+        drop(plugins);
+        if let Some(engine) = shared
+            .engine
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+        {
+            engine.plugins_rest();
+        }
+        lock(&shared.plugins).busy = false;
+        shared.plugins_done.notify_all();
+        wait = after;
+    }
+}
+
+/// The host as usual, marked to be stopped before Dhruva when memory runs
+/// out.
+struct GivesWay(ProcessLauncher);
+
+impl HostLauncher for GivesWay {
+    fn launch(&self, kind: HostKind) -> io::Result<HostConn> {
+        let conn = self.0.launch(kind)?;
+        if let Some(pid) = conn.pid {
+            let path = format!("/proc/{pid}/oom_score_adj");
+            let lower = fs::read_to_string(&path)
+                .ok()
+                .and_then(|s| s.trim().parse::<i32>().ok())
+                .is_some_and(|now| now < OOM_SCORE);
+            // A failure only means the usual order.
+            if lower {
+                let _ = fs::write(&path, OOM_SCORE.to_string());
+            }
+        }
+        Ok(conn)
+    }
+
+    fn kill(&self, kind: HostKind) {
+        self.0.kill(kind);
+    }
+
+    fn exit_reason(&self, kind: HostKind) -> ExitReason {
+        self.0.exit_reason(kind)
+    }
+
+    fn check_jit(&self) -> std::result::Result<(), String> {
+        self.0.check_jit()
+    }
+
+    fn memory(&self, kind: HostKind) -> Option<HostMemory> {
+        self.0.memory(kind)
+    }
+}
+
+/// The forecasts in the store, each as a line that starts with its
+/// publisher. A replaced forecast of the same run and times is the same one.
+fn forecast_list(e: &Engine) -> Vec<String> {
+    let mut list: Vec<String> = e
+        .plugin_fields()
+        .map(|f| f.list_with_generation())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(f, _)| format!("{} {:?}", f.publisher, f.meta))
+        .collect();
+    list.sort();
+    list
+}
+
+/// Delete the copied plugins of an engine folder with no engine on it.
+fn remove_copy(dir: &Path) {
+    let _ = fs::remove_file(dir.join("plugin-copy.json"));
+    let _ = fs::remove_dir_all(dir.join("plugins"));
+    for name in ["plugins.sqlite", "plugins.sqlite-wal", "plugins.sqlite-shm"] {
+        let _ = fs::remove_file(dir.join(name));
     }
 }
 

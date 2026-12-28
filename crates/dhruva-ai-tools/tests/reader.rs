@@ -109,6 +109,7 @@ impl Folders {
             dhruva_data: Some(self.dhruva()),
             charts: Vec::new(),
             tides: Vec::new(),
+            plugin_host: None,
         }
     }
     /// Dhruva with one chart folder holding one cell, then closed.
@@ -484,6 +485,7 @@ fn named_charts_and_tides_need_no_dhruva() {
         dhruva_data: None,
         charts: vec![f.charts(), gone.clone()],
         tides: vec![idx_fixtures().join("small.IDX")],
+        plugin_host: None,
     });
     // A folder never read may hold charts of anywhere.
     assert_eq!(class(&r, 0.0), SegmentClass::Unknown);
@@ -836,6 +838,7 @@ fn two_tide_files_with_one_name_are_refused() {
         dhruva_data: None,
         charts: vec![f.charts()],
         tides: files.to_vec(),
+        plugin_host: None,
     });
     let text = failure(&r);
     assert!(text.contains("same.tcd"), "{text}");
@@ -853,6 +856,7 @@ fn skipped_charts_are_named() {
         dhruva_data: None,
         charts: vec![f.charts()],
         tides: Vec::new(),
+        plugin_host: None,
     });
     let errors = r.chart_errors();
     assert_eq!(errors.len(), 20, "{errors:?}");
@@ -879,6 +883,7 @@ fn a_damaged_base_map_is_named_without_its_path() {
         dhruva_data: None,
         charts: vec![f.charts()],
         tides: Vec::new(),
+        plugin_host: None,
     });
     let errors = r.chart_errors();
     assert_eq!(errors, ["world: could not be read"], "{errors:?}");

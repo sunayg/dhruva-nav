@@ -73,6 +73,10 @@ tempfile.workspace = true
 uuid.workspace = true
 
 [[test]]
+name = "reader_plugins"
+required-features = ["reader"]
+
+[[test]]
 name = "saved"
 required-features = ["reader"]
 

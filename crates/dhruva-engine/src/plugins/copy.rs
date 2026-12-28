@@ -51,6 +51,8 @@ pub struct CopyReport {
     /// Plugins that are on but not in the copy: id, why.
     pub skipped: Vec<(String, String)>,
     pub taken: DateTime<Utc>,
+    /// The hosts were stopped or started: the plugins load again.
+    pub restarted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -523,7 +525,8 @@ impl Target {
             .filter(|id| !bad.iter().any(|b| &&b.0 == id))
             .count();
         // With nothing to run, no host is started.
-        if in_copy > 0 && !self.store.master_on() {
+        let start = in_copy > 0 && !self.store.master_on();
+        if start {
             install::set_master(&self.manager, true);
         }
         let mut skipped = before.skipped;
@@ -534,6 +537,7 @@ impl Target {
             unchanged: in_copy - copied,
             skipped,
             taken,
+            restarted: start || !as_it_was,
         })
     }
 }

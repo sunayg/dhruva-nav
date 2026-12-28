@@ -97,6 +97,7 @@ fn config(
             dhruva_data: Some(dhruva_data.clone()),
             charts,
             tides: tide_files(tides),
+            plugin_host: None,
         },
         dhruva_data,
     })

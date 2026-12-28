@@ -166,6 +166,7 @@ fn world(s: Setup) -> World {
         dhruva_data: Some(data.clone()),
         charts: Vec::new(),
         tides,
+        plugin_host: None,
     });
     assert_eq!(reader.ready(WAIT), Ok(()));
     World {
@@ -527,6 +528,7 @@ fn chart_at_is_short_enough_and_says_what_it_cut() {
         dhruva_data: None,
         charts: vec![charts],
         tides: Vec::new(),
+        plugin_host: None,
     });
     assert_eq!(reader.ready(WAIT), Ok(()));
     let ctx = Ctx {
@@ -831,6 +833,7 @@ fn a_chart_damaged_since_it_was_read_is_never_clear() {
                 dhruva_data: Some(tmp.join("dhruva")),
                 charts: Vec::new(),
                 tides: Vec::new(),
+                plugin_host: None,
             };
             // The first lets its folder go before the second takes it.
             w.reader = Reader::new(ReaderConfig {
@@ -1077,6 +1080,7 @@ fn not_ready_is_never_an_empty_answer() {
         dhruva_data: None,
         charts: Vec::new(),
         tides: Vec::new(),
+        plugin_host: None,
     });
     let ctx = Ctx {
         reader: &reader,
@@ -1521,6 +1525,7 @@ fn gaps_of_another_engine_are_never_given() {
             dhruva_data: None,
             charts: vec![charts.clone()],
             tides: Vec::new(),
+            plugin_host: None,
         },
         ReaderHooks {
             after_query: Some(replace_the_engine),

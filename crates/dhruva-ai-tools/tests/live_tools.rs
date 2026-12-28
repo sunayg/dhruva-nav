@@ -83,6 +83,7 @@ impl World {
                 dhruva_data: Some(self.data()),
                 charts: Vec::new(),
                 tides: Vec::new(),
+                plugin_host: None,
             },
         }
     }

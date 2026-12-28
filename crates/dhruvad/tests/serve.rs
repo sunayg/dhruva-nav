@@ -74,6 +74,7 @@ fn start(w: &World, desk: DeskHooks) -> Running {
                 dhruva_data: Some(w.theirs()),
                 charts: vec![w.charts()],
                 tides: Vec::new(),
+                plugin_host: None,
             },
         },
         device: None,
