@@ -8,6 +8,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::process::{Output, Stdio};
+use std::sync::mpsc::channel;
 use std::thread;
 
 use dhruva_ai_tools::gate::{Allow, AppKey, Grants, code};
@@ -92,6 +93,8 @@ fn a_name_of_40_characters_is_taken() {
     assert_eq!(o.status.code(), Some(0), "{}", errors(&o));
 }
 
+/// The hook that makes it panic is in debug builds only.
+#[cfg(debug_assertions)]
 #[test]
 fn a_panic_says_one_fixed_line() {
     let w = World::new();
@@ -127,9 +130,20 @@ fn allow_refuses_outside_a_terminal() {
     assert!(!w.own().exists());
 }
 
-/// Run `allow` in a terminal of its own, type `typed`, and give what it
-/// showed.
-fn in_a_terminal(w: &World, args: &[&str], typed: &str) -> (Option<i32>, String) {
+#[test]
+fn allow_refuses_when_the_usual_folder_is_set_up() {
+    let w = World::new();
+    fs::create_dir_all(w.theirs()).unwrap();
+    fs::write(w.theirs().join("dhruva.sqlite"), b"").unwrap();
+    let elsewhere = format!("--dhruva-data={}", w.tmp.path().join("new").display());
+    let o = run(&w, &["allow", "--name", NAME, &elsewhere]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(errors(&o).starts_with("Dhruva is set up"), "{}", errors(&o));
+}
+
+/// Run `allow` in a terminal of its own, type `ahead` before the question and
+/// `typed` once it is asked, and give what it showed.
+fn in_a_terminal(w: &World, args: &[&str], ahead: &str, typed: &str) -> (Option<i32>, String) {
     let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
     grantpt(&master).unwrap();
     unlockpt(&master).unwrap();
@@ -150,15 +164,21 @@ fn in_a_terminal(w: &World, args: &[&str], typed: &str) -> (Option<i32>, String)
     drop(command);
     let mut master = File::from(master);
     let mut reader = master.try_clone().unwrap();
+    master.write_all(ahead.as_bytes()).unwrap();
+    let (asked, question) = channel();
     let shown = thread::spawn(move || {
         let mut all = Vec::new();
         let mut buf = [0; 1024];
         // Ends with an error when the program has gone.
         while let Ok(n @ 1..) = reader.read(&mut buf) {
             all.extend_from_slice(&buf[..n]);
+            if all.windows(3).any(|w| w == b"y/N") {
+                let _ = asked.send(());
+            }
         }
         String::from_utf8_lossy(&all).into_owned()
     });
+    question.recv_timeout(WAIT).expect("no question");
     master.write_all(typed.as_bytes()).unwrap();
     let status = ended(&mut child, WAIT);
     (status.code(), shown.join().unwrap())
@@ -167,7 +187,7 @@ fn in_a_terminal(w: &World, args: &[&str], typed: &str) -> (Option<i32>, String)
 #[test]
 fn allow_in_a_terminal_shows_the_code_and_lets_in_on_yes() {
     let w = World::new();
-    let (status, shown) = in_a_terminal(&w, &["allow", "--name", NAME, "--routes"], "y\n");
+    let (status, shown) = in_a_terminal(&w, &["allow", "--name", NAME, "--routes"], "", "y\n");
     assert_eq!(status, Some(0), "{shown}");
     let key = AppKey::load_or_make(&w.own(), NAME).unwrap();
     assert!(shown.contains(&code(&key.sha256())), "{shown}");
@@ -180,10 +200,19 @@ fn allow_in_a_terminal_shows_the_code_and_lets_in_on_yes() {
 fn allow_lets_nobody_in_without_a_yes() {
     for typed in ["\n", "n\n", "yess\n"] {
         let w = World::new();
-        let (status, shown) = in_a_terminal(&w, &["allow", "--name", NAME], typed);
+        let (status, shown) = in_a_terminal(&w, &["allow", "--name", NAME], "", typed);
         assert_eq!(status, Some(1), "{shown}");
         assert!(Grants::at(&w.own()).list().unwrap().is_empty());
     }
+}
+
+/// What was typed before the question was asked is no answer to it.
+#[test]
+fn allow_takes_no_answer_typed_ahead() {
+    let w = World::new();
+    let (status, shown) = in_a_terminal(&w, &["allow", "--name", NAME], "y\n", "n\n");
+    assert_eq!(status, Some(1), "{shown}");
+    assert!(Grants::at(&w.own()).list().unwrap().is_empty());
 }
 
 #[test]

@@ -6,7 +6,10 @@ mod support;
 
 use std::collections::HashSet;
 use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixListener;
+use std::process::{Child, Stdio};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use dhruva_ai_tools::gate::Allow;
@@ -136,24 +139,23 @@ fn output_is_only_json_lines_even_on_errors() {
     s.send(&call(4, "route_times", times_args()));
     // Every line read parses (see `next`), and the good call still works.
     let mut errors = HashSet::new();
+    let mut good = false;
     loop {
         let answer = s.next();
         match answer["id"].as_u64() {
             Some(4) => {
                 assert!(!said(&answer).1, "{answer}");
-                if errors.len() == 3 {
-                    break;
-                }
+                good = true;
             }
             Some(id) => {
                 let refused = !answer["error"].is_null() || answer["result"]["isError"] == true;
                 assert!(refused, "{answer}");
                 errors.insert(id);
-                if errors.len() == 3 {
-                    break;
-                }
             }
             None => {}
+        }
+        if good && errors.len() == 3 {
+            break;
         }
     }
 }
@@ -218,7 +220,9 @@ fn runs_at_low_priority() {
     // The fields after the program's name, which is in brackets.
     let after = stat.rsplit_once(')').unwrap().1;
     let nice: i32 = after.split_whitespace().nth(16).unwrap().parse().unwrap();
-    assert!(nice >= 10, "{nice}");
+    // The test's own priority: the program's is 10, unless it starts lower.
+    let own = rustix::process::getpriority_process(None).unwrap();
+    assert_eq!(nice, own.max(10));
 }
 
 #[test]
@@ -238,8 +242,11 @@ fn opens_no_network_socket() {
             })
             .collect();
         for table in ["tcp", "tcp6", "udp", "udp6"] {
-            let Ok(text) = fs::read_to_string(format!("/proc/{pid}/net/{table}")) else {
-                continue;
+            let text = match fs::read_to_string(format!("/proc/{pid}/net/{table}")) {
+                Ok(text) => text,
+                // A computer may have IPv6 switched off.
+                Err(_) if table.ends_with('6') => continue,
+                Err(e) => panic!("{table}: {e}"),
             };
             for line in text.lines().skip(1) {
                 let inode = line.split_whitespace().nth(9).unwrap();
@@ -256,26 +263,134 @@ fn opens_no_network_socket() {
     check(s.child.id());
 }
 
+/// How long the program may take to end. rmcp gives the answers in hand 5 s,
+/// and the program's own limit, for an app that never reads them, is 8 s.
+const GONE: Duration = Duration::from_secs(10);
+
 #[test]
 fn ends_when_the_ai_app_goes_away() {
     let w = World::new();
     let mut s = w.server();
     s.ask(&request(1, "tools/list", json!({})));
-    let (status, errors) = s.close(Duration::from_secs(5));
+    let (status, errors) = s.close(GONE);
     assert!(status.success(), "{status} {errors}");
+    assert_eq!(errors, "");
 
     // Also before a word was said.
-    let (status, errors) = w.server().close(Duration::from_secs(5));
+    let (status, errors) = w.server().close(GONE);
     assert!(status.success(), "{status} {errors}");
+    assert_eq!(errors, "");
 
-    // And with a call still at work.
+    // And with a call still at work: it is answered.
     let _dhruva = silent_dhruva(&w);
     let mut s = w.server();
     s.ask(&request(1, "tools/list", json!({})));
     s.send(&call(2, "route_times", times_args()));
+    let (status, errors, answers) = s.finish(GONE);
+    assert!(status.success(), "{status} {errors}");
+    assert_eq!(errors, "");
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    assert_eq!(answers[0]["id"], 2);
+    assert_eq!(said(&answers[0]), (FIXED.to_string(), true));
+}
+
+/// A `dhruvad mcp` whose answers the test reads itself, or never.
+fn unread(w: &World) -> Child {
+    let charts = w.charts();
+    w.command(&["mcp", "--name", NAME, "--charts", charts.to_str().unwrap()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+fn lists(ids: std::ops::Range<u64>) -> String {
+    ids.map(|id| format!("{}\n", request(id, "tools/list", json!({}))))
+        .collect()
+}
+
+#[test]
+fn a_client_that_closes_its_input_and_never_reads_is_left() {
+    let w = World::new();
+    // Far more answers than a pipe holds. With 200 requests, some are still
+    // unread in the pipe when the input is closed.
+    for count in [40, 200] {
+        let mut child = unread(&w);
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(lists(0..count).as_bytes()).unwrap();
+        drop(stdin);
+        let status = ended(&mut child, GONE);
+        assert!(status.success(), "{status}");
+        let mut errors = String::new();
+        let mut err = child.stderr.take().unwrap();
+        err.read_to_string(&mut errors).unwrap();
+        assert_eq!(errors, "");
+    }
+}
+
+/// The memory the program holds now, in KiB.
+fn memory_kib(pid: u32) -> u64 {
+    let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+    let line = status.lines().find(|l| l.starts_with("VmRSS:")).unwrap();
+    line.split_whitespace().nth(1).unwrap().parse().unwrap()
+}
+
+#[test]
+fn an_app_that_does_not_read_costs_no_more_memory() {
+    let w = World::new();
+    let mut child = unread(&w);
+    let pid = child.id();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut answers = BufReader::new(child.stdout.take().unwrap()).lines();
+    stdin.write_all(lists(0..1).as_bytes()).unwrap();
+    answers.next().unwrap().unwrap();
+    let at_rest = memory_kib(pid);
+
+    const COUNT: u64 = 10_000;
+    let requests = lists(1..COUNT + 1);
+    let writer = thread::spawn(move || {
+        stdin.write_all(requests.as_bytes()).unwrap();
+        stdin
+    });
     let start = Instant::now();
-    s.close(Duration::from_secs(5));
-    assert!(start.elapsed() < Duration::from_secs(5));
+    while start.elapsed() < Duration::from_secs(5) {
+        let held = memory_kib(pid);
+        assert!(
+            held < at_rest + 100 * 1024,
+            "{at_rest} KiB, then {held} KiB"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!writer.is_finished(), "all requests were taken in");
+
+    // Once the app reads, every request is answered.
+    let mut ids = HashSet::new();
+    for _ in 0..COUNT {
+        let line = answers.next().unwrap().unwrap();
+        let answer: Value = serde_json::from_str(&line).unwrap();
+        ids.insert(answer["id"].as_u64().unwrap());
+    }
+    assert_eq!(ids.len() as u64, COUNT);
+    drop(writer.join().unwrap());
+    assert!(ended(&mut child, GONE).success());
+}
+
+/// A cancelled request gets no answer, so it must not be waited for.
+#[test]
+fn cancelled_requests_do_not_stop_the_reading() {
+    let w = World::new();
+    let _dhruva = silent_dhruva(&w);
+    let mut s = w.server();
+    for id in 1..=40 {
+        s.send(&call(id, "route_times", times_args()));
+        s.send(
+            &json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
+            "params": {"requestId": id}}),
+        );
+    }
+    s.send(&request(100, "tools/list", json!({})));
+    assert_eq!(s.next()["id"], 100);
 }
 
 #[test]

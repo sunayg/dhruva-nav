@@ -182,6 +182,19 @@ impl Server {
         let errors = self.errors.take().unwrap().join().unwrap();
         (status, errors)
     }
+
+    /// [`Server::close`], and the answers that were not read yet.
+    pub fn finish(mut self, within: Duration) -> (ExitStatus, String, Vec<Value>) {
+        drop(self.stdin.take());
+        let status = ended(&mut self.child, within);
+        let errors = self.errors.take().unwrap().join().unwrap();
+        let answers = self
+            .lines
+            .iter()
+            .map(|line| serde_json::from_str(&line).expect(&line))
+            .collect();
+        (status, errors, answers)
+    }
 }
 
 pub fn ended(child: &mut Child, within: Duration) -> ExitStatus {

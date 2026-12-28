@@ -8,12 +8,15 @@
 
 mod cli;
 mod mcp;
+mod pace;
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::OnceLock;
+
+use rustix::termios::QueueSelector;
 
 use dhruva_ai_tools::desk::DeskConfig;
 use dhruva_ai_tools::gate::{Allow, AppKey, Grants, code, dhruva_data_dir, own_dir};
@@ -158,8 +161,12 @@ fn set_up(folder: &Path) -> bool {
 
 /// `dhruvad allow`: let an app in on a computer without Dhruva.
 fn let_in(name: &str, allow: Allow, dhruva_data: Option<PathBuf>) -> Result<(), String> {
-    let theirs = dhruva_data.or_else(dhruva_data_dir).ok_or(NO_HOME)?;
-    if set_up(&theirs) {
+    // The usual folder counts also when another one is named.
+    let usual = dhruva_data_dir();
+    if dhruva_data.is_none() && usual.is_none() {
+        return Err(NO_HOME.into());
+    }
+    if [usual, dhruva_data].iter().flatten().any(|f| set_up(f)) {
         return Err(SET_UP.into());
     }
     if !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
@@ -175,6 +182,8 @@ fn let_in(name: &str, allow: Allow, dhruva_data: Option<PathBuf>) -> Result<(), 
     if allow.position {
         may.push("read saved tracks");
     }
+    // Nothing typed before the question answers it.
+    rustix::termios::tcflush(io::stdin(), QueueSelector::IFlush).map_err(|e| e.to_string())?;
     let mut out = io::stdout();
     let _ = write!(
         out,
