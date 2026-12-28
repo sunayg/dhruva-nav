@@ -2096,6 +2096,7 @@ fn alarm_not_delayed_while_chart_query_floods() {
             call_deadline: Duration::from_secs(30),
             budget_burst_ms: 1.0e9,
             budget_refill_ms_per_s: 1.0e9,
+            ..Default::default()
         }),
     );
     r.arm_dragging_anchor();

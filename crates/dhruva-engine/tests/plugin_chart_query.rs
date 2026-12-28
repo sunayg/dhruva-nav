@@ -549,6 +549,7 @@ fn busy_budget_returns_busy_not_wrong() {
         call_deadline: Duration::from_secs(30),
         budget_burst_ms: 20.0,
         budget_refill_ms_per_s: 0.001,
+        ..Limits::default()
     };
     let q = ChartQuery::with_limits(slow.arc(), limits);
     let r = q.check_segments(&legs[..3], &opts(5.0, 0.0)).unwrap();
@@ -578,6 +579,165 @@ fn the_tile_cache_is_bounded() {
     assert!(q.tiles_held() <= 2048);
     assert!(q.tile_bytes() <= 96 << 20);
     assert!(q.tiles_built() > 100);
+}
+
+/// A line (one part) through the given points.
+fn line_geom(pts: &[(f64, f64)]) -> dhruva_s57::Geometry {
+    dhruva_s57::Geometry::Line(vec![pts.iter().map(|p| ll(p.0, p.1)).collect()])
+}
+
+#[test]
+fn a_long_land_line_is_seen_far_from_its_middle() {
+    // One 0.4 degree line of land along 50.10 N; its middle is 4 tiles away
+    // from where the leg crosses it.
+    let line = feature("LNDARE", line_geom(&[(50.10, 5.00), (50.10, 5.40)]), &[]);
+    let c = water_cell(
+        "LINE1",
+        22_000,
+        (50.00, 5.00, 50.20, 5.45),
+        20.0,
+        vec![line],
+    );
+    let q = svc(Synth::new(vec![c]));
+    let r = one(&q, (50.05, 5.02), (50.15, 5.02), 5.0, 0.0);
+    assert_eq!(r.class, SegmentClass::Land, "{r:?}");
+    assert!(near(r.first_fail, 50.10, 5.02, 2e-4), "{r:?}");
+    // The clearance sees it too, from a leg that does not cross it.
+    let r = one(&q, (50.05, 5.30), (50.07, 5.30), 5.0, 4000.0);
+    assert_eq!(r.class, SegmentClass::Land, "{r:?}");
+    // The mask never calls open a cell the line crosses.
+    let area = whole((50.06, 5.00, 50.14, 5.12));
+    let g = q.safety_mask(&area, 0.02, &opts(5.0, 0.0)).unwrap();
+    for row in 0..g.rows {
+        for col in 0..g.columns {
+            let n = area.north_deg - f64::from(row) * 0.02;
+            if n - 0.02 < 50.10 && 50.10 < n {
+                assert_ne!(cell_value(&g, row, col), OPEN, "({row},{col})");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_long_danger_line_is_seen_far_from_its_middle() {
+    let line = feature(
+        "OBSTRN",
+        line_geom(&[(50.10, 5.00), (50.10, 5.40)]),
+        &[("VALSOU", "1")],
+    );
+    let c = water_cell(
+        "LINE2",
+        22_000,
+        (50.00, 5.00, 50.20, 5.45),
+        20.0,
+        vec![line],
+    );
+    let q = svc(Synth::new(vec![c]));
+    let r = one(&q, (50.05, 5.02), (50.15, 5.02), 5.0, 0.0);
+    assert_eq!(r.class, SegmentClass::Shallow, "{r:?}");
+    // Deep enough for it: clear.
+    assert_eq!(
+        one(&q, (50.05, 5.02), (50.15, 5.02), 0.5, 0.0).class,
+        SegmentClass::Clear
+    );
+}
+
+#[test]
+fn a_long_thin_land_area_is_seen_far_from_its_middle() {
+    let c = water_cell(
+        "LINE3",
+        22_000,
+        (50.00, 5.00, 50.20, 5.45),
+        20.0,
+        vec![lndare(50.0999, 5.00, 50.1001, 5.40)],
+    );
+    let q = svc(Synth::new(vec![c]));
+    let r = one(&q, (50.05, 5.02), (50.15, 5.02), 5.0, 0.0);
+    assert_eq!(r.class, SegmentClass::Land, "{r:?}");
+}
+
+#[test]
+fn a_long_line_is_cut_at_the_finer_charts_edge() {
+    // The line runs under a finer chart: only the part outside it counts.
+    let coarse = water_cell(
+        "LINE4",
+        90_000,
+        (50.00, 5.00, 50.20, 5.45),
+        20.0,
+        vec![feature(
+            "LNDARE",
+            line_geom(&[(50.10, 5.00), (50.10, 5.40)]),
+            &[],
+        )],
+    );
+    let fine = water_cell("LINE5", 5_000, (50.08, 5.15, 50.12, 5.25), 12.0, vec![]);
+    let q = svc(Synth::new(vec![coarse, fine]));
+    assert_eq!(
+        one(&q, (50.05, 5.20), (50.15, 5.20), 5.0, 0.0).class,
+        SegmentClass::Clear
+    );
+    assert_eq!(
+        one(&q, (50.05, 5.02), (50.15, 5.02), 5.0, 0.0).class,
+        SegmentClass::Land
+    );
+    assert_eq!(
+        one(&q, (50.05, 5.30), (50.15, 5.30), 5.0, 0.0).class,
+        SegmentClass::Land
+    );
+}
+
+#[test]
+fn a_reach_past_85_degrees_is_unknown() {
+    for (sign, name) in [(1.0, "POLAR1"), (-1.0, "POLAR2")] {
+        let (s, n) = if sign > 0.0 {
+            (84.0, 85.05)
+        } else {
+            (-85.05, -84.0)
+        };
+        let c = water_cell(name, 22_000, (s, -5.0, n, 5.0), 20.0, vec![]);
+        let q = svc(Synth::new(vec![c]));
+        let (a, b) = ((sign * 84.97, 0.0), (sign * 84.97, 0.1));
+        // 1 km of clearance stays below 85 degrees.
+        assert_eq!(one(&q, a, b, 5.0, 1000.0).class, SegmentClass::Clear);
+        // 5 km (0.045 degrees) and 8 km reach past 85: not charted, however
+        // deep the charted water is.
+        for cl in [5000.0, 8000.0] {
+            let r = one(&q, a, b, 5.0, cl);
+            assert_eq!(r.class, SegmentClass::Unknown, "{sign} {cl} {r:?}");
+        }
+    }
+}
+
+#[test]
+fn one_calls_tiles_are_held_within_its_cap() {
+    let cells = || {
+        vec![water_cell(
+            "CAP1",
+            22_000,
+            (40.0, 0.0, 60.0, 20.0),
+            20.0,
+            vec![],
+        )]
+    };
+    let leg = [seg((45.0, 1.0), (45.0, 4.0))];
+    let full = ChartQuery::new(Synth::new(cells()).arc());
+    let r_full = full.check_segments(&leg, &opts(5.0, 0.0)).unwrap();
+    let peak_full = full.peak_call_tile_bytes();
+    assert!(peak_full > 0);
+    // A tiny cap: the same answer, never a partial one, with far less held.
+    let cap = peak_full / 10;
+    let limits = Limits {
+        call_tile_bytes: cap,
+        ..Limits::default()
+    };
+    let small = ChartQuery::with_limits(Synth::new(cells()).arc(), limits);
+    let r_small = small.check_segments(&leg, &opts(5.0, 0.0)).unwrap();
+    assert_eq!(r_small[0].class, r_full[0].class);
+    assert!(
+        small.peak_call_tile_bytes() * 3 < peak_full,
+        "{} {peak_full}",
+        small.peak_call_tile_bytes()
+    );
 }
 
 /// A small, fast, repeatable random number generator (no dependency).

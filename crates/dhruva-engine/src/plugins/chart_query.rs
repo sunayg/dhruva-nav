@@ -57,6 +57,8 @@ use tile::{TILE_ZOOM, TileHaz, build_tile};
 pub const TILE_CACHE_BYTES: usize = 96 << 20;
 /// Most tiles the cache holds.
 pub const TILE_CACHE_ENTRIES: usize = 2048;
+/// Most bytes of tiles one call holds at once outside the cache.
+pub const CALL_TILE_BYTES: usize = 32 << 20;
 /// The time one call may take before it answers `busy`.
 pub const CALL_DEADLINE: Duration = Duration::from_secs(8);
 /// The least berth kept off base-map land, metres (2 nm).
@@ -95,6 +97,8 @@ pub struct Limits {
     /// in milliseconds, and how fast it comes back.
     pub budget_burst_ms: f64,
     pub budget_refill_ms_per_s: f64,
+    /// Most bytes of tiles one call holds at once, apart from the cache.
+    pub call_tile_bytes: usize,
 }
 
 impl Default for Limits {
@@ -105,6 +109,7 @@ impl Default for Limits {
             // 10,000 segments in a cold cache may take seconds.
             budget_burst_ms: 4000.0,
             budget_refill_ms_per_s: 600.0,
+            call_tile_bytes: CALL_TILE_BYTES,
         }
     }
 }
@@ -232,6 +237,8 @@ pub struct ChartQuery {
     limits: Limits,
     /// Tiles built, for tests.
     built: std::sync::atomic::AtomicU64,
+    /// The most tile bytes one call has held at once, for tests.
+    peak_view: std::sync::atomic::AtomicUsize,
 }
 
 /// What each class of hazard is.
@@ -256,6 +263,7 @@ impl ChartQuery {
             budget: CpuBudget::new(limits),
             limits,
             built: std::sync::atomic::AtomicU64::new(0),
+            peak_view: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -271,6 +279,11 @@ impl ChartQuery {
     /// Tiles built so far (tests).
     pub fn tiles_built(&self) -> u64 {
         self.built.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The most tile bytes any one call has held (tests).
+    pub fn peak_call_tile_bytes(&self) -> usize {
+        self.peak_view.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Tiles held now (tests).
@@ -361,6 +374,7 @@ impl ChartQuery {
             svc: self,
             generation: self.data.generation(),
             tiles: HashMap::new(),
+            held_bytes: 0,
             deadline: started + self.limits.call_deadline,
             cl: options.clearance_m,
             berth: BASE_MAP_BERTH_MIN_M.max(options.clearance_m),
@@ -395,6 +409,10 @@ struct View<'a> {
     svc: &'a ChartQuery,
     generation: u64,
     tiles: HashMap<(u32, u32), Shared<TileHaz>>,
+    /// The bytes of `tiles`; past `Limits::call_tile_bytes` the map is let
+    /// go (the cache still has what it has room for), so one call never
+    /// holds more than the cap and a tile.
+    held_bytes: usize,
     deadline: Instant,
     cl: f64,
     berth: f64,
@@ -422,7 +440,16 @@ impl View<'_> {
         }
         self.out_of_time()?;
         let t = self.svc.tile(x, y, self.generation);
+        let bytes = t.bytes();
+        if self.held_bytes + bytes > self.svc.limits.call_tile_bytes {
+            self.tiles.clear();
+            self.held_bytes = 0;
+        }
         self.tiles.insert((x, y), t.clone());
+        self.held_bytes += bytes;
+        self.svc
+            .peak_view
+            .fetch_max(self.held_bytes, std::sync::atomic::Ordering::Relaxed);
         Ok(t)
     }
 
@@ -477,6 +504,11 @@ impl View<'_> {
             });
         }
         let mut best = cap_m;
+        if class == Class::Uncovered {
+            // The tiles end at the Web Mercator limit: what lies past it is
+            // not charted, however far the cap looks.
+            best = best.min((MAX_TILE_LAT - lat.abs()) * DEG_M);
+        }
         for (x, y) in Self::tile_range(lat, lon, cap_m)? {
             let t = self.tile(x, y)?;
             let mid = tile_mid_lon(x);
@@ -655,16 +687,7 @@ impl View<'_> {
         if south.abs() > MAX_TILE_LAT || north.abs() > MAX_TILE_LAT {
             return Ok(CHECK);
         }
-        let low = south.abs().min(north.abs());
-        let high = south.abs().max(north.abs());
-        let width_m = (east - west) * low.to_radians().cos() * DEG_M;
-        let height_m = (north - south) * DEG_M;
-        let half_diag = 0.5 * width_m.hypot(height_m);
-        // A great-circle arc between two points of the cell can leave the
-        // cell's box poleward: by at most its sagitta.
-        let chord = width_m.hypot(height_m);
-        let bulge = chord * chord / (8.0 * EARTH_RADIUS_M) * high.min(89.0).to_radians().tan();
-        let r = half_diag + bulge + REACH_SLACK_M;
+        let r = cell_radius_m(south, west, north, east);
         let (cl, berth) = (self.cl + REACH_SLACK_M, self.berth + REACH_SLACK_M);
 
         // Land: the whole cell lies in it, or within the clearance of it.
@@ -737,8 +760,45 @@ impl View<'_> {
     }
 }
 
+/// The disk round a mask cell's centre that holds every arc between two
+/// points of the cell, metres, with the reach slack.
+fn cell_radius_m(south: f64, west: f64, north: f64, east: f64) -> f64 {
+    let low = south.abs().min(north.abs());
+    let high = south.abs().max(north.abs());
+    let width_m = (east - west) * low.to_radians().cos() * DEG_M;
+    let height_m = (north - south) * DEG_M;
+    let half_diag = 0.5 * width_m.hypot(height_m);
+    // A great-circle arc between two points of the cell can leave the
+    // cell's box poleward: by at most its sagitta.
+    let chord = width_m.hypot(height_m);
+    let bulge = chord * chord / (8.0 * EARTH_RADIUS_M) * high.min(89.0).to_radians().tan();
+    half_diag + bulge + REACH_SLACK_M
+}
+
 /// A longitude in -180 to 180.
 fn geom_norm_lon(lon: f64) -> f64 {
     let v = (lon + 180.0).rem_euclid(360.0) - 180.0;
     if v >= 180.0 { -180.0 } else { v }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The radius of a mask cell holds the poleward bulge of a great-circle
+    /// arc across it. (No leg was found that escapes the plain half
+    /// diagonal, because that is taken at the cell's widest edge, so this
+    /// pins the term itself, not a leg.)
+    #[test]
+    fn cell_radius_holds_the_bulge() {
+        // 4 degrees wide and half a degree tall at 80 N: a chord of 84 km,
+        // about 1 km poleward.
+        let (s, w, n, e) = (80.0, 0.0, 80.5, 4.0);
+        let height_m = (n - s) * DEG_M;
+        let width_m = (e - w) * 80.0_f64.to_radians().cos() * DEG_M;
+        let half_diag = 0.5 * width_m.hypot(height_m);
+        let r = cell_radius_m(s, w, n, e);
+        assert!(r - half_diag - REACH_SLACK_M > 900.0, "{r} {half_diag}");
+        assert!(r - half_diag - REACH_SLACK_M < 1200.0, "{r} {half_diag}");
+    }
 }

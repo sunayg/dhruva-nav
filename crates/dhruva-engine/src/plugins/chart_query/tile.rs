@@ -306,7 +306,7 @@ pub fn build_tile(data: &dyn ChartData, id: TileId) -> TileHaz {
             land.add_shapes(&s, 0.0);
         }
         for l in &out.land_lines {
-            add_inside_line(&mut land, l, 0.0, &inside);
+            add_inside_line(&mut land, l, 0.0, w, f, full);
         }
         for p in &out.land_points {
             if inside(*p) {
@@ -323,7 +323,7 @@ pub fn build_tile(data: &dyn ChartData, id: TileId) -> TileHaz {
             }
         }
         for (l, d) in &out.lines {
-            add_inside_line(&mut shallow, l, *d, &inside);
+            add_inside_line(&mut shallow, l, *d, w, f, full);
         }
         // Water in the part that has no depth area and is not land.
         let charted = if out.charted.is_empty() {
@@ -377,26 +377,91 @@ pub fn build_tile(data: &dyn ChartData, id: TileId) -> TileHaz {
     }
 }
 
-/// A line's runs that lie inside the cell's part (judged by each segment's
-/// middle, so a line along a chart edge is kept in the finer chart only).
-fn add_inside_line(r: &mut RegionBuilder, pts: &[Pt], tag: f64, inside: &dyn Fn(Pt) -> bool) {
-    let mut run: Vec<Pt> = Vec::new();
-    for w in pts.windows(2) {
-        let mid = [(w[0][0] + w[1][0]) / 2.0, (w[0][1] + w[1][1]) / 2.0];
-        if inside(mid) {
-            if run.is_empty() {
-                run.push(w[0]);
+/// The part of segment `a`-`b` inside the box `w`, as the two ends of the
+/// piece (`None` when it misses the box).
+fn clip_to_box(a: Pt, b: Pt, w: BBox) -> Option<(Pt, Pt)> {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let (mut t0, mut t1) = (0.0_f64, 1.0_f64);
+    for (p, q) in [
+        (-dx, a[0] - w[0]),
+        (dx, w[2] - a[0]),
+        (-dy, a[1] - w[1]),
+        (dy, w[3] - a[1]),
+    ] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return None;
             }
-            run.push(w[1]);
-        } else if !run.is_empty() {
-            r.add_line(&run, tag);
-            run.clear();
+        } else {
+            let t = q / p;
+            if p < 0.0 {
+                t0 = t0.max(t);
+            } else {
+                t1 = t1.min(t);
+            }
         }
     }
-    if !run.is_empty() {
-        r.add_line(&run, tag);
+    if t0 > t1 {
+        return None;
     }
-    if pts.len() == 1 && inside(pts[0]) {
+    Some((
+        [a[0] + t0 * dx, a[1] + t0 * dy],
+        [a[0] + t1 * dx, a[1] + t1 * dy],
+    ))
+}
+
+/// Where along `a`-`b` (0 to 1) it crosses the edges of the rings of `f`.
+fn crossings(a: Pt, b: Pt, f: &Shapes, out: &mut Vec<f64>) {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    for ring in f.iter().flatten() {
+        for i in 0..ring.len() {
+            let (c, d) = (ring[i], ring[(i + 1) % ring.len()]);
+            let (ex, ey) = (d[0] - c[0], d[1] - c[1]);
+            let den = dx * ey - dy * ex;
+            if den == 0.0 {
+                continue;
+            }
+            let t = ((c[0] - a[0]) * ey - (c[1] - a[1]) * ex) / den;
+            let u = ((c[0] - a[0]) * dy - (c[1] - a[1]) * dx) / den;
+            if (0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&u) {
+                out.push(t);
+            }
+        }
+    }
+}
+
+/// A line's pieces that lie inside the tile `w` and the cell's part `f`
+/// (`full`: the part is the whole tile). Each segment is cut at the tile and
+/// at the part's edges, however long it is, and a piece is judged by its
+/// middle, so a line along a chart edge is kept in the finer chart only.
+fn add_inside_line(r: &mut RegionBuilder, pts: &[Pt], tag: f64, w: BBox, f: &Shapes, full: bool) {
+    let inside_pt = |p: Pt| {
+        p[0] >= w[0]
+            && p[0] <= w[2]
+            && p[1] >= w[1]
+            && p[1] <= w[3]
+            && (full || shapes_contain(f, p))
+    };
+    if pts.len() == 1 && inside_pt(pts[0]) {
         r.add_point(pts[0], tag);
+    }
+    for seg in pts.windows(2) {
+        let Some((a, b)) = clip_to_box(seg[0], seg[1], w) else {
+            continue;
+        };
+        if full {
+            r.add_line(&[a, b], tag);
+            continue;
+        }
+        let mut ts = vec![0.0, 1.0];
+        crossings(a, b, f, &mut ts);
+        ts.sort_by(f64::total_cmp);
+        let at = |t: f64| [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
+        for pair in ts.windows(2) {
+            let mid = at((pair[0] + pair[1]) / 2.0);
+            if inside_pt(mid) {
+                r.add_line(&[at(pair[0]), at(pair[1])], tag);
+            }
+        }
     }
 }
