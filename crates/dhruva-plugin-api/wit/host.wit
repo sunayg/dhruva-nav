@@ -284,8 +284,8 @@ interface jobs {
 /// `invalid-input`, and nothing is stored. (NaN *inside* `values` is
 /// fine: it means "no data".) The same: a NaN or infinite `height-m` or
 /// `level-hpa`, a negative height or hPa, `sequence(0)`, valid times that
-/// are not strictly ascending (a duplicate counts), and `read-grid` with
-/// `from-ms` above `to-ms`.
+/// are not strictly ascending (a duplicate counts), a run or valid time
+/// outside 1970 to 9999, and `read-grid` with `from-ms` above `to-ms`.
 ///
 /// **Limits** (an over-limit call returns `too-large` or `invalid-input`;
 /// nothing is stored): at most 64 fields a plugin; at most 4,000,000 points

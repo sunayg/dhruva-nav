@@ -257,13 +257,32 @@ RoutePoint {
   and send nothing; it is not a strike, and your next call works.
 - `drafts::propose` with a route is unchanged and still works.
 
-**Coming in a later version.** Two interfaces are written down but not
-released: `fields` (gridded data such as wind and waves, published by one
-plugin and read by another) and `chart-query` (land and depth checks along
-legs). They are `@unstable`, so a plugin that imports either is **refused at
-load** ("does not fit the host"; stopped, no strike) until the interface is
-released. Their shapes are fixed in `reserved.wit`; read the comments there.
-The main limits:
+**Fields.** `fields` is built: a plugin publishes gridded data such as wind
+and waves, the engine draws it as forecast layers and shows it in "Weather
+here", and other plugins with `fields_read` can read it. Read the comments
+on `interface fields` in `host.wit`.
+
+- A field lives as long as the plugin is on. It **survives the plugin's own
+  fault and restart**: the app keeps showing it, marked stopped. So after a
+  restart, `publish` of a field you already have answers `invalid-input`
+  ("this field exists: use replace"): call `list-fields` and `replace` the
+  ones that are there.
+- A plugin's fields go when it is switched off, struck off, updated or
+  removed. The field store is emptied when the app starts: a forecast is
+  not kept across app restarts. So in `init`, call `list-fields` first:
+  `replace` what is there and `publish` the rest.
+- Run and valid times must be in 1970 to 9999, like every time a plugin
+  sends.
+- The person turns each forecast layer on or off and picks its look. That
+  choice is kept for your plugin, the quantity and the level, not the
+  dataset: publish a new download under a new dataset id and it is shown
+  as the last one was.
+
+**Coming in a later version.** `chart-query` (land and depth checks along
+legs) is written down but not released. It is `@unstable`, so a plugin that
+imports it is **refused at load** ("does not fit the host"; stopped, no
+strike) until it is released. Its shape is fixed in `reserved.wit`; read the
+comments there. The main limits:
 
 - `fields`: at most 64 fields a plugin, 4,000,000 points a grid, 241 time
   steps a field, 128 MiB (Android 64 MiB) of grid data a plugin. Longitudes
@@ -341,7 +360,7 @@ call then fails with "not allowed".
 | `propose` | propose drafts that a person approves |
 | `files` | ask the user to pick a file, and read it |
 | `network` | fetch from the hosts listed under `[network]` |
-| `fields_read` | read data that other plugins publish, such as wind (not built yet: calls answer "unavailable") |
+| `fields_read` | read data that other plugins publish, such as wind (a plugin reads its own fields with no permission) |
 | `chart_query` | ask whether a line crosses land or shallow water (not built yet: calls answer "unavailable") |
 
 Layers, panels, the settings page, logging, jobs and your data folder
@@ -526,10 +545,11 @@ fn draws_three_rings() {
   are used in order and the last repeats. **A request that is not recorded
   fails** with `no recorded reply for GET https://…` (the plugin sees this
   text in `host-error::failed`), and `kit.unrecorded_fetches()` lists it.
-- **`fields` and `chart-query` (stage 5).** The real host refuses a plugin
-  that imports these reserved interfaces. The kit does not, so you can write
-  and test such a plugin before they ship. `fields` is a small in-memory
-  store. `chart-query` is answered from a GeoJSON file
+- **`fields` and `chart-query` (stage 5).** `fields` works in the real host
+  and in the kit, where it is a small in-memory store. The real host still
+  refuses a plugin that imports `chart-query`, a reserved interface; the kit
+  does not, so you can write and test such a plugin before it ships.
+  `chart-query` is answered from a GeoJSON file
   (`.charts_geojson(..)`): features of `kind` `coverage` (with `chart` and a
   whole number `finest`, larger is finer), `land`, `depth-area` (`depth_m`),
   `danger` (a point with `depth_m`; 0 or less dries and counts as land) and
