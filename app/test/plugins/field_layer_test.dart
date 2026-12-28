@@ -104,6 +104,26 @@ void main() {
     expect(api.fieldTileRequests.length, greaterThan(first));
   });
 
+  testWidgets('at now the tiles are asked for the minute', (tester) async {
+    // The clock is 20 s into a minute.
+    api.pluginNowMs = w.nowMs + 20000;
+    await pump(tester);
+    expect(api.fieldTileTimes, isNotEmpty);
+    expect(api.fieldTileTimes.toSet(), {w.nowMs});
+    final first = api.fieldTileRequests.length;
+    // A read later in the same minute (a plugin event, say): no new tiles.
+    api.pluginNowMs = w.nowMs + 50000;
+    await time.refresh();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(api.fieldTileRequests.length, first);
+    // The next minute: new tiles, for that minute.
+    api.pluginNowMs = w.nowMs + 61000;
+    await time.refresh();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(api.fieldTileRequests.length, greaterThan(first));
+    expect(api.fieldTileTimes.last, w.nowMs + 60000);
+  });
+
   group('while the chart time moves', () {
     VectorPainter painter(WidgetTester tester) => tester
         .widgetList<CustomPaint>(find.byType(CustomPaint))

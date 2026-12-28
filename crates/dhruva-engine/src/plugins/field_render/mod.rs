@@ -33,7 +33,9 @@
 //! chart's and never the plugin layers'.
 //!
 //! The chart time that is "now" follows the clock; so that every call does
-//! not make a new cache key, tiles at "now" are made for the minute.
+//! not make a new cache key, tiles at "now" are asked for the minute (the
+//! app floors the time it asks with; the headless renderer and the rows
+//! use `Engine::field_time_ms`, which does the same).
 
 pub mod arrows;
 pub mod barbs;

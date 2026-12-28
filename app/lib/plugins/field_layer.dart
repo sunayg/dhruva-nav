@@ -77,7 +77,11 @@ class FieldLayers extends StatelessWidget {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: controller,
     builder: (context, _) {
-      final t = controller.time.utcMs;
+      // At now the clock moves on every read: the tiles are drawn for the
+      // minute, so they have one key a minute (the bar reads the time
+      // again every minute while a forecast is on).
+      final c = controller.time;
+      final t = c.isNow ? c.utcMs - c.utcMs % 60000 : c.utcMs;
       final shown = [
         for (final l in controller.fields)
           if (l.on_ && fieldInRange(l, t)) l,

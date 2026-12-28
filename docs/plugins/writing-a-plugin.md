@@ -277,14 +277,7 @@ on `interface fields` in `host.wit`.
   choice is kept for your plugin, the quantity and the level, not the
   dataset: publish a new download under a new dataset id and it is shown
   as the last one was.
-
-**Coming in a later version.** `chart-query` (land and depth checks along
-legs) is written down but not released. It is `@unstable`, so a plugin that
-imports it is **refused at load** ("does not fit the host"; stopped, no
-strike) until it is released. Its shape is fixed in `reserved.wit`; read the
-comments there. The main limits:
-
-- `fields`: at most 64 fields a plugin, 4,000,000 points a grid, 241 time
+- Limits: at most 64 fields a plugin, 4,000,000 points a grid, 241 time
   steps a field, 128 MiB (Android 64 MiB) of grid data a plugin. Longitudes
   are -180 to 180 and a grid never wraps; data across the antimeridian goes
   in as two parts. The engine says who published a field, not the plugin.
@@ -293,6 +286,13 @@ comments there. The main limits:
   memory: ask for more in the manifest (`memory_mib`). `read-grid` returns
   the grids with their times, the step at or before the start time and one
   point beyond each edge.
+
+**Coming in a later version.** `chart-query` (land and depth checks along
+legs) is written down but not released. It is `@unstable`, so a plugin that
+imports it is **refused at load** ("does not fit the host"; stopped, no
+strike) until it is released. Its shape is fixed in `reserved.wit`; read the
+comments there. The main limits:
+
 - `chart-query`: at most 10,000 legs a `check-segments` call and 4,000,000
   cells a `safety-mask` call. Each leg is checked along the **great
   circle** (the shorter arc; exactly opposite ends are refused) between its
