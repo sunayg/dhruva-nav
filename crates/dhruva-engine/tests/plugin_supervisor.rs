@@ -818,7 +818,10 @@ fn start_check_three_deaths_while_loading_starts_all_off() {
     r.launcher.set_exit(ExitReason::Crashed);
     let mut h = r.host();
     for delay in [1u64, 5, 0] {
-        h.wait_for(WAIT, is_load).expect("load starts");
+        // Both loads, so both plugins are loading when the host dies: with
+        // only the first sent, it alone would be struck.
+        h.wait_for(WAIT, is_load).expect("first load starts");
+        h.wait_for(WAIT, is_load).expect("second load starts");
         h.die();
         if delay > 0 {
             h = r.restart_after(delay);
