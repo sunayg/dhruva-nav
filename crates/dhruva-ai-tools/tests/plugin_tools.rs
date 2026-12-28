@@ -878,3 +878,31 @@ fn arguments_that_do_not_fit_are_refused() {
     // A call made of its parts is the same call.
     let _ = desk.call(Call::PluginResult(PluginResultArgs { run: 1 }));
 }
+
+#[test]
+fn a_run_of_the_copy_is_not_lost_when_dhruva_opens() {
+    let w = World::with_probe(1);
+    w.let_in(ALL, &[ID]);
+    let desk = w.desk();
+    let got = ok(when_ready(
+        &desk,
+        "plugin_run",
+        run("echo", json!({ "a": 1 })),
+    ));
+    let number = got["run"].as_u64().unwrap();
+    let ask = json!({ "run": number });
+    {
+        let (_open, _) = w.open(fake(|_, _| Err(No::Refused(words::NO_SUCH_RUN.into()))));
+        let text = error(call(&desk, "plugin_result", ask.clone()));
+        assert_eq!(text, "Dhruva has opened. Ask again.");
+        // A number that was never given is still no run.
+        let text = error(call(&desk, "plugin_result", json!({ "run": number + 7 })));
+        assert_eq!(text, words::NO_SUCH_RUN);
+    }
+    // Closed again: the result is there.
+    let again = ok(when_ready(&desk, "plugin_result", ask));
+    assert_eq!(
+        again["data_from_plugin"]["answer"],
+        got["data_from_plugin"]["answer"]
+    );
+}

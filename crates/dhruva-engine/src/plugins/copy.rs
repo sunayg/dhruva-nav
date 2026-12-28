@@ -612,6 +612,21 @@ impl Target {
             .collect()
     }
 
+    /// The list kept beside the copy that is there.
+    fn kept(&self) -> Option<Kept> {
+        fs::read(self.data.join(LIST))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Kept>(&b).ok())
+    }
+
+    /// Is it in the copy, or known to be no good, and as it was?
+    fn same(&self, kept: &Option<Kept>, id: &String, l: &Listed) -> bool {
+        kept.as_ref().is_some_and(|k| {
+            k.list.get(id) == Some(l)
+                && (k.bad.iter().any(|b| &b.0 == id) || matches!(self.store.get(id), Ok(Some(_))))
+        })
+    }
+
     fn take(
         &self,
         dhruva: &Path,
@@ -628,21 +643,11 @@ impl Target {
                 return Err(CopyError::Changed);
             }
         }
-        let kept = fs::read(self.data.join(LIST))
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Kept>(&b).ok());
-        // Is it in the copy, or known to be no good, and as it was?
-        let same = |id: &String, l: &Listed| {
-            kept.as_ref().is_some_and(|k| {
-                k.list.get(id) == Some(l)
-                    && (k.bad.iter().any(|b| &b.0 == id)
-                        || matches!(self.store.get(id), Ok(Some(_))))
-            })
-        };
+        let kept = self.kept();
         let todo: Vec<String> = before
             .list
             .iter()
-            .filter(|(id, l)| !same(id, l))
+            .filter(|(id, l)| !self.same(&kept, id, l))
             .map(|(id, _)| id.clone())
             .collect();
         let gone: Vec<String> = self
@@ -759,6 +764,21 @@ impl Engine {
     /// cannot be read.
     pub fn plugins_bytes_to_copy(dhruva_data: &Path) -> u64 {
         look(dhruva_data).map_or(0, |l| bytes_of(l.list.values()))
+    }
+
+    /// Bytes [`plugins_take_copy`](Self::plugins_take_copy) would write
+    /// now: the files of the plugins that are new or changed. 0 when nothing
+    /// has changed, or when it cannot be read.
+    pub fn plugins_bytes_to_take(&self, dhruva_data: &Path) -> u64 {
+        let Ok(target) = self.copy_target() else {
+            return 0;
+        };
+        let _one_at_a_time = lock(&target.manager.shared.install_lock);
+        look(dhruva_data).map_or(0, |l| {
+            let kept = target.kept();
+            let todo = l.list.iter().filter(|(id, l)| !target.same(&kept, id, l));
+            bytes_of(todo.map(|(_, l)| l))
+        })
     }
 
     /// Make this engine's plugins a copy of those of `dhruva_data` that are

@@ -51,6 +51,8 @@ const NO_TOOLS: &str = "No plugin offers tools to AI apps. A plugin may need an 
 const PREPARING: &str = "Still preparing the plugins. Ask again in a minute.";
 const NOT_COPIED: &str = "The plugins can't be copied.";
 const CANT_RUN: &str = "The plugins can't run while Dhruva is closed.";
+/// Said for a run of the copy while Dhruva is open.
+const OPENED: &str = "Dhruva has opened. Ask again.";
 pub(super) const INCOMPLETE: &str = "The list of forecasts may not be complete.";
 const OLD: &str = "This forecast is old. Get a new one in Dhruva before you rely on it.";
 const CLOCK: &str = "This computer's clock may be wrong: a forecast is dated later than now.";
@@ -202,6 +204,21 @@ fn no(why: No) -> ToolError {
     }
 }
 
+/// What an open Dhruva said. It knows nothing of a run in the server's copy:
+/// that one is not lost, so the app is told why it can't have it now.
+fn from_dhruva(d: &Dhruva, what: &Ask, got: Reached) -> Result<Told, ToolError> {
+    if let Ask::PluginResult { run } = what
+        && matches!(&got, Reached::No(No::Refused(why)) if why == NO_SUCH_RUN)
+        && d.runs
+            .lock()
+            .get(run)
+            .is_some_and(|(app, _)| *app == d.app.id)
+    {
+        return Err(refused(OPENED));
+    }
+    told(got, CLOSED)
+}
+
 /// Ask an open Dhruva. With Dhruva closed, ask the copy of its plugins; the
 /// second value says when its files were read.
 pub(super) fn either(ctx: &Ctx, what: Ask) -> Result<(Told, Option<DateTime<Utc>>), ToolError> {
@@ -212,7 +229,7 @@ pub(super) fn either(ctx: &Ctx, what: Ask) -> Result<(Told, Option<DateTime<Utc>
     let got = ask(d, &what);
     // A computer without Dhruva has no plugins to copy.
     if got != Reached::Closed || !ctx.saved.is_some_and(|s| s.exists()) {
-        return told(got, CLOSED).map(|told| (told, None));
+        return from_dhruva(d, &what, got).map(|told| (told, None));
     }
     // An app with no plugin switched on gets nothing copied, and no name.
     if d.app.plugins.is_empty() {
@@ -235,7 +252,8 @@ pub(super) fn either(ctx: &Ctx, what: Ask) -> Result<(Told, Option<DateTime<Utc>
         Ok(taken) => taken,
         // It opened meanwhile: it answers.
         Err(PluginsNotReady::DhruvaIsOpen) => {
-            return told(ask(d, &what), CLOSED).map(|told| (told, None));
+            let got = ask(d, &what);
+            return from_dhruva(d, &what, got).map(|told| (told, None));
         }
         Err(PluginsNotReady::Preparing) => return Err(refused(PREPARING)),
         // Why one plugin was left out names it: not for every app.

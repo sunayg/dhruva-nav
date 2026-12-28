@@ -9,7 +9,7 @@ use std::io::{BufRead, BufReader};
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
@@ -630,4 +630,149 @@ fn a_dropped_copy_is_gone_and_is_made_again() {
     assert!(rig.copied_data().exists());
     rig.reader().drop_plugin_copy();
     assert!(!rig.copied_data().exists());
+}
+
+/// A server that ended with its plugins running (it was killed, or the app
+/// closed it) left a copy with the plugins on.
+#[test]
+fn a_new_server_starts_no_host_for_the_copy_an_earlier_one_left() {
+    let rig = Rig::new(1);
+    let r = rig.reader();
+    ready(&r);
+    drop(r);
+    wait_until("the host ends with the reader", || rig.hosts().is_empty());
+    let r = rig.reader();
+    assert_eq!(r.ready(WAIT), Ok(()));
+    let world = Bounds {
+        south: 0.0,
+        west: 0.0,
+        north: 1.0,
+        east: 1.0,
+    };
+    r.list_stations(world, 10).unwrap();
+    // A host is started on a thread of its own: give it time to show.
+    let end = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < end {
+        assert!(rig.hosts().is_empty(), "a chart question started a host");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn settling_is_timed_from_when_all_has_loaded() {
+    let rig = Rig::new(9);
+    let hooks = ReaderHooks {
+        settle_within: Some(Duration::from_millis(1)),
+        ..ReaderHooks::default()
+    };
+    let r = Reader::with_hooks(rig.config(), hooks);
+    // Loading takes far longer than a millisecond: it is not cut off.
+    ready(&r);
+    assert!(r.forecasts_incomplete());
+    // It was told its settings before the time was up.
+    assert!(r.with_plugins(datasets).unwrap().len() >= 2);
+}
+
+#[test]
+fn an_unchanged_copy_needs_no_free_space() {
+    static FULL: AtomicBool = AtomicBool::new(false);
+    let rig = Rig::new(1);
+    let hooks = ReaderHooks {
+        free_bytes: Some(|_| {
+            Ok(if FULL.load(Ordering::SeqCst) {
+                100
+            } else {
+                u64::MAX
+            })
+        }),
+        ..ReaderHooks::default()
+    };
+    let r = Reader::with_hooks(rig.config(), hooks);
+    ready(&r);
+    FULL.store(true, Ordering::SeqCst);
+    ready(&r);
+    // Something new to write: the room is asked for again.
+    std::fs::write(rig.folder().join("data/more"), "1").unwrap();
+    assert_eq!(
+        loop {
+            match r.plugins_ready(&closed, WAIT) {
+                Err(PluginsNotReady::Preparing) => {}
+                other => break other.map(|_| ()),
+            }
+        },
+        Err(PluginsNotReady::None(
+            "Not enough free space to prepare the plugins.".into()
+        ))
+    );
+}
+
+#[test]
+fn a_panic_while_copying_leaves_no_host() {
+    static PANIC: AtomicBool = AtomicBool::new(true);
+    let rig = Rig::new(1);
+    let hooks = ReaderHooks {
+        after_copy: Some(|| {
+            if PANIC.swap(false, Ordering::SeqCst) {
+                // The hosts have been asked to start: let one.
+                std::thread::sleep(Duration::from_millis(500));
+                panic!("as asked");
+            }
+        }),
+        ..ReaderHooks::default()
+    };
+    let r = Reader::with_hooks(rig.config(), hooks);
+    assert_eq!(refused(&r), "The plugins did not start.");
+    wait_until("the host ends", || rig.hosts().is_empty());
+    assert!(r.with_plugins(|_| ()).is_none());
+    ready(&r);
+}
+
+#[test]
+fn a_newer_dhruva_is_said_in_its_own_words() {
+    let rig = Rig::new(1);
+    let r = rig.reader();
+    ready(&r);
+    rusqlite::Connection::open(rig.dhruva().join("plugins.sqlite"))
+        .unwrap()
+        .pragma_update(None, "user_version", 1000)
+        .unwrap();
+    assert_eq!(
+        refused(&r),
+        "Dhruva is newer than its MCP server. Restart this computer or update."
+    );
+}
+
+/// A copy that is under way: it waits for a file just written to be old
+/// enough.
+fn copying(rig: &Rig) -> Reader {
+    let r = rig.reader();
+    assert_eq!(r.ready(WAIT), Ok(()));
+    std::fs::write(rig.folder().join("data/just-written"), "1").unwrap();
+    assert_eq!(
+        r.plugins_ready(&closed, Duration::from_millis(300)),
+        Err(PluginsNotReady::Preparing)
+    );
+    r
+}
+
+#[test]
+fn a_copy_is_stopped_when_dhruva_opens() {
+    let rig = Rig::new(1);
+    let r = copying(&rig);
+    assert_eq!(
+        r.plugins_ready(&|| true, WAIT),
+        Err(PluginsNotReady::DhruvaIsOpen)
+    );
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(!rig.copied_data().join("just-written").exists());
+    assert!(rig.hosts().is_empty());
+}
+
+#[test]
+fn a_copy_is_stopped_when_the_reader_closes() {
+    let rig = Rig::new(1);
+    drop(copying(&rig));
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(!rig.copied_data().join("just-written").exists());
+    assert!(rig.hosts().is_empty());
 }
