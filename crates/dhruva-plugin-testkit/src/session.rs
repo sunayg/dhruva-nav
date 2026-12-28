@@ -257,6 +257,13 @@ impl Shared {
         if !allowed_in(run, &req) {
             return Err(HostError::NotAllowed);
         }
+        // Saved tracks say where the boat was: a run without a yes reads
+        // them only for a plugin that has Position, as in the engine.
+        if run == Run::ReadOnly
+            && matches!(req, Request::ReadTracks { .. } | Request::ReadTrack { .. })
+        {
+            self.allowed(Permission::Position)?;
+        }
         match req {
             Request::Log(l) => {
                 lock(&self.published).logs.push(l);

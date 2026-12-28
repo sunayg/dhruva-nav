@@ -599,7 +599,7 @@ fn a_copy_that_fails_is_not_answered_from() {
     ready(&r);
     rusqlite::Connection::open(rig.dhruva().join("plugins.sqlite"))
         .unwrap()
-        .pragma_update(None, "user_version", 99)
+        .pragma_update(None, "user_version", 2)
         .unwrap();
     assert_eq!(refused(&r), "Open Dhruva once, then ask again.");
     assert!(r.with_plugins(|_| ()).is_none());

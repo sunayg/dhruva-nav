@@ -27,8 +27,8 @@ interface assistant-guest {
 
     /// For a `uses-network` tool, before a person is asked: check the
     /// arguments and say in one line what will be fetched, how much and for
-    /// where. Dhruva refuses a line over 200 characters, or with line breaks
-    /// or direction characters.
+    /// where. Dhruva refuses an empty line, one over 200 characters, or one
+    /// with line breaks or direction characters.
     @unstable(feature = assistant)
     ask-person: func(name: string, args: string) -> result<string, string>;
 

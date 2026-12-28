@@ -2967,6 +2967,9 @@ impl Sup {
             });
         }
 
+        // Ended for a limit of the whole host, which the AI's call may have
+        // taken up.
+        let over_limit = matches!(cause, Some(Cause::Memory(_) | Cause::LoadTimeout(_)));
         let verdict = match cause {
             Some(Cause::Version) => {
                 // Never restarted: the version will not change.
@@ -3004,6 +3007,9 @@ impl Sup {
         let ai_in_flight = !asked_by_ai.is_empty();
         let blamed = match &verdict {
             Verdict::Strike(id) if asked_by_ai.contains(id) => vec![id.clone()],
+            // Nor is another plugin struck for memory or a load's time that
+            // the AI's call was using too.
+            Verdict::Strike(_) if over_limit => asked_by_ai,
             Verdict::Unclear => asked_by_ai,
             Verdict::Nobody if reason == ExitReason::Stuck && running.len() == 1 => asked_by_ai,
             _ => Vec::new(),

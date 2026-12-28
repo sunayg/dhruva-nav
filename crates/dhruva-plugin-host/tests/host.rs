@@ -2101,3 +2101,26 @@ fn an_answer_over_48_kib_is_refused() {
     );
     assert!(!h.seen_faults());
 }
+
+#[test]
+fn a_fault_in_tools_compiles_the_plugin_once() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let compiles = Arc::new(AtomicUsize::new(0));
+    let seen = compiles.clone();
+    let mut h = Harness::start_with(
+        dhruva_plugin_host::HostConfig {
+            workers: 3,
+            compile_hook: Some(dhruva_plugin_host::TickHook(Arc::new(move || {
+                seen.fetch_add(1, Ordering::SeqCst);
+            }))),
+            ..dhruva_plugin_host::HostConfig::default()
+        },
+        default_responder(),
+    );
+    let mut spec = LoadSpec::new("org.test.bad", plugin_wasm("assist-bad"));
+    spec.settings_json = r#"{"case":"trap"}"#.into();
+    let (_, compiled) = h.load_spec(spec).0.expect("loads");
+    assert!(compiled.is_some(), "the engine keeps the compiled code");
+    assert_eq!(compiles.load(Ordering::SeqCst), 1);
+}

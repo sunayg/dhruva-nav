@@ -117,9 +117,8 @@ fn built_for_another_interface(error_text: &str) -> bool {
     false
 }
 
-/// What a good load gives: the offers, newly compiled bytes to keep, and the
-/// tools for AI apps.
-type Loaded = (p::Offers, Option<Vec<u8>>, Vec<p::AssistTool>);
+/// What a good load gives: the offers and the tools for AI apps.
+type Loaded = (p::Offers, Vec<p::AssistTool>);
 
 /// Why a load failed. Only a run-time failure of `init` is a fault of the
 /// plugin; the rest (not a component, a missing import) is plain.
@@ -163,12 +162,18 @@ impl Runtime {
     /// Compile (or reload), instantiate and run `init`; tell the engine.
     pub fn load(&self, entry: &PluginEntry, args: LoadArgs, claim: &AtomicBool) {
         let id = entry.shared.id.clone();
-        let mut loaded = self.try_load(entry, &args, None);
-        if let Err(LoadError::Tools(why)) = &loaded
-            && !(entry.shared.is_dead() || self.host.is_closing())
-        {
-            loaded = self.try_load(entry, &args, Some(why));
-        }
+        // Compiled once, also when the plugin is loaded again below.
+        let loaded = self
+            .component_for(&args.wasm, args.compiled.as_deref())
+            .and_then(|(component, fresh)| {
+                let mut loaded = self.try_load(entry, &args, &component, None);
+                if let Err(LoadError::Tools(why)) = &loaded
+                    && !(entry.shared.is_dead() || self.host.is_closing())
+                {
+                    loaded = self.try_load(entry, &args, &component, Some(why));
+                }
+                loaded.map(|(offers, tools)| (offers, fresh, tools))
+            });
         match loaded {
             Ok((offers, compiled, tools)) => {
                 if entry.shared.is_dead() || self.host.is_closing() {
@@ -217,6 +222,7 @@ impl Runtime {
         &self,
         entry: &PluginEntry,
         args: &LoadArgs,
+        component: &Component,
         no_tools: Option<&str>,
     ) -> Result<Loaded, LoadError> {
         let plain = |what: &str, e: wasmtime::Error| {
@@ -228,7 +234,6 @@ impl Runtime {
         // What the engine asks for, never more than this platform allows:
         // the same `StoreLimits` on Linux (1 GiB) and Android (512 MiB).
         let cap = self.memory_cap(entry);
-        let (component, fresh) = self.component_for(&args.wasm, args.compiled.as_deref())?;
 
         let mut wasi = WasiCtx::builder();
         wasi.allow_tcp(false)
@@ -279,7 +284,7 @@ impl Runtime {
         // not a crash of the plugin.
         let pre = self
             .linker
-            .instantiate_pre(&component)
+            .instantiate_pre(component)
             .and_then(bindings::PluginPre::new)
             .map_err(|e| {
                 if built_for_another_interface(&format!("{e:#}")) {
@@ -353,7 +358,7 @@ impl Runtime {
             time,
             assist,
         });
-        Ok((offers, fresh, tools))
+        Ok((offers, tools))
     }
 
     /// The component: from the compiled bytes if they load, else compiled
@@ -723,7 +728,11 @@ mod tests {
             settings_json: "{}".into(),
             permissions: vec![],
         };
-        assert!(rt.try_load(&entry, &args, None).is_err(), "init traps");
+        let Ok((component, _)) = rt.component_for(&args.wasm, None) else {
+            panic!("it compiles");
+        };
+        let loaded = rt.try_load(&entry, &args, &component, None);
+        assert!(loaded.is_err(), "init traps");
         assert_eq!(
             entry.shared.stuck_after(Duration::ZERO),
             None,

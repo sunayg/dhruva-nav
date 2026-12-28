@@ -227,3 +227,23 @@ fn a_run_the_kit_gave_up_on_stays_restricted_until_it_ends() {
     assert_eq!(files(&dir).len(), 2);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn saved_tracks_need_position_in_a_run_as_in_the_engine() {
+    let read = |permissions: &[Permission]| {
+        let dir = temp(&format!("tracks-{}", permissions.len()));
+        let mut kit = plugin("assist-probe")
+            .permissions(permissions)
+            .data_dir(&dir)
+            .start()
+            .expect("assist-probe starts");
+        parsed(kit.assist_run("echo", r#"{"tracks":true}"#))
+    };
+    let had = read(&[Permission::Position, Permission::RoutesRead]);
+    assert_eq!(had["list"], "ok", "{had}");
+    assert_ne!(had["read"], "NotAllowed", "{had}");
+    assert_eq!(
+        read(&[Permission::RoutesRead]),
+        json!({ "list": "NotAllowed", "read": "NotAllowed" })
+    );
+}
