@@ -15,7 +15,7 @@ model output, not observations. Not for primary navigation.
 
 ## Use it
 
-Open **Weather** from the Plugins screen. **Download** gets a forecast
+Open **Menu → Weather**. **Download** gets a forecast
 for an area (around your active route, if there is one). **Open file…**
 uses a GRIB file you already have. **Saved** lists what is kept on the
 device. Turn the weather layers on and off under **Layers** on the chart.
