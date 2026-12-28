@@ -18,6 +18,7 @@ pub mod mob;
 mod mob_sidecar;
 pub mod model;
 pub mod motion;
+pub mod nav_snapshot;
 pub mod plugins;
 pub mod position;
 mod safety_split;
@@ -54,6 +55,7 @@ pub use model::{
     MAX_EXACT_MARKS, MarkItem, MarkView, MarksInView, Route, RouteSummary, Track, TrackPoint,
     TrackSummary, Waypoint,
 };
+pub use nav_snapshot::{FollowedRoute, NavSnapshot};
 pub use plugins::{
     HostKind, InstallOffer, InstallSource, InstalledPlugin, LayerPref, PluginInfo, PluginStore,
 };
