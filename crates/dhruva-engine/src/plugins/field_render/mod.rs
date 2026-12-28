@@ -685,7 +685,7 @@ impl Engine {
                 let looks = looks_of(group.quantity);
                 let pref = m
                     .store()
-                    .and_then(|s| choice_of(&s, &group.publisher, group.quantity, group.level));
+                    .and_then(|s| choice_of(s, &group.publisher, group.quantity, group.level));
                 let (on, look) = match pref {
                     Some((on, look)) => (
                         on,
