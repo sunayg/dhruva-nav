@@ -216,8 +216,11 @@ pub trait Live: Send + Sync + 'static {
     /// 2 seconds, and after [`OpenDesk::wake`].
     fn mind(&self);
     /// This window stopped answering because of an error (false), or
-    /// answers again (true).
+    /// answers (true). Must not wait for a lock: the listener calls it.
     fn holding(&self, _holds: bool) {}
+    /// On the minder thread while this window does not answer: what
+    /// [`Live::holding`] could not do without waiting.
+    fn while_lost(&self) {}
 }
 
 /// What [`ask_dhruva`] got.
@@ -319,6 +322,10 @@ impl OpenDesk {
             holding: AtomicBool::new(listening.is_some()),
             uid,
         });
+        // Also for a `live` that lost the socket of an earlier desk.
+        if listening.is_some() {
+            shared.live.holding(true);
+        }
         let (minder, minded) = sync_channel(1);
         let (jobs, taken) = channel();
         let taken = Arc::new(Mutex::new(taken));
@@ -353,7 +360,7 @@ impl Drop for OpenDesk {
         self.shared.shut.store(true, Ordering::SeqCst);
         let _ = self.wake.write_all(&[0]);
         self.wake();
-        // Only the listener, which never does anything long.
+        // Only the listener, which never waits for a lock of `live`.
         if let Some(listener) = self.listener.take() {
             let _ = listener.join();
         }
@@ -375,6 +382,8 @@ fn mind(shared: &Shared, woken: &Receiver<()>) {
         if shared.holding.load(Ordering::SeqCst) {
             // A panic costs this round, not the minder.
             let _ = catch_unwind(AssertUnwindSafe(|| shared.live.mind()));
+        } else {
+            let _ = catch_unwind(AssertUnwindSafe(|| shared.live.while_lost()));
         }
         if woken.recv_timeout(MIND_EVERY) == Err(RecvTimeoutError::Disconnected) {
             return;

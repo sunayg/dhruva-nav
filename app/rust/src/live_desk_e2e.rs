@@ -197,7 +197,7 @@ fn the_seven_tools_against_a_real_dhruva() {
     );
     assert_eq!(
         ok(&desk, weather_call())["message"],
-        "No downloaded weather covers this place and time."
+        "Dhruva has no weather to give: the weather plugin is off, as all plugins are."
     );
     let along = Call::Weather(WeatherArgs {
         route: Some(RouteRef::Saved("Harbour Bay".into())),
@@ -206,7 +206,7 @@ fn the_seven_tools_against_a_real_dhruva() {
     });
     assert_eq!(
         ok(&desk, along)["message"],
-        "No downloaded weather covers this place and time."
+        "Dhruva has no weather to give: the weather plugin is off, as all plugins are."
     );
     // The marks made while it was closed now wait in Dhruva.
     until(&desk, Call::MyDrafts, |_| {

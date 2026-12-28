@@ -57,6 +57,7 @@ struct Fake {
     act: Act,
     answered: AtomicUsize,
     minded: AtomicUsize,
+    held: Mutex<Vec<bool>>,
 }
 
 impl Live for Fake {
@@ -69,6 +70,10 @@ impl Live for Fake {
     fn mind(&self) {
         self.minded.fetch_add(1, Ordering::SeqCst);
     }
+
+    fn holding(&self, holds: bool) {
+        self.held.lock().unwrap().push(holds);
+    }
 }
 
 fn fake(act: impl Fn(&AppGrant, &Ask) -> Result<Told, No> + Send + Sync + 'static) -> Arc<Fake> {
@@ -76,6 +81,7 @@ fn fake(act: impl Fn(&AppGrant, &Ask) -> Result<Told, No> + Send + Sync + 'stati
         act: Box::new(act),
         answered: AtomicUsize::new(0),
         minded: AtomicUsize::new(0),
+        held: Mutex::default(),
     })
 }
 
@@ -138,6 +144,20 @@ fn held() -> Held {
 
 fn start(folder: &Path, live: &Arc<Fake>) -> OpenDesk {
     OpenDesk::start(folder, live.clone()).unwrap()
+}
+
+/// A `live` that lost the socket of an earlier desk hears that it answers
+/// again.
+#[test]
+fn a_desk_that_starts_with_the_socket_says_it_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let (first, second) = (plain(), plain());
+    let desk = start(dir.path(), &first);
+    assert_eq!(*first.held.lock().unwrap(), [true]);
+    // One that waits for the other window does not.
+    let _waiting = start(dir.path(), &second);
+    assert!(second.held.lock().unwrap().is_empty());
+    drop(desk);
 }
 
 fn call(folder: &Path, app: &AppGrant, n: u8, what: &Ask) -> Reached {

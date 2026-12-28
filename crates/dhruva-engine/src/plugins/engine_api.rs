@@ -298,6 +298,17 @@ impl Engine {
         self.plugin_store().is_ok_and(|s| s.master_on())
     }
 
+    /// Whether a plugin could publish a field now: the master switch is on
+    /// and one is running or starting. Publishing needs no permission.
+    pub fn plugins_may_publish(&self) -> bool {
+        self.plugins_master_on()
+            && self.plugin_manager().is_some_and(|m| {
+                super::lock(&m.shared.states)
+                    .values()
+                    .any(|s| matches!(s, PluginState::Running | PluginState::Starting))
+            })
+    }
+
     /// Whether "Plugins may use the internet" is on (on by default). Off
     /// when the plugin database is missing or unreadable.
     pub fn plugins_internet_on(&self) -> bool {

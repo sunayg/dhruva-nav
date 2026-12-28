@@ -59,6 +59,8 @@ const UNWRITTEN_KEPT: usize = 500;
 /// As long as a source or a restore error may be in an answer.
 const MAX_TEXT_CHARS: usize = 200;
 const NICE: i32 = 10;
+/// The most a window that stops answering spends writing how drafts ended.
+const LOST_FLUSH: Duration = Duration::from_millis(100);
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -75,9 +77,6 @@ struct Book {
     /// Ends that could not be written to their files yet.
     unwritten: VecDeque<AiDraftEnd>,
     offered: Option<Instant>,
-    /// This window stopped answering: it shows no AI draft until it answers
-    /// again.
-    lost: bool,
     /// The drafts' lock was held too long: nothing more is written in this
     /// round.
     stuck: bool,
@@ -111,6 +110,11 @@ pub(crate) struct LiveDesk {
     /// Times the engine's state was read.
     reads: AtomicUsize,
     book: Mutex<Book>,
+    /// This window stopped answering: it shows no AI draft until it answers
+    /// again.
+    lost: AtomicBool,
+    /// Its drafts are still to be dropped.
+    drop_due: AtomicBool,
     /// A thread is checking drafts.
     checking: Arc<AtomicBool>,
     /// Drafts a person said yes to in this window.
@@ -139,6 +143,8 @@ impl LiveDesk {
             snapshot: Mutex::default(),
             reads: AtomicUsize::new(0),
             book: Mutex::default(),
+            lost: AtomicBool::new(false),
+            drop_due: AtomicBool::new(false),
             checking: Arc::default(),
             approving: Mutex::default(),
             #[cfg(test)]
@@ -185,13 +191,25 @@ impl LiveDesk {
     }
 
     /// A person said yes to the draft `id` of `app`, which is applied next.
-    pub(crate) fn approving(&self, app: Uuid, id: Uuid) {
-        lock(&self.approving).insert(id);
+    /// True if this call made the mark: only then may its caller take it back.
+    pub(crate) fn approving(&self, app: Uuid, id: Uuid) -> bool {
+        if !lock(&self.approving).insert(id) {
+            return false;
+        }
         if let Some(own) = &self.own_dir
             && let Err(e) = DraftBox::at(own, app).mark_approving(id)
         {
             eprintln!("dhruva: AI draft {id} is not marked as being approved: {e}");
         }
+        true
+    }
+
+    /// Whether the file of the follow draft `id` of `app` still waits. One
+    /// that does not was taken back.
+    pub(crate) fn follow_waits(&self, app: Uuid, id: Uuid) -> bool {
+        self.own_dir
+            .as_deref()
+            .is_none_or(|own| DraftBox::at(own, app).is_waiting(id))
     }
 
     /// The approve failed.
@@ -208,6 +226,12 @@ impl LiveDesk {
     pub(crate) fn drop_app(&self, app: Uuid) {
         let mut book = lock(&self.book);
         self.settle(&mut book, None);
+        // The lock was just waited for in vain: once is enough. The files
+        // of an app that is not listed are cleared away later.
+        if book.stuck {
+            eprintln!("dhruva: drafts of a removed AI app stay for now");
+            return;
+        }
         if let Some(own) = &self.own_dir
             && let Err(e) = remove_box(own, app)
         {
@@ -250,8 +274,9 @@ impl LiveDesk {
                 ..
             } = book;
             unwritten.retain(|end| {
-                // One busy lock is enough for a round.
-                if *stuck {
+                // One busy lock is enough for a round, and a close has no
+                // time left after `until`.
+                if *stuck || until.is_some_and(|u| Instant::now() >= u) {
                     return true;
                 }
                 let state = match end.end {
@@ -310,7 +335,7 @@ impl LiveDesk {
             }
             // One app at a time, so that a question does not wait for all.
             let mut book = lock(&self.book);
-            if book.lost || book.stuck {
+            if self.lost.load(Ordering::SeqCst) || book.stuck {
                 return;
             }
             // The list again: the app may be gone by now.
@@ -340,7 +365,7 @@ impl LiveDesk {
         if book.ended.contains(&(app.id, id)) {
             return Err(refused(ENDED));
         }
-        if book.lost {
+        if self.lost.load(Ordering::SeqCst) {
             return Err(No::Failed);
         }
         let engine = self.engine.upgrade().ok_or(No::Failed)?;
@@ -416,6 +441,27 @@ impl LiveDesk {
         }
     }
 
+    /// Drop the AI drafts of a window that stopped answering. Never waits
+    /// for the book: busy, it is left to the next round.
+    fn drop_drafts(&self) {
+        let mut book = match self.book.try_lock() {
+            Ok(book) => book,
+            Err(TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(TryLockError::WouldBlock) => return,
+        };
+        if !self.drop_due.load(Ordering::SeqCst) {
+            return;
+        }
+        // How drafts ended first: dropping these records no end.
+        self.settle(&mut book, Some(Instant::now() + LOST_FLUSH));
+        if let Some(engine) = self.engine.upgrade() {
+            engine.settle_ai_drafts(&|_, _| false);
+        }
+        // They are offered again as soon as this window answers.
+        book.offered = None;
+        self.drop_due.store(false, Ordering::SeqCst);
+    }
+
     /// Position and alarm state, read at most five times a second.
     fn snapshot(&self) -> Result<NavSnapshot, No> {
         let mut last = lock(&self.snapshot);
@@ -447,7 +493,9 @@ impl LiveDesk {
         let engine = self.engine.upgrade().ok_or(No::Failed)?;
         let now = match engine.downloaded_weather(&asks, until) {
             Ok(found) => WeatherNow {
-                available: true,
+                // A plugin that is switched off takes its fields with it, so
+                // only an empty answer can be for that reason.
+                available: !found.values.is_empty() || engine.plugins_may_publish(),
                 values: found.values.iter().map(weather_value).collect(),
                 unreadable: found.unreadable,
             },
@@ -563,22 +611,23 @@ impl Live for LiveDesk {
     }
 
     fn holding(&self, holds: bool) {
-        let mut book = lock(&self.book);
-        book.lost = !holds;
-        book.offered = None;
+        self.lost.store(!holds, Ordering::SeqCst);
+        self.drop_due.store(!holds, Ordering::SeqCst);
         if !holds {
-            // How drafts ended first: dropping these records no end.
-            self.settle(&mut book, None);
-            if let Some(engine) = self.engine.upgrade() {
-                engine.settle_ai_drafts(&|_, _| false);
-            }
+            self.drop_drafts();
+        }
+    }
+
+    fn while_lost(&self) {
+        if self.drop_due.load(Ordering::SeqCst) {
+            self.drop_drafts();
         }
     }
 
     fn mind(&self) {
         let (apps, due) = {
             let mut book = lock(&self.book);
-            if book.lost {
+            if self.lost.load(Ordering::SeqCst) {
                 return;
             }
             let apps = self.settle(&mut book, None);
@@ -1567,6 +1616,110 @@ pub(crate) mod tests {
         r.desk.holding(true);
         r.desk.mind();
         assert_eq!(r.queued(), [id]);
+    }
+
+    #[test]
+    fn a_window_that_stops_answering_does_not_wait_for_the_book() {
+        let r = Rig::new();
+        let app = r.app(1, NONE);
+        let id = r.put(&app, &marks(), TimeDelta::zero());
+        r.desk.mind();
+        let book = super::lock(&r.desk.book);
+        let desk = r.desk.clone();
+        let (done, ended) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            desk.holding(false);
+            done.send(()).unwrap();
+        });
+        ended.recv_timeout(Duration::from_secs(2)).expect("waited");
+        assert_eq!(r.queued(), [id]);
+        drop(book);
+        // The next round does what was left.
+        r.desk.while_lost();
+        assert!(r.queued().is_empty());
+        assert_eq!(r.state(&app, id), DraftState::Waiting);
+    }
+
+    #[test]
+    fn a_close_with_no_time_left_writes_no_end() {
+        let r = Rig::new();
+        let app = r.app(1, NONE);
+        let id = r.put(&app, &marks(), TimeDelta::zero());
+        r.desk.mind();
+        r.engine.dismiss_draft(id).unwrap();
+        r.desk.close_flush(Duration::ZERO);
+        assert_eq!(r.state(&app, id), DraftState::Waiting);
+        r.desk.flush();
+        assert_eq!(r.state(&app, id), DraftState::Dismissed);
+    }
+
+    #[test]
+    fn removing_an_app_waits_for_a_busy_lock_once() {
+        let r = Rig::new();
+        let app = r.app(1, NONE);
+        let id = r.put(&app, &marks(), TimeDelta::zero());
+        r.desk.mind();
+        let held = hold_drafts_lock(&r.own());
+        r.engine.dismiss_draft(id).unwrap();
+        let start = Instant::now();
+        r.desk.drop_app(app.id);
+        assert!(
+            start.elapsed() < Duration::from_millis(3500),
+            "{:?}",
+            start.elapsed()
+        );
+        drop(held);
+    }
+
+    #[test]
+    fn only_the_call_that_marked_a_draft_may_take_the_mark_back() {
+        let r = Rig::new();
+        let app = r.app(1, NONE);
+        let id = r.put(&app, &marks(), TimeDelta::zero());
+        r.desk.mind();
+        assert!(r.desk.approving(app.id, id));
+        assert!(!r.desk.approving(app.id, id));
+        r.desk.not_approved(app.id, id);
+        assert!(r.desk.approving(app.id, id));
+    }
+
+    #[test]
+    fn a_follow_that_was_taken_back_can_not_be_approved() {
+        use crate::connected_apps::ConnectedApps;
+
+        let dir = TempDir::new().unwrap();
+        let engine = open_engine(&dir.path().join("engine"));
+        let (data, own) = (dir.path().join("data"), dir.path().join("own"));
+        let app = Grants::at(&data).add("A", &key(1).sha256(), ALL).unwrap();
+        let apps = ConnectedApps::with_own_dir(&data, Some(own.clone()));
+        apps.attach(&engine);
+        let saved = saved_route(&engine);
+        let files = DraftBox::at(&own, app.id);
+        let p = Proposal::Follow { route: saved.id };
+        let id = files.put(&app.key_sha256, &p, None, Utc::now()).unwrap();
+        apps.may_approve(app.id, id, DraftKind::StartRoute).unwrap();
+        files.take_back(id).unwrap();
+        let err = apps
+            .may_approve(app.id, id, DraftKind::StartRoute)
+            .unwrap_err();
+        assert_eq!(err.message, "That proposal is gone.");
+        assert_eq!(err.kind, crate::api::BridgeErrorKind::NotFound);
+    }
+
+    #[test]
+    fn with_plugins_off_there_is_no_weather_to_give() {
+        let r = Rig::new();
+        let app = r.app(1, NONE);
+        r.engine.plugins_set_master(false);
+        let ask = WeatherAsk {
+            lat_deg: 15.4,
+            lon_deg: 73.7,
+            time_ms: Utc::now().timestamp_millis(),
+        };
+        let Ok(Told::Weather(got)) = r.answer(&app, Ask::Weather(vec![ask])) else {
+            panic!("no weather answer")
+        };
+        assert!(!got.available && got.values.is_empty());
     }
 
     #[test]

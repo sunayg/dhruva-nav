@@ -6006,18 +6006,17 @@ impl DhruvaEngine {
             Some((d.source.ai()?, d.kind))
         });
         if let Some((app, kind)) = ai
-            && let Err(e) = self.apps.may_approve(app, kind)
+            && let Err(e) = self.apps.may_approve(app, id, kind)
         {
             self.apps.drafts_changed();
             return Err(e);
         }
         // Written down first, so that a kill here does not offer it again.
-        if let Some((app, _)) = ai {
-            self.apps.approving(app, id);
-        }
+        let marked = ai.is_some_and(|(app, _)| self.apps.approving(app, id));
         let done = self.engine.approve_draft(id, hash);
         if let Some((app, _)) = ai {
-            if done.is_err() {
+            // A mark made by another call for this draft stays.
+            if done.is_err() && marked {
                 self.apps.not_approved(app, id);
             }
             self.apps.flush();

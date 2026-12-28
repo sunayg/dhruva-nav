@@ -293,6 +293,17 @@ fn request_without_permission_is_refused_even_if_host_allows() {
 }
 
 #[test]
+fn a_field_may_be_published_only_while_a_plugin_runs_and_all_are_on() {
+    let none = Rig::new(vec![]);
+    assert!(!none.engine.plugins_may_publish());
+    let r = Rig::new(vec![plug(A, &[])]);
+    let _h = r.up(&[A]);
+    assert!(r.engine.plugins_may_publish());
+    r.engine.plugins_set_master(false);
+    assert!(!r.engine.plugins_may_publish());
+}
+
+#[test]
 fn revoked_permission_refused() {
     let r = Rig::new(vec![plug(A, &[Permission::Position])]);
     let h = r.up(&[A]);

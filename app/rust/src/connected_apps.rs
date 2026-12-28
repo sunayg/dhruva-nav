@@ -247,7 +247,12 @@ mod linux {
 
         /// Refused when `app` is not in now, or may no longer do what a draft
         /// of `kind` needs.
-        pub(crate) fn may_approve(&self, app: Uuid, kind: DraftKind) -> Result<(), BridgeError> {
+        pub(crate) fn may_approve(
+            &self,
+            app: Uuid,
+            draft: Uuid,
+            kind: DraftKind,
+        ) -> Result<(), BridgeError> {
             let gone = |message: &str| BridgeError {
                 kind: BridgeErrorKind::NotFound,
                 message: message.to_string(),
@@ -267,15 +272,21 @@ mod linux {
                 Some(a) if kind == DraftKind::StartRoute && !a.allow.routes => Err(gone(
                     "That app may no longer use routes, so its proposal is gone.",
                 )),
+                // Taken back: its server got no answer in time.
+                Some(_)
+                    if kind == DraftKind::StartRoute
+                        && self.live().is_some_and(|l| !l.follow_waits(app, draft)) =>
+                {
+                    Err(gone("That proposal is gone."))
+                }
                 Some(_) => Ok(()),
             }
         }
 
         /// A person said yes to an AI's draft, which is applied next.
-        pub(crate) fn approving(&self, app: Uuid, draft: Uuid) {
-            if let Some(live) = self.live() {
-                live.approving(app, draft);
-            }
+        /// True if this call marked the draft as being approved.
+        pub(crate) fn approving(&self, app: Uuid, draft: Uuid) -> bool {
+            self.live().is_some_and(|live| live.approving(app, draft))
         }
 
         pub(crate) fn not_approved(&self, app: Uuid, draft: Uuid) {
@@ -463,11 +474,18 @@ mod other {
 
         pub(crate) fn attach(&self, _engine: &Arc<Engine>) {}
 
-        pub(crate) fn may_approve(&self, _app: Uuid, _kind: DraftKind) -> Result<(), BridgeError> {
+        pub(crate) fn may_approve(
+            &self,
+            _app: Uuid,
+            _draft: Uuid,
+            _kind: DraftKind,
+        ) -> Result<(), BridgeError> {
             Ok(())
         }
 
-        pub(crate) fn approving(&self, _app: Uuid, _draft: Uuid) {}
+        pub(crate) fn approving(&self, _app: Uuid, _draft: Uuid) -> bool {
+            false
+        }
 
         pub(crate) fn not_approved(&self, _app: Uuid, _draft: Uuid) {}
 
@@ -800,14 +818,19 @@ mod tests {
         let app = grants
             .add("A", &key(1).sha256(), Default::default())
             .unwrap();
-        apps.may_approve(app.id, DraftKind::Route).unwrap();
-        let err = apps.may_approve(app.id, DraftKind::StartRoute).unwrap_err();
+        apps.may_approve(app.id, Uuid::nil(), DraftKind::Route)
+            .unwrap();
+        let err = apps
+            .may_approve(app.id, Uuid::nil(), DraftKind::StartRoute)
+            .unwrap_err();
         assert_eq!(
             err.message,
             "That app may no longer use routes, so its proposal is gone."
         );
         grants.remove(app.id).unwrap();
-        let err = apps.may_approve(app.id, DraftKind::Marks).unwrap_err();
+        let err = apps
+            .may_approve(app.id, Uuid::nil(), DraftKind::Marks)
+            .unwrap_err();
         assert_eq!(
             err.message,
             "That app was removed, so its proposal is gone."
@@ -832,17 +855,26 @@ mod tests {
                    so this proposal can't be approved.";
 
         // No switch file yet: off.
-        let err = apps.may_approve(there.id, DraftKind::Marks).unwrap_err();
+        let err = apps
+            .may_approve(there.id, Uuid::nil(), DraftKind::Marks)
+            .unwrap_err();
         assert_eq!(err.message, off);
         assert_eq!(err.kind, BridgeErrorKind::NotFound);
         switch(true);
-        apps.may_approve(there.id, DraftKind::Marks).unwrap();
+        apps.may_approve(there.id, Uuid::nil(), DraftKind::Marks)
+            .unwrap();
         switch(false);
-        let err = apps.may_approve(there.id, DraftKind::Marks).unwrap_err();
+        let err = apps
+            .may_approve(there.id, Uuid::nil(), DraftKind::Marks)
+            .unwrap_err();
         assert_eq!(err.message, off);
-        apps.may_approve(here.id, DraftKind::Marks).unwrap();
+        apps.may_approve(here.id, Uuid::nil(), DraftKind::Marks)
+            .unwrap();
         std::fs::write(data.join("vpn.json"), "rubbish").unwrap();
-        assert!(apps.may_approve(there.id, DraftKind::Marks).is_err());
+        assert!(
+            apps.may_approve(there.id, Uuid::nil(), DraftKind::Marks)
+                .is_err()
+        );
     }
 
     #[test]
