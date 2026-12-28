@@ -7,6 +7,8 @@
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/plugins/field_layer.dart';
 import 'package:dhruva/plugins/time_bar.dart';
+import 'package:dhruva/map/vector/vector_layer.dart';
+import 'package:dhruva/map/vector/vector_painter.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
@@ -65,12 +67,10 @@ void main() {
     expect(api.fieldTileRequests.length, greaterThan(first));
   });
 
-  testWidgets('a shaded layer asks for PNG tiles through a tile layer', (
-    tester,
-  ) async {
+  testWidgets('a shaded layer asks for PNG tiles', (tester) async {
     api.fieldLayerList = [w.windLayer(look: FieldLookDto.shading)];
     await pump(tester);
-    expect(find.byType(TileLayer), findsOneWidget);
+    expect(find.byType(FieldPngLayer), findsOneWidget);
     expect(api.fieldTileRequests, isNotEmpty);
   });
 
@@ -84,5 +84,89 @@ void main() {
     api.fieldTileRequests.clear();
     await tester.pump(const Duration(seconds: 2));
     expect(api.fieldTileRequests, isEmpty);
+  });
+
+  group('while the chart time moves', () {
+    VectorPainter painter(WidgetTester tester) => tester
+        .widgetList<CustomPaint>(find.byType(CustomPaint))
+        .map((c) => c.painter)
+        .whereType<VectorPainter>()
+        .single;
+
+    testWidgets('draw lists: no blank frame between steps, newest wins', (
+      tester,
+    ) async {
+      api.fieldTileResult = FieldTileDto(
+        png: false,
+        bytes: FakeEngineApi.drawListSample,
+      );
+      api.fieldTileDelay = const Duration(milliseconds: 150);
+      await pump(tester);
+      // The first tiles arrive.
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(painter(tester).tiles, isNotEmpty);
+      // Play: a step every 0.5 s, each tile taking 150 ms.
+      time.togglePlay();
+      var blank = 0;
+      for (var i = 0; i < 40; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+        if (painter(tester).tiles.isEmpty) blank++;
+      }
+      expect(blank, 0, reason: 'frames with no field tile while playing');
+      expect(time.time.utcMs, greaterThan(w.nowMs + 3 * w.hourMs));
+      // Stop and let the last step's tiles arrive: only they are kept.
+      time.stopPlay();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump(const Duration(milliseconds: 500));
+      final state = tester.state<VectorChartLayerState>(
+        find.byType(VectorChartLayer),
+      );
+      final gens = {for (final k in state.debugCachedKeys) k.$4};
+      expect(gens, hasLength(1), reason: 'no tile of an older step is left');
+      expect(painter(tester).tiles, isNotEmpty);
+      // The last tiles were asked at the last step.
+      expect(api.fieldTileTimes.last, time.time.utcMs);
+    });
+
+    testWidgets('PNG shading: no blank frame between steps either', (
+      tester,
+    ) async {
+      api.fieldLayerList = [w.windLayer(look: FieldLookDto.shading)];
+      api.fieldTileResult = FieldTileDto(
+        png: true,
+        bytes: TileProvider.transparentImage,
+      );
+      api.fieldTileDelay = const Duration(milliseconds: 150);
+      await pump(tester);
+      Future<void> settle() => tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 50)),
+      );
+      // Real decoding needs real time.
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+        await settle();
+      }
+      final state = tester.state<FieldPngLayerState>(
+        find.byType(FieldPngLayer),
+      );
+      expect(state.debugShown, isNotEmpty);
+      time.togglePlay();
+      var blank = 0;
+      for (var i = 0; i < 30; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+        await settle();
+        if (state.debugShown.isEmpty) blank++;
+      }
+      expect(blank, 0);
+      time.stopPlay();
+      for (var i = 0; i < 8; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+        await settle();
+      }
+      final latest = tester
+          .widget<FieldPngLayer>(find.byType(FieldPngLayer))
+          .generation;
+      expect(state.debugShown.values.toSet(), {latest});
+    });
   });
 }

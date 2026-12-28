@@ -2155,6 +2155,12 @@ class FakeEngineApi extends EngineApi {
   final fieldTileRequests = <(String, int, int, int)>[];
   FieldTileDto? fieldTileResult;
 
+  /// How long [fieldTile] takes to answer (zero: at once).
+  Duration fieldTileDelay = Duration.zero;
+
+  /// The chart time each [fieldTile] was asked at (what the engine draws).
+  final fieldTileTimes = <int>[];
+
   /// What [fieldLegend] returns.
   List<FieldLegendBandDto> fieldLegendBands = const [];
 
@@ -2535,6 +2541,11 @@ class FakeEngineApi extends EngineApi {
     ColourModeDto mode,
   ) async {
     fieldTileRequests.add((layer, z, x, y));
+    final at = chartTime().utcMs;
+    fieldTileTimes.add(at);
+    if (fieldTileDelay > Duration.zero) {
+      await Future<void>.delayed(fieldTileDelay);
+    }
     return fieldTileResult;
   }
 

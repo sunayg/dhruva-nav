@@ -134,12 +134,14 @@ class FieldLayer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // The same widget at every step (no key that changes): the tiles of the
+    // step before stay drawn until the new step's tiles arrive.
     if (look == FieldLookDto.shading) {
-      return TileLayer(
-        key: ValueKey((layer, generation)),
-        tileProvider: FieldTileProvider(api, layer, mode, generation),
-        maxNativeZoom: 20,
-        tileDisplay: const TileDisplay.instantaneous(),
+      return FieldPngLayer(
+        api: api,
+        layer: layer,
+        mode: mode,
+        generation: generation,
       );
     }
     return VectorChartLayer(
@@ -149,111 +151,233 @@ class FieldLayer extends StatelessWidget {
       tileSource: _drawList,
       colourSource: (m) => api.pluginPalette(m),
       inFlight: 2,
+      keepStale: true,
     );
   }
 }
 
-/// Tiles of a shaded field layer, as images.
-class FieldTileProvider extends TileProvider {
-  FieldTileProvider(this.api, this.layer, this.mode, this.generation);
+/// A shaded field layer: PNG tiles drawn on the map. Like a vector layer
+/// that keeps stale tiles, a new [generation] (the chart time moved) keeps
+/// the images of the step before, each until its new tile is decoded; a
+/// tile of an older step never lands over a newer one.
+class FieldPngLayer extends StatefulWidget {
+  const FieldPngLayer({
+    super.key,
+    required this.api,
+    required this.layer,
+    required this.mode,
+    required this.generation,
+  });
 
   final EngineApi api;
   final String layer;
   final ColourModeDto mode;
   final int generation;
 
-  final _queue = RenderQueue(2);
-
   @override
-  ImageProvider getImage(TileCoordinates coordinates, TileLayer options) =>
-      FieldTileImage(
-        api,
-        layer,
-        coordinates.z,
-        coordinates.x,
-        coordinates.y,
-        mode,
-        generation,
-        _queue,
-      );
+  State<FieldPngLayer> createState() => FieldPngLayerState();
 }
 
-@immutable
-class FieldTileImage extends ImageProvider<FieldTileImage> {
-  const FieldTileImage(
-    this.api,
-    this.layer,
-    this.z,
-    this.x,
-    this.y,
-    this.mode,
-    this.generation,
-    this.queue,
-  );
+typedef _PngKey = (int, int, int);
 
-  final EngineApi api;
-  final String layer;
-  final int z;
-  final int x;
-  final int y;
-  final ColourModeDto mode;
+class _PngTile {
+  _PngTile(this.generation, this.image, this.rank);
   final int generation;
-  final RenderQueue queue;
+
+  /// Null: the tile has nothing.
+  final ui.Image? image;
+  final int rank;
+}
+
+@visibleForTesting
+class FieldPngLayerState extends State<FieldPngLayer> {
+  /// Tiles kept, at most (a screen of tiles is far fewer).
+  static const maxTiles = 96;
+
+  final _tiles = <_PngKey, _PngTile>{};
+  final _pending = <(int, int, int, int)>{};
+  final _queue = RenderQueue(2);
+  Set<_PngKey> _wanted = const {};
+  Timer? _busy;
+  int _rank = 0;
+  final _ranks = <int, int>{};
+
+  /// Tiles painted now, for tests: place and the generation they were
+  /// asked for.
+  @visibleForTesting
+  Map<(int, int, int), int> get debugShown => {
+    for (final e in _tiles.entries)
+      if (e.value.image != null) e.key: e.value.generation,
+  };
 
   @override
-  Future<FieldTileImage> obtainKey(ImageConfiguration configuration) =>
-      SynchronousFuture(this);
-
-  @override
-  ImageStreamCompleter loadImage(
-    FieldTileImage key,
-    ImageDecoderCallback decode,
-  ) => MultiFrameImageStreamCompleter(
-    codec: _load(key, decode),
-    scale: 1,
-    debugLabel: 'field tile $layer $z/$x/$y g$generation',
-  );
-
-  Future<ui.Codec> _load(
-    FieldTileImage key,
-    ImageDecoderCallback decode,
-  ) async {
-    Future<ui.Codec> blank({required bool evict}) async {
-      // A tile that failed must not stay cached.
-      if (evict) {
-        scheduleMicrotask(() => PaintingBinding.instance.imageCache.evict(key));
-      }
-      return decode(
-        await ui.ImmutableBuffer.fromUint8List(TileProvider.transparentImage),
-      );
-    }
-
-    await queue.acquire();
-    FieldTileDto? tile;
-    try {
-      tile = await _askTile(api, layer, z, x, y, logicalPxPerMm(), mode);
-    } catch (e) {
-      debugPrint('Field tile $z/$x/$y failed: $e');
-      return blank(evict: true);
-    } finally {
-      queue.release();
-    }
-    if (tile == null || !tile.png) return blank(evict: false);
-    return decode(await ui.ImmutableBuffer.fromUint8List(tile.bytes));
+  void initState() {
+    super.initState();
+    _ranks[widget.generation] = _rank++;
   }
 
   @override
-  bool operator ==(Object other) =>
-      other is FieldTileImage &&
-      identical(other.api, api) &&
-      other.layer == layer &&
-      other.z == z &&
-      other.x == x &&
-      other.y == y &&
-      other.mode == mode &&
-      other.generation == generation;
+  void didUpdateWidget(FieldPngLayer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final old = oldWidget;
+    if (old.generation != widget.generation) {
+      _ranks[widget.generation] = _rank++;
+      final held = {
+        for (final t in _tiles.values) t.generation,
+        ...{for (final g in _pending) g.$4},
+        widget.generation,
+      };
+      _ranks.removeWhere((g, _) => !held.contains(g));
+    }
+    if (!identical(old.api, widget.api) || old.layer != widget.layer) {
+      _clear();
+    }
+  }
 
   @override
-  int get hashCode =>
-      Object.hash(identityHashCode(api), layer, z, x, y, mode, generation);
+  void dispose() {
+    _busy?.cancel();
+    _clear();
+    super.dispose();
+  }
+
+  void _clear() {
+    for (final t in _tiles.values) {
+      t.image?.dispose();
+    }
+    _tiles.clear();
+  }
+
+  Future<void> _fetch(_PngKey key, int gen) async {
+    final id = (key.$1, key.$2, key.$3, gen);
+    _pending.add(id);
+    FieldTileDto? tile;
+    var failed = false;
+    var busy = false;
+    await _queue.acquire();
+    try {
+      // Scrolled off, or the step moved on, before its turn.
+      if (!mounted || !_wanted.contains(key) || gen != widget.generation) {
+        return;
+      }
+      tile = await _askTile(
+        widget.api,
+        widget.layer,
+        key.$1,
+        key.$2,
+        key.$3,
+        logicalPxPerMm(),
+        widget.mode,
+      );
+    } on TileBusy {
+      busy = true;
+    } catch (e) {
+      debugPrint('Field tile ${key.$1}/${key.$2}/${key.$3} failed: $e');
+      failed = true;
+    } finally {
+      _queue.release();
+      _pending.remove(id);
+    }
+    if (!mounted) return;
+    if (busy) {
+      _busy ??= Timer(const Duration(seconds: 1), () {
+        _busy = null;
+        if (mounted) setState(() {});
+      });
+      return;
+    }
+    if (failed) return;
+    ui.Image? image;
+    if (tile != null && tile.png) {
+      try {
+        final codec = await ui.instantiateImageCodec(tile.bytes);
+        final frame = await codec.getNextFrame();
+        codec.dispose();
+        image = frame.image;
+      } catch (e) {
+        debugPrint('Field tile cannot be drawn: $e');
+        return;
+      }
+    }
+    if (!mounted) {
+      image?.dispose();
+      return;
+    }
+    // An older step's tile never lands over a newer one.
+    final mine = _ranks[gen] ?? -1;
+    final have = _tiles[key];
+    if (have != null && have.rank > mine) {
+      image?.dispose();
+      return;
+    }
+    setState(() {
+      have?.image?.dispose();
+      _tiles[key] = _PngTile(gen, image, mine);
+      while (_tiles.length > maxTiles) {
+        final first = _tiles.keys.first;
+        if (_wanted.contains(first)) break;
+        _tiles.remove(first)?.image?.dispose();
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final camera = MapCamera.of(context);
+    final z = camera.zoom.round().clamp(0, 22);
+    final n = 1 << z;
+    final wanted = <_PngKey>{};
+    final shown = <(_PngKey, ui.Image)>[];
+    for (final (x, y) in VectorChartLayerState.visibleTiles(camera, z)) {
+      final key = (z, x % n, y);
+      wanted.add(key);
+      final have = _tiles[key];
+      if (have == null || have.generation != widget.generation) {
+        if (!_pending.contains((key.$1, key.$2, key.$3, widget.generation))) {
+          _fetch(key, widget.generation);
+        }
+      }
+      if (have?.image case final img?) shown.add(((z, x, y), img));
+    }
+    _wanted = wanted;
+    return RepaintBoundary(
+      child: SizedBox.expand(
+        child: CustomPaint(painter: _PngPainter(camera, shown)),
+      ),
+    );
+  }
+}
+
+class _PngPainter extends CustomPainter {
+  _PngPainter(this.camera, this.tiles);
+
+  final MapCamera camera;
+  final List<(_PngKey, ui.Image)> tiles;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()..filterQuality = FilterQuality.low;
+    final c = camera.projectAtZoom(camera.center);
+    final h = camera.nonRotatedSize.center(Offset.zero);
+    final th = camera.rotationRad;
+    for (final ((z, x, y), image) in tiles) {
+      final f = camera.getZoomScale(camera.zoom, z.toDouble());
+      canvas.save();
+      canvas.translate(h.dx, h.dy);
+      canvas.rotate(th);
+      canvas.translate(x * 256 * f - c.dx, y * 256 * f - c.dy);
+      canvas.scale(f);
+      canvas.drawImageRect(
+        image,
+        Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble()),
+        const Rect.fromLTWH(0, 0, 256, 256),
+        paint,
+      );
+      canvas.restore();
+    }
+  }
+
+  // A new frame whenever the widget rebuilt: the tiles list is new.
+  @override
+  bool shouldRepaint(_PngPainter old) => true;
 }
