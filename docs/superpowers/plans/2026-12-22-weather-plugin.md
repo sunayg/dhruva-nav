@@ -498,101 +498,177 @@ These cases come from the spec but no single feature test reaches them. Each has
 
 ---
 
-## Part C: the plugin (in `~/code/dhruva-weather`, after Part B and stage 4 Task 24)
+## Part C: the plugin (in `~/code/dhruva-weather`, after Part B)
 
-The SDK and test kit are pinned to the git commit of the Part B branch (spec §7.3); this moves to crates.io at 1.0.
+Part C was rewritten on 2026-12-28, after stage 4 and Part B were merged (main b13912c). The API facts below come from the merged code (notes: `weather-part-c-sdk-map.md`).
 
-### Task C1: Plugin skeleton, manifest, panel and settings
+### What the merged plugin system gives, and what it doesn't
 
-**Files:** Create `crates/plugin/{Cargo.toml,src/lib.rs,src/panel.rs,src/settings.rs}` and `plugin.toml`. Test: `crates/plugin/tests/panel.rs`, run under the test kit.
+- **WIT and SDK:**
+  - The WIT is `dhruva:plugin@0.1.0`, which stays 0.x until stage 5 ends, so the plugin checks for `dhruva:plugin@0.1.0`, not `@1`.
+  - Export with `export_plugin_with_time!`, because the plugin listens for `field-dropped`/`field-replaced`.
+  - The SDK pins wit-bindgen `=0.64.1` and needs edition 2024.
+- **The manifest holds no settings or commands.** Commands, jobs (`is-job`, `effect`), the settings JSON schema, `wants` and the panel all come in `init`'s offers.
+- **Permission names in `plugin.toml`:** `network`, `files`, `routes_read`, `notices`, with `[network] hosts`, `memory_mib = 256`, `storage_mib = 256`.
+- **`org.dhruva.weather` is reserved.** A package installs only when it is signed with a shipped project key (`crates/dhruva-engine/assets/plugin-keys/dhruva-plugins.pub`).
+- **Panel widgets:**
+  - `area` exists (a west edge greater than the east edge means the area crosses 180°), and so do `choice`, `number` (slider), `toggle`, `row`, `section`, `status`, `progress` (a `job` shows Cancel) and `button` (normal, primary or danger).
+  - There is no dialog node and no list with per-item actions. Confirmations are asked in the panel: rows of text plus buttons.
+  - A panel changes only when the plugin calls `set-panel` or `update-node`.
+- **One call at a time per plugin.** A running job blocks `on-ui`. The panel shows progress while a download runs, and Cancel goes through the engine (`is-cancelled`).
+- **`net.fetch`:**
+  - An in-memory reply is limited to about 1.9 MiB. `to-file` streams the reply to storage under a flat name of at most 128 bytes, is atomic, and is limited by the storage quota.
+  - With `to-file`, a non-2xx reply drops the body.
+  - There is no gzip and no pacing helper. At most 4 requests run at once per plugin.
+- **`files.pick-file`** returns a handle that is read at most 1 MiB at a time.
+- **Storage:**
+  - Calls are read, write, size, list, remove and rename, with names of up to 8 `/` parts and parts of at most 1 MiB.
+  - A full store answers "no room" (the SDK's `ErrorKind::StorageFull`).
+- **Fields:**
+  - Calls are `list-fields`, `publish`, `replace`, `remove` and `remove-dataset`.
+  - Per plugin: at most 64 fields, 4,000,000 points per grid, 241 valid times per field, and 128 MiB of grid data (64 MiB on Android).
+  - The store is emptied when the app starts.
+  - The app shows the newest complete run for each (plugin, `source`, quantity, level).
+- **Notices** are limited to 1 a minute per plugin.
+- **Test kit:**
+  - It runs the real host in-process, with recorded replies, `picked_file`, `storage_bytes`, `active_route`, `panel(id)`, `notices()` and `progress()`.
+  - Gaps fixed in C0: published fields can't be read back, and a non-2xx `to-file` reply keeps its body, which the engine doesn't.
+
+### Rulings for Part C
+
+- **SDK and kit come in as git dependencies** on `sunayg/dhruva-nav`, pinned to a commit (`rev`). The SDK finds its WIT through a path relative to the checkout, so a git dependency works. The pin moves to C0's merge commit once C0 lands.
+- **A second PR in `dhruva-nav`** holds C0 and C4's guide section. The weather PR stays one PR in `dhruva-weather`.
+- **`source` text is stable per model** and carries the licence wording, for example "GFS 0.25° · NOAA" or "ECMWF IFS 0.25° · ECMWF, CC BY 4.0 · via grib.bosun.io". `field-meta` has no licence slot. Each run gets a new dataset id, `<model>-<yyyymmddhh>-<8-hex area/length hash>`, or `file-<8-hex content hash>` for an opened file.
+- **What is published at start:**
+  - Saved datasets are published newest first until the store answers too-large or the field count is reached.
+  - The rest stay saved and are listed as "saved, not on the chart".
+  - Old runs are removed from the store only when the plugin deletes them. The app already shows only the newest.
+- **A grib.bosun.io 400 needs its reason.** With `to-file` the body is lost, so on a 400 (and only a 400) the plugin repeats the same GET once in memory to read the reason. This is one extra request, not a retry. On 403 or 429 it stops and names the source.
+- **Download files:**
+  - `to-file` lands under a flat name, `dl-<dataset>-<n>`.
+  - The plugin checks that the head starts with `GRIB` (`check_reply`), then renames the file into `datasets/<id>/<n>.grib`.
+  - Resume skips the parts already in `datasets/<id>/`.
+- **Pacing:** NOMADS gets at most one request a second (`std::thread::sleep` between fetches), and the job checks `is-cancelled` between fetches.
+- **Notices:** a plugin can't tell whether the panel is open. So a notice is raised when a download ends, finished or failed, and the panel shows the same line.
+- **The panel waits for the user.** The panel (C1b) is built only after the user OKs the prototype, which the Widgetbook session is redoing with the real panel code. Everything else is built first, with panel-free logic behind plain Rust functions that are tested natively, and the job and command paths tested under the kit.
+
+### Task C0 (dhruva-nav): test kit gaps
+
+**Files:** `crates/dhruva-plugin-testkit/src/{session.rs,fields.rs}` and its tests. The kit is Apache-2.0 OR MIT.
+
+- Add `Kit::published_fields() -> Vec<PublishedField>`, giving the identity, meta, grid shapes and value count of every field the plugin published, replaced or removed.
+- A non-2xx reply to a `to-file` fetch writes no file and returns `file-bytes: none`, as the engine does (net.rs:817-823).
+
+- [ ] Write the failing tests `kit_lists_published_fields` and `kit_to_file_non_2xx_writes_nothing`, then build. Commit `Test kit: read published fields, match the engine on failed downloads`.
+
+### Task C1a: Plugin skeleton, manifest, offers and settings
+
+**Files:** create `crates/plugin/{Cargo.toml,src/lib.rs,src/offers.rs,src/settings.rs}`, `plugin.toml` and `scripts/build-plugin.sh` (builds wasm32-wasip2 in release). Test: `crates/plugin/tests/skeleton.rs`, under the kit.
+
+- **Offers:**
+  - jobs `download` (effect `network`), `open-file` (`reads`), `delete-dataset` (`computes`) and `publish-saved` (`computes`, run from `init`);
+  - the settings schema `ask_above_mb` (number, default 10, `x-unit` none) and `keep_mb` (number, default 200);
+  - `wants` = field-dropped and field-replaced;
+  - the panel `weather`, a placeholder until C1b.
+- **Tests:**
+  - `manifest_has_no_position_permission`;
+  - `manifest_hosts_are_bosun_and_nomads`;
+  - `offers_jobs_and_settings`;
+  - `wasm_exports_dhruva_plugin_0_1_0` (runs `wasm-tools component wit`).
+- Commit `Plugin: skeleton, manifest and settings`.
+
+### Task C2: Datasets: open a file, keep, publish at start
+
+**Files:** create `crates/plugin/src/{datasets.rs,publish.rs}`. Tests: `crates/plugin/tests/open_file.rs` (kit), plus unit tests in `datasets.rs` against a fake `Parts` storage.
 
 **Interfaces:**
-- `init` offers one panel, `weather`, with:
-  - **Area:** "Around the active route" when one is active, otherwise "Pick an area", using the `area` widget from stage 4 Task 21.
-  - **Model:** grouped Wind / Currents, each showing resolution, longest forecast, licence and "(community server)".
-  - **Length:** days up to the model's maximum.
-  - **Step:** NOAA only.
-  - **What to get:** NOAA only; all on.
-  - **Estimated size.**
-  - **Download** and **Open GRIB file…**, side by side.
-  - **Datasets:** model, run, area, size, age and Delete for each.
-- Settings: `ask_above_mb` (number, 10), `keep_mb` (number, 200).
-- Commands (jobs): `download` (effect `network`), `open-file` (`reads`), `delete-dataset` (`computes`).
-- Manifest: per Global Constraints.
-
-- [ ] **Step 1: Write the failing tests:**
-  - `panel_has_download_and_open_side_by_side`.
-  - `area_defaults_to_route_when_active_else_pick`.
-  - `gfs_listed_under_noaa_not_bosun`.
-  - `community_models_labelled`.
-  - `manifest_has_no_position_permission`.
-- [ ] **Step 2–4:** Including `cargo build -p plugin --target wasm32-wasip2 --release` and `wasm-tools component wit`, which must show `dhruva:plugin@1`.
-- [ ] **Step 5: Commit** `Plugin: manifest, panel and settings`.
-
-### Task C2: Open a GRIB file, keep datasets, publish at start
-
-**Files:** Create `crates/plugin/src/{datasets.rs,publish.rs}`. Test: `crates/plugin/tests/open_file.rs`.
-
-**Interfaces:**
-- **`open-file` job:** `files.pick-file("Open GRIB file", ["grb","grb2","grib","grib2","gz","bz2"])`. The file is copied into `datasets/<id>/` with 1 MB reads, then `grib::read_file` runs on it, then every field is published under the dataset id, and the panel lists the parameters it skipped or doesn't show.
-- **On `init`, a job publishes every dataset already in the folder again**, because the store does not keep them across restarts.
-- **`keep_mb`:** when the folder goes over it, the plugin offers to delete the oldest dataset (never the one shown). It never deletes without a tap.
-- **Files go through `dhruva:plugin/storage`** (stage 4 protocol 4, df9422e): the plugin has no folder for `std::fs`. Kept datasets are read and written with the SDK's `storage::StorageFile` (Read, Write, Seek; parts of at most 1 MiB), by name under `datasets/<id>/`. `to-file` downloads land in the same storage. `grib::read_file` takes the bytes read from storage. When storage answers `unavailable("no room")`, or a download answers too-large, the panel says so and offers to delete the oldest dataset.
-
-- [ ] **Step 1: Write the failing tests:**
-  - `open_file_publishes_wind_and_pressure`.
-  - `file_with_bad_messages_loads_good_and_names_bad` (Review Focus 2).
-  - `datasets_published_again_at_init`.
-  - `over_keep_limit_offers_oldest_never_shown`.
-  - `quota_full_says_so`.
-- [ ] **Step 2–4.** **Step 5: Commit** `Plugin: open GRIB files, keep datasets`.
+- **`open-file` job:**
+  - It calls `pick-file("Open GRIB file", ["grb","grb2","grib","grib2","gz","bz2"])` and copies the file in 1 MiB reads into `datasets/<id>/file.grib`, with an `index.json` that holds the model or file name, run, area, size, the time it was saved, and the skipped and not-shown parameters.
+  - Then it runs `grib::read_file` and publishes every field under the dataset id (part 0/1 at 180°).
+  - The panel reports what was skipped or isn't shown yet.
+- **`publish-saved` at `init`:** follows the ruling above, calling `list-fields` first, then `replace` what exists and `publish` the rest.
+- **`keep_mb`:**
+  - When the folder goes over it, the result says which dataset is oldest and not shown, so the panel can offer it.
+  - Nothing is deleted without `delete-dataset`.
+  - `delete-dataset` calls `remove-dataset` and deletes the files.
+- **Errors:**
+  - "No room" from storage, or a too-large answer from fields, comes back as a plain reason, with the oldest dataset as the offer.
+  - A bad message is named and skipped.
+- **Tests:**
+  - `open_file_publishes_wind_and_pressure`;
+  - `file_with_bad_messages_loads_good_and_names_bad` (Review Focus 2);
+  - `datasets_published_again_at_init`;
+  - `publish_saved_stops_at_store_limit_newest_first`;
+  - `over_keep_limit_offers_oldest_never_shown`;
+  - `quota_full_says_so`;
+  - `antimeridian_file_publishes_two_parts`.
+- Commit `Plugin: open GRIB files, keep datasets`.
 
 ### Task C3: Downloads
 
-**Files:** Create `crates/plugin/src/download.rs`. Test: `crates/plugin/tests/download.rs`, with recorded replies for NOMADS steps, bosun `/models`, a bosun file, a bosun 400 and an HTML 200.
+**Files:** create `crates/plugin/src/download.rs`. Test: `crates/plugin/tests/download.rs`, with recorded replies for NOMADS steps, bosun `/models`, a bosun file, a bosun 400 (plus its in-memory repeat), an HTML 200 and a 429.
 
 **Interfaces:**
 - **Order of work:**
-  1. `estimate_bytes`;
-  2. if the estimate is above `ask_above_mb`, a confirm node ("This download is about 34 MB. Download anyway?");
-  3. for bosun, `latest_run` from `/models`;
-  4. `plan`;
-  5. one `net.fetch` per `Fetch` with `to-file`, with `check_reply` on the first bytes, NOMADS paced at ≤ 1 per second, and progress after each fetch;
-  6. `is-cancelled` checked between fetches;
-  7. `read_file`, then publish.
-- **The dataset shown stays until the new one has published.**
-- **Resume:** fetches whose files are already complete are skipped.
-- **On a bosun failure** (no answer, 5xx or outdated), the panel shows the reason and a one-tap "Get GFS from NOAA instead". On 403 or 429 it stops and names the source; there are no retries.
-- **Privacy line** under Download: "<server> will see the area you ask for."
-- **When the panel is closed,** a `notices` notice says the download finished or failed.
+  1. `estimate_bytes`; above `ask_above_mb`, the job needs `confirmed=true` in its args, or it returns `needs-confirm` with the size;
+  2. for bosun, `latest_run` from `/models` (if the run is not newer than the saved one, say so and fetch nothing);
+  3. `plan`;
+  4. fetches as in the rulings, with `jobs.progress` after each ("12 of 41 steps");
+  5. `read_file`, then publish under the new dataset id.
+- **The shown forecast stays** until the new one has published.
+- **On a bosun failure** (no answer, 5xx, outdated, or a 400 with its reason), the result carries the reason and `offer-gfs`.
+- **The area** comes from the job args, as a geo-box. "Around the active route" is computed in `area.rs`: the route's box plus 2°, crossing 180° where needed.
+- **Tests:**
+  - `nomads_download_41_steps_paced`;
+  - `bosun_download_single_file_published`;
+  - `ask_above_10_mb_needs_confirm`;
+  - `cancel_keeps_finished_steps_and_old_forecast` (Review Focus 4);
+  - `resume_fetches_only_missing`;
+  - `bosun_400_reason_shown_and_gfs_offered` (Review Focus 5);
+  - `bosun_outdated_offers_gfs`;
+  - `html_reply_refused`;
+  - `429_stops_no_retry`;
+  - `no_request_without_lastrun_change`;
+  - `route_area_plus_2_deg_crosses_180`.
+- Commit `Plugin: downloads from NOAA and grib.bosun.io`.
 
-- [ ] **Step 1: Write the failing tests:**
-  - `nomads_download_41_steps_paced`.
-  - `bosun_download_single_file_published`.
-  - `ask_above_10_mb_then_proceed`.
-  - `cancel_keeps_finished_steps_and_old_forecast` (Review Focus 4).
-  - `resume_fetches_only_missing`.
-  - `bosun_400_reason_shown_and_gfs_offered` (Review Focus 5).
-  - `bosun_outdated_offers_gfs`.
-  - `html_reply_refused`.
-  - `429_stops_no_retry`.
-  - `no_request_without_lastrun_change` (no polling).
-- [ ] **Step 2–4.** **Step 5: Commit** `Plugin: downloads from NOAA and grib.bosun.io`.
+### Task C1b: The panel (after the user OKs the prototype)
+
+**Files:** create `crates/plugin/src/panel.rs`. Test: `crates/plugin/tests/panel.rs`.
+
+- It builds the approved design from the panel widgets and wires its actions to the C2 and C3 jobs and their results.
+- The approved Widgetbook version is the spec. The HTML is `docs/superpowers/specs/2026-12-28-weather-panel-prototype.html` in `dhruva-nav`.
+- **Tests:**
+  - `panel_has_download_and_open_side_by_side`;
+  - `area_defaults_to_route_when_active_else_pick`;
+  - `gfs_from_noaa_default_bosun_labelled`;
+  - `above_limit_asks_in_panel`;
+  - `failure_offers_gfs_one_tap`;
+  - `delete_asks_in_place`;
+  - `no_duplicate_node_ids` (`kit.problems()` is empty).
+- Commit `Plugin: weather panel`.
 
 ### Task C4: Release workflow, signing and the guide
 
 **Files:**
-- Create `.github/workflows/release.yml`, `scripts/pack.sh`, `docs/user-guide.md` and `CHANGELOG.md`.
-- In `dhruva-nav`: add one section, "Weather", to the user guide, linking to the plugin's release page.
+- In `dhruva-weather`: `.github/workflows/release.yml`, `scripts/pack.sh` (wraps `dhruva-nav`'s `scripts/pack-plugin.sh`), `docs/user-guide.md` and `CHANGELOG.md`.
+- In `dhruva-nav` (the C0 PR): one section, "Weather", in the user guide, linking to the plugin's release page.
 
 **Interfaces:**
 - A tag `vX.Y.Z` builds with the pinned toolchain and `--locked`, with `SOURCE_DATE_EPOCH` set.
-- It packs `org.dhruva.weather-X.Y.Z.dhruvaplugin` (`plugin.toml` with the sha256 of each file, plus `plugin.wasm`), signs `plugin.toml` with minisign using a secret from the GitHub environment `release`, which needs the user's approval, adds `plugin.toml.pub`, and attaches everything to the GitHub Release.
-- The public key is added to `dhruva-nav`'s shipped keys (stage 4 Task 23).
+- It packs and signs with the project key (`dhruva-plugins.pub`). The secret is in the GitHub environment `release`, which needs the user's approval; the user sets it up, using the steps in `docs/releasing.md`.
+- It attaches the package to the GitHub Release.
+- No new key is added: the reserved id needs the shipped project key.
 
-- [ ] **Step 1:** Write a failing check, `scripts/pack.sh` followed by an install of the package in the test kit: `package_installs_with_project_key`.
-- [ ] **Step 2–4.** Generating the signing key and setting up the GitHub environment are done **by the user** (the steps are written in `docs/releasing.md`); the plan never handles the secret key.
-- [ ] **Step 5: Commit** `Release: signed packages and the user guide`.
+- [ ] A failing check, `package_installs_with_project_key`, packs the plugin with a throwaway test key and installs it through the kit with that key trusted.
+- [ ] Commit `Release: signed packages and the user guide`.
+
+### Task C5: Check with real data on the emulator
+
+- Download a real small GFS forecast and a real grib.bosun.io ECMWF file (once each, by hand), and install the built plugin on the emulator through the e2e rig (a `weather-real` e2e test, like `weather-ui`).
+- Shading must draw for wind, pressure, waves and rain in Day, Dusk and Night, in both sizes, with screenshots.
+- Also check the time bar, Weather here, and the panel flows (once C1b is in).
+- Findings go back into the PR. Anything for the app goes to dhruva-nav issues.
 
 ---
 
@@ -600,7 +676,7 @@ The SDK and test kit are pinned to the git commit of the Part B branch (spec §7
 
 - **Now:** A1, then A2. A3 and A7 can run in parallel after A2 (A7 doesn't depend on A2). Then A4, A5, A6.
 - **Part B (stage 4 merged 2026-12-28):** B1, B2, B3, B3b, B4, B5, in that order, one at a time.
-- **After B and stage 4 Task 24:** C1, C2, C3, C4.
+- **Part C (Part B merged 2026-12-28):** C0 (dhruva-nav), C1a, C2, C3, then C1b once the user OKs the panel, C4, C5. One at a time.
 
 ## Self-review notes
 
