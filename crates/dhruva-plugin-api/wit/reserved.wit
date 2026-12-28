@@ -20,6 +20,11 @@ interface time-events {
         /// A field this plugin read was replaced by a new one (the field
         /// id).
         field-replaced(string),
+        /// The list of fields changed: other plugins published, replaced or
+        /// removed some. Read `list-fields` again. Many changes make one
+        /// event, at most one a second. Needs the `fields-read` permission;
+        /// a plugin is not told of its own changes.
+        fields-changed,
     }
 }
 

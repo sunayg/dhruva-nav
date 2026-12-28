@@ -130,6 +130,7 @@ struct Published {
     faults: Vec<(FaultKind, String)>,
     unrecorded: Vec<String>,
     problems: Vec<String>,
+    warnings: Vec<String>,
 }
 
 struct Shared {
@@ -250,11 +251,13 @@ impl Shared {
             Request::SetPanel { panel, tree } => {
                 let mut p = lock(&self.published);
                 p.problems.extend(checks::check_panel(&panel, &tree));
+                p.warnings.extend(checks::unknown_hints(&panel, &tree));
                 p.panels.insert(panel, tree);
                 done(Ok(()))
             }
             Request::UpdateNode { panel, node } => {
                 let mut p = lock(&self.published);
+                p.warnings.extend(checks::unknown_hints(&panel, &node));
                 let replaced = p
                     .panels
                     .get_mut(&panel)
@@ -983,6 +986,12 @@ impl Kit {
         self.time_event(dhruva_plugin_protocol::TimeEvent::FieldReplaced(id.into()))
     }
 
+    /// Another plugin published, replaced or removed a field. The app sends
+    /// this only to a plugin with the `fields-read` permission.
+    pub fn fields_changed(&mut self) -> Result<(), CallError> {
+        self.time_event(dhruva_plugin_protocol::TimeEvent::FieldsChanged)
+    }
+
     /// A press, a toggle, a typed value in one of the plugin's panels. If
     /// the plugin starts a job with `jobs.start` while it handles it, the
     /// job runs when this call has returned, as it does in the app, and ends
@@ -1134,6 +1143,12 @@ impl Kit {
     /// far (empty is a pass).
     pub fn problems(&self) -> Vec<String> {
         lock(&self.shared.published).problems.clone()
+    }
+
+    /// Things that are allowed but may be a slip: today, display hints the
+    /// app does not know.
+    pub fn warnings(&self) -> Vec<String> {
+        lock(&self.shared.published).warnings.clone()
     }
 }
 

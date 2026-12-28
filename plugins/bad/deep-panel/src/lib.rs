@@ -44,6 +44,8 @@ impl Guest for DeepPanel {
                     UiKind::Column
                 },
                 child_count: u32::from(i + 1 != DEPTH),
+                off: None,
+                hints: Vec::new(),
             })
             .collect();
         match ui::set_panel("deep", &tree) {
