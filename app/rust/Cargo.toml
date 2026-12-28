@@ -32,6 +32,10 @@ dhruva-ai-tools = { path = "../../crates/dhruva-ai-tools" }
 # The desk's chart-check thread runs at a low priority.
 rustix = { version = "1", features = ["process"] }
 
+# The end-to-end test drives the MCP server's tools against the real desk.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+dhruva-ai-tools = { path = "../../crates/dhruva-ai-tools", features = ["reader"] }
+
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
 

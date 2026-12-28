@@ -16,7 +16,7 @@ use dhruva_ai_tools::drafts_box::{DraftBox, DraftState, Proposal};
 use dhruva_ai_tools::gate::{Allow, AppGrant, AppKey, Grants};
 use dhruva_ai_tools::live::{
     AlarmsNow, Ask, BoatNow, DraftNow, FixNow, Live, No, OpenDesk, RouteNow, Told, WeatherAsk,
-    WeatherNow, WeatherValue,
+    WeatherNow, WeatherValue, words,
 };
 use dhruva_ai_tools::reader::ReaderConfig;
 use dhruva_ai_tools::tools::*;
@@ -305,7 +305,7 @@ fn wind(places: &[WeatherAsk]) -> Result<Told, No> {
         values: (0..places.len())
             .map(|ask| WeatherValue {
                 ask,
-                what: "wind_kn".into(),
+                what: "wind_speed_kn".into(),
                 value: 12.346,
                 from_deg: Some(270.0),
                 towards_deg: None,
@@ -770,6 +770,49 @@ fn a_long_weather_answer_leaves_places_out_and_says_so() {
     assert_eq!(places[places.len() - 1]["lat_deg"], 49.9);
     let left = format!("{} of 100 places", 100 - places.len());
     assert!(a["places_not_shown"].as_str().unwrap().contains(&left));
+}
+
+/// A real Dhruva refuses 25 places that hold too much for one answer.
+#[test]
+fn weather_too_much_for_one_answer_is_asked_in_smaller_parts() {
+    let w = World::new();
+    w.save_route("Long", 30);
+    w.let_in(ALL);
+    let (_open, _) = w.open(fake(|_, ask| {
+        let Ask::Weather(places) = ask else {
+            return Err(No::Failed);
+        };
+        if places.len() > 10 {
+            return Err(No::Refused(words::TOO_MUCH_WEATHER.into()));
+        }
+        let Ok(Told::Weather(mut weather)) = wind(places) else {
+            return Err(No::Failed);
+        };
+        for v in &mut weather.values {
+            v.value = places[v.ask].lat_deg;
+        }
+        Ok(Told::Weather(weather))
+    }));
+    let a = ok(w.desk().call(along("Long")));
+    let places = a["places"].as_array().unwrap();
+    assert_eq!(places.len(), 30);
+    for p in places {
+        let value = p["values"][0]["value"].as_f64().unwrap();
+        assert!((value - p["lat_deg"].as_f64().unwrap()).abs() < 0.01, "{p}");
+    }
+}
+
+#[test]
+fn one_place_with_too_much_weather_is_said() {
+    let w = World::new();
+    w.let_in(ALL);
+    let (_open, _) = w.open(fake(|_, _| {
+        Err(No::Refused(words::TOO_MUCH_WEATHER.into()))
+    }));
+    assert_eq!(
+        error(w.desk().call(at_point(0, 3))),
+        words::TOO_MUCH_WEATHER
+    );
 }
 
 #[test]

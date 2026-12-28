@@ -21,6 +21,11 @@ use dhruva_ai_tools::drafts_box::{
     DraftBox, DraftState, ENDED, EXPIRED, Proposal, Waiting, apps_with_drafts, remove_box,
 };
 use dhruva_ai_tools::gate::{AppGrant, Grants};
+use dhruva_ai_tools::live::words::{
+    ANCHOR_DRAGGING, ANCHOR_GPS_LOST, ANCHOR_NOT_ON_THIS_DEVICE, ANCHOR_OFF, ANCHOR_POOR_ACCURACY,
+    ANCHOR_WATCHING, FOLLOWING, KNOWN_ALREADY, MAX_WEATHER_ASKS, MAX_WEATHER_BYTES, MOB, NO_ROOM,
+    NO_SUCH_ROUTE, STARTING, TOO_MANY, TOO_MANY_PLACES, TOO_MUCH_WEATHER,
+};
 use dhruva_ai_tools::live::{
     AlarmsNow, Ask, BoatNow, DraftNow, FixNow, Live, No, RouteNow, Told, WeatherAsk, WeatherNow,
     WeatherValue,
@@ -50,9 +55,6 @@ const STRANGER_KEPT: Duration = Duration::from_secs(7 * 24 * 3600);
 /// Ids of ended drafts remembered, and ends still to be written.
 const ENDED_KEPT: usize = 2000;
 const UNWRITTEN_KEPT: usize = 500;
-const MAX_WEATHER_ASKS: usize = 25;
-/// Leaves room in the 64 KiB of an answer for what is around the values.
-const MAX_WEATHER_BYTES: usize = 60 * 1024;
 /// As long as a source or a restore error may be in an answer.
 const MAX_TEXT_CHARS: usize = 200;
 const NICE: i32 = 10;
@@ -288,19 +290,11 @@ impl LiveDesk {
         match engine.add_ai_draft(&ai_draft(app, waiting)) {
             Ok(d) => Ok(draft_now(&d)),
             Err(why) => Err(match why {
-                AiDraftRefused::TooMany => {
-                    refused("20 proposals are already waiting. A person must answer some first.")
-                }
-                AiDraftRefused::NotReady => {
-                    refused("Dhruva is still starting. Ask again in a few seconds.")
-                }
-                AiDraftRefused::Following => {
-                    refused("A route is being followed. A person must stop it first.")
-                }
-                AiDraftRefused::Mob => {
-                    refused("A man overboard alarm is active. A person must clear it first.")
-                }
-                AiDraftRefused::NoSuchRoute => refused("There is no saved route with that id."),
+                AiDraftRefused::TooMany => refused(TOO_MANY),
+                AiDraftRefused::NotReady => refused(STARTING),
+                AiDraftRefused::Following => refused(FOLLOWING),
+                AiDraftRefused::Mob => refused(MOB),
+                AiDraftRefused::NoSuchRoute => refused(NO_SUCH_ROUTE),
                 AiDraftRefused::Expired => {
                     end(book, &files, app, id, DraftState::Expired, EXPIRED);
                     refused(EXPIRED)
@@ -311,7 +305,7 @@ impl LiveDesk {
                     if !follow && why != ALREADY_KNOWN && why != TOO_LARGE {
                         end(book, &files, app, id, DraftState::Refused, &why);
                     }
-                    No::Refused(why)
+                    No::Refused(engine_reason(&why))
                 }
             }),
         }
@@ -333,9 +327,7 @@ impl LiveDesk {
 
     fn weather(&self, asks: &[WeatherAsk], until: Instant) -> Result<Told, No> {
         if asks.len() > MAX_WEATHER_ASKS {
-            return Err(No::Refused(
-                "Ask for at most 25 places and times at once.".to_string(),
-            ));
+            return Err(No::Refused(TOO_MANY_PLACES.to_string()));
         }
         let asks: Vec<(LatLon, i64)> = asks
             .iter()
@@ -366,9 +358,7 @@ impl LiveDesk {
         let told = Told::Weather(now);
         match serde_json::to_vec(&told) {
             Ok(bytes) if bytes.len() <= MAX_WEATHER_BYTES => Ok(told),
-            Ok(_) => Err(No::Refused(
-                "Too much weather for one answer. Ask for fewer places and times.".to_string(),
-            )),
+            Ok(_) => Err(No::Refused(TOO_MUCH_WEATHER.to_string())),
             Err(_) => Err(No::Failed),
         }
     }
@@ -488,6 +478,15 @@ impl Live for LiveDesk {
     }
 }
 
+/// Why the engine did not take a draft, as a sentence for the app.
+fn engine_reason(why: &str) -> String {
+    match why {
+        ALREADY_KNOWN => KNOWN_ALREADY.to_string(),
+        TOO_LARGE => NO_ROOM.to_string(),
+        why => format!("Dhruva could not take it: {why}."),
+    }
+}
+
 /// Say in its file, and remember, how a draft that was not queued ended.
 fn end(book: &mut Book, files: &DraftBox, app: &AppGrant, id: Uuid, state: DraftState, why: &str) {
     if state == DraftState::Refused {
@@ -600,12 +599,12 @@ fn boat_now(s: &NavSnapshot, names: bool) -> BoatNow {
 /// MOB positions are not given.
 fn alarms_now(s: &NavSnapshot) -> AlarmsNow {
     let (anchor, anchor_alarm, anchor_distance_m) = match &s.anchor {
-        AnchorState::Disarmed => ("off", false, None),
-        AnchorState::Watching { distance_m, .. } => ("watching", false, Some(*distance_m)),
-        AnchorState::Dragging { distance_m } => ("dragging", true, Some(*distance_m)),
-        AnchorState::GpsLost { .. } => ("gps_lost", true, None),
-        AnchorState::PoorAccuracy { .. } => ("poor_accuracy", true, None),
-        AnchorState::NotOnThisDevice => ("not_on_this_device", true, None),
+        AnchorState::Disarmed => (ANCHOR_OFF, false, None),
+        AnchorState::Watching { distance_m, .. } => (ANCHOR_WATCHING, false, Some(*distance_m)),
+        AnchorState::Dragging { distance_m } => (ANCHOR_DRAGGING, true, Some(*distance_m)),
+        AnchorState::GpsLost { .. } => (ANCHOR_GPS_LOST, true, None),
+        AnchorState::PoorAccuracy { .. } => (ANCHOR_POOR_ACCURACY, true, None),
+        AnchorState::NotOnThisDevice => (ANCHOR_NOT_ON_THIS_DEVICE, true, None),
     };
     let (mob, mob_sounding, mob_elapsed_s) = match &s.mob {
         MobState::Inactive => (false, false, None),
@@ -1146,6 +1145,21 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_engines_reasons_are_sentences() {
+        use dhruva_engine::{ALREADY_KNOWN, TOO_LARGE};
+
+        assert_eq!(
+            super::engine_reason(ALREADY_KNOWN),
+            "Dhruva already knows that proposal. Look at my_drafts."
+        );
+        assert!(super::engine_reason(TOO_LARGE).starts_with("That proposal is too big"));
+        assert_eq!(
+            super::engine_reason("no marks were proposed"),
+            "Dhruva could not take it: no marks were proposed."
+        );
+    }
+
+    #[test]
     fn weather_takes_25_places_at_most() {
         let r = Rig::new();
         let app = r.app(1, NONE);
@@ -1514,5 +1528,42 @@ pub(crate) mod tests {
         assert!(second.1.draft_summaries().is_empty());
         drop(first);
         shows(&second.1);
+    }
+
+    #[test]
+    fn a_window_opened_before_any_app_was_let_in_takes_over() {
+        use crate::connected_apps::ConnectedApps;
+
+        let dir = TempDir::new().unwrap();
+        let data = dir.path().join("data");
+        let own = dir.path().join("own");
+        let window = |n: u8| {
+            let engine = open_engine(&dir.path().join(format!("engine{n}")));
+            let apps = ConnectedApps::with_own_dir(&data, Some(own.clone()));
+            apps.attach(&engine);
+            apps.sync();
+            (apps, engine)
+        };
+        let first = window(1);
+        let second = window(2);
+        assert!(!second.0.desk_open());
+        // Let in through the first window only.
+        let app = Grants::at(&data).add("A", &key(1).sha256(), ALL).unwrap();
+        first.0.sync();
+        DraftBox::at(&own, app.id)
+            .put(&app.key_sha256, &marks(), None, Utc::now())
+            .unwrap();
+        // The second window sees the list by itself.
+        let start = Instant::now();
+        while !second.0.desk_open() {
+            assert!(start.elapsed() < Duration::from_secs(8), "not watching");
+            thread::sleep(Duration::from_millis(20));
+        }
+        drop(first);
+        let start = Instant::now();
+        while second.1.draft_summaries().is_empty() {
+            assert!(start.elapsed() < WAIT, "no draft");
+            thread::sleep(Duration::from_millis(20));
+        }
     }
 }

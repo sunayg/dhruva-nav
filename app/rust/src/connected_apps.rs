@@ -15,9 +15,10 @@ pub(crate) const SUPPORTED: bool = cfg!(target_os = "linux");
 #[cfg(target_os = "linux")]
 mod linux {
     use std::path::{Path, PathBuf};
-    use std::sync::mpsc::{Receiver, channel};
+    use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
     use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
     use std::thread;
+    use std::time::Duration;
 
     use dhruva_ai_tools::gate::{Allow, GateError, Grants, own_dir};
     use dhruva_ai_tools::live::OpenDesk;
@@ -32,6 +33,9 @@ mod linux {
     use crate::live_desk::LiveDesk;
 
     const DAMAGED: &str = "The list of apps can't be read, so nobody is let in.";
+    /// How often the list is read for a change made in another window.
+    const WATCH_EVERY: Duration = Duration::from_secs(5);
+    const NICE: i32 = 10;
 
     type Sink = Box<dyn FnMut(GateEvent) -> bool + Send>;
 
@@ -58,6 +62,8 @@ mod linux {
         window: Mutex<Option<Window>>,
         watch: Arc<Mutex<Watch>>,
         desk: Arc<Mutex<Desk>>,
+        /// Ends the list's watcher when dropped.
+        watcher: Mutex<Option<Sender<()>>>,
         #[cfg(test)]
         test_pause: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     }
@@ -171,13 +177,15 @@ mod linux {
                 window: Mutex::default(),
                 watch: Arc::default(),
                 desk: Arc::default(),
+                watcher: Mutex::default(),
                 #[cfg(test)]
                 test_pause: Mutex::default(),
             }
         }
 
-        /// Answer let-in apps from `engine`, if there are any. Returns at
-        /// once: the desk starts on its own thread.
+        /// Answer let-in apps from `engine`, while there are any. Returns at
+        /// once: the desk starts on a thread that watches the list, so that an
+        /// app let in by another window is seen too.
         pub(crate) fn attach(&self, engine: &Arc<Engine>) {
             let live = LiveDesk::new(Arc::downgrade(engine), &self.data_dir, self.own_dir.clone());
             let (desk, data_dir) = (Arc::downgrade(&self.desk), self.data_dir.clone());
@@ -191,10 +199,22 @@ mod linux {
                 live.set_pause(pause);
             }
             lock(&self.desk).live = Some(live);
-            let (desk, data_dir) = (self.desk.clone(), self.data_dir.clone());
+            let (desk, data_dir) = (Arc::downgrade(&self.desk), self.data_dir.clone());
+            let (stop, stopped) = channel();
+            *lock(&self.watcher) = Some(stop);
             let started = thread::Builder::new()
-                .name("ai-attach".to_string())
-                .spawn(move || sync(&desk, &data_dir));
+                .name("ai-watch".to_string())
+                .spawn(move || {
+                    // On Linux this is the calling thread alone.
+                    let _ = rustix::process::setpriority_process(None, NICE);
+                    while let Some(desk) = desk.upgrade() {
+                        sync(&desk, &data_dir);
+                        drop(desk);
+                        if stopped.recv_timeout(WATCH_EVERY) != Err(RecvTimeoutError::Timeout) {
+                            return;
+                        }
+                    }
+                });
             if let Err(e) = started {
                 eprintln!("dhruva: AI apps get no answers: {e}");
             }
