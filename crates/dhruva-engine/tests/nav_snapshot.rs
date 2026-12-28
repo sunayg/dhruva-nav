@@ -100,9 +100,14 @@ fn age_is_from_the_receive_time() {
     e.push_fix(fix);
     clock.advance(5);
     assert_eq!(e.nav_snapshot().fix_age_s, Some(5));
-    // A clock set back never gives a negative age.
+    // A clock set back never makes an old fix read as new.
+    e.tick();
     clock.advance(-100);
-    assert_eq!(e.nav_snapshot().fix_age_s, Some(0));
+    assert_eq!(e.nav_snapshot().fix_age_s, Some(5));
+    // Nor once the engine has seen the step.
+    e.tick();
+    clock.advance(2);
+    assert_eq!(e.nav_snapshot().fix_age_s, Some(7));
 }
 
 #[test]

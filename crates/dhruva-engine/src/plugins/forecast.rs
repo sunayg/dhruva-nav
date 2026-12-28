@@ -40,32 +40,38 @@ pub struct Forecasts {
     pub unreadable: usize,
 }
 
-/// One run (dataset) of a model's quantity, its parts joined.
-struct Run {
-    /// Any part: a sample reads the other with it.
+/// One field: a whole run, or one half of a run split at the antimeridian.
+/// Each half has its own run and times.
+struct Part {
     id: String,
+    part: u8,
     run_time_ms: i64,
-    /// The order the runs came in, for two of one run time.
+    /// The order the fields came in, for two of one run time.
     generation: u64,
     valid_times_ms: Vec<i64>,
-    areas: Vec<Bbox>,
+    area: Bbox,
     readable: bool,
 }
 
-impl Run {
-    fn covers(&self, at: LatLon, time_ms: i64) -> bool {
-        let in_time = matches!(
+impl Part {
+    fn has_time(&self, time_ms: i64) -> bool {
+        matches!(
             (self.valid_times_ms.first(), self.valid_times_ms.last()),
             (Some(a), Some(b)) if (*a..=*b).contains(&time_ms)
-        );
-        // A point at 180 is also at -180.
-        in_time
-            && self.areas.iter().any(|a| {
-                (a.south_deg..=a.north_deg).contains(&at.lat)
-                    && ((a.west_deg..=a.east_deg).contains(&at.lon)
-                        || (at.lon == 180.0 && a.west_deg == -180.0))
-            })
+        )
     }
+}
+
+/// The part of a run that a sample at `at` reads, by the field store's own
+/// rule: the first that holds the point, and a point at 180 is also at -180.
+fn part_at(parts: &[Part], at: LatLon) -> Option<usize> {
+    let holding = |lon: f64| {
+        parts.iter().position(|p| {
+            (p.area.south_deg..=p.area.north_deg).contains(&at.lat)
+                && (p.area.west_deg..=p.area.east_deg).contains(&lon)
+        })
+    };
+    holding(at.lon).or_else(|| (at.lon == 180.0).then(|| holding(-180.0))?)
 }
 
 /// The runs of one (publisher, source, quantity, level).
@@ -74,8 +80,8 @@ struct Model {
     source: String,
     quantity: FieldQuantity,
     level: FieldLevel,
-    /// By dataset.
-    runs: BTreeMap<String, Run>,
+    /// The parts of each dataset, by part number.
+    runs: BTreeMap<String, Vec<Part>>,
 }
 
 fn models(fields: &FieldStore) -> Vec<Model> {
@@ -94,19 +100,27 @@ fn models(fields: &FieldStore) -> Vec<Model> {
             level: m.level,
             runs: BTreeMap::new(),
         });
-        let run = model.runs.entry(m.dataset).or_insert_with(|| Run {
+        let parts = model.runs.entry(m.dataset).or_default();
+        parts.push(Part {
             id: info.id,
+            part: m.part,
             run_time_ms: m.run_time_ms,
-            generation: 0,
+            generation,
             valid_times_ms: m.valid_times_ms,
-            areas: Vec::new(),
-            readable: true,
+            area: info.area,
+            readable,
         });
-        run.areas.push(info.area);
-        run.generation = run.generation.max(generation);
-        run.readable &= readable;
+        parts.sort_by_key(|p| p.part);
     }
     by.into_values().collect()
+}
+
+/// Are these still the fields a sample of them reads, none replaced?
+fn unchanged(fields: &FieldStore, parts: &[Part]) -> bool {
+    let mut listed: Vec<(String, u64)> =
+        parts.iter().map(|p| (p.id.clone(), p.generation)).collect();
+    listed.sort();
+    fields.pair_generations(&parts[0].id) == listed
 }
 
 /// Is this data? The same rule as what the chart shows.
@@ -124,7 +138,8 @@ impl Engine {
     /// quantity, from the newest run that has a value there. Asks with no
     /// value get none. `Unavailable` without a plugin system, `TooLarge`
     /// for more than [`MAX_FORECAST_ASKS`] asks, `Busy` once `until` has
-    /// passed.
+    /// passed or if the fields are replaced while each of two reads runs.
+    /// Reading changes nothing about what the store keeps in memory.
     pub fn downloaded_weather(
         &self,
         asks: &[(LatLon, i64)],
@@ -147,71 +162,97 @@ impl Engine {
             }
         };
         in_time()?;
-        let mut by_time: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
-        for (i, (_, time_ms)) in asks.iter().enumerate() {
-            by_time.entry(*time_ms).or_default().push(i);
-        }
-        let mut out = Forecasts::default();
-        // Field ids of the runs that could not be read.
-        let mut unreadable: BTreeSet<String> = BTreeSet::new();
-        for model in models(&fields) {
-            let mut runs: Vec<&Run> = model.runs.values().collect();
-            runs.sort_by_key(|r| std::cmp::Reverse((r.run_time_ms, r.generation)));
-            for (&time_ms, indices) in &by_time {
-                let mut wanted = indices.clone();
-                for run in &runs {
-                    let (here, mut rest): (Vec<usize>, Vec<usize>) = wanted
-                        .into_iter()
-                        .partition(|&i| run.covers(asks[i].0, time_ms));
-                    if here.is_empty() {
-                        wanted = rest;
-                        continue;
-                    }
-                    if !run.readable || unreadable.contains(&run.id) {
-                        unreadable.insert(run.id.clone());
-                        rest.extend(here);
-                        wanted = rest;
-                        continue;
-                    }
-                    in_time()?;
-                    let points: Vec<(f64, f64)> = here
-                        .iter()
-                        .map(|&i| (asks[i].0.lat, asks[i].0.lon))
-                        .collect();
-                    match fields.sample(std::slice::from_ref(&run.id), &points, time_ms) {
-                        Ok(sampled) => {
-                            let all = sampled.into_iter().next().unwrap_or_default();
-                            let each = model.quantity.components();
-                            for (&ask, values) in here.iter().zip(all.chunks(each)) {
-                                if is_data(model.quantity, values) {
-                                    out.values.push(ForecastValue {
-                                        ask,
-                                        quantity: model.quantity,
-                                        level: model.level,
-                                        publisher: model.publisher.clone(),
-                                        source: model.source.clone(),
-                                        run_time_ms: run.run_time_ms,
-                                        values: values.to_vec(),
-                                    });
-                                } else {
-                                    rest.push(ask);
-                                }
-                            }
-                        }
-                        Err(e) => {
-                            // Gone since the list was made: nothing to count.
-                            if matches!(e, HostError::Failed(_)) {
-                                eprintln!("dhruva: weather: field {:?} skipped: {e:?}", run.id);
-                                unreadable.insert(run.id.clone());
-                            }
-                            rest.extend(here);
-                        }
-                    }
-                    wanted = rest;
-                }
+        // A field replaced while it was read could give new values the old
+        // run time: then everything is read once more.
+        for _ in 0..2 {
+            if let Some(out) = read(&fields, asks, &in_time)? {
+                return Ok(out);
             }
         }
-        out.unreadable = unreadable.len();
-        Ok(out)
+        Err(HostError::Busy)
     }
+}
+
+/// One go at [`Engine::downloaded_weather`]. `None`: a field changed while
+/// it was read.
+fn read(
+    fields: &FieldStore,
+    asks: &[(LatLon, i64)],
+    in_time: &dyn Fn() -> Result<(), HostError>,
+) -> Result<Option<Forecasts>, HostError> {
+    let mut by_time: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
+    for (i, (_, time_ms)) in asks.iter().enumerate() {
+        by_time.entry(*time_ms).or_default().push(i);
+    }
+    let mut out = Forecasts::default();
+    // The runs that could not be read, each by its first part's id.
+    let mut unreadable: BTreeSet<String> = BTreeSet::new();
+    for model in models(fields) {
+        // Every part of every run, newest first.
+        let mut newest: Vec<(&[Part], usize)> = model
+            .runs
+            .values()
+            .flat_map(|parts| (0..parts.len()).map(move |k| (parts.as_slice(), k)))
+            .collect();
+        newest.sort_by_key(|&(parts, k)| {
+            std::cmp::Reverse((parts[k].run_time_ms, parts[k].generation))
+        });
+        for (&time_ms, indices) in &by_time {
+            let mut wanted = indices.clone();
+            for &(parts, k) in &newest {
+                let part = &parts[k];
+                let (here, mut rest): (Vec<usize>, Vec<usize>) = wanted
+                    .into_iter()
+                    .partition(|&i| part.has_time(time_ms) && part_at(parts, asks[i].0) == Some(k));
+                if here.is_empty() {
+                    wanted = rest;
+                    continue;
+                }
+                let run = &parts[0].id;
+                if parts.iter().any(|p| !p.readable) || unreadable.contains(run) {
+                    unreadable.insert(run.clone());
+                    rest.extend(here);
+                    wanted = rest;
+                    continue;
+                }
+                in_time()?;
+                let points: Vec<(f64, f64)> = here
+                    .iter()
+                    .map(|&i| (asks[i].0.lat, asks[i].0.lon))
+                    .collect();
+                let sampled = fields.sample_quiet(&part.id, &points, time_ms);
+                if !unchanged(fields, parts) {
+                    return Ok(None);
+                }
+                match sampled {
+                    Ok(all) => {
+                        let each = model.quantity.components();
+                        for (&ask, values) in here.iter().zip(all.chunks(each)) {
+                            if is_data(model.quantity, values) {
+                                out.values.push(ForecastValue {
+                                    ask,
+                                    quantity: model.quantity,
+                                    level: model.level,
+                                    publisher: model.publisher.clone(),
+                                    source: model.source.clone(),
+                                    run_time_ms: part.run_time_ms,
+                                    values: values.to_vec(),
+                                });
+                            } else {
+                                rest.push(ask);
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("dhruva: weather: field {:?} skipped: {e:?}", part.id);
+                        unreadable.insert(run.clone());
+                        rest.extend(here);
+                    }
+                }
+                wanted = rest;
+            }
+        }
+    }
+    out.unreadable = unreadable.len();
+    Ok(Some(out))
 }

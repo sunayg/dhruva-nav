@@ -346,6 +346,18 @@ impl Inner {
             .find(|f| f.publisher == plugin && f.meta.same_identity(m))
     }
 
+    /// The other half of an antimeridian pair, if there is one.
+    fn other_half(&self, id: &str, publisher: &str, m: &FieldMeta) -> Option<&Field> {
+        self.fields.values().find(|o| {
+            o.id != id
+                && o.publisher == publisher
+                && o.meta.dataset == m.dataset
+                && o.meta.quantity == m.quantity
+                && o.meta.level == m.level
+                && o.meta.part != m.part
+        })
+    }
+
     fn drop_field(&mut self, key: u64) -> Option<Field> {
         let f = self.fields.remove(&key)?;
         self.by_id.remove(&f.id);
@@ -445,6 +457,9 @@ pub struct FieldStore {
     pin_source: Mutex<Option<PinSource>>,
     /// Tickets given out for views of the shown set.
     pin_seq: AtomicU64,
+    /// Test hook: runs before each sample, with no lock held.
+    #[cfg(feature = "test-hooks")]
+    on_sample: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 /// Works out the shown datasets, as (publisher, dataset), from what the
@@ -486,6 +501,8 @@ impl FieldStore {
             internal_upload: AtomicU64::new(0),
             pin_source: Mutex::new(None),
             pin_seq: AtomicU64::new(0),
+            #[cfg(feature = "test-hooks")]
+            on_sample: Mutex::new(None),
         }
     }
 
@@ -1163,6 +1180,13 @@ impl FieldStore {
         }
     }
 
+    /// `f` runs before each sample, with no lock held. Test hook.
+    #[doc(hidden)]
+    #[cfg(feature = "test-hooks")]
+    pub fn plugin_test_on_sample(&self, f: Option<Arc<dyn Fn() + Send + Sync>>) {
+        *lock(&self.on_sample) = f;
+    }
+
     // -------------------------------------------------------- reading
 
     /// A snapshot of a field for `reader`: `NotAllowed` for another
@@ -1173,9 +1197,10 @@ impl FieldStore {
         reader: Option<&str>,
         may_read_others: bool,
         id: &str,
+        keep: bool,
     ) -> Result<Snap, HostError> {
         let mut g = lock(&self.inner);
-        let tick = g.touch_tick();
+        let tick = keep.then(|| g.touch_tick());
         let key = g.by_id.get(id).copied();
         let Some(f) = key.and_then(|k| g.fields.get_mut(&k)) else {
             return Err(invalid(&format!("no such field: {id}")));
@@ -1188,24 +1213,16 @@ impl FieldStore {
             }
             f.readers.insert(r.to_string());
         }
-        f.last_used = tick;
+        if let Some(tick) = tick {
+            f.last_used = tick;
+        }
         Ok(f.snap())
     }
 
     /// The other half of an antimeridian pair, if there is one.
     fn partner(&self, s: &Snap) -> Option<Snap> {
         let g = lock(&self.inner);
-        g.fields
-            .values()
-            .find(|o| {
-                o.id != s.id
-                    && o.publisher == s.publisher
-                    && o.meta.dataset == s.meta.dataset
-                    && o.meta.quantity == s.meta.quantity
-                    && o.meta.level == s.meta.level
-                    && o.meta.part != s.meta.part
-            })
-            .map(Field::snap)
+        g.other_half(&s.id, &s.publisher, &s.meta).map(Field::snap)
     }
 
     /// Keep a field in memory if it fits the RAM budget (its plugin's half
@@ -1315,7 +1332,7 @@ impl FieldStore {
         from_ms: i64,
         to_ms: i64,
     ) -> Result<GridSet, HostError> {
-        let s = self.snap_for(None, true, id)?;
+        let s = self.snap_for(None, true, id, true)?;
         self.read_grid_snap(&s, area, from_ms, to_ms)
     }
 
@@ -1329,7 +1346,7 @@ impl FieldStore {
         from_ms: i64,
         to_ms: i64,
     ) -> Result<GridSet, HostError> {
-        let s = self.snap_for(Some(reader), may_read_others, id)?;
+        let s = self.snap_for(Some(reader), may_read_others, id, true)?;
         self.read_grid_snap(&s, area, from_ms, to_ms)
     }
 
@@ -1378,7 +1395,7 @@ impl FieldStore {
         part: u32,
         generation: u64,
     ) -> Result<GridPart, HostError> {
-        let s = self.snap_for(Some(reader), may_read_others, id)?;
+        let s = self.snap_for(Some(reader), may_read_others, id, true)?;
         if part > 0 && generation != s.generation {
             return Err(HostError::Busy);
         }
@@ -1426,7 +1443,36 @@ impl FieldStore {
         points: &[(f64, f64)],
         time_ms: i64,
     ) -> Result<Vec<Vec<f32>>, HostError> {
-        self.sample_inner(None, true, ids, points, time_ms)
+        self.sample_inner(None, true, ids, points, time_ms, true)
+    }
+
+    /// `sample` of one field that does not count as a use of it: nothing is
+    /// loaded into memory, and what is kept there or evicted next does not
+    /// change.
+    pub(super) fn sample_quiet(
+        &self,
+        id: &str,
+        points: &[(f64, f64)],
+        time_ms: i64,
+    ) -> Result<Vec<f32>, HostError> {
+        let ids = [id.to_string()];
+        let all = self.sample_inner(None, true, &ids, points, time_ms, false)?;
+        Ok(all.into_iter().next().unwrap_or_default())
+    }
+
+    /// What a sample of `id` would read now: the field and the other half of
+    /// its pair, each with its generation, by id. Empty if `id` is gone.
+    pub(super) fn pair_generations(&self, id: &str) -> Vec<(FieldId, u64)> {
+        let g = lock(&self.inner);
+        let Some(s) = g.find(id) else {
+            return Vec::new();
+        };
+        let mut out = vec![(s.id.clone(), s.generation)];
+        if let Some(p) = g.other_half(&s.id, &s.publisher, &s.meta) {
+            out.push((p.id.clone(), p.generation));
+        }
+        out.sort();
+        out
     }
 
     /// `sample` for a plugin that asked.
@@ -1438,7 +1484,7 @@ impl FieldStore {
         points: &[(f64, f64)],
         time_ms: i64,
     ) -> Result<Vec<Vec<f32>>, HostError> {
-        self.sample_inner(Some(reader), may_read_others, ids, points, time_ms)
+        self.sample_inner(Some(reader), may_read_others, ids, points, time_ms, true)
     }
 
     fn sample_inner(
@@ -1448,6 +1494,7 @@ impl FieldStore {
         ids: &[String],
         points: &[(f64, f64)],
         time_ms: i64,
+        keep: bool,
     ) -> Result<Vec<Vec<f32>>, HostError> {
         if ids.len() > MAX_SAMPLE_FIELDS || points.len() > MAX_SAMPLE_POINTS {
             return Err(HostError::TooLarge);
@@ -1455,9 +1502,16 @@ impl FieldStore {
         for (lat, lon) in points {
             check_field_point(*lat, *lon)?;
         }
+        #[cfg(feature = "test-hooks")]
+        {
+            let hook = lock(&self.on_sample).clone();
+            if let Some(f) = hook {
+                f();
+            }
+        }
         let mut out = Vec::with_capacity(ids.len());
         for id in ids {
-            let s = self.snap_for(reader, may_read_others, id)?;
+            let s = self.snap_for(reader, may_read_others, id, keep)?;
             let mut group = vec![s];
             if let Some(p) = self.partner(&group[0]) {
                 // A reader of one half reads the other: it is the same field.
@@ -1476,7 +1530,9 @@ impl FieldStore {
                 group.push(p);
             }
             group.sort_by_key(|s| s.meta.part);
-            let group: Vec<Snap> = group.iter().map(|s| self.warm(s)).collect();
+            if keep {
+                group = group.iter().map(|s| self.warm(s)).collect();
+            }
             match sample_group(&group, points, time_ms) {
                 Ok(v) => out.push(v),
                 Err(e) => {

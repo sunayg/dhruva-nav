@@ -33,6 +33,7 @@ pub struct NavSnapshot {
     pub safety_open: bool,
     pub fix: Option<PositionFix>,
     /// Seconds since the fix was received (not its own time), never below 0.
+    /// A clock set back does not make it smaller.
     pub fix_age_s: Option<i64>,
     /// The smoothed speed and course on display.
     pub shown: Motion,

@@ -6,6 +6,7 @@
 mod common;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, Instant};
 
 use common::{FakeClock, config, open};
@@ -181,4 +182,108 @@ fn plugins_off_is_unavailable() {
     let asks = [(LatLon { lat: 5.0, lon: 5.0 }, HOUR)];
     let r = e.downloaded_weather(&asks, Instant::now() + Duration::from_secs(60));
     assert!(matches!(r, Err(HostError::Unavailable(_))), "{r:?}");
+}
+
+/// One part (half) of a run of pressure, `west`..`east`, one step an hour.
+fn publish_part(fields: &FieldStore, part: u8, west: f64, run_h: i64, value: f32) -> String {
+    let (meta, grids) = pressure_part(part, west, run_h, value);
+    fields.publish("org.a", meta, grids).unwrap()
+}
+
+fn pressure_part(part: u8, west: f64, run_h: i64, value: f32) -> (FieldMeta, Vec<Grid>) {
+    let grid = || Grid {
+        area: Bbox {
+            south_deg: 0.0,
+            west_deg: west,
+            north_deg: 10.0,
+            east_deg: west + 10.0,
+        },
+        columns: 3,
+        rows: 3,
+        values: vec![value; 9],
+    };
+    let meta = FieldMeta {
+        dataset: "split".into(),
+        quantity: FieldQuantity::PressureMslPa,
+        level: FieldLevel::Surface,
+        part,
+        run_time_ms: run_h * HOUR,
+        valid_times_ms: vec![0, HOUR],
+        source: "test model".into(),
+    };
+    (meta, vec![grid(), grid()])
+}
+
+#[test]
+fn each_half_of_a_split_field_keeps_its_own_run() {
+    let (_d, e, fields) = setup();
+    publish_part(&fields, 0, 170.0, 5, 100_000.0);
+    publish_part(&fields, 1, -180.0, 7, 101_000.0);
+    let f = ask(&e, &[(5.0, 175.0, HOUR), (5.0, -175.0, HOUR)]);
+    assert_eq!(
+        got(&f),
+        vec![(0, vec![100_000.0], 5), (1, vec![101_000.0], 7)]
+    );
+}
+
+#[test]
+fn longitude_180_and_minus_180_are_one_place() {
+    let (_d, e, fields) = setup();
+    publish_part(&fields, 1, -180.0, 7, 101_000.0);
+    // Only the western half is there: 180 is its edge too.
+    assert_eq!(
+        got(&ask(&e, &[(5.0, 180.0, HOUR)])),
+        vec![(0, vec![101_000.0], 7)]
+    );
+    publish_part(&fields, 0, 170.0, 5, 100_000.0);
+    // With both halves, each side of the line is read from its own.
+    assert_eq!(
+        got(&ask(&e, &[(5.0, 180.0, HOUR), (5.0, -180.0, HOUR)])),
+        vec![(0, vec![100_000.0], 5), (1, vec![101_000.0], 7)]
+    );
+}
+
+/// Replace the field with run `run_h + n` before each of the first `times`
+/// samples, as a plugin may at any moment.
+fn replace_while_read(fields: &Arc<FieldStore>, id: String, times: i64) {
+    let store = Arc::downgrade(fields);
+    let done = AtomicI64::new(0);
+    fields.plugin_test_on_sample(Some(Arc::new(move || {
+        let n = done.fetch_add(1, Ordering::SeqCst) + 1;
+        if n <= times {
+            let (meta, grids) = pressure_part(0, 0.0, 5 + n, 100_000.0 + 100.0 * n as f32);
+            let fields = store.upgrade().unwrap();
+            fields.replace("org.a", &id, meta, grids).unwrap();
+        }
+    })));
+}
+
+#[test]
+fn a_field_replaced_during_a_call_is_read_again() {
+    let (_d, e, fields) = setup();
+    let id = publish_part(&fields, 0, 0.0, 5, 100_000.0);
+    replace_while_read(&fields, id, 1);
+    // The new values with the new run, never with the old one.
+    assert_eq!(
+        got(&ask(&e, &[(5.0, 5.0, HOUR)])),
+        vec![(0, vec![100_100.0], 6)]
+    );
+}
+
+#[test]
+fn a_field_replaced_at_every_try_is_busy() {
+    let (_d, e, fields) = setup();
+    let id = publish_part(&fields, 0, 0.0, 5, 100_000.0);
+    replace_while_read(&fields, id, 100);
+    let asks = [(LatLon { lat: 5.0, lon: 5.0 }, HOUR)];
+    let r = e.downloaded_weather(&asks, Instant::now() + Duration::from_secs(60));
+    assert_eq!(r, Err(HostError::Busy));
+}
+
+#[test]
+fn a_read_leaves_the_memory_copies_alone() {
+    let (_d, e, fields) = setup();
+    let id = publish(&fields, "r1", FieldQuantity::WaveHeightM, 5, 3, 2.0);
+    assert_eq!(ask(&e, &[(5.0, 5.0, HOUR)]).values.len(), 1);
+    assert!(!fields.in_memory(&id));
 }

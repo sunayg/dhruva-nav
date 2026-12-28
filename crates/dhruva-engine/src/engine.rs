@@ -5490,11 +5490,16 @@ impl Engine {
     pub fn nav_snapshot(&self) -> NavSnapshot {
         let now = (self.inner.clock)();
         let core = lock_core(&self.inner.core);
+        // The clock may have been set back and the receive times not yet
+        // moved: an old fix must not read as new.
+        let age_from = now.max(core.clock_seen);
         NavSnapshot {
             taken: now,
             safety_open: core.safety.is_open(),
             fix: core.last_fix.clone(),
-            fix_age_s: core.last_fix_at.map(|t| (now - t).num_seconds().max(0)),
+            fix_age_s: core
+                .last_fix_at
+                .map(|t| (age_from - t).num_seconds().max(0)),
             shown: core.motion.current(),
             following: core.follower.as_ref().map(|f| FollowedRoute {
                 id: f.route_id(),
