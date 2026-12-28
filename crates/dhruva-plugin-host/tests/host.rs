@@ -1773,6 +1773,8 @@ fn chart_query_calls_go_to_the_engine_and_bad_numbers_never_leave() {
                 .collect(),
         ))),
         Request::ChartSafetyDepth => Some(Ok(Reply::ChartDepth(4.5))),
+        // The probe tries `jobs.start` in init; the engine refuses it there.
+        Request::StartJob { .. } => Some(Err(HostError::NotAllowed)),
         _ => None,
     });
     let mut h = Harness::start_with(Default::default(), responder);
@@ -1841,4 +1843,64 @@ fn chart_query_calls_go_to_the_engine_and_bad_numbers_never_leave() {
     );
     assert!(got.contains("TooLarge"), "{got}");
     assert!(!h.seen_faults());
+}
+
+// ---------------------------------------------------------------- waiting for the person
+
+/// The time a call spends waiting for the person to pick a file is the
+/// person's, not the plugin's: a call with a 300 ms deadline that waits
+/// 1.5 s at the picker ends well, with no fault, even though the watchdog's
+/// grace (100 ms) is far shorter than the wait.
+#[test]
+fn time_waiting_at_the_file_picker_does_not_count_against_the_deadline() {
+    let picked: Vec<u8> = vec![1, 2, 3];
+    let sent = picked.clone();
+    let responder: Responder = Box::new(move |req| match req {
+        Request::PickFile { .. } => {
+            std::thread::sleep(Duration::from_millis(1500));
+            Some(Ok(Reply::Picked {
+                pick: 7,
+                name: "chart.kap".into(),
+                size_bytes: sent.len() as u64,
+            }))
+        }
+        Request::PickedRead { offset, len, .. } => {
+            let from = (*offset as usize).min(picked.len());
+            let to = (from + *len as usize).min(picked.len());
+            Some(Ok(Reply::Bytes(picked[from..to].to_vec())))
+        }
+        Request::PickedClose { .. } => None,
+        _ => Some(Ok(Reply::Done)),
+    });
+    let mut h = Harness::start_with(
+        dhruva_plugin_host::HostConfig {
+            workers: 3,
+            stuck_grace: Duration::from_millis(100),
+            ..Default::default()
+        },
+        responder,
+    );
+    let mut spec = LoadSpec::new("org.test.st", plugin_wasm("storage-ops"));
+    spec.limits = short_limits();
+    h.load_spec(spec).0.expect("loads");
+    let started = Instant::now();
+    h.call(1, "org.test.st", op("pick", vec![]));
+    let done = h.wait_done(1, S(20)).expect("the call ended");
+    assert!(
+        started.elapsed() >= Duration::from_millis(1400),
+        "the pick was waited for"
+    );
+    assert!(done.is_ok(), "{done:?}");
+    assert!(
+        !h.seen
+            .iter()
+            .any(|(_, m)| matches!(m, FromHost::Fault { .. })),
+        "no fault: {:?}",
+        h.seen
+    );
+    h.ping_pong(1, S(5)).expect("the host still answers");
+    // The deadline is back after the pick: it counts the plugin's own time
+    // only, so a second, ordinary call is held to it as before.
+    h.call(2, "org.test.st", op("list", vec![]));
+    assert!(h.wait_done(2, S(5)).expect("done").is_ok());
 }

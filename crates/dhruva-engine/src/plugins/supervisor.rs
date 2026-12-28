@@ -22,7 +22,7 @@ use dhruva_plugin_protocol::{
     Call, CallId, CallOutput, ColourModeKind, Event, EventKind, FaultKind, FixData, FollowState,
     FollowStatus, FrameError, FromHost, HostError, LatLon, Level, Limits, MAX_FILE_PART_BYTES,
     MAX_FRAME_BYTES, MAX_HOST_MSG_COST, Offers, PROTOCOL_VERSION, Permission, PluginId, Reply,
-    ReqId, Request, SampleValues, StorageOp, StoredFile, TimeEvent, ToHost, floats_to_le,
+    ReqId, Request, SampleValues, StorageOp, StoredFile, TimeEvent, ToHost, Value, floats_to_le,
     read_frame_no_fds_measured, write_frame,
 };
 
@@ -476,11 +476,26 @@ struct Plug {
     epoch: Arc<AtomicU64>,
     /// The job the call in flight runs, if it is one.
     job: Option<u64>,
+    /// The call in flight is an `on-ui` call (the only place `jobs.start`
+    /// is allowed): its id. Compared with `inflight`, so it needs no
+    /// clearing.
+    ui_call: Option<CallId>,
+    /// A job the plugin started from `on-ui` that has not been sent yet: it
+    /// goes out when that call is done.
+    pending_job: Option<PendingJob>,
     /// A job that was running when the plugin was stopped: told to cancel
     /// just before the host is told to unload it.
     cancel_job: Cell<Option<u64>>,
     /// When a refusal of this plugin's request data was last logged.
     refusal_logged: Option<Duration>,
+}
+
+/// A job that `jobs.start` accepted and that waits for its plugin's `on-ui`
+/// call to end.
+struct PendingJob {
+    job: u64,
+    name: String,
+    args: Vec<(String, Value)>,
 }
 
 /// Where a folder opened on the file pool leaves its result for the
@@ -531,6 +546,8 @@ impl Plug {
             halt: None,
             epoch: Arc::new(AtomicU64::new(0)),
             job: None,
+            ui_call: None,
+            pending_job: None,
             cancel_job: Cell::new(None),
             refusal_logged: None,
         }
@@ -610,6 +627,9 @@ impl Plug {
         if let Some(j) = self.job.take() {
             self.cancel_job.set(Some(j));
         }
+        // A job that waited for its `on-ui` call is not the next run's.
+        self.pending_job = None;
+        self.ui_call = None;
     }
 
     /// It is turned on or updated: what held it stopped is over.
@@ -741,6 +761,8 @@ struct Sup {
     /// for this run.
     jit: Option<bool>,
     next_call: u64,
+    /// The next id for a job a plugin starts (`jobs.start`).
+    next_job: u64,
     next_generation: u64,
     foreground: bool,
     /// The master switch.
@@ -1113,6 +1135,7 @@ impl Sup {
             slots: [Slot::new(), Slot::new()],
             jit: None,
             next_call: 1,
+            next_job: 1,
             next_generation: 0,
             foreground: true,
             master: true,
@@ -2958,6 +2981,14 @@ impl Sup {
             Cmd::Sync => self.sync_plugins(),
             Cmd::Picked { req, result } => self.on_picked(req, result),
             Cmd::CancelJob { plugin, job } => {
+                // A job that has not been sent yet is simply dropped: the
+                // host never heard of it.
+                if let Some(p) = self.plugs.get_mut(&plugin)
+                    && p.pending_job.as_ref().is_some_and(|j| j.job == job)
+                {
+                    p.pending_job = None;
+                    return;
+                }
                 // Straight to the host: the call that runs the job is still
                 // running, and the cancel must not wait for it.
                 if let Some(p) = self.plugs.get(&plugin)
@@ -3244,6 +3275,28 @@ impl Sup {
         let Some(conn) = slot.conn.as_ref().filter(|_| slot.hello && !slot.closing) else {
             return;
         };
+        // A job a press started goes before anything else: the person asked
+        // for it, and later presses and events must not starve it.
+        if let Some(j) = p.pending_job.take() {
+            let call_id = CallId(self.next_call);
+            let msg = ToHost::Call {
+                id: call_id,
+                plugin: PluginId(id.to_string()),
+                call: Call::Job {
+                    job: j.job,
+                    name: j.name.clone(),
+                    args: j.args.clone(),
+                },
+            };
+            if conn.outbox.push(msg).is_ok() {
+                self.next_call += 1;
+                p.inflight = Some(call_id);
+                p.job = Some(j.job);
+            } else {
+                p.pending_job = Some(j);
+            }
+            return;
+        }
         // What a person did in a panel goes first (they are waiting for it).
         let ui_next = lock(&self.shared.ui)
             .get_mut(id)
@@ -3262,6 +3315,7 @@ impl Sup {
             if conn.outbox.push(msg).is_ok() {
                 self.next_call += 1;
                 p.inflight = Some(call_id);
+                p.ui_call = Some(call_id);
             } else {
                 // Not sent: keep it for the next pass.
                 lock(&self.shared.ui)
@@ -3653,6 +3707,7 @@ impl Sup {
                 self.may(id, Permission::Propose)?;
                 self.propose(id, d)
             }
+            Request::StartJob { name, args } => self.start_job(id, name, args),
             // Handled by `serve_io`.
             Request::Fetch(_) | Request::PickFile { .. } => {
                 Err(HostError::Failed("not handled here".into()))
@@ -3660,6 +3715,51 @@ impl Sup {
             // Handled by `serve`.
             _ => Err(HostError::Failed("not handled here".into())),
         }
+    }
+
+    /// `jobs.start` (spec §6.3): a press in the plugin's own panel starts one
+    /// of its jobs. The context is checked first, then the name and the
+    /// arguments, then the one-job rule. The job is sent when the `on-ui`
+    /// call that asked has returned (`pump`).
+    fn start_job(
+        &mut self,
+        id: &str,
+        name: &str,
+        args: &[(String, Value)],
+    ) -> Result<Reply, HostError> {
+        let next = self.next_job;
+        let p = self.plugs.get_mut(id).ok_or(HostError::NotAllowed)?;
+        // Only while the plugin runs `on-ui`, that is, right after a person
+        // pressed something. From init, an event, a command or a job it is
+        // refused, whether or not a job is running.
+        if p.inflight.is_none() || p.ui_call != p.inflight {
+            return Err(HostError::NotAllowed);
+        }
+        let info = p
+            .offers
+            .as_ref()
+            .and_then(|o| o.commands.iter().find(|c| c.name == name))
+            .ok_or_else(|| {
+                HostError::InvalidInput(format!("no such job: {}", validate::clip(name, 64)))
+            })?;
+        if !info.is_job {
+            return Err(HostError::InvalidInput(format!(
+                "{} is not a job",
+                validate::clip(name, 64)
+            )));
+        }
+        dhruva_plugin_protocol::check_job_args(args, info.takes_position)
+            .map_err(HostError::InvalidInput)?;
+        if p.job.is_some() || p.pending_job.is_some() {
+            return Err(HostError::Busy);
+        }
+        self.next_job += 1;
+        p.pending_job = Some(PendingJob {
+            job: next,
+            name: name.to_string(),
+            args: args.to_vec(),
+        });
+        Ok(Reply::JobStarted { job: next })
     }
 
     /// Layers (plan Task 14): stored under the layer store's own short

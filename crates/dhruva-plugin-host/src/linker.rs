@@ -4,7 +4,7 @@
 //! that the calling worker waits on, bounded by the call's own deadline.
 
 use crate::caps;
-use crate::store::{Answer, PickedFile, PluginState};
+use crate::store::{Answer, PERSON_WAIT_MAX, PickedFile, PluginState};
 use dhruva_plugin_protocol::{self as p, FromHost};
 use std::time::Duration;
 use wasmtime::StoreContextMut;
@@ -179,6 +179,26 @@ impl PluginState {
                 }
             }
         }
+    }
+
+    /// `ask` for a wait that is the person's: the time spent here does not
+    /// count against the call's deadline (spec §6.3). The call's deadline
+    /// and the watchdog's are moved on by the time waited, and while it
+    /// waits the call is held only to [`PERSON_WAIT_MAX`], the unload and the
+    /// shutdown. A job has no deadline and keeps none.
+    fn ask_person(&mut self, req: p::Request) -> wasmtime::Result<Result<p::Reply, p::HostError>> {
+        let started = self.host.clock.now();
+        let saved = self.call.deadline;
+        if saved.is_some() {
+            self.call.deadline = Some(started + PERSON_WAIT_MAX);
+        }
+        let exec = self.shared.pause_exec(started, PERSON_WAIT_MAX);
+        let r = self.ask(req);
+        let waited = self.host.clock.now().saturating_sub(started);
+        // A wait that hit the cap gets no more time than it had.
+        self.call.deadline = saved.map(|d| d + waited);
+        self.shared.resume_exec(exec, waited);
+        r
     }
 
     /// `ask`, then `f` on the reply; `f` gives `None` for a reply of the
@@ -453,6 +473,14 @@ impl net::Host for PluginState {
 }
 
 impl jobs::Host for PluginState {
+    fn start(&mut self, name: String, args: Vec<(String, w::Value)>) -> Hosted<u64> {
+        let args = args.into_iter().map(|(n, v)| (n, v.into())).collect();
+        self.ask_with(p::Request::StartJob { name, args }, |r| match r {
+            p::Reply::JobStarted { job } => Some(job),
+            _ => None,
+        })
+    }
+
     fn progress(&mut self, job: u64, fraction: Option<f32>, text: String) -> Hosted<()> {
         self.ask_done(p::Request::Progress {
             job,
@@ -472,7 +500,7 @@ impl files::Host for PluginState {
         title: String,
         extensions: Vec<String>,
     ) -> Hosted<Option<Resource<PickedFile>>> {
-        let reply = match self.ask(p::Request::PickFile { title, extensions })? {
+        let reply = match self.ask_person(p::Request::PickFile { title, extensions })? {
             Ok(a) => a,
             Err(e) => return Ok(Err(e.into())),
         };

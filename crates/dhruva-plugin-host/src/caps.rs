@@ -447,6 +447,14 @@ pub fn check_request(req: &mut p::Request) -> Result<(), HostError> {
         p::Request::PickedRead { len, .. } => {
             *len = (*len).min(p::MAX_FILE_PART_BYTES as u32);
         }
+        // More than the wire holds is the plugin's mistake, told here. The
+        // engine checks the name and the arguments against the command.
+        p::Request::StartJob { name, args } => {
+            if args.len() > p::MAX_ARGS {
+                return Err(too_large());
+            }
+            p::check_id(name, "job name").map_err(HostError::InvalidInput)?;
+        }
         p::Request::PickFile { title, extensions } => {
             if extensions.len() > p::MAX_EXTENSIONS {
                 return Err(too_large());

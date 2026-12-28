@@ -278,6 +278,16 @@ pub enum Request {
         fraction: Option<f32>,
         text: String,
     },
+    /// `jobs.start`: run one of the plugin's own jobs after the `on-ui`
+    /// call that asks returns (spec §6.3). Answer: `Reply::JobStarted`, or
+    /// `NotAllowed` (not in `on-ui`), `InvalidInput` (not an offered job, or
+    /// the arguments do not fit) or `Busy` (a job is running or waiting).
+    StartJob {
+        #[serde(deserialize_with = "bytes_str::<_, 256>")]
+        name: String,
+        #[serde(deserialize_with = "capped_vec::<_, _, MAX_ARGS>")]
+        args: Vec<(String, Value)>,
+    },
     /// One part of a layer too big for one message (spec §6.6 allows
     /// 32 MiB; one message holds under 2 MiB). Part 0 opens the layer and
     /// drops any half-sent one; parts follow in order; nothing is shown
@@ -497,6 +507,11 @@ pub enum Reply {
     ChartGrid(crate::chart_query::SafetyGrid),
     /// The answer to `ChartSafetyDepth`, in metres.
     ChartDepth(f64),
+    /// The answer to `StartJob`: the id the engine gave the job. The job
+    /// runs as `Call::Job` once the `on-ui` call that started it is done.
+    JobStarted {
+        job: u64,
+    },
 }
 
 /// The values one field gives in a sample, as `f32` little-endian bytes.

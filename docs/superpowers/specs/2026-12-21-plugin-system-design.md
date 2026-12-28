@@ -343,7 +343,14 @@ binary for Rust-heavy work like routing nor a typed API.
   - **`init`**: 10 s the first time after install or update, 5 s after.
   - **Quick calls** (events, UI events, settings changes, commands that
     are not jobs): 2 s, counted from when the call starts running, not
-    from when it was queued. Overrunning is a fault (§6.4).
+    from when it was queued. Overrunning is a fault (§6.4). **A wait for
+    the person is not counted** (2026-12-28): while `files.pick-file` waits
+    for the user's pick, the call's deadline, and the watchdog's grace after
+    it, stand still and resume with the same time left when the answer
+    comes. The wait is capped at 10 minutes, after which the call is held
+    to its deadline again. Without this a pick from `on-ui` (a button) was
+    cut off after 2 s of the user choosing. Any other wait (a download, a
+    slow read) still counts.
   - **Jobs** (for example, in stage 5, a routing run or a GRIB decode): no deadline, but
     they report progress, the user can cancel them, and cancel works: the
     host first sets a cancel flag the plugin can read, and after 5 s bumps

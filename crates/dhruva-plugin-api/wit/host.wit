@@ -239,7 +239,16 @@ interface net {
 /// Long jobs (spec §6.3). No permission.
 @since(version = 0.1.0)
 interface jobs {
-    use types.{host-error};
+    use types.{host-error, arg};
+    /// Starts one of the plugin's own jobs from a panel press (spec §6.3).
+    /// Only allowed inside `on-ui` (from `init`, `on-event`, `run-command`
+    /// or a job it is `not-allowed`). `name` must be a command the plugin
+    /// offered with `is-job`; `args` are checked against it (`invalid-input`).
+    /// One job per plugin, running or waiting: a second start is `busy`. No
+    /// permission. Returns the job id at once; the job runs after `on-ui`
+    /// returns. New in protocol 7, so `@since` stays: the package is 0.1.0
+    /// until the freeze.
+    start: func(name: string, args: list<arg>) -> result<u64, host-error>;
     progress: func(job: u64, fraction: option<f32>, text: string) -> result<_, host-error>;
     /// True once the person (or the engine) cancelled the job.
     is-cancelled: func(job: u64) -> bool;

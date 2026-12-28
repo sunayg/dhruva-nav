@@ -42,8 +42,9 @@ pub use msg::*;
 /// `Samples`; `ReservedService::Fields` is gone. 6 after `chart-query` moved
 /// into the world: `Request::ChartCheck`, `ChartMask` and `ChartSafetyDepth`
 /// with `Reply::ChartResults`, `ChartGrid` and `ChartDepth`; `Request::Reserved`
-/// and `ReservedService` are gone (nothing is reserved on the wire).
-pub const PROTOCOL_VERSION: u16 = 6;
+/// and `ReservedService` are gone (nothing is reserved on the wire). 7 after
+/// `jobs.start`: `Request::StartJob` and `Reply::JobStarted`.
+pub const PROTOCOL_VERSION: u16 = 7;
 /// Largest frame body, checked before allocating.
 pub const MAX_FRAME_BYTES: u32 = 16 * 1024 * 1024;
 /// Largest body of any one message a host sends to the engine (a `Loaded`
