@@ -184,7 +184,7 @@ impl Grants {
     pub fn list(&self) -> Result<Vec<AppGrant>, GateError>;
     pub fn find(&self, key: &AppKey) -> Option<AppGrant>;           // any error: None
     pub fn add(&self, name: &str, key_sha256: &str, allow: Allow) -> Result<AppGrant, GateError>;
-    pub fn set_allow(&self, id: Uuid, allow: Allow) -> Result<(), GateError>;
+    pub fn set_allow(&self, id: Uuid, shown: Allow, wanted: Allow) -> Result<(), GateError>; // refused if the list no longer says `shown`
     pub fn remove(&self, id: Uuid) -> Result<(), GateError>;
 }
 pub struct AppKey(/* 32 random bytes, never printed: Debug shows "AppKey(..)" */);
@@ -495,7 +495,7 @@ through `flutter_rust_bridge_codegen generate`. Test:
 ```dart
 bool get connectedAppsSupported;                       // Linux only
 Future<List<ConnectedApp>> connectedApps();            // id, name, routes, position, lastUsed; throws when the list is damaged
-Future<void> setConnectedApp(String id, {required bool routes, required bool position});
+Future<void> setConnectedApp(String id, {required AppAllow shown, required AppAllow wanted});
 Future<void> removeConnectedApp(String id);
 Future<void> openGate();
 Future<void> closeGate();
