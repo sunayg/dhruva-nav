@@ -614,9 +614,9 @@ abstract class EngineApi {
     double opacity,
   );
 
-  // Weather fields and the chart time (weather plan, Task B5). The engine
-  // sends no event when a field layer is switched: read [fieldLayers] again
-  // after [setFieldLayer].
+  // Weather fields and the chart time (weather plan, Task B5). A
+  // fieldsChanged event says when to read [fieldLayers] and [chartTimeSteps]
+  // again: a forecast came, went or changed, or a layer was switched.
 
   /// The weather field layers, for the rows under Layers.
   Future<List<FieldLayerDto>> fieldLayers();
@@ -675,6 +675,14 @@ abstract class EngineApi {
   /// pickFile event), or cancelled ([path] null).
   Future<void> pluginFilePicked(int req, String? path);
   void pluginCancelJob(String id, int job);
+
+  /// The jobs people started in plugin panels, at most one a plugin: those
+  /// that wait or run first, then the newest. Read again on a jobsChanged
+  /// event.
+  List<PluginJobDto> pluginJobs();
+
+  /// The person is done with a job that ended: it leaves [pluginJobs].
+  void pluginDismissJob(String id, int job);
 
   /// The app is in front (true) or in the background. Plugins pause in the
   /// background; none of it counts as a fault.
@@ -1460,6 +1468,11 @@ class BridgeEngineApi extends EngineApi {
   @override
   void pluginCancelJob(String id, int job) =>
       _engine.pluginCancelJob(id: id, job: job);
+  @override
+  List<PluginJobDto> pluginJobs() => _engine.pluginJobs();
+  @override
+  void pluginDismissJob(String id, int job) =>
+      _engine.pluginDismissJob(id: id, job: job);
   @override
   void setForeground(bool fg) => _engine.setForeground(fg: fg);
 }

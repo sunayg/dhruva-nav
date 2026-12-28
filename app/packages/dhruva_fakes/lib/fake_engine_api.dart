@@ -2650,6 +2650,45 @@ class FakeEngineApi extends EngineApi {
   @override
   void pluginCancelJob(String id, int job) => cancelledJobs.add((id, job));
 
+  /// What [pluginJobs] gives; set it with [emitPluginJobs].
+  List<PluginJobDto> jobsOfPlugins = const [];
+
+  /// Jobs taken away with [pluginDismissJob].
+  final List<(String, int)> dismissedJobs = [];
+
+  /// The jobs are now [now]; the app is told.
+  void emitPluginJobs(List<PluginJobDto> now) {
+    jobsOfPlugins = List.unmodifiable(now);
+    emitPluginEvent(
+      const PluginEventDto(
+        kind: PluginEventKind.jobsChanged,
+        extensions: [],
+        names: [],
+      ),
+    );
+  }
+
+  /// A forecast came, went or changed; the app is told.
+  void emitFieldsChanged() => emitPluginEvent(
+    const PluginEventDto(
+      kind: PluginEventKind.fieldsChanged,
+      extensions: [],
+      names: [],
+    ),
+  );
+
+  @override
+  List<PluginJobDto> pluginJobs() => jobsOfPlugins;
+
+  @override
+  void pluginDismissJob(String id, int job) {
+    dismissedJobs.add((id, job));
+    emitPluginJobs([
+      for (final j in jobsOfPlugins)
+        if (j.plugin != id || j.job != job) j,
+    ]);
+  }
+
   @override
   void setForeground(bool fg) => foreground = fg;
 }

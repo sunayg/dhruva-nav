@@ -4433,6 +4433,11 @@ pub struct UiNodeDto {
     pub area: Option<GeoBoxDto>,
     /// A data table's rows.
     pub cells: Vec<Vec<UiCellDto>>,
+    /// The name of the place `at`, shown instead of the coordinates.
+    pub place_name: Option<String>,
+    /// Set: this node and everything in it is greyed out. The text says why;
+    /// it may be empty.
+    pub off: Option<String>,
 }
 
 fn ui_leaf(id: String, kind: UiKindDto) -> UiNodeDto {
@@ -4465,6 +4470,8 @@ fn ui_leaf(id: String, kind: UiKindDto) -> UiNodeDto {
         button_style: None,
         area: None,
         cells: Vec::new(),
+        place_name: None,
+        off: None,
     }
 }
 
@@ -4563,6 +4570,7 @@ fn chart_dto(
 fn ui_node_at(n: &proto::UiNode, depth: usize) -> UiNodeDto {
     use proto::UiKind as K;
     let mut d = ui_leaf(n.id.clone(), UiKindDto::Column);
+    d.off = n.off.clone();
     match &n.kind {
         K::Column => d.kind = UiKindDto::Column,
         K::Row => d.kind = UiKindDto::Row,
@@ -4690,8 +4698,9 @@ fn ui_node_at(n: &proto::UiNode, depth: usize) -> UiNodeDto {
             d.label = Some(label.clone());
             d.utc_ms = Some(*utc_ms);
         }
-        K::Position { label, at } => {
+        K::Position { label, at, name } => {
             d.kind = UiKindDto::Position;
+            d.place_name = name.clone();
             d.label = Some(label.clone());
             d.at = at.map(|p| LatLonDto {
                 lat: p.lat_deg,
@@ -4741,7 +4750,7 @@ pub enum UiActionKind {
     SetText,
     /// `utc_ms`
     SetDateTime,
-    /// `at`
+    /// `at`, and `name` if the person picked a mark
     SetPosition,
     /// `area`
     SetArea,
@@ -4758,6 +4767,7 @@ pub struct UiActionDto {
     pub utc_ms: Option<i64>,
     pub at: Option<LatLonDto>,
     pub area: Option<GeoBoxDto>,
+    pub name: Option<String>,
 }
 
 impl TryFrom<UiActionDto> for proto::UiAction {
@@ -4791,9 +4801,12 @@ impl TryFrom<UiActionDto> for proto::UiAction {
                 {
                     return Err(invalid("the position is off the globe".into()));
                 }
-                proto::UiAction::SetPosition(proto::LatLon {
-                    lat_deg: p.lat,
-                    lon_deg: p.lon,
+                proto::UiAction::SetPosition(proto::PickedPlace {
+                    at: proto::LatLon {
+                        lat_deg: p.lat,
+                        lon_deg: p.lon,
+                    },
+                    name: a.name,
                 })
             }
             UiActionKind::SetArea => {
@@ -5083,6 +5096,56 @@ pub enum PluginEventKind {
     /// `names`: ids of plugins that had a call running when the host
     /// ended.
     HostRestarted,
+    /// Read `plugin_jobs()`.
+    JobsChanged,
+    /// A forecast came, went or changed, or a forecast layer was switched:
+    /// read `field_layers` and `chart_time_steps`.
+    FieldsChanged,
+}
+
+/// Where a plugin's job is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PluginJobState {
+    Waiting,
+    Running,
+    /// Cancelled, not ended yet.
+    Stopping,
+    Done,
+    Failed,
+}
+
+/// A job a person started in a plugin's panel, for its chip on the chart.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PluginJobDto {
+    pub plugin: String,
+    pub job: i64,
+    /// The panel to open.
+    pub panel: Option<String>,
+    pub state: PluginJobState,
+    /// 0 to 1, if the plugin said.
+    pub fraction: Option<f32>,
+    /// One line of plain text; may be empty while it runs.
+    pub text: String,
+}
+
+impl From<dhruva_engine::plugins::jobs::JobView> for PluginJobDto {
+    fn from(j: dhruva_engine::plugins::jobs::JobView) -> Self {
+        use dhruva_engine::plugins::jobs::JobState as S;
+        PluginJobDto {
+            plugin: j.plugin,
+            job: j.job as i64,
+            panel: j.panel,
+            state: match j.state {
+                S::Waiting => PluginJobState::Waiting,
+                S::Running => PluginJobState::Running,
+                S::Stopping => PluginJobState::Stopping,
+                S::Done => PluginJobState::Done,
+                S::Failed => PluginJobState::Failed,
+            },
+            fraction: j.fraction,
+            text: j.text,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -5153,6 +5216,8 @@ impl From<dhruva_engine::plugins::PluginEvent> for PluginEventDto {
                 d.title = Some(title);
                 d.extensions = extensions;
             }
+            E::JobsChanged => d.kind = PluginEventKind::JobsChanged,
+            E::FieldsChanged => d.kind = PluginEventKind::FieldsChanged,
             E::HostRestarted { names } => {
                 d.kind = PluginEventKind::HostRestarted;
                 d.names = names;
@@ -5692,8 +5757,8 @@ impl DhruvaEngine {
             .collect()
     }
 
-    /// Turn a field layer on or off and choose its look. The engine sends
-    /// no event for this: read `field_layers` again.
+    /// Turn a field layer on or off and choose its look. A `fieldsChanged`
+    /// event follows.
     pub fn set_field_layer(
         &self,
         id: String,
@@ -5836,6 +5901,23 @@ impl DhruvaEngine {
     #[frb(sync)]
     pub fn plugin_cancel_job(&self, id: String, job: i64) {
         self.engine.plugin_cancel_job(&id, job as u64);
+    }
+
+    /// The jobs people started in plugin panels, at most one a plugin: those
+    /// that wait or run first, then the newest.
+    #[frb(sync)]
+    pub fn plugin_jobs(&self) -> Vec<PluginJobDto> {
+        self.engine
+            .plugin_jobs()
+            .into_iter()
+            .map(Into::into)
+            .collect()
+    }
+
+    /// The person is done with a job that ended: it leaves `plugin_jobs`.
+    #[frb(sync)]
+    pub fn plugin_dismiss_job(&self, id: String, job: i64) {
+        self.engine.plugin_dismiss_job(&id, job as u64);
     }
 
     /// The app is in front (true) or in the background. In the background
@@ -7111,6 +7193,7 @@ mod tests {
             utc_ms: None,
             at: None,
             area: None,
+            name: None,
         };
         assert_eq!(ok(none()).unwrap(), proto::UiAction::Press);
         let a = UiActionDto {
@@ -7138,11 +7221,39 @@ mod tests {
         };
         assert_eq!(
             ok(a).unwrap(),
-            proto::UiAction::SetPosition(proto::LatLon {
-                lat_deg: 1.0,
-                lon_deg: 2.0
+            proto::UiAction::SetPosition(proto::PickedPlace {
+                at: proto::LatLon {
+                    lat_deg: 1.0,
+                    lon_deg: 2.0
+                },
+                name: None,
             })
         );
+        let a = UiActionDto {
+            kind: UiActionKind::SetPosition,
+            at: Some(LatLonDto { lat: 1.0, lon: 2.0 }),
+            name: Some("Bay".into()),
+            ..none()
+        };
+        let proto::UiAction::SetPosition(p) = ok(a).unwrap() else {
+            panic!("not a position")
+        };
+        assert_eq!(p.name.as_deref(), Some("Bay"));
+        // A greyed-out node, and the name of a place.
+        let place = proto::UiNode::new(
+            "p",
+            proto::UiKind::Position {
+                label: "To".into(),
+                at: None,
+                name: Some("Bay".into()),
+            },
+            vec![],
+        );
+        let tree = proto::UiNode::new("r", proto::UiKind::Column, vec![place]).with_off("Later");
+        let d = ui_node_dto(&tree);
+        assert_eq!(d.off.as_deref(), Some("Later"));
+        assert_eq!(d.children[0].off, None);
+        assert_eq!(d.children[0].place_name.as_deref(), Some("Bay"));
         // A box may cross 180 degrees (west above east); south above north
         // or off the globe is refused.
         let boxed = |s: f64, w: f64, n: f64, e: f64| UiActionDto {
@@ -8409,5 +8520,36 @@ mod tests {
             panic!("a broken list opened");
         };
         assert_eq!(e.kind, BridgeErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn plugin_jobs_and_their_events_cross() {
+        use dhruva_engine::plugins::PluginEvent as E;
+        use dhruva_engine::plugins::jobs::{JobState, JobView};
+        for (e, kind) in [
+            (E::JobsChanged, PluginEventKind::JobsChanged),
+            (E::FieldsChanged, PluginEventKind::FieldsChanged),
+        ] {
+            assert_eq!(PluginEventDto::from(e).kind, kind);
+        }
+        let d = PluginJobDto::from(JobView {
+            plugin: "org.a".into(),
+            job: 7,
+            panel: Some("main".into()),
+            state: JobState::Stopping,
+            fraction: Some(0.5),
+            text: "Stopping…".into(),
+        });
+        assert_eq!(
+            d,
+            PluginJobDto {
+                plugin: "org.a".into(),
+                job: 7,
+                panel: Some("main".into()),
+                state: PluginJobState::Stopping,
+                fraction: Some(0.5),
+                text: "Stopping…".into(),
+            }
+        );
     }
 }
