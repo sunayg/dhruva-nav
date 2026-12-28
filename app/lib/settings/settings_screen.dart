@@ -19,6 +19,7 @@ import '../widgets/dhruva_page.dart';
 import 'about_page.dart';
 import 'chart_import_controller.dart';
 import 'chart_settings_page.dart';
+import 'connected_apps_page.dart';
 import 'display_settings_page.dart';
 import 'gps_settings_page.dart';
 import 'settings_deps.dart';
@@ -27,8 +28,9 @@ import 'settings_summary.dart';
 import 'settings_widgets.dart';
 import 'ui_prefs.dart';
 
-/// Settings: a short list of pages (Charts, GPS, Display, Tides, Plugins
-/// and About), each with one grey line of what is set.
+/// Settings: a short list of pages (Charts, GPS, Display, Tides, Plugins,
+/// Connected apps on Linux, and About), each with one grey line of what is
+/// set.
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({
     super.key,
@@ -99,6 +101,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   int _groups = 0;
   int _sets = 0;
   int _plugins = 0;
+  int _apps = 0;
 
   late final SettingsDeps _deps = SettingsDeps(
     api: widget.api,
@@ -164,6 +167,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (mounted && n != _plugins) setState(() => _plugins = n);
     } catch (e) {
       debugPrint('Dhruva: no plugin count: $e');
+    }
+    try {
+      if (!widget.api.connectedAppsSupported) return;
+      final n = (await widget.api.connectedApps()).length;
+      if (mounted && n != _apps) setState(() => _apps = n);
+    } catch (e) {
+      // A damaged list lets nobody in: the page says so.
+      debugPrint('Dhruva: no connected app count: $e');
+      if (mounted && _apps != 0) setState(() => _apps = 0);
     }
   }
 
@@ -277,6 +289,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
             () => _open(PluginsScreen(api: widget.api, platform: _platform)),
           ),
+          if (widget.api.connectedAppsSupported)
+            _row(
+              'apps',
+              'Connected apps',
+              Text(
+                connectedAppsSummary(_apps),
+                key: const Key('settingsRowLine_apps'),
+              ),
+              () => _open(ConnectedAppsPage(api: widget.api)),
+            ),
           _row(
             'about',
             'About',

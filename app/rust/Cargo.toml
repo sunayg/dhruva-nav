@@ -26,6 +26,10 @@ futures-channel = "0.3"
 # (src/android_launcher.rs; compiled everywhere, used on Android).
 jni = "0.21"
 
+# The AI apps' list and gate (its `gate` feature only: no engine, no MCP).
+[target.'cfg(target_os = "linux")'.dependencies]
+dhruva-ai-tools = { path = "../../crates/dhruva-ai-tools" }
+
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
 

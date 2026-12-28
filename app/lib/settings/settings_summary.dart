@@ -50,6 +50,10 @@ String tidesSummary({required int files, required bool feet}) {
 String pluginsSummary(int installed) =>
     installed == 0 ? 'No plugins' : _count(installed, 'plugin', 'plugins');
 
+/// The grey line under Connected apps: "None" or "2 apps".
+String connectedAppsSummary(int apps) =>
+    apps == 0 ? 'None' : _count(apps, 'app', 'apps');
+
 /// The grey line under Vector charts: "Safety depth 5 m · Standard".
 String vectorSummary(S52SettingsDto s) {
   final depth = s.safetyM == s.safetyM.roundToDouble()

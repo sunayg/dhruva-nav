@@ -303,7 +303,7 @@ fn read_key(path: &Path) -> io::Result<Option<[u8; 32]>> {
 
 /// Put `bytes` at `path` in one step, by way of `temp`, which must not exist.
 /// Nothing is ever cut short in place.
-fn replace_file(temp: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn replace_file(temp: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -397,7 +397,7 @@ pub(crate) fn make_private_folder(folder: &Path) -> io::Result<()> {
 
 /// Lock the file at `path` until the result is dropped. Gives up after
 /// [`LOCK_TIME`], so a stuck process can't hang this one.
-fn lock_file(path: &Path) -> Result<File, GateError> {
+pub(crate) fn lock_file(path: &Path) -> Result<File, GateError> {
     let file = open_lock_file(path)?;
     let until = Instant::now() + LOCK_TIME;
     loop {

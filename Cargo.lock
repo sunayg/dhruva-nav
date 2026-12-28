@@ -1078,6 +1078,7 @@ name = "dhruva_bridge"
 version = "1.0.0-dev"
 dependencies = [
  "chrono",
+ "dhruva-ai-tools",
  "dhruva-charts",
  "dhruva-core",
  "dhruva-download",

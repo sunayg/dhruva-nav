@@ -84,3 +84,7 @@ required-features = ["reader"]
 [[test]]
 name = "tools"
 required-features = ["reader"]
+
+[[test]]
+name = "look_ups"
+required-features = ["gate"]

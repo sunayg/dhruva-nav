@@ -29,6 +29,7 @@ use dhruva_s52::{DisplayCategory, S52Settings};
 use flutter_rust_bridge::frb;
 use uuid::Uuid;
 
+use crate::connected_apps::{self, ConnectedApps};
 use crate::frb_generated::StreamSink;
 
 #[frb(init)]
@@ -2403,6 +2404,43 @@ impl From<PackUpdate> for PackUpdateDto {
     }
 }
 
+// Connected apps (Linux): the AI apps a person let in. See
+// `crate::connected_apps`.
+
+/// What an app may use beyond charts, tides and weather.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AppAllow {
+    pub routes: bool,
+    pub position: bool,
+}
+
+/// One let-in app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectedApp {
+    pub id: String,
+    pub name: String,
+    pub routes: bool,
+    pub position: bool,
+    /// When it last looked something up (ms since 1970).
+    pub last_used_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GateEventKind {
+    /// An app asks to be let in: `id`, `name` and `code` say which.
+    Request,
+    /// The gate's time is up, or it failed and shut.
+    Closed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GateEvent {
+    pub kind: GateEventKind,
+    pub id: String,
+    pub name: String,
+    pub code: String,
+}
+
 // The engine.
 
 #[frb(opaque)]
@@ -2413,6 +2451,8 @@ pub struct DhruvaEngine {
     tiles: PluginTilePool,
     /// Packages waiting for `plugin_install`, by offer token.
     staged: std::sync::Mutex<std::collections::HashMap<i64, PathBuf>>,
+    /// The AI apps' list and gate, apart from the engine.
+    apps: ConnectedApps,
 }
 
 impl DhruvaEngine {
@@ -2444,6 +2484,7 @@ impl DhruvaEngine {
         let _ = std::fs::remove_dir_all(data_dir.join(PLUGIN_STAGING));
         Ok(DhruvaEngine {
             engine: Arc::new(Engine::open(cfg)?),
+            apps: ConnectedApps::new(&data_dir),
             data_dir,
             tiles: PluginTilePool::new(),
             staged: Default::default(),
@@ -2494,6 +2535,7 @@ impl DhruvaEngine {
         engine.set_chart_sources_for_tests(Some(list));
         Ok(DhruvaEngine {
             engine: Arc::new(engine),
+            apps: ConnectedApps::new(&data_dir),
             data_dir,
             tiles: PluginTilePool::new(),
             staged: Default::default(),
@@ -2510,6 +2552,62 @@ impl DhruvaEngine {
             self.engine.subscribe(),
             move |ev| sink.add(ev).is_ok(),
         )
+    }
+
+    // Connected apps.
+
+    /// True on Linux. Elsewhere there is no gate and the calls below fail.
+    #[frb(sync)]
+    pub fn connected_apps_supported(&self) -> bool {
+        connected_apps::SUPPORTED
+    }
+
+    /// The let-in apps. Fails when the list can't be read.
+    pub fn connected_apps(&self) -> Result<Vec<ConnectedApp>, BridgeError> {
+        self.apps.list()
+    }
+
+    /// Change what app `id` may use from `shown` to `wanted`; refused when
+    /// the list no longer says `shown`.
+    pub fn set_connected_app(
+        &self,
+        id: String,
+        shown: AppAllow,
+        wanted: AppAllow,
+    ) -> Result<(), BridgeError> {
+        self.apps.set(&id, shown, wanted)
+    }
+
+    pub fn remove_connected_app(&self, id: String) -> Result<(), BridgeError> {
+        self.apps.remove(&id)
+    }
+
+    /// Take requests from new apps for 10 minutes.
+    pub fn open_gate(&self) -> Result<(), BridgeError> {
+        self.apps.open()
+    }
+
+    pub fn close_gate(&self) {
+        self.apps.close()
+    }
+
+    /// The person's answer to the request `id`. `routes` and `position`
+    /// count only with `allow`.
+    pub fn answer_request(
+        &self,
+        id: String,
+        allow: bool,
+        routes: bool,
+        position: bool,
+    ) -> Result<(), BridgeError> {
+        self.apps
+            .answer(&id, allow.then_some(AppAllow { routes, position }))
+    }
+
+    /// The gate's events, to the newest listener only.
+    #[frb(sync)]
+    pub fn gate_events(&self, sink: StreamSink<GateEvent>) {
+        self.apps.listen(move |e| sink.add(e).is_ok())
     }
 
     // Charts.

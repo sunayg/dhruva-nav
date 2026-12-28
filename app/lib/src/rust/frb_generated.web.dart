@@ -54,6 +54,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  RustStreamSink<GateEvent> dco_decode_StreamSink_gate_event_Sse(dynamic raw);
+
+  @protected
   String dco_decode_String(dynamic raw);
 
   @protected
@@ -66,6 +69,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   AnchorStateKind dco_decode_anchor_state_kind(dynamic raw);
 
   @protected
+  AppAllow dco_decode_app_allow(dynamic raw);
+
+  @protected
   bool dco_decode_bool(dynamic raw);
 
   @protected
@@ -76,6 +82,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   AnchorStateDto dco_decode_box_autoadd_anchor_state_dto(dynamic raw);
+
+  @protected
+  AppAllow dco_decode_box_autoadd_app_allow(dynamic raw);
 
   @protected
   bool dco_decode_box_autoadd_bool(dynamic raw);
@@ -264,6 +273,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ColourModeDto dco_decode_colour_mode_dto(dynamic raw);
 
   @protected
+  ConnectedApp dco_decode_connected_app(dynamic raw);
+
+  @protected
   DataStoreErrorDto dco_decode_data_store_error_dto(dynamic raw);
 
   @protected
@@ -319,6 +331,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FollowStatusDto dco_decode_follow_status_dto(dynamic raw);
+
+  @protected
+  GateEvent dco_decode_gate_event(dynamic raw);
+
+  @protected
+  GateEventKind dco_decode_gate_event_kind(dynamic raw);
 
   @protected
   GeoBoxDto dco_decode_geo_box_dto(dynamic raw);
@@ -412,6 +430,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<Cm93AreaDto> dco_decode_list_cm_93_area_dto(dynamic raw);
+
+  @protected
+  List<ConnectedApp> dco_decode_list_connected_app(dynamic raw);
 
   @protected
   List<DownloadJobDto> dco_decode_list_download_job_dto(dynamic raw);
@@ -978,6 +999,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  RustStreamSink<GateEvent> sse_decode_StreamSink_gate_event_Sse(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   String sse_decode_String(SseDeserializer deserializer);
 
   @protected
@@ -988,6 +1014,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   AnchorStateKind sse_decode_anchor_state_kind(SseDeserializer deserializer);
+
+  @protected
+  AppAllow sse_decode_app_allow(SseDeserializer deserializer);
 
   @protected
   bool sse_decode_bool(SseDeserializer deserializer);
@@ -1004,6 +1033,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   AnchorStateDto sse_decode_box_autoadd_anchor_state_dto(
     SseDeserializer deserializer,
   );
+
+  @protected
+  AppAllow sse_decode_box_autoadd_app_allow(SseDeserializer deserializer);
 
   @protected
   bool sse_decode_box_autoadd_bool(SseDeserializer deserializer);
@@ -1252,6 +1284,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ColourModeDto sse_decode_colour_mode_dto(SseDeserializer deserializer);
 
   @protected
+  ConnectedApp sse_decode_connected_app(SseDeserializer deserializer);
+
+  @protected
   DataStoreErrorDto sse_decode_data_store_error_dto(
     SseDeserializer deserializer,
   );
@@ -1315,6 +1350,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FollowStatusDto sse_decode_follow_status_dto(SseDeserializer deserializer);
+
+  @protected
+  GateEvent sse_decode_gate_event(SseDeserializer deserializer);
+
+  @protected
+  GateEventKind sse_decode_gate_event_kind(SseDeserializer deserializer);
 
   @protected
   GeoBoxDto sse_decode_geo_box_dto(SseDeserializer deserializer);
@@ -1428,6 +1469,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<Cm93AreaDto> sse_decode_list_cm_93_area_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<ConnectedApp> sse_decode_list_connected_app(
     SseDeserializer deserializer,
   );
 
@@ -2147,6 +2193,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_StreamSink_gate_event_Sse(
+    RustStreamSink<GateEvent> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_String(String self, SseSerializer serializer);
 
   @protected
@@ -2168,6 +2220,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_app_allow(AppAllow self, SseSerializer serializer);
+
+  @protected
   void sse_encode_bool(bool self, SseSerializer serializer);
 
   @protected
@@ -2182,6 +2237,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_anchor_state_dto(
     AnchorStateDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_app_allow(
+    AppAllow self,
     SseSerializer serializer,
   );
 
@@ -2513,6 +2574,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_colour_mode_dto(ColourModeDto self, SseSerializer serializer);
 
   @protected
+  void sse_encode_connected_app(ConnectedApp self, SseSerializer serializer);
+
+  @protected
   void sse_encode_data_store_error_dto(
     DataStoreErrorDto self,
     SseSerializer serializer,
@@ -2595,6 +2659,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     FollowStatusDto self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_gate_event(GateEvent self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_gate_event_kind(GateEventKind self, SseSerializer serializer);
 
   @protected
   void sse_encode_geo_box_dto(GeoBoxDto self, SseSerializer serializer);
@@ -2740,6 +2810,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_cm_93_area_dto(
     List<Cm93AreaDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_connected_app(
+    List<ConnectedApp> self,
     SseSerializer serializer,
   );
 
