@@ -2871,6 +2871,13 @@ impl Engine {
         self.inner.emit(ev);
     }
 
+    /// The `chart-query` service on this engine's charts. Test hook.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn chart_query_for_tests(&self) -> Option<Arc<crate::plugins::chart_query::ChartQuery>> {
+        self.inner.plugins.get().and_then(|m| m.chart_query())
+    }
+
     pub(crate) fn plugin_manager(&self) -> Option<&Arc<crate::plugins::PluginManager>> {
         self.inner.plugins.get()
     }
@@ -8837,16 +8844,32 @@ impl crate::plugins::chart_query::ChartData for EngineCharts {
     fn cells_for_tile(&self, id: dhruva_core::TileId) -> Vec<crate::plugins::chart_query::CellRef> {
         let mut out = self.cells_in(&dhruva_core::tile_bounds(id));
         let Some(s) = self.snap() else { return out };
+        let mut cm93_bad: Cm93BadCells = Vec::new();
         for set in &s.cm93 {
             let Some(set) = set.as_cm93() else { continue };
             let got =
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| set.finest_cells_for(id)));
-            for (level, path, cell) in got.unwrap_or_default() {
+            let Ok(got) = got else { continue };
+            for (level, path, cell) in got.cells {
                 out.push(crate::plugins::chart_query::CellRef {
                     name: path.display().to_string(),
                     rank: crate::plugins::chart_query::cm93_rank(level),
                     cell,
                 });
+            }
+            // A bad cell is reported by the first reader only, so a check
+            // that meets it first passes it on, as the drawing does.
+            for (cell, why) in got.newly_bad {
+                eprintln!("dhruva: CM93 cell skipped: {}: {why}", cell.display());
+                cm93_bad.push((set.root().to_path_buf(), cell, why));
+            }
+        }
+        if !cm93_bad.is_empty()
+            && let Some(inner) = self.inner.upgrade()
+        {
+            let new = lock(&inner.charts).cm93_cells_bad(cm93_bad);
+            if new {
+                inner.emit(EngineEvent::ChartsChanged);
             }
         }
         out

@@ -56,6 +56,15 @@ pub struct Cm93Tile {
     pub capped: bool,
 }
 
+/// The cells for one tile from the finest level (see
+/// [`Cm93Set::finest_cells_for`]).
+pub struct FinestCells {
+    /// Each cell with its level (0 the coarsest), coarse to fine.
+    pub cells: Vec<(u8, PathBuf, Arc<PreparedCell>)>,
+    /// Cells that failed to load in this call, with the reason.
+    pub newly_bad: Vec<(PathBuf, String)>,
+}
+
 type Offsets = Arc<HashMap<String, (f64, f64)>>;
 type Names = LruCache<PathBuf, Option<PathBuf>>;
 
@@ -300,13 +309,21 @@ impl Cm93Set {
     /// fine as in [`Cm93Set::cells_for`]. Each cell comes with its level, 0
     /// for the coarsest (`Z`) to 7 for the finest (`G`): the file's name is
     /// no guide (it may be lower case or packed as `.xz`).
-    pub fn finest_cells_for(&self, tile: TileId) -> Vec<(u8, PathBuf, Arc<PreparedCell>)> {
+    ///
+    /// A cell that failed here for the first time is in `newly_bad`, as for
+    /// [`Cm93Set::cells_for`]: only the first reader is told, so the caller
+    /// must pass it on.
+    pub fn finest_cells_for(&self, tile: TileId) -> FinestCells {
         let (t, ids) = self.cells_from(tile, Level::G);
-        t.cells
-            .into_iter()
-            .zip(ids)
-            .map(|((p, c), l)| (l, p, c))
-            .collect()
+        FinestCells {
+            cells: t
+                .cells
+                .into_iter()
+                .zip(ids)
+                .map(|((p, c), l)| (l, p, c))
+                .collect(),
+            newly_bad: t.newly_bad,
+        }
     }
 
     fn cells_from(&self, tile: TileId, first: Level) -> (Cm93Tile, Vec<u8>) {

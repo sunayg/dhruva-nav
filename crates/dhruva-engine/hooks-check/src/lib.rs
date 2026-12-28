@@ -108,6 +108,11 @@
 //! ```
 //!
 //! ```compile_fail
+//! use dhruva_engine::Engine;
+//! fn _gone(e: &Engine) { let _ = e.chart_query_for_tests(); }
+//! ```
+//!
+//! ```compile_fail
 //! use dhruva_engine::plugins::net::FetchPool;
 //! fn _gone(p: &FetchPool) { let _ = p.idle(); }
 //! ```
