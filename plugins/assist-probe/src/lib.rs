@@ -86,17 +86,36 @@ fn publish_next() {
     }
 }
 
-fn panel_text(text: &str) -> UiFlatNode {
+fn node(id: &str, kind: UiKind, child_count: u32) -> UiFlatNode {
     UiFlatNode {
-        id: "t".to_string(),
-        kind: UiKind::Text(UiText {
-            text: text.to_string(),
-            style: TextStyle::Body,
-        }),
-        child_count: 0,
+        id: id.to_string(),
+        kind,
+        child_count,
         off: None,
         hints: Vec::new(),
     }
+}
+
+/// A line of text and two buttons: `go` rewrites the line, `work` starts the
+/// job of that name, as a person's press would.
+fn panel(text: &str) -> Vec<UiFlatNode> {
+    let button = |id: &str| {
+        let kind = UiKind::Button(UiButton {
+            label: id.to_string(),
+            style: ButtonStyle::Normal,
+        });
+        node(id, kind, 0)
+    };
+    let line = UiKind::Text(UiText {
+        text: text.to_string(),
+        style: TextStyle::Body,
+    });
+    vec![
+        node("root", UiKind::Column, 3),
+        node("t", line, 0),
+        button("go"),
+        button("work"),
+    ]
 }
 
 fn dot(lat_deg: f64) -> LayerData {
@@ -132,7 +151,7 @@ impl Guest for AssistProbe {
         WAITING.with(|w| *w.borrow_mut() = saved);
         publish_next();
         let _ = layers::set_layer(&dot(0.0));
-        let _ = ui::set_panel("main", &[panel_text("ready")]);
+        let _ = ui::set_panel("main", &panel("ready"));
         let command = |name: &str, effect, is_job| CommandInfo {
             name: name.to_string(),
             title: name.to_string(),
@@ -162,7 +181,13 @@ impl Guest for AssistProbe {
         publish_next();
     }
 
-    fn on_ui(_panel: String, _node: String, _action: UiAction) {}
+    fn on_ui(_panel: String, node: String, _action: UiAction) {
+        if node == "work" {
+            let _ = jobs::start("work", &[]);
+        } else {
+            let _ = ui::set_panel("main", &panel("pressed"));
+        }
+    }
 
     fn run_command(name: String, _args: Vec<Arg>) -> Result<Value, String> {
         Ok(Value::Text(name))
@@ -236,8 +261,8 @@ fn touch() -> serde_json::Value {
         "set_layer": tried(layers::set_layer(&dot(0.5))),
         "set_timed_layer": tried(timed_layers::set_timed_layer(&timed)),
         "remove_layer": tried(layers::remove_layer("probe")),
-        "set_panel": tried(ui::set_panel("main", &[panel_text("touched")])),
-        "update_node": tried(ui::update_node("main", &[panel_text("touched")])),
+        "set_panel": tried(ui::set_panel("main", &panel("touched"))),
+        "update_node": tried(ui::update_node("main", &panel("touched")[1..2])),
         "notice": tried(notices::raise(&Notice {
             title: "Touch".to_string(),
             text: "Touched".to_string(),
@@ -393,9 +418,17 @@ impl AssistantGuest for AssistProbe {
                 serde_json::json!({ "echo": args })
             }
             "slow" => sleep_checking(job, args["ms"].as_u64().unwrap_or(10_000))?,
-            "stubborn" => loop {
-                std::hint::black_box(());
-            },
+            "stubborn" => {
+                // For the engine's tests: from here on a cancel meets it
+                // running.
+                log::log(&LogLine {
+                    level: LogLevel::Info,
+                    text: "stubborn runs".to_string(),
+                });
+                loop {
+                    std::hint::black_box(());
+                }
+            }
             "touch" => touch(),
             "field" => field()?,
             "get" if args["try"].as_bool() == Some(true) => after_a_yes(),

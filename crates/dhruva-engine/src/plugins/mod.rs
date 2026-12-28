@@ -44,6 +44,7 @@
 //! Nothing here is joined at shutdown (see `PluginManager::shutdown`): the
 //! threads hold no reference to the engine, only a weak emitter.
 
+pub mod assist;
 pub mod chart_query;
 pub mod chart_time;
 mod code;
@@ -407,6 +408,8 @@ pub(crate) struct Shared {
     /// Each running plugin's settings schema, for the settings the person
     /// saves while it runs.
     pub schemas: Mutex<BTreeMap<String, String>>,
+    /// The tools for AI apps and their runs (`assist.rs`).
+    pub assist: Mutex<assist::Book>,
     /// Reads of marks, routes, tracks and variation (the engine's).
     pub nav: Option<Arc<dyn services::NavSource>>,
     /// Test hook: a second place for plugin log lines.
@@ -469,6 +472,20 @@ pub(crate) struct Shared {
 }
 
 impl Shared {
+    /// The name of a plugin as shown: the one in its manifest, or its id if
+    /// there is none (plain text, 80 characters at most).
+    pub(crate) fn plugin_name(&self, id: &str) -> String {
+        let name = self
+            .files
+            .as_ref()
+            .and_then(|f| f.folder(id).ok())
+            .and_then(|d| std::fs::read(d.join(code::MANIFEST)).ok())
+            .and_then(|b| package::read_manifest(&b).ok())
+            .map(|m| m.name)
+            .filter(|n| !n.trim().is_empty());
+        notices::clean_title(name.as_deref().unwrap_or(id))
+    }
+
     /// The project keys in force: the test hook's, else the shipped ones.
     /// Without the `test-hooks` feature only the shipped ones exist.
     pub(crate) fn project_keys(&self) -> &package::ProjectKeys {

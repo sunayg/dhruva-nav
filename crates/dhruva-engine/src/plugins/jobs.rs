@@ -77,7 +77,7 @@ pub struct Jobs {
 }
 
 /// Plugin text for a chip: one line, bounded.
-fn line(s: &str) -> String {
+pub(super) fn line(s: &str) -> String {
     let s = strip_text(s);
     s.trim().chars().take(MAX_LABEL_CHARS).collect()
 }
