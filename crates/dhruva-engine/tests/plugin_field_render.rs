@@ -757,7 +757,7 @@ fn a_new_download_keeps_the_choice_of_on_and_look() {
     publish_wind(&r, "run2");
     r.engine.plugin_fields().unwrap().remove(A, &first).unwrap();
     let b = wind_of(&r, "run2");
-    assert_ne!(b.id, a.id);
+    assert_eq!(b.id, a.id, "the layer is the model's: the same row");
     assert!(b.on, "the new download is shown as the old one was");
     assert_eq!(b.look, FieldLook::Shading);
     // Many downloads later the choices are still one row.
@@ -776,6 +776,250 @@ fn a_new_download_keeps_the_choice_of_on_and_look() {
     assert_eq!(choice_rows(&r), 1);
 }
 
+// ------------------------------------------------- the newest run is shown
+
+/// Wind of `kn` knots from the west, of `source`, in `dataset`, made by
+/// the run at `run_ms`, with `steps`.
+fn publish_run(
+    r: &Rig,
+    dataset: &str,
+    source: &str,
+    run_ms: i64,
+    steps: Vec<i64>,
+    kn: f32,
+) -> String {
+    let w = wide(dataset, FieldQuantity::WindMps);
+    let grids = steps
+        .iter()
+        .map(|_| {
+            grid(w.area, w.cols, w.rows, 2, &|comp, _, _| {
+                if comp == 0 { kn * KN } else { 0.0 }
+            })
+        })
+        .collect();
+    r.engine
+        .plugin_fields()
+        .unwrap()
+        .publish(
+            A,
+            FieldMeta {
+                dataset: dataset.into(),
+                quantity: FieldQuantity::WindMps,
+                level: FieldLevel::Surface,
+                part: 0,
+                run_time_ms: run_ms,
+                valid_times_ms: steps,
+                source: source.into(),
+            },
+            grids,
+        )
+        .unwrap()
+}
+
+fn winds(r: &Rig) -> Vec<dhruva_engine::plugins::field_render::FieldLayerInfo> {
+    r.engine
+        .field_layers()
+        .into_iter()
+        .filter(|l| l.quantity == FieldQuantity::WindMps)
+        .collect()
+}
+
+/// The knots the `numbers` look writes on the tile at `at_ms`.
+fn knots_at(r: &Rig, id: &str, at_ms: i64) -> Vec<String> {
+    match r
+        .engine
+        .field_tile(id, TILE.0, TILE.1, TILE.2, PPM, ColourMode::Day, at_ms)
+        .unwrap()
+    {
+        None => Vec::new(),
+        some => {
+            let mut t = texts_of(&list(some));
+            t.dedup();
+            t
+        }
+    }
+}
+
+fn weather_kn(r: &Rig) -> Vec<f32> {
+    use dhruva_engine::plugins::field_render::WeatherNumber;
+    r.engine
+        .weather_at(20.0, 20.0)
+        .into_iter()
+        .filter_map(|w| match w.value {
+            WeatherNumber::Vector { u, v } => Some((u.hypot(v) / KN).round()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Run A at T0 (steps T0 to T0+3h, 10 kn) and run B an hour later (steps
+/// T0+1h to T0+4h, 20 kn), both of one model: the wind row, on, numbers.
+fn two_runs(r: &Rig) -> (String, String, String) {
+    let a = publish_run(r, "a", "GFS", T0, vec![T0, T0 + 3 * HOUR], 10.0);
+    let b = publish_run(
+        r,
+        "b",
+        "GFS",
+        T0 + HOUR,
+        vec![T0 + HOUR, T0 + 4 * HOUR],
+        20.0,
+    );
+    let rows = winds(r);
+    assert_eq!(rows.len(), 1, "one row for one model");
+    switch(r, &rows[0].id, FieldLook::Numbers);
+    (rows[0].id.clone(), a, b)
+}
+
+fn pinned(r: &Rig) -> Vec<String> {
+    let mut d: Vec<String> = r
+        .engine
+        .plugin_fields()
+        .unwrap()
+        .pinned_datasets()
+        .into_iter()
+        .map(|(_, d)| d)
+        .collect();
+    d.sort();
+    d
+}
+
+#[test]
+fn only_the_newest_run_of_a_model_is_shown() {
+    let r = rig();
+    r.engine.set_chart_time(Some(T0 + 2 * HOUR));
+    let (id, _a, _b) = two_runs(&r);
+    let row = &winds(&r)[0];
+    assert_eq!(row.run_ms, T0 + HOUR, "the row names run B");
+    assert_eq!(row.dataset, "b");
+    assert_eq!(knots_at(&r, &id, T0 + 2 * HOUR), vec!["20"]);
+    assert_eq!(weather_kn(&r), vec![20.0]);
+    assert_eq!(pinned(&r), vec!["b"], "only B is safe from eviction");
+    // The steps: B's, and A's where B has no forecast (before its first).
+    assert_eq!(
+        r.engine.chart_time_steps(),
+        vec![T0, T0 + HOUR, T0 + 4 * HOUR]
+    );
+}
+
+#[test]
+fn an_older_run_is_shown_where_the_newest_has_no_forecast() {
+    let r = rig();
+    r.engine.set_chart_time(Some(T0 + 2 * HOUR));
+    let (id, _a, _b) = two_runs(&r);
+    // Before B's first step, A has a forecast: A is drawn and named.
+    r.engine.set_chart_time(Some(T0 + HOUR / 2));
+    let row = &winds(&r)[0];
+    assert_eq!(row.id, id, "the same row");
+    assert_eq!(row.run_ms, T0, "the row names run A");
+    assert!(row.in_range_at_chart_time);
+    assert_eq!(knots_at(&r, &id, T0 + HOUR / 2), vec!["10"]);
+    assert_eq!(weather_kn(&r), vec![10.0]);
+    assert_eq!(pinned(&r), vec!["a"]);
+}
+
+#[test]
+fn removing_the_newest_run_shows_the_older_again() {
+    let r = rig();
+    r.engine.set_chart_time(Some(T0 + 2 * HOUR));
+    let (id, _a, b) = two_runs(&r);
+    r.engine.plugin_fields().unwrap().remove(A, &b).unwrap();
+    let row = &winds(&r)[0];
+    assert_eq!(row.run_ms, T0);
+    assert!(row.on, "the choice is the model's");
+    assert_eq!(knots_at(&r, &id, T0 + 2 * HOUR), vec!["10"]);
+    assert_eq!(weather_kn(&r), vec![10.0]);
+}
+
+#[test]
+fn a_newer_run_still_arriving_is_not_shown() {
+    let r = rig();
+    r.engine.set_chart_time(Some(T0 + 2 * HOUR));
+    let (id, _a, _b) = two_runs(&r);
+    // Run C starts to arrive: one part of many, not committed.
+    let head = FieldHead {
+        replaces: None,
+        meta: FieldMeta {
+            dataset: "c".into(),
+            quantity: FieldQuantity::WindMps,
+            level: FieldLevel::Surface,
+            part: 0,
+            run_time_ms: T0 + 2 * HOUR,
+            valid_times_ms: vec![T0 + 2 * HOUR, T0 + 5 * HOUR],
+            source: "GFS".into(),
+        },
+        area: area(-60.0, -170.0, 60.0, 170.0),
+        columns: 341,
+        rows: 121,
+    };
+    r.engine
+        .plugin_fields()
+        .unwrap()
+        .upload_part(
+            A,
+            FieldPart {
+                upload: 1,
+                seq: 0,
+                head: Some(head),
+                values_le: vec![0u8; 4096],
+            },
+        )
+        .unwrap();
+    let row = &winds(&r)[0];
+    assert_eq!(row.run_ms, T0 + HOUR, "B, not the partial C");
+    assert_eq!(knots_at(&r, &id, T0 + 2 * HOUR), vec!["20"]);
+}
+
+#[test]
+fn a_newest_run_that_cannot_be_read_gives_way_to_the_older() {
+    let r = rig();
+    r.engine.set_chart_time(Some(T0 + 2 * HOUR));
+    let (id, _a, b) = two_runs(&r);
+    r.engine
+        .plugin_fields()
+        .unwrap()
+        .plugin_test_break_field(&b);
+    // The first tile finds B unreadable (nothing drawn); from then on A is
+    // shown, and the row names it.
+    let first = knots_at(&r, &id, T0 + 2 * HOUR);
+    assert!(first.is_empty() || first == vec!["10"], "{first:?}");
+    assert_eq!(knots_at(&r, &id, T0 + 2 * HOUR), vec!["10"]);
+    let row = &winds(&r)[0];
+    assert_eq!(row.run_ms, T0, "the row names run A");
+    assert_eq!(weather_kn(&r), vec![10.0]);
+    assert_eq!(pinned(&r), vec!["a"]);
+    // B is not deleted: only the store's own room rules drop it.
+    assert!(r.engine.plugin_fields().unwrap().in_store(&b));
+}
+
+#[test]
+fn two_models_of_one_plugin_keep_their_own_choices() {
+    let r = rig();
+    publish_run(&r, "gfs", "GFS", T0, vec![T0, T0 + 3 * HOUR], 10.0);
+    publish_run(&r, "ecmwf", "ECMWF", T0, vec![T0, T0 + 3 * HOUR], 20.0);
+    let rows = winds(&r);
+    assert_eq!(rows.len(), 2, "a row for each model");
+    let gfs = rows.iter().find(|l| l.source == "GFS").unwrap().id.clone();
+    let ecmwf = rows
+        .iter()
+        .find(|l| l.source == "ECMWF")
+        .unwrap()
+        .id
+        .clone();
+    switch(&r, &gfs, FieldLook::Shading);
+    let rows = winds(&r);
+    let of = |id: &str| rows.iter().find(|l| l.id == id).unwrap().clone();
+    assert!(of(&gfs).on && of(&gfs).look == FieldLook::Shading);
+    assert!(!of(&ecmwf).on, "the other model is untouched");
+    assert_eq!(of(&ecmwf).look, FieldLook::Barbs);
+    // A new GFS download keeps GFS's choice; ECMWF's stays off.
+    publish_run(&r, "gfs2", "GFS", T0 + HOUR, vec![T0, T0 + 3 * HOUR], 12.0);
+    let rows = winds(&r);
+    assert_eq!(rows.len(), 2);
+    let g = rows.iter().find(|l| l.source == "GFS").unwrap();
+    assert!(g.on && g.look == FieldLook::Shading && g.dataset == "gfs2");
+    assert!(!rows.iter().find(|l| l.source == "ECMWF").unwrap().on);
+}
+
 // ------------------------------------------------------- follow-ups (B3)
 
 /// The pref is on in the plugin store and the app has not called: the
@@ -785,7 +1029,7 @@ fn a_dataset_whose_pref_is_on_is_pinned_on_publish() {
     let r = rig();
     dhruva_engine::PluginStore::open(&r.data())
         .unwrap()
-        .set_field_choice(A, "WindMps", "surface", true, "barbs")
+        .set_field_choice(A, "Test model", "WindMps", "surface", true, "barbs")
         .unwrap();
     publish(&r, &wide("run", FieldQuantity::WindMps), &|comp, _, _| {
         if comp == 0 { 10.0 } else { 0.0 }

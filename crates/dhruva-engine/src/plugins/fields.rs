@@ -214,6 +214,10 @@ struct Field {
     /// counted against the RAM budget from before the read, so two readers
     /// never both make room and keep a copy each.
     warming: Option<u64>,
+    /// A read of its file failed: the field layers show an older run of
+    /// the same thing instead, if there is one. The field stays until the
+    /// store's own room rules drop it, or a replace brings new data.
+    unreadable: bool,
 }
 
 impl Field {
@@ -959,6 +963,7 @@ impl FieldStore {
                 f.spill = spill;
                 f.ram = None;
                 f.warming = None;
+                f.unreadable = false;
                 f.last_used = tick;
                 let (fid, readers) = (f.id.clone(), f.readers.clone());
                 let (publisher, dataset) = (f.publisher.clone(), f.meta.dataset.clone());
@@ -1001,6 +1006,7 @@ impl FieldStore {
                         readers: BTreeSet::new(),
                         last_used: tick,
                         warming: None,
+                        unreadable: false,
                     },
                 );
                 Ok(id)
@@ -1099,6 +1105,43 @@ impl FieldStore {
             .take(MAX_LISTED_FIELDS)
             .map(|f| (f.info(), f.generation))
             .collect()
+    }
+
+    /// Every committed field (an upload still arriving is not one), with
+    /// its generation and whether it can be read (no read of its file has
+    /// failed): what the field layers are made from.
+    pub fn list_for_layers(&self) -> Vec<(FieldInfo, u64, bool)> {
+        let g = lock(&self.inner);
+        g.fields
+            .values()
+            .take(MAX_LISTED_FIELDS)
+            .map(|f| (f.info(), f.generation, !f.unreadable))
+            .collect()
+    }
+
+    /// The datasets kept safe from eviction now: (publisher, dataset).
+    #[doc(hidden)]
+    pub fn pinned_datasets(&self) -> Vec<(String, String)> {
+        lock(&self.inner).pinned.iter().cloned().collect()
+    }
+
+    /// Is the field still in the store? (For tests.)
+    #[doc(hidden)]
+    pub fn in_store(&self, id: &str) -> bool {
+        lock(&self.inner).find(id).is_some()
+    }
+
+    /// Empty a field's file, so every read of it fails. Test hook.
+    #[doc(hidden)]
+    #[cfg(feature = "test-hooks")]
+    pub fn plugin_test_break_field(&self, id: &str) {
+        let mut g = lock(&self.inner);
+        if let Some(f) = g.by_id.get(id).copied().and_then(|k| g.fields.get_mut(&k)) {
+            f.ram = None;
+            if let Ok(file) = std::fs::OpenOptions::new().write(true).open(&f.spill.path) {
+                let _ = file.set_len(0);
+            }
+        }
     }
 
     // -------------------------------------------------------- reading
@@ -1415,7 +1458,25 @@ impl FieldStore {
             }
             group.sort_by_key(|s| s.meta.part);
             let group: Vec<Snap> = group.iter().map(|s| self.warm(s)).collect();
-            out.push(sample_group(&group, points, time_ms)?);
+            match sample_group(&group, points, time_ms) {
+                Ok(v) => out.push(v),
+                Err(e) => {
+                    // Marked, so the layers can show an older run instead.
+                    let mut g = lock(&self.inner);
+                    for s in &group {
+                        if let Some(f) = g
+                            .by_id
+                            .get(&s.id)
+                            .copied()
+                            .and_then(|k| g.fields.get_mut(&k))
+                            && f.generation == s.generation
+                        {
+                            f.unreadable = true;
+                        }
+                    }
+                    return Err(e);
+                }
+            }
         }
         Ok(out)
     }

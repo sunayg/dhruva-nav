@@ -673,12 +673,22 @@ fn pins_follow_the_prefs_on_publish_with_no_app_call() {
     let plugins = PluginStore::open(d.path()).unwrap();
     // The choice is kept for the plugin, quantity and level.
     plugins
-        .set_field_choice(A, "PressureMslPa", "surface", true, "isolines")
+        .set_field_choice(
+            A,
+            "test model",
+            "PressureMslPa",
+            "surface",
+            true,
+            "isolines",
+        )
         .unwrap();
     let plugins = Arc::new(plugins);
     // A's half (50,000) holds one 40,000 field.
     let s = store_with(d.path(), 100_000, 50_000);
-    s.set_pin_source(dhruva_engine::plugins::field_render::pin_source(plugins));
+    s.set_pin_source(dhruva_engine::plugins::field_render::pin_source(
+        plugins,
+        Arc::new(|| 0),
+    ));
     let a1 = small(&s, A, "shown").unwrap();
     // Nothing else asked: a second dataset must not push it out.
     assert_eq!(small(&s, A, "next"), Err(HostError::TooLarge));

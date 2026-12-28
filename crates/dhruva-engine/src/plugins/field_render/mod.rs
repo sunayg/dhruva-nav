@@ -2,14 +2,19 @@
 
 //! Field layers and field tiles (weather plan, Task B3; design §5.2).
 //!
-//! A **field layer** is one (publisher, dataset, quantity, level) with the
-//! antimeridian parts 0 and 1 joined. Its id is made from that identity, so
-//! it is the same for as long as the field lives and across a `replace`.
-//! The user's choice for it (on or off, and the look) is kept in the plugin
-//! store for the publisher, quantity and level, not the dataset
-//! ([`choice_key`]): every download has a new dataset id, and the next one
-//! is shown as the last was. A layer that was never chosen is off, with
-//! the quantity's default look.
+//! A **field layer** is one (publisher, model, quantity, level): the model
+//! is the field's `source` text. Its id is made from that identity, not the
+//! dataset, so it outlives a `replace` and a new download. Each dataset is
+//! a *run* of the layer (antimeridian parts 0 and 1 joined); one run is
+//! shown at a time (`Layer::pick`): the newest readable run that has a
+//! forecast at that time, so an older run fills in where the newest has
+//! none, or when the newest cannot be read. Only the run shown at the
+//! chart time is pinned; older runs are left to the store's own room rules
+//! and are never deleted at once. An upload still arriving is no run.
+//! The user's choice for a layer (on or off, and the look) is kept in the
+//! plugin store under the same identity ([`choice_key`]), so the next
+//! download is shown as the last was. A layer that was never chosen is
+//! off, with the quantity's default look.
 //!
 //! A **look** is `barbs`, `arrows`, `isolines` (`isolines_fine` is the same
 //! with lines every 2 hPa), `shading` or `numbers`. `shading` is an RGBA
@@ -504,9 +509,11 @@ impl FieldRender {
 
 // ----------------------------------------------------------------- layers
 
-/// A field layer as the store has it now.
+/// One run of a field layer (one dataset), its parts joined.
+#[derive(Clone)]
 struct Group {
-    id: String,
+    /// The run's own id (publisher, dataset, quantity, level).
+    run_id: String,
     publisher: String,
     dataset: String,
     quantity: FieldQuantity,
@@ -518,9 +525,65 @@ struct Group {
     ids: Vec<(u8, String)>,
     areas: Vec<Bbox>,
     generation: u64,
+    /// The latest generation of its parts: the order the runs came in.
+    newest_gen: u64,
+    /// No read of any part's file has failed.
+    readable: bool,
     /// The field this layer is drawn with besides its own: the wave period
     /// that gives the length of a wave direction's arrows.
     aux: Option<String>,
+}
+
+/// A field layer: every run of one (publisher, model, quantity, level),
+/// newest first. One run is shown at a time ([`Layer::pick`]).
+struct Layer {
+    id: String,
+    publisher: String,
+    source: String,
+    quantity: FieldQuantity,
+    level: FieldLevel,
+    runs: Vec<Group>,
+    /// Changes when any run's data does.
+    generation: u64,
+}
+
+impl Layer {
+    /// The run shown at `at_ms`: the newest readable run with a forecast
+    /// then; else the newest readable run; else the newest. A run still
+    /// arriving is not in the store's list, so it is never picked.
+    fn pick(&self, at_ms: i64) -> &Group {
+        let mut readable = self.runs.iter().filter(|g| g.readable);
+        readable
+            .clone()
+            .find(|g| g.in_range(at_ms))
+            .or_else(|| readable.next())
+            .unwrap_or(&self.runs[0])
+    }
+
+    /// The steps at which some run is shown: the newest's, and an older
+    /// run's where no newer one has a forecast.
+    fn steps(&self) -> Vec<i64> {
+        let mut runs: Vec<&Group> = self.runs.iter().filter(|g| g.readable).collect();
+        if runs.is_empty() {
+            runs = self.runs.iter().collect();
+        }
+        let mut covered: Vec<(i64, i64)> = Vec::new();
+        let mut out = Vec::new();
+        for g in runs {
+            out.extend(
+                g.valid_times
+                    .iter()
+                    .copied()
+                    .filter(|t| !covered.iter().any(|(a, b)| a <= t && t <= b)),
+            );
+            if let (Some(a), Some(b)) = (g.valid_times.first(), g.valid_times.last()) {
+                covered.push((*a, *b));
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
 }
 
 /// The period field a wave direction's arrows take their length from.
@@ -541,12 +604,19 @@ fn level_text(l: FieldLevel) -> String {
     }
 }
 
-fn layer_id(publisher: &str, dataset: &str, q: FieldQuantity, level: FieldLevel) -> String {
+/// The id of one run (dataset) of a layer.
+fn run_id(publisher: &str, dataset: &str, q: FieldQuantity, level: FieldLevel) -> String {
     format!("{publisher}/{dataset}/{q:?}/{}", level_text(level))
 }
 
+/// The id of a field layer: publisher, model (`source`), quantity and
+/// level. Not the dataset: it outlives a new download.
+fn layer_id(publisher: &str, source: &str, q: FieldQuantity, level: FieldLevel) -> String {
+    format!("{publisher}/{source}/{q:?}/{}", level_text(level))
+}
+
 /// The names the plugin store keeps a layer's choice under, with its
-/// publisher: (quantity, level). The dataset is not in it.
+/// publisher and model: (quantity, level). The dataset is not in it.
 pub fn choice_key(q: FieldQuantity, level: FieldLevel) -> (String, String) {
     (format!("{q:?}"), level_text(level))
 }
@@ -554,28 +624,111 @@ pub fn choice_key(q: FieldQuantity, level: FieldLevel) -> (String, String) {
 fn choice_of(
     prefs: &PluginStore,
     publisher: &str,
+    source: &str,
     q: FieldQuantity,
     level: FieldLevel,
 ) -> Option<(bool, String)> {
     let (quantity, level) = choice_key(q, level);
-    prefs.field_choice(publisher, &quantity, &level)
+    prefs.field_choice(publisher, source, &quantity, &level)
+}
+
+/// The field layers of the store, runs newest first. Parts of a run are
+/// joined; a wave direction knows the period of its own run.
+fn layers_of(fields: &FieldStore) -> Vec<Layer> {
+    let mut by: BTreeMap<String, Group> = BTreeMap::new();
+    for (info, generation, readable) in fields.list_for_layers() {
+        let meta = &info.meta;
+        if !is_layer_quantity(meta.quantity) {
+            continue;
+        }
+        let id = run_id(&info.publisher, &meta.dataset, meta.quantity, meta.level);
+        let g = by.entry(id.clone()).or_insert_with(|| Group {
+            run_id: id,
+            publisher: info.publisher.clone(),
+            dataset: meta.dataset.clone(),
+            quantity: meta.quantity,
+            level: meta.level,
+            source: meta.source.clone(),
+            run_ms: meta.run_time_ms,
+            valid_times: meta.valid_times_ms.clone(),
+            ids: Vec::new(),
+            areas: Vec::new(),
+            generation: 0,
+            newest_gen: 0,
+            readable: true,
+            aux: None,
+        });
+        g.ids.push((meta.part, info.id.clone()));
+        g.areas.push(info.area);
+        g.generation = g.generation.wrapping_add(generation);
+        g.newest_gen = g.newest_gen.max(generation);
+        g.readable &= readable;
+    }
+    for g in by.values_mut() {
+        g.ids.sort();
+    }
+    // Wave direction takes its arrows' length from the period of the
+    // same run: its tiles must be made again when that is replaced.
+    let aux: Vec<(String, String, u64)> = by
+        .values()
+        .filter_map(|g| {
+            let q = period_partner(g.quantity)?;
+            let p = by.get(&run_id(&g.publisher, &g.dataset, q, g.level))?;
+            Some((g.run_id.clone(), p.ids.first()?.1.clone(), p.generation))
+        })
+        .collect();
+    for (id, field, generation) in aux {
+        if let Some(g) = by.get_mut(&id) {
+            g.aux = Some(field);
+            g.generation = g.generation.wrapping_add(generation.rotate_left(32));
+        }
+    }
+    let mut layers: BTreeMap<String, Layer> = BTreeMap::new();
+    for g in by.into_values() {
+        let id = layer_id(&g.publisher, &g.source, g.quantity, g.level);
+        let l = layers.entry(id.clone()).or_insert_with(|| Layer {
+            id,
+            publisher: g.publisher.clone(),
+            source: g.source.clone(),
+            quantity: g.quantity,
+            level: g.level,
+            runs: Vec::new(),
+            generation: 0,
+        });
+        l.generation = l
+            .generation
+            .rotate_left(7)
+            .wrapping_add(g.generation)
+            .wrapping_add(g.newest_gen);
+        l.runs.push(g);
+    }
+    for l in layers.values_mut() {
+        // Newest run first; of two of one run, the one that came last.
+        l.runs
+            .sort_by_key(|g| std::cmp::Reverse((g.run_ms, g.newest_gen)));
+        // A run that became unreadable shows another: new tiles.
+        let bad = l.runs.iter().filter(|g| !g.readable).count() as u64;
+        l.generation = l.generation.wrapping_add(bad.rotate_left(48));
+    }
+    layers.into_values().collect()
 }
 
 /// The shown datasets from the layer prefs, for
-/// [`FieldStore::set_pin_source`]: every dataset that has a layer that is
-/// on. Layer ids are made from the field's identity, so the answer needs
-/// no field to be read.
-pub fn pin_source(prefs: Arc<PluginStore>) -> super::fields::PinSource {
+/// [`FieldStore::set_pin_source`]: for each layer that is on, the run shown
+/// at the chart time (`chart_ms`). Older runs are not pinned: the store's
+/// room rules may drop them. No field is read.
+pub fn pin_source(
+    prefs: Arc<PluginStore>,
+    chart_ms: Arc<dyn Fn() -> i64 + Send + Sync>,
+) -> super::fields::PinSource {
     Arc::new(move |fields: &FieldStore| {
+        let at = chart_ms();
         let mut shown: Vec<(String, String)> = Vec::new();
-        for (info, _) in fields.list_with_generation() {
-            let m = &info.meta;
-            if !is_layer_quantity(m.quantity) {
-                continue;
-            }
-            let on =
-                choice_of(&prefs, &info.publisher, m.quantity, m.level).is_some_and(|(on, _)| on);
-            let key = (info.publisher.clone(), m.dataset.clone());
+        for l in layers_of(fields) {
+            let on = choice_of(&prefs, &l.publisher, &l.source, l.quantity, l.level)
+                .is_some_and(|(on, _)| on);
+            let g = l.pick(at);
+            let key = (g.publisher.clone(), g.dataset.clone());
             if on && !shown.contains(&key) {
                 shown.push(key);
             }
@@ -586,7 +739,7 @@ pub fn pin_source(prefs: Arc<PluginStore>) -> super::fields::PinSource {
 
 /// A layer, with what the person chose.
 struct Entry {
-    group: Group,
+    layer: Layer,
     on: bool,
     look: FieldLook,
 }
@@ -637,57 +790,19 @@ impl Engine {
         let Some(m) = self.plugin_manager() else {
             return Vec::new();
         };
-        let mut by: BTreeMap<String, Group> = BTreeMap::new();
-        for (info, generation) in m.fields().list_with_generation() {
-            let meta = &info.meta;
-            if !is_layer_quantity(meta.quantity) {
-                continue;
-            }
-            let id = layer_id(&info.publisher, &meta.dataset, meta.quantity, meta.level);
-            let g = by.entry(id.clone()).or_insert_with(|| Group {
-                id,
-                publisher: info.publisher.clone(),
-                dataset: meta.dataset.clone(),
-                quantity: meta.quantity,
-                level: meta.level,
-                source: meta.source.clone(),
-                run_ms: meta.run_time_ms,
-                valid_times: meta.valid_times_ms.clone(),
-                ids: Vec::new(),
-                areas: Vec::new(),
-                generation: 0,
-                aux: None,
-            });
-            g.ids.push((meta.part, info.id.clone()));
-            g.areas.push(info.area);
-            g.generation = g.generation.wrapping_add(generation);
-        }
-        for g in by.values_mut() {
-            g.ids.sort();
-        }
-        // Wave direction takes its arrows' length from the period of the
-        // same dataset: its tiles must be made again when that is replaced.
-        let aux: Vec<(String, String, u64)> = by
-            .values()
-            .filter_map(|g| {
-                let q = period_partner(g.quantity)?;
-                let p = by.get(&layer_id(&g.publisher, &g.dataset, q, g.level))?;
-                Some((g.id.clone(), p.ids.first()?.1.clone(), p.generation))
-            })
-            .collect();
-        for (id, field, generation) in aux {
-            if let Some(g) = by.get_mut(&id) {
-                g.aux = Some(field);
-                g.generation = g.generation.wrapping_add(generation.rotate_left(32));
-            }
-        }
-        let entries: Vec<Entry> = by
-            .into_values()
-            .map(|group| {
-                let looks = looks_of(group.quantity);
-                let pref = m
-                    .store()
-                    .and_then(|s| choice_of(s, &group.publisher, group.quantity, group.level));
+        let entries: Vec<Entry> = layers_of(m.fields())
+            .into_iter()
+            .map(|layer| {
+                let looks = looks_of(layer.quantity);
+                let pref = m.store().and_then(|s| {
+                    choice_of(
+                        s,
+                        &layer.publisher,
+                        &layer.source,
+                        layer.quantity,
+                        layer.level,
+                    )
+                });
                 let (on, look) = match pref {
                     Some((on, look)) => (
                         on,
@@ -697,20 +812,26 @@ impl Engine {
                     ),
                     None => (false, looks[0]),
                 };
-                Entry { group, on, look }
+                Entry { layer, on, look }
             })
             .collect();
+        // Only the run shown at the chart time is kept safe; older runs go
+        // by the store's room rules, never at once.
+        let at = self.field_time_ms();
         m.fields().set_pinned(
             entries
                 .iter()
                 .filter(|e| e.on)
-                .map(|e| (e.group.publisher.clone(), e.group.dataset.clone()))
+                .map(|e| {
+                    let g = e.layer.pick(at);
+                    (g.publisher.clone(), g.dataset.clone())
+                })
                 .collect(),
         );
         m.shared.field_render.refresh(
             &entries
                 .iter()
-                .map(|e| (e.group.id.clone(), e.group.generation))
+                .map(|e| (e.layer.id.clone(), e.layer.generation))
                 .collect::<Vec<_>>(),
         );
         entries
@@ -726,24 +847,28 @@ impl Engine {
             .unwrap_or_default();
         self.field_entries()
             .into_iter()
-            .map(|e| FieldLayerInfo {
-                stopped: matches!(
-                    states.get(&e.group.publisher),
-                    Some(PluginState::Stopped { .. } | PluginState::TurnedOff { .. })
-                ),
-                in_range_at_chart_time: e.group.in_range(at),
-                looks: looks_of(e.group.quantity),
-                id: e.group.id,
-                publisher: e.group.publisher,
-                dataset: e.group.dataset,
-                quantity: e.group.quantity,
-                level: e.group.level,
-                source: e.group.source,
-                run_ms: e.group.run_ms,
-                valid_times: e.group.valid_times,
-                on: e.on,
-                look: e.look,
-                generation: e.group.generation,
+            .map(|e| {
+                // The row names the run shown now.
+                let g = e.layer.pick(at);
+                FieldLayerInfo {
+                    stopped: matches!(
+                        states.get(&e.layer.publisher),
+                        Some(PluginState::Stopped { .. } | PluginState::TurnedOff { .. })
+                    ),
+                    in_range_at_chart_time: g.in_range(at),
+                    looks: looks_of(e.layer.quantity),
+                    dataset: g.dataset.clone(),
+                    source: g.source.clone(),
+                    run_ms: g.run_ms,
+                    valid_times: e.layer.steps(),
+                    id: e.layer.id,
+                    publisher: e.layer.publisher,
+                    quantity: e.layer.quantity,
+                    level: e.layer.level,
+                    on: e.on,
+                    look: e.look,
+                    generation: e.layer.generation,
+                }
             })
             .collect()
     }
@@ -756,19 +881,26 @@ impl Engine {
         let entries = self.field_entries();
         let e = entries
             .iter()
-            .find(|e| e.group.id == id)
+            .find(|e| e.layer.id == id)
             .ok_or(EngineError::NotFound)?;
-        if !looks_of(e.group.quantity).contains(&look) {
+        if !looks_of(e.layer.quantity).contains(&look) {
             return Err(EngineError::InvalidInput(format!(
                 "{:?} has no {} look",
-                e.group.quantity,
+                e.layer.quantity,
                 look.as_str()
             )));
         }
-        let (quantity, level) = choice_key(e.group.quantity, e.group.level);
+        let (quantity, level) = choice_key(e.layer.quantity, e.layer.level);
         m.store()
             .ok_or_else(|| EngineError::InvalidInput("plugins are not available".into()))?
-            .set_field_choice(&e.group.publisher, &quantity, &level, on, look.as_str())?;
+            .set_field_choice(
+                &e.layer.publisher,
+                &e.layer.source,
+                &quantity,
+                &level,
+                on,
+                look.as_str(),
+            )?;
         // The shown set changed.
         self.field_entries();
         Ok(())
@@ -779,7 +911,7 @@ impl Engine {
         self.field_entries()
             .into_iter()
             .filter(|e| e.on)
-            .flat_map(|e| e.group.valid_times)
+            .flat_map(|e| e.layer.steps())
             .collect()
     }
 
@@ -810,18 +942,19 @@ impl Engine {
         let Some(e) = self
             .field_entries()
             .into_iter()
-            .find(|e| e.group.id == layer)
+            .find(|e| e.layer.id == layer)
         else {
             return Ok(None);
         };
-        if !e.on || !e.group.in_range(at_ms) || !e.group.touches(tile, e.look != FieldLook::Shading)
-        {
+        // The run shown at the time asked.
+        let run = e.layer.pick(at_ms).clone();
+        if !e.on || !run.in_range(at_ms) || !run.touches(tile, e.look != FieldLook::Shading) {
             return Ok(None);
         }
         let ppm = sane_ppm(px_per_mm);
         let key = Key {
             layer: layer.to_string(),
-            generation: e.group.generation,
+            generation: e.layer.generation,
             look: e.look,
             time_ms: at_ms,
             tile: (z, x, y),
@@ -844,10 +977,10 @@ impl Engine {
         let (tx, rx) = channel::<std::result::Result<(Arc<Vec<u8>>, bool), Over>>();
         let shared = m.shared.clone();
         let store = m.fields().clone();
-        let ids: Vec<String> = e.group.ids.iter().map(|(_, id)| id.clone()).collect();
-        let quantity = e.group.quantity;
+        let ids: Vec<String> = run.ids.iter().map(|(_, id)| id.clone()).collect();
+        let quantity = e.layer.quantity;
         let look = e.look;
-        let aux = e.group.aux.clone();
+        let aux = run.aux.clone();
         let job_key = key;
         let job = Box::new(move || {
             let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -881,7 +1014,7 @@ impl Engine {
         let say = |line: String| {
             m.shared
                 .layers
-                .log_limited(&e.group.publisher, &line, &|l| m.log_line(l));
+                .log_limited(&e.layer.publisher, &line, &|l| m.log_line(l));
         };
         if !m.shared.layers.submit(job) {
             say(format!(

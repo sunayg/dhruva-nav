@@ -167,7 +167,8 @@ fn newer_schema_is_refused() {
 }
 
 /// A version 2 file (field layer choices by layer id) opens as version 3:
-/// one choice for each plugin, quantity and level, the latest kept.
+/// one choice for each plugin, quantity and level, the latest kept. The old
+/// rows had no model: they stand for any model until one is chosen.
 #[test]
 fn v2_field_layer_prefs_become_v3_choices() {
     let dir = tempfile::tempdir().unwrap();
@@ -195,20 +196,20 @@ fn v2_field_layer_prefs_become_v3_choices() {
     drop(c);
     let s = PluginStore::open(dir.path()).unwrap();
     assert_eq!(
-        s.field_choice("org.a", "WindMps", "surface"),
+        s.field_choice("org.a", "GFS", "WindMps", "surface"),
         Some((true, "shading".to_string())),
         "the latest choice"
     );
     assert_eq!(
-        s.field_choice("org.a", "PressureMslPa", "surface"),
+        s.field_choice("org.a", "GFS", "PressureMslPa", "surface"),
         Some((true, "isolines".to_string()))
     );
     assert_eq!(
-        s.field_choice("org.a", "WindMps", "10m"),
+        s.field_choice("org.a", "GFS", "WindMps", "10m"),
         Some((true, "arrows".to_string()))
     );
     assert_eq!(
-        s.field_choice("org.b", "WindMps", "surface"),
+        s.field_choice("org.b", "GFS", "WindMps", "surface"),
         Some((false, "numbers".to_string()))
     );
     drop(s);
@@ -221,6 +222,21 @@ fn v2_field_layer_prefs_become_v3_choices() {
         .query_row("SELECT COUNT(*) FROM field_choices", [], |r| r.get(0))
         .unwrap();
     assert_eq!(rows, 4, "the bad row is dropped");
+    drop(c);
+    // A choice for one model is that model's; the old row stays for others.
+    let s = PluginStore::open(dir.path()).unwrap();
+    s.set_field_choice("org.a", "GFS", "WindMps", "surface", false, "barbs")
+        .unwrap();
+    assert_eq!(
+        s.field_choice("org.a", "GFS", "WindMps", "surface"),
+        Some((false, "barbs".to_string()))
+    );
+    assert_eq!(
+        s.field_choice("org.a", "ECMWF", "WindMps", "surface"),
+        Some((true, "shading".to_string()))
+    );
+    drop(s);
+    let c = Connection::open(dir.path().join("plugins.sqlite")).unwrap();
     let old: i64 = c
         .query_row(
             "SELECT COUNT(*) FROM sqlite_master WHERE name = 'field_layer_prefs'",

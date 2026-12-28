@@ -915,9 +915,21 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
     }
     if let Some(prefs) = &store {
         // What is shown is safe from eviction as soon as it is published.
+        // At the chart time; weak, so the store does not keep its owner.
+        let weak = Arc::downgrade(&shared);
+        let chart_ms: Arc<dyn Fn() -> i64 + Send + Sync> = Arc::new(move || {
+            let Some(s) = weak.upgrade() else { return 0 };
+            match *lock(&s.chart_time) {
+                Some(ms) => ms,
+                None => {
+                    let now = s.drafts.now().timestamp_millis();
+                    now.saturating_sub(now.rem_euclid(60_000))
+                }
+            }
+        });
         shared
             .fields
-            .set_pin_source(super::field_render::pin_source(prefs.clone()));
+            .set_pin_source(super::field_render::pin_source(prefs.clone(), chart_ms));
     }
     let manager = Arc::new(PluginManager::from_parts(shared.clone(), launcher.clone()));
     let (Some(store), Some(launcher)) = (store, launcher) else {

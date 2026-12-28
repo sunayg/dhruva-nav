@@ -274,9 +274,15 @@ on `interface fields` in `host.wit`.
 - Run and valid times must be in 1970 to 9999, like every time a plugin
   sends.
 - The person turns each forecast layer on or off and picks its look. That
-  choice is kept for your plugin, the quantity and the level, not the
-  dataset: publish a new download under a new dataset id and it is shown
-  as the last one was.
+  choice is kept for your plugin, the model (the field's `source` text),
+  the quantity and the level, not the dataset: publish a new download
+  under a new dataset id and it is shown as the last one was. Keep the
+  `source` text the same from one download to the next.
+- Of several runs of one model, quantity and level, the app shows the
+  newest (by `run_time_ms`) that has a forecast at the time shown; an
+  older run fills in where the newest has none. Older runs are not
+  removed for you: remove them when you no longer need them, or the store
+  drops them when it needs room.
 - Limits: at most 64 fields a plugin, 4,000,000 points a grid, 241 time
   steps a field, 128 MiB (Android 64 MiB) of grid data a plugin. Longitudes
   are -180 to 180 and a grid never wraps; data across the antimeridian goes

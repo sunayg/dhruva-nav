@@ -48,6 +48,22 @@ void main() {
     );
   }
 
+  test(
+    'a move by hand reads the rows again (the run shown may change)',
+    () async {
+      addTearDown(controller.dispose);
+      await controller.refresh();
+      final before = api.fieldLayersCalls;
+      controller.seek(w.nowMs + 3 * w.hourMs);
+      await Future<void>.delayed(Duration.zero);
+      expect(api.fieldLayersCalls, greaterThan(before));
+      final afterSeek = api.fieldLayersCalls;
+      controller.now();
+      await Future<void>.delayed(Duration.zero);
+      expect(api.fieldLayersCalls, greaterThan(afterSeek));
+    },
+  );
+
   group('the bar', () {
     eachVariant('shows now, then not now in the caution colour', (
       tester,

@@ -59,11 +59,16 @@ impl Engine {
     ///
     /// The store is read under its own short lock, never under `core`.
     pub fn weather_at(&self, lat_deg: f64, lon_deg: f64) -> Vec<WeatherValue> {
-        let on: std::collections::HashSet<String> = self
+        let at = self.field_time_ms();
+        // Each layer that is on, with the run (dataset) shown at the time.
+        let on: std::collections::HashMap<String, String> = self
             .field_entries()
             .into_iter()
             .filter(|e| e.on)
-            .map(|e| e.group.id)
+            .map(|e| {
+                let dataset = e.layer.pick(at).dataset.clone();
+                (e.layer.id, dataset)
+            })
             .collect();
         if on.is_empty() {
             return Vec::new();
@@ -74,15 +79,15 @@ impl Engine {
         } else {
             lon_deg
         };
-        let at = self.field_time_ms();
         let Ok(points) = self.plugin_field_values_at(lat_deg, lon_deg, Some(at)) else {
             return Vec::new();
         };
         let mut out: Vec<(u8, String, WeatherValue)> = points
             .into_iter()
             .filter_map(|p| {
-                let id = layer_id(&p.publisher, &p.dataset, p.quantity, p.level);
-                if !on.contains(&id) {
+                let id = layer_id(&p.publisher, &p.source, p.quantity, p.level);
+                // Only the run shown: an older run of the layer is not.
+                if on.get(&id) != Some(&p.dataset) {
                     return None;
                 }
                 let q = p.quantity;

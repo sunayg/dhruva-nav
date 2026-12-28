@@ -143,6 +143,14 @@ class ChartTimeController extends ChangeNotifier {
     final a = first, b = last;
     if (a == null || b == null) return;
     _set(ms.clamp(a, b));
+    _reread();
+  }
+
+  /// The rows again after a move by hand: at another time a layer may show
+  /// another run (an older one where the newest has no forecast), and the
+  /// row names the run shown. Not on every Play tick; at its end.
+  void _reread() {
+    if (!_disposed) unawaited(refresh());
   }
 
   void previous() {
@@ -159,6 +167,7 @@ class ChartTimeController extends ChangeNotifier {
   void now() {
     stopPlay();
     _set(null);
+    _reread();
   }
 
   void togglePlay() => playing ? stopPlay() : _startPlay();
@@ -194,6 +203,7 @@ class ChartTimeController extends ChangeNotifier {
     if (!playing) return;
     _stopPlaying();
     if (!_disposed) notifyListeners();
+    _reread();
   }
 
   @override

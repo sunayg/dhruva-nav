@@ -84,17 +84,21 @@ CREATE TABLE field_layer_prefs (
 ";
 
 /// What version 3 changes: the choice for a field layer is kept for the
-/// plugin, quantity and level, not for one dataset, so a new download of
-/// the same thing (a new dataset id) is shown as the last one was. The
+/// plugin, the model (the field's `source`), quantity and level, not for
+/// one dataset, so a new download of the same thing (a new dataset id) is
+/// shown as the last one was, and two models keep their own choices. The
 /// rows are as many as the things a plugin publishes, not its downloads.
+/// A row with an empty `source` came from version 2, which had no model:
+/// it stands for any model of the plugin that has no row of its own.
 const SCHEMA_V3: &str = "
 CREATE TABLE field_choices (
     plugin   TEXT NOT NULL,
+    source   TEXT NOT NULL,
     quantity TEXT NOT NULL,
     level    TEXT NOT NULL,
     on_      INTEGER NOT NULL,
     look     TEXT NOT NULL,
-    PRIMARY KEY (plugin, quantity, level)
+    PRIMARY KEY (plugin, source, quantity, level)
 );
 ";
 
@@ -119,8 +123,8 @@ fn migrate_field_choices(tx: &rusqlite::Transaction) -> rusqlite::Result<()> {
             continue;
         };
         tx.execute(
-            "INSERT OR REPLACE INTO field_choices (plugin, quantity, level, on_, look) \
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT OR REPLACE INTO field_choices (plugin, source, quantity, level, on_, look) \
+             VALUES (?1, '', ?2, ?3, ?4, ?5)",
             params![plugin, quantity, level, on != 0, look],
         )?;
     }
@@ -596,21 +600,25 @@ impl PluginStore {
         Ok(())
     }
 
-    /// The user's choice for the field layers of `plugin` with this
-    /// quantity and level (any dataset: a new download keeps it): on or
-    /// off, and the name of the look. `None` when nothing was chosen. The
-    /// names are the engine's (`field_render::choice_key`).
+    /// The user's choice for the field layer of `plugin` with this model
+    /// (`source`), quantity and level (any dataset: a new download keeps
+    /// it): on or off, and the name of the look. `None` when nothing was
+    /// chosen. A row from version 2 (no model) answers for a model with no
+    /// row of its own. The names are the engine's
+    /// (`field_render::choice_key`).
     pub fn field_choice(
         &self,
         plugin: &str,
+        source: &str,
         quantity: &str,
         level: &str,
     ) -> Option<(bool, String)> {
         self.lock()
             .query_row(
                 "SELECT on_, look FROM field_choices \
-                 WHERE plugin = ?1 AND quantity = ?2 AND level = ?3",
-                params![plugin, quantity, level],
+                 WHERE plugin = ?1 AND source IN (?2, '') AND quantity = ?3 AND level = ?4 \
+                 ORDER BY source = '' LIMIT 1",
+                params![plugin, source, quantity, level],
                 |r| Ok((r.get::<_, i64>(0)? != 0, r.get::<_, String>(1)?)),
             )
             .optional()
@@ -621,15 +629,16 @@ impl PluginStore {
     pub fn set_field_choice(
         &self,
         plugin: &str,
+        source: &str,
         quantity: &str,
         level: &str,
         on: bool,
         look: &str,
     ) -> Result<()> {
         self.lock().execute(
-            "INSERT OR REPLACE INTO field_choices (plugin, quantity, level, on_, look) \
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![plugin, quantity, level, on, look],
+            "INSERT OR REPLACE INTO field_choices (plugin, source, quantity, level, on_, look) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![plugin, source, quantity, level, on, look],
         )?;
         Ok(())
     }
