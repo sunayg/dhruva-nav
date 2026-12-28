@@ -49,7 +49,7 @@ already), Flutter, flutter_rust_bridge.
 | Where the grant is checked | On Dhruva's side, on every call: the list is read before the work and again before the answer. The server's own check stays. |
 | Threads | One listener, two workers, one minder, all at `nice` 10, as `reader.rs:444` does (Linux applies it to the calling thread). |
 | Limits | Two calls at once, one for each app, so one app can't take both. Question 16 KiB, answer 64 KiB, 2 s to send a line, 10 s of work. A late worker keeps its slot until it has ended. |
-| Engine locks | Position and alarm state are one copy under `core`, at most five times a second however many calls come. Route checks and weather take no `core`. Queue locks are taken after `core` is let go. |
+| Engine locks | Position and alarm state are one copy under `core`, at most five times a second however many calls come. Route checks and weather take no `core`. The drafts queue lock is a leaf: it may be taken under `core` or `data`, and takes nothing. |
 | Drafts travel as files | One path for open and closed, and a draft survives Dhruva closing. The socket only says "read draft X". The file stays until the draft has ended. |
 | Two Dhruva windows | The first holds `ai-open.sock.lock`, answers and shows AI drafts. The second tries every 5 s and takes over when the first closes, reading the files again. |
 | Versions | Every line has `"v":1`. An older Dhruva has no `ai-open.sock`: same answer as closed, which names an update as a cause. An unknown question or version: `Dhruva and its MCP server are different versions. Restart both.` An older server never asks. |

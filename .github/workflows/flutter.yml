@@ -211,15 +211,19 @@ jobs:
           test -x "$host"
           "$host" --probe-jit
       # Dhruva's MCP server ships there too, and answers an AI app's first
-      # message. Its folder is a throwaway one.
+      # message and one call of `plugin_tools`, which no app that is not let
+      # in gets. Its folder is a throwaway one.
       - name: The bundle holds Dhruva's MCP server
         run: |
           bundle=build/linux/x64/release/bundle
           test -x "$bundle/lib/dhruvad"
           hello='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}'
-          answer="$(printf '%s\n' "$hello" |
+          ready='{"jsonrpc":"2.0","method":"notifications/initialized"}'
+          plugins='{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"plugin_tools","arguments":{}}}'
+          answer="$(printf '%s\n' "$hello" "$ready" "$plugins" |
             XDG_DATA_HOME="$(mktemp -d)" timeout 60 "$bundle/lib/dhruvad" mcp --name CI)"
           grep '"serverInfo"' <<<"$answer"
+          grep '"id":2.*Not connected' <<<"$answer"
 
   android:
     # Builds the debug APK for arm64 only: the ABI that deliver.yml and

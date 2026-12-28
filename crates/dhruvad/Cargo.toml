@@ -33,8 +33,10 @@ chrono.workspace = true
 dhruva-core = { path = "../dhruva-core" }
 # Makes Dhruva's data file for the tests.
 dhruva-engine = { path = "../dhruva-engine" }
+dhruva-plugin-protocol = { path = "../dhruva-plugin-protocol" }
 rustix = { version = "1", features = ["fs", "process", "pty", "thread"] }
 tempfile.workspace = true
+sha2 = "0.10"
 # A clock that the tests move.
 tokio = { version = "1", features = ["test-util"] }
 uuid.workspace = true

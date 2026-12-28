@@ -4,10 +4,11 @@
 
 Effective date: 2026-12-28
 
-Dhruva is a free, open-source chart plotter. This page says what the
-Dhruva app does with your information. The short answer: nothing leaves
-your device, except the chart downloads you start yourself, and, on
-Linux, what an AI app you let in reads and sends on.
+Dhruva is an open-source chart plotter. This page says what the Dhruva
+app does with your information. The short answer: nothing leaves your
+device, except the chart downloads you start yourself, what a plugin you
+allowed to use the internet sends, and, on Linux, what an AI app you let
+in reads and sends on.
 
 ## What Dhruva collects
 
@@ -26,7 +27,8 @@ The developers receive no data from the app.
 Dhruva uses your device's location only on the device. It uses it to
 draw the boat on the chart, to record tracks, to follow a route, and to
 run the man overboard (MOB) alarm and other alarms. Dhruva itself never
-sends your location anywhere. If you let an AI app in (Settings ›
+sends your location anywhere. A plugin that you allow to read the position
+and to use the internet can send it. If you let an AI app in (Settings ›
 Connected apps) and allow it, that app can read where the boat is now, your
 routes, marks and tracks, and may send them to its own service.
 
@@ -39,27 +41,38 @@ A let-in app can ask Dhruva's MCP server, a program on your computer, for
 these things. These are its look-ups:
 
 - tide stations by name, tides and currents;
-- downloaded weather, while Dhruva is open. It downloads nothing;
+- downloaded weather. It downloads nothing;
 - what the charts show around a point, and pictures of the chart;
 - a route check, and distances and times along a route;
 - your saved routes and marks, only if you allow "Routes and marks". Marks
   can show where the boat has been;
-- your saved tracks, only if you allow "Boat position and tracks". This
+- your saved tracks, only if you allow "Position and tracks". This
   includes the track being recorded, whose last point is about where the
   boat is now;
 - the live position and the alarm state, while Dhruva is open, only if you
-  allow "Boat position and tracks": position, speed, course, progress along
+  allow "Position and tracks": position, speed, course, progress along
   a followed route, the anchor watch, man overboard and any problem Dhruva
-  reports. The man overboard position is not given.
+  reports. The man overboard position is not given;
+- the tools of the plugins you switched on for that app, and their answers.
 
 Answers can name chart folders and files that are missing or were
 skipped.
 
-It can propose a route, marks, or following a saved route. A proposal
-changes nothing until you approve it in Dhruva. It can't change the anchor
-watch, man overboard or settings, stop following, or delete anything. What it
-does with what it reads is up to that app and its service; see their
-policies.
+**Plugins.** Each plugin is off for each app until you switch it on. Its
+answers can then hold what the plugin has saved, which may include places
+and routes it read before. A plugin that was ever allowed to read the
+position or routes can be switched on only for an app you allow the same.
+The app also chooses what it asks a plugin. If the app may read the
+position and the plugin can use the internet: This app could tell it where
+the boat is, and it can use the internet.
+
+It can propose a route, marks, following a saved route, or a plugin's
+download. For a download, the plugin uses the internet only after you
+approve it, and contacts its own servers, which the proposal names. Dhruva
+itself still sends nothing. A proposal changes nothing until you approve it
+in Dhruva. It can't change the anchor watch, man overboard or settings,
+stop following, or delete anything. What it does with what it reads is up
+to that app and its service; see their policies.
 
 An AI app on your other devices can ask too, over your own VPN. Nothing
 listens for it until you turn on **Allow over a VPN**, which is off at first.
@@ -71,17 +84,22 @@ that device, such as your phone, and from there may go to the app's own AI
 service.
 
 Dhruva stores a list of the connected apps on your computer: each app's
-name, a hash of its key, what it may read and when it was last used. It also
-stores the Allow over a VPN switch and, if you picked a VPN, its name and
-this computer's address on it.
+name, a hash of its key, what it may read, the plugins it may use and when
+it was last used. It also stores the Allow over a VPN switch and, if you
+picked a VPN, its name and this computer's address on it.
 
 Dhruva's MCP server keeps its own folder (`~/.local/share/dhruvad`) on your
 computer: a key for each app, a list of the last 50 look-ups of each app
 (which tool, when, and whether it was allowed; no position and no question),
 the proposals waiting for you or lately ended, and prepared copies of your
-charts with your chart and tide settings. While it serves over a VPN, it also
-keeps there what it is doing and this computer's VPN address. Uninstalling
-Dhruva may leave this folder; delete it yourself.
+charts with your chart and tide settings. To answer about weather and plugins
+while Dhruva is closed, it also keeps there copies of the plugins that are on
+in Dhruva, with their settings and saved files. Those copies get no internet
+and can't read the position or routes from Dhruva, but their saved files may
+hold what a plugin read before. They are deleted when Dhruva's MCP server is
+next asked something after no app is let in. While it serves over a VPN, it
+also keeps there what it is doing and this computer's VPN address.
+Uninstalling Dhruva may leave this folder; delete it yourself.
 
 ## What stays on your device
 
@@ -99,14 +117,15 @@ file, so an old watch never comes back on the new phone. On Android 11
 and older, Android can't tell a transfer from a cloud backup, so the
 transfer carries no Dhruva data; copy the files yourself there.
 
-## The one network use: the chart downloader
+## Dhruva's own network use: the chart downloader
 
-Dhruva can download free charts. This is the only time the app uses the
-internet. It happens only when you tap for it: Refresh list, opening a
-chart pack (to check its size), Download, Resume, or Check for updates.
-Dhruva does not use the internet at start-up, on a timer or in the
-background on its own. Alarms, the anchor watch, MOB, route following and
-the chart work with no internet at all.
+Dhruva can download free charts. Apart from plugins you allow to use the
+internet, such as Weather, this is the only time the app uses the internet.
+It happens only when you tap for it: Refresh list, opening a chart pack (to
+check its size), Download, Resume, or Check for updates. Dhruva does not
+use the internet at start-up, on a timer or in the background on its own.
+Alarms, the anchor watch, MOB, route following and the chart work with no
+internet at all.
 
 When you use it, Dhruva contacts these servers:
 
@@ -153,8 +172,8 @@ These are all the permissions Dhruva declares on Android.
   watch. Granted at install; never asked.
 - **Change audio settings** (`MODIFY_AUDIO_SETTINGS`): raises the alarm
   volume to full while the alarm sounds. Granted at install; never asked.
-- **Internet** (`INTERNET`): the chart downloader only, as above. Granted
-  at install; never asked.
+- **Internet** (`INTERNET`): the chart downloader, as above, and plugins
+  you allow to use the internet. Granted at install; never asked.
 - **Network state** (`ACCESS_NETWORK_STATE`): tells Wi-Fi from mobile
   data, so updates wait for Wi-Fi. Granted at install; never asked.
 - **Data sync foreground service** (`FOREGROUND_SERVICE_DATA_SYNC`): lets

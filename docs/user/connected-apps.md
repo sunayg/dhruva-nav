@@ -3,10 +3,10 @@
 # Connected apps: letting an AI app in
 
 On a Linux computer, an AI app can ask Dhruva about your charts, tides,
-weather and routes, and propose routes and marks. It does this through
-Dhruva's MCP server, a small program called `dhruvad` that comes with Dhruva
-(`lib/dhruvad` in the Dhruva folder). The AI app has to support MCP. Android
-has no such thing.
+weather and routes, use the plugins you switch on for it, and propose
+routes and marks. It does this through Dhruva's MCP server, a small program
+called `dhruvad` that comes with Dhruva (`lib/dhruvad` in the Dhruva
+folder). The AI app has to support MCP. Android has no such thing.
 
 No AI app gets anything until you say yes in Dhruva. Nothing in Dhruva
 needs an AI app: alarms, the chart and route following work without one.
@@ -67,25 +67,75 @@ for where its settings are.
 |---|---|---|
 | Charts and tides | Depths and dangers around a point, pictures of the chart, tide stations, tides and currents, route checks, distances and times, downloaded weather. It can also propose a route or marks. | On for every let-in app |
 | **Routes and marks** | Your saved routes and marks. They can show where the boat has been. It can also propose following a saved route. | Off |
-| **Boat position and tracks** | Your saved tracks, which are past positions, and the one being recorded: its last point is about where the boat is now. While Dhruva is open, also the live position, progress along a followed route, the anchor watch and man overboard. | Off |
+| **Position and tracks** | Your saved tracks, which are past positions, and the one being recorded: its last point is about where the boat is now. While Dhruva is open, also the live position, progress along a followed route, the anchor watch and man overboard. | Off |
+| One for each [plugin](#plugins) with tools | That plugin's tools and their answers | Off |
 
 No app can arm, move, silence or turn off the anchor watch, mark or clear a
 man overboard, stop following, delete anything, change settings or approve
 its own proposal. There is no switch for these.
 
+## Plugins
+
+A plugin, such as weather routing, can offer tools to AI apps. Each one that
+does shows under each app in Settings › Connected apps, off at first. A
+plugin with no switch offers no tools. It may need an update.
+
+- A plugin that was ever allowed to read the position or routes can be
+  switched on only for an app that has **Position and tracks** or **Routes and
+  marks** too. Until then its switch is grey.
+- A plugin may answer from what it has saved, such as places and routes it
+  read before.
+- If the app may read the position and the plugin can use the internet, the
+  switch says: This app could tell it where the boat is, and it can use the
+  internet.
+- A tool that only reads and works things out runs without asking you. While
+  it runs, the plugin can't use the internet or change its files, what it
+  shows or your data.
+- A plugin that is answering an AI app can't warn you meanwhile. Dhruva's own
+  alarms are not affected. An answer can take up to 5 minutes. A press in the
+  plugin's panel stops it.
+- If a plugin breaks twice on an AI app's questions, AI apps can't use it until
+  Dhruva restarts. You still can.
+- A route in a plugin's answer is not checked. The AI app can check it or
+  propose it, and then Dhruva checks it.
+
+### A download needs your yes
+
+An AI app can't make a plugin download anything by itself. The download shows
+in the strip as a proposal, for example "Weather wants to download: …", with
+the servers it comes from. The words after the colon are the plugin's own.
+Tap **Approve** or **Dismiss**. It needs Dhruva open and lasts **15 minutes**.
+If the plugin is busy or its internet switch is off, the proposal stays and
+Dhruva says why. After your yes the download is your own job, with its
+**Cancel**.
+
+### Old forecasts
+
+An answer says how old the forecast is and never hides an old one. Over 24
+hours it says: "This forecast is old. Get a new one in Dhruva before you rely
+on it."
+
 ## When Dhruva is closed
 
-The live position, the alarm state, downloaded weather and proposals to
-follow a route need Dhruva open on this computer. With Dhruva closed, the
-answer about alarms is "can't tell". That never means all is well.
+The live position, the alarm state, proposals to follow a route and new
+downloads need Dhruva open on this computer. With Dhruva closed, the answer
+about alarms is "can't tell". That never means all is well.
 
-**An AI app is no anchor watch.** Asking it gives one look at one moment. It
-wakes nobody. Use the [anchor watch](anchor-watch.md) and look at Dhruva.
+**Downloaded weather and plugin tools work with Dhruva closed.** Dhruva's
+MCP server runs a copy of the plugins that are on in Dhruva. The answers
+say "Dhruva is closed" and when its files were read. The copy gets no
+internet and downloads nothing, and what a plugin saves there never comes
+back to Dhruva. Weather needs no plugin switch. All plugins that are on run
+in the copy, but an app gets only the tools of those switched on for it.
+
+**An AI app is no anchor watch.** Asking it gives one look at one moment.
+It wakes nobody. Use the [anchor watch](anchor-watch.md) and look at
+Dhruva.
 
 ## Proposals
 
 An AI app can only propose. What it proposes is a draft, and nothing is
-saved or started until a person approves it in Dhruva.
+saved, started or downloaded until a person approves it in Dhruva.
 
 - A draft shows in a strip over the chart: "AI app “name” proposes: …". Tap
   it to see it drawn on the chart, then tap **Approve** or **Dismiss**.
@@ -98,6 +148,7 @@ saved or started until a person approves it in Dhruva.
   open. It is refused while a route is being followed: stop following
   yourself first. It can't be approved while a man overboard is active. The
   way from the boat to the first point is not checked.
+- For a download, see [above](#a-download-needs-your-yes).
 - Each app can have 20 proposals waiting.
 - Removing the app drops its proposals.
 - If Dhruva is open twice, only the first window answers AI apps and shows
@@ -114,6 +165,12 @@ prepares the charts for itself. It says "Still preparing the charts. Ask
 again in a minute." and carries on. It needs disk space like Dhruva's own
 prepared charts, and some to spare, in `~/.local/share/dhruvad`. It can
 prepare charts for two AI apps at the same time, not more.
+
+Plugins take disk space there too: as much again as they use in Dhruva, and
+twice that if two AI apps are using it. The first question about plugins or
+weather after a change waits for the copy, and longer after a plugin
+update. You may be told "Still preparing the plugins. Ask again in a
+minute."
 
 After an update of Dhruva, you may be told "Open Dhruva once, then ask
 again."
@@ -183,9 +240,10 @@ it happens.
 ### While it is on
 
 The server goes on when you close Dhruva, so the app on your phone still
-gets charts, tides and saved routes. The position, the alarm state, weather
-and proposals to follow a route still need Dhruva open. A proposal made from
-the phone is approved in Dhruva on the computer, not on the phone.
+gets charts, tides, saved routes, downloaded weather and plugin tools. The
+position, the alarm state, downloads and proposals to follow a route still
+need Dhruva open. A proposal made from the phone is approved in Dhruva on
+the computer, not on the phone.
 
 **After a restart of the computer** the server starts when Dhruva next opens.
 
@@ -283,7 +341,8 @@ phone. None opens Dhruva's MCP server to the internet.
 ## A computer without Dhruva
 
 On a computer where Dhruva was never set up, such as a server, there is no
-screen to say yes on. Unpack Dhruva there and use `lib/dhruvad`.
+screen to say yes on. Unpack Dhruva there and use `lib/dhruvad`. Plugins and
+their weather need Dhruva set up, so there are none here.
 
 1. Add the line to the AI app, and name your chart and tide folders:
 

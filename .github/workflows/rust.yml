@@ -168,6 +168,10 @@ jobs:
             crates/dhruva-plugin-testkit
       # The plugin host and engine tests load the test plugins.
       - run: scripts/build-plugins.sh
+      # The MCP server's tests start the plugin host program, which
+      # `cargo test` alone does not build.
+      - run: cargo build -p dhruva-plugin-host
+        if: matrix.part == 'other crates'
       - run: cargo test ${{ matrix.args }}
       # The test kit for plugin authors (outside the root workspace) loads
       # the same test plugins.

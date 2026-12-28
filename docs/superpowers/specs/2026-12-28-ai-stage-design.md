@@ -200,6 +200,14 @@ part gets its own security review before it ships.
 - Reading must never delay Dhruva's start or the return of an anchor watch. That
   gets its own test.
 
+> **Built differently, 2026-12-28.** Calls made while building, for Sunay to
+> look at.
+>
+> - With Dhruva closed the server runs a copy of the plugins that are on, in
+>   its own folder. It never opens an engine on Dhruva's folder.
+> - "In Dhruva's data folder it changes nothing": SQLite's two helper files
+>   may also appear beside `plugins.sqlite`.
+
 ### With no Dhruva screen anywhere
 
 This is also what an AI app gets with Dhruva closed.
@@ -379,6 +387,19 @@ Dhruva still sends nothing itself, but an AI app allowed to read may. The page m
 say so in the same PR as part 1, which can already give out saved routes and
 tracks.
 
+> **Built differently, 2026-12-28.** Calls made while building, for Sunay to
+> look at.
+>
+> - No owner lock in part 4. The copy meets its aim, that Dhruva always starts
+>   and restores its watch, with nothing to lock.
+> - Plugin tools come through three fixed MCP tools, not one each (§6), so the
+>   AI needs one more call to find them.
+> - A plugin that can read the position or routes needs the app to have that
+>   too (§6 says only "Per plugin").
+> - The interface loses `output-schema` and gains `ask-person`, so a person
+>   reads the plugin's words about a download, not the AI's.
+> - A fourth kind of draft, a plugin's download, such as weather.
+
 ## 10. Approaches
 
 | Question | Options | Choice |
@@ -463,6 +484,13 @@ poor, they wait for weather routing in part 4.
 - Part 4: the app starts while the MCP server holds the lock, or after the MCP
   server was killed. Dhruva starts and restores its anchor watch every time. The
   MCP server never arms or restores one.
+
+> **Built differently, 2026-12-28.** Calls made while building, for Sunay to
+> look at.
+>
+> - Part 4 has no lock to test. `crates/dhruvad/tests/beside_dhruva.rs` starts
+>   Dhruva with a watch armed while the server copies and runs, and after it was
+>   killed while copying, compiling and running.
 
 ## 13. My calls, change any of them
 
