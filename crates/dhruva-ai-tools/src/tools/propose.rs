@@ -14,7 +14,7 @@ use super::{
     from_files, text, utc,
 };
 use crate::drafts_box::{BoxError, BoxPoint, DraftBox, DraftState, Proposal};
-use crate::live::words::TOO_MANY;
+use crate::live::words::{NO_ROOM, STARTING, TOO_MANY};
 use crate::live::{Ask, No, Reached, Told};
 
 macro_rules! nothing {
@@ -30,6 +30,21 @@ const MUST_BE_OPEN: &str = concat!(
     "Dhruva must be open to propose following a route. ",
     nothing!()
 );
+/// For a follow that ran out of time: it was taken back.
+const FOLLOW_LATE: &str = concat!(
+    "Dhruva did not answer in time, so the proposal to follow was taken back and nothing \
+     waits. ",
+    nothing!()
+);
+// A route or marks that Dhruva could not take yet: the file still waits.
+const WAITS_TOO_MANY: &str = "The draft waits. Dhruva already holds 20 proposals of this app: \
+     a person sees this one after they answer some.";
+const WAITS_NO_ROOM: &str = "The draft waits. Dhruva's list of proposals is full: a person sees \
+     this one after they answer some.";
+const WAITS_STARTING: &str = "The draft waits. Dhruva is still starting and shows it in a moment.";
+const ALREADY_WAITS: &str = "This proposal is already waiting.";
+const NEW: &str = "Proposed by this app just now.";
+const AGAIN: &str = "Proposed by this app before. It is already waiting.";
 /// For a proposal that ran out of time: it may have arrived.
 pub(crate) const LATE: &str = concat!("Look at my_drafts before you propose again. ", nothing!());
 const BUSY_PROPOSAL: &str = concat!("Dhruva is busy. Ask again in a few seconds. ", nothing!());
@@ -47,6 +62,7 @@ pub(crate) const TEXTS: &[&str] = &[
     NOT_SET_UP,
     MUST_BE_OPEN,
     LATE,
+    FOLLOW_LATE,
     BUSY_PROPOSAL,
     VERSIONS_PROPOSAL,
     COULD_NOT,
@@ -127,7 +143,7 @@ struct Proposed {
     warning: Option<String>,
     nothing_saved: &'static str,
     source: &'static str,
-    age_s: u32,
+    age_s: i64,
     note: &'static str,
 }
 
@@ -152,39 +168,67 @@ fn propose(ctx: &Ctx, what: Proposal, note: Option<&str>) -> Result<Answer, Tool
             BoxError::Io(e) => ToolError::Failed(e.to_string()),
             e => ToolError::BadInput(e.to_string()),
         })?;
-    let got = ask(d, &Ask::Draft { id });
-    // A follow draft needs a yes now. One that had it before stays.
-    if follow && !matches!(got, Reached::Told(Told::Draft(_))) && !before.contains(&id) {
-        drafts
-            .take_back(id)
-            .map_err(|e| ToolError::Failed(e.to_string()))?;
-    }
-    let proposed = |message, summary, warning| {
+    // The same proposal again is the draft that already waits.
+    let made = before
+        .contains(&id)
+        .then(|| drafts.made(id, &d.app.key_sha256, ctx.now))
+        .flatten();
+    let (source, age_s) = match made {
+        Some(made) => (AGAIN, (ctx.now - made).num_seconds().max(0)),
+        None => (NEW, 0),
+    };
+    let proposed = |state, message, summary, warning| {
         text(&Proposed {
             draft_id: id,
-            state: DraftState::Waiting,
+            state,
             message,
             summary,
             warning,
             nothing_saved: NOTHING,
-            source: "Proposed by this app just now.",
-            age_s: 0,
+            source,
+            age_s,
             note: NAVIGATION,
         })
     };
+    let waiting = |message| proposed(DraftState::Waiting, message, None, None);
+    // Dhruva stopped while a person was approving it.
+    if let Some(why) = drafts.cant_tell(id) {
+        return proposed(DraftState::CantTell, Some(why), None, None);
+    }
+    let got = ask(d, &Ask::Draft { id });
+    // A follow draft needs a yes now. One that had it before stays.
+    let taken_back =
+        follow && !matches!(got, Reached::Told(Told::Draft(_))) && !before.contains(&id);
+    if taken_back {
+        drafts
+            .take_back(id)
+            .map_err(|e| ToolError::Failed(e.to_string()))?;
+    }
     let cant = |why: &str| Err(ToolError::NotReady(why.to_string()));
+    let full = |why: &str| match why {
+        TOO_MANY => Some(WAITS_TOO_MANY),
+        NO_ROOM => Some(WAITS_NO_ROOM),
+        STARTING => Some(WAITS_STARTING),
+        _ => None,
+    };
     match got {
         Reached::Told(Told::Draft(told)) => proposed(
-            None,
+            DraftState::Waiting,
+            made.map(|_| ALREADY_WAITS),
             Some(from_files(&told.summary)),
             told.warning.as_deref().map(clean),
         ),
         Reached::Closed if follow => cant(MUST_BE_OPEN),
-        Reached::Closed => proposed(Some(WAITS), None, None),
+        Reached::Closed => waiting(Some(WAITS)),
+        Reached::Told(_) | Reached::NoAnswer if taken_back => cant(FOLLOW_LATE),
         Reached::Told(_) | Reached::NoAnswer => cant(LATE),
         Reached::No(No::Busy) => cant(BUSY_PROPOSAL),
         Reached::No(No::Version) => cant(VERSIONS_PROPOSAL),
-        Reached::No(No::Refused(why)) => Err(ToolError::Refused(format!("{why} {NOTHING}"))),
+        Reached::No(No::Refused(why)) => match full(&why) {
+            // The file is left for a route or marks: say so.
+            Some(message) if !follow => waiting(Some(message)),
+            _ => Err(ToolError::Refused(format!("{why} {NOTHING}"))),
+        },
         Reached::No(No::NotAllowed | No::Failed) => cant(COULD_NOT),
     }
 }

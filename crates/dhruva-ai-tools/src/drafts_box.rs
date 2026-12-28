@@ -11,20 +11,22 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
 
 use chrono::{DateTime, TimeDelta, Utc};
 use hmac::{Hmac, Mac};
-use rustix::fs::OFlags;
+use rustix::fs::{FlockOperation, OFlags, flock};
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use uuid::Uuid;
 
 use crate::gate::{
-    GateError, hex, is_key_hash, lock_file, make_private_folder, replace_file, unhex,
+    GateError, hex, is_key_hash, lock_file, make_private_folder, open_lock_file, replace_file,
+    unhex,
 };
-use crate::live::words::TOO_MANY;
+use crate::live::words::{CANT_TELL_MARKS, CANT_TELL_ROUTE, TOO_MANY};
 /// Why [`DraftBox::read`] refuses a draft that is only too old, and one that
 /// has ended. The first ends as [`DraftState::Expired`], the second has its
 /// end already; every other reason ends as [`DraftState::Refused`].
@@ -87,6 +89,8 @@ pub enum DraftState {
     RouteChanged,
     RouteStarted,
     Refused,
+    /// Dhruva stopped while a person was approving it: it may be saved.
+    CantTell,
 }
 
 /// What an app is told about one of its drafts.
@@ -191,6 +195,9 @@ impl DraftBox {
         for id in self.ids(MAX_SCANNED) {
             match self.look(id, key_sha256, now) {
                 Found::Good(w) if w.proposal == p && w.note.as_deref() == note => return Ok(id),
+                // Not waiting for a person any more: not counted, and never
+                // said to have expired.
+                _ if self.is_marked(id) => {}
                 Found::Good(_) => count += 1,
                 Found::Old(_) if expired < EXPIRED_AT_ONCE => {
                     expired += 1;
@@ -225,6 +232,9 @@ impl DraftBox {
         if self.has_ended(id) {
             return Err(ENDED.to_string());
         }
+        if let Some(why) = self.cant_tell(id) {
+            return Err(why.to_string());
+        }
         match self.look(id, key_sha256, now) {
             Found::Good(waiting) => Ok(waiting),
             Found::Old(_) => Err(EXPIRED.to_string()),
@@ -232,9 +242,65 @@ impl DraftBox {
         }
     }
 
+    /// When the waiting draft `id` was made.
+    pub fn made(&self, id: Uuid, key_sha256: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        match self.look(id, key_sha256, now) {
+            Found::Good(w) | Found::Old(w) => Some(w.made),
+            Found::Bad(_) => None,
+        }
+    }
+
     /// The drafts that wait, by file name only: none of them is opened.
     pub fn waiting(&self) -> Vec<Uuid> {
         self.ids(MAX_LISTED)
+    }
+
+    /// Whether the draft `id` still waits: its file is there with no end.
+    pub fn is_waiting(&self, id: Uuid) -> bool {
+        match fs::symlink_metadata(self.waiting_path(id)) {
+            Ok(_) => !self.has_ended(id),
+            Err(e) => e.kind() != io::ErrorKind::NotFound,
+        }
+    }
+
+    /// A person said yes and the draft is about to be applied: write that to
+    /// disk, so that a kill in between does not offer it again. Takes no
+    /// lock. [`DraftBox::end`] takes the mark away.
+    pub fn mark_approving(&self, id: Uuid) -> io::Result<()> {
+        let file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(OFlags::NOFOLLOW.bits() as i32)
+            .open(self.mark_path(id))?;
+        file.sync_all()?;
+        File::open(&self.folder)?.sync_all()
+    }
+
+    /// The approve failed: the draft waits again.
+    pub fn unmark_approving(&self, id: Uuid) -> io::Result<()> {
+        match fs::remove_file(self.mark_path(id)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+
+    /// What to say of a draft that was being approved and has no end.
+    pub fn cant_tell(&self, id: Uuid) -> Option<&'static str> {
+        if !self.is_marked(id) || self.has_ended(id) {
+            return None;
+        }
+        let marks = read_private(&self.waiting_path(id), MAX_BYTES)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Signed>(&bytes).ok())
+            .and_then(|signed| serde_json::from_str::<Body>(&signed.body).ok())
+            .is_some_and(|body| matches!(body.proposal, Proposal::Marks { .. }));
+        Some(if marks {
+            CANT_TELL_MARKS
+        } else {
+            CANT_TELL_ROUTE
+        })
     }
 
     /// Say how a draft ended. It is not offered again. The first end stays:
@@ -249,6 +315,20 @@ impl DraftBox {
         // A removed app's folder is not made again.
         fs::symlink_metadata(&self.folder)?;
         let _lock = lock(&self.all)?;
+        self.write_end(id, state, saved, why)
+    }
+
+    /// The same, giving up on a busy lock at `until`.
+    pub fn end_by(
+        &self,
+        id: Uuid,
+        state: DraftState,
+        saved: &[Uuid],
+        why: Option<&str>,
+        until: Instant,
+    ) -> io::Result<()> {
+        fs::symlink_metadata(&self.folder)?;
+        let _lock = lock_by(&self.all, until)?;
         self.write_end(id, state, saved, why)
     }
 
@@ -267,6 +347,10 @@ impl DraftBox {
                 Found::Good(w) => (DraftState::Waiting, Some(w), None),
                 Found::Old(w) => (DraftState::Expired, Some(w), None),
                 Found::Bad(why) => (DraftState::Refused, None, Some(why.to_string())),
+            };
+            let (state, why) = match self.cant_tell(id) {
+                Some(why) => (DraftState::CantTell, Some(why.to_string())),
+                None => (state, why),
             };
             DraftLine {
                 id,
@@ -297,6 +381,14 @@ impl DraftBox {
 
     fn end_path(&self, id: Uuid) -> PathBuf {
         self.folder.join(format!("{id}.end.json"))
+    }
+
+    fn mark_path(&self, id: Uuid) -> PathBuf {
+        self.folder.join(format!("{id}.approving"))
+    }
+
+    fn is_marked(&self, id: Uuid) -> bool {
+        fs::symlink_metadata(self.mark_path(id)).is_ok()
     }
 
     fn has_ended(&self, id: Uuid) -> bool {
@@ -393,7 +485,9 @@ impl DraftBox {
         let old = self.ended(id);
         if let Some(old) = &old {
             let acted = matches!(state, DraftState::Approved | DraftState::RouteStarted);
-            if !(old.state == DraftState::Expired && acted) {
+            let replaced = matches!(old.state, DraftState::Expired | DraftState::CantTell);
+            if !(replaced && acted) {
+                self.unmark_approving(id)?;
                 return self.take_back(id);
             }
         }
@@ -420,6 +514,7 @@ impl DraftBox {
         };
         self.write(&self.end_path(id), &serde_json::to_vec(&end)?)?;
         self.take_back(id)?;
+        self.unmark_approving(id)?;
         for old in self.ends().into_iter().skip(ENDS_KEPT) {
             // The marker goes only once the waiting file has, or that draft
             // would be offered again.
@@ -443,7 +538,12 @@ impl DraftBox {
                 .strip_suffix(".json")
                 .and_then(id_of)
                 .is_some_and(|id| self.has_ended(id));
-            if ended || (name.starts_with('.') && name.ends_with(".tmp")) {
+            // A mark whose draft has ended, or is gone, says nothing.
+            let stale = name
+                .strip_suffix(".approving")
+                .and_then(id_of)
+                .is_some_and(|id| !self.is_waiting(id));
+            if ended || stale || (name.starts_with('.') && name.ends_with(".tmp")) {
                 let _ = fs::remove_file(self.folder.join(name));
             }
         }
@@ -473,11 +573,27 @@ pub fn remove_box(own_dir: &Path, app: Uuid) -> io::Result<()> {
     }
 }
 
+/// A lock someone else holds too long is [`io::ErrorKind::WouldBlock`].
 fn lock(folder: &Path) -> io::Result<File> {
     lock_file(&folder.join(LOCK_FILE)).map_err(|e| match e {
         GateError::Io(e) => e,
+        e @ GateError::InUse => io::Error::new(io::ErrorKind::WouldBlock, e.to_string()),
         e => io::Error::other(e.to_string()),
     })
+}
+
+fn lock_by(folder: &Path, until: Instant) -> io::Result<File> {
+    let file = open_lock_file(&folder.join(LOCK_FILE))?;
+    loop {
+        match flock(&file, FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => return Ok(file),
+            Err(Errno::WOULDBLOCK) if Instant::now() < until => {
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(Errno::INTR) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
 }
 
 /// The names in `folder` that are text. A missing folder has none.

@@ -17,9 +17,12 @@ use super::{
     Answer, Ctx, Dhruva, FromFiles, NAVIGATION, Point, Pos, RouteRef, ToolError, clean, degrees,
     from_files, json, nm, pos, round, text, time_arg, utc,
 };
-use crate::live::words::{ANCHOR_OFF, MAX_WEATHER_ASKS, MAX_WEATHER_BYTES, TOO_MUCH_WEATHER};
+use crate::live::words::{
+    ANCHOR_DRAGGING, ANCHOR_GPS_LOST, ANCHOR_NOT_ON_THIS_DEVICE, ANCHOR_OFF, ANCHOR_POOR_ACCURACY,
+    ANCHOR_WATCHING, MAX_WEATHER_ASKS, MAX_WEATHER_BYTES, TOO_MUCH_WEATHER,
+};
 use crate::live::{
-    AlarmsNow, Ask, No, Reached, Told, WeatherAsk, WeatherValue, ask_dhruva_by_hash,
+    AlarmsNow, Ask, No, Reached, RouteNow, Told, WeatherAsk, WeatherValue, ask_dhruva_by_hash,
 };
 
 const LIVE_OFF: &str = "This app may not read the boat's position or alarms. \
@@ -32,14 +35,36 @@ const BUSY: &str = "Dhruva is busy. Ask again in a few seconds.";
 const VERSIONS: &str = "Dhruva and its MCP server are different versions. Restart both.";
 const COULD_NOT: &str = "Can't tell: Dhruva could not answer. Look at Dhruva.";
 const NOT_ALLOWED: &str = "Dhruva did not allow this. Ask again.";
-const UNKNOWN: &str = "Can't tell: Dhruva has not read its alarm state yet. Look at Dhruva.";
-const UNKNOWN_ANCHOR: &str = "Can't tell: Dhruva has not read its alarm state yet. Look at Dhruva. \
-     The anchor alarm is on.";
-const UNKNOWN_MOB: &str = "Can't tell: Dhruva has not read its alarm state yet. Look at Dhruva. \
-     A man overboard is active.";
-const UNKNOWN_BOTH: &str = "Can't tell: Dhruva has not read its alarm state yet. Look at Dhruva. \
-     The anchor alarm is on. A man overboard is active.";
+macro_rules! simulator {
+    () => {
+        "The simulator is on. This is not the boat's real position."
+    };
+}
+const SIMULATOR: &str = simulator!();
+macro_rules! unknown {
+    () => {
+        "Can't tell: Dhruva has not read its alarm state yet. Look at Dhruva."
+    };
+}
+const UNKNOWN: &str = unknown!();
+const UNKNOWN_ANCHOR: &str = concat!(unknown!(), " The anchor alarm is on.");
+const UNKNOWN_MOB: &str = concat!(unknown!(), " A man overboard is active.");
+const UNKNOWN_BOTH: &str = concat!(
+    unknown!(),
+    " The anchor alarm is on. A man overboard is active."
+);
+const SIM_UNKNOWN: &str = concat!(simulator!(), " ", unknown!());
+const SIM_UNKNOWN_ANCHOR: &str = concat!(simulator!(), " ", unknown!(), " The anchor alarm is on.");
+const SIM_UNKNOWN_MOB: &str = concat!(simulator!(), " ", unknown!(), " A man overboard is active.");
+const SIM_UNKNOWN_BOTH: &str = concat!(
+    simulator!(),
+    " ",
+    unknown!(),
+    " The anchor alarm is on. A man overboard is active."
+);
 const NO_WEATHER: &str = "No downloaded weather covers this place and time.";
+const WEATHER_OFF: &str =
+    "Dhruva has no weather to give: the weather plugin is off, as all plugins are.";
 const ONE_OF: &str = "Give a point or a route, one of the two.";
 const POINT_ONLY: &str = "hours and step_h are for a point only.";
 const ROUTE_ONLY: &str = "speed_kn is for a route only.";
@@ -60,6 +85,10 @@ pub(crate) const TEXTS: &[&str] = &[
     UNKNOWN_ANCHOR,
     UNKNOWN_MOB,
     UNKNOWN_BOTH,
+    SIM_UNKNOWN,
+    SIM_UNKNOWN_ANCHOR,
+    SIM_UNKNOWN_MOB,
+    SIM_UNKNOWN_BOTH,
     ONE_OF,
     POINT_ONLY,
     ROUTE_ONLY,
@@ -150,6 +179,39 @@ fn time_of(ms: i64) -> Option<String> {
     DateTime::from_timestamp_millis(ms).map(utc)
 }
 
+/// How far off the track, and on which side: none when on it or unknown.
+fn off_track(r: &RouteNow) -> (Option<f64>, Option<&'static str>) {
+    let off_nm = r.off_track_nm.map(|x| nm(x.abs()));
+    let side = r
+        .off_track_nm
+        .filter(|_| off_nm.is_some_and(|off| off > 0.0))
+        .map(|x| if x > 0.0 { "right" } else { "left" });
+    (off_nm, side)
+}
+
+/// The followed route in words. No names: those are text from files.
+fn progress_words(r: &RouteNow) -> String {
+    if r.finished {
+        return "The followed route is finished.".to_string();
+    }
+    let Some(next) = r.next_point else {
+        return "A route is followed, but there is no position for it yet.".to_string();
+    };
+    let mut words = format!("Following a route: next is point {next} of {}", r.points);
+    if let Some(away) = r.to_next_nm {
+        words += &format!(", {} nm away", nm(away));
+    }
+    words += ".";
+    let (off_nm, side) = off_track(r);
+    if let (Some(off), Some(side)) = (off_nm, side) {
+        words += &format!(" The boat is {off} nm {side} of the track.");
+    }
+    if let Some(t) = r.arrive_ms.and_then(time_of) {
+        words += &format!(" At this speed it reaches that point at {t}.");
+    }
+    words
+}
+
 /// "40 seconds", "14 minutes", "3 hours".
 fn how_long(seconds: i64) -> String {
     let (n, unit) = match seconds {
@@ -172,7 +234,9 @@ struct Progress {
     to_next_nm: Option<f64>,
     bearing_deg: Option<u16>,
     off_track_nm: Option<f64>,
-    arrive_utc: Option<String>,
+    off_track_side: Option<&'static str>,
+    next_arrive_utc: Option<String>,
+    finished: bool,
 }
 
 #[derive(Serialize)]
@@ -198,7 +262,7 @@ pub fn boat_status(ctx: &Ctx) -> Result<Answer, ToolError> {
     };
     let mut first = Vec::new();
     if boat.simulator {
-        first.push("The simulator is on. This is not the boat's real position.".to_string());
+        first.push(SIMULATOR.to_string());
     }
     match &boat.fix {
         Some(f) if f.age_s > OLD_S => first.push(format!(
@@ -207,6 +271,9 @@ pub fn boat_status(ctx: &Ctx) -> Result<Answer, ToolError> {
         )),
         Some(f) => first.push(format!("Position from {} ago.", how_long(f.age_s.max(0)))),
         None => first.push("Can't tell where the boat is: Dhruva has no position.".to_string()),
+    }
+    if let Some(r) = &boat.route {
+        first.push(progress_words(r));
     }
     // Names are for an app that may read routes.
     let name = |n: &Option<String>| n.as_deref().filter(|_| ctx.allow.routes).map(from_files);
@@ -232,8 +299,10 @@ pub fn boat_status(ctx: &Ctx) -> Result<Answer, ToolError> {
             points: r.points,
             to_next_nm: r.to_next_nm.map(nm),
             bearing_deg: r.bearing_deg.map(degrees),
-            off_track_nm: r.off_track_nm.map(nm),
-            arrive_utc: r.arrive_ms.and_then(time_of),
+            off_track_nm: off_track(r).0,
+            off_track_side: off_track(r).1,
+            next_arrive_utc: r.arrive_ms.and_then(time_of),
+            finished: r.finished,
         }),
         note: NAVIGATION,
     })
@@ -244,6 +313,7 @@ struct Alarms {
     summary: String,
     source: &'static str,
     anchor_watch: String,
+    simulator: bool,
     anchor_alarm: bool,
     anchor_distance_m: Option<f64>,
     anchor_radius_m: Option<f64>,
@@ -260,19 +330,26 @@ fn alarms(a: AlarmsNow) -> Result<Answer, ToolError> {
     if !a.known {
         // Still never silent about an alarm that is on.
         let why = match (a.anchor_alarm, a.mob) {
-            (false, false) => UNKNOWN,
-            (true, false) => UNKNOWN_ANCHOR,
-            (false, true) => UNKNOWN_MOB,
-            (true, true) => UNKNOWN_BOTH,
-        };
+            (false, false) => [UNKNOWN, SIM_UNKNOWN],
+            (true, false) => [UNKNOWN_ANCHOR, SIM_UNKNOWN_ANCHOR],
+            (false, true) => [UNKNOWN_MOB, SIM_UNKNOWN_MOB],
+            (true, true) => [UNKNOWN_BOTH, SIM_UNKNOWN_BOTH],
+        }[usize::from(a.simulator)];
         return Err(ToolError::NotReady(why.into()));
     }
-    let watch = if a.anchor == ANCHOR_OFF {
-        "The anchor watch is off.".to_string()
-    } else {
-        format!("Anchor watch: {}.", clean(&a.anchor))
+    let watch = match a.anchor.as_str() {
+        ANCHOR_OFF => "The anchor watch is off.",
+        ANCHOR_WATCHING => "The anchor watch is on and watching.",
+        ANCHOR_DRAGGING => "The anchor watch says the anchor is dragging.",
+        ANCHOR_GPS_LOST => "The anchor watch has lost the GPS.",
+        ANCHOR_POOR_ACCURACY => "The anchor watch has a GPS position too poor to trust.",
+        ANCHOR_NOT_ON_THIS_DEVICE => "The anchor watch cannot run on this device.",
+        _ => "Can't tell how the anchor watch stands. Look at Dhruva.",
     };
     let mut first = Vec::new();
+    if a.simulator {
+        first.push(SIMULATOR);
+    }
     if a.anchor_alarm {
         first.push("The anchor alarm is on.");
     }
@@ -282,12 +359,13 @@ fn alarms(a: AlarmsNow) -> Result<Answer, ToolError> {
     if !a.problems.is_empty() {
         first.push("Dhruva reports a problem: see problems.");
     }
-    first.push(&watch);
+    first.push(watch);
     first.push(ONE_LOOK);
     text(&Alarms {
         summary: first.join(" "),
         source: SOURCE,
-        anchor_watch: watch.clone(),
+        anchor_watch: watch.to_string(),
+        simulator: a.simulator,
         anchor_alarm: a.anchor_alarm,
         anchor_distance_m: a.anchor_distance_m.map(|v| round(v, 1)),
         anchor_radius_m: a.anchor_radius_m.map(|v| round(v, 1)),
@@ -474,6 +552,7 @@ pub fn weather(ctx: &Ctx, args: WeatherArgs) -> Result<Answer, ToolError> {
     let asked = places(ctx, args)?;
     let mut values: Vec<WeatherValue> = Vec::new();
     let mut unreadable = 0;
+    let mut off = false;
     // Where each part begins, and the part. The next one is at the end.
     let mut parts: Vec<(usize, &[WeatherAsk])> = asked
         .asks
@@ -500,6 +579,7 @@ pub fn weather(ctx: &Ctx, args: WeatherArgs) -> Result<Answer, ToolError> {
         // The same run may be counted by every batch.
         unreadable = unreadable.max(got.unreadable);
         if !got.available {
+            off = true;
             continue;
         }
         for mut v in got.values {
@@ -526,6 +606,7 @@ pub fn weather(ctx: &Ctx, args: WeatherArgs) -> Result<Answer, ToolError> {
         })
         .collect();
     let none = values.is_empty();
+    let why_none = if off { WEATHER_OFF } else { NO_WEATHER };
     for v in values {
         let run = (v.source, v.run_ms);
         let forecast = forecasts.iter().position(|f| *f == run).unwrap_or_else(|| {
@@ -542,11 +623,11 @@ pub fn weather(ctx: &Ctx, args: WeatherArgs) -> Result<Answer, ToolError> {
         });
     }
     for p in &mut places {
-        p.message = p.values.is_empty().then_some(NO_WEATHER);
+        p.message = p.values.is_empty().then_some(why_none);
     }
     let now_ms = Utc::now().timestamp_millis();
     let mut answer = Weather {
-        message: none.then_some(NO_WEATHER),
+        message: none.then_some(why_none),
         source: "Weather already downloaded into Dhruva on this computer. \
                  It is a forecast, not a measurement.",
         route: asked.route.as_deref().map(from_files),

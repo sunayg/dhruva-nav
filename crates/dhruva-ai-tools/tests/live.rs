@@ -91,6 +91,7 @@ fn plain() -> Arc<Fake> {
         Ok(match ask {
             Ask::Boat => boat(),
             Ask::Alarms => Told::Alarms(AlarmsNow {
+                simulator: false,
                 known: true,
                 anchor: "off".into(),
                 anchor_alarm: false,

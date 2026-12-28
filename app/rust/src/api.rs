@@ -6011,8 +6011,15 @@ impl DhruvaEngine {
             self.apps.drafts_changed();
             return Err(e);
         }
+        // Written down first, so that a kill here does not offer it again.
+        if let Some((app, _)) = ai {
+            self.apps.approving(app, id);
+        }
         let done = self.engine.approve_draft(id, hash);
-        if ai.is_some() {
+        if let Some((app, _)) = ai {
+            if done.is_err() {
+                self.apps.not_approved(app, id);
+            }
             self.apps.flush();
         }
         Ok(done?)

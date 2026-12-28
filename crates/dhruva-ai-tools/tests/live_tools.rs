@@ -10,9 +10,9 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use chrono::Utc;
+use chrono::{TimeDelta, Utc};
 use dhruva_ai_tools::desk::{Call, Caller, Desk, DeskConfig, DeskHooks, Reply};
-use dhruva_ai_tools::drafts_box::{DraftBox, DraftState, Proposal};
+use dhruva_ai_tools::drafts_box::{BoxPoint, DraftBox, DraftState, Proposal};
 use dhruva_ai_tools::gate::{Allow, AppGrant, AppKey, Grants};
 use dhruva_ai_tools::live::{
     AlarmsNow, Ask, BoatNow, DraftNow, FixNow, Live, No, OpenDesk, RouteNow, Told, WeatherAsk,
@@ -185,6 +185,7 @@ fn boat(age_s: i64, simulator: bool) -> Told {
             bearing_deg: Some(90.0),
             off_track_nm: Some(0.1),
             arrive_ms: Some(0),
+            finished: false,
         }),
     })
 }
@@ -192,6 +193,7 @@ fn boat(age_s: i64, simulator: bool) -> Told {
 fn alarms() -> AlarmsNow {
     AlarmsNow {
         known: true,
+        simulator: false,
         anchor: "off".into(),
         anchor_alarm: false,
         anchor_distance_m: None,
@@ -325,13 +327,22 @@ fn boat_status_gives_the_position_and_the_route() {
     w.let_in(ALL);
     let (_open, _) = w.open(fake(|_, _| Ok(boat(5, false))));
     let a = ok(w.desk().call(Call::BoatStatus));
-    assert_eq!(a["summary"], "Position from 5 seconds ago.");
+    assert_eq!(
+        a["summary"],
+        "Position from 5 seconds ago. Following a route: next is point 2 of 3, 1.23 nm away. \
+         The boat is 0.1 nm right of the track. At this speed it reaches that point at \
+         1970-01-01T00:00:00Z."
+    );
+    assert_eq!(a["route"]["off_track_nm"], 0.1);
+    assert_eq!(a["route"]["off_track_side"], "right");
+    assert_eq!(a["route"]["finished"], false);
     assert_eq!(a["position"]["lat_deg"], 40.12346);
     assert_eq!(a["age_s"], 5);
     assert_eq!(a["cog_deg"], 0);
     assert_eq!(a["sog_kn"], 5.3);
     assert_eq!(a["route"]["to_next_nm"], 1.23);
-    assert_eq!(a["route"]["arrive_utc"], "1970-01-01T00:00:00Z");
+    assert_eq!(a["route"]["next_arrive_utc"], "1970-01-01T00:00:00Z");
+    assert!(a["route"].get("arrive_utc").is_none());
     assert!(a["source"].as_str().unwrap().contains("Dhruva"));
 }
 
@@ -344,10 +355,101 @@ fn an_old_fix_and_the_simulator_are_said_first() {
     assert!(
         text.starts_with(
             "{\"summary\":\"The simulator is on. This is not the boat's real position. \
-             No new position for 14 minutes. The boat may have moved.\""
+             No new position for 14 minutes. The boat may have moved. "
         ),
         "{text}"
     );
+}
+
+#[test]
+fn route_progress_says_the_side_and_a_finished_route_from_one_with_no_position() {
+    let w = World::new();
+    w.let_in(ALL);
+    let route = Arc::new(Mutex::new((Some(-0.25), Some(2), false)));
+    let now = route.clone();
+    let (_open, _) = w.open(fake(move |_, _| {
+        let (off_track_nm, next_point, finished) = *now.lock().unwrap();
+        let Told::Boat(mut told) = boat(1, false) else {
+            unreachable!()
+        };
+        let r = told.route.as_mut().unwrap();
+        r.off_track_nm = off_track_nm;
+        r.next_point = next_point;
+        r.finished = finished;
+        if next_point.is_none() {
+            (r.to_next_nm, r.arrive_ms) = (None, None);
+        }
+        Ok(Told::Boat(told))
+    }));
+    let desk = w.desk();
+    let a = ok(desk.call(Call::BoatStatus));
+    assert_eq!(a["route"]["off_track_nm"], 0.25);
+    assert_eq!(a["route"]["off_track_side"], "left");
+    let said = a["summary"].as_str().unwrap();
+    assert!(said.contains("0.25 nm left of the track."), "{said}");
+
+    // On the track, or not known: no side.
+    for off in [Some(0.0), None] {
+        *route.lock().unwrap() = (off, Some(2), false);
+        let a = ok(desk.call(Call::BoatStatus));
+        assert_eq!(a["route"]["off_track_side"], Value::Null);
+        assert!(!a["summary"].as_str().unwrap().contains("of the track"));
+    }
+
+    *route.lock().unwrap() = (None, None, true);
+    let a = ok(desk.call(Call::BoatStatus));
+    assert_eq!(a["route"]["finished"], true);
+    assert!(
+        a["summary"]
+            .as_str()
+            .unwrap()
+            .ends_with("The followed route is finished.")
+    );
+    *route.lock().unwrap() = (None, None, false);
+    let a = ok(desk.call(Call::BoatStatus));
+    assert_eq!(a["route"]["finished"], false);
+    assert!(
+        a["summary"]
+            .as_str()
+            .unwrap()
+            .ends_with("A route is followed, but there is no position for it yet.")
+    );
+}
+
+#[test]
+fn the_simulator_is_said_first_in_alarm_status() {
+    let w = World::new();
+    w.let_in(ALL);
+    let state = Arc::new(Mutex::new(AlarmsNow {
+        simulator: true,
+        ..alarms()
+    }));
+    let now = state.clone();
+    let (_open, _) = w.open(fake(move |_, _| {
+        Ok(Told::Alarms(now.lock().unwrap().clone()))
+    }));
+    let desk = w.desk();
+    let sim = "The simulator is on. This is not the boat's real position.";
+    for (anchor, anchor_alarm, mob) in [
+        ("watching", false, false),
+        ("dragging", true, false),
+        ("off", false, true),
+    ] {
+        *state.lock().unwrap() = AlarmsNow {
+            simulator: true,
+            anchor: anchor.into(),
+            anchor_alarm,
+            mob,
+            ..alarms()
+        };
+        let a = ok(desk.call(Call::AlarmStatus));
+        let said = a["summary"].as_str().unwrap();
+        assert!(said.starts_with(sim), "{said}");
+        assert_eq!(a["simulator"], true);
+    }
+    state.lock().unwrap().known = false;
+    let said = error(desk.call(Call::AlarmStatus));
+    assert!(said.starts_with(&format!("{sim} Can't tell:")), "{said}");
 }
 
 #[test]
@@ -389,6 +491,35 @@ fn alarm_status_gives_each_state_and_no_verdict() {
 }
 
 #[test]
+fn anchor_states_are_sentences() {
+    let w = World::new();
+    w.let_in(ALL);
+    let state = Arc::new(Mutex::new(String::new()));
+    let now = state.clone();
+    let (_open, _) = w.open(fake(move |_, _| {
+        Ok(Told::Alarms(AlarmsNow {
+            anchor: now.lock().unwrap().clone(),
+            ..alarms()
+        }))
+    }));
+    let desk = w.desk();
+    for code in [
+        words::ANCHOR_WATCHING,
+        words::ANCHOR_DRAGGING,
+        words::ANCHOR_GPS_LOST,
+        words::ANCHOR_POOR_ACCURACY,
+        words::ANCHOR_NOT_ON_THIS_DEVICE,
+        "a_new_state",
+    ] {
+        *state.lock().unwrap() = code.to_string();
+        let a = ok(desk.call(Call::AlarmStatus));
+        let said = a["summary"].as_str().unwrap();
+        assert!(!said.contains('_') && !said.contains(": "), "{said}");
+        assert!(said.contains("anchor watch"), "{said}");
+    }
+}
+
+#[test]
 fn an_alarm_is_said_first_also_when_the_rest_is_not_known() {
     let w = World::new();
     w.let_in(ALL);
@@ -407,8 +538,8 @@ fn an_alarm_is_said_first_also_when_the_rest_is_not_known() {
     let a = ok(desk.call(Call::AlarmStatus));
     assert_eq!(
         a["summary"],
-        "The anchor alarm is on. A man overboard is active. Anchor watch: dragging. \
-         This is one look, not a watch."
+        "The anchor alarm is on. A man overboard is active. The anchor watch says the anchor \
+         is dragging. This is one look, not a watch."
     );
     *known.lock().unwrap() = false;
     assert_eq!(
@@ -527,20 +658,31 @@ fn one_failed_batch_is_the_whole_weather_answer() {
 }
 
 #[test]
-fn no_downloaded_weather_is_said() {
+fn no_downloaded_weather_and_weather_off_read_differently() {
     let w = World::new();
     w.let_in(ALL);
-    let (_open, _) = w.open(fake(|_, _| {
+    let available = Arc::new(Mutex::new(true));
+    let now = available.clone();
+    let (_open, _) = w.open(fake(move |_, _| {
         Ok(Told::Weather(WeatherNow {
-            available: false,
+            available: *now.lock().unwrap(),
             values: Vec::new(),
             unreadable: 0,
         }))
     }));
-    let a = ok(w.desk().call(at_point(0, 3)));
-    let none = "No downloaded weather covers this place and time.";
-    assert_eq!(a["message"], none);
-    assert_eq!(a["places"][0]["message"], none);
+    let desk = w.desk();
+    for (on, why) in [
+        (true, "No downloaded weather covers this place and time."),
+        (
+            false,
+            "Dhruva has no weather to give: the weather plugin is off, as all plugins are.",
+        ),
+    ] {
+        *available.lock().unwrap() = on;
+        let a = ok(desk.call(at_point(0, 3)));
+        assert_eq!(a["message"], why);
+        assert_eq!(a["places"][0]["message"], why);
+    }
 }
 
 #[test]
@@ -640,6 +782,92 @@ fn my_drafts_shows_only_this_apps() {
 }
 
 #[test]
+fn a_route_dhruva_cannot_take_yet_is_said_to_wait() {
+    let w = World::new();
+    let app = w.let_in(ALL);
+    let why = Arc::new(Mutex::new(""));
+    let now = why.clone();
+    let (_open, _) = w.open(fake(move |_, _| {
+        Err(No::Refused(now.lock().unwrap().to_string()))
+    }));
+    let desk = w.desk();
+    for refused in [words::TOO_MANY, words::NO_ROOM, words::STARTING] {
+        *why.lock().unwrap() = refused;
+        for call in [route_call(), marks_call()] {
+            let a = ok(desk.call(call));
+            assert_eq!(a["state"], "waiting");
+            let said = a["message"].as_str().unwrap();
+            assert!(said.starts_with("The draft waits."), "{said}");
+        }
+    }
+    assert_eq!(w.drafts(&app).waiting().len(), 2);
+}
+
+#[test]
+fn the_same_proposal_again_gives_its_age_and_that_it_waits() {
+    let w = World::new();
+    let app = w.let_in(ALL);
+    let desk = w.desk();
+    let points = |lat_deg| BoxPoint {
+        lat_deg,
+        lon_deg: -73.9,
+        name: None,
+    };
+    // Left an hour ago, by the same words as the call below.
+    let Call::ProposeMarks(args) = marks_call() else {
+        unreachable!()
+    };
+    let marks = args
+        .points
+        .iter()
+        .map(|p| BoxPoint {
+            lon_deg: p.lon_deg,
+            name: Some(p.name.clone()),
+            ..points(p.lat_deg)
+        })
+        .collect();
+    let id = w
+        .drafts(&app)
+        .put(
+            &app.key_sha256,
+            &Proposal::Marks { marks },
+            args.note.as_deref(),
+            Utc::now() - TimeDelta::hours(1),
+        )
+        .unwrap();
+    let a = ok(desk.call(marks_call()));
+    assert_eq!(a["draft_id"], id.to_string());
+    assert!((3600..3700).contains(&a["age_s"].as_i64().unwrap()), "{a}");
+    assert_eq!(
+        a["source"],
+        "Proposed by this app before. It is already waiting."
+    );
+    let (_open, _) = w.open(reads_drafts(&w));
+    let a = ok(desk.call(marks_call()));
+    assert_eq!(a["message"], "This proposal is already waiting.");
+    assert!(a["age_s"].as_i64().unwrap() >= 3600);
+}
+
+#[test]
+fn a_draft_that_was_being_approved_is_not_said_to_wait() {
+    let w = World::new();
+    let app = w.let_in(ALL);
+    let desk = w.desk();
+    let a = ok(desk.call(route_call()));
+    let id: Uuid = a["draft_id"].as_str().unwrap().parse().unwrap();
+    w.drafts(&app).mark_approving(id).unwrap();
+    let why = "Can't tell: look at the routes in Dhruva.";
+    let mine = ok(desk.call(Call::MyDrafts));
+    assert_eq!(mine["drafts"][0]["state"], "cant_tell");
+    assert_eq!(mine["drafts"][0]["reason"], why);
+    let again = ok(desk.call(route_call()));
+    assert_eq!(again["draft_id"], a["draft_id"]);
+    assert_eq!(again["state"], "cant_tell");
+    assert_eq!(again["message"], why);
+    assert_eq!(w.drafts(&app).waiting(), [id]);
+}
+
+#[test]
 fn a_proposal_is_refused_where_dhruva_is_not_set_up() {
     let w = World::bare();
     let key = AppKey::load_or_make(&w.own(), NAME).unwrap();
@@ -714,9 +942,15 @@ fn a_timed_out_proposal_points_to_my_drafts() {
         ..DeskHooks::default()
     });
     assert_eq!(error(desk.call(route_call())), LATE);
-    // The route's file stays; a follow's is taken back.
+    // The route's file stays; a follow's is taken back, and that is said.
     thread::sleep(Duration::from_secs(3));
-    assert_eq!(error(desk.call(follow("Home"))), LATE);
+    assert_eq!(
+        error(desk.call(follow("Home"))),
+        format!(
+            "Dhruva did not answer in time, so the proposal to follow was taken back and \
+             nothing waits. {NOTHING}"
+        )
+    );
     thread::sleep(Duration::from_millis(500));
     assert_eq!(w.drafts(&app).waiting().len(), 1);
 }

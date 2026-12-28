@@ -1599,6 +1599,28 @@ impl Engine {
         }
     }
 
+    /// Drop the AI drafts to follow a route that `gone` names (by app and
+    /// draft): they were taken back. No end is recorded. One that is being
+    /// approved is out of the queue and stays.
+    pub fn drop_ai_follows(&self, gone: &dyn Fn(Uuid, Uuid) -> bool) {
+        let queue = self.drafts_queue();
+        let mut any = false;
+        for d in queue.summaries() {
+            let app = d.source.ai().filter(|_| d.kind == DraftKind::StartRoute);
+            if app.is_some_and(|app| gone(app, d.id)) {
+                any |= queue.remove(d.id, None).is_some();
+            }
+        }
+        if any {
+            self.emit_drafts_changed();
+        }
+    }
+
+    /// Whether [`Engine::check_ai_draft`] has a draft to check now.
+    pub fn ai_draft_check_due(&self) -> bool {
+        self.drop_old_checks().is_some() && self.drafts_queue().next_unchecked().is_some()
+    }
+
     /// How AI drafts ended since the last call, the oldest first: the latest
     /// 500 at most.
     pub fn take_ai_ends(&self) -> Vec<AiDraftEnd> {

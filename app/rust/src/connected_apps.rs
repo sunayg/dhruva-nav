@@ -36,6 +36,8 @@ mod linux {
     /// How often the list is read for a change made in another window.
     const WATCH_EVERY: Duration = Duration::from_secs(5);
     const NICE: i32 = 10;
+    /// The most closing Dhruva waits to write how drafts ended.
+    const CLOSING: Duration = Duration::from_millis(500);
 
     type Sink = Box<dyn FnMut(GateEvent) -> bool + Send>;
 
@@ -243,6 +245,19 @@ mod linux {
             }
         }
 
+        /// A person said yes to an AI's draft, which is applied next.
+        pub(crate) fn approving(&self, app: Uuid, draft: Uuid) {
+            if let Some(live) = self.live() {
+                live.approving(app, draft);
+            }
+        }
+
+        pub(crate) fn not_approved(&self, app: Uuid, draft: Uuid) {
+            if let Some(live) = self.live() {
+                live.not_approved(app, draft);
+            }
+        }
+
         /// Have the minder look now. Never waits.
         pub(crate) fn drafts_changed(&self) {
             let desk = match self.desk.try_lock() {
@@ -390,7 +405,7 @@ mod linux {
             };
             if let Some(live) = live {
                 live.shut();
-                live.flush();
+                live.close_flush(CLOSING);
             }
         }
     }
@@ -425,6 +440,10 @@ mod other {
         pub(crate) fn may_approve(&self, _app: Uuid, _kind: DraftKind) -> Result<(), BridgeError> {
             Ok(())
         }
+
+        pub(crate) fn approving(&self, _app: Uuid, _draft: Uuid) {}
+
+        pub(crate) fn not_approved(&self, _app: Uuid, _draft: Uuid) {}
 
         pub(crate) fn drafts_changed(&self) {}
 

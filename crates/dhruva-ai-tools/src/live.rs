@@ -74,6 +74,9 @@ pub mod words {
     pub const TOO_MANY_PLACES: &str = "Ask for at most 25 places and times at once.";
     pub const TOO_MUCH_WEATHER: &str =
         "Too much weather for one answer. Ask for fewer places and times.";
+    /// A draft a person was approving when Dhruva stopped.
+    pub const CANT_TELL_ROUTE: &str = "Can't tell: look at the routes in Dhruva.";
+    pub const CANT_TELL_MARKS: &str = "Can't tell: look at the marks in Dhruva.";
 
     /// [`AlarmsNow::anchor`](super::AlarmsNow) is one of these.
     pub const ANCHOR_OFF: &str = "off";
@@ -155,13 +158,19 @@ pub struct RouteNow {
     pub points: usize,
     pub to_next_nm: Option<f64>,
     pub bearing_deg: Option<f64>,
+    /// Positive when the boat is right of the leg.
     pub off_track_nm: Option<f64>,
+    /// The time at the next point, not at the end of the route.
     pub arrive_ms: Option<i64>,
+    /// The last point is reached.
+    pub finished: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AlarmsNow {
     pub known: bool,
+    /// The position the alarms go by comes from the simulator.
+    pub simulator: bool,
     pub anchor: String,
     pub anchor_alarm: bool,
     pub anchor_distance_m: Option<f64>,
@@ -205,6 +214,9 @@ pub trait Live: Send + Sync + 'static {
     /// On the minder thread, while this window is the one that answers: every
     /// 2 seconds, and after [`OpenDesk::wake`].
     fn mind(&self);
+    /// This window stopped answering because of an error (false), or
+    /// answers again (true).
+    fn holding(&self, _holds: bool) {}
 }
 
 /// What [`ask_dhruva`] got.
@@ -385,6 +397,9 @@ fn keep(
                 listen(&held, woken, shared, jobs);
             }));
             shared.holding.store(false, Ordering::SeqCst);
+            if !shared.is_shut() {
+                let _ = catch_unwind(AssertUnwindSafe(|| shared.live.holding(false)));
+            }
             drop(held);
         }
         if shared.is_shut() {
@@ -400,6 +415,7 @@ fn keep(
         }
         listening = Listening::at(&shared.data, SOCKET_FILE, LOCK_FILE).ok();
         if listening.is_some() {
+            let _ = catch_unwind(AssertUnwindSafe(|| shared.live.holding(true)));
             shared.holding.store(true, Ordering::SeqCst);
             let _ = minder.try_send(());
         }

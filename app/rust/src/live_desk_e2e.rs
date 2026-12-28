@@ -15,12 +15,13 @@ use dhruva_ai_tools::tools::{
 };
 use dhruva_core::LatLon;
 use dhruva_engine::{DraftKind, Engine, FixSource, PositionFix, Route, SimConfig, Waypoint};
+use dhruva_plugin_protocol::FieldQuantity;
 use serde_json::Value;
 use tempfile::TempDir;
 use uuid::Uuid;
 
 use crate::connected_apps::ConnectedApps;
-use crate::live_desk::tests::{WAIT, open_engine};
+use crate::live_desk::tests::{WAIT, open_engine, publish};
 
 const NAME: &str = "Test app";
 const NOTHING: &str = "Nothing is saved or started until a person approves it in Dhruva.";
@@ -224,7 +225,10 @@ fn the_seven_tools_against_a_real_dhruva() {
     });
     engine.arm_anchor(Some(HERE), 30.0).unwrap();
     let alarms = until(&desk, Call::AlarmStatus, |a| a["anchor_radius_m"] == 30.0);
-    assert_eq!(alarms["anchor_watch"], "Anchor watch: watching.");
+    assert_eq!(
+        alarms["anchor_watch"],
+        "The anchor watch is on and watching."
+    );
     assert_eq!(alarms["anchor_alarm"], false);
     let boat = ok(&desk, Call::BoatStatus);
     assert_eq!(boat["position"]["lat_deg"], 15.4);
@@ -302,7 +306,87 @@ fn the_seven_tools_against_a_real_dhruva() {
             .unwrap()
             .starts_with("The simulator is on. This is not the boat's real position.")
     );
+    let alarms = until(&desk, Call::AlarmStatus, |a| a["simulator"] == true);
+    assert!(
+        alarms["summary"]
+            .as_str()
+            .unwrap()
+            .starts_with("The simulator is on.")
+    );
 
     drop(apps);
     assert!(error(&desk, Call::AlarmStatus).starts_with("Can't tell:"));
+}
+
+/// The largest weather question a route makes, at the desk's real limit.
+#[test]
+fn weather_along_25_points_with_two_winds_waves_and_current_is_whole() {
+    let tmp = TempDir::new().unwrap();
+    let (data, own) = (tmp.path().join("data"), tmp.path().join("own"));
+    let engine = open_engine(&data);
+    let now_ms = chrono::Utc::now().timestamp_millis() - 3_600_000;
+    for (source, quantity) in [
+        ("first model", FieldQuantity::WindMps),
+        ("second model", FieldQuantity::WindMps),
+        ("waves", FieldQuantity::WaveHeightM),
+        ("tidal model", FieldQuantity::CurrentMps),
+    ] {
+        publish(&engine, source, quantity, now_ms);
+    }
+    let points = (0..25).map(|i| Waypoint {
+        id: Uuid::new_v4(),
+        name: format!("P{i}"),
+        pos: LatLon {
+            lat: 15.0 + f64::from(i) * 0.02,
+            lon: 73.0,
+        },
+        sym: None,
+        note: None,
+        created: None,
+        eta: None,
+    });
+    engine
+        .save_route(&Route {
+            id: Uuid::new_v4(),
+            name: "Long way".to_string(),
+            points: points.collect(),
+        })
+        .unwrap();
+    let key = AppKey::load_or_make(&own, NAME).unwrap();
+    let all = Allow {
+        routes: true,
+        position: true,
+    };
+    Grants::at(&data).add(NAME, &key.sha256(), all).unwrap();
+    let desk = Desk::new(DeskConfig {
+        name: Some(NAME.into()),
+        dhruva_data: data.clone(),
+        reader: ReaderConfig {
+            own_dir: own.clone(),
+            dhruva_data: Some(data.clone()),
+            charts: Vec::new(),
+            tides: Vec::new(),
+        },
+    })
+    .unwrap();
+    let apps = ConnectedApps::with_own_dir(&data, Some(own));
+    apps.attach(&engine);
+    apps.sync();
+    let weather = ok(
+        &desk,
+        Call::Weather(WeatherArgs {
+            route: Some(RouteRef::Saved("Long way".into())),
+            speed_kn: Some(5.0),
+            ..WeatherArgs::default()
+        }),
+    );
+    let places = weather["places"].as_array().unwrap();
+    assert_eq!(places.len(), 25);
+    assert!(
+        places
+            .iter()
+            .all(|p| p["values"].as_array().unwrap().len() == 4),
+        "{weather}"
+    );
+    assert!(weather.get("places_not_shown").is_none(), "{weather}");
 }
