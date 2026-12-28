@@ -1130,10 +1130,11 @@ class _ChartScreenState extends State<ChartScreen> {
             k == PluginEventKind.hostRestarted) {
           unawaited(_readPlugins());
         }
-        // A layer or a plugin changed: the forecast layers and steps may
-        // have too (the engine has no event of its own for them).
+        // A forecast came, went or changed, or a plugin did: read the
+        // layers and the steps again now, not at the next minute.
         if (k == PluginEventKind.stateChanged ||
             k == PluginEventKind.layerChanged ||
+            k == PluginEventKind.fieldsChanged ||
             k == PluginEventKind.hostRestarted) {
           unawaited(_chartTime.refresh());
         }
