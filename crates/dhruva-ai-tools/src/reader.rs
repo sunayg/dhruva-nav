@@ -21,19 +21,19 @@ use std::sync::{
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use dhruva_core::{Bounds, ColourMode, LatLon};
 use dhruva_engine::engine::{
     CHART_LIST_FILE, DB_FILE, KEY_CHART_DIRS, KEY_CM93_OFFSETS, KEY_GROUP_ACTIVE,
-    KEY_LIBRARY_KNOWN, PREPARED_DIR,
+    KEY_LIBRARY_KNOWN, KEY_S52, PREPARED_DIR,
 };
 use dhruva_engine::tides::{KEY_FILES, USER_DIR};
 use dhruva_engine::{
-    ChartGroup, Engine, EngineConfig, EngineError, ObjectsAt, OpenHooks, Prediction, StationState,
-    Store,
+    ChartGroup, Engine, EngineConfig, EngineError, ObjectsAt, OpenHooks, Prediction, StationInfo,
+    StationState, Store,
 };
 use dhruva_plugin_protocol::{ChartOptions, ChartSegment, HostError, SegmentResult};
-use dhruva_s52::{LOGICAL_PX_PER_MM, S52Settings};
+use dhruva_s52::{DisplayCategory, LOGICAL_PX_PER_MM, S52Settings};
 use rustix::fs::{FlockOperation, flock};
 use rustix::io::Errno;
 
@@ -111,8 +111,8 @@ struct State {
     running: bool,
     /// The worker is replacing the engine: queries don't wait for it.
     replacing: bool,
-    /// The fingerprint and chart folders the open engine was made from.
-    opened: Option<(u64, Vec<PathBuf>)>,
+    /// What the open engine was made from.
+    opened: Option<Opened>,
     /// Why the last open failed.
     error: Option<String>,
     /// No caller has been told `error` yet.
@@ -122,6 +122,14 @@ struct State {
     missing_check: Vec<PathBuf>,
     safety_m: f64,
     slot: Option<Slot>,
+}
+
+#[derive(Clone)]
+struct Opened {
+    fingerprint: u64,
+    dirs: Vec<PathBuf>,
+    /// The S-52 settings row: it holds the safety depth.
+    s52: Option<String>,
 }
 
 /// An engine folder, held for as long as the reader lives.
@@ -140,6 +148,15 @@ struct Plan {
     own_charts: Option<PathBuf>,
     /// Changes when the engine must be made again.
     fingerprint: u64,
+}
+
+impl Plan {
+    fn s52(&self) -> Option<String> {
+        self.rows
+            .iter()
+            .find(|(k, _)| k == KEY_S52)
+            .map(|(_, v)| v.clone())
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -314,6 +331,17 @@ impl Reader {
         self.engine_result(|e| Ok(e.tide_stations_in(b, at, max)))
     }
 
+    /// [`Engine::tide_list_in`]: stations without their state, so it is
+    /// quick.
+    pub fn list_stations(&self, b: Bounds, max: usize) -> Result<Vec<StationInfo>> {
+        self.engine_result(|e| Ok(e.tide_list_in(b, max)))
+    }
+
+    /// [`Engine::tide_station_day`].
+    pub fn station_day(&self, id: &str, date: NaiveDate) -> Result<(DateTime<Utc>, DateTime<Utc>)> {
+        self.engine_result(|e| e.tide_station_day(id, date))
+    }
+
     /// The curve and events of a tide station.
     pub fn prediction(
         &self,
@@ -370,14 +398,21 @@ impl Shared {
             state.missing_check = missing;
             state.opened.clone()
         };
-        if opened.as_ref().is_some_and(|o| o.0 == plan.fingerprint) {
+        if opened
+            .as_ref()
+            .is_some_and(|o| o.fingerprint == plan.fingerprint)
+        {
             return Ok(());
         }
         let slot = self.slot()?;
         // Asked before the working engine is dropped.
         if let Err(e) = self.check_space(&slot.dir) {
-            // The old charts will do if they are from the same folders.
-            if opened.as_ref().is_some_and(|o| o.1 == plan.dirs) {
+            // The old charts will do if they are from the same folders and
+            // judge depths the same way.
+            if opened
+                .as_ref()
+                .is_some_and(|o| o.dirs == plan.dirs && o.s52 == plan.s52())
+            {
                 return Ok(());
             }
             drop(self.close());
@@ -391,7 +426,11 @@ impl Shared {
         let missing = find_missing(&self.cfg, &plan);
         let mut state = lock(&self.state);
         state.safety_m = safety_m;
-        state.opened = Some((plan.fingerprint, plan.dirs));
+        state.opened = Some(Opened {
+            s52: plan.s52(),
+            fingerprint: plan.fingerprint,
+            dirs: plan.dirs,
+        });
         state.missing_open = missing;
         Ok(())
     }
@@ -429,6 +468,12 @@ impl Shared {
         // A large chart set takes as long as it takes.
         while !engine.wait_for_first_chart_scan(DATA_WAIT) {}
         while !engine.wait_for_tides(DATA_WAIT) {}
+        // Show every object: what the person's display leaves out, such as
+        // soundings, must not be missing from an answer. Depths and other
+        // settings stay theirs.
+        let mut s52 = engine.s52_settings();
+        s52.category = DisplayCategory::Other;
+        engine.set_s52_settings(s52)?;
         Ok(engine)
     }
 

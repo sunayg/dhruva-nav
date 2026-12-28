@@ -26,7 +26,12 @@ reader = [
     "dep:dhruva-engine",
     "dep:dhruva-plugin-protocol",
     "dep:dhruva-s52",
+    "dep:dhruva-tides",
+    "dep:chrono-tz",
+    "dep:image",
     "dep:rustix",
+    "dep:schemars",
+    "dep:uuid",
     "dep:serde",
     "dep:serde_json",
 ]
@@ -36,7 +41,12 @@ dhruva-core = { path = "../dhruva-core", optional = true }
 dhruva-engine = { path = "../dhruva-engine", optional = true }
 dhruva-plugin-protocol = { path = "../dhruva-plugin-protocol", optional = true }
 dhruva-s52 = { path = "../dhruva-s52", optional = true }
+dhruva-tides = { path = "../dhruva-tides", optional = true }
 chrono = { workspace = true, optional = true }
+chrono-tz = { workspace = true, optional = true }
+image = { workspace = true, optional = true }
+# The same major version as rmcp's.
+schemars = { version = "1", optional = true }
 getrandom = { version = "0.4", optional = true }
 rustix = { version = "1", features = ["event", "fs", "net", "process", "std", "time"], optional = true }
 serde = { workspace = true, optional = true }
@@ -46,6 +56,9 @@ thiserror = { workspace = true, optional = true }
 uuid = { workspace = true, optional = true }
 
 [dev-dependencies]
+image.workspace = true
+schemars = "1"
+serde_json.workspace = true
 # inotify: proves the safety file is never opened, also when run as root.
 rustix = { version = "1", features = ["fs", "net", "process", "std"] }
 rusqlite.workspace = true
@@ -66,4 +79,8 @@ required-features = ["gate"]
 
 [[test]]
 name = "reader"
+required-features = ["reader"]
+
+[[test]]
+name = "tools"
 required-features = ["reader"]

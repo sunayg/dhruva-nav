@@ -710,7 +710,7 @@ fn a_retry_after_a_failed_open_works() {
 }
 
 #[test]
-fn with_no_room_the_old_charts_answer_only_for_the_same_folders() {
+fn with_no_room_the_old_charts_answer_only_for_the_same_folders_and_depths() {
     static FULL: AtomicBool = AtomicBool::new(false);
     let f = Folders::new();
     f.set_up_dhruva();
@@ -727,13 +727,34 @@ fn with_no_room_the_old_charts_answer_only_for_the_same_folders() {
     let r = Reader::with_hooks(f.config(), hooks);
     assert_eq!(r.ready(WAIT), Ok(()));
     FULL.store(true, Ordering::SeqCst);
+    // A new chart in the same folder: the old ones still answer.
+    chart(&f.charts(), "DH5TEST2", 1.0);
+    assert_eq!(r.ready(WAIT), Ok(()));
+    assert_eq!(class(&r, 0.0), SegmentClass::Clear);
+
+    // A new safety depth: the old engine would answer with the old one.
     let e = dhruva_engine(&f.dhruva());
     let mut s52 = e.s52_settings();
     s52.safety_m = 5.5;
     e.set_s52_settings(s52).unwrap();
     drop(e);
+    assert_eq!(failure(&r), "Not enough free space to prepare the charts.");
+    assert!(
+        r.objects_at(
+            LatLon {
+                lat: 40.02,
+                lon: -73.95
+            },
+            14.0,
+            10.0
+        )
+        .is_err()
+    );
+
+    FULL.store(false, Ordering::SeqCst);
     assert_eq!(r.ready(WAIT), Ok(()));
-    assert_eq!(class(&r, 0.0), SegmentClass::Clear);
+    assert_eq!(r.safety_depth_m(), 5.5);
+    FULL.store(true, Ordering::SeqCst);
 
     let e = dhruva_engine(&f.dhruva());
     assert!(e.set_chart_dirs(Vec::new()).is_empty());

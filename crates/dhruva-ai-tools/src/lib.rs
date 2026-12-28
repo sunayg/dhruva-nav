@@ -10,3 +10,5 @@ pub mod pairing;
 pub mod reader;
 #[cfg(feature = "reader")]
 pub mod saved;
+#[cfg(feature = "reader")]
+pub mod tools;

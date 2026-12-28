@@ -459,6 +459,10 @@ impl Tides {
         lib.stations_in(bounds, at_s, max)
     }
 
+    pub(crate) fn list_in(&self, bounds: dhruva_core::Bounds, max: usize) -> Vec<StationInfo> {
+        self.library().list_in(bounds, max)
+    }
+
     pub(crate) fn prediction(
         &self,
         id: &str,

@@ -8687,6 +8687,16 @@ impl Engine {
         self.inner.tides.stations_in(bounds, at.timestamp(), max)
     }
 
+    /// Stations in `bounds` without their state, so no prediction is
+    /// made: at most `max`, reference stations first.
+    pub fn tide_list_in(
+        &self,
+        bounds: dhruva_core::Bounds,
+        max: usize,
+    ) -> Vec<dhruva_tides::StationInfo> {
+        self.inner.tides.list_in(bounds, max)
+    }
+
     /// The curve and events of a station, and its distance (nm) and bearing
     /// (deg true) from the last usable fix, if there is one.
     pub fn tide_prediction(
