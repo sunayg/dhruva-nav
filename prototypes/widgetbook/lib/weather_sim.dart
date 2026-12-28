@@ -501,7 +501,6 @@ class WeatherSim extends SimPlugin {
     const kept = 'Old forecast kept.';
     final currents = _m.group == 'Currents';
     final gfs = button('gfs', 'Get GFS instead', ButtonStyleDto.primary);
-    final pct = (_progress * 100).round();
     _msg = switch (kind) {
       ServerAnswer.tooLarge => () => column([
         status('msg', 'Area too large · $kept', warn: true),
