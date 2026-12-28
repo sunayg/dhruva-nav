@@ -172,6 +172,19 @@ jobs:
       # the same test plugins.
       - run: cargo test --manifest-path crates/dhruva-plugin-testkit/Cargo.toml
         if: matrix.part == 'other crates'
+      # Dhruva's MCP server over a VPN, between two network namespaces. They
+      # need root and /dev/net/tun: built as we are, run as root. With
+      # DHRUVA_TEST_NETNS=1 a missing one fails the step, not skips.
+      - name: MCP server over a VPN, as root
+        if: matrix.part == 'other crates'
+        run: |
+          set -euo pipefail
+          built="$(cargo test -p dhruvad --lib --test two_devices --no-run --message-format=json \
+            | jq -r 'select(.executable != null and .profile.test) | "\(.target.name) \(.executable)"')"
+          lib="$(awk '$1 == "dhruvad" {print $2}' <<<"$built")"
+          two="$(awk '$1 == "two_devices" {print $2}' <<<"$built")"
+          sudo env DHRUVA_TEST_NETNS=1 "$lib" --exact net::tests::the_kernels_devices_are_read --nocapture
+          sudo env DHRUVA_TEST_NETNS=1 "$two" --test-threads=1
 
   check:
     # The one status to wait for. Keep this name; it is what the merge

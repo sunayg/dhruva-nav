@@ -1257,7 +1257,35 @@ fn unknown_keys_are_asked_about_one_at_a_time() {
     assert_eq!(desk.entry(&known, phone()), Entry::In);
     assert!(before.elapsed() < Duration::from_secs(1), "{before:?}");
     for thread in asking {
-        assert_eq!(thread.join().unwrap(), Entry::Out);
+        // Dhruva says nothing: the key may be the one it waits for.
+        assert_eq!(thread.join().unwrap(), Entry::Busy);
     }
     assert!(start.elapsed() >= Duration::from_millis(3900), "{start:?}");
+}
+
+/// A key Dhruva knows of is not "out" while it can't answer for it: the guard
+/// counts only keys nobody knows as wrong ones.
+#[test]
+fn busy_and_refused_are_told_from_unknown() {
+    let w = World::new();
+    switch(&w, true);
+    let desk = vpn_desk(&w, DeskHooks::default());
+    let key = VpnKey::make().unwrap();
+    let hash = key.sha256();
+    let (send, events) = channel();
+    let window = Window::open(&w.data(), send).unwrap();
+    window.expect("Phone", &key).unwrap();
+    // Another app's request is on the page.
+    w.desk().call(routes_call());
+    let (id, _) = request(&events);
+    assert_eq!(desk.entry(&hash, phone()), Entry::Busy);
+    let stranger = VpnKey::make().unwrap().sha256();
+    assert_eq!(desk.entry(&stranger, phone()), Entry::Out);
+    window.answer(id, None).unwrap();
+
+    // The person refuses this one: known, and still not a guess.
+    assert_eq!(desk.entry(&hash, phone()), Entry::Waiting);
+    let (id, _) = request(&events);
+    window.answer(id, None).unwrap();
+    assert_eq!(desk.entry(&hash, phone()), Entry::Busy);
 }

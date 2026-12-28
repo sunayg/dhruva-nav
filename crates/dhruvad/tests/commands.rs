@@ -12,6 +12,7 @@ use std::sync::mpsc::channel;
 use std::thread;
 
 use dhruva_ai_tools::gate::{Allow, AppKey, Grants, code};
+use dhruva_ai_tools::vpn::VpnKey;
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use serde_json::json;
 use support::*;
@@ -34,7 +35,16 @@ fn bad_command_lines_get_the_help_and_code_2() {
     let long = "n".repeat(41);
     let bad: &[&[&str]] = &[
         &[],
-        &["serve"],
+        &["serve", "--port"],
+        &["serve", "--port", "0"],
+        &["serve", "--port", "65536"],
+        &["serve", "--port", "1", "--port", "2"],
+        &["serve", "--device"],
+        &["serve", "--name", "a"],
+        &["serve", "--vpn"],
+        &["mcp", "--name", "a", "--device", "wg0"],
+        &["mcp", "--name", "a", "--vpn"],
+        &["allow", "--name", "a", "--port", "1"],
         &["mcp"],
         &["mcp", "--name"],
         &["mcp", "--name", ""],
@@ -204,6 +214,30 @@ fn allow_lets_nobody_in_without_a_yes() {
         assert_eq!(status, Some(1), "{shown}");
         assert!(Grants::at(&w.own()).list().unwrap().is_empty());
     }
+}
+
+/// An app on another device gets a key of its own, shown once.
+#[test]
+fn allow_vpn_shows_a_new_key_once_and_only_after_a_yes() {
+    let w = World::new();
+    let args = ["allow", "--vpn", "--name", "My phone", "--position"];
+    let (status, shown) = in_a_terminal(&w, &args, "", "n\n");
+    assert_eq!(status, Some(1), "{shown}");
+    assert!(!shown.contains("Bearer"), "{shown}");
+    assert!(Grants::at(&w.own()).list().unwrap().is_empty());
+
+    let (status, shown) = in_a_terminal(&w, &args, "", "y\n");
+    assert_eq!(status, Some(0), "{shown}");
+    let (_, after) = shown.split_once("Authorization: Bearer ").unwrap();
+    let key = VpnKey::parse(after.trim()).expect(&shown);
+    assert_eq!(shown.matches(&key.shown()).count(), 1, "{shown}");
+    let app = Grants::at(&w.own()).find_vpn(&key.sha256()).unwrap();
+    assert_eq!(app.name, "My phone");
+    assert!(app.allow.position && !app.allow.routes);
+    // Nothing of it is kept.
+    assert!(!w.own().join("keys").exists());
+    let o = run(&w, &["log"]);
+    assert!(!said_out(&o).contains(&key.shown()), "{}", said_out(&o));
 }
 
 /// What was typed before the question was asked is no answer to it.

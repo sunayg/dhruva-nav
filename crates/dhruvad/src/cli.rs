@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The command line, read by hand: three commands and their options.
+//! The command line, read by hand: four commands and their options.
 
 use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -13,8 +13,10 @@ Dhruva's MCP server.
 
   dhruvad mcp --name \"My AI app\" [--charts DIR]... [--tides DIR]... [--dhruva-data DIR]
       What an AI app starts. Give each AI app its own name.
-  dhruvad allow --name \"My AI app\" [--routes] [--position] [--dhruva-data DIR]
-      Let an app in on a computer without Dhruva.
+  dhruvad serve [--device wg0] [--port 8725] [--charts DIR]... [--tides DIR]... [--dhruva-data DIR]
+      For AI apps on your other devices, over your own VPN only.
+  dhruvad allow --name \"My AI app\" [--vpn] [--routes] [--position] [--dhruva-data DIR]
+      Let an app in on a computer without Dhruva. --vpn: an app on another device.
   dhruvad log [--dhruva-data DIR]
       What each app looked up.";
 
@@ -27,9 +29,19 @@ pub enum Command {
         tides: Vec<PathBuf>,
         dhruva_data: Option<PathBuf>,
     },
+    Serve {
+        /// The VPN's network device, for this run.
+        device: Option<String>,
+        port: u16,
+        charts: Vec<PathBuf>,
+        tides: Vec<PathBuf>,
+        dhruva_data: Option<PathBuf>,
+    },
     Allow {
         name: String,
         allow: Allow,
+        /// For an app on another device.
+        vpn: bool,
         dhruva_data: Option<PathBuf>,
     },
     Log {
@@ -76,8 +88,8 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
     if matches!(command, "--help" | "-h" | "help") {
         return Ok(Command::Help);
     }
-    if !matches!(command, "mcp" | "allow" | "log") {
-        return Err("Give a command: mcp, allow or log.".into());
+    if !matches!(command, "mcp" | "serve" | "allow" | "log") {
+        return Err("Give a command: mcp, serve, allow or log.".into());
     }
     let (mut named, mut data) = (None, None);
     let (mut charts, mut tides) = (Vec::new(), Vec::new());
@@ -85,6 +97,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
         routes: false,
         position: false,
     };
+    let (mut device, mut port, mut vpn) = (None, None, false);
     while let Some(arg) = args.next() {
         let bytes = arg.into_vec();
         let (option, inline) = match bytes.iter().position(|b| *b == b'=') {
@@ -100,8 +113,27 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
             ("mcp" | "allow", "--name") if named.is_none() => {
                 named = Some(name(value(&option, inline, &mut args)?)?);
             }
-            ("mcp", "--charts") => charts.push(value(&option, inline, &mut args)?.into()),
-            ("mcp", "--tides") => tides.push(value(&option, inline, &mut args)?.into()),
+            ("mcp" | "serve", "--charts") => {
+                charts.push(value(&option, inline, &mut args)?.into());
+            }
+            ("mcp" | "serve", "--tides") => {
+                tides.push(value(&option, inline, &mut args)?.into());
+            }
+            ("serve", "--device") if device.is_none() => {
+                let given = value(&option, inline, &mut args)?;
+                let given = given.into_string().map_err(|_| unknown())?;
+                device = Some(given);
+            }
+            ("serve", "--port") if port.is_none() => {
+                let bad = || "--port needs a number from 1 to 65535.".to_string();
+                let given = value(&option, inline, &mut args)?;
+                let given: u16 = given
+                    .to_str()
+                    .and_then(|p| p.parse().ok())
+                    .ok_or_else(bad)?;
+                port = Some(Some(given).filter(|p| *p != 0).ok_or_else(bad)?);
+            }
+            ("allow", "--vpn") if inline.is_none() => vpn = true,
             (_, "--dhruva-data") if data.is_none() => {
                 data = Some(value(&option, inline, &mut args)?.into());
             }
@@ -118,9 +150,17 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
             tides,
             dhruva_data: data,
         },
+        "serve" => Command::Serve {
+            device,
+            port: port.unwrap_or(dhruvad::serve::PORT),
+            charts,
+            tides,
+            dhruva_data: data,
+        },
         "allow" => Command::Allow {
             name: named.ok_or_else(needed)?,
             allow,
+            vpn,
             dhruva_data: data,
         },
         _ => Command::Log { dhruva_data: data },

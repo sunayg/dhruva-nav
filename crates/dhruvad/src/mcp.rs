@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! MCP over standard input and output. Every tool call goes to the desk; this
-//! file only carries it there and back.
+//! MCP and its tools, over standard input and output here and over HTTP in
+//! `serve`. Every tool call goes to the desk; this only carries it there and
+//! back.
 
 use std::sync::Arc;
 use std::thread;
@@ -9,7 +10,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use dhruva_ai_tools::desk::{Desk, DeskConfig, Reply};
+use dhruva_ai_tools::desk::{Caller, Desk, DeskConfig, Reply};
 use dhruva_ai_tools::tools::{
     Answer, ChartAtArgs, ChartImageArgs, CheckRouteArgs, FindPlaceArgs, MarksArgs, NoArgs,
     ProposeFollowArgs, ProposeMarksArgs, ProposeRouteArgs, RouteTimesArgs, RoutesArgs, TidesArgs,
@@ -34,7 +35,7 @@ const INSTRUCTIONS: &str = "Use these tools for every depth, danger, tide, dista
      approves in Dhruva. Never say that something is saved or started unless my_drafts says approved. \
      \"Can't tell\" never means all is well.";
 /// Calls in hand at once: two work and the rest wait for them.
-const AT_ONCE: usize = 8;
+pub(crate) const AT_ONCE: usize = 8;
 /// The longest request taken. A route of 500 points is far under it. A longer
 /// line is answered only if rmcp finds its id in the first 8 KiB.
 const MAX_LINE: usize = 256 * 1024;
@@ -46,9 +47,10 @@ const WENT_WRONG: &str = "Something went wrong in Dhruva's MCP server. Try again
 const STOPPED: &str = "Dhruva's MCP server stopped: something went wrong inside.";
 
 #[derive(Clone)]
-struct Server {
+pub(crate) struct Server {
     desk: Arc<Desk>,
     free: Arc<Semaphore>,
+    caller: Caller,
 }
 
 fn failed(text: &str) -> CallToolResult {
@@ -71,6 +73,10 @@ fn result(reply: Reply) -> CallToolResult {
 }
 
 impl Server {
+    pub(crate) fn new(desk: Arc<Desk>, free: Arc<Semaphore>, caller: Caller) -> Server {
+        Server { desk, free, caller }
+    }
+
     /// The desk blocks, for 20 seconds at most: off the MCP thread.
     /// The arguments go as they came: the desk reads them, after the gate.
     async fn run(&self, tool: &'static str, arguments: JsonObject) -> CallToolResult {
@@ -78,9 +84,10 @@ impl Server {
             return failed(BUSY);
         };
         let desk = self.desk.clone();
+        let caller = self.caller.clone();
         let done = tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            result(desk.call_raw(tool, arguments))
+            result(desk.call_raw_for(&caller, tool, arguments))
         });
         done.await.unwrap_or_else(|_| failed(WENT_WRONG))
     }
@@ -364,10 +371,8 @@ fn hung_up() -> oneshot::Receiver<()> {
 /// Serve until the AI app closes standard input.
 pub fn serve(cfg: DeskConfig) -> Result<(), String> {
     let desk = Desk::new(cfg).map_err(|e| format!("Dhruva's MCP server can't start: {e}"))?;
-    let server = Server {
-        desk: Arc::new(desk),
-        free: Arc::new(Semaphore::new(AT_ONCE)),
-    };
+    let free = Arc::new(Semaphore::new(AT_ONCE));
+    let server = Server::new(Arc::new(desk), free, Caller::Computer);
     // rmcp needs the timer when it ends.
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()

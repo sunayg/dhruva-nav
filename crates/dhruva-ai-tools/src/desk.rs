@@ -346,6 +346,10 @@ pub enum Entry {
     In,
     /// Dhruva shows its request.
     Waiting,
+    /// Not in, and no guess either: Dhruva is busy, shows another request, or
+    /// a person refused this key.
+    Busy,
+    /// A key nobody knows.
     Out,
 }
 
@@ -519,7 +523,9 @@ impl Desk {
         }
         match self.shared.ask_vpn(key_sha256, device) {
             Asked::Waiting { .. } => Entry::Waiting,
-            _ => Entry::Out,
+            Asked::Busy | Asked::Refused => Entry::Busy,
+            // With Dhruva closed or the gate shut a guess is counted too.
+            Asked::Shut | Asked::Unknown => Entry::Out,
         }
     }
 

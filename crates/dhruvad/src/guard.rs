@@ -151,16 +151,20 @@ pub fn check(
     if let Some(key) = key {
         let key_sha256 = key.sha256();
         // The table is not held here: Dhruva may take its time.
-        if entry(&key_sha256, from) != Entry::Out {
+        match entry(&key_sha256, from) {
             // It may have got itself ignored meanwhile.
-            return if ignored() {
-                Verdict::Close { forwarded: false }
-            } else {
-                Verdict::Pass(Caller::Vpn {
+            Entry::In | Entry::Waiting if ignored() => {
+                return Verdict::Close { forwarded: false };
+            }
+            Entry::In | Entry::Waiting => {
+                return Verdict::Pass(Caller::Vpn {
                     key_sha256,
                     device: from,
-                })
-            };
+                });
+            }
+            // Not in, and not a wrong key.
+            Entry::Busy => return refused,
+            Entry::Out => {}
         }
     }
     lock(tries).wrong(from, Instant::now());
@@ -419,6 +423,18 @@ mod tests {
         for from in ["8.8.8.8", "2001:db8::1", "169.254.1.1"] {
             assert_eq!(checked(&call, from, &Mutex::default()), closed(), "{from}");
         }
+    }
+
+    #[test]
+    fn a_busy_dhruva_refuses_and_counts_nothing() {
+        let tries = Mutex::new(Tries::default());
+        for _ in 0..100 {
+            let got = check(&with_key(RIGHT), ip(PHONE), here(), &[], &tries, |_, _| {
+                Entry::Busy
+            });
+            assert_eq!(got, answer(StatusCode::UNAUTHORIZED));
+        }
+        assert_eq!(checked(&with_key(RIGHT), PHONE, &tries), pass());
     }
 
     fn minutes(n: u64) -> Duration {
