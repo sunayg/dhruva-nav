@@ -1,32 +1,33 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # AI (stage 6): design
 
-Date: 2026-12-28, second version. Status: **draft, waiting for the user's
+Date: 2026-12-28, third version. Status: **draft, waiting for the user's
 approval. Nothing is built.** Builds on `2026-12-19-dhruva-nav-design.md` §7.1
 and §8 ("main design") and `2026-12-21-plugin-system-design.md` ("plugin
-design"). Prototype: `2026-12-28-ai-access-prototype.html`.
-The plugin API question is settled: `2026-12-28-plugin-api-for-ai.md`.
+design"). The plugin API question is settled: `2026-12-28-plugin-api-for-ai.md`.
 
-**What changed.** The first version put an assistant inside Dhruva. The user
+**How it got here.** The first version put an assistant inside Dhruva. The user
 turned it around on 2026-12-28: "Instead of giving dhruva access to ai models. I
-would give ai models access to dhruva engine." So Dhruva has no chat, no model
-choice, no key, and never calls a model. People use the AI app they already
-have, and that app uses Dhruva's engine.
+would give ai models access to dhruva engine", and then: "from dhruva end it will
+be headless", and: "how can the ai app connect. So some sort of gatekeeping will be
+needed". So Dhruva has no chat and no model choice, and never calls a model. People
+use the AI app they already have. **The gate in §4 is the centre of this design.**
 
 ## 1. Decisions to approve
 
 | # | Proposal | Changes the main design? |
 |---|---|---|
-| 1 | **No assistant inside Dhruva.** AI apps connect to Dhruva through MCP, the common way for AI apps to use tools. | Yes, §7.1 had a built-in one |
-| 2 | **Reading works with Dhruva closed,** from the first part. The live position, weather and drafts need Dhruva open. | Yes, it was one large headless engine |
-| 3 | **Only Dhruva takes the yes.** A person approves an AI's draft in Dhruva, on the chart. A yes in the AI app does not count, and no file can approve in advance. | Yes, §7.1 allowed both |
-| 4 | **An AI may propose three things:** a new route, new marks, and starting to follow a saved route. Never the anchor watch or settings. | Yes, §7.1 listed alarms and settings |
-| 5 | **Position is private until the person shares it,** for each AI app. So are routes and marks. | New |
-| 6 | **Linux first. Phones and tablets after,** and nothing listens on the internet. | New |
+| 1 | **No assistant in Dhruva.** AI apps connect through MCP, the common way for AI apps to use tools, to a program without a screen, `dhruvad`. | Yes, §7.1 had a built-in assistant |
+| 2 | **A person lets each AI app in, once, in Dhruva.** The gate is shut until they open it. Position, routes and marks stay private unless they allow them. | New |
+| 3 | **One small place in Dhruva:** Settings › Connected apps, to let an app in, see which are connected and remove one. | New |
+| 4 | **Only a person in Dhruva takes the yes,** in the drafts strip the app already has. A yes in the AI app does not count, and no file can approve in advance. | Yes, §7.1 allowed both |
+| 5 | **An AI may propose three things:** a new route, new marks, and starting to follow a saved route. Never the anchor watch or settings. | Yes, §7.1 listed alarms and settings |
+| 6 | **The full engine without a screen comes in part 3,** for weather and weather routing. It keeps no anchor watch. | Smaller than §7 |
+| 7 | **Linux only in this stage.** Nothing listens on a network. | Yes, §7 had HTTP with a pairing code |
 
-Why 3: Dhruva can't tell whether a person or a program answered in another app.
+Why 4: Dhruva can't tell whether a person or a program answered in another app.
 Approving in Dhruva also shows the route on the chart first.
-Why 4: setting an anchor watch takes a person a few taps. A wrong radius from an
+Why 5: setting an anchor watch takes a person a few taps. A wrong radius from an
 AI is a safety risk with little gain.
 
 ## 2. What sailors get
@@ -35,8 +36,9 @@ In the AI app they already use, on the same computer:
 
 - **Ask:** "When is high water at Dover tomorrow?" "Does my route to Harbour
   Bay stay in 5 m?" The answer uses Dhruva's own charts and tides.
+- **See:** the AI can ask for a picture of the chart.
 - **Draft:** "Plan a route to Harbour Bay that stays in 5 m." The AI picks the
-  points, Dhruva checks every leg, and the draft waits in Dhruva.
+  points, Dhruva's engine checks every leg, and the draft waits in Dhruva.
 
 **Goals:** any AI app that speaks MCP, no vendor tie; works with no internet when
 the AI app runs a local model; plain about what each AI app can see.
@@ -49,7 +51,8 @@ model made up; position leaves the device without the person knowing.
 
 ## 3. Rules that don't bend
 
-- **Off until someone connects an AI app.** With none connected, no AI code runs.
+- **Shut until a person lets an AI app in.** An app that was not let in gets no
+  answers, and Dhruva does no work for it.
 - No alarm, chart, MOB or route-following code calls AI code or waits for it.
 - An AI has **no tool** for these, not even as a draft:
   - arm, move, silence or turn off the anchor watch;
@@ -60,63 +63,172 @@ model made up; position leaves the device without the person knowing.
   - approve a draft, or open a web address or a file.
 - Dhruva itself never contacts an AI service.
 
-## 4. How it fits together
+## 4. The gate
+
+### Letting an app in, the first time
+
+1. The person adds `dhruvad mcp --name "My AI app"` to the AI app's own MCP
+   settings. That line gives no access.
+2. In Dhruva they open Settings › Connected apps and tap **Connect an AI app**.
+   The gate now takes new requests for 10 minutes.
+3. The AI app makes its first call. `dhruvad` answers with a short code: "Check
+   that Dhruva shows 4827."
+4. Dhruva shows the request. The person checks the code, picks what the app may
+   use, and taps **Allow** or **Refuse**.
 
 ```
- AI app ──MCP (stdio)── dhruvad ──┬─ Dhruva open:   local socket ─► tool desk ─► engine
-                                  │                                    └─► drafts, approved
-                                  │                                        by a person
-                                  └─ Dhruva closed: reads the saved charts, tides,
-                                                    routes and marks. Writes nothing there.
+ Connect an AI app
+ "My AI app" wants to connect.      Code 4827
+ Charts, tides, weather             Always
+ Routes and marks                   Off
+ Boat position and tracks           Off
+ It may send what it reads to its own service.
+ [ Allow ]   [ Refuse ]
 ```
 
-- **`dhruvad`** is a small program the AI app starts. It speaks MCP.
+**The person says yes in Dhruva,** never in the AI app. After that the app works
+without asking again, also while Dhruva is closed. `dhruvad` holds a key made for
+that app. Dhruva keeps only the key's hash and what was allowed.
+
+On a computer where Dhruva was never set up, such as a server, there is no screen
+to say yes on. There, and only there, `dhruvad allow` in a terminal does it.
+
+### What an app may do
+
+| | At first |
+|---|---|
+| Charts, tides and weather; suggesting drafts | Yes, once let in |
+| Routes and marks. They can show where the boat has been: clearing a MOB saves its marks as ordinary marks. | **No** |
+| Boat position, tracks and alarm state | **No** |
+| Anything on the "no tool" list in §3 | **Never.** There is no choice for it. |
+
+### Seeing and removing
+
+Settings › Connected apps lists each app with what it may use and when it was last
+used. The person can change what it may use, or tap **Remove**.
+
+Removing works on the next call, with Dhruva open or closed. The key stops working
+and the app's waiting drafts are dropped. `dhruvad log` prints the last 50
+look-ups of each app.
+
+If the list can't be read, nobody is let in.
+
+### An unknown program that tries to connect
+
+- **Gate shut:** it gets "Not connected. In Dhruva, open Settings › Connected
+  apps." It learns nothing else. Nothing pops up over the chart, so it can't nag
+  the crew.
+- **Gate open:** it appears as a request, with its name and code. If the code is
+  not the one in the person's AI app, they refuse it. One request shows at a time.
+- **Another person's account on the computer:** can't reach the socket or the key.
+
+### What this gate can and can't stop
+
+| It stops | It can't stop |
+|---|---|
+| An AI app nobody let in | A harmful program already running as the same computer user. It can read Dhruva's files without asking, copy an app's key, or change the list itself. |
+| A let-in app asking for more than it was allowed | An AI app that may run commands or edit files on the computer, if it chooses to go around the gate the same way |
+| Other users of the computer | An AI app that controls the mouse and screen. It could tap **Allow** or **Approve** itself. |
+| Any AI app changing the anchor watch, MOB or settings through its tools | What an AI app does with data after it was allowed to read it |
+
+So on one computer the gate keeps honest apps to what was agreed. It is **not**
+protection from a hostile program, and Dhruva must not claim that. The manual says
+this, and says not to let an AI app both control the screen and use Dhruva.
+
+### Why options in the AI app are not enough
+
+The settings line sits in the AI app's own files. An AI app that can edit files
+could give itself the position, and no person would be asked. There would also be
+no list of who is connected and no way to cut one off from Dhruva. That is worth
+one small page.
+
+### The same gate over the boat's Wi-Fi, later
+
+The page, the yes, the choices, the list and **Remove** stay the same. Three
+things are added, because on a network the gate really is the wall:
+
+- the code is typed into the other device, not just compared, and is used to set up
+  the keys, so someone listening can't join or guess it later;
+- the link is encrypted, and each device proves its own key on every connection;
+- it is off until turned on, and a stranger on the marina's Wi-Fi can learn at most
+  that Dhruva is there.
+
+It needs its own security review and is not in this stage (§7).
+
+## 5. How it fits together
+
+```
+ AI app ──MCP (stdio)── dhruvad ── tool desk ──┬─ reads charts, tides, routes, marks
+                                               └─ Dhruva open: local socket to the app,
+                                                  for position, weather and drafts
+```
+
+- **`dhruvad`** is a small program the AI app starts. It speaks MCP and has no
+  screen.
 - **The tool desk** (new crate, `dhruva-ai-tools`) is the only way in. It holds
-  the tools and checks what each connection may use. The app and `dhruvad` share
-  it, so the rules are the same with Dhruva open or closed.
+  the tools and checks the gate on every call.
+- **It reads the files itself.** This is a reader, not a second engine. It opens
+  the main data file read-only and never opens the safety file.
+- **It writes only in its own folder:** keys, prepared charts, waiting drafts and
+  the list of look-ups. It changes nothing in Dhruva's data folder.
+- **Dhruva need not be set up on that computer.** `--charts` and `--tides` can
+  name the folders.
+- **When Dhruva is open,** calls for the position, alarm state, weather and drafts
+  go to the app over a socket only the same computer user can open. That work runs
+  on low-priority threads, two calls at once, each with a time and a size limit.
+  The engine never waits for it.
+- The MCP library and its async runtime stay out of the process that keeps the
+  alarms.
+- Reading must never delay Dhruva's start or the return of an anchor watch. That
+  gets its own test.
 
-**With Dhruva open,** `dhruvad` passes each call to the app. The MCP library and
-its async runtime stay out of the process that keeps the alarms. AI work runs on
-low-priority threads, two calls at once, each with a time and a size limit.
-The engine never waits for it.
+### With no Dhruva screen anywhere
 
-**With Dhruva closed,** `dhruvad` reads the files itself. This is a reader, not a
-second engine:
-
-- it opens the main data file read-only, and never opens the safety file;
-- it uses the saved chart list and the prepared charts. A chart not prepared yet
-  is prepared in a temporary folder;
-- it has no GPS, no anchor watch, no plugins and no route following, and says so;
-- before every call it looks for the app again. Once Dhruva is open, calls go
-  there;
-- it must never delay Dhruva's start or the return of an anchor watch. That gets
-  its own test.
-
-| | Dhruva open | Dhruva closed |
+| | Part 1 | Part 3: full engine |
 |---|---|---|
-| Charts, tides, saved routes, marks and tracks | Yes | Yes |
-| Checking a route | Yes | Yes |
-| Live position, alarm state | Yes | "Open Dhruva to see this" |
-| Weather | Yes | No. Forecasts are cleared when Dhruva starts and come back through the weather plugin. |
-| Drafts | Yes | "Open Dhruva first": a person has to approve there |
+| Chart depths, dangers, chart pictures | Yes | Yes |
+| Tides and currents | Yes | Yes |
+| Saved routes, marks and tracks, if allowed | Yes | Yes |
+| Checking a route, times along it | Yes | Yes |
+| Weather already downloaded, weather routing | No | Yes |
+| New weather downloads | No | Only after a person's yes in Dhruva, as today |
+| **Live position** | No | No |
+| **Anchor watch and alarms** | No | No |
+| **Approving a draft** | No | No. It waits. |
 
-**A full engine without a screen is left for later.** Today GPS reaches the
-engine only through the app, so a headless engine has no position and can't keep
-an anchor watch. It would also need a lock so two engines never share one
-folder. It belongs with a fixed GPS source and "connected to the boat's watch".
+**What is lost, plainly:**
 
-Linux lets a person open Dhruva twice today. The first one open serves AI; the
-second leaves the socket alone and says so in Settings.
+- **Position and alarms.** GPS reaches the engine only through the app today. An
+  engine with no GPS can't watch an anchor, and one with no screen or speaker
+  can't wake anyone. So the headless engine never keeps an anchor watch, and
+  `alarm_status` answers "can't tell", never "all well".
+- **The yes.** With nobody at a screen there is nobody to approve. A route or marks
+  draft waits in `dhruvad`'s folder and shows in the strip when Dhruva next opens.
 
-## 5. Tools
+### Should the full headless engine move earlier?
+
+**Yes, to part 3, but not first.** The first version left it for last. Most of
+what an AI needs is charts, tides and route checks, and those work in part 1 with
+no engine running. What the full engine adds is plugins: weather and weather
+routing.
+
+It also brings a real risk, two engines on one data folder. So an owner lock comes
+with it, and **the app always wins:** `dhruvad` lets go when Dhruva starts. The lock
+must never stop Dhruva from starting or a watch from being restored. Position and
+alarms without a screen wait for a fixed GPS source the engine can read itself.
+
+Linux lets a person open Dhruva twice today. The first one open answers
+`dhruvad`; the second leaves the socket alone.
+
+## 6. Tools
 
 Names are final only once they are built.
 
 | Level | Tool | Gives | Needs |
 |---|---|---|---|
-| Read | `boat_status` | Position, speed, course, age of the fix, simulator or not, route progress | Position |
-| | `alarm_status` | Anchor watch and MOB state. Dhruva closed: "can't tell", never "all well". | Position |
-| | `find_place` | Tide stations by name, and marks if Routes is on | – |
+| Read | `boat_status` | Position, speed, course, age of the fix, simulator or not, route progress. Dhruva must be open. | Position |
+| | `alarm_status` | Anchor watch and MOB state. Dhruva must be open. | Position |
+| | `find_place` | Tide stations by name, and marks if Routes is allowed | – |
 | | `routes`, `marks` | Saved ones, by name or area | Routes |
 | | `tracks` | Saved tracks, thinned | Position |
 | | `chart_at` | Depths, buoys, dangers and chart names around a point | – |
@@ -126,14 +238,14 @@ Names are final only once they are built.
 | Compute | `check_route` | Land, shallow and uncharted parts of each leg | – |
 | | `route_times` | Distance, bearing and arrival at each point, for a speed | – |
 | | Plugin tools | Weather routing and others, from plugin API 1.1 | Per plugin |
-| Change | `propose_route`, `propose_marks` | A draft | Drafts |
-| | `propose_follow` | A draft to follow a saved route | Drafts, Routes |
-| | `my_drafts` | Whether its own drafts are waiting, approved, dismissed or expired, and the id of what was saved | Drafts |
+| Change | `propose_route`, `propose_marks` | A draft | – |
+| | `propose_follow` | A draft to follow a saved route | Routes |
+| | `my_drafts` | Whether its own drafts are waiting, approved, dismissed or expired, and the id of what was saved | – |
 
-- `chart_image` leaves out the boat, tracks, routes and marks unless the
-  connection may see them.
-- A tool that takes a saved route's name or id also needs Routes. Without it,
-  the caller must give the points.
+- `chart_image` leaves out the boat, tracks, routes and marks unless the app was
+  allowed them.
+- A tool that takes a saved route's name or id also needs Routes allowed. Without
+  it, the caller must give the points.
 - `check_route` says "unknown" where no chart has depths, never "clear".
 - **Depths are chart depths. The tide is never added,** and each answer says so.
 - `find_place` can't search names printed on charts yet. That needs an index.
@@ -142,85 +254,52 @@ Names are final only once they are built.
   "Check it on the chart. Not for primary navigation."
 - To change a saved route, the AI proposes a new one. The old one stays.
 - The server's instructions tell the model to use the tools for depths, tides,
-  distances and times, and never to supply its own. **Dhruva can't enforce
-  that:** the words the person reads are written and shown by the AI app.
+  distances and times, and never to supply its own. **Dhruva can't enforce that:**
+  the words the person reads are written and shown by the AI app.
 
 **Text from outside is marked as data.** Chart notes, mark names from imported
 files and plugin text can carry hidden instructions. Marking helps but doesn't
 stop every trick. A tricked AI can only draft something for a person to refuse,
-or pass on what its switches let it read. That is why the switches start off.
+or pass on what it was allowed to read. That is why the private things start off.
 
 ### Drafts
 
-AI drafts use the queue and strip that plugins use, with the connection's name.
-Dhruva writes the summary, not the AI. The limits stay at 20 drafts and 24
-hours for each source. Removing a connection drops its drafts.
+AI drafts use the strip and the sheet that plugins use, with the AI app's name. The
+sheet already draws the draft on the chart, dashed. Dhruva writes the summary, not
+the AI. The limits stay at 20 drafts and 24 hours for each source.
 
-**Dhruva checks every AI route itself,** whether or not the AI did. The draft
-shows the result, leg by leg: land, shallow, no depths, or not checked yet.
+A draft made while Dhruva is closed waits in `dhruvad`'s folder. When Dhruva opens
+it reads the draft as untrusted text, checks it like any plugin's, and shows it in
+the strip. The 24 hours count from when it was made.
+
+**Dhruva checks every AI route itself,** whether or not the AI did. The summary
+then says what is wrong and on which legs: land, shallow, no depths, or not checked
+yet. This is one more line of text, not a new screen.
 Routes and follow drafts are both checked. It warns and doesn't refuse, because
 the coarse base map counts water near a coast as land. A person decides.
 
 `propose_follow` is new and touches route following, so it is stricter:
 
-- it lasts 15 minutes;
+- Dhruva must be open, and the draft lasts 15 minutes;
 - it is refused while a route is being followed. An AI never replaces the
   route in use; the person stops it first;
 - it is dropped if the route is edited or deleted, or any route starts;
 - approving is refused while a MOB is active;
 - approving makes the same engine call as a person's tap, with the same checks.
 
-## 6. Who may connect
+## 7. Phones and tablets: not in this stage
 
-In Settings › AI apps, the person taps **Connect an AI app**, names it, and
-chooses what it may use. Dhruva shows a few lines to copy into that app. They
-hold a secret for that connection only; Dhruva keeps only its hash.
+- The Claude and ChatGPT phone apps could reach Dhruva only over the internet
+  (§11). Putting the boat's data there, through a tunnel or a public server, is
+  not offered.
+- Some phone AI apps, such as Rikka and Kelivo, could reach a local address.
+  Neither was tried.
+- Gemini can use Android apps (AppFunctions), but access is a preview to apply
+  for.
 
-| Switch | At first |
-|---|---|
-| Charts, tides and weather | Always on |
-| Routes and marks (can show where the boat has been) | **Off** |
-| Boat position and tracks | **Off** |
-| Suggest drafts | On |
-
-Marks matter here: clearing a MOB saves its marks as ordinary marks, so they can
-give away where the boat was.
-
-- **What the connect screen says:** "This AI app may send what it reads to its
-  own service." Dhruva can't see or limit what happens after that.
-- **Seeing it.** Each connection lists its last 50 look-ups. Tapping one shows
-  what was given. The list is kept on the device, also for calls made while
-  Dhruva was closed. Removing the connection deletes it.
-- **Remove** works at once.
-- The socket is open only to the same computer user. A program running as that
-  user could already read Dhruva's files, so the secret mainly keeps
-  connections apart and lets one be removed.
-
-## 7. Phones and tablets
-
-A phone's AI app can't start `dhruvad`, so the Linux way does not work there.
-**The Claude and ChatGPT phone apps can't reach Dhruva** without putting it on
-the internet: Claude connects from its maker's servers, and ChatGPT's custom
-connections work on the web only (§11).
-
-| Way | Works with | What it exposes | Proposal |
-|---|---|---|---|
-| **A. Same phone.** Dhruva answers on an address only that phone can reach. | AI apps that speak MCP themselves, such as Rikka and Kelivo | Other apps on the phone can reach the address too, so every call needs the secret. Nothing is on the network. | **Part 3**, after a short trial |
-| **B. Laptop to tablet.** The AI app runs on a laptop aboard. `dhruvad` there talks to Dhruva on the tablet over the boat's Wi-Fi. | Every AI app that works in part 1 | Dhruva is reachable from that Wi-Fi while this is on. Needs pairing by code and an encrypted link, or others on a marina's Wi-Fi could read it or knock. | **Part 4**, with its own security review |
-| **C. Gemini through Android** (AppFunctions) | Gemini, Android 16 or newer | What Gemini reads goes to Google | Not now: only system assistants may call, and access to Gemini is a preview you apply for |
-| **D. A public address or tunnel** | Claude and ChatGPT, on phones or the web | A way to the boat's data from the internet, through someone else's servers | **Not offered** |
-
-- A and B are off until turned on, with the same switches and secrets. While on,
-  a strip in Settings and an Android notification say so.
-- B is Dhruva's own link between `dhruvad` and the app, so the AI app needs no
-  certificate and sees no difference.
-- On Android the MCP part runs in its own process, as the plugin host does.
-- **Not proven yet for A:** that these apps accept a plain local address, and that
-  Android keeps Dhruva awake behind another app. Part 3 starts with a one-day
-  trial. If it fails, skip to part 4.
-- Android 17 asks for a permission before an app takes connections from the
-  local network, once Dhruva targets it. B needs it. The page read does not say
-  whether A does.
+So someone who has Dhruva only on a tablet gets no AI in this stage. The likely
+next step is `dhruvad` on a laptop reaching the tablet over the boat's Wi-Fi,
+through the gate in §4.
 
 ## 8. With no internet
 
@@ -234,33 +313,26 @@ connections work on the web only (§11).
 ## 9. Parts
 
 Each part is usable alone, with its own plan and PR. Stage 5 and the 1.0 release
-come first.
+come first. All parts are Linux.
 
-| Part | What | Where |
-|---|---|---|
-| **1. Read** | Tool desk, all Read tools, `dhruvad` with Dhruva open or closed, Settings › AI apps | Linux |
-| **2. Check and draft** | `check_route`, `route_times`, the three drafts, `my_drafts`, Dhruva's own check on each draft | Linux |
-| **3. Same phone** | Trial first, then way A | Android |
-| **4. Laptop to tablet** | Way B: pairing, encrypted link, security review | Linux, Android |
-| **5. Plugin tools** | Plugin API 1.1; weather routing and forecast downloads as tools | Both |
+| Part | What |
+|---|---|
+| **1. The gate, reading and checking** | The gate and Settings › Connected apps, `dhruvad`, the socket (for letting an app in), the tool desk, charts, pictures, tides, saved routes and marks, `check_route`, `route_times`. Works with Dhruva closed once an app is let in |
+| **2. With Dhruva open** | Over the socket: position, alarm state, weather. The three drafts, `my_drafts`, drafts that wait for Dhruva, the check on every AI route |
+| **3. Full engine without a screen** | Owner lock, plugins in `dhruvad`, plugin API 1.1, weather and weather routing as tools |
 
-**Recommended order:** as listed. Reading with Dhruva closed moves from last to
-part 1, because it needs no second engine and lets people plan at home. If part 1
-proves too large for one PR, "Dhruva open" goes in first.
-
-**Before it ships**
-- `docs/privacy.md` says "Your location is never sent anywhere". Dhruva still
-  sends nothing itself, but a connected AI app may. The page must say so in the
-  same PR as part 1.
-- Before part 3, the user checks the Play data safety form and, if Dhruva keeps a
-  service running, Play's form for that. Only the user can do this.
+**Before it ships:** `docs/privacy.md` says "Your location is never sent anywhere".
+Dhruva still sends nothing itself, but an AI app allowed to read may. The page must
+say so in the same PR as part 1, which can already give out saved routes and
+tracks.
 
 ## 10. Approaches
 
 | Question | Options | Choice |
 |---|---|---|
 | Who has the chat | (a) Dhruva. (b) The person's own AI app | **b.** The user's decision. It also drops keys, model choice and calls to AI services. |
-| Dhruva closed | (a) Refuse. (b) Read the saved files. (c) Run a full engine | **b.** (a) means opening Dhruva for a tide time. (c) risks two engines and has no GPS. |
+| Who is let in | (a) A page in Dhruva. (b) Options where the AI app is connected | **a,** kept to one small page. (b) has no person's yes, no list and no way to cut an app off. |
+| No screen | (a) Refuse. (b) Read the saved files. (c) Run a full engine | **b, then c in part 3.** (a) is not headless. (c) first would bring the two-engine risk before anything is useful. |
 | Where MCP runs | (a) Inside the app. (b) In `dhruvad` | **b.** (a) puts the MCP library and an async runtime beside the alarms. |
 | MCP code | (a) Write our own. (b) `rmcp`, the official Rust library | **b.** Many apps still use the older handshake, and it handles old and new. It is Apache-2.0. |
 | Yes to a draft | (a) In Dhruva. (b) Also in the AI app | **a.** See §1. |
@@ -290,15 +362,15 @@ proves too large for one PR, "Dhruva open" goes in first.
 - **Android AppFunctions:** needs Android 16; only authorised system assistants
   may call other apps; Gemini access is by application
   ([overview](https://developer.android.com/ai/appfunctions)).
-- **Android 17:** [local network permission](https://developer.android.com/privacy-and-security/local-network-permission).
 - **In our code:** the main data file is in WAL mode, which allows readers beside
   a writer. The saved chart list can be opened without a scan
   (`Catalog::from_saved_list`). The forecast store is emptied when the engine
-  starts. Reading beside a running app was not tried.
+  starts, and the weather plugin publishes its forecasts again. Reading beside a
+  running app was not tried.
 
 Not checked: how well any model uses these tools or picks route points. Part 1
 should try a few, including a small local one. If part 2 shows AI routes are
-poor, they wait for weather routing in part 5.
+poor, they wait for weather routing in part 3.
 
 ## 12. Tests that must exist
 
@@ -308,31 +380,36 @@ poor, they wait for weather routing in part 5.
   route following still work on time.
 - `dhruvad` reading while Dhruva starts: no delay to the start, the alarms or a
   restored anchor watch. Killed halfway through a read: nothing is damaged.
-- `dhruvad` with Dhruva closed changes no file in the data folder except its own
-  look-up list, and never opens the safety file.
-- Dhruva opening or closing halfway through a call; an older app; a removed
-  connection, with Dhruva open and closed.
-- Every tool, called without its switch, gives nothing away. This includes the
-  position inside chart pictures, alarm state and weather along a route.
+- `dhruvad` changes no file in Dhruva's data folder and never opens the safety
+  file.
+- Dhruva opening or closing halfway through a call; an older app.
+- The gate: shut, open, timed out, refused, wrong code, a key from a removed app,
+  a made-up key, a flood of requests, and the list missing or damaged. Each gives
+  nothing.
+- Removing an app halfway through a call, with Dhruva open and closed.
+- Every tool, called by an app not allowed it, gives nothing away. This includes
+  the position inside chart pictures, alarm state and weather along a route.
 - No tool reaches anything on the "no tool" list in §3.
-- `propose_follow`: too old, route edited, route deleted, a route already being
-  followed, a route started meanwhile, MOB active.
+- A waiting draft that is damaged, huge, too old or changed by hand: refused by
+  name, and Dhruva still starts.
+- `propose_follow`: Dhruva closed, too old, route edited, route deleted, a route
+  already being followed, a route started meanwhile, MOB active.
 - An AI route across land, or one Dhruva could not check, always shows a warning
-  on the draft.
-- Parts 3 and 4: a call with no secret or a wrong one, a web page trying the
-  address, and for part 4 a device that was never paired.
-- Every screen in both sizes and in Day, Dusk and Night. Safety strips stay in
-  view.
+  on the draft, in both sizes and in Day, Dusk and Night.
+- Part 3: the app starts while `dhruvad` holds the lock, or after `dhruvad` was
+  killed. Dhruva starts and restores its anchor watch every time. `dhruvad` never
+  arms or restores one.
 
 ## 13. My calls, change any of them
 
-The 15 minutes for a follow draft; 50 look-ups kept; two tool calls at once; only
-new routes, never edits; a route draft over land warns and is not refused.
+The 15 minutes for a follow draft; drafts wait for Dhruva to open; 50 look-ups
+kept; two tool calls at once; the gate stays open 10 minutes; only new routes,
+never edits; a route draft over land warns and is not refused.
 
 **What this replaces once approved:** `CLAUDE.md`, where it says the assistant
 speaks the OpenAI-compatible API (MCP alone keeps Dhruva free of one vendor);
 main design goal 5 (the built-in assistant), §7.1 and §8 stage 6, where goal 6
-(no screen) moves later; plugin design §7.3 (an AI may run
+(no screen) loses its alarms for now; plugin design §7.3 (an AI may run
 `reads` and `computes` commands without asking), §9.5 and §12 (the arm-anchor
 draft for AI) and §18. Those get a note pointing here, as do the comments in
 `drafts.rs` when part 2 is built.
