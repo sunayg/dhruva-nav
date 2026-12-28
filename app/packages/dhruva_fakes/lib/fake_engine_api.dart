@@ -78,6 +78,129 @@ class FakeEngineApi extends EngineApi {
     return _events.stream;
   }
 
+  // Connected apps. Set [apps] and [appsDamaged]; send requests with
+  // [emitGate]. Every change is recorded in [gateCalls].
+  @override
+  bool connectedAppsSupported = false;
+  @override
+  String dhruvadPath = '/opt/dhruva/lib/dhruvad';
+  List<ConnectedApp> apps = [];
+  bool appsDamaged = false;
+  bool gateOpen = false;
+  final gateCalls = <String>[];
+  final _gate = StreamController<GateEvent>.broadcast(sync: true);
+
+  /// Holds [openGate] open until it completes.
+  Future<void>? openGateWait;
+
+  /// The next [setConnectedApp] throws this.
+  BridgeError? setAppError;
+
+  /// The request last sent, which an "allow" adds to [apps].
+  GateEvent? _asking;
+
+  void emitGate(GateEvent e) {
+    if (e.kind == GateEventKind.request) _asking = e;
+    if (e.kind == GateEventKind.closed) gateOpen = false;
+    _gate.add(e);
+  }
+
+  void emitRequest({
+    String id = 'req1',
+    String name = 'My AI app',
+    String code = '4827',
+  }) => emitGate(
+    GateEvent(kind: GateEventKind.request, id: id, name: name, code: code),
+  );
+
+  @override
+  Stream<GateEvent> gateEvents() => _gate.stream;
+
+  @override
+  Future<List<ConnectedApp>> connectedApps() async {
+    if (appsDamaged) {
+      throw const BridgeError(
+        kind: BridgeErrorKind.store,
+        message: "The list of apps can't be read, so nobody is let in.",
+      );
+    }
+    return List.of(apps);
+  }
+
+  @override
+  Future<void> setConnectedApp(
+    String id, {
+    required AppAllow shown,
+    required AppAllow wanted,
+  }) async {
+    gateCalls.add(
+      'set $id ${shown.routes},${shown.position} '
+      '${wanted.routes},${wanted.position}',
+    );
+    final error = setAppError;
+    if (error != null) {
+      setAppError = null;
+      throw error;
+    }
+    apps = [
+      for (final a in apps)
+        a.id == id
+            ? ConnectedApp(
+                id: a.id,
+                name: a.name,
+                routes: wanted.routes,
+                position: wanted.position,
+                lastUsedMs: a.lastUsedMs,
+              )
+            : a,
+    ];
+  }
+
+  @override
+  Future<void> removeConnectedApp(String id) async {
+    gateCalls.add('remove $id');
+    apps = [
+      for (final a in apps)
+        if (a.id != id) a,
+    ];
+  }
+
+  @override
+  Future<void> openGate() async {
+    gateCalls.add('open');
+    await openGateWait;
+    gateOpen = true;
+  }
+
+  @override
+  Future<void> closeGate() async {
+    gateCalls.add('close');
+    gateOpen = false;
+  }
+
+  @override
+  Future<void> answerRequest(
+    String id, {
+    required bool allow,
+    bool routes = false,
+    bool position = false,
+  }) async {
+    gateCalls.add('answer $id $allow $routes $position');
+    final asked = _asking;
+    if (allow && asked != null && asked.id == id) {
+      apps = [
+        ...apps,
+        ConnectedApp(
+          id: 'app${apps.length + 1}',
+          name: asked.name,
+          routes: routes,
+          position: position,
+        ),
+      ];
+    }
+    _asking = null;
+  }
+
   // Chart import. Script [nextPlan], [startError], [state] and
   // [resumePlan]; every call is recorded in [importCalls]. A started
   // import runs until the test sends its end with [emitImportEnded].

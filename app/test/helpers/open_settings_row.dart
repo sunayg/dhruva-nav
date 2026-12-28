@@ -10,11 +10,12 @@ const settingsPageKeys = {
   'display': 'displaySettingsPage',
   'tides': 'tideSettingsPage',
   'plugins': 'pluginsPage',
+  'apps': 'connectedAppsPage',
   'about': 'aboutPage',
 };
 
 /// On the Settings list: open the page of [row] ('charts', 'gps',
-/// 'display', 'tides', 'plugins' or 'about'), as a person taps it.
+/// 'display', 'tides', 'plugins', 'apps' or 'about'), as a person taps it.
 Future<void> openSettingsRow(WidgetTester tester, String row) async {
   final key = find.byKey(Key('settingsRow_$row'));
   // On a short screen the row may be below what the list has built.

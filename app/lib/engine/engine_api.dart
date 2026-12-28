@@ -26,6 +26,38 @@ abstract class EngineApi {
 
   Stream<EngineEventDto> events();
 
+  // Connected apps: the AI apps a person let in, and the gate. Linux only.
+
+  bool get connectedAppsSupported;
+
+  /// The server program an AI app is told to start.
+  String get dhruvadPath;
+
+  /// Throws when the list can't be read.
+  Future<List<ConnectedApp>> connectedApps();
+
+  /// Refused when the list no longer says [shown].
+  Future<void> setConnectedApp(
+    String id, {
+    required AppAllow shown,
+    required AppAllow wanted,
+  });
+  Future<void> removeConnectedApp(String id);
+
+  /// Take requests from new apps for 10 minutes.
+  Future<void> openGate();
+  Future<void> closeGate();
+  Future<void> answerRequest(
+    String id, {
+    required bool allow,
+    bool routes = false,
+    bool position = false,
+  });
+
+  /// Requests while the gate is open, and its closing. Only the newest
+  /// listener hears them.
+  Stream<GateEvent> gateEvents();
+
   // Chart import (issues #81, #173). Plans write nothing. `importStart`
   // turns a plan into a job that the Android import service copies; the
   // end comes as an `ImportEnded` event.
@@ -760,6 +792,50 @@ class BridgeEngineApi extends EngineApi {
       return cancelAtOnce(_engine.events());
     } catch (e) {
       debugPrint('Dhruva: no engine events: $e');
+      return const Stream.empty();
+    }
+  }
+
+  @override
+  bool get connectedAppsSupported => _engine.connectedAppsSupported();
+  @override
+  String get dhruvadPath =>
+      '${File(Platform.resolvedExecutable).parent.path}/lib/dhruvad';
+  @override
+  Future<List<ConnectedApp>> connectedApps() => _engine.connectedApps();
+  @override
+  Future<void> setConnectedApp(
+    String id, {
+    required AppAllow shown,
+    required AppAllow wanted,
+  }) => _engine.setConnectedApp(id: id, shown: shown, wanted: wanted);
+  @override
+  Future<void> removeConnectedApp(String id) =>
+      _engine.removeConnectedApp(id: id);
+  @override
+  Future<void> openGate() => _engine.openGate();
+  @override
+  Future<void> closeGate() => _engine.closeGate();
+  @override
+  Future<void> answerRequest(
+    String id, {
+    required bool allow,
+    bool routes = false,
+    bool position = false,
+  }) => _engine.answerRequest(
+    id: id,
+    allow: allow,
+    routes: routes,
+    position: position,
+  );
+
+  /// Ends at once if the engine cannot send them, as [events] does.
+  @override
+  Stream<GateEvent> gateEvents() {
+    try {
+      return cancelAtOnce(_engine.gateEvents());
+    } catch (e) {
+      debugPrint('Dhruva: no gate events: $e');
       return const Stream.empty();
     }
   }

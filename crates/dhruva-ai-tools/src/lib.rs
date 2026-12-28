@@ -5,6 +5,8 @@
 #[cfg(feature = "gate")]
 pub mod gate;
 #[cfg(feature = "gate")]
+pub mod look_ups;
+#[cfg(feature = "gate")]
 pub mod pairing;
 #[cfg(feature = "reader")]
 pub mod reader;
