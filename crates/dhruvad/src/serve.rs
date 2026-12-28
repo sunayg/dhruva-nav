@@ -14,7 +14,7 @@ use std::future::pending;
 use std::io::{self, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener as StdListener};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::pin::{Pin, pin};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -80,6 +80,9 @@ const LOCK_WAIT: Duration = Duration::from_millis(50);
 pub struct ServeConfig {
     /// `name` is not used: only apps on other devices are served.
     pub desk: DeskConfig,
+    /// Dhruva's usual data folder. Where it is set up, its switch counts too,
+    /// also with `--dhruva-data` naming another one.
+    pub usual: Option<PathBuf>,
     /// `--device`, for this run.
     pub device: Option<String>,
     pub port: u16,
@@ -101,9 +104,9 @@ pub fn set_up(folder: &Path) -> bool {
         Err(e) if e.kind() == io::ErrorKind::NotFound)
 }
 
-/// Dhruva is set up and the switch is not on.
-fn switched_off(dhruva_data: &Path) -> bool {
-    set_up(dhruva_data) && !read_switch(dhruva_data).on
+/// Dhruva is set up in one of `folders` and its switch there is not on.
+fn switched_off(folders: &[PathBuf]) -> bool {
+    folders.iter().any(|f| set_up(f) && !read_switch(f).on)
 }
 
 /// A listener on `at` that hears only what comes in through the network device
@@ -165,6 +168,9 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// One of the [`MOST`] connections, given back when dropped.
+///
+/// A connection and the check of its head share one, so that a device never
+/// holds more than [`MOST_EACH`] checks, also with its connections gone.
 struct Place {
     shared: Arc<Shared>,
     device: IpAddr,
@@ -241,6 +247,16 @@ fn write_status(own_dir: &Path, state: &VpnState, forwarded: bool) -> io::Result
     file.set_permissions(fs::Permissions::from_mode(0o600))?;
     file.write_all(&bytes)?;
     fs::rename(&temp, own_dir.join(STATUS_FILE))
+}
+
+/// Write the status, or remove the old one: it may say what is no longer so.
+/// Whether it was written.
+fn keep_status(own_dir: &Path, state: &VpnState, forwarded: bool) -> bool {
+    let written = write_status(own_dir, state, forwarded).is_ok();
+    if !written {
+        let _ = fs::remove_file(own_dir.join(STATUS_FILE));
+    }
+    written
 }
 
 /// Where it listens now.
@@ -323,6 +339,7 @@ fn look() -> JoinHandle<io::Result<Vec<Link>>> {
 async fn serve(cfg: ServeConfig, hooks: Option<Hooks>) -> Result<(), String> {
     let data = cfg.desk.dhruva_data.clone();
     let own = std::path::absolute(&cfg.desk.reader.own_dir).map_err(|e| e.to_string())?;
+    let folders: Vec<PathBuf> = cfg.usual.iter().chain([&data]).cloned().collect();
     let (listener, caller, desk_hooks) = match hooks {
         Some(h) => (Some(h.listener), Some(h.caller), h.desk),
         None => (None, None, DeskHooks::default()),
@@ -341,7 +358,7 @@ async fn serve(cfg: ServeConfig, hooks: Option<Hooks>) -> Result<(), String> {
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.to_string()),
         _ => {}
     }
-    if switched_off(&data) {
+    if switched_off(&folders) {
         say(TURN_ON);
         return Ok(());
     }
@@ -383,15 +400,13 @@ async fn serve(cfg: ServeConfig, hooks: Option<Hooks>) -> Result<(), String> {
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         let forwarded = shared.forwarded.load(Ordering::SeqCst);
-        if written.as_ref() != Some(&(state.clone(), forwarded))
-            && write_status(&own, &state, forwarded).is_ok()
-        {
-            written = Some((state.clone(), forwarded));
+        if written.as_ref() != Some(&(state.clone(), forwarded)) {
+            written = keep_status(&own, &state, forwarded).then(|| (state.clone(), forwarded));
         }
         let mut wanted_changed = false;
         tokio::select! {
             _ = tick.tick() => {
-                if switched_off(&data) {
+                if switched_off(&folders) {
                     break;
                 }
                 let device = read_switch(&data).device;
@@ -420,9 +435,13 @@ async fn serve(cfg: ServeConfig, hooks: Option<Hooks>) -> Result<(), String> {
                 let from = peer.ip().to_canonical();
                 let from = caller.as_ref().map_or(from, |c| c(from));
                 let here = now.on.as_ref().map(|on| on.2);
-                // More than there is room for are closed.
+                // An ignored device, and more than there is room for, are
+                // closed.
+                if lock(&shared.tries).ignored(from, std::time::Instant::now()) {
+                    continue;
+                }
                 if let (Some(here), Some(place)) = (here, Place::take(&shared, from)) {
-                    now.connections.spawn(connection(place, stream, here));
+                    now.connections.spawn(connection(Arc::new(place), stream, here));
                 }
             }
             Some(_) = now.connections.join_next(), if !now.connections.is_empty() => {}
@@ -578,21 +597,13 @@ impl std::fmt::Display for Gone {
 impl std::error::Error for Gone {}
 
 /// One connection, until it ends or runs out of time.
-async fn connection(place: Place, stream: TcpStream, here: SocketAddr) {
+async fn connection(place: Arc<Place>, stream: TcpStream, here: SocketAddr) {
     let clock = Arc::new(Clock::new());
     let watched = Watched {
         stream,
         clock: clock.clone(),
     };
-    let service = service_fn(|request| {
-        answer(
-            place.shared.clone(),
-            clock.clone(),
-            place.device,
-            here,
-            request,
-        )
-    });
+    let service = service_fn(|request| answer(place.clone(), clock.clone(), here, request));
     let mut served = pin!(
         http1::Builder::new()
             .max_buf_size(MAX_HEAD)
@@ -623,13 +634,13 @@ fn refused(status: StatusCode, clock: Arc<Clock>) -> Response<Answered> {
 
 /// One call: the guard on its head, then its body, then MCP.
 async fn answer(
-    shared: Arc<Shared>,
+    place: Arc<Place>,
     clock: Arc<Clock>,
-    from: IpAddr,
     here: SocketAddr,
     request: Request<Incoming>,
 ) -> Result<Response<Answered>, Gone> {
     clock.call();
+    let (shared, from) = (place.shared.clone(), place.device);
     let (mut head, body) = request.into_parts();
     // The guard reads the devices and may wait for Dhruva.
     let Ok(permit) = shared.checks.clone().try_acquire_owned() else {
@@ -637,7 +648,7 @@ async fn answer(
     };
     let theirs = shared.clone();
     let judged = tokio::task::spawn_blocking(move || {
-        let _permit = permit;
+        let (_permit, _place) = (permit, place);
         // Every address of this computer, as they are now. With none, what is
         // our own can't be told: nothing passes.
         let own: Vec<IpAddr> = net::links()
@@ -704,6 +715,18 @@ mod tests {
         let secs = [HEAD_TIME, BODY_TIME, CALL_TIME, IDLE_TIME].map(|t| t.as_secs());
         assert_eq!(secs, [5, 10, 60, 30]);
         assert_eq!(TICK, Duration::from_millis(250));
+    }
+
+    #[test]
+    fn a_status_that_cannot_be_written_is_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let status = dir.path().join(STATUS_FILE);
+        assert!(keep_status(dir.path(), &VpnState::NoVpn, false));
+        assert!(status.exists());
+        // Its temporary name is taken by what can't be removed as a file.
+        fs::create_dir(dir.path().join(format!("{STATUS_FILE}.tmp"))).unwrap();
+        assert!(!keep_status(dir.path(), &VpnState::PortInUse, false));
+        assert!(!status.exists());
     }
 
     #[test]

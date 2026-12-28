@@ -324,10 +324,12 @@ impl LiveDesk {
             }
             if !apps.iter().any(|a| a.id == *app) {
                 // A switched-off app is still listed, and keeps its files.
-                let listed = Grants::at(&self.data_dir)
+                // Only a list that was read can say an app is gone.
+                let unlisted = Grants::at(&self.data_dir)
                     .list()
-                    .is_ok_and(|list| list.iter().any(|a| a.id == *app));
-                if !listed && unused_since(&own.join("drafts").join(app.to_string()), STRANGER_KEPT)
+                    .is_ok_and(|list| !list.iter().any(|a| a.id == *app));
+                if unlisted
+                    && unused_since(&own.join("drafts").join(app.to_string()), STRANGER_KEPT)
                 {
                     let _ = remove_box(own, *app);
                 }
@@ -1307,6 +1309,19 @@ pub(crate) mod tests {
         age_folder(&folder, 8);
         r.desk.mind();
         assert!(r.queued().is_empty());
+        assert!(folder.exists());
+    }
+
+    #[test]
+    fn a_list_that_cannot_be_read_takes_no_folder_for_a_strangers() {
+        let r = Rig::new();
+        let app = r.app(1, NONE);
+        r.put(&app, &marks(), TimeDelta::zero());
+        let folder = r.own().join(format!("drafts/{}", app.id));
+        age_folder(&folder, 8);
+        // The list breaks after who is in was read.
+        fs::write(r.data().join("connected_apps.json"), "rubbish").unwrap();
+        r.desk.offer_all(&[]);
         assert!(folder.exists());
     }
 

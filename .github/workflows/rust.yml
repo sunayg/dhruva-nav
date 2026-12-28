@@ -184,7 +184,10 @@ jobs:
             | jq -r 'select(.executable != null and .profile.test) | "\(.target.name) \(.executable)"')"
           lib="$(awk '$1 == "dhruvad" {print $2}' <<<"$built")"
           two="$(awk '$1 == "two_devices" {print $2}' <<<"$built")"
-          sudo env DHRUVA_TEST_NETNS=1 "$lib" --exact net::tests::the_kernels_devices_are_read --nocapture
+          # A name that matches no test passes too: see that one ran.
+          sudo env DHRUVA_TEST_NETNS=1 "$lib" --exact net::tests::the_kernels_devices_are_read --nocapture \
+            | tee "$RUNNER_TEMP/devices.log"
+          grep -q '1 passed' "$RUNNER_TEMP/devices.log"
           sudo env DHRUVA_TEST_NETNS=1 "$two" --test-threads=1
 
   check:

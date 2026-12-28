@@ -86,6 +86,7 @@ fn serve(w: &World) -> (SocketAddr, Receiver<()>) {
                 tides: Vec::new(),
             },
         },
+        usual: None,
         device: None,
         port: address.port(),
     };
