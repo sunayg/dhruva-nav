@@ -223,11 +223,78 @@ fn every_call() -> Vec<Call> {
             clearance_m: None,
         }),
         Call::RouteTimes(RouteTimesArgs {
-            route,
+            route: route.clone(),
             speed_kn: 5.0,
             start_utc: None,
         }),
+        Call::BoatStatus,
+        Call::AlarmStatus,
+        Call::Weather(WeatherArgs {
+            point: Some(point),
+            ..WeatherArgs::default()
+        }),
+        Call::ProposeRoute(ProposeRouteArgs {
+            name: "x".into(),
+            points: vec![
+                RoutePoint {
+                    lat_deg: 40.0,
+                    lon_deg: -73.95,
+                    name: None,
+                };
+                2
+            ],
+            note: None,
+        }),
+        Call::ProposeMarks(ProposeMarksArgs {
+            points: vec![MarkPoint {
+                lat_deg: 40.0,
+                lon_deg: -73.95,
+                name: "x".into(),
+            }],
+            note: None,
+        }),
+        Call::ProposeFollow(ProposeFollowArgs {
+            route: "x".into(),
+            note: None,
+        }),
+        Call::MyDrafts,
     ]
+}
+
+/// What a tool that needs a permission says without it, and only that.
+#[test]
+fn each_tool_without_its_permission_says_only_that() {
+    let w = World::new();
+    w.save_route("Secret cove", 3, "p");
+    w.let_in(NONE);
+    let desk = w.desk();
+    let live = "This app may not read the boat's position or alarms. A person can allow \
+                position in Dhruva, under Settings › Connected apps.";
+    let routes = "This app may not read saved routes and marks. A person can allow it in \
+                  Dhruva, under Settings › Connected apps.";
+    for (call, want) in [
+        (Call::BoatStatus, live),
+        (Call::AlarmStatus, live),
+        (
+            Call::ProposeFollow(ProposeFollowArgs {
+                route: "Secret cove".into(),
+                note: None,
+            }),
+            routes,
+        ),
+        (
+            Call::Weather(WeatherArgs {
+                route: Some(RouteRef::Saved("Secret cove".into())),
+                speed_kn: Some(5.0),
+                ..WeatherArgs::default()
+            }),
+            routes,
+        ),
+    ] {
+        let reply = desk.call(call);
+        assert!(reply.is_error);
+        assert_eq!(text(reply), want);
+    }
 }
 
 #[test]

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The reading and checking tools. Each takes a [`Ctx`] and its arguments
-//! and answers with JSON text. None changes anything.
+//! The tools. Each takes a [`Ctx`] and its arguments and answers with JSON
+//! text. None changes anything in Dhruva: a proposal waits for a person.
 //!
 //! The caller runs [`Reader::ready`] before a tool that needs charts or
 //! tides. A tool that still finds them not ready says so: never "nothing
@@ -9,12 +9,15 @@
 
 mod charts;
 mod image;
+mod live;
+mod propose;
 mod route;
 mod saved;
 mod tides;
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
+use std::time::Instant;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use dhruva_core::{Bounds, LatLon};
@@ -23,12 +26,19 @@ use dhruva_plugin_protocol::HostError;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::gate::Allow;
+use crate::gate::{Allow, AppGrant, AppKey};
 use crate::reader::Reader;
 use crate::saved::Saved;
 
 pub use charts::{ChartAtArgs, chart_at};
 pub use image::{ChartImageArgs, ImageMode, chart_image};
+pub(crate) use live::{NO_ANSWER, TEXTS as LIVE_TEXTS};
+pub use live::{NoArgs, WeatherArgs, alarm_status, boat_status, weather};
+pub(crate) use propose::{LATE, TEXTS as PROPOSAL_TEXTS};
+pub use propose::{
+    MarkPoint, ProposeFollowArgs, ProposeMarksArgs, ProposeRouteArgs, RoutePoint, my_drafts,
+    propose_follow, propose_marks, propose_route,
+};
 pub use route::{CheckRouteArgs, RouteRef, RouteTimesArgs, check_route, route_times};
 pub use saved::{
     FindPlaceArgs, MarksArgs, RoutesArgs, TracksArgs, find_place, marks, routes, tracks,
@@ -63,6 +73,20 @@ pub struct Ctx<'a> {
     pub saved: Option<&'a Saved>,
     pub allow: Allow,
     pub now: DateTime<Utc>,
+    /// How to reach an open Dhruva, and whose drafts these are.
+    pub dhruva: Option<Dhruva<'a>>,
+}
+
+/// One app's way to Dhruva for one call.
+pub struct Dhruva<'a> {
+    /// Dhruva's data folder.
+    pub data: &'a Path,
+    /// The MCP server's own folder, where drafts wait.
+    pub own_dir: &'a Path,
+    pub app: &'a AppGrant,
+    pub key: &'a AppKey,
+    /// When the call ends.
+    pub until: Instant,
 }
 
 #[derive(Debug)]
@@ -77,6 +101,8 @@ pub enum ToolError {
     BadInput(String),
     NotReady(String),
     Failed(String),
+    /// Dhruva's own words for why not.
+    Refused(String),
 }
 
 impl From<EngineError> for ToolError {

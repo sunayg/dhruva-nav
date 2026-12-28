@@ -182,6 +182,7 @@ impl World {
             saved: Some(&self.saved),
             allow,
             now: now(),
+            dhruva: None,
         }
     }
 }
@@ -533,6 +534,7 @@ fn chart_at_is_short_enough_and_says_what_it_cut() {
         saved: None,
         allow: NONE,
         now: now(),
+        dhruva: None,
     };
     let text = text(chart_at(
         &ctx,
@@ -1007,6 +1009,7 @@ fn nothing_saved_is_said() {
             saved,
             allow: ALL,
             now: now(),
+            dhruva: None,
         };
         for a in [
             routes(&ctx, RoutesArgs::default()),
@@ -1032,6 +1035,7 @@ fn not_ready_is_never_an_empty_answer() {
         saved: None,
         allow: ALL,
         now: now(),
+        dhruva: None,
     };
     let leg = points(&[(40.02, -73.96), (40.02, -73.93)]);
     let answers = [
@@ -1481,6 +1485,7 @@ fn gaps_of_another_engine_are_never_given() {
         saved: None,
         allow: NONE,
         now: now(),
+        dhruva: None,
     };
     let replace = || *REPLACE.lock().unwrap() = Some((reader.clone(), charts.clone()));
     let not_ready = |r: Result<Answer, ToolError>| {

@@ -26,8 +26,9 @@ use crate::pairing::{Asked, ask};
 use crate::reader::{NotReady, Reader, ReaderConfig, ReaderHooks, real_path};
 use crate::saved::Saved;
 use crate::tools::{
-    self, Answer, ChartAtArgs, ChartImageArgs, CheckRouteArgs, Ctx, FindPlaceArgs, MarksArgs,
-    RouteRef, RouteTimesArgs, RoutesArgs, TidesArgs, ToolError, TracksArgs,
+    self, Answer, ChartAtArgs, ChartImageArgs, CheckRouteArgs, Ctx, Dhruva, FindPlaceArgs,
+    MarksArgs, NoArgs, ProposeFollowArgs, ProposeMarksArgs, ProposeRouteArgs, RouteRef,
+    RouteTimesArgs, RoutesArgs, TidesArgs, ToolError, TracksArgs, WeatherArgs,
 };
 
 /// How long a caller waits for an answer, waiting for a slot included.
@@ -45,6 +46,7 @@ const STILL_WORKING: &str = "Still working. Ask again in a minute.";
 const PREPARING: &str = "Still preparing the charts. Ask again in a minute.";
 const WENT_WRONG: &str = "Something went wrong in Dhruva's MCP server. Try again.";
 const FAILED: &str = "Dhruva's MCP server could not do that. Try again.";
+const REFUSED: &str = "Dhruva refused this. Look at my_drafts.";
 const NO_CHARTS: &str = "The charts could not be prepared.";
 const NOT_READY: &str = "The charts are not ready. Ask again.";
 const BAD_INPUT: &str = "Dhruva can't use that. Change the question and ask again.";
@@ -71,6 +73,8 @@ const KNOWN: &[&str] = &[
     "min_depth_m must be 0 to #.",
     "clearance_m must be 0 to #.",
     "speed_kn must be # to #.",
+    "time_utc must be a UTC time like 2026-05-01T09:30:00Z.",
+    "time_utc is too far off.",
     "start_utc is too far off.",
     "start_utc must be a UTC time like 2026-05-01T09:30:00Z.",
     "from_utc must be a UTC time like 2026-05-01T09:30:00Z.",
@@ -126,6 +130,13 @@ pub enum Call {
     Tides(TidesArgs),
     CheckRoute(CheckRouteArgs),
     RouteTimes(RouteTimesArgs),
+    BoatStatus,
+    AlarmStatus,
+    Weather(WeatherArgs),
+    ProposeRoute(ProposeRouteArgs),
+    ProposeMarks(ProposeMarksArgs),
+    ProposeFollow(ProposeFollowArgs),
+    MyDrafts,
 }
 
 /// What a call may read of the things a person allows one by one.
@@ -135,6 +146,8 @@ enum Uses {
     Nothing,
     Routes,
     Position,
+    /// Needs position, and says more when routes are allowed.
+    PositionAndRoutesIfAllowed,
     /// Answers without it, and with more when routes are allowed.
     RoutesIfAllowed,
 }
@@ -145,7 +158,7 @@ impl Uses {
         match self {
             Uses::Nothing | Uses::RoutesIfAllowed => true,
             Uses::Routes => allow.routes,
-            Uses::Position => allow.position,
+            Uses::Position | Uses::PositionAndRoutesIfAllowed => allow.position,
         }
     }
 
@@ -155,6 +168,9 @@ impl Uses {
             Uses::Nothing => false,
             Uses::Routes | Uses::RoutesIfAllowed => had.routes && !has.routes,
             Uses::Position => had.position && !has.position,
+            Uses::PositionAndRoutesIfAllowed => {
+                had.position && !has.position || had.routes && !has.routes
+            }
         }
     }
 }
@@ -190,6 +206,13 @@ impl Call {
             "tides" => Call::Tides(arguments(tool, a)?),
             "check_route" => Call::CheckRoute(arguments(tool, a)?),
             "route_times" => Call::RouteTimes(arguments(tool, a)?),
+            "boat_status" => arguments::<NoArgs>(tool, a).map(|_| Call::BoatStatus)?,
+            "alarm_status" => arguments::<NoArgs>(tool, a).map(|_| Call::AlarmStatus)?,
+            "weather" => Call::Weather(arguments(tool, a)?),
+            "propose_route" => Call::ProposeRoute(arguments(tool, a)?),
+            "propose_marks" => Call::ProposeMarks(arguments(tool, a)?),
+            "propose_follow" => Call::ProposeFollow(arguments(tool, a)?),
+            "my_drafts" => arguments::<NoArgs>(tool, a).map(|_| Call::MyDrafts)?,
             _ => return Err("There is no such tool.".into()),
         })
     }
@@ -205,6 +228,13 @@ impl Call {
             Call::Tides(_) => "tides",
             Call::CheckRoute(_) => "check_route",
             Call::RouteTimes(_) => "route_times",
+            Call::BoatStatus => "boat_status",
+            Call::AlarmStatus => "alarm_status",
+            Call::Weather(_) => "weather",
+            Call::ProposeRoute(_) => "propose_route",
+            Call::ProposeMarks(_) => "propose_marks",
+            Call::ProposeFollow(_) => "propose_follow",
+            Call::MyDrafts => "my_drafts",
         }
     }
 
@@ -222,6 +252,12 @@ impl Call {
             Call::ChartAt(_) | Call::ChartImage(_) | Call::Tides(_) => Uses::Nothing,
             Call::CheckRoute(a) => of_route(&a.route),
             Call::RouteTimes(a) => of_route(&a.route),
+            Call::BoatStatus => Uses::PositionAndRoutesIfAllowed,
+            Call::AlarmStatus => Uses::Position,
+            Call::Weather(a) => a.route.as_ref().map_or(Uses::Nothing, of_route),
+            // Points only: nothing saved is read.
+            Call::ProposeRoute(_) | Call::ProposeMarks(_) | Call::MyDrafts => Uses::Nothing,
+            Call::ProposeFollow(_) => Uses::Routes,
         }
     }
 
@@ -232,7 +268,28 @@ impl Call {
             | Call::ChartImage(_)
             | Call::Tides(_)
             | Call::CheckRoute(_) => true,
-            Call::Routes(_) | Call::Marks(_) | Call::Tracks(_) | Call::RouteTimes(_) => false,
+            Call::Routes(_)
+            | Call::Marks(_)
+            | Call::Tracks(_)
+            | Call::RouteTimes(_)
+            | Call::BoatStatus
+            | Call::AlarmStatus
+            | Call::Weather(_)
+            | Call::ProposeRoute(_)
+            | Call::ProposeMarks(_)
+            | Call::ProposeFollow(_)
+            | Call::MyDrafts => false,
+        }
+    }
+
+    /// What to say when the call ran out of time. `begun`: its work started.
+    fn late(&self, begun: bool) -> &'static str {
+        match self {
+            Call::BoatStatus | Call::AlarmStatus | Call::Weather(_) => tools::NO_ANSWER,
+            Call::ProposeRoute(_) | Call::ProposeMarks(_) | Call::ProposeFollow(_) if begun => {
+                tools::LATE
+            }
+            _ => STILL_WORKING,
         }
     }
 
@@ -247,6 +304,13 @@ impl Call {
             Call::Tides(a) => tools::tides(ctx, a),
             Call::CheckRoute(a) => tools::check_route(ctx, a),
             Call::RouteTimes(a) => tools::route_times(ctx, a),
+            Call::BoatStatus => tools::boat_status(ctx),
+            Call::AlarmStatus => tools::alarm_status(ctx),
+            Call::Weather(a) => tools::weather(ctx, a),
+            Call::ProposeRoute(a) => tools::propose_route(ctx, a),
+            Call::ProposeMarks(a) => tools::propose_marks(ctx, a),
+            Call::ProposeFollow(a) => tools::propose_follow(ctx, a),
+            Call::MyDrafts => tools::my_drafts(ctx),
         }
     }
 }
@@ -395,7 +459,7 @@ impl Desk {
         let deadline = Instant::now() + shared.hooks.wait.unwrap_or(WAIT);
         // The gate first, and before a slot: an app that isn't let in can't
         // use one up.
-        let Some(app) = shared.find() else {
+        let Some((app, _)) = shared.find() else {
             return say(&shared.ask());
         };
         let call = match question() {
@@ -414,8 +478,9 @@ impl Desk {
             },
         );
         let Some(slot) = self.slot(deadline) else {
-            return shared.gave_up(STILL_WORKING);
+            return shared.gave_up(call.late(false));
         };
+        let late = call.late(true);
         let (send, answer) = sync_channel(1);
         let worker = thread::Builder::new()
             .name("dhruva-tool".into())
@@ -434,7 +499,7 @@ impl Desk {
         let left = deadline.saturating_duration_since(Instant::now());
         answer
             .recv_timeout(left)
-            .unwrap_or_else(|_| shared.gave_up(STILL_WORKING))
+            .unwrap_or_else(|_| shared.gave_up(late))
     }
 
     /// A free slot, waited for until `deadline`.
@@ -454,8 +519,8 @@ impl Desk {
 }
 
 impl Shared {
-    /// This app's grant, if it is let in now.
-    fn find(&self) -> Option<AppGrant> {
+    /// This app's grant and key, if it is let in now.
+    fn find(&self) -> Option<(AppGrant, AppKey)> {
         // With a data file of Dhruva's, only Dhruva's list counts. When that
         // can't be told, nobody is in.
         let list = match fs::symlink_metadata(self.saved_file()) {
@@ -465,7 +530,8 @@ impl Shared {
         };
         // Read each time: another server may have replaced the key.
         let key = AppKey::load_or_make(&self.own_dir, &self.name).ok()?;
-        Grants::at(list).find(&key)
+        let app = Grants::at(list).find(&key)?;
+        Some((app, key))
     }
 
     /// What to say when no answer was made. An app removed meanwhile gets the
@@ -523,17 +589,17 @@ impl Shared {
     /// On the worker thread: the work, then the gate again.
     fn work(&self, call: &Call, deadline: Instant) -> Reply {
         // Again: the wait for a slot may have been long.
-        let Some(app) = self.find() else {
+        let Some((app, key)) = self.find() else {
             return say(NOT_CONNECTED);
         };
         let mut allow = app.allow;
         loop {
-            let reply = self.run(call, allow, deadline);
+            let reply = self.run(call, &app, &key, allow, deadline);
             if let Some(hook) = &self.hooks.after_work {
                 hook();
             }
             // The permission of this moment is the one that counts.
-            let Some(now) = self.find() else {
+            let Some((now, _)) = self.find() else {
                 return say(NOT_CONNECTED);
             };
             if !call.uses().lost(allow, now.allow) {
@@ -548,7 +614,14 @@ impl Shared {
         }
     }
 
-    fn run(&self, call: &Call, allow: Allow, deadline: Instant) -> Reply {
+    fn run(
+        &self,
+        call: &Call,
+        app: &AppGrant,
+        key: &AppKey,
+        allow: Allow,
+        deadline: Instant,
+    ) -> Reply {
         if let Some(hook) = &self.hooks.before_work {
             hook();
         }
@@ -566,6 +639,13 @@ impl Shared {
             saved: Some(&self.saved),
             allow,
             now: Utc::now(),
+            dhruva: Some(Dhruva {
+                data: &self.dhruva_data,
+                own_dir: &self.own_dir,
+                app,
+                key,
+                until: deadline,
+            }),
         };
         match call.run(&ctx) {
             Ok(answer) => Reply {
@@ -577,14 +657,26 @@ impl Shared {
             Err(ToolError::NotReady(text)) => say(&plain(text, NOT_READY)),
             // What failed is told in the engine's words, with paths.
             Err(ToolError::Failed(_)) => say(FAILED),
+            Err(ToolError::Refused(why)) => say(&theirs(&why)),
         }
     }
 }
 
-/// `text` if it is one of [`KNOWN`], `instead` if not: the engine's own
-/// words may hold paths.
+/// Dhruva's reason for refusing, short, on one line and with no path in it.
+fn theirs(why: &str) -> String {
+    if why.contains(['/', '\\']) || why.chars().count() > MAX_WRONG_CHARS {
+        return REFUSED.to_string();
+    }
+    why.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
+/// `text` if it is one of [`KNOWN`] or a tool's own fixed text, `instead` if
+/// not: the engine's own words may hold paths.
 fn plain(text: String, instead: &str) -> String {
-    if KNOWN.iter().any(|k| fits(&text, k)) {
+    let mut fixed = tools::LIVE_TEXTS.iter().chain(tools::PROPOSAL_TEXTS);
+    if fixed.any(|t| *t == text) || KNOWN.iter().any(|k| fits(&text, k)) {
         text
     } else {
         instead.to_string()

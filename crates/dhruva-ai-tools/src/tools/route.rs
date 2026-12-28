@@ -22,8 +22,8 @@ use super::{
 use crate::reader::SafetyFrom;
 
 const MAX_POINTS: usize = 500;
-const MIN_SPEED_KN: f64 = 0.1;
-const MAX_SPEED_KN: f64 = 100.0;
+pub(super) const MIN_SPEED_KN: f64 = 0.1;
+pub(super) const MAX_SPEED_KN: f64 = 100.0;
 /// The deepest water that can be asked for, and the widest clearance.
 const MAX_MIN_DEPTH_M: f64 = 1000.0;
 const MAX_CLEARANCE_M: f64 = 5000.0;
@@ -65,12 +65,15 @@ pub struct RouteTimesArgs {
     pub start_utc: Option<String>,
 }
 
-struct Route {
-    name: Option<String>,
-    points: Vec<LatLon>,
+pub(super) struct Route {
+    pub(super) name: Option<String>,
+    pub(super) points: Vec<LatLon>,
 }
 
-fn saved_route(s: &Store, wanted: &str) -> Result<Vec<dhruva_engine::Route>, EngineError> {
+pub(super) fn saved_route(
+    s: &Store,
+    wanted: &str,
+) -> Result<Vec<dhruva_engine::Route>, EngineError> {
     if let Ok(id) = Uuid::parse_str(wanted) {
         match s.get_route(id) {
             Err(EngineError::NotFound) => {}
@@ -88,7 +91,7 @@ fn saved_route(s: &Store, wanted: &str) -> Result<Vec<dhruva_engine::Route>, Eng
 }
 
 /// The points of `route`, each a place on Earth.
-fn resolve(ctx: &Ctx, route: RouteRef) -> Result<Route, ToolError> {
+pub(super) fn resolve(ctx: &Ctx, route: RouteRef) -> Result<Route, ToolError> {
     let (name, points) = match route {
         RouteRef::Points(points) => (None, points),
         RouteRef::Saved(wanted) => {
