@@ -2,6 +2,8 @@
 
 //! What an AI app can reach in Dhruva, behind the gate.
 
+#[cfg(feature = "reader")]
+pub mod desk;
 #[cfg(feature = "gate")]
 pub mod gate;
 #[cfg(feature = "gate")]

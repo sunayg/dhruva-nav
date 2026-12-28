@@ -816,7 +816,7 @@ fn cannot(path: &Path, e: io::Error) -> EngineError {
 }
 
 /// `path` with the links of the part that exists followed.
-fn real_path(path: &Path) -> PathBuf {
+pub(crate) fn real_path(path: &Path) -> PathBuf {
     for there in path.ancestors() {
         if let Ok(real) = there.canonicalize() {
             return match path.strip_prefix(there) {
