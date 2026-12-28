@@ -73,7 +73,7 @@ pub const REBUILD_TEXT: &str = "Rebuild this plugin for this Dhruva";
 /// the host does not provide yet. A plugin that imports one comes from the
 /// future, not from the past: rebuilding it does not help, so its refusal
 /// keeps the plain text that names the import.
-const RESERVED_INTERFACES: &[&str] = &["chart-query"];
+const RESERVED_INTERFACES: &[&str] = &["drafts-later"];
 
 /// Does a link error say the component imports (or exports) an interface of
 /// the `dhruva:plugin` package that this host does not offer in that form: an
@@ -113,11 +113,7 @@ impl Runtime {
         // Short trap messages: the text goes to the engine's log and the UI.
         cfg.wasm_backtrace_max_frames(None);
         let engine = Engine::new(&cfg)?;
-        #[cfg(feature = "testkit")]
-        let unstable = host.unstable.is_some();
-        #[cfg(not(feature = "testkit"))]
-        let unstable = false;
-        let linker = crate::linker::build_linker(&engine, unstable)?;
+        let linker = crate::linker::build_linker(&engine)?;
         Ok(Runtime {
             engine,
             linker,
@@ -590,7 +586,7 @@ mod tests {
     #[test]
     fn reserved_and_other_link_errors_keep_their_own_text() {
         for t in [
-            "component imports instance `dhruva:plugin/chart-query@0.1.0`, but a matching implementation was not found",
+            "component imports instance `dhruva:plugin/drafts-later@0.1.0`, but a matching implementation was not found",
             "component imports instance `wasi:sockets/tcp@0.2.0`, but a matching implementation was not found",
             "something else",
         ] {

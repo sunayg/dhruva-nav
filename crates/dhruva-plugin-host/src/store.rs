@@ -16,6 +16,11 @@ use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 /// A plugin that was told to cancel its job gets this long to stop.
 pub const CANCEL_GRACE: Duration = Duration::from_secs(5);
 
+/// The longest a call's deadline stays paused while the plugin waits for a
+/// person (the file picker). Past it the call is held to its deadline again,
+/// so a picker nobody answers cannot hold a plugin for good.
+pub const PERSON_WAIT_MAX: Duration = Duration::from_secs(10 * 60);
+
 // ---------------------------------------------------------------- the clock
 
 /// Time as plugins' deadlines see it: monotonic, minus the time the whole
@@ -296,6 +301,25 @@ impl PluginShared {
             started: now,
             deadline,
         });
+    }
+
+    /// Takes the running call's deadline away for a wait that is the
+    /// person's, not the plugin's (the file picker), putting `limit` after
+    /// `now` in its place so the wait still ends. A call without a deadline
+    /// (a job) gets none. Returns the deadline taken, for [`Self::resume_exec`].
+    pub fn pause_exec(&self, now: Duration, limit: Duration) -> Option<Duration> {
+        let mut g = lock(&self.exec);
+        let ex = g.as_mut()?;
+        let was = ex.deadline?;
+        ex.deadline = Some(now + limit);
+        Some(was)
+    }
+
+    /// Puts back the deadline `pause_exec` took, later by `waited`.
+    pub fn resume_exec(&self, was: Option<Duration>, waited: Duration) {
+        if let (Some(was), Some(ex)) = (was, lock(&self.exec).as_mut()) {
+            ex.deadline = Some(was + waited);
+        }
     }
 
     pub fn end_exec(&self) {

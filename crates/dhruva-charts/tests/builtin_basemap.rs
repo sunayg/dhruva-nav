@@ -147,3 +147,78 @@ fn opens_at_the_same_time_all_succeed() {
         .collect();
     assert!(left.is_empty(), "{left:?}");
 }
+
+/// `land_in` is what `chart-query` reads the base map's land through: a box
+/// inside Europe has land in it (rings round a point that is in it), and a
+/// box in the South Pacific has none.
+#[test]
+fn land_in_gives_the_land_of_a_box_and_none_at_sea() {
+    let dir = TempDir::new().unwrap();
+    let b = builtin_basemap::open(&dir.path().join("base")).unwrap();
+    let inland = Bounds {
+        south: 47.9,
+        west: 1.9,
+        north: 48.1,
+        east: 2.1,
+    };
+    let land = b.land_in(&inland);
+    assert!(!land.is_empty(), "no land near Paris");
+    for poly in &land {
+        assert!(poly.iter().all(|r| r.len() >= 3));
+    }
+    // Some ring takes the box's centre: even-odd over the rings of one
+    // polygon.
+    let (cx, cy) = (2.0, 48.0);
+    let inside = |ring: &[dhruva_core::LatLon]| {
+        let mut c = false;
+        let mut j = ring.len() - 1;
+        for i in 0..ring.len() {
+            let (a, b) = (ring[i], ring[j]);
+            if (a.lat > cy) != (b.lat > cy)
+                && cx < (b.lon - a.lon) * (cy - a.lat) / (b.lat - a.lat) + a.lon
+            {
+                c = !c;
+            }
+            j = i;
+        }
+        c
+    };
+    assert!(
+        land.iter()
+            .any(|poly| poly.iter().filter(|r| inside(r)).count() % 2 == 1),
+        "the centre of the box is not in the land"
+    );
+    let sea = Bounds {
+        south: -31.0,
+        west: -131.0,
+        north: -30.0,
+        east: -130.0,
+    };
+    // Whole polygons come back where their box meets the area, so only the
+    // point matters: no polygon holds the middle of the sea.
+    let (cx, cy) = (-130.5, -30.5);
+    let holds = |poly: &Vec<Vec<dhruva_core::LatLon>>| {
+        poly.iter()
+            .filter(|ring| {
+                let mut c = false;
+                let mut j = ring.len() - 1;
+                for i in 0..ring.len() {
+                    let (a, b) = (ring[i], ring[j]);
+                    if (a.lat > cy) != (b.lat > cy)
+                        && cx < (b.lon - a.lon) * (cy - a.lat) / (b.lat - a.lat) + a.lon
+                    {
+                        c = !c;
+                    }
+                    j = i;
+                }
+                c
+            })
+            .count()
+            % 2
+            == 1
+    };
+    assert!(
+        !b.land_in(&sea).iter().any(holds),
+        "land in the South Pacific"
+    );
+}

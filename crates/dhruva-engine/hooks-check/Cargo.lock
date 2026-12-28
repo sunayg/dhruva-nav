@@ -395,6 +395,7 @@ dependencies = [
  "ed25519-dalek",
  "getrandom 0.2.17",
  "hmac",
+ "i_overlay",
  "libc",
  "postcard",
  "psl",

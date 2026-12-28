@@ -339,7 +339,7 @@ fn perms_allowed_is_granted_and_not_revoked() {
 }
 
 #[test]
-fn fields_answer_and_chart_query_still_answers_unavailable() {
+fn fields_answer_and_chart_query_needs_its_permission() {
     let r = Rig::new(vec![
         plug(A, &[]),
         plug(B, &[Permission::FieldsRead, Permission::ChartQuery]),
@@ -360,16 +360,17 @@ fn fields_answer_and_chart_query_still_answers_unavailable() {
         r.ask(&h, B, Request::FieldRemove("fld-0".into())),
         Err(HostError::InvalidInput(_))
     ));
-    // `chart-query` is not built yet. Not granted: refused, whatever the
+    // `chart-query` needs `chart-query`. Not granted: refused, whatever the
     // host says.
     assert_eq!(
-        r.ask(&h, A, Request::Reserved(ReservedService::ChartQuery)),
+        r.ask(&h, A, Request::ChartSafetyDepth),
         Err(HostError::NotAllowed)
     );
-    // Granted: the service is not built yet.
+    // Granted: the service answers (the rig's charts are empty: the safety
+    // depth is the default).
     assert!(matches!(
-        r.ask(&h, B, Request::Reserved(ReservedService::ChartQuery)),
-        Err(HostError::Unavailable(_))
+        r.ask(&h, B, Request::ChartSafetyDepth),
+        Ok(Reply::ChartDepth(d)) if d > 0.0
     ));
     // Each service needs its own permission: taking `fields-read` back does
     // not touch `chart-query`, and the plugin's own fields still list.
@@ -381,14 +382,14 @@ fn fields_answer_and_chart_query_still_answers_unavailable() {
         Ok(Reply::Fields(_))
     ));
     assert!(matches!(
-        r.ask(&h, B, Request::Reserved(ReservedService::ChartQuery)),
-        Err(HostError::Unavailable(_))
+        r.ask(&h, B, Request::ChartSafetyDepth),
+        Ok(Reply::ChartDepth(_))
     ));
     r.engine
         .plugin_revoke(B, Permission::ChartQuery, true)
         .unwrap();
     assert_eq!(
-        r.ask(&h, B, Request::Reserved(ReservedService::ChartQuery)),
+        r.ask(&h, B, Request::ChartSafetyDepth),
         Err(HostError::NotAllowed)
     );
     assert_eq!(state_of(&r, B), Some(PluginState::Running), "no strike");

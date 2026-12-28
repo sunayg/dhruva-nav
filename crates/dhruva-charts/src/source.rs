@@ -83,6 +83,15 @@ pub trait ChartSource: Send + Sync {
         None
     }
 
+    /// Land of a base map meeting `bounds`, at the finest level the map has:
+    /// polygons, each a list of rings read even-odd (a ring inside a ring is
+    /// a hole). Longitudes may be 0 to 360 as the file has them. Charts that
+    /// are not base maps give none, and so does a base map that cannot be
+    /// read.
+    fn land_in(&self, _bounds: &Bounds) -> Vec<Vec<Vec<LatLon>>> {
+        Vec::new()
+    }
+
     /// Why the chart could not be opened, for a chart from the saved list
     /// that failed when it was first drawn. `None` otherwise.
     fn open_error(&self) -> Option<String> {

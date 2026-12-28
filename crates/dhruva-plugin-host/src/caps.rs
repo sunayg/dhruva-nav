@@ -385,6 +385,25 @@ fn check_storage(op: &mut p::StorageOp) -> Result<(), HostError> {
 /// (a panel under 256 KiB).
 pub fn check_request(req: &mut p::Request) -> Result<(), HostError> {
     match req {
+        // `chart-query`: the numbers and the sizes, before anything is sent
+        // (the engine checks them again).
+        p::Request::ChartCheck { segments, options } => {
+            p::check_chart_options(options)?;
+            if segments.len() > p::MAX_CHECK_SEGMENTS {
+                return Err(too_large());
+            }
+            for (i, s) in segments.iter().enumerate() {
+                p::check_chart_position(&s.from, &format!("segment {i} from"))?;
+                p::check_chart_position(&s.to, &format!("segment {i} to"))?;
+            }
+        }
+        p::Request::ChartMask {
+            area,
+            cell_deg,
+            options,
+        } => {
+            p::check_mask_request(area, *cell_deg, options)?;
+        }
         p::Request::ReadMarksInBox {
             south_deg,
             west_deg,
@@ -427,6 +446,14 @@ pub fn check_request(req: &mut p::Request) -> Result<(), HostError> {
         p::Request::Storage(op) => check_storage(op)?,
         p::Request::PickedRead { len, .. } => {
             *len = (*len).min(p::MAX_FILE_PART_BYTES as u32);
+        }
+        // More than the wire holds is the plugin's mistake, told here. The
+        // engine checks the name and the arguments against the command.
+        p::Request::StartJob { name, args } => {
+            if args.len() > p::MAX_ARGS {
+                return Err(too_large());
+            }
+            p::check_id(name, "job name").map_err(HostError::InvalidInput)?;
         }
         p::Request::PickFile { title, extensions } => {
             if extensions.len() > p::MAX_EXTENSIONS {

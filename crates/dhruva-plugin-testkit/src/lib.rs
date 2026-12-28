@@ -28,6 +28,7 @@ pub mod clock;
 pub mod fields;
 pub mod folder;
 pub mod geo;
+mod jobs;
 pub mod replies;
 mod services;
 mod session;
@@ -41,7 +42,7 @@ pub use dhruva_plugin_protocol::{
 };
 pub use replies::RecordedReplies;
 pub use services::Services;
-pub use session::{CallError, Kit, KitBuilder, KitError, PublishedDraft, Stamped};
+pub use session::{CallError, Kit, KitBuilder, KitError, PublishedDraft, Stamped, StartedJob};
 
 /// The plugin host's `testkit` types: what the fake `chart-query` and
 /// `fields` take and return.

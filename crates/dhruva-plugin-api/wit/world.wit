@@ -6,8 +6,8 @@
 // types mirror the engine-host protocol in `dhruva-plugin-protocol`
 // (`msg.rs`): same names in kebab-case, same fields, same cases.
 //
-// Stage 5 and 6 parts are reserved in `reserved.wit` as `@unstable`. They
-// are not part of the world yet.
+// Stage 6 parts are reserved in `reserved.wit` as `@unstable`. They are not
+// part of the world yet.
 package dhruva:plugin@0.1.0;
 
 world plugin {
@@ -26,6 +26,7 @@ world plugin {
     import net;
     import jobs;
     import fields;
+    import chart-query;
 
     export guest;
 }

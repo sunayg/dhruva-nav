@@ -12,7 +12,7 @@
 use crate::basemap_shp::ShapeBasemap;
 use crate::error::ChartError;
 use crate::source::{ChartInfo, ChartSource};
-use dhruva_core::{ColourMode, TileId};
+use dhruva_core::{Bounds, ColourMode, LatLon, TileId};
 use std::fs;
 use std::io::Write;
 use std::path::Path;
@@ -70,6 +70,10 @@ pub fn open(dir: &Path) -> Result<BuiltinBasemap, ChartError> {
 impl ChartSource for BuiltinBasemap {
     fn info(&self) -> &ChartInfo {
         &self.info
+    }
+
+    fn land_in(&self, bounds: &Bounds) -> Vec<Vec<Vec<LatLon>>> {
+        self.inner.land_in(bounds)
     }
 
     fn render_into(

@@ -6,8 +6,8 @@
 //! is that plugin's mistake: it is refused with `invalid-input`, and neither
 //! side stops the shared host for it.
 
-use crate::msg::{Axis, Cell, FetchRequest, GeoBox, LatLon, Offers, Quantity, UiKind};
-use crate::{MAX_ID_BYTES, MAX_LABEL_CHARS};
+use crate::msg::{Axis, Cell, FetchRequest, GeoBox, LatLon, Offers, Quantity, UiKind, Value};
+use crate::{MAX_ARGS, MAX_ID_BYTES, MAX_LABEL_CHARS};
 
 /// Longest URL a plugin may ask for, in bytes.
 pub const MAX_URL_BYTES: usize = 2048;
@@ -32,6 +32,48 @@ pub fn check_id(s: &str, what: &str) -> Result<(), String> {
         return Err(format!("{what}: id has a control character"));
     }
     Ok(())
+}
+
+/// Longest text value in a command or job argument, in bytes.
+pub const MAX_ARG_TEXT_BYTES: usize = 16 * 1024;
+
+/// The arguments of a job a plugin starts with `jobs.start`, against what
+/// its command declares. Commands declare no typed arguments yet, only
+/// `takes-position`: so a command that takes a position gets exactly one
+/// position argument and one that does not gets none. The rest is what any
+/// argument must be: at most [`MAX_ARGS`], names that pass [`check_id`] and
+/// differ from each other, finite numbers, positions on the globe and text
+/// of at most [`MAX_ARG_TEXT_BYTES`].
+pub fn check_job_args(args: &[(String, Value)], takes_position: bool) -> Result<(), String> {
+    if args.len() > MAX_ARGS {
+        return Err(format!("more than {MAX_ARGS} arguments"));
+    }
+    let mut positions = 0;
+    for (i, (name, value)) in args.iter().enumerate() {
+        check_id(name, "argument name")?;
+        if args[..i].iter().any(|(n, _)| n == name) {
+            return Err("two arguments have the same name".into());
+        }
+        match value {
+            Value::Bool(_) | Value::Int(_) => {}
+            Value::Float(f) => finite(*f, "argument")?,
+            Value::Text(t) if t.len() > MAX_ARG_TEXT_BYTES => {
+                return Err(format!(
+                    "a text argument is longer than {MAX_ARG_TEXT_BYTES} bytes"
+                ));
+            }
+            Value::Text(_) => {}
+            Value::Position(at) => {
+                check_position(at, "position argument")?;
+                positions += 1;
+            }
+        }
+    }
+    match (takes_position, positions) {
+        (true, 1) | (false, 0) => Ok(()),
+        (true, _) => Err("the job takes exactly one position".into()),
+        (false, _) => Err("the job takes no position".into()),
+    }
 }
 
 /// The id of something to read (route, mark, track): at most
