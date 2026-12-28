@@ -467,8 +467,13 @@ fn other_user_child() {
 
 #[test]
 fn another_user_is_not_heard() {
-    // Only root can start a process as someone else.
+    // Only root can start a process as someone else. CI's root step sets
+    // DHRUVA_TEST_NETNS, and there this fails rather than skips.
     if !rustix::process::getuid().is_root() {
+        assert!(
+            std::env::var_os("DHRUVA_TEST_NETNS").is_none(),
+            "this test needs root"
+        );
         return;
     }
     let dir = tempfile::tempdir().unwrap();

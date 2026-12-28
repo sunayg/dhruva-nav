@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The command line, read by hand: four commands and their options.
+//! The command line, read by hand: five commands and their options.
 
 use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -17,6 +17,8 @@ Dhruva's MCP server.
       For AI apps on your other devices, over your own VPN only.
   dhruvad allow --name \"My AI app\" [--vpn] [--routes] [--position] [--dhruva-data DIR]
       Let an app in on a computer without Dhruva. --vpn: an app on another device.
+  dhruvad remove --name \"My AI app\" [--dhruva-data DIR]
+      Take it away again, on a computer without Dhruva.
   dhruvad log [--dhruva-data DIR]
       What each app looked up.";
 
@@ -42,6 +44,10 @@ pub enum Command {
         allow: Allow,
         /// For an app on another device.
         vpn: bool,
+        dhruva_data: Option<PathBuf>,
+    },
+    Remove {
+        name: String,
         dhruva_data: Option<PathBuf>,
     },
     Log {
@@ -88,8 +94,8 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
     if matches!(command, "--help" | "-h" | "help") {
         return Ok(Command::Help);
     }
-    if !matches!(command, "mcp" | "serve" | "allow" | "log") {
-        return Err("Give a command: mcp, serve, allow or log.".into());
+    if !matches!(command, "mcp" | "serve" | "allow" | "remove" | "log") {
+        return Err("Give a command: mcp, serve, allow, remove or log.".into());
     }
     let (mut named, mut data) = (None, None);
     let (mut charts, mut tides) = (Vec::new(), Vec::new());
@@ -110,7 +116,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
         let option = String::from_utf8_lossy(option).into_owned();
         let unknown = || format!("Unknown option for {command}.");
         match (command, option.as_str()) {
-            ("mcp" | "allow", "--name") if named.is_none() => {
+            ("mcp" | "allow" | "remove", "--name") if named.is_none() => {
                 named = Some(name(value(&option, inline, &mut args)?)?);
             }
             ("mcp" | "serve", "--charts") => {
@@ -161,6 +167,10 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
             name: named.ok_or_else(needed)?,
             allow,
             vpn,
+            dhruva_data: data,
+        },
+        "remove" => Command::Remove {
+            name: named.ok_or_else(needed)?,
             dhruva_data: data,
         },
         _ => Command::Log { dhruva_data: data },

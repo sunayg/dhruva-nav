@@ -69,6 +69,9 @@ pub mod words {
     pub const STARTING: &str = "Dhruva is still starting. Ask again in a few seconds.";
     pub const FOLLOWING: &str = "A route is being followed. A person must stop it first.";
     pub const MOB: &str = "A man overboard alarm is active. A person must clear it first.";
+    /// Instead of the two above, for an app without Position: neither a man
+    /// overboard nor a followed route is for it to know.
+    pub const NOT_NOW: &str = "Dhruva can't take this proposal now. Look at Dhruva.";
     pub const NO_SUCH_ROUTE: &str = "There is no saved route with that id.";
     pub const KNOWN_ALREADY: &str = "Dhruva already knows that proposal. Look at my_drafts.";
     pub const NO_ROOM: &str = "That proposal is too big to add to those waiting. \

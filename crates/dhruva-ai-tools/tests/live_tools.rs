@@ -409,6 +409,7 @@ fn route_progress_says_the_side_and_a_finished_route_from_one_with_no_position()
             .unwrap()
             .ends_with("The followed route is finished.")
     );
+    // A fresh position and no progress yet: following has only just started.
     *route.lock().unwrap() = (None, None, false);
     let a = ok(desk.call(Call::BoatStatus));
     assert_eq!(a["route"]["finished"], false);
@@ -416,8 +417,71 @@ fn route_progress_says_the_side_and_a_finished_route_from_one_with_no_position()
         a["summary"]
             .as_str()
             .unwrap()
-            .ends_with("A route is followed, but there is no position for it yet.")
+            .ends_with("A route is followed. It has just started; ask again in a second.")
     );
+}
+
+#[test]
+fn a_followed_route_with_no_fresh_position_is_not_called_just_started() {
+    let w = World::new();
+    w.let_in(ALL);
+    let age = Arc::new(Mutex::new(None::<i64>));
+    let now = age.clone();
+    let (_open, _) = w.open(fake(move |_, _| {
+        let Told::Boat(mut told) = boat(1, false) else {
+            unreachable!()
+        };
+        told.fix = now.lock().unwrap().map(fix);
+        let r = told.route.as_mut().unwrap();
+        (r.next_point, r.to_next_nm, r.arrive_ms) = (None, None, None);
+        Ok(Told::Boat(told))
+    }));
+    let desk = w.desk();
+    for fix_age in [None, Some(120)] {
+        *age.lock().unwrap() = fix_age;
+        let a = ok(desk.call(Call::BoatStatus));
+        assert!(
+            a["summary"]
+                .as_str()
+                .unwrap()
+                .ends_with("A route is followed, but there is no position for it yet."),
+            "{a}"
+        );
+    }
+}
+
+#[test]
+fn a_watch_on_the_simulator_says_first_that_the_real_boat_is_not_watched() {
+    let w = World::new();
+    w.let_in(ALL);
+    let state = Arc::new(Mutex::new((true, "off")));
+    let now = state.clone();
+    let (_open, _) = w.open(fake(move |_, _| {
+        let (simulator, anchor) = *now.lock().unwrap();
+        Ok(Told::Alarms(AlarmsNow {
+            simulator,
+            anchor: anchor.into(),
+            ..alarms()
+        }))
+    }));
+    let desk = w.desk();
+    let not_watched = "The anchor watch is watching a SIMULATED position. \
+                       The real boat is not watched.";
+    for (simulator, anchor, said) in [
+        (true, words::ANCHOR_WATCHING, true),
+        (true, words::ANCHOR_DRAGGING, true),
+        (true, words::ANCHOR_GPS_LOST, true),
+        (true, words::ANCHOR_POOR_ACCURACY, true),
+        (true, words::ANCHOR_OFF, false),
+        (true, words::ANCHOR_NOT_ON_THIS_DEVICE, false),
+        (false, words::ANCHOR_WATCHING, false),
+    ] {
+        *state.lock().unwrap() = (simulator, anchor);
+        let a = ok(desk.call(Call::AlarmStatus));
+        let summary = a["summary"].as_str().unwrap();
+        assert_eq!(summary.starts_with(not_watched), said, "{summary}");
+        assert_eq!(summary.contains("SIMULATED"), said, "{summary}");
+    }
 }
 
 #[test]
@@ -448,7 +512,12 @@ fn the_simulator_is_said_first_in_alarm_status() {
         };
         let a = ok(desk.call(Call::AlarmStatus));
         let said = a["summary"].as_str().unwrap();
-        assert!(said.starts_with(sim), "{said}");
+        // With the watch on, that it does not watch the real boat is before it.
+        assert!(
+            said.starts_with(sim) || said.starts_with("The anchor watch is watching"),
+            "{said}"
+        );
+        assert!(said.contains(sim), "{said}");
         assert_eq!(a["simulator"], true);
     }
     state.lock().unwrap().known = false;
@@ -686,7 +755,8 @@ fn no_downloaded_weather_and_weather_off_read_differently() {
     for (now, why) in [
         (
             (true, true),
-            "No downloaded weather covers this place and time.",
+            "No downloaded weather covers this place and time. A person can download a \
+             forecast in Dhruva's weather plugin.",
         ),
         (
             (false, true),
@@ -746,7 +816,10 @@ fn a_route_and_marks_become_drafts_that_dhruva_read() {
     let a = ok(desk.call(route_call()));
     assert_eq!(a["state"], "waiting");
     assert_eq!(a["summary"]["text_from_files"], "To the bar: 2 points");
-    assert_eq!(a["warning"], "Not checked yet.");
+    assert_eq!(
+        a["warning"],
+        "Dhruva checks it now and shows the result to the person before they approve."
+    );
     assert_eq!(a["nothing_saved"], NOTHING);
     // The same again is the same draft.
     assert_eq!(ok(desk.call(route_call()))["draft_id"], a["draft_id"]);
@@ -779,6 +852,27 @@ fn a_route_waits_when_dhruva_is_closed_and_my_drafts_says_so() {
     let mine = ok(desk.call(Call::MyDrafts));
     assert_eq!(mine["drafts"][0]["state"], "approved");
     assert_eq!(mine["drafts"][0]["saved_ids"], json!([saved]));
+}
+
+#[test]
+fn a_follow_ended_by_a_started_route_reads_approved_without_position() {
+    for (position, state) in [(false, "approved"), (true, "route_started")] {
+        let w = World::new();
+        let app = w.let_in(Allow {
+            routes: true,
+            position,
+        });
+        let drafts = w.drafts(&app);
+        let follow = Proposal::Follow {
+            route: Uuid::new_v4(),
+        };
+        let id = drafts
+            .put(&app.key_sha256, &follow, None, Utc::now())
+            .unwrap();
+        drafts.end(id, DraftState::RouteStarted, &[], None).unwrap();
+        let mine = ok(w.desk().call(Call::MyDrafts));
+        assert_eq!(mine["drafts"][0]["state"], state, "{mine}");
+    }
 }
 
 #[test]

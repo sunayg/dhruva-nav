@@ -29,6 +29,8 @@ use cli::Command;
 
 const SET_UP: &str =
     "Dhruva is set up on this computer. Let the app in from Settings › Connected apps.";
+const SET_UP_REMOVE: &str =
+    "Dhruva is set up on this computer. Remove the app in Settings › Connected apps.";
 const NO_HOME: &str = "No home folder: set HOME.";
 
 fn main() -> ExitCode {
@@ -70,6 +72,7 @@ fn main() -> ExitCode {
             vpn,
             dhruva_data,
         } => let_in(&name, allow, vpn, dhruva_data),
+        Command::Remove { name, dhruva_data } => remove(&name, dhruva_data),
         Command::Log { dhruva_data } => log(dhruva_data),
     };
     match done {
@@ -211,14 +214,7 @@ fn tide_files(named: Vec<PathBuf>) -> Vec<PathBuf> {
 
 /// `dhruvad allow`: let an app in on a computer without Dhruva.
 fn let_in(name: &str, allow: Allow, vpn: bool, dhruva_data: Option<PathBuf>) -> Result<(), String> {
-    // The usual folder counts also when another one is named.
-    let usual = dhruva_data_dir();
-    if dhruva_data.is_none() && usual.is_none() {
-        return Err(NO_HOME.into());
-    }
-    if [usual, dhruva_data].iter().flatten().any(|f| set_up(f)) {
-        return Err(SET_UP.into());
-    }
+    without_dhruva(dhruva_data, SET_UP)?;
     if !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
         return Err("Run this in a terminal: a person has to answer.".into());
     }
@@ -276,6 +272,35 @@ fn let_in(name: &str, allow: Allow, vpn: bool, dhruva_data: Option<PathBuf>) -> 
             key.shown()
         ));
     }
+    Ok(())
+}
+
+/// Refuse with `why` where Dhruva is set up: the list is Dhruva's there.
+fn without_dhruva(dhruva_data: Option<PathBuf>, why: &str) -> Result<(), String> {
+    // The usual folder counts also when another one is named.
+    let usual = dhruva_data_dir();
+    if dhruva_data.is_none() && usual.is_none() {
+        return Err(NO_HOME.into());
+    }
+    if [usual, dhruva_data].iter().flatten().any(|f| set_up(f)) {
+        return Err(why.into());
+    }
+    Ok(())
+}
+
+/// `dhruvad remove`: every app of that name, on this computer and on others.
+fn remove(name: &str, dhruva_data: Option<PathBuf>) -> Result<(), String> {
+    without_dhruva(dhruva_data, SET_UP_REMOVE)?;
+    let grants = Grants::at(&own_dir().ok_or(NO_HOME)?);
+    let apps = grants.list().map_err(|e| e.to_string())?;
+    let named: Vec<_> = apps.iter().filter(|a| a.name == name).collect();
+    if named.is_empty() {
+        return Err("No app of that name is let in.".into());
+    }
+    for app in named {
+        grants.remove(app.id).map_err(|e| e.to_string())?;
+    }
+    say("Removed.");
     Ok(())
 }
 

@@ -156,7 +156,7 @@ impl Server {
 
     #[tool(
         description = "Every depth and danger the vector charts have within a radius (nautical \
-            miles, at most 2) of a point. Depths are in metres below chart datum, without the \
+            miles, at most 3) of a point. Depths are in metres below chart datum, without the \
             tide; negative dries. The most dangerous first; a long list is cut and says so. Read \
             the warnings: a place no chart covers is not known to be safe. Raster charts are pictures and are not listed; see chart_image.",
         input_schema = schema_for_input::<ChartAtArgs>().expect("an object"),

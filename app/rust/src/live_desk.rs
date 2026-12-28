@@ -27,7 +27,8 @@ use dhruva_ai_tools::engine_side;
 use dhruva_ai_tools::gate::{AppGrant, Grants};
 use dhruva_ai_tools::live::words::{
     ANCHOR_DRAGGING, ANCHOR_GPS_LOST, ANCHOR_NOT_ON_THIS_DEVICE, ANCHOR_OFF, ANCHOR_POOR_ACCURACY,
-    ANCHOR_WATCHING, FOLLOWING, KNOWN_ALREADY, MOB, NO_ROOM, NO_SUCH_ROUTE, STARTING, TOO_MANY,
+    ANCHOR_WATCHING, FOLLOWING, KNOWN_ALREADY, MOB, NO_ROOM, NO_SUCH_ROUTE, NOT_NOW, STARTING,
+    TOO_MANY,
 };
 use dhruva_ai_tools::live::{AlarmsNow, Ask, BoatNow, DraftNow, FixNow, Live, No, RouteNow, Told};
 use dhruva_ai_tools::vpn::apps_in;
@@ -452,6 +453,10 @@ impl LiveDesk {
         match engine.add_ai_draft(&ai_draft(app, waiting, line)) {
             Ok(d) => Ok(draft_now(&d)),
             Err(why) => Err(match why {
+                // Which of the two it is, is the boat's doing.
+                AiDraftRefused::Following | AiDraftRefused::Mob if !app.allow.position => {
+                    refused(NOT_NOW)
+                }
                 AiDraftRefused::TooMany => refused(TOO_MANY),
                 AiDraftRefused::NotReady => refused(STARTING),
                 AiDraftRefused::Following => refused(FOLLOWING),
@@ -1068,6 +1073,37 @@ pub(crate) mod tests {
                 "A route is being followed. A person must stop it first.".into()
             ))
         );
+    }
+
+    #[test]
+    fn without_position_a_refused_follow_tells_of_no_mob_and_no_route() {
+        for mob in [true, false] {
+            let r = Rig::new();
+            let routes_only = r.app(
+                1,
+                Allow {
+                    routes: true,
+                    position: false,
+                },
+            );
+            let saved = saved_route(&r.engine);
+            if mob {
+                r.engine.push_fix(fix(15.4, 73.8));
+                assert!(matches!(r.engine.mark_mob(), MobState::Active(_)));
+            } else {
+                r.engine.activate_route(saved.id).unwrap();
+            }
+            let follow = Proposal::Follow { route: saved.id };
+            let id = r.put(&routes_only, &follow, TimeDelta::zero());
+            assert_eq!(
+                r.answer(&routes_only, Ask::Draft { id }),
+                Err(No::Refused(
+                    "Dhruva can't take this proposal now. Look at Dhruva.".into()
+                )),
+                "mob: {mob}"
+            );
+            assert!(r.queued().is_empty());
+        }
     }
 
     #[test]

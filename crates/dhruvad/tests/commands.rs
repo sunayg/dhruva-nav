@@ -66,6 +66,9 @@ fn bad_command_lines_get_the_help_and_code_2() {
         &["allow", "--name", "a", "--routes=yes"],
         &["allow", "--name", "a", "--charts", "x"],
         &["log", "--name", "a"],
+        &["remove"],
+        &["remove", "--name", "a", "--routes"],
+        &["remove", "--name", "a", "--vpn"],
     ];
     for args in bad {
         let o = run(&w, args);
@@ -300,6 +303,49 @@ fn allow_vpn_is_refused_where_dhruva_is_set_up() {
     );
     assert_eq!(said_out(&o), "");
     assert!(!w.own().join("connected_apps.json").exists());
+}
+
+#[test]
+fn remove_takes_away_one_app_by_its_name() {
+    let w = World::new();
+    let off = Allow {
+        routes: false,
+        position: false,
+    };
+    w.let_in(off);
+    // The same name on another device goes too, another name stays.
+    let grants = Grants::at(&w.own());
+    for name in [NAME, "Other app"] {
+        let key = VpnKey::make().unwrap();
+        grants.add_vpn(name, &key.sha256(), off).unwrap();
+    }
+    let o = run(&w, &["remove", "--name", NAME]);
+    assert!(o.status.success(), "{}", errors(&o));
+    assert_eq!(said_out(&o), "Removed.\n");
+    let left: Vec<String> = grants.list().unwrap().into_iter().map(|a| a.name).collect();
+    assert_eq!(left, ["Other app"]);
+
+    let o = run(&w, &["remove", "--name", NAME]);
+    assert_eq!(o.status.code(), Some(1));
+    assert_eq!(errors(&o), "No app of that name is let in.\n");
+}
+
+#[test]
+fn remove_is_refused_where_dhruva_is_set_up() {
+    let w = World::new();
+    w.let_in(Allow {
+        routes: false,
+        position: false,
+    });
+    fs::create_dir_all(w.theirs()).unwrap();
+    fs::write(w.theirs().join("dhruva.sqlite"), b"").unwrap();
+    let o = run(&w, &["remove", "--name", NAME]);
+    assert_eq!(o.status.code(), Some(1));
+    assert_eq!(
+        errors(&o),
+        "Dhruva is set up on this computer. Remove the app in Settings › Connected apps.\n"
+    );
+    assert_eq!(Grants::at(&w.own()).list().unwrap().len(), 1);
 }
 
 #[test]

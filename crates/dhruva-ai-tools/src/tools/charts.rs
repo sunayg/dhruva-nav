@@ -24,7 +24,7 @@ use super::{
 };
 
 const DEFAULT_RADIUS_NM: f64 = 0.25;
-const MAX_RADIUS_NM: f64 = 2.0;
+const MAX_RADIUS_NM: f64 = 3.0;
 const MAX_OBJECTS: usize = 150;
 /// The most bytes of JSON in an answer.
 const MAX_BYTES: usize = 60 * 1024;
@@ -78,7 +78,7 @@ const HOW_READ: &str = "Every object of the listed classes in the circle, from t
 pub struct ChartAtArgs {
     /// The centre of the area to read.
     pub point: Point,
-    /// Radius in nautical miles, above 0 and at most 2. Default 0.25.
+    /// Radius in nautical miles, above 0 and at most 3. Default 0.25.
     #[serde(default)]
     pub radius_nm: Option<f64>,
 }

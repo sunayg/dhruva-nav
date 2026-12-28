@@ -295,7 +295,8 @@ fn day(ctx: &Ctx, id: &str, date: Option<&str>) -> Result<Answer, ToolError> {
             .is_none()
             .then_some("The station's time zone is not known: local times are UTC."),
         datum: (!current).then_some(
-            "Heights are above the station's own datum. The tide data does not name it.",
+            "Heights are above the station's own datum, which may differ from the chart's. \
+             The tide data does not name it.",
         ),
         events,
         heights,
