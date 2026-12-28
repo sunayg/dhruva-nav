@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/// The draft sheet: what a plugin proposes, with Approve and Dismiss. The
-/// sheet keeps the draft it opened with and approves exactly that one (by
-/// its hash); if the plugin changed it meanwhile, the engine refuses and
-/// the person is told. While the sheet is open the draft is drawn on the
-/// chart, dashed, in the caution colour.
+/// The draft sheet: what a plugin or an AI app proposes, with Approve and
+/// Dismiss. The sheet approves exactly the draft it shows (by its hash). If
+/// that draft changes, the new one is shown and Approve waits a moment; if
+/// the engine refuses the hash, the person is told. While the sheet is open
+/// the draft is drawn on the chart, dashed, in the caution colour.
 library;
 
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
@@ -18,6 +19,7 @@ import '../theme.dart';
 import '../widgets/position_text.dart';
 import '../widgets/dhruva_page.dart' show errorText;
 import '../widgets/dhruva_sheet.dart';
+import 'drafts_strip.dart';
 import 'panel_units.dart';
 
 /// Up to this many points the sheet lists them all in its own column; more
@@ -27,11 +29,17 @@ const _plainPoints = 8;
 /// How much of the screen's height the scrolling list of points may take.
 const _listHeightShare = 0.4;
 
+/// How long Approve is off after the draft shown changes, so a tap meant for
+/// the old text does nothing.
+const _approvePause = Duration(seconds: 1);
+
+const _gone = 'That proposal is gone.';
+
 String _kindName(DraftKindDto k) => switch (k) {
   DraftKindDto.route => 'Route',
   DraftKindDto.marks => 'Marks',
   DraftKindDto.track => 'Track',
-  DraftKindDto.startRoute => 'Follow route',
+  DraftKindDto.startRoute => 'Start following',
 };
 
 /// What the sheet shows, with its two buttons.
@@ -43,6 +51,7 @@ class DraftSheetBody extends StatelessWidget {
     required this.error,
     required this.onApprove,
     required this.onDismiss,
+    this.held = false,
     this.units = const PanelUnits(),
   });
 
@@ -53,6 +62,9 @@ class DraftSheetBody extends StatelessWidget {
 
   /// Approve is in flight.
   final bool busy;
+
+  /// The draft just changed: Approve waits.
+  final bool held;
 
   /// Why the last Approve failed, if it did.
   final String? error;
@@ -66,6 +78,10 @@ class DraftSheetBody extends StatelessWidget {
     final sizes = DhruvaSizes.of(context);
     final name = draft.name;
     final points = draft.points;
+    final warning = draft.warning;
+    final checkNote = draft.checkNote;
+    // The warning is often one of the check's own lines: said once.
+    final noted = warning != null && (checkNote?.contains(warning) ?? false);
     return Padding(
       padding: EdgeInsets.all(sizes.pagePad),
       child: Column(
@@ -73,7 +89,7 @@ class DraftSheetBody extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           Text(
-            '${draft.sourceName} proposes',
+            '${draft.proposer} proposes',
             style: theme.textTheme.titleLarge?.copyWith(
               color: scheme.primary,
               fontWeight: FontWeight.w800,
@@ -88,10 +104,25 @@ class DraftSheetBody extends StatelessWidget {
           ),
           SizedBox(height: sizes.gapSmall),
           Text(draft.summary, style: theme.textTheme.bodyLarge),
+          if (warning != null && !noted) ...[
+            SizedBox(height: sizes.gapSmall),
+            DraftWarning(warning, key: const Key('draftWarning')),
+          ],
+          if (checkNote != null) ...[
+            SizedBox(height: sizes.gapSmall),
+            if (noted)
+              DraftWarning(checkNote, key: const Key('draftCheckNote'))
+            else
+              Text(
+                checkNote,
+                key: const Key('draftCheckNote'),
+                style: theme.textTheme.bodyMedium,
+              ),
+          ],
           if (draft.note case final note? when note.isNotEmpty) ...[
             SizedBox(height: sizes.gapSmall),
             Text(
-              '“$note” — ${draft.sourceName}',
+              '“$note” — ${draft.proposer}',
               style: theme.textTheme.bodyMedium?.copyWith(
                 fontStyle: FontStyle.italic,
                 color: scheme.onSurfaceVariant,
@@ -136,7 +167,7 @@ class DraftSheetBody extends StatelessWidget {
                   style: FilledButton.styleFrom(
                     minimumSize: Size(sizes.buttonMinWidth, sizes.button),
                   ),
-                  onPressed: busy ? null : onApprove,
+                  onPressed: busy || held ? null : onApprove,
                   child: const Text('Approve'),
                 ),
               ),
@@ -265,7 +296,7 @@ Future<void> showDraftSheet(
   }
   if (!context.mounted) return;
   if (points.isEmpty && draft.pointCount > 0) {
-    say('That proposal is gone.');
+    say(_gone);
     return;
   }
   final shown = draft.withPoints(points);
@@ -276,6 +307,7 @@ Future<void> showDraftSheet(
     builder: (sheet) => _DraftSheet(
       api: api,
       draft: shown,
+      onChart: onChart,
       say: say,
       units: units,
       close: () {
@@ -289,10 +321,13 @@ class _DraftSheet extends StatefulWidget {
   const _DraftSheet({
     required this.api,
     required this.draft,
+    required this.onChart,
     required this.say,
     required this.close,
     required this.units,
   });
+
+  final ValueChanged<DraftDto?> onChart;
 
   final EngineApi api;
   final DraftDto draft;
@@ -306,25 +341,35 @@ class _DraftSheet extends StatefulWidget {
 
 class _DraftSheetState extends State<_DraftSheet> {
   StreamSubscription<EngineEventDto>? _sub;
+
+  /// The draft on screen, the only one Approve sends.
+  late DraftDto _draft = widget.draft;
   bool _busy = false;
   bool _closing = false;
+  bool _held = false;
+  Timer? _pause;
   String? _error;
+
+  /// The newest look at the list; an older one still waiting gives up.
+  int _look = 0;
 
   @override
   void initState() {
     super.initState();
     _sub = widget.api.events().listen((e) {
       if (e.plugin?.kind != PluginEventKind.draftsChanged) return;
-      // Its plugin was turned off, or it was applied or dismissed
-      // elsewhere: nothing left to decide.
-      if (!widget.api.drafts().any((d) => d.id == widget.draft.id)) {
-        _close();
-      }
+      // While Approve is in flight its answer says what happened.
+      if (!_busy) unawaited(_refresh());
+    });
+    // It may have changed while its points were being read.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_refresh());
     });
   }
 
   @override
   void dispose() {
+    _pause?.cancel();
     _sub?.cancel();
     super.dispose();
   }
@@ -335,6 +380,53 @@ class _DraftSheetState extends State<_DraftSheet> {
     widget.close();
   }
 
+  DraftDto? _listed() =>
+      widget.api.drafts().where((d) => d.id == _draft.id).firstOrNull;
+
+  void _startPause() {
+    _pause?.cancel();
+    _pause = Timer(_approvePause, () => setState(() => _held = false));
+  }
+
+  /// Show the draft as it is now.
+  Future<void> _refresh() async {
+    if (_closing) return;
+    final look = ++_look;
+    final now = _listed();
+    if (now == null) {
+      // Its plugin was turned off, its app removed, or it expired or was
+      // answered elsewhere: nothing left to decide.
+      if (_draft.fromAi) widget.say(_gone);
+      _close();
+      return;
+    }
+    if (listEquals(now.hash, _draft.hash)) {
+      // An older change was given up: end its wait. Other drafts' news
+      // does not make the wait longer.
+      if (_held && !(_pause?.isActive ?? false)) _startPause();
+      return;
+    }
+    // Off at once, before the points arrive.
+    _pause?.cancel();
+    setState(() => _held = true);
+    final List<DraftPointDto> points;
+    try {
+      points = await widget.api.draftPoints(now.id);
+    } catch (e) {
+      if (!mounted || _closing || look != _look) return;
+      widget.say(errorText(e));
+      _close();
+      return;
+    }
+    if (!mounted || _closing || look != _look) return;
+    setState(() {
+      _draft = now.withPoints(points);
+      _error = null;
+    });
+    widget.onChart(_draft);
+    _startPause();
+  }
+
   Future<void> _approve() async {
     setState(() {
       _busy = true;
@@ -342,34 +434,64 @@ class _DraftSheetState extends State<_DraftSheet> {
     });
     try {
       // The hash of the draft shown here, never a fresh one.
-      await widget.api.approveDraft(widget.draft.id, widget.draft.hash);
+      await widget.api.approveDraft(_draft.id, _draft.hash);
       widget.say('Approved');
       _close();
-    } on BridgeError catch (e) {
-      // The bridge words it "invalid input: draft changed".
-      final changed =
-          e.kind == BridgeErrorKind.invalidInput &&
-          e.message.contains('draft changed');
-      if (changed || e.kind == BridgeErrorKind.notFound) {
-        widget.say(
-          '${widget.draft.sourceName} changed this proposal. '
-          'Look at it again.',
-        );
-        _close();
-        return;
-      }
-      // A check failed: the person sees why, and the proposal stays.
-      if (mounted) setState(() => _error = errorText(e));
     } catch (e) {
-      if (mounted) setState(() => _error = errorText(e));
+      if (mounted) _refused(e);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
+  /// Approve failed: the person sees why.
+  void _refused(Object e) {
+    final kind = e is BridgeError ? e.kind : null;
+    // The bridge words it "invalid input: draft changed".
+    final changed =
+        e is BridgeError &&
+        e.kind == BridgeErrorKind.invalidInput &&
+        e.message.contains('draft changed');
+    if (!_draft.fromAi) {
+      if (changed || kind == BridgeErrorKind.notFound) {
+        widget.say(
+          '${_draft.proposer} changed this proposal. Look at it again.',
+        );
+        _close();
+        return;
+      }
+      // A check failed: the proposal stays.
+      setState(() => _error = errorText(e));
+      return;
+    }
+    if (_listed() == null) {
+      // "Not found" alone says less than that it is gone.
+      final plain =
+          kind == BridgeErrorKind.notFound &&
+          !errorText(e).endsWith('proposal is gone.');
+      widget.say(plain ? _gone : errorText(e));
+      _close();
+      return;
+    }
+    if (!changed) {
+      setState(() => _error = errorText(e));
+      // It may have changed while Approve was in flight.
+      unawaited(_refresh());
+      return;
+    }
+    // Show the new text, then say why.
+    unawaited(
+      _refresh().then((_) {
+        if (mounted) {
+          setState(() => _error = 'This proposal changed. Look at it again.');
+        }
+      }),
+    );
+  }
+
   void _dismiss() {
     try {
-      widget.api.dismissDraft(widget.draft.id);
+      widget.api.dismissDraft(_draft.id);
     } on BridgeError {
       // Already gone.
     }
@@ -380,8 +502,9 @@ class _DraftSheetState extends State<_DraftSheet> {
   Widget build(BuildContext context) => SizedBox(
     key: const Key('draftSheet'),
     child: DraftSheetBody(
-      draft: widget.draft,
+      draft: _draft,
       busy: _busy,
+      held: _held,
       error: _error,
       units: widget.units,
       onApprove: _approve,
