@@ -1,7 +1,9 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Does the plugin API need a change for AI before 1.0?
 
-Date: 2026-12-28. Status: **waiting for the user's decision.**
+Date: 2026-12-28. Status: **approved by the user, 2026-12-28:
+1.0 is frozen without a change for AI.** The interface in §3 A is a sketch for
+1.1, not approved in detail.
 Extends `2026-12-21-plugin-system-design.md` ("base" here).
 
 ## 1. The answer

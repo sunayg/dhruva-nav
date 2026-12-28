@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dhruva assistant prototype</title>
+<meta name="claude:search" content="Clickable prototype of an AI assistant in the Dhruva chart plotter: setting it up, agreeing to what is sent, asking about tides and depths, sharing the boat position, approving a draft route, working with no internet, and connecting another AI app. Drawn at phone and laptop sizes in day, dusk and night colours.">
+<style>
+:root{color-scheme:light}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+body{margin:0;background:#fff;color:#101010;font:16px/1.5 Roboto,"Segoe UI",system-ui,sans-serif}
+body.n{background:#000;color:#b00000;color-scheme:dark}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:3px solid currentColor;outline-offset:2px}
+.page{max-width:1300px;margin:0 auto;padding:16px;display:grid;grid-template-columns:auto minmax(260px,1fr);gap:16px 32px;justify-content:center}
+h1{font-size:30px;line-height:1.1;margin:0;grid-column:1/-1}
+h2{font-size:18px;margin:0 0 6px}
+.stage{max-width:100%;overflow-x:auto}
+.ctl{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 16px}
+.ctl button{min-height:44px;padding:0 14px;border:2px solid currentColor;border-radius:6px;background:none}
+.ctl button[aria-pressed=true]{background:#0b3d91;border-color:#0b3d91;color:#fff}
+.n .ctl button[aria-pressed=true]{background:#b00000;border-color:#b00000;color:#000}
+ol{margin:0 0 20px;padding-left:22px;max-width:60ch}li{margin:6px 0}
+@media(max-width:900px){.page{grid-template-columns:minmax(0,1fr);padding:12px}h1{font-size:24px}}
+/* sizes and colours from app/lib/theme.dart */
+.app{--bg:#f4f4f0;--fg:#101010;--dim:#55554f;--acc:#0b3d91;--on:#fff;--box:#e2e2dc;--panel:#f4f4f0f2;--warn:#8a5300;--sea:#cfe3ee;--shoal:#a9cfe2;--land:#e9dfc0;--mob:#c62828;--onmob:#fff;--sim:#ffd600;--onsim:#000;--boat:#c00060;--albg:#b00000;--altx:#fff;--albt:#fff;--albtx:#b00000;
+position:relative;overflow:hidden;background:var(--sea);color:var(--fg);display:flex;flex-direction:column;line-height:1.35}
+.dusk{--bg:#1a2226;--fg:#e0c48a;--dim:#a8966f;--acc:#e0c48a;--on:#1a2226;--box:#2a3439;--panel:#1a2226f2;--warn:#ffb300;--sea:#22303a;--shoal:#2c4250;--land:#4a4636;--mob:#b71c1c;--onmob:#e0c48a;--boat:#e07030;--albg:#8e1010;--altx:#e0c48a;--albt:#e0c48a;--albtx:#8e1010}
+.night{--bg:#000;--fg:#b00000;--dim:#8a0000;--acc:#b00000;--on:#000;--box:#200000;--panel:#000000f2;--warn:#f00;--sea:#000;--shoal:#120000;--land:#1c0000;--mob:#200000;--onmob:#ff2020;--sim:#000;--onsim:#b00000;--boat:#f00;--albg:#000;--altx:#ff2020;--albt:#ff2020;--albtx:#000}
+.phone{width:393px;max-width:100%;height:760px;--tap:48px;--btn:56px;--t:16px;--s:14px;--g:12px}
+.laptop{width:940px;height:600px;--tap:40px;--btn:40px;--t:14px;--s:13px;--g:8px}
+.strip{flex:none;min-height:var(--tap);display:flex;align-items:center;padding:4px var(--g);font-weight:700;font-size:var(--s);background:var(--sim);color:var(--onsim);border:0;border-bottom:1px solid var(--onsim);width:100%;text-align:left}
+.strip.draft{background:var(--bg);color:var(--acc);border-bottom:3px solid var(--acc)}
+.chart{position:relative;flex:1;overflow:hidden}
+.chart svg{position:absolute;inset:0;width:100%;height:100%}
+.phone.open .chart svg{height:38%}
+.laptop.open .chart svg{width:calc(100% - 360px)}
+.chart svg text{font:700 15px Roboto,system-ui,sans-serif;fill:var(--fg)}
+.fab{position:absolute;width:calc(var(--tap) + 8px);height:calc(var(--tap) + 8px);border-radius:50%;border:2px solid var(--fg);background:var(--panel);font-weight:800;font-size:var(--s)}
+#menuB{left:var(--g);bottom:var(--g)}
+.mob{background:var(--mob);color:var(--onmob);border-color:var(--onmob)}
+#mobB{right:var(--g);bottom:var(--g)}
+.open .fab{display:none}
+.panel{position:absolute;z-index:4;background:var(--bg);display:flex;flex-direction:column;font-size:var(--t)}
+.phone .panel{left:0;right:0;bottom:0;height:62%;border-top:2px solid var(--fg)}
+.phone .panel.full{height:100%;border:0}
+.laptop .panel{top:0;right:0;bottom:0;width:360px;border-left:2px solid var(--fg)}
+.head{display:flex;align-items:center;gap:4px;padding:4px 4px 4px var(--g);font-weight:800;font-size:calc(var(--t) + 4px)}
+.head span{flex:1}
+.x{width:var(--tap);height:var(--tap);border:0;background:none;font-size:20px;flex:none}
+.mobp{height:var(--tap);min-width:64px;border:2px solid var(--onmob);border-radius:calc(var(--tap)/2);font-weight:800;font-size:var(--s);flex:none}
+.body{overflow-y:auto;padding:0 var(--g) var(--g);flex:1}
+.body p{margin:8px 0}
+.me{margin:var(--g) 0 var(--g) 15%;padding:8px 12px;background:var(--box);border-radius:12px}
+.card{border:2px solid var(--acc);border-radius:8px;padding:var(--g);margin:var(--g) 0}
+.card p:first-child{margin-top:0}
+.btns{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.b{min-height:var(--tap);padding:0 16px;border:2px solid var(--acc);border-radius:28px;background:none;color:var(--acc);font-weight:700}
+.b.p{background:var(--acc);color:var(--on)}
+.b.w{width:100%;min-height:var(--btn);margin-top:var(--g)}
+.b:disabled{border-color:var(--dim);color:var(--dim);background:none;border-style:dashed;cursor:default}
+.look{border:0;background:none;color:var(--dim);font-size:var(--s);min-height:var(--tap);padding:0;text-align:left;text-decoration:underline;width:100%}
+.sent{font-size:var(--s);background:var(--box);padding:8px 10px;border-radius:6px;white-space:pre-line;overflow-wrap:anywhere}
+.small{font-size:var(--s);color:var(--dim)}
+.warn{color:var(--warn);font-weight:700}
+.ask{flex:none;border-top:2px solid var(--box);padding:8px var(--g)}
+.ask form{display:flex;gap:8px}
+.ask input,.f input,.f select{flex:1;width:100%;min-height:var(--tap);padding:0 10px;border:2px solid var(--fg);border-radius:6px;background:var(--bg)}
+.ask input::placeholder{color:var(--dim);opacity:1}
+.ask .small{margin:6px 0 0;text-align:center}
+.f{display:block;margin:var(--g) 0}.f span{display:block;font-weight:700}
+.row{padding:6px 0;display:flex;align-items:center;gap:var(--g);min-height:var(--btn);border-bottom:1px solid var(--box)}
+.row>div{flex:1}.row small{display:block;color:var(--dim);font-size:var(--s)}
+.menu{position:absolute;z-index:4;left:0;bottom:0;width:min(300px,85%);background:var(--bg);border:2px solid var(--fg);display:flex;flex-direction:column}
+.menu button{min-height:var(--btn);border:0;border-bottom:1px solid var(--box);background:none;text-align:left;padding:0 16px;font-size:var(--t)}
+.alarm{position:absolute;inset:0;z-index:9;background:var(--albg);color:var(--altx);display:flex;flex-direction:column;justify-content:center;gap:20px;padding:24px;text-align:center}
+.alarm b{font-size:34px;line-height:1.1}.alarm button{min-height:56px;font-size:20px;font-weight:800;border:0;background:var(--albt);color:var(--albtx);border-radius:28px}
+pre{margin:8px 0;white-space:pre-wrap;overflow-wrap:anywhere;font-size:var(--s);background:var(--box);padding:10px;border-radius:6px}
+</style>
+</head>
+<body>
+<div class="page">
+<h1>Dhruva assistant</h1>
+<div class="stage"><div class="app phone" id="app">
+  <div class="strip">SIMULATOR</div>
+  <button class="strip draft" id="draft" hidden></button>
+  <div class="chart">
+    <svg viewBox="0 0 400 400" preserveAspectRatio="xMidYMid meet" overflow="visible" role="img" aria-label="Chart with the boat, a shoal and Harbour Bay">
+      <path d="M-900 -900H1300V60H400C320 90 270 40 200 78S80 60 0 105H-900Z" fill="var(--land)" stroke="var(--fg)"/>
+      <ellipse cx="205" cy="225" rx="62" ry="36" fill="var(--shoal)" stroke="var(--fg)" stroke-dasharray="4 4"/><text x="188" y="231">1.8</text>
+      <path id="route" d="M85 330L92 205L180 140L318 112" fill="none" stroke="var(--warn)" stroke-width="5" stroke-dasharray="12 8" visibility="hidden"/>
+      <circle cx="320" cy="110" r="8" fill="none" stroke="var(--fg)" stroke-width="3"/><text x="280" y="92">Harbour Bay</text>
+      <path d="M76 344L85 314L94 344Z" fill="var(--boat)"/>
+    </svg>
+    <button class="fab" id="menuB" aria-label="Menu">☰</button><button class="fab mob" id="mobB">MOB</button>
+    <div class="menu" id="menu" hidden></div>
+    <section class="panel" id="panel" hidden><div class="head"><button class="x" id="back" aria-label="Back" hidden>‹</button><span id="title"></span><button class="mobp mob">MOB</button><button class="x" id="close" aria-label="Close">✕</button></div><div class="body" id="body" aria-live="polite"></div>
+      <div class="ask" id="ask"><form id="form"><input id="q" aria-label="Your question" placeholder="Ask about charts, tides, weather"><button class="b p" id="send">Ask</button></form><p class="small">Check it on the chart. Not for primary navigation.</p></div></section>
+  </div>
+  <div class="alarm" id="alarm" hidden role="alertdialog" aria-label="Anchor alarm"><b>ANCHOR DRAGGING</b><span>62 m from the anchor. Limit 40 m.</span><button id="stop">Stop</button></div>
+</div></div>
+<div>
+  <div class="ctl" id="cSize"><button data-v="phone">Phone</button><button data-v="laptop">Laptop</button></div>
+  <div class="ctl" id="cMode"><button data-v="day">Day</button><button data-v="dusk">Dusk</button><button data-v="night">Night</button></div>
+  <h2>Try this</h2>
+  <ol>
+    <li>Set it up: <b>Test and turn on</b>, then <b>Agree</b>.</li>
+    <li>Tap a question. Tap <b>Looked up</b> to see what was sent.</li>
+    <li>Ask for a route. It asks before using the boat's position.</li>
+    <li>Tap the strip at the top. <b>Approve</b> or <b>Dismiss</b> the draft.</li>
+    <li>Close it. The way back is Menu, <b>Assistant</b>.</li>
+  </ol>
+  <h2>Jump to</h2>
+  <div class="ctl"><button id="kSet">Set-up</button><button id="kChat">Chat</button><button id="kOff" aria-pressed="false">No internet</button><button id="kAlarm">Anchor alarm</button><button id="kApp">Connect an AI app</button><button id="kReset">Start again</button></div>
+  <p>Answers and numbers are made up.</p>
+</div>
+</div>
+<script>
+{
+const $=i=>document.getElementById(i),app=$('app');
+let size='phone',mode='day',s,timer;
+const fresh=()=>({view:'setup',on:false,agreed:false,pos:'ask',log:[],draft:false,off:false,busy:false,wait:null,svc:'OpenRouter',app:{name:'Claude Desktop',routes:false,pos:false,drafts:true,made:false}});
+s=fresh();
+const el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e};
+const btn=(c,x,f,off)=>{const b=el('button',c,x);b.type='button';b.onclick=f;b.disabled=!!off;return b};
+const Q={tide:'When is high water at Harbour Bay?',depth:'How deep is the shoal at low water?',route:'Plan a route to Harbour Bay that stays in 5\u00a0m'};
+const A={
+ tide:{t:'High water at Harbour Bay is at 14:20 today, 4.1 m. The next is at 02:45, 3.9 m.',l:'Tides at Harbour Bay',d:'Harbour Bay, 28 to 29 December\nHigh 14:20 4.1 m · Low 20:31 0.9 m\nHigh 02:45 3.9 m · Low 08:58 1.1 m'},
+ depth:{t:'The chart shows 1.8 m over the shoal, without tide. Low water at Harbour Bay is 0.9 m at 20:31.',l:'Chart at the shoal, tides at Harbour Bay',d:'Chart depth 1.8 m, tide not included\nLow 20:31 0.9 m'},
+ route:{t:'I drafted a route that passes north-west of the shoal. It is 11.4 nm in 3 legs. Leg 2 crosses water with no depths on your charts.',l:'Boat position, chart, route check',d:'Boat 50.71°N 1.10°W\nLeg 1 clear · Leg 2 unknown · Leg 3 clear\nDepth asked for 5 m, tide not included',draft:true}};
+function ask(k,text){
+  if(s.busy||s.wait)return;
+  s.log.push({me:text||Q[k]});
+  if(s.off){s.log.push({off:k});draw();return}
+  if(k==='route'&&s.pos==='ask'){s.wait=k;draw();return}
+  if(k==='route'&&s.pos==='no'){s.log.push({t:'I need a start. Share the boat\'s position, or name a mark to start from.'});draw();return}
+  run(k);
+}
+function run(k){s.busy=true;draw();timer=setTimeout(()=>{s.busy=false;s.log.push(A[k]||{t:'This prototype only answers the three questions it suggests.'});if(A[k]&&A[k].draft)s.draft=true;draw()},1100)}
+function share(v){const k=s.wait;s.wait=null;if(v==='no'){s.log.push({t:'I need a start. Name a mark to start from.'})}else{if(v==='always')s.pos='yes';run(k);return}draw()}
+function field(l,node){const f=el('label','f');f.append(el('span','',l),node);return f}
+function sw(label,small,on,f,fixed){const r=el('div','row'),d=el('div');d.append(el('b','',label));if(small)d.append(el('small','',small));const b=btn('b'+(on?' p':''),fixed?'Always on':on?'On':'Off',f,fixed);if(!fixed){b.setAttribute('role','switch');b.setAttribute('aria-checked',on)}b.setAttribute('aria-label',label);r.append(d,b);return r}
+const V={
+ setup(b){
+  const sel=el('select');for(const o of ['OpenRouter','OpenAI','Ollama (on the boat\'s network)','Other address']){const x=el('option','',o);x.selected=o===s.svc;sel.append(x)}sel.onchange=()=>{s.svc=sel.value;s.log=[];s.agreed=false;s.pos='ask';draw()};
+  const local=s.svc[0]==='O'&&s.svc[1]==='l',key=el('input');key.type='password';key.value='example-key';const m=el('input');m.value=local?'qwen3-vl':'model-name';
+  b.append(field('Service',sel));
+  if(s.svc==='Other address'){const a=el('input');a.placeholder='https://';b.append(field('Address',a))}
+  if(!local)b.append(field('Key',key));
+  b.append(field('Model',m),el('p','small',local?'Works with no internet.':'Needs internet. Your key stays in this device\'s password store.'),btn('b p w','Test and turn on',()=>{s.on=true;s.view=s.agreed?'chat':'agree';draw()}))},
+ agree(b){b.append(el('p','',`When you ask something, Dhruva sends ${s.svc}:`));const u=el('ul');for(const x of ['your question and this chat','the charts, tides, weather, routes and marks it looks up to answer'])u.append(el('li','',x));b.append(u,el('p','','The boat\'s position is not sent unless you share it.'),btn('b p w','Agree',()=>{s.agreed=true;s.view='chat';draw()}),btn('b w','Not now',()=>{s.on=false;s.view=null;draw()}))},
+ chat(b){
+  for(const m of s.log){
+   if(m.me){b.append(el('div','me',m.me));continue}
+   if(m.off){b.append(el('p','warn','No internet'),el('p','','The rest of Dhruva still works.'),btn('b','Try again',()=>{if(s.off)return;s.log=s.log.filter(x=>x!==m);const k=m.off,q=s.log.pop();ask(k,q.me)}));continue}
+   b.append(el('p','',m.t));
+   if(m.l){const l=btn('look','Looked up: '+m.l,()=>{m.o=!m.o;draw(true)});l.setAttribute('aria-expanded',!!m.o);b.append(l);if(m.o)b.append(el('div','sent',m.d))}
+   if(m.draft&&s.draft)b.append(btn('b p','Show the draft',()=>{s.view='draft';draw()}));
+  }
+  if(s.wait){const c=el('div','card');c.append(el('p','',`Share the boat's position with ${s.svc}?`));const r=el('div','btns');r.append(btn('b p','Share once',()=>share('once')),btn('b','Always',()=>share('always')),btn('b','No',()=>share('no')));c.append(r);b.append(c)}
+  if(s.busy)b.append(el('p','small','Looking it up…'),btn('b','Stop',()=>{clearTimeout(timer);s.busy=false;s.log.push({t:'Stopped.'});draw()}));
+  if(!s.log.length){const r=el('div','btns');for(const k in Q)r.append(btn('b',Q[k],()=>ask(k)));b.append(r)}
+  else if(!s.busy&&!s.wait){const left=Object.keys(Q).filter(k=>!s.log.some(m=>m.me===Q[k]));if(left.length){const r=el('div','btns');for(const k of left)r.append(btn('b',Q[k],()=>ask(k)));b.append(r)}}
+ },
+ draft(b){b.append(el('p','','New route "To Harbour Bay", 3 legs, 11.4 nm'),el('p','warn','Leg 2: no depths on your charts'),el('p','small','Checked by Dhruva for 5 m, without tide.'),el('p','small','The assistant says: "Passes north-west of the shoal."'),btn('b p w','Approve',()=>{s.draft=false;s.log.push({t:'Saved in Routes. Dhruva is not following it.'});s.view='chat';draw()}),btn('b w','Dismiss',()=>{s.draft=false;s.log.push({t:'Dismissed. Nothing was saved.'});s.view='chat';draw()}))},
+ app(b){const a=s.app;
+  if(a.made){b.append(el('p','',`Paste this into ${a.name}'s MCP settings:`),el('pre','','"dhruva": {\n  "command": "dhruvad",\n  "args": ["mcp", "--key", "example"]\n}'),btn('b p w','Copy',e=>{e.target.textContent='Copied'}),el('p','small','It works while Dhruva is open.'),btn('b w','Remove this connection',()=>{a.made=false;draw()}));return}
+  const n=el('input');n.value=a.name;n.oninput=()=>a.name=n.value;
+  b.append(field('Name',n),el('p','','What may it use? It may send this to its own service.'),sw('Charts, tides, weather','',true,null,true),sw('Routes and marks','Can show where the boat has been',a.routes,()=>{a.routes=!a.routes;draw(true)}),sw('Boat position and tracks','',a.pos,()=>{a.pos=!a.pos;draw(true)}),sw('Suggest drafts','You approve each one in Dhruva',a.drafts,()=>{a.drafts=!a.drafts;draw(true)}),btn('b p w','Connect',()=>{a.made=true;draw()}))}
+};
+const T={setup:'Set up the assistant',agree:'Before you ask',chat:'Assistant',draft:'Draft route',app:'Connect an AI app'};
+function draw(keep){
+  const old=$('body').scrollTop;
+  app.className=`app ${size} ${mode}${s.view?' open':''}`;document.body.className=mode==='night'?'n':'';
+  for(const [id,v] of [['cSize',size],['cMode',mode]])for(const b of $(id).children)b.setAttribute('aria-pressed',b.dataset.v===v);
+  $('kOff').setAttribute('aria-pressed',s.off);
+  $('panel').hidden=!s.view;$('panel').className='panel'+(['setup','app','agree'].includes(s.view)?' full':'');
+  $('draft').hidden=!s.draft||s.view==='draft';$('draft').textContent='Assistant proposes: New route "To Harbour Bay", 3 legs, 11.4 nm · Show';
+  $('route').setAttribute('visibility',s.view==='draft'?'visible':'hidden');
+  $('back').hidden=s.view!=='draft';
+  $('ask').hidden=s.view!=='chat';$('send').disabled=s.busy||!!s.wait;
+  if(s.view){$('title').textContent=T[s.view];const b=$('body');b.textContent='';V[s.view](b);b.scrollTop=keep?old:s.view==='chat'?b.scrollHeight:0}
+}
+$('form').onsubmit=e=>{e.preventDefault();const v=$('q').value.trim();if(!v||s.busy||s.wait)return;$('q').value='';const k=/rout/i.test(v)?'route':/tide|high water/i.test(v)?'tide':/shoal|depth|deep/i.test(v)?'depth':'other';ask(k,v)};
+$('draft').onclick=()=>{s.view='draft';draw()};
+$('back').onclick=()=>{s.view='chat';draw()};
+$('close').onclick=()=>{s.view=null;draw()};
+$('menuB').onclick=()=>{const m=$('menu');m.textContent='';const go=v=>()=>{m.hidden=true;s.view=v;draw()};for(const x of ['Marks','Routes','Tracks'])m.append(btn('',x,go(null)));m.append(btn('','Settings',go('setup')));if(s.on)m.append(btn('','Assistant',go('chat')));m.hidden=!m.hidden};
+for(const b of $('cSize').children)b.onclick=()=>{size=b.dataset.v;draw()};
+for(const b of $('cMode').children)b.onclick=()=>{mode=b.dataset.v;draw()};
+$('kSet').onclick=()=>{s.view='setup';draw()};
+$('kChat').onclick=()=>{s.on=s.agreed=true;s.view='chat';draw()};
+$('kOff').onclick=()=>{s.off=!s.off;draw()};
+$('kApp').onclick=()=>{s.view='app';draw()};
+$('kAlarm').onclick=()=>{$('alarm').hidden=false;$('stop').focus()};
+$('stop').onclick=()=>{$('alarm').hidden=true};
+$('kReset').onclick=()=>{clearTimeout(timer);s=fresh();$('menu').hidden=true;draw()};
+draw();
+}
+</script>
+</body>
+</html>
