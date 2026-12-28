@@ -27,7 +27,7 @@ the web, that open on a phone and a laptop? Not part of the app or CI.
 tool/frb_web_int.sh          # once, and after a flutter_rust_bridge bump
 flutter pub get
 dhruva-build flutter build web --release --no-web-resources-cdn --no-wasm-dry-run
-python3 -m http.server 8765 --bind "$(tailscale ip -4)" --directory build/web
+python3 tool/serve.py "$(tailscale ip -4)" 8765   # gzips the 11 MB of code to about 4 MB for phones
 ```
 
 `--no-web-resources-cdn` keeps CanvasKit local: nothing loads from
