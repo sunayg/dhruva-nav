@@ -130,8 +130,8 @@ impl Server {
 
     #[tool(
         description = "Tracks saved in Dhruva: past positions with UTC times, at most 500 points \
-            of a track. It is history, not where the boat is now. Needs the person's permission \
-            to read position.",
+            of a track. They include the track being recorded, whose last point is about where \
+            the boat is now. Needs the person's permission to read position.",
         input_schema = schema_for_input::<TracksArgs>().expect("an object"),
         annotations(
             read_only_hint = true,

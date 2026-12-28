@@ -104,6 +104,11 @@ jobs:
             echo "::error::The Linux tarball has no executable lib/dhruva-plugin-host."
             exit 1
           fi
+          # Dhruva's MCP server, lib/dhruvad, executable.
+          if ! tar -tvzf ./*.tar.gz | grep -E '^-rwx.* dhruva/lib/dhruvad$'; then
+            echo "::error::The Linux tarball has no executable lib/dhruvad."
+            exit 1
+          fi
           # Android: libdhruva_plugin_host.so for every 64-bit ABI the APK
           # carries the engine for (Wasmtime has no 32-bit ARM build).
           abis=$(unzip -Z1 ./*.apk | sed -n 's#^lib/\([^/]*\)/libdhruva_bridge\.so$#\1#p')

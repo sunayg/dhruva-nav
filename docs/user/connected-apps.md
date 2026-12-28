@@ -32,6 +32,9 @@ After one yes the app works without asking again, also while Dhruva is
 closed. The same app open twice (two terminals with the same name) needs
 only one yes.
 
+If the AI app answers "Not connected. In Dhruva, open Settings › Connected
+apps.", it has not been let in. Do the steps above.
+
 ### Adding the line in the AI app
 
 In Claude Code, put `claude mcp add dhruva -- ` in front of the line
@@ -63,10 +66,10 @@ for where its settings are.
 |---|---|---|
 | Charts and tides | Depths and dangers around a point, pictures of the chart, tide stations, tides and currents, route checks, distances and times | On for every let-in app |
 | **Routes and marks** | Your saved routes and marks. They can show where the boat has been. | Off |
-| **Boat position and tracks** | Your saved tracks, which are past positions | Off |
+| **Boat position and tracks** | Your saved tracks, which are past positions, and the one being recorded: its last point is about where the boat is now | Off |
 
-The app can't read where the boat is now, or the anchor watch or man
-overboard watch. It can't change anything in Dhruva.
+The app can't read the anchor watch or the man overboard watch. It can't
+change anything in Dhruva.
 
 Depths are chart depths. The tide is not added. A part of a route with no
 chart depths is "unknown", not "clear". Check what the AI app tells you on
@@ -88,6 +91,8 @@ again."
 Settings › Connected apps lists each app, what it may use and when it was
 last used. Change the switches there, or tap **Remove**. Both work from the
 app's next question.
+
+If Dhruva's list of connected apps is damaged, nobody is let in.
 
 ## See what was looked up
 
@@ -130,7 +135,8 @@ themselves. These two ways work, with the computer on:
 - **An AI app in a terminal.** Log in to the computer from the phone with
   SSH over your own VPN, and use an AI app there.
 
-Neither opens Dhruva's MCP server to the internet.
+Either way you get what is saved on that computer only, not what is on
+your phone. Neither opens Dhruva's MCP server to the internet.
 
 ## A computer without Dhruva
 

@@ -25,10 +25,8 @@ The developers receive no data from the app.
 
 Dhruva uses your device's location only on the device. It uses it to
 draw the boat on the chart, to record tracks, to follow a route, and to
-run the man overboard (MOB) alarm and other alarms. Your location is
-never sent anywhere.
-
-Dhruva itself sends it nowhere. If you let an AI app in (Settings ›
+run the man overboard (MOB) alarm and other alarms. Dhruva itself never
+sends your location anywhere. If you let an AI app in (Settings ›
 Connected apps) and allow it, that app can read your routes, marks and
 tracks, and may send them to its own service.
 
@@ -45,11 +43,19 @@ these things. These are its look-ups:
 - a route check, and distances and times along a route;
 - your saved routes and marks, only if you allow "Routes and marks". Marks
   can show where the boat has been;
-- your saved tracks, only if you allow "Boat position and tracks".
+- your saved tracks, only if you allow "Boat position and tracks". This
+  includes the track being recorded, whose last point is about where the
+  boat is now.
 
-It can't read where the boat is now, the anchor watch or the man
-overboard watch, and it can't change anything in Dhruva. What it does
+Answers can name chart folders and files that are missing or were
+skipped.
+
+It can't read the anchor watch or the man overboard watch, and it can't
+change anything in Dhruva. What it does
 with what it reads is up to that app and its service; see their policies.
+
+Dhruva stores a list of the connected apps on your computer: each app's
+name, a hash of its key, what it may read and when it was last used.
 
 Dhruva's MCP server keeps its own folder (`~/.local/share/dhruvad`) on
 your computer: a key for each app, a list of the last 50 look-ups of each
