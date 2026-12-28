@@ -7,7 +7,7 @@ import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/map/engine_tile_provider.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'fakes/fake_engine_api.dart';
+import 'package:dhruva_fakes/fake_engine_api.dart';
 
 void main() {
   late FakeEngineApi api;

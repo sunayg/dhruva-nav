@@ -534,20 +534,20 @@ fn bad_panel_data_is_refused_in_the_host_and_the_other_plugin_runs() {
     h.ping_pong(1, S(2)).expect("host fine");
 }
 
-/// The `chart-query` interface is reserved as `@unstable` (spec §7.5) and is
+/// The `drafts-later` interface is reserved as `@unstable` (spec §7.5) and is
 /// not in the world, so the host does not provide it. A plugin built against
 /// a world that imports it is refused at load with a plain `LoadFailed` that
 /// names the import (spec §7.1: unstable work is not part of what the host
 /// offers). It is not a crash, and the host and the other plugins are not
-/// hurt. (`fields` is in the world now: see the engine's `plugin_fields`
-/// tests.)
+/// hurt. (`fields` and `chart-query` are in the world now: see the engine's
+/// `plugin_fields` and `plugin_chart_query` tests.)
 #[test]
 fn a_plugin_that_imports_an_unstable_interface_is_refused_at_load() {
     let mut h = Harness::start();
     let text = h
-        .load("org.test.cq", "chart-query-stub")
-        .expect_err("the chart-query stub does not load");
-    assert!(text.contains("dhruva:plugin/chart-query"), "{text}");
+        .load("org.test.cq", "drafts-later-stub")
+        .expect_err("the drafts-later stub does not load");
+    assert!(text.contains("dhruva:plugin/drafts-later"), "{text}");
     h.load("org.test.rings", "range-rings").expect("loads");
     h.call(1, "org.test.rings", event_paused());
     assert_eq!(h.wait_done(1, S(5)).expect("answers"), Ok(CallOutput::Done));
@@ -563,7 +563,7 @@ fn a_plugin_that_imports_an_unstable_interface_is_refused_at_load() {
 /// (here a made-up `@0.0.9`) cannot link. It is refused at load with the
 /// plain words a person can act on, as a `LoadFailed` and not a fault (so
 /// no strike), and the host and the other plugins are not hurt. Unlike the
-/// reserved `chart-query` interface (a plugin from the future), this one says
+/// reserved `drafts-later` interface (a plugin from the future), this one says
 /// "rebuild".
 #[test]
 fn plugin_built_for_older_interface_says_rebuild() {
@@ -1724,4 +1724,183 @@ fn a_failed_field_part_is_followed_by_an_abort_and_no_commit() {
             .any(|r| matches!(r, Request::FieldPart(p) if p.seq > 1))
     );
     assert!(!h.seen_faults());
+}
+
+// ---------------------------------------------------------------- chart-query
+
+fn kit_call(h: &mut Harness, n: u64, name: &str, args: Vec<(&str, Value)>) -> String {
+    h.call(
+        n,
+        "org.test.kit",
+        Call::Command {
+            name: name.into(),
+            args: args.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
+        },
+    );
+    match h.wait_done(n, S(20)).expect("done") {
+        Ok(CallOutput::Value(Value::Text(t))) => t,
+        // A command that failed says why.
+        Err(e) => e,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn pos_arg(lat: f64, lon: f64) -> Value {
+    Value::Position(LatLon {
+        lat_deg: lat,
+        lon_deg: lon,
+    })
+}
+
+/// `chart-query` is in the plugin world: a plugin that imports it loads,
+/// its calls go to the engine as one request each, the reply comes back as
+/// the plugin's own types, and numbers that break the rules never leave the
+/// host (nothing is sent, the plugin is told `invalid-input`).
+#[test]
+fn chart_query_calls_go_to_the_engine_and_bad_numbers_never_leave() {
+    let responder: Responder = Box::new(|req| match req {
+        Request::ChartCheck { segments, .. } => Some(Ok(Reply::ChartResults(
+            segments
+                .iter()
+                .map(|_| SegmentResult {
+                    class: SegmentClass::Shallow,
+                    first_fail: Some(LatLon {
+                        lat_deg: 1.0,
+                        lon_deg: 2.0,
+                    }),
+                    base_map_only: false,
+                })
+                .collect(),
+        ))),
+        Request::ChartSafetyDepth => Some(Ok(Reply::ChartDepth(4.5))),
+        // The probe tries `jobs.start` in init; the engine refuses it there.
+        Request::StartJob { .. } => Some(Err(HostError::NotAllowed)),
+        _ => None,
+    });
+    let mut h = Harness::start_with(Default::default(), responder);
+    h.load("org.test.kit", "kit-probe").expect("loads");
+    let opts = |d: f64, c: f64| {
+        vec![
+            ("min_depth_m", Value::Float(d)),
+            ("clearance_m", Value::Float(c)),
+        ]
+    };
+    let mut args = vec![("from", pos_arg(50.0, 4.0)), ("to", pos_arg(50.0, 5.0))];
+    args.extend(opts(5.0, 100.0));
+    assert_eq!(
+        kit_call(&mut h, 1, "check", args),
+        "shallow 1.00000 2.00000 base-map-only=false"
+    );
+    h.call(
+        2,
+        "org.test.kit",
+        Call::Command {
+            name: "depth".into(),
+            args: vec![],
+        },
+    );
+    assert_eq!(
+        h.wait_done(2, S(20)).expect("done"),
+        Ok(CallOutput::Value(Value::Float(4.5)))
+    );
+    let sent = h
+        .requests()
+        .iter()
+        .filter(|r| matches!(r, Request::ChartCheck { .. }))
+        .count();
+    assert_eq!(sent, 1);
+    // A negative depth, a latitude of 91: refused here.
+    let mut args = vec![("from", pos_arg(50.0, 4.0)), ("to", pos_arg(50.0, 5.0))];
+    args.extend(opts(-1.0, 0.0));
+    let got = kit_call(&mut h, 3, "check", args);
+    assert!(got.contains("InvalidInput"), "{got}");
+    let mut args = vec![("from", pos_arg(91.0, 4.0)), ("to", pos_arg(50.0, 5.0))];
+    args.extend(opts(1.0, 0.0));
+    let got = kit_call(&mut h, 4, "check", args);
+    assert!(got.contains("InvalidInput"), "{got}");
+    assert_eq!(
+        h.requests()
+            .iter()
+            .filter(|r| matches!(r, Request::ChartCheck { .. }))
+            .count(),
+        1,
+        "the bad ones were not sent"
+    );
+    // A mask over the cap is told here too.
+    let got = kit_call(
+        &mut h,
+        5,
+        "mask",
+        vec![
+            ("south", Value::Float(0.0)),
+            ("west", Value::Float(0.0)),
+            ("north", Value::Float(20.0)),
+            ("east", Value::Float(20.002)),
+            ("cell_deg", Value::Float(0.01)),
+            ("min_depth_m", Value::Float(0.0)),
+            ("clearance_m", Value::Float(0.0)),
+        ],
+    );
+    assert!(got.contains("TooLarge"), "{got}");
+    assert!(!h.seen_faults());
+}
+
+// ---------------------------------------------------------------- waiting for the person
+
+/// The time a call spends waiting for the person to pick a file is the
+/// person's, not the plugin's: a call with a 300 ms deadline that waits
+/// 1.5 s at the picker ends well, with no fault, even though the watchdog's
+/// grace (100 ms) is far shorter than the wait.
+#[test]
+fn time_waiting_at_the_file_picker_does_not_count_against_the_deadline() {
+    let picked: Vec<u8> = vec![1, 2, 3];
+    let sent = picked.clone();
+    let responder: Responder = Box::new(move |req| match req {
+        Request::PickFile { .. } => {
+            std::thread::sleep(Duration::from_millis(1500));
+            Some(Ok(Reply::Picked {
+                pick: 7,
+                name: "chart.kap".into(),
+                size_bytes: sent.len() as u64,
+            }))
+        }
+        Request::PickedRead { offset, len, .. } => {
+            let from = (*offset as usize).min(picked.len());
+            let to = (from + *len as usize).min(picked.len());
+            Some(Ok(Reply::Bytes(picked[from..to].to_vec())))
+        }
+        Request::PickedClose { .. } => None,
+        _ => Some(Ok(Reply::Done)),
+    });
+    let mut h = Harness::start_with(
+        dhruva_plugin_host::HostConfig {
+            workers: 3,
+            stuck_grace: Duration::from_millis(100),
+            ..Default::default()
+        },
+        responder,
+    );
+    let mut spec = LoadSpec::new("org.test.st", plugin_wasm("storage-ops"));
+    spec.limits = short_limits();
+    h.load_spec(spec).0.expect("loads");
+    let started = Instant::now();
+    h.call(1, "org.test.st", op("pick", vec![]));
+    let done = h.wait_done(1, S(20)).expect("the call ended");
+    assert!(
+        started.elapsed() >= Duration::from_millis(1400),
+        "the pick was waited for"
+    );
+    assert!(done.is_ok(), "{done:?}");
+    assert!(
+        !h.seen
+            .iter()
+            .any(|(_, m)| matches!(m, FromHost::Fault { .. })),
+        "no fault: {:?}",
+        h.seen
+    );
+    h.ping_pong(1, S(5)).expect("the host still answers");
+    // The deadline is back after the pick: it counts the plugin's own time
+    // only, so a second, ordinary call is held to it as before.
+    h.call(2, "org.test.st", op("list", vec![]));
+    assert!(h.wait_done(2, S(5)).expect("done").is_ok());
 }

@@ -7,8 +7,8 @@ import 'package:dhruva/settings/library_dirs_watcher.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'fakes/fake_chart_import_platform.dart';
-import 'fakes/fake_engine_api.dart';
+import 'package:dhruva_fakes/fake_chart_import_platform.dart';
+import 'package:dhruva_fakes/fake_engine_api.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();

@@ -4,7 +4,8 @@
 # Checks that a release build has none of the engine's test hooks (the
 # `test-hooks` feature: PluginHooks::project_keys, PluginHooks::net,
 # PluginHooks::storage_hook (and StorageHook), Engine::plugin_picked_open,
-# plugin_file_pool_idle, plugin_file_counts and plugin_quota_stored,
+# plugin_file_pool_idle, plugin_file_counts, plugin_quota_stored and
+# chart_query_for_tests,
 # plugin_test_set_chart_time_without_command and plugin_test_wake_chart_time,
 # field_cache_stats, plugin_test_field_cache_cap and plugin_layer_cache_entries,
 # FetchPool::idle, NetTest,

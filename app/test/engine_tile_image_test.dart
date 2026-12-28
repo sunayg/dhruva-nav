@@ -12,7 +12,7 @@ import 'package:flutter/painting.dart';
 import 'package:flutter_map/flutter_map.dart' show TileProvider;
 import 'package:flutter_test/flutter_test.dart';
 
-import 'fakes/fake_engine_api.dart';
+import 'package:dhruva_fakes/fake_engine_api.dart';
 
 void main() {
   late FakeEngineApi api;

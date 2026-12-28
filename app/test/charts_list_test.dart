@@ -12,7 +12,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'fakes/fake_engine_api.dart';
+import 'package:dhruva_fakes/fake_engine_api.dart';
 
 ChartInfoDto cm93Set(String folder, int adjusted) => ChartInfoDto(
   path: '/charts/$folder',

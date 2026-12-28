@@ -17,9 +17,10 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'fakes/download_fixtures.dart';
-import 'fakes/fake_alarm.dart';
-import 'fakes/fake_engine_api.dart';
-import 'fakes/fake_network_state.dart';
+
+import 'package:dhruva_fakes/fake_alarm.dart';
+import 'package:dhruva_fakes/fake_engine_api.dart';
+import 'package:dhruva_fakes/fake_network_state.dart';
 
 const _channelName = 'org.dhruvanav.dhruva/downloads';
 

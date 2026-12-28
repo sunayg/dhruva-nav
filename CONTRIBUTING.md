@@ -100,7 +100,7 @@ flutter test -j 1
 ```
 
 Run the Flutter tests one file at a time (`-j 1`): in parallel the widget
-tests hang. Widget tests use `FakeEngineApi` (`app/test/fakes/`), so they
+tests hang. Widget tests use `FakeEngineApi` (`app/packages/dhruva_fakes/`), so they
 need no Rust build.
 
 ### Tests with real data

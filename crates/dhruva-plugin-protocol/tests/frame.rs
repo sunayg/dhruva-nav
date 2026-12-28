@@ -1051,7 +1051,6 @@ fn every_new_case_round_trips() {
             )],
         ),
     });
-    round_trip(Request::Reserved(ReservedService::ChartQuery));
 }
 
 #[test]

@@ -6,7 +6,7 @@ import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'fakes/fake_engine_api.dart';
+import 'package:dhruva_fakes/fake_engine_api.dart';
 
 void main() {
   late FakeEngineApi api;

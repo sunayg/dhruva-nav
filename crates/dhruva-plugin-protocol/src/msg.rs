@@ -35,8 +35,7 @@ pub struct LatLon {
 // ---------------------------------------------------------------- permissions, errors
 
 /// What a plugin may ask for. `FieldsRead` and `ChartQuery` are granted and
-/// revoked like the others, but their services are built in stage 5: until
-/// then they answer `Unavailable`.
+/// revoked like the others.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Permission {
     Position,
@@ -279,6 +278,16 @@ pub enum Request {
         fraction: Option<f32>,
         text: String,
     },
+    /// `jobs.start`: run one of the plugin's own jobs after the `on-ui`
+    /// call that asks returns (spec §6.3). Answer: `Reply::JobStarted`, or
+    /// `NotAllowed` (not in `on-ui`), `InvalidInput` (not an offered job, or
+    /// the arguments do not fit) or `Busy` (a job is running or waiting).
+    StartJob {
+        #[serde(deserialize_with = "bytes_str::<_, 256>")]
+        name: String,
+        #[serde(deserialize_with = "capped_vec::<_, _, MAX_ARGS>")]
+        args: Vec<(String, Value)>,
+    },
     /// One part of a layer too big for one message (spec §6.6 allows
     /// 32 MiB; one message holds under 2 MiB). Part 0 opens the layer and
     /// drops any half-sent one; parts follow in order; nothing is shown
@@ -291,10 +300,25 @@ pub enum Request {
         layer: String,
         parts: u32,
     },
-    /// A service built in stage 5 (`chart-query`). The host does not make
-    /// this request yet; if it comes, the engine checks the permission and
-    /// answers `Unavailable`.
-    Reserved(ReservedService),
+    /// `chart-query.check-segments`. Needs `Permission::ChartQuery`. More
+    /// than [`MAX_CHECK_SEGMENTS`](crate::MAX_CHECK_SEGMENTS) segments is
+    /// `TooLarge` (the decoder lets a little more through, so the engine
+    /// says so itself). Answer: `Reply::ChartResults`.
+    ChartCheck {
+        #[serde(deserialize_with = "capped_vec::<_, _, { crate::MAX_CHECK_SEGMENTS_WIRE }>")]
+        segments: Vec<crate::chart_query::ChartSegment>,
+        options: crate::chart_query::ChartOptions,
+    },
+    /// `chart-query.safety-mask`. Needs `Permission::ChartQuery`. Answer:
+    /// `Reply::ChartGrid`.
+    ChartMask {
+        area: crate::chart_query::MaskArea,
+        cell_deg: f64,
+        options: crate::chart_query::ChartOptions,
+    },
+    /// `chart-query.safety-depth-m`. Needs `Permission::ChartQuery`.
+    /// Answer: `Reply::ChartDepth`.
+    ChartSafetyDepth,
     /// One part of a field (`publish` or `replace`) too big for one
     /// message. Part 0 carries the head and opens the upload, dropping every
     /// older half-sent upload of the plugin (a plugin sends one field at a
@@ -401,14 +425,6 @@ pub struct StoredFile {
     pub size_bytes: u64,
 }
 
-/// The services of stage 5 that are not built yet. (`fields` is: see
-/// [`Request::FieldPart`] and the requests after it.)
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum ReservedService {
-    /// Needs `Permission::ChartQuery`.
-    ChartQuery,
-}
-
 /// The engine's answer to a [`Request`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Reply {
@@ -482,6 +498,20 @@ pub enum Reply {
     /// The answer to a sample: one entry for each field asked, `f32`
     /// little-endian (one value a point, two for a vector, u then v).
     Samples(#[serde(deserialize_with = "capped_vec::<_, _, 64>")] Vec<SampleValues>),
+    /// The answer to `ChartCheck`: one result for each segment, in order.
+    ChartResults(
+        #[serde(deserialize_with = "capped_vec::<_, _, { crate::MAX_CHECK_SEGMENTS }>")]
+        Vec<crate::chart_query::SegmentResult>,
+    ),
+    /// The answer to `ChartMask`.
+    ChartGrid(crate::chart_query::SafetyGrid),
+    /// The answer to `ChartSafetyDepth`, in metres.
+    ChartDepth(f64),
+    /// The answer to `StartJob`: the id the engine gave the job. The job
+    /// runs as `Call::Job` once the `on-ui` call that started it is done.
+    JobStarted {
+        job: u64,
+    },
 }
 
 /// The values one field gives in a sample, as `f32` little-endian bytes.

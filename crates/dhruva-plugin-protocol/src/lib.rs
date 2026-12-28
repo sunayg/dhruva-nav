@@ -14,12 +14,14 @@
 //! environment), so the host may also run on threads inside the app.
 
 pub mod bounds;
+pub mod chart_query;
 pub mod data_check;
 pub mod fields;
 pub mod frame;
 pub mod msg;
 
 pub use bounds::*;
+pub use chart_query::*;
 pub use data_check::*;
 pub use fields::*;
 pub use frame::*;
@@ -37,8 +39,12 @@ pub use msg::*;
 /// `Request::FieldPart` and `FieldCommit` (a field in parts), `FieldsList`,
 /// `FieldsRead` (the answer in parts), `FieldsSample`, `FieldRemove` and
 /// `FieldRemoveDataset`, with `Reply::FieldId`, `Fields`, `GridPart` and
-/// `Samples`; `ReservedService::Fields` is gone.
-pub const PROTOCOL_VERSION: u16 = 5;
+/// `Samples`; `ReservedService::Fields` is gone. 6 after `chart-query` moved
+/// into the world: `Request::ChartCheck`, `ChartMask` and `ChartSafetyDepth`
+/// with `Reply::ChartResults`, `ChartGrid` and `ChartDepth`; `Request::Reserved`
+/// and `ReservedService` are gone (nothing is reserved on the wire). 7 after
+/// `jobs.start`: `Request::StartJob` and `Reply::JobStarted`.
+pub const PROTOCOL_VERSION: u16 = 7;
 /// Largest frame body, checked before allocating.
 pub const MAX_FRAME_BYTES: u32 = 16 * 1024 * 1024;
 /// Largest body of any one message a host sends to the engine (a `Loaded`

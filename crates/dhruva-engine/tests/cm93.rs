@@ -262,6 +262,56 @@ fn one_corrupt_cell_set_still_draws() {
     assert!(e.charts().iter().any(|c| c.kind == ChartKind::Cm93));
 }
 
+/// A chart check (`chart-query`) that reads a bad cell first reports it by
+/// name, as a draw does, and the draw after it does not report it again.
+#[test]
+fn a_chart_check_reports_a_bad_cell_it_read_first() {
+    let idx = home_index();
+    let f = fixture(
+        &[
+            (rel(idx, '0'), cell_bytes(idx, true)),
+            (rel(idx, 'A'), b"not a cell at all".to_vec()),
+        ],
+        false,
+    );
+    let e = open(&f);
+    let rx = e.subscribe();
+    let q = e.chart_query_for_tests().expect("the chart-query service");
+    let at = buoy_at(idx);
+    let p = |dlat: f64| dhruva_plugin_protocol::LatLon {
+        lat_deg: at.lat + dlat,
+        lon_deg: at.lon,
+    };
+    let seg = dhruva_plugin_protocol::ChartSegment {
+        from: p(-0.002),
+        to: p(0.002),
+    };
+    let o = dhruva_plugin_protocol::ChartOptions {
+        min_depth_m: 5.0,
+        clearance_m: 0.0,
+    };
+    q.check_segments(&[seg], &o).expect("checked");
+    let errs = cm93_errors(&e);
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert!(
+        errs[0]
+            .0
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with('A'),
+        "{errs:?}"
+    );
+    assert!(errs[0].1.starts_with("CM93 cell skipped: "), "{errs:?}");
+    assert!(
+        rx.try_iter().any(|ev| ev == EngineEvent::ChartsChanged),
+        "the screen is told"
+    );
+    // The draw that follows finds the cell already reported.
+    assert!(tile(&e, tile_at(at, Z)).is_some());
+    assert_eq!(cm93_errors(&e).len(), 1);
+}
+
 #[test]
 fn deleted_set_folder_caps_errors() {
     // 20 x 15 cells, one tile each. The files are found while the folder is

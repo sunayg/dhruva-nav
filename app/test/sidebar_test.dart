@@ -27,7 +27,7 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'fakes/fake_engine_api.dart';
+import 'package:dhruva_fakes/fake_engine_api.dart';
 
 const _boat = LatLonDto(lat: 18.9, lon: 72.8);
 const _watching = AnchorStateDto(
