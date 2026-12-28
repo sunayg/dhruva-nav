@@ -22,7 +22,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'fakes/fake_engine_api.dart';
+import 'package:dhruva_fakes/fake_engine_api.dart';
 
 const _hour = 3600000;
 final _day0 = DateTime.utc(2026, 12, 21).millisecondsSinceEpoch;

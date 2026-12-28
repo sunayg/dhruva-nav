@@ -30,6 +30,7 @@ jobs:
       linux: ${{ steps.filter.outputs.linux }}
       android: ${{ steps.filter.outputs.android }}
       emulator: ${{ steps.filter.outputs.emulator }}
+      widgetbook: ${{ steps.filter.outputs.widgetbook }}
     steps:
       # On a pull request, look at every file the pull request changes.
       # Elsewhere (main, a manual run) everything runs.
@@ -41,12 +42,22 @@ jobs:
             dart:
               - 'app/lib/**'
               - 'app/test/**'
+              - 'app/packages/**'
               - 'app/assets/**'
               - 'app/integration_test/**'
               - 'app/test_driver/**'
               - 'app/pubspec.yaml'
               - 'app/pubspec.lock'
               - 'app/analysis_options.yaml'
+              - '.github/workflows/flutter.yml'
+            # The Widgetbook prototypes run the app's widgets on the fakes.
+            widgetbook:
+              - 'app/lib/**'
+              - 'app/packages/**'
+              - 'app/assets/**'
+              - 'app/pubspec.yaml'
+              - 'app/pubspec.lock'
+              - 'prototypes/**'
               - '.github/workflows/flutter.yml'
             # App builds: only when build files change (the Dart code
             # is checked by analyze and the tests, the Rust crates by
@@ -138,6 +149,32 @@ jobs:
       # Shard indexes are 0, 1 and 2; together they run every test once.
       - run: flutter test -j 1 --total-shards 3 --shard-index ${{ matrix.shard }} --reporter expanded
         timeout-minutes: 20
+
+  widgetbook:
+    # The Widgetbook prototypes (prototypes/widgetbook) as a web app, so a
+    # change to the app's widgets or fakes can't silently break them. No
+    # Rust: the prototypes run only on the fake engine.
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.widgetbook == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: prototypes/widgetbook
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.3
+          cache: true
+      - name: flutter pub get (retried on network errors)
+        run: |
+          get() { (cd ../../app && flutter pub get) && tool/frb_web_int.sh && flutter pub get; }
+          get || { sleep 20; get; } || { sleep 60; get; }
+      - run: flutter analyze
+      - run: dart format --output=none --set-exit-if-changed lib
+      - run: flutter build web --release --no-web-resources-cdn --no-wasm-dry-run
 
   linux:
     # Builds the Rust engine (release, as app/linux/CMakeLists.txt asks)
@@ -424,7 +461,7 @@ jobs:
     # The one status to wait for. Keep this name; it is what the merge
     # waits on.
     if: ${{ always() }}
-    needs: [changes, analyze, test, linux, android, android-emulator]
+    needs: [changes, analyze, test, widgetbook, linux, android, android-emulator]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -435,6 +472,7 @@ jobs:
           test "${{ needs.changes.result }}" = success || { echo "::error::changes: ${{ needs.changes.result }}"; fail=1; }
           ok analyze "${{ needs.analyze.result }}" || fail=1
           ok test "${{ needs.test.result }}" || fail=1
+          ok widgetbook "${{ needs.widgetbook.result }}" || fail=1
           ok linux "${{ needs.linux.result }}" || fail=1
           ok android "${{ needs.android.result }}" || fail=1
           ok android-emulator "${{ needs.android-emulator.result }}" || fail=1

@@ -15,8 +15,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'fakes/fake_alarm.dart';
-import 'fakes/fake_engine_api.dart';
+import 'package:dhruva_fakes/fake_alarm.dart';
+import 'package:dhruva_fakes/fake_engine_api.dart';
 
 const _broken = DataStoreErrorDto(
   message:

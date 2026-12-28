@@ -15,8 +15,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'fakes/fake_engine_api.dart';
-import 'fakes/fake_gpx_files.dart';
+import 'package:dhruva_fakes/fake_engine_api.dart';
+import 'package:dhruva_fakes/fake_gpx_files.dart';
 
 Future<void> settleSome(WidgetTester tester) async {
   await tester.pump();

@@ -11,8 +11,9 @@ import 'package:dhruva/settings/settings_platform.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'fakes/fake_engine_api.dart';
-import 'fakes/fake_settings_platform.dart';
+import 'package:dhruva_fakes/fake_engine_api.dart';
+import 'package:dhruva_fakes/fake_settings_platform.dart';
+
 import 'plugin_ui_support.dart';
 
 void main() {
