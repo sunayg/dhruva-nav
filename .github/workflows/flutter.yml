@@ -210,6 +210,16 @@ jobs:
           ls -l "$host" build/linux/x64/release/bundle/lib/libdhruva_bridge.so
           test -x "$host"
           "$host" --probe-jit
+      # Dhruva's MCP server ships there too, and answers an AI app's first
+      # message. Its folder is a throwaway one.
+      - name: The bundle holds Dhruva's MCP server
+        run: |
+          bundle=build/linux/x64/release/bundle
+          test -x "$bundle/lib/dhruvad"
+          hello='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}'
+          answer="$(printf '%s\n' "$hello" |
+            XDG_DATA_HOME="$(mktemp -d)" timeout 60 "$bundle/lib/dhruvad" mcp --name CI)"
+          grep '"serverInfo"' <<<"$answer"
 
   android:
     # Builds the debug APK for arm64 only: the ABI that deliver.yml and

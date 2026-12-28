@@ -34,6 +34,10 @@ any large change. Later designs and plans sit next to it in
   `-testkit` (not a workspace member) is the test kit for plugin authors; it
   runs a plugin in-process with fakes and turns on the host's `testkit`
   feature, which the engine and the app never do.
+- `crates/dhruva-ai-tools`: the AI gate and the tools an AI app may use.
+  The app's bridge takes only the gate (feature `gate`).
+- `crates/dhruvad`: Dhruva's MCP server, a separate Linux program. Only it
+  may use `rmcp`.
 - `plugins/`: sample and test plugins (from stage 4 Task 4), own Cargo
   workspace, `Apache-2.0 OR MIT`.
 - `app/`: Flutter app. `app/rust/` is the `flutter_rust_bridge` crate;

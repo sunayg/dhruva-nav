@@ -25,6 +25,7 @@ This short guide covers Dhruva 0.1 on Linux and Android.
 - [Tides and currents](tides.md)
 - [Weather](weather.md) (an optional plugin)
 - [Sizes and Day, Dusk, Night](display.md)
+- [Connected apps: letting an AI app in](connected-apps.md) (Linux)
 
 ## Words used here
 

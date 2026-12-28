@@ -2,10 +2,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """List every third-party Rust crate compiled into the app, with licences.
 
-Reads `cargo metadata` for the bridge crate (app/rust), follows only normal
-dependencies (no dev or build dependencies) for the app's targets (Linux
-desktop and Android), skips Dhruva's own path crates, and writes one text
-file the app shows on its licences page.
+Reads `cargo metadata` for the bridge crate (app/rust) and for Dhruva's MCP
+server (crates/dhruvad, shipped with the Linux app), follows only normal
+dependencies (no dev or build dependencies) for the targets each is built
+for, skips Dhruva's own path crates, and writes one text file the app shows
+on its licences page.
 
     python3 tools/rust-licences/rust_licences.py           # write the file
     python3 tools/rust-licences/rust_licences.py --check   # fail if stale
@@ -25,7 +26,8 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-MANIFEST = os.path.join(ROOT, "app", "rust", "Cargo.toml")
+BRIDGE = os.path.join(ROOT, "app", "rust", "Cargo.toml")
+MCP_SERVER = os.path.join(ROOT, "crates", "dhruvad", "Cargo.toml")
 OUT = os.path.join(ROOT, "app", "assets", "licences", "rust_crates.txt")
 SEP = "=" * 80
 TARGETS = [
@@ -33,6 +35,10 @@ TARGETS = [
     "aarch64-linux-android",
     "armv7-linux-androideabi",
     "x86_64-linux-android",
+]
+# What ships, and for which targets. The MCP server is Linux only.
+ROOTS = [(BRIDGE, target) for target in TARGETS] + [
+    (MCP_SERVER, "x86_64-unknown-linux-gnu"),
 ]
 LICENCE_PREFIXES = ("LICENSE", "LICENCE", "COPYING", "NOTICE", "UNLICENSE")
 
@@ -89,14 +95,14 @@ FALLBACK_USED = []
 
 
 def metadata():
-    """Union of the normal-dependency closure over every app target."""
+    """Union of the normal-dependency closure over everything that ships."""
     packages = {}
     keep = set()
     root_id = None
-    for target in TARGETS:
+    for manifest, target in ROOTS:
         raw = subprocess.run(
             ["cargo", "metadata", "--format-version", "1", "--locked",
-             "--manifest-path", MANIFEST, "--filter-platform", target],
+             "--manifest-path", manifest, "--filter-platform", target],
             check=True, capture_output=True, text=True,
         ).stdout
         data = json.loads(raw)
