@@ -17,6 +17,7 @@ use super::{
     Answer, Ctx, Dhruva, FromFiles, NAVIGATION, Point, Pos, RouteRef, ToolError, clean, degrees,
     from_files, json, nm, pos, round, text, time_arg, utc,
 };
+use crate::live::words::{ANCHOR_OFF, MAX_WEATHER_ASKS, MAX_WEATHER_BYTES, TOO_MUCH_WEATHER};
 use crate::live::{
     AlarmsNow, Ask, No, Reached, Told, WeatherAsk, WeatherValue, ask_dhruva_by_hash,
 };
@@ -71,11 +72,8 @@ const SOURCE: &str = "Dhruva, open on this computer, read now.";
 const ONE_LOOK: &str = "This is one look, not a watch.";
 /// The engine's own limit for an old fix (`signal.rs`).
 const OLD_S: i64 = 30;
-/// The most places and times of one answer, and of one question to Dhruva.
+/// The most places and times of one answer.
 const MAX_ASKS: usize = 100;
-const BATCH: usize = 25;
-/// The desk sends no answer over 64 KiB.
-const MAX_WEATHER_BYTES: usize = 60 * 1024;
 const PATH_PROBLEM: &str = "Dhruva reports a problem. Look at Dhruva.";
 const MAX_HOURS: u32 = 72;
 const RETRY: Duration = Duration::from_millis(500);
@@ -269,7 +267,7 @@ fn alarms(a: AlarmsNow) -> Result<Answer, ToolError> {
         };
         return Err(ToolError::NotReady(why.into()));
     }
-    let watch = if a.anchor == "off" {
+    let watch = if a.anchor == ANCHOR_OFF {
         "The anchor watch is off.".to_string()
     } else {
         format!("Anchor watch: {}.", clean(&a.anchor))
@@ -476,9 +474,27 @@ pub fn weather(ctx: &Ctx, args: WeatherArgs) -> Result<Answer, ToolError> {
     let asked = places(ctx, args)?;
     let mut values: Vec<WeatherValue> = Vec::new();
     let mut unreadable = 0;
-    for (n, batch) in asked.asks.chunks(BATCH).enumerate() {
+    // Where each part begins, and the part. The next one is at the end.
+    let mut parts: Vec<(usize, &[WeatherAsk])> = asked
+        .asks
+        .chunks(MAX_WEATHER_ASKS)
+        .enumerate()
+        .map(|(n, part)| (n * MAX_WEATHER_ASKS, part))
+        .rev()
+        .collect();
+    while let Some((first, batch)) = parts.pop() {
         // Any failure is the whole answer: a part would look like all of it.
-        let Told::Weather(got) = read(ctx, Ask::Weather(batch.to_vec()), CLOSED)? else {
+        let got = match read(ctx, Ask::Weather(batch.to_vec()), CLOSED) {
+            // Too much for one answer: ask for each half.
+            Err(ToolError::Refused(why)) if why == TOO_MUCH_WEATHER && batch.len() > 1 => {
+                let half = batch.len() / 2;
+                parts.push((first + half, &batch[half..]));
+                parts.push((first, &batch[..half]));
+                continue;
+            }
+            got => got?,
+        };
+        let Told::Weather(got) = got else {
             return Err(ToolError::NotReady(NO_ANSWER.into()));
         };
         // The same run may be counted by every batch.
@@ -490,7 +506,7 @@ pub fn weather(ctx: &Ctx, args: WeatherArgs) -> Result<Answer, ToolError> {
             if v.ask >= batch.len() {
                 return Err(ToolError::NotReady(COULD_NOT.into()));
             }
-            v.ask += n * BATCH;
+            v.ask += first;
             values.push(v);
         }
     }

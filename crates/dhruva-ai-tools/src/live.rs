@@ -58,6 +58,37 @@ const MIND_EVERY: Duration = Duration::from_secs(2);
 const RETRY: Duration = Duration::from_secs(5);
 const NICE: i32 = 10;
 
+/// What Dhruva and its MCP server both say or look for.
+pub mod words {
+    /// Why a draft is refused. A refusal reason is short and holds no path.
+    pub const EXPIRED: &str = "It is too old.";
+    pub const ENDED: &str = "That proposal has already ended.";
+    pub const TOO_MANY: &str = "20 proposals are already waiting. A person must answer some first.";
+    pub const STARTING: &str = "Dhruva is still starting. Ask again in a few seconds.";
+    pub const FOLLOWING: &str = "A route is being followed. A person must stop it first.";
+    pub const MOB: &str = "A man overboard alarm is active. A person must clear it first.";
+    pub const NO_SUCH_ROUTE: &str = "There is no saved route with that id.";
+    pub const KNOWN_ALREADY: &str = "Dhruva already knows that proposal. Look at my_drafts.";
+    pub const NO_ROOM: &str = "That proposal is too big to add to those waiting. \
+         A person must answer some first.";
+    pub const TOO_MANY_PLACES: &str = "Ask for at most 25 places and times at once.";
+    pub const TOO_MUCH_WEATHER: &str =
+        "Too much weather for one answer. Ask for fewer places and times.";
+
+    /// [`AlarmsNow::anchor`](super::AlarmsNow) is one of these.
+    pub const ANCHOR_OFF: &str = "off";
+    pub const ANCHOR_WATCHING: &str = "watching";
+    pub const ANCHOR_DRAGGING: &str = "dragging";
+    pub const ANCHOR_GPS_LOST: &str = "gps_lost";
+    pub const ANCHOR_POOR_ACCURACY: &str = "poor_accuracy";
+    pub const ANCHOR_NOT_ON_THIS_DEVICE: &str = "not_on_this_device";
+
+    /// The most places and times of one weather question.
+    pub const MAX_WEATHER_ASKS: usize = 25;
+    /// The largest weather answer: room in the 64 KiB for what is around it.
+    pub const MAX_WEATHER_BYTES: usize = 60 * 1024;
+}
+
 /// A place and time to read the weather at.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -598,7 +629,13 @@ fn work(shared: &Shared, jobs: &Mutex<Receiver<Job>>) {
         let Ok(job) = job else {
             return;
         };
-        let reply = if shared.is_shut() {
+        // Nobody waits for one that is late or already hung up on.
+        let gone = job
+            .line
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_none();
+        let reply = if shared.is_shut() || gone || Instant::now() >= job.until {
             None
         } else {
             answer(shared, &job)
@@ -729,7 +766,11 @@ fn exchange(
         let why = "The question is too long.".to_string();
         return Some(Reached::No(No::Refused(why)));
     }
-    stream.set_write_timeout(Some(LINE_TIME)).ok()?;
+    let left = until.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return None;
+    }
+    stream.set_write_timeout(Some(LINE_TIME.min(left))).ok()?;
     stream.write_all(&line).ok()?;
     let reply = read_line(&mut stream, MAX_ANSWER, until)?;
     if serde_json::from_slice::<Versioned>(&reply).ok()?.v != VERSION {

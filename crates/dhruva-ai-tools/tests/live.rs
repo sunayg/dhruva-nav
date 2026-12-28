@@ -3,12 +3,13 @@
 //! The socket of an open Dhruva: only a let-in app that proves its key is
 //! answered, and nothing a caller does can hold Dhruva up.
 
+use std::collections::VecDeque;
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -531,6 +532,92 @@ fn silence_floods_and_nonsense_do_not_block_an_honest_caller() {
     let start = Instant::now();
     assert_eq!(send(&mut stream, b"{\"v\":1,"), "");
     assert!(start.elapsed() < Duration::from_secs(4));
+}
+
+#[test]
+fn an_honest_caller_is_answered_while_a_flood_goes_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = let_in(dir.path(), 1);
+    let live = plain();
+    let _desk = start(dir.path(), &live);
+    let stop = AtomicBool::new(false);
+    let sent = AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let mut kept = VecDeque::new();
+            while !stop.load(Ordering::SeqCst) {
+                if let Ok(stream) = UnixStream::connect(sock(dir.path())) {
+                    kept.push_back(stream);
+                    sent.fetch_add(1, Ordering::SeqCst);
+                }
+                if kept.len() > 300 {
+                    kept.pop_front();
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        while sent.load(Ordering::SeqCst) < 200 {
+            std::thread::yield_now();
+        }
+        let before = sent.load(Ordering::SeqCst);
+        // One may be pushed out by the others; not every one.
+        let until = soon();
+        while !matches!(call(dir.path(), &app, 1, &Ask::Boat), Reached::Told(_)) {
+            assert!(Instant::now() < until, "never answered");
+        }
+        while sent.load(Ordering::SeqCst) < before + 100 {
+            std::thread::yield_now();
+        }
+        stop.store(true, Ordering::SeqCst);
+    });
+}
+
+#[test]
+fn no_more_than_64_callers_are_held() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = let_in(dir.path(), 1);
+    let _desk = start(dir.path(), &plain());
+    let start = Instant::now();
+    let mut silent: Vec<UnixStream> = (0..100)
+        .map(|_| UnixStream::connect(sock(dir.path())).unwrap())
+        .collect();
+    // Answered, so all before it have been taken in.
+    assert!(matches!(
+        call(dir.path(), &app, 1, &Ask::Boat),
+        Reached::Told(_)
+    ));
+    let open = silent
+        .iter_mut()
+        .filter_map(|stream| {
+            stream.set_nonblocking(true).unwrap();
+            let mut buf = [0; 256];
+            loop {
+                match stream.read(&mut buf) {
+                    Ok(0) => return None,
+                    Ok(_) => {}
+                    Err(e) => return (e.kind() == ErrorKind::WouldBlock).then_some(()),
+                }
+            }
+        })
+        .count();
+    // Before silence itself would have closed them.
+    assert!(start.elapsed() < Duration::from_secs(2));
+    assert!((32..=64).contains(&open), "{open}");
+}
+
+#[test]
+fn a_list_that_turns_unreadable_during_the_work_gets_no_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = let_in(dir.path(), 1);
+    let list = dir.path().join("connected_apps.json");
+    let theirs = list.clone();
+    let live = fake(move |_, _| {
+        std::fs::write(&theirs, "rubbish").unwrap();
+        Ok(boat())
+    });
+    let _desk = start(dir.path(), &live);
+    assert_eq!(call(dir.path(), &app, 1, &Ask::Boat), Reached::NoAnswer);
+    assert_eq!(live.answered.load(Ordering::SeqCst), 1);
 }
 
 #[test]

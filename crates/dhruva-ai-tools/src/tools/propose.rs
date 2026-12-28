@@ -14,6 +14,7 @@ use super::{
     from_files, text, utc,
 };
 use crate::drafts_box::{BoxError, BoxPoint, DraftBox, DraftState, Proposal};
+use crate::live::words::TOO_MANY;
 use crate::live::{Ask, No, Reached, Told};
 
 macro_rules! nothing {
@@ -49,7 +50,7 @@ pub(crate) const TEXTS: &[&str] = &[
     BUSY_PROPOSAL,
     VERSIONS_PROPOSAL,
     COULD_NOT,
-    "20 proposals are already waiting. A person must answer some first.",
+    TOO_MANY,
     "A route takes 2 to 500 points.",
     "A draft takes 1 to 200 marks.",
     "A position is not on the Earth.",
