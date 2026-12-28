@@ -6,6 +6,7 @@
 mod s57_writer;
 
 use std::fs;
+use std::net::IpAddr;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -14,12 +15,13 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use dhruva_ai_tools::desk::{Call, Desk, DeskConfig, DeskHooks, Reply};
+use dhruva_ai_tools::desk::{Call, Caller, Desk, DeskConfig, DeskHooks, Entry, Reply};
 use dhruva_ai_tools::gate::{Allow, AppGrant, AppKey, Grants, code};
 use dhruva_ai_tools::look_ups::look_ups;
 use dhruva_ai_tools::pairing::{PairingEvent, Window};
 use dhruva_ai_tools::reader::{ReaderConfig, ReaderHooks};
 use dhruva_ai_tools::tools::*;
+use dhruva_ai_tools::vpn::{Switch, VpnKey, save_switch};
 use dhruva_core::LatLon;
 use dhruva_engine::store::Store;
 use dhruva_engine::{Engine, EngineConfig, Route, Waypoint};
@@ -87,7 +89,7 @@ impl World {
 
     fn config(&self) -> DeskConfig {
         DeskConfig {
-            name: NAME.into(),
+            name: Some(NAME.into()),
             dhruva_data: self.data(),
             reader: ReaderConfig {
                 own_dir: self.own(),
@@ -1000,4 +1002,216 @@ fn raw_arguments_are_read_only_for_an_app_that_is_let_in() {
         ]}}),
     );
     assert!(!is_error, "{text}");
+}
+
+fn phone() -> IpAddr {
+    "100.101.102.103".parse().unwrap()
+}
+
+fn over_vpn(key_sha256: &str) -> Caller {
+    Caller::Vpn {
+        key_sha256: key_sha256.into(),
+        device: phone(),
+    }
+}
+
+fn switch(w: &World, on: bool) {
+    save_switch(&w.data(), &Switch { on, device: None }).unwrap();
+}
+
+/// A desk as the server for other devices has it: no app of its own.
+fn vpn_desk(w: &World, hooks: DeskHooks) -> Desk {
+    let cfg = DeskConfig {
+        name: None,
+        ..w.config()
+    };
+    Desk::with_hooks(cfg, hooks).unwrap()
+}
+
+/// An app on another device that was let in, with the switch on.
+fn let_in_vpn(w: &World, allow: Allow) -> (String, AppGrant) {
+    switch(w, true);
+    let hash = VpnKey::make().unwrap().sha256();
+    let app = Grants::at(&w.data())
+        .add_vpn("Phone", &hash, allow)
+        .unwrap();
+    (hash, app)
+}
+
+#[test]
+fn vpn_app_gets_the_code_then_an_answer_after_the_yes() {
+    let w = World::new();
+    w.save_route("Secret cove", 3, "p");
+    switch(&w, true);
+    let desk = vpn_desk(&w, DeskHooks::default());
+    let key = VpnKey::make().unwrap();
+    let (hash, caller) = (key.sha256(), over_vpn(&key.sha256()));
+    let (send, events) = channel();
+    let window = Window::open(&w.data(), send).unwrap();
+    window.expect("Phone", &key).unwrap();
+
+    let want = code_text(&code(&hash));
+    assert_eq!(text(desk.call_for(&caller, routes_call())), want);
+    assert_eq!(desk.entry(&hash, phone()), Entry::Waiting);
+    let (id, shown) = request(&events);
+    assert_eq!(shown, code(&hash));
+    window.answer(id, Some(ALL)).unwrap();
+    drop(window);
+
+    assert_eq!(desk.entry(&hash, phone()), Entry::In);
+    let answer = text(desk.call_for(&caller, routes_call()));
+    assert!(answer.contains("Secret cove"), "{answer}");
+    // It has no app on this computer to speak for.
+    assert_eq!(text(desk.call(routes_call())), FIXED);
+}
+
+#[test]
+fn switch_off_halfway_through_a_call_gives_nothing() {
+    let w = World::new();
+    w.save_route("Secret cove", 3, "p");
+    let (hash, _) = let_in_vpn(&w, ALL);
+    let data = w.data();
+    let desk = vpn_desk(
+        &w,
+        DeskHooks {
+            after_work: Some(Arc::new(move || {
+                let off = Switch::default();
+                save_switch(&data, &off).unwrap();
+            })),
+            ..DeskHooks::default()
+        },
+    );
+    let caller = over_vpn(&hash);
+    assert_eq!(text(desk.call_for(&caller, routes_call())), FIXED);
+    // And from the start.
+    assert_eq!(text(desk.call_for(&caller, routes_call())), FIXED);
+    assert_eq!(desk.entry(&hash, phone()), Entry::Out);
+}
+
+#[test]
+fn switched_off_a_new_key_shows_nothing() {
+    let w = World::new();
+    let desk = vpn_desk(&w, DeskHooks::default());
+    let key = VpnKey::make().unwrap();
+    let (send, events) = channel();
+    let window = Window::open(&w.data(), send).unwrap();
+    window.expect("Phone", &key).unwrap();
+    let caller = over_vpn(&key.sha256());
+    assert_eq!(text(desk.call_for(&caller, routes_call())), FIXED);
+    assert_eq!(desk.entry(&key.sha256(), phone()), Entry::Out);
+    assert!(events.try_recv().is_err());
+}
+
+#[test]
+fn removed_halfway_through_a_call_gives_nothing_over_a_vpn() {
+    let w = World::new();
+    w.save_route("Secret cove", 3, "p");
+    let (hash, app) = let_in_vpn(&w, ALL);
+    let data = w.data();
+    let desk = vpn_desk(
+        &w,
+        DeskHooks {
+            after_work: Some(Arc::new(move || {
+                let _ = Grants::at(&data).remove(app.id);
+            })),
+            ..DeskHooks::default()
+        },
+    );
+    assert_eq!(text(desk.call_for(&over_vpn(&hash), routes_call())), FIXED);
+}
+
+#[test]
+fn a_vpn_key_on_this_computer_gives_nothing() {
+    let w = World::new();
+    w.save_route("Secret cove", 3, "p");
+    switch(&w, true);
+    let grants = Grants::at(&w.data());
+    // The hash of this computer's app, listed as on another device.
+    grants.add_vpn(NAME, &w.hash(), ALL).unwrap();
+    let desk = w.desk();
+    assert_eq!(text(desk.call(routes_call())), FIXED);
+    // And an app of this computer, called from another device.
+    grants.add(NAME, &w.hash(), ALL).unwrap();
+    let caller = over_vpn(&w.hash());
+    assert_eq!(text(desk.call_for(&caller, routes_call())), FIXED);
+    assert_eq!(desk.entry(&w.hash(), phone()), Entry::Out);
+}
+
+#[test]
+fn without_dhruva_the_servers_own_list_counts_and_there_is_no_switch() {
+    let w = World::bare();
+    let hash = VpnKey::make().unwrap().sha256();
+    let desk = vpn_desk(&w, DeskHooks::default());
+    assert_eq!(desk.entry(&hash, phone()), Entry::Out);
+    Grants::at(&w.own()).add_vpn("Phone", &hash, ALL).unwrap();
+    assert_eq!(desk.entry(&hash, phone()), Entry::In);
+    let answer = text(desk.call_for(&over_vpn(&hash), chart_at_call(40.0)));
+    assert_ne!(answer, FIXED);
+}
+
+#[test]
+fn one_vpn_app_can_not_take_both_slots() {
+    let w = World::new();
+    w.save_route("Secret cove", 3, "p");
+    w.let_in(ALL);
+    let (hash, _) = let_in_vpn(&w, ALL);
+    let latch = Arc::new(Latch::default());
+    let held = latch.clone();
+    let desk = Arc::new(w.desk_with(DeskHooks {
+        before_work: Some(Arc::new(move || held.hold())),
+        ..DeskHooks::default()
+    }));
+    let (send, answers) = channel();
+    let spawn = |caller: Caller| {
+        let (desk, send) = (desk.clone(), send.clone());
+        thread::spawn(move || send.send(text(desk.call_for(&caller, routes_call()))))
+    };
+    let at_work = |n| {
+        let start = Instant::now();
+        while latch.came() < n {
+            assert!(start.elapsed() < EVENT_WAIT, "not at work");
+            thread::yield_now();
+        }
+    };
+    spawn(over_vpn(&hash));
+    at_work(1);
+    // One of these two waits, and the other is sent away at once.
+    spawn(over_vpn(&hash));
+    spawn(over_vpn(&hash));
+    assert_eq!(answers.recv_timeout(EVENT_WAIT).unwrap(), SLOW);
+    assert_eq!(latch.came(), 1, "the waiting one took no slot");
+    // The other slot is free for another app.
+    spawn(Caller::Computer);
+    at_work(2);
+    latch.open();
+    for _ in 0..3 {
+        let answer = answers.recv_timeout(EVENT_WAIT).unwrap();
+        assert!(answer.contains("Secret cove"), "{answer}");
+    }
+    assert_eq!(latch.came(), 3);
+}
+
+#[test]
+fn an_app_not_let_in_opens_no_reader() {
+    let w = World::new();
+    switch(&w, true);
+    let ran = Arc::new(AtomicUsize::new(0));
+    let count = ran.clone();
+    let desk = vpn_desk(
+        &w,
+        DeskHooks {
+            before_work: Some(Arc::new(move || {
+                count.fetch_add(1, Ordering::SeqCst);
+            })),
+            ..DeskHooks::default()
+        },
+    );
+    let hash = VpnKey::make().unwrap().sha256();
+    for call in every_call() {
+        assert_eq!(text(desk.call_for(&over_vpn(&hash), call)), FIXED);
+    }
+    assert_eq!(desk.entry(&hash, phone()), Entry::Out);
+    assert_eq!(ran.load(Ordering::SeqCst), 0);
+    assert!(!w.reader_opened());
+    assert!(!w.own().join("look-ups").exists());
 }

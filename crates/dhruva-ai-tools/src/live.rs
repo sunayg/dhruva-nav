@@ -679,19 +679,31 @@ pub fn ask_dhruva(
     ask: &Ask,
     until: Instant,
 ) -> Reached {
+    ask_dhruva_by_hash(dhruva_data, app, &key.sha256(), ask, until)
+}
+
+/// The same with only the hash of the key, which is all there is of an app on
+/// another device. It is what proves the app either way.
+pub(crate) fn ask_dhruva_by_hash(
+    dhruva_data: &Path,
+    app: Uuid,
+    key_sha256: &str,
+    ask: &Ask,
+    until: Instant,
+) -> Reached {
     let stream = match connect_by(dhruva_data, SOCKET_FILE, until) {
         Ok(stream) => stream,
         Err(Errno::NOENT | Errno::CONNREFUSED) => return Reached::Closed,
         Err(Errno::AGAIN) => return Reached::No(No::Busy),
         Err(_) => return Reached::NoAnswer,
     };
-    exchange(stream, app, key, ask, until).unwrap_or(Reached::NoAnswer)
+    exchange(stream, app, key_sha256, ask, until).unwrap_or(Reached::NoAnswer)
 }
 
 fn exchange(
     mut stream: UnixStream,
     app: Uuid,
-    key: &AppKey,
+    key_sha256: &str,
     ask: &Ask,
     until: Instant,
 ) -> Option<Reached> {
@@ -709,7 +721,7 @@ fn exchange(
     let call = Call {
         v: VERSION,
         app,
-        proof: hex(&proof(&key.sha256(), &nonce, &text).finalize().into_bytes()),
+        proof: hex(&proof(key_sha256, &nonce, &text).finalize().into_bytes()),
         ask: text,
     };
     let line = json_line(&call)?;

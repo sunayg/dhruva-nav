@@ -6,9 +6,14 @@
 //! The list is read at the start of a call and again before its answer is
 //! given. Two calls work at once, each on a thread of its own, and the caller
 //! waits 20 seconds at most.
+//!
+//! An app on another device is in only while the switch is on and its key is
+//! in the list. It has one call at work at most, so it can't take both slots.
 
+use std::collections::HashSet;
 use std::fs;
 use std::io;
+use std::net::IpAddr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{self, Component, PathBuf};
 use std::sync::mpsc::sync_channel;
@@ -20,9 +25,9 @@ use chrono::Utc;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
-use crate::gate::{Allow, AppGrant, AppKey, GateError, Grants};
+use crate::gate::{Allow, AppGrant, AppKey, GateError, Grants, make_private_folder};
 use crate::look_ups::{LookUp, add_look_up};
-use crate::pairing::{Asked, ask};
+use crate::pairing::{Asked, ask, ask_vpn};
 use crate::reader::{NotReady, Reader, ReaderConfig, ReaderHooks, real_path};
 use crate::saved::Saved;
 use crate::tools::{
@@ -30,6 +35,7 @@ use crate::tools::{
     MarksArgs, NoArgs, ProposeFollowArgs, ProposeMarksArgs, ProposeRouteArgs, RouteRef,
     RouteTimesArgs, RoutesArgs, TidesArgs, ToolError, TracksArgs, WeatherArgs,
 };
+use crate::vpn::read_switch;
 
 /// How long a caller waits for an answer, waiting for a slot included.
 const WAIT: Duration = Duration::from_secs(20);
@@ -324,11 +330,31 @@ pub struct Reply {
     pub is_error: bool,
 }
 
+/// Who is calling.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Caller {
+    /// The app on this computer that the desk was made for.
+    Computer,
+    /// An app on another device: the hash of the key it sent, and its VPN
+    /// address.
+    Vpn { key_sha256: String, device: IpAddr },
+}
+
+/// Where the app on another device stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Entry {
+    In,
+    /// Dhruva shows its request.
+    Waiting,
+    Out,
+}
+
 /// Who the desk serves and what it reads.
 #[derive(Debug, Clone)]
 pub struct DeskConfig {
-    /// The AI app's name. One name is one key.
-    pub name: String,
+    /// The AI app's name. One name is one key. `None`: the desk serves only
+    /// apps on other devices.
+    pub name: Option<String>,
     /// Dhruva's data folder, whether or not Dhruva is set up.
     pub dhruva_data: PathBuf,
     /// Holds the server's own folder, for keys, look-ups and charts. Its
@@ -354,14 +380,13 @@ pub struct Desk {
 }
 
 struct Shared {
-    name: String,
+    name: Option<String>,
     dhruva_data: PathBuf,
     own_dir: PathBuf,
     reader: Reader,
     saved: Saved,
     hooks: DeskHooks,
-    /// Slots taken.
-    working: Mutex<usize>,
+    working: Mutex<Working>,
     freed: Condvar,
     asking: Mutex<Asking>,
     asked: Condvar,
@@ -375,13 +400,32 @@ struct Asking {
     answer: String,
 }
 
+#[derive(Default)]
+struct Working {
+    /// Slots taken.
+    slots: usize,
+    /// The apps on other devices, by key hash, with a call at work, and with
+    /// one waiting for a slot.
+    at_work: HashSet<String>,
+    waiting: HashSet<String>,
+}
+
 /// A place to work, held until the work has ended.
-struct Slot(Arc<Shared>);
+struct Slot {
+    shared: Arc<Shared>,
+    /// The key hash, for an app on another device.
+    vpn: Option<String>,
+}
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        *lock(&self.0.working) -= 1;
-        self.0.freed.notify_all();
+        let mut working = lock(&self.shared.working);
+        working.slots -= 1;
+        if let Some(hash) = &self.vpn {
+            working.at_work.remove(hash);
+        }
+        drop(working);
+        self.shared.freed.notify_all();
     }
 }
 
@@ -425,7 +469,12 @@ impl Desk {
         }
         reader.own_dir = own_dir.clone();
         // Now, so that a folder that can't be used is told at the start.
-        AppKey::load_or_make(&own_dir, &cfg.name)?;
+        match &cfg.name {
+            Some(name) => {
+                AppKey::load_or_make(&own_dir, name)?;
+            }
+            None => make_private_folder(&own_dir)?,
+        }
         Ok(Desk {
             shared: Arc::new(Shared {
                 name: cfg.name,
@@ -442,25 +491,48 @@ impl Desk {
         })
     }
 
-    /// Answer one call. Never takes much longer than 20 seconds.
+    /// Answer one call of the app on this computer. Never takes much longer
+    /// than 20 seconds.
     pub fn call(&self, call: Call) -> Reply {
-        self.gated(|| Ok(call))
+        self.call_for(&Caller::Computer, call)
+    }
+
+    /// The same for `caller`.
+    pub fn call_for(&self, caller: &Caller, call: Call) -> Reply {
+        self.gated(caller, || Ok(call))
+    }
+
+    /// Whether the app on another device is in. An app that is not gets its
+    /// request put in front of the person, if Dhruva is waiting for its key.
+    /// Opens no reader.
+    pub fn entry(&self, key_sha256: &str, device: IpAddr) -> Entry {
+        let caller = Caller::Vpn {
+            key_sha256: key_sha256.to_string(),
+            device,
+        };
+        if self.shared.find(&caller).is_some() {
+            return Entry::In;
+        }
+        match self.shared.ask_vpn(key_sha256, device) {
+            Asked::Waiting { .. } => Entry::Waiting,
+            _ => Entry::Out,
+        }
     }
 
     /// [`Desk::call`] of the tool named `tool`, with its arguments as they
     /// came. They are read only for an app that is let in.
     pub fn call_raw(&self, tool: &str, args: Map<String, Value>) -> Reply {
-        self.gated(|| Call::parse(tool, args))
+        self.gated(&Caller::Computer, || Call::parse(tool, args))
     }
 
     /// The gate, then the call `question` gives.
-    fn gated(&self, question: impl FnOnce() -> Result<Call, String>) -> Reply {
+    fn gated(&self, caller: &Caller, question: impl FnOnce() -> Result<Call, String>) -> Reply {
         let shared = &self.shared;
         let deadline = Instant::now() + shared.hooks.wait.unwrap_or(WAIT);
         // The gate first, and before a slot: an app that isn't let in can't
         // use one up.
-        let Some((app, _)) = shared.find() else {
-            return say(&shared.ask());
+        let Some(app) = shared.find(caller) else {
+            return say(&shared.ask(caller));
         };
         let call = match question() {
             Ok(call) => call,
@@ -477,50 +549,83 @@ impl Desk {
                 allowed: call.uses().permitted(app.allow),
             },
         );
-        let Some(slot) = self.slot(deadline) else {
-            return shared.gave_up(call.late(false));
+        let slot = match self.slot(caller, deadline) {
+            Ok(slot) => slot,
+            Err(NoSlot::Late) => return shared.gave_up(caller, call.late(false)),
+            Err(NoSlot::OneWaits) => return shared.gave_up(caller, STILL_WORKING),
         };
         let late = call.late(true);
+        let theirs = caller.clone();
         let (send, answer) = sync_channel(1);
         let worker = thread::Builder::new()
             .name("dhruva-tool".into())
             .spawn(move || {
-                let shared = &slot.0;
-                let made = catch_unwind(AssertUnwindSafe(|| shared.work(&call, deadline)));
-                let answer = made.unwrap_or_else(|_| shared.gave_up(WENT_WRONG));
+                let shared = &slot.shared;
+                let made = catch_unwind(AssertUnwindSafe(|| shared.work(&theirs, &call, deadline)));
+                let answer = made.unwrap_or_else(|_| shared.gave_up(&theirs, WENT_WRONG));
                 // Free before the answer goes, so the next call finds it so.
                 drop(slot);
                 // Too late, and nobody takes it.
                 let _ = send.send(answer);
             });
         if worker.is_err() {
-            return shared.gave_up(FAILED);
+            return shared.gave_up(caller, FAILED);
         }
         let left = deadline.saturating_duration_since(Instant::now());
         answer
             .recv_timeout(left)
-            .unwrap_or_else(|_| shared.gave_up(late))
+            .unwrap_or_else(|_| shared.gave_up(caller, late))
     }
 
     /// A free slot, waited for until `deadline`.
-    fn slot(&self, deadline: Instant) -> Option<Slot> {
+    fn slot(&self, caller: &Caller, deadline: Instant) -> Result<Slot, NoSlot> {
+        let vpn = match caller {
+            Caller::Computer => None,
+            Caller::Vpn { key_sha256, .. } => Some(key_sha256.clone()),
+        };
+        let mut working = lock(&self.shared.working);
+        if let Some(hash) = &vpn
+            && !working.waiting.insert(hash.clone())
+        {
+            return Err(NoSlot::OneWaits);
+        }
+        let full =
+            |w: &Working| w.slots >= SLOTS || vpn.as_ref().is_some_and(|h| w.at_work.contains(h));
         let left = deadline.saturating_duration_since(Instant::now());
         let (mut working, _) = self
             .shared
             .freed
-            .wait_timeout_while(lock(&self.shared.working), left, |n| *n >= SLOTS)
+            .wait_timeout_while(working, left, |w| full(w))
             .unwrap_or_else(PoisonError::into_inner);
-        if *working >= SLOTS || Instant::now() >= deadline {
-            return None;
+        if let Some(hash) = &vpn {
+            working.waiting.remove(hash);
         }
-        *working += 1;
-        Some(Slot(self.shared.clone()))
+        if full(&working) || Instant::now() >= deadline {
+            return Err(NoSlot::Late);
+        }
+        working.slots += 1;
+        if let Some(hash) = &vpn {
+            working.at_work.insert(hash.clone());
+        }
+        drop(working);
+        Ok(Slot {
+            shared: self.shared.clone(),
+            vpn,
+        })
     }
 }
 
+/// Why a call got no slot.
+enum NoSlot {
+    /// None came free in time.
+    Late,
+    /// This app on another device has a call waiting already.
+    OneWaits,
+}
+
 impl Shared {
-    /// This app's grant and key, if it is let in now.
-    fn find(&self) -> Option<(AppGrant, AppKey)> {
+    /// The caller's grant, if it is let in now.
+    fn find(&self, caller: &Caller) -> Option<AppGrant> {
         // With a data file of Dhruva's, only Dhruva's list counts. When that
         // can't be told, nobody is in.
         let list = match fs::symlink_metadata(self.saved_file()) {
@@ -528,16 +633,35 @@ impl Shared {
             Err(e) if e.kind() == io::ErrorKind::NotFound => &self.own_dir,
             Err(_) => return None,
         };
-        // Read each time: another server may have replaced the key.
-        let key = AppKey::load_or_make(&self.own_dir, &self.name).ok()?;
-        let app = Grants::at(list).find(&key)?;
-        Some((app, key))
+        match caller {
+            Caller::Computer => {
+                // Read each time: another server may have replaced the key.
+                let name = self.name.as_ref()?;
+                let key = AppKey::load_or_make(&self.own_dir, name).ok()?;
+                Grants::at(list).find(&key)
+            }
+            Caller::Vpn { key_sha256, .. } => {
+                // Without Dhruva there is no switch: running the server is it.
+                if list == &self.dhruva_data && !read_switch(list).on {
+                    return None;
+                }
+                Grants::at(list).find_vpn(key_sha256)
+            }
+        }
+    }
+
+    /// Ask Dhruva about an app on another device, only while the switch is on.
+    fn ask_vpn(&self, key_sha256: &str, device: IpAddr) -> Asked {
+        if !read_switch(&self.dhruva_data).on {
+            return Asked::Shut;
+        }
+        ask_vpn(&self.dhruva_data, key_sha256, device)
     }
 
     /// What to say when no answer was made. An app removed meanwhile gets the
     /// fixed text, as with an answer.
-    fn gave_up(&self, text: &str) -> Reply {
-        say(match self.find() {
+    fn gave_up(&self, caller: &Caller, text: &str) -> Reply {
+        say(match self.find(caller) {
             Some(_) => text,
             None => NOT_CONNECTED,
         })
@@ -547,9 +671,20 @@ impl Shared {
         self.dhruva_data.join(dhruva_engine::engine::DB_FILE)
     }
 
-    /// Put a request in front of the person, one at a time, and say what to
-    /// tell the app.
-    fn ask(&self) -> String {
+    /// Put a request in front of the person, and say what to tell the app.
+    fn ask(&self, caller: &Caller) -> String {
+        match caller {
+            Caller::Computer => match &self.name {
+                Some(name) => self.ask_here(name),
+                None => NOT_CONNECTED.to_string(),
+            },
+            // Never shares an answer: each key has its own code.
+            Caller::Vpn { key_sha256, device } => told(self.ask_vpn(key_sha256, *device)),
+        }
+    }
+
+    /// For the app on this computer, one question at a time.
+    fn ask_here(&self, name: &str) -> String {
         let mut asking = lock(&self.asking);
         if asking.running {
             let round = asking.round;
@@ -566,15 +701,12 @@ impl Shared {
         asking.running = true;
         drop(asking);
         let asked = catch_unwind(AssertUnwindSafe(|| {
-            let key = AppKey::load_or_make(&self.own_dir, &self.name).ok()?;
-            Some(ask(&self.dhruva_data, &self.name, &key))
+            let key = AppKey::load_or_make(&self.own_dir, name).ok()?;
+            Some(ask(&self.dhruva_data, name, &key))
         }));
         let answer = match asked {
-            Ok(Some(Asked::Waiting { code })) => {
-                format!("Check that Dhruva shows {code}, then tap Allow there and ask again.")
-            }
-            Ok(Some(Asked::Shut | Asked::Refused | Asked::Busy | Asked::Unknown) | None)
-            | Err(_) => NOT_CONNECTED.to_string(),
+            Ok(Some(asked)) => told(asked),
+            Ok(None) | Err(_) => NOT_CONNECTED.to_string(),
         };
         let mut asking = lock(&self.asking);
         asking.running = false;
@@ -586,19 +718,19 @@ impl Shared {
     }
 
     /// On the worker thread: the work, then the gate again.
-    fn work(&self, call: &Call, deadline: Instant) -> Reply {
+    fn work(&self, caller: &Caller, call: &Call, deadline: Instant) -> Reply {
         // Again: the wait for a slot may have been long.
-        let Some((app, key)) = self.find() else {
+        let Some(app) = self.find(caller) else {
             return say(NOT_CONNECTED);
         };
         let mut allow = app.allow;
         loop {
-            let reply = self.run(call, &app, &key, allow, deadline);
+            let reply = self.run(call, &app, allow, deadline);
             if let Some(hook) = &self.hooks.after_work {
                 hook();
             }
             // The permission of this moment is the one that counts.
-            let Some((now, _)) = self.find() else {
+            let Some(now) = self.find(caller) else {
                 return say(NOT_CONNECTED);
             };
             if !call.uses().lost(allow, now.allow) {
@@ -613,14 +745,7 @@ impl Shared {
         }
     }
 
-    fn run(
-        &self,
-        call: &Call,
-        app: &AppGrant,
-        key: &AppKey,
-        allow: Allow,
-        deadline: Instant,
-    ) -> Reply {
+    fn run(&self, call: &Call, app: &AppGrant, allow: Allow, deadline: Instant) -> Reply {
         if let Some(hook) = &self.hooks.before_work {
             hook();
         }
@@ -642,7 +767,6 @@ impl Shared {
                 data: &self.dhruva_data,
                 own_dir: &self.own_dir,
                 app,
-                key,
                 until: deadline,
             }),
         };
@@ -658,6 +782,16 @@ impl Shared {
             Err(ToolError::Failed(_)) => say(FAILED),
             Err(ToolError::Refused(why)) => say(&theirs(&why)),
         }
+    }
+}
+
+/// What to tell an app that is not let in, after asking Dhruva.
+fn told(asked: Asked) -> String {
+    match asked {
+        Asked::Waiting { code } => {
+            format!("Check that Dhruva shows {code}, then tap Allow there and ask again.")
+        }
+        Asked::Shut | Asked::Refused | Asked::Busy | Asked::Unknown => NOT_CONNECTED.to_string(),
     }
 }
 

@@ -17,7 +17,9 @@ use super::{
     Answer, Ctx, Dhruva, FromFiles, NAVIGATION, Point, Pos, RouteRef, ToolError, clean, degrees,
     from_files, json, nm, pos, round, text, time_arg, utc,
 };
-use crate::live::{AlarmsNow, Ask, No, Reached, Told, WeatherAsk, WeatherValue, ask_dhruva};
+use crate::live::{
+    AlarmsNow, Ask, No, Reached, Told, WeatherAsk, WeatherValue, ask_dhruva_by_hash,
+};
 
 const LIVE_OFF: &str = "This app may not read the boat's position or alarms. \
      A person can allow position in Dhruva, under Settings › Connected apps.";
@@ -116,7 +118,7 @@ pub(super) fn ask(d: &Dhruva, what: &Ask) -> Reached {
     let left = d.until.saturating_duration_since(Instant::now());
     let end = d.until - MARGIN.min(left / 4);
     loop {
-        let got = ask_dhruva(d.data, d.app.id, d.key, what, end);
+        let got = ask_dhruva_by_hash(d.data, d.app.id, &d.app.key_sha256, what, end);
         let again = d
             .until
             .checked_sub(RETRY_END)

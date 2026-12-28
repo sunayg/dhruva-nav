@@ -26,7 +26,7 @@ use dhruva_plugin_protocol::HostError;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::gate::{Allow, AppGrant, AppKey};
+use crate::gate::{Allow, AppGrant};
 use crate::reader::Reader;
 use crate::saved::Saved;
 
@@ -84,7 +84,6 @@ pub struct Dhruva<'a> {
     /// The MCP server's own folder, where drafts wait.
     pub own_dir: &'a Path,
     pub app: &'a AppGrant,
-    pub key: &'a AppKey,
     /// When the call ends.
     pub until: Instant,
 }

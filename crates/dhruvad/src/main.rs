@@ -116,7 +116,7 @@ fn serve(
     let own = own_dir().ok_or(NO_HOME)?;
     let dhruva_data = dhruva_data.or_else(dhruva_data_dir).ok_or(NO_HOME)?;
     mcp::serve(DeskConfig {
-        name,
+        name: Some(name),
         reader: ReaderConfig {
             own_dir: own,
             dhruva_data: Some(dhruva_data.clone()),

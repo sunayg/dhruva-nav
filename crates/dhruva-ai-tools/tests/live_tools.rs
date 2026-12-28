@@ -11,7 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
-use dhruva_ai_tools::desk::{Call, Desk, DeskConfig, DeskHooks, Reply};
+use dhruva_ai_tools::desk::{Call, Caller, Desk, DeskConfig, DeskHooks, Reply};
 use dhruva_ai_tools::drafts_box::{DraftBox, DraftState, Proposal};
 use dhruva_ai_tools::gate::{Allow, AppGrant, AppKey, Grants};
 use dhruva_ai_tools::live::{
@@ -20,6 +20,7 @@ use dhruva_ai_tools::live::{
 };
 use dhruva_ai_tools::reader::ReaderConfig;
 use dhruva_ai_tools::tools::*;
+use dhruva_ai_tools::vpn::{Switch, VpnKey, save_switch};
 use dhruva_core::LatLon;
 use dhruva_engine::store::Store;
 use dhruva_engine::{Engine, EngineConfig, Route, Waypoint};
@@ -75,7 +76,7 @@ impl World {
 
     fn config(&self) -> DeskConfig {
         DeskConfig {
-            name: NAME.into(),
+            name: Some(NAME.into()),
             dhruva_data: self.data(),
             reader: ReaderConfig {
                 own_dir: self.own(),
@@ -793,4 +794,28 @@ fn a_problem_with_a_path_in_it_is_not_passed_on() {
             .unwrap()
             .starts_with("Dhruva reports a problem")
     );
+}
+
+/// An app on another device proves itself to the open Dhruva with the hash of
+/// its key, which is all the desk has of it.
+#[test]
+fn an_app_on_another_device_gets_the_position_from_an_open_dhruva() {
+    let w = World::new();
+    save_switch(
+        &w.data(),
+        &Switch {
+            on: true,
+            device: None,
+        },
+    )
+    .unwrap();
+    let hash = VpnKey::make().unwrap().sha256();
+    Grants::at(&w.data()).add_vpn("Phone", &hash, ALL).unwrap();
+    let (_open, _) = w.open(fake(|_, _| Ok(boat(3, false))));
+    let caller = Caller::Vpn {
+        key_sha256: hash,
+        device: "100.101.102.103".parse().unwrap(),
+    };
+    let a = ok(w.desk().call_for(&caller, Call::BoatStatus));
+    assert!(a.to_string().contains("40.12"), "{a}");
 }
