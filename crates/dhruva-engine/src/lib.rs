@@ -21,6 +21,7 @@ pub mod motion;
 pub mod nav_snapshot;
 pub mod plugins;
 pub mod position;
+pub mod route_check;
 mod safety_split;
 mod safety_store;
 pub(crate) mod signal;

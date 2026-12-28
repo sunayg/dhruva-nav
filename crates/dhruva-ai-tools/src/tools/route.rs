@@ -3,9 +3,9 @@
 //! Checking a route against the charts, and its distances and times.
 
 use chrono::Duration;
-use dhruva_core::{LatLon, M_PER_NM, bearing_deg, distance_nm};
+use dhruva_core::{LatLon, bearing_deg, distance_nm};
 use dhruva_engine::EngineError;
-use dhruva_engine::plugins::chart_query::BASE_MAP_BERTH_MIN_M;
+use dhruva_engine::route_check::{Asked, all_clear, findings};
 use dhruva_engine::store::Store;
 use dhruva_plugin_protocol::{
     ChartOptions, ChartSegment, LatLon as WireLatLon, SegmentClass, SegmentResult,
@@ -163,104 +163,25 @@ struct Checked {
     note: &'static str,
 }
 
-/// "Leg 3 crosses land." or "Legs 1 and 3 cross land."
-fn sentence(legs: &[usize], one: &str, many: &str) -> String {
-    if let [leg] = legs {
-        return format!("Leg {leg} {one}.");
-    }
-    let mut names: Vec<String> = legs
-        .iter()
-        .take(MAX_NAMED_LEGS)
-        .map(usize::to_string)
-        .collect();
-    let rest = legs.len() - names.len();
-    if rest > 0 {
-        names.push(format!("{rest} more"));
-    }
-    let last = names.pop().unwrap_or_default();
-    format!("Legs {} and {last} {many}.", names.join(", "))
-}
-
-/// A depth or distance asked for, in metres, as it was used: up to 4
-/// decimals, at least 1.
-fn as_used(v: f64) -> String {
-    let text = format!("{v:.4}");
-    let text = text.trim_end_matches('0');
-    if text.ends_with('.') {
-        format!("{text}0")
-    } else {
-        text.to_string()
-    }
-}
-
-/// What the check was asked, to word its findings.
-#[derive(Clone, Copy)]
-struct Asked {
-    min_depth_m: f64,
-    clearance_m: f64,
-}
-
-impl Asked {
-    /// What one leg, and several, do to get this result; none for clear.
-    /// With a clearance a leg need not cross what it is faulted for.
-    fn fault(self, class: SegmentClass, base_map_only: bool) -> Option<(String, String)> {
-        let near = |within: &str, what: &str| {
-            (
-                format!("crosses or comes within {within} of {what}"),
-                format!("cross or come within {within} of {what}"),
-            )
-        };
-        let clearance = format!("{} m", as_used(self.clearance_m));
-        let close = self.clearance_m > 0.0;
-        let water = format!(
-            "a danger or water shallower than {} m",
-            as_used(self.min_depth_m)
-        );
-        Some(match class {
-            // The base map is coarse: the engine keeps well off its land.
-            SegmentClass::Land if base_map_only => {
-                let berth = if self.clearance_m > BASE_MAP_BERTH_MIN_M {
-                    clearance
-                } else {
-                    format!("{} nm", BASE_MAP_BERTH_MIN_M / M_PER_NM)
-                };
-                near(&berth, "land on the coarse base map")
-            }
-            SegmentClass::Land if close => near(&clearance, "land"),
-            SegmentClass::Land => ("crosses land".into(), "cross land".into()),
-            SegmentClass::Shallow if close => near(&clearance, &water),
-            SegmentClass::Shallow => (format!("has {water}"), format!("have {water}")),
-            SegmentClass::Unknown if close => near(&clearance, "water with no chart depths"),
-            SegmentClass::Unknown => (
-                "has water with no chart depths".into(),
-                "have water with no chart depths".into(),
-            ),
-            SegmentClass::Clear => return None,
-        })
-    }
-}
-
 /// The first line: what could not be read, then the worst there is.
 fn summary(results: &[SegmentResult], asked: Asked, missing: bool, skipped: bool) -> String {
-    let of = |class, base: Option<bool>| -> Option<String> {
-        let legs: Vec<usize> = results
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| r.class == class && base.is_none_or(|b| r.base_map_only == b))
-            .map(|(i, _)| i + 1)
-            .collect();
-        let (one, many) = asked.fault(class, base == Some(true))?;
-        (!legs.is_empty()).then(|| sentence(&legs, &one, &many))
-    };
-    // Charted land and the base map's are worded apart.
-    let land: Vec<String> = [false, true]
-        .into_iter()
-        .filter_map(|base| of(SegmentClass::Land, Some(base)))
-        .collect();
-    let worst = (!land.is_empty())
-        .then(|| land.join(" "))
-        .or_else(|| of(SegmentClass::Shallow, None))
-        .or_else(|| of(SegmentClass::Unknown, None));
+    // Only the worst kind is told here: the legs hold the rest.
+    let worst = [
+        SegmentClass::Land,
+        SegmentClass::Shallow,
+        SegmentClass::Unknown,
+    ]
+    .into_iter()
+    .find(|class| results.iter().any(|r| r.class == *class))
+    .map(|worst| {
+        let mut only = results.to_vec();
+        for r in &mut only {
+            if r.class != worst {
+                r.class = SegmentClass::Clear;
+            }
+        }
+        findings(&only, asked, MAX_NAMED_LEGS).join(" ")
+    });
     let mut line = Vec::new();
     if missing {
         line.push("A chart folder is missing. No leg is called clear.".to_string());
@@ -270,11 +191,7 @@ fn summary(results: &[SegmentResult], asked: Asked, missing: bool, skipped: bool
     }
     match worst {
         Some(worst) => line.push(worst),
-        None if !missing => line.push(format!(
-            "All legs are clear of land, dangers and water shallower than \
-             {} m on the charts read.",
-            as_used(asked.min_depth_m)
-        )),
+        None if !missing => line.push(all_clear(asked)),
         None => {}
     }
     line.join(" ")
