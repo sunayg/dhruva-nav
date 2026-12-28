@@ -464,6 +464,15 @@ fn app_events(rx: &std::sync::mpsc::Receiver<EngineEvent>) -> usize {
         .count()
 }
 
+/// Wait until the supervisor has heard of every field change `plugin` made.
+/// The plugin gets its answer a moment before that; its field calls run one
+/// at a time, so the answer to one more says that the last is over. (Skips
+/// what the host was sent meanwhile: count with `time_calls`.)
+fn settle(r: &Rig, h: &FakeHost, plugin: &str) {
+    let _ = r.ask(h, plugin, Request::FieldAbort { upload: 99 });
+    r.engine.plugins_barrier();
+}
+
 fn advance_ms(r: &Rig, ms: u64) {
     r.time.advance(Duration::from_millis(ms));
     r.engine.plugins_barrier();
@@ -481,12 +490,16 @@ fn the_app_hears_when_a_field_is_published_replaced_removed_or_evicted() {
         assert_eq!(app_events(&rx), 0, "{what}: once");
     };
     let id = send_field(&r, &h, A, "run-a", 2, None).unwrap();
+    settle(&r, &h, A);
     heard("published");
     send_field(&r, &h, A, "run-a", 2, Some(id.clone())).unwrap();
+    settle(&r, &h, A);
     heard("replaced");
     r.ask(&h, A, Request::FieldRemove(id)).unwrap();
+    settle(&r, &h, A);
     heard("removed");
     send_field(&r, &h, A, "run-b", 2, None).unwrap();
+    settle(&r, &h, A);
     heard("published");
     r.engine.plugin_set_on(A, false).unwrap();
     heard("gone with its plugin");
@@ -496,6 +509,7 @@ fn the_app_hears_when_a_field_is_published_replaced_removed_or_evicted() {
     for i in 0..6 {
         send_field(&r, &h, A, &format!("run-{i}"), 2, None).unwrap();
     }
+    settle(&r, &h, A);
     advance_ms(&r, 250);
     assert!((1..=2).contains(&app_events(&rx)));
 }
@@ -538,6 +552,7 @@ fn the_app_hears_when_a_field_layer_is_switched_or_changes_look() {
     let r = Rig::new(vec![plug(A)]);
     let h = up_wants(&r, &[(A, vec![])], &[]);
     send_field(&r, &h, A, "run-a", 2, None).unwrap();
+    settle(&r, &h, A);
     advance_ms(&r, 500);
     let rx = r.engine.subscribe();
     let l = r.engine.field_layers().remove(0);
@@ -578,7 +593,7 @@ fn a_change_while_a_plugin_starts_is_not_missed() {
     let is_load = |m: &ToHost| matches!(m, ToHost::Load { plugin, .. } if plugin.0 == B);
     h.wait_for(WAIT, is_load).expect("load");
     send_field(&r, &h, A, "run-a", 2, None).unwrap();
-    r.engine.plugins_barrier();
+    settle(&r, &h, A);
     h.send(&FromHost::Loaded {
         plugin: PluginId(B.into()),
         offers: Offers {
@@ -601,6 +616,7 @@ fn a_plugin_is_not_told_of_its_own_fields() {
     assert_eq!(next_time_event(&h, B), TimeEvent::FieldsChanged);
     send_field(&r, &h, A, "run-a", 2, Some(id.clone())).unwrap();
     r.ask(&h, A, Request::FieldRemove(id)).unwrap();
+    settle(&r, &h, A);
     for _ in 0..3 {
         advance_ms(&r, 1_000);
     }
@@ -613,6 +629,7 @@ fn no_event_without_fields_read_or_without_asking() {
     // B asks without the permission; C has it and does not ask.
     let h = up_wants(&r, &[(A, vec![]), (B, vec![FIELDS]), (C, vec![])], &[]);
     send_field(&r, &h, A, "run-a", 2, None).unwrap();
+    settle(&r, &h, A);
     for _ in 0..3 {
         advance_ms(&r, 1_000);
     }
@@ -631,6 +648,7 @@ fn forty_fields_make_one_waiting_event() {
     for i in 0..40 {
         send_field(&r, &h, A, &format!("run-{i}"), 2, None).unwrap();
     }
+    settle(&r, &h, A);
     advance_ms(&r, 5_000);
     assert_eq!(time_calls(&h, B).len(), 1, "nothing while it is busy");
     h.send(&FromHost::CallDone {
@@ -643,6 +661,7 @@ fn forty_fields_make_one_waiting_event() {
     // Two more, inside the same second: told when it is over.
     for i in 0..2 {
         send_field(&r, &h, A, &format!("more-{i}"), 2, None).unwrap();
+        settle(&r, &h, A);
         advance_ms(&r, 100);
     }
     assert_eq!(time_calls(&h, B).len(), 2);

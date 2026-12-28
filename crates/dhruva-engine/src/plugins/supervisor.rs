@@ -4368,17 +4368,17 @@ impl Sup {
                 }
                 let result = catch_unwind(AssertUnwindSafe(work))
                     .unwrap_or_else(|_| Err(HostError::Failed("the field call failed".into())));
-                if epoch.load(Ordering::SeqCst) != want {
-                    return;
-                }
-                if outbox.push(ToHost::Reply { req, result }).is_err() {
+                if epoch.load(Ordering::SeqCst) == want
+                    && outbox.push(ToHost::Reply { req, result }).is_err()
+                {
                     let _ = outbox.push(ToHost::Reply {
                         req,
                         result: Err(HostError::Busy),
                     });
                 }
                 // A replace, a remove or an eviction tells the readers: the
-                // supervisor delivers it (never waits).
+                // supervisor delivers it (never waits). Also when the run has
+                // stopped meanwhile: the change is made.
                 if fields_after.has_notices() {
                     inbox_shared.inbox.push_ctl(Cmd::FieldNotices);
                 }
