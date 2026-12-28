@@ -14,5 +14,7 @@ pub mod pairing;
 pub mod reader;
 #[cfg(feature = "reader")]
 pub mod saved;
+/// The tools themselves. Only the desk calls these: they do not look at the
+/// gate.
 #[cfg(feature = "reader")]
 pub mod tools;

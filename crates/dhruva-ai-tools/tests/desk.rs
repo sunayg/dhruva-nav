@@ -604,6 +604,187 @@ fn an_answer_too_long_is_not_cut() {
     );
 }
 
+/// A call that takes too long, while the app is removed.
+#[test]
+fn removed_during_a_timed_out_call_gets_nothing() {
+    let w = World::new();
+    let app = w.let_in(ALL);
+    let data = w.data();
+    let desk = w.desk_with(DeskHooks {
+        wait: Some(Duration::from_millis(500)),
+        before_work: Some(Arc::new(move || {
+            let _ = Grants::at(&data).remove(app.id);
+            thread::sleep(Duration::from_secs(2));
+        })),
+        ..DeskHooks::default()
+    });
+    assert_eq!(text(desk.call(routes_call())), FIXED);
+}
+
+#[test]
+fn removed_while_waiting_for_a_slot_gets_nothing() {
+    let w = World::new();
+    let app = w.let_in(ALL);
+    let latch = Arc::new(Latch::default());
+    let held = latch.clone();
+    let desk = Arc::new(w.desk_with(DeskHooks {
+        wait: Some(Duration::from_secs(2)),
+        before_work: Some(Arc::new(move || held.hold())),
+        ..DeskHooks::default()
+    }));
+    let call = |desk: &Arc<Desk>| {
+        let desk = desk.clone();
+        thread::spawn(move || text(desk.call(routes_call())))
+    };
+    let first: Vec<_> = (0..2).map(|_| call(&desk)).collect();
+    let start = Instant::now();
+    while latch.came() < 2 {
+        assert!(start.elapsed() < EVENT_WAIT);
+        thread::sleep(Duration::from_millis(10));
+    }
+    let third = call(&desk);
+    thread::sleep(Duration::from_millis(300));
+    Grants::at(&w.data()).remove(app.id).unwrap();
+    assert_eq!(third.join().unwrap(), FIXED);
+    assert_eq!(latch.came(), 2);
+    for c in first {
+        assert_eq!(c.join().unwrap(), FIXED);
+    }
+    latch.open();
+}
+
+#[test]
+fn removed_before_a_panic_gets_nothing() {
+    let w = World::new();
+    let app = w.let_in(ALL);
+    let data = w.data();
+    let desk = w.desk_with(DeskHooks {
+        before_work: Some(Arc::new(move || {
+            let _ = Grants::at(&data).remove(app.id);
+            panic!("a test panic");
+        })),
+        ..DeskHooks::default()
+    });
+    assert_eq!(text(desk.call(routes_call())), FIXED);
+}
+
+/// Every text a tool writes about a bad question gets to the caller as it is.
+#[test]
+fn what_a_tool_says_about_a_bad_question_is_passed_on() {
+    let w = World::new();
+    w.let_in(ALL);
+    let desk = w.desk();
+    let p = |lat_deg, lon_deg| Point { lat_deg, lon_deg };
+    let ok = p(40.0, -73.95);
+    let check = |route, min_depth_m, clearance_m| {
+        Call::CheckRoute(CheckRouteArgs {
+            route,
+            min_depth_m,
+            clearance_m,
+        })
+    };
+    let times = |speed_kn, start: Option<&str>| {
+        Call::RouteTimes(RouteTimesArgs {
+            route: RouteRef::Points(vec![ok, ok]),
+            speed_kn,
+            start_utc: start.map(Into::into),
+        })
+    };
+    let tides = |station_id: Option<&str>, point, date: Option<&str>| {
+        Call::Tides(TidesArgs {
+            station_id: station_id.map(Into::into),
+            point,
+            date: date.map(Into::into),
+        })
+    };
+    let image = |centre, width_nm| {
+        Call::ChartImage(ChartImageArgs {
+            centre,
+            width_nm,
+            mode: None,
+        })
+    };
+    let marks = |south_deg, north_deg, name: Option<&str>| {
+        Call::Marks(MarksArgs {
+            name: name.map(Into::into),
+            south_deg,
+            west_deg: south_deg,
+            north_deg,
+            east_deg: north_deg,
+        })
+    };
+    let routes = |name: Option<&str>, id: Option<&str>| {
+        Call::Routes(RoutesArgs {
+            name: name.map(Into::into),
+            id: id.map(Into::into),
+        })
+    };
+    let nil = uuid::Uuid::nil().to_string();
+    let bad = [
+        (chart_at_call(91.5), "point: latitude 91.5 is not"),
+        (chart_at_call(f64::NAN), "point: latitude NaN is not"),
+        (
+            check(RouteRef::Points(vec![ok, p(1.0, -1e30)]), None, None),
+            "Point 2: longitude",
+        ),
+        (
+            check(RouteRef::Points(vec![ok]), None, None),
+            "A route needs 2 to 500 points. This one has 1.",
+        ),
+        (
+            check(RouteRef::Points(vec![ok, ok]), Some(-1.0), None),
+            "min_depth_m must be 0 to 1000.",
+        ),
+        (
+            check(RouteRef::Points(vec![ok, ok]), None, Some(-1.0)),
+            "clearance_m must be 0 to 5000.",
+        ),
+        (
+            check(RouteRef::Saved("none".into()), None, None),
+            "No saved route",
+        ),
+        (times(0.0, None), "speed_kn must be"),
+        (times(5.0, Some("soon")), "start_utc must be a UTC time"),
+        (tides(None, None, None), "Give a point or a station_id"),
+        (tides(None, Some(ok), Some("x")), "date needs a station_id."),
+        (tides(Some("none"), None, Some("x")), "date must be like"),
+        (tides(Some("none"), None, None), "No station has that"),
+        (image(p(86.0, 0.0), 1.0), "centre: there is no picture"),
+        (image(ok, 0.1), "width_nm must be"),
+        (find(""), "name must have"),
+        (marks(Some(1.0), None, None), "A box needs"),
+        (marks(Some(2.0), Some(1.0), None), "south_deg is above"),
+        (
+            marks(Some(1.0), Some(2.0), Some("a")),
+            "Give a name or a box",
+        ),
+        (marks(Some(95.0), Some(2.0), None), "south west corner:"),
+        (marks(Some(1.0), Some(200.0), None), "north east corner:"),
+        (routes(Some("a"), Some(&nil)), "Give a name or an id"),
+        (routes(None, Some(&nil)), "No saved route has that id."),
+        (
+            Call::Tracks(TracksArgs {
+                id: Some(nil.clone()),
+                ..TracksArgs::default()
+            }),
+            "No saved track has that id.",
+        ),
+    ];
+    for (call, want) in bad {
+        let got = text(desk.call(call));
+        assert!(got.starts_with(want), "{want}: {got}");
+    }
+}
+
+#[test]
+fn a_dhruva_folder_with_dots_is_refused() {
+    let w = World::new();
+    let mut cfg = w.config();
+    cfg.dhruva_data = w.tmp.path().join("none/../dhruva");
+    assert!(Desk::new(cfg).is_err());
+    assert!(!w.own().exists());
+}
+
 #[test]
 fn log_keeps_fifty_and_no_positions() {
     let w = World::new();
@@ -620,18 +801,30 @@ fn log_keeps_fifty_and_no_positions() {
         start_utc: None,
     }));
 
+    desk.call(chart_at_call(12.345678));
     let log = look_ups(&w.own(), app.id);
     assert_eq!(log.len(), 50);
+    assert_eq!(log[0].tool, "chart_at");
+    let log = &log[1..];
     assert_eq!(
         (log[0].tool.as_str(), log[0].allowed),
         ("route_times", false)
     );
     assert_eq!((log[1].tool.as_str(), log[1].allowed), ("find_place", true));
     assert_eq!((log[2].tool.as_str(), log[2].allowed), ("marks", false));
+    // Each entry holds these three things and nothing else.
     let file = w.own().join("look-ups").join(format!("{}.json", app.id));
-    let raw = fs::read_to_string(file).unwrap();
-    for kept_out in ["Secret", "40.1", "73.9"] {
-        assert!(!raw.contains(kept_out), "{kept_out} in {raw}");
+    let entries: Vec<serde_json::Map<String, serde_json::Value>> =
+        serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+    for entry in entries {
+        let mut keys: Vec<&String> = entry.keys().collect();
+        keys.sort();
+        assert_eq!(keys, ["allowed", "at", "tool"]);
+        let tool = entry["tool"].as_str().unwrap();
+        assert!(
+            ["marks", "find_place", "route_times", "chart_at"].contains(&tool),
+            "{tool}"
+        );
     }
 }
 

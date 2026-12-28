@@ -857,3 +857,28 @@ fn skipped_charts_are_named() {
     assert_eq!(errors.len(), 20, "{errors:?}");
     assert!(errors[0].starts_with("bad00.mbtiles: "), "{errors:?}");
 }
+
+/// Some of the engine's reasons hold whole paths: only names get out.
+#[test]
+fn a_damaged_base_map_is_named_without_its_path() {
+    let f = Folders::new();
+    let world = f.charts().join("world");
+    std::fs::create_dir_all(&world).unwrap();
+    // A shapefile header that says it holds points, not polygons.
+    let mut header = [0u8; 100];
+    header[..4].copy_from_slice(&9994u32.to_be_bytes());
+    header[24..28].copy_from_slice(&50u32.to_be_bytes());
+    header[28..32].copy_from_slice(&1000u32.to_le_bytes());
+    header[32..36].copy_from_slice(&1u32.to_le_bytes());
+    for name in ["basemap_full.shp", "basemap_full.shx"] {
+        std::fs::write(world.join(name), header).unwrap();
+    }
+    let r = reader(ReaderConfig {
+        own_dir: f.own(),
+        dhruva_data: None,
+        charts: vec![f.charts()],
+        tides: Vec::new(),
+    });
+    let errors = r.chart_errors();
+    assert_eq!(errors, ["world: could not be read"], "{errors:?}");
+}

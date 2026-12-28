@@ -326,8 +326,10 @@ impl Reader {
             .into_iter()
             .take(MAX_CHART_ERRORS)
             .map(|(path, why)| {
-                let name = path.file_name().unwrap_or(path.as_os_str());
-                format!("{}: {why}", name.to_string_lossy())
+                // A path with no last part is not a name to give.
+                let name = path.file_name().map(|n| n.to_string_lossy());
+                let name = name.as_deref().unwrap_or("chart");
+                format!("{name}: {}", without_paths(&why))
             })
             .collect();
         (named, more)
@@ -675,6 +677,16 @@ impl Shared {
             }
         }
         Ok(())
+    }
+}
+
+/// The engine's reason for skipping a chart, unless it holds a path: paths
+/// can't be cut out safely, so then nothing of it is kept.
+fn without_paths(why: &str) -> &str {
+    if why.replace("I/O", "").contains(['/', '\\']) {
+        "could not be read"
+    } else {
+        why
     }
 }
 

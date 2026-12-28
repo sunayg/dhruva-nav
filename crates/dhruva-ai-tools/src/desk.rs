@@ -46,6 +46,67 @@ const FAILED: &str = "Dhruva's MCP server could not do that. Try again.";
 const NO_CHARTS: &str = "The charts could not be prepared.";
 const NOT_READY: &str = "The charts are not ready. Ask again.";
 const BAD_INPUT: &str = "Dhruva can't use that. Change the question and ask again.";
+/// Every text a tool or the reader may pass on to an AI app. `#` stands for
+/// a number, `*` for a file's own name.
+const KNOWN: &[&str] = &[
+    // What a tool says about a question it can't use.
+    "point: latitude # is not between -90 and 90.",
+    "point: longitude # is not between -180 and 180.",
+    "Point #: latitude # is not between -90 and 90.",
+    "Point #: longitude # is not between -180 and 180.",
+    "near: latitude # is not between -90 and 90.",
+    "near: longitude # is not between -180 and 180.",
+    "centre: latitude # is not between -90 and 90.",
+    "centre: longitude # is not between -180 and 180.",
+    "south west corner: latitude # is not between -90 and 90.",
+    "south west corner: longitude # is not between -180 and 180.",
+    "north east corner: latitude # is not between -90 and 90.",
+    "north east corner: longitude # is not between -180 and 180.",
+    "radius_nm must be above 0 and at most #.",
+    "centre: there is no picture beyond # degrees of latitude.",
+    "width_nm must be # to #.",
+    "A route needs 2 to # points. This one has #.",
+    "min_depth_m must be 0 to #.",
+    "clearance_m must be 0 to #.",
+    "speed_kn must be # to #.",
+    "start_utc is too far off.",
+    "start_utc must be a UTC time like 2026-05-01T09:30:00Z.",
+    "from_utc must be a UTC time like 2026-05-01T09:30:00Z.",
+    "to_utc must be a UTC time like 2026-05-01T09:30:00Z.",
+    "name must have 1 to # characters.",
+    "id is not an id from a list.",
+    "Give a name or an id, not both.",
+    "Give a name or a box, not both.",
+    "A box needs south_deg, west_deg, north_deg and east_deg.",
+    "south_deg is above north_deg.",
+    "More than one saved route has that name. Give its id, from routes.",
+    "No saved route has that name or id.",
+    "No saved route has that id.",
+    "No saved track has that id.",
+    "Nothing is saved on this computer.",
+    "date must be like 2026-05-01.",
+    "date needs a station_id.",
+    "Give a point or a station_id, one of the two.",
+    "No station has that station_id. Ask with a point to find stations.",
+    "No station has that station_id. Ask with a point to find stations. \
+     Some tide files could not be read.",
+    "The route is too long to check.",
+    "segment #: the ends are exactly opposite, so there is no shorter arc",
+    // Why there is no answer now.
+    "Open Dhruva once, then ask again.",
+    "The charts are not ready.",
+    "The charts are not ready. Ask again.",
+    "The charts are busy. Ask again in a few seconds. \
+     If it keeps happening, ask about a shorter route.",
+    "The charts are busy. Ask again in a few seconds. \
+     If it keeps happening, ask with a smaller radius.",
+    // The reader's.
+    "The charts could not be prepared.",
+    "Two AI apps are using Dhruva's charts already.",
+    "Not enough free space to prepare the charts.",
+    "The MCP server's folder is in Dhruva's folder. It needs a folder of its own.",
+    "Two tide files are named *. Give them different names.",
+];
 const TOO_LONG: &str = "The answer is too long to send. Ask for less: a smaller area, \
      or one route, station or track.";
 
@@ -232,7 +293,13 @@ impl Desk {
         let mut reader = cfg.reader;
         reader.dhruva_data = Some(cfg.dhruva_data.clone());
         let own_dir = path::absolute(&reader.own_dir)?;
-        let theirs = real_path(&path::absolute(&cfg.dhruva_data)?);
+        let theirs = path::absolute(&cfg.dhruva_data)?;
+        if theirs.components().any(|c| c == Component::ParentDir) {
+            return Err(GateError::Io(io::Error::other(
+                "Give Dhruva's folder without \"..\" in it.",
+            )));
+        }
+        let theirs = real_path(&theirs);
         // `..` after a folder that isn't there yet would slip past the check.
         if own_dir.components().any(|c| c == Component::ParentDir)
             || real_path(&own_dir).starts_with(theirs)
@@ -281,7 +348,7 @@ impl Desk {
             },
         );
         let Some(slot) = self.slot(deadline) else {
-            return say(STILL_WORKING);
+            return shared.gave_up(STILL_WORKING);
         };
         let (send, answer) = sync_channel(1);
         let worker = thread::Builder::new()
@@ -289,18 +356,19 @@ impl Desk {
             .spawn(move || {
                 let shared = &slot.0;
                 let made = catch_unwind(AssertUnwindSafe(|| shared.work(&call, deadline)));
+                let answer = made.unwrap_or_else(|_| shared.gave_up(WENT_WRONG));
                 // Free before the answer goes, so the next call finds it so.
                 drop(slot);
                 // Too late, and nobody takes it.
-                let _ = send.send(made.unwrap_or_else(|_| say(WENT_WRONG)));
+                let _ = send.send(answer);
             });
         if worker.is_err() {
-            return say(FAILED);
+            return shared.gave_up(FAILED);
         }
         let left = deadline.saturating_duration_since(Instant::now());
         answer
             .recv_timeout(left)
-            .unwrap_or_else(|_| say(STILL_WORKING))
+            .unwrap_or_else(|_| shared.gave_up(STILL_WORKING))
     }
 
     /// A free slot, waited for until `deadline`.
@@ -332,6 +400,15 @@ impl Shared {
         // Read each time: another server may have replaced the key.
         let key = AppKey::load_or_make(&self.own_dir, &self.name).ok()?;
         Grants::at(list).find(&key)
+    }
+
+    /// What to say when no answer was made. An app removed meanwhile gets the
+    /// fixed text, as with an answer.
+    fn gave_up(&self, text: &str) -> Answer {
+        say(match self.find() {
+            Some(_) => text,
+            None => NOT_CONNECTED,
+        })
     }
 
     fn saved_file(&self) -> PathBuf {
@@ -435,15 +512,33 @@ impl Shared {
     }
 }
 
-/// `text` if it is fit for an AI app to read: no path and no wording meant
-/// for a log. `instead` if not.
+/// `text` if it is one of [`KNOWN`], `instead` if not: the engine's own
+/// words may hold paths.
 fn plain(text: String, instead: &str) -> String {
-    let logged = ["store error", "chart error", "bad file", "cannot "];
-    if text.contains(['/', '\\']) || logged.iter().any(|p| text.starts_with(p)) {
-        instead.to_string()
-    } else {
+    if KNOWN.iter().any(|k| fits(&text, k)) {
         text
+    } else {
+        instead.to_string()
     }
+}
+
+/// Whether `text` is `template`, with a number for each `#` and a file's name
+/// for each `*`.
+fn fits(text: &str, template: &str) -> bool {
+    let Some(at) = template.find(['#', '*']) else {
+        return text == template;
+    };
+    let Some(rest) = text.strip_prefix(&template[..at]) else {
+        return false;
+    };
+    let (kind, after) = template[at..].split_at(1);
+    let allowed = |c: char| match kind {
+        "#" => c.is_ascii_digit() || ".-+eENaNinf".contains(c),
+        _ => !c.is_control() && c != '/' && c != '\\',
+    };
+    rest.char_indices()
+        .take_while(|&(_, c)| allowed(c))
+        .any(|(i, c)| fits(&rest[i + c.len_utf8()..], after))
 }
 
 /// An answer over the limit is not cut: half an answer can mislead.
@@ -471,6 +566,25 @@ mod tests {
         assert!(!kept("cannot start a thread: no"));
         assert!(!kept("store error: database is locked"));
         assert!(!kept("no such file /home/x/y"));
+        // Words that are not known are not passed on, path or not.
+        assert!(!kept("the database disk image is malformed"));
+        assert!(!kept("point: latitude home is not between -90 and 90."));
+        assert!(!kept(
+            "Two tide files are named a/b. Give them different names."
+        ));
+        assert!(kept(
+            "segment 3: the ends are exactly opposite, so there is no shorter arc"
+        ));
+    }
+
+    /// The numbers the design and the plan set.
+    #[test]
+    fn the_limits_are_as_decided() {
+        assert_eq!(WAIT, Duration::from_secs(20));
+        assert_eq!(SLOTS, 2);
+        assert_eq!(MAX_TEXT_BYTES, 64 * 1024);
+        assert_eq!(MAX_PICTURE_BYTES, 4 * 1024 * 1024);
+        assert_eq!(crate::look_ups::KEPT, 50);
     }
 
     #[test]
