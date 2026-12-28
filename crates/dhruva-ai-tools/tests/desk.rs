@@ -1174,7 +1174,7 @@ fn one_vpn_app_can_not_take_both_slots() {
     let w = World::new();
     w.save_route("Secret cove", 3, "p");
     w.let_in(ALL);
-    let (hash, _) = let_in_vpn(&w, ALL);
+    let (hash, app) = let_in_vpn(&w, ALL);
     let latch = Arc::new(Latch::default());
     let held = latch.clone();
     let desk = Arc::new(w.desk_with(DeskHooks {
@@ -1209,6 +1209,62 @@ fn one_vpn_app_can_not_take_both_slots() {
         assert!(answer.contains("Secret cove"), "{answer}");
     }
     assert_eq!(latch.came(), 3);
+    // The call sent away wrote nothing.
+    assert_eq!(look_ups(&w.own(), app.id).len(), 2);
+}
+
+#[test]
+fn two_vpn_apps_at_once_have_their_own_codes_and_permissions() {
+    let w = World::new();
+    w.save_route("Secret cove", 3, "p");
+    switch(&w, true);
+    let latch = Arc::new(Latch::default());
+    let held = latch.clone();
+    let desk = Arc::new(vpn_desk(
+        &w,
+        DeskHooks {
+            before_work: Some(Arc::new(move || held.hold())),
+            ..DeskHooks::default()
+        },
+    ));
+    let (send, events) = channel();
+    let window = Window::open(&w.data(), send).unwrap();
+    let mut hashes = Vec::new();
+    for allow in [ALL, NONE] {
+        let key = VpnKey::make().unwrap();
+        let hash = key.sha256();
+        window.expect("Phone", &key).unwrap();
+        let want = code_text(&code(&hash));
+        assert_eq!(text(desk.call_for(&over_vpn(&hash), routes_call())), want);
+        let (id, shown) = request(&events);
+        assert_eq!(shown, code(&hash));
+        window.answer(id, Some(allow)).unwrap();
+        hashes.push(hash);
+    }
+    let answers: Vec<_> = hashes
+        .iter()
+        .map(|hash| {
+            let (desk, caller) = (desk.clone(), over_vpn(hash));
+            thread::spawn(move || text(desk.call_for(&caller, routes_call())))
+        })
+        .collect();
+    let start = Instant::now();
+    while latch.came() < 2 {
+        assert!(start.elapsed() < EVENT_WAIT, "not both at work");
+        thread::yield_now();
+    }
+    latch.open();
+    let answers: Vec<String> = answers.into_iter().map(|a| a.join().unwrap()).collect();
+    assert!(answers[0].contains("Secret cove"), "{}", answers[0]);
+    assert!(!answers[1].contains("Secret cove"), "{}", answers[1]);
+}
+
+#[test]
+fn a_caller_says_neither_hash_nor_address_when_printed() {
+    let hash = VpnKey::make().unwrap().sha256();
+    let printed = format!("{:?}", over_vpn(&hash));
+    assert!(!printed.contains(&hash), "{printed}");
+    assert!(!printed.contains("100.101"), "{printed}");
 }
 
 #[test]

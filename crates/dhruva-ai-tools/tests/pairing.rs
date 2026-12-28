@@ -695,3 +695,57 @@ fn a_yes_adds_a_vpn_app_and_a_no_adds_nothing() {
     grants.remove(app.id).unwrap();
     assert_eq!(ask_vpn(dir.path(), &yes.sha256(), phone()), Asked::Unknown);
 }
+
+#[test]
+fn a_second_device_with_the_same_key_gets_no_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let (window, events) = open(dir.path());
+    let secret = VpnKey::make().unwrap();
+    window.expect("Phone", &secret).unwrap();
+    assert_eq!(
+        ask_vpn(dir.path(), &secret.sha256(), phone()),
+        vpn_waiting(&secret)
+    );
+    request(&events);
+    let other: IpAddr = "100.101.102.104".parse().unwrap();
+    assert_eq!(ask_vpn(dir.path(), &secret.sha256(), other), Asked::Busy);
+    // The first one still waits, and nothing new is shown.
+    assert_eq!(
+        ask_vpn(dir.path(), &secret.sha256(), phone()),
+        vpn_waiting(&secret)
+    );
+    assert!(events.try_recv().is_err());
+}
+
+#[test]
+fn an_expected_key_ends_after_ten_minutes_by_the_clock() {
+    let dir = tempfile::tempdir().unwrap();
+    let seconds = Arc::new(AtomicU64::new(100));
+    let clock = seconds.clone();
+    let (tx, events) = channel();
+    let window = Window::open_with_clock(dir.path(), tx, me(), move || {
+        Duration::from_secs(clock.load(Ordering::SeqCst))
+    })
+    .unwrap();
+    let secret = VpnKey::make().unwrap();
+    window.expect("Phone", &secret).unwrap();
+    // A second before the end it can still ask.
+    seconds.store(100 + 599, Ordering::SeqCst);
+    assert_eq!(
+        ask_vpn(dir.path(), &secret.sha256(), phone()),
+        vpn_waiting(&secret)
+    );
+    let (id, ..) = request(&events);
+    seconds.store(100 + 600, Ordering::SeqCst);
+    assert!(matches!(
+        window.answer(id, Some(Allow::default())),
+        Err(GateError::Shut)
+    ));
+    assert!(matches!(
+        window.expect("Phone", &VpnKey::make().unwrap()),
+        Err(GateError::Shut)
+    ));
+    assert_eq!(events.recv_timeout(WAIT).unwrap(), PairingEvent::Closed);
+    assert_eq!(ask_vpn(dir.path(), &secret.sha256(), phone()), Asked::Shut);
+    assert!(Grants::at(dir.path()).list().unwrap().is_empty());
+}

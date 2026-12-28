@@ -4,9 +4,12 @@
 // an AI app, the engine's warning is never cut, a changed proposal pauses
 // Approve, and a proposal that goes away says so.
 
+import 'dart:async';
+
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
-import 'package:dhruva/map/chart_screen.dart' show AnchorStrip;
+import 'package:dhruva/map/chart_screen.dart'
+    show AnchorStrip, MonitorLostStrip;
 import 'package:dhruva/map/overlays.dart' show ActiveRouteLayer;
 import 'package:dhruva/plugins/draft_sheet.dart';
 import 'package:dhruva/plugins/drafts_strip.dart';
@@ -24,11 +27,24 @@ import 'package:dhruva_fakes/fake_settings_platform.dart';
 
 import 'plugin_ui_support.dart';
 
+/// An engine that refuses Approve, having checked the draft again.
+class _RefusingApi extends FakeEngineApi {
+  @override
+  Future<void> approveDraft(String id, Uint8List hash) async {
+    draftList = [aiDraft(hashByte: 9)];
+    throw const BridgeError(
+      kind: BridgeErrorKind.invalidInput,
+      message: 'Clear the MOB first',
+    );
+  }
+}
+
 /// 40 characters each.
 const _longApp = 'Passage planner with a very long name ab';
 const _longRoute = 'Harbour Bay to the far side of the sound';
 
 const _land = 'Leg 1 crosses land.';
+const _changedText = 'This proposal changed. Look at it again.';
 const _notChecked = 'Not checked yet.';
 
 DraftDto aiDraft({
@@ -58,6 +74,39 @@ DraftDto aiDraft({
   fromAi: true,
   warning: warning,
   checkNote: checkNote,
+);
+
+const _broken = DataStoreErrorDto(
+  message: 'Marks, routes and tracks could not be opened.',
+  canStartNew: true,
+);
+
+const _activeMob = MobStateDto(
+  active: true,
+  marks: [
+    MobMarkDto(
+      id: 'm',
+      number: 1,
+      pressedAtMs: 1,
+      pos: LatLonDto(lat: 15, lon: 73.8),
+      placedByHand: false,
+      movedByHand: false,
+      simulated: false,
+    ),
+  ],
+  targetId: 'm',
+  guidance: MobGuidanceDto(
+    distanceNm: 0.3,
+    bearingDeg: 200,
+    bearingMagDeg: 204,
+    boat: LatLonDto(lat: 15.1, lon: 73.8),
+  ),
+  causes: [MobCauseDto(kind: MobCauseKind.press, acknowledged: false)],
+  sounding: true,
+  elapsedS: 65,
+  tickSeq: 1,
+  restored: false,
+  simulatorNote: false,
 );
 
 void main() {
@@ -212,16 +261,14 @@ void main() {
                 ),
                 findsOneWidget,
               );
-              // The warning is also on the sheet, once, before Approve.
+              // The warning is also on the sheet, again above the buttons.
               await tester.ensureVisible(strip);
               await tester.pumpAndSettle();
               await open(tester);
-              final sheet = find.byKey(const Key('draftSheet'));
-              await tester.ensureVisible(
-                find.descendant(of: sheet, matching: find.text(warning)),
-              );
+              final again = find.byKey(const Key('draftWarningAtButtons'));
+              await tester.ensureVisible(again);
               await tester.pumpAndSettle();
-              expectWhole(tester, sheet, warning);
+              expectWhole(tester, again, warning);
               expect(tester.takeException(), isNull);
               await drafted(tester, []);
               await tester.pumpAndSettle();
@@ -282,10 +329,12 @@ void main() {
       find.descendant(of: sheet, matching: find.text(_notChecked)),
       findsNothing,
     );
+    // In the check's note and again above the buttons.
     expect(
       find.descendant(of: sheet, matching: find.textContaining(_land)),
-      findsOneWidget,
+      findsNWidgets(2),
     );
+    expect(find.text(_changedText), findsOneWidget);
     expect(canApprove(tester), isFalse);
     await tester.tap(find.byKey(const Key('draftApprove')));
     await tester.pump(const Duration(milliseconds: 700));
@@ -387,17 +436,114 @@ void main() {
     api.draftList = [aiDraft(hashByte: 9)];
     await approve(tester);
     expect(api.approvedDrafts, isEmpty);
-    expect(
-      find.text('This proposal changed. Look at it again.'),
-      findsOneWidget,
-    );
+    expect(find.text(_changedText), findsOneWidget);
     expect(
       find.descendant(
-        of: find.byKey(const Key('draftSheet')),
-        matching: find.textContaining(_land),
+        of: find.byKey(const Key('draftWarningAtButtons')),
+        matching: find.text(_land),
       ),
       findsOneWidget,
     );
+  });
+
+  for (final linux in [false, true]) {
+    for (final density in UiDensity.values) {
+      final v = Variant(density, linux, ColourModeDto.day);
+      testWidgets('a new warning is on screen before Approve works again '
+          '[${v.name}]', (tester) async {
+        if (linux) debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+        tester.platformDispatcher.textScaleFactorTestValue = 2;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        // As above: the instrument row is too wide for this phone.
+        final report = FlutterError.onError!;
+        FlutterError.onError = (d) {
+          if (!d.toString().contains('instrument_strip.dart')) report(d);
+        };
+        try {
+          await pumpApp(tester, v, view: phone);
+          await drafted(tester, [
+            aiDraft(warning: _notChecked, checkNote: null),
+          ]);
+          await open(tester);
+          final button = find.byKey(const Key('draftApprove'));
+          await tester.ensureVisible(button);
+          await tester.pumpAndSettle();
+          expect(canApprove(tester), isTrue);
+
+          // A long note pushes the buttons far down.
+          await drafted(tester, [
+            aiDraft(
+              hashByte: 9,
+              checkNote: '$_land ${'Chart depths are not checked. ' * 12}',
+            ),
+          ]);
+          await tester.pump();
+          final warning = find.descendant(
+            of: find.byKey(const Key('draftWarningAtButtons')),
+            matching: find.text(_land),
+          );
+          void expectOnScreen(Finder f) {
+            final port = tester.getRect(
+              find
+                  .ancestor(
+                    of: find.byKey(const Key('draftSheet')),
+                    matching: find.byType(SingleChildScrollView),
+                  )
+                  .first,
+            );
+            final r = tester.getRect(f);
+            expect(r.top, greaterThanOrEqualTo(port.top - 0.5));
+            expect(r.bottom, lessThanOrEqualTo(port.bottom + 0.5));
+            expect(r.bottom, lessThanOrEqualTo(phone.height));
+          }
+
+          expect(canApprove(tester), isFalse);
+          expectOnScreen(warning);
+          expectOnScreen(find.text(_changedText));
+          await tester.pump(const Duration(milliseconds: 700));
+          expect(canApprove(tester), isFalse);
+          await tester.pump(const Duration(milliseconds: 400));
+          expect(canApprove(tester), isTrue);
+          expectOnScreen(warning);
+          expect(tester.takeException(), isNull);
+        } finally {
+          FlutterError.onError = report;
+          debugDefaultTargetPlatformOverride = null;
+        }
+      });
+    }
+  }
+
+  testWidgets('the reason for a refusal stays when the draft then changes', (
+    tester,
+  ) async {
+    await api.close();
+    api = _RefusingApi();
+    await pumpApp(
+      tester,
+      const Variant(UiDensity.compact, false, ColourModeDto.day),
+    );
+    await drafted(tester, [aiDraft(warning: _notChecked, checkNote: null)]);
+    await open(tester);
+    await approve(tester);
+    expect(find.text(_changedText), findsOneWidget);
+    expect(find.text('Clear the MOB first'), findsOneWidget);
+  });
+
+  eachVariant('Dismiss on an AI draft does not also say it is gone', (
+    tester,
+    v,
+  ) async {
+    await pumpApp(tester, v);
+    await drafted(tester, [aiDraft()]);
+    await open(tester);
+    await tester.ensureVisible(find.byKey(const Key('draftDismiss')));
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('draftDismiss')));
+    await tester.pumpAndSettle();
+    expect(api.drafts(), isEmpty);
+    expect(find.byKey(const Key('draftSheet')), findsNothing);
+    expect(find.text('That proposal is gone.'), findsNothing);
   });
 
   for (final density in UiDensity.values) {
@@ -417,7 +563,7 @@ void main() {
       );
       api.simulating.value = true;
       api.s52RestoreErrorText = 'Saved depths could not be read.';
-      await pumpApp(tester, v, view: const Size(700, 1400), gpsOff: gps);
+      await pumpApp(tester, v, view: const Size(700, 1600), gpsOff: gps);
       await tester.tap(find.byKey(const Key('menuButton')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('menuAnchor')));
@@ -427,12 +573,21 @@ void main() {
       await tester.tap(find.byKey(const Key('backButton')));
       await tester.pumpAndSettle();
       gps.value = 'Location is off';
+      api.setDataStoreError(_broken);
+      api.emitMob(_activeMob);
+      await tester.pump(const Duration(milliseconds: 100));
+      // The MOB alarm sounds: Silence first, then Chart.
+      await tester.tap(find.byKey(const Key('mobSilenceButton')));
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.tap(find.byKey(const Key('mobChartButton')));
       await tester.pumpAndSettle();
 
       final safety = <Finder>[
         find.text('SIMULATOR — not real GPS'),
         find.byKey(const Key('gpsOffBanner')),
         find.byKey(const Key('s52RestoreStrip')),
+        find.byKey(const Key('dataStoreStrip')),
+        find.byKey(const Key('mobStrip')),
         find.byType(AnchorStrip),
       ];
       final before = [for (final f in safety) tester.getRect(f).top];
@@ -445,6 +600,17 @@ void main() {
           greaterThanOrEqualTo(tester.getRect(safety[i]).bottom - 0.5),
         );
       }
+
+      // The engine's events end: the monitor-lost strip comes, over the
+      // drafts strip too.
+      unawaited(api.close());
+      await tester.pump(const Duration(milliseconds: 100));
+      final lost = find.byType(MonitorLostStrip);
+      expect(lost, findsOneWidget);
+      expect(
+        tester.getRect(find.byKey(const Key('draftsStrip'))).top,
+        greaterThanOrEqualTo(tester.getRect(lost).bottom - 0.5),
+      );
     });
   }
 

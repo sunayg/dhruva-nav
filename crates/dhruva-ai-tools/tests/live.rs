@@ -20,6 +20,7 @@ use dhruva_ai_tools::live::{
     ask_dhruva,
 };
 use dhruva_ai_tools::pairing::{Asked, PairingEvent, Window, ask};
+use dhruva_ai_tools::vpn::{Switch, save_switch};
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 use uuid::Uuid;
@@ -794,4 +795,50 @@ fn the_gate_and_the_open_desk_do_not_disturb_each_other() {
     drop(desk);
     assert!(gone(&sock(&data)));
     assert!(matches!(ask(&data, "New", &key(9)), Asked::Waiting { .. }));
+}
+
+fn switch(folder: &Path, on: bool) {
+    save_switch(folder, &Switch { on, device: None }).unwrap();
+}
+
+#[test]
+fn an_app_on_another_device_gets_no_answer_while_the_switch_is_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let computer = let_in(dir.path(), 1);
+    let there = Grants::at(dir.path())
+        .add_vpn("Phone", &key(2).sha256(), ALL)
+        .unwrap();
+    let live = plain();
+    let _desk = start(dir.path(), &live);
+    let answered = Reached::Told(boat());
+
+    // No switch file yet: off.
+    assert_eq!(call(dir.path(), &there, 2, &Ask::Boat), Reached::NoAnswer);
+    switch(dir.path(), true);
+    assert_eq!(call(dir.path(), &there, 2, &Ask::Boat), answered);
+    switch(dir.path(), false);
+    assert_eq!(call(dir.path(), &there, 2, &Ask::Boat), Reached::NoAnswer);
+    assert_eq!(live.answered.load(Ordering::SeqCst), 1, "no work done");
+    // A damaged switch is off too.
+    fs::write(dir.path().join("vpn.json"), "rubbish").unwrap();
+    assert_eq!(call(dir.path(), &there, 2, &Ask::Boat), Reached::NoAnswer);
+    // The app on this computer is as before.
+    assert_eq!(call(dir.path(), &computer, 1, &Ask::Boat), answered);
+}
+
+#[test]
+fn switched_off_during_the_work_gets_no_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    switch(dir.path(), true);
+    let there = Grants::at(dir.path())
+        .add_vpn("Phone", &key(2).sha256(), ALL)
+        .unwrap();
+    let data = dir.path().to_path_buf();
+    let live = fake(move |_, _| {
+        switch(&data, false);
+        Ok(boat())
+    });
+    let _desk = start(dir.path(), &live);
+    assert_eq!(call(dir.path(), &there, 2, &Ask::Boat), Reached::NoAnswer);
+    assert_eq!(live.answered.load(Ordering::SeqCst), 1);
 }

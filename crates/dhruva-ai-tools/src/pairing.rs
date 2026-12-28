@@ -406,12 +406,10 @@ fn take(line: &[u8], shared: &Shared, on: &Sender<PairingEvent>) -> Option<State
     if requests.refused.contains(&question.key_sha256) {
         return Some(State::Refused);
     }
+    // The code goes to the device the person is shown, and no other.
     if let Some(pending) = &requests.pending {
-        return Some(if pending.key_sha256 == question.key_sha256 {
-            State::Waiting
-        } else {
-            State::Busy
-        });
+        let same = pending.key_sha256 == question.key_sha256 && pending.device == question.device;
+        return Some(if same { State::Waiting } else { State::Busy });
     }
     let pending = Pending {
         id: Uuid::new_v4(),

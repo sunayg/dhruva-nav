@@ -2,8 +2,10 @@
 
 /// The draft sheet: what a plugin or an AI app proposes, with Approve and
 /// Dismiss. The sheet approves exactly the draft it shows (by its hash). If
-/// that draft changes, the new one is shown and Approve waits a moment; if
-/// the engine refuses the hash, the person is told. While the sheet is open
+/// that draft changes, the new one is shown, the sheet says so and scrolls to
+/// the buttons (an AI draft's warning is repeated right above them), and only
+/// then does Approve wait a moment; if the engine refuses the hash, the person
+/// is told. While the sheet is open
 /// the draft is drawn on the chart, dashed, in the caution colour.
 library;
 
@@ -34,6 +36,7 @@ const _listHeightShare = 0.4;
 const _approvePause = Duration(seconds: 1);
 
 const _gone = 'That proposal is gone.';
+const _changedText = 'This proposal changed. Look at it again.';
 
 String _kindName(DraftKindDto k) => switch (k) {
   DraftKindDto.route => 'Route',
@@ -52,6 +55,8 @@ class DraftSheetBody extends StatelessWidget {
     required this.onApprove,
     required this.onDismiss,
     this.held = false,
+    this.changed = false,
+    this.decisionKey,
     this.units = const PanelUnits(),
   });
 
@@ -65,6 +70,13 @@ class DraftSheetBody extends StatelessWidget {
 
   /// The draft just changed: Approve waits.
   final bool held;
+
+  /// The draft is not the one the sheet opened with.
+  final bool changed;
+
+  /// Marks what belongs to the decision (the warning and the buttons), so the
+  /// sheet can scroll to it.
+  final Key? decisionKey;
 
   /// Why the last Approve failed, if it did.
   final String? error;
@@ -147,40 +159,61 @@ class DraftSheetBody extends StatelessWidget {
                 itemBuilder: (_, i) => _PointRow(points[i], units),
               ),
             ),
-          if (error case final why?) ...[
-            SizedBox(height: sizes.gap),
-            Text(
-              why,
-              key: const Key('draftError'),
-              style: theme.textTheme.bodyMedium?.copyWith(
-                color: scheme.error,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-          ],
           SizedBox(height: sizes.gap),
-          Row(
+          Column(
+            key: decisionKey,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Expanded(
-                child: FilledButton(
-                  key: const Key('draftApprove'),
-                  style: FilledButton.styleFrom(
-                    minimumSize: Size(sizes.buttonMinWidth, sizes.button),
+              if (changed) ...[
+                Text(
+                  _changedText,
+                  key: const Key('draftChanged'),
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w800,
                   ),
-                  onPressed: busy || held ? null : onApprove,
-                  child: const Text('Approve'),
                 ),
-              ),
-              SizedBox(width: sizes.gap),
-              Expanded(
-                child: OutlinedButton(
-                  key: const Key('draftDismiss'),
-                  style: OutlinedButton.styleFrom(
-                    minimumSize: Size(sizes.buttonMinWidth, sizes.button),
+                SizedBox(height: sizes.gapSmall),
+              ],
+              // Again, where the eye is when Approve is tapped.
+              if (draft.fromAi && warning != null) ...[
+                DraftWarning(warning, key: const Key('draftWarningAtButtons')),
+                SizedBox(height: sizes.gapSmall),
+              ],
+              if (error case final why?) ...[
+                Text(
+                  why,
+                  key: const Key('draftError'),
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: scheme.error,
+                    fontWeight: FontWeight.w700,
                   ),
-                  onPressed: busy ? null : onDismiss,
-                  child: const Text('Dismiss'),
                 ),
+                SizedBox(height: sizes.gapSmall),
+              ],
+              Row(
+                children: [
+                  Expanded(
+                    child: FilledButton(
+                      key: const Key('draftApprove'),
+                      style: FilledButton.styleFrom(
+                        minimumSize: Size(sizes.buttonMinWidth, sizes.button),
+                      ),
+                      onPressed: busy || held ? null : onApprove,
+                      child: const Text('Approve'),
+                    ),
+                  ),
+                  SizedBox(width: sizes.gap),
+                  Expanded(
+                    child: OutlinedButton(
+                      key: const Key('draftDismiss'),
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: Size(sizes.buttonMinWidth, sizes.button),
+                      ),
+                      onPressed: busy ? null : onDismiss,
+                      child: const Text('Dismiss'),
+                    ),
+                  ),
+                ],
               ),
             ],
           ),
@@ -347,6 +380,8 @@ class _DraftSheetState extends State<_DraftSheet> {
   bool _busy = false;
   bool _closing = false;
   bool _held = false;
+  bool _changed = false;
+  final _decision = GlobalKey();
   Timer? _pause;
   String? _error;
 
@@ -419,12 +454,21 @@ class _DraftSheetState extends State<_DraftSheet> {
       return;
     }
     if (!mounted || _closing || look != _look) return;
+    final next = now.withPoints(points);
     setState(() {
-      _draft = now.withPoints(points);
-      _error = null;
+      _draft = next;
+      _changed = true;
     });
-    widget.onChart(_draft);
-    _startPause();
+    widget.onChart(next);
+    // Bring the warning and the buttons into view; the wait starts only
+    // once they are there.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _closing || !identical(_draft, next)) return;
+      final block = _decision.currentContext;
+      // Its top first, if it is too tall for the screen: the warning.
+      if (block != null) unawaited(Scrollable.ensureVisible(block));
+      _startPause();
+    });
   }
 
   Future<void> _approve() async {
@@ -474,19 +518,15 @@ class _DraftSheetState extends State<_DraftSheet> {
       return;
     }
     if (!changed) {
+      // The reason stays, also if the draft is now another one.
       setState(() => _error = errorText(e));
       // It may have changed while Approve was in flight.
       unawaited(_refresh());
       return;
     }
-    // Show the new text, then say why.
-    unawaited(
-      _refresh().then((_) {
-        if (mounted) {
-          setState(() => _error = 'This proposal changed. Look at it again.');
-        }
-      }),
-    );
+    // Say why, and show the new text.
+    setState(() => _changed = true);
+    unawaited(_refresh());
   }
 
   void _dismiss() {
@@ -505,6 +545,8 @@ class _DraftSheetState extends State<_DraftSheet> {
       draft: _draft,
       busy: _busy,
       held: _held,
+      changed: _changed,
+      decisionKey: _decision,
       error: _error,
       units: widget.units,
       onApprove: _approve,

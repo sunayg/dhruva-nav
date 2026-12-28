@@ -32,8 +32,9 @@ use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use uuid::Uuid;
 
-use crate::gate::{AppGrant, AppKey, Grants, hex, unhex};
+use crate::gate::{AppGrant, AppKey, hex, unhex};
 use crate::socket::{Listening, connect_by, is_user};
+use crate::vpn::apps_in;
 
 const SOCKET_FILE: &str = "ai-open.sock";
 const LOCK_FILE: &str = "ai-open.sock.lock";
@@ -266,7 +267,6 @@ struct Versioned {
 /// What the threads share.
 struct Shared {
     data: PathBuf,
-    grants: Grants,
     live: Arc<dyn Live>,
     shut: AtomicBool,
     /// This window is the one with the socket.
@@ -280,9 +280,9 @@ impl Shared {
         self.shut.load(Ordering::SeqCst)
     }
 
-    /// The app `id` as the list has it now. Any doubt: `None`.
+    /// The app `id`, if it is in now. Any doubt: `None`.
     fn app(&self, id: Uuid) -> Option<AppGrant> {
-        self.grants.list().ok()?.into_iter().find(|a| a.id == id)
+        apps_in(&self.data).ok()?.into_iter().find(|a| a.id == id)
     }
 }
 
@@ -314,7 +314,6 @@ impl OpenDesk {
         let (wake, woken) = UnixStream::pair()?;
         let shared = Arc::new(Shared {
             data: dhruva_data.to_path_buf(),
-            grants: Grants::at(dhruva_data),
             live,
             shut: AtomicBool::new(false),
             holding: AtomicBool::new(listening.is_some()),
