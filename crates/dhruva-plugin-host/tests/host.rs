@@ -534,25 +534,16 @@ fn bad_panel_data_is_refused_in_the_host_and_the_other_plugin_runs() {
     h.ping_pong(1, S(2)).expect("host fine");
 }
 
-/// The `fields` and `chart-query` interfaces are reserved as `@unstable`
-/// (spec §7.5) and are not in the stage 4 world, so the host does not provide
-/// them. A plugin built against a world that imports one is refused at load
-/// with a plain `LoadFailed` that names the import (spec §7.1: unstable work
-/// is not part of what the host offers). It is not a crash, and the host and
-/// the other plugins are not hurt.
+/// The `chart-query` interface is reserved as `@unstable` (spec §7.5) and is
+/// not in the world, so the host does not provide it. A plugin built against
+/// a world that imports it is refused at load with a plain `LoadFailed` that
+/// names the import (spec §7.1: unstable work is not part of what the host
+/// offers). It is not a crash, and the host and the other plugins are not
+/// hurt. (`fields` is in the world now: see the engine's `plugin_fields`
+/// tests.)
 #[test]
 fn a_plugin_that_imports_an_unstable_interface_is_refused_at_load() {
     let mut h = Harness::start();
-    let text = h
-        .load("org.test.fields", "needs-fields")
-        .expect_err("a plugin that needs `fields` does not load");
-    assert!(text.contains("dhruva:plugin/fields"), "{text}");
-    // The stage 5 stubs (publish and read a field; check segments) are
-    // refused the same way.
-    let text = h
-        .load("org.test.fields2", "fields-stub")
-        .expect_err("the fields stub does not load");
-    assert!(text.contains("dhruva:plugin/fields"), "{text}");
     let text = h
         .load("org.test.cq", "chart-query-stub")
         .expect_err("the chart-query stub does not load");
@@ -572,7 +563,7 @@ fn a_plugin_that_imports_an_unstable_interface_is_refused_at_load() {
 /// (here a made-up `@0.0.9`) cannot link. It is refused at load with the
 /// plain words a person can act on, as a `LoadFailed` and not a fault (so
 /// no strike), and the host and the other plugins are not hurt. Unlike the
-/// reserved `fields` interface (a plugin from the future), this one says
+/// reserved `chart-query` interface (a plugin from the future), this one says
 /// "rebuild".
 #[test]
 fn plugin_built_for_older_interface_says_rebuild() {
@@ -1674,6 +1665,63 @@ fn a_picked_file_is_read_by_number_and_closed_by_number() {
         close,
         vec![ReqId(0)],
         "told once, with no request id to answer"
+    );
+    assert!(!h.seen_faults());
+}
+
+/// A part that the engine answers with an error ends the field: the host
+/// tells the engine to drop the half-sent upload, so it never holds budget
+/// for data that will not arrive, and nothing is committed.
+#[test]
+fn a_failed_field_part_is_followed_by_an_abort_and_no_commit() {
+    let mut h = Harness::start_with(
+        dhruva_plugin_host::HostConfig {
+            workers: 3,
+            ..Default::default()
+        },
+        Box::new(|req| match req {
+            Request::FieldPart(p) if p.seq == 1 => Some(Err(HostError::Busy)),
+            _ => Some(Ok(Reply::Done)),
+        }),
+    );
+    h.load("org.test.fp", "field-probe").expect("loads");
+    h.call(
+        1,
+        "org.test.fp",
+        Call::Job {
+            job: 1,
+            name: "big".into(),
+            args: vec![],
+        },
+    );
+    let _ = h.wait_done(1, S(60)).expect("done");
+    let reqs = h.requests();
+    let first = reqs
+        .iter()
+        .find_map(|r| match r {
+            Request::FieldPart(p) if p.seq == 0 => Some(p.upload),
+            _ => None,
+        })
+        .expect("part 0 was sent");
+    let aborts: Vec<u32> = reqs
+        .iter()
+        .filter_map(|r| match r {
+            Request::FieldAbort { upload } => Some(*upload),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(aborts, vec![first], "one abort, for that upload");
+    assert!(
+        !reqs
+            .iter()
+            .any(|r| matches!(r, Request::FieldCommit { .. })),
+        "nothing was committed"
+    );
+    // No part after the failed one.
+    assert!(
+        !reqs
+            .iter()
+            .any(|r| matches!(r, Request::FieldPart(p) if p.seq > 1))
     );
     assert!(!h.seen_faults());
 }

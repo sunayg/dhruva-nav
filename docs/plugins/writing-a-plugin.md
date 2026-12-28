@@ -135,9 +135,23 @@ in its own module so you can unit-test it on the host:
 | `on-ui(panel, node, action)` | the user presses, toggles or types in your panel | react |
 | `run-command(name, args)` | the app or a panel runs a command you offered | short work |
 | `run-job(job, name, args)` | a long job | check `jobs::is_cancelled` now and then |
+| `on-time-event(e)` (optional export `time-guest`) | the chart time moved, or a field you read was replaced or dropped | `ChartTimeChanged(ms)`, `ChartTimeNow`, `FieldReplaced(id)`, `FieldDropped(id)` |
 
 Calls to a plugin run one at a time. `init` and the other calls have
 deadlines (see Limits).
+
+**Chart time and fields.** Ask for the `ChartTime` or `FieldsChanged` kind in
+`wants` and the engine tells you through `on-time-event`. The SDK exports a
+handler that does nothing, so you only write one if you care: implement
+`TimeGuest` and export with `dhruva_plugin_sdk::export_plugin_with_time!`
+instead of `export_plugin!`. Chart-time changes arrive as the latest only (a
+person dragging the time bar gives you one call, not fifty). `FieldReplaced`
+and `FieldDropped` go to a plugin that read the field (with `read-grid` or
+`sample`) and, for a field the engine had to drop for room, to its owner;
+they are kept in order, within limits: the engine holds at most 1,024
+waiting (the oldest go first) and your queue holds 64 (the newest are
+dropped past that), and nothing is kept while you are not running. A plugin that wants these kinds without the
+export does not load; the reason says so.
 
 What the plugin calls (modules in the SDK prelude): `log`, `settings`
 (`get`), `nav` (`latest_fix`, `magnetic_variation`), `routes` (read routes,
@@ -201,10 +215,10 @@ times. The chart shows the features whose time holds now. Rules:
   log says how many were left out, as it does for a bad coordinate. If more
   than half the layer is bad, the call returns `invalid-input` and the old
   layer stays.
-- The distinct `from_ms` times (at most 500) will be the steps of the time
-  bar that comes with the chart time (stage 5). Until then the layer follows
-  the clock: the chart redraws it as the time moves past the start or the
-  end of a feature, at most once a minute.
+- The distinct `from_ms` times (at most 500) are steps of the time bar. The
+  layer is drawn at the chart time: the time the person chose, or the clock
+  when the bar is on "now" (then the chart redraws it as the time moves past
+  the start or the end of a feature, at most once a minute).
 - Mixing is fine across calls: a later `set_layer` replaces a timed layer
   and the other way round.
 
@@ -243,15 +257,33 @@ RoutePoint {
   and send nothing; it is not a strike, and your next call works.
 - `drafts::propose` with a route is unchanged and still works.
 
-**Coming in a later version.** Two interfaces are written down but not
-released: `fields` (gridded data such as wind and waves, published by one
-plugin and read by another) and `chart-query` (land and depth checks along
-legs). They are `@unstable`, so a plugin that imports either is **refused at
-load** ("does not fit the host"; stopped, no strike) until the interface is
-released. Their shapes are fixed in `reserved.wit`; read the comments there.
-The main limits:
+**Fields.** `fields` is built: a plugin publishes gridded data such as wind
+and waves, the engine draws it as forecast layers and shows it in "Weather
+here", and other plugins with `fields_read` can read it. Read the comments
+on `interface fields` in `host.wit`.
 
-- `fields`: at most 64 fields a plugin, 4,000,000 points a grid, 241 time
+- A field lives as long as the plugin is on. It **survives the plugin's own
+  fault and restart**: the app keeps showing it, marked stopped. So after a
+  restart, `publish` of a field you already have answers `invalid-input`
+  ("this field exists: use replace"): call `list-fields` and `replace` the
+  ones that are there.
+- A plugin's fields go when it is switched off, struck off, updated or
+  removed. The field store is emptied when the app starts: a forecast is
+  not kept across app restarts. So in `init`, call `list-fields` first:
+  `replace` what is there and `publish` the rest.
+- Run and valid times must be in 1970 to 9999, like every time a plugin
+  sends.
+- The person turns each forecast layer on or off and picks its look. That
+  choice is kept for your plugin, the model (the field's `source` text),
+  the quantity and the level, not the dataset: publish a new download
+  under a new dataset id and it is shown as the last one was. Keep the
+  `source` text the same from one download to the next.
+- Of several runs of one model, quantity and level, the app shows the
+  newest (by `run_time_ms`) that has a forecast at the time shown; an
+  older run fills in where the newest has none. Older runs are not
+  removed for you: remove them when you no longer need them, or the store
+  drops them when it needs room.
+- Limits: at most 64 fields a plugin, 4,000,000 points a grid, 241 time
   steps a field, 128 MiB (Android 64 MiB) of grid data a plugin. Longitudes
   are -180 to 180 and a grid never wraps; data across the antimeridian goes
   in as two parts. The engine says who published a field, not the plugin.
@@ -260,6 +292,13 @@ The main limits:
   memory: ask for more in the manifest (`memory_mib`). `read-grid` returns
   the grids with their times, the step at or before the start time and one
   point beyond each edge.
+
+**Coming in a later version.** `chart-query` (land and depth checks along
+legs) is written down but not released. It is `@unstable`, so a plugin that
+imports it is **refused at load** ("does not fit the host"; stopped, no
+strike) until it is released. Its shape is fixed in `reserved.wit`; read the
+comments there. The main limits:
+
 - `chart-query`: at most 10,000 legs a `check-segments` call and 4,000,000
   cells a `safety-mask` call. Each leg is checked along the **great
   circle** (the shorter arc; exactly opposite ends are refused) between its
@@ -327,7 +366,7 @@ call then fails with "not allowed".
 | `propose` | propose drafts that a person approves |
 | `files` | ask the user to pick a file, and read it |
 | `network` | fetch from the hosts listed under `[network]` |
-| `fields_read` | read data that other plugins publish, such as wind (not built yet: calls answer "unavailable") |
+| `fields_read` | read data that other plugins publish, such as wind (a plugin reads its own fields with no permission) |
 | `chart_query` | ask whether a line crosses land or shallow water (not built yet: calls answer "unavailable") |
 
 Layers, panels, the settings page, logging, jobs and your data folder
@@ -479,6 +518,12 @@ fn draws_three_rings() {
 
 **What the fakes are**
 
+- **Time events.** `kit.chart_time_changed(ms)`, `kit.chart_time_now()`,
+  `kit.field_dropped(id)`, `kit.field_replaced(id)` (or
+  `kit.time_event(TimeEvent::..)`) call your `on-time-event` as the engine
+  does, whether or not your offers `want` the kind. A plugin without the
+  `time-guest` export gets `Err(CallError::Failed(..))` naming `time-guest`.
+
 - **Permissions.** You list what the user granted; the default is none, so
   a plugin that forgets to ask for `position` is refused here as it would be
   on a boat (`not-allowed`).
@@ -506,10 +551,11 @@ fn draws_three_rings() {
   are used in order and the last repeats. **A request that is not recorded
   fails** with `no recorded reply for GET https://…` (the plugin sees this
   text in `host-error::failed`), and `kit.unrecorded_fetches()` lists it.
-- **`fields` and `chart-query` (stage 5).** The real host refuses a plugin
-  that imports these reserved interfaces. The kit does not, so you can write
-  and test such a plugin before they ship. `fields` is a small in-memory
-  store. `chart-query` is answered from a GeoJSON file
+- **`fields` and `chart-query` (stage 5).** `fields` works in the real host
+  and in the kit, where it is a small in-memory store. The real host still
+  refuses a plugin that imports `chart-query`, a reserved interface; the kit
+  does not, so you can write and test such a plugin before it ships.
+  `chart-query` is answered from a GeoJSON file
   (`.charts_geojson(..)`): features of `kind` `coverage` (with `chart` and a
   whole number `finest`, larger is finer), `land`, `depth-area` (`depth_m`),
   `danger` (a point with `depth_m`; 0 or less dries and counts as land) and

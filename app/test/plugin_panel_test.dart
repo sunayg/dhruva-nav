@@ -15,6 +15,7 @@ import 'package:dhruva/theme.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'fakes/fake_engine_api.dart';
+import 'plugins/weather_support.dart' as w;
 import 'plugin_ui_support.dart';
 
 const _panel = 'main';
@@ -875,6 +876,41 @@ void main() {
         },
       );
     }
+
+    testWidgets('drawing an area keeps the time bar and stops play', (
+      tester,
+    ) async {
+      api.pluginNowMs = w.nowMs;
+      api.fieldLayerList = [w.windLayer()];
+      await pumpChart(tester, const Size(500, 900), UiSize.compact);
+      api.panels[(ringsId, _panel)] = n(
+        'root',
+        UiKindDto.column,
+        children: [n('a', UiKindDto.area, label: 'Routing area')],
+      );
+      // Not now, and playing.
+      await tester.tap(find.byKey(const Key('timeBarNext')));
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('timeBarPlay')));
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.byIcon(Icons.pause), findsOneWidget);
+      await tapInMenu(tester, panelRowKey);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('areaDraw_a')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('areaEditCorners')), findsOneWidget);
+      final at = api.chartTimeMs;
+      await tester.pump(const Duration(seconds: 2));
+      expect(api.chartTimeMs, at, reason: 'play stopped');
+      expect(find.byIcon(Icons.pause), findsNothing);
+      expect(find.textContaining('not now'), findsOneWidget);
+      expect(find.byKey(const Key('timeBarNow')), findsOneWidget);
+      final done = tester.getRect(find.byKey(const Key('areaDoneButton')));
+      expect(
+        (Offset.zero & const Size(500, 900)).contains(done.bottomRight),
+        isTrue,
+      );
+    });
 
     // Route editing and area drawing both take the chart's taps, so only one
     // can be live: starting one while the other runs does nothing.

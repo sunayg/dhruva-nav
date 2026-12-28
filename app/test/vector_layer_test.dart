@@ -587,6 +587,26 @@ void main() {
     expect(requested(), visibleAt9());
   });
 
+  testWidgets('generations_are_not_kept_without_keep_stale', (tester) async {
+    for (var g = 0; g < 50; g++) {
+      await tester.pumpWidget(
+        mapWith(
+          VectorChartLayer(
+            api: api,
+            mode: ColourModeDto.day,
+            generation: g,
+            band: 0,
+          ),
+        ),
+      );
+      await tester.pump();
+    }
+    final state = tester.state<VectorChartLayerState>(
+      find.byType(VectorChartLayer),
+    );
+    expect(state.debugRankCount, 0);
+  });
+
   testWidgets('stale_generation_tile_is_dropped', (tester) async {
     final held = <Completer<Uint8List?>>[];
     api.onVectorTile = (z, x, y) {

@@ -1,0 +1,563 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// The chart time and the bar that moves it (weather plan, Task B5; design
+/// §5.3). The time lives in the engine; [ChartTimeController] only asks for
+/// it and asks to change it. The bar shows while a forecast (a field layer)
+/// or a time-based plugin layer is on. The boat, track, route and alarms
+/// always stay at now: only forecasts and timed layers move.
+///
+/// The engine's `set_chart_time` does nothing where there is no plugin
+/// system. The controller therefore never assumes a change took: after each
+/// one it reads the chart time back, and it stops playing if the time did
+/// not move.
+library;
+
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../engine/engine_api.dart';
+import '../theme.dart';
+import 'panel_units.dart';
+import 'weather_format.dart';
+
+/// Reads the field layers, the steps and the chart time, and moves the
+/// chart time. One for the chart screen; the Layers sheet tells it when it
+/// switched a field layer (the engine sends no event for that).
+class ChartTimeController extends ChangeNotifier {
+  ChartTimeController({
+    required this.api,
+    this.playStep = const Duration(hours: 1),
+    this.playEvery = const Duration(milliseconds: 500),
+    int Function()? nowMs,
+  }) : _nowMs = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch),
+       time = api.chartTime();
+
+  final EngineApi api;
+
+  /// How much forecast one play tick moves (1 h, every 0.5 s).
+  final Duration playStep;
+  final Duration playEvery;
+  final int Function() _nowMs;
+
+  /// The weather field layers, as the engine had them at the last read.
+  List<FieldLayerDto> fields = const [];
+
+  /// A time-based plugin layer is on.
+  bool timedPlugin = false;
+
+  /// The steps of the layers that are on, sorted.
+  List<int> steps = const [];
+
+  /// The chart time as the engine has it.
+  ChartTimeDto time;
+  bool playing = false;
+
+  Timer? _play;
+  Timer? _minute;
+  int _gen = 0;
+  bool _disposed = false;
+
+  /// Some layer that moves with time is on: the bar shows.
+  bool get visible => fields.any((f) => f.on_) || timedPlugin;
+
+  /// The engine's clock, as far as the app can tell.
+  int get nowMs => time.isNow ? time.utcMs : _nowMs();
+
+  /// The steps' first and last, if there are any.
+  int? get first => steps.isEmpty ? null : steps.first;
+  int? get last => steps.isEmpty ? null : steps.last;
+
+  /// The step before the time shown, if there is one.
+  int? get previousStep {
+    int? best;
+    for (final s in steps) {
+      if (s < time.utcMs - 1000) best = s;
+    }
+    return best;
+  }
+
+  /// The step after the time shown, if there is one.
+  int? get nextStep {
+    for (final s in steps) {
+      if (s > time.utcMs + 1000) return s;
+    }
+    return null;
+  }
+
+  /// Read everything again. An older read that finishes late is dropped.
+  Future<void> refresh() async {
+    final gen = ++_gen;
+    try {
+      final f = await api.fieldLayers();
+      final p = await api.pluginLayers();
+      final s = await api.chartTimeSteps();
+      if (_disposed || gen != _gen) return;
+      fields = f;
+      timedPlugin = p.any((l) => l.on_ && l.timed);
+      steps = s;
+      time = api.chartTime();
+      if (!visible) {
+        // Nothing moves with time any more: the chart goes back to now, so
+        // no forecast is left behind where no bar can bring it back.
+        _stopPlaying();
+        if (!time.isNow) {
+          api.setChartTime(null);
+          time = api.chartTime();
+        }
+      }
+      _syncMinute();
+      notifyListeners();
+    } catch (e) {
+      debugPrint('Could not read the weather layers: $e');
+    }
+  }
+
+  void _syncMinute() {
+    if (visible) {
+      _minute ??= Timer.periodic(const Duration(minutes: 1), (_) {
+        if (!playing) unawaited(refresh());
+      });
+    } else {
+      _minute?.cancel();
+      _minute = null;
+    }
+  }
+
+  /// Ask for [ms] (null: now) and read back what the engine has. True if it
+  /// took.
+  bool _set(int? ms) {
+    api.setChartTime(ms);
+    final t = api.chartTime();
+    final took = ms == null ? t.isNow : !t.isNow && t.utcMs == ms;
+    time = t;
+    notifyListeners();
+    return took;
+  }
+
+  /// Move to [ms], kept within the steps.
+  void seek(int ms) {
+    stopPlay();
+    final a = first, b = last;
+    if (a == null || b == null) return;
+    _set(ms.clamp(a, b));
+    _reread();
+  }
+
+  /// The rows again after a move by hand: at another time a layer may show
+  /// another run (an older one where the newest has no forecast), and the
+  /// row names the run shown. Not on every Play tick; at its end.
+  void _reread() {
+    if (!_disposed) unawaited(refresh());
+  }
+
+  void previous() {
+    final s = previousStep;
+    if (s != null) seek(s);
+  }
+
+  void next() {
+    final s = nextStep;
+    if (s != null) seek(s);
+  }
+
+  /// Back to now.
+  void now() {
+    stopPlay();
+    _set(null);
+    _reread();
+  }
+
+  void togglePlay() => playing ? stopPlay() : _startPlay();
+
+  void _startPlay() {
+    final a = first, b = last;
+    if (a == null || b == null || a == b) return;
+    // From the end, play starts again from the beginning.
+    if (time.utcMs >= b && !_set(a)) return;
+    playing = true;
+    _play = Timer.periodic(playEvery, (_) => _tick());
+    notifyListeners();
+  }
+
+  void _tick() {
+    final b = last;
+    if (b == null) return stopPlay();
+    final want = time.utcMs + playStep.inMilliseconds;
+    if (want >= b) {
+      _set(b);
+      return stopPlay();
+    }
+    if (!_set(want)) stopPlay();
+  }
+
+  void _stopPlaying() {
+    _play?.cancel();
+    _play = null;
+    playing = false;
+  }
+
+  void stopPlay() {
+    if (!playing) return;
+    _stopPlaying();
+    if (!_disposed) notifyListeners();
+    _reread();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _play?.cancel();
+    _minute?.cancel();
+    super.dispose();
+  }
+}
+
+/// The time bar: Previous, Next, Now, Play and a slider with day ticks. It
+/// shows nothing while no time-based layer is on. It lives in the chart
+/// page's column, above the instrument strip, so it covers no strip.
+class TimeBar extends StatelessWidget {
+  const TimeBar({super.key, required this.controller, required this.units});
+
+  final ChartTimeController controller;
+  final PanelUnits units;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: controller,
+    builder: (context, _) {
+      if (!controller.visible) return const SizedBox.shrink();
+      return _TimeBarBody(controller: controller, units: units);
+    },
+  );
+}
+
+class _TimeBarBody extends StatelessWidget {
+  const _TimeBarBody({required this.controller, required this.units});
+
+  final ChartTimeController controller;
+  final PanelUnits units;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = controller;
+    final theme = Theme.of(context);
+    final sizes = DhruvaSizes.of(context);
+    final caution =
+        theme.extension<DhruvaColors>()?.warning ?? theme.colorScheme.error;
+    final isNow = c.time.isNow;
+    final button = Size.square(sizes.timeBarButton);
+    final style = IconButton.styleFrom(
+      minimumSize: button,
+      fixedSize: button,
+      visualDensity: VisualDensity.standard,
+      tapTargetSize: MaterialTapTargetSize.padded,
+    );
+    final text = isNow
+        ? '${dayTime(c.time.utcMs, units)}  now'
+        : 'Showing ${dayTime(c.time.utcMs, units)}, not now';
+    final line = theme.textTheme.titleMedium;
+    return Material(
+      key: const Key('timeBar'),
+      color: theme.scaffoldBackgroundColor,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(minHeight: sizes.timeBarHeight),
+        child: Padding(
+          padding: EdgeInsets.symmetric(horizontal: sizes.gapSmall),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              ConstrainedBox(
+                // The same height with and without the Now button, so the
+                // bar does not jump when the time moves off now.
+                constraints: BoxConstraints(minHeight: sizes.timeBarButton),
+                child: Row(
+                  children: [
+                    // The whole time always shows. If it does not fit beside
+                    // Now, it wraps to a second line; it is never cut.
+                    Expanded(
+                      child: Wrap(
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: sizes.gapSmall,
+                        children: [
+                          Text(
+                            text,
+                            key: const Key('timeBarText'),
+                            style: isNow
+                                ? line
+                                : line?.copyWith(
+                                    color: caution,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                          ),
+                          if (!isNow)
+                            Text(
+                              hoursFromNow(c.time.utcMs, c.nowMs),
+                              key: const Key('timeBarOffset'),
+                              style: line,
+                            ),
+                        ],
+                      ),
+                    ),
+                    if (!isNow)
+                      TextButton(
+                        key: const Key('timeBarNow'),
+                        style: TextButton.styleFrom(
+                          // The normal text colour of the mode: red in
+                          // Night, as strong as the other actions there.
+                          foregroundColor: theme.colorScheme.onSurface,
+                          minimumSize: Size(
+                            sizes.timeBarButton * 1.5,
+                            sizes.timeBarButton,
+                          ),
+                          visualDensity: VisualDensity.standard,
+                        ),
+                        onPressed: c.now,
+                        child: const Text('Now'),
+                      ),
+                  ],
+                ),
+              ),
+              SizedBox(
+                height: sizes.timeBarButton,
+                child: Row(
+                  children: [
+                    IconButton(
+                      key: const Key('timeBarPrevious'),
+                      tooltip: 'Previous step',
+                      style: style,
+                      icon: const Icon(Icons.chevron_left),
+                      onPressed: c.previousStep == null ? null : c.previous,
+                    ),
+                    Expanded(
+                      child: _TimeSlider(controller: c, units: units),
+                    ),
+                    IconButton(
+                      key: const Key('timeBarNext'),
+                      tooltip: 'Next step',
+                      style: style,
+                      icon: const Icon(Icons.chevron_right),
+                      onPressed: c.nextStep == null ? null : c.next,
+                    ),
+                    IconButton(
+                      key: const Key('timeBarPlay'),
+                      tooltip: c.playing ? 'Pause' : 'Play',
+                      style: style,
+                      icon: Icon(c.playing ? Icons.pause : Icons.play_arrow),
+                      onPressed: c.first == c.last ? null : c.togglePlay,
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The slider: the forecast's span, a thumb at the chart time, a thin mark
+/// at now and a tick with its weekday at each midnight.
+class _TimeSlider extends StatefulWidget {
+  const _TimeSlider({required this.controller, required this.units});
+
+  final ChartTimeController controller;
+  final PanelUnits units;
+
+  @override
+  State<_TimeSlider> createState() => _TimeSliderState();
+}
+
+class _TimeSliderState extends State<_TimeSlider> {
+  /// While a finger is down: the time it points at (committed on lift).
+  int? _drag;
+
+  int? _at(double dx, double width, int a, int b) {
+    if (width <= 0) return null;
+    final f = (dx / width).clamp(0.0, 1.0);
+    final ms = a + ((b - a) * f).round();
+    // Whole minutes.
+    return ms - ms % 60000;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = widget.controller;
+    final theme = Theme.of(context);
+    final sizes = DhruvaSizes.of(context);
+    final a = c.first, b = c.last;
+    if (a == null || b == null || a == b) {
+      return const SizedBox.shrink(key: Key('timeSlider'));
+    }
+    final shown = _drag ?? c.time.utcMs;
+    final now = c.nowMs;
+    final ticks = dayTicks(a, b, widget.units);
+    return LayoutBuilder(
+      builder: (context, box) {
+        final w = box.maxWidth;
+        return Semantics(
+          slider: true,
+          label: 'Forecast time',
+          value: dayTime(shown, widget.units),
+          increasedValue: c.nextStep == null
+              ? null
+              : dayTime(c.nextStep!, widget.units),
+          decreasedValue: c.previousStep == null
+              ? null
+              : dayTime(c.previousStep!, widget.units),
+          onIncrease: c.nextStep == null ? null : c.next,
+          onDecrease: c.previousStep == null ? null : c.previous,
+          child: GestureDetector(
+            key: const Key('timeSlider'),
+            behavior: HitTestBehavior.opaque,
+            onTapUp: (d) {
+              final ms = _at(d.localPosition.dx, w, a, b);
+              if (ms != null) c.seek(ms);
+            },
+            onHorizontalDragUpdate: (d) {
+              final ms = _at(d.localPosition.dx, w, a, b);
+              if (ms != null) setState(() => _drag = ms);
+            },
+            onHorizontalDragEnd: (_) {
+              final ms = _drag;
+              setState(() => _drag = null);
+              if (ms != null) c.seek(ms);
+            },
+            onHorizontalDragCancel: () => setState(() => _drag = null),
+            child: CustomPaint(
+              size: Size(w, sizes.timeBarButton),
+              painter: _SliderPainter(
+                from: a,
+                to: b,
+                at: shown,
+                now: now >= a && now <= b ? now : null,
+                ticks: ticks,
+                track: theme.colorScheme.outlineVariant,
+                thumb: theme.colorScheme.primary,
+                tickColour: theme.colorScheme.onSurface,
+                nowColour:
+                    theme.extension<DhruvaColors>()?.warning ??
+                    theme.colorScheme.error,
+                labelStyle: (theme.textTheme.labelSmall ?? const TextStyle())
+                    .copyWith(color: theme.colorScheme.onSurface),
+                height: sizes.timeBarButton,
+                trackWidth: sizes.sliderTrackWidth,
+                nowWidth: sizes.sliderNowWidth,
+                tickWidth: sizes.sliderTickWidth,
+                labelInset: sizes.sliderLabelInset,
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _SliderPainter extends CustomPainter {
+  _SliderPainter({
+    required this.from,
+    required this.to,
+    required this.at,
+    required this.now,
+    required this.ticks,
+    required this.track,
+    required this.thumb,
+    required this.tickColour,
+    required this.nowColour,
+    required this.labelStyle,
+    required this.height,
+    required this.trackWidth,
+    required this.nowWidth,
+    required this.tickWidth,
+    required this.labelInset,
+  });
+
+  final int from;
+  final int to;
+  final int at;
+  final int? now;
+  final List<(int, String)> ticks;
+  final Color track;
+  final Color thumb;
+  final Color tickColour;
+  final Color nowColour;
+  final TextStyle labelStyle;
+  final double height;
+  final double trackWidth;
+  final double nowWidth;
+  final double tickWidth;
+  final double labelInset;
+
+  double _x(int ms, double w) => (ms - from) / (to - from) * w;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final trackY = height * 0.36;
+    final radius = height * 0.2;
+    canvas.drawLine(
+      Offset(0, trackY),
+      Offset(w, trackY),
+      Paint()
+        ..color = track
+        ..strokeWidth = trackWidth
+        ..strokeCap = StrokeCap.round,
+    );
+    final tickPaint = Paint()
+      ..color = tickColour
+      ..strokeWidth = tickWidth;
+    for (final (ms, name) in ticks) {
+      final x = _x(ms, w);
+      canvas.drawLine(
+        Offset(x, trackY - radius * 0.6),
+        Offset(x, trackY + radius * 0.6),
+        tickPaint,
+      );
+      final p = TextPainter(
+        text: TextSpan(text: name, style: labelStyle),
+        textDirection: TextDirection.ltr,
+        maxLines: 1,
+      )..layout();
+      final left = (x - p.width / 2)
+          .clamp(0.0, math.max(0.0, w - p.width))
+          .toDouble();
+      p.paint(canvas, Offset(left, height - p.height - labelInset));
+    }
+    final n = now;
+    if (n != null) {
+      final x = _x(n, w);
+      canvas.drawLine(
+        Offset(x, trackY - radius * 1.2),
+        Offset(x, trackY + radius * 1.2),
+        Paint()
+          ..color = nowColour
+          ..strokeWidth = nowWidth,
+      );
+    }
+    canvas.drawCircle(
+      Offset(_x(at.clamp(from, to), w), trackY),
+      radius,
+      Paint()..color = thumb,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_SliderPainter o) =>
+      o.from != from ||
+      o.to != to ||
+      o.at != at ||
+      o.now != now ||
+      !listEquals(o.ticks, ticks) ||
+      o.track != track ||
+      o.thumb != thumb ||
+      o.labelStyle != labelStyle ||
+      o.trackWidth != trackWidth ||
+      o.nowWidth != nowWidth ||
+      o.tickWidth != tickWidth ||
+      o.labelInset != labelInset;
+}

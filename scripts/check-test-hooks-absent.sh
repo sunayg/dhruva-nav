@@ -5,6 +5,8 @@
 # `test-hooks` feature: PluginHooks::project_keys, PluginHooks::net,
 # PluginHooks::storage_hook (and StorageHook), Engine::plugin_picked_open,
 # plugin_file_pool_idle, plugin_file_counts and plugin_quota_stored,
+# plugin_test_set_chart_time_without_command and plugin_test_wake_chart_time,
+# field_cache_stats, plugin_test_field_cache_cap and plugin_layer_cache_entries,
 # FetchPool::idle, NetTest,
 # ProjectKeys::with_key, Folder::fail_next_write_full and _after, QuotaCell::set_mid_scan_hook) and no in-process plugin host.
 #  1. No normal dependency path of the app's Rust crate (dhruva_bridge) turns

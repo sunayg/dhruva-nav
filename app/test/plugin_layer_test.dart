@@ -8,6 +8,7 @@ import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/map/overlays.dart';
 import 'package:dhruva/map/vector/vector_layer.dart';
+import 'package:dhruva/plugins/field_layer.dart';
 import 'package:dhruva/plugins/plugin_layer.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:flutter/foundation.dart';
@@ -113,6 +114,21 @@ void main() {
     expect(api.pluginTileRequests, isNotEmpty);
     expect(api.pluginTileRequests.first.$1, ringsId);
     expect(api.pluginTileRequests.first.$2, 'ring');
+  });
+
+  testWidgets('forecast layers lie under the plugin layers', (tester) async {
+    // Plugin layers are marks and routes: they stay above the weather, as
+    // the headless renderer paints them.
+    await pumpApp(tester);
+    final widgets = tester
+        .widgetList(find.byWidgetPredicate((_) => true))
+        .toList(growable: false);
+    int at(bool Function(Widget) f) => widgets.indexWhere(f);
+    final vector = at((w) => w is VectorChartLayer);
+    final fields = at((w) => w is FieldLayers);
+    final plugin = at((w) => w is PluginLayers);
+    expect(fields, greaterThan(vector));
+    expect(plugin, greaterThan(fields));
   });
 
   testWidgets('a layer that is off asks for nothing', (tester) async {

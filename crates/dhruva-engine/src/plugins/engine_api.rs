@@ -29,6 +29,12 @@ impl Engine {
         }
     }
 
+    /// The field store plugins publish into (G15). `None` when the engine
+    /// runs without a plugin system.
+    pub fn plugin_fields(&self) -> Option<std::sync::Arc<super::fields::FieldStore>> {
+        self.plugin_manager().map(|m| m.fields().clone())
+    }
+
     /// Every installed plugin and what it is doing.
     pub fn plugin_states(&self) -> Vec<(String, PluginState)> {
         self.plugin_manager()
@@ -368,19 +374,19 @@ impl Engine {
 
     /// The engine's wall clock in UTC milliseconds (a test's clock in
     /// tests): the chart time when it is not moved.
-    fn plugin_now_ms(&self) -> i64 {
+    pub(super) fn plugin_now_ms(&self) -> i64 {
         self.plugin_manager()
             .map_or(0, |m| m.shared.drafts.now().timestamp_millis())
     }
 
-    /// [`plugin_layers`](Self::plugin_layers) for a chart time: `None` is
-    /// now. A time-based layer's `time_state` is the one at that time. (The
-    /// chart time itself is stage 5's: the app passes `None` until then.)
+    /// [`plugin_layers`](Self::plugin_layers) for a time: `None` is the chart
+    /// time ([`Engine::chart_time`]). A time-based layer's `time_state` is
+    /// the one at that time.
     pub fn plugin_layers_at(&self, chart_time_ms: Option<i64>) -> Vec<PluginLayerInfo> {
         let Some(m) = self.plugin_manager() else {
             return Vec::new();
         };
-        let at_ms = chart_time_ms.unwrap_or_else(|| self.plugin_now_ms());
+        let at_ms = self.chart_ms_or(chart_time_ms);
         let states = super::lock(&m.shared.states).clone();
         m.shared
             .layers
@@ -428,8 +434,8 @@ impl Engine {
         self.plugin_layer_tile_at(plugin, layer, z, x, y, px_per_mm, None)
     }
 
-    /// [`plugin_layer_tile`](Self::plugin_layer_tile) at a chart time:
-    /// `None` is now. A time-based layer draws only the features whose
+    /// [`plugin_layer_tile`](Self::plugin_layer_tile) at a time: `None` is
+    /// the chart time. A time-based layer draws only the features whose
     /// range holds that time.
     #[allow(clippy::too_many_arguments)]
     pub fn plugin_layer_tile_at(
@@ -445,7 +451,7 @@ impl Engine {
         let night = self
             .plugin_manager()
             .is_some_and(|m| m.shared.layers.night());
-        let at_ms = chart_time_ms.unwrap_or_else(|| self.plugin_now_ms());
+        let at_ms = self.chart_ms_or(chart_time_ms);
         self.plugin_layer_tile_mode(plugin, layer, z, x, y, px_per_mm, night, at_ms)
     }
 
@@ -560,8 +566,18 @@ impl Engine {
     ) -> Result<Vec<u8>> {
         let png = self.render_tile_with_vectors(z, x, y, mode, px_per_mm)?;
         let night = mode == dhruva_core::ColourMode::Night;
+        let bad = |m: String| EngineError::Chart(format!("tile {z}/{x}/{y}: {m}"));
+        // Field layers that are on (weather) lie under the plugin layers:
+        // the same tiles the app is given, painted the way it paints them.
+        let mut under: Vec<super::field_render::FieldTile> = Vec::new();
+        let field_ms = self.field_time_ms();
+        for l in self.field_layers().into_iter().filter(|l| l.on) {
+            if let Some(t) = self.field_tile(&l.id, z, x, y, px_per_mm, mode, field_ms)? {
+                under.push(t);
+            }
+        }
         let mut lists = Vec::new();
-        let at_ms = self.plugin_now_ms();
+        let at_ms = self.chart_ms_or(None);
         for l in self.plugin_layers() {
             if let Some(b) =
                 self.plugin_layer_tile_mode(&l.plugin, &l.layer, z, x, y, px_per_mm, night, at_ms)?
@@ -569,14 +585,13 @@ impl Engine {
                 lists.push(b);
             }
         }
-        if lists.is_empty() {
+        if lists.is_empty() && under.is_empty() {
             return Ok(png);
         }
-        let bad = |m: String| EngineError::Chart(format!("tile {z}/{x}/{y}: {m}"));
         let mut canvas = tiny_skia::Pixmap::decode_png(&png).map_err(|e| bad(e.to_string()))?;
         let palette = dhruva_s52::plugin_palette(mode);
-        for bytes in lists {
-            let list = dhruva_s52::DrawList::decode(&bytes).map_err(bad)?;
+        let paint = |canvas: &mut tiny_skia::Pixmap, bytes: &[u8]| -> Result<()> {
+            let list = dhruva_s52::DrawList::decode(bytes).map_err(bad)?;
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 dhruva_s52::paint_with_palette(
                     &list,
@@ -584,10 +599,34 @@ impl Engine {
                     dhruva_s52::Library::builtin(),
                     mode,
                     px_per_mm,
-                    &mut canvas,
+                    canvas,
                 )
             }))
-            .map_err(|_| bad("painting a plugin layer failed".into()))?;
+            .map_err(|_| bad("painting a plugin layer failed".into()))
+        };
+        // Shading is under every line and every label.
+        for t in &under {
+            if let super::field_render::FieldTile::Png(b) = t {
+                let pm = tiny_skia::Pixmap::decode_png(b).map_err(|e| bad(e.to_string()))?;
+                if (pm.width(), pm.height()) == (canvas.width(), canvas.height()) {
+                    canvas.draw_pixmap(
+                        0,
+                        0,
+                        pm.as_ref(),
+                        &tiny_skia::PixmapPaint::default(),
+                        tiny_skia::Transform::identity(),
+                        None,
+                    );
+                }
+            }
+        }
+        for t in &under {
+            if let super::field_render::FieldTile::DrawList(b) = t {
+                paint(&mut canvas, b)?;
+            }
+        }
+        for b in &lists {
+            paint(&mut canvas, b)?;
         }
         canvas.encode_png().map_err(|e| bad(e.to_string()))
     }
@@ -662,7 +701,7 @@ impl Engine {
         }
     }
 
-    fn plugin_mgr(&self) -> Result<std::sync::Arc<super::PluginManager>> {
+    pub(super) fn plugin_mgr(&self) -> Result<std::sync::Arc<super::PluginManager>> {
         self.plugin_manager()
             .cloned()
             .ok_or_else(|| EngineError::InvalidInput("plugins are not available".into()))

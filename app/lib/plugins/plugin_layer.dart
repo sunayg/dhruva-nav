@@ -12,6 +12,11 @@
 /// ([PluginLayerInfoDto.timeState]). The widget asks again once a minute,
 /// only while a layer that is on is time-based, and asks that layer's tiles
 /// again only when the set changed. Nothing runs for plain layers.
+///
+/// With a [PluginLayers.chartTime] the layers follow the chart time (the
+/// time bar): when it moves, the layers are read again, and a time-based
+/// layer's tiles are asked for again when its set changed (the engine draws
+/// a time-based layer for the chart time and counts the set from it).
 library;
 
 import 'dart:async';
@@ -23,10 +28,18 @@ import '../engine/engine_api.dart';
 import '../map/vector/vector_layer.dart';
 
 class PluginLayers extends StatefulWidget {
-  const PluginLayers({super.key, required this.api, required this.mode});
+  const PluginLayers({
+    super.key,
+    required this.api,
+    required this.mode,
+    this.chartTime,
+  });
 
   final EngineApi api;
   final ColourModeDto mode;
+
+  /// Told when the chart time moves; null: the layers stay at now.
+  final Listenable? chartTime;
 
   /// The clock the minute timer reads (a test sets it).
   @visibleForTesting
@@ -54,7 +67,14 @@ class _PluginLayersState extends State<PluginLayers> {
     // Told before any tile is asked, so the engine draws for this mode.
     _tellMode();
     _sub = widget.api.events().listen(_onEvent);
+    widget.chartTime?.addListener(_timeMoved);
     _load();
+  }
+
+  /// The chart time moved: read the layers again (only a time-based layer
+  /// that is on can have changed).
+  void _timeMoved() {
+    if (mounted && _layers.any((l) => l.on_ && l.timed)) _load();
   }
 
   @override
@@ -62,6 +82,10 @@ class _PluginLayersState extends State<PluginLayers> {
     super.didUpdateWidget(old);
     if (old.mode != widget.mode || !identical(old.api, widget.api)) {
       _tellMode();
+    }
+    if (old.chartTime != widget.chartTime) {
+      old.chartTime?.removeListener(_timeMoved);
+      widget.chartTime?.addListener(_timeMoved);
     }
     if (!identical(old.api, widget.api)) {
       _sub?.cancel();
@@ -74,6 +98,7 @@ class _PluginLayersState extends State<PluginLayers> {
   void dispose() {
     _sub?.cancel();
     _minute?.cancel();
+    widget.chartTime?.removeListener(_timeMoved);
     super.dispose();
   }
 
