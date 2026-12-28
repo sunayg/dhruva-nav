@@ -9,8 +9,9 @@ use std::process::{Command, Stdio};
 use std::sync::Barrier;
 use std::time::{Duration, Instant};
 
-use dhruva_ai_tools::gate::{Allow, AppKey, GateError, Grants, Via, clean_name, code};
+use dhruva_ai_tools::gate::{Allow, AppKey, GateError, Grants, PluginGrant, Via, clean_name, code};
 use dhruva_ai_tools::vpn::VpnKey;
+use uuid::Uuid;
 
 const LIST: &str = "connected_apps.json";
 
@@ -624,4 +625,153 @@ fn a_list_from_part_1_reads_as_computer_apps() {
     assert_eq!(app.via, Via::Computer);
     assert!(app.allow.routes);
     assert_eq!(grants.find_vpn(&hash), None);
+}
+
+fn plugin(id: &str, key: Option<&str>) -> PluginGrant {
+    PluginGrant {
+        id: id.to_string(),
+        key: key.map(str::to_string),
+        network: false,
+    }
+}
+
+/// The plugins switched on for the app `id`.
+fn plugins_of(grants: &Grants, id: Uuid) -> Vec<PluginGrant> {
+    let apps = grants.list().unwrap();
+    apps.into_iter().find(|a| a.id == id).unwrap().plugins
+}
+
+const BOTH: Allow = Allow {
+    routes: true,
+    position: true,
+};
+
+#[test]
+fn a_new_app_and_an_older_list_have_no_plugins() {
+    let dir = tempfile::tempdir().unwrap();
+    let grants = Grants::at(dir.path());
+    let app = grants.add("A", &key(1).sha256(), BOTH).unwrap();
+    assert!(app.plugins.is_empty());
+    assert!(!app.may_use("org.a", None, false, false));
+
+    // A list written before there were switches.
+    let list = dir.path().join(LIST);
+    let text = fs::read_to_string(&list).unwrap();
+    let older = text.replace(",\"plugins\":[]", "");
+    assert_ne!(older, text);
+    write_private(&list, &older);
+    assert!(plugins_of(&grants, app.id).is_empty());
+}
+
+#[test]
+fn a_switch_is_kept_and_taken_away() {
+    let dir = tempfile::tempdir().unwrap();
+    let grants = Grants::at(dir.path());
+    let a = grants.add("A", &key(1).sha256(), BOTH).unwrap().id;
+    let b = grants.add("B", &key(2).sha256(), BOTH).unwrap().id;
+    let (one, two) = (plugin("org.one", None), plugin("org.two", Some("k")));
+    grants.set_plugin(a, &[], one.clone(), true).unwrap();
+    grants
+        .set_plugin(a, std::slice::from_ref(&one), two.clone(), true)
+        .unwrap();
+    grants.set_plugin(b, &[], one.clone(), true).unwrap();
+    assert_eq!(plugins_of(&grants, a), [one.clone(), two.clone()]);
+
+    let shown = plugins_of(&grants, a);
+    grants.set_plugin(a, &shown, one.clone(), false).unwrap();
+    assert_eq!(plugins_of(&grants, a), std::slice::from_ref(&two));
+
+    // Removed from Dhruva: gone from every app.
+    grants.forget_plugin("org.one").unwrap();
+    assert!(plugins_of(&grants, b).is_empty());
+    assert_eq!(plugins_of(&grants, a), [two]);
+    assert!(matches!(
+        grants.set_plugin(Uuid::new_v4(), &[], one, true),
+        Err(GateError::NoSuchApp)
+    ));
+}
+
+#[test]
+fn another_key_or_no_key_is_not_the_same_plugin() {
+    let dir = tempfile::tempdir().unwrap();
+    let grants = Grants::at(dir.path());
+    let id = grants.add("A", &key(1).sha256(), BOTH).unwrap().id;
+    grants
+        .set_plugin(id, &[], plugin("org.a", Some("theirs")), true)
+        .unwrap();
+    let app = grants.list().unwrap().remove(0);
+    assert!(app.may_use("org.a", Some("theirs"), false, false));
+    assert!(!app.may_use("org.a", Some("another"), false, false));
+    assert!(!app.may_use("org.a", None, false, false));
+    assert!(!app.may_use("org.b", Some("theirs"), false, false));
+
+    // Switching the new one on replaces the old one.
+    let shown = app.plugins;
+    grants
+        .set_plugin(id, &shown, plugin("org.a", None), true)
+        .unwrap();
+    let app = grants.list().unwrap().remove(0);
+    assert_eq!(app.plugins.len(), 1);
+    assert!(app.may_use("org.a", None, false, false));
+    assert!(!app.may_use("org.a", Some("theirs"), false, false));
+}
+
+#[test]
+fn position_off_closes_a_plugin_that_needs_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let grants = Grants::at(dir.path());
+    let id = grants.add("A", &key(1).sha256(), BOTH).unwrap().id;
+    grants
+        .set_plugin(id, &[], plugin("org.a", None), true)
+        .unwrap();
+    let app = grants.list().unwrap().remove(0);
+    assert!(app.may_use("org.a", None, true, true));
+
+    let routes = Allow {
+        routes: true,
+        position: false,
+    };
+    grants.set_allow(id, BOTH, routes).unwrap();
+    let app = grants.list().unwrap().remove(0);
+    assert_eq!(app.plugins, [plugin("org.a", None)], "the switch stays");
+    assert!(!app.may_use("org.a", None, true, false));
+    assert!(app.may_use("org.a", None, false, true));
+
+    grants.set_allow(id, routes, Allow::default()).unwrap();
+    let app = grants.list().unwrap().remove(0);
+    assert!(!app.may_use("org.a", None, false, true));
+    assert!(app.may_use("org.a", None, false, false));
+}
+
+#[test]
+fn a_change_from_another_window_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let grants = Grants::at(dir.path());
+    let id = grants.add("A", &key(1).sha256(), BOTH).unwrap().id;
+    let one = plugin("org.one", None);
+    grants.set_plugin(id, &[], one.clone(), true).unwrap();
+    let err = grants.set_plugin(id, &[], plugin("org.two", None), true);
+    assert!(matches!(err, Err(GateError::Changed)), "{err:?}");
+    assert_eq!(plugins_of(&grants, id), [one]);
+}
+
+#[test]
+fn at_most_64_plugins() {
+    let dir = tempfile::tempdir().unwrap();
+    let grants = Grants::at(dir.path());
+    let id = grants.add("A", &key(1).sha256(), BOTH).unwrap().id;
+    let mut shown = Vec::new();
+    for n in 0..64 {
+        let p = plugin(&format!("org.p{n}"), None);
+        grants.set_plugin(id, &shown, p.clone(), true).unwrap();
+        shown.push(p);
+    }
+    let err = grants.set_plugin(id, &shown, plugin("org.more", None), true);
+    assert!(matches!(err, Err(GateError::TooManyPlugins)), "{err:?}");
+    assert_eq!(plugins_of(&grants, id), shown);
+    // One already on can still be switched on again, and off.
+    let first = shown[0].clone();
+    grants.set_plugin(id, &shown, first.clone(), true).unwrap();
+    let shown = plugins_of(&grants, id);
+    grants.set_plugin(id, &shown, first, false).unwrap();
 }

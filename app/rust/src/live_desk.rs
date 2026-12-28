@@ -1324,6 +1324,7 @@ pub(crate) mod tests {
         let r = Rig::new();
         r.app(1, NONE);
         let stranger = AppGrant {
+            plugins: Vec::new(),
             id: Uuid::new_v4(),
             ..r.app(2, NONE)
         };

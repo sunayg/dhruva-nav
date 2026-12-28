@@ -34,6 +34,8 @@ const LIST_VERSION: u32 = 1;
 /// A longer list is not read, so it is never written either.
 const MAX_LIST_BYTES: usize = 256 * 1024;
 const MAX_NAME_CHARS: usize = 40;
+/// The most plugins switched on for one app.
+const MAX_PLUGINS: usize = 64;
 /// More stacked on one letter would be drawn over the lines around it.
 const MAX_MARKS: usize = 2;
 
@@ -43,6 +45,8 @@ pub enum GateError {
     Damaged,
     #[error("The list of connected apps is full. Remove an app first.")]
     TooMany,
+    #[error("Too many plugins are switched on for this app. Switch one off first.")]
+    TooManyPlugins,
     #[error("That app is not in the list.")]
     NoSuchApp,
     #[error("That is not a key hash.")]
@@ -76,6 +80,18 @@ pub struct Allow {
     pub position: bool,
 }
 
+/// A plugin a person switched on for one app.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginGrant {
+    pub id: String,
+    /// The plugin's signing key; `None` for one that is not signed.
+    pub key: Option<String>,
+    /// Whether it could use the internet when it was switched on, for the
+    /// page to say.
+    #[serde(default)]
+    pub network: bool,
+}
+
 /// Which way an app comes in.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -98,6 +114,28 @@ pub struct AppGrant {
     /// A list from before the VPN has none: those apps are on this computer.
     #[serde(default)]
     pub via: Via,
+    /// The plugins it may use. A list from before there were switches has
+    /// none, and so has one an older Dhruva wrote again.
+    #[serde(default)]
+    pub plugins: Vec<PluginGrant>,
+}
+
+impl AppGrant {
+    /// Whether the plugin `id` signed with `key` is on for this app, and
+    /// the app may read the private things the plugin was ever granted.
+    pub fn may_use(
+        &self,
+        id: &str,
+        key: Option<&str>,
+        needs_position: bool,
+        needs_routes: bool,
+    ) -> bool {
+        self.plugins
+            .iter()
+            .any(|p| p.id == id && p.key.as_deref() == key)
+            && (!needs_position || self.allow.position)
+            && (!needs_routes || self.allow.routes)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -227,6 +265,8 @@ impl Grants {
             allow,
             added: Utc::now(),
             via,
+            // Let in again is a new yes: plugins are switched on again.
+            plugins: Vec::new(),
         };
         apps.push(app.clone());
         self.save(apps)?;
@@ -245,6 +285,45 @@ impl Grants {
         }
         app.allow = wanted;
         self.save(apps)
+    }
+
+    /// Switch `plugin` on or off for the app `app`. `shown` is its list of
+    /// plugins as the person saw it: refused when the list no longer says so.
+    pub fn set_plugin(
+        &self,
+        app: Uuid,
+        shown: &[PluginGrant],
+        plugin: PluginGrant,
+        on: bool,
+    ) -> Result<(), GateError> {
+        let _lock = self.lock()?;
+        let mut apps = self.list()?;
+        let app = apps.iter_mut().find(|a| a.id == app);
+        let app = app.ok_or(GateError::NoSuchApp)?;
+        if app.plugins != shown {
+            return Err(GateError::Changed);
+        }
+        app.plugins.retain(|p| p.id != plugin.id);
+        if on {
+            if app.plugins.len() >= MAX_PLUGINS {
+                return Err(GateError::TooManyPlugins);
+            }
+            app.plugins.push(plugin);
+        }
+        self.save(apps)
+    }
+
+    /// Switch the plugin `id` off for every app: it was removed.
+    pub fn forget_plugin(&self, id: &str) -> Result<(), GateError> {
+        let _lock = self.lock()?;
+        let mut apps = self.list()?;
+        let mut changed = false;
+        for app in &mut apps {
+            let before = app.plugins.len();
+            app.plugins.retain(|p| p.id != id);
+            changed |= app.plugins.len() != before;
+        }
+        if changed { self.save(apps) } else { Ok(()) }
     }
 
     pub fn remove(&self, id: Uuid) -> Result<(), GateError> {
