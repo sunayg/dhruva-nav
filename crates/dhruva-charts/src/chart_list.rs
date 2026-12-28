@@ -22,7 +22,8 @@
 //! The file is a magic, a version, a checksum and the list (postcard).
 //! A file that is missing, damaged, of another version or too large is not
 //! used: the scan then opens every chart, as with no list. A list of
-//! version 1 (before folder fingerprints) is read without them. It is
+//! version 1 (before folder fingerprints) or 2 (before unread charts) is
+//! read without them. It is
 //! written beside and renamed into place, so a kill leaves the old list
 //! or the new.
 
@@ -42,7 +43,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 
 const MAGIC: &[u8; 8] = b"DHCLIST\0";
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
+/// The version before unread charts were kept: still read.
+const VERSION_2: u32 = 2;
 /// The version before folder fingerprints: still read.
 const VERSION_1: u32 = 1;
 /// Most charts a list holds by default; a scan with more saves no list.
@@ -98,7 +101,7 @@ pub struct Record {
     pub(crate) path: PathBuf,
     name: String,
     pub(crate) kind: ChartKind,
-    bounds: Bounds,
+    pub(crate) bounds: Bounds,
     scale: u32,
     /// `None`: too many points to keep; the chart opens when asked.
     coverage: Option<Vec<Vec<LatLon>>>,
@@ -201,6 +204,16 @@ impl Record {
     }
 }
 
+/// A chart with depths that could not be read, so no leg may be called
+/// clear where it lies.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LostChart {
+    pub path: PathBuf,
+    /// Where it lies, from when it last opened. `None`: not known, so it
+    /// may be anywhere.
+    pub bounds: Option<Bounds>,
+}
+
 /// One folder as a scan found it (issue #107).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct FolderPrint {
@@ -278,6 +291,19 @@ pub(crate) struct ListFile {
     pub(crate) folders: Vec<FolderPrint>,
     /// The app version whose readers made `folders`.
     pub(crate) reader: String,
+    /// The charts that scan could not read. Their places are kept here: a
+    /// chart that no longer opens has no record.
+    pub(crate) lost: Vec<LostChart>,
+}
+
+/// A list of version 2.
+#[derive(Serialize, Deserialize)]
+struct ListFileV2 {
+    dirs: Vec<PathBuf>,
+    records: Vec<Record>,
+    errors: Vec<(PathBuf, String)>,
+    folders: Vec<FolderPrint>,
+    reader: String,
 }
 
 /// A list of version 1.
@@ -316,9 +342,21 @@ impl ListFile {
         }
         match version {
             VERSION => postcard::from_bytes(body).ok(),
+            VERSION_2 => {
+                let v2: ListFileV2 = postcard::from_bytes(body).ok()?;
+                Some(ListFile {
+                    lost: lost_of_errors(&v2.errors),
+                    dirs: v2.dirs,
+                    records: v2.records,
+                    errors: v2.errors,
+                    folders: v2.folders,
+                    reader: v2.reader,
+                })
+            }
             VERSION_1 => {
                 let v1: ListFileV1 = postcard::from_bytes(body).ok()?;
                 Some(ListFile {
+                    lost: lost_of_errors(&v1.errors),
                     dirs: v1.dirs,
                     records: v1.records,
                     errors: v1.errors,
@@ -336,6 +374,25 @@ impl ListFile {
         let body = postcard::to_stdvec(self).map_err(std::io::Error::other)?;
         write_body(path, VERSION, &body)
     }
+}
+
+/// An S-57 base cell, by its name.
+pub(crate) fn is_cell(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("000"))
+}
+
+/// The unread charts a list from before version 3 tells of: the cells among
+/// its errors, their places not known.
+fn lost_of_errors(errors: &[(PathBuf, String)]) -> Vec<LostChart> {
+    errors
+        .iter()
+        .filter(|(p, _)| is_cell(p))
+        .map(|(p, _)| LostChart {
+            path: p.clone(),
+            bounds: None,
+        })
+        .collect()
 }
 
 /// Write a list file of `version` holding `body`.
@@ -583,6 +640,30 @@ mod tests {
         assert_eq!(read.dirs, v1.dirs);
         assert_eq!(read.errors, v1.errors);
         assert!(read.folders.is_empty());
+    }
+
+    #[test]
+    fn a_list_of_version_2_is_read_and_its_bad_cells_are_unread() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("charts.list");
+        let v2 = ListFileV2 {
+            dirs: vec![PathBuf::from("/charts")],
+            records: Vec::new(),
+            errors: vec![
+                (PathBuf::from("/charts/bad.kap"), "bad".into()),
+                (PathBuf::from("/charts/BAD.000"), "bad".into()),
+            ],
+            folders: Vec::new(),
+            reader: "0".into(),
+        };
+        write_body(&path, VERSION_2, &postcard::to_stdvec(&v2).unwrap()).unwrap();
+        let read = ListFile::read(&path).expect("a version 2 list is read");
+        assert_eq!(read.errors, v2.errors);
+        let lost = LostChart {
+            path: PathBuf::from("/charts/BAD.000"),
+            bounds: None,
+        };
+        assert_eq!(read.lost, [lost]);
     }
 
     #[test]

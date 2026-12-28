@@ -22,7 +22,7 @@ pub use basemap_shp::ShapeBasemap;
 pub use bsb::BsbChart;
 pub use builtin_basemap::BuiltinBasemap;
 pub use catalog::{Catalog, SavedCatalog, ScanOptions, ScanReport};
-pub use chart_list::LIST_MAX_ENTRIES;
+pub use chart_list::{LIST_MAX_ENTRIES, LostChart};
 pub use cm93::{Cm93Set, Cm93Tile, FinestCells};
 pub use enc::{EncChart, PREPARED_CACHE_BYTES, PreparedCache};
 pub use error::ChartError;

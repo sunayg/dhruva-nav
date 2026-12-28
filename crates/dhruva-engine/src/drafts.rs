@@ -1552,7 +1552,9 @@ impl Engine {
         if missing {
             gaps.push("A chart folder is missing. No leg is called clear.".to_string());
         }
-        if unread {
+        if self.chart_unread_everywhere() {
+            gaps.push("Some charts could not be read. No leg is called clear.".to_string());
+        } else if unread {
             gaps.push("Some charts could not be read.".to_string());
         }
         let with_gaps = |legs: usize| {
@@ -1630,7 +1632,18 @@ impl Engine {
     /// Route `route` was edited or deleted, or a route was started (`None`).
     /// Called with no lock held.
     pub(crate) fn drop_follow_drafts(&self, route: Option<Uuid>, end: DraftEnd) {
-        if self.drafts_queue().drop_follow(route, end) {
+        self.tell_follow_drafts(self.mark_follow_drafts(route, end));
+    }
+
+    /// The drop alone, to do while the lock of the change is still held
+    /// (the queue's lock takes no other). True if the queue lost one, to
+    /// tell with `tell_follow_drafts` when the lock is let go.
+    pub(crate) fn mark_follow_drafts(&self, route: Option<Uuid>, end: DraftEnd) -> bool {
+        self.drafts_queue().drop_follow(route, end)
+    }
+
+    pub(crate) fn tell_follow_drafts(&self, dropped: bool) {
+        if dropped {
             self.emit_drafts_changed();
         }
     }
@@ -1671,9 +1684,6 @@ mod tests {
     use super::*;
     use crate::engine::EngineConfig;
 
-    /// `merge_safety` publishes a route that was followed before a restart
-    /// without going through `activate_route`, so nothing drops the draft
-    /// then: the next settle must.
     /// The wall clock stands still: the steady one still ages the draft.
     #[test]
     fn a_draft_ages_while_the_wall_clock_stands_still() {
@@ -1686,6 +1696,9 @@ mod tests {
         assert!((15_000..16_000).contains(&now), "{now}");
     }
 
+    /// `merge_safety` publishes a route that was followed before a restart
+    /// without going through `activate_route`, so nothing drops the draft
+    /// then: the next settle must.
     #[test]
     fn follow_dropped_when_a_route_comes_back_late() {
         let dir = tempfile::TempDir::new().unwrap();

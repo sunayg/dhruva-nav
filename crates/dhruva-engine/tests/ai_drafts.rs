@@ -381,11 +381,17 @@ fn missing_chart_folder_never_says_clear() {
     let errors = r.e.set_chart_dirs(vec![charts]);
     assert_eq!(errors.len(), 1, "{errors:?}");
     let s = r.checked(id);
+    // It never opened, so it may lie anywhere: the leg is not clear either.
     assert_eq!(
         s.warning().as_deref(),
-        Some("Some charts could not be read.")
+        Some("Leg 1 has water with no chart depths.")
     );
-    assert!(!s.check_note().unwrap().contains("clear"));
+    let note = s.check_note().unwrap();
+    assert!(
+        note.contains("Some charts could not be read. No leg is called clear."),
+        "{note}"
+    );
+    assert!(!note.contains("All legs are clear"), "{note}");
 }
 
 #[test]

@@ -798,10 +798,58 @@ fn a_skipped_chart_is_named() {
         v["summary"]
             .as_str()
             .unwrap()
-            .starts_with("Some charts could not be read."),
+            .starts_with("Some charts could not be read. No leg is called clear."),
         "{v}"
     );
+    // It never opened, so it may lie anywhere.
+    assert_eq!(v["legs"][0]["result"], "unknown");
+}
+
+#[test]
+fn a_bad_raster_chart_leaves_legs_clear_and_is_named() {
+    let w = world(Setup::default());
+    std::fs::write(w.tmp.path().join("charts/BROKEN.kap"), b"not a chart").unwrap();
+    assert_eq!(w.reader.ready(WAIT), Ok(()));
+    let v = check(&w, points(&[(40.02, -73.96), (40.02, -73.93)]), None);
+    assert_eq!(v["summary"], "Some charts could not be read.", "{v}");
     assert_eq!(v["legs"][0]["result"], "clear");
+}
+
+/// The cell was read, then damaged: its place is known, also to a reader
+/// started afterwards.
+#[test]
+fn a_chart_damaged_since_it_was_read_is_never_clear() {
+    let mut w = world(Setup::default());
+    let water = || points(&[(40.02, -73.96), (40.02, -73.93)]);
+    let far = || points(&[(39.02, -73.96), (39.02, -73.93)]);
+    std::fs::write(w.tmp.path().join("charts/DH5TEST1.000"), b"not a chart").unwrap();
+    for restarted in [false, true] {
+        if restarted {
+            let tmp = w.tmp.path().to_path_buf();
+            let config = || ReaderConfig {
+                own_dir: tmp.join("own"),
+                dhruva_data: Some(tmp.join("dhruva")),
+                charts: Vec::new(),
+                tides: Vec::new(),
+            };
+            // The first lets its folder go before the second takes it.
+            w.reader = Reader::new(ReaderConfig {
+                own_dir: tmp.join("spare"),
+                ..config()
+            });
+            w.reader = Reader::new(config());
+        }
+        assert_eq!(w.reader.ready(WAIT), Ok(()));
+        let v = check(&w, water(), None);
+        assert_eq!(v["legs"][0]["result"], "unknown", "{restarted}: {v}");
+        let summary = v["summary"].as_str().unwrap();
+        assert!(summary.starts_with("Some charts could not be read."), "{v}");
+        assert!(!summary.contains("No leg is called clear"), "{v}");
+        assert!(!summary.contains("All legs are clear"), "{v}");
+        // Far from it no chart covers, and nothing is made clear.
+        let v = check(&w, far(), None);
+        assert!(!v["summary"].as_str().unwrap().contains("All legs"), "{v}");
+    }
 }
 
 #[test]

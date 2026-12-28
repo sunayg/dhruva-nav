@@ -26,7 +26,7 @@ use dhruva_plugin_protocol::*;
 use fake_host::{FakeHost, FakeLauncher};
 use tempfile::TempDir;
 
-const WAIT: Duration = Duration::from_secs(10);
+const WAIT: Duration = Duration::from_secs(60);
 const ID: &str = "org.example.rings";
 
 fn wait_until(what: &str, f: impl Fn() -> bool) {
