@@ -999,6 +999,7 @@ impl Shared {
         cfg.no_tick_thread = true;
         cfg.plugin_launcher = self.launcher.clone();
         cfg.library_dirs = Vec::new();
+        cfg.may_be_empty_dirs = plan.own_charts.iter().cloned().collect();
         let engine = Engine::open_with_hooks(cfg, self.hooks.open.clone())?;
         if !engine.wait_for_data_open(DATA_WAIT) {
             return Err(EngineError::Store(

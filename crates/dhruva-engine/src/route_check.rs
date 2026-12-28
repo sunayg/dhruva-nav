@@ -7,6 +7,8 @@ use dhruva_core::M_PER_NM;
 use dhruva_plugin_protocol::{SegmentClass, SegmentResult};
 
 use crate::plugins::chart_query::BASE_MAP_BERTH_MIN_M;
+use crate::plugins::notices::cut_chars;
+use crate::plugins::services::strip_text;
 
 /// What the check was asked, to word its findings.
 #[derive(Debug, Clone, Copy)]
@@ -53,6 +55,58 @@ impl Asked {
             SegmentClass::Clear => return None,
         })
     }
+}
+
+/// Most folders one line names, and most characters of each name.
+const MAX_NAMED_FOLDERS: usize = 3;
+const MAX_FOLDER_CHARS: usize = 40;
+
+/// The line for chart folders that are not there, each by its own name
+/// (the last part of its path), made plain text.
+pub fn folders_missing<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
+    let mut names = names.into_iter();
+    let mut named: Vec<String> = names
+        .by_ref()
+        .take(MAX_NAMED_FOLDERS)
+        .map(|n| cut_chars(&strip_text(n), MAX_FOLDER_CHARS))
+        .collect();
+    let more = names.count();
+    if more > 0 {
+        named.push(format!("{more} more"));
+    }
+    format!(
+        "A chart folder is missing: {}. No leg is called clear.",
+        named.join(", ")
+    )
+}
+
+/// [`findings`] with what could not be read (`gaps`) in its place: land and
+/// shallow water first, then `gaps`, then the legs with no depths. With
+/// `everywhere` (an unread chart may lie anywhere) those legs can't be
+/// checked at all, and are said so.
+pub fn findings_and_gaps(
+    results: &[SegmentResult],
+    asked: Asked,
+    max_named: usize,
+    gaps: &[String],
+    everywhere: bool,
+) -> Vec<String> {
+    let mut all = findings(results, asked, max_named);
+    let unknown: Vec<usize> = results
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.class == SegmentClass::Unknown)
+        .map(|(i, _)| i + 1)
+        .collect();
+    // The last of the findings, when there are such legs.
+    let mut no_depths = (!unknown.is_empty()).then(|| all.pop()).flatten();
+    if everywhere && !unknown.is_empty() {
+        let cant = "can't be checked";
+        no_depths = Some(sentence(&unknown, cant, cant, max_named));
+    }
+    all.extend_from_slice(gaps);
+    all.extend(no_depths);
+    all
 }
 
 /// Every kind of fault in a check, one sentence each, naming at most
@@ -171,5 +225,43 @@ mod tests {
         let legs = vec![leg(SegmentClass::Clear); 3];
         assert!(findings(&legs, ASKED, 10).is_empty());
         assert!(findings(&[], ASKED, 10).is_empty());
+    }
+
+    #[test]
+    fn a_missing_folder_is_named_in_plain_text_and_bounded() {
+        let long = "x".repeat(200);
+        assert_eq!(
+            folders_missing(["card\u{202E}one"]),
+            "A chart folder is missing: card one. No leg is called clear."
+        );
+        assert_eq!(
+            folders_missing([long.as_str(), "b", "c", "d", "e"]),
+            format!(
+                "A chart folder is missing: {}, b, c, 2 more. No leg is called clear.",
+                "x".repeat(MAX_FOLDER_CHARS)
+            )
+        );
+    }
+
+    #[test]
+    fn gaps_come_between_the_faults_and_the_legs_with_no_depths() {
+        let legs = [leg(SegmentClass::Unknown), leg(SegmentClass::Land)];
+        let gaps = ["Gap.".to_string()];
+        assert_eq!(
+            findings_and_gaps(&legs, ASKED, 10, &gaps, false),
+            [
+                "Leg 2 crosses land.",
+                "Gap.",
+                "Leg 1 has water with no chart depths."
+            ]
+        );
+        assert_eq!(
+            findings_and_gaps(&legs, ASKED, 10, &gaps, true),
+            ["Leg 2 crosses land.", "Gap.", "Leg 1 can't be checked."]
+        );
+        assert_eq!(
+            findings_and_gaps(&legs[1..], ASKED, 10, &gaps, true)[1],
+            "Gap."
+        );
     }
 }

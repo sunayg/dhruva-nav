@@ -5,7 +5,7 @@
 use chrono::Duration;
 use dhruva_core::{LatLon, bearing_deg, distance_nm};
 use dhruva_engine::EngineError;
-use dhruva_engine::route_check::{Asked, all_clear, findings};
+use dhruva_engine::route_check::{Asked, all_clear, findings_and_gaps, folders_missing};
 use dhruva_engine::store::Store;
 use dhruva_plugin_protocol::{
     ChartOptions, ChartSegment, LatLon as WireLatLon, SegmentClass, SegmentResult,
@@ -166,16 +166,26 @@ struct Checked {
     note: &'static str,
 }
 
-/// The first line: what could not be read, then the worst there is.
-/// `everywhere`: an unread chart may lie anywhere. All legs are never
-/// called clear with a chart unread.
+/// The first line: the worst there is and what could not be read, in the
+/// order of a draft's findings. `everywhere`: an unread chart may lie
+/// anywhere. All legs are never called clear with a chart unread.
 fn summary(
     results: &[SegmentResult],
     asked: Asked,
-    missing: bool,
+    missing: &[FromFiles],
     skipped: bool,
     everywhere: bool,
 ) -> String {
+    let mut gaps = Vec::new();
+    if !missing.is_empty() {
+        let names = missing.iter().map(|m| m.text_from_files.as_str());
+        gaps.push(folders_missing(names));
+    }
+    if everywhere && missing.is_empty() {
+        gaps.push("Some charts could not be read. No leg is called clear.".to_string());
+    } else if skipped {
+        gaps.push("Some charts could not be read.".to_string());
+    }
     // Only the worst kind is told here: the legs hold the rest.
     let worst = [
         SegmentClass::Land,
@@ -183,31 +193,20 @@ fn summary(
         SegmentClass::Unknown,
     ]
     .into_iter()
-    .find(|class| results.iter().any(|r| r.class == *class))
-    .map(|worst| {
-        let mut only = results.to_vec();
-        for r in &mut only {
-            if r.class != worst {
-                r.class = SegmentClass::Clear;
-            }
+    .find(|class| results.iter().any(|r| r.class == *class));
+    let Some(worst) = worst else {
+        if missing.is_empty() && !skipped && !everywhere {
+            return all_clear(asked);
         }
-        findings(&only, asked, MAX_NAMED_LEGS).join(" ")
-    });
-    let mut line = Vec::new();
-    if missing {
-        line.push("A chart folder is missing. No leg is called clear.".to_string());
+        return gaps.join(" ");
+    };
+    let mut only = results.to_vec();
+    for r in &mut only {
+        if r.class != worst {
+            r.class = SegmentClass::Clear;
+        }
     }
-    if everywhere && !missing {
-        line.push("Some charts could not be read. No leg is called clear.".to_string());
-    } else if skipped {
-        line.push("Some charts could not be read.".to_string());
-    }
-    match worst {
-        Some(worst) => line.push(worst),
-        None if !missing && !skipped && !everywhere => line.push(all_clear(asked)),
-        None => {}
-    }
-    line.join(" ")
+    findings_and_gaps(&only, asked, MAX_NAMED_LEGS, &gaps, everywhere).join(" ")
 }
 
 pub fn check_route(ctx: &Ctx, args: CheckRouteArgs) -> Result<Answer, ToolError> {
@@ -276,7 +275,13 @@ pub fn check_route(ctx: &Ctx, args: CheckRouteArgs) -> Result<Answer, ToolError>
         clearance_m,
     };
     let skipped = !gaps.skipped_charts.is_empty();
-    let summary = summary(&results, asked, missing, skipped, everywhere);
+    let summary = summary(
+        &results,
+        asked,
+        &gaps.missing_chart_folders,
+        skipped,
+        everywhere,
+    );
     if missing || everywhere {
         // What is not there may hold a danger.
         for r in &mut results {

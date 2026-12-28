@@ -68,6 +68,7 @@ const ASK_AGAIN: &str = "Dhruva was opened or closed meanwhile. Ask again.";
 const NO_WEATHER: &str = "No downloaded weather covers this place and time.";
 const WEATHER_OFF: &str =
     "Dhruva has no weather to give: the weather plugin is off, as all plugins are.";
+const NONE_RUNNING: &str = "Dhruva has no weather to give: no weather plugin is running.";
 const ONE_OF: &str = "Give a point or a route, one of the two.";
 const POINT_ONLY: &str = "hours and step_h are for a point only.";
 const ROUTE_ONLY: &str = "speed_kn is for a route only.";
@@ -577,7 +578,8 @@ pub fn weather(ctx: &Ctx, args: WeatherArgs) -> Result<Answer, ToolError> {
     let asked = places(ctx, args)?;
     let mut values: Vec<WeatherValue> = Vec::new();
     let mut unreadable = 0;
-    let mut off = false;
+    // Why there is none to give, when there is none.
+    let mut off = None;
     let mut last_valid_ms = None;
     // Whether the first part came from the copy, and when it was read.
     let mut from_copy: Option<Option<DateTime<Utc>>> = None;
@@ -614,7 +616,11 @@ pub fn weather(ctx: &Ctx, args: WeatherArgs) -> Result<Answer, ToolError> {
         unreadable = unreadable.max(got.unreadable);
         last_valid_ms = last_valid_ms.max(got.last_valid_ms);
         if !got.available {
-            off = true;
+            off = Some(if got.plugins_on {
+                NONE_RUNNING
+            } else {
+                WEATHER_OFF
+            });
             continue;
         }
         for mut v in got.values {
@@ -641,7 +647,7 @@ pub fn weather(ctx: &Ctx, args: WeatherArgs) -> Result<Answer, ToolError> {
         })
         .collect();
     let none = values.is_empty();
-    let why_none = if off { WEATHER_OFF } else { NO_WEATHER };
+    let why_none = off.unwrap_or(NO_WEATHER);
     for v in values {
         let run = (v.source, v.run_ms);
         let forecast = forecasts.iter().position(|f| *f == run).unwrap_or_else(|| {

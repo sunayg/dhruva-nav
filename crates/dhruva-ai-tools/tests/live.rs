@@ -111,6 +111,7 @@ fn plain() -> Arc<Fake> {
             }),
             Ask::Weather(places) => Told::Weather(WeatherNow {
                 available: true,
+                plugins_on: true,
                 values: vec![],
                 unreadable: places.len(),
                 last_valid_ms: None,

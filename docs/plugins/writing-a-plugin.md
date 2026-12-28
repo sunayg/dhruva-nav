@@ -386,6 +386,7 @@ comments there. The main limits:
   is never `clear`. Land and dangers are looked for within the clearance
   of the path, each place judged by the finest chart covering it; a place
   no vector chart with depths covers makes the answer at best `unknown`.
+  A missing or unreadable chart can make a leg `unknown` too.
   Land only in the world map gets a berth of max(2 nm, your clearance). A
   path wholly through `open` mask cells checks `clear`. The cell numbers
   are `check` 0, `land` 1, `open` 2, `open-uncharted` 3: a zeroed byte is

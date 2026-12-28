@@ -957,7 +957,7 @@ abstract class RustLibApi extends BaseApi {
   Future<void> crateApiDhruvaEngineSetVpnAllowed({
     required DhruvaEngine that,
     required bool allowed,
-    String? device,
+    VpnChoice? pick,
   });
 
   void crateApiDhruvaEngineSilenceMob({required DhruvaEngine that});
@@ -7692,7 +7692,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   Future<void> crateApiDhruvaEngineSetVpnAllowed({
     required DhruvaEngine that,
     required bool allowed,
-    String? device,
+    VpnChoice? pick,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -7703,7 +7703,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             serializer,
           );
           sse_encode_bool(allowed, serializer);
-          sse_encode_opt_String(device, serializer);
+          sse_encode_opt_box_autoadd_vpn_choice(pick, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -7716,7 +7716,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_bridge_error,
         ),
         constMeta: kCrateApiDhruvaEngineSetVpnAllowedConstMeta,
-        argValues: [that, allowed, device],
+        argValues: [that, allowed, pick],
         apiImpl: this,
       ),
     );
@@ -7725,7 +7725,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiDhruvaEngineSetVpnAllowedConstMeta =>
       const TaskConstMeta(
         debugName: "DhruvaEngine_set_vpn_allowed",
-        argNames: ["that", "allowed", "device"],
+        argNames: ["that", "allowed", "pick"],
       );
 
   @override
@@ -8859,6 +8859,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   VariationDto dco_decode_box_autoadd_variation_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_variation_dto(raw);
+  }
+
+  @protected
+  VpnChoice dco_decode_box_autoadd_vpn_choice(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_vpn_choice(raw);
   }
 
   @protected
@@ -10454,6 +10460,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  VpnChoice? dco_decode_opt_box_autoadd_vpn_choice(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_vpn_choice(raw);
+  }
+
+  @protected
   WaypointDto? dco_decode_opt_box_autoadd_waypoint_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_box_autoadd_waypoint_dto(raw);
@@ -11879,6 +11891,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_variation_dto(deserializer));
+  }
+
+  @protected
+  VpnChoice sse_decode_box_autoadd_vpn_choice(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_vpn_choice(deserializer));
   }
 
   @protected
@@ -14280,6 +14298,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  VpnChoice? sse_decode_opt_box_autoadd_vpn_choice(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_vpn_choice(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
   WaypointDto? sse_decode_opt_box_autoadd_waypoint_dto(
     SseDeserializer deserializer,
   ) {
@@ -15957,6 +15988,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_variation_dto(self, serializer);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_vpn_choice(
+    VpnChoice self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_vpn_choice(self, serializer);
   }
 
   @protected
@@ -18015,6 +18055,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_opt_box_autoadd_vpn_choice(
+    VpnChoice? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_vpn_choice(self, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_opt_box_autoadd_waypoint_dto(
     WaypointDto? self,
     SseSerializer serializer,
@@ -20057,13 +20110,13 @@ class DhruvaEngineImpl extends RustOpaque implements DhruvaEngine {
   void setSimulator({SimConfigDto? cfg}) => RustLib.instance.api
       .crateApiDhruvaEngineSetSimulator(that: this, cfg: cfg);
 
-  /// Turn Allow over a VPN on or off. `device` is the VPN the person
-  /// picked from `choices`. Turning off waits up to 2 s for the server.
-  Future<void> setVpnAllowed({required bool allowed, String? device}) =>
+  /// Turn Allow over a VPN on or off. `pick` is the VPN the person
+  /// picked from `choices`, refused when it is not on offer any more. Turning off waits up to 2 s for the server.
+  Future<void> setVpnAllowed({required bool allowed, VpnChoice? pick}) =>
       RustLib.instance.api.crateApiDhruvaEngineSetVpnAllowed(
         that: this,
         allowed: allowed,
-        device: device,
+        pick: pick,
       );
 
   void silenceMob() =>

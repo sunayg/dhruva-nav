@@ -7,8 +7,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use dhruva_ai_tools::vpn::{
-    Found, SERVE_LOCK_FILE, STATUS_FILE, Status, Switch, VpnKey, VpnState, read_status,
-    read_switch, save_switch,
+    Found, SERVE_LOCK_FILE, STATUS_FILE, Status, Switch, VpnKey, VpnState, begin_replacing,
+    finish_replacing, is_replacing, read_status, read_switch, save_switch,
 };
 
 const SWITCH: &str = "vpn.json";
@@ -235,4 +235,40 @@ fn turning_off_works_even_when_nothing_can_be_written() {
     // Nor can it be taken away: that must be told.
     fs::create_dir(&file).unwrap();
     assert!(save_switch(data, &off).is_err());
+}
+
+#[test]
+fn a_replacement_turns_the_switch_on_again_only_if_no_one_else_wrote_it() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let data = dir.path().join("data");
+    let on = Switch {
+        on: true,
+        device: Some(Found {
+            device: "wg0".into(),
+            address: "10.8.0.2".parse().unwrap(),
+        }),
+    };
+    save_switch(&data, &on).unwrap();
+    assert!(begin_replacing(&data).unwrap());
+    assert!(!read_switch(&data).on && is_replacing(&data));
+    assert!(!begin_replacing(&data).unwrap(), "it is off already");
+    assert!(finish_replacing(&data).unwrap());
+    assert_eq!(read_switch(&data), on);
+    assert!(!is_replacing(&data));
+
+    // A person turns it off meanwhile, whether or not a VPN was picked.
+    for before in [
+        on.clone(),
+        Switch {
+            on: true,
+            device: None,
+        },
+    ] {
+        save_switch(&data, &before).unwrap();
+        assert!(begin_replacing(&data).unwrap());
+        save_switch(&data, &Switch::default()).unwrap();
+        assert!(!is_replacing(&data));
+        assert!(!finish_replacing(&data).unwrap());
+        assert_eq!(read_switch(&data), Switch::default());
+    }
 }

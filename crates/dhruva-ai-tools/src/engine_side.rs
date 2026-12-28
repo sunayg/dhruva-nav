@@ -50,6 +50,7 @@ pub fn weather(engine: &Engine, asks: &[WeatherAsk], until: Instant) -> Result<T
             // A plugin that is switched off takes its fields with it, so
             // only an empty answer can be for that reason.
             available: !found.values.is_empty() || engine.plugins_may_publish(),
+            plugins_on: engine.plugins_master_on(),
             values: found.values.iter().map(weather_value).collect(),
             unreadable: found.unreadable,
             last_valid_ms: engine
@@ -60,6 +61,7 @@ pub fn weather(engine: &Engine, asks: &[WeatherAsk], until: Instant) -> Result<T
         },
         Err(HostError::Unavailable(_)) => WeatherNow {
             available: false,
+            plugins_on: engine.plugins_master_on(),
             values: Vec::new(),
             unreadable: 0,
             last_valid_ms: None,

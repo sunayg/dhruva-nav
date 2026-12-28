@@ -35,7 +35,7 @@ mod linux {
 
     use crate::api::{
         AppAllow, AppPlugin, BridgeError, BridgeErrorKind, ConnectedApp, GateEvent, GateEventKind,
-        VpnStatus,
+        VpnChoice, VpnStatus,
     };
     use crate::connected_apps::vpn::Vpn;
     use crate::live_desk::LiveDesk;
@@ -554,8 +554,8 @@ mod linux {
             Ok(self.vpn.status())
         }
 
-        pub(crate) fn set_vpn(&self, on: bool, device: Option<String>) -> Result<(), BridgeError> {
-            self.vpn.set(on, device.as_deref())
+        pub(crate) fn set_vpn(&self, on: bool, pick: Option<VpnChoice>) -> Result<(), BridgeError> {
+            self.vpn.set(on, pick.as_ref())
         }
 
         /// A new key for an app on another device, which the open gate then
@@ -622,7 +622,9 @@ mod other {
     use dhruva_engine::{DraftKind, Engine};
     use uuid::Uuid;
 
-    use crate::api::{AppAllow, BridgeError, BridgeErrorKind, ConnectedApp, GateEvent, VpnStatus};
+    use crate::api::{
+        AppAllow, BridgeError, BridgeErrorKind, ConnectedApp, GateEvent, VpnChoice, VpnStatus,
+    };
 
     pub(crate) struct ConnectedApps;
 
@@ -703,7 +705,7 @@ mod other {
         pub(crate) fn set_vpn(
             &self,
             _on: bool,
-            _device: Option<String>,
+            _pick: Option<VpnChoice>,
         ) -> Result<(), BridgeError> {
             Err(unsupported())
         }

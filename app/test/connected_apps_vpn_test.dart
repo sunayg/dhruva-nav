@@ -29,7 +29,7 @@ const _url = 'http://100.101.2.3:8725/mcp';
 const _key = '7k3m-q2xd-9f4h-b6np-3rtv-c8wz-5jgs';
 const _onLine =
     'On 100.101.2.3 (tailscale0). Works with Dhruva closed, '
-    'until this computer restarts.';
+    'until you log out or restart this computer.';
 const _forwarded =
     'Something on this computer, such as Tailscale Funnel, is passing calls '
     'on to Dhruva. They are refused. Turn it off.';
@@ -163,7 +163,8 @@ void main() {
     await _poll(tester);
     expect(api.gateCalls, isEmpty);
     await _tap(tester, const Key('vpnChoice_wg0_10.8.0.2'));
-    expect(api.gateCalls, ['vpn true wg0']);
+    // The pick goes with the address it was shown with.
+    expect(api.gateCalls, ['vpn true wg0 10.8.0.2']);
     expect(find.text('Which VPN is your own?'), findsNothing);
   });
 
@@ -232,6 +233,28 @@ void main() {
     await _tap(tester, _here);
     expect(find.byKey(const Key('appLine')), findsOneWidget);
     expect(api.gateCalls, ['open']);
+  });
+
+  _each('Cancel goes back, and the key is gone', (tester, v) async {
+    const cancel = Key('cancelConnectButton');
+    api.vpn = api.vpnWhenOn;
+    await pumpApps(tester, v);
+    for (final where in [_here, _there]) {
+      await _tap(tester, _connect);
+      expect(find.byKey(cancel), findsNothing, reason: 'nothing picked yet');
+      await _tap(tester, where);
+      if (where == _there) await _tap(tester, _showKey);
+      api.gateCalls.clear();
+      await tester.ensureVisible(find.byKey(cancel));
+      await tester.pumpAndSettle();
+      expectFloor(tester, v.floor, 'cancel');
+      await _tap(tester, cancel);
+      expect(api.gateCalls, ['close']);
+      expect(find.byKey(_connect), findsOneWidget);
+      expect(find.textContaining(api.vpnKey), findsNothing);
+      expect(find.byKey(const Key('appLine')), findsNothing);
+      expect(tester.takeException(), isNull);
+    }
   });
 
   _each('the key is gone after leaving, allowing or time out', (

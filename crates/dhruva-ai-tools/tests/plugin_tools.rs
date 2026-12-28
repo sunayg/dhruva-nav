@@ -582,6 +582,7 @@ fn a_run_time_ahead_of_the_clock_is_said() {
     let now = Utc::now().timestamp_millis();
     let (_open, _) = w.open(fake(move |_, _| {
         Ok(Told::Weather(WeatherNow {
+            plugins_on: true,
             available: true,
             values: vec![WeatherValue {
                 ask: 0,

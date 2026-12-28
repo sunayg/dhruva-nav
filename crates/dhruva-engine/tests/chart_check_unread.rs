@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use common::FakeClock;
-use dhruva_engine::{AiDraft, AiDraftData, DraftSummary, Engine};
+use dhruva_engine::{AiDraft, AiDraftData, DraftSummary, Engine, EngineConfig};
 use dhruva_plugin_protocol::{ProposedData, RouteData, SegmentClass};
 use s57_writer::{CellSpec, write_cell};
 use synth::{opts, seg};
@@ -62,8 +62,13 @@ impl Rig {
 
     /// A start of Dhruva: the saved chart folders, if any, are scanned.
     fn start(&self) -> Engine {
+        self.start_with(|_| {})
+    }
+
+    fn start_with(&self, set: impl FnOnce(&mut EngineConfig)) -> Engine {
         let mut cfg = common::config(&self.dir.path().join("data"), &FakeClock::new());
         cfg.plugins_disabled = false;
+        set(&mut cfg);
         let e = common::open(cfg);
         assert!(e.wait_for_first_chart_scan(Duration::from_secs(30)));
         e
@@ -286,4 +291,46 @@ fn a_missing_folder_of_raster_charts_changes_nothing() {
     drop(e);
     let e = r.start();
     assert_eq!(classes(&e), [Clear, Clear], "restarted");
+}
+
+/// An app's Charts folder on a card, in and empty, then taken out: it held
+/// no depths, so none are missing.
+#[test]
+fn a_library_folder_read_empty_is_not_unread_when_it_is_out() {
+    let r = Rig::new();
+    let card = r.dir.path().join("card");
+    std::fs::create_dir(&card).unwrap();
+    let e = r.start_with(|cfg| cfg.library_dirs = vec![card.clone()]);
+    r.scan(&e);
+    assert_eq!(classes(&e), [Clear, Clear]);
+    std::fs::remove_dir(&card).unwrap();
+    e.set_library_dirs(Vec::new(), true);
+    assert_eq!(classes(&e), [Clear, Clear]);
+    drop(e);
+    // And it stays known after a restart.
+    let e = r.start();
+    assert_eq!(classes(&e), [Clear, Clear], "restarted");
+}
+
+/// With reading limited by the platform, a folder that shows no chart is
+/// one Dhruva has no access to: its charts are unread where they lay.
+#[test]
+fn a_folder_with_no_access_is_unknown_where_its_charts_lay() {
+    let r = Rig::new();
+    let card = with_card(&r);
+    let limited = |cfg: &mut EngineConfig| cfg.storage_limited = true;
+    let e = r.start_with(limited);
+    e.set_chart_dirs(vec![r.charts.clone(), card.clone()]);
+    assert_eq!(classes(&e), [Clear, Clear]);
+    // The folder can be listed, and shows no chart.
+    std::fs::remove_file(card.join("DH5FINE1.000")).unwrap();
+    std::fs::write(card.join("readme.txt"), b"not a chart").unwrap();
+    // Twice: the place must outlast the list that no longer has them.
+    for scan in 0..2 {
+        e.set_chart_dirs(vec![r.charts.clone(), card.clone()]);
+        assert_eq!(classes(&e), [Unknown, Clear], "rescan {scan}");
+    }
+    drop(e);
+    let e = r.start_with(limited);
+    assert_eq!(classes(&e), [Unknown, Clear], "restarted");
 }

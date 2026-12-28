@@ -56,7 +56,7 @@ use crate::plugins::PluginEvent;
 use crate::plugins::assist::AssistRefused;
 use crate::plugins::notices::cut_chars;
 use crate::plugins::services::strip_text;
-use crate::route_check::{Asked, all_clear, findings};
+use crate::route_check::{Asked, all_clear, findings_and_gaps, folders_missing};
 
 /// Most drafts waiting from one source.
 pub const MAX_PER_SOURCE: usize = 20;
@@ -1717,20 +1717,21 @@ impl Engine {
                 "Dhruva couldn't read your saved safety depth, so it used {min_depth_m:.1} m."
             ));
         }
-        if missing {
-            gaps.push("A chart folder is missing. No leg is called clear.".to_string());
+        if !missing.is_empty() {
+            let names: Vec<_> = missing
+                .iter()
+                .map(|d| d.file_name().unwrap_or(d.as_os_str()).to_string_lossy())
+                .collect();
+            gaps.push(folders_missing(names.iter().map(|n| n.as_ref())));
         }
+        let everywhere = self.chart_unread_everywhere();
         // A missing folder has its own line.
-        if self.chart_unread_everywhere() && !missing {
+        if everywhere && missing.is_empty() {
             gaps.push("Some charts could not be read. No leg is called clear.".to_string());
         } else if unread {
             gaps.push("Some charts could not be read.".to_string());
         }
-        let with_gaps = |legs: usize| {
-            let mut all = findings(&results, asked, legs);
-            all.extend(gaps.iter().cloned());
-            all
-        };
+        let with_gaps = |legs: usize| findings_and_gaps(&results, asked, legs, &gaps, everywhere);
         DraftCheck::Done {
             worst: with_gaps(WARNING_LEGS).into_iter().next(),
             findings: with_gaps(NOTE_LEGS),
