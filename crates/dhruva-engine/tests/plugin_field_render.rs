@@ -991,6 +991,136 @@ fn a_newest_run_that_cannot_be_read_gives_way_to_the_older() {
     assert!(r.engine.plugin_fields().unwrap().in_store(&b));
 }
 
+// ------------------------------------------------- two areas of one model
+
+/// Wind of `kn` knots from the west over `a`, of the model "GFS".
+fn publish_area(r: &Rig, dataset: &str, run_ms: i64, steps: Vec<i64>, a: Bbox, kn: f32) -> String {
+    let grids = steps
+        .iter()
+        .map(|_| {
+            grid(a, 21, 21, 2, &|comp, _, _| {
+                if comp == 0 { kn * KN } else { 0.0 }
+            })
+        })
+        .collect();
+    r.engine
+        .plugin_fields()
+        .unwrap()
+        .publish(
+            A,
+            FieldMeta {
+                dataset: dataset.into(),
+                quantity: FieldQuantity::WindMps,
+                level: FieldLevel::Surface,
+                part: 0,
+                run_time_ms: run_ms,
+                valid_times_ms: steps,
+                source: "GFS".into(),
+            },
+            grids,
+        )
+        .unwrap()
+}
+
+/// The knots `weather_at` gives at a point.
+fn kn_at(r: &Rig, lat: f64, lon: f64) -> Vec<f32> {
+    use dhruva_engine::plugins::field_render::WeatherNumber;
+    r.engine
+        .weather_at(lat, lon)
+        .into_iter()
+        .filter_map(|w| match w.value {
+            WeatherNumber::Vector { u, v } => Some((u.hypot(v) / KN).round()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The different numbers on the tile, sorted.
+fn numbers_on(r: &Rig, id: &str, at_ms: i64) -> Vec<String> {
+    let mut t = knots_at(r, id, at_ms);
+    t.sort();
+    t.dedup();
+    t
+}
+
+#[test]
+fn two_areas_of_one_model_are_both_shown() {
+    // The second download is of the same run, or of a newer one.
+    for later in [0, HOUR] {
+        let r = rig();
+        let steps = vec![T0, T0 + 3 * HOUR];
+        let (west, east) = (area(0.0, 0.0, 40.0, 20.0), area(0.0, 25.0, 40.0, 45.0));
+        publish_area(&r, "west", T0, steps.clone(), west, 10.0);
+        publish_area(&r, "east", T0 + later, steps, east, 20.0);
+        let rows = winds(&r);
+        assert_eq!(rows.len(), 1, "one row for one model");
+        let id = rows[0].id.clone();
+        switch(&r, &id, FieldLook::Numbers);
+        assert_eq!(numbers_on(&r, &id, T0 + HOUR), ["10", "20"]);
+        assert_eq!(kn_at(&r, 20.0, 10.0), [10.0]);
+        assert_eq!(kn_at(&r, 20.0, 35.0), [20.0]);
+        assert!(kn_at(&r, 20.0, 22.5).is_empty(), "between the two");
+        // The shading is drawn over both, and not between them.
+        switch(&r, &id, FieldLook::Shading);
+        let img = png(tile(&r, &id, TILE, ColourMode::Day));
+        let y = 180;
+        // 45 degrees of longitude are 256 px.
+        assert!(img.get_pixel(57, y)[3] > 0, "west");
+        assert!(img.get_pixel(199, y)[3] > 0, "east");
+        assert_eq!(img.get_pixel(128, y)[3], 0, "between the two");
+    }
+}
+
+#[test]
+fn a_newer_run_wins_only_where_it_has_the_area() {
+    let r = rig();
+    let steps = vec![T0, T0 + 3 * HOUR];
+    let (wide, small) = (area(0.0, 0.0, 41.0, 45.0), area(10.0, 10.0, 30.0, 30.0));
+    publish_area(&r, "wide", T0, steps.clone(), wide, 10.0);
+    publish_area(&r, "small", T0 + HOUR, steps, small, 20.0);
+    let id = winds(&r)[0].id.clone();
+    switch(&r, &id, FieldLook::Numbers);
+    assert_eq!(numbers_on(&r, &id, T0 + HOUR), ["10", "20"]);
+    assert_eq!(kn_at(&r, 20.0, 20.0), [20.0], "one value, the newer run's");
+    assert_eq!(kn_at(&r, 5.0, 40.0), [10.0]);
+    // Only the newest is kept safe: the other goes when room is needed.
+    assert_eq!(pinned(&r), vec!["small"]);
+}
+
+#[test]
+fn an_older_run_inside_the_newest_is_not_shown() {
+    let r = rig();
+    let steps = vec![T0, T0 + 3 * HOUR];
+    let (wide, small) = (area(0.0, 0.0, 41.0, 45.0), area(10.0, 10.0, 30.0, 30.0));
+    publish_area(&r, "small", T0, steps.clone(), small, 20.0);
+    publish_area(&r, "wide", T0 + HOUR, steps, wide, 10.0);
+    let id = winds(&r)[0].id.clone();
+    switch(&r, &id, FieldLook::Numbers);
+    assert_eq!(numbers_on(&r, &id, T0 + HOUR), ["10"]);
+    assert_eq!(kn_at(&r, 20.0, 20.0), [10.0]);
+}
+
+#[test]
+fn the_steps_of_another_area_are_kept() {
+    let r = rig();
+    let (west, east) = (area(0.0, 0.0, 40.0, 20.0), area(0.0, 25.0, 40.0, 45.0));
+    publish_area(
+        &r,
+        "west",
+        T0,
+        vec![T0, T0 + HOUR, T0 + 2 * HOUR],
+        west,
+        10.0,
+    );
+    publish_area(&r, "east", T0 + HOUR, vec![T0, T0 + 3 * HOUR], east, 20.0);
+    let id = winds(&r)[0].id.clone();
+    switch(&r, &id, FieldLook::Numbers);
+    assert_eq!(
+        r.engine.chart_time_steps(),
+        vec![T0, T0 + HOUR, T0 + 2 * HOUR, T0 + 3 * HOUR]
+    );
+}
+
 #[test]
 fn two_models_of_one_plugin_keep_their_own_choices() {
     let r = rig();

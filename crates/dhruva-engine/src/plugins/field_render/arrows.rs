@@ -97,14 +97,9 @@ pub fn arrow_items(
     ]
 }
 
-/// The arrows of a tile. `aux` is the wave period field of a wave
-/// direction.
-pub(super) fn tile(
-    job: &Job,
-    aux: Option<&str>,
-    mode: ColourMode,
-    sink: &mut Sink,
-) -> Result<(), Over> {
+/// The arrows of a tile. A wave direction's are as long as the wave period
+/// of the same run says.
+pub(super) fn tile(job: &Job, mode: ColourMode, sink: &mut Sink) -> Result<(), Over> {
     let ppm = sane_ppm(job.ppm);
     let q = job.q;
     let vector = q.is_vector();
@@ -118,10 +113,11 @@ pub(super) fn tile(
         .iter()
         .map(|&(wx, wy)| lat_lon(wx, wy, job.tile.z))
         .collect();
-    let values = job.sample(job.ids, &points)?;
-    let periods = match aux {
-        Some(id) if !vector => Some(job.sample(&[id.to_string()], &points)?),
-        _ => None,
+    let values = job.sample(&points)?;
+    let periods = if vector {
+        None
+    } else {
+        Some(job.sample_aux(&points)?)
     };
     let ramp = if vector { ramps::ramp(q, mode) } else { None };
     let comps = q.components();

@@ -346,11 +346,6 @@ impl Inner {
             .find(|f| f.publisher == plugin && f.meta.same_identity(m))
     }
 
-    fn is_pinned(&self, publisher: &str, dataset: &str) -> bool {
-        self.pinned
-            .contains(&(publisher.to_string(), dataset.to_string()))
-    }
-
     fn drop_field(&mut self, key: u64) -> Option<Field> {
         let f = self.fields.remove(&key)?;
         self.by_id.remove(&f.id);
@@ -1514,13 +1509,29 @@ impl FieldStore {
         lon_deg: f64,
         time_ms: i64,
     ) -> Result<Vec<PointValue>, HostError> {
+        let pinned = lock(&self.inner).pinned.clone();
+        let shown = |publisher: &str, meta: &FieldMeta| {
+            pinned.contains(&(publisher.to_string(), meta.dataset.clone()))
+        };
+        self.values_of(&shown, lat_deg, lon_deg, time_ms)
+    }
+
+    /// [`values_at`](Self::values_at) for the fields that `want` takes, by
+    /// publisher and meta. `want` is called with the store locked.
+    pub(super) fn values_of(
+        &self,
+        want: &dyn Fn(&str, &FieldMeta) -> bool,
+        lat_deg: f64,
+        lon_deg: f64,
+        time_ms: i64,
+    ) -> Result<Vec<PointValue>, HostError> {
         check_field_point(lat_deg, lon_deg)?;
         let firsts: Vec<(FieldId, FieldMeta, String)> = {
             let g = lock(&self.inner);
             let mut seen: BTreeSet<(String, String, String)> = BTreeSet::new();
             g.fields
                 .values()
-                .filter(|f| g.is_pinned(&f.publisher, &f.meta.dataset))
+                .filter(|f| want(&f.publisher, &f.meta))
                 .filter(|f| {
                     // One entry for a pair: the lowest part's.
                     seen.insert((

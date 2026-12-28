@@ -3,7 +3,7 @@
 //! point, at the chart time. The engine samples the field store; no plugin
 //! is called.
 
-use dhruva_plugin_protocol::FieldQuantity;
+use dhruva_plugin_protocol::{FieldMeta, FieldQuantity};
 
 use super::{layer_id, ramps};
 use crate::engine::Engine;
@@ -60,36 +60,40 @@ impl Engine {
     /// The store is read under its own short lock, never under `core`.
     pub fn weather_at(&self, lat_deg: f64, lon_deg: f64) -> Vec<WeatherValue> {
         let at = self.field_time_ms();
-        // Each layer that is on, with the run (dataset) shown at the time.
-        let on: std::collections::HashMap<String, String> = self
-            .field_entries()
-            .into_iter()
-            .filter(|e| e.on)
-            .map(|e| {
-                let dataset = e.layer.pick(at).dataset.clone();
-                (e.layer.id, dataset)
-            })
-            .collect();
-        if on.is_empty() {
-            return Vec::new();
-        }
         // Longitudes come from a map that can wrap: 190° is -170°.
         let lon_deg = if lon_deg.is_finite() && !(-180.0..=180.0).contains(&lon_deg) {
             (lon_deg + 180.0).rem_euclid(360.0) - 180.0
         } else {
             lon_deg
         };
-        let Ok(points) = self.plugin_field_values_at(lat_deg, lon_deg, Some(at)) else {
+        // Each layer that is on, with the run (dataset) shown at the point.
+        let on: std::collections::HashMap<String, String> = self
+            .field_entries()
+            .into_iter()
+            .filter(|e| e.on)
+            .filter_map(|e| {
+                let run = e
+                    .layer
+                    .shown(at)
+                    .into_iter()
+                    .find(|g| g.has_point(lat_deg, lon_deg))?;
+                Some((e.layer.id.clone(), run.dataset.clone()))
+            })
+            .collect();
+        let Some(m) = self.plugin_manager().filter(|_| !on.is_empty()) else {
+            return Vec::new();
+        };
+        let shown = |publisher: &str, meta: &FieldMeta| {
+            let id = layer_id(publisher, &meta.source, meta.quantity, meta.level);
+            on.get(&id) == Some(&meta.dataset)
+        };
+        let Ok(points) = m.fields().values_of(&shown, lat_deg, lon_deg, at) else {
             return Vec::new();
         };
         let mut out: Vec<(u8, String, WeatherValue)> = points
             .into_iter()
             .filter_map(|p| {
                 let id = layer_id(&p.publisher, &p.source, p.quantity, p.level);
-                // Only the run shown: an older run of the layer is not.
-                if on.get(&id) != Some(&p.dataset) {
-                    return None;
-                }
                 let q = p.quantity;
                 let value = match p.values.as_slice() {
                     [x] if ramps::is_sane(q, ramps::to_display(q, *x)) => WeatherNumber::Scalar(*x),

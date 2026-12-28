@@ -5,12 +5,14 @@
 //! A **field layer** is one (publisher, model, quantity, level): the model
 //! is the field's `source` text. Its id is made from that identity, not the
 //! dataset, so it outlives a `replace` and a new download. Each dataset is
-//! a *run* of the layer (antimeridian parts 0 and 1 joined); one run is
-//! shown at a time (`Layer::pick`): the newest readable run that has a
-//! forecast at that time, so an older run fills in where the newest has
-//! none, or when the newest cannot be read. Only the run shown at the
-//! chart time is pinned; older runs are left to the store's own room rules
-//! and are never deleted at once. An upload still arriving is no run.
+//! a *run* of the layer (antimeridian parts 0 and 1 joined). At each place
+//! one run is shown (`Layer::shown`): the newest readable run that has a
+//! forecast at that time and has the place in its area, so an older run
+//! fills in where the newest has none, or when the newest cannot be read,
+//! and two areas of one model are both on the chart. The row names the
+//! newest of them (`Layer::pick`), and only that one is pinned; the others
+//! are left to the store's own room rules and are never deleted at once.
+//! An upload still arriving is no run.
 //! The user's choice for a layer (on or off, and the look) is kept in the
 //! plugin store under the same identity ([`choice_key`]), so the next
 //! download is shown as the last was. A layer that was never chosen is
@@ -535,7 +537,7 @@ struct Group {
 }
 
 /// A field layer: every run of one (publisher, model, quantity, level),
-/// newest first. One run is shown at a time ([`Layer::pick`]).
+/// newest first. One run is shown at each place ([`Layer::shown`]).
 struct Layer {
     id: String,
     publisher: String,
@@ -548,8 +550,8 @@ struct Layer {
 }
 
 impl Layer {
-    /// The run shown at `at_ms`: the newest readable run with a forecast
-    /// then; else the newest readable run; else the newest. A run still
+    /// The run the row names at `at_ms`: the newest readable run with a
+    /// forecast then; else the newest readable run; else the newest. A run still
     /// arriving is not in the store's list, so it is never picked.
     fn pick(&self, at_ms: i64) -> &Group {
         let mut readable = self.runs.iter().filter(|g| g.readable);
@@ -560,24 +562,36 @@ impl Layer {
             .unwrap_or(&self.runs[0])
     }
 
+    /// The runs on the chart at `at_ms`, newest first: the readable ones
+    /// with a forecast then, but not one whose whole area a newer one has.
+    /// Where two overlap the newer is shown ([`sample_shown`]).
+    fn shown(&self, at_ms: i64) -> Vec<&Group> {
+        let mut out: Vec<&Group> = Vec::new();
+        for g in &self.runs {
+            if g.readable && g.in_range(at_ms) && !out.iter().any(|n| n.covers_area_of(g)) {
+                out.push(g);
+            }
+        }
+        out
+    }
+
     /// The steps at which some run is shown: the newest's, and an older
-    /// run's where no newer one has a forecast.
+    /// run's where no newer one over its area has a forecast.
     fn steps(&self) -> Vec<i64> {
         let mut runs: Vec<&Group> = self.runs.iter().filter(|g| g.readable).collect();
         if runs.is_empty() {
             runs = self.runs.iter().collect();
         }
-        let mut covered: Vec<(i64, i64)> = Vec::new();
+        let mut covered: Vec<(i64, i64, &Group)> = Vec::new();
         let mut out = Vec::new();
         for g in runs {
-            out.extend(
-                g.valid_times
+            out.extend(g.valid_times.iter().copied().filter(|t| {
+                !covered
                     .iter()
-                    .copied()
-                    .filter(|t| !covered.iter().any(|(a, b)| a <= t && t <= b)),
-            );
+                    .any(|(a, b, n)| a <= t && t <= b && n.covers_area_of(g))
+            }));
             if let (Some(a), Some(b)) = (g.valid_times.first(), g.valid_times.last()) {
-                covered.push((*a, *b));
+                covered.push((*a, *b, g));
             }
         }
         out.sort_unstable();
@@ -745,6 +759,26 @@ struct Entry {
 }
 
 impl Group {
+    /// All of `other`'s area is in this run's: each of its parts is in one
+    /// of these.
+    fn covers_area_of(&self, other: &Group) -> bool {
+        // Two runs of one request can differ in the last digits.
+        const EPS: f64 = 1e-3;
+        other.areas.iter().all(|o| {
+            self.areas.iter().any(|a| {
+                a.south_deg <= o.south_deg + EPS
+                    && a.north_deg >= o.north_deg - EPS
+                    && a.west_deg <= o.west_deg + EPS
+                    && a.east_deg >= o.east_deg - EPS
+            })
+        })
+    }
+
+    /// The point is in the run's area. A point at 180 is also at -180.
+    fn has_point(&self, lat: f64, lon: f64) -> bool {
+        has_point(&self.areas, lat, lon)
+    }
+
     fn in_range(&self, at_ms: i64) -> bool {
         match (self.valid_times.first(), self.valid_times.last()) {
             (Some(a), Some(b)) => (*a..=*b).contains(&at_ms),
@@ -815,8 +849,8 @@ impl Engine {
                 Entry { layer, on, look }
             })
             .collect();
-        // Only the run shown at the chart time is kept safe; older runs go
-        // by the store's room rules, never at once.
+        // Only the run the row names is kept safe; the others, older or of
+        // another area, go by the store's room rules, never at once.
         let at = self.field_time_ms();
         m.fields().set_pinned(
             entries
@@ -949,9 +983,16 @@ impl Engine {
         else {
             return Ok(None);
         };
-        // The run shown at the time asked.
-        let run = e.layer.pick(at_ms).clone();
-        if !e.on || !run.in_range(at_ms) || !run.touches(tile, e.look != FieldLook::Shading) {
+        // The runs shown at the time asked that reach the tile.
+        let grown = e.look != FieldLook::Shading;
+        let runs: Vec<Shown> = e
+            .layer
+            .shown(at_ms)
+            .into_iter()
+            .filter(|g| g.touches(tile, grown))
+            .filter_map(Shown::of)
+            .collect();
+        if !e.on || runs.is_empty() {
             return Ok(None);
         }
         let ppm = sane_ppm(px_per_mm);
@@ -980,17 +1021,14 @@ impl Engine {
         let (tx, rx) = channel::<std::result::Result<(Arc<Vec<u8>>, bool), Over>>();
         let shared = m.shared.clone();
         let store = m.fields().clone();
-        let ids: Vec<String> = run.ids.iter().map(|(_, id)| id.clone()).collect();
         let quantity = e.layer.quantity;
         let look = e.look;
-        let aux = run.aux.clone();
         let job_key = key;
         let job = Box::new(move || {
             let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 render(
                     &store,
-                    &ids,
-                    aux.as_deref(),
+                    &runs,
                     quantity,
                     look,
                     tile,
@@ -1110,8 +1148,7 @@ pub fn numbers_spacing_px(px_per_mm: f32) -> u32 {
 #[allow(clippy::too_many_arguments)]
 fn render(
     store: &FieldStore,
-    ids: &[String],
-    aux: Option<&str>,
+    runs: &[Shown],
     q: FieldQuantity,
     look: FieldLook,
     tile: TileId,
@@ -1120,14 +1157,9 @@ fn render(
     at_ms: i64,
     deadline: Instant,
 ) -> std::result::Result<(Vec<u8>, bool), Over> {
-    // One id: the store joins the two antimeridian parts itself.
-    let Some(first) = ids.first() else {
-        return Ok((Vec::new(), false));
-    };
-    let first = std::slice::from_ref(first);
     let job = Job {
         store,
-        ids: first,
+        runs,
         q,
         tile,
         ppm,
@@ -1135,14 +1167,14 @@ fn render(
         deadline,
     };
     if look == FieldLook::Shading {
-        return shaded(store, first, q, tile, mode, at_ms, deadline).map(|b| (b, false));
+        return shaded(store, runs, q, tile, mode, at_ms, deadline).map(|b| (b, false));
     }
     // Every drawn look writes into one sink: the cap and the deadline.
     let mut sink = Sink::for_tile(deadline);
     match look {
         FieldLook::Numbers => numbers(&job, &mut sink)?,
         FieldLook::Barbs => barbs::tile(&job, &mut sink)?,
-        FieldLook::Arrows => arrows::tile(&job, aux, mode, &mut sink)?,
+        FieldLook::Arrows => arrows::tile(&job, mode, &mut sink)?,
         FieldLook::Isolines => isolines::tile(&job, isolines::Spacing::Standard, &mut sink)?,
         FieldLook::IsolinesFine => isolines::tile(&job, isolines::Spacing::Fine, &mut sink)?,
         FieldLook::Shading => {}
@@ -1150,10 +1182,74 @@ fn render(
     sink.finish()
 }
 
+/// One run that is drawn on a tile.
+struct Shown {
+    /// The field: the store joins the two antimeridian parts itself.
+    id: String,
+    /// The wave period that goes with a wave direction ([`Group::aux`]).
+    aux: Option<String>,
+    areas: Vec<Bbox>,
+}
+
+impl Shown {
+    fn of(g: &Group) -> Option<Shown> {
+        Some(Shown {
+            id: g.ids.first()?.1.clone(),
+            aux: g.aux.clone(),
+            areas: g.areas.clone(),
+        })
+    }
+}
+
+fn has_point(areas: &[Bbox], lat: f64, lon: f64) -> bool {
+    areas.iter().any(|a| {
+        (a.south_deg..=a.north_deg).contains(&lat)
+            && ((a.west_deg..=a.east_deg).contains(&lon) || (lon == 180.0 && a.west_deg == -180.0))
+    })
+}
+
+/// The values at points (lat, lon), `comps` for each, from the first of
+/// `runs` (newest first) that has the point in its area; NaN where none
+/// has, or where that one has no data. `field` is the field of a run that
+/// is read; a run with none gives NaN.
+fn sample_shown(
+    store: &FieldStore,
+    runs: &[Shown],
+    field: fn(&Shown) -> Option<&String>,
+    comps: usize,
+    points: &[(f64, f64)],
+    at_ms: i64,
+) -> std::result::Result<Vec<f32>, Over> {
+    let mut out = vec![f32::NAN; points.len() * comps];
+    let mut left: Vec<usize> = (0..points.len()).collect();
+    for run in runs {
+        let (here, rest): (Vec<usize>, Vec<usize>) = left
+            .into_iter()
+            .partition(|&i| has_point(&run.areas, points[i].0, points[i].1));
+        left = rest;
+        let Some(id) = field(run).filter(|_| !here.is_empty()) else {
+            continue;
+        };
+        let at: Vec<(f64, f64)> = here.iter().map(|&i| points[i]).collect();
+        let got = store
+            .sample(std::slice::from_ref(id), &at, at_ms)
+            .map_err(|_| Over::Failed)?;
+        let values = got.first().ok_or(Over::Failed)?;
+        if values.len() != at.len() * comps {
+            return Err(Over::Failed);
+        }
+        for (&i, v) in here.iter().zip(values.chunks_exact(comps)) {
+            out[i * comps..(i + 1) * comps].copy_from_slice(v);
+        }
+    }
+    Ok(out)
+}
+
 /// What a tile of a drawn look is made from.
 struct Job<'a> {
     store: &'a FieldStore,
-    ids: &'a [String],
+    /// The runs that reach the tile, newest first.
+    runs: &'a [Shown],
     q: FieldQuantity,
     tile: TileId,
     ppm: f32,
@@ -1164,19 +1260,25 @@ struct Job<'a> {
 impl Job<'_> {
     /// The field's values at points (lat, lon), `comps` for each, in chunks
     /// the store accepts; NaN where there is no data.
-    fn sample(&self, ids: &[String], points: &[(f64, f64)]) -> std::result::Result<Vec<f32>, Over> {
-        let comps = self.q.components();
+    fn sample(&self, points: &[(f64, f64)]) -> std::result::Result<Vec<f32>, Over> {
+        self.sample_field(|r| Some(&r.id), self.q.components(), points)
+    }
+
+    /// The wave periods that go with a wave direction, at points.
+    fn sample_aux(&self, points: &[(f64, f64)]) -> std::result::Result<Vec<f32>, Over> {
+        self.sample_field(|r| r.aux.as_ref(), 1, points)
+    }
+
+    fn sample_field(
+        &self,
+        field: fn(&Shown) -> Option<&String>,
+        comps: usize,
+        points: &[(f64, f64)],
+    ) -> std::result::Result<Vec<f32>, Over> {
         let mut out = Vec::with_capacity(points.len() * comps);
         for chunk in points.chunks(SAMPLE_POINTS) {
-            let got = self
-                .store
-                .sample(ids, chunk, self.at_ms)
-                .map_err(|_| Over::Failed)?;
-            let values = got.first().ok_or(Over::Failed)?;
-            if values.len() != chunk.len() * comps {
-                return Err(Over::Failed);
-            }
-            out.extend_from_slice(values);
+            let values = sample_shown(self.store, self.runs, field, comps, chunk, self.at_ms)?;
+            out.extend_from_slice(&values);
             self.check_time()?;
         }
         Ok(out)
@@ -1257,7 +1359,7 @@ fn display_of(q: FieldQuantity, values: &[f32]) -> f32 {
 
 fn shaded(
     store: &FieldStore,
-    ids: &[String],
+    runs: &[Shown],
     q: FieldQuantity,
     tile: TileId,
     mode: ColourMode,
@@ -1283,13 +1385,7 @@ fn shaded(
                 points.push((p.lat, p.lon));
             }
         }
-        let got = store
-            .sample(ids, &points, at_ms)
-            .map_err(|_| Over::Failed)?;
-        let values = got.first().ok_or(Over::Failed)?;
-        if values.len() != points.len() * comps {
-            return Err(Over::Failed);
-        }
+        let values = sample_shown(store, runs, |r| Some(&r.id), comps, &points, at_ms)?;
         for (i, v) in values.chunks_exact(comps).enumerate() {
             let d = display_of(q, v);
             blocks[row0 * BLOCKS + i] = if ramps::is_sane(q, d) { d } else { f32::NAN };
@@ -1330,7 +1426,7 @@ fn numbers(job: &Job, sink: &mut Sink) -> std::result::Result<(), Over> {
     if points.is_empty() {
         return Ok(());
     }
-    let values = job.sample(job.ids, &points)?;
+    let values = job.sample(&points)?;
     let comps = q.components();
     let size_px = (NUMBERS_TEXT_MM * ppm).clamp(9.0, 24.0);
     for (v, at) in values.chunks_exact(comps).zip(at) {
