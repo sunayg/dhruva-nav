@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "dhruvad"
+description = "Dhruva's MCP server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+base64 = "0.22"
+dhruva-ai-tools = { path = "../dhruva-ai-tools", features = ["reader"] }
+rmcp = { version = "3.17", default-features = false, features = ["server", "macros", "transport-io"] }
+rustix = { version = "1", features = ["process"] }
+# The same major version as rmcp's.
+schemars = "1"
+tokio = { version = "1", features = ["io-std", "macros", "rt", "sync"] }
+
+[dev-dependencies]
+rustix = { version = "1", features = ["fs", "process", "pty"] }
+serde_json.workspace = true
+tempfile.workspace = true

@@ -213,6 +213,15 @@ impl Call {
     }
 }
 
+/// What a call gave.
+#[derive(Debug)]
+pub struct Reply {
+    pub answer: Answer,
+    /// The desk or the tool refused, or something went wrong: the answer says
+    /// which, and holds none of what was asked for.
+    pub is_error: bool,
+}
+
 /// Who the desk serves and what it reads.
 #[derive(Debug, Clone)]
 pub struct DeskConfig {
@@ -278,8 +287,12 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn say(text: &str) -> Answer {
-    Answer::Text(text.to_string())
+/// A refusal or an error, in `text`.
+fn say(text: &str) -> Reply {
+    Reply {
+        answer: Answer::Text(text.to_string()),
+        is_error: true,
+    }
 }
 
 impl Desk {
@@ -328,7 +341,7 @@ impl Desk {
     }
 
     /// Answer one call. Never takes much longer than 20 seconds.
-    pub fn call(&self, call: Call) -> Answer {
+    pub fn call(&self, call: Call) -> Reply {
         let shared = &self.shared;
         let deadline = Instant::now() + shared.hooks.wait.unwrap_or(WAIT);
         // The gate first, and before a slot: an app that isn't let in can't
@@ -404,7 +417,7 @@ impl Shared {
 
     /// What to say when no answer was made. An app removed meanwhile gets the
     /// fixed text, as with an answer.
-    fn gave_up(&self, text: &str) -> Answer {
+    fn gave_up(&self, text: &str) -> Reply {
         say(match self.find() {
             Some(_) => text,
             None => NOT_CONNECTED,
@@ -455,14 +468,14 @@ impl Shared {
     }
 
     /// On the worker thread: the work, then the gate again.
-    fn work(&self, call: &Call, deadline: Instant) -> Answer {
+    fn work(&self, call: &Call, deadline: Instant) -> Reply {
         // Again: the wait for a slot may have been long.
         let Some(app) = self.find() else {
             return say(NOT_CONNECTED);
         };
         let mut allow = app.allow;
         loop {
-            let answer = self.run(call, allow, deadline);
+            let reply = self.run(call, allow, deadline);
             if let Some(hook) = &self.hooks.after_work {
                 hook();
             }
@@ -471,7 +484,7 @@ impl Shared {
                 return say(NOT_CONNECTED);
             };
             if !call.uses().lost(allow, now.allow) {
-                return limited(answer);
+                return limited(reply);
             }
             // Made with more than is allowed now: make it again with less.
             // Each round takes something away, so this ends.
@@ -482,7 +495,7 @@ impl Shared {
         }
     }
 
-    fn run(&self, call: &Call, allow: Allow, deadline: Instant) -> Answer {
+    fn run(&self, call: &Call, allow: Allow, deadline: Instant) -> Reply {
         if let Some(hook) = &self.hooks.before_work {
             hook();
         }
@@ -502,7 +515,10 @@ impl Shared {
             now: Utc::now(),
         };
         match call.run(&ctx) {
-            Ok(answer) => answer,
+            Ok(answer) => Reply {
+                answer,
+                is_error: false,
+            },
             Err(ToolError::NotAllowed(text)) => say(text),
             Err(ToolError::BadInput(text)) => say(&plain(text, BAD_INPUT)),
             Err(ToolError::NotReady(text)) => say(&plain(text, NOT_READY)),
@@ -542,14 +558,14 @@ fn fits(text: &str, template: &str) -> bool {
 }
 
 /// An answer over the limit is not cut: half an answer can mislead.
-fn limited(answer: Answer) -> Answer {
-    let fits = match &answer {
+fn limited(reply: Reply) -> Reply {
+    let fits = match &reply.answer {
         Answer::Text(text) => text.len() <= MAX_TEXT_BYTES,
         Answer::Image { png, text } => {
             png.len() <= MAX_PICTURE_BYTES && text.len() <= MAX_TEXT_BYTES
         }
     };
-    if fits { answer } else { say(TOO_LONG) }
+    if fits { reply } else { say(TOO_LONG) }
 }
 
 #[cfg(test)]
@@ -590,13 +606,15 @@ mod tests {
     #[test]
     fn a_picture_over_the_limit_is_not_sent() {
         let big = |png, text| {
-            matches!(
-                limited(Answer::Image {
-                    png: vec![0; png],
-                    text: "x".repeat(text),
-                }),
-                Answer::Image { .. }
-            )
+            let answer = Answer::Image {
+                png: vec![0; png],
+                text: "x".repeat(text),
+            };
+            let reply = limited(Reply {
+                answer,
+                is_error: false,
+            });
+            matches!(reply.answer, Answer::Image { .. })
         };
         assert!(big(MAX_PICTURE_BYTES, MAX_TEXT_BYTES));
         assert!(!big(MAX_PICTURE_BYTES + 1, 1));

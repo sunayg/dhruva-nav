@@ -14,7 +14,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use dhruva_ai_tools::desk::{Call, Desk, DeskConfig, DeskHooks};
+use dhruva_ai_tools::desk::{Call, Desk, DeskConfig, DeskHooks, Reply};
 use dhruva_ai_tools::gate::{Allow, AppGrant, AppKey, Grants, code};
 use dhruva_ai_tools::look_ups::look_ups;
 use dhruva_ai_tools::pairing::{PairingEvent, Window};
@@ -164,8 +164,8 @@ impl World {
     }
 }
 
-fn text(a: Answer) -> String {
-    match a {
+fn text(r: Reply) -> String {
+    match r.answer {
         Answer::Text(t) => t,
         Answer::Image { text, .. } => text,
     }
@@ -875,4 +875,26 @@ fn a_saved_route_without_the_permission_opens_no_reader() {
         "{answer}"
     );
     assert!(!w.reader_opened());
+}
+
+#[test]
+fn a_refusal_or_an_error_is_marked_as_one() {
+    let w = World::new();
+    let desk = w.desk();
+    assert!(desk.call(routes_call()).is_error);
+    w.let_in(NONE);
+    assert!(desk.call(routes_call()).is_error);
+    assert!(desk.call(chart_at_call(91.0)).is_error);
+    let call = Call::RouteTimes(RouteTimesArgs {
+        route: RouteRef::Points(vec![
+            Point {
+                lat_deg: 40.0,
+                lon_deg: -73.95,
+            };
+            2
+        ]),
+        speed_kn: 5.0,
+        start_utc: None,
+    });
+    assert!(!desk.call(call).is_error);
 }

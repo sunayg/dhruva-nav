@@ -1,0 +1,221 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The command line.
+
+mod support;
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::process::{Output, Stdio};
+use std::thread;
+
+use dhruva_ai_tools::gate::{Allow, AppKey, Grants, code};
+use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+use serde_json::json;
+use support::*;
+
+fn run(w: &World, args: &[&str]) -> Output {
+    w.command(args).stdin(Stdio::null()).output().unwrap()
+}
+
+fn errors(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).into_owned()
+}
+
+#[test]
+fn bad_command_lines_get_the_help_and_code_2() {
+    let w = World::new();
+    let long = "n".repeat(41);
+    let bad: &[&[&str]] = &[
+        &[],
+        &["serve"],
+        &["mcp"],
+        &["mcp", "--name"],
+        &["mcp", "--name", ""],
+        &["mcp", "--name="],
+        &["mcp", "--name", "   "],
+        &["mcp", "--name", "-x"],
+        &["mcp", "--name=-x"],
+        &["mcp", "--name", "--charts"],
+        &["mcp", "--name", &long],
+        &["mcp", "--name", "a\u{202e}b"],
+        &["mcp", "--name", "a", "--name", "b"],
+        &["mcp", "--name", "a", "--routes"],
+        &["mcp", "--name", "a", "--charts"],
+        &["mcp", "--name", "a", "--charts", "--tides"],
+        &["mcp", "--name", "a", "--charts="],
+        &["mcp", "--name", "a", "--what"],
+        &["mcp", "--name", "a", "extra"],
+        &["allow"],
+        &["allow", "--name", "a", "--routes=yes"],
+        &["allow", "--name", "a", "--charts", "x"],
+        &["log", "--name", "a"],
+    ];
+    for args in bad {
+        let o = run(&w, args);
+        assert_eq!(o.status.code(), Some(2), "{args:?}");
+        assert!(o.stdout.is_empty(), "{args:?}");
+        assert!(errors(&o).contains("dhruvad mcp --name"), "{args:?}");
+    }
+    // Nothing was made for any of them.
+    assert!(!w.own().exists());
+}
+
+#[test]
+fn name_may_be_given_with_an_equals_sign() {
+    let w = World::new();
+    w.let_in(Allow {
+        routes: false,
+        position: false,
+    });
+    let charts = format!("--charts={}", w.charts().display());
+    let name = format!("--name={NAME}");
+    let mut s = Server::start(w.command(&["mcp", &name, &charts]));
+    let args = json!({"route": {"points": [
+        {"lat_deg": 40.0, "lon_deg": -73.95},
+        {"lat_deg": 40.1, "lon_deg": -73.95},
+    ]}, "speed_kn": 5.0});
+    let (text, is_error) = said(&s.ask(&call(1, "route_times", args)));
+    assert!(!is_error, "{text}");
+}
+
+#[test]
+fn a_name_of_40_characters_is_taken() {
+    let w = World::new();
+    let name = "n".repeat(40);
+    let o = run(&w, &["mcp", "--name", &name]);
+    assert_eq!(o.status.code(), Some(0), "{}", errors(&o));
+}
+
+#[test]
+fn a_panic_says_one_fixed_line() {
+    let w = World::new();
+    let o = w
+        .command(&["log"])
+        .env("DHRUVAD_TEST_PANIC", "a secret 40.123")
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+    assert_eq!(errors(&o), "dhruvad: something went wrong inside.\n");
+}
+
+#[test]
+fn allow_refuses_when_dhruva_is_set_up() {
+    let w = World::new();
+    fs::create_dir_all(w.theirs()).unwrap();
+    fs::write(w.theirs().join("dhruva.sqlite"), b"").unwrap();
+    let o = run(&w, &["allow", "--name", NAME]);
+    assert_eq!(o.status.code(), Some(1));
+    assert_eq!(
+        errors(&o),
+        "Dhruva is set up on this computer. Let the app in from Settings › Connected apps.\n"
+    );
+    assert!(!w.own().exists());
+}
+
+#[test]
+fn allow_refuses_outside_a_terminal() {
+    let w = World::new();
+    let o = run(&w, &["allow", "--name", NAME]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(errors(&o).contains("terminal"), "{}", errors(&o));
+    assert!(!w.own().exists());
+}
+
+/// Run `allow` in a terminal of its own, type `typed`, and give what it
+/// showed.
+fn in_a_terminal(w: &World, args: &[&str], typed: &str) -> (Option<i32>, String) {
+    let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
+    grantpt(&master).unwrap();
+    unlockpt(&master).unwrap();
+    let path = ptsname(&master, Vec::new()).unwrap();
+    let slave = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(rustix::fs::OFlags::NOCTTY.bits() as i32)
+        .open(path.to_str().unwrap())
+        .unwrap();
+    let mut command = w.command(args);
+    command
+        .stdin(slave.try_clone().unwrap())
+        .stdout(Stdio::null())
+        .stderr(slave);
+    let mut child = command.spawn().unwrap();
+    // The command holds the terminal open too.
+    drop(command);
+    let mut master = File::from(master);
+    let mut reader = master.try_clone().unwrap();
+    let shown = thread::spawn(move || {
+        let mut all = Vec::new();
+        let mut buf = [0; 1024];
+        // Ends with an error when the program has gone.
+        while let Ok(n @ 1..) = reader.read(&mut buf) {
+            all.extend_from_slice(&buf[..n]);
+        }
+        String::from_utf8_lossy(&all).into_owned()
+    });
+    master.write_all(typed.as_bytes()).unwrap();
+    let status = ended(&mut child, WAIT);
+    (status.code(), shown.join().unwrap())
+}
+
+#[test]
+fn allow_in_a_terminal_shows_the_code_and_lets_in_on_yes() {
+    let w = World::new();
+    let (status, shown) = in_a_terminal(&w, &["allow", "--name", NAME, "--routes"], "y\n");
+    assert_eq!(status, Some(0), "{shown}");
+    let key = AppKey::load_or_make(&w.own(), NAME).unwrap();
+    assert!(shown.contains(&code(&key.sha256())), "{shown}");
+    assert!(shown.contains("y/N"), "{shown}");
+    let app = Grants::at(&w.own()).find(&key).unwrap();
+    assert!(app.allow.routes && !app.allow.position);
+}
+
+#[test]
+fn allow_lets_nobody_in_without_a_yes() {
+    for typed in ["\n", "n\n", "yess\n"] {
+        let w = World::new();
+        let (status, shown) = in_a_terminal(&w, &["allow", "--name", NAME], typed);
+        assert_eq!(status, Some(1), "{shown}");
+        assert!(Grants::at(&w.own()).list().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn log_prints_last_look_ups() {
+    let w = World::new();
+    let o = run(&w, &["log"]);
+    assert!(o.status.success());
+    assert_eq!(errors(&o), "No app is let in.\n");
+
+    w.let_in(Allow {
+        routes: false,
+        position: false,
+    });
+    let mut s = w.server();
+    s.ask(&call(1, "routes", json!({})));
+    let args = json!({"point": {"lat_deg": 91.0, "lon_deg": 0.0}});
+    s.ask(&call(2, "chart_at", args));
+    let o = run(&w, &["log"]);
+    assert!(o.status.success());
+    assert!(o.stdout.is_empty());
+    let text = errors(&o);
+    assert!(text.starts_with(NAME), "{text}");
+    let lines: Vec<&str> = text.lines().skip(1).collect();
+    assert_eq!(lines.len(), 2, "{text}");
+    assert!(lines[0].ends_with("chart_at"), "{text}");
+    assert!(lines[1].ends_with("routes (not allowed)"), "{text}");
+
+    // Dhruva's list counts once there is a data file.
+    fs::create_dir_all(w.theirs()).unwrap();
+    fs::write(w.theirs().join("dhruva.sqlite"), b"").unwrap();
+    assert_eq!(errors(&run(&w, &["log"])), "No app is let in.\n");
+    fs::write(w.theirs().join("connected_apps.json"), b"{not a list").unwrap();
+    let o = run(&w, &["log"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert_eq!(
+        errors(&o),
+        "The list of connected apps is damaged: nobody is let in.\n"
+    );
+}
