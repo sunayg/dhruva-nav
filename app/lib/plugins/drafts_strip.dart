@@ -1,14 +1,51 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/// The drafts strip: "`Plugin name` proposes: `summary` · Show". It sits
-/// under every safety strip and the SIMULATOR banner. A draft is only a
-/// proposal; nothing happens until a person approves it in the sheet.
+/// The drafts strip: "`Who` proposes: `summary` · Show", and under it the
+/// engine's warning, if it has one. It sits under every safety strip and the
+/// SIMULATOR banner. A draft is only a proposal; nothing happens until a
+/// person approves it in the sheet.
 library;
 
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
 import '../theme.dart';
+
+/// Who proposes a draft, as shown. An AI app is always called one, so an app
+/// named like a plugin can't pass for it.
+extension DraftProposer on DraftDto {
+  String get proposer => fromAi ? 'AI app “$sourceName”' : sourceName;
+}
+
+/// A line that must be seen before Approve: bold, in the warning colour,
+/// with an icon. It wraps and is never cut.
+class DraftWarning extends StatelessWidget {
+  const DraftWarning(this.text, {super.key});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colour = theme.extension<DhruvaColors>()!.warning;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Icon(Icons.warning_amber, color: colour),
+        SizedBox(width: DhruvaSizes.of(context).gapSmall),
+        Expanded(
+          child: Text(
+            text,
+            style: theme.textTheme.titleMedium?.copyWith(
+              color: colour,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
 
 class DraftsStrip extends StatelessWidget {
   const DraftsStrip({
@@ -54,7 +91,7 @@ class DraftsStrip extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Text(
-                      '${draft.sourceName} proposes: ${draft.summary} · Show',
+                      '${draft.proposer} proposes: ${draft.summary} · Show',
                       maxLines: 3,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.titleMedium?.copyWith(
@@ -62,6 +99,7 @@ class DraftsStrip extends StatelessWidget {
                         fontWeight: FontWeight.w800,
                       ),
                     ),
+                    if (draft.warning case final w?) DraftWarning(w),
                     if (more > 0)
                       Text(
                         'and $more more',

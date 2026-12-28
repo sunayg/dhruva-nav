@@ -2329,6 +2329,9 @@ class FakeEngineApi extends EngineApi {
   List<DraftDto> draftList = [];
   final approvedDrafts = <String>[];
 
+  /// When set, [approveDraft] throws it and the draft stays.
+  BridgeError? failApproveDraft;
+
   /// The hash each approved draft was approved with.
   final approvedHashes = <String, Uint8List>{};
   final pickedFiles = <(int, String?)>[];
@@ -2764,10 +2767,18 @@ class FakeEngineApi extends EngineApi {
         'invalid input: draft changed',
       );
     }
+    if (failApproveDraft case final e?) throw e;
+    final draft = draftList[i];
     draftList = List.of(draftList)..removeAt(i);
     approvedDrafts.add(id);
     approvedHashes[id] = Uint8List.fromList(hash);
     _draftsChanged();
+    // Like the engine: approving a follow draft follows that route.
+    if (draft.kind == DraftKindDto.startRoute) {
+      for (final r in routes.values.where((r) => r.name == draft.name)) {
+        await activateRoute(r.id);
+      }
+    }
   }
 
   @override
