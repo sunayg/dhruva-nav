@@ -614,6 +614,48 @@ abstract class EngineApi {
     double opacity,
   );
 
+  // Weather fields and the chart time (weather plan, Task B5). The engine
+  // sends no event when a field layer is switched: read [fieldLayers] again
+  // after [setFieldLayer].
+
+  /// The weather field layers, for the rows under Layers.
+  Future<List<FieldLayerDto>> fieldLayers();
+
+  /// Turn a field layer on or off and choose its look.
+  Future<void> setFieldLayer(String id, bool on, FieldLookDto look);
+
+  /// One tile of a field layer at the chart time: a draw list (colour ids
+  /// index [pluginPalette]) or a PNG; null when it has nothing. May fail
+  /// with invalidInput "plugin layers are busy": ask again.
+  Future<FieldTileDto?> fieldTile(
+    String layer,
+    int z,
+    int x,
+    int y,
+    double pxPerMm,
+    ColourModeDto mode,
+  );
+
+  /// The colour steps of a shaded layer, in the unit people read.
+  Future<List<FieldLegendBandDto>> fieldLegend(
+    String layer,
+    ColourModeDto mode,
+  );
+
+  /// The moment the chart shows. Always now where there is no plugin
+  /// system.
+  ChartTimeDto chartTime();
+
+  /// Move the chart time; null is now. It does nothing where there is no
+  /// plugin system: read [chartTime] for what holds.
+  void setChartTime(int? utcMs);
+
+  /// The forecast steps of the layers that are on, sorted.
+  Future<List<int>> chartTimeSteps();
+
+  /// What the shown forecasts say at a point (SI units).
+  Future<List<WeatherValueDto>> weatherAt(double lat, double lon);
+
   /// Proposals waiting for a yes, newest first. A quick read: the drafts
   /// have no points ([DraftDto.points] is empty, [DraftDto.pointCount] says
   /// how many); [draftPoints] gives the points of one.
@@ -1357,6 +1399,46 @@ class BridgeEngineApi extends EngineApi {
     on_: on,
     opacity: opacity,
   );
+  @override
+  Future<List<FieldLayerDto>> fieldLayers() => _engine.fieldLayers();
+  @override
+  Future<void> setFieldLayer(String id, bool on, FieldLookDto look) =>
+      _engine.setFieldLayer(id: id, on_: on, look: look);
+  @override
+  Future<FieldTileDto?> fieldTile(
+    String layer,
+    int z,
+    int x,
+    int y,
+    double pxPerMm,
+    ColourModeDto mode,
+  ) async {
+    _checkTile(z, x, y);
+    return _engine.fieldTile(
+      layer: layer,
+      z: z,
+      x: x,
+      y: y,
+      pxPerMm: pxPerMm,
+      mode: mode,
+    );
+  }
+
+  @override
+  Future<List<FieldLegendBandDto>> fieldLegend(
+    String layer,
+    ColourModeDto mode,
+  ) => _engine.fieldLegend(layer: layer, mode: mode);
+  @override
+  ChartTimeDto chartTime() => _engine.chartTime();
+  @override
+  void setChartTime(int? utcMs) => _engine.setChartTime(utcMs: utcMs);
+  @override
+  Future<List<int>> chartTimeSteps() async =>
+      (await _engine.chartTimeSteps()).inner.toList();
+  @override
+  Future<List<WeatherValueDto>> weatherAt(double lat, double lon) =>
+      _engine.weatherAt(latDeg: lat, lonDeg: lon);
   @override
   List<DraftDto> drafts() => _engine.drafts();
   @override

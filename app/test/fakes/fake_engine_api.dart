@@ -2145,6 +2145,30 @@ class FakeEngineApi extends EngineApi {
   /// of the features drawn at [pluginNowMs].
   final pluginTileShown = <(String, List<String>)>[];
 
+  /// The weather field layers the fake engine has. [setFieldLayer] changes
+  /// them and sends no event, as the engine does not.
+  List<FieldLayerDto> fieldLayerList = [];
+  int fieldLayersCalls = 0;
+  Object? fieldLayersError;
+
+  /// Every [fieldTile] request: layer, z, x, y.
+  final fieldTileRequests = <(String, int, int, int)>[];
+  FieldTileDto? fieldTileResult;
+
+  /// What [fieldLegend] returns.
+  List<FieldLegendBandDto> fieldLegendBands = const [];
+
+  /// The chart time: null is now (at [pluginNowMs]). Without
+  /// [chartTimeWorks] (no plugin manager) [setChartTime] does nothing.
+  int? chartTimeMs;
+  bool chartTimeWorks = true;
+  final chartTimeSets = <int?>[];
+
+  /// What [weatherAt] returns, and the points it was asked for.
+  List<WeatherValueDto> weatherValues = [];
+  final weatherAsked = <(double, double)>[];
+  Object? weatherError;
+
   /// What [pluginPanels] lists (the engine lists the panels of running
   /// plugins; set it and send a stateChanged event).
   List<PluginPanelInfoDto> pluginPanelList = [];
@@ -2449,6 +2473,99 @@ class FakeEngineApi extends EngineApi {
         names: const [],
       ),
     );
+  }
+
+  @override
+  Future<List<FieldLayerDto>> fieldLayers() async {
+    fieldLayersCalls++;
+    if (fieldLayersError case final e?) throw e;
+    final t = chartTime().utcMs;
+    return [
+      for (final l in fieldLayerList)
+        FieldLayerDto(
+          id: l.id,
+          plugin: l.plugin,
+          quantity: l.quantity,
+          source: l.source,
+          runMs: l.runMs,
+          validTimes: l.validTimes,
+          on_: l.on_,
+          look: l.look,
+          looks: l.looks,
+          inRangeAtChartTime:
+              l.validTimes.inner.isNotEmpty &&
+              t >= l.validTimes.inner.first &&
+              t <= l.validTimes.inner.last,
+          stopped: l.stopped,
+        ),
+    ];
+  }
+
+  @override
+  Future<void> setFieldLayer(String id, bool on, FieldLookDto look) async {
+    final i = fieldLayerList.indexWhere((l) => l.id == id);
+    if (i < 0) throw _plugErr(BridgeErrorKind.notFound, 'no such field layer');
+    final l = fieldLayerList[i];
+    if (!l.looks.contains(look)) {
+      throw _plugErr(BridgeErrorKind.invalidInput, 'no such look');
+    }
+    fieldLayerList = List.of(fieldLayerList)
+      ..[i] = FieldLayerDto(
+        id: l.id,
+        plugin: l.plugin,
+        quantity: l.quantity,
+        source: l.source,
+        runMs: l.runMs,
+        validTimes: l.validTimes,
+        on_: on,
+        look: look,
+        looks: l.looks,
+        inRangeAtChartTime: l.inRangeAtChartTime,
+        stopped: l.stopped,
+      );
+  }
+
+  @override
+  Future<FieldTileDto?> fieldTile(
+    String layer,
+    int z,
+    int x,
+    int y,
+    double pxPerMm,
+    ColourModeDto mode,
+  ) async {
+    fieldTileRequests.add((layer, z, x, y));
+    return fieldTileResult;
+  }
+
+  @override
+  Future<List<FieldLegendBandDto>> fieldLegend(
+    String layer,
+    ColourModeDto mode,
+  ) async => fieldLegendBands;
+
+  @override
+  ChartTimeDto chartTime() => chartTimeMs == null
+      ? ChartTimeDto(utcMs: pluginNowMs, isNow: true)
+      : ChartTimeDto(utcMs: chartTimeMs!, isNow: false);
+
+  @override
+  void setChartTime(int? utcMs) {
+    chartTimeSets.add(utcMs);
+    if (chartTimeWorks) chartTimeMs = utcMs;
+  }
+
+  @override
+  Future<List<int>> chartTimeSteps() async => ({
+    for (final l in fieldLayerList)
+      if (l.on_) ...l.validTimes.inner,
+  }.toList()..sort());
+
+  @override
+  Future<List<WeatherValueDto>> weatherAt(double lat, double lon) async {
+    weatherAsked.add((lat, lon));
+    if (weatherError case final e?) throw e;
+    return weatherValues;
   }
 
   /// Like the engine's list: the drafts without their points.

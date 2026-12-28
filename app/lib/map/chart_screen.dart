@@ -44,6 +44,9 @@ import '../marks/mark_here.dart';
 import '../marks/marks_screen.dart';
 import '../plugins/draft_sheet.dart';
 import '../plugins/drafts_strip.dart';
+import '../plugins/field_layer.dart';
+import '../plugins/time_bar.dart';
+import '../plugins/weather_format.dart';
 import '../plugins/notice_banner.dart';
 import '../plugins/notice_sound.dart';
 import '../plugins/area_pick.dart';
@@ -206,6 +209,12 @@ class _ChartScreenState extends State<ChartScreen> {
   final _ownBearings = ValueNotifier(BearingMode.trueOnly);
   late final TidePrefsController _tidePrefs =
       widget.tidePrefs ?? TidePrefsController();
+
+  /// The chart time and the weather layers: the time bar, the forecast
+  /// layers on the chart and the plugin layers follow it.
+  late final ChartTimeController _chartTime = ChartTimeController(
+    api: widget.api,
+  );
   String? _tidePanelId; // the station in the side panel
 
   /// The plugin panel beside the chart, if one is open (never together with
@@ -494,6 +503,7 @@ class _ChartScreenState extends State<ChartScreen> {
     // come in order, so the newest state always wins. The anchor watch
     // (AnchorWatch, app-wide) reads its state the same way.
     _sub = widget.api.events().listen(_onEvent);
+    unawaited(_chartTime.refresh());
     // Plugins pause in the background; none of that is a fault. `inactive`
     // is only a lost focus (a desktop window), so it changes nothing.
     _lifecycle = AppLifecycleListener(
@@ -647,6 +657,8 @@ class _ChartScreenState extends State<ChartScreen> {
       bounds: bounds,
       zoom: zoom,
       tidePrefs: _tidePrefs,
+      chartTime: _chartTime,
+      mode: widget.mode,
       getCharts: widget.downloads != null,
     );
     if (mounted) setState(_readGroups);
@@ -679,6 +691,8 @@ class _ChartScreenState extends State<ChartScreen> {
             active: active,
             camera: _cameraNote,
             tidePrefs: _tidePrefs,
+            chartTime: _chartTime,
+            mode: widget.mode,
             onGroup: (id) => unawaited(_switchGroup(id)),
             onGetCharts: widget.downloads == null
                 ? null
@@ -989,6 +1003,7 @@ class _ChartScreenState extends State<ChartScreen> {
     _lifecycle?.dispose();
     _openedSub?.cancel();
     _tides.dispose();
+    _chartTime.dispose();
     _cm93Outline.dispose();
     _notices.dispose();
     _filePicks.dispose();
@@ -1092,6 +1107,13 @@ class _ChartScreenState extends State<ChartScreen> {
         if (k == PluginEventKind.stateChanged ||
             k == PluginEventKind.hostRestarted) {
           unawaited(_readPlugins());
+        }
+        // A layer or a plugin changed: the forecast layers and steps may
+        // have too (the engine has no event of its own for them).
+        if (k == PluginEventKind.stateChanged ||
+            k == PluginEventKind.layerChanged ||
+            k == PluginEventKind.hostRestarted) {
+          unawaited(_chartTime.refresh());
         }
         if (k == PluginEventKind.draftsChanged) _readDrafts();
         if (k == PluginEventKind.notice) {
@@ -1758,9 +1780,22 @@ class _ChartScreenState extends State<ChartScreen> {
       return;
     }
     if (!mounted || seq != _pickSeq || _edit != null) return;
+    // "Weather here": the forecasts that are on, at the chart time. A
+    // failure leaves the block out; the objects are shown as ever.
+    WeatherBlock? weather;
+    try {
+      weather = weatherBlock(
+        await widget.api.weatherAt(at.latitude, at.longitude),
+        PanelUnits.fromPrefs(_tidePrefs.value),
+      );
+    } catch (e) {
+      debugPrint('weatherAt failed: $e');
+    }
+    if (!mounted || seq != _pickSeq || _edit != null) return;
     await showChartObjectsSheet(
       context,
       found,
+      weather: weather,
       onAdjust: (area) {
         // Close the modal sheet first: nothing modal stays over the chart.
         _closeSheet();
@@ -2577,7 +2612,17 @@ class _ChartScreenState extends State<ChartScreen> {
                               // Plugin layers: above the charts and packs,
                               // below the track, tides, marks, anchor ring and
                               // boat.
-                              PluginLayers(api: widget.api, mode: widget.mode),
+                              PluginLayers(
+                                api: widget.api,
+                                mode: widget.mode,
+                                chartTime: _chartTime,
+                              ),
+                              // Forecast layers, drawn for the chart time.
+                              FieldLayers(
+                                api: widget.api,
+                                mode: widget.mode,
+                                controller: _chartTime,
+                              ),
                               ValueListenableBuilder<List<LatLng>?>(
                                 valueListenable: _cm93Outline,
                                 builder: (context, pts, _) => pts == null
@@ -2852,6 +2897,17 @@ class _ChartScreenState extends State<ChartScreen> {
                       ],
                     ),
                   ),
+                  // The time bar: under the chart, above the instrument strip
+                  // (which is outside this column), so it covers no strip.
+                  // Not while a route is drawn: that bar needs the room.
+                  if (_edit == null && _areaEdit == null)
+                    ValueListenableBuilder<TidePrefs>(
+                      valueListenable: _tidePrefs,
+                      builder: (context, prefs, _) => TimeBar(
+                        controller: _chartTime,
+                        units: PanelUnits.fromPrefs(prefs),
+                      ),
+                    ),
                   if (_areaEdit != null)
                     AreaEditBar(
                       edit: _areaEdit!,

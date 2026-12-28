@@ -8,7 +8,10 @@ import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
+import '../plugins/field_layer_row.dart';
+import '../plugins/panel_units.dart';
 import '../plugins/plugin_widgets.dart' show PluginSwitchRow;
+import '../plugins/time_bar.dart';
 import '../theme.dart';
 import '../tides/tide_prefs.dart';
 import '../tides/tides_layer_switch.dart';
@@ -30,6 +33,8 @@ Future<String?> showChartSheet(
   required LatLngBounds bounds,
   required int zoom,
   required TidePrefsController tidePrefs,
+  ChartTimeController? chartTime,
+  ColourModeDto mode = ColourModeDto.day,
   bool getCharts = false,
 }) {
   // The sheet's view does not move while it is up: a camera that stays put.
@@ -55,6 +60,8 @@ Future<String?> showChartSheet(
       active: active,
       camera: camera,
       tidePrefs: tidePrefs,
+      chartTime: chartTime,
+      mode: mode,
       onGroup: (id) => Navigator.of(sheet).pop(id ?? allChartsChoice),
       onGetCharts: getCharts
           ? () => Navigator.of(sheet).pop(getChartsChoice)
@@ -81,6 +88,8 @@ class ChartsPanel extends StatefulWidget {
     required this.tidePrefs,
     required this.onGroup,
     this.onGetCharts,
+    this.chartTime,
+    this.mode = ColourModeDto.day,
   });
 
   final EngineApi api;
@@ -91,6 +100,14 @@ class ChartsPanel extends StatefulWidget {
   /// The chart's view.
   final ValueListenable<MapCamera> camera;
   final TidePrefsController tidePrefs;
+
+  /// The chart time, for the forecast rows under Layers. The engine sends
+  /// no event when a field layer is switched, so after a change the panel
+  /// reads its rows again and tells this controller to read too.
+  final ChartTimeController? chartTime;
+
+  /// The colour mode the chart shows (the legend of a shaded row).
+  final ColourModeDto mode;
 
   /// A group was chosen (null: all charts).
   final ValueChanged<String?> onGroup;
@@ -120,6 +137,9 @@ class _ChartsPanelState extends State<ChartsPanel> {
   Map<String, String> _pluginNames = const {};
   int _pluginGen = 0;
 
+  /// The weather field layers (forecast rows under Layers).
+  List<FieldLayerDto> _fieldLayers = const [];
+
   /// The folder whose charts are shown, or null for the folder list.
   String? _folder;
   final _covers = <String?, bool>{};
@@ -129,6 +149,7 @@ class _ChartsPanelState extends State<ChartsPanel> {
   void initState() {
     super.initState();
     widget.camera.addListener(_cameraMoved);
+    widget.chartTime?.addListener(_timeMoved);
     _read();
     unawaited(_loadPlugins());
     _sub = widget.api.events().listen((e) {
@@ -152,13 +173,23 @@ class _ChartsPanelState extends State<ChartsPanel> {
       old.camera.removeListener(_cameraMoved);
       widget.camera.addListener(_cameraMoved);
     }
+    if (old.chartTime != widget.chartTime) {
+      old.chartTime?.removeListener(_timeMoved);
+      widget.chartTime?.addListener(_timeMoved);
+    }
     if (old.active != widget.active) _active = widget.active;
+  }
+
+  /// The chart time moved: the rows' lines follow it.
+  void _timeMoved() {
+    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
     _settle?.cancel();
     widget.camera.removeListener(_cameraMoved);
+    widget.chartTime?.removeListener(_timeMoved);
     _sub.cancel();
     super.dispose();
   }
@@ -201,8 +232,10 @@ class _ChartsPanelState extends State<ChartsPanel> {
     try {
       final layers = await widget.api.pluginLayers();
       final infos = await widget.api.plugins();
+      final fields = await widget.api.fieldLayers();
       if (!mounted || gen != _pluginGen) return;
       setState(() {
+        _fieldLayers = fields;
         _pluginLayers = layers;
         _pluginNames = {for (final i in infos) i.id: i.name};
       });
@@ -222,6 +255,22 @@ class _ChartsPanelState extends State<ChartsPanel> {
       // Show what the engine has.
     }
     await _loadPlugins();
+  }
+
+  /// A forecast row's switch or look. Saved by the engine; the engine sends
+  /// no event, so the rows and the time bar are read again here.
+  Future<void> _setFieldLayer(
+    FieldLayerDto l,
+    bool on,
+    FieldLookDto look,
+  ) async {
+    try {
+      await widget.api.setFieldLayer(l.id, on, look);
+    } on BridgeError {
+      // Show what the engine has.
+    }
+    await _loadPlugins();
+    await widget.chartTime?.refresh();
   }
 
   /// Bumped by every [_loadGroups]; an older load that finishes late is
@@ -539,6 +588,22 @@ class _ChartsPanelState extends State<ChartsPanel> {
           layer: l,
           pluginName: _pluginNames[l.plugin],
           onChanged: (on, opacity) => _setPluginLayer(l, on, opacity),
+        ),
+      );
+    }
+    for (final l in _fieldLayers) {
+      rows.add(
+        (_) => FieldLayerRow(
+          key: Key('fieldLayerRow_${l.id}'),
+          api: widget.api,
+          layer: l,
+          pluginName: _pluginNames[l.plugin],
+          chartMs: widget.chartTime?.time.utcMs ?? widget.api.chartTime().utcMs,
+          nowMs:
+              widget.chartTime?.nowMs ?? DateTime.now().millisecondsSinceEpoch,
+          units: PanelUnits.fromPrefs(widget.tidePrefs.value),
+          mode: widget.mode,
+          onChanged: (on, look) => _setFieldLayer(l, on, look),
         ),
       );
     }

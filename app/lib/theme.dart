@@ -196,6 +196,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.rowPadV,
     required this.squeezedButton,
     required this.tapFloor,
+    required this.timeBarHeight,
+    required this.timeBarButton,
     required this.shortGap,
     required this.pageHeaderPad,
     required this.textButtonPadH,
@@ -281,6 +283,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     rowPadV: 4,
     squeezedButton: 48,
     tapFloor: 48,
+    timeBarHeight: 92,
+    timeBarButton: 48,
     shortGap: 2,
     pageHeaderPad: 8,
     textButtonPadH: 12,
@@ -366,6 +370,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     rowPadV: 2,
     squeezedButton: 40,
     tapFloor: 40,
+    timeBarHeight: 74,
+    timeBarButton: 40,
     shortGap: 2,
     pageHeaderPad: 8,
     textButtonPadH: 12,
@@ -534,6 +540,11 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
 
   /// The smallest height of anything tappable, whatever the type size.
   final double tapFloor;
+
+  /// The forecast time bar: its height (the line of text and the row of
+  /// buttons) and the side of its buttons.
+  final double timeBarHeight;
+  final double timeBarButton;
 
   /// Short screens (see [isShortScreen]): the gap between lines, the side
   /// padding of the MOB strip, the padding of its error line and the height
