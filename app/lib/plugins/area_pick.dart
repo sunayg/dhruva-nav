@@ -250,6 +250,7 @@ class AreaNode extends StatefulWidget {
     required this.area,
     required this.pick,
     required this.set,
+    this.enabled = true,
   });
 
   final String id;
@@ -262,6 +263,9 @@ class AreaNode extends StatefulWidget {
 
   /// The person chose this box.
   final void Function(GeoBoxDto box) set;
+
+  /// False: greyed out by the plugin.
+  final bool enabled;
 
   @override
   State<AreaNode> createState() => _AreaNodeState();
@@ -366,18 +370,18 @@ class _AreaNodeState extends State<AreaNode> {
                 OutlinedButton(
                   key: Key('areaDraw_${widget.id}'),
                   style: OutlinedButton.styleFrom(minimumSize: button),
-                  onPressed: _draw,
+                  onPressed: widget.enabled ? _draw : null,
                   child: const Text('Draw on chart'),
                 ),
               OutlinedButton(
                 key: Key('areaTypeButton_${widget.id}'),
                 style: OutlinedButton.styleFrom(minimumSize: button),
-                onPressed: _open,
+                onPressed: widget.enabled ? _open : null,
                 child: const Text('Type corners'),
               ),
             ],
           ),
-          if (_typing) ...[
+          if (_typing && widget.enabled) ...[
             SizedBox(height: sizes.gapSmall),
             Wrap(
               spacing: sizes.gap,

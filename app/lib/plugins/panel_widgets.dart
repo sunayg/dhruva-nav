@@ -17,7 +17,9 @@ import '../theme.dart';
 import '../widgets/bearing_text.dart';
 import '../widgets/position_text.dart';
 import 'area_pick.dart';
+import 'off_frame.dart';
 import 'panel_units.dart';
+import 'place_pick.dart' show PickPlace;
 import 'plugin_widgets.dart' show PluginSwitchRow;
 
 /// What the node widgets of one panel need from the panel.
@@ -27,7 +29,7 @@ class PanelContext {
     required this.cancelJob,
     required this.bearings,
     required this.magnetic,
-    this.pickPosition,
+    this.pickPlace,
     this.pickArea,
     this.units = const PanelUnits(),
   });
@@ -41,9 +43,9 @@ class PanelContext {
   /// when it cannot say).
   final double? Function(double trueDeg) magnetic;
 
-  /// The chart's centre, for a position field; none: the field is not
-  /// settable here.
-  final Future<LatLonDto?> Function()? pickPosition;
+  /// Picks a place on the chart for a position field; none: the field is
+  /// not settable here.
+  final PickPlace? pickPlace;
 
   /// Draws a box on the chart, starting from the given one (none: the chart
   /// picks); null when the chart cannot be drawn on here.
@@ -124,25 +126,43 @@ String formatQuantity(
 
 /// Builds the widget of [n] and, for a layout kind, of its children. Used
 /// for what sits inside a row; the panel itself lays columns and sections
-/// out as a lazy list.
-Widget buildPanelNode(UiNodeDto n, PanelContext c) {
+/// out as a lazy list. [off]: something around it is greyed out, so it is
+/// too; the reason is shown there, once.
+Widget buildPanelNode(UiNodeDto n, PanelContext c, {bool off = false}) {
+  final isOff = off || n.off != null;
+  if (_isInput(n.kind)) {
+    final control = _inputNode(n, c, enabled: !isOff);
+    if (!isOff) return control;
+    return OffFrame(reason: off ? '' : n.off!, child: control);
+  }
   final key = Key('panelNode_${n.id}');
+  // Said once, where the greyed-out part starts.
+  final reason = off || n.off == null || n.off!.isEmpty ? null : n.off;
   switch (n.kind) {
     case UiKindDto.column:
       return Column(
         key: key,
         crossAxisAlignment: CrossAxisAlignment.start,
-        children: [for (final k in n.children) buildPanelNode(k, c)],
+        children: [
+          if (reason != null) OffReason(reason),
+          for (final k in n.children) buildPanelNode(k, c, off: isOff),
+        ],
       );
     case UiKindDto.row:
-      return _RowNode(key: key, node: n, ctx: c);
+      final row = _RowNode(key: key, node: n, ctx: c, off: isOff);
+      if (reason == null) return row;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [row, OffReason(reason)],
+      );
     case UiKindDto.section:
       return Column(
         key: key,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           SectionHeading(n.label ?? ''),
-          for (final k in n.children) buildPanelNode(k, c),
+          if (reason != null) OffReason(reason),
+          for (final k in n.children) buildPanelNode(k, c, off: isOff),
         ],
       );
     case UiKindDto.divider:
@@ -160,36 +180,70 @@ Widget buildPanelNode(UiNodeDto n, PanelContext c) {
       return _ChartNode(key: key, node: n, ctx: c);
     case UiKindDto.dataTable:
       return _DataTableNode(key: key, node: n, ctx: c);
+    case UiKindDto.progress:
+      return _ProgressNode(key: key, node: n, ctx: c);
+    case UiKindDto.status:
+      return _StatusNode(key: key, node: n);
+    case UiKindDto.toggle:
+    case UiKindDto.choice:
+    case UiKindDto.number:
+    case UiKindDto.textField:
+    case UiKindDto.dateTime:
+    case UiKindDto.position:
+    case UiKindDto.area:
+    case UiKindDto.file:
+    case UiKindDto.button:
+      throw StateError('an input: see _inputNode');
+  }
+}
+
+/// Whether a person acts on this kind. Progress is not here: a plugin can
+/// never take a job's Cancel away.
+bool _isInput(UiKindDto k) => switch (k) {
+  UiKindDto.toggle ||
+  UiKindDto.choice ||
+  UiKindDto.number ||
+  UiKindDto.textField ||
+  UiKindDto.dateTime ||
+  UiKindDto.position ||
+  UiKindDto.area ||
+  UiKindDto.file ||
+  UiKindDto.button => true,
+  _ => false,
+};
+
+Widget _inputNode(UiNodeDto n, PanelContext c, {required bool enabled}) {
+  final key = Key('panelNode_${n.id}');
+  switch (n.kind) {
     case UiKindDto.area:
       return AreaNode(
         key: key,
         id: n.id,
         label: n.label ?? '',
         area: n.area,
+        enabled: enabled,
         pick: c.pickArea,
         set: (box) =>
             c.act(n.id, UiActionDto(kind: UiActionKind.setArea, area: box)),
       );
-    case UiKindDto.progress:
-      return _ProgressNode(key: key, node: n, ctx: c);
-    case UiKindDto.status:
-      return _StatusNode(key: key, node: n);
     case UiKindDto.toggle:
-      return _ToggleNode(key: key, node: n, ctx: c);
+      return _ToggleNode(key: key, node: n, ctx: c, enabled: enabled);
     case UiKindDto.choice:
-      return _ChoiceNode(key: key, node: n, ctx: c);
+      return _ChoiceNode(key: key, node: n, ctx: c, enabled: enabled);
     case UiKindDto.number:
-      return _NumberNode(key: key, node: n, ctx: c);
+      return _NumberNode(key: key, node: n, ctx: c, enabled: enabled);
     case UiKindDto.textField:
-      return _TextFieldNode(key: key, node: n, ctx: c);
+      return _TextFieldNode(key: key, node: n, ctx: c, enabled: enabled);
     case UiKindDto.dateTime:
-      return _DateTimeNode(key: key, node: n, ctx: c);
+      return _DateTimeNode(key: key, node: n, ctx: c, enabled: enabled);
     case UiKindDto.position:
-      return _PositionNode(key: key, node: n, ctx: c);
+      return _PositionNode(key: key, node: n, ctx: c, enabled: enabled);
     case UiKindDto.file:
-      return _FileNode(key: key, node: n, ctx: c);
+      return _FileNode(key: key, node: n, ctx: c, enabled: enabled);
     case UiKindDto.button:
-      return _ButtonNode(key: key, node: n, ctx: c);
+      return _ButtonNode(key: key, node: n, ctx: c, enabled: enabled);
+    default:
+      throw StateError('not an input: ${n.kind}');
   }
 }
 
@@ -225,9 +279,15 @@ class _DividerNode extends StatelessWidget {
 }
 
 class _RowNode extends StatelessWidget {
-  const _RowNode({super.key, required this.node, required this.ctx});
+  const _RowNode({
+    super.key,
+    required this.node,
+    required this.ctx,
+    required this.off,
+  });
   final UiNodeDto node;
   final PanelContext ctx;
+  final bool off;
 
   @override
   Widget build(BuildContext context) {
@@ -238,7 +298,9 @@ class _RowNode extends StatelessWidget {
         spacing: sizes.gap,
         runSpacing: sizes.gapSmall,
         crossAxisAlignment: WrapCrossAlignment.center,
-        children: [for (final k in node.children) buildPanelNode(k, ctx)],
+        children: [
+          for (final k in node.children) buildPanelNode(k, ctx, off: off),
+        ],
       ),
     );
   }
@@ -733,9 +795,15 @@ class _StatusNode extends StatelessWidget {
 }
 
 class _ToggleNode extends StatelessWidget {
-  const _ToggleNode({super.key, required this.node, required this.ctx});
+  const _ToggleNode({
+    super.key,
+    required this.node,
+    required this.ctx,
+    required this.enabled,
+  });
   final UiNodeDto node;
   final PanelContext ctx;
+  final bool enabled;
 
   @override
   Widget build(BuildContext context) {
@@ -744,16 +812,26 @@ class _ToggleNode extends StatelessWidget {
       switchKey: Key('panelSwitch_${node.id}'),
       title: node.label ?? '',
       value: on,
-      onChanged: (v) =>
-          ctx.act(node.id, UiActionDto(kind: UiActionKind.setBool, on_: v)),
+      onChanged: enabled
+          ? (v) => ctx.act(
+              node.id,
+              UiActionDto(kind: UiActionKind.setBool, on_: v),
+            )
+          : null,
     );
   }
 }
 
 class _ChoiceNode extends StatelessWidget {
-  const _ChoiceNode({super.key, required this.node, required this.ctx});
+  const _ChoiceNode({
+    super.key,
+    required this.node,
+    required this.ctx,
+    required this.enabled,
+  });
   final UiNodeDto node;
   final PanelContext ctx;
+  final bool enabled;
 
   @override
   Widget build(BuildContext context) {
@@ -783,14 +861,16 @@ class _ChoiceNode extends StatelessWidget {
                 for (var i = 0; i < node.options.length; i++)
                   DropdownMenuItem(value: i, child: Text(node.options[i])),
               ],
-              onChanged: (i) {
-                if (i != null) {
-                  ctx.act(
-                    node.id,
-                    UiActionDto(kind: UiActionKind.setChoice, index: i),
-                  );
-                }
-              },
+              onChanged: enabled
+                  ? (i) {
+                      if (i != null) {
+                        ctx.act(
+                          node.id,
+                          UiActionDto(kind: UiActionKind.setChoice, index: i),
+                        );
+                      }
+                    }
+                  : null,
             ),
           ),
         ],
@@ -800,9 +880,15 @@ class _ChoiceNode extends StatelessWidget {
 }
 
 class _NumberNode extends StatefulWidget {
-  const _NumberNode({super.key, required this.node, required this.ctx});
+  const _NumberNode({
+    super.key,
+    required this.node,
+    required this.ctx,
+    required this.enabled,
+  });
   final UiNodeDto node;
   final PanelContext ctx;
+  final bool enabled;
 
   @override
   State<_NumberNode> createState() => _NumberNodeState();
@@ -826,6 +912,8 @@ class _NumberNodeState extends State<_NumberNode> {
       _text.text = _plain(widget.node.number);
       _drag = null;
     }
+    // A slide under way when it was greyed out goes nowhere.
+    if (!widget.enabled) _drag = null;
   }
 
   @override
@@ -885,7 +973,9 @@ class _NumberNodeState extends State<_NumberNode> {
                 min: min,
                 max: max,
                 divisions: divisions,
-                onChanged: (x) => setState(() => _drag = x),
+                onChanged: widget.enabled
+                    ? (x) => setState(() => _drag = x)
+                    : null,
                 onChangeEnd: _send,
               ),
             ),
@@ -904,6 +994,7 @@ class _NumberNodeState extends State<_NumberNode> {
             child: TextField(
               key: Key('panelNumber_${n.id}'),
               controller: _text,
+              enabled: widget.enabled,
               keyboardType: const TextInputType.numberWithOptions(
                 decimal: true,
                 signed: true,
@@ -951,9 +1042,15 @@ class _NumberNodeState extends State<_NumberNode> {
 }
 
 class _TextFieldNode extends StatefulWidget {
-  const _TextFieldNode({super.key, required this.node, required this.ctx});
+  const _TextFieldNode({
+    super.key,
+    required this.node,
+    required this.ctx,
+    required this.enabled,
+  });
   final UiNodeDto node;
   final PanelContext ctx;
+  final bool enabled;
 
   @override
   State<_TextFieldNode> createState() => _TextFieldNodeState();
@@ -989,6 +1086,7 @@ class _TextFieldNodeState extends State<_TextFieldNode> {
       TextField(
         key: Key('panelText_${n.id}'),
         controller: _c,
+        enabled: widget.enabled,
         focusNode: _focus,
         maxLength: n.maxLen != null && n.maxLen! > 0 ? n.maxLen : null,
         buildCounter: (
@@ -1016,9 +1114,15 @@ String _localText(int utcMs) {
 }
 
 class _DateTimeNode extends StatelessWidget {
-  const _DateTimeNode({super.key, required this.node, required this.ctx});
+  const _DateTimeNode({
+    super.key,
+    required this.node,
+    required this.ctx,
+    required this.enabled,
+  });
   final UiNodeDto node;
   final PanelContext ctx;
+  final bool enabled;
 
   Future<void> _pick(BuildContext context) async {
     final now = DateTime.now();
@@ -1078,7 +1182,7 @@ class _DateTimeNode extends StatelessWidget {
           OutlinedButton(
             key: Key('panelDate_${node.id}'),
             style: OutlinedButton.styleFrom(minimumSize: sizes.rowButton),
-            onPressed: () => _pick(context),
+            onPressed: enabled ? () => _pick(context) : null,
             child: Text(node.utcMs == null ? 'Set' : _localText(node.utcMs!)),
           ),
         ],
@@ -1088,20 +1192,23 @@ class _DateTimeNode extends StatelessWidget {
 }
 
 class _PositionNode extends StatelessWidget {
-  const _PositionNode({super.key, required this.node, required this.ctx});
+  const _PositionNode({
+    super.key,
+    required this.node,
+    required this.ctx,
+    required this.enabled,
+  });
   final UiNodeDto node;
   final PanelContext ctx;
-
-  static String _latLon(LatLonDto p) =>
-      '${p.lat.abs().toStringAsFixed(4)}°${p.lat < 0 ? 'S' : 'N'} '
-      '${p.lon.abs().toStringAsFixed(4)}°${p.lon < 0 ? 'W' : 'E'}';
+  final bool enabled;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final sizes = DhruvaSizes.of(context);
     final at = node.at;
-    final pick = ctx.pickPosition;
+    final name = node.placeName ?? '';
+    final pick = ctx.pickPlace;
     return _pad(
       context,
       Column(
@@ -1109,7 +1216,11 @@ class _PositionNode extends StatelessWidget {
         children: [
           Text(node.label ?? '', style: sizes.rowDetail(theme.textTheme)),
           Text(
-            at == null ? 'Not set' : _latLon(at),
+            at == null
+                ? 'Not set'
+                : name.isNotEmpty
+                ? name
+                : '${formatLat(at.lat)} ${formatLon(at.lon)}',
             style: theme.textTheme.titleMedium?.copyWith(
               fontWeight: FontWeight.w800,
             ),
@@ -1120,15 +1231,21 @@ class _PositionNode extends StatelessWidget {
               child: OutlinedButton(
                 key: Key('panelPosition_${node.id}'),
                 style: OutlinedButton.styleFrom(minimumSize: sizes.rowButton),
-                onPressed: () async {
-                  final p = await pick();
-                  if (p == null) return;
-                  ctx.act(
-                    node.id,
-                    UiActionDto(kind: UiActionKind.setPosition, at: p),
-                  );
-                },
-                child: const Text('Use chart centre'),
+                onPressed: enabled
+                    ? () async {
+                        final p = await pick(node.id);
+                        if (p == null) return;
+                        ctx.act(
+                          node.id,
+                          UiActionDto(
+                            kind: UiActionKind.setPosition,
+                            at: p.at,
+                            name: p.name,
+                          ),
+                        );
+                      }
+                    : null,
+                child: const Text('Pick'),
               ),
             ),
         ],
@@ -1138,9 +1255,15 @@ class _PositionNode extends StatelessWidget {
 }
 
 class _FileNode extends StatelessWidget {
-  const _FileNode({super.key, required this.node, required this.ctx});
+  const _FileNode({
+    super.key,
+    required this.node,
+    required this.ctx,
+    required this.enabled,
+  });
   final UiNodeDto node;
   final PanelContext ctx;
+  final bool enabled;
 
   @override
   Widget build(BuildContext context) {
@@ -1172,8 +1295,12 @@ class _FileNode extends StatelessWidget {
           OutlinedButton(
             key: Key('panelFile_${node.id}'),
             style: OutlinedButton.styleFrom(minimumSize: sizes.rowButton),
-            onPressed: () =>
-                ctx.act(node.id, const UiActionDto(kind: UiActionKind.press)),
+            onPressed: enabled
+                ? () => ctx.act(
+                    node.id,
+                    const UiActionDto(kind: UiActionKind.press),
+                  )
+                : null,
             child: const Text('Choose file'),
           ),
         ],
@@ -1183,9 +1310,15 @@ class _FileNode extends StatelessWidget {
 }
 
 class _ButtonNode extends StatelessWidget {
-  const _ButtonNode({super.key, required this.node, required this.ctx});
+  const _ButtonNode({
+    super.key,
+    required this.node,
+    required this.ctx,
+    required this.enabled,
+  });
   final UiNodeDto node;
   final PanelContext ctx;
+  final bool enabled;
 
   @override
   Widget build(BuildContext context) {
@@ -1193,25 +1326,29 @@ class _ButtonNode extends StatelessWidget {
     final colors = Theme.of(context).extension<DhruvaColors>()!;
     void press() =>
         ctx.act(node.id, const UiActionDto(kind: UiActionKind.press));
+    final key = Key('panelButton_${node.id}');
     final label = Text(node.label ?? '');
     final Widget b = switch (node.buttonStyle ?? ButtonStyleDto.normal) {
       ButtonStyleDto.normal => OutlinedButton(
+        key: key,
         style: OutlinedButton.styleFrom(minimumSize: sizes.dialogButton),
-        onPressed: press,
+        onPressed: enabled ? press : null,
         child: label,
       ),
       ButtonStyleDto.primary => FilledButton(
+        key: key,
         style: FilledButton.styleFrom(minimumSize: sizes.dialogButton),
-        onPressed: press,
+        onPressed: enabled ? press : null,
         child: label,
       ),
       ButtonStyleDto.danger => FilledButton(
+        key: key,
         style: FilledButton.styleFrom(
           minimumSize: sizes.dialogButton,
           backgroundColor: colors.mob,
           foregroundColor: colors.onMob,
         ),
-        onPressed: press,
+        onPressed: enabled ? press : null,
         child: label,
       ),
     };
@@ -1219,24 +1356,50 @@ class _ButtonNode extends StatelessWidget {
   }
 }
 
-/// The nodes of a panel as a flat list in reading order.
-List<UiNodeDto> flattenPanel(UiNodeDto root) {
-  // A pre-order walk of the layout kinds, without recursion (a tree may be
-  // deep): columns and sections vanish into their children, so a long
-  // column becomes a long, flat, lazily built list.
-  final out = <UiNodeDto>[];
-  final todo = <UiNodeDto>[root];
+/// One row of a panel's flat list: a node, or (with no node) the [reason]
+/// the rows after it are greyed out. [off]: something around the node is
+/// greyed out.
+typedef PanelItem = ({UiNodeDto? node, bool off, String? reason});
+
+/// Every node of a panel in reading order, with whether something around it
+/// is greyed out. Without recursion: a tree may be deep.
+Iterable<(UiNodeDto, bool)> _walk(
+  UiNodeDto root,
+  bool Function(UiKindDto) opens,
+) sync* {
+  final todo = <(UiNodeDto, bool)>[(root, false)];
   while (todo.isNotEmpty) {
-    final n = todo.removeLast();
-    switch (n.kind) {
-      case UiKindDto.column:
-        todo.addAll(n.children.reversed);
-      case UiKindDto.section:
-        out.add(n);
-        todo.addAll(n.children.reversed);
-      default:
-        out.add(n);
+    final (n, off) = todo.removeLast();
+    yield (n, off);
+    if (!opens(n.kind)) continue;
+    final inside = off || n.off != null;
+    for (final k in n.children.reversed) {
+      todo.add((k, inside));
+    }
+  }
+}
+
+/// The nodes of a panel as a flat list in reading order. Columns and
+/// sections vanish into their children, so a long column becomes a long,
+/// flat, lazily built list. A greyed-out one leaves its reason there, once.
+List<PanelItem> flattenPanel(UiNodeDto root) {
+  final out = <PanelItem>[];
+  bool opens(UiKindDto k) => k == UiKindDto.column || k == UiKindDto.section;
+  for (final (n, off) in _walk(root, opens)) {
+    if (n.kind != UiKindDto.column) out.add((node: n, off: off, reason: null));
+    final why = n.off ?? '';
+    if (opens(n.kind) && !off && why.isNotEmpty) {
+      out.add((node: null, off: false, reason: why));
     }
   }
   return out;
 }
+
+/// Whether the panel has a position field [id] a person can set now.
+bool canPickPlace(UiNodeDto root, String id) => _walk(root, (_) => true).any(
+  (e) =>
+      e.$1.id == id &&
+      e.$1.kind == UiKindDto.position &&
+      !e.$2 &&
+      e.$1.off == null,
+);

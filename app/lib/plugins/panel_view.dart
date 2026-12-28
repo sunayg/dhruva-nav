@@ -17,8 +17,10 @@ import '../mob/mob_scope.dart';
 import '../settings/ui_prefs.dart';
 import '../theme.dart';
 import '../widgets/dhruva_sheet.dart';
+import 'off_frame.dart';
 import 'panel_units.dart';
 import 'panel_widgets.dart';
+import 'place_pick.dart' show PickPlace;
 
 /// Counts the node widgets built, so a test can show a big panel is lazy.
 abstract final class PanelStats {
@@ -44,7 +46,7 @@ class PluginPanelView extends StatefulWidget {
     this.bearings = BearingMode.trueOnly,
     this.onClose,
     this.mobInHeader = false,
-    this.pickPosition,
+    this.pickPlace,
     this.pickArea,
     this.units = const PanelUnits(),
   });
@@ -65,8 +67,8 @@ class PluginPanelView extends StatefulWidget {
   /// MOB button).
   final bool mobInHeader;
 
-  /// The chart's centre, for a position field.
-  final Future<LatLonDto?> Function()? pickPosition;
+  /// Picks a place on the chart, for a position field.
+  final PickPlace? pickPlace;
 
   /// Draws a box on the chart, for an area field (none: only typing).
   final Future<GeoBoxDto?> Function(GeoBoxDto? initial)? pickArea;
@@ -81,7 +83,7 @@ class PluginPanelView extends StatefulWidget {
 class _PluginPanelViewState extends State<PluginPanelView> {
   StreamSubscription<EngineEventDto>? _sub;
   UiNodeDto? _tree;
-  List<UiNodeDto> _items = const [];
+  List<PanelItem> _items = const [];
   String? _error;
 
   @override
@@ -156,7 +158,7 @@ class _PluginPanelViewState extends State<PluginPanelView> {
       cancelJob: (job) => widget.api.pluginCancelJob(widget.plugin, job),
       bearings: widget.bearings,
       magnetic: _magnetic,
-      pickPosition: widget.pickPosition,
+      pickPlace: widget.pickPlace,
       pickArea: widget.pickArea,
       units: widget.units,
     );
@@ -236,13 +238,15 @@ class _PluginPanelViewState extends State<PluginPanelView> {
                   itemCount: items.length,
                   itemBuilder: (context, i) {
                     PanelStats.built++;
-                    final n = items[i];
+                    final item = items[i];
+                    final n = item.node;
+                    if (n == null) return OffReason(item.reason ?? '');
                     // A section's own row is its title: its children follow
                     // as rows of their own.
                     if (n.kind == UiKindDto.section) {
                       return SectionHeading(n.label ?? '');
                     }
-                    return buildPanelNode(n, ctx);
+                    return buildPanelNode(n, ctx, off: item.off);
                   },
                 ),
         ),
@@ -264,7 +268,7 @@ class PluginSidePanel extends StatelessWidget {
     this.title,
     required this.bearings,
     required this.onClose,
-    this.pickPosition,
+    this.pickPlace,
     this.pickArea,
     this.units = const PanelUnits(),
   });
@@ -277,7 +281,7 @@ class PluginSidePanel extends StatelessWidget {
   final String? title;
   final BearingMode bearings;
   final VoidCallback onClose;
-  final Future<LatLonDto?> Function()? pickPosition;
+  final PickPlace? pickPlace;
   final Future<GeoBoxDto?> Function(GeoBoxDto? initial)? pickArea;
   final PanelUnits units;
 
@@ -297,7 +301,7 @@ class PluginSidePanel extends StatelessWidget {
           title: title,
           bearings: bearings,
           onClose: onClose,
-          pickPosition: pickPosition,
+          pickPlace: pickPlace,
           pickArea: pickArea,
           units: units,
         ),
@@ -317,7 +321,7 @@ Future<void> showPluginPanelSheet(
   required String panel,
   String? title,
   required BearingMode bearings,
-  Future<LatLonDto?> Function()? pickPosition,
+  PickPlace? pickPlace,
   Future<GeoBoxDto?> Function(GeoBoxDto? initial)? pickArea,
   PanelUnits units = const PanelUnits(),
 }) {
@@ -340,8 +344,14 @@ Future<void> showPluginPanelSheet(
         bearings: bearings,
         mobInHeader: true,
         onClose: () => Navigator.of(sheet).pop(),
-        pickPosition: pickPosition,
-        // The sheet covers the chart: it closes while the box is drawn.
+        // The sheet covers the chart: it closes while a place is picked or
+        // the box is drawn.
+        pickPlace: pickPlace == null
+            ? null
+            : (node) {
+                Navigator.of(sheet).pop();
+                return pickPlace(node);
+              },
         pickArea: pickArea == null
             ? null
             : (initial) {
