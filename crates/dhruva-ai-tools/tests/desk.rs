@@ -8,6 +8,7 @@ mod s57_writer;
 use std::fs;
 use std::net::IpAddr;
 use std::os::unix::fs::symlink;
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, channel};
@@ -1004,6 +1005,24 @@ fn raw_arguments_are_read_only_for_an_app_that_is_let_in() {
     assert!(!is_error, "{text}");
 }
 
+#[test]
+fn raw_arguments_from_another_device_use_its_own_permission() {
+    let w = World::new();
+    w.save_route("Secret cove", 3, "p");
+    w.let_in(ALL);
+    let (hash, _) = let_in_vpn(&w, NONE);
+    let desk = w.desk();
+    let caller = over_vpn(&hash);
+    let routes = |reply: Reply| text(reply).contains("Secret cove");
+    assert!(routes(desk.call_raw("routes", Default::default())));
+    let refused = desk.call_raw_for(&caller, "routes", Default::default());
+    assert!(refused.is_error && !routes(refused));
+    // And the other way round.
+    let (hash, _) = let_in_vpn(&w, ALL);
+    let answer = desk.call_raw_for(&over_vpn(&hash), "routes", Default::default());
+    assert!(!answer.is_error && routes(answer));
+}
+
 fn phone() -> IpAddr {
     "100.101.102.103".parse().unwrap()
 }
@@ -1131,6 +1150,7 @@ fn a_vpn_key_on_this_computer_gives_nothing() {
     let desk = w.desk();
     assert_eq!(text(desk.call(routes_call())), FIXED);
     // And an app of this computer, called from another device.
+    grants.remove(grants.list().unwrap()[0].id).unwrap();
     grants.add(NAME, &w.hash(), ALL).unwrap();
     let caller = over_vpn(&w.hash());
     assert_eq!(text(desk.call_for(&caller, routes_call())), FIXED);
@@ -1214,4 +1234,30 @@ fn an_app_not_let_in_opens_no_reader() {
     assert_eq!(ran.load(Ordering::SeqCst), 0);
     assert!(!w.reader_opened());
     assert!(!w.own().join("look-ups").exists());
+}
+
+#[test]
+fn unknown_keys_are_asked_about_one_at_a_time() {
+    let w = World::new();
+    let (known, _) = let_in_vpn(&w, ALL);
+    // A Dhruva that takes calls and never answers: each question waits 2 s.
+    let _silent = UnixListener::bind(w.data().join("ai.sock")).unwrap();
+    let desk = Arc::new(vpn_desk(&w, DeskHooks::default()));
+    let start = Instant::now();
+    let asking: Vec<_> = (0..2)
+        .map(|_| {
+            let desk = desk.clone();
+            let hash = VpnKey::make().unwrap().sha256();
+            thread::spawn(move || desk.entry(&hash, phone()))
+        })
+        .collect();
+    // A known key does not wait behind them.
+    thread::sleep(Duration::from_millis(200));
+    let before = Instant::now();
+    assert_eq!(desk.entry(&known, phone()), Entry::In);
+    assert!(before.elapsed() < Duration::from_secs(1), "{before:?}");
+    for thread in asking {
+        assert_eq!(thread.join().unwrap(), Entry::Out);
+    }
+    assert!(start.elapsed() >= Duration::from_millis(3900), "{start:?}");
 }

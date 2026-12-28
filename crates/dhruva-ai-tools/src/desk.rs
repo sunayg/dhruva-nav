@@ -390,6 +390,9 @@ struct Shared {
     freed: Condvar,
     asking: Mutex<Asking>,
     asked: Condvar,
+    /// Held while Dhruva is asked about an app on another device, so that
+    /// unknown keys are taken one at a time.
+    asking_vpn: Mutex<()>,
 }
 
 /// The one question at Dhruva's socket, shared by all who wait for it.
@@ -487,6 +490,7 @@ impl Desk {
                 freed: Condvar::new(),
                 asking: Mutex::default(),
                 asked: Condvar::new(),
+                asking_vpn: Mutex::default(),
             }),
         })
     }
@@ -522,7 +526,12 @@ impl Desk {
     /// [`Desk::call`] of the tool named `tool`, with its arguments as they
     /// came. They are read only for an app that is let in.
     pub fn call_raw(&self, tool: &str, args: Map<String, Value>) -> Reply {
-        self.gated(&Caller::Computer, || Call::parse(tool, args))
+        self.call_raw_for(&Caller::Computer, tool, args)
+    }
+
+    /// The same for `caller`.
+    pub fn call_raw_for(&self, caller: &Caller, tool: &str, args: Map<String, Value>) -> Reply {
+        self.gated(caller, || Call::parse(tool, args))
     }
 
     /// The gate, then the call `question` gives.
@@ -655,6 +664,7 @@ impl Shared {
         if !read_switch(&self.dhruva_data).on {
             return Asked::Shut;
         }
+        let _one = lock(&self.asking_vpn);
         ask_vpn(&self.dhruva_data, key_sha256, device)
     }
 

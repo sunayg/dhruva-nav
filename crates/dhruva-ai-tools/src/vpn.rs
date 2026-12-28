@@ -100,15 +100,16 @@ impl VpnKey {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Switch {
     pub on: bool,
-    /// The VPN's network device, when the person had to pick one.
-    pub device: Option<String>,
+    /// The VPN the person picked, when they had to: its network device and
+    /// the address it had. Both must still be so.
+    pub device: Option<Found>,
 }
 
 #[derive(Serialize, Deserialize)]
 struct SwitchFile {
     v: u32,
     on: bool,
-    device: Option<String>,
+    device: Option<Found>,
 }
 
 /// The switch in Dhruva's folder. Missing, damaged or open to others: off.
@@ -123,7 +124,21 @@ pub fn read_switch(dhruva_data: &Path) -> Switch {
         .unwrap_or_default()
 }
 
+/// Save the switch. Turning off always wins: a switch that can't be written
+/// is taken away, and a missing one is off.
 pub fn save_switch(dhruva_data: &Path, s: &Switch) -> Result<(), GateError> {
+    let written = write_switch(dhruva_data, s);
+    if written.is_err() && !s.on {
+        match fs::remove_file(dhruva_data.join(SWITCH_FILE)) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(_) => {}
+        }
+    }
+    written
+}
+
+fn write_switch(dhruva_data: &Path, s: &Switch) -> Result<(), GateError> {
     let file = SwitchFile {
         v: SWITCH_VERSION,
         on: s.on,

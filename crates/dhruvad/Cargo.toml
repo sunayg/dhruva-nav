@@ -9,12 +9,13 @@ license.workspace = true
 [dependencies]
 base64 = "0.22"
 dhruva-ai-tools = { path = "../dhruva-ai-tools", features = ["reader"] }
+http = "1"
 # The version netlink-packet-route is built on.
 netlink-packet-core = "0.9"
 netlink-packet-route = "0.34"
 netlink-sys = { version = "0.8", features = ["tokio_socket"] }
 rmcp = { version = "3.17", default-features = false, features = ["server", "macros", "transport-io"] }
-rustix = { version = "1", features = ["event", "process", "stdio", "termios"] }
+rustix = { version = "1", features = ["event", "net", "process", "stdio", "termios"] }
 # The same major version as rmcp's.
 schemars = "1"
 tokio = { version = "1", features = ["io-std", "macros", "net", "rt", "sync", "time"] }
@@ -23,3 +24,5 @@ tokio = { version = "1", features = ["io-std", "macros", "net", "rt", "sync", "t
 rustix = { version = "1", features = ["fs", "process", "pty"] }
 serde_json.workspace = true
 tempfile.workspace = true
+# A clock that the tests move.
+tokio = { version = "1", features = ["test-util"] }
