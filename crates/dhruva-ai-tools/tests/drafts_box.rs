@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, TimeDelta, Utc};
 use dhruva_ai_tools::drafts_box::{
-    BoxError, BoxPoint, DraftBox, DraftState, EXPIRED, Proposal, apps_with_drafts, remove_box,
+    BoxError, BoxPoint, DraftBox, DraftState, ENDED, EXPIRED, Proposal, apps_with_drafts,
+    remove_box,
 };
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
@@ -389,6 +390,16 @@ fn a_file_moved_from_another_app_is_refused() {
     );
     let lines = mine.lines(OTHER_KEY, now());
     assert!(lines.iter().all(|l| !l.what.contains("Secret")));
+    // Nor does ending it as refused copy anything out of it.
+    mine.end(id, DraftState::Refused, &[], Some("changed"))
+        .unwrap();
+    let lines = mine.lines(OTHER_KEY, now());
+    assert!(lines.iter().all(|l| !l.what.contains("Secret")));
+    let line = lines.iter().find(|l| l.id == id).unwrap();
+    assert_eq!(
+        (line.what.as_str(), line.made, line.state),
+        ("Draft", None, DraftState::Refused)
+    );
 }
 
 #[test]
@@ -412,10 +423,18 @@ fn twenty_first_is_refused_and_expired_ones_do_not_count() {
 
     let later = after(24 * 60 * 60 + 1);
     let new = drafts.put(KEY, &route("more"), None, later).unwrap();
-    assert_eq!(drafts.waiting(), [new]);
+    // One call ends 5 of the old ones at most.
+    assert!(drafts.waiting().contains(&new));
+    assert_eq!(drafts.waiting().len(), 16);
     let lines = drafts.lines(KEY, later);
     let expired = lines.iter().filter(|l| l.state == DraftState::Expired);
     assert_eq!(expired.count(), 20);
+    for n in 0..3 {
+        drafts
+            .put(KEY, &route(&format!("after {n}")), None, later)
+            .unwrap();
+    }
+    assert_eq!(drafts.waiting().len(), 4);
 }
 
 #[test]
@@ -462,6 +481,15 @@ fn thousands_of_files_are_not_all_read() {
     let drafts = DraftBox::at(dir.path(), app);
     drafts.put(KEY, &route("A"), None, now()).unwrap();
     let folder = app_folder(dir.path(), app);
+    for _ in 0..30 {
+        let pipe = folder.join(format!("{}.json", Uuid::new_v4()));
+        let status = Command::new("mkfifo").arg(pipe).status().unwrap();
+        assert!(status.success());
+        let large = folder.join(format!("{}.json", Uuid::new_v4()));
+        let file = fs::File::create(&large).unwrap();
+        file.set_len(50_000_000).unwrap();
+        fs::set_permissions(&large, fs::Permissions::from_mode(0o600)).unwrap();
+    }
     for n in 0..2500 {
         fs::write(folder.join(format!("junk{n}.json")), "x").unwrap();
         fs::write(folder.join(format!("{}.json", Uuid::new_v4())), "x").unwrap();
@@ -477,6 +505,148 @@ fn thousands_of_files_are_not_all_read() {
     let start = Instant::now();
     assert!(drafts.lines(KEY, now()).len() <= 90);
     assert!(start.elapsed() < Duration::from_secs(1));
+}
+
+#[test]
+fn a_pruned_end_never_brings_its_draft_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = Uuid::new_v4();
+    let drafts = DraftBox::at(dir.path(), app);
+    let id = drafts.put(KEY, &route("Old"), None, now()).unwrap();
+    let path = waiting_file(dir.path(), app, id);
+    let kept = fs::read(&path).unwrap();
+    drafts.end(id, DraftState::Approved, &[], None).unwrap();
+    // As after a crash between the two, and long ago.
+    fs::write(&path, kept).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let marker = app_folder(dir.path(), app).join(format!("{id}.end.json"));
+    let long_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
+    let file = fs::File::options().write(true).open(&marker).unwrap();
+    file.set_modified(long_ago).unwrap();
+    for _ in 0..60 {
+        drafts
+            .end(Uuid::new_v4(), DraftState::Dismissed, &[], None)
+            .unwrap();
+    }
+    assert!(!marker.exists());
+    assert!(drafts.waiting().is_empty());
+
+    // A waiting file that can't be removed keeps its marker.
+    let stuck = Uuid::new_v4();
+    drafts.end(stuck, DraftState::Dismissed, &[], None).unwrap();
+    fs::create_dir(waiting_file(dir.path(), app, stuck)).unwrap();
+    let marker = app_folder(dir.path(), app).join(format!("{stuck}.end.json"));
+    let file = fs::File::options().write(true).open(&marker).unwrap();
+    file.set_modified(long_ago).unwrap();
+    for _ in 0..60 {
+        drafts
+            .end(Uuid::new_v4(), DraftState::Dismissed, &[], None)
+            .unwrap();
+    }
+    assert!(marker.exists());
+    assert!(drafts.waiting().is_empty());
+}
+
+#[test]
+fn a_later_end_never_overwrites_an_earlier_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = Uuid::new_v4();
+    let drafts = DraftBox::at(dir.path(), app);
+    let state = |id: Uuid| {
+        let lines = drafts.lines(KEY, now());
+        lines.into_iter().find(|l| l.id == id).unwrap()
+    };
+    let saved = [Uuid::new_v4()];
+    let id = drafts.put(KEY, &route("A"), None, now()).unwrap();
+    let path = waiting_file(dir.path(), app, id);
+    let kept = fs::read(&path).unwrap();
+    drafts.end(id, DraftState::Approved, &saved, None).unwrap();
+    fs::write(&path, kept).unwrap();
+    drafts
+        .end(id, DraftState::Refused, &[], Some("late"))
+        .unwrap();
+    assert!(!path.exists());
+    let line = state(id);
+    assert_eq!(
+        (line.state, line.saved.as_slice(), line.why),
+        (DraftState::Approved, &saved[..], None)
+    );
+    assert_eq!(line.what, "Route “A” (2 points)");
+    assert_eq!(drafts.read(id, KEY, now()).err().unwrap(), ENDED);
+
+    // What a person did beats "too old", and only that.
+    for after_expiry in [DraftState::Approved, DraftState::RouteStarted] {
+        let id = drafts.put(KEY, &route("B"), None, now()).unwrap();
+        drafts.end(id, DraftState::Expired, &[], None).unwrap();
+        drafts.end(id, DraftState::Refused, &[], None).unwrap();
+        assert_eq!(state(id).state, DraftState::Expired);
+        drafts.end(id, after_expiry, &saved, None).unwrap();
+        let line = state(id);
+        assert_eq!((line.state, line.saved.len()), (after_expiry, 1));
+        assert_eq!(line.what, "Route “B” (2 points)");
+    }
+}
+
+/// The other half of `two_processes_race_for_the_20th_draft`.
+#[test]
+fn racing_child() {
+    let Some(folder) = std::env::var_os("DHRUVA_DRAFTS_RACE") else {
+        return;
+    };
+    let folder = PathBuf::from(folder);
+    let app = std::env::var("DHRUVA_DRAFTS_APP").unwrap().parse().unwrap();
+    let who = std::env::var("DHRUVA_DRAFTS_WHO").unwrap();
+    let drafts = DraftBox::at(&folder, app);
+    fs::write(folder.join(format!("ready{who}")), "").unwrap();
+    while !folder.join("go").exists() {
+        std::thread::yield_now();
+    }
+    let said = match drafts.put(KEY, &route(&who), None, now()) {
+        Ok(_) => "made",
+        Err(BoxError::TooMany) => "too many",
+        Err(e) => panic!("{e}"),
+    };
+    fs::write(folder.join(format!("said{who}")), said).unwrap();
+}
+
+#[test]
+fn two_processes_race_for_the_20th_draft() {
+    for _ in 0..10 {
+        let dir = tempfile::tempdir().unwrap();
+        let app = Uuid::new_v4();
+        let drafts = DraftBox::at(dir.path(), app);
+        for n in 0..19 {
+            drafts
+                .put(KEY, &route(&n.to_string()), None, now())
+                .unwrap();
+        }
+        let racers = ["a", "b"].map(|who| {
+            Command::new(std::env::current_exe().unwrap())
+                .args(["racing_child", "--exact"])
+                .env("DHRUVA_DRAFTS_RACE", dir.path())
+                .env("DHRUVA_DRAFTS_APP", app.to_string())
+                .env("DHRUVA_DRAFTS_WHO", who)
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap()
+        });
+        let start = Instant::now();
+        while !["readya", "readyb"]
+            .iter()
+            .all(|f| dir.path().join(f).exists())
+        {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::yield_now();
+        }
+        fs::write(dir.path().join("go"), "").unwrap();
+        for mut racer in racers {
+            assert!(racer.wait().unwrap().success());
+        }
+        let mut said = ["saida", "saidb"].map(|f| fs::read_to_string(dir.path().join(f)).unwrap());
+        said.sort();
+        assert_eq!(said, ["made", "too many"]);
+        assert_eq!(drafts.waiting().len(), 20);
+    }
 }
 
 /// The other half of `killed_while_writing_leaves_no_half_draft`.

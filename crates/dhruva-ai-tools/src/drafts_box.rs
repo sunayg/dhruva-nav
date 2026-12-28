@@ -24,10 +24,11 @@ use uuid::Uuid;
 use crate::gate::{
     GateError, hex, is_key_hash, lock_file, make_private_folder, replace_file, unhex,
 };
-
-/// Why [`DraftBox::read`] refuses a draft that is only too old. It ends as
-/// [`DraftState::Expired`]; every other reason as [`DraftState::Refused`].
-pub const EXPIRED: &str = "It is too old.";
+use crate::live::words::TOO_MANY;
+/// Why [`DraftBox::read`] refuses a draft that is only too old, and one that
+/// has ended. The first ends as [`DraftState::Expired`], the second has its
+/// end already; every other reason ends as [`DraftState::Refused`].
+pub use crate::live::words::{ENDED, EXPIRED};
 
 const FOLDER: &str = "drafts";
 const LOCK_FILE: &str = ".lock";
@@ -38,6 +39,8 @@ const MAX_LISTED: usize = 40;
 /// How many waiting files `put` looks through.
 const MAX_SCANNED: usize = 200;
 const ENDS_KEPT: usize = 50;
+/// How many old drafts one `put` ends.
+const EXPIRED_AT_ONCE: usize = 5;
 const MAX_BYTES: usize = 256 * 1024;
 const MAX_END_BYTES: usize = 64 * 1024;
 const MAX_NOTE_CHARS: usize = 300;
@@ -99,7 +102,7 @@ pub struct DraftLine {
 
 #[derive(Debug, thiserror::Error)]
 pub enum BoxError {
-    #[error("20 proposals are already waiting. A person must answer some first.")]
+    #[error("{}", TOO_MANY)]
     TooMany,
     #[error("{0}")]
     Bad(String),
@@ -184,12 +187,16 @@ impl DraftBox {
         let _lock = lock(&self.all)?;
         self.sweep();
         let mut count = 0;
+        let mut expired = 0;
         for id in self.ids(MAX_SCANNED) {
             match self.look(id, key_sha256, now) {
                 Found::Good(w) if w.proposal == p && w.note.as_deref() == note => return Ok(id),
                 Found::Good(_) => count += 1,
-                Found::Old(_) => self.write_end(id, DraftState::Expired, &[], None)?,
-                Found::Bad(_) => {}
+                Found::Old(_) if expired < EXPIRED_AT_ONCE => {
+                    expired += 1;
+                    self.write_end(id, DraftState::Expired, &[], None)?;
+                }
+                Found::Old(_) | Found::Bad(_) => {}
             }
         }
         if count >= MAX_WAITING {
@@ -216,7 +223,7 @@ impl DraftBox {
     /// The waiting draft `id`, or why it is refused.
     pub fn read(&self, id: Uuid, key_sha256: &str, now: DateTime<Utc>) -> Result<Waiting, String> {
         if self.has_ended(id) {
-            return Err("It has already ended.".to_string());
+            return Err(ENDED.to_string());
         }
         match self.look(id, key_sha256, now) {
             Found::Good(waiting) => Ok(waiting),
@@ -230,7 +237,8 @@ impl DraftBox {
         self.ids(MAX_LISTED)
     }
 
-    /// Say how a draft ended. It is not offered again.
+    /// Say how a draft ended. It is not offered again. The first end stays:
+    /// only what a person did replaces "too old".
     pub fn end(
         &self,
         id: Uuid,
@@ -382,14 +390,24 @@ impl DraftBox {
         saved: &[Uuid],
         why: Option<&str>,
     ) -> io::Result<()> {
+        let old = self.ended(id);
+        if let Some(old) = &old {
+            let acted = matches!(state, DraftState::Approved | DraftState::RouteStarted);
+            if !(old.state == DraftState::Expired && acted) {
+                return self.take_back(id);
+            }
+        }
         // What it was, for the app to recognise. The signature can't be
-        // checked here, and the file is read as carefully as ever.
-        let was = read_private(&self.waiting_path(id), MAX_BYTES)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Signed>(&bytes).ok())
-            .and_then(|signed| serde_json::from_str::<Body>(&signed.body).ok())
-            .map(|body| (Some(body.made), what(&body.proposal)))
-            .or_else(|| self.ended(id).map(|end| (end.made, end.what)));
+        // checked here, so nothing is copied from a refused file.
+        let was = (state != DraftState::Refused).then(|| {
+            read_private(&self.waiting_path(id), MAX_BYTES)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Signed>(&bytes).ok())
+                .and_then(|signed| serde_json::from_str::<Body>(&signed.body).ok())
+                .map(|body| (Some(body.made), what(&body.proposal)))
+                .or_else(|| old.map(|end| (end.made, end.what)))
+        });
+        let was = was.flatten();
         let (made, what) = was.unwrap_or_else(|| (None, "Draft".to_string()));
         let end = Ended {
             v: VERSION,
@@ -403,7 +421,9 @@ impl DraftBox {
         self.write(&self.end_path(id), &serde_json::to_vec(&end)?)?;
         self.take_back(id)?;
         for old in self.ends().into_iter().skip(ENDS_KEPT) {
-            if old != id {
+            // The marker goes only once the waiting file has, or that draft
+            // would be offered again.
+            if old != id && self.take_back(old).is_ok() {
                 let _ = fs::remove_file(self.end_path(old));
             }
         }

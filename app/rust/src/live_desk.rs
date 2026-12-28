@@ -18,7 +18,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use chrono::Utc;
 use dhruva_ai_tools::drafts_box::{
-    DraftBox, DraftState, EXPIRED, Proposal, Waiting, apps_with_drafts, remove_box,
+    DraftBox, DraftState, ENDED, EXPIRED, Proposal, Waiting, apps_with_drafts, remove_box,
 };
 use dhruva_ai_tools::gate::{AppGrant, Grants};
 use dhruva_ai_tools::live::{
@@ -241,7 +241,7 @@ impl LiveDesk {
     ) -> Result<DraftNow, No> {
         let refused = |why: &str| No::Refused(why.to_string());
         if book.ended.contains(&(app.id, id)) {
-            return Err(refused("That proposal has already ended."));
+            return Err(refused(ENDED));
         }
         let engine = self.engine.upgrade().ok_or(No::Failed)?;
         if let Some(d) = engine.draft(id) {
@@ -256,8 +256,9 @@ impl LiveDesk {
         let waiting = match files.read(id, &app.key_sha256, Utc::now()) {
             Ok(waiting) => waiting,
             Err(why) => {
-                // Not one that was taken back a moment ago.
-                if !asked && files.waiting().contains(&id) {
+                // One that has ended has its end already. And not one that
+                // was taken back a moment ago.
+                if !asked && why != ENDED && files.waiting().contains(&id) {
                     let state = if why == EXPIRED {
                         DraftState::Expired
                     } else {
