@@ -389,8 +389,7 @@ impl AppKey {
     pub fn load_or_make(folder: &Path, name: &str) -> Result<AppKey, GateError> {
         let keys = folder.join("keys");
         make_private_folder(&keys)?;
-        let stem = hex(&Sha256::digest(clean_name(name).as_bytes()));
-        let path = keys.join(format!("{stem}.key"));
+        let path = keys.join(key_file(name));
         if let Some(bytes) = read_key(&path)? {
             return Ok(AppKey { bytes });
         }
@@ -406,10 +405,33 @@ impl AppKey {
         Ok(AppKey { bytes })
     }
 
+    /// Delete the key file of `name` under `folder`, if it holds the key with
+    /// the hash `key_sha256`: its app was removed. The key of another app of
+    /// that name (one on another device keeps its own) stays.
+    pub fn forget(folder: &Path, name: &str, key_sha256: &str) -> Result<(), GateError> {
+        let keys = folder.join("keys");
+        if !keys.is_dir() {
+            return Ok(());
+        }
+        let path = keys.join(key_file(name));
+        let _lock = lock_file(&keys.join(KEY_LOCK_FILE))?;
+        match read_key(&path)? {
+            Some(bytes) if AppKey { bytes }.sha256() == key_sha256 => {
+                fs::remove_file(&path)?;
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// The hash Dhruva keeps: 64 lowercase hex digits.
     pub fn sha256(&self) -> String {
         hex(&Sha256::digest(self.bytes))
     }
+}
+
+fn key_file(name: &str) -> String {
+    format!("{}.key", hex(&Sha256::digest(clean_name(name).as_bytes())))
 }
 
 /// The key in the file at `path`. `None` when there is no file, or what is

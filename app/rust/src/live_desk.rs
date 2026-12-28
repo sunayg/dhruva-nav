@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError, Wea
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use dhruva_ai_tools::drafts_box::{
     DraftBox, DraftState, ENDED, EXPIRED, Proposal, Waiting, apps_with_drafts, remove_box,
 };
@@ -55,6 +55,9 @@ const ENDED_KEPT: usize = 2000;
 const UNWRITTEN_KEPT: usize = 500;
 /// As long as a source or a restore error may be in an answer.
 const MAX_TEXT_CHARS: usize = 200;
+/// Why a draft made before Dhruva was opened, and only offered just after it
+/// is made, has ended.
+const CLOSED: &str = "Dhruva was closed.";
 const NICE: i32 = 10;
 /// The most a window that stops answering spends writing how drafts ended.
 const LOST_FLUSH: Duration = Duration::from_millis(100);
@@ -114,6 +117,8 @@ pub(crate) struct LiveDesk {
     /// This window stopped answering: it shows no AI draft until it answers
     /// again.
     lost: AtomicBool,
+    /// Drafts made before this were made while Dhruva was not open here.
+    started: DateTime<Utc>,
     /// Its drafts are still to be dropped.
     drop_due: AtomicBool,
     /// A thread is checking drafts.
@@ -147,6 +152,7 @@ impl LiveDesk {
             runs: Mutex::default(),
             run_base: dhruva_ai_tools::engine_side::run_base(),
             lost: AtomicBool::new(false),
+            started: Utc::now(),
             drop_due: AtomicBool::new(false),
             checking: Arc::default(),
             approving: Mutex::default(),
@@ -415,11 +421,23 @@ impl LiveDesk {
                     } else {
                         DraftState::Refused
                     };
-                    end(book, &files, app, id, state, &why);
+                    let asked_for = files.made_to_be_asked(id, &app.key_sha256, Utc::now());
+                    let said = if asked_for.is_some_and(|made| made < self.started) {
+                        CLOSED
+                    } else {
+                        &why
+                    };
+                    end(book, &files, app, id, state, said);
                 }
                 return Err(No::Refused(why));
             }
         };
+        if let Proposal::Follow { route } = &waiting.proposal
+            && let Ok(route) = engine.get_route(*route)
+            && let Err(e) = files.name_route(id, &route.name)
+        {
+            eprintln!("dhruva: AI draft {id} keeps no route name: {e}");
+        }
         let follow = matches!(waiting.proposal, Proposal::Follow { .. });
         let download = match &waiting.proposal {
             Proposal::PluginRun { plugin, .. } => Some(plugin.clone()),
@@ -428,7 +446,12 @@ impl LiveDesk {
         // These two are only offered just after they were asked for.
         if (follow || download.is_some()) && !asked {
             if (Utc::now() - waiting.made).num_seconds() >= FOLLOW_GRACE_S {
-                end(book, &files, app, id, DraftState::Expired, EXPIRED);
+                let why = if waiting.made < self.started {
+                    CLOSED
+                } else {
+                    EXPIRED
+                };
+                end(book, &files, app, id, DraftState::Expired, why);
             }
             return Err(refused(EXPIRED));
         }
@@ -547,8 +570,11 @@ impl LiveDesk {
                     let _held = engine.upgrade();
                     pause();
                 }
-                while !shut.load(Ordering::SeqCst)
-                    && engine.upgrade().is_some_and(|e| e.check_ai_draft())
+                let closing = || shut.load(Ordering::SeqCst);
+                while !closing()
+                    && engine
+                        .upgrade()
+                        .is_some_and(|e| e.check_ai_draft_unless(&closing))
                 {}
             });
     }
@@ -1388,6 +1414,22 @@ pub(crate) mod tests {
         r.desk.mind();
         assert!(r.queued().is_empty());
         assert_eq!(r.state(&app, old), DraftState::Expired);
+        let line = |id| {
+            let lines = DraftBox::at(&r.own(), app.id).lines(&app.key_sha256, Utc::now());
+            lines.into_iter().find(|l| l.id == id).unwrap()
+        };
+        assert_eq!(line(old).why.as_deref(), Some("Dhruva was closed."));
+        assert_eq!(line(old).what, "Follow the saved route “Harbour Bay”");
+        // Also after the 15 minutes it would have waited.
+        let long_ago = r.put(&app, &follow, TimeDelta::hours(2));
+        r.desk.offer_again();
+        r.desk.mind();
+        assert_eq!(line(long_ago).why.as_deref(), Some("Dhruva was closed."));
+        // A proposal that waits a day is just too old.
+        let marks = r.put(&app, &marks(), TimeDelta::hours(25));
+        r.desk.offer_again();
+        r.desk.mind();
+        assert_eq!(line(marks).why.as_deref(), Some("It is too old."));
 
         // One just made waits for the server to ask for it.
         let new = r.put(&app, &follow, TimeDelta::zero());
@@ -1397,6 +1439,35 @@ pub(crate) mod tests {
         assert_eq!(r.state(&app, new), DraftState::Waiting);
         assert!(r.answer(&app, Ask::Draft { id: new }).is_ok());
         assert_eq!(r.queued(), [new]);
+        let lines = DraftBox::at(&r.own(), app.id).lines(&app.key_sha256, Utc::now());
+        let waits = lines.into_iter().find(|l| l.id == new).unwrap();
+        assert_eq!(waits.what, "Follow the saved route “Harbour Bay”");
+    }
+
+    /// Closing does not wait for the rest of a check.
+    #[test]
+    fn a_check_is_given_up_when_dhruva_closes() {
+        let r = Rig::new();
+        let app = r.app(1, ALL);
+        let id = r.put(&app, &route("Out"), TimeDelta::zero());
+        let asked = Arc::new(AtomicBool::new(false));
+        let (desk, seen) = (Arc::downgrade(&r.desk), asked.clone());
+        r.engine.set_check_pause(Some(Arc::new(move || {
+            if let Some(desk) = desk.upgrade() {
+                desk.shut();
+            }
+            seen.store(true, Ordering::SeqCst);
+        })));
+        assert!(r.engine.wait_for_first_chart_scan(WAIT));
+        r.desk.mind();
+        let began = Instant::now();
+        while !asked.load(Ordering::SeqCst) || r.desk.checking.load(Ordering::SeqCst) {
+            assert!(began.elapsed() < WAIT, "the checker did not end");
+            thread::sleep(Duration::from_millis(5));
+        }
+        let drafts = r.engine.draft_summaries();
+        let draft = drafts.iter().find(|d| d.id == id).unwrap();
+        assert_eq!(draft.check, Some(dhruva_engine::DraftCheck::NotYet));
     }
 
     /// Holds `drafts/.lock` as another process would.

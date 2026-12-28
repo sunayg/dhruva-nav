@@ -29,7 +29,7 @@ use serde_json::{Map, Value};
 
 use crate::gate::{Allow, AppGrant, AppKey, GateError, Grants, PluginGrant, make_private_folder};
 use crate::live::words::{NEEDS_BOTH, NEEDS_POSITION, NEEDS_ROUTES, NOT_SWITCHED_ON};
-use crate::look_ups::{LookUp, add_look_up, refuse_look_up};
+use crate::look_ups::{LookUp, add_look_up_if, refuse_look_up};
 use crate::pairing::{Asked, ask, ask_vpn};
 use crate::reader::{NotReady, Reader, ReaderConfig, ReaderHooks, real_path};
 use crate::saved::Saved;
@@ -641,7 +641,10 @@ impl Desk {
             allowed: call.uses().permitted(app.allow),
         };
         let run = matches!(call, Call::PluginRun(_)).then(|| (look_up.at, look_up.tool.clone()));
-        let _ = add_look_up(&shared.own_dir, app.id, look_up);
+        let _ = add_look_up_if(&shared.own_dir, app.id, look_up, || {
+            // Removed while this call was on its way.
+            shared.find(caller).is_some_and(|a| a.id == app.id)
+        });
         let Some(slot) = self.slot(place, deadline) else {
             return shared.gave_up(caller, call.late(false));
         };

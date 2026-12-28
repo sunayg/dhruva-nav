@@ -244,8 +244,7 @@ void main() {
   _each('request shows name and code, both switches off', (tester, v) async {
     await pumpApps(tester, v);
     await request(tester);
-    expect(find.text('My AI app'), findsOneWidget);
-    expect(find.text('wants to connect.'), findsOneWidget);
+    expect(find.text('AI app “My AI app” wants to connect.'), findsOneWidget);
     final code = find.byKey(const Key('requestCode'));
     expect(
       find.descendant(of: code, matching: find.text('Code')),
@@ -439,8 +438,9 @@ void main() {
         findsOneWidget,
       );
       final text = tester.widget<Text>(shown);
-      expect(text.data, name);
-      expect(text.maxLines, 2);
+      // Its own quotes and lines can't end Dhruva's.
+      final plain = name.replaceAll('"', "'").replaceAll('\n', ' ');
+      expect(text.data, 'AI app “$plain” wants to connect.');
       expect(
         find.ancestor(of: shown, matching: find.byType(ClipRect)),
         findsWidgets,
@@ -502,7 +502,7 @@ void main() {
     await tester.pump();
     answered.complete();
     await tester.pumpAndSettle();
-    expect(find.text('Second'), findsOneWidget);
+    expect(find.text('AI app “Second” wants to connect.'), findsOneWidget);
     expect(find.text('1111'), findsOneWidget);
     await _tap(tester, _allow);
     expect(api.gateCalls, contains('answer req2 true false false'));

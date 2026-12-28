@@ -17,15 +17,15 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use dhruva_ai_tools::vpn::{
-    Found, SERVE_LOCK_FILE, Switch, VpnState, begin_replacing, finish_replacing, is_replacing,
-    read_status, read_switch, save_switch,
+    Found, SERVE_LOCK_FILE, Switch, VpnState, begin_replacing, build_id, finish_replacing,
+    is_replacing, read_status, read_switch, save_switch,
 };
 use rustix::fs::{FlockOperation, OFlags, flock};
 use rustix::io::Errno;
 
 use crate::api::{BridgeError, BridgeErrorKind, VpnChoice, VpnServerState, VpnStatus};
 
-/// A server of another version is replaced.
+/// A server of another version, or another build of it, is replaced.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const DID_NOT_STOP: &str = "Dhruva's MCP server did not stop. Restart this computer.";
 /// The longest wait for a server to go, or to say what it is.
@@ -42,6 +42,8 @@ struct Inner {
     /// The server's folder.
     own_dir: Option<PathBuf>,
     program: Mutex<PathBuf>,
+    /// The build of `program`, hashed once.
+    build: Mutex<Option<String>>,
     /// One change of the switch at a time, a replacement included.
     switching: Mutex<()>,
     /// Servers this Dhruva started that still run, and starts under way.
@@ -144,6 +146,7 @@ impl Vpn {
             data_dir: data_dir.to_path_buf(),
             own_dir,
             program: Mutex::new(server_program()),
+            build: Mutex::default(),
             switching: Mutex::default(),
             children: AtomicUsize::new(0),
         }))
@@ -152,6 +155,15 @@ impl Vpn {
     #[cfg(test)]
     pub(super) fn set_program(&self, program: &Path) {
         *lock(&self.0.program) = program.to_path_buf();
+        *lock(&self.0.build) = None;
+    }
+
+    /// What a server of this Dhruva says of its build.
+    fn build(&self) -> String {
+        let program = lock(&self.0.program).clone();
+        lock(&self.0.build)
+            .get_or_insert_with(|| build_id(VERSION, &program))
+            .clone()
     }
 
     /// Run `work` on a thread of its own, counted while it runs.
@@ -207,11 +219,13 @@ impl Vpn {
             }
             return;
         }
+        // Hashed before anything is waited for.
+        let build = self.build();
         // One just started has not said its version yet.
         let until = Instant::now() + SERVER_TIME;
         while held(own) {
             match read_status(own) {
-                Some(status) if status.version == VERSION => return,
+                Some(status) if status.version == build => return,
                 None if Instant::now() < until => thread::sleep(LOOK_EVERY),
                 _ => {
                     if self.replace(own) {
@@ -274,7 +288,8 @@ impl Vpn {
         }
         let said = self.0.own_dir.as_deref().and_then(read_status);
         let coming = self.0.children.load(Ordering::SeqCst) > 0;
-        let Some(said) = said.filter(|s| s.version == VERSION) else {
+        let build = self.build();
+        let Some(said) = said.filter(|s| s.version == build) else {
             // None yet, or one that is about to be replaced.
             let held = self.0.own_dir.as_deref().is_some_and(held);
             let silent = held && self.0.own_dir.as_deref().and_then(read_status).is_none();
@@ -364,7 +379,7 @@ mod tests {
 
     use chrono::Utc;
     use dhruva_ai_tools::vpn::{
-        Found, SERVE_LOCK_FILE, STATUS_FILE, Status, Switch, VpnState, begin_replacing,
+        Found, SERVE_LOCK_FILE, STATUS_FILE, Status, Switch, VpnState, begin_replacing, build_id,
         read_switch, save_switch,
     };
     use dhruva_core::LatLon;
@@ -446,6 +461,11 @@ mod tests {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
     }
 
+    /// What a server started from the test's program says of itself.
+    fn this_build(dir: &TempDir) -> String {
+        build_id(VERSION, &dir.path().join("dhruvad"))
+    }
+
     fn switch_on(dir: &TempDir, device: Option<Found>) {
         save_switch(&data(dir), &Switch { on: true, device }).unwrap();
     }
@@ -498,7 +518,7 @@ mod tests {
             url: "http://100.101.2.3:8725/mcp".into(),
             device: "tailscale0".into(),
         };
-        write_status(&dir, VERSION, on, true);
+        write_status(&dir, &this_build(&dir), on, true);
         let status = apps.vpn_status().unwrap();
         assert_eq!(status.state, VpnServerState::Listening);
         assert_eq!(status.url.as_deref(), Some("http://100.101.2.3:8725/mcp"));
@@ -510,7 +530,7 @@ mod tests {
             (VpnState::Failed("x".into()), VpnServerState::Failed),
             (VpnState::Starting, VpnServerState::Starting),
         ] {
-            write_status(&dir, VERSION, said, false);
+            write_status(&dir, &this_build(&dir), said, false);
             assert_eq!(apps.vpn_status().unwrap().state, shown);
         }
     }
@@ -521,7 +541,12 @@ mod tests {
         let apps = apps(&dir, RECORD);
         switch_on(&dir, None);
         let _server = hold_lock(&dir);
-        write_status(&dir, VERSION, VpnState::Choose(vec![wg0()]), false);
+        write_status(
+            &dir,
+            &this_build(&dir),
+            VpnState::Choose(vec![wg0()]),
+            false,
+        );
         let status = apps.vpn_status().unwrap();
         assert_eq!(status.state, VpnServerState::Choose);
         assert_eq!(status.choices[0].device, "wg0");
@@ -696,11 +721,27 @@ mod tests {
         let apps = apps(&dir, RECORD);
         switch_on(&dir, None);
         let _server = hold_lock(&dir);
-        write_status(&dir, VERSION, VpnState::NoVpn, false);
+        write_status(&dir, &this_build(&dir), VpnState::NoVpn, false);
         apps.attach(&engine(&dir));
         thread::sleep(Duration::from_millis(500));
         assert!(read_switch(&data(&dir)).on);
         assert!(starts(&dir).is_empty());
+    }
+
+    /// A nightly has the version of the one before it.
+    #[test]
+    fn another_build_of_this_version_is_replaced() {
+        let dir = TempDir::new().unwrap();
+        let apps = apps(&dir, RECORD);
+        switch_on(&dir, None);
+        let server = hold_lock(&dir);
+        let old = build_id(VERSION, &std::env::current_exe().unwrap());
+        assert_ne!(old, this_build(&dir));
+        write_status(&dir, &old, VpnState::NoVpn, false);
+        apps.attach(&engine(&dir));
+        until("not turned off", || !read_switch(&data(&dir)).on);
+        drop(server);
+        until("no new server", || !starts(&dir).is_empty());
     }
 
     #[test]

@@ -24,7 +24,7 @@ mod linux {
     use std::time::Duration;
 
     use dhruva_ai_tools::gate::Via;
-    use dhruva_ai_tools::gate::{Allow, AppGrant, GateError, Grants, PluginGrant, own_dir};
+    use dhruva_ai_tools::gate::{Allow, AppGrant, AppKey, GateError, Grants, PluginGrant, own_dir};
     use dhruva_ai_tools::live::OpenDesk;
     use dhruva_ai_tools::look_ups::{look_ups, remove_look_ups};
     use dhruva_ai_tools::pairing::{PairingEvent, Window};
@@ -514,10 +514,24 @@ mod linux {
 
         pub(crate) fn remove(&self, app: &str) -> Result<(), BridgeError> {
             let app = id(app)?;
-            Grants::at(&self.data_dir).remove(app).map_err(failed)?;
+            let grants = Grants::at(&self.data_dir);
+            let was = grants
+                .list()
+                .ok()
+                .into_iter()
+                .flatten()
+                .find(|a| a.id == app);
+            grants.remove(app).map_err(failed)?;
             // The key no longer works; a look-ups file left behind is harmless.
             if let Some(own) = &self.own_dir {
                 let _ = remove_look_ups(own, app);
+                // The server's saved key for it, if the app is on this
+                // computer.
+                if let Some(was) = was
+                    && let Err(e) = AppKey::forget(own, &was.name, &was.key_sha256)
+                {
+                    eprintln!("dhruva: the key of a removed AI app is kept: {e}");
+                }
             }
             if let Some(live) = self.live() {
                 live.drop_app(app);
@@ -877,6 +891,33 @@ mod tests {
         apps.remove(&id).unwrap();
         assert!(apps.list().unwrap().is_empty());
         assert!(look_ups(&own, grant.id).is_empty());
+    }
+
+    /// An app of this computer keeps its key in the server's folder. It goes
+    /// with the app, and no other app's does.
+    #[test]
+    fn removing_an_app_deletes_its_saved_key() {
+        let dir = TempDir::new().unwrap();
+        let (apps, _events) = apps(&dir);
+        let own = dir.path().join("own");
+        let grants = Grants::at(&dir.path().join("data"));
+        let add = |name: &str, key: &AppKey| {
+            grants
+                .add(name, &key.sha256(), Default::default())
+                .unwrap()
+                .id
+                .to_string()
+        };
+        let saved = AppKey::load_or_make(&own, "Desk AI").unwrap();
+        let local = add("Desk AI", &saved);
+        // A phone's app of the same name, its key not saved here.
+        let phone = add("Desk AI", &key(9));
+        apps.remove(&phone).unwrap();
+        let again = AppKey::load_or_make(&own, "Desk AI").unwrap();
+        assert_eq!(again.sha256(), saved.sha256());
+        apps.remove(&local).unwrap();
+        let made = AppKey::load_or_make(&own, "Desk AI").unwrap();
+        assert_ne!(made.sha256(), saved.sha256());
     }
 
     #[test]

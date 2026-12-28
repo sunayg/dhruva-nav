@@ -70,11 +70,25 @@ fn lock(folder: &Path) -> io::Result<fs::File> {
 }
 
 /// Put `look_up` at the head of the app's list.
-pub fn add_look_up(own_dir: &Path, app: Uuid, mut look_up: LookUp) -> io::Result<()> {
+pub fn add_look_up(own_dir: &Path, app: Uuid, look_up: LookUp) -> io::Result<()> {
+    add_look_up_if(own_dir, app, look_up, || true)
+}
+
+/// The same, if `still_in` says so under the look-ups' lock: an app removed
+/// meanwhile gets no file again.
+pub fn add_look_up_if(
+    own_dir: &Path,
+    app: Uuid,
+    mut look_up: LookUp,
+    still_in: impl FnOnce() -> bool,
+) -> io::Result<()> {
     let folder = own_dir.join(FOLDER);
     make_private_folder(&folder)?;
     // Held over the read and the write, so two servers lose nothing.
     let _lock = lock(&folder)?;
+    if !still_in() {
+        return Ok(());
+    }
     if let Some((end, _)) = look_up.tool.char_indices().nth(MAX_TOOL_CHARS) {
         look_up.tool.truncate(end);
     }

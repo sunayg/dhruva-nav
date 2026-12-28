@@ -257,6 +257,22 @@ pub struct Found {
     pub address: IpAddr,
 }
 
+/// Which build of `dhruvad` the file `program` is, as the server writes it
+/// in [`Status::version`]: `version` and a hash of the file, so that another
+/// build of one version (a nightly) is told apart. `version` alone when the
+/// file can't be read.
+pub fn build_id(version: &str, program: &Path) -> String {
+    let hash = File::open(program).and_then(|mut file| {
+        let mut hash = Sha256::new();
+        io::copy(&mut file, &mut hash)?;
+        Ok(hash.finalize())
+    });
+    match hash {
+        Ok(hash) => format!("{version}+{}", hex(&hash[..8])),
+        Err(_) => version.to_string(),
+    }
+}
+
 /// What the server writes about itself.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Status {

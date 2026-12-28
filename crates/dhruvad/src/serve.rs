@@ -17,7 +17,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::pin::{Pin, pin};
 use std::process::ExitCode;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::task::{Context, Poll, ready};
 use std::thread;
 use std::time::Duration;
@@ -231,10 +231,18 @@ fn passed_on_lately(last: Option<Instant>, now: Instant) -> bool {
     last.is_some_and(|at| now.saturating_duration_since(at) < FORWARDED_FOR)
 }
 
+/// This program's build, hashed once.
+fn build() -> &'static String {
+    static BUILD: OnceLock<String> = OnceLock::new();
+    BUILD.get_or_init(|| {
+        dhruva_ai_tools::vpn::build_id(env!("CARGO_PKG_VERSION"), Path::new("/proc/self/exe"))
+    })
+}
+
 fn write_status(own_dir: &Path, state: &VpnState, forwarded: bool) -> io::Result<()> {
     let status = Status {
         v: 1,
-        version: env!("CARGO_PKG_VERSION").into(),
+        version: build().clone(),
         state: state.clone(),
         forwarded,
     };

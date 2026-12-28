@@ -48,6 +48,7 @@ const MAX_END_BYTES: usize = 64 * 1024;
 const MAX_NOTE_CHARS: usize = 300;
 const MAX_WHY_CHARS: usize = 300;
 const MAX_WHAT_NAME_CHARS: usize = 60;
+const MAX_NAME_BYTES: usize = 4 * MAX_WHAT_NAME_CHARS;
 const MAX_SAVED: usize = 500;
 /// As the engine's limits of a plugin's tool.
 const MAX_PLUGIN_ID_BYTES: usize = 128;
@@ -267,6 +268,35 @@ impl DraftBox {
         }
     }
 
+    /// When the draft `id` was made, if it is one that ends when Dhruva is
+    /// closed: to follow a route, or a plugin's download.
+    pub fn made_to_be_asked(
+        &self,
+        id: Uuid,
+        key_sha256: &str,
+        now: DateTime<Utc>,
+    ) -> Option<DateTime<Utc>> {
+        let (Found::Good(w) | Found::Old(w)) = self.look(id, key_sha256, now) else {
+            return None;
+        };
+        matches!(
+            w.proposal,
+            Proposal::Follow { .. } | Proposal::PluginRun { .. }
+        )
+        .then_some(w.made)
+    }
+
+    /// Keep the name of the route the draft `id` is to follow, for the app's
+    /// list: the proposal holds its id alone. Dhruva knows the name. The
+    /// first one stays.
+    pub fn name_route(&self, id: Uuid, name: &str) -> io::Result<()> {
+        let path = self.name_path(id);
+        if fs::symlink_metadata(&path).is_ok() || !self.is_waiting(id) {
+            return Ok(());
+        }
+        self.write(&path, plain_name(name).as_bytes())
+    }
+
     /// The drafts that wait, by file name only: none of them is opened.
     pub fn waiting(&self) -> Vec<Uuid> {
         self.ids(MAX_LISTED)
@@ -352,9 +382,11 @@ impl DraftBox {
     /// Remove a waiting draft as if it had never been made.
     pub fn take_back(&self, id: Uuid) -> io::Result<()> {
         match fs::remove_file(self.waiting_path(id)) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
         }
+        let _ = fs::remove_file(self.name_path(id));
+        Ok(())
     }
 
     /// The app's drafts, waiting and ended, newest first.
@@ -372,7 +404,7 @@ impl DraftBox {
             DraftLine {
                 id,
                 made: shown.as_ref().map(|w| w.made),
-                what: shown.map_or_else(|| "Draft".to_string(), |w| what(&w.proposal)),
+                what: shown.map_or_else(|| "Draft".to_string(), |w| self.what(id, &w.proposal)),
                 state,
                 saved: Vec::new(),
                 why,
@@ -398,6 +430,22 @@ impl DraftBox {
 
     fn end_path(&self, id: Uuid) -> PathBuf {
         self.folder.join(format!("{id}.end.json"))
+    }
+
+    fn name_path(&self, id: Uuid) -> PathBuf {
+        self.folder.join(format!("{id}.route"))
+    }
+
+    /// One line that says what the draft `id` holds.
+    fn what(&self, id: Uuid, proposal: &Proposal) -> String {
+        let named = matches!(proposal, Proposal::Follow { .. })
+            .then(|| read_private(&self.name_path(id), MAX_NAME_BYTES).ok())
+            .flatten()
+            .and_then(|bytes| String::from_utf8(bytes).ok());
+        match named {
+            Some(name) => format!("Follow the saved route “{}”", plain_name(&name)),
+            None => what(proposal),
+        }
     }
 
     fn mark_path(&self, id: Uuid) -> PathBuf {
@@ -515,7 +563,7 @@ impl DraftBox {
                 .ok()
                 .and_then(|bytes| serde_json::from_slice::<Signed>(&bytes).ok())
                 .and_then(|signed| serde_json::from_str::<Body>(&signed.body).ok())
-                .map(|body| (Some(body.made), what(&body.proposal)))
+                .map(|body| (Some(body.made), self.what(id, &body.proposal)))
                 .or_else(|| old.map(|end| (end.made, end.what)))
         });
         let was = was.flatten();
@@ -555,9 +603,10 @@ impl DraftBox {
                 .strip_suffix(".json")
                 .and_then(id_of)
                 .is_some_and(|id| self.has_ended(id));
-            // A mark whose draft has ended, or is gone, says nothing.
+            // A mark or a name whose draft has ended, or is gone, says nothing.
             let stale = name
                 .strip_suffix(".approving")
+                .or_else(|| name.strip_suffix(".route"))
                 .and_then(id_of)
                 .is_some_and(|id| !self.is_waiting(id));
             if ended || stale || (name.starts_with('.') && name.ends_with(".tmp")) {
@@ -693,16 +742,19 @@ fn check(proposal: &Proposal, note: Option<&str>) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// A name as a draft's line shows it: one line, cut.
+fn plain_name(name: &str) -> String {
+    name.chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_WHAT_NAME_CHARS)
+        .collect()
+}
+
 /// One line that says what a draft holds.
 fn what(proposal: &Proposal) -> String {
     match proposal {
         Proposal::Route { name, points } => {
-            let name: String = name
-                .chars()
-                .filter(|c| !c.is_control())
-                .take(MAX_WHAT_NAME_CHARS)
-                .collect();
-            format!("Route “{name}” ({} points)", points.len())
+            format!("Route “{}” ({} points)", plain_name(name), points.len())
         }
         Proposal::Marks { marks } if marks.len() == 1 => "1 mark".to_string(),
         Proposal::Marks { marks } => format!("{} marks", marks.len()),

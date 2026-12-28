@@ -291,6 +291,14 @@ class _ConnectedAppsPageState extends State<ConnectedAppsPage> {
     return '"$path" mcp --name "$_shownName"';
   }
 
+  /// An app's name to show in quotes: it can't close them.
+  static String _inQuotes(String name) => name
+      .replaceAll(
+        RegExp('["\u201C\u201D\u201E\u201F\u2033\uFF02\u301E\u301F\u3003]'),
+        "'",
+      )
+      .replaceAll(RegExp(r'\s+'), ' ');
+
   Future<void> _connect() async {
     if (_busy || _open || FullScreenAlarmScope.upOf(context)) return;
     _proposed = _freeName();
@@ -612,16 +620,16 @@ class _ConnectedAppsPageState extends State<ConnectedAppsPage> {
             ),
             SizedBox(height: sizes.gap),
             // Clipped, so no letter can be drawn over the lines around it.
+            // The name is at most 40 characters, on one line of its own words.
             ClipRect(
               child: Text(
-                request.name,
+                'AI app “${_inQuotes(request.name)}” wants to connect.',
                 key: const Key('requestName'),
                 style: title,
-                maxLines: 2,
+                maxLines: 6,
                 overflow: TextOverflow.ellipsis,
               ),
             ),
-            Text('wants to connect.', style: title),
             if (request.device != null)
               Text(
                 "From ${request.device}. Check it in the phone's VPN app.",

@@ -6,7 +6,7 @@ use std::path::Path;
 use std::thread;
 
 use chrono::{DateTime, TimeZone, Utc};
-use dhruva_ai_tools::look_ups::{LookUp, add_look_up, look_ups, remove_look_ups};
+use dhruva_ai_tools::look_ups::{LookUp, add_look_up, add_look_up_if, look_ups, remove_look_ups};
 use uuid::Uuid;
 
 fn at(s: i64) -> DateTime<Utc> {
@@ -114,4 +114,15 @@ fn removing_waits_for_the_writers_lock() {
     lock.unlock().unwrap();
     removing.join().unwrap().unwrap();
     assert!(look_ups(dir.path(), app).is_empty());
+}
+
+#[test]
+fn an_app_removed_meanwhile_gets_no_file_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = Uuid::new_v4();
+    add_look_up_if(dir.path(), app, look(1), || false).unwrap();
+    assert!(look_ups(dir.path(), app).is_empty());
+    assert!(!dir.path().join(format!("look-ups/{app}.json")).exists());
+    add_look_up_if(dir.path(), app, look(2), || true).unwrap();
+    assert_eq!(look_ups(dir.path(), app).len(), 1);
 }
