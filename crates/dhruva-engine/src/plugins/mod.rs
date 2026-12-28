@@ -51,6 +51,7 @@ mod engine_api;
 pub mod field_render;
 pub mod fields;
 pub mod files;
+pub mod forecast;
 pub(crate) mod install;
 pub mod jobs;
 mod launcher;

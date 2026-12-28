@@ -185,6 +185,7 @@ use crate::mob::{
 use crate::mob_sidecar;
 use crate::model::{Route, RouteSummary, Track, TrackPoint, TrackSummary, Waypoint};
 use crate::motion::{Motion, MotionSmoother};
+use crate::nav_snapshot::{FollowedRoute, NavSnapshot};
 use crate::position::{FixSource, PositionFix, SimConfig, Simulator};
 use crate::safety_split::split;
 use crate::safety_store::{
@@ -5399,6 +5400,32 @@ impl Engine {
         self.inner.refresh_mob_var(now);
         let core = lock_core(&self.inner.core);
         self.inner.mob_view(&core, now)
+    }
+
+    /// Position and alarm state in one copy. Takes `core` once and no other
+    /// store lock. The variation in `mob` is the one last worked out (the
+    /// model is not read here).
+    pub fn nav_snapshot(&self) -> NavSnapshot {
+        let now = (self.inner.clock)();
+        let core = lock_core(&self.inner.core);
+        NavSnapshot {
+            taken: now,
+            safety_open: core.safety.is_open(),
+            fix: core.last_fix.clone(),
+            fix_age_s: core.last_fix_at.map(|t| (now - t).num_seconds().max(0)),
+            shown: core.motion.current(),
+            following: core.follower.as_ref().map(|f| FollowedRoute {
+                id: f.route_id(),
+                name: f.route_name().to_string(),
+                points: f.route().points.len(),
+                status: core.follow_status.clone(),
+            }),
+            anchor: core.anchor.state(),
+            anchor_config: core.anchor.config(),
+            anchor_error: core.anchor_restore_error.clone(),
+            mob: self.inner.mob_view(&core, now),
+            mob_error: core.mob_restore_error.clone(),
+        }
     }
 
     /// Test hook: wait until every track op queued so far is in the main
