@@ -199,7 +199,7 @@ fn summary(
     }
     if everywhere && !missing {
         line.push("Some charts could not be read. No leg is called clear.".to_string());
-    } else if skipped || everywhere {
+    } else if skipped {
         line.push("Some charts could not be read.".to_string());
     }
     match worst {

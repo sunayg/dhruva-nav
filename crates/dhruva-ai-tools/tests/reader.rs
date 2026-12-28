@@ -485,7 +485,8 @@ fn named_charts_and_tides_need_no_dhruva() {
         charts: vec![f.charts(), gone.clone()],
         tides: vec![idx_fixtures().join("small.IDX")],
     });
-    assert_eq!(class(&r, 0.0), SegmentClass::Clear);
+    // A folder never read may hold charts of anywhere.
+    assert_eq!(class(&r, 0.0), SegmentClass::Unknown);
     assert_eq!(r.missing_folders(), [gone]);
     assert!(f.own().join("engine/user-tides/small.IDX").is_file());
     assert!(f.own().join("engine/user-tides/small").is_file());

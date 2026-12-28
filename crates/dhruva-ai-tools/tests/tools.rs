@@ -763,7 +763,7 @@ fn missing_folder_is_said_first() {
     // A leg that would be clear is not, and no other fault is made up.
     assert_eq!(
         v["summary"],
-        "A chart folder is missing. No leg is called clear."
+        "A chart folder is missing. No leg is called clear. Leg 1 has water with no chart depths."
     );
 
     let v = at(&w, 40.02, -73.95, None);
