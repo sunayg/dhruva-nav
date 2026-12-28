@@ -14,7 +14,7 @@ use super::{
     from_files, text, utc,
 };
 use crate::drafts_box::{BoxError, BoxPoint, DraftBox, DraftState, Proposal};
-use crate::live::words::{NO_ROOM, PLUGIN_REFUSED, STARTING, TOO_MANY};
+use crate::live::words::{NO_ROOM, STARTING, TOO_MANY};
 use crate::live::{Ask, No, Reached, Told};
 
 macro_rules! nothing {
@@ -34,6 +34,14 @@ const MUST_BE_OPEN: &str = concat!(
 const FOLLOW_LATE: &str = concat!(
     "Dhruva did not answer in time, so the proposal to follow was taken back and nothing \
      waits. ",
+    nothing!()
+);
+/// For a download: a person says yes while the plugin can do it.
+pub(super) const MUST_OPEN_DOWNLOAD: &str =
+    "Dhruva must be open to download. A person says yes there.";
+/// For a download that ran out of time: it was taken back.
+const DOWNLOAD_LATE: &str = concat!(
+    "Dhruva did not answer in time, so the download was taken back and nothing waits. ",
     nothing!()
 );
 // A route or marks that Dhruva could not take yet: the file still waits.
@@ -63,6 +71,8 @@ pub(crate) const TEXTS: &[&str] = &[
     MUST_BE_OPEN,
     LATE,
     FOLLOW_LATE,
+    MUST_OPEN_DOWNLOAD,
+    DOWNLOAD_LATE,
     BUSY_PROPOSAL,
     VERSIONS_PROPOSAL,
     COULD_NOT,
@@ -70,6 +80,9 @@ pub(crate) const TEXTS: &[&str] = &[
     "A route takes 2 to 500 points.",
     "A draft takes 1 to 200 marks.",
     "A position is not on the Earth.",
+    "That is not a plugin.",
+    "That is not a tool.",
+    "The arguments are not an object of at most 8 KiB.",
     "The note is over 300 characters.",
     "The proposal is too big.",
 ];
@@ -141,10 +154,20 @@ struct Proposed {
     summary: Option<FromFiles>,
     #[serde(skip_serializing_if = "Option::is_none")]
     warning: Option<String>,
+    /// For a download: the line and the hosts are the plugin's words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    data_from_plugin: Option<Asked>,
     nothing_saved: &'static str,
     source: &'static str,
     age_s: i64,
     note: &'static str,
+}
+
+#[derive(Serialize)]
+struct Asked {
+    summary: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    warning: Option<String>,
 }
 
 /// The app's box and its key's hash, where a person could ever approve.
@@ -158,9 +181,12 @@ fn drafts<'a, 'b>(ctx: &'a Ctx<'b>) -> Result<(&'a Dhruva<'b>, DraftBox), ToolEr
 }
 
 /// Put the file, then have an open Dhruva read it.
-fn propose(ctx: &Ctx, what: Proposal, note: Option<&str>) -> Result<Answer, ToolError> {
+pub(super) fn propose(ctx: &Ctx, what: Proposal, note: Option<&str>) -> Result<Answer, ToolError> {
     let (d, drafts) = drafts(ctx)?;
     let follow = matches!(what, Proposal::Follow { .. });
+    let download = matches!(what, Proposal::PluginRun { .. });
+    // These need a yes now: with no Dhruva to ask, nothing is left waiting.
+    let now_only = follow || download;
     let before = drafts.waiting();
     let id = drafts
         .put(&d.app.key_sha256, &what, note, ctx.now)
@@ -184,6 +210,7 @@ fn propose(ctx: &Ctx, what: Proposal, note: Option<&str>) -> Result<Answer, Tool
             message,
             summary,
             warning,
+            data_from_plugin: None,
             nothing_saved: NOTHING,
             source,
             age_s,
@@ -196,9 +223,10 @@ fn propose(ctx: &Ctx, what: Proposal, note: Option<&str>) -> Result<Answer, Tool
         return proposed(DraftState::CantTell, Some(why), None, None);
     }
     let got = ask(d, &Ask::Draft { id });
-    // A follow draft needs a yes now. One that had it before stays.
+    // A follow or download draft needs a yes now. One that had it before
+    // stays.
     let taken_back =
-        follow && !matches!(got, Reached::Told(Told::Draft(_))) && !before.contains(&id);
+        now_only && !matches!(got, Reached::Told(Told::Draft(_))) && !before.contains(&id);
     if taken_back {
         drafts
             .take_back(id)
@@ -211,7 +239,23 @@ fn propose(ctx: &Ctx, what: Proposal, note: Option<&str>) -> Result<Answer, Tool
         STARTING => Some(WAITS_STARTING),
         _ => None,
     };
+    let late = if download { DOWNLOAD_LATE } else { FOLLOW_LATE };
     match got {
+        Reached::Told(Told::Draft(told)) if download => text(&Proposed {
+            draft_id: id,
+            state: DraftState::Waiting,
+            message: made.map(|_| ALREADY_WAITS),
+            summary: None,
+            warning: None,
+            data_from_plugin: Some(Asked {
+                summary: clean(&told.summary),
+                warning: told.warning.as_deref().map(clean),
+            }),
+            nothing_saved: NOTHING,
+            source,
+            age_s,
+            note: NAVIGATION,
+        }),
         Reached::Told(Told::Draft(told)) => proposed(
             DraftState::Waiting,
             made.map(|_| ALREADY_WAITS),
@@ -219,19 +263,18 @@ fn propose(ctx: &Ctx, what: Proposal, note: Option<&str>) -> Result<Answer, Tool
             told.warning.as_deref().map(clean),
         ),
         Reached::Closed if follow => cant(MUST_BE_OPEN),
+        Reached::Closed if download => cant(MUST_OPEN_DOWNLOAD),
         Reached::Closed => waiting(Some(WAITS)),
-        Reached::Told(_) | Reached::NoAnswer if taken_back => cant(FOLLOW_LATE),
+        Reached::Told(_) | Reached::NoAnswer if taken_back => cant(late),
         Reached::Told(_) | Reached::NoAnswer => cant(LATE),
         Reached::No(No::Busy) => cant(BUSY_PROPOSAL),
         Reached::No(No::Version) => cant(VERSIONS_PROPOSAL),
         Reached::No(No::Refused(why)) => match full(&why) {
             // The file is left for a route or marks: say so.
-            Some(message) if !follow => waiting(Some(message)),
+            Some(message) if !now_only => waiting(Some(message)),
             _ => Err(ToolError::Refused(format!("{why} {NOTHING}"))),
         },
-        Reached::No(No::Plugin(_)) => {
-            Err(ToolError::Refused(format!("{PLUGIN_REFUSED} {NOTHING}")))
-        }
+        Reached::No(No::Plugin(why)) => Err(ToolError::Plugin(why)),
         Reached::No(No::NotAllowed | No::Failed) => cant(COULD_NOT),
     }
 }

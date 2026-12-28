@@ -17,6 +17,7 @@ use std::io;
 use std::net::IpAddr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{self, Component, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::sync_channel;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -32,9 +33,10 @@ use crate::pairing::{Asked, ask, ask_vpn};
 use crate::reader::{NotReady, Reader, ReaderConfig, ReaderHooks, real_path};
 use crate::saved::Saved;
 use crate::tools::{
-    self, Answer, ChartAtArgs, ChartImageArgs, CheckRouteArgs, Ctx, Dhruva, FindPlaceArgs,
-    MarksArgs, NoArgs, ProposeFollowArgs, ProposeMarksArgs, ProposeRouteArgs, RouteRef,
-    RouteTimesArgs, RoutesArgs, TidesArgs, ToolError, TracksArgs, WeatherArgs,
+    self, Answer, ChartAtArgs, ChartImageArgs, CheckRouteArgs, ClosedRuns, Ctx, Dhruva,
+    FindPlaceArgs, MarksArgs, NoArgs, PluginResultArgs, PluginRunArgs, PluginToolsArgs,
+    ProposeFollowArgs, ProposeMarksArgs, ProposeRouteArgs, RouteRef, RouteTimesArgs, RoutesArgs,
+    TidesArgs, ToolError, TracksArgs, WeatherArgs,
 };
 use crate::vpn::read_switch;
 
@@ -144,6 +146,9 @@ pub enum Call {
     ProposeMarks(ProposeMarksArgs),
     ProposeFollow(ProposeFollowArgs),
     MyDrafts,
+    PluginTools(PluginToolsArgs),
+    PluginRun(PluginRunArgs),
+    PluginResult(PluginResultArgs),
 }
 
 /// What a call may read of the things a person allows one by one.
@@ -220,6 +225,9 @@ impl Call {
             "propose_marks" => Call::ProposeMarks(arguments(tool, a)?),
             "propose_follow" => Call::ProposeFollow(arguments(tool, a)?),
             "my_drafts" => arguments::<NoArgs>(tool, a).map(|_| Call::MyDrafts)?,
+            "plugin_tools" => Call::PluginTools(arguments(tool, a)?),
+            "plugin_run" => Call::PluginRun(arguments(tool, a)?),
+            "plugin_result" => Call::PluginResult(arguments(tool, a)?),
             _ => return Err("There is no such tool.".into()),
         })
     }
@@ -242,6 +250,28 @@ impl Call {
             Call::ProposeMarks(_) => "propose_marks",
             Call::ProposeFollow(_) => "propose_follow",
             Call::MyDrafts => "my_drafts",
+            Call::PluginTools(_) => "plugin_tools",
+            Call::PluginRun(_) => "plugin_run",
+            Call::PluginResult(_) => "plugin_result",
+        }
+    }
+
+    /// The tool, with the plugin it names. Never the arguments, and nothing
+    /// that isn't written as a plugin's id is.
+    fn logged(&self) -> String {
+        let plugin = match self {
+            Call::PluginTools(a) => a.plugin.as_deref(),
+            Call::PluginRun(a) => Some(a.plugin.as_str()),
+            _ => None,
+        };
+        let is_id = |p: &&str| {
+            (1..=128).contains(&p.len())
+                && p.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+        };
+        match plugin.filter(is_id) {
+            Some(plugin) => format!("{} {plugin}", self.name()),
+            None => self.name().to_string(),
         }
     }
 
@@ -265,6 +295,9 @@ impl Call {
             // Points only: nothing saved is read.
             Call::ProposeRoute(_) | Call::ProposeMarks(_) | Call::MyDrafts => Uses::Nothing,
             Call::ProposeFollow(_) => Uses::Routes,
+            // The switch of each plugin, and what it needs, are looked at
+            // by the tools themselves before every answer.
+            Call::PluginTools(_) | Call::PluginRun(_) | Call::PluginResult(_) => Uses::Nothing,
         }
     }
 
@@ -285,14 +318,22 @@ impl Call {
             | Call::ProposeRoute(_)
             | Call::ProposeMarks(_)
             | Call::ProposeFollow(_)
-            | Call::MyDrafts => false,
+            | Call::MyDrafts
+            | Call::PluginTools(_)
+            | Call::PluginRun(_)
+            | Call::PluginResult(_) => false,
         }
     }
 
     /// What to say when the call ran out of time. `begun`: its work started.
     fn late(&self, begun: bool) -> &'static str {
         match self {
-            Call::BoatStatus | Call::AlarmStatus | Call::Weather(_) => tools::NO_ANSWER,
+            Call::BoatStatus
+            | Call::AlarmStatus
+            | Call::Weather(_)
+            | Call::PluginTools(_)
+            | Call::PluginRun(_)
+            | Call::PluginResult(_) => tools::NO_ANSWER,
             Call::ProposeRoute(_) | Call::ProposeMarks(_) | Call::ProposeFollow(_) if begun => {
                 tools::LATE
             }
@@ -318,6 +359,9 @@ impl Call {
             Call::ProposeMarks(a) => tools::propose_marks(ctx, a),
             Call::ProposeFollow(a) => tools::propose_follow(ctx, a),
             Call::MyDrafts => tools::my_drafts(ctx),
+            Call::PluginTools(a) => tools::plugin_tools(ctx, a),
+            Call::PluginRun(a) => tools::plugin_run(ctx, a),
+            Call::PluginResult(a) => tools::plugin_result(ctx, a),
         }
     }
 }
@@ -409,6 +453,9 @@ struct Shared {
     /// unknown keys are taken one at a time.
     asking_vpn: Mutex<bool>,
     vpn_asked: Condvar,
+    runs: ClosedRuns,
+    /// True while the copied plugins are being deleted.
+    dropping: AtomicBool,
 }
 
 /// The most a question about an app on another device waits for its turn.
@@ -521,6 +568,8 @@ impl Desk {
                 asked: Condvar::new(),
                 asking_vpn: Mutex::default(),
                 vpn_asked: Condvar::new(),
+                runs: ClosedRuns::default(),
+                dropping: AtomicBool::new(false),
             }),
         })
     }
@@ -547,6 +596,7 @@ impl Desk {
         if self.shared.find(&caller).is_some() {
             return Entry::In;
         }
+        self.shared.drop_copy_if_nobody_is_in();
         match self.shared.ask_vpn(key_sha256, device) {
             Asked::Waiting { .. } => Entry::Waiting,
             Asked::Busy | Asked::Refused => Entry::Busy,
@@ -573,6 +623,7 @@ impl Desk {
         // The gate first, and before a slot: an app that isn't let in can't
         // use one up.
         let Some(app) = shared.find(caller) else {
+            shared.drop_copy_if_nobody_is_in();
             return say(&shared.ask(caller));
         };
         let call = match question() {
@@ -590,7 +641,7 @@ impl Desk {
             app.id,
             LookUp {
                 at: Utc::now(),
-                tool: call.name().to_string(),
+                tool: call.logged(),
                 allowed: call.uses().permitted(app.allow),
             },
         );
@@ -760,6 +811,32 @@ impl Shared {
         })
     }
 
+    /// With no app let in any more, the copy of the plugins goes. On a
+    /// thread of its own: it waits for a copy that is being made.
+    fn drop_copy_if_nobody_is_in(self: &Arc<Self>) {
+        let list = match fs::symlink_metadata(self.saved_file()) {
+            Ok(_) => &self.dhruva_data,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => &self.own_dir,
+            Err(_) => return,
+        };
+        // A list that can't be read says nothing about who is let in.
+        if !Grants::at(list).list().is_ok_and(|apps| apps.is_empty())
+            || self.dropping.swap(true, Ordering::SeqCst)
+        {
+            return;
+        }
+        let shared = self.clone();
+        let spawned = thread::Builder::new()
+            .name("dhruva-drop-copy".into())
+            .spawn(move || {
+                shared.reader.drop_plugin_copy();
+                shared.dropping.store(false, Ordering::SeqCst);
+            });
+        if spawned.is_err() {
+            self.dropping.store(false, Ordering::SeqCst);
+        }
+    }
+
     fn saved_file(&self) -> PathBuf {
         self.dhruva_data.join(dhruva_engine::engine::DB_FILE)
     }
@@ -861,6 +938,7 @@ impl Shared {
                 own_dir: &self.own_dir,
                 app,
                 until: deadline,
+                runs: &self.runs,
             }),
         };
         match call.run(&ctx) {
@@ -874,6 +952,7 @@ impl Shared {
             // What failed is told in the engine's words, with paths.
             Err(ToolError::Failed(_)) => say(FAILED),
             Err(ToolError::Refused(why)) => say(&theirs(&why)),
+            Err(ToolError::Plugin(why)) => say(&tools::plugin_refusal(&why)),
         }
     }
 }

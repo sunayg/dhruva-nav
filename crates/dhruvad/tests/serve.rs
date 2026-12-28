@@ -155,11 +155,11 @@ fn old_handshake_and_new_form_both_answer() {
     assert_eq!(server.post(&key, old, &ready).unwrap().0, 202);
     let ask = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"});
     let tools = json_of(server.post(&key, old, &ask));
-    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 16);
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 19);
 
     let new = Some("2026-07-28");
     let tools = json_of(server.post(&key, new, &list()));
-    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 16);
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 19);
     let (text, is_error) = said(&json_of(server.post(&key, new, &times_call())));
     assert!(!is_error, "{text}");
     assert!(text.contains("Not for primary navigation."), "{text}");

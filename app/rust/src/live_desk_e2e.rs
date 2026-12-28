@@ -166,12 +166,16 @@ fn the_seven_tools_against_a_real_dhruva() {
     .unwrap();
 
     // Closed: no Dhruva has the socket yet.
-    for call in [Call::BoatStatus, weather_call()] {
-        assert_eq!(
-            error(&desk, call),
-            "Can't tell: Dhruva is not open on this computer, or needs an update."
-        );
-    }
+    assert_eq!(
+        error(&desk, Call::BoatStatus),
+        "Can't tell: Dhruva is not open on this computer, or needs an update."
+    );
+    // The weather is read from the server's copy then: this desk has no
+    // plugin host.
+    assert_eq!(
+        error(&desk, weather_call()),
+        "The plugin host was not found, so plugins can't run while Dhruva is closed."
+    );
     assert!(error(&desk, Call::AlarmStatus).contains("This does not mean that all is well."));
     let marks = ok(&desk, marks_call());
     assert_eq!(

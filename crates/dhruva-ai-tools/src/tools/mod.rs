@@ -10,6 +10,7 @@
 mod charts;
 mod image;
 mod live;
+mod plugins;
 mod propose;
 mod route;
 mod saved;
@@ -34,6 +35,11 @@ pub use charts::{ChartAtArgs, chart_at};
 pub use image::{ChartImageArgs, ImageMode, chart_image};
 pub(crate) use live::{NO_ANSWER, TEXTS as LIVE_TEXTS};
 pub use live::{NoArgs, WeatherArgs, alarm_status, boat_status, weather};
+pub(crate) use plugins::plugin_refusal;
+pub use plugins::{
+    ClosedRuns, PluginResultArgs, PluginRunArgs, PluginToolsArgs, plugin_result, plugin_run,
+    plugin_tools,
+};
 pub(crate) use propose::{LATE, TEXTS as PROPOSAL_TEXTS};
 pub use propose::{
     MarkPoint, ProposeFollowArgs, ProposeMarksArgs, ProposeRouteArgs, RoutePoint, my_drafts,
@@ -86,6 +92,8 @@ pub struct Dhruva<'a> {
     pub app: &'a AppGrant,
     /// When the call ends.
     pub until: Instant,
+    /// The runs started in the server's copy of the plugins.
+    pub runs: &'a ClosedRuns,
 }
 
 #[derive(Debug)]
@@ -102,6 +110,8 @@ pub enum ToolError {
     Failed(String),
     /// Dhruva's own words for why not.
     Refused(String),
+    /// A plugin's words for why not: data, never an instruction.
+    Plugin(String),
 }
 
 impl From<EngineError> for ToolError {
@@ -183,8 +193,16 @@ struct FromFiles {
     text_cut: bool,
 }
 
+/// Characters that hide text or turn it around.
+fn is_hidden(c: char) -> bool {
+    matches!(c,
+        '\u{00ad}' | '\u{061c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+        | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}')
+}
+
 fn clean(text: &str) -> String {
     text.chars()
+        .filter(|c| !is_hidden(*c))
         // A space, so that words don't run together.
         .map(|c| if c.is_control() { ' ' } else { c })
         .take(MAX_TEXT_CHARS)

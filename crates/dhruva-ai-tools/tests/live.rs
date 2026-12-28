@@ -113,6 +113,7 @@ fn plain() -> Arc<Fake> {
                 available: true,
                 values: vec![],
                 unreadable: places.len(),
+                last_valid_ms: None,
             }),
             Ask::Draft { id } => Told::Draft(DraftNow {
                 summary: id.to_string(),

@@ -26,9 +26,10 @@ futures-channel = "0.3"
 # (src/android_launcher.rs; compiled everywhere, used on Android).
 jni = "0.21"
 
-# The AI apps' list and gate (its `gate` feature only: no engine, no MCP).
+# The AI apps' list and gate, and what the engine answers them (no reader,
+# no MCP).
 [target.'cfg(target_os = "linux")'.dependencies]
-dhruva-ai-tools = { path = "../../crates/dhruva-ai-tools" }
+dhruva-ai-tools = { path = "../../crates/dhruva-ai-tools", features = ["engine"] }
 # The desk's chart-check thread runs at a low priority; the server's lock is
 # looked at.
 rustix = { version = "1", features = ["fs", "process"] }

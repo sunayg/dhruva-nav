@@ -21,12 +21,17 @@ gate = [
     "dep:unicode-normalization",
     "dep:uuid",
 ]
-# The MCP server's side: Dhruva's data file, charts and tides.
-reader = [
-    "dep:chrono",
+# What an engine with plugins answers: for an open Dhruva and for the server.
+engine = [
+    "gate",
     "dep:dhruva-core",
     "dep:dhruva-engine",
     "dep:dhruva-plugin-protocol",
+]
+# The MCP server's side: Dhruva's data file, charts and tides.
+reader = [
+    "engine",
+    "dep:chrono",
     "dep:dhruva-s52",
     "dep:dhruva-tides",
     "dep:chrono-tz",
@@ -74,6 +79,10 @@ uuid.workspace = true
 
 [[test]]
 name = "reader_plugins"
+required-features = ["reader"]
+
+[[test]]
+name = "plugin_tools"
 required-features = ["reader"]
 
 [[test]]

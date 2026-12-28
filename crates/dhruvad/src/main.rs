@@ -11,7 +11,7 @@ mod cli;
 
 use std::fs;
 use std::io::{self, BufRead, IsTerminal, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use rustix::termios::QueueSelector;
@@ -97,15 +97,37 @@ fn config(
             dhruva_data: Some(dhruva_data.clone()),
             charts,
             tides: tide_files(tides),
-            plugin_host: None,
+            plugin_host: std::env::current_exe()
+                .ok()
+                .and_then(|exe| host_beside(&exe)),
         },
         dhruva_data,
     })
 }
 
+/// The plugin host is installed beside this program, both in `lib/`.
+fn host_beside(exe: &Path) -> Option<PathBuf> {
+    Some(exe.parent()?.join("dhruva-plugin-host"))
+}
+
+/// Have Linux stop this program before Dhruva when memory runs out. A failure
+/// changes nothing that matters.
+fn give_way_on_memory() {
+    const SCORE: i32 = 500;
+    let path = "/proc/self/oom_score_adj";
+    let lower = fs::read_to_string(path)
+        .ok()
+        .and_then(|s| s.trim().parse::<i32>().ok())
+        .is_some_and(|now| now < SCORE);
+    if lower {
+        let _ = fs::write(path, SCORE.to_string());
+    }
+}
+
 /// Dhruva comes first, and standard error is kept for our own lines. Before
 /// any thread is started: they inherit this.
 fn quietly() -> Result<(), String> {
+    give_way_on_memory();
     // It fails only if the process is lower already.
     let _ = rustix::process::setpriority_process(None, 10);
     hush().map_err(|e| format!("Dhruva's MCP server can't start: {e}"))
@@ -288,4 +310,17 @@ fn log(dhruva_data: Option<PathBuf>) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_plugin_host_is_the_one_beside_this_program() {
+        assert_eq!(
+            host_beside(Path::new("/opt/dhruva/lib/dhruvad")),
+            Some(PathBuf::from("/opt/dhruva/lib/dhruva-plugin-host"))
+        );
+    }
 }

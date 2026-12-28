@@ -6,6 +6,8 @@
 pub mod desk;
 #[cfg(feature = "gate")]
 pub mod drafts_box;
+#[cfg(feature = "engine")]
+pub mod engine_side;
 #[cfg(feature = "gate")]
 pub mod gate;
 #[cfg(feature = "gate")]

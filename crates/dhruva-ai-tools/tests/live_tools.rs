@@ -320,6 +320,7 @@ fn wind(places: &[WeatherAsk]) -> Result<Told, No> {
             })
             .collect(),
         unreadable: 0,
+        last_valid_ms: None,
     }))
 }
 
@@ -559,7 +560,12 @@ fn closed_older_and_silent_dhruva_say_cant_tell() {
     // Closed, and also what an older Dhruva gives: no socket.
     assert_eq!(error(desk.call(Call::AlarmStatus)), ALARMS_CLOSED);
     assert_eq!(error(desk.call(Call::BoatStatus)), CLOSED);
-    assert_eq!(error(desk.call(at_point(0, 3))), CLOSED);
+    // The weather is read from the server's copy then, which needs the
+    // plugin host: this desk has none.
+    assert_eq!(
+        error(desk.call(at_point(0, 3))),
+        "The plugin host was not found, so plugins can't run while Dhruva is closed."
+    );
     // Silent: longer than the desk waits.
     let (_open, _) = w.open(fake(|_, _| {
         thread::sleep(Duration::from_secs(3));
@@ -628,7 +634,7 @@ fn weather_at_a_point_gives_source_run_and_age() {
     assert_eq!(a["places"][72]["values"][0]["value"], 12.35);
     assert_eq!(a["places"][72]["values"][0]["from_deg"], 270);
     assert_eq!(a["forecasts"].as_array().unwrap().len(), 1);
-    assert_eq!(a["forecasts"][0]["text_from_files"], "Model A");
+    assert_eq!(a["forecasts"][0]["data_from_plugin"]["source"], "Model A");
     assert_eq!(a["forecasts"][0]["run_utc"], "1970-01-01T00:00:00Z");
     assert!(a["forecasts"][0]["age_h"].as_f64().unwrap() > 1000.0);
     let sizes: Vec<usize> = dhruva
@@ -670,6 +676,7 @@ fn no_downloaded_weather_and_weather_off_read_differently() {
             available: *now.lock().unwrap(),
             values: Vec::new(),
             unreadable: 0,
+            last_valid_ms: None,
         }))
     }));
     let desk = w.desk();

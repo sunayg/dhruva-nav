@@ -12,6 +12,7 @@ use dhruva_core::{LatLon, distance_nm};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::plugins::{INCOMPLETE, closed_line, either, freshness};
 use super::route::{MAX_SPEED_KN, MIN_SPEED_KN, resolve};
 use super::{
     Answer, Ctx, Dhruva, FromFiles, NAVIGATION, Point, Pos, RouteRef, ToolError, clean, degrees,
@@ -19,7 +20,7 @@ use super::{
 };
 use crate::live::words::{
     ANCHOR_DRAGGING, ANCHOR_GPS_LOST, ANCHOR_NOT_ON_THIS_DEVICE, ANCHOR_OFF, ANCHOR_POOR_ACCURACY,
-    ANCHOR_WATCHING, MAX_WEATHER_ASKS, MAX_WEATHER_BYTES, PLUGIN_REFUSED, TOO_MUCH_WEATHER,
+    ANCHOR_WATCHING, MAX_WEATHER_ASKS, MAX_WEATHER_BYTES, TOO_MUCH_WEATHER,
 };
 use crate::live::{
     AlarmsNow, Ask, No, Reached, RouteNow, Told, WeatherAsk, WeatherValue, ask_dhruva_by_hash,
@@ -27,7 +28,8 @@ use crate::live::{
 
 const LIVE_OFF: &str = "This app may not read the boat's position or alarms. \
      A person can allow position in Dhruva, under Settings › Connected apps.";
-const CLOSED: &str = "Can't tell: Dhruva is not open on this computer, or needs an update.";
+pub(super) const CLOSED: &str =
+    "Can't tell: Dhruva is not open on this computer, or needs an update.";
 const ALARMS_CLOSED: &str = "Can't tell: Dhruva is not open on this computer, or needs an update. \
      This does not mean that all is well. Look at Dhruva.";
 pub(crate) const NO_ANSWER: &str = "Can't tell: Dhruva did not answer in time. Look at Dhruva.";
@@ -62,6 +64,7 @@ const SIM_UNKNOWN_BOTH: &str = concat!(
     unknown!(),
     " The anchor alarm is on. A man overboard is active."
 );
+const ASK_AGAIN: &str = "Dhruva was opened or closed meanwhile. Ask again.";
 const NO_WEATHER: &str = "No downloaded weather covers this place and time.";
 const WEATHER_OFF: &str =
     "Dhruva has no weather to give: the weather plugin is off, as all plugins are.";
@@ -159,11 +162,16 @@ pub(super) fn ask(d: &Dhruva, what: &Ask) -> Reached {
 
 /// The answer to a question that only reads, or why there is none.
 fn read(ctx: &Ctx, what: Ask, closed: &str) -> Result<Told, ToolError> {
-    let cant = |why: &str| ToolError::NotReady(why.to_string());
     let Some(d) = &ctx.dhruva else {
-        return Err(cant(closed));
+        return Err(ToolError::NotReady(closed.to_string()));
     };
-    Err(match ask(d, &what) {
+    told(ask(d, &what), closed)
+}
+
+/// What Dhruva told, or why it told nothing.
+pub(super) fn told(reached: Reached, closed: &str) -> Result<Told, ToolError> {
+    let cant = |why: &str| ToolError::NotReady(why.to_string());
+    Err(match reached {
         Reached::Told(told) => return Ok(told),
         Reached::Closed => cant(closed),
         Reached::NoAnswer => cant(NO_ANSWER),
@@ -171,8 +179,7 @@ fn read(ctx: &Ctx, what: Ask, closed: &str) -> Result<Told, ToolError> {
         Reached::No(No::NotAllowed) => ToolError::NotAllowed(NOT_ALLOWED),
         Reached::No(No::Version) => cant(VERSIONS),
         Reached::No(No::Refused(why)) => ToolError::Refused(why),
-        // Its words are data, and nothing here marks them as that.
-        Reached::No(No::Plugin(_)) => ToolError::Refused(PLUGIN_REFUSED.to_string()),
+        Reached::No(No::Plugin(why)) => ToolError::Plugin(why),
         Reached::No(No::Failed) => cant(COULD_NOT),
     })
 }
@@ -215,7 +222,7 @@ fn progress_words(r: &RouteNow) -> String {
 }
 
 /// "40 seconds", "14 minutes", "3 hours".
-fn how_long(seconds: i64) -> String {
+pub(super) fn how_long(seconds: i64) -> String {
     let (n, unit) = match seconds {
         ..60 => (seconds, "second"),
         60..7200 => (seconds / 60, "minute"),
@@ -499,10 +506,23 @@ fn places(ctx: &Ctx, args: WeatherArgs) -> Result<Places, ToolError> {
     }
 }
 
+/// The plugin's own words for where a forecast is from.
+#[derive(Serialize)]
+pub(super) struct Source {
+    source: String,
+}
+
+impl Source {
+    pub(super) fn new(source: &str) -> Source {
+        Source {
+            source: clean(source),
+        }
+    }
+}
+
 #[derive(Serialize)]
 struct Forecast {
-    #[serde(flatten)]
-    source: FromFiles,
+    data_from_plugin: Source,
     run_utc: Option<String>,
     age_h: f64,
 }
@@ -532,6 +552,9 @@ struct Place {
 
 #[derive(Serialize)]
 struct Weather {
+    /// The age of the forecasts first, and what is wrong with them.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    summary: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     message: Option<&'static str>,
     source: &'static str,
@@ -555,6 +578,9 @@ pub fn weather(ctx: &Ctx, args: WeatherArgs) -> Result<Answer, ToolError> {
     let mut values: Vec<WeatherValue> = Vec::new();
     let mut unreadable = 0;
     let mut off = false;
+    let mut last_valid_ms = None;
+    // Whether the first part came from the copy, and when it was read.
+    let mut from_copy: Option<Option<DateTime<Utc>>> = None;
     // Where each part begins, and the part. The next one is at the end.
     let mut parts: Vec<(usize, &[WeatherAsk])> = asked
         .asks
@@ -565,7 +591,7 @@ pub fn weather(ctx: &Ctx, args: WeatherArgs) -> Result<Answer, ToolError> {
         .collect();
     while let Some((first, batch)) = parts.pop() {
         // Any failure is the whole answer: a part would look like all of it.
-        let got = match read(ctx, Ask::Weather(batch.to_vec()), CLOSED) {
+        let got = match either(ctx, Ask::Weather(batch.to_vec())) {
             // Too much for one answer: ask for each half.
             Err(ToolError::Refused(why)) if why == TOO_MUCH_WEATHER && batch.len() > 1 => {
                 let half = batch.len() / 2;
@@ -575,11 +601,18 @@ pub fn weather(ctx: &Ctx, args: WeatherArgs) -> Result<Answer, ToolError> {
             }
             got => got?,
         };
+        let (got, taken) = got;
+        // Part from Dhruva and part from the copy would read as one look.
+        if from_copy.is_some_and(|before| before.is_some() != taken.is_some()) {
+            return Err(ToolError::NotReady(ASK_AGAIN.into()));
+        }
+        from_copy = Some(taken);
         let Told::Weather(got) = got else {
             return Err(ToolError::NotReady(NO_ANSWER.into()));
         };
         // The same run may be counted by every batch.
         unreadable = unreadable.max(got.unreadable);
+        last_valid_ms = last_valid_ms.max(got.last_valid_ms);
         if !got.available {
             off = true;
             continue;
@@ -628,7 +661,18 @@ pub fn weather(ctx: &Ctx, args: WeatherArgs) -> Result<Answer, ToolError> {
         p.message = p.values.is_empty().then_some(why_none);
     }
     let now_ms = Utc::now().timestamp_millis();
+    let runs: Vec<i64> = forecasts.iter().map(|(_, run_ms)| *run_ms).collect();
+    let mut summary = from_copy
+        .flatten()
+        .map(closed_line)
+        .into_iter()
+        .collect::<Vec<_>>();
+    summary.extend(freshness(now_ms, &runs, last_valid_ms));
+    if from_copy.flatten().is_some() && ctx.reader.forecasts_incomplete() {
+        summary.push(INCOMPLETE.to_string());
+    }
     let mut answer = Weather {
+        summary: summary.join(" "),
         message: none.then_some(why_none),
         source: "Weather already downloaded into Dhruva on this computer. \
                  It is a forecast, not a measurement.",
@@ -637,7 +681,7 @@ pub fn weather(ctx: &Ctx, args: WeatherArgs) -> Result<Answer, ToolError> {
         forecasts: forecasts
             .into_iter()
             .map(|(source, run_ms)| Forecast {
-                source: from_files(&source),
+                data_from_plugin: Source::new(&source),
                 run_utc: time_of(run_ms),
                 age_h: round(now_ms.saturating_sub(run_ms) as f64 / 3_600_000.0, 1),
             })

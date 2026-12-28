@@ -241,6 +241,9 @@ pub struct WeatherNow {
     pub available: bool,
     pub values: Vec<WeatherValue>,
     pub unreadable: usize,
+    /// The last valid time of all saved forecasts.
+    #[serde(default)]
+    pub last_valid_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -816,6 +819,16 @@ fn send(mut stream: UnixStream, mut bytes: &[u8]) {
             Err(_) => return,
         }
     }
+}
+
+/// Whether a Dhruva listens. Any doubt: it does.
+#[cfg(feature = "reader")]
+pub(crate) fn dhruva_listens(dhruva_data: &Path) -> bool {
+    let until = Instant::now() + Duration::from_millis(200);
+    !matches!(
+        connect_by(dhruva_data, SOCKET_FILE, until),
+        Err(Errno::NOENT | Errno::CONNREFUSED)
+    )
 }
 
 /// The MCP server's side: put one question to an open Dhruva.

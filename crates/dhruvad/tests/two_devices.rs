@@ -262,7 +262,7 @@ fn the_other_device_connects_after_a_yes() {
     let ask = || said(&json_of(post(&net, SERVER, Some(&key_shown), &tides)));
     // Before the yes: the tool list, and the code.
     let tools = json_of(post(&net, SERVER, Some(&key_shown), &list()));
-    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 16);
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 19);
     let shown = code(&key.sha256());
     let (text, is_error) = ask();
     assert!(is_error && text.contains(&shown), "{text}");

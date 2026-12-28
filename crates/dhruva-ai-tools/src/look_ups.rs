@@ -19,7 +19,8 @@ use crate::gate::{GateError, lock_file, make_private_folder, replace_file};
 const FOLDER: &str = "look-ups";
 const LOCK_FILE: &str = ".lock";
 pub(crate) const KEPT: usize = 50;
-const MAX_TOOL_CHARS: usize = 64;
+/// A tool's name, and the plugin's id for a plugin tool.
+const MAX_TOOL_CHARS: usize = 144;
 /// A longer file is damaged: 50 entries take far less.
 const MAX_BYTES: u64 = 64 * 1024;
 

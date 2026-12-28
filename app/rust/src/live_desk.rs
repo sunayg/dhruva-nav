@@ -11,7 +11,6 @@ pub(crate) mod plugins;
 mod plugins_tests;
 
 use std::collections::{HashSet, VecDeque};
-use std::f64::consts::PI;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -24,26 +23,20 @@ use chrono::Utc;
 use dhruva_ai_tools::drafts_box::{
     DraftBox, DraftState, ENDED, EXPIRED, Proposal, Waiting, apps_with_drafts, remove_box,
 };
+use dhruva_ai_tools::engine_side;
 use dhruva_ai_tools::gate::{AppGrant, Grants};
 use dhruva_ai_tools::live::words::{
     ANCHOR_DRAGGING, ANCHOR_GPS_LOST, ANCHOR_NOT_ON_THIS_DEVICE, ANCHOR_OFF, ANCHOR_POOR_ACCURACY,
-    ANCHOR_WATCHING, FOLLOWING, KNOWN_ALREADY, MAX_WEATHER_ASKS, MAX_WEATHER_BYTES, MOB, NO_ROOM,
-    NO_SUCH_ROUTE, STARTING, TOO_MANY, TOO_MANY_PLACES, TOO_MUCH_WEATHER,
+    ANCHOR_WATCHING, FOLLOWING, KNOWN_ALREADY, MOB, NO_ROOM, NO_SUCH_ROUTE, STARTING, TOO_MANY,
 };
-use dhruva_ai_tools::live::{
-    AlarmsNow, Ask, BoatNow, DraftNow, FixNow, Live, No, RouteNow, Told, WeatherAsk, WeatherNow,
-    WeatherValue,
-};
+use dhruva_ai_tools::live::{AlarmsNow, Ask, BoatNow, DraftNow, FixNow, Live, No, RouteNow, Told};
 use dhruva_ai_tools::vpn::apps_in;
-use dhruva_core::{LatLon, M_PER_NM};
-use dhruva_engine::plugins::forecast::ForecastValue;
 use dhruva_engine::{
     ALREADY_KNOWN, AiDraft, AiDraftData, AiDraftEnd, AiDraftRefused, AnchorState, DraftEnd,
     DraftKind, Engine, FixSource, MobState, NavSnapshot, TOO_LARGE,
 };
 use dhruva_plugin_protocol::{
-    FieldLevel, FieldQuantity, HostError, LatLon as WireLatLon, MarkData, NamedRouteData,
-    ProposedData, RoutePoint,
+    LatLon as WireLatLon, MarkData, NamedRouteData, ProposedData, RoutePoint,
 };
 use uuid::Uuid;
 
@@ -512,46 +505,6 @@ impl LiveDesk {
         Ok(snapshot)
     }
 
-    fn weather(&self, asks: &[WeatherAsk], until: Instant) -> Result<Told, No> {
-        if asks.len() > MAX_WEATHER_ASKS {
-            return Err(No::Refused(TOO_MANY_PLACES.to_string()));
-        }
-        let asks: Vec<(LatLon, i64)> = asks
-            .iter()
-            .map(|a| {
-                let at = LatLon {
-                    lat: a.lat_deg,
-                    lon: a.lon_deg,
-                };
-                (at, a.time_ms)
-            })
-            .collect();
-        let engine = self.engine.upgrade().ok_or(No::Failed)?;
-        let now = match engine.downloaded_weather(&asks, until) {
-            Ok(found) => WeatherNow {
-                // A plugin that is switched off takes its fields with it, so
-                // only an empty answer can be for that reason.
-                available: !found.values.is_empty() || engine.plugins_may_publish(),
-                values: found.values.iter().map(weather_value).collect(),
-                unreadable: found.unreadable,
-            },
-            Err(HostError::Unavailable(_)) => WeatherNow {
-                available: false,
-                values: Vec::new(),
-                unreadable: 0,
-            },
-            Err(HostError::Busy) => return Err(No::Busy),
-            Err(HostError::InvalidInput(why)) => return Err(No::Refused(why)),
-            Err(_) => return Err(No::Failed),
-        };
-        let told = Told::Weather(now);
-        match serde_json::to_vec(&told) {
-            Ok(bytes) if bytes.len() <= MAX_WEATHER_BYTES => Ok(told),
-            Ok(_) => Err(No::Refused(TOO_MUCH_WEATHER.to_string())),
-            Err(_) => Err(No::Failed),
-        }
-    }
-
     /// Check the AI drafts that need it, on a thread of its own: a long route
     /// takes up to 30 seconds. Closing does not wait for it.
     fn wake_checker(&self) {
@@ -632,7 +585,10 @@ impl Live for LiveDesk {
         match ask {
             Ask::Boat => Ok(Told::Boat(boat_now(&self.snapshot()?, app.allow.routes))),
             Ask::Alarms => Ok(Told::Alarms(alarms_now(&self.snapshot()?))),
-            Ask::Weather(asks) => self.weather(&asks, until),
+            Ask::Weather(asks) => {
+                let engine = self.engine.upgrade().ok_or(No::Failed)?;
+                engine_side::weather(&engine, &asks, until)
+            }
             Ask::Plugins => self.plugin_list(app.id),
             Ask::PluginTool { plugin, tool } => self.plugin_tool(app.id, &plugin, &tool),
             Ask::PluginRun { plugin, tool, args } => self.plugin_run(app.id, &plugin, &tool, &args),
@@ -862,72 +818,6 @@ fn short(text: &str) -> String {
     text.chars().take(MAX_TEXT_CHARS).collect()
 }
 
-fn tenths(x: f64) -> f64 {
-    (x * 10.0).round() / 10.0
-}
-
-/// A direction in degrees true, 0 to 360, of the vector (east, north).
-fn towards(east: f64, north: f64) -> f64 {
-    tenths(east.atan2(north) * 180.0 / PI).rem_euclid(360.0)
-}
-
-/// A forecast value as the app shows it, with the unit in its name. Wind is
-/// said by where it comes from, a current by where it goes, waves and swell
-/// by where they come from.
-fn weather_value(v: &ForecastValue) -> WeatherValue {
-    use FieldQuantity as Q;
-    let kn = |mps: f64| mps * 3600.0 / M_PER_NM;
-    let a = f64::from(v.values.first().copied().unwrap_or_default());
-    let b = f64::from(v.values.get(1).copied().unwrap_or_default());
-    let speed = tenths(kn(a.hypot(b)));
-    // Under half a knot there is no direction worth a number.
-    let moving = kn(a.hypot(b)) >= 0.5;
-    let (what, value) = match v.quantity {
-        Q::WindMps => ("wind_speed_kn", speed),
-        Q::CurrentMps => ("current_speed_kn", speed),
-        Q::GustMps => ("gust_speed_kn", tenths(kn(a))),
-        Q::PressureMslPa => ("pressure_msl_hpa", tenths(a / 100.0)),
-        Q::WaveHeightM => ("wave_height_m", tenths(a)),
-        Q::WaveDirMeanFromDeg => ("wave_from_deg_true", tenths(a)),
-        Q::WaveDirPeakFromDeg => ("wave_peak_from_deg_true", tenths(a)),
-        Q::WavePeriodMeanS => ("wave_period_s", tenths(a)),
-        Q::WavePeriodPeakS => ("wave_peak_period_s", tenths(a)),
-        Q::WindWaveHeightM => ("wind_wave_height_m", tenths(a)),
-        Q::WindWaveDirFromDeg => ("wind_wave_from_deg_true", tenths(a)),
-        Q::WindWavePeriodS => ("wind_wave_period_s", tenths(a)),
-        Q::SwellHeightM => ("swell_height_m", tenths(a)),
-        Q::SwellDirFromDeg => ("swell_from_deg_true", tenths(a)),
-        Q::SwellPeriodS => ("swell_period_s", tenths(a)),
-        Q::RainRateKgM2S => ("rain_mm_per_h", tenths(a * 3600.0)),
-        Q::AirTemperatureK => ("air_temperature_c", tenths(a - 273.15)),
-        Q::SeaTemperatureK => ("sea_temperature_c", tenths(a - 273.15)),
-        Q::CapeJKg => ("cape_j_per_kg", tenths(a)),
-        Q::CloudCoverPct => ("cloud_cover_pct", tenths(a)),
-    };
-    let from_deg = match v.quantity {
-        Q::WindMps => moving.then(|| towards(-a, -b)),
-        q if q.is_angle() => Some(value),
-        _ => None,
-    };
-    let towards_deg = (v.quantity == Q::CurrentMps && moving).then(|| towards(a, b));
-    let level = match v.level {
-        FieldLevel::Surface => "surface".to_string(),
-        FieldLevel::HeightM(m) => format!("{m} m"),
-        FieldLevel::LevelHpa(p) => format!("{p} hPa"),
-        FieldLevel::Sequence(n) => format!("swell {n}"),
-    };
-    WeatherValue {
-        ask: v.ask,
-        what: what.to_string(),
-        value,
-        from_deg,
-        towards_deg,
-        level,
-        source: short(&format!("{} ({})", v.source, v.publisher)),
-        run_ms: v.run_time_ms,
-    }
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use std::fs;
@@ -954,7 +844,9 @@ pub(crate) mod tests {
     use tempfile::TempDir;
     use uuid::Uuid;
 
-    use super::{LiveDesk, weather_value};
+    use dhruva_ai_tools::engine_side::weather_value;
+
+    use super::LiveDesk;
 
     pub(crate) const ALL: Allow = Allow {
         routes: true,
