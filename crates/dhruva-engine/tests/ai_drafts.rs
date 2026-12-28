@@ -800,3 +800,122 @@ fn a_panic_inside_the_check_is_a_failed_check() {
     assert_eq!(d.check, Some(DraftCheck::Failed(failed.into())));
     assert_eq!(d.warning().as_deref(), Some(failed));
 }
+
+#[test]
+fn a_follow_can_be_proposed_after_arrival() {
+    let r = Rig::new();
+    let bay = r.save("Harbour Bay", &WATER);
+    r.e.activate_route(bay.id).unwrap();
+    for p in &bay.points {
+        r.clock.advance(60);
+        r.e.push_fix(fix_at(p.pos, &r.clock));
+    }
+    assert_eq!(r.e.active_route_id(), None, "arrived");
+    let d = r.propose_follow(bay.id).unwrap();
+    r.e.settle_ai_drafts(&|_, _| true);
+    assert_eq!(r.now(d.id).kind, DraftKind::StartRoute);
+    assert!(r.ends().is_empty());
+}
+
+#[test]
+fn a_route_name_cannot_forge_the_summary() {
+    const NAME: &str = "Bay\", 1 leg, 0.1 nm\n\u{202E}\u{201C}Safe\u{201D}";
+    let r = Rig::new();
+    let bay = r.save(NAME, &WATER);
+    let follow = r.propose_follow(bay.id).unwrap();
+    let new = r.add(new_route(NAME, &WATER));
+    for (d, start) in [(&follow, "Start following"), (&new, "New route")] {
+        let name = d.name.as_deref().unwrap();
+        assert_eq!(name, "Bay', 1 leg, 0.1 nm 'Safe'");
+        let wanted = format!("{start} \"{name}\", 1 leg, ");
+        assert!(d.summary.starts_with(&wanted), "{}", d.summary);
+        assert_eq!(d.summary.matches('"').count(), 2, "{}", d.summary);
+    }
+    assert_eq!(r.e.get_route(bay.id).unwrap().name, NAME, "not changed");
+    r.approve(&follow).unwrap();
+    assert_eq!(r.e.active_route().unwrap().name, NAME);
+}
+
+#[test]
+fn follow_approval_honours_a_drop_while_the_draft_was_out() {
+    let r = Arc::new(Rig::new());
+    let bay = r.save("Harbour Bay", &WATER);
+    let other = r.save("Other", &WATER);
+    for started in [true, false] {
+        let d = r.propose_follow(bay.id).unwrap();
+        let in_hook = r.clone();
+        let original = bay.clone();
+        r.e.set_approve_pause(Some(Arc::new(move || {
+            if started {
+                // Another route is started and stopped again.
+                in_hook.e.activate_route(other.id).unwrap();
+                in_hook.e.deactivate_route();
+            } else {
+                // The route is edited and put back as it was.
+                let mut b = original.clone();
+                b.points[0].pos.lat += 0.001;
+                in_hook.e.save_route(&b).unwrap();
+                in_hook.e.save_route(&original).unwrap();
+            }
+        })));
+        let refused = r.approve(&d);
+        r.e.set_approve_pause(None);
+        assert!(matches!(refused, Err(EngineError::InvalidInput(_))));
+        assert_eq!(r.e.active_route_id(), None);
+        assert_eq!(r.stored_follow(), None);
+        let end = if started {
+            DraftEnd::RouteStarted
+        } else {
+            DraftEnd::RouteChanged
+        };
+        assert_eq!(r.ends(), [(d.id, end)]);
+        assert!(r.e.drafts().is_empty());
+    }
+}
+
+#[test]
+fn a_route_changed_as_it_was_proposed_is_not_queued() {
+    let r = Arc::new(Rig::new());
+    for delete in [false, true] {
+        let bay = r.save("Harbour Bay", &WATER);
+        let in_hook = r.clone();
+        r.e.set_propose_pause(Some(Arc::new(move || {
+            // Before the drop sees the draft, as if the save had been
+            // made just before it was queued.
+            let db = in_hook.dir.path().join("data").join("dhruva.sqlite");
+            let db = rusqlite::Connection::open(db).unwrap();
+            let sql = if delete {
+                "DELETE FROM routes"
+            } else {
+                "UPDATE routes SET name = 'Edited'"
+            };
+            assert!(db.execute(sql, []).unwrap() > 0);
+        })));
+        let got = r.propose_follow(bay.id);
+        r.e.set_propose_pause(None);
+        if delete {
+            assert_eq!(got, Err(AiDraftRefused::NoSuchRoute));
+        } else {
+            let why = "the route changed as it was proposed";
+            assert_eq!(got, Err(AiDraftRefused::Bad(why.into())));
+        }
+        assert!(r.e.drafts().is_empty());
+        assert!(r.ends().is_empty());
+    }
+}
+
+#[test]
+fn a_busy_check_says_so_and_is_tried_again() {
+    const BUSY: &str = "The route could not be checked now.";
+    let r = Rig::new();
+    r.e.set_check_busy(true);
+    let d = r.add(new_route("Water", &WATER));
+    let d = r.checked(d.id);
+    assert_eq!(d.check, Some(DraftCheck::Failed(BUSY.into())));
+    assert_eq!(d.warning().as_deref(), Some(BUSY));
+    r.e.set_check_busy(false);
+    assert!(!r.e.check_ai_draft(), "not at once");
+    r.clock.advance(61);
+    assert!(r.e.check_ai_draft());
+    assert_eq!(r.now(d.id).warning(), None);
+}

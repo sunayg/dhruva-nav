@@ -84,6 +84,9 @@ pub trait ChartData: Send + Sync {
         }
     }
 
+    /// A loaded cell whose shapes could not be read: name it as bad.
+    fn bad_cell(&self, _name: &str) {}
+
     /// The raster charts whose box meets `bounds`.
     fn rasters_in(&self, _bounds: &Bounds) -> Vec<RasterRef> {
         Vec::new()

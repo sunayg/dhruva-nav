@@ -15,7 +15,8 @@
 //!   dangers (`UWTROC`, `WRECKS`, `OBSTRN`, submerged `STRUCTURES`) and soundings, each with its
 //!   depth as the tag. Which are shallow depends on the depth asked;
 //! - `gap`: places a vector chart covers but gives no depth for (no
-//!   depth area, no land): not charted, so `unknown`;
+//!   depth area, no land): not charted, so `unknown`. All of a tile where
+//!   a chart could not be read is one;
 //! - `uncovered`: places no vector chart covers;
 //! - `base`: base-map land where no vector chart covers.
 //!
@@ -23,7 +24,7 @@
 //! and gaps are what is left), so nothing is clear by default.
 
 use super::geom::*;
-use super::source::{CellRef, ChartData};
+use super::source::{CellRef, ChartData, TileCells};
 use dhruva_core::{Bounds, LatLon, TileId, tile_bounds, unwrap_lons};
 use dhruva_s57::{Feature, Geometry};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -364,13 +365,20 @@ pub fn build_tile(data: &dyn ChartData, id: TileId) -> TileHaz {
     let w: BBox = [b.west, b.south, b.east, b.north];
     let mid = (b.west + b.east) / 2.0;
     let wrect = normalize(&[rect(w)]);
-    let cells = data.cells_for_tile(id);
+    let TileCells { cells, failed } = data.tile_cells(id);
 
     let Judged {
         parts: judged,
         uncovered,
+        bad,
         ..
     } = judge(&cells, mid, w, &wrect, &|| false);
+    for idx in &bad {
+        data.bad_cell(&cells[*idx].name);
+    }
+    // A chart here could not be read. A coarser one may show deep water
+    // where it shows a danger, so no water in this tile is clear.
+    let mut unread = !failed.is_empty() || !bad.is_empty();
 
     // Phase 3: each cell's features inside its part.
     let mut land = RegionBuilder::default();
@@ -384,7 +392,8 @@ pub fn build_tile(data: &dyn ChartData, id: TileId) -> TileHaz {
         let Ok(out) = got else {
             // Unreadable features: the cell's part is not charted.
             eprintln!("dhruva: chart-query: cell {} skipped (bad data)", cell.name);
-            gap_shapes.push(f.clone());
+            data.bad_cell(&cell.name);
+            unread = true;
             continue;
         };
         let inside = |p: Pt| {
@@ -454,6 +463,9 @@ pub fn build_tile(data: &dyn ChartData, id: TileId) -> TileHaz {
         }
     }
 
+    if unread {
+        gap_shapes = vec![wrect.clone()];
+    }
     let mut gap = RegionBuilder::default();
     for g in &gap_shapes {
         gap.add_shapes(g, 0.0);

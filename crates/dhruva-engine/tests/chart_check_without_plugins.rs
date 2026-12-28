@@ -12,8 +12,8 @@ mod synth;
 use std::path::Path;
 
 use common::FakeClock;
-use dhruva_engine::Engine;
-use dhruva_plugin_protocol::{ChartSegment, SegmentClass};
+use dhruva_engine::{AiDraft, AiDraftData, Engine};
+use dhruva_plugin_protocol::{ChartSegment, ProposedData, RouteData, SegmentClass};
 use s57_writer::{CellSpec, write_cell};
 use synth::{opts, seg};
 use tempfile::TempDir;
@@ -80,4 +80,76 @@ fn no_charts_is_unknown_never_clear() {
     assert!(r.iter().all(|s| s.class != SegmentClass::Clear), "{r:?}");
     // Open sea: the built-in base map has no depths.
     assert_eq!(r[2].class, SegmentClass::Unknown, "{r:?}");
+}
+
+/// A finer cell over a coarser one, both with water deep enough.
+fn two_cells(charts: &Path) {
+    for (name, scale) in [("DH5COARS", 90_000), ("DH5FINE1", 5_000)] {
+        write_cell(
+            &charts.join(format!("{name}.000")),
+            CellSpec {
+                name: name.into(),
+                compilation_scale: scale,
+                depare_m: (10.0, 20.0),
+                ..CellSpec::default()
+            },
+        );
+    }
+}
+
+/// The finer cell is damaged, or gone, after the scan and before the check.
+/// The coarser one says deep water: that must not be taken as clear.
+#[test]
+fn a_chart_that_cannot_be_read_is_never_clear() {
+    let water = [seg((40.02, -73.96), (40.02, -73.93))];
+    for (gone, restarted) in [(false, false), (true, true)] {
+        let dir = TempDir::new().unwrap();
+        let charts = dir.path().join("charts");
+        std::fs::create_dir(&charts).unwrap();
+        two_cells(&charts);
+        let data = dir.path().join("data");
+        if restarted {
+            // The second start takes the charts from the saved list.
+            drop(engine(&data, &charts, false));
+        }
+        let e = engine(&data, &charts, false);
+        let fine = charts.join("DH5FINE1.000");
+        if gone {
+            std::fs::remove_file(&fine).unwrap();
+        } else {
+            std::fs::write(&fine, b"not a chart any more").unwrap();
+        }
+        let opts = opts(5.0, 0.0);
+        let got = e.check_chart_segments(&water, &opts).unwrap();
+        assert_eq!(got[0].class, SegmentClass::Unknown, "gone {gone}: {got:?}");
+        let plugins = e.chart_query_for_tests().unwrap();
+        let got = plugins.check_segments(&water, &opts).unwrap();
+        assert_eq!(got[0].class, SegmentClass::Unknown, "plugins: {got:?}");
+        let errors = e.chart_errors();
+        assert!(
+            errors.iter().any(|(p, _)| p.ends_with("DH5FINE1.000")),
+            "{errors:?}"
+        );
+        // A draft says so too.
+        let app = uuid::Uuid::new_v4();
+        let at = |lat_deg, lon_deg| dhruva_plugin_protocol::LatLon { lat_deg, lon_deg };
+        let d = e
+            .add_ai_draft(&AiDraft {
+                id: uuid::Uuid::new_v4(),
+                app,
+                app_name: "Test app".into(),
+                made: FakeClock::new().now(),
+                what: AiDraftData::New(ProposedData::NewRoute(RouteData {
+                    name: "Water".into(),
+                    points: vec![at(40.02, -73.96), at(40.02, -73.93)],
+                })),
+                note: None,
+            })
+            .unwrap();
+        while e.check_ai_draft() {}
+        let d = e.draft(d.id).unwrap();
+        let note = dhruva_engine::DraftSummary::from(&d).check_note().unwrap();
+        assert!(note.contains("no chart depths"), "{note}");
+        assert!(note.contains("Some charts could not be read."), "{note}");
+    }
 }
