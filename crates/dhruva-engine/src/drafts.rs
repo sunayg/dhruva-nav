@@ -2,10 +2,10 @@
 
 //! The drafts queue (plugin design §9.5, plan Task 12).
 //!
-//! A plugin (later an AI client) cannot change the route, the marks or the
-//! alarms. It can only *propose*: the proposal waits here as a draft until a
-//! person taps Approve. Then the engine makes the same call a tap would
-//! (`save_route`, `save_waypoint`, `save_track`).
+//! A plugin or an AI app cannot change the route, the marks or the alarms.
+//! It can only *propose*: the proposal waits here as a draft until a person
+//! taps Approve. Then the engine makes the same call a tap would
+//! (`save_route`, `save_waypoint`, `save_track`, `activate_route`).
 //!
 //! - A draft never changes once made. It carries a hash of what the app shows
 //!   (the data, the engine's summary, the note and the source name); approve
@@ -16,27 +16,41 @@
 //!   or a track, so approving can never overwrite one that exists.
 //! - At most 20 drafts per source, 24 hours each, kept in memory only, and
 //!   at most 4 MiB of them (estimated) per source: see [`MAX_BYTES_PER_SOURCE`].
+//! - An AI app ([`Engine::add_ai_draft`]) may also propose to follow a saved
+//!   route. That draft lasts 15 minutes and goes when the route is edited or
+//!   deleted, or any route starts. Approving it never replaces a followed
+//!   route and is refused during a MOB. There is no draft for the anchor
+//!   watch or a MOB.
+//! - The engine checks an AI's routes against the charts itself
+//!   ([`Engine::check_ai_draft`]). The hash covers what it found, so a yes to
+//!   an older answer is refused. A finding warns; the person decides.
 //!
 //! The queue has its own small lock. It is never held together with the
-//! engine's `core` lock, and a plugin's proposal never takes `core`.
+//! engine's `core` lock. A proposal never takes `core`, but for one to follow
+//! a route, which reads one snapshot. The chart check never takes it.
 
+use std::collections::VecDeque;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use dhruva_core::{LatLon, distance_nm};
 use dhruva_plugin_protocol::{
-    DraftProposal, MAX_FEATURE_POINTS, MAX_LABEL_CHARS, MAX_MARKS_IN_BOX, MAX_POINT_NOTE_CHARS,
-    ProposedData, check_eta_ms,
+    ChartOptions, ChartSegment, DraftProposal, HostError, MAX_CHECK_SEGMENTS, MAX_FEATURE_POINTS,
+    MAX_LABEL_CHARS, MAX_MARKS_IN_BOX, MAX_POINT_NOTE_CHARS, ProposedData, check_eta_ms,
 };
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::engine::{Clock, Engine, EngineEvent};
+use crate::engine::{ChartCheckKey, Clock, Engine, EngineEvent, InstallPause};
 use crate::error::EngineError;
+use crate::mob::MobState;
 use crate::model::{Route, Track, TrackPoint, Waypoint};
 use crate::plugins::PluginEvent;
 use crate::plugins::notices::cut_chars;
 use crate::plugins::services::strip_text;
+use crate::route_check::{Asked, all_clear, findings};
 
 /// Most drafts waiting from one source.
 pub const MAX_PER_SOURCE: usize = 20;
@@ -52,6 +66,22 @@ pub const MAX_PER_SOURCE: usize = 20;
 pub const MAX_BYTES_PER_SOURCE: usize = 4 << 20;
 /// How long a draft waits.
 pub const LIFETIME_MS: i64 = 24 * 3600 * 1000;
+/// How long an AI's draft to follow a route waits.
+pub const FOLLOW_LIFETIME_MS: i64 = 15 * 60 * 1000;
+/// An AI's draft dated further ahead of the clock than this has expired.
+const MAX_AHEAD_MS: i64 = 60 * 1000;
+/// Most ends of AI drafts kept until they are taken.
+const MAX_ENDS: usize = 500;
+/// Legs checked in one call, so a long route does not run into the time
+/// limit of a call.
+const CHECK_CHUNK: usize = 100;
+/// The time the check of one route may take, waits included.
+const CHECK_LIMIT: Duration = Duration::from_secs(30);
+/// The wait after the chart check answered `Busy`.
+const CHECK_RETRY: Duration = Duration::from_millis(100);
+/// Leg numbers named in a warning, and in the full note.
+const WARNING_LEGS: usize = 3;
+const NOTE_LEGS: usize = 10;
 /// Longest note, in characters.
 pub const MAX_NOTE_CHARS: usize = 300;
 /// Most points in a proposed route or track.
@@ -61,11 +91,13 @@ pub const MAX_MARKS: usize = MAX_MARKS_IN_BOX;
 
 type Result<T> = std::result::Result<T, EngineError>;
 
-/// Who made a draft. Stage 6 adds `Ai(String)`.
+/// Who made a draft.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DraftSource {
     /// A plugin id.
     Plugin(String),
+    /// An AI app: its id in the list of connected apps.
+    Ai(Uuid),
 }
 
 impl DraftSource {
@@ -73,17 +105,43 @@ impl DraftSource {
     pub fn plugin(&self) -> Option<&str> {
         match self {
             DraftSource::Plugin(id) => Some(id),
+            DraftSource::Ai(_) => None,
+        }
+    }
+
+    /// The AI app that made it, if it was one.
+    pub fn ai(&self) -> Option<Uuid> {
+        match self {
+            DraftSource::Plugin(_) => None,
+            DraftSource::Ai(app) => Some(*app),
         }
     }
 }
 
-/// What a draft would do. Stage 6 adds `ActivateRoute(Uuid)` and
-/// `ArmAnchor { at, radius_m }`, each with its own failure-path tests.
+/// What a draft would do. There is none for the anchor watch or a MOB.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DraftData {
     NewRoute(Route),
     NewMarks(Vec<Waypoint>),
     NewTrack(Track),
+    /// Follow this saved route, as it was when it was proposed.
+    StartRoute(Route),
+}
+
+/// What the engine's own chart check found on an AI's route.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DraftCheck {
+    NotYet,
+    Done {
+        /// The worst finding, naming few legs. `None`: nothing was found.
+        worst: Option<String>,
+        /// Every finding, worst first.
+        findings: Vec<String>,
+        /// The person's safety depth, which was checked for.
+        min_depth_m: f64,
+    },
+    /// Why it could not be checked, to show as it is.
+    Failed(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -98,7 +156,9 @@ pub struct Draft {
     /// Written by the engine from `data`.
     pub summary: String,
     pub created_ms: i64,
-    /// Covers the data, summary, note and source name.
+    /// `Some` for an AI's route and follow drafts.
+    pub check: Option<DraftCheck>,
+    /// Covers the data, summary, note, source name and check.
     pub hash: [u8; 32],
 }
 
@@ -111,7 +171,7 @@ pub fn estimated_bytes(data: &DraftData, note: Option<&str>, summary: &str) -> u
     let waypoint =
         |w: &Waypoint| size_of::<Waypoint>() + w.name.len() + text(&w.sym) + text(&w.note);
     let body = match data {
-        DraftData::NewRoute(r) => {
+        DraftData::NewRoute(r) | DraftData::StartRoute(r) => {
             size_of::<Route>() + r.name.len() + r.points.iter().map(waypoint).sum::<usize>()
         }
         DraftData::NewMarks(m) => m.iter().map(waypoint).sum(),
@@ -128,6 +188,8 @@ pub enum DraftKind {
     Route,
     Marks,
     Track,
+    /// Follow a saved route.
+    StartRoute,
 }
 
 /// A draft as the app lists it: everything but its points, which are many
@@ -144,7 +206,62 @@ pub struct DraftSummary {
     pub summary: String,
     pub note: Option<String>,
     pub created_ms: i64,
+    /// `Some` for an AI's route and follow drafts.
+    pub check: Option<DraftCheck>,
     pub hash: [u8; 32],
+}
+
+const CHECK_FAILED: &str = "The route could not be checked.";
+const FOLLOW_WAY: &str = "The way from the boat to the first point is not checked.";
+
+impl DraftSummary {
+    /// The one line that must be seen before Approve. `None`: nothing to warn
+    /// about.
+    pub fn warning(&self) -> Option<String> {
+        match self.check.as_ref()? {
+            DraftCheck::NotYet => Some("Not checked yet.".into()),
+            DraftCheck::Failed(why) => Some(why.clone()),
+            DraftCheck::Done { worst: Some(w), .. } => Some(w.clone()),
+            DraftCheck::Done { worst: None, .. } => {
+                (self.kind == DraftKind::StartRoute).then(|| FOLLOW_WAY.into())
+            }
+        }
+    }
+
+    /// Everything the check has to say. A draft to follow a route always
+    /// says that the way to its first point was not checked.
+    pub fn check_note(&self) -> Option<String> {
+        let mut lines: Vec<String> = Vec::new();
+        let mut depths = false;
+        if let DraftCheck::Done {
+            findings,
+            min_depth_m,
+            ..
+        } = self.check.as_ref()?
+        {
+            // A route of one point has no leg to call clear.
+            depths = self.point_count > 1;
+            lines.extend(findings.iter().cloned());
+            if findings.is_empty() && depths {
+                lines.push(all_clear(asked(*min_depth_m)));
+            }
+        }
+        if self.kind == DraftKind::StartRoute {
+            lines.push(FOLLOW_WAY.into());
+        }
+        if depths {
+            lines.push("Chart depths. The tide is not added.".into());
+        }
+        (!lines.is_empty()).then(|| lines.join(" "))
+    }
+}
+
+/// A draft is checked for the person's safety depth and no clearance.
+fn asked(min_depth_m: f64) -> Asked {
+    Asked {
+        min_depth_m,
+        clearance_m: 0.0,
+    }
 }
 
 impl From<&Draft> for DraftSummary {
@@ -153,6 +270,9 @@ impl From<&Draft> for DraftSummary {
             DraftData::NewRoute(r) => (DraftKind::Route, Some(r.name.clone()), r.points.len()),
             DraftData::NewMarks(m) => (DraftKind::Marks, None, m.len()),
             DraftData::NewTrack(t) => (DraftKind::Track, Some(t.name.clone()), t.points.len()),
+            DraftData::StartRoute(r) => {
+                (DraftKind::StartRoute, Some(r.name.clone()), r.points.len())
+            }
         };
         DraftSummary {
             id: d.id,
@@ -164,9 +284,67 @@ impl From<&Draft> for DraftSummary {
             summary: d.summary.clone(),
             note: d.note.clone(),
             created_ms: d.created_ms,
+            check: d.check.clone(),
             hash: d.hash,
         }
     }
+}
+
+/// A proposal from an AI app, read from its file: nothing in it is trusted.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AiDraft {
+    /// Made with the file, so the app can ask about it.
+    pub id: Uuid,
+    /// The app's id in the list of connected apps.
+    pub app: Uuid,
+    pub app_name: String,
+    pub made: DateTime<Utc>,
+    pub what: AiDraftData,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum AiDraftData {
+    New(ProposedData),
+    /// Follow the saved route with this id.
+    StartRoute(Uuid),
+}
+
+/// Why an AI's draft was not queued.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AiDraftRefused {
+    /// The app already has 20 waiting.
+    TooMany,
+    Expired,
+    /// A route is being followed: an AI never replaces it.
+    Following,
+    /// A MOB is active.
+    Mob,
+    NoSuchRoute,
+    /// The saved routes or the alarm state cannot be read yet.
+    NotReady,
+    Bad(String),
+}
+
+/// How an AI's draft ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DraftEnd {
+    Approved,
+    Dismissed,
+    Expired,
+    /// The route to follow was edited or deleted.
+    RouteChanged,
+    /// Another route was started.
+    RouteStarted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AiDraftEnd {
+    pub draft: Uuid,
+    pub app: Uuid,
+    pub end: DraftEnd,
+    /// The ids of the route or marks that were saved.
+    pub saved: Vec<Uuid>,
 }
 
 // ------------------------------------------------------------ building
@@ -264,6 +442,17 @@ pub fn summarise(data: &DraftData) -> String {
             if r.points.len() == 2 { "leg" } else { "legs" },
             path_nm(r.points.iter().map(|p| p.pos))
         ),
+        // A "Go to" route has no leg to count.
+        DraftData::StartRoute(r) if r.points.len() == 1 => {
+            format!("Start following \"{}\", 1 point", summary_name(&r.name))
+        }
+        DraftData::StartRoute(r) => format!(
+            "Start following \"{}\", {} {}, {:.1} nm",
+            summary_name(&r.name),
+            r.points.len().saturating_sub(1),
+            if r.points.len() == 2 { "leg" } else { "legs" },
+            path_nm(r.points.iter().map(|p| p.pos))
+        ),
         DraftData::NewMarks(m) if m.len() == 1 => "1 new mark".to_string(),
         DraftData::NewMarks(m) => format!("{} new marks", m.len()),
         DraftData::NewTrack(t) => format!(
@@ -318,6 +507,12 @@ pub fn check(data: &DraftData) -> std::result::Result<(), String> {
             }
             t.points.iter().try_for_each(|p| pos(&p.pos))?;
             crate::store::check_track_times(t)
+        }
+        DraftData::StartRoute(r) => {
+            if r.points.is_empty() {
+                return Err("the route has no points".into());
+            }
+            r.points.iter().try_for_each(|p| pos(&p.pos))
         }
     }
 }
@@ -440,6 +635,36 @@ fn put_pos(h: &mut Sha256, p: LatLon) {
     h.update(p.lon.to_bits().to_le_bytes());
 }
 
+fn put_route(h: &mut Sha256, r: &Route) {
+    put(h, r.id.as_bytes());
+    put(h, r.name.as_bytes());
+    h.update((r.points.len() as u64).to_le_bytes());
+    r.points.iter().for_each(|w| put_waypoint(h, w));
+}
+
+fn put_check(h: &mut Sha256, check: &Option<DraftCheck>) {
+    match check {
+        None => put(h, b"no check"),
+        Some(DraftCheck::NotYet) => put(h, b"not checked yet"),
+        Some(DraftCheck::Failed(why)) => {
+            put(h, b"check failed");
+            put(h, why.as_bytes());
+        }
+        Some(DraftCheck::Done {
+            worst,
+            findings,
+            min_depth_m,
+        }) => {
+            put(h, b"checked");
+            h.update(min_depth_m.to_bits().to_le_bytes());
+            h.update([u8::from(worst.is_some())]);
+            put(h, worst.as_deref().unwrap_or("").as_bytes());
+            h.update((findings.len() as u64).to_le_bytes());
+            findings.iter().for_each(|f| put(h, f.as_bytes()));
+        }
+    }
+}
+
 fn put_waypoint(h: &mut Sha256, w: &Waypoint) {
     put(h, w.id.as_bytes());
     put(h, w.name.as_bytes());
@@ -474,6 +699,7 @@ pub fn hash_of(
     data: &DraftData,
     note: &Option<String>,
     summary: &str,
+    check: &Option<DraftCheck>,
 ) -> [u8; 32] {
     let mut h = Sha256::new();
     put(&mut h, b"dhruva-draft-1");
@@ -481,6 +707,10 @@ pub fn hash_of(
         DraftSource::Plugin(id) => {
             put(&mut h, b"plugin");
             put(&mut h, id.as_bytes());
+        }
+        DraftSource::Ai(app) => {
+            put(&mut h, b"ai");
+            put(&mut h, app.as_bytes());
         }
     }
     put(&mut h, source_name.as_bytes());
@@ -495,10 +725,11 @@ pub fn hash_of(
     match data {
         DraftData::NewRoute(r) => {
             put(&mut h, b"route");
-            put(&mut h, r.id.as_bytes());
-            put(&mut h, r.name.as_bytes());
-            h.update((r.points.len() as u64).to_le_bytes());
-            r.points.iter().for_each(|w| put_waypoint(&mut h, w));
+            put_route(&mut h, r);
+        }
+        DraftData::StartRoute(r) => {
+            put(&mut h, b"follow");
+            put_route(&mut h, r);
         }
         DraftData::NewMarks(m) => {
             put(&mut h, b"marks");
@@ -521,6 +752,7 @@ pub fn hash_of(
             }
         }
     }
+    put_check(&mut h, check);
     h.finalize().into()
 }
 
@@ -533,6 +765,7 @@ impl Draft {
             &self.data,
             &self.note,
             &self.summary,
+            &self.check,
         )
     }
 }
@@ -546,6 +779,8 @@ pub enum AddError {
     TooMany,
     /// The source's drafts would hold more than [`MAX_BYTES_PER_SOURCE`].
     TooMuch,
+    /// A draft with this id waits, is being applied or has just ended.
+    Known,
 }
 
 struct Item {
@@ -553,24 +788,134 @@ struct Item {
     draft: Draft,
     /// [`estimated_bytes`] of the draft, made once.
     bytes: usize,
+    age: Age,
+    /// What the draft was checked against; `None` until it is checked.
+    checked: Option<ChartCheckKey>,
+}
+
+/// How old an AI's draft is. A clock set back must not make it younger, so
+/// this goes by the wall clock (which runs on while the computer sleeps) and
+/// by a steady one, whichever says more.
+struct Age {
+    /// The steps forward the wall clock was seen to make, and the age when
+    /// it was queued.
+    seen_ms: i64,
+    last_ms: i64,
+    queued: Instant,
+    queued_age_ms: i64,
+}
+
+impl Age {
+    fn new(created_ms: i64, now_ms: i64) -> Age {
+        let age = now_ms.saturating_sub(created_ms).max(0);
+        Age {
+            seen_ms: age,
+            last_ms: now_ms,
+            queued: Instant::now(),
+            queued_age_ms: age,
+        }
+    }
+
+    fn at(&mut self, created_ms: i64, now_ms: i64) -> i64 {
+        let step = now_ms.saturating_sub(self.last_ms).max(0);
+        self.seen_ms = self.seen_ms.saturating_add(step);
+        self.last_ms = now_ms;
+        let steady = i64::try_from(self.queued.elapsed().as_millis()).unwrap_or(i64::MAX);
+        self.seen_ms
+            .max(now_ms.saturating_sub(created_ms))
+            .max(self.queued_age_ms.saturating_add(steady))
+    }
+}
+
+fn lifetime_ms(data: &DraftData) -> i64 {
+    match data {
+        DraftData::StartRoute(_) => FOLLOW_LIFETIME_MS,
+        _ => LIFETIME_MS,
+    }
+}
+
+impl Item {
+    fn expired(&mut self, now_ms: i64) -> bool {
+        let made = self.draft.created_ms;
+        if self.draft.source.ai().is_none() {
+            return now_ms.saturating_sub(made) >= LIFETIME_MS;
+        }
+        made.saturating_sub(now_ms) > MAX_AHEAD_MS
+            || self.age.at(made, now_ms) >= lifetime_ms(&self.draft.data)
+    }
+
+    fn set_check(&mut self, check: DraftCheck, against: Option<ChartCheckKey>) {
+        self.draft.check = Some(check);
+        self.draft.hash = self.draft.compute_hash();
+        self.checked = against;
+    }
 }
 
 #[derive(Default)]
 struct Inner {
     next_seq: u64,
     items: Vec<Item>,
+    /// Drafts taken out to be applied, neither back nor finished.
+    out: Vec<Uuid>,
+    /// Ends of AI drafts not taken yet, the oldest first.
+    ends: VecDeque<AiDraftEnd>,
 }
 
-/// A draft taken out to be applied; `restore` puts it back if that fails.
-pub(crate) struct Taken {
-    seq: u64,
-    bytes: usize,
-    pub draft: Draft,
+impl Inner {
+    /// Every way out of the queue comes through here, whichever thread does
+    /// it, so an AI app is told how each of its drafts ended.
+    fn ended(&mut self, d: &Draft, end: DraftEnd, saved: Vec<Uuid>) {
+        let Some(app) = d.source.ai() else { return };
+        if self.ends.len() >= MAX_ENDS {
+            self.ends.pop_front();
+        }
+        self.ends.push_back(AiDraftEnd {
+            draft: d.id,
+            app,
+            end,
+            saved,
+        });
+    }
+
+    /// Whether a draft with this id waits, is being applied, or has ended
+    /// and was not told yet: its file may still be there, and must not bring
+    /// it back.
+    fn known(&self, id: Uuid) -> bool {
+        self.items.iter().any(|i| i.draft.id == id)
+            || self.out.contains(&id)
+            || self.ends.iter().any(|e| e.draft == id)
+    }
+
+    /// Take out every draft `gone` picks.
+    fn take_where(&mut self, mut gone: impl FnMut(&mut Item) -> bool) -> Vec<Draft> {
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < self.items.len() {
+            if gone(&mut self.items[i]) {
+                out.push(self.items.remove(i).draft);
+            } else {
+                i += 1;
+            }
+        }
+        out
+    }
+}
+
+/// A draft taken out to be applied: `restore` puts it back, `finish` ends it.
+pub(crate) struct Taken(Item);
+
+impl Taken {
+    pub fn draft(&self) -> &Draft {
+        &self.0.draft
+    }
 }
 
 pub struct Drafts {
     clock: Clock,
     m: Mutex<Inner>,
+    /// Test hook: runs in `approve_draft` between taking the draft out and
+    /// applying it, with no lock held.
+    approve_pause: Mutex<Option<InstallPause>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -582,6 +927,7 @@ impl Drafts {
         Drafts {
             clock,
             m: Mutex::new(Inner::default()),
+            approve_pause: Mutex::new(None),
         }
     }
 
@@ -598,10 +944,29 @@ impl Drafts {
         note: Option<String>,
     ) -> std::result::Result<Draft, AddError> {
         let created_ms = self.now().timestamp_millis();
+        self.push(Uuid::new_v4(), source, source_name, data, note, created_ms)
+    }
+
+    /// `created_ms` is not later than now. An AI's routes start unchecked.
+    fn push(
+        &self,
+        id: Uuid,
+        source: DraftSource,
+        source_name: String,
+        data: DraftData,
+        note: Option<String>,
+        created_ms: i64,
+    ) -> std::result::Result<Draft, AddError> {
+        let routed = matches!(data, DraftData::NewRoute(_) | DraftData::StartRoute(_));
+        let check = (source.ai().is_some() && routed).then_some(DraftCheck::NotYet);
         let summary = summarise(&data);
         let bytes = estimated_bytes(&data, note.as_deref(), &summary);
-        let hash = hash_of(&source, &source_name, &data, &note, &summary);
+        let hash = hash_of(&source, &source_name, &data, &note, &summary, &check);
+        let age = Age::new(created_ms, self.now().timestamp_millis());
         let mut g = lock(&self.m);
+        if g.known(id) {
+            return Err(AddError::Known);
+        }
         let (count, held) = g
             .items
             .iter()
@@ -614,13 +979,14 @@ impl Drafts {
             return Err(AddError::TooMuch);
         }
         let draft = Draft {
-            id: Uuid::new_v4(),
+            id,
             source,
             source_name,
             data,
             note,
             summary,
             created_ms,
+            check,
             hash,
         };
         g.next_seq += 1;
@@ -629,6 +995,8 @@ impl Drafts {
             seq,
             draft: draft.clone(),
             bytes,
+            age,
+            checked: None,
         });
         Ok(draft)
     }
@@ -644,21 +1012,66 @@ impl Drafts {
             < MAX_PER_SOURCE
     }
 
-    /// Drafts older than 24 hours leave the queue; they are returned so the
+    /// Drafts past their time leave the queue; they are returned so the
     /// plugin can be told.
     pub(crate) fn expire(&self) -> Vec<Draft> {
         let now = self.now().timestamp_millis();
         let mut g = lock(&self.m);
-        let mut gone = Vec::new();
-        let mut i = 0;
-        while i < g.items.len() {
-            if now.saturating_sub(g.items[i].draft.created_ms) >= LIFETIME_MS {
-                gone.push(g.items.remove(i).draft);
-            } else {
-                i += 1;
-            }
+        let gone = g.take_where(|i| i.expired(now));
+        for d in &gone {
+            g.ended(d, DraftEnd::Expired, Vec::new());
         }
         gone
+    }
+
+    /// Drop the drafts to follow route `route`, or any route (`None`). True
+    /// if there was one.
+    fn drop_follow(&self, route: Option<Uuid>, end: DraftEnd) -> bool {
+        let mut g = lock(&self.m);
+        let gone = g.take_where(|i| match &i.draft.data {
+            DraftData::StartRoute(r) => route.is_none_or(|id| r.id == id),
+            _ => false,
+        });
+        for d in &gone {
+            g.ended(d, end, Vec::new());
+        }
+        !gone.is_empty()
+    }
+
+    /// Mark the drafts not checked against `now` as not checked. True if
+    /// there was one.
+    fn stale(&self, now: ChartCheckKey) -> bool {
+        let mut any = false;
+        for i in &mut lock(&self.m).items {
+            if i.checked.is_some_and(|c| c != now) {
+                i.set_check(DraftCheck::NotYet, None);
+                any = true;
+            }
+        }
+        any
+    }
+
+    /// The oldest draft to check, and its points.
+    fn next_unchecked(&self) -> Option<(Uuid, Vec<LatLon>)> {
+        let g = lock(&self.m);
+        g.items.iter().find_map(|i| match &i.draft.data {
+            DraftData::NewRoute(r) | DraftData::StartRoute(r)
+                if i.draft.check == Some(DraftCheck::NotYet) =>
+            {
+                Some((i.draft.id, r.points.iter().map(|p| p.pos).collect()))
+            }
+            _ => None,
+        })
+    }
+
+    /// False if the draft has gone.
+    fn set_check(&self, id: Uuid, check: DraftCheck, against: ChartCheckKey) -> bool {
+        let mut g = lock(&self.m);
+        let Some(i) = g.items.iter_mut().find(|i| i.draft.id == id) else {
+            return false;
+        };
+        i.set_check(check, Some(against));
+        true
     }
 
     /// Every draft, newest first.
@@ -696,31 +1109,35 @@ impl Drafts {
             return Err(EngineError::InvalidInput("draft changed".into()));
         }
         let item = g.items.remove(at);
-        Ok(Taken {
-            seq: item.seq,
-            bytes: item.bytes,
-            draft: item.draft,
-        })
+        g.out.push(id);
+        Ok(Taken(item))
     }
 
-    /// The save failed: the draft goes back where it was.
-    pub(crate) fn restore(&self, t: Taken) {
+    /// It could not be applied: the draft goes back where it was.
+    pub(crate) fn restore(&self, Taken(item): Taken) {
         let mut g = lock(&self.m);
-        let at = g.items.partition_point(|i| i.seq < t.seq);
-        g.items.insert(
-            at,
-            Item {
-                seq: t.seq,
-                draft: t.draft,
-                bytes: t.bytes,
-            },
-        );
+        g.out.retain(|id| *id != item.draft.id);
+        let at = g.items.partition_point(|i| i.seq < item.seq);
+        g.items.insert(at, item);
     }
 
-    pub(crate) fn remove(&self, id: Uuid) -> Option<Draft> {
+    /// A draft taken out has ended.
+    fn finish(&self, Taken(item): Taken, end: DraftEnd, saved: Vec<Uuid>) -> Draft {
+        let mut g = lock(&self.m);
+        g.out.retain(|id| *id != item.draft.id);
+        g.ended(&item.draft, end, saved);
+        item.draft
+    }
+
+    /// Take a draft out for good. With `end` an AI app is told of it.
+    fn remove(&self, id: Uuid, end: Option<DraftEnd>) -> Option<Draft> {
         let mut g = lock(&self.m);
         let at = g.items.iter().position(|i| i.draft.id == id)?;
-        Some(g.items.remove(at).draft)
+        let d = g.items.remove(at).draft;
+        if let Some(end) = end {
+            g.ended(&d, end, Vec::new());
+        }
+        Some(d)
     }
 
     /// A plugin was turned off, removed or reloaded: its drafts go.
@@ -735,8 +1152,8 @@ impl Drafts {
 // ------------------------------------------------------------ the Engine
 
 impl Engine {
-    /// The drafts waiting for a yes, newest first. Drafts older than 24 hours
-    /// are dropped first (and their plugins told).
+    /// The drafts waiting for a yes, newest first. Drafts past their time are
+    /// dropped first (and their plugins told).
     pub fn drafts(&self) -> Vec<Draft> {
         self.settle_expired_drafts();
         self.drafts_queue().list()
@@ -756,24 +1173,45 @@ impl Engine {
     }
 
     /// Apply a draft, exactly as the person's tap would: `save_route`,
-    /// `save_waypoint` or `save_track`, with their checks. `hash` must be the
-    /// one of the draft the person saw, else `InvalidInput("draft changed")`.
-    /// If saving fails the error is returned and the draft stays. The plugin
+    /// `save_waypoint`, `save_track` or `activate_route`, with their checks.
+    /// `hash` must be the one of the draft the person saw, else
+    /// `InvalidInput("draft changed")`. If it fails the error is returned and
+    /// the draft stays, but for a draft to follow a route that has changed
+    /// or that came after another was started: that one goes. The plugin
     /// that made it is told (if it is running).
     pub fn approve_draft(&self, id: Uuid, hash: [u8; 32]) -> Result<()> {
         self.settle_expired_drafts();
         let queue = self.drafts_queue();
+        // The charts or the safety depth may have changed since the check
+        // the person read.
+        if queue.get(id).is_some_and(|d| d.check.is_some()) {
+            self.drop_old_checks();
+        }
         let taken = queue.take(id, hash)?;
-        let applied = check(&taken.draft.data)
-            .map_err(EngineError::InvalidInput)
-            .and_then(|()| self.apply_draft_data(&taken.draft.data));
+        let pause = lock(&queue.approve_pause).clone();
+        if let Some(f) = pause {
+            f();
+        }
+        let data = &taken.draft().data;
+        let applied = check(data)
+            .map_err(|e| (EngineError::InvalidInput(e), None))
+            .and_then(|()| self.apply_draft_data(data));
         match applied {
-            Ok(()) => {
-                self.draft_done(&taken.draft, true);
-                self.emit_engine(EngineEvent::DataChanged);
+            Ok(saved) => {
+                let d = queue.finish(taken, DraftEnd::Approved, saved);
+                self.draft_done(&d, true);
+                // Following a route changes no saved data.
+                if !matches!(d.data, DraftData::StartRoute(_)) {
+                    self.emit_engine(EngineEvent::DataChanged);
+                }
                 Ok(())
             }
-            Err(e) => {
+            Err((e, Some(end))) => {
+                let d = queue.finish(taken, end, Vec::new());
+                self.draft_done(&d, false);
+                Err(e)
+            }
+            Err((e, None)) => {
                 queue.restore(taken);
                 Err(e)
             }
@@ -785,15 +1223,20 @@ impl Engine {
         self.settle_expired_drafts();
         let d = self
             .drafts_queue()
-            .remove(id)
+            .remove(id, Some(DraftEnd::Dismissed))
             .ok_or(EngineError::NotFound)?;
         self.draft_done(&d, false);
         Ok(())
     }
 
-    fn apply_draft_data(&self, data: &DraftData) -> Result<()> {
+    /// The ids it saved. An error names the draft's end if it cannot stay.
+    fn apply_draft_data(
+        &self,
+        data: &DraftData,
+    ) -> std::result::Result<Vec<Uuid>, (EngineError, Option<DraftEnd>)> {
+        let stays = |e| (e, None);
         match data {
-            DraftData::NewRoute(r) => self.save_route(r),
+            DraftData::NewRoute(r) => self.save_route(r).map(|()| vec![r.id]).map_err(stays),
             DraftData::NewMarks(marks) => {
                 let mut saved = Vec::new();
                 for w in marks {
@@ -802,13 +1245,36 @@ impl Engine {
                         for s in saved {
                             let _ = self.delete_waypoint(s);
                         }
-                        return Err(e);
+                        return Err(stays(e));
                     }
                     saved.push(w.id);
                 }
-                Ok(())
+                Ok(saved)
             }
-            DraftData::NewTrack(t) => self.save_track(t),
+            DraftData::NewTrack(t) => self.save_track(t).map(|()| vec![t.id]).map_err(stays),
+            DraftData::StartRoute(proposed) => {
+                let changed = |why: &str| {
+                    let e = EngineError::InvalidInput(why.into());
+                    (e, Some(DraftEnd::RouteChanged))
+                };
+                let route = match self.get_route(proposed.id) {
+                    Ok(r) => r,
+                    Err(EngineError::NotFound) => return Err(changed("The route was deleted")),
+                    Err(e) => return Err(stays(e)),
+                };
+                if route != *proposed {
+                    return Err(changed("The route has changed since it was proposed"));
+                }
+                match self.start_following(route, true) {
+                    Ok(()) => Ok(Vec::new()),
+                    // A route started while this draft was out of the queue,
+                    // where it could not be dropped.
+                    Err(e) if self.nav_pub().active().is_some() => {
+                        Err((e, Some(DraftEnd::RouteStarted)))
+                    }
+                    Err(e) => Err(stays(e)),
+                }
+            }
         }
     }
 
@@ -817,15 +1283,291 @@ impl Engine {
         if let (Some(plugin), Some(m)) = (d.source.plugin(), self.plugin_manager()) {
             m.draft_result(plugin, d.id.to_string(), approved);
         }
-        self.emit_engine(EngineEvent::Plugins(PluginEvent::DraftsChanged));
+        self.emit_drafts_changed();
     }
 
-    /// Drafts past their 24 hours are dropped and their plugins told
+    /// Drafts past their time are dropped and their plugins told
     /// "not approved".
     fn settle_expired_drafts(&self) {
         let gone = self.drafts_queue().expire();
         for d in &gone {
             self.draft_done(d, false);
         }
+    }
+
+    // AI apps.
+
+    /// Queue what an AI app proposes, after checking it as a plugin's is
+    /// checked. Nothing is saved or followed until a person approves it.
+    /// Only a draft to follow a route takes `core`, for one snapshot.
+    pub fn add_ai_draft(&self, d: &AiDraft) -> std::result::Result<DraftSummary, AiDraftRefused> {
+        let queue = self.drafts_queue();
+        self.settle_expired_drafts();
+        let now = queue.now();
+        let (now_ms, made_ms) = (now.timestamp_millis(), d.made.timestamp_millis());
+        let lifetime = match d.what {
+            AiDraftData::New(_) => LIFETIME_MS,
+            AiDraftData::StartRoute(_) => FOLLOW_LIFETIME_MS,
+        };
+        if made_ms.saturating_sub(now_ms) > MAX_AHEAD_MS
+            || now_ms.saturating_sub(made_ms) >= lifetime
+        {
+            return Err(AiDraftRefused::Expired);
+        }
+        let source = DraftSource::Ai(d.app);
+        if !queue.has_room(&source) {
+            return Err(AiDraftRefused::TooMany);
+        }
+        let (data, note) = match &d.what {
+            AiDraftData::New(ProposedData::NewTrack(_)) => {
+                return Err(AiDraftRefused::Bad("a track can't be proposed".into()));
+            }
+            AiDraftData::New(new) => {
+                let proposal = DraftProposal {
+                    data: new.clone(),
+                    note: d.note.clone(),
+                };
+                build(&proposal, now).map_err(AiDraftRefused::Bad)?
+            }
+            AiDraftData::StartRoute(id) => {
+                let data = DraftData::StartRoute(self.route_to_propose(*id)?);
+                check(&data).map_err(AiDraftRefused::Bad)?;
+                (data, clean_note(&d.note))
+            }
+        };
+        let follow = matches!(data, DraftData::StartRoute(_));
+        let name = clean_name(&d.app_name, "AI app");
+        let draft = queue
+            .push(d.id, source, name, data, note, made_ms.min(now_ms))
+            .map_err(|e| match e {
+                AddError::TooMany => AiDraftRefused::TooMany,
+                AddError::TooMuch => AiDraftRefused::Bad("the draft is too large".into()),
+                AddError::Known => AiDraftRefused::Bad("this draft is already known".into()),
+            })?;
+        // A route started since the snapshot found no draft to drop.
+        if follow && self.nav_pub().active().is_some() {
+            queue.remove(d.id, None);
+            return Err(AiDraftRefused::Following);
+        }
+        self.emit_drafts_changed();
+        Ok((&draft).into())
+    }
+
+    /// The saved route an AI proposes to follow, if one may be proposed now.
+    fn route_to_propose(&self, id: Uuid) -> std::result::Result<Route, AiDraftRefused> {
+        let now = self.nav_snapshot();
+        if !now.safety_open {
+            return Err(AiDraftRefused::NotReady);
+        }
+        if matches!(now.mob, MobState::Active(_)) {
+            return Err(AiDraftRefused::Mob);
+        }
+        if now.following.is_some() {
+            return Err(AiDraftRefused::Following);
+        }
+        self.get_route(id).map_err(|e| match e {
+            EngineError::NotFound => AiDraftRefused::NoSuchRoute,
+            _ => AiDraftRefused::NotReady,
+        })
+    }
+
+    /// Check one AI draft against the charts, if one needs it: it is new, or
+    /// the charts or the safety depth have changed. False: none does, or the
+    /// charts are not read yet. Takes seconds for a long route, so it is
+    /// called on a thread of its own. Never takes `core`.
+    pub fn check_ai_draft(&self) -> bool {
+        let Some(key) = self.drop_old_checks() else {
+            return false;
+        };
+        let queue = self.drafts_queue();
+        let Some((id, points)) = queue.next_unchecked() else {
+            return false;
+        };
+        let found = catch_unwind(AssertUnwindSafe(|| {
+            self.check_draft_route(&points, key.safety_depth_m())
+        }))
+        .unwrap_or_else(|_| DraftCheck::Failed(CHECK_FAILED.into()));
+        // If the charts changed meanwhile it stays unchecked for the next call.
+        if self.chart_check_key() == Some(key) && queue.set_check(id, found, key) {
+            self.emit_drafts_changed();
+        }
+        true
+    }
+
+    fn check_draft_route(&self, points: &[LatLon], min_depth_m: f64) -> DraftCheck {
+        let wire = |p: LatLon| dhruva_plugin_protocol::LatLon {
+            lat_deg: p.lat,
+            lon_deg: p.lon,
+        };
+        let segments: Vec<ChartSegment> = points
+            .windows(2)
+            .map(|w| ChartSegment {
+                from: wire(w[0]),
+                to: wire(w[1]),
+            })
+            .collect();
+        let too_long = || DraftCheck::Failed("The route is too long to check.".into());
+        if segments.len() > MAX_CHECK_SEGMENTS {
+            return too_long();
+        }
+        let asked = asked(min_depth_m);
+        let options = ChartOptions {
+            min_depth_m,
+            clearance_m: asked.clearance_m,
+        };
+        let started = Instant::now();
+        let mut results = Vec::with_capacity(segments.len());
+        for legs in segments.chunks(CHECK_CHUNK) {
+            loop {
+                match self.check_chart_segments(legs, &options) {
+                    Ok(r) if r.len() == legs.len() => {
+                        results.extend(r);
+                        break;
+                    }
+                    Err(HostError::Busy) if started.elapsed() < CHECK_LIMIT => {
+                        std::thread::sleep(CHECK_RETRY);
+                    }
+                    Err(HostError::Busy | HostError::TooLarge) => return too_long(),
+                    Ok(_) | Err(_) => return DraftCheck::Failed(CHECK_FAILED.into()),
+                }
+            }
+        }
+        let (missing, unread) = self.chart_gaps();
+        let mut gaps = Vec::new();
+        if missing {
+            gaps.push("A chart folder is missing. No leg is called clear.".to_string());
+        }
+        if unread {
+            gaps.push("Some charts could not be read.".to_string());
+        }
+        let with_gaps = |legs: usize| {
+            let mut all = findings(&results, asked, legs);
+            all.extend(gaps.iter().cloned());
+            all
+        };
+        DraftCheck::Done {
+            worst: with_gaps(WARNING_LEGS).into_iter().next(),
+            findings: with_gaps(NOTE_LEGS),
+            min_depth_m,
+        }
+    }
+
+    /// What drafts are checked against now (`None` before the first chart
+    /// scan has ended). A check against anything else no longer counts.
+    fn drop_old_checks(&self) -> Option<ChartCheckKey> {
+        let key = self.chart_check_key()?;
+        if self.drafts_queue().stale(key) {
+            self.emit_drafts_changed();
+        }
+        Some(key)
+    }
+
+    /// Drop the AI drafts past their time, the ones to follow a route while
+    /// a route is followed, and those `keep` refuses (by app and kind). Of
+    /// the last no end is recorded. Never takes `core`; `keep` is called
+    /// with no lock held.
+    pub fn settle_ai_drafts(&self, keep: &dyn Fn(Uuid, DraftKind) -> bool) {
+        self.settle_expired_drafts();
+        // A followed route can come back late, when the safety file opens.
+        if self.nav_pub().active().is_some() {
+            self.drop_follow_drafts(None, DraftEnd::RouteStarted);
+        }
+        let queue = self.drafts_queue();
+        let mut any = false;
+        for d in queue.summaries() {
+            if d.source.ai().is_some_and(|app| !keep(app, d.kind)) {
+                any |= queue.remove(d.id, None).is_some();
+            }
+        }
+        if any {
+            self.emit_drafts_changed();
+        }
+    }
+
+    /// How AI drafts ended since the last call, the oldest first: the latest
+    /// 500 at most.
+    pub fn take_ai_ends(&self) -> Vec<AiDraftEnd> {
+        std::mem::take(&mut lock(&self.drafts_queue().m).ends).into()
+    }
+
+    /// Route `route` was edited or deleted, or a route was started (`None`).
+    /// Called with no lock held.
+    pub(crate) fn drop_follow_drafts(&self, route: Option<Uuid>, end: DraftEnd) {
+        if self.drafts_queue().drop_follow(route, end) {
+            self.emit_drafts_changed();
+        }
+    }
+
+    fn emit_drafts_changed(&self) {
+        self.emit_engine(EngineEvent::Plugins(PluginEvent::DraftsChanged));
+    }
+
+    /// Test hook: `pause` runs in `approve_draft` when the draft is out of
+    /// the queue and not applied yet, with no lock held.
+    #[doc(hidden)]
+    pub fn set_approve_pause(&self, pause: Option<InstallPause>) {
+        *lock(&self.drafts_queue().approve_pause) = pause;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::EngineConfig;
+
+    /// `merge_safety` publishes a route that was followed before a restart
+    /// without going through `activate_route`, so nothing drops the draft
+    /// then: the next settle must.
+    #[test]
+    fn follow_dropped_when_a_route_comes_back_late() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let e = Engine::open(EngineConfig {
+            no_tick_thread: true,
+            no_tides: true,
+            plugins_disabled: true,
+            ..EngineConfig::new(dir.path().join("data"), vec![])
+        })
+        .unwrap();
+        let point = Waypoint {
+            id: Uuid::new_v4(),
+            name: "A".into(),
+            pos: LatLon {
+                lat: 15.5,
+                lon: 73.8,
+            },
+            sym: None,
+            note: None,
+            created: None,
+            eta: None,
+        };
+        let route = Route {
+            id: Uuid::new_v4(),
+            name: "Home".into(),
+            points: vec![point],
+        };
+        e.save_route(&route).unwrap();
+        let draft = AiDraft {
+            id: Uuid::new_v4(),
+            app: Uuid::new_v4(),
+            app_name: "App".into(),
+            made: Utc::now(),
+            what: AiDraftData::StartRoute(route.id),
+            note: None,
+        };
+        e.add_ai_draft(&draft).unwrap();
+        e.settle_ai_drafts(&|_, _| true);
+        assert_eq!(e.drafts().len(), 1, "nothing is followed yet");
+        e.nav_pub()
+            .set_active(Some(crate::plugins::services::ActiveInfo {
+                id: Uuid::new_v4().to_string(),
+                name: "Earlier".into(),
+                legs: 0,
+                length_nm: 0.0,
+                points: vec![],
+            }));
+        e.settle_ai_drafts(&|_, _| true);
+        assert!(e.drafts().is_empty());
+        let ends: Vec<_> = e.take_ai_ends().into_iter().map(|x| x.end).collect();
+        assert_eq!(ends, [DraftEnd::RouteStarted]);
     }
 }

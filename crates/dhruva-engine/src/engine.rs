@@ -173,6 +173,7 @@ use crate::anchor::{AnchorConfig, AnchorState, AnchorWatch};
 use crate::data_slot::{
     Aux, DataSlot, DataStoreError, MISSING_NOTICE, MainOpen, OPENING_MESSAGE, open_main,
 };
+use crate::drafts::DraftEnd;
 use crate::error::EngineError;
 use crate::folder_order::{FolderFacts, effective_order, merge_moved};
 use crate::follow::{DEFAULT_ARRIVAL_RADIUS_NM, FollowStatus, RouteFollower};
@@ -1563,6 +1564,22 @@ struct DataState {
     notice: Option<String>,
 }
 
+/// What a chart check read (see `Engine::chart_check_key`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ChartCheckKey {
+    charts: u64,
+    /// The bits of the safety depth in metres.
+    safety_depth: u64,
+    /// How many charts could not be read: one can fail long after the scan.
+    errors: usize,
+}
+
+impl ChartCheckKey {
+    pub fn safety_depth_m(self) -> f64 {
+        f64::from_bits(self.safety_depth)
+    }
+}
+
 /// The state of `data` until the first try at main ends.
 fn opening_error() -> DataStoreError {
     DataStoreError {
@@ -2891,6 +2908,49 @@ impl Engine {
         dhruva_plugin_protocol::HostError,
     > {
         self.chart_check().check_segments(segments, options)
+    }
+
+    /// What a chart check would read now, to know when its answer is old.
+    /// `None` until the first chart scan has ended. Never takes `core`.
+    pub(crate) fn chart_check_key(&self) -> Option<ChartCheckKey> {
+        if !self.inner.first_scan_done() {
+            return None;
+        }
+        let q = self.chart_check();
+        Some(ChartCheckKey {
+            charts: q.data().generation(),
+            safety_depth: q.safety_depth_m().to_bits(),
+            errors: lock(&self.inner.charts).errors.len(),
+        })
+    }
+
+    /// Whether a chart folder is missing, and whether a chart (or a folder
+    /// inside one) could not be read. Reads the folders, with no lock held.
+    pub(crate) fn chart_gaps(&self) -> (bool, bool) {
+        let library = self.inner.library_dirs();
+        let (dirs, out, errors) = {
+            let c = lock(&self.inner.charts);
+            (c.dirs.clone(), c.library_out.clone(), c.errors.clone())
+        };
+        let failed = |dir: &PathBuf| errors.iter().any(|(p, _)| normalise(p) == normalise(dir));
+        // An empty folder is most often a card that is not in. The app's own
+        // Charts folder may well be empty.
+        let gone = |dir: &PathBuf| match std::fs::read_dir(dir) {
+            Ok(mut entries) => {
+                entries.next().is_none() && !library.iter().any(|l| normalise(l) == normalise(dir))
+            }
+            Err(_) => true,
+        };
+        let missing: Vec<&PathBuf> = dirs
+            .iter()
+            .filter(|d| failed(d) || gone(d))
+            .chain(&out)
+            .collect();
+        let unread = errors.iter().any(|(p, _)| {
+            // The data file's own error is in the list too.
+            *p != self.inner.db_path && !missing.iter().any(|d| normalise(d) == normalise(p))
+        });
+        (!missing.is_empty(), unread)
     }
 
     fn chart_check(&self) -> &crate::plugins::chart_query::ChartQuery {
@@ -5017,6 +5077,7 @@ impl Engine {
         lock_data(&self.inner.data).store()?.save_route(r)?;
         // `data` is let go before `core` is taken.
         refresh_suspended_route(&self.inner, r);
+        self.drop_follow_drafts(Some(r.id), DraftEnd::RouteChanged);
         Ok(())
     }
 
@@ -5053,6 +5114,7 @@ impl Engine {
         if let Err(e) = self.stop_following_route(id) {
             eprintln!("dhruva: could not stop following the deleted route: {e}");
         }
+        self.drop_follow_drafts(Some(id), DraftEnd::RouteChanged);
         Ok(())
     }
 
@@ -5103,10 +5165,26 @@ impl Engine {
         // Read the route on `aux` first and let go of it: `core` is never
         // taken while `aux` is held.
         let route = self.get_route(id)?;
+        self.start_following(route, false)
+    }
+
+    /// Follow `route`, a saved route as it is now. With `only_if_idle` (a
+    /// proposal a person approved) it is refused while a route is followed,
+    /// or while a stored one may still come back from a locked safety file;
+    /// this is checked under the same lock as the start.
+    pub(crate) fn start_following(&self, route: Route, only_if_idle: bool) -> Result<()> {
         let info = active_info(&route);
         let mut core = lock_core(&self.inner.core);
         if core.mob.is_active() {
             return Err(EngineError::InvalidInput("Clear the MOB first".into()));
+        }
+        if only_if_idle {
+            if core.follower.is_some() {
+                return Err(EngineError::InvalidInput(
+                    "A route is being followed. Stop it first".into(),
+                ));
+            }
+            core.safety.store()?;
         }
         core.follow_touched = true;
         core.follower = Some(RouteFollower::new(route, DEFAULT_ARRIVAL_RADIUS_NM));
@@ -5117,6 +5195,8 @@ impl Engine {
         self.inner.nav_pub.set_active(Some(info));
         self.inner.emit(EngineEvent::Follow(None));
         self.inner.send_gps_request(&mut core);
+        drop(core);
+        self.drop_follow_drafts(None, DraftEnd::RouteStarted);
         Ok(())
     }
 
@@ -5382,6 +5462,8 @@ impl Engine {
         self.inner.nav_pub.resume_active();
         self.inner.emit(EngineEvent::Follow(None));
         self.inner.send_gps_request(&mut core);
+        drop(core);
+        self.drop_follow_drafts(None, DraftEnd::RouteStarted);
         Ok(())
     }
 

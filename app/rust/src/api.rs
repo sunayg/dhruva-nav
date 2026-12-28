@@ -5385,6 +5385,8 @@ impl From<dhruva_engine::DraftSummary> for DraftDto {
                 DraftKind::Route => DraftKindDto::Route,
                 DraftKind::Marks => DraftKindDto::Marks,
                 DraftKind::Track => DraftKindDto::Track,
+                // Until the app has a kind for it. No AI draft is made yet.
+                DraftKind::StartRoute => DraftKindDto::Route,
             },
             name: d.name,
             points: Vec::new(),
@@ -5401,7 +5403,7 @@ impl From<dhruva_engine::DraftSummary> for DraftDto {
 fn draft_points_of(d: dhruva_engine::Draft) -> Vec<DraftPointDto> {
     use dhruva_engine::DraftData;
     match d.data {
-        DraftData::NewRoute(r) => r
+        DraftData::NewRoute(r) | DraftData::StartRoute(r) => r
             .points
             .into_iter()
             .map(|w| DraftPointDto {
@@ -6057,6 +6059,7 @@ mod tests {
             note: Some("fair wind".into()),
             summary: "New route".into(),
             created_ms: 7,
+            check: None,
             hash: [9; 32],
         };
         let summary = dhruva_engine::DraftSummary::from(&d);

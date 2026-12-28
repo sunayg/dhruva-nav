@@ -3984,6 +3984,8 @@ impl Sup {
             .map_err(|e| match e {
                 crate::drafts::AddError::TooMany => too_many_drafts(),
                 crate::drafts::AddError::TooMuch => too_much_in_drafts(),
+                // Not possible: the engine makes a plugin's draft ids.
+                crate::drafts::AddError::Known => HostError::Failed("try again".into()),
             })?;
         self.emit(PluginEvent::DraftsChanged);
         Ok(Reply::Proposed {
