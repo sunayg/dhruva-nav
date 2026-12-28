@@ -67,6 +67,9 @@ class DraftsStrip extends StatelessWidget {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final sizes = DhruvaSizes.of(context);
+    // A download's line is the plugin's: what will be fetched, and from
+    // where. It is never cut.
+    final whole = draft.kind == DraftKindDto.pluginRun;
     return Material(
       key: const Key('draftsStrip'),
       color: scheme.surface,
@@ -92,8 +95,8 @@ class DraftsStrip extends StatelessWidget {
                   children: [
                     Text(
                       '${draft.proposer} proposes: ${draft.summary} · Show',
-                      maxLines: 3,
-                      overflow: TextOverflow.ellipsis,
+                      maxLines: whole ? null : 3,
+                      overflow: whole ? null : TextOverflow.ellipsis,
                       style: theme.textTheme.titleMedium?.copyWith(
                         color: scheme.primary,
                         fontWeight: FontWeight.w800,

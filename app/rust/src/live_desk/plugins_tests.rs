@@ -572,6 +572,21 @@ fn the_page_gets_each_plugins_row_and_a_needed_allow_is_asked_for_first() {
 }
 
 #[test]
+fn the_row_of_a_stopped_plugin_reads_network_from_the_installed_plugin() {
+    let r = Rig::new();
+    let app = r.switched_on(1);
+    // The stored fact says no internet, as if an update added it since.
+    let grants = Grants::at(&r.data());
+    let mut old = app.plugins[0].clone();
+    old.network = false;
+    grants.set_plugin(app.id, &app.plugins, old, true).unwrap();
+    r.engine.plugin_set_on(ID, false).unwrap();
+    wait_until("the probe stops", || r.engine.assist_plugins().is_empty());
+    let row = r.apps.list().unwrap()[0].plugins[0].clone();
+    assert_eq!((row.id.as_str(), row.on, row.network), (ID, true, true));
+}
+
+#[test]
 fn a_five_minute_run_holds_no_socket_worker() {
     let r = Rig::new();
     let app = r.switched_on(1);

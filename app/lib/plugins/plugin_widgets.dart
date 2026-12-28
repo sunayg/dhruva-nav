@@ -54,6 +54,7 @@ class PluginSwitchRow extends StatelessWidget {
     this.detail,
     required this.value,
     required this.onChanged,
+    this.grey = false,
   });
 
   final Key switchKey;
@@ -61,6 +62,9 @@ class PluginSwitchRow extends StatelessWidget {
   final String? detail;
   final bool value;
   final ValueChanged<bool>? onChanged;
+
+  /// The title is greyed: the row can't be used now.
+  final bool grey;
 
   @override
   Widget build(BuildContext context) {
@@ -78,7 +82,19 @@ class PluginSwitchRow extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(title, style: sizes.rowTitle(theme.textTheme)),
+                    Text(
+                      title,
+                      style: sizes
+                          .rowTitle(theme.textTheme)
+                          ?.copyWith(
+                            // Still red at night, only fainter.
+                            color: grey
+                                ? theme.colorScheme.onSurface.withValues(
+                                    alpha: 0.6,
+                                  )
+                                : null,
+                          ),
+                    ),
                     if (detail != null)
                       Text(detail!, style: sizes.rowDetail(theme.textTheme)),
                   ],

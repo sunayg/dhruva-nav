@@ -26,6 +26,10 @@ const _damagedText = "The list of apps can't be read, so nobody is let in.";
 const _noVpnText = 'No VPN found. Turn on Tailscale or another VPN.';
 const _portText = 'Another program is using port 8725.';
 const _stoppedText = "Dhruva's MCP server stopped. Turn this off and on again.";
+const _needPositionText = 'Turn on Position first. It can read it.';
+const _needRoutesText = 'Turn on Routes and marks first. It can read them.';
+const _tellsPositionText =
+    'This app could tell it where the boat is, and it can use the internet.';
 const _forwardedText =
     'Something on this computer, such as Tailscale Funnel, is passing calls '
     'on to Dhruva. They are refused. Turn it off.';
@@ -864,6 +868,7 @@ class _ConnectedAppsPageState extends State<ConnectedAppsPage> {
             ? null
             : (on) => change(AppAllow(routes: app.routes, position: on)),
       ),
+      for (final plugin in app.plugins) _plugin(app, plugin),
       Align(
         alignment: Alignment.centerLeft,
         child: _button(
@@ -874,5 +879,30 @@ class _ConnectedAppsPageState extends State<ConnectedAppsPage> {
       ),
       Divider(height: sizes.sectionGap),
     ];
+  }
+
+  /// One plugin's switch for [app]. Grey while the app may not read what the
+  /// plugin may remember; one that is on can still be switched off.
+  Widget _plugin(ConnectedApp app, AppPlugin plugin) {
+    final missing = [
+      if (plugin.needs.contains('Position') && !app.position) _needPositionText,
+      if (plugin.needs.contains('Routes and marks') && !app.routes)
+        _needRoutesText,
+    ];
+    final lines = [
+      ...missing,
+      if (app.position && plugin.network) _tellsPositionText,
+    ];
+    final grey = missing.isNotEmpty;
+    return PluginSwitchRow(
+      switchKey: Key('appPlugin_${app.id}_${plugin.id}'),
+      title: plugin.name,
+      detail: lines.isEmpty ? null : lines.join('\n'),
+      grey: grey,
+      value: plugin.on_,
+      onChanged: _busy || (grey && !plugin.on_)
+          ? null
+          : (on) => _change(() => _api.setAppPlugin(app.id, plugin.id, on: on)),
+    );
   }
 }

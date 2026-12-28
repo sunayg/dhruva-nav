@@ -17,6 +17,7 @@ use dhruva_ai_tools::live::words::{
 use dhruva_ai_tools::live::{ForecastNow, No, PluginNow, PluginsNow, RunNow, Told, ToolNow};
 use dhruva_engine::Engine;
 use dhruva_engine::plugins::assist::{AssistPlugin, AssistRefused, AssistState};
+use dhruva_plugin_protocol::Permission;
 use uuid::Uuid;
 
 use super::{LiveDesk, end, lock};
@@ -86,10 +87,16 @@ impl LiveDesk {
             .map_or_else(Vec::new, |e| e.assist_plugins())
     }
 
-    /// The installed plugin's name, running or not.
-    pub(crate) fn plugin_name(&self, id: &str) -> Option<String> {
+    /// The installed plugin's name, and whether it may use the internet,
+    /// running or not.
+    pub(crate) fn installed(&self, id: &str) -> Option<(String, bool)> {
         let plugins = self.engine.upgrade()?.plugins();
-        plugins.into_iter().find(|p| p.id == id).map(|p| p.name)
+        let p = plugins.into_iter().find(|p| p.id == id)?;
+        let network = p
+            .permissions
+            .iter()
+            .any(|(permission, _, granted)| *permission == Permission::Network && *granted);
+        Some((p.name, network))
     }
 
     /// The app as the list has it now.
