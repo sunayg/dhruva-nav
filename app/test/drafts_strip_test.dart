@@ -34,6 +34,7 @@ DraftDto draftOf({
   String sourceName = 'Range rings',
   String summary = 'a route of 3 points, 42 nm',
 }) => DraftDto(
+  fromAi: false,
   id: id,
   plugin: ringsId,
   sourceName: sourceName,

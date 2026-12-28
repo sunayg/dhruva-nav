@@ -21,6 +21,7 @@ const _start = 1800000000000;
 const _day = 86400000;
 
 DraftDto _trip({int extra = 0, int? lastEta}) => DraftDto(
+  fromAi: false,
   id: 'd1',
   plugin: ringsId,
   sourceName: 'Weather routing',

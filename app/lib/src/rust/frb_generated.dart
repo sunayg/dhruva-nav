@@ -8937,8 +8937,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   DraftDto dco_decode_draft_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 11)
-      throw Exception('unexpected arr length: expect 11 but see ${arr.length}');
+    if (arr.length != 14)
+      throw Exception('unexpected arr length: expect 14 but see ${arr.length}');
     return DraftDto(
       id: dco_decode_String(arr[0]),
       plugin: dco_decode_String(arr[1]),
@@ -8951,6 +8951,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       note: dco_decode_opt_String(arr[8]),
       createdMs: dco_decode_i_64(arr[9]),
       hash: dco_decode_list_prim_u_8_strict(arr[10]),
+      fromAi: dco_decode_bool(arr[11]),
+      warning: dco_decode_opt_String(arr[12]),
+      checkNote: dco_decode_opt_String(arr[13]),
     );
   }
 
@@ -11932,6 +11935,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_note = sse_decode_opt_String(deserializer);
     var var_createdMs = sse_decode_i_64(deserializer);
     var var_hash = sse_decode_list_prim_u_8_strict(deserializer);
+    var var_fromAi = sse_decode_bool(deserializer);
+    var var_warning = sse_decode_opt_String(deserializer);
+    var var_checkNote = sse_decode_opt_String(deserializer);
     return DraftDto(
       id: var_id,
       plugin: var_plugin,
@@ -11944,6 +11950,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       note: var_note,
       createdMs: var_createdMs,
       hash: var_hash,
+      fromAi: var_fromAi,
+      warning: var_warning,
+      checkNote: var_checkNote,
     );
   }
 
@@ -15868,6 +15877,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_String(self.note, serializer);
     sse_encode_i_64(self.createdMs, serializer);
     sse_encode_list_prim_u_8_strict(self.hash, serializer);
+    sse_encode_bool(self.fromAi, serializer);
+    sse_encode_opt_String(self.warning, serializer);
+    sse_encode_opt_String(self.checkNote, serializer);
   }
 
   @protected

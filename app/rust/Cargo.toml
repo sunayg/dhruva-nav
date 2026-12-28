@@ -29,6 +29,8 @@ jni = "0.21"
 # The AI apps' list and gate (its `gate` feature only: no engine, no MCP).
 [target.'cfg(target_os = "linux")'.dependencies]
 dhruva-ai-tools = { path = "../../crates/dhruva-ai-tools" }
+# The desk's chart-check thread runs at a low priority.
+rustix = { version = "1", features = ["process"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"

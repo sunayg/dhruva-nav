@@ -310,6 +310,10 @@ pub enum AiDraftData {
     StartRoute(Uuid),
 }
 
+/// [`AiDraftRefused::Bad`] texts for a draft that is not at fault: it waits.
+pub const ALREADY_KNOWN: &str = "this draft is already known";
+pub const TOO_LARGE: &str = "the draft is too large";
+
 /// Why an AI's draft was not queued.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AiDraftRefused {
@@ -1341,8 +1345,8 @@ impl Engine {
             .push(d.id, source, name, data, note, made_ms.min(now_ms))
             .map_err(|e| match e {
                 AddError::TooMany => AiDraftRefused::TooMany,
-                AddError::TooMuch => AiDraftRefused::Bad("the draft is too large".into()),
-                AddError::Known => AiDraftRefused::Bad("this draft is already known".into()),
+                AddError::TooMuch => AiDraftRefused::Bad(TOO_LARGE.into()),
+                AddError::Known => AiDraftRefused::Bad(ALREADY_KNOWN.into()),
             })?;
         // A route started since the snapshot found no draft to drop.
         if follow && self.nav_pub().active().is_some() {

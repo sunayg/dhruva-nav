@@ -31,6 +31,7 @@ String _kindName(DraftKindDto k) => switch (k) {
   DraftKindDto.route => 'Route',
   DraftKindDto.marks => 'Marks',
   DraftKindDto.track => 'Track',
+  DraftKindDto.startRoute => 'Follow route',
 };
 
 /// What the sheet shows, with its two buttons.
@@ -236,6 +237,9 @@ extension DraftWithPoints on DraftDto {
     note: note,
     createdMs: createdMs,
     hash: hash,
+    fromAi: fromAi,
+    warning: warning,
+    checkNote: checkNote,
   );
 }
 
