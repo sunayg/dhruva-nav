@@ -1207,6 +1207,16 @@ impl Charts {
         true
     }
 
+    /// Record what the chart check could not read, once. True when new.
+    fn check_failed(&mut self, path: PathBuf, why: &str) -> bool {
+        let line = (path, why.to_string());
+        let new = !self.errors.contains(&line);
+        if new {
+            self.errors.push(line);
+        }
+        new
+    }
+
     /// Record the cells that could not be loaded for work done at chart
     /// generation `generation` (see [`Charts::cell_failed`]). Only against
     /// the chart set it was done with: a rescan or a settings change since
@@ -5175,26 +5185,38 @@ impl Engine {
         // Read the route on `aux` first and let go of it: `core` is never
         // taken while `aux` is held.
         let route = self.get_route(id)?;
-        self.start_following(route, false)
+        self.start_following(route, None)
     }
 
-    /// Follow `route`, a saved route as it is now. With `only_if_idle` (a
+    /// Follow `route`, a saved route as it is now. With `approved` (a
     /// proposal a person approved) it is refused while a route is followed,
-    /// or while a stored one may still come back from a locked safety file;
-    /// this is checked under the same lock as the start.
-    pub(crate) fn start_following(&self, route: Route, only_if_idle: bool) -> Result<()> {
+    /// while a stored one may still come back from a locked safety file, or
+    /// if the draft was dropped while it was out of the queue; all this is
+    /// checked under the same lock as the start.
+    pub(crate) fn start_following(
+        &self,
+        route: Route,
+        approved: Option<&std::sync::OnceLock<DraftEnd>>,
+    ) -> Result<()> {
         let info = active_info(&route);
         let mut core = lock_core(&self.inner.core);
         if core.mob.is_active() {
             return Err(EngineError::InvalidInput("Clear the MOB first".into()));
         }
-        if only_if_idle {
+        if let Some(dropped) = approved {
             if core.follower.is_some() {
                 return Err(EngineError::InvalidInput(
                     "A route is being followed. Stop it first".into(),
                 ));
             }
             core.safety.store()?;
+            if let Some(end) = dropped.get() {
+                let why = match end {
+                    DraftEnd::RouteChanged => "The route has changed since it was proposed",
+                    _ => "A route was started since it was proposed",
+                };
+                return Err(EngineError::InvalidInput(why.into()));
+            }
         }
         core.follow_touched = true;
         core.follower = Some(RouteFollower::new(route, DEFAULT_ARRIVAL_RADIUS_NM));
@@ -7838,6 +7860,8 @@ impl Inner {
                 core.follow_note = None;
                 core.follow_last = None;
                 reconcile_follow(core, now);
+                // Before the event: whoever hears it sees no route.
+                self.nav_pub.set_active(None);
             } else {
                 core.follow_status = Some(st.clone());
             }
@@ -8990,7 +9014,25 @@ impl EngineCharts {
             lost,
         });
         *held = Some(s.clone());
+        drop(held);
+        // A chart of the saved list that no longer opens is named.
+        inner.note_open_failures(&s.catalog);
         Some(s)
+    }
+
+    /// Put a failure the chart check met in the chart errors, if `s` is
+    /// still the chart set; `note` says whether it was new.
+    fn record(&self, s: &ChartSnap, note: impl FnOnce(&mut Charts) -> bool) {
+        let Some(inner) = self.inner.upgrade() else {
+            return;
+        };
+        let new = {
+            let mut c = lock(&inner.charts);
+            Arc::ptr_eq(&c.catalog, &s.catalog) && note(&mut c)
+        };
+        if new {
+            inner.emit(EngineEvent::ChartsChanged);
+        }
     }
 
     /// The ENC cells meeting `b`, and those that could not be read.
@@ -9013,12 +9055,24 @@ impl EngineCharts {
             let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 src.as_vector().map(|e| e.prepared())
             }));
-            let Ok(Some(Ok(cell))) = got else {
-                out.failed.push(crate::plugins::chart_query::FailedChart {
-                    name: src.info().name.clone(),
-                    bounds: Some(*bounds),
-                });
-                continue;
+            let cell = match got {
+                Ok(Some(Ok(cell))) => cell,
+                other => {
+                    // One that did not open was named with the snapshot.
+                    let why = match other {
+                        Ok(Some(Err(e))) => Some(e.to_string()),
+                        Ok(_) => None,
+                        Err(_) => Some("the reader failed".to_string()),
+                    };
+                    if let Some(why) = why {
+                        self.record(&s, |c| c.cell_failed(&src.info().path, why));
+                    }
+                    out.failed.push(crate::plugins::chart_query::FailedChart {
+                        name: src.info().name.clone(),
+                        bounds: Some(*bounds),
+                    });
+                    continue;
+                }
             };
             out.cells.push(crate::plugins::chart_query::CellRef {
                 name: src.info().name.clone(),
@@ -9061,7 +9115,10 @@ impl crate::plugins::chart_query::ChartData for EngineCharts {
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| set.finest_cells_for(id)));
             let failed =
                 |name: String| crate::plugins::chart_query::FailedChart { name, bounds: None };
+            // Not the set's own path, which may be a chart folder.
+            let part = set.root().join("CM93 set");
             let Ok(got) = got else {
+                self.record(&s, |c| c.check_failed(part, "CM93 set could not be read"));
                 out.failed.push(failed(set.info().name.clone()));
                 continue;
             };
@@ -9072,6 +9129,9 @@ impl crate::plugins::chart_query::ChartData for EngineCharts {
             }
             if got.capped {
                 // Some of its cells here were left out.
+                self.record(&s, |c| {
+                    c.check_failed(part, "too many CM93 cells in one place: not all were read")
+                });
                 out.failed.push(failed(set.info().name.clone()));
             }
             for (level, path, cell) in got.cells {
@@ -9097,6 +9157,13 @@ impl crate::plugins::chart_query::ChartData for EngineCharts {
             }
         }
         out
+    }
+
+    fn bad_cell(&self, name: &str) {
+        let Some(s) = self.snap() else { return };
+        self.record(&s, |c| {
+            c.check_failed(PathBuf::from(name), "vector chart could not be checked")
+        });
     }
 
     fn rasters_in(&self, b: &dhruva_core::Bounds) -> Vec<crate::plugins::chart_query::RasterRef> {

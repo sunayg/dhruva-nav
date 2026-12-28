@@ -31,7 +31,8 @@
 
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
@@ -79,6 +80,8 @@ const CHECK_CHUNK: usize = 100;
 const CHECK_LIMIT: Duration = Duration::from_secs(30);
 /// The wait after the chart check answered `Busy`.
 const CHECK_RETRY: Duration = Duration::from_millis(100);
+/// How long until a route the chart check was too busy for is tried again.
+const BUSY_AGAIN_MS: i64 = 60 * 1000;
 /// Leg numbers named in a warning, and in the full note.
 const WARNING_LEGS: usize = 3;
 const NOTE_LEGS: usize = 10;
@@ -212,6 +215,7 @@ pub struct DraftSummary {
 }
 
 const CHECK_FAILED: &str = "The route could not be checked.";
+const CHECK_BUSY: &str = "The route could not be checked now.";
 const FOLLOW_WAY: &str = "The way from the boat to the first point is not checked.";
 
 impl DraftSummary {
@@ -270,9 +274,12 @@ impl From<&Draft> for DraftSummary {
             DraftData::NewRoute(r) => (DraftKind::Route, Some(r.name.clone()), r.points.len()),
             DraftData::NewMarks(m) => (DraftKind::Marks, None, m.len()),
             DraftData::NewTrack(t) => (DraftKind::Track, Some(t.name.clone()), t.points.len()),
-            DraftData::StartRoute(r) => {
-                (DraftKind::StartRoute, Some(r.name.clone()), r.points.len())
-            }
+            // A saved route's name is as it was typed or imported.
+            DraftData::StartRoute(r) => (
+                DraftKind::StartRoute,
+                Some(clean_name(&r.name, "Route")),
+                r.points.len(),
+            ),
         };
         DraftSummary {
             id: d.id,
@@ -406,7 +413,10 @@ fn clean_name(s: &str, fallback: &str) -> String {
 /// The name as the summary shows it: at most 40 characters, so the facts
 /// after it (legs, length) are always on screen.
 fn summary_name(s: &str) -> String {
-    cut_chars(s, MAX_SUMMARY_NAME_CHARS).trim_end().to_string()
+    let name = clean_name(s, "Route");
+    cut_chars(&name, MAX_SUMMARY_NAME_CHARS)
+        .trim_end()
+        .to_string()
 }
 
 fn clean_note(s: &Option<String>) -> Option<String> {
@@ -795,6 +805,8 @@ struct Item {
     age: Age,
     /// What the draft was checked against; `None` until it is checked.
     checked: Option<ChartCheckKey>,
+    /// When to check again, after the chart check was too busy.
+    retry_ms: Option<i64>,
 }
 
 /// How old an AI's draft is. A clock set back must not make it younger, so
@@ -852,7 +864,17 @@ impl Item {
         self.draft.check = Some(check);
         self.draft.hash = self.draft.compute_hash();
         self.checked = against;
+        self.retry_ms = None;
     }
+}
+
+/// A draft that is out of the queue.
+struct Out {
+    id: Uuid,
+    /// The route a follow draft is for.
+    follow: Option<Uuid>,
+    /// Set when it would have been dropped from the queue.
+    dropped: Arc<OnceLock<DraftEnd>>,
 }
 
 #[derive(Default)]
@@ -860,7 +882,7 @@ struct Inner {
     next_seq: u64,
     items: Vec<Item>,
     /// Drafts taken out to be applied, neither back nor finished.
-    out: Vec<Uuid>,
+    out: Vec<Out>,
     /// Ends of AI drafts not taken yet, the oldest first.
     ends: VecDeque<AiDraftEnd>,
 }
@@ -886,7 +908,7 @@ impl Inner {
     /// it back.
     fn known(&self, id: Uuid) -> bool {
         self.items.iter().any(|i| i.draft.id == id)
-            || self.out.contains(&id)
+            || self.out.iter().any(|o| o.id == id)
             || self.ends.iter().any(|e| e.draft == id)
     }
 
@@ -906,7 +928,7 @@ impl Inner {
 }
 
 /// A draft taken out to be applied: `restore` puts it back, `finish` ends it.
-pub(crate) struct Taken(Item);
+pub(crate) struct Taken(Item, Arc<OnceLock<DraftEnd>>);
 
 impl Taken {
     pub fn draft(&self) -> &Draft {
@@ -922,6 +944,11 @@ pub struct Drafts {
     approve_pause: Mutex<Option<InstallPause>>,
     /// Test hook: runs inside the chart check, with no lock held.
     check_pause: Mutex<Option<InstallPause>>,
+    /// Test hook: runs between queueing a follow draft and reading its
+    /// route again, with no lock held.
+    propose_pause: Mutex<Option<InstallPause>>,
+    /// Test hook: the chart check answers `Busy` and has no time left.
+    check_busy: AtomicBool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -935,6 +962,8 @@ impl Drafts {
             m: Mutex::new(Inner::default()),
             approve_pause: Mutex::new(None),
             check_pause: Mutex::new(None),
+            propose_pause: Mutex::new(None),
+            check_busy: AtomicBool::new(false),
         }
     }
 
@@ -1004,6 +1033,7 @@ impl Drafts {
             bytes,
             age,
             checked: None,
+            retry_ms: None,
         });
         Ok(draft)
     }
@@ -1042,6 +1072,12 @@ impl Drafts {
         for d in &gone {
             g.ended(d, end, Vec::new());
         }
+        for o in &g.out {
+            if o.follow.is_some_and(|f| route.is_none_or(|id| f == id)) {
+                // The first reason stands.
+                let _ = o.dropped.set(end);
+            }
+        }
         !gone.is_empty()
     }
 
@@ -1058,26 +1094,43 @@ impl Drafts {
         any
     }
 
-    /// The oldest draft to check, and its points.
+    /// The oldest draft to check, and its points. New ones come before
+    /// those the check was too busy for.
     fn next_unchecked(&self) -> Option<(Uuid, Vec<LatLon>)> {
-        let g = lock(&self.m);
-        g.items.iter().find_map(|i| match &i.draft.data {
-            DraftData::NewRoute(r) | DraftData::StartRoute(r)
-                if i.draft.check == Some(DraftCheck::NotYet) =>
-            {
-                Some((i.draft.id, r.points.iter().map(|p| p.pos).collect()))
-            }
+        let now = self.now().timestamp_millis();
+        // A clock set back does not put a retry off.
+        let due = |at: i64| now >= at || at.saturating_sub(now) > BUSY_AGAIN_MS;
+        let points = |i: &Item| match &i.draft.data {
+            DraftData::NewRoute(r) | DraftData::StartRoute(r) => Some((
+                i.draft.id,
+                r.points.iter().map(|p| p.pos).collect::<Vec<_>>(),
+            )),
             _ => None,
+        };
+        let g = lock(&self.m);
+        let new = g
+            .items
+            .iter()
+            .filter(|i| i.draft.check == Some(DraftCheck::NotYet))
+            .find_map(points);
+        new.or_else(|| {
+            g.items
+                .iter()
+                .filter(|i| i.retry_ms.is_some_and(due))
+                .find_map(points)
         })
     }
 
     /// False if the draft has gone.
     fn set_check(&self, id: Uuid, check: DraftCheck, against: ChartCheckKey) -> bool {
+        let busy = matches!(&check, DraftCheck::Failed(why) if why == CHECK_BUSY);
+        let retry_ms = busy.then(|| self.now().timestamp_millis() + BUSY_AGAIN_MS);
         let mut g = lock(&self.m);
         let Some(i) = g.items.iter_mut().find(|i| i.draft.id == id) else {
             return false;
         };
         i.set_check(check, Some(against));
+        i.retry_ms = retry_ms;
         true
     }
 
@@ -1116,22 +1169,37 @@ impl Drafts {
             return Err(EngineError::InvalidInput("draft changed".into()));
         }
         let item = g.items.remove(at);
-        g.out.push(id);
-        Ok(Taken(item))
+        let follow = match &item.draft.data {
+            DraftData::StartRoute(r) => Some(r.id),
+            _ => None,
+        };
+        let dropped = Arc::new(OnceLock::new());
+        g.out.push(Out {
+            id,
+            follow,
+            dropped: dropped.clone(),
+        });
+        Ok(Taken(item, dropped))
     }
 
-    /// It could not be applied: the draft goes back where it was.
-    pub(crate) fn restore(&self, Taken(item): Taken) {
+    /// It could not be applied: the draft goes back where it was. One that
+    /// was dropped meanwhile ends instead, and is returned.
+    pub(crate) fn restore(&self, Taken(item, dropped): Taken) -> Option<Draft> {
         let mut g = lock(&self.m);
-        g.out.retain(|id| *id != item.draft.id);
+        g.out.retain(|o| o.id != item.draft.id);
+        if let Some(end) = dropped.get() {
+            g.ended(&item.draft, *end, Vec::new());
+            return Some(item.draft);
+        }
         let at = g.items.partition_point(|i| i.seq < item.seq);
         g.items.insert(at, item);
+        None
     }
 
     /// A draft taken out has ended.
-    fn finish(&self, Taken(item): Taken, end: DraftEnd, saved: Vec<Uuid>) -> Draft {
+    fn finish(&self, Taken(item, _): Taken, end: DraftEnd, saved: Vec<Uuid>) -> Draft {
         let mut g = lock(&self.m);
-        g.out.retain(|id| *id != item.draft.id);
+        g.out.retain(|o| o.id != item.draft.id);
         g.ended(&item.draft, end, saved);
         item.draft
     }
@@ -1202,7 +1270,7 @@ impl Engine {
         let data = &taken.draft().data;
         let applied = check(data)
             .map_err(|e| (EngineError::InvalidInput(e), None))
-            .and_then(|()| self.apply_draft_data(data));
+            .and_then(|()| self.apply_draft_data(data, &taken.1));
         match applied {
             Ok(saved) => {
                 let d = queue.finish(taken, DraftEnd::Approved, saved);
@@ -1219,7 +1287,9 @@ impl Engine {
                 Err(e)
             }
             Err((e, None)) => {
-                queue.restore(taken);
+                if let Some(d) = queue.restore(taken) {
+                    self.draft_done(&d, false);
+                }
                 Err(e)
             }
         }
@@ -1240,6 +1310,7 @@ impl Engine {
     fn apply_draft_data(
         &self,
         data: &DraftData,
+        dropped: &OnceLock<DraftEnd>,
     ) -> std::result::Result<Vec<Uuid>, (EngineError, Option<DraftEnd>)> {
         let stays = |e| (e, None);
         match data {
@@ -1272,14 +1343,14 @@ impl Engine {
                 if route != *proposed {
                     return Err(changed("The route has changed since it was proposed"));
                 }
-                match self.start_following(route, true) {
+                match self.start_following(route, Some(dropped)) {
                     Ok(()) => Ok(Vec::new()),
                     // A route started while this draft was out of the queue,
                     // where it could not be dropped.
                     Err(e) if self.nav_pub().active().is_some() => {
                         Err((e, Some(DraftEnd::RouteStarted)))
                     }
-                    Err(e) => Err(stays(e)),
+                    Err(e) => Err((e, dropped.get().copied())),
                 }
             }
         }
@@ -1351,6 +1422,26 @@ impl Engine {
                 AddError::TooMuch => AiDraftRefused::Bad(TOO_LARGE.into()),
                 AddError::Known => AiDraftRefused::Bad(ALREADY_KNOWN.into()),
             })?;
+        if let DraftData::StartRoute(proposed) = &draft.data {
+            let pause = lock(&queue.propose_pause).clone();
+            if let Some(f) = pause {
+                f();
+            }
+            // The route edited or deleted since it was read found no draft
+            // to drop.
+            let refused = match self.get_route(proposed.id) {
+                Ok(now) if now == *proposed => None,
+                Ok(_) => Some(AiDraftRefused::Bad(
+                    "the route changed as it was proposed".into(),
+                )),
+                Err(EngineError::NotFound) => Some(AiDraftRefused::NoSuchRoute),
+                Err(_) => Some(AiDraftRefused::NotReady),
+            };
+            if let Some(why) = refused {
+                queue.remove(d.id, None);
+                return Err(why);
+            }
+        }
         // A route started since the snapshot found no draft to drop.
         if follow && self.nav_pub().active().is_some() {
             queue.remove(d.id, None);
@@ -1431,15 +1522,22 @@ impl Engine {
         let mut results = Vec::with_capacity(segments.len());
         for legs in segments.chunks(CHECK_CHUNK) {
             loop {
-                match self.check_chart_segments(legs, &options) {
+                let test_busy = self.drafts_queue().check_busy.load(Ordering::SeqCst);
+                let answer = if test_busy {
+                    Err(HostError::Busy)
+                } else {
+                    self.check_chart_segments(legs, &options)
+                };
+                match answer {
                     Ok(r) if r.len() == legs.len() => {
                         results.extend(r);
                         break;
                     }
-                    Err(HostError::Busy) if started.elapsed() < CHECK_LIMIT => {
+                    Err(HostError::Busy) if !test_busy && started.elapsed() < CHECK_LIMIT => {
                         std::thread::sleep(CHECK_RETRY);
                     }
-                    Err(HostError::Busy | HostError::TooLarge) => return too_long(),
+                    Err(HostError::Busy) => return DraftCheck::Failed(CHECK_BUSY.into()),
+                    Err(HostError::TooLarge) => return too_long(),
                     Ok(_) | Err(_) => return DraftCheck::Failed(CHECK_FAILED.into()),
                 }
             }
@@ -1532,6 +1630,18 @@ impl Engine {
     pub fn set_check_pause(&self, pause: Option<InstallPause>) {
         *lock(&self.drafts_queue().check_pause) = pause;
     }
+
+    /// Test hook: `pause` runs after a follow draft is queued.
+    #[doc(hidden)]
+    pub fn set_propose_pause(&self, pause: Option<InstallPause>) {
+        *lock(&self.drafts_queue().propose_pause) = pause;
+    }
+
+    /// Test hook: the chart check of drafts is too busy to answer.
+    #[doc(hidden)]
+    pub fn set_check_busy(&self, busy: bool) {
+        self.drafts_queue().check_busy.store(busy, Ordering::SeqCst);
+    }
 }
 
 #[cfg(test)]
@@ -1542,6 +1652,18 @@ mod tests {
     /// `merge_safety` publishes a route that was followed before a restart
     /// without going through `activate_route`, so nothing drops the draft
     /// then: the next settle must.
+    /// The wall clock stands still: the steady one still ages the draft.
+    #[test]
+    fn a_draft_ages_while_the_wall_clock_stands_still() {
+        let mut age = Age::new(1_000, 6_000);
+        assert!(age.at(1_000, 6_000) < 5_500);
+        age.queued = Instant::now()
+            .checked_sub(Duration::from_secs(10))
+            .expect("up for 10 s");
+        let now = age.at(1_000, 6_000);
+        assert!((15_000..16_000).contains(&now), "{now}");
+    }
+
     #[test]
     fn follow_dropped_when_a_route_comes_back_late() {
         let dir = tempfile::TempDir::new().unwrap();
