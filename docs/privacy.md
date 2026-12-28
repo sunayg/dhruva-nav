@@ -61,15 +61,27 @@ watch, man overboard or settings, stop following, or delete anything. What it
 does with what it reads is up to that app and its service; see their
 policies.
 
+An AI app on your other devices can ask too, over your own VPN. Nothing
+listens for it until you turn on **Allow over a VPN**, which is off at first.
+Then Dhruva's MCP server answers only on your VPN's own address, and only an
+app with a key from Dhruva that you allowed. It keeps running when Dhruva is
+closed, until you turn the switch off or the computer restarts, unless you
+set it up as a service yourself. What an allowed app reads goes to that
+device, such as your phone, and from there may go to the app's own AI
+service.
+
 Dhruva stores a list of the connected apps on your computer: each app's
-name, a hash of its key, what it may read and when it was last used.
+name, a hash of its key, what it may read and when it was last used. It also
+stores the Allow over a VPN switch and, if you picked a VPN, its name and
+this computer's address on it.
 
 Dhruva's MCP server keeps its own folder (`~/.local/share/dhruvad`) on
 your computer: a key for each app, a list of the last 50 look-ups of each
 app (which tool, when, and whether it was allowed; no position and no
 question), the proposals waiting for you or lately ended, and prepared
 copies of your charts with your chart and tide
-settings. Uninstalling Dhruva may leave this folder; delete it yourself.
+settings. While it serves over a VPN, it also keeps there what it is doing
+and this computer's VPN address. Uninstalling Dhruva may leave this folder; delete it yourself.
 
 ## What stays on your device
 

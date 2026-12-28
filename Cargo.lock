@@ -1147,7 +1147,9 @@ version = "1.0.0-dev"
 dependencies = [
  "base64 0.22.1",
  "bytes",
+ "chrono",
  "dhruva-ai-tools",
+ "dhruva-core",
  "dhruva-engine",
  "http",
  "http-body-util",
@@ -1163,6 +1165,7 @@ dependencies = [
  "socket2",
  "tempfile",
  "tokio",
+ "uuid",
 ]
 
 [[package]]

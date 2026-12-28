@@ -117,6 +117,114 @@ prepare charts for two AI apps at the same time, not more.
 After an update of Dhruva, you may be told "Open Dhruva once, then ask
 again."
 
+## Over a VPN: an AI app on your phone
+
+An AI app on another device, such as your phone, can ask Dhruva too, over
+your own VPN. It reaches the computer that runs Dhruva. That computer has to
+be on, with the VPN up on both devices. Nobody outside your VPN can reach
+Dhruva's MCP server, and being on the VPN is not enough: the app still needs
+a key from Dhruva and your yes.
+
+### Turn it on
+
+1. Turn on your VPN, such as Tailscale, on both devices.
+2. In Dhruva, open **Menu › Settings › Connected apps** and turn on **Allow
+   over a VPN**. The page then shows the address it answers on.
+
+Tailscale is used by itself. With another VPN, the page asks **Which VPN is
+your own?** Pick only a VPN that is yours alone. Do not pick one that a
+company sells you to hide your traffic: you share it with strangers. If the
+VPN's address later changes, the page asks again.
+
+| The page says | What to do |
+|---|---|
+| No VPN found. Turn on Tailscale or another VPN. | Turn the VPN on. If you picked a VPN before and have changed to another, turn the switch off and on. |
+| Another program is using port 8725. | Close that program, then turn the switch off and on. |
+| Dhruva's MCP server stopped. Turn this off and on again. | Do that. |
+| Dhruva's MCP server did not stop. Restart this computer. | Do that. |
+
+### Connect the app
+
+1. Tap **Connect an AI app**, then **On another device**.
+2. Give the app a name, one for each app, and tap **Show the key**.
+3. In the AI app on your phone, add an MCP server of the type **Streamable
+   HTTP**, with what the page shows:
+
+   | In the AI app | What to enter |
+   |---|---|
+   | Address (or URL) | The address, such as `http://100.101.2.3:8725/mcp` |
+   | A header's name | `Authorization` |
+   | The header's value | `Bearer ` and the key, with the space |
+
+4. Ask the app something about your charts. It answers with a code, and
+   Dhruva shows the request with the code, the name and the device's address.
+5. Check the code. Check the address in your phone's VPN app. Then tap
+   **Allow** or **Refuse**. After **Allow**, ask again in the app.
+
+Keep the page open until then: connecting closes as it does for an app on
+the computer.
+
+The key is shown once. If you leave the page before you have typed it, tap
+**Connect an AI app** again for a new one. Dhruva keeps no copy of it.
+
+Rikka and Kelivo are phone AI apps that can call an MCP server themselves and
+send a header. Look for **MCP** in their settings. **The Claude and ChatGPT
+phone apps can't use this:** their companies' computers call the server, and
+those are not on your VPN.
+
+The connection is plain HTTP inside your VPN, which does the encrypting.
+
+**Never use Tailscale Funnel: it is public. Dhruva refuses calls that come
+through it.** It refuses `tailscale serve` too, and calls passed on by any
+other program on this computer, such as an SSH tunnel. The page says so when
+it happens.
+
+### While it is on
+
+The server goes on when you close Dhruva, so the app on your phone still
+gets charts, tides and saved routes. The position, the alarm state, weather
+and proposals to follow a route still need Dhruva open. A proposal made from
+the phone is approved in Dhruva on the computer, not on the phone.
+
+**After a restart of the computer** the server starts when Dhruva next opens.
+
+Turning the switch off cuts every app on another device at once. They stay in
+the list, and turning it on lets them in again.
+
+**A lost phone:** tap **Remove** beside its app in Dhruva, and take the phone
+off your VPN.
+
+### A computer that is always on
+
+To have the server running after a restart without opening Dhruva, make a
+systemd user service. Save this as
+`~/.config/systemd/user/dhruva-mcp.service`, with `<path>` the Dhruva
+folder's `lib` folder:
+
+```
+[Unit]
+Description=Dhruva's MCP server over a VPN
+
+[Service]
+ExecStart="<path>/dhruvad" serve
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+Then:
+
+```
+systemctl --user enable --now dhruva-mcp
+loginctl enable-linger
+```
+
+The second line lets it run while nobody is logged in. The service follows the
+switch in Dhruva: with **Allow over a VPN** off it stops at once. After you
+turn the switch on again, Dhruva starts the server itself. A VPN you picked in
+Dhruva is used by the service too.
+
 ## Change or remove
 
 Settings › Connected apps lists each app, what it may use and when it was
@@ -155,7 +263,9 @@ leave the switches off unless you need them.
 ## From a phone
 
 The Claude and ChatGPT phone apps can't reach Dhruva's MCP server by
-themselves. These two ways work, with the computer on:
+themselves, also not over a VPN. An AI app on the phone that calls servers
+itself can: see [Over a VPN](#over-a-vpn-an-ai-app-on-your-phone). These two
+ways work too, with the computer on:
 
 - **Claude Code on the computer, driven from the Claude app** (Remote
   Control). Claude Code uses Dhruva's MCP server on the computer. The
@@ -166,8 +276,8 @@ themselves. These two ways work, with the computer on:
 - **An AI app in a terminal.** Log in to the computer from the phone with
   SSH over your own VPN, and use an AI app there.
 
-Either way you get what is saved on that computer only, not what is on
-your phone. Neither opens Dhruva's MCP server to the internet.
+Every way gives what is saved on that computer only, not what is on your
+phone. None opens Dhruva's MCP server to the internet.
 
 ## A computer without Dhruva
 
@@ -187,6 +297,30 @@ screen to say yes on. Unpack Dhruva there and use `lib/dhruvad`.
    ```
 
    It shows a code and asks. Type `y`.
+
+For an app on another device, over your VPN:
+
+1. Let it in, and note the key, which is shown once:
+
+   ```
+   <path>/dhruvad allow --vpn --name "Phone app"
+   ```
+
+2. Start the server and leave it running:
+
+   ```
+   <path>/dhruvad serve --charts <chart folder> --tides <tide folder>
+   ```
+
+   Tailscale is used by itself. For another VPN, add `--device` and its
+   network device, such as `--device wg0`.
+
+3. In the app, the address is `http://<this computer's VPN address>:8725/mcp`
+   (`tailscale ip -4` shows Tailscale's), and the header is
+   `Authorization: Bearer <the key>`.
+
+To run it as a service, use the file above with the same options on the
+`ExecStart` line.
 
 To take access away, delete `~/.local/share/dhruvad/connected_apps.json`.
 This removes every app. Where Dhruva is set up, `dhruvad allow` is refused:
