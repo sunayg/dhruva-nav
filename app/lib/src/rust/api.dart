@@ -9,7 +9,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `adjusted_areas_of`, `bytes_i64`, `cell_dto`, `chart_dto`, `chart_errors`, `draft_points_of`, `export_check`, `forward_events`, `from_engine`, `from_ms`, `from_state`, `geo_box_dto`, `hash_of_draft`, `host_rule_text`, `invalid`, `known_accuracy`, `latlon_dto`, `new`, `new`, `new`, `parse_id`, `plugin_launcher`, `quantity_dto`, `source_entries`, `sources_dto`, `start_field_tile`, `start_plugin_tile`, `submit`, `sweep_staging`, `tile_dto`, `ui_leaf`, `ui_node_at`, `ui_node_dto`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `PluginTilePool`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`, `try_from`, `try_from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`, `try_from`, `try_from`
 
 /// A fresh id (UUID v4 string) for a new chart group. Ids are made here
 /// because the Dart side has no uuid dependency.
@@ -459,6 +459,9 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// Stop a plugin's running job.
   void pluginCancelJob({required String id, required PlatformInt64 job});
 
+  /// The person is done with a job that ended: it leaves `plugin_jobs`.
+  void pluginDismissJob({required String id, required PlatformInt64 job});
+
   /// The person picked a file for a plugin that asked (`pickFile`,
   /// `req`), or cancelled (`path` none). Opens the file, so it is async.
   Future<void> pluginFilePicked({required PlatformInt64 req, String? path});
@@ -479,6 +482,10 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
     required bool turnOn,
     required bool acceptNewKey,
   });
+
+  /// The jobs people started in plugin panels, at most one a plugin: those
+  /// that wait or run first, then the newest.
+  List<PluginJobDto> pluginJobs();
 
   /// One tile of a plugin layer as a draw list whose colour ids index
   /// `plugin_palette`; none when the tile has nothing, the layer is off,
@@ -732,8 +739,8 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
     required double northM,
   });
 
-  /// Turn a field layer on or off and choose its look. The engine sends
-  /// no event for this: read `field_layers` again.
+  /// Turn a field layer on or off and choose its look. A `fieldsChanged`
+  /// event follows.
   Future<void> setFieldLayer({
     required String id,
     required bool on_,
@@ -3491,6 +3498,13 @@ enum PluginEventKind {
   /// `names`: ids of plugins that had a call running when the host
   /// ended.
   hostRestarted,
+
+  /// Read `plugin_jobs()`.
+  jobsChanged,
+
+  /// A forecast came, went or changed, or a forecast layer was switched:
+  /// read `field_layers` and `chart_time_steps`.
+  fieldsChanged,
 }
 
 enum PluginHostDto {
@@ -3581,6 +3595,63 @@ class PluginInfoDto {
           builtIn == other.builtIn &&
           host == other.host &&
           noticesMuted == other.noticesMuted;
+}
+
+/// A job a person started in a plugin's panel, for its chip on the chart.
+class PluginJobDto {
+  final String plugin;
+  final PlatformInt64 job;
+
+  /// The panel to open.
+  final String? panel;
+  final PluginJobState state;
+
+  /// 0 to 1, if the plugin said.
+  final double? fraction;
+
+  /// One line of plain text; may be empty while it runs.
+  final String text;
+
+  const PluginJobDto({
+    required this.plugin,
+    required this.job,
+    this.panel,
+    required this.state,
+    this.fraction,
+    required this.text,
+  });
+
+  @override
+  int get hashCode =>
+      plugin.hashCode ^
+      job.hashCode ^
+      panel.hashCode ^
+      state.hashCode ^
+      fraction.hashCode ^
+      text.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PluginJobDto &&
+          runtimeType == other.runtimeType &&
+          plugin == other.plugin &&
+          job == other.job &&
+          panel == other.panel &&
+          state == other.state &&
+          fraction == other.fraction &&
+          text == other.text;
+}
+
+/// Where a plugin's job is.
+enum PluginJobState {
+  waiting,
+  running,
+
+  /// Cancelled, not ended yet.
+  stopping,
+  done,
+  failed,
 }
 
 /// The row of one plugin layer under Layers.
@@ -4666,6 +4737,7 @@ class UiActionDto {
   final PlatformInt64? utcMs;
   final LatLonDto? at;
   final GeoBoxDto? area;
+  final String? name;
 
   const UiActionDto({
     required this.kind,
@@ -4676,6 +4748,7 @@ class UiActionDto {
     this.utcMs,
     this.at,
     this.area,
+    this.name,
   });
 
   @override
@@ -4687,7 +4760,8 @@ class UiActionDto {
       text.hashCode ^
       utcMs.hashCode ^
       at.hashCode ^
-      area.hashCode;
+      area.hashCode ^
+      name.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -4701,7 +4775,8 @@ class UiActionDto {
           text == other.text &&
           utcMs == other.utcMs &&
           at == other.at &&
-          area == other.area;
+          area == other.area &&
+          name == other.name;
 }
 
 enum UiActionKind {
@@ -4722,7 +4797,7 @@ enum UiActionKind {
   /// `utc_ms`
   setDateTime,
 
-  /// `at`
+  /// `at`, and `name` if the person picked a mark
   setPosition,
 
   /// `area`
@@ -4933,6 +5008,13 @@ class UiNodeDto {
   /// A data table's rows.
   final List<List<UiCellDto>> cells;
 
+  /// The name of the place `at`, shown instead of the coordinates.
+  final String? placeName;
+
+  /// Set: this node and everything in it is greyed out. The text says why;
+  /// it may be empty.
+  final String? off;
+
   const UiNodeDto({
     required this.id,
     required this.kind,
@@ -4962,6 +5044,8 @@ class UiNodeDto {
     this.buttonStyle,
     this.area,
     required this.cells,
+    this.placeName,
+    this.off,
   });
 
   @override
@@ -4993,7 +5077,9 @@ class UiNodeDto {
       at.hashCode ^
       buttonStyle.hashCode ^
       area.hashCode ^
-      cells.hashCode;
+      cells.hashCode ^
+      placeName.hashCode ^
+      off.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -5027,7 +5113,9 @@ class UiNodeDto {
           at == other.at &&
           buttonStyle == other.buttonStyle &&
           area == other.area &&
-          cells == other.cells;
+          cells == other.cells &&
+          placeName == other.placeName &&
+          off == other.off;
 }
 
 class UiPointDto {

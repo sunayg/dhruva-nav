@@ -135,7 +135,7 @@ in its own module so you can unit-test it on the host:
 | `on-ui(panel, node, action)` | the user presses, toggles or types in your panel | react |
 | `run-command(name, args)` | the app or a panel runs a command you offered | short work |
 | `run-job(job, name, args)` | a long job | check `jobs::is_cancelled` now and then |
-| `on-time-event(e)` (optional export `time-guest`) | the chart time moved, or a field you read was replaced or dropped | `ChartTimeChanged(ms)`, `ChartTimeNow`, `FieldReplaced(id)`, `FieldDropped(id)` |
+| `on-time-event(e)` (optional export `time-guest`) | the chart time moved, a field you read was replaced or dropped, or the list of fields changed | `ChartTimeChanged(ms)`, `ChartTimeNow`, `FieldReplaced(id)`, `FieldDropped(id)`, `FieldsChanged` |
 
 Calls to a plugin run one at a time. `init` and the other calls have
 deadlines (see Limits).
@@ -192,6 +192,40 @@ they are kept in order, within limits: the engine holds at most 1,024
 waiting (the oldest go first) and your queue holds 64 (the newest are
 dropped past that), and nothing is kept while you are not running. A plugin that wants these kinds without the
 export does not load; the reason says so.
+
+`FieldsChanged` says that another plugin published, replaced or removed a
+field: call `list-fields` again. It is how you learn of a **new** forecast,
+because `FieldReplaced` only names a field you have read before. It needs
+the `fields-read` permission and `fields-changed` among your `wants`. Many changes make one
+event, at most one a second, and your own changes send you none. Do not
+answer it by publishing a field at once: two plugins that do so would wake
+each other for ever.
+
+**A place from the chart.** A `Position` control has a "Pick" button. The
+person taps the chart or one of their marks, and you get
+`UiAction::SetPosition(PickedPlace { at, name })`. `name` is the mark's name
+when they tapped a mark. Send the control back with `at` and `name` set, and
+the app shows the name in place of the coordinates. Both are a copy: moving
+or renaming the mark later changes nothing in your panel.
+
+**Greyed-out controls.** Give a node a reason and the person cannot use it:
+
+```rust
+Node::new("compute", UiKind::Button(..), vec![]).off("Set To first")
+```
+
+The app greys out the node and everything in it, shows the reason (at most 80
+characters, in a few words), and the engine refuses a press that arrives
+anyway, so `on-ui` is never called for it. An empty reason shows none. Two
+things ignore it: what only shows (text, facts, tables, charts), and the
+Cancel of a running job. `Node::off_if(Some(reason))` or `off_if(None::<&str>)`
+sets it from a test. `update-node` replaces the whole node, `off` included.
+
+**Display hints.** `Node::hint(name, value)` asks the app to show a node in
+a certain way: at most 8 on a node, a name of at most 32 bytes and a value of
+at most 64. The panel must make sense with every hint ignored, because an app
+ignores the names it does not know. API 1.0 defines none; `kit.warnings()`
+lists the ones you sent.
 
 What the plugin calls (modules in the SDK prelude): `log`, `settings`
 (`get`), `nav` (`latest_fix`, `magnetic_variation`), `routes` (read routes,
@@ -559,7 +593,7 @@ fn draws_three_rings() {
 **What the fakes are**
 
 - **Time events.** `kit.chart_time_changed(ms)`, `kit.chart_time_now()`,
-  `kit.field_dropped(id)`, `kit.field_replaced(id)` (or
+  `kit.field_dropped(id)`, `kit.field_replaced(id)`, `kit.fields_changed()` (or
   `kit.time_event(TimeEvent::..)`) call your `on-time-event` as the engine
   does, whether or not your offers `want` the kind. A plugin without the
   `time-guest` export gets `Err(CallError::Failed(..))` naming `time-guest`.
@@ -735,7 +769,7 @@ The engine and the plugin host enforce these. Plan for them.
 | File part | 1 MiB a `storage` or picked-file read or write |
 | Picked files | 4 open at once |
 | Layer | 32 MiB, 200,000 features, 10,000 points per feature; replaced at most once a second |
-| Panel | 2,000 nodes, 256 KiB, 16 levels deep; updates reach the screen at most 10 times a second |
+| Panel | 2,000 nodes, 256 KiB, 16 levels deep; an off reason 80 characters, a place name 200; 8 hints a node; updates reach the screen at most 10 times a second |
 | Settings schema | 64 KiB, 200 fields |
 | Events waiting | 64 per plugin |
 | Drafts waiting | 20 per source and about 4 MiB of them (the longest route, 10,000 points, fits); gone after 24 hours. Over either, the proposal is refused (`invalid-input`), no strike |

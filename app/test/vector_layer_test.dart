@@ -21,7 +21,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart' hide Path;
 import 'package:material_ui/material_ui.dart';
 
-import 'fakes/fake_engine_api.dart';
+import 'package:dhruva_fakes/fake_engine_api.dart';
 
 /// A canvas that records what the painter asks of it.
 class RecordingCanvas implements Canvas {

@@ -14,6 +14,31 @@ import 'package:flutter_test/flutter_test.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  // The web check (for prototypes) must not change Linux or Android.
+  group('alarm limitation', () {
+    const desktop =
+        'On this computer the alarm only sounds while Dhruva stays open. '
+        'Do not close it or let the computer sleep.';
+
+    test('android_has_no_limitation', () {
+      expect(alarmLimitationFor(web: false, android: true), isNull);
+    });
+
+    test('linux_says_keep_the_app_open', () {
+      expect(alarmLimitationFor(web: false, android: false), desktop);
+    });
+
+    test('web_shows_the_desktop_text', () {
+      // In a browser on a phone too: the web keeps no alarm in the background.
+      expect(alarmLimitationFor(web: true, android: true), desktop);
+      expect(alarmLimitationFor(web: true, android: false), desktop);
+    });
+
+    test('getter_matches_this_platform', () {
+      expect(alarmLimitation, Platform.isAndroid ? isNull : desktop);
+    });
+  });
+
   test('android_service_sets_lock_screen_over_channel', () async {
     final calls = <MethodCall>[];
     const channel = MethodChannel('org.dhruvanav.dhruva/alarm_volume');

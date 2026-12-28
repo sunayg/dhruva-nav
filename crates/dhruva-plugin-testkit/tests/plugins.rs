@@ -455,6 +455,21 @@ fn layers_panels_notices_and_drafts_are_kept_and_stamped() {
 }
 
 #[test]
+fn an_unknown_hint_is_a_warning_not_a_failure() {
+    let mut kit = plugin("kit-probe")
+        .permissions(&[Permission::Notices, Permission::Propose])
+        .start()
+        .unwrap();
+    assert!(kit.warnings().is_empty());
+    kit.command("show", &[]).unwrap();
+    assert_eq!(
+        kit.warnings(),
+        ["panel \"main\": hint \"sparkle\" on node \"t\" is not known"]
+    );
+    assert!(kit.problems().is_empty(), "{:?}", kit.problems());
+}
+
+#[test]
 fn checks_find_what_a_person_would_call_a_bug() {
     let mut kit = plugin("kit-probe").start().unwrap();
     kit.command("messy", &[]).unwrap();
@@ -497,6 +512,7 @@ fn the_kit_sends_time_events_to_a_real_guest_in_order() {
     kit.chart_time_now().unwrap();
     kit.field_dropped("fld-1").unwrap();
     kit.field_replaced("fld-2").unwrap();
+    kit.fields_changed().unwrap();
     kit.time_event(dhruva_plugin_testkit::protocol::TimeEvent::ChartTimeChanged(7))
         .unwrap();
     let got: Vec<String> = kit
@@ -512,6 +528,7 @@ fn the_kit_sends_time_events_to_a_real_guest_in_order() {
             "time-event now",
             "time-event dropped fld-1",
             "time-event replaced fld-2",
+            "time-event fields changed",
             "time-event changed 7",
         ]
     );

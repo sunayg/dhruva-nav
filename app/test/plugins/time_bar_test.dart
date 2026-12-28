@@ -17,8 +17,9 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../fakes/fake_alarm.dart';
-import '../fakes/fake_engine_api.dart';
+import 'package:dhruva_fakes/fake_alarm.dart';
+import 'package:dhruva_fakes/fake_engine_api.dart';
+
 import '../plugin_ui_support.dart';
 import 'weather_support.dart' as w;
 
@@ -309,6 +310,25 @@ void main() {
       await tester.pump();
       await expectNoWhite(tester, v);
     });
+  });
+
+  testWidgets('a new forecast shows at once, with its own steps', (
+    tester,
+  ) async {
+    addTearDown(controller.dispose);
+    tester.view.physicalSize = const Size(500, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    api.fieldLayerList = const [];
+    await tester.pumpWidget(DhruvaApp(api: api, initialSize: UiSize.compact));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.byKey(const Key('timeSlider')), findsNothing);
+    api.fieldLayerList = [w.windLayer()];
+    api.emitFieldsChanged();
+    // Two frames, no time: not the one-minute refresh.
+    await tester.pump();
+    await tester.pump();
+    expect(find.byKey(const Key('timeSlider')), findsOneWidget);
   });
 
   group('while a route is drawn', () {

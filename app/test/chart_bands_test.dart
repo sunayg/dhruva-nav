@@ -14,7 +14,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'fakes/fake_engine_api.dart';
+import 'package:dhruva_fakes/fake_engine_api.dart';
 
 const _raster = ChartBandDto(vector: false);
 const _vector = ChartBandDto(vector: true);
@@ -62,7 +62,10 @@ void main() {
           (c) => c is TileLayer || c is VectorChartLayer,
         );
         expect(
-          children.indexWhere((c) => c is TideStationsLayer),
+          children.indexWhere(
+            // In an IgnorePointer, for picking a place.
+            (c) => c is IgnorePointer && c.child is TideStationsLayer,
+          ),
           greaterThan(top),
         );
       });

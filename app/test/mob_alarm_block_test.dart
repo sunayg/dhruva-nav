@@ -18,9 +18,10 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'fakes/fake_alarm.dart';
-import 'fakes/fake_engine_api.dart';
-import 'fakes/fake_gpx_files.dart';
+import 'package:dhruva_fakes/fake_alarm.dart';
+import 'package:dhruva_fakes/fake_engine_api.dart';
+import 'package:dhruva_fakes/fake_gpx_files.dart';
+
 import 'fakes/test_view.dart';
 
 /// The ways the app runs: both sizes, and Linux with Auto (Compact).

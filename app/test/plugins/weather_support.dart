@@ -8,7 +8,7 @@ import 'package:dhruva/plugins/panel_units.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
     as frb;
 
-import '../fakes/fake_engine_api.dart';
+import 'package:dhruva_fakes/fake_engine_api.dart';
 
 const hourMs = 3600000;
 

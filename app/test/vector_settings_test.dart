@@ -16,9 +16,11 @@ import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'chart_groups_size_test.dart' show expectTargetsAtLeast, floorFor;
-import 'fakes/fake_alarm.dart';
-import 'fakes/fake_engine_api.dart';
-import 'fakes/fake_settings_platform.dart';
+
+import 'package:dhruva_fakes/fake_alarm.dart';
+import 'package:dhruva_fakes/fake_engine_api.dart';
+import 'package:dhruva_fakes/fake_settings_platform.dart';
+
 import 'helpers/open_settings_row.dart';
 
 /// An engine that refuses every save, as a value over 1000 m would.

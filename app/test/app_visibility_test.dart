@@ -9,8 +9,8 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:geolocator/geolocator.dart';
 
-import 'fakes/fake_alarm.dart';
-import 'fakes/fake_engine_api.dart';
+import 'package:dhruva_fakes/fake_alarm.dart';
+import 'package:dhruva_fakes/fake_engine_api.dart';
 
 void main() {
   late FakeEngineApi api;

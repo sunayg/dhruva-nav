@@ -25,7 +25,8 @@
 //! ```ignore
 //! impl TimeGuest for MyPlugin {
 //!     fn on_time_event(e: TimeEvent) { /* ChartTimeChanged(ms), ChartTimeNow,
-//!                                          FieldDropped(id), FieldReplaced(id) */ }
+//!                                          FieldDropped(id), FieldReplaced(id),
+//!                                          FieldsChanged */ }
 //! }
 //! dhruva_plugin_sdk::export_plugin_with_time!(MyPlugin);
 //! ```
@@ -100,6 +101,10 @@ pub struct Node {
     pub id: String,
     pub kind: dhruva::plugin::types::UiKind,
     pub children: Vec<Node>,
+    /// See [`Node::off`].
+    pub off: Option<String>,
+    /// See [`Node::hint`].
+    pub hints: Vec<(String, String)>,
 }
 
 impl Node {
@@ -112,7 +117,29 @@ impl Node {
             id: id.into(),
             kind,
             children,
+            off: None,
+            hints: Vec::new(),
         }
+    }
+
+    /// Greys this node and everything in it out. `reason` says why in a few
+    /// words ("Set To first", at most 80 characters); empty shows none.
+    pub fn off(mut self, reason: impl Into<String>) -> Self {
+        self.off = Some(reason.into());
+        self
+    }
+
+    /// Greys the node out when there is a reason to, else leaves it as it is.
+    pub fn off_if(mut self, reason: Option<impl Into<String>>) -> Self {
+        self.off = reason.map(Into::into);
+        self
+    }
+
+    /// Adds a display hint (at most 8). Looks only: the panel must make
+    /// sense when the app ignores it.
+    pub fn hint(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.hints.push((name.into(), value.into()));
+        self
     }
 
     /// The tree as a pre-order list with child counts.
@@ -124,6 +151,8 @@ impl Node {
                 id: n.id,
                 kind: n.kind,
                 child_count: n.children.len() as u32,
+                off: n.off,
+                hints: n.hints,
             });
             todo.extend(n.children.into_iter().rev());
         }

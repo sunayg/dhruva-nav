@@ -24,7 +24,7 @@ fn start_job_messages_round_trip() {
         args: vec![("steps".into(), Value::Int(3)), ("to".into(), at(1.0, 2.0))],
     });
     round_trip(Reply::JobStarted { job: 42 });
-    assert_eq!(PROTOCOL_VERSION, 7);
+    const { assert!(PROTOCOL_VERSION >= 7) };
 }
 
 #[test]

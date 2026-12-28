@@ -799,7 +799,8 @@ fn panel_depth_cap_is_enforced_on_decode() {
 #[test]
 fn bad_tree_shapes_are_decode_errors() {
     // child_count claims more children than there are nodes.
-    let flat: Vec<(String, UiKind, u32)> = vec![("a".into(), UiKind::Column, 2)];
+    type Element = (String, UiKind, u32, Option<String>, Vec<(String, String)>);
+    let flat: Vec<Element> = vec![("a".into(), UiKind::Column, 2, None, vec![])];
     let body = postcard::to_allocvec(&flat).unwrap();
     let mut bytes = (body.len() as u32).to_le_bytes().to_vec();
     bytes.extend_from_slice(&body);
@@ -1060,6 +1061,7 @@ fn time_events_round_trip_including_field_replaced() {
         TimeEvent::ChartTimeNow,
         TimeEvent::FieldDropped("wind".into()),
         TimeEvent::FieldReplaced("wind".into()),
+        TimeEvent::FieldsChanged,
     ] {
         round_trip(e.clone());
         // Sent to a plugin as a call: the case goes at the end of `Call`.

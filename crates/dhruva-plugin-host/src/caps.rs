@@ -284,7 +284,11 @@ pub fn flat_to_tree(flat: Vec<w::UiFlatNode>) -> Result<p::UiNode, HostError> {
         check_kind(&kind)?;
         p::clamp_progress(&mut kind).map_err(HostError::InvalidInput)?;
         check_data(&kind)?;
-        stack.push((p::UiNode::new(n.id, kind, Vec::new()), n.child_count));
+        check_extras(&kind, n.off.as_deref(), &n.hints)?;
+        let mut node = p::UiNode::new(n.id, kind, Vec::new());
+        node.off = n.off;
+        node.hints = n.hints;
+        stack.push((node, n.child_count));
         if stack.len() > p::MAX_PANEL_DEPTH {
             return Err(too_large());
         }
@@ -310,6 +314,35 @@ fn check_data(k: &p::UiKind) -> Result<(), HostError> {
     p::kind_numbers(k)
         .and_then(|()| p::kind_times(k))
         .map_err(HostError::InvalidInput)
+}
+
+/// The lengths of a node's reason, hints and place name.
+fn check_extras(
+    kind: &p::UiKind,
+    off: Option<&str>,
+    hints: &[(String, String)],
+) -> Result<(), HostError> {
+    let long = |s: &str, max: usize| s.chars().count() > max;
+    let why = if off.is_some_and(|o| long(o, p::MAX_OFF_CHARS)) {
+        format!("off: at most {} characters", p::MAX_OFF_CHARS)
+    } else if hints.len() > p::MAX_HINTS {
+        format!("at most {} hints on a node", p::MAX_HINTS)
+    } else if hints
+        .iter()
+        .any(|(n, v)| n.len() > p::MAX_HINT_NAME_BYTES || v.len() > p::MAX_HINT_VALUE_BYTES)
+    {
+        format!(
+            "a hint: at most {} bytes of name and {} of value",
+            p::MAX_HINT_NAME_BYTES,
+            p::MAX_HINT_VALUE_BYTES
+        )
+    } else if matches!(kind, p::UiKind::Position { name: Some(n), .. } if long(n, p::MAX_LABEL_CHARS))
+    {
+        format!("position name: at most {} characters", p::MAX_LABEL_CHARS)
+    } else {
+        return Ok(());
+    };
+    Err(HostError::InvalidInput(why))
 }
 
 /// The collection limits of one widget.
@@ -695,6 +728,8 @@ mod tests {
             id: "n".into(),
             kind: w::UiKind::Column,
             child_count,
+            off: None,
+            hints: Vec::new(),
         }
     }
 
@@ -708,6 +743,8 @@ mod tests {
             id: "n".into(),
             kind,
             child_count: 0,
+            off: None,
+            hints: Vec::new(),
         }]
     }
 
@@ -751,6 +788,40 @@ mod tests {
         assert!(matches!(r, Err(HostError::InvalidInput(_))), "{r:?}");
     }
 
+    /// Over a limit the wire would refuse is the plugin's mistake, and never
+    /// reaches the engine as a broken frame.
+    #[test]
+    fn long_reasons_hints_and_place_names_are_invalid_input() {
+        let with = |off: Option<String>, hints: Vec<(String, String)>| {
+            let mut v = one(w::UiKind::Column);
+            v[0].off = off;
+            v[0].hints = hints;
+            flat_to_tree(v)
+        };
+        let hint = |n: usize, v: usize| vec![("n".repeat(n), "v".repeat(v))];
+        let ok = with(Some("é".repeat(80)), hint(32, 64)).unwrap();
+        assert_eq!(ok.off.as_deref(), Some("é".repeat(80).as_str()));
+        assert_eq!(ok.hints, hint(32, 64));
+        assert!(with(Some(String::new()), vec![hint(1, 1)[0].clone(); 8]).is_ok());
+        for r in [
+            with(Some("é".repeat(81)), vec![]),
+            with(None, hint(33, 1)),
+            with(None, hint(1, 65)),
+            with(None, vec![hint(1, 1)[0].clone(); 9]),
+        ] {
+            assert!(matches!(r, Err(HostError::InvalidInput(_))), "{r:?}");
+        }
+        let named = |n: usize| {
+            w::UiKind::Position(w::UiPosition {
+                label: "p".into(),
+                at: None,
+                name: Some("x".repeat(n)),
+            })
+        };
+        assert!(flat_to_tree(one(named(200))).is_ok());
+        refused_as_invalid(named(201));
+    }
+
     #[test]
     fn bad_numbers_positions_and_boxes_are_invalid_input() {
         for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
@@ -789,6 +860,7 @@ mod tests {
         refused_as_invalid(w::UiKind::Position(w::UiPosition {
             label: "p".into(),
             at: Some(lat_lon(0.0, f64::NAN)),
+            name: None,
         }));
         refused_as_invalid(area(0.0, 0.0, 91.0, 1.0));
         refused_as_invalid(area(0.0, -181.0, 1.0, 1.0));
@@ -906,6 +978,8 @@ mod tests {
                 quantity: w::Quantity::Count,
             }),
             child_count: 0,
+            off: None,
+            hints: Vec::new(),
         });
         assert!(matches!(
             flat_to_tree(flat),
@@ -1078,6 +1152,8 @@ mod tests {
                 id: id.into(),
                 kind: w::UiKind::Divider,
                 child_count: 0,
+                off: None,
+                hints: Vec::new(),
             }]
         };
         for bad in ["", "a\tb", &"n".repeat(129)] {
@@ -1270,6 +1346,8 @@ mod tests {
                     rows: vec![vec![]; rows],
                 }),
                 child_count: 0,
+                off: None,
+                hints: Vec::new(),
             }]
         };
         assert!(flat_to_tree(data_table(p::MAX_TABLE_ROWS)).is_ok());

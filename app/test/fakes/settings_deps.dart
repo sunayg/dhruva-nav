@@ -12,7 +12,7 @@ import 'package:dhruva/tides/tide_prefs.dart';
 import 'package:flutter/foundation.dart';
 import 'package:latlong2/latlong.dart';
 
-import 'fake_settings_platform.dart';
+import 'package:dhruva_fakes/fake_settings_platform.dart';
 
 /// The shared inputs of the Settings pages, with test defaults. Each page
 /// can be pumped alone with this.

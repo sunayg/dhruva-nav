@@ -124,6 +124,23 @@ pub fn check_panel(panel: &str, root: &UiNode) -> Vec<String> {
     out
 }
 
+/// Hints the app does not know. Not a mistake (the app ignores them), but
+/// often a misspelt one. API 1.0 defines no hint.
+pub fn unknown_hints(panel: &str, root: &UiNode) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut todo = vec![root];
+    while let Some(n) = todo.pop() {
+        for (name, _) in &n.hints {
+            out.push(format!(
+                "panel {panel:?}: hint {name:?} on node {:?} is not known",
+                n.id
+            ));
+        }
+        todo.extend(n.children.iter().rev());
+    }
+    out
+}
+
 /// A notice: a title and some text.
 pub fn check_notice(n: &Notice) -> Vec<String> {
     let mut out = Vec::new();

@@ -226,7 +226,10 @@ impl From<p::UiAction> for w::UiAction {
             p::UiAction::SetNumber(n) => w::UiAction::SetNumber(n),
             p::UiAction::SetText(t) => w::UiAction::SetText(t),
             p::UiAction::SetDateTime(ms) => w::UiAction::SetDateTime(ms),
-            p::UiAction::SetPosition(l) => w::UiAction::SetPosition(l.into()),
+            p::UiAction::SetPosition(l) => w::UiAction::SetPosition(w::PickedPlace {
+                at: l.at.into(),
+                name: l.name,
+            }),
             p::UiAction::SetArea(b) => w::UiAction::SetArea(b.into()),
         }
     }
@@ -543,6 +546,7 @@ impl From<w::UiKind> for p::UiKind {
             w::UiKind::Position(k) => p::UiKind::Position {
                 label: k.label,
                 at: k.at.map(Into::into),
+                name: k.name,
             },
             w::UiKind::File(k) => p::UiKind::File {
                 label: k.label,

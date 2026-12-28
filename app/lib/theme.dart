@@ -216,6 +216,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.sidebarShortBelow,
     required this.instrumentFloor,
     required this.panelWidth,
+    required this.jobChipWidth,
     required this.draftStripMin,
     required this.noticeMin,
     required this.packOutline,
@@ -308,6 +309,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     sidebarShortBelow: 560,
     instrumentFloor: 80,
     panelWidth: 420,
+    jobChipWidth: 340,
     draftStripMin: 56,
     noticeMin: 48,
     packOutline: 2,
@@ -400,6 +402,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     sidebarShortBelow: 480,
     instrumentFloor: 72,
     panelWidth: 360,
+    jobChipWidth: 300,
     draftStripMin: 40,
     noticeMin: 40,
     packOutline: 1.5,
@@ -615,6 +618,9 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   final double panelWidth;
   final double draftStripMin;
   final double noticeMin;
+
+  /// Plugins: the width of a job's chip on the chart, at most.
+  final double jobChipWidth;
 
   /// Get charts: the line width of a pack's outline on the map, and of the
   /// selected one; the map's height above the list (it never takes more

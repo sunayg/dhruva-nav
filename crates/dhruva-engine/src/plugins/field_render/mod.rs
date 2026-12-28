@@ -903,6 +903,9 @@ impl Engine {
             )?;
         // The shown set changed.
         self.field_entries();
+        m.shared
+            .inbox
+            .push_ctl(super::supervisor::Cmd::FieldLayerChanged);
         Ok(())
     }
 

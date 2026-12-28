@@ -474,6 +474,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<PluginInfoDto> dco_decode_list_plugin_info_dto(dynamic raw);
 
   @protected
+  List<PluginJobDto> dco_decode_list_plugin_job_dto(dynamic raw);
+
+  @protected
   List<PluginLayerInfoDto> dco_decode_list_plugin_layer_info_dto(dynamic raw);
 
   @protected
@@ -770,6 +773,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PluginInfoDto dco_decode_plugin_info_dto(dynamic raw);
+
+  @protected
+  PluginJobDto dco_decode_plugin_job_dto(dynamic raw);
+
+  @protected
+  PluginJobState dco_decode_plugin_job_state(dynamic raw);
 
   @protected
   PluginLayerInfoDto dco_decode_plugin_layer_info_dto(dynamic raw);
@@ -1509,6 +1518,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<PluginJobDto> sse_decode_list_plugin_job_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<PluginLayerInfoDto> sse_decode_list_plugin_layer_info_dto(
     SseDeserializer deserializer,
   );
@@ -1905,6 +1919,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PluginInfoDto sse_decode_plugin_info_dto(SseDeserializer deserializer);
+
+  @protected
+  PluginJobDto sse_decode_plugin_job_dto(SseDeserializer deserializer);
+
+  @protected
+  PluginJobState sse_decode_plugin_job_state(SseDeserializer deserializer);
 
   @protected
   PluginLayerInfoDto sse_decode_plugin_layer_info_dto(
@@ -2838,6 +2858,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_plugin_job_dto(
+    List<PluginJobDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_plugin_layer_info_dto(
     List<PluginLayerInfoDto> self,
     SseSerializer serializer,
@@ -3346,6 +3372,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_plugin_info_dto(PluginInfoDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_plugin_job_dto(PluginJobDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_plugin_job_state(
+    PluginJobState self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_plugin_layer_info_dto(

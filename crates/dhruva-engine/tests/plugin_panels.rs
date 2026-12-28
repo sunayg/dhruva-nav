@@ -1142,3 +1142,215 @@ fn offered_panels_are_listed_while_running_only() {
     });
     assert!(r.engine.plugin_panel_list().iter().any(|(p, _, _)| p == B));
 }
+
+// ---------------------------------------------------- greyed-out controls
+
+fn button(id: &str) -> UiNode {
+    node(
+        id,
+        UiKind::Button {
+            label: id.into(),
+            style: ButtonStyle::Normal,
+        },
+        vec![],
+    )
+}
+
+fn progress(id: &str, job: u64) -> UiNode {
+    node(
+        id,
+        UiKind::Progress {
+            job: Some(job),
+            fraction: None,
+            text: String::new(),
+        },
+        vec![],
+    )
+}
+
+fn position(id: &str) -> UiNode {
+    node(
+        id,
+        UiKind::Position {
+            label: "To".into(),
+            at: None,
+            name: None,
+        },
+        vec![],
+    )
+}
+
+fn place(lat_deg: f64, name: Option<&str>) -> UiAction {
+    UiAction::SetPosition(PickedPlace {
+        at: LatLon {
+            lat_deg,
+            lon_deg: -1.0,
+        },
+        name: name.map(Into::into),
+    })
+}
+
+/// The next press the plugin gets: its node and action.
+fn next_ui(h: &FakeHost) -> (String, UiAction) {
+    match h.wait_for(WAIT, is_ui) {
+        Some(ToHost::Call {
+            call: Call::Ui { node, action, .. },
+            ..
+        }) => (node, action),
+        other => panic!("no ui call: {other:?}"),
+    }
+}
+
+#[test]
+fn an_action_on_an_off_node_is_dropped_quietly() {
+    let r = Rig::new(vec![plug(A, &[])]);
+    let h = r.up(&[A], &["main"]);
+    let tree = col(
+        "root",
+        vec![button("go").with_off("Set To first"), button("other")],
+    );
+    assert_eq!(r.set_panel(&h, A, "main", tree), Ok(Reply::Done));
+    r.engine
+        .plugin_ui(A, "main", "go", UiAction::Press)
+        .expect("a race between the tap and the panel is not an error");
+    // Off is looked at before the fit.
+    r.engine
+        .plugin_ui(A, "main", "go", UiAction::SetBool(true))
+        .unwrap();
+    r.engine
+        .plugin_ui(A, "main", "other", UiAction::Press)
+        .unwrap();
+    assert_eq!(next_ui(&h).0, "other", "the first call the plugin gets");
+    assert_eq!(r.strikes(A), 0);
+}
+
+/// A second tap waits while the plugin handles the first, which greys the
+/// button. It never arrives, also when the button is on again by then.
+#[test]
+fn a_waiting_press_goes_when_its_node_is_greyed_out() {
+    for on_again in [false, true] {
+        let r = Rig::new(vec![plug(A, &[])]);
+        let h = r.up(&[A], &["main"]);
+        let tree = |go: UiNode| col("root", vec![go, button("other")]);
+        assert_eq!(
+            r.set_panel(&h, A, "main", tree(button("go"))),
+            Ok(Reply::Done)
+        );
+        for id in ["go", "go", "other"] {
+            r.engine.plugin_ui(A, "main", id, UiAction::Press).unwrap();
+        }
+        let first = h.wait_for(WAIT, is_ui);
+        let Some(ToHost::Call { id: call, .. }) = first else {
+            panic!("no ui call: {first:?}")
+        };
+        let off = tree(button("go").with_off("Working"));
+        assert_eq!(r.set_panel(&h, A, "main", off), Ok(Reply::Done));
+        if on_again {
+            assert_eq!(
+                r.set_panel(&h, A, "main", tree(button("go"))),
+                Ok(Reply::Done)
+            );
+        }
+        h.send(&FromHost::CallDone {
+            id: call,
+            result: Ok(CallOutput::Done),
+        });
+        assert_eq!(next_ui(&h).0, "other", "on again: {on_again}");
+        assert_eq!(r.strikes(A), 0);
+    }
+}
+
+#[test]
+fn a_node_inside_an_off_section_is_off() {
+    let r = Rig::new(vec![plug(A, &[])]);
+    let h = r.up(&[A], &["main"]);
+    let section = node(
+        "s",
+        UiKind::Section { title: "S".into() },
+        vec![col("c", vec![button("deep")])],
+    );
+    let tree = col("root", vec![section.with_off(""), button("other")]);
+    assert_eq!(r.set_panel(&h, A, "main", tree), Ok(Reply::Done));
+    for id in ["deep", "other"] {
+        r.engine.plugin_ui(A, "main", id, UiAction::Press).unwrap();
+    }
+    assert_eq!(next_ui(&h).0, "other");
+}
+
+#[test]
+fn cancel_works_under_an_off_section() {
+    let r = Rig::new(vec![plug(A, &[])]);
+    let h = r.up(&[A], &["main"]);
+    let tree = col("root", vec![progress("p", 7)]).with_off("Working");
+    assert_eq!(r.set_panel(&h, A, "main", tree), Ok(Reply::Done));
+    r.engine.plugin_cancel_job(A, 7);
+    let m = h.wait_for(WAIT, |m| matches!(m, ToHost::Cancel { .. }));
+    assert!(matches!(m, Some(ToHost::Cancel { job: 7, .. })), "{m:?}");
+}
+
+#[test]
+fn progress_keeps_off_and_hints() {
+    let r = Rig::new(vec![plug(A, &[])]);
+    let h = r.up(&[A], &["main"]);
+    let p = progress("p", 7).with_off("why").with_hint("big", "yes");
+    let tree = col("root", vec![p]);
+    assert_eq!(r.set_panel(&h, A, "main", tree), Ok(Reply::Done));
+    let _ = r.ask(
+        &h,
+        A,
+        Request::Progress {
+            job: 7,
+            fraction: Some(0.5),
+            text: "half".into(),
+        },
+    );
+    let got = r.engine.plugin_panel(A, "main").unwrap();
+    let p = &got.children[0];
+    assert!(
+        matches!(&p.kind, UiKind::Progress { fraction: Some(f), text, .. } if *f == 0.5 && text == "half"),
+        "{p:?}"
+    );
+    assert_eq!(p.off.as_deref(), Some("why"));
+    assert_eq!(p.hints, [("big".to_string(), "yes".to_string())]);
+}
+
+#[test]
+fn off_reason_hints_and_names_are_plain_text() {
+    let r = Rig::new(vec![plug(A, &[])]);
+    let h = r.up(&[A], &["main"]);
+    let mut p = position("p")
+        .with_off("a\u{202e}b\nc")
+        .with_hint("x\n", "y\u{7}");
+    if let UiKind::Position { name, .. } = &mut p.kind {
+        *name = Some("Bay\u{202e}\n".into());
+    }
+    assert_eq!(r.set_panel(&h, A, "main", p), Ok(Reply::Done));
+    let got = r.engine.plugin_panel(A, "main").unwrap();
+    let UiKind::Position { name: Some(n), .. } = &got.kind else {
+        panic!("{got:?}")
+    };
+    for s in [
+        got.off.as_ref().unwrap(),
+        &got.hints[0].0,
+        &got.hints[0].1,
+        n,
+    ] {
+        assert!(
+            !s.chars().any(|c| c.is_control() || c == '\u{202e}'),
+            "{s:?}"
+        );
+    }
+}
+
+#[test]
+fn a_place_off_the_globe_or_with_a_long_name_is_refused() {
+    let r = Rig::new(vec![plug(A, &[])]);
+    let h = r.up(&[A], &["main"]);
+    assert_eq!(r.set_panel(&h, A, "main", position("p")), Ok(Reply::Done));
+    let ui = |a| r.engine.plugin_ui(A, "main", "p", a);
+    assert!(ui(place(91.0, None)).is_err());
+    assert!(ui(place(f64::NAN, None)).is_err());
+    assert!(ui(place(50.0, Some(&"x".repeat(201)))).is_err());
+    ui(place(50.0, Some(&"é".repeat(200)))).unwrap();
+    assert_eq!(next_ui(&h).1, place(50.0, Some(&"é".repeat(200))));
+}

@@ -4,17 +4,22 @@
 // lazy; actions go to the engine; the Menu rows; beside the chart or a sheet.
 
 import 'dart:async';
+import 'dart:ui' show Tristate;
 
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
+import 'package:dhruva/plugins/off_frame.dart';
 import 'package:dhruva/plugins/panel_view.dart';
+import 'package:dhruva/plugins/panel_widgets.dart' show flattenPanel;
+import 'package:dhruva/plugins/place_pick.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:dhruva/theme.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'fakes/fake_engine_api.dart';
+import 'package:dhruva_fakes/fake_engine_api.dart';
+
 import 'plugins/weather_support.dart' as w;
 import 'plugin_ui_support.dart';
 
@@ -49,6 +54,8 @@ UiNodeDto n(
   ButtonStyleDto? buttonStyle,
   GeoBoxDto? area,
   List<List<UiCellDto>> cells = const [],
+  String? off,
+  String? placeName,
 }) => UiNodeDto(
   id: id,
   kind: kind,
@@ -78,6 +85,8 @@ UiNodeDto n(
   buttonStyle: buttonStyle,
   area: area,
   cells: cells,
+  off: off,
+  placeName: placeName,
 );
 
 /// One of every kind.
@@ -259,7 +268,7 @@ void main() {
   Widget view({
     BearingMode bearings = BearingMode.trueOnly,
     VoidCallback? onClose,
-    Future<LatLonDto?> Function()? pickPosition,
+    PickPlace? pickPlace,
   }) => PluginPanelView(
     api: api,
     plugin: ringsId,
@@ -268,7 +277,7 @@ void main() {
     title: 'Rings panel',
     bearings: bearings,
     onClose: onClose,
-    pickPosition: pickPosition,
+    pickPlace: pickPlace,
   );
 
   eachVariant('every UiKind renders in both sizes and Night without white', (
@@ -541,30 +550,290 @@ void main() {
     expect(api.uiActions.last.action.kind, UiActionKind.press);
   });
 
-  testWidgets('position uses the chart centre', (tester) async {
+  testWidgets('position is picked: the place and its name go to the plugin', (
+    tester,
+  ) async {
     api.panels[(ringsId, _panel)] = n(
       'root',
       UiKindDto.column,
       children: [n('pos', UiKindDto.position, label: 'Where')],
     );
+    final asked = <String>[];
     await tester.pumpWidget(
       MaterialApp(
         theme: DhruvaTheme.of(ColourModeDto.day),
         home: Scaffold(
           body: view(
-            pickPosition: () async => const LatLonDto(lat: 10, lon: 20),
+            pickPlace: (node) async {
+              asked.add(node);
+              return const (at: LatLonDto(lat: 10, lon: 20), name: 'Harbour');
+            },
           ),
         ),
       ),
     );
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.text('Not set'), findsOneWidget);
-    await tester.tap(find.text('Use chart centre'));
+    expect(find.text('Use chart centre'), findsNothing);
+    await tester.tap(find.text('Pick'));
     await tester.pump();
+    expect(asked, ['pos']);
     final a = api.uiActions.last;
     expect(a.node, 'pos');
     expect(a.action.kind, UiActionKind.setPosition);
     expect(a.action.at, const LatLonDto(lat: 10, lon: 20));
+    expect(a.action.name, 'Harbour');
+  });
+
+  testWidgets('a set position shows its name, else degrees and minutes', (
+    tester,
+  ) async {
+    const at = LatLonDto(lat: 18.5, lon: -72.25);
+    api.panels[(ringsId, _panel)] = n(
+      'root',
+      UiKindDto.column,
+      children: [
+        n(
+          'a',
+          UiKindDto.position,
+          label: 'From',
+          at: at,
+          placeName: 'Harbour Bay',
+        ),
+        n('b', UiKindDto.position, label: 'To', at: at),
+      ],
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: DhruvaTheme.of(ColourModeDto.day),
+        home: Scaffold(body: view()),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('Harbour Bay'), findsOneWidget);
+    expect(find.text('18°30.00′ N 072°15.00′ W'), findsOneWidget);
+  });
+
+  group('greyed-out controls', () {
+    /// One of each input, all off; [why] on each.
+    List<UiNodeDto> inputs(String? why) => [
+      n('go', UiKindDto.button, label: 'Go button', off: why),
+      n('tog', UiKindDto.toggle, label: 'Toggle', on: true, off: why),
+      n(
+        'cho',
+        UiKindDto.choice,
+        label: 'Choice',
+        options: const ['One', 'Two'],
+        selected: 0,
+        off: why,
+      ),
+      n(
+        'sl',
+        UiKindDto.number,
+        label: 'Slider',
+        number: 2,
+        min: 0,
+        max: 5,
+        slider: true,
+        off: why,
+      ),
+      n(
+        'num',
+        UiKindDto.number,
+        label: 'Box',
+        number: 2,
+        min: 0,
+        max: 5,
+        slider: false,
+        off: why,
+      ),
+      n('tf', UiKindDto.textField, label: 'Text', text: 'typed', off: why),
+      n('dt', UiKindDto.dateTime, label: 'When', off: why),
+      n('pos', UiKindDto.position, label: 'Where', off: why),
+      n('area', UiKindDto.area, label: 'Area', off: why),
+      n('file', UiKindDto.file, label: 'File', off: why),
+    ];
+
+    const controls = {
+      'go': Key('panelButton_go'),
+      'tog': Key('panelSwitch_tog'),
+      'cho': Key('panelChoice_cho'),
+      'sl': Key('panelSlider_sl'),
+      'num': Key('panelNumber_num'),
+      'tf': Key('panelText_tf'),
+      'dt': Key('panelDate_dt'),
+      'pos': Key('panelPosition_pos'),
+      'area': Key('areaDraw_area'),
+      'area2': Key('areaTypeButton_area'),
+      'file': Key('panelFile_file'),
+    };
+
+    eachVariant('each input that is off does nothing and says why', (
+      tester,
+      v,
+    ) async {
+      final semantics = tester.ensureSemantics();
+      api.panels[(ringsId, _panel)] = n(
+        'root',
+        UiKindDto.column,
+        children: inputs('Set To first'),
+      );
+      var picks = 0;
+      await pumpPage(
+        tester,
+        v,
+        Scaffold(
+          body: PluginPanelView(
+            api: api,
+            plugin: ringsId,
+            pluginName: 'Range rings',
+            panel: _panel,
+            bearings: BearingMode.trueOnly,
+            pickPlace: (_) async {
+              picks++;
+              return null;
+            },
+            pickArea: (_) async {
+              picks++;
+              return null;
+            },
+          ),
+        ),
+        view: const Size(420, 3000),
+      );
+      expect(find.text('Set To first'), findsNWidgets(10));
+      for (final e in controls.entries) {
+        final f = find.byKey(e.value);
+        expect(f, findsOneWidget, reason: e.key);
+        expect(
+          find.ancestor(of: f, matching: find.byType(OffFrame)),
+          findsOneWidget,
+          reason: '${e.key} has the dashed border',
+        );
+        await tester.tap(f, warnIfMissed: false);
+        await tester.pumpAndSettle();
+        final node = tester.getSemantics(
+          find.ancestor(of: f, matching: find.byType(OffFrame)),
+        );
+        expect(node.flagsCollection.isEnabled, Tristate.isFalse, reason: e.key);
+        expect(node.label, contains('Off: Set To first'), reason: e.key);
+      }
+      await tester.drag(
+        find.byKey(controls['sl']!),
+        const Offset(100, 0),
+        warnIfMissed: false,
+      );
+      await tester.pumpAndSettle();
+      expect(api.uiActions, isEmpty);
+      expect(picks, 0);
+      expect(find.byType(DatePickerDialog), findsNothing);
+      expect(find.byKey(const Key('areaSouth_area')), findsNothing);
+      expectFloor(tester, v.floor, 'off ${v.name}');
+      await expectNoWhite(tester, v);
+      semantics.dispose();
+    });
+
+    testWidgets('an empty reason shows no line', (tester) async {
+      api.panels[(ringsId, _panel)] = n(
+        'root',
+        UiKindDto.column,
+        children: [n('go', UiKindDto.button, label: 'Go button', off: '')],
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: DhruvaTheme.of(ColourModeDto.day),
+          home: Scaffold(body: view()),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.tap(find.text('Go button'), warnIfMissed: false);
+      expect(api.uiActions, isEmpty);
+      expect(find.text(''), findsNothing);
+    });
+
+    for (final kind in [UiKindDto.section, UiKindDto.column, UiKindDto.row]) {
+      testWidgets('off on a ${kind.name} covers all in it, reason once', (
+        tester,
+      ) async {
+        final group = n(
+          'grp',
+          kind,
+          label: kind == UiKindDto.section ? 'Group' : null,
+          off: 'Not now',
+          children: [
+            // A reason of its own is not shown as well.
+            n('one', UiKindDto.button, label: 'One', off: 'Own reason'),
+            n(
+              'in',
+              UiKindDto.column,
+              children: [n('two', UiKindDto.button, label: 'Two')],
+            ),
+            n('txt', UiKindDto.text, text: 'Just words'),
+            n('run', UiKindDto.progress, job: 9, text: 'Working'),
+          ],
+        );
+        api.panels[(ringsId, _panel)] = n(
+          'root',
+          UiKindDto.column,
+          children: [
+            group,
+            n('three', UiKindDto.button, label: 'Three'),
+          ],
+        );
+        tester.view.physicalSize = const Size(420, 1200);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: DhruvaTheme.of(ColourModeDto.day),
+            home: Scaffold(body: view()),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(find.text('Not now'), findsOneWidget);
+        expect(find.text('Own reason'), findsNothing);
+        await tester.tap(find.text('One'), warnIfMissed: false);
+        await tester.tap(find.text('Two'), warnIfMissed: false);
+        await tester.pump();
+        expect(api.uiActions, isEmpty);
+        // Cancel is never taken away.
+        await tester.tap(find.text('Cancel'));
+        await tester.pump();
+        expect(api.cancelledJobs, [(ringsId, 9)]);
+        // What comes after the group is as before.
+        await tester.tap(find.text('Three'));
+        await tester.pump();
+        expect(api.uiActions.single.node, 'three');
+      });
+    }
+
+    test('flattenPanel carries off into the children', () {
+      final items = flattenPanel(
+        n(
+          'root',
+          UiKindDto.column,
+          children: [
+            n(
+              's',
+              UiKindDto.section,
+              label: 'S',
+              off: 'Why',
+              children: [n('b', UiKindDto.button)],
+            ),
+            n('c', UiKindDto.button),
+          ],
+        ),
+      );
+      expect(
+        [for (final i in items) (i.node?.id, i.off, i.reason)],
+        [
+          ('s', false, null),
+          (null, false, 'Why'),
+          ('b', true, null),
+          ('c', false, null),
+        ],
+      );
+    });
   });
 
   testWidgets('progress shows Cancel for a job and calls pluginCancelJob', (
