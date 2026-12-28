@@ -384,6 +384,10 @@ pub(crate) fn enable_wal(
 
 /// How long to wait for another connection's lock.
 const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+/// How long a read-only open ([`Store::open_read_only`]) waits for a lock.
+const READ_ONLY_BUSY: std::time::Duration = std::time::Duration::from_millis(250);
+/// Said by [`Store::open_read_only`] for a file of another schema version.
+const OPEN_DHRUVA_FIRST: &str = "Open Dhruva once, then ask again.";
 
 /// The tables holding track points, newest first. A track's points are read
 /// in the opposite order (see `SCHEMA_V4`).
@@ -553,6 +557,30 @@ impl Store {
             budget: ReadBudget::new(),
         };
         store.migrate()?;
+        Ok(store)
+    }
+
+    /// Open Dhruva's main file for one short read, from a program that must
+    /// not change it: never creates, migrates or switches to WAL. A file of
+    /// another schema version is refused. Every read on this store sees the
+    /// file as it was at the open, so drop it as soon as the read is done.
+    pub fn open_read_only(path: &Path) -> Result<Store> {
+        let conn = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.busy_timeout(READ_ONLY_BUSY)?;
+        // Ends when the connection closes. The first read takes the
+        // snapshot, so the version checked is the version read.
+        conn.execute_batch("BEGIN")?;
+        let store = Store {
+            conn,
+            fail_setting_writes: std::cell::Cell::new(false),
+            budget: ReadBudget::new(),
+        };
+        if store.schema_version()? != SCHEMA_VERSION {
+            return Err(EngineError::DataUnavailable(OPEN_DHRUVA_FIRST.into()));
+        }
         Ok(store)
     }
 
@@ -1936,6 +1964,16 @@ impl Store {
                 r.get(0)
             })
             .optional()?)
+    }
+
+    /// Every setting whose key starts with `prefix`, in key order.
+    pub fn settings_with_prefix(&self, prefix: &str) -> Result<Vec<(String, String)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT key, value FROM settings
+             WHERE substr(key, 1, length(?1)) = ?1 ORDER BY key",
+        )?;
+        let rows = stmt.query_map([prefix], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {

@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "dhruva-ai-tools"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["gate"]
+# The gate, pairing and look-ups: all the app's bridge needs. It must not
+# bring the engine in.
+gate = []
+# The MCP server's side: Dhruva's data file, charts and tides.
+reader = ["dep:dhruva-engine"]
+
+[dependencies]
+dhruva-engine = { path = "../dhruva-engine", optional = true }
+
+[dev-dependencies]
+dhruva-core = { path = "../dhruva-core" }
+# inotify: proves the safety file is never opened, also when run as root.
+rustix = { version = "1", features = ["fs", "std"] }
+rusqlite.workspace = true
+tempfile.workspace = true
+uuid.workspace = true
+
+[[test]]
+name = "saved"
+required-features = ["reader"]

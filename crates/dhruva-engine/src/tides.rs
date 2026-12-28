@@ -29,8 +29,8 @@ type Result<T> = std::result::Result<T, EngineError>;
 
 const BUILTIN_DIR: &str = "builtin-tides";
 const USER_DIR: &str = "user-tides";
-const KEY_FILES: &str = "tide_files";
-const KEY_BUILTIN_OFF: &str = "tides_builtin_off";
+pub const KEY_FILES: &str = "tide_files";
+pub const KEY_BUILTIN_OFF: &str = "tides_builtin_off";
 
 /// A source of tide data as the app lists it.
 #[derive(Debug, Clone, PartialEq)]

@@ -295,7 +295,7 @@ const TEXT_MAX_BYTES: u64 = 16 * 1024;
 
 /// Folder (in the data folder) the built-in base map's files are written to.
 const BUILTIN_BASEMAP_DIR: &str = "builtin-basemap";
-const DB_FILE: &str = "dhruva.sqlite";
+pub const DB_FILE: &str = "dhruva.sqlite";
 /// Folder in the data folder for prepared ENC cells (`.dpc`): only a cache,
 /// kept across restarts so a cell is not parsed again.
 const PREPARED_DIR: &str = "prepared";
@@ -304,11 +304,11 @@ const PREPARED_DIR: &str = "prepared";
 const CHART_LIST_FILE: &str = "charts.list";
 /// Highest zoom a tile is drawn at (as the raster renderer).
 const MAX_ZOOM: u8 = 22;
-const KEY_CHART_DIRS: &str = "chart_dirs";
+pub const KEY_CHART_DIRS: &str = "chart_dirs";
 /// The Charts folders the platform gave, with when each was last given
 /// (JSON list of `KnownLibrary`). One it no longer gives (an SD card that
 /// is out) is named as unreadable until it comes back or is forgotten.
-const KEY_LIBRARY_KNOWN: &str = "library_dirs_known";
+pub const KEY_LIBRARY_KNOWN: &str = "library_dirs_known";
 /// The most Charts folders remembered.
 const LIBRARY_KNOWN_MAX: usize = 8;
 /// A Charts folder not given for this long is forgotten (a card lost for
@@ -317,24 +317,24 @@ const LIBRARY_FORGET_MS: i64 = 30 * 24 * 3600 * 1000;
 /// Start of the message for a saved folder the platform does not let the
 /// app read (a v0.1.0 folder on Android 11+).
 pub const NO_ACCESS_PREFIX: &str = "No access to ";
-const KEY_GROUP_ACTIVE: &str = "chart_group_active";
+pub const KEY_GROUP_ACTIVE: &str = "chart_group_active";
 /// "true" / "false": automatic groups per chart folder (missing: on).
-const KEY_GROUPS_AUTO: &str = "chart_groups_auto";
-const KEY_DETAIL: &str = "chart_detail";
-const KEY_HIDDEN: &str = "hidden_charts";
+pub const KEY_GROUPS_AUTO: &str = "chart_groups_auto";
+pub const KEY_DETAIL: &str = "chart_detail";
+pub const KEY_HIDDEN: &str = "hidden_charts";
 /// Charts and packs the user switched off ("Charts here"), as a JSON list
 /// of paths. Every other chart shows.
-const KEY_CHARTS_OFF: &str = "charts_off";
+pub const KEY_CHARTS_OFF: &str = "charts_off";
 /// Names the user gave chart folders, as a JSON object of folder path to
 /// name. Used in "Charts here", the empty-map messages and the folder's
 /// automatic group.
-const KEY_FOLDER_NAMES: &str = "chart_folder_names";
+pub const KEY_FOLDER_NAMES: &str = "chart_folder_names";
 /// The order the user put chart folders in, top (drawn last) first, as a
 /// JSON list of folder paths. Folders not in it take their default place
 /// (`folder_order`); paths no longer folders are kept.
-const KEY_FOLDER_ORDER: &str = "chart_folder_order";
+pub const KEY_FOLDER_ORDER: &str = "chart_folder_order";
 /// S-52 display settings, as JSON.
-const KEY_S52: &str = "s52";
+pub const KEY_S52: &str = "s52";
 /// OpenCPN's chart zoom modifier range.
 const DETAIL_RANGE: std::ops::RangeInclusive<i8> = -5..=5;
 const KEY_RECORDING: &str = "recording_track";
@@ -923,7 +923,7 @@ const CM93_BAD_SEEN_MAX: usize = 4096;
 /// Largest offset, ground metres, on each axis.
 const CM93_OFFSET_MAX_M: f64 = 10_000.0;
 /// Settings key prefix of a set's offsets; the set's id follows.
-const KEY_CM93_OFFSETS: &str = "cm93_offsets/";
+pub const KEY_CM93_OFFSETS: &str = "cm93_offsets/";
 
 /// Bad cells of CM93 sets met in one piece of work: (set root, cell, why).
 type Cm93BadCells = Vec<(PathBuf, PathBuf, String)>;
