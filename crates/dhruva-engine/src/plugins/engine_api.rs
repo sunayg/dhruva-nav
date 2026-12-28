@@ -9,6 +9,7 @@ use dhruva_plugin_protocol::{
     ColourModeKind, HostError, MAX_SETTINGS_BYTES, Permission, UiAction, UiNode,
 };
 
+use super::jobs::JobView;
 use super::panels::ActionError;
 use super::{
     InstallOffer, NoticeView, PluginEvent, PluginInfo, PluginLayerInfo, PluginState, PluginStore,
@@ -270,6 +271,24 @@ impl Engine {
     pub fn plugin_cancel_job(&self, id: &str, job: u64) {
         if let Some(m) = self.plugin_manager() {
             m.cancel_job(id, job);
+        }
+    }
+
+    /// The jobs people started in plugin panels, at most one a plugin: those
+    /// that wait or run first, then the newest. The app asks for it when it
+    /// gets `PluginEvent::JobsChanged`.
+    pub fn plugin_jobs(&self) -> Vec<JobView> {
+        self.plugin_manager()
+            .map_or_else(Vec::new, |m| m.shared.jobs.list())
+    }
+
+    /// The person is done with a job that ended: it leaves the list. One that
+    /// waits or runs stays (cancel it instead).
+    pub fn plugin_dismiss_job(&self, id: &str, job: u64) {
+        if let Some(m) = self.plugin_manager()
+            && m.shared.jobs.dismiss(id, job)
+        {
+            m.shared.inbox.wake();
         }
     }
 

@@ -52,6 +52,7 @@ pub mod field_render;
 pub mod fields;
 pub mod files;
 pub(crate) mod install;
+pub mod jobs;
 mod launcher;
 pub mod layers;
 pub mod net;
@@ -153,6 +154,8 @@ pub enum PluginEvent {
     },
     Notice(NoticeView),
     DraftsChanged,
+    /// `Engine::plugin_jobs` changed. At most four a second.
+    JobsChanged,
     /// A plugin asks the person to pick a file (spec §10.3). The app shows
     /// its picker and answers with `Engine::plugin_file_picked` (or
     /// `plugin_file_picked_fd`) for this `req`, with nothing if they cancel.
@@ -408,6 +411,9 @@ pub(crate) struct Shared {
     /// The panels plugins sent. Read by the app's calls; written by the
     /// supervisor, each under the store's own short lock (never `core`).
     pub panels: panels::Panels,
+    /// The jobs people started in panels, for the chart. Under its own short
+    /// lock.
+    pub jobs: jobs::Jobs,
     /// The vector layers plugins sent, with their own draw-list cache and
     /// tile workers (plan Task 14). The supervisor stores into it; tiles
     /// are built on the workers; nothing here takes `core`.

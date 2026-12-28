@@ -477,9 +477,9 @@ struct Plug {
     /// The job the call in flight runs, if it is one.
     job: Option<u64>,
     /// The call in flight is an `on-ui` call (the only place `jobs.start`
-    /// is allowed): its id. Compared with `inflight`, so it needs no
-    /// clearing.
-    ui_call: Option<CallId>,
+    /// is allowed): its id, and the panel. The id is compared with
+    /// `inflight`, so it needs no clearing.
+    ui_call: Option<(CallId, String)>,
     /// A job the plugin started from `on-ui` that has not been sent yet: it
     /// goes out when that call is done.
     pending_job: Option<PendingJob>,
@@ -931,6 +931,7 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
         log_sink: Mutex::new(None),
         free_space: Mutex::new(None),
         panels: super::panels::Panels::default(),
+        jobs: super::jobs::Jobs::default(),
         layers: super::layers::Layers::new(),
         notices: super::notices::Notices::default(),
         drafts,
@@ -1279,6 +1280,9 @@ impl Sup {
         if let Some(t) = self.shared.panels.next_due() {
             due(t);
         }
+        if let Some(t) = self.shared.jobs.next_due() {
+            due(t);
+        }
         if let Some(t) = self.shared.notices.next_due() {
             due(t);
         }
@@ -1319,6 +1323,7 @@ impl Sup {
         for (id, panel) in self.shared.panels.due(now) {
             self.emit(PluginEvent::PanelChanged { id, panel });
         }
+        self.jobs_changed(self.shared.jobs.due(now));
         for s in self.shared.notices.due(now) {
             self.show_notice(s);
         }
@@ -1518,6 +1523,12 @@ impl Sup {
         (self.emit)(ev);
     }
 
+    fn jobs_changed(&self, tell_now: bool) {
+        if tell_now {
+            self.emit(PluginEvent::JobsChanged);
+        }
+    }
+
     /// A plugin's layers go (it is off, removed or updated); the app is told
     /// of each.
     fn clear_layers(&self, id: &str) {
@@ -1569,6 +1580,15 @@ impl Sup {
             self.shared.notices.clear_plugin(id);
             self.drop_drafts(id);
         }
+        // Its job stopped with it. Turned off, the chip goes too.
+        let tell = match state {
+            PluginState::Running => false,
+            PluginState::Off | PluginState::TurnedOff { .. } => {
+                self.shared.jobs.clear_plugin(id, self.now())
+            }
+            _ => self.shared.jobs.interrupted(id, self.now()),
+        };
+        self.jobs_changed(tell);
         lock(&self.shared.states).insert(id.to_string(), state);
         self.emit(PluginEvent::StateChanged { id: id.to_string() });
     }
@@ -2609,8 +2629,7 @@ impl Sup {
             .find(|(_, p)| p.kind() == kind && p.inflight == Some(id))
             .map(|(pid, p)| {
                 p.inflight = None;
-                p.job = None;
-                pid.clone()
+                (pid.clone(), p.job.take())
             });
         // A host answers only calls it was given. A call of the other host is
         // not ours to clear: that host is lying.
@@ -2619,7 +2638,16 @@ impl Sup {
             return;
         }
         match owner {
-            Some(pid) => {
+            Some((pid, job)) => {
+                if let Some(job) = job {
+                    let ended = match &result {
+                        Ok(CallOutput::Value(Value::Text(t))) => Ok(Some(t.as_str())),
+                        Ok(_) => Ok(None),
+                        Err(t) => Err(t.as_str()),
+                    };
+                    let tell = self.shared.jobs.ended(&pid, job, ended, self.now());
+                    self.jobs_changed(tell);
+                }
                 if let Err(text) = result {
                     eprintln!(
                         "dhruva: plugin {pid}: a call failed: {}",
@@ -2987,6 +3015,8 @@ impl Sup {
                     && p.pending_job.as_ref().is_some_and(|j| j.job == job)
                 {
                     p.pending_job = None;
+                    let tell = self.shared.jobs.dropped(&plugin, job, self.now());
+                    self.jobs_changed(tell);
                     return;
                 }
                 // Straight to the host: the call that runs the job is still
@@ -2995,6 +3025,8 @@ impl Sup {
                     && p.state == PluginState::Running
                 {
                     let kind = p.kind();
+                    let tell = self.shared.jobs.stopping(&plugin, job, self.now());
+                    self.jobs_changed(tell);
                     self.send(
                         kind,
                         ToHost::Cancel {
@@ -3076,8 +3108,11 @@ impl Sup {
         let wanted = p.info.on && self.master;
         p.reset_runtime();
         p.clear_halt();
-        // The old version's panels, layers and drafts are not the new one's.
+        // The old version's panels, layers, drafts and job are not the new
+        // one's.
         self.clear_layers(id);
+        let tell = self.shared.jobs.clear_plugin(id, self.now());
+        self.jobs_changed(tell);
         self.shared.panels.clear_plugin(id);
         self.drop_drafts(id);
         if let Some(old) = old {
@@ -3140,6 +3175,8 @@ impl Sup {
         self.shared.panels.clear_plugin(id);
         self.shared.notices.clear_plugin(id);
         self.drop_drafts(id);
+        let tell = self.shared.jobs.clear_plugin(id, self.now());
+        self.jobs_changed(tell);
         self.emit(PluginEvent::StateChanged { id: id.to_string() });
     }
 
@@ -3292,6 +3329,8 @@ impl Sup {
                 self.next_call += 1;
                 p.inflight = Some(call_id);
                 p.job = Some(j.job);
+                let tell = self.shared.jobs.running(id, j.job, now);
+                self.jobs_changed(tell);
             } else {
                 p.pending_job = Some(j);
             }
@@ -3315,7 +3354,7 @@ impl Sup {
             if conn.outbox.push(msg).is_ok() {
                 self.next_call += 1;
                 p.inflight = Some(call_id);
-                p.ui_call = Some(call_id);
+                p.ui_call = Some((call_id, panel));
             } else {
                 // Not sent: keep it for the next pass.
                 lock(&self.shared.ui)
@@ -3707,7 +3746,7 @@ impl Sup {
                 self.may(id, Permission::Propose)?;
                 self.propose(id, d)
             }
-            Request::StartJob { name, args } => self.start_job(id, name, args),
+            Request::StartJob { name, args } => self.start_job(id, name, args, now),
             // Handled by `serve_io`.
             Request::Fetch(_) | Request::PickFile { .. } => {
                 Err(HostError::Failed("not handled here".into()))
@@ -3726,15 +3765,17 @@ impl Sup {
         id: &str,
         name: &str,
         args: &[(String, Value)],
+        now: Duration,
     ) -> Result<Reply, HostError> {
         let next = self.next_job;
         let p = self.plugs.get_mut(id).ok_or(HostError::NotAllowed)?;
         // Only while the plugin runs `on-ui`, that is, right after a person
         // pressed something. From init, an event, a command or a job it is
         // refused, whether or not a job is running.
-        if p.inflight.is_none() || p.ui_call != p.inflight {
-            return Err(HostError::NotAllowed);
-        }
+        let pressed = match (&p.ui_call, p.inflight) {
+            (Some((call, panel)), Some(inflight)) if *call == inflight => panel.clone(),
+            _ => return Err(HostError::NotAllowed),
+        };
         let info = p
             .offers
             .as_ref()
@@ -3759,6 +3800,8 @@ impl Sup {
             name: name.to_string(),
             args: args.to_vec(),
         });
+        let tell = self.shared.jobs.started(id, next, Some(pressed), now);
+        self.jobs_changed(tell);
         Ok(Reply::JobStarted { job: next })
     }
 
@@ -3902,20 +3945,21 @@ impl Sup {
                 }
                 Ok(Reply::Done)
             }
-            // A job's progress is the progress bar of that job in the
-            // plugin's panel (if it has one).
+            // A job's progress is its chip on the chart, and the progress bar
+            // of that job in the plugin's panel (if it has one).
             Request::Progress {
                 job,
                 fraction,
                 text,
-            } => match self
-                .shared
-                .panels
-                .set_progress(id, job, fraction, &text, now)
-            {
-                None => Ok(Reply::Done),
-                Some((panel, r)) => self.panel_done(id, panel, r, now),
-            },
+            } => {
+                let jobs = &self.shared.jobs;
+                self.jobs_changed(jobs.progress(id, job, fraction, &text, now));
+                let panels = &self.shared.panels;
+                match panels.set_progress(id, job, fraction, &text, now) {
+                    None => Ok(Reply::Done),
+                    Some((panel, r)) => self.panel_done(id, panel, r, now),
+                }
+            }
             _ => Err(HostError::Failed("not handled here".into())),
         }
     }

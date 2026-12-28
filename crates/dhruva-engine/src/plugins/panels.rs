@@ -65,28 +65,46 @@ impl PanelError {
     }
 }
 
+/// Coalesces changes into events at least `every` apart, the last one always
+/// told. Used for panels, jobs and forecasts.
 #[derive(Default)]
-struct Gate {
+pub(super) struct Gate {
     last: Option<Duration>,
     /// A change since `last` that the app has not been told of.
     dirty: bool,
 }
 
 impl Gate {
+    fn open(&self, now: Duration, every: Duration) -> bool {
+        self.last.is_none_or(|t| now.saturating_sub(t) >= every)
+    }
+
+    /// A change that `due` is to tell.
+    pub(super) fn mark(&mut self) {
+        self.dirty = true;
+    }
+
     /// A change at `now`: true if the app is to be told now. If not, it is
-    /// told by [`Panels::due`] when 100 ms have passed.
-    fn touch(&mut self, now: Duration) -> bool {
-        if self
-            .last
-            .is_none_or(|t| now.saturating_sub(t) >= EVENT_EVERY)
-        {
-            self.last = Some(now);
+    /// told by `due` when `every` has passed.
+    pub(super) fn touch(&mut self, now: Duration, every: Duration) -> bool {
+        self.dirty = true;
+        self.due(now, every)
+    }
+
+    /// Is there a change to tell now? Said once.
+    pub(super) fn due(&mut self, now: Duration, every: Duration) -> bool {
+        let tell = self.dirty && self.open(now, every);
+        if tell {
             self.dirty = false;
-            true
-        } else {
-            self.dirty = true;
-            false
+            self.last = Some(now);
         }
+        tell
+    }
+
+    /// When the change that waits may be told.
+    pub(super) fn next_due(&self, every: Duration) -> Option<Duration> {
+        self.dirty
+            .then(|| self.last.map_or(Duration::ZERO, |t| t + every))
     }
 }
 
@@ -232,7 +250,7 @@ impl Panels {
                 gate: Gate::default(),
             });
         e.tree = tree;
-        Ok(e.gate.touch(now))
+        Ok(e.gate.touch(now, EVENT_EVERY))
     }
 
     /// A plugin replaced the node with the id of `node`. True: tell the app
@@ -255,7 +273,7 @@ impl Panels {
             *at_path(&mut e.tree, &path) = old;
             return Err(why);
         }
-        Ok(e.gate.touch(now))
+        Ok(e.gate.touch(now, EVENT_EVERY))
     }
 
     /// A job reports progress: the `Progress` node of this job in one of the
@@ -315,13 +333,7 @@ impl Panels {
     pub fn due(&self, now: Duration) -> Vec<(String, String)> {
         let mut out = Vec::new();
         for (k, e) in lock(&self.m).iter_mut() {
-            if e.gate.dirty
-                && e.gate
-                    .last
-                    .is_none_or(|t| now.saturating_sub(t) >= EVENT_EVERY)
-            {
-                e.gate.dirty = false;
-                e.gate.last = Some(now);
+            if e.gate.due(now, EVENT_EVERY) {
                 out.push(k.clone());
             }
         }
@@ -332,8 +344,7 @@ impl Panels {
     pub fn next_due(&self) -> Option<Duration> {
         lock(&self.m)
             .values()
-            .filter(|e| e.gate.dirty)
-            .filter_map(|e| e.gate.last.map(|t| t + EVENT_EVERY))
+            .filter_map(|e| e.gate.next_due(EVENT_EVERY))
             .min()
     }
 
