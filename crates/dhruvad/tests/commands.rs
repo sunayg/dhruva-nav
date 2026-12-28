@@ -19,6 +19,10 @@ fn run(w: &World, args: &[&str]) -> Output {
     w.command(args).stdin(Stdio::null()).output().unwrap()
 }
 
+fn said_out(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
 fn errors(o: &Output) -> String {
     String::from_utf8_lossy(&o.stderr).into_owned()
 }
@@ -139,7 +143,7 @@ fn in_a_terminal(w: &World, args: &[&str], typed: &str) -> (Option<i32>, String)
     let mut command = w.command(args);
     command
         .stdin(slave.try_clone().unwrap())
-        .stdout(Stdio::null())
+        .stdout(slave.try_clone().unwrap())
         .stderr(slave);
     let mut child = command.spawn().unwrap();
     // The command holds the terminal open too.
@@ -187,7 +191,7 @@ fn log_prints_last_look_ups() {
     let w = World::new();
     let o = run(&w, &["log"]);
     assert!(o.status.success());
-    assert_eq!(errors(&o), "No app is let in.\n");
+    assert_eq!(said_out(&o), "No app is let in.\n");
 
     w.let_in(Allow {
         routes: false,
@@ -199,8 +203,8 @@ fn log_prints_last_look_ups() {
     s.ask(&call(2, "chart_at", args));
     let o = run(&w, &["log"]);
     assert!(o.status.success());
-    assert!(o.stdout.is_empty());
-    let text = errors(&o);
+    assert!(o.stderr.is_empty(), "{}", errors(&o));
+    let text = said_out(&o);
     assert!(text.starts_with(NAME), "{text}");
     let lines: Vec<&str> = text.lines().skip(1).collect();
     assert_eq!(lines.len(), 2, "{text}");
@@ -210,7 +214,7 @@ fn log_prints_last_look_ups() {
     // Dhruva's list counts once there is a data file.
     fs::create_dir_all(w.theirs()).unwrap();
     fs::write(w.theirs().join("dhruva.sqlite"), b"").unwrap();
-    assert_eq!(errors(&run(&w, &["log"])), "No app is let in.\n");
+    assert_eq!(said_out(&run(&w, &["log"])), "No app is let in.\n");
     fs::write(w.theirs().join("connected_apps.json"), b"{not a list").unwrap();
     let o = run(&w, &["log"]);
     assert_eq!(o.status.code(), Some(1));
@@ -218,4 +222,37 @@ fn log_prints_last_look_ups() {
         errors(&o),
         "The list of connected apps is damaged: nobody is let in.\n"
     );
+}
+
+#[test]
+fn help_is_printed_on_standard_output() {
+    let w = World::new();
+    for args in [["--help"], ["-h"], ["help"]] {
+        let o = run(&w, &args);
+        assert!(o.status.success(), "{args:?}");
+        assert!(said_out(&o).contains("dhruvad mcp --name"), "{args:?}");
+        assert!(o.stderr.is_empty(), "{args:?}");
+    }
+}
+
+#[test]
+fn allow_and_log_take_the_folder_of_dhruva() {
+    let w = World::new();
+    let elsewhere = w.tmp.path().join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    fs::write(elsewhere.join("dhruva.sqlite"), b"").unwrap();
+    let elsewhere = elsewhere.to_str().unwrap();
+    let args = ["allow", "--name", NAME, "--dhruva-data", elsewhere];
+    let o = run(&w, &args);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(errors(&o).starts_with("Dhruva is set up"), "{}", errors(&o));
+
+    w.let_in(Allow {
+        routes: false,
+        position: false,
+    });
+    assert!(said_out(&run(&w, &["log"])).starts_with(NAME));
+    // That folder's list counts, and it is empty.
+    let o = run(&w, &["log", &format!("--dhruva-data={elsewhere}")]);
+    assert_eq!(said_out(&o), "No app is let in.\n", "{}", errors(&o));
 }

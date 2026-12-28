@@ -17,6 +17,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value};
 
 use crate::gate::{Allow, AppGrant, AppKey, GateError, Grants};
 use crate::look_ups::{LookUp, add_look_up};
@@ -107,6 +109,8 @@ const KNOWN: &[&str] = &[
     "The MCP server's folder is in Dhruva's folder. It needs a folder of its own.",
     "Two tide files are named *. Give them different names.",
 ];
+/// The most characters said of what is wrong with a call's arguments.
+const MAX_WRONG_CHARS: usize = 300;
 const TOO_LONG: &str = "The answer is too long to send. Ask for less: a smaller area, \
      or one route, station or track.";
 
@@ -155,7 +159,41 @@ impl Uses {
     }
 }
 
+/// The arguments of `tool`, or what is wrong with them.
+fn arguments<T: DeserializeOwned>(tool: &str, args: Value) -> Result<T, String> {
+    serde_path_to_error::deserialize(args).map_err(|e| {
+        let field = match e.path().to_string() {
+            path if path == "." => String::new(),
+            path => format!("In {path}: "),
+        };
+        // It holds words of the app's own call: kept short and printable.
+        let wrong: String = format!("{field}{}", e.inner())
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .take(MAX_WRONG_CHARS)
+            .collect();
+        format!("These arguments don't fit {tool}. {wrong}.")
+    })
+}
+
 impl Call {
+    /// The call of the tool named `tool`.
+    fn parse(tool: &str, args: Map<String, Value>) -> Result<Call, String> {
+        let a = Value::Object(args);
+        Ok(match tool {
+            "find_place" => Call::FindPlace(arguments(tool, a)?),
+            "routes" => Call::Routes(arguments(tool, a)?),
+            "marks" => Call::Marks(arguments(tool, a)?),
+            "tracks" => Call::Tracks(arguments(tool, a)?),
+            "chart_at" => Call::ChartAt(arguments(tool, a)?),
+            "chart_image" => Call::ChartImage(arguments(tool, a)?),
+            "tides" => Call::Tides(arguments(tool, a)?),
+            "check_route" => Call::CheckRoute(arguments(tool, a)?),
+            "route_times" => Call::RouteTimes(arguments(tool, a)?),
+            _ => return Err("There is no such tool.".into()),
+        })
+    }
+
     fn name(&self) -> &'static str {
         match self {
             Call::FindPlace(_) => "find_place",
@@ -342,12 +380,27 @@ impl Desk {
 
     /// Answer one call. Never takes much longer than 20 seconds.
     pub fn call(&self, call: Call) -> Reply {
+        self.gated(|| Ok(call))
+    }
+
+    /// [`Desk::call`] of the tool named `tool`, with its arguments as they
+    /// came. They are read only for an app that is let in.
+    pub fn call_raw(&self, tool: &str, args: Map<String, Value>) -> Reply {
+        self.gated(|| Call::parse(tool, args))
+    }
+
+    /// The gate, then the call `question` gives.
+    fn gated(&self, question: impl FnOnce() -> Result<Call, String>) -> Reply {
         let shared = &self.shared;
         let deadline = Instant::now() + shared.hooks.wait.unwrap_or(WAIT);
         // The gate first, and before a slot: an app that isn't let in can't
         // use one up.
         let Some(app) = shared.find() else {
             return say(&shared.ask());
+        };
+        let call = match question() {
+            Ok(call) => call,
+            Err(why) => return say(&why),
         };
         // No position and nothing asked. A log that can't be written must not
         // fail the call.

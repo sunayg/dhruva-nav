@@ -898,3 +898,39 @@ fn a_refusal_or_an_error_is_marked_as_one() {
     });
     assert!(!desk.call(call).is_error);
 }
+
+#[test]
+fn raw_arguments_are_read_only_for_an_app_that_is_let_in() {
+    let w = World::new();
+    let desk = w.desk();
+    let raw = |tool: &str, args: serde_json::Value| {
+        let args = args.as_object().unwrap().clone();
+        let reply = desk.call_raw(tool, args);
+        let Answer::Text(text) = reply.answer else {
+            panic!("{:?}", reply.answer);
+        };
+        (text, reply.is_error)
+    };
+    let bad = serde_json::json!({"point": {"lat_deg": 1.0}});
+    assert_eq!(raw("chart_at", bad.clone()), (FIXED.to_string(), true));
+    w.let_in(NONE);
+    assert_eq!(
+        raw("chart_at", bad),
+        (
+            "These arguments don't fit chart_at. In point: missing field `lon_deg`.".to_string(),
+            true
+        )
+    );
+    // What is echoed is short and printable.
+    let long = format!("a\n{}", "b".repeat(5000));
+    let (text, _) = raw("tides", serde_json::json!({ long: 1 }));
+    assert!(text.len() < 400 && !text.contains('\n'), "{text}");
+    let (text, is_error) = raw(
+        "route_times",
+        serde_json::json!({"speed_kn": 5.0, "route": {"points": [
+            {"lat_deg": 40.0, "lon_deg": -73.95},
+            {"lat_deg": 40.1, "lon_deg": -73.95},
+        ]}}),
+    );
+    assert!(!is_error, "{text}");
+}

@@ -329,3 +329,73 @@ fn tides_folders_are_read_and_an_empty_one_is_named() {
         "{text}"
     );
 }
+
+/// Arguments that don't fit are looked at only for an app that is let in.
+#[test]
+fn bad_arguments_are_refused_at_the_gate_first() {
+    let w = World::new();
+    let mut s = w.server();
+    let bad = [
+        ("chart_at", json!({"point": "here"}), "point"),
+        (
+            "chart_at",
+            json!({"point": {"lat_deg": 1.0, "lon_deg": "x"}}),
+            "point.lon_deg",
+        ),
+        ("chart_at", json!({}), "point"),
+        ("route_times", json!({"speed_knots": 5}), "speed_knots"),
+        ("tides", json!({"nearby": true}), "nearby"),
+    ];
+    for (i, (tool, args, _)) in bad.iter().enumerate() {
+        let answer = s.ask(&call(i as u64, tool, args.clone()));
+        assert_eq!(said(&answer), (FIXED.to_string(), true), "{tool} {args}");
+    }
+    w.let_in(NONE);
+    for (i, (tool, args, field)) in bad.iter().enumerate() {
+        let (text, is_error) = said(&s.ask(&call(100 + i as u64, tool, args.clone())));
+        assert!(is_error && text.contains(tool), "{text}");
+        assert!(text.contains(field), "{field}: {text}");
+    }
+}
+
+#[test]
+fn the_tool_schemas_name_their_arguments() {
+    let w = World::new();
+    let mut s = w.server();
+    let list = s.ask(&request(1, "tools/list", json!({})));
+    for t in list["result"]["tools"].as_array().unwrap() {
+        let schema = &t["inputSchema"];
+        assert_eq!(schema["additionalProperties"], false, "{t}");
+        if t["name"] == "chart_at" {
+            assert!(schema["properties"]["radius_nm"].is_object(), "{t}");
+            assert_eq!(schema["required"], json!(["point"]), "{t}");
+        }
+    }
+}
+
+/// The engine's own lines can hold paths, and they would end up in the AI
+/// app's log.
+#[test]
+fn the_standard_error_of_the_engine_goes_nowhere() {
+    let w = World::new();
+    let mut s = w.server();
+    s.ask(&request(1, "tools/list", json!({})));
+    let fd = fs::read_link(format!("/proc/{}/fd/2", s.child.id())).unwrap();
+    assert_eq!(fd, std::path::Path::new("/dev/null"));
+
+    // Its own lines still arrive.
+    let inside = w.theirs().join("mcp");
+    let o = w
+        .command(&["mcp", "--name", NAME])
+        .env("XDG_DATA_HOME", &inside)
+        .arg(format!("--dhruva-data={}", w.theirs().display()))
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+    let errors = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        errors.starts_with("Dhruva's MCP server can't start"),
+        "{errors}"
+    );
+}

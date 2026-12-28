@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The command line, read by hand: three commands and six options.
+//! The command line, read by hand: three commands and their options.
 
 use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -13,9 +13,9 @@ Dhruva's MCP server.
 
   dhruvad mcp --name \"My AI app\" [--charts DIR]... [--tides DIR]... [--dhruva-data DIR]
       What an AI app starts. Give each AI app its own name.
-  dhruvad allow --name \"My AI app\" [--routes] [--position]
+  dhruvad allow --name \"My AI app\" [--routes] [--position] [--dhruva-data DIR]
       Let an app in on a computer without Dhruva.
-  dhruvad log
+  dhruvad log [--dhruva-data DIR]
       What each app looked up.";
 
 #[derive(Debug, PartialEq)]
@@ -30,8 +30,11 @@ pub enum Command {
     Allow {
         name: String,
         allow: Allow,
+        dhruva_data: Option<PathBuf>,
     },
-    Log,
+    Log {
+        dhruva_data: Option<PathBuf>,
+    },
 }
 
 /// The value of an option: after its `=`, or the next argument, which then
@@ -99,7 +102,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
             }
             ("mcp", "--charts") => charts.push(value(&option, inline, &mut args)?.into()),
             ("mcp", "--tides") => tides.push(value(&option, inline, &mut args)?.into()),
-            ("mcp", "--dhruva-data") if data.is_none() => {
+            (_, "--dhruva-data") if data.is_none() => {
                 data = Some(value(&option, inline, &mut args)?.into());
             }
             ("allow", "--routes") if inline.is_none() => allow.routes = true,
@@ -118,7 +121,8 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
         "allow" => Command::Allow {
             name: named.ok_or_else(needed)?,
             allow,
+            dhruva_data: data,
         },
-        _ => Command::Log,
+        _ => Command::Log { dhruva_data: data },
     })
 }

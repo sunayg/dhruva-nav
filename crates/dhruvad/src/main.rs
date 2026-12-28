@@ -2,16 +2,18 @@
 
 //! `dhruvad`: Dhruva's MCP server, and two small commands beside it.
 //!
-//! Standard output carries only MCP. Everything else goes to standard error,
-//! and never a key.
+//! With `mcp`, standard output carries only MCP, and standard error only this
+//! program's own fixed lines: what the engine writes there goes nowhere. The
+//! other commands talk to a person on standard output. Never a key.
 
 mod cli;
 mod mcp;
 
-use std::fs;
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::OnceLock;
 
 use dhruva_ai_tools::desk::DeskConfig;
 use dhruva_ai_tools::gate::{Allow, AppKey, Grants, code, dhruva_data_dir, own_dir};
@@ -26,9 +28,31 @@ const SET_UP: &str =
     "Dhruva is set up on this computer. Let the app in from Settings › Connected apps.";
 const NO_HOME: &str = "No home folder: set HOME.";
 
+/// Standard error as it was, once [`hush`] has pointed it elsewhere.
+static STDERR: OnceLock<File> = OnceLock::new();
+
 /// A line on standard error. Never fails: there may be nobody to read it.
 fn tell(line: &str) {
-    let _ = writeln!(io::stderr(), "{line}");
+    let _ = match STDERR.get() {
+        Some(mut kept) => writeln!(kept, "{line}"),
+        None => writeln!(io::stderr(), "{line}"),
+    };
+}
+
+/// A line on standard output, for a person. Never fails.
+fn say(line: &str) {
+    let _ = writeln!(io::stdout(), "{line}");
+}
+
+/// Keep standard error for [`tell`] and send everything else written there
+/// nowhere: the engine's lines can hold file paths, and an AI app keeps them
+/// in its log.
+fn hush() -> io::Result<()> {
+    let kept = File::from(rustix::io::dup(io::stderr())?);
+    let nowhere = OpenOptions::new().write(true).open("/dev/null")?;
+    let _ = STDERR.set(kept);
+    rustix::stdio::dup2_stderr(nowhere)?;
+    Ok(())
 }
 
 fn main() -> ExitCode {
@@ -48,7 +72,7 @@ fn main() -> ExitCode {
     };
     let done = match command {
         Command::Help => {
-            tell(cli::HELP);
+            say(cli::HELP);
             Ok(())
         }
         Command::Mcp {
@@ -57,8 +81,12 @@ fn main() -> ExitCode {
             tides,
             dhruva_data,
         } => serve(name, charts, tides, dhruva_data),
-        Command::Allow { name, allow } => let_in(&name, allow),
-        Command::Log => log(),
+        Command::Allow {
+            name,
+            allow,
+            dhruva_data,
+        } => let_in(&name, allow, dhruva_data),
+        Command::Log { dhruva_data } => log(dhruva_data),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
@@ -78,6 +106,7 @@ fn serve(
     // Dhruva comes first. Before any thread is started: they inherit this.
     // It fails only if the process is lower already.
     let _ = rustix::process::setpriority_process(None, 10);
+    hush().map_err(|e| format!("Dhruva's MCP server can't start: {e}"))?;
     let own = own_dir().ok_or(NO_HOME)?;
     let dhruva_data = dhruva_data.or_else(dhruva_data_dir).ok_or(NO_HOME)?;
     mcp::serve(DeskConfig {
@@ -128,11 +157,12 @@ fn set_up(folder: &Path) -> bool {
 }
 
 /// `dhruvad allow`: let an app in on a computer without Dhruva.
-fn let_in(name: &str, allow: Allow) -> Result<(), String> {
-    if set_up(&dhruva_data_dir().ok_or(NO_HOME)?) {
+fn let_in(name: &str, allow: Allow, dhruva_data: Option<PathBuf>) -> Result<(), String> {
+    let theirs = dhruva_data.or_else(dhruva_data_dir).ok_or(NO_HOME)?;
+    if set_up(&theirs) {
         return Err(SET_UP.into());
     }
-    if !(io::stdin().is_terminal() && io::stderr().is_terminal()) {
+    if !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
         return Err("Run this in a terminal: a person has to answer.".into());
     }
     let own = own_dir().ok_or(NO_HOME)?;
@@ -145,12 +175,14 @@ fn let_in(name: &str, allow: Allow) -> Result<(), String> {
     if allow.position {
         may.push("read saved tracks");
     }
+    let mut out = io::stdout();
     let _ = write!(
-        io::stderr(),
+        out,
         "\"{name}\" asks to {}.\nIts code is {}. Let it in? [y/N] ",
         may.join(", "),
         code(&hash)
     );
+    let _ = out.flush();
     let mut answer = String::new();
     io::stdin()
         .lock()
@@ -162,26 +194,26 @@ fn let_in(name: &str, allow: Allow) -> Result<(), String> {
     Grants::at(&own)
         .add(name, &hash, allow)
         .map_err(|e| e.to_string())?;
-    tell("Let in.");
+    say("Let in.");
     Ok(())
 }
 
 /// `dhruvad log`: who is let in, and what each looked up.
-fn log() -> Result<(), String> {
+fn log(dhruva_data: Option<PathBuf>) -> Result<(), String> {
     let own = own_dir().ok_or(NO_HOME)?;
-    let theirs = dhruva_data_dir().ok_or(NO_HOME)?;
+    let theirs = dhruva_data.or_else(dhruva_data_dir).ok_or(NO_HOME)?;
     let list = if set_up(&theirs) { &theirs } else { &own };
     let apps = Grants::at(list)
         .list()
         .map_err(|_| "The list of connected apps is damaged: nobody is let in.")?;
     if apps.is_empty() {
-        tell("No app is let in.");
+        say("No app is let in.");
     }
     // What is in a file goes to a terminal: no control characters.
     let shown = |text: &str| text.replace(char::is_control, " ");
     for app in apps {
         let yes = |b| if b { "yes" } else { "no" };
-        tell(&format!(
+        say(&format!(
             "{} (routes: {}, position: {})",
             shown(&app.name),
             yes(app.allow.routes),
@@ -189,7 +221,7 @@ fn log() -> Result<(), String> {
         ));
         for l in look_ups(&own, app.id) {
             let refused = if l.allowed { "" } else { " (not allowed)" };
-            tell(&format!(
+            say(&format!(
                 "  {}  {}{refused}",
                 l.at.format("%Y-%m-%d %H:%M:%S UTC"),
                 shown(&l.tool)
