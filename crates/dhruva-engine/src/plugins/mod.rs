@@ -315,6 +315,10 @@ pub struct PluginHooks {
     /// Compiled only with the `test-hooks` feature.
     #[cfg(feature = "test-hooks")]
     pub copy_hook: Option<CopyHook>,
+    /// How long a copy of the plugins may take, in place of 60 s. Compiled
+    /// only with the `test-hooks` feature.
+    #[cfg(feature = "test-hooks")]
+    pub copy_within: Option<Duration>,
 }
 
 /// See [`PluginHooks::copy_hook`].
@@ -428,8 +432,12 @@ pub(crate) struct Shared {
     pub assist: Mutex<assist::Book>,
     /// The plugins are copies: no install, fetch, proposal or file picker.
     pub copies: bool,
+    /// Counts up to stop the copy that goes (`plugins_stop_copy`).
+    pub copy_stop: AtomicU64,
     #[cfg(feature = "test-hooks")]
     pub copy_hook: Option<CopyHook>,
+    #[cfg(feature = "test-hooks")]
+    pub copy_within: Option<Duration>,
     /// Reads of marks, routes, tracks and variation (the engine's).
     pub nav: Option<Arc<dyn services::NavSource>>,
     /// Test hook: a second place for plugin log lines.

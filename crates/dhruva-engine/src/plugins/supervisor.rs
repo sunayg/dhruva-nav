@@ -882,8 +882,9 @@ const NAV_QUEUE_AGE: Duration = Duration::from_millis(500);
 const DISK_EVERY: Duration = Duration::from_secs(1);
 /// Plugins stop when less than this is free ...
 const DISK_STOP_BELOW: u64 = 512 << 20;
-/// ... and start again only when more than this is free.
-const DISK_RESUME_ABOVE: u64 = 768 << 20;
+/// ... and start again only when more than this is free. A copy of the
+/// plugins (`copy.rs`) leaves this much free too.
+pub(super) const DISK_RESUME_ABOVE: u64 = 768 << 20;
 const DISK_NOTICE: &str = "Plugins stopped: the disk is nearly full";
 
 /// What `serve` did with a request.
@@ -935,6 +936,8 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
     let storage_hook = hooks.storage_hook;
     #[cfg(feature = "test-hooks")]
     let copy_hook = hooks.copy_hook;
+    #[cfg(feature = "test-hooks")]
+    let copy_within = hooks.copy_within;
     #[cfg(feature = "test-hooks")]
     let (charts, chart_limits) = (hooks.charts.or(charts), hooks.chart_limits);
     #[cfg(not(feature = "test-hooks"))]
@@ -989,8 +992,11 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
         schemas: Mutex::new(BTreeMap::new()),
         assist: Mutex::default(),
         copies,
+        copy_stop: Default::default(),
         #[cfg(feature = "test-hooks")]
         copy_hook,
+        #[cfg(feature = "test-hooks")]
+        copy_within,
         nav,
         log_sink: Mutex::new(None),
         free_space: Mutex::new(None),
@@ -2961,6 +2967,9 @@ impl Sup {
             });
         }
 
+        // Ended for a limit of the whole host, which the AI's call may have
+        // taken up.
+        let over_limit = matches!(cause, Some(Cause::Memory(_) | Cause::LoadTimeout(_)));
         let verdict = match cause {
             Some(Cause::Version) => {
                 // Never restarted: the version will not change.
@@ -2998,6 +3007,9 @@ impl Sup {
         let ai_in_flight = !asked_by_ai.is_empty();
         let blamed = match &verdict {
             Verdict::Strike(id) if asked_by_ai.contains(id) => vec![id.clone()],
+            // Nor is another plugin struck for memory or a load's time that
+            // the AI's call was using too.
+            Verdict::Strike(_) if over_limit => asked_by_ai,
             Verdict::Unclear => asked_by_ai,
             Verdict::Nobody if reason == ExitReason::Stuck && running.len() == 1 => asked_by_ai,
             _ => Vec::new(),

@@ -146,4 +146,8 @@ fn a_line_to_ask_a_person_is_refused_never_cut() {
     ] {
         assert!(check_ask_line(&format!("a{c}b")).is_err(), "{c:?}");
     }
+    // A person is never asked to say yes to nothing.
+    for blank in ["", " ", "   \u{a0}\u{3000}"] {
+        assert!(check_ask_line(blank).is_err(), "{blank:?}");
+    }
 }

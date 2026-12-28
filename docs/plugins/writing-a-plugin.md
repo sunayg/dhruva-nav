@@ -457,7 +457,7 @@ work. An AI proposes routes itself, never your tool.
 A tool with `uses_network` runs only after a person says yes in Dhruva, each
 time. `ask_person` checks the arguments and says in one line what you will
 fetch, how much and for where. That line is refused, not cut, if it is over
-200 characters or holds line breaks or characters that change the direction of
+200 characters, is empty, or holds line breaks or characters that change the direction of
 text. After the yes the run is the person's own job, with its chip and Cancel.
 It still cannot propose or open the file picker. It is cancelled after 5
 minutes. Dhruva throws its answer away: the AI asks a reading tool what

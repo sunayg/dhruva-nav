@@ -10,6 +10,7 @@ mod net_server;
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -21,7 +22,8 @@ use dhruva_engine::plugins::assist::{AssistRefused, AssistState};
 use dhruva_engine::plugins::jobs::{JobState, JobView};
 use dhruva_engine::plugins::net::{NetTest, Resolver};
 use dhruva_engine::plugins::{
-    HostLauncher, InProcessLauncher, PluginCode, PluginHooks, PluginState, PluginTime,
+    ExitReason, HostConn, HostLauncher, HostMemory, InProcessLauncher, PluginCode, PluginHooks,
+    PluginState, PluginTime,
 };
 use dhruva_engine::{AnchorState, Engine, HostKind, InstallSource, InstalledPlugin, PluginStore};
 use dhruva_plugin_protocol::{Permission, UiAction, UiKind, UiNode};
@@ -98,11 +100,34 @@ const PERMS: [Permission; 7] = [
     Permission::FieldsRead,
 ];
 
+/// The in-process host, with the memory it says it uses set by a test.
+struct Launcher {
+    inner: InProcessLauncher,
+    memory: Mutex<Option<HostMemory>>,
+    kills: AtomicUsize,
+}
+
+impl HostLauncher for Launcher {
+    fn launch(&self, kind: HostKind) -> std::io::Result<HostConn> {
+        self.inner.launch(kind)
+    }
+    fn kill(&self, kind: HostKind) {
+        self.kills.fetch_add(1, Ordering::SeqCst);
+        self.inner.kill(kind)
+    }
+    fn exit_reason(&self, kind: HostKind) -> ExitReason {
+        self.inner.exit_reason(kind)
+    }
+    fn memory(&self, _kind: HostKind) -> Option<HostMemory> {
+        self.memory.lock().unwrap().clone()
+    }
+}
+
 struct Rig {
     dir: TempDir,
     clock: FakeClock,
     time: PluginTime,
-    launcher: Arc<InProcessLauncher>,
+    launcher: Arc<Launcher>,
     server: Server,
     /// Lets the server answer a request for `/hold`.
     release: Sender<()>,
@@ -175,9 +200,13 @@ impl Rig {
         );
         let clock = FakeClock::new();
         let time = PluginTime::test();
-        let launcher = Arc::new(match workers {
-            Some(n) => InProcessLauncher::with_workers(n),
-            None => InProcessLauncher::new(),
+        let launcher = Arc::new(Launcher {
+            inner: match workers {
+                Some(n) => InProcessLauncher::with_workers(n),
+                None => InProcessLauncher::new(),
+            },
+            memory: Mutex::new(None),
+            kills: AtomicUsize::new(0),
         });
         let mut cfg = common::config(dir.path(), &clock);
         cfg.plugin_launcher = Some(launcher.clone());
@@ -877,7 +906,13 @@ fn a_line_a_person_could_misread_is_refused() {
         r.engine.assist_ask(ID, "get", &args, Instant::now() + WAIT)
     };
     assert_eq!(ask("a".repeat(200)), Ok("a".repeat(200)));
-    for say in ["a".repeat(201), "a\nb".into(), "a\u{202e}b".into()] {
+    for say in [
+        "a".repeat(201),
+        "a\nb".into(),
+        "a\u{202e}b".into(),
+        String::new(),
+        "  ".into(),
+    ] {
         r.engine.plugins_barrier();
         assert!(
             matches!(ask(say.clone()), Err(AssistRefused::Bad(_))),
@@ -897,4 +932,67 @@ fn a_permission_the_plugin_no_longer_asks_for_is_still_listed() {
     store.upsert(&row).unwrap();
     let p = &r.engine.assist_plugins()[0];
     assert!(p.needs_position && p.needs_routes);
+}
+
+/// Three workers, two of them taken by the person's approved runs that never
+/// end: an AI's run is held back.
+fn rig_with_busy_workers() -> Rig {
+    const THIRD: &str = "org.example.third";
+    let r = Rig::with(&[ID, SECOND, THIRD], Some(3));
+    wait_until("all run", || r.engine.assist_plugins().len() == 3);
+    for id in [SECOND, THIRD] {
+        r.engine
+            .assist_approved(id, "get", r#"{"stuck":true}"#)
+            .unwrap();
+    }
+    r.engine.plugins_barrier();
+    r
+}
+
+#[test]
+fn a_quick_tool_held_back_gives_up_after_10_seconds() {
+    let r = rig_with_busy_workers();
+    let run = r.start("echo", "{}");
+    r.jump(9);
+    assert!(matches!(r.state_of(run), AssistState::Running { .. }));
+    r.jump(2);
+    assert_eq!(r.failed(run), "Dhruva is busy. Ask again later.");
+    assert_eq!(r.strikes(), 0);
+}
+
+#[test]
+fn a_job_that_never_started_does_not_say_it_ran_too_long() {
+    let r = rig_with_busy_workers();
+    let run = r.start("slow", r#"{"ms":10}"#);
+    // A quick tool's 10 s are not a job's.
+    r.jump(11);
+    assert!(matches!(r.state_of(run), AssistState::Running { .. }));
+    r.jump(290);
+    assert_eq!(r.failed(run), "Dhruva is busy. Ask again later.");
+}
+
+#[test]
+fn a_host_over_memory_while_an_ai_runs_elsewhere_strikes_nobody() {
+    let r = Rig::with(&[ID, SECOND], None);
+    wait_until("both run", || r.engine.assist_plugins().len() == 2);
+    let run = r.start("slow", r#"{"ms":600000}"#);
+    r.engine.plugins_barrier();
+    *r.launcher.memory.lock().unwrap() = Some(HostMemory {
+        total_bytes: 2 << 30,
+        per_plugin: vec![(SECOND.to_string(), 1500 << 20), (ID.to_string(), 1 << 20)],
+    });
+    r.time.advance(Duration::from_secs(5));
+    wait_until("the host is killed", || {
+        r.launcher.kills.load(Ordering::SeqCst) == 1
+    });
+    *r.launcher.memory.lock().unwrap() = None;
+    r.failed(run);
+    r.engine.plugins_barrier();
+    let store = PluginStore::open(&r.dir.path().join("data")).unwrap();
+    assert!(
+        store.strikes(SECOND).is_empty(),
+        "{:?}",
+        store.strikes(SECOND)
+    );
+    assert!(store.strikes(ID).is_empty());
 }

@@ -14,6 +14,10 @@ use super::*;
 
 const PERSON: &str = "A person is using this plugin. Ask again later.";
 pub(super) const TOO_LONG: &str = "The run took over 5 minutes and was stopped.";
+/// Of a run that was never sent to the plugin.
+const NOT_STARTED: &str = "Dhruva is busy. Ask again later.";
+/// A quick tool waits this long for the plugin and a worker.
+const HELD_LIMIT: Duration = Duration::from_secs(10);
 const BROKE: &str = "The plugin broke on this question.";
 const STOPPED: &str = "The plugin stopped.";
 /// A host has this long to answer a quick call of an AI app, or a job of one
@@ -45,8 +49,9 @@ enum What {
         /// Also the job's number.
         run: u64,
         is_job: bool,
-        /// Plugin time at which it is told to stop (a job).
-        deadline: Option<Duration>,
+        /// Plugin time at which a job is told to stop, and a quick tool
+        /// that still waits gives up.
+        deadline: Duration,
     },
     Question {
         /// The caller has gone after this.
@@ -234,7 +239,8 @@ impl Sup {
                             lock(&self.shared.assist).forget(run);
                             return;
                         }
-                        let deadline = t.is_job.then(|| self.now() + RUN_LIMIT);
+                        let limit = if t.is_job { RUN_LIMIT } else { HELD_LIMIT };
+                        let deadline = self.now() + limit;
                         self.going = Some(Going {
                             plugin,
                             tool,
@@ -416,9 +422,13 @@ impl Sup {
         let why = match &g.what {
             // Its app cancelled it.
             What::Run { run, .. } if !lock(&self.shared.assist).has(*run) => Some("cancelled"),
+            What::Run { deadline, .. } if now >= *deadline && g.call.is_none() => Some(NOT_STARTED),
+            // A quick call that was sent has its own limit (`expect_answer`).
             What::Run {
-                deadline: Some(d), ..
-            } if now >= *d => Some(TOO_LONG),
+                deadline,
+                is_job: true,
+                ..
+            } if now >= *deadline => Some(TOO_LONG),
             What::Question { until, .. } if g.call.is_none() && Instant::now() >= *until => {
                 Some("The plugin did not answer in time.")
             }

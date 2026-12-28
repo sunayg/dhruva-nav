@@ -176,9 +176,6 @@ fn v2_field_layer_prefs_become_v3_choices() {
     let c = Connection::open(dir.path().join("plugins.sqlite")).unwrap();
     c.execute_batch(
         "DROP TABLE field_choices;
-         ALTER TABLE plugins DROP COLUMN ever_position;
-         ALTER TABLE plugins DROP COLUMN ever_routes;
-         ALTER TABLE plugins DROP COLUMN network_fact;
          CREATE TABLE field_layer_prefs (
              plugin TEXT NOT NULL,
              layer  TEXT NOT NULL,
@@ -220,7 +217,7 @@ fn v2_field_layer_prefs_become_v3_choices() {
     let version: i64 = c
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 4);
+    assert_eq!(version, 3);
     let rows: i64 = c
         .query_row("SELECT COUNT(*) FROM field_choices", [], |r| r.get(0))
         .unwrap();
@@ -362,31 +359,89 @@ fn once_granted_position_or_routes_stays_marked_until_removed() {
     assert_eq!(ever(&s, "a.b"), (false, false));
 }
 
+/// The statements of the version before the marks (`origin/main`), which
+/// knows nothing of the side table.
+fn old_install(c: &Connection, id: &str, granted: &str, revoked: &str) {
+    let version: i64 = c
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert!(
+        version <= 3,
+        "the version before refuses schema {version}: plugins off"
+    );
+    c.execute(
+        "INSERT OR REPLACE INTO plugins (id, version, sha256, key, source, on_, granted, \
+         revoked, memory_bytes, storage_bytes, licence, host, notices_muted) \
+         VALUES (?1, '1.0.0', ?2, NULL, 'file', 1, ?3, ?4, 1, 1, 'MIT', 'gpl', 0)",
+        params![id, &[7u8; 32][..], granted, revoked],
+    )
+    .unwrap();
+}
+
+fn old_remove(c: &Connection, id: &str) {
+    for sql in [
+        "DELETE FROM plugins WHERE id = ?1",
+        "DELETE FROM plugin_settings WHERE id = ?1",
+        "DELETE FROM layer_prefs WHERE plugin = ?1",
+        "DELETE FROM field_choices WHERE plugin = ?1",
+        "DELETE FROM strikes WHERE id = ?1",
+    ] {
+        c.execute(sql, [id]).unwrap();
+    }
+}
+
 #[test]
-fn a_row_from_before_is_marked_from_what_is_granted_now() {
+fn going_back_a_version_and_forward_again_keeps_the_plugins_and_their_marks() {
     let dir = tempfile::tempdir().unwrap();
     {
         let s = PluginStore::open(dir.path()).unwrap();
         let mut p = sample("a.b");
-        // Revoked, but it was granted: it may remember.
-        p.granted = vec![Permission::Position, Permission::Notices];
-        p.revoked = vec![Permission::Position];
-        s.upsert(&p).unwrap();
-        p.id = "c.d".into();
-        p.granted = vec![Permission::RoutesRead];
+        p.granted = vec![Permission::Position];
         p.revoked = vec![];
         s.upsert(&p).unwrap();
     }
+    // Back: it opens the file, installs two plugins, updates one and removes it.
     let c = Connection::open(dir.path().join("plugins.sqlite")).unwrap();
-    c.execute_batch(
-        "ALTER TABLE plugins DROP COLUMN ever_position;
-         ALTER TABLE plugins DROP COLUMN ever_routes;
-         ALTER TABLE plugins DROP COLUMN network_fact;
-         PRAGMA user_version = 3;",
-    )
-    .unwrap();
+    // Revoked, but it was granted: it may remember.
+    old_install(&c, "c.d", "position,notices", "position");
+    old_install(&c, "e.f", "routes_read", "");
+    old_install(&c, "a.b", "notices", "");
+    drop(c);
+    // A Dhruva of this version that only reads sees what is granted.
+    let s = PluginStore::open_read_only(dir.path()).unwrap();
+    assert_eq!(ever(&s, "c.d"), (true, false));
+    drop(s);
+    // Forward again.
+    let s = PluginStore::open(dir.path()).unwrap();
+    assert_eq!(s.list().len(), 3);
+    assert_eq!(ever(&s, "a.b"), (true, false), "the mark from before");
+    assert_eq!(ever(&s, "c.d"), (true, false));
+    assert_eq!(ever(&s, "e.f"), (false, true));
+    drop(s);
+    // Removed by the version before: the mark left over holds to the safe side.
+    let c = Connection::open(dir.path().join("plugins.sqlite")).unwrap();
+    old_remove(&c, "a.b");
     drop(c);
     let s = PluginStore::open(dir.path()).unwrap();
+    assert_eq!(ever(&s, "a.b"), (false, false), "no plugin, no mark");
+    let mut p = sample("a.b");
+    p.granted = vec![];
+    s.upsert(&p).unwrap();
     assert_eq!(ever(&s, "a.b"), (true, false));
-    assert_eq!(ever(&s, "c.d"), (false, true));
+}
+
+/// A locked database is an error, not read as if it were whole.
+#[test]
+fn a_locked_database_is_not_read_around_the_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(PluginStore::open(dir.path()).unwrap());
+    let c = Connection::open(dir.path().join("plugins.sqlite")).unwrap();
+    let mode: String = c
+        .query_row("PRAGMA journal_mode = DELETE", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(mode, "delete");
+    c.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    assert!(PluginStore::open_read_only(dir.path()).is_err());
+    c.execute_batch("COMMIT").unwrap();
+    assert!(PluginStore::open_read_only(dir.path()).is_ok());
 }

@@ -24,6 +24,9 @@ pub const MAX_ASK_LINE_CHARS: usize = 200;
 /// The rules of the line a person is asked. It is refused, never cut: a cut
 /// or reordered line could say something else than the plugin will do.
 pub fn check_ask_line(line: &str) -> Result<(), String> {
+    if line.trim().is_empty() {
+        return Err("the line to ask a person is empty".into());
+    }
     if line.chars().count() > MAX_ASK_LINE_CHARS {
         return Err(format!(
             "the line to ask a person is over {MAX_ASK_LINE_CHARS} characters"
