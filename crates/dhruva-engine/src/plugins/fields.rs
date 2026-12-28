@@ -132,6 +132,8 @@ pub struct PointValue {
 struct Spill {
     path: PathBuf,
     file: File,
+    /// Reads from the file so far (for tests: a read is a system call).
+    reads: AtomicU64,
 }
 
 impl Drop for Spill {
@@ -174,6 +176,7 @@ impl Snap {
             return Ok(());
         }
         let mut bytes = vec![0u8; out.len() * 4];
+        self.spill.reads.fetch_add(1, Ordering::Relaxed);
         self.spill
             .file
             .read_exact_at(&mut bytes, start as u64 * 4)?;
@@ -207,6 +210,10 @@ struct Field {
     /// Plugins other than the publisher that read it.
     readers: BTreeSet<String>,
     last_used: u64,
+    /// Being read into memory now, for this generation: its bytes are
+    /// counted against the RAM budget from before the read, so two readers
+    /// never both make room and keep a copy each.
+    warming: Option<u64>,
 }
 
 impl Field {
@@ -236,7 +243,11 @@ impl Field {
     }
 
     fn ram_bytes(&self) -> u64 {
-        if self.ram.is_some() { self.bytes } else { 0 }
+        if self.ram.is_some() || self.warming.is_some() {
+            self.bytes
+        } else {
+            0
+        }
     }
 }
 
@@ -918,6 +929,7 @@ impl FieldStore {
         let spill = Arc::new(Spill {
             path: final_path,
             file: spill_file,
+            reads: AtomicU64::new(0),
         });
         let head = up.head;
         let mut g = lock(&self.inner);
@@ -946,6 +958,7 @@ impl FieldStore {
                 f.bytes = up.expected;
                 f.spill = spill;
                 f.ram = None;
+                f.warming = None;
                 f.last_used = tick;
                 let (fid, readers) = (f.id.clone(), f.readers.clone());
                 let (publisher, dataset) = (f.publisher.clone(), f.meta.dataset.clone());
@@ -987,6 +1000,7 @@ impl FieldStore {
                         ram: None,
                         readers: BTreeSet::new(),
                         last_used: tick,
+                        warming: None,
                     },
                 );
                 Ok(id)
@@ -1148,9 +1162,10 @@ impl FieldStore {
             let Some(k) = g.by_id.get(&s.id).copied() else {
                 return s.clone();
             };
+            // Another reader is loading it: read from the file meanwhile.
             if g.fields
                 .get(&k)
-                .is_none_or(|f| f.generation != s.generation)
+                .is_none_or(|f| f.generation != s.generation || f.warming.is_some())
             {
                 return s.clone();
             }
@@ -1180,24 +1195,43 @@ impl FieldStore {
                     }
                 }
             }
+            // The room is taken now, before the read.
+            if let Some(f) = g.fields.get_mut(&k) {
+                f.warming = Some(s.generation);
+            }
         }
         // Read outside the lock.
         let mut all = vec![0.0f32; s.total_values()];
-        if s.read(0, &mut all).is_err() {
+        let read = s.read(0, &mut all);
+        let mut g = lock(&self.inner);
+        let Some(f) = g
+            .by_id
+            .get(&s.id)
+            .copied()
+            .and_then(|k| g.fields.get_mut(&k))
+        else {
+            return s.clone();
+        };
+        if f.warming == Some(s.generation) {
+            f.warming = None;
+        }
+        if read.is_err() || f.generation != s.generation {
             return s.clone();
         }
         let arc = Arc::new(all);
-        let mut g = lock(&self.inner);
-        if let Some(k) = g.by_id.get(&s.id).copied()
-            && let Some(f) = g.fields.get_mut(&k)
-            && f.generation == s.generation
-        {
-            f.ram = Some(arc.clone());
-            let mut out = s.clone();
-            out.ram = Some(arc);
-            return out;
-        }
-        s.clone()
+        f.ram = Some(arc.clone());
+        let mut out = s.clone();
+        out.ram = Some(arc);
+        out
+    }
+
+    /// How many reads the field's file has had (0 for no such field).
+    /// Test hook.
+    #[doc(hidden)]
+    pub fn file_reads(&self, id: &str) -> u64 {
+        let g = lock(&self.inner);
+        g.find(id)
+            .map_or(0, |f| f.spill.reads.load(Ordering::Relaxed))
     }
 
     /// Is the field kept in memory now? (For tests.)
@@ -1652,6 +1686,11 @@ fn contains(a: &Bbox, lat: f64, lon: f64) -> bool {
     lat >= a.south_deg && lat <= a.north_deg && lon >= a.west_deg && lon <= a.east_deg
 }
 
+/// The most bytes one read of a field file that is not in memory brings in
+/// (rows of the steps a sample needs): what a sample holds besides its
+/// answer, whatever the size of the field.
+const WINDOW_BYTES: usize = 1 << 20;
+
 /// Sample one field, or the two halves of an antimeridian pair (sorted by
 /// part), at `points` and `time_ms`: `comps` values a point.
 fn sample_group(
@@ -1660,21 +1699,35 @@ fn sample_group(
     time_ms: i64,
 ) -> Result<Vec<f32>, HostError> {
     let comps = group[0].comps();
-    let mut out = Vec::with_capacity(points.len() * comps);
+    let mut out = vec![f32::NAN; points.len() * comps];
     let mut failed = false;
-    for &(lat, lon) in points {
+    // The points of each half: (index, lat, lon).
+    let mut halves: Vec<Vec<(usize, f64, f64)>> = vec![Vec::new(); group.len()];
+    for (i, &(lat, lon)) in points.iter().enumerate() {
         // The half the point is in. A point at 180 is also at -180.
-        let mut pick = group.iter().find(|s| contains(&s.area, lat, lon));
+        let mut pick = group.iter().position(|s| contains(&s.area, lat, lon));
         let mut lon = lon;
         if pick.is_none() && lon == 180.0 {
             lon = -180.0;
-            pick = group.iter().find(|s| contains(&s.area, lat, lon));
+            pick = group.iter().position(|s| contains(&s.area, lat, lon));
         }
-        let v = match pick {
-            Some(s) => sample_point(s, lat, lon, time_ms, &mut failed),
-            None => [f32::NAN, f32::NAN],
-        };
-        out.extend_from_slice(&v[..comps]);
+        if let Some(k) = pick {
+            halves[k].push((i, lat, lon));
+        }
+    }
+    for (s, pts) in group.iter().zip(&halves) {
+        if pts.is_empty() {
+            continue;
+        }
+        if s.ram.is_some() {
+            let mut get = |at: usize| s.one(at, &mut failed);
+            for &(i, lat, lon) in pts {
+                let v = sample_point(s, lat, lon, time_ms, &mut get);
+                out[i * comps..(i + 1) * comps].copy_from_slice(&v[..comps]);
+            }
+        } else if sample_from_file(s, pts, time_ms, &mut out).is_err() {
+            failed = true;
+        }
     }
     if failed {
         return Err(HostError::Failed("a field could not be read".into()));
@@ -1682,18 +1735,97 @@ fn sample_group(
     Ok(out)
 }
 
-/// One point of one field (inside its area): bilinear, linear in time.
-fn sample_point(s: &Snap, lat: f64, lon: f64, time_ms: i64, failed: &mut bool) -> [f32; 2] {
-    let nan = [f32::NAN, f32::NAN];
-    let Some((t0, t1, wt)) = time_weights(&s.meta.valid_times_ms, time_ms) else {
-        return nan;
-    };
+/// The cell a point (inside the area) falls in: its top-left row and
+/// column, and how far into the cell it is.
+fn cell(s: &Snap, lat: f64, lon: f64) -> (usize, usize, f64, f64) {
     let a = s.area;
     let x = (lon - a.west_deg) / (a.east_deg - a.west_deg) * (s.columns - 1) as f64;
     let y = (a.north_deg - lat) / (a.north_deg - a.south_deg) * (s.rows - 1) as f64;
     let c0 = (x.floor() as usize).min(s.columns - 2);
     let r0 = (y.floor() as usize).min(s.rows - 2);
-    let (fx, fy) = (x - c0 as f64, y - r0 as f64);
+    (r0, c0, x - c0 as f64, y - r0 as f64)
+}
+
+/// Sample points of a field that is not in memory: the rows the points
+/// need, for the one or two steps of `time_ms`, are read a band at a time
+/// (one read for each step and component of a band, at most
+/// [`WINDOW_BYTES`] a band), never a read for each value.
+fn sample_from_file(
+    s: &Snap,
+    pts: &[(usize, f64, f64)],
+    time_ms: i64,
+    out: &mut [f32],
+) -> std::io::Result<()> {
+    let comps = s.comps();
+    // Outside the steps: NaN, as `out` already holds.
+    let Some((t0, t1, wt)) = time_weights(&s.meta.valid_times_ms, time_ms) else {
+        return Ok(());
+    };
+    let steps: &[usize] = if wt > 0.0 { &[t0, t1] } else { &[t0] };
+    // Points by the row of their cell.
+    let mut order: Vec<(usize, usize)> = pts
+        .iter()
+        .enumerate()
+        .map(|(k, &(_, lat, lon))| (cell(s, lat, lon).0, k))
+        .collect();
+    order.sort_unstable();
+    let row_bytes = s.columns * 4 * comps * steps.len();
+    let band_rows = (WINDOW_BYTES / row_bytes.max(1)).max(2);
+    let mut i = 0;
+    while i < order.len() {
+        let lo = order[i].0;
+        let mut j = i;
+        // A cell takes its row and the next.
+        while j < order.len() && order[j].0 + 2 - lo <= band_rows {
+            j += 1;
+        }
+        let hi = order[j - 1].0 + 1;
+        // (first value index, values) for each step and component.
+        let mut chunks: Vec<(usize, Vec<f32>)> = Vec::with_capacity(steps.len() * comps);
+        for &step in steps {
+            for comp in 0..comps {
+                let start = ((step * comps + comp) * s.rows + lo) * s.columns;
+                let mut buf = vec![0.0f32; (hi - lo + 1) * s.columns];
+                s.read(start, &mut buf)?;
+                chunks.push((start, buf));
+            }
+        }
+        let mut missed = false;
+        let mut get = |at: usize| match chunks
+            .iter()
+            .find(|(start, b)| at >= *start && at < start + b.len())
+        {
+            Some((start, b)) => b[at - start],
+            None => {
+                missed = true;
+                f32::NAN
+            }
+        };
+        for &(_, k) in &order[i..j] {
+            let (idx, lat, lon) = pts[k];
+            let v = sample_point(s, lat, lon, time_ms, &mut get);
+            out[idx * comps..(idx + 1) * comps].copy_from_slice(&v[..comps]);
+        }
+        debug_assert!(!missed, "a sample fell outside the rows read");
+        i = j;
+    }
+    Ok(())
+}
+
+/// One point of one field (inside its area): bilinear, linear in time.
+/// `get` gives the value at an index of the field's stream.
+fn sample_point(
+    s: &Snap,
+    lat: f64,
+    lon: f64,
+    time_ms: i64,
+    get: &mut dyn FnMut(usize) -> f32,
+) -> [f32; 2] {
+    let nan = [f32::NAN, f32::NAN];
+    let Some((t0, t1, wt)) = time_weights(&s.meta.valid_times_ms, time_ms) else {
+        return nan;
+    };
+    let (r0, c0, fx, fy) = cell(s, lat, lon);
     let comps = s.comps();
     let angle = s.meta.quantity.is_angle();
     // (step, row, col, weight) of up to eight samples.
@@ -1716,7 +1848,7 @@ fn sample_point(s: &Snap, lat: f64, lon: f64, time_ms: i64, failed: &mut bool) -
         let (mut sum, mut sin, mut cos, mut bad) = (0.0f64, 0.0f64, 0.0f64, false);
         for &(step, r, c, w) in &taps {
             let at = ((step * comps + comp) * s.rows + r) * s.columns + c;
-            let v = s.one(at, failed);
+            let v = get(at);
             if v.is_nan() {
                 bad = true;
                 break;

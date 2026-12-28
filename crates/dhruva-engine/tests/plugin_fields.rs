@@ -731,6 +731,178 @@ fn the_ram_budget_keeps_hot_fields_in_memory_and_drops_the_oldest() {
     assert_eq!(s.disk_used(), 80_000);
 }
 
+/// One field published into two stores alike: `cold` holds too little
+/// memory to keep it, `warm` keeps it in memory.
+struct TwoStores {
+    _d: TempDir,
+    cold: FieldStore,
+    warm: FieldStore,
+}
+
+fn two_stores() -> TwoStores {
+    let d = TempDir::new().unwrap();
+    let cold = FieldStore::new(
+        d.path().join("cold"),
+        Budget {
+            disk_bytes: 64 << 20,
+            ram_bytes: 1 << 10,
+        },
+    );
+    let warm = FieldStore::new(
+        d.path().join("warm"),
+        Budget {
+            disk_bytes: 64 << 20,
+            ram_bytes: 64 << 20,
+        },
+    );
+    TwoStores { _d: d, cold, warm }
+}
+
+impl TwoStores {
+    /// Publish in both; the ids (the same in each store).
+    fn publish(&self, m: FieldMeta, area: Bbox, cols: u32, rows: u32) -> String {
+        let comps = m.quantity.components();
+        let angle = m.quantity.is_angle();
+        let grids: Vec<Grid> = (0..m.valid_times_ms.len())
+            .map(|step| {
+                grid(area, cols, rows, comps, |c, r, k| {
+                    let v = (step * 7 + c * 3) as f32 + (r as f32) * 0.25 + (k as f32) * 0.5;
+                    if angle { (v * 11.0) % 360.0 } else { v }
+                })
+            })
+            .collect();
+        let a = self.cold.publish(A, m.clone(), grids.clone()).unwrap();
+        let b = self.warm.publish(A, m, grids).unwrap();
+        assert_eq!(a, b);
+        a
+    }
+}
+
+/// 128 x 128 points over an area of `span` degrees from (lat, lon): what
+/// one shading tile asks.
+fn tile_points(lat: f64, lon: f64, span: f64) -> Vec<(f64, f64)> {
+    let mut out = Vec::new();
+    for r in 0..128 {
+        for c in 0..128 {
+            out.push((
+                lat - span * (r as f64 + 0.5) / 128.0,
+                lon + span * (c as f64 + 0.5) / 128.0,
+            ));
+        }
+    }
+    out
+}
+
+fn same(a: &[f32], b: &[f32]) {
+    assert_eq!(a.len(), b.len());
+    for (i, (x, y)) in a.iter().zip(b).enumerate() {
+        assert!(
+            (x.is_nan() && y.is_nan()) || x == y,
+            "value {i}: {x} from the file, {y} from memory"
+        );
+    }
+}
+
+#[test]
+fn a_field_too_large_for_memory_is_sampled_without_a_read_per_point() {
+    let t = two_stores();
+    // A GFS 0.25° wind over 40° x 40°, 5 steps: 2.6 MB, far over 512 bytes.
+    let area = bbox(0.0, -40.0, 40.0, 0.0);
+    let mut m = meta("big", FieldQuantity::WindMps, 0, 5);
+    m.valid_times_ms = (0..5).map(|i| i * 3 * HOUR).collect();
+    let id = t.publish(m, area, 161, 161);
+    let ids = std::slice::from_ref(&id);
+    let pts = tile_points(30.0, -30.0, 10.0);
+    // Between two steps, and on a step (one step read).
+    for at in [HOUR + HOUR / 2, 6 * HOUR] {
+        let before = t.cold.file_reads(&id);
+        let mut got = Vec::new();
+        // In the chunks a tile asks for.
+        for chunk in pts.chunks(8000) {
+            got.extend(t.cold.sample(ids, chunk, at).unwrap().remove(0));
+        }
+        let reads = t.cold.file_reads(&id) - before;
+        assert!(!t.cold.in_memory(&id));
+        // Was 2 components x up to 8 taps a point: 262,144 reads.
+        assert!(reads <= 64, "{reads} reads for one tile");
+        let mut want = Vec::new();
+        for chunk in pts.chunks(8000) {
+            want.extend(t.warm.sample(ids, chunk, at).unwrap().remove(0));
+        }
+        assert!(t.warm.in_memory(&id));
+        same(&got, &want);
+    }
+    // The whole field in one go reads in bounded pieces, the same values.
+    let all = tile_points(40.0, -40.0, 40.0);
+    let before = t.cold.file_reads(&id);
+    let got = t.cold.sample(ids, &all[..8000], HOUR).unwrap().remove(0);
+    assert!(t.cold.file_reads(&id) - before <= 64);
+    same(
+        &got,
+        &t.warm.sample(ids, &all[..8000], HOUR).unwrap().remove(0),
+    );
+}
+
+#[test]
+fn file_reads_of_angles_and_antimeridian_pairs_match_memory() {
+    let t = two_stores();
+    // Wave direction (an angle) in two parts across 180°.
+    let mut m0 = meta("pair", FieldQuantity::WaveDirMeanFromDeg, 0, 3);
+    let mut m1 = m0.clone();
+    m1.part = 1;
+    m0.valid_times_ms = vec![0, 3 * HOUR, 6 * HOUR];
+    m1.valid_times_ms = m0.valid_times_ms.clone();
+    let id = t.publish(m0, bbox(-10.0, 170.0, 10.0, 180.0), 41, 81);
+    t.publish(m1, bbox(-10.0, -180.0, 10.0, -170.0), 41, 81);
+    let ids = std::slice::from_ref(&id);
+    let mut pts = Vec::new();
+    for r in 0..60 {
+        for c in 0..60 {
+            let lon = 172.0 + 16.0 * c as f64 / 59.0;
+            let lon = if lon > 180.0 { lon - 360.0 } else { lon };
+            pts.push((-9.0 + 18.0 * r as f64 / 59.0, lon));
+        }
+    }
+    // Off the area too: NaN from both.
+    pts.push((50.0, 175.0));
+    for at in [HOUR, 3 * HOUR, 6 * HOUR] {
+        let before = t.cold.file_reads(&id);
+        let got = t.cold.sample(ids, &pts, at).unwrap().remove(0);
+        assert!(t.cold.file_reads(&id) - before <= 64);
+        same(&got, &t.warm.sample(ids, &pts, at).unwrap().remove(0));
+        assert!(got.last().unwrap().is_nan());
+    }
+}
+
+#[test]
+fn memory_kept_never_passes_the_budget_with_many_readers() {
+    let d = TempDir::new().unwrap();
+    // 100,000 bytes of memory: 50,000 for A; each field is 40,000.
+    let s = Arc::new(store_with(d.path(), 1 << 20, 100_000));
+    let ids: Vec<String> = (0..4)
+        .map(|k| small(&s, A, &format!("f{k}")).unwrap())
+        .collect();
+    let peak = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let threads: Vec<_> = (0..8)
+        .map(|n| {
+            let (s, ids, peak) = (s.clone(), ids.clone(), peak.clone());
+            std::thread::spawn(move || {
+                for k in 0..200 {
+                    let id = &ids[(n + k) % ids.len()];
+                    s.sample(std::slice::from_ref(id), &[(5.0, 5.0)], 0)
+                        .unwrap();
+                    peak.fetch_max(s.ram_used(), std::sync::atomic::Ordering::Relaxed);
+                }
+            })
+        })
+        .collect();
+    for t in threads {
+        t.join().unwrap();
+    }
+    let peak = peak.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(peak <= 50_000, "{peak} bytes kept in memory for one plugin");
+}
+
 #[test]
 fn an_upload_is_checked_part_by_part() {
     let (_d, s) = store();
