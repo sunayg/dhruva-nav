@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Weather routing: panel, run, job chip, result — working prototype</title>
+<style>
+  body { margin: 0; font-family: Roboto, "Segoe UI", system-ui, sans-serif; background: #e8e8e8; color: #222; }
+  body.page-night { background: #111; color: #c33; }
+  header.top { padding: 10px 16px; position: sticky; top: 0; background: inherit; z-index: 50; border-bottom: 1px solid #0002; }
+  h1 { font-size: 18px; margin: 0 0 6px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 6px; margin: 3px 0; align-items: center; }
+  .bar span.k { font-size: 12px; width: 64px; opacity: .7; }
+  .bar button { font: inherit; font-size: 14px; padding: 6px 12px; border-radius: 18px; border: 1px solid #888; background: transparent; color: inherit; min-height: 34px; cursor: pointer; }
+  .bar button.on { background: #333; color: #fff; border-color: #333; }
+  body.page-night .bar button.on { background: #c33; color: #000; border-color: #c33; }
+  main { padding: 12px 16px 60px; display: flex; gap: 28px; flex-wrap: wrap; align-items: flex-start; }
+  .why { max-width: 420px; font-size: 14px; line-height: 1.45; }
+  .why h2 { font-size: 15px; margin: 16px 0 4px; }
+  .why ul { padding-left: 18px; margin: 4px 0; }
+  .why li { margin: 2px 0; }
+
+  /* ---------- device and colours ---------- */
+  .dev { --bg: #F4F4F0; --fg: #101010; --muted: #555; --acc: #0B3D91; --onacc: #FFFFFF; --box: #E2E2DC; --panel: rgba(244,244,240,.96);
+         --caution: #8A5300; --danger: #B00020; --sea: #cfe3ee; --land: #e9dfc0; --iso: #31688e; --route: #0B3D91; --shadow: 0 2px 10px #0004;
+         position: relative; background: var(--sea); color: var(--fg); overflow: hidden; box-shadow: 0 0 0 6px #222; flex: none;
+         font-family: Roboto, system-ui, sans-serif; user-select: none; }
+  .t-dusk { --bg: #1d232b; --fg: #d8d4c4; --muted: #9a968a; --acc: #7fa7e0; --onacc: #10161d; --box: #2b333d; --panel: rgba(29,35,43,.96);
+            --caution: #e0a040; --danger: #ff6a6a; --sea: #26323d; --land: #4a4636; --iso: #8fb7d8; --route: #b8d0f0; --shadow: 0 2px 10px #000a; }
+  .t-night { --bg: #000; --fg: #B00000; --muted: #700000; --acc: #B00000; --onacc: #000; --box: #200000; --panel: rgba(0,0,0,.96);
+             --caution: #FF0000; --danger: #FF0000; --sea: #000; --land: #1a0000; --iso: #800000; --route: #D00000; --shadow: 0 0 0 1px #500000; }
+  .phone { width: 380px; height: 760px; border-radius: 18px; --tap: 48px; --txt: 16px; --small: 14px; --gap: 12px; }
+  .laptop { width: 900px; height: 560px; border-radius: 6px; --tap: 40px; --txt: 14px; --small: 12px; --gap: 8px; }
+  svg.map { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .strip { position: absolute; left: 0; right: 0; top: 0; padding: 6px 12px; font-size: var(--small); font-weight: 700; background: #FFD600; color: #000; z-index: 6; }
+  .t-night .strip { background: #000; color: #B00000; border-bottom: 2px solid #B00000; }
+  .menu { position: absolute; left: 10px; top: 40px; width: var(--tap); height: var(--tap); border-radius: 50%; background: var(--panel); border: 2px solid var(--fg);
+          display: flex; align-items: center; justify-content: center; font-size: 20px; box-sizing: border-box; cursor: pointer; z-index: 5; }
+  .inst { position: absolute; left: 0; right: 0; bottom: 0; background: var(--panel); display: flex; justify-content: space-around; padding: 4px; border-top: 1px solid var(--fg); z-index: 4; }
+  .inst div { text-align: center; font-size: var(--small); }
+  .inst b { display: block; font-size: 40px; line-height: 1; }
+  .laptop .inst { right: 320px; }
+
+  /* ---------- panel ---------- */
+  .panel { position: absolute; background: var(--bg); color: var(--fg); z-index: 8; display: flex; flex-direction: column; box-shadow: var(--shadow);
+           font-size: var(--txt); transition: transform .25s ease; }
+  .phone .panel { left: 0; right: 0; bottom: 0; max-height: 64%; border-radius: 16px 16px 0 0; }
+  .laptop .panel { top: 0; right: 0; bottom: 0; width: 320px; }
+  .phone .panel.hidden { transform: translateY(105%); }
+  .laptop .panel.hidden { transform: translateX(105%); }
+  .ph { display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 14px; border-bottom: 1px solid var(--box); }
+  .ph h3 { flex: 1; margin: 0; font-size: calc(var(--txt) + 2px); }
+  .ibtn { min-width: var(--tap); height: var(--tap); border-radius: calc(var(--tap)/2); border: none; background: transparent; color: var(--fg); font: inherit; font-size: 20px; cursor: pointer; }
+  .pb { overflow-y: auto; padding: 4px 14px 14px; flex: 1; }
+  .rowb { display: flex; align-items: center; gap: 10px; min-height: var(--tap); padding: 4px 0; border-bottom: 1px solid var(--box); cursor: pointer; }
+  .rowb .lbl { width: 72px; color: var(--muted); font-size: var(--small); flex: none; }
+  .rowb .val { flex: 1; }
+  .rowb .val small { display: block; color: var(--muted); font-size: var(--small); }
+  .rowb .chev { color: var(--muted); }
+  .rowb.need .val { color: var(--acc); font-weight: 600; }
+  .rowb.warn .val small { color: var(--caution); font-weight: 600; }
+  .add { color: var(--acc); font-size: var(--small); min-height: var(--tap); display: flex; align-items: center; cursor: pointer; font-weight: 600; }
+  .stop { display: flex; align-items: center; gap: 8px; min-height: var(--tap); border-bottom: 1px solid var(--box); padding-left: 82px; font-size: var(--small); }
+  .stop span { flex: 1; }
+  .main-btn { width: 100%; min-height: calc(var(--tap) + 4px); border-radius: calc(var(--tap)/2); border: none; background: var(--acc); color: var(--onacc);
+              font: inherit; font-weight: 700; font-size: var(--txt); margin-top: var(--gap); cursor: pointer; }
+  .main-btn:disabled { opacity: .4; cursor: default; }
+  .sec-btn { min-height: var(--tap); border-radius: calc(var(--tap)/2); border: 2px solid var(--fg); background: transparent; color: var(--fg);
+             font: inherit; font-weight: 600; padding: 0 16px; cursor: pointer; }
+  .btnrow { display: flex; gap: 8px; margin-top: var(--gap); flex-wrap: wrap; }
+  .btnrow .main-btn { margin-top: 0; flex: 1; }
+  .why-off { font-size: var(--small); color: var(--muted); margin-top: 6px; text-align: center; }
+  .link { color: var(--acc); font-size: var(--small); min-height: var(--tap); display: flex; align-items: center; justify-content: center; cursor: pointer; }
+
+  /* run */
+  .stage { font-weight: 700; margin: 10px 0 2px; }
+  .sub { color: var(--muted); font-size: var(--small); min-height: 1.4em; }
+  .prog { height: 6px; background: var(--box); border-radius: 3px; overflow: hidden; margin: 10px 0 4px; }
+  .prog i { display: block; height: 100%; background: var(--acc); width: 0; transition: width .4s; }
+  .prog.indet i { width: 30% !important; animation: slide 1.2s linear infinite; }
+  @keyframes slide { from { margin-left: -30%; } to { margin-left: 100%; } }
+  .hint { font-size: var(--small); color: var(--muted); margin-top: 10px; }
+
+  /* result */
+  .big { font-size: calc(var(--txt) + 8px); font-weight: 700; margin: 8px 0 0; }
+  .facts { display: flex; gap: 16px; flex-wrap: wrap; color: var(--muted); font-size: var(--small); margin: 2px 0 8px; }
+  .facts b { color: var(--fg); }
+  .wn { display: flex; gap: 8px; padding: 8px 10px; border-radius: 8px; background: var(--box); margin: 6px 0; font-size: var(--small); }
+  .wn .ic { color: var(--caution); font-weight: 900; }
+  .wn.bad .ic { color: var(--danger); }
+  details { border-top: 1px solid var(--box); margin-top: 6px; }
+  summary { min-height: var(--tap); display: flex; align-items: center; cursor: pointer; font-weight: 600; font-size: var(--small); }
+  table { width: 100%; border-collapse: collapse; font-size: var(--small); }
+  td, th { text-align: left; padding: 4px 2px; border-bottom: 1px solid var(--box); }
+  th { color: var(--muted); font-weight: 500; }
+  td.unk { color: var(--caution); }
+
+  /* job chip */
+  .chip { position: absolute; z-index: 7; top: 40px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 4px;
+          background: var(--panel); border: 2px solid var(--fg); border-radius: calc(var(--tap)/2 + 2px); padding: 0 0 0 14px; box-shadow: var(--shadow);
+          font-size: var(--small); max-width: 92%; white-space: nowrap; }
+  .laptop .chip { left: calc(50% - 160px); }
+  .chip .txt { overflow: hidden; text-overflow: ellipsis; cursor: pointer; min-height: var(--tap); display: flex; align-items: center; gap: 8px; }
+  .chip .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--acc); animation: pulse 1s ease-in-out infinite alternate; flex: none; }
+  .chip.done .dot { animation: none; }
+  .chip.stopped .dot { background: var(--caution); animation: none; }
+  @keyframes pulse { from { opacity: .3; } to { opacity: 1; } }
+  .chip .x { min-width: var(--tap); height: var(--tap); border: none; background: transparent; color: var(--fg); font: inherit; font-weight: 700; cursor: pointer; padding: 0 12px; }
+
+  /* drafts strip (host's, stage 4) */
+  .drafts { position: absolute; z-index: 7; left: 10px; right: 10px; bottom: 64px; background: var(--acc); color: var(--onacc); border-radius: 12px;
+            display: flex; align-items: center; gap: 8px; padding: 4px 4px 4px 14px; font-size: var(--small); font-weight: 600; box-shadow: var(--shadow); }
+  .laptop .drafts { right: 330px; }
+  .drafts span { flex: 1; }
+  .drafts button { min-height: var(--tap); border-radius: calc(var(--tap)/2); border: 2px solid var(--onacc); background: transparent; color: var(--onacc); font: inherit; font-weight: 700; padding: 0 14px; cursor: pointer; }
+  .toast { position: absolute; z-index: 9; left: 50%; transform: translateX(-50%); bottom: 130px; background: var(--fg); color: var(--bg); padding: 10px 16px; border-radius: 20px; font-size: var(--small); opacity: 0; transition: opacity .3s; pointer-events: none; }
+  .toast.on { opacity: 1; }
+  .pick { position: absolute; z-index: 9; left: 10px; right: 10px; top: 92px; text-align: center; background: var(--acc); color: var(--onacc); padding: 10px; border-radius: 12px; font-size: var(--small); font-weight: 600; }
+  .laptop .pick { right: 330px; }
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>Weather routing: working prototype</h1>
+  <div class="bar"><span class="k">Size</span>
+    <button data-size="phone" class="on">Tablet / phone · Comfortable</button><button data-size="laptop">Laptop · Compact</button></div>
+  <div class="bar"><span class="k">Colours</span>
+    <button data-mode="day" class="on">Day</button><button data-mode="dusk">Dusk</button><button data-mode="night">Night</button></div>
+  <div class="bar"><span class="k">Case</span>
+    <button data-case="ok" class="on">Normal</button><button data-case="unknown">Unknown depth</button><button data-case="ended">Forecast ends</button>
+    <button data-case="blocked">No way through</button><button data-case="noboat">No boat yet</button><button data-case="nowx">No forecast here</button>
+    <button data-case="bg">Left the app</button></div>
+  <div class="bar"><span class="k">Run takes</span>
+    <button data-speed="8">8 s</button><button data-speed="25" class="on">25 s (tablet coastal)</button><button data-speed="90">90 s (passage)</button>
+    <button id="reset">Start again</button></div>
+</header>
+<main>
+  <div id="dev" class="dev phone">
+    <svg class="map" viewBox="0 0 1000 1000" preserveAspectRatio="xMidYMid slice">
+      <path d="M0,0 L1000,0 L1000,90 C820,120 760,60 640,110 C560,140 470,80 380,120 C260,170 160,90 0,140 Z" fill="var(--land)" stroke="var(--fg)" stroke-width="1.5"/>
+      <path d="M0,1000 L0,860 C80,840 120,900 200,930 C260,950 300,1000 330,1000 Z" fill="var(--land)" stroke="var(--fg)" stroke-width="1.5"/>
+      <path id="island" d="M450,430 C500,380 590,400 600,460 C610,520 560,580 500,570 C440,560 410,480 450,430 Z" fill="var(--land)" stroke="var(--fg)" stroke-width="1.5"/>
+      <g id="shoal"><circle cx="690" cy="330" r="38" fill="none" stroke="var(--fg)" stroke-dasharray="4 4" opacity=".7"/><text x="690" y="335" font-size="18" text-anchor="middle" fill="var(--fg)" opacity=".8">2.1</text></g>
+      <g id="isos"></g>
+      <g id="routeG"></g>
+      <g id="marks">
+        <circle id="startMk" cx="230" cy="800" r="10" fill="none" stroke="var(--fg)" stroke-width="3"/>
+        <path d="M222,812 L230,782 L238,812 Z" fill="#C00060"/>
+        <g id="endMk"><circle cx="800" cy="220" r="12" fill="none" stroke="var(--fg)" stroke-width="3"/><circle cx="800" cy="220" r="4" fill="var(--fg)"/>
+          <text x="820" y="212" font-size="22" fill="var(--fg)" font-weight="700">Harbour Bay</text></g>
+      </g>
+    </svg>
+    <div class="strip" id="strip">SIMULATOR · Not for primary navigation</div>
+    <div class="menu" id="menuBtn" title="Menu">☰</div>
+    <div class="inst"><div>SOG kn<b>5.2</b></div><div>COG °<b>038</b></div><div>Depth m<b>12</b></div></div>
+    <div class="chip" id="chip" style="display:none"><div class="txt" id="chipTxt"><i class="dot"></i><span id="chipLabel"></span></div><button class="x" id="chipX">Cancel</button></div>
+    <div class="drafts" id="drafts" style="display:none"><span>Weather routing proposes a route</span><button id="dView">Review</button></div>
+    <div class="pick" id="pick" style="display:none">Tap the chart or a mark for the destination</div>
+    <div class="toast" id="toast"></div>
+    <div class="panel" id="panel">
+      <div class="ph"><h3 id="ptitle">Weather routing</h3><button class="ibtn" id="minBtn" title="Shrink to a chip">▾</button><button class="ibtn" id="closeBtn" title="Close">✕</button></div>
+      <div class="pb" id="pb"></div>
+    </div>
+  </div>
+
+  <div class="why">
+    <h2>What to try</h2>
+    <ul>
+      <li>Tap <b>To</b>, then the chart, then <b>Compute</b>. Watch the stage line, the isochrones growing, and the time left that shows once the run will pass 10 s.</li>
+      <li>Tap <b>▾</b> while it runs: the panel shrinks to a chip on the chart. Pan the chart (it stays usable), tap the chip to reopen, or Cancel from the chip.</li>
+      <li>When it ends with the panel shrunk, the chip says <b>Route ready</b>.</li>
+      <li><b>Save as route</b> sends it to the drafts strip. It becomes a route only when you approve it there. Nothing is activated.</li>
+      <li>Try each <b>Case</b>, in both sizes and in Night.</li>
+    </ul>
+    <h2>What was left out, on purpose</h2>
+    <ul>
+      <li>All routing settings (headings, penalties, depth, clearance) sit behind <b>Route settings</b>. The defaults work for a first route.</li>
+      <li><b>From</b> is the boat by default; <b>Leave</b> is now; boat and forecast are the last used, or the only one there is.</li>
+      <li>Stops and via marks are behind <b>Add stop or via</b>.</li>
+      <li>The legs table and the polar view are folded away in the result.</li>
+    </ul>
+    <h2>Rules shown</h2>
+    <ul>
+      <li>Something on screen changes at least every 2 s; Cancel always works and keeps what was drawn.</li>
+      <li>The chip never covers the safety strip; the panel never blocks the chart.</li>
+      <li>Unknown-depth legs are dashed and named; they never hide the route.</li>
+    </ul>
+  </div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const dev = $('dev'), pb = $('pb'), panel = $('panel');
+const S = { x: 230, y: 800 }, E = { x: 800, y: 220 }, ISL = { x: 520, y: 480, r: 105 };
+let st = { size: 'phone', mode: 'day', kase: 'ok', speed: 25, phase: 'plan', to: false, stops: [], leave: 'Now', min: false,
+           t0: 0, timer: null, drafted: false, picking: false };
+
+function bar(attr, key, cb) {
+  document.querySelectorAll('[data-' + attr + ']').forEach(b => b.onclick = () => {
+    document.querySelectorAll('[data-' + attr + ']').forEach(x => x.classList.remove('on')); b.classList.add('on');
+    st[key] = b.dataset[attr].match(/^\d+$/) ? +b.dataset[attr] : b.dataset[attr]; cb && cb();
+  });
+}
+bar('size', 'size', () => { dev.className = 'dev ' + st.size + ' t-' + st.mode; render(); });
+bar('mode', 'mode', () => { dev.className = 'dev ' + st.size + ' t-' + st.mode; document.body.classList.toggle('page-night', st.mode === 'night'); });
+bar('case', 'kase', reset);
+bar('speed', 'speed');
+$('reset').onclick = reset;
+
+function reset() {
+  stopTimer(); Object.assign(st, { phase: 'plan', to: false, stops: [], leave: 'Now', min: false, drafted: false, picking: false });
+  $('isos').innerHTML = ''; $('routeG').innerHTML = ''; $('drafts').style.display = 'none'; $('pick').style.display = 'none';
+  $('endMk').style.display = 'none'; panel.classList.remove('hidden'); render();
+}
+function toast(t) { const el = $('toast'); el.textContent = t; el.classList.add('on'); setTimeout(() => el.classList.remove('on'), 2200); }
+function stopTimer() { if (st.timer) { clearInterval(st.timer); st.timer = null; } }
+
+/* ---------- plan ---------- */
+function planView() {
+  const noBoat = st.kase === 'noboat', noWx = st.kase === 'nowx';
+  let h = '';
+  h += row('From', 'Boat position', '54°12.4′N 004°31.0′W', 'from');
+  h += st.to ? row('To', 'Harbour Bay', '38 nm, bearing 041°', 'to') : row('To', 'Choose on the chart', '', 'to', 'need');
+  st.stops.forEach((s, i) => { h += `<div class="stop"><span>${s}</span><button class="ibtn" data-rm="${i}" title="Remove">✕</button></div>`; });
+  h += `<div class="add" id="addStop">+ Add stop or via</div>`;
+  h += row('Leave', st.leave, st.leave === 'Now' ? 'Tap to pick a time' : '', 'leave');
+  h += noBoat ? row('Boat', 'Add your boat', 'A polar file, from your sailmaker or designer', 'boat', 'need')
+              : row('Boat', 'Cruiser 35', 'Sail · polar file', 'boat');
+  h += noWx ? row('Wind', 'No forecast here', 'Get one in Weather first', 'wx', 'warn')
+            : row('Wind', 'GFS 0.25°', 'Run 06Z · 3 h old · to Sat 18:00', 'wx');
+  const why = !st.to ? 'Choose where to go' : noBoat ? 'Add your boat first' : noWx ? 'No wind forecast covers this area' : '';
+  h += `<button class="main-btn" id="compute" ${why ? 'disabled' : ''}>Compute</button>`;
+  if (why) h += `<div class="why-off">${why}</div>`;
+  h += `<div class="link" id="settings">Route settings</div>`;
+  pb.innerHTML = h;
+  pb.querySelectorAll('[data-k]').forEach(r => r.onclick = () => tapRow(r.dataset.k));
+  pb.querySelectorAll('[data-rm]').forEach(b => b.onclick = e => { e.stopPropagation(); st.stops.splice(+b.dataset.rm, 1); render(); });
+  $('addStop').onclick = () => { st.stops.push(st.stops.length ? 'Via: Point Lynas, leave to port, 0.5 nm' : 'Stop: Holyhead, 12 h'); render(); };
+  $('compute').onclick = start;
+  $('settings').onclick = () => toast('Opens the settings page (stage 4 settings form)');
+}
+function row(lbl, val, sub, k, cls = '') {
+  return `<div class="rowb ${cls}" data-k="${k}"><span class="lbl">${lbl}</span><span class="val">${val}${sub ? `<small>${sub}</small>` : ''}</span><span class="chev">›</span></div>`;
+}
+function tapRow(k) {
+  if (k === 'to') { st.picking = true; $('pick').style.display = 'block'; panel.classList.add('hidden'); return; }
+  if (k === 'leave') { st.leave = st.leave === 'Now' ? 'Wed 06:00' : 'Now'; render(); return; }
+  if (k === 'boat' && st.kase === 'noboat') { toast('Opens the file picker; the file is kept in the plugin'); st.kase = 'ok'; render(); return; }
+  if (k === 'wx' && st.kase === 'nowx') { toast('Opens the Weather panel'); return; }
+  toast({ from: 'Boat, a mark, or a point on the chart', boat: 'Pick a kept boat, add one, or see its polar', wx: 'Only shown as a choice when several forecasts cover the area' }[k]);
+}
+dev.querySelector('svg').addEventListener('click', () => {
+  if (!st.picking) return;
+  st.picking = false; st.to = true; $('pick').style.display = 'none'; $('endMk').style.display = ''; panel.classList.remove('hidden'); render();
+});
+
+/* ---------- run ---------- */
+function start() { st.phase = 'run'; st.t0 = Date.now(); $('isos').innerHTML = ''; $('routeG').innerHTML = ''; st.lastIso = -1; st.timer = setInterval(tick, 250); render(); }
+function el() { return (Date.now() - st.t0) / 1000; }
+function frac() { return Math.min(1, el() / st.speed); }
+function stage() {
+  const t = el();
+  if (t < 1.2) return { s: 'Loading weather…', f: null };
+  if (t < 2.6) return { s: 'Checking charts…', f: null };
+  return { s: 'Building isochrones', f: Math.min(1, (t - 2.6) / (st.speed - 2.6)) };
+}
+function tick() {
+  const g = stage();
+  if (st.kase === 'bg' && el() > st.speed * 0.45) { finish('bg'); return; }
+  if (g.f !== null) {
+    const stopAt = st.kase === 'blocked' ? .55 : st.kase === 'ended' ? .8 : 1;
+    const n = Math.floor(g.f * 30);
+    for (let k = st.lastIso + 1; k <= n; k++) drawIso(k);
+    st.lastIso = Math.max(st.lastIso, n);
+    if (g.f >= stopAt) { finish(st.kase === 'blocked' ? 'blocked' : st.kase === 'ended' ? 'ended' : 'ok'); return; }
+  }
+  if (st.phase === 'run') { if (st.min) chip(); else runView(); }
+}
+function isoPts(k) {
+  const pts = [], r0 = k * 26, wind = Math.atan2(E.y - S.y, E.x - S.x);
+  for (let a = 0; a < 360; a += 5) {
+    const th = a * Math.PI / 180, d = Math.cos(th - wind);
+    let r = r0 * (0.55 + 0.45 * d) * (d < -0.2 ? 0.7 : 1);
+    let x = S.x + r * Math.cos(th), y = S.y + r * Math.sin(th);
+    const dx = x - ISL.x, dy = y - ISL.y, dd = Math.hypot(dx, dy);
+    const toI = Math.hypot(ISL.x - S.x, ISL.y - S.y), ang = Math.atan2(ISL.y - S.y, ISL.x - S.x);
+    let diff = Math.abs(((th - ang + Math.PI * 3) % (Math.PI * 2)) - Math.PI);
+    if (diff < 0.32 && r > toI - ISL.r) { r = Math.max(toI - ISL.r, r - (r - (toI - ISL.r)) * (1 - diff / 0.32) * 0.95); x = S.x + r * Math.cos(th); y = S.y + r * Math.sin(th); }
+    else if (dd < ISL.r) { x = ISL.x + dx / dd * ISL.r; y = ISL.y + dy / dd * ISL.r; }
+    pts.push([x, y]);
+  }
+  return pts;
+}
+function drawIso(k) {
+  if (k < 1) return;
+  const p = isoPts(k).map(q => q.map(v => v.toFixed(0)).join(',')).join(' ');
+  const bold = k % 6 === 0;
+  $('isos').insertAdjacentHTML('beforeend', `<polygon points="${p}" fill="none" stroke="var(--iso)" stroke-width="${bold ? 2.5 : 1.2}" opacity="${bold ? .9 : .55}"/>` +
+    (bold ? `<text x="${p.split(' ')[9].split(',')[0]}" y="${p.split(' ')[9].split(',')[1]}" font-size="16" fill="var(--iso)">+${k}h</text>` : ''));
+}
+function nmLeft() { return Math.max(0, Math.round(38 * (1 - (stage().f || 0)))); }
+function whenTxt() { const f = stage().f || 0, h = Math.round(f * 7.5 * 60); const hh = 6 + Math.floor(h / 60), mm = h % 60; return `Wed ${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`; }
+function leftTxt() {
+  if (st.speed <= 10 || el() < 4) return '';
+  const left = Math.max(0, st.speed - el());
+  return left > 60 ? `about ${Math.round(left / 60)} min left` : left > 15 ? `about ${Math.round(left / 5) * 5} s left` : 'nearly done';
+}
+function runView() {
+  const g = stage(), lt = leftTxt();
+  const sub = g.f === null ? '' : `${whenTxt()} · ${nmLeft()} nm to go${lt ? ' · ' + lt : ''}`;
+  pb.innerHTML = `<div class="stage">${g.s}</div><div class="sub">${sub}</div>
+    <div class="prog ${g.f === null ? 'indet' : ''}"><i style="width:${(g.f || 0) * 100}%"></i></div>
+    <button class="main-btn" style="background:transparent;color:var(--fg);border:2px solid var(--fg)" id="cancel">Cancel</button>
+    <div class="hint">You can keep using the chart. Shrink this panel with ▾; the run goes on.</div>`;
+  $('cancel').onclick = cancel;
+}
+function cancel() { finish('cancelled'); }
+
+/* ---------- end ---------- */
+function finish(how) {
+  stopTimer(); st.phase = 'done'; st.how = how;
+  if (how === 'ok' || how === 'ended' || how === 'unknown') drawRoute(how);
+  if (how === 'cancelled' || how === 'blocked' || how === 'bg') $('isos').setAttribute('opacity', '.5'); else $('isos').removeAttribute('opacity');
+  if (st.min) chip(); else render();
+}
+function drawRoute(how) {
+  const full = 'M230,800 C300,700 380,640 430,600 C470,570 600,590 640,520 C680,450 720,330 760,280 L800,220';
+  const ended = 'M230,800 C300,700 380,640 430,600 C470,570 600,590 640,520 C660,480 680,420 700,380';
+  const d = how === 'ended' ? ended : full;
+  let h = `<path d="${d}" fill="none" stroke="var(--route)" stroke-width="6" stroke-linecap="round"/>`;
+  if (st.kase === 'unknown') h += `<path d="M640,520 C680,450 720,330 760,280" fill="none" stroke="var(--caution)" stroke-width="6" stroke-dasharray="14 10"/>`;
+  h += `<path d="M432,594 L448,606 L436,612 Z" fill="#C00060"/>`;
+  $('routeG').innerHTML = h;
+}
+function doneView() {
+  const how = st.how; let h = '';
+  if (how === 'cancelled') {
+    h = `<div class="stage">Cancelled</div><div class="sub">The isochrones so far stay on the chart until you clear them.</div>
+         <div class="btnrow"><button class="main-btn" id="again">Compute again</button><button class="sec-btn" id="clear">Clear</button></div>`;
+  } else if (how === 'bg') {
+    h = `<div class="wn bad"><span class="ic">!</span><span><b>Routing stopped: Dhruva was in the background.</b><br>Android pauses it about 10 s after you switch apps. Run again and keep Dhruva open.</span></div>
+         <div class="btnrow"><button class="main-btn" id="again">Run again</button><button class="sec-btn" id="clear">Clear</button></div>`;
+  } else if (how === 'blocked') {
+    h = `<div class="wn bad"><span class="ic">!</span><span><b>No way through.</b><br>Land or water shallower than 3.0 m blocks every heading past the island. Try a smaller safety depth or clearance in Route settings, or another destination.</span></div>
+         <div class="btnrow"><button class="main-btn" id="edit">Change the route</button><button class="sec-btn" id="clear">Clear</button></div>`;
+  } else {
+    const ended = how === 'ended';
+    h = ended ? `<div class="big">Forecast ends Wed 12:00</div><div class="facts"><span>Reached <b>31 of 38 nm</b></span><span>Left <b>Wed 06:00</b></span></div>
+                 <div class="wn"><span class="ic">!</span><span>The wind forecast ends before arrival. The route stops where the forecast stops. Load a longer forecast to route all the way.</span></div>`
+              : `<div class="big">Arrive Wed 13:28</div><div class="facts"><span><b>7 h 28 min</b></span><span><b>38.6 nm</b></span><span>avg <b>5.2 kn</b></span><span>Leave <b>${st.leave === 'Now' ? 'now' : st.leave}</b></span></div>`;
+    if (st.kase === 'unknown') h += `<div class="wn"><span class="ic">?</span><span><b>6.1 nm with unknown depth</b> (dashed). Only the world map covers that water: check it on a proper chart before you go.</span></div>`;
+    h += `<div class="btnrow"><button class="main-btn" id="save">${st.drafted ? 'Sent to drafts' : 'Save as route'}</button><button class="sec-btn" id="edit">Change</button></div>
+          <details><summary>Legs and weather</summary><table><tr><th>Time</th><th>Wind</th><th>TWA</th><th>Speed</th><th>Depth</th></tr>
+          <tr><td>06:00</td><td>14 kn SW</td><td>95°</td><td>6.1 kn</td><td>ok</td></tr>
+          <tr><td>08:00</td><td>16 kn SW</td><td>110°</td><td>6.4 kn</td><td>ok</td></tr>
+          <tr><td>10:00</td><td>12 kn WSW</td><td>140°</td><td>4.8 kn</td><td ${st.kase === 'unknown' ? 'class="unk">unknown' : '>ok'}</td></tr>
+          <tr><td>12:00</td><td>9 kn W</td><td>150°</td><td>3.9 kn</td><td>ok</td></tr></table></details>
+          <div class="link" id="clear">Clear from chart</div>`;
+  }
+  pb.innerHTML = h;
+  const on = (id, f) => { const b = $(id); if (b) b.onclick = f; };
+  on('again', start); on('edit', () => { st.phase = 'plan'; render(); }); on('clear', reset);
+  on('save', () => { if (st.drafted) return; st.drafted = true; $('drafts').style.display = 'flex'; toast('Sent to drafts: approve it there to keep it'); render(); });
+}
+
+/* ---------- chip and panel ---------- */
+function chip() {
+  const c = $('chip'), lab = $('chipLabel'), x = $('chipX');
+  c.style.display = 'flex'; c.className = 'chip';
+  if (st.phase === 'run') {
+    const g = stage(), lt = leftTxt();
+    lab.textContent = g.f === null ? 'Routing · ' + g.s : `Routing · ${whenTxt()} · ${nmLeft()} nm to go${lt ? ' · ' + lt : ''}`;
+    x.textContent = 'Cancel'; x.onclick = cancel;
+  } else {
+    const t = { ok: 'Route ready · Arrive Wed 13:28', ended: 'Route ready · forecast ends Wed 12:00', cancelled: 'Routing cancelled',
+                blocked: 'Routing stopped · no way through', bg: 'Routing stopped · Dhruva was in the background' }[st.how];
+    c.classList.add(st.how === 'ok' || st.how === 'ended' ? 'done' : 'stopped');
+    lab.textContent = t; x.textContent = 'Open'; x.onclick = openPanel;
+  }
+}
+function openPanel() { st.min = false; $('chip').style.display = 'none'; panel.classList.remove('hidden'); render(); }
+$('chipTxt').onclick = openPanel;
+$('minBtn').onclick = () => {
+  if (st.phase === 'plan') { panel.classList.add('hidden'); toast('Open again from the menu'); return; }
+  st.min = true; panel.classList.add('hidden'); chip();
+};
+$('closeBtn').onclick = () => {
+  if (st.phase === 'run') { st.min = true; panel.classList.add('hidden'); chip(); toast('Still routing: see the chip'); return; }
+  panel.classList.add('hidden'); toast('Open again from the menu');
+};
+$('menuBtn').onclick = () => { if (st.min) { openPanel(); return; } panel.classList.remove('hidden'); render(); };
+$('dView').onclick = () => toast('Opens the host draft sheet: Approve makes it a saved route; nothing is activated');
+
+function render() {
+  $('ptitle').textContent = st.phase === 'run' ? 'Routing…' : st.phase === 'done' ? 'Weather route' : 'Weather routing';
+  $('minBtn').style.display = st.phase === 'run' ? '' : 'none';
+  if (st.phase === 'plan') planView(); else if (st.phase === 'run') runView(); else doneView();
+}
+reset();
+</script>
+</body>
+</html>
