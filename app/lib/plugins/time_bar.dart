@@ -260,36 +260,45 @@ class _TimeBarBody extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              SizedBox(
+              ConstrainedBox(
                 // The same height with and without the Now button, so the
                 // bar does not jump when the time moves off now.
-                height: sizes.timeBarButton,
+                constraints: BoxConstraints(minHeight: sizes.timeBarButton),
                 child: Row(
                   children: [
-                    Flexible(
-                      child: Text(
-                        text,
-                        key: const Key('timeBarText'),
-                        overflow: TextOverflow.ellipsis,
-                        style: isNow
-                            ? line
-                            : line?.copyWith(
-                                color: caution,
-                                fontWeight: FontWeight.bold,
-                              ),
+                    // The whole time always shows. If it does not fit beside
+                    // Now, it wraps to a second line; it is never cut.
+                    Expanded(
+                      child: Wrap(
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: sizes.gapSmall,
+                        children: [
+                          Text(
+                            text,
+                            key: const Key('timeBarText'),
+                            style: isNow
+                                ? line
+                                : line?.copyWith(
+                                    color: caution,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                          ),
+                          if (!isNow)
+                            Text(
+                              hoursFromNow(c.time.utcMs, c.nowMs),
+                              key: const Key('timeBarOffset'),
+                              style: line,
+                            ),
+                        ],
                       ),
                     ),
-                    if (!isNow) ...[
-                      SizedBox(width: sizes.gapSmall),
-                      Text(
-                        hoursFromNow(c.time.utcMs, c.nowMs),
-                        key: const Key('timeBarOffset'),
-                        style: line,
-                      ),
-                      const Spacer(),
+                    if (!isNow)
                       TextButton(
                         key: const Key('timeBarNow'),
                         style: TextButton.styleFrom(
+                          // The normal text colour of the mode: red in
+                          // Night, as strong as the other actions there.
+                          foregroundColor: theme.colorScheme.onSurface,
                           minimumSize: Size(
                             sizes.timeBarButton * 1.5,
                             sizes.timeBarButton,
@@ -299,7 +308,6 @@ class _TimeBarBody extends StatelessWidget {
                         onPressed: c.now,
                         child: const Text('Now'),
                       ),
-                    ],
                   ],
                 ),
               ),
@@ -328,7 +336,7 @@ class _TimeBarBody extends StatelessWidget {
                       key: const Key('timeBarPlay'),
                       tooltip: c.playing ? 'Pause' : 'Play',
                       style: style,
-                      icon: Icon(c.playing ? Icons.pause : Icons.fast_forward),
+                      icon: Icon(c.playing ? Icons.pause : Icons.play_arrow),
                       onPressed: c.first == c.last ? null : c.togglePlay,
                     ),
                   ],

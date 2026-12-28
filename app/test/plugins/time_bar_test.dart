@@ -13,6 +13,7 @@ import 'package:dhruva/plugins/time_bar.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
 import 'package:dhruva/widgets/instrument_strip.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -81,6 +82,78 @@ void main() {
       expect(api.chartTimeSets.last, isNull);
       expect(find.text('Tue 14:00  now'), findsOneWidget);
       expect(find.byKey(const Key('timeBarNow')), findsNothing);
+    });
+
+    for (final width in [411.0, 320.0]) {
+      eachVariant('not_now_line_shows_the_whole_time_${width.toInt()}', (
+        tester,
+        v,
+      ) async {
+        await controller.refresh();
+        addTearDown(controller.dispose);
+        await pumpPage(
+          tester,
+          v,
+          Scaffold(
+            body: Align(
+              alignment: Alignment.bottomCenter,
+              child: TimeBar(controller: controller, units: w.units),
+            ),
+          ),
+          view: Size(width, 914),
+        );
+        controller.seek(DateTime.utc(2026, 12, 30, 2).millisecondsSinceEpoch);
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        final text = find.byKey(const Key('timeBarText'));
+        expect(find.text('Showing Wed 02:00, not now'), findsOneWidget);
+        expect(
+          tester.widget<Text>(text).overflow,
+          isNot(TextOverflow.ellipsis),
+        );
+        // Laid out whole: no line is cut, and it stays inside the screen.
+        final box = tester.renderObject<RenderParagraph>(text);
+        expect(box.didExceedMaxLines, isFalse);
+        final r = tester.getRect(text);
+        expect(r.left, greaterThanOrEqualTo(0));
+        expect(r.right, lessThanOrEqualTo(width));
+        final now = tester.getRect(find.byKey(const Key('timeBarNow')));
+        expect(now.right, lessThanOrEqualTo(width));
+        expect(find.text('+12 h'), findsOneWidget);
+      });
+    }
+
+    eachVariant('play is a play icon, and pause while playing', (
+      tester,
+      v,
+    ) async {
+      await pumpBar(tester, v);
+      expect(find.byIcon(Icons.play_arrow), findsOneWidget);
+      expect(find.byIcon(Icons.fast_forward), findsNothing);
+      expect(find.byTooltip('Play'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('timeBarPlay')));
+      await tester.pump();
+      expect(find.byIcon(Icons.pause), findsOneWidget);
+      expect(find.byTooltip('Pause'), findsOneWidget);
+    });
+
+    eachVariant('Now is in the strong text colour of the mode', (
+      tester,
+      v,
+    ) async {
+      await pumpBar(tester, v);
+      controller.seek(w.nowMs + 12 * w.hourMs);
+      await tester.pump();
+      final button = tester.widget<TextButton>(
+        find.byKey(const Key('timeBarNow')),
+      );
+      final colour = button.style!.foregroundColor!.resolve({});
+      final theme = Theme.of(tester.element(find.byKey(const Key('timeBar'))));
+      expect(colour, theme.colorScheme.onSurface);
+      if (v.night) {
+        // Red on black: no white.
+        expect(colour!.r * 255 > 235 && colour.g * 255 > 235, isFalse);
+      }
     });
 
     eachVariant('previous and next step through the forecast steps', (
