@@ -12,6 +12,7 @@ default = ["gate"]
 gate = [
     "dep:chrono",
     "dep:getrandom",
+    "dep:hmac",
     "dep:rustix",
     "dep:serde",
     "dep:serde_json",
@@ -50,6 +51,7 @@ image = { workspace = true, optional = true }
 # The same major version as rmcp's.
 schemars = { version = "1", optional = true }
 getrandom = { version = "0.4", optional = true }
+hmac = { version = "0.12", optional = true }
 rustix = { version = "1", features = ["event", "fs", "net", "process", "std", "time"], optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
@@ -96,3 +98,7 @@ required-features = ["gate"]
 [[test]]
 name = "desk"
 required-features = ["reader"]
+
+[[test]]
+name = "drafts_box"
+required-features = ["gate"]

@@ -5,6 +5,8 @@
 #[cfg(feature = "reader")]
 pub mod desk;
 #[cfg(feature = "gate")]
+pub mod drafts_box;
+#[cfg(feature = "gate")]
 pub mod gate;
 #[cfg(feature = "gate")]
 pub mod look_ups;
