@@ -567,6 +567,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<UiSeriesDto> dco_decode_list_ui_series_dto(dynamic raw);
 
   @protected
+  List<VpnChoice> dco_decode_list_vpn_choice(dynamic raw);
+
+  @protected
   List<WaypointDto> dco_decode_list_waypoint_dto(dynamic raw);
 
   @protected
@@ -965,6 +968,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ViewCoverageKind dco_decode_view_coverage_kind(dynamic raw);
+
+  @protected
+  VpnChoice dco_decode_vpn_choice(dynamic raw);
+
+  @protected
+  VpnServerState dco_decode_vpn_server_state(dynamic raw);
+
+  @protected
+  VpnStatus dco_decode_vpn_status(dynamic raw);
 
   @protected
   WaypointDto dco_decode_waypoint_dto(dynamic raw);
@@ -1662,6 +1674,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<UiSeriesDto> sse_decode_list_ui_series_dto(SseDeserializer deserializer);
 
   @protected
+  List<VpnChoice> sse_decode_list_vpn_choice(SseDeserializer deserializer);
+
+  @protected
   List<WaypointDto> sse_decode_list_waypoint_dto(SseDeserializer deserializer);
 
   @protected
@@ -2152,6 +2167,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ViewCoverageKind sse_decode_view_coverage_kind(SseDeserializer deserializer);
+
+  @protected
+  VpnChoice sse_decode_vpn_choice(SseDeserializer deserializer);
+
+  @protected
+  VpnServerState sse_decode_vpn_server_state(SseDeserializer deserializer);
+
+  @protected
+  VpnStatus sse_decode_vpn_status(SseDeserializer deserializer);
 
   @protected
   WaypointDto sse_decode_waypoint_dto(SseDeserializer deserializer);
@@ -3075,6 +3099,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_vpn_choice(
+    List<VpnChoice> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_waypoint_dto(
     List<WaypointDto> self,
     SseSerializer serializer,
@@ -3691,6 +3721,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     ViewCoverageKind self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_vpn_choice(VpnChoice self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_vpn_server_state(
+    VpnServerState self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_vpn_status(VpnStatus self, SseSerializer serializer);
 
   @protected
   void sse_encode_waypoint_dto(WaypointDto self, SseSerializer serializer);

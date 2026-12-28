@@ -349,6 +349,8 @@ void main() {
 
       for (final row in settingsPageKeys.keys) {
         testWidgets('settings_${row}_page_reaches_its_end_$at', (tester) async {
+          // Linux only: elsewhere Settings has no such row.
+          api.connectedAppsSupported = row == 'apps';
           await up(tester, view, linux: linux);
           await openSettingsRow(tester, row);
           await check(tester, view, row);

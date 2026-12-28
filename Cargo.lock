@@ -1133,6 +1133,7 @@ dependencies = [
  "flutter_rust_bridge",
  "futures-channel",
  "jni",
+ "libc",
  "rusqlite",
  "rustix",
  "serde_json",

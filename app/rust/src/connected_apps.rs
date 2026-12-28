@@ -6,6 +6,9 @@
 //! an AI app. Linux only: elsewhere there are no apps.
 
 #[cfg(target_os = "linux")]
+mod vpn;
+
+#[cfg(target_os = "linux")]
 pub(crate) use linux::ConnectedApps;
 #[cfg(not(target_os = "linux"))]
 pub(crate) use other::ConnectedApps;
@@ -20,17 +23,19 @@ mod linux {
     use std::thread;
     use std::time::Duration;
 
+    use dhruva_ai_tools::gate::Via;
     use dhruva_ai_tools::gate::{Allow, GateError, Grants, own_dir};
     use dhruva_ai_tools::live::OpenDesk;
     use dhruva_ai_tools::look_ups::{look_ups, remove_look_ups};
     use dhruva_ai_tools::pairing::{PairingEvent, Window};
-    use dhruva_ai_tools::vpn::apps_in;
+    use dhruva_ai_tools::vpn::{VpnKey, apps_in};
     use dhruva_engine::{DraftKind, Engine};
     use uuid::Uuid;
 
     use crate::api::{
-        AppAllow, BridgeError, BridgeErrorKind, ConnectedApp, GateEvent, GateEventKind,
+        AppAllow, BridgeError, BridgeErrorKind, ConnectedApp, GateEvent, GateEventKind, VpnStatus,
     };
+    use crate::connected_apps::vpn::Vpn;
     use crate::live_desk::LiveDesk;
 
     const DAMAGED: &str = "The list of apps can't be read, so nobody is let in.";
@@ -73,6 +78,8 @@ mod linux {
         data_dir: PathBuf,
         /// The MCP server's folder, for the look-ups.
         own_dir: Option<PathBuf>,
+        /// Allow over a VPN, and the server it starts.
+        vpn: Vpn,
         window: Mutex<Option<Window>>,
         watch: Arc<Mutex<Watch>>,
         desk: Arc<Mutex<Desk>>,
@@ -156,17 +163,24 @@ mod linux {
 
     fn event(e: PairingEvent) -> GateEvent {
         match e {
-            PairingEvent::Request { id, name, code, .. } => GateEvent {
+            PairingEvent::Request {
+                id,
+                name,
+                code,
+                device,
+            } => GateEvent {
                 kind: GateEventKind::Request,
                 id: id.to_string(),
                 name,
                 code,
+                device: device.map(|address| address.to_string()),
             },
             PairingEvent::Closed => GateEvent {
                 kind: GateEventKind::Closed,
                 id: String::new(),
                 name: String::new(),
                 code: String::new(),
+                device: None,
             },
         }
     }
@@ -193,6 +207,7 @@ mod linux {
 
         pub(crate) fn with_own_dir(data_dir: &Path, own_dir: Option<PathBuf>) -> Self {
             Self {
+                vpn: Vpn::new(data_dir, own_dir.clone()),
                 data_dir: data_dir.to_path_buf(),
                 own_dir,
                 window: Mutex::default(),
@@ -220,6 +235,8 @@ mod linux {
                 live.set_pause(pause);
             }
             lock(&self.desk).live = Some(live);
+            // On its own thread: the engine and its watch wait for nothing.
+            self.vpn.opened();
             let (desk, data_dir) = (Arc::downgrade(&self.desk), self.data_dir.clone());
             let (stop, stopped) = channel();
             *lock(&self.watcher) = Some(stop);
@@ -343,6 +360,7 @@ mod linux {
                     name: app.name,
                     routes: app.allow.routes,
                     position: app.allow.position,
+                    over_vpn: app.via == Via::Vpn,
                 })
                 .collect())
         }
@@ -397,6 +415,30 @@ mod linux {
             *held = None;
         }
 
+        pub(crate) fn vpn_status(&self) -> Result<VpnStatus, BridgeError> {
+            Ok(self.vpn.status())
+        }
+
+        pub(crate) fn set_vpn(&self, on: bool, device: Option<String>) -> Result<(), BridgeError> {
+            self.vpn.set(on, device.as_deref())
+        }
+
+        /// A new key for an app on another device, which the open gate then
+        /// waits for.
+        pub(crate) fn new_vpn_key(&self, name: &str) -> Result<String, BridgeError> {
+            let key = VpnKey::make().map_err(failed)?;
+            match &*lock(&self.window) {
+                Some(window) => window.expect(name, &key).map_err(failed),
+                None => Err(failed(GateError::Shut)),
+            }?;
+            Ok(key.shown())
+        }
+
+        #[cfg(test)]
+        pub(crate) fn set_server_program(&self, program: &Path) {
+            self.vpn.set_program(program);
+        }
+
         fn next_window(&self) -> u64 {
             let mut watch = lock(&self.watch);
             watch.window += 1;
@@ -445,7 +487,7 @@ mod other {
     use dhruva_engine::{DraftKind, Engine};
     use uuid::Uuid;
 
-    use crate::api::{AppAllow, BridgeError, BridgeErrorKind, ConnectedApp, GateEvent};
+    use crate::api::{AppAllow, BridgeError, BridgeErrorKind, ConnectedApp, GateEvent, VpnStatus};
 
     pub(crate) struct ConnectedApps;
 
@@ -499,6 +541,22 @@ mod other {
         }
 
         pub(crate) fn close(&self) {}
+
+        pub(crate) fn vpn_status(&self) -> Result<VpnStatus, BridgeError> {
+            Err(unsupported())
+        }
+
+        pub(crate) fn set_vpn(
+            &self,
+            _on: bool,
+            _device: Option<String>,
+        ) -> Result<(), BridgeError> {
+            Err(unsupported())
+        }
+
+        pub(crate) fn new_vpn_key(&self, _name: &str) -> Result<String, BridgeError> {
+            Err(unsupported())
+        }
 
         pub(crate) fn answer(
             &self,

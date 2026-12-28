@@ -3,6 +3,7 @@
 /// Settings → Connected apps: the AI apps a person let in, what each may
 /// use, and the one place where a new one gets that yes. The gate is open
 /// only while this page is in sight inside Dhruva, with no alarm over it.
+/// Allow over a VPN lets apps on the person's other devices ask.
 library;
 
 import 'dart:async';
@@ -22,6 +23,15 @@ import 'settings_widgets.dart';
 const _openSeconds = 10 * 60;
 const _closedText = 'Connecting has closed. Tap Connect an AI app again.';
 const _damagedText = "The list of apps can't be read, so nobody is let in.";
+const _noVpnText = 'No VPN found. Turn on Tailscale or another VPN.';
+const _portText = 'Another program is using port 8725.';
+const _stoppedText = "Dhruva's MCP server stopped. Turn this off and on again.";
+const _forwardedText =
+    'Something on this computer, such as Tailscale Funnel, is passing calls '
+    'on to Dhruva. They are refused. Turn it off.';
+
+/// Where the app being connected is.
+enum _Where { computer, device }
 
 const _months = [
   'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', //
@@ -75,13 +85,41 @@ class _ConnectedAppsPageState extends State<ConnectedAppsPage> {
 
   final _name = TextEditingController();
   String _proposed = '';
-  bool _copied = false;
+
+  /// The key of the Copy button last tapped.
+  String? _copied;
+
+  /// Allow over a VPN, asked once a second while the page is in sight.
+  VpnStatus? _vpn;
+  Timer? _poll;
+  bool _inSight = false;
+  bool _vpnBusy = false;
+  String? _vpnError;
+
+  /// Counts changes of the switch: an older answer is dropped.
+  int _vpnAsked = 0;
+
+  /// Picked only while the switch is on.
+  _Where? _where;
+  String _proposedDevice = '';
+  final _deviceName = TextEditingController();
+
+  /// The key shown once, for an app on another device. Kept only here, and
+  /// only while connecting.
+  String? _phoneKey;
 
   @override
   void initState() {
     super.initState();
     _sub = _api.gateEvents().listen(_onGate);
     _load();
+    _poll = Timer.periodic(const Duration(seconds: 1), (_) {
+      final state = WidgetsBinding.instance.lifecycleState;
+      final hidden =
+          state == AppLifecycleState.hidden ||
+          state == AppLifecycleState.paused;
+      if (_inSight && !hidden && !_vpnBusy) unawaited(_readVpn());
+    });
   }
 
   @override
@@ -100,20 +138,32 @@ class _ConnectedAppsPageState extends State<ConnectedAppsPage> {
         !FullScreenAlarmScope.upOf(context) &&
         (side?.shown ?? true) &&
         (_confirming || (current && (side?.onTop ?? true)));
+    if (shown && !_inSight) unawaited(_readVpn());
+    _inSight = shown;
     if (shown || !_open) return;
+    _forget();
+    _error = null;
+    unawaited(_shut());
+  }
+
+  /// The gate is not open any more: what it showed goes, the key too.
+  void _forget() {
     _timer?.cancel();
     _open = false;
     _request = null;
-    _error = null;
-    unawaited(_shut());
+    _where = null;
+    _phoneKey = null;
   }
 
   @override
   void dispose() {
     _sub?.cancel();
     _timer?.cancel();
+    _poll?.cancel();
+    _phoneKey = null;
     if (_open) unawaited(_shut());
     _name.dispose();
+    _deviceName.dispose();
     super.dispose();
   }
 
@@ -133,6 +183,56 @@ class _ConnectedAppsPageState extends State<ConnectedAppsPage> {
     });
   }
 
+  bool get _vpnOn => _vpn != null && _vpn!.state != VpnServerState.off;
+
+  Future<void> _readVpn() async {
+    final asked = _vpnAsked;
+    final VpnStatus vpn;
+    try {
+      vpn = await _api.vpnStatus();
+    } catch (e) {
+      debugPrint('Dhruva: no VPN status: $e');
+      return;
+    }
+    if (!mounted || asked != _vpnAsked) return;
+    setState(() => _vpn = vpn);
+    // Turned off elsewhere: nothing on another device can connect now.
+    if (!_vpnOn &&
+        _open &&
+        (_where == _Where.device || _request?.device != null)) {
+      unawaited(_shut());
+      _closed();
+    }
+  }
+
+  Future<void> _setVpn(bool on, {String? device}) async {
+    if (_vpnBusy) return;
+    _vpnAsked++;
+    setState(() {
+      _vpnBusy = true;
+      _vpnError = null;
+    });
+    // At once, before the server has gone.
+    if (!on && _open && (_where == _Where.device || _request?.device != null)) {
+      unawaited(_shut());
+      _closed();
+    }
+    String? failed;
+    try {
+      await _api.setVpnAllowed(on, device: device);
+    } catch (e) {
+      failed = errorText(e);
+    }
+    if (!mounted) return;
+    _vpnAsked++;
+    await _readVpn();
+    if (!mounted) return;
+    setState(() {
+      _vpnBusy = false;
+      _vpnError = failed;
+    });
+  }
+
   Future<void> _shut() async {
     try {
       await _api.closeGate();
@@ -143,10 +243,8 @@ class _ConnectedAppsPageState extends State<ConnectedAppsPage> {
 
   /// Back to the "Connect an AI app" button.
   void _closed([String? why]) {
-    _timer?.cancel();
     setState(() {
-      _open = false;
-      _request = null;
+      _forget();
       _error = why;
     });
   }
@@ -166,11 +264,11 @@ class _ConnectedAppsPageState extends State<ConnectedAppsPage> {
     }
   }
 
-  String _freeName() {
+  String _freeName([String base = 'AI app']) {
     final taken = {for (final a in _apps) a.name};
-    var name = 'AI app';
+    var name = base;
     for (var n = 2; taken.contains(name); n++) {
-      name = 'AI app $n';
+      name = '$base $n';
     }
     return name;
   }
@@ -193,12 +291,16 @@ class _ConnectedAppsPageState extends State<ConnectedAppsPage> {
     if (_busy || _open || FullScreenAlarmScope.upOf(context)) return;
     _proposed = _freeName();
     _name.text = _proposed;
+    _proposedDevice = _freeName('Phone app');
+    _deviceName.text = _proposedDevice;
     // Open from now: a request may come before the call returns.
     setState(() {
       _open = true;
       _busy = true;
-      _copied = false;
+      _copied = null;
       _request = null;
+      _where = null;
+      _phoneKey = null;
       _error = null;
       _left = _openSeconds;
     });
@@ -227,6 +329,37 @@ class _ConnectedAppsPageState extends State<ConnectedAppsPage> {
         setState(() => _left--);
       }
     });
+  }
+
+  /// A key for the app on another device, under the name shown.
+  Future<void> _showPhoneKey() async {
+    if (_busy || !_open) return;
+    final typed = _deviceName.text.trim();
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final key = await _api.newVpnKey(typed.isEmpty ? _proposedDevice : typed);
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        // Left, hidden or timed out meanwhile: never shown.
+        if (!_open) return;
+        _phoneKey = key;
+        // A new key drops an earlier device's request, without a word.
+        if (_request?.device != null) _request = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _busy = false);
+      if (e is BridgeError && e.kind == BridgeErrorKind.notFound) {
+        unawaited(_shut());
+        _closed(errorText(e));
+      } else {
+        setState(() => _error = errorText(e));
+      }
+    }
   }
 
   Future<void> _answer(bool allow) async {
@@ -262,7 +395,11 @@ class _ConnectedAppsPageState extends State<ConnectedAppsPage> {
     } else {
       setState(() {
         _error = failed;
-        if (failed == null && _request?.id == request.id) _request = null;
+        if (failed == null && _request?.id == request.id) {
+          // A refused key never works again.
+          if (request.device != null) _phoneKey = null;
+          _request = null;
+        }
       });
     }
   }
@@ -350,6 +487,7 @@ class _ConnectedAppsPageState extends State<ConnectedAppsPage> {
                       key: const Key('appsDamaged'),
                     ),
                   for (final app in _apps) ..._app(context, app),
+                  ..._overVpn(context),
                   SizedBox(height: sizes.gap),
                   Text(
                     'This keeps honest apps to what you allowed. It can\'t '
@@ -386,12 +524,34 @@ class _ConnectedAppsPageState extends State<ConnectedAppsPage> {
     final detail = sizes.rowDetail(theme.textTheme);
     final request = _request;
     final taken = _apps.any((a) => a.name == _shownName);
+    final where = _vpnOn ? _where : _Where.computer;
     final left =
         'Open for ${_left ~/ 60}:${(_left % 60).toString().padLeft(2, '0')}';
     return [
       Text('Connect an AI app', style: title),
       SizedBox(height: sizes.gap),
-      if (request == null) ...[
+      if (request == null && where == null) ...[
+        Wrap(
+          spacing: sizes.gapLarge,
+          runSpacing: sizes.gap,
+          children: [
+            _button(
+              key: const Key('onComputerButton'),
+              label: 'On this computer',
+              onPressed: () => setState(() => _where = _Where.computer),
+            ),
+            _button(
+              key: const Key('onDeviceButton'),
+              label: 'On another device',
+              onPressed: () => setState(() => _where = _Where.device),
+            ),
+          ],
+        ),
+        SizedBox(height: sizes.gap),
+        Text(left, style: detail),
+      ] else if (request == null && where == _Where.device)
+        ..._onDevice(context, left)
+      else if (request == null) ...[
         Text('Add this line to your AI app:', style: detail),
         SizedBox(height: sizes.gapSmall),
         SelectableText(
@@ -410,7 +570,7 @@ class _ConnectedAppsPageState extends State<ConnectedAppsPage> {
             FilteringTextInputFormatter.deny(RegExp(r'["\\$`!]')),
             LengthLimitingTextInputFormatter(40),
           ],
-          onChanged: (_) => setState(() => _copied = false),
+          onChanged: (_) => setState(() => _copied = null),
         ),
         if (taken)
           Padding(
@@ -423,14 +583,7 @@ class _ConnectedAppsPageState extends State<ConnectedAppsPage> {
         SizedBox(height: sizes.gap),
         Align(
           alignment: Alignment.centerLeft,
-          child: _button(
-            key: const Key('copyLineButton'),
-            label: _copied ? 'Copied' : 'Copy',
-            onPressed: () {
-              unawaited(Clipboard.setData(ClipboardData(text: _line)));
-              setState(() => _copied = true);
-            },
-          ),
+          child: _copyButton('copyLineButton', _line),
         ),
         SizedBox(height: sizes.gap),
         Text(left, style: detail),
@@ -463,6 +616,11 @@ class _ConnectedAppsPageState extends State<ConnectedAppsPage> {
               ),
             ),
             Text('wants to connect.', style: title),
+            if (request.device != null)
+              Text(
+                "From ${request.device}. Check it in the phone's VPN app.",
+                style: detail,
+              ),
             if (_apps.any((a) => a.name == request.name))
               Text('An app with this name is already let in.', style: detail),
             SizedBox(height: sizes.gap),
@@ -514,6 +672,164 @@ class _ConnectedAppsPageState extends State<ConnectedAppsPage> {
     ];
   }
 
+  Widget _copyButton(String key, String text) => _button(
+    key: Key(key),
+    label: _copied == key ? 'Copied' : 'Copy',
+    onPressed: () {
+      unawaited(Clipboard.setData(ClipboardData(text: text)));
+      setState(() => _copied = key);
+    },
+  );
+
+  /// Connecting an app on another device: its name, then what to type there.
+  List<Widget> _onDevice(BuildContext context, String left) {
+    final sizes = DhruvaSizes.of(context);
+    final theme = Theme.of(context);
+    final title = sizes.rowTitle(theme.textTheme);
+    final detail = sizes.rowDetail(theme.textTheme);
+    final mono = detail?.copyWith(fontFamily: 'monospace');
+    final key = _phoneKey;
+    if (key == null) {
+      final typed = _deviceName.text.trim();
+      final taken = _apps.any(
+        (a) => a.name == (typed.isEmpty ? _proposedDevice : typed),
+      );
+      return [
+        TextField(
+          key: const Key('phoneNameField'),
+          controller: _deviceName,
+          style: title,
+          decoration: const InputDecoration(labelText: 'Name'),
+          inputFormatters: [LengthLimitingTextInputFormatter(40)],
+          onChanged: (_) => setState(() {}),
+        ),
+        if (taken)
+          Padding(
+            padding: EdgeInsets.only(top: sizes.gapSmall),
+            child: Text(
+              'That name is already in the list. A new app needs its own.',
+              style: detail,
+            ),
+          ),
+        SizedBox(height: sizes.gap),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: _button(
+            key: const Key('showKeyButton'),
+            label: 'Show the key',
+            onPressed: _busy ? null : _showPhoneKey,
+          ),
+        ),
+        SizedBox(height: sizes.gap),
+        Text(left, style: detail),
+      ];
+    }
+
+    Widget row(String label, String value, [String? copy]) => Padding(
+      padding: EdgeInsets.only(bottom: sizes.gap),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(label, style: detail),
+                SelectableText(value, style: mono),
+              ],
+            ),
+          ),
+          if (copy != null) ...[
+            SizedBox(width: sizes.gap),
+            _copyButton(copy, value),
+          ],
+        ],
+      ),
+    );
+
+    final url = _vpn?.url;
+    return [
+      Text(
+        'In the AI app on your phone, add an MCP server (Streamable HTTP):',
+        style: detail,
+      ),
+      SizedBox(height: sizes.gap),
+      // With no address yet, the lines below the list say why.
+      if (url != null)
+        row('Address', url, 'copyAddressButton')
+      else
+        row('Address', 'Not ready. See Allow over a VPN below.'),
+      row('Header', 'Authorization'),
+      row('Value', 'Bearer $key', 'copyValueButton'),
+      Text('This key is shown once.', style: detail),
+      Text(left, style: detail),
+      Text('Waiting for the app…', style: title),
+    ];
+  }
+
+  /// The switch, and what Dhruva's MCP server says.
+  List<Widget> _overVpn(BuildContext context) {
+    final sizes = DhruvaSizes.of(context);
+    final theme = Theme.of(context);
+    final detail = sizes.rowDetail(theme.textTheme);
+    final vpn = _vpn;
+    Widget line(String text) =>
+        Text(text, key: const Key('vpnStatus'), style: detail);
+    return [
+      PluginSwitchRow(
+        switchKey: const Key('vpnSwitch'),
+        title: 'Allow over a VPN',
+        detail: 'Lets AI apps on your other devices ask, over your own VPN.',
+        value: _vpnOn,
+        onChanged: vpn == null || _vpnBusy ? null : _setVpn,
+      ),
+      if (vpn != null)
+        switch (vpn.state) {
+          VpnServerState.off =>
+            _apps.any((a) => a.overVpn)
+                ? Text(
+                    'Apps that came over a VPN stay in the list. '
+                    'Turn this on to let them in again.',
+                    style: detail,
+                  )
+                : const SizedBox.shrink(),
+          VpnServerState.starting => line('Starting…'),
+          VpnServerState.noVpn => line(_noVpnText),
+          VpnServerState.portInUse => line(_portText),
+          VpnServerState.failed => line(_stoppedText),
+          VpnServerState.listening => line(
+            'On ${Uri.tryParse(vpn.url ?? '')?.host} (${vpn.device}). '
+            'Works with Dhruva closed, until this computer restarts.',
+          ),
+          VpnServerState.choose => Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              line('Which VPN is your own?'),
+              SizedBox(height: sizes.gapSmall),
+              Wrap(
+                spacing: sizes.gapLarge,
+                runSpacing: sizes.gap,
+                children: [
+                  for (final c in vpn.choices)
+                    _button(
+                      key: Key('vpnChoice_${c.device}_${c.address}'),
+                      label: '${c.device}  ${c.address}',
+                      onPressed: _vpnBusy
+                          ? null
+                          : () => _setVpn(true, device: c.device),
+                    ),
+                ],
+              ),
+            ],
+          ),
+        },
+      if (vpn != null && vpn.forwarded)
+        plainNotice(context, _forwardedText, key: const Key('vpnForwarded')),
+      if (_vpnError != null)
+        plainNotice(context, _vpnError!, key: const Key('vpnError')),
+      Divider(height: sizes.sectionGap),
+    ];
+  }
+
   List<Widget> _app(BuildContext context, ConnectedApp app) {
     final sizes = DhruvaSizes.of(context);
     final theme = Theme.of(context);
@@ -527,6 +843,11 @@ class _ConnectedAppsPageState extends State<ConnectedAppsPage> {
         lastUsedText(app.lastUsedMs, DateTime.now()),
         style: sizes.rowDetail(theme.textTheme),
       ),
+      if (app.overVpn)
+        Text(
+          _vpn != null && !_vpnOn ? 'Over a VPN, which is off' : 'Over a VPN',
+          style: sizes.rowDetail(theme.textTheme),
+        ),
       PluginSwitchRow(
         switchKey: Key('appRoutes_${app.id}'),
         title: 'Routes and marks',
