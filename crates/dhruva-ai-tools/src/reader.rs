@@ -15,6 +15,7 @@ use std::io;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{
     Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock, RwLockWriteGuard, TryLockError,
 };
@@ -81,6 +82,8 @@ pub struct ReaderHooks {
     pub open: OpenHooks,
     /// Runs before what the engine is made from is read.
     pub before_check: Option<fn()>,
+    /// Runs after the engine answered a question about charts.
+    pub after_query: Option<fn()>,
 }
 
 /// Where [`Reader::safety_depth_m`] came from.
@@ -112,6 +115,8 @@ struct Shared {
     /// comes from an engine whose folder is being filled again. First, so
     /// that it is closed before the folder's lock is let go.
     engine: RwLock<Option<Engine>>,
+    /// Counts the engines: it changes before one is closed.
+    engine_id: AtomicU64,
     cfg: ReaderConfig,
     hooks: ReaderHooks,
     state: Mutex<State>,
@@ -210,6 +215,7 @@ impl Reader {
                 }),
                 done: Condvar::new(),
                 engine: RwLock::new(None),
+                engine_id: AtomicU64::new(0),
             }),
         }
     }
@@ -349,6 +355,18 @@ impl Reader {
         engine.as_ref().map(f)
     }
 
+    /// Which engine answers now. An answer read before and after this changed
+    /// may mix two.
+    pub fn engine_id(&self) -> u64 {
+        self.shared.engine_id.load(Ordering::SeqCst)
+    }
+
+    fn queried(&self) {
+        if let Some(hook) = self.shared.hooks.after_query {
+            hook();
+        }
+    }
+
     fn engine_result<T>(&self, f: impl FnOnce(&Engine) -> Result<T>) -> Result<T> {
         self.with_engine(f)
             .unwrap_or_else(|| Err(EngineError::DataUnavailable(NOT_READY.into())))
@@ -361,7 +379,10 @@ impl Reader {
 
     /// One chart tile as a PNG.
     pub fn tile_png(&self, z: u8, x: u32, y: u32, mode: ColourMode) -> Result<Vec<u8>> {
-        self.engine_result(|e| e.render_tile_with_vectors(z, x, y, mode, LOGICAL_PX_PER_MM))
+        let tile =
+            self.engine_result(|e| e.render_tile_with_vectors(z, x, y, mode, LOGICAL_PX_PER_MM));
+        self.queried();
+        tile
     }
 
     /// [`Engine::check_chart_segments`].
@@ -370,8 +391,11 @@ impl Reader {
         legs: &[ChartSegment],
         o: &ChartOptions,
     ) -> std::result::Result<Vec<SegmentResult>, HostError> {
-        self.with_engine(|e| e.check_chart_segments(legs, o))
-            .unwrap_or_else(|| Err(HostError::Unavailable(NOT_READY.into())))
+        let checked = self
+            .with_engine(|e| e.check_chart_segments(legs, o))
+            .unwrap_or_else(|| Err(HostError::Unavailable(NOT_READY.into())));
+        self.queried();
+        checked
     }
 
     /// [`Engine::chart_features_near`].
@@ -381,8 +405,11 @@ impl Reader {
         radius_nm: f64,
         max: usize,
     ) -> std::result::Result<ChartFeatures, HostError> {
-        self.with_engine(|e| e.chart_features_near(at, radius_nm, max))
-            .unwrap_or_else(|| Err(HostError::Unavailable(NOT_READY.into())))
+        let found = self
+            .with_engine(|e| e.chart_features_near(at, radius_nm, max))
+            .unwrap_or_else(|| Err(HostError::Unavailable(NOT_READY.into())));
+        self.queried();
+        found
     }
 
     /// The person's own safety depth, as of the last [`Reader::ready`].
@@ -522,6 +549,7 @@ impl Shared {
     fn close(&self) -> RwLockWriteGuard<'_, Option<Engine>> {
         {
             let mut state = lock(&self.state);
+            self.engine_id.fetch_add(1, Ordering::SeqCst);
             state.replacing = true;
             state.opened = None;
             state.missing_open = Missing::default();

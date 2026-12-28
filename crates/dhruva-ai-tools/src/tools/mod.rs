@@ -167,9 +167,15 @@ fn clean(text: &str) -> String {
 }
 
 fn from_files(text: &str) -> FromFiles {
+    from_files_up_to(text, MAX_TEXT_CHARS)
+}
+
+/// [`from_files`] of at most `chars` characters ([`MAX_TEXT_CHARS`] at
+/// most).
+fn from_files_up_to(text: &str, chars: usize) -> FromFiles {
     FromFiles {
-        text_from_files: clean(text),
-        text_cut: text.chars().nth(MAX_TEXT_CHARS).is_some(),
+        text_from_files: clean(text).chars().take(chars).collect(),
+        text_cut: text.chars().nth(chars.min(MAX_TEXT_CHARS)).is_some(),
     }
 }
 
@@ -210,10 +216,12 @@ fn library_station_id(reader: &Reader, id: &str) -> Result<String, ToolError> {
 }
 
 /// What the charts could not read, named in every answer about them.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 struct Gaps {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     missing_chart_folders: Vec<FromFiles>,
+    #[serde(skip_serializing_if = "is_zero")]
+    missing_chart_folders_not_named: usize,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     skipped_charts: Vec<FromFiles>,
     #[serde(skip_serializing_if = "is_zero")]
@@ -224,9 +232,13 @@ fn is_zero(n: &usize) -> bool {
     *n == 0
 }
 
-fn gaps(reader: &Reader) -> Gaps {
+/// The gaps of the engine that answered: `engine` is its
+/// [`Reader::engine_id`] from before the question. An engine replaced since
+/// then cannot say what the one that answered could not read.
+fn gaps(reader: &Reader, engine: u64) -> Result<Gaps, ToolError> {
     let (skipped, skipped_charts_not_named) = reader.skipped_charts();
-    Gaps {
+    let gaps = Gaps {
+        missing_chart_folders_not_named: 0,
         missing_chart_folders: reader
             .missing_folders()
             .iter()
@@ -234,7 +246,12 @@ fn gaps(reader: &Reader) -> Gaps {
             .collect(),
         skipped_charts: skipped.iter().map(|e| from_files(e)).collect(),
         skipped_charts_not_named,
+    };
+    // Asked after reading them.
+    if reader.engine_id() != engine {
+        return Err(ToolError::NotReady(NOT_READY.into()));
     }
+    Ok(gaps)
 }
 
 /// What the tide data could not read, named in every answer made from it.

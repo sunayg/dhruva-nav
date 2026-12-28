@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use dhruva_core::{Bounds, LatLon, TileId, bearing_deg, distance_nm, norm_lon, unwrap_lons};
 use dhruva_plugin_protocol::HostError;
-use dhruva_s57::catalogue::{describe_value, object_class_name};
+use dhruva_s57::catalogue::{attribute_name, describe_value, object_class_name};
 use dhruva_s57::{Feature, Geometry};
 
 use crate::engine::{CellSummary, ChartObject, cell_summary, chart_object};
@@ -30,8 +30,8 @@ use crate::plugins::chart_query::geom::{
     normalize, pt_seg_m, rect, shape_area_m2, shapes_bbox, shapes_contain, union,
 };
 use crate::plugins::chart_query::tile::{
-    SLIVER_M2, STRUCTURES, TILE_ZOOM, clip_area, cut_line, extract, judge, num, rings_in_frame,
-    structure_depth,
+    SLIVER_M2, STRUCTURES, TILE_ZOOM, area_depth, clip_area, cut_line, extract, judge, num,
+    rings_in_frame, structure_depth,
 };
 use crate::plugins::chart_query::{CellRef, ChartData, FailedChart, MAX_TILE_LAT, tile_range};
 
@@ -43,6 +43,10 @@ const SEAM_M: f64 = 1.0;
 /// Depths under this, or under the user's safety depth if that is more, come
 /// before land, structures and marks; the rest after them.
 const SHALLOW_M: f64 = 10.0;
+/// What a plain field says for a value the catalogue has no meaning for.
+const NOT_KNOWN: &str = "not known";
+/// The most items of a list value that are said.
+const MAX_ITEMS: usize = 8;
 
 const DANGERS: &[&str] = &["OBSTRN", "WRECKS", "UWTROC"];
 /// Classes that are there to give a depth.
@@ -89,10 +93,16 @@ pub struct ChartFeature {
     /// `DRVAL1` and `DRVAL2`: the shallow and the deep end of an area.
     pub drval1_m: Option<f64>,
     pub drval2_m: Option<f64>,
-    /// `WATLEV` in words.
+    /// `WATLEV` in the catalogue's words, or "not known".
     pub water_level: Option<String>,
-    /// `QUASOU` in words.
+    /// `QUASOU` in the catalogue's words, or "not known".
     pub sounding_quality: Option<String>,
+    /// Values with no meaning in the catalogue, as "name: value". The
+    /// chart file's own text.
+    pub unknown_values: Vec<String>,
+    /// `depth` is what the rule for ground that covers and uncovers gives,
+    /// not a height the chart states.
+    pub dries_by_rule: bool,
     /// Something to sail under, and the least clearance charted for it.
     pub overhead: bool,
     pub clearance_m: Option<f64>,
@@ -109,6 +119,8 @@ pub struct ChartFeature {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Shallowest {
     pub depth_m: f64,
+    /// As [`ChartFeature::dries_by_rule`].
+    pub dries_by_rule: bool,
     pub class: String,
     pub class_name: String,
     pub nearest: LatLon,
@@ -188,16 +200,38 @@ fn is_meta(class: &str) -> bool {
     class.starts_with("M_")
 }
 
+/// The name of `class` in the built-in catalogue. `None`: the class is a
+/// word of a chart file or its dictionary.
+pub fn class_kind(class: &str) -> Option<&'static str> {
+    object_class_name(class)
+        .or_else(|| object_class_name(&class.to_ascii_uppercase()))
+        // Inland classes are written in lower case.
+        .or_else(|| object_class_name(&class.to_ascii_lowercase()))
+}
+
+/// The depth of an area of water, by the chart check's rule: ground that
+/// covers and uncovers dries, whatever depth it has or lacks.
+fn area_rule_m(class: &str, f: &Feature) -> Option<f64> {
+    (matches!(class, "DEPARE" | "DRGARE") && matches!(f.geometry, Geometry::Area(_)))
+        .then(|| area_depth(f))
+        .flatten()
+}
+
 /// The least depth the feature gives.
 fn charted_depth(class: &str, f: &Feature) -> Option<f64> {
     if is_meta(class) {
         return None;
     }
     let contour = (class == "DEPCNT").then(|| num(f, "VALDCO")).flatten();
-    [num(f, "VALSOU"), num(f, "DRVAL1"), contour]
-        .into_iter()
-        .flatten()
-        .min_by(f64::total_cmp)
+    [
+        num(f, "VALSOU"),
+        num(f, "DRVAL1"),
+        area_rule_m(class, f),
+        contour,
+    ]
+    .into_iter()
+    .flatten()
+    .min_by(f64::total_cmp)
 }
 
 fn is_listed(class: &str, f: &Feature) -> bool {
@@ -495,14 +529,39 @@ impl Found<'_> {
         (self.distance_nm > 0.0).then(|| bearing_deg(centre, Circle::place(self.at)))
     }
 
+    fn dries_by_rule(&self) -> bool {
+        let rule = area_rule_m(&self.class, self.feature);
+        num(self.feature, "WATLEV") == Some(4.0)
+            && rule.is_some()
+            && rule != num(self.feature, "DRVAL1")
+            && self.depth == rule.map_or(FeatureDepth::NotKnown, FeatureDepth::Known)
+    }
+
     fn read(&self, centre: LatLon, chart: usize) -> ChartFeature {
         let f = self.feature;
-        let words = |a: &str| {
-            f.attrs
-                .get(a)
-                .filter(|v| !v.trim().is_empty())
-                .map(|v| describe_value(a, v))
+        let mut unknown_values = Vec::new();
+        let mut words = |a: &str| {
+            let value = f.attrs.get(a).filter(|v| !v.trim().is_empty())?;
+            let mut said: Vec<String> = Vec::new();
+            let mut unknown = false;
+            for item in value.split(',').map(str::trim) {
+                // An item with no meaning comes back as it is.
+                let mut meaning = describe_value(a, item);
+                if meaning == item {
+                    meaning = NOT_KNOWN.into();
+                    unknown = true;
+                }
+                if said.len() < MAX_ITEMS && !said.contains(&meaning) {
+                    said.push(meaning);
+                }
+            }
+            if unknown {
+                unknown_values.push(format!("{}: {value}", attribute_name(a).unwrap_or(a)));
+            }
+            Some(said.join(", "))
         };
+        let water_level = words("WATLEV");
+        let sounding_quality = words("QUASOU");
         let overhead = OVERHEAD.contains(&self.class.as_str());
         ChartFeature {
             object: chart_object(f, self.sounding, None),
@@ -510,8 +569,10 @@ impl Found<'_> {
             depth: self.depth,
             drval1_m: num(f, "DRVAL1"),
             drval2_m: num(f, "DRVAL2"),
-            water_level: words("WATLEV"),
-            sounding_quality: words("QUASOU"),
+            water_level,
+            sounding_quality,
+            unknown_values,
+            dries_by_rule: self.dries_by_rule(),
             overhead,
             clearance_m: ["VERCLR", "VERCCL", "VERCSA"]
                 .iter()
@@ -536,6 +597,21 @@ struct CellFound<'a> {
 
 fn finite(p: &LatLon) -> bool {
     p.lat.is_finite() && p.lon.is_finite()
+}
+
+/// A ring with a corner that is no place, or so wide in longitude that
+/// which side is inside can't be told.
+fn unplaced(ring: &[LatLon]) -> bool {
+    if !ring.iter().all(finite) {
+        return true;
+    }
+    let Some(first) = ring.first() else {
+        return false;
+    };
+    let lons = unwrap_lons(ring, first.lon);
+    let west = lons.iter().map(|p| p.lon).fold(f64::INFINITY, f64::min);
+    let east = lons.iter().map(|p| p.lon).fold(f64::NEG_INFINITY, f64::max);
+    east - west >= 180.0
 }
 
 fn read_cell<'a>(
@@ -586,11 +662,14 @@ fn read_cell<'a>(
             Geometry::Line(parts) if parts.iter().flatten().any(finite) => {
                 let mut near = Nearest::new(circle);
                 for l in parts {
+                    clock.check()?;
                     part.line(&mut near, l, true);
                 }
                 add(near.within(), None, depth, false);
             }
-            Geometry::Area(rings) if rings.iter().flatten().any(finite) => {
+            Geometry::Area(rings)
+                if rings.iter().flatten().any(finite) && !rings.iter().any(|r| unplaced(r)) =>
+            {
                 let mut near = Nearest::new(circle);
                 part.area(&mut near, rings);
                 add(near.within(), None, depth, true);
@@ -655,10 +734,13 @@ pub fn features_near(
 
     let cells = load_cells(data, &circle, &clock, &mut out)?;
     let wrect = normalize(&[rect(circle.w)]);
+    let late = || clock.check().is_err();
     let judged = catch_unwind(AssertUnwindSafe(|| {
-        judge(&cells, circle.p[0], circle.w, &wrect)
+        judge(&cells, circle.p[0], circle.w, &wrect, &late)
     }))
     .map_err(|_| HostError::Failed("the charts could not be read".into()))?;
+    // Judging stops early when late: that part must not be used.
+    clock.check()?;
     for &i in &judged.bad {
         add_failed(&mut out.failed, failed_cell(&cells[i]));
     }
@@ -713,6 +795,7 @@ pub fn features_near(
     }
 
     for r in data.rasters_in(&circle.bounds) {
+        clock.check()?;
         let rings = rings_in_frame(&r.coverage, circle.p[0]);
         // One round the world has no ring to test: its box is here.
         if rings.is_empty()
@@ -741,6 +824,7 @@ pub fn features_near(
         .min_by(|(a, f), (b, g)| a.total_cmp(b).then(f.distance_nm.total_cmp(&g.distance_nm)))
         .map(|(depth_m, f)| Shallowest {
             depth_m,
+            dries_by_rule: f.dries_by_rule(),
             class: f.class.clone(),
             class_name: object_class_name(&f.class).unwrap_or(&f.class).to_string(),
             nearest: Circle::place(f.at),
@@ -805,6 +889,7 @@ fn load_cells(
                 s.edition,
                 s.update,
                 s.features.len(),
+                [s.bounds.south, s.bounds.west, s.bounds.north, s.bounds.east].map(f64::to_bits),
             );
             if !seen.insert(key) {
                 continue;

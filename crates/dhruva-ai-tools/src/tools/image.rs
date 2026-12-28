@@ -139,6 +139,7 @@ pub fn chart_image(ctx: &Ctx, args: ChartImageArgs) -> Result<Answer, ToolError>
     };
 
     let w = Window::choose(centre, width_nm);
+    let engine = ctx.reader.engine_id();
     let png = draw(ctx, w, mode)?;
     let corner = |x: f64, y: f64| {
         let p = world_px_to_lonlat(x, y, w.z);
@@ -165,7 +166,7 @@ pub fn chart_image(ctx: &Ctx, args: ChartImageArgs) -> Result<Answer, ToolError>
         left_out: "Small dangers and soundings are left out of wide pictures. Ask for a \
                    narrower one, or use check_route. Places without a chart show only the \
                    base map.",
-        gaps: gaps(ctx.reader),
+        gaps: gaps(ctx.reader, engine)?,
         note: DEPTH_NOTE,
     })?;
     Ok(Answer::Image { png, text })

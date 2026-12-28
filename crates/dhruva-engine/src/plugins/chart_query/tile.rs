@@ -106,7 +106,7 @@ fn danger_depth(f: &Feature) -> f64 {
 /// The shallowest depth of a depth area: `DRVAL1`. One that covers and
 /// uncovers (`WATLEV` 4: CM93's intertidal areas) dries, so it is above
 /// every depth asked for, whatever depth it has or lacks. `None`: not known.
-fn area_depth(f: &Feature) -> Option<f64> {
+pub(crate) fn area_depth(f: &Feature) -> Option<f64> {
     let d = num(f, "DRVAL1");
     if num(f, "WATLEV") == Some(4.0) {
         return Some(d.unwrap_or(-1.0).min(-1.0));
@@ -282,8 +282,15 @@ pub(crate) struct Judged {
 }
 
 /// Splits the window `w` (longitudes round `mid`; `wrect` is `w` as shapes)
-/// between `cells`: the finest chart decides, place by place.
-pub(crate) fn judge(cells: &[CellRef], mid: f64, w: BBox, wrect: &Shapes) -> Judged {
+/// between `cells`: the finest chart decides, place by place. When `stop`
+/// says so it ends early, and what it gives then must not be used.
+pub(crate) fn judge(
+    cells: &[CellRef],
+    mid: f64,
+    w: BBox,
+    wrect: &Shapes,
+    stop: &dyn Fn() -> bool,
+) -> Judged {
     // Phase 1: what each cell covers here. A cell that cannot be read is
     // dropped: its area counts as not covered.
     struct Cov {
@@ -294,6 +301,9 @@ pub(crate) fn judge(cells: &[CellRef], mid: f64, w: BBox, wrect: &Shapes) -> Jud
     let mut covs: Vec<Cov> = Vec::new();
     let mut bad = Vec::new();
     for (idx, c) in cells.iter().enumerate() {
+        if stop() {
+            break;
+        }
         let got = catch_unwind(AssertUnwindSafe(|| cover_of(c, mid, w, wrect)));
         match got {
             Ok(shapes) if !shapes.is_empty() => covs.push(Cov {
@@ -314,13 +324,16 @@ pub(crate) fn judge(cells: &[CellRef], mid: f64, w: BBox, wrect: &Shapes) -> Jud
     let mut finer: Shapes = Vec::new();
     let mut judged: Vec<(usize, Shapes)> = Vec::new();
     let mut i = 0;
-    while i < covs.len() {
+    while i < covs.len() && !stop() {
         let rank = covs[i].rank;
         let mut j = i;
         while j < covs.len() && covs[j].rank == rank {
             j += 1;
         }
         for c in &covs[i..j] {
+            if stop() {
+                break;
+            }
             let f = if finer.is_empty() {
                 c.shapes.clone()
             } else {
@@ -357,7 +370,7 @@ pub fn build_tile(data: &dyn ChartData, id: TileId) -> TileHaz {
         parts: judged,
         uncovered,
         ..
-    } = judge(&cells, mid, w, &wrect);
+    } = judge(&cells, mid, w, &wrect, &|| false);
 
     // Phase 3: each cell's features inside its part.
     let mut land = RegionBuilder::default();
@@ -567,5 +580,54 @@ pub(crate) fn cut_line(
                 emit(&[at(pair[0]), at(pair[1])]);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dhruva_s57::{CellSource, PreparedCell, S57Cell};
+    use std::cell::Cell;
+    use std::sync::Arc;
+
+    #[test]
+    fn judging_ends_when_told_to() {
+        let w: BBox = [0.0, 0.0, 1.0, 1.0];
+        let at = |lat: f64, lon: f64| LatLon { lat, lon };
+        let ring = vec![at(0.0, 0.0), at(1.0, 0.0), at(1.0, 1.0), at(0.0, 1.0)];
+        let cell = |rank| CellRef {
+            name: "A".into(),
+            rank,
+            cell: Arc::new(PreparedCell::new(S57Cell {
+                name: "A".into(),
+                edition: 1,
+                update: 0,
+                issue_date: String::new(),
+                compilation_scale: 1,
+                bounds: Bounds {
+                    south: 0.0,
+                    west: 0.0,
+                    north: 1.0,
+                    east: 1.0,
+                },
+                coverage: vec![ring.clone()],
+                features: Vec::new(),
+                covers_nothing: false,
+                update_issues: Vec::new(),
+                source: CellSource::S57,
+                areas: Vec::new(),
+            })),
+        };
+        let cells = [cell(2), cell(1)];
+        let wrect = normalize(&[rect(w)]);
+        assert_eq!(judge(&cells, 0.5, w, &wrect, &|| false).parts.len(), 1);
+        let asked = Cell::new(0);
+        let stop = || {
+            asked.set(asked.get() + 1);
+            true
+        };
+        assert!(judge(&cells, 0.5, w, &wrect, &stop).parts.is_empty());
+        // Before the first cell; then there is nothing left to judge.
+        assert_eq!(asked.get(), 1);
     }
 }

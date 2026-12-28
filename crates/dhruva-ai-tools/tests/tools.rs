@@ -6,11 +6,12 @@
 mod s57_writer;
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{DateTime, TimeZone, Utc};
 use dhruva_ai_tools::gate::Allow;
-use dhruva_ai_tools::reader::{Reader, ReaderConfig};
+use dhruva_ai_tools::reader::{Reader, ReaderConfig, ReaderHooks};
 use dhruva_ai_tools::saved::Saved;
 use dhruva_ai_tools::tools::*;
 use dhruva_core::LatLon;
@@ -1093,7 +1094,10 @@ fn safety_depth_says_where_it_came_from() {
     let v = check(&w, leg(), None);
     // Exactly as used.
     assert_eq!(v["min_depth_m"], 3.6576);
-    assert_eq!(from(&v), "The safety depth the person saved in Dhruva.");
+    assert_eq!(
+        from(&v),
+        "The safety depth in Dhruva's saved chart settings."
+    );
     let v = check(&w, leg(), Some(12.34567));
     assert_eq!(v["min_depth_m"], 12.3457);
     assert_eq!(from(&v), "Asked for in this call.");
@@ -1439,4 +1443,84 @@ fn current_directions_follow_flood_and_ebb() {
         assert_eq!(flow["direction_deg"], want, "{v} {flow}");
     }
     assert!(floods > 0 && ebbs > 0, "{floods} {ebbs}");
+}
+
+/// What [`replace_the_engine`] replaces it on, once.
+static REPLACE: Mutex<Option<(Arc<Reader>, PathBuf)>> = Mutex::new(None);
+
+/// Another call's `ready` after this one's question was answered.
+fn replace_the_engine() {
+    let taken = REPLACE.lock().unwrap().take();
+    if let Some((reader, charts)) = taken {
+        let n = std::fs::read_dir(&charts).unwrap().count();
+        std::fs::write(charts.join(format!("NEW{n}.000")), b"not a chart").unwrap();
+        assert_eq!(reader.ready(WAIT), Ok(()));
+    }
+}
+
+#[test]
+fn gaps_of_another_engine_are_never_given() {
+    let tmp = TempDir::new().unwrap();
+    let charts = tmp.path().join("charts");
+    chart(&charts);
+    let reader = Arc::new(Reader::with_hooks(
+        ReaderConfig {
+            own_dir: tmp.path().join("own"),
+            dhruva_data: None,
+            charts: vec![charts.clone()],
+            tides: Vec::new(),
+        },
+        ReaderHooks {
+            after_query: Some(replace_the_engine),
+            ..ReaderHooks::default()
+        },
+    ));
+    assert_eq!(reader.ready(WAIT), Ok(()));
+    let ctx = Ctx {
+        reader: &reader,
+        saved: None,
+        allow: NONE,
+        now: now(),
+    };
+    let replace = || *REPLACE.lock().unwrap() = Some((reader.clone(), charts.clone()));
+    let not_ready = |r: Result<Answer, ToolError>| {
+        assert!(matches!(r, Err(ToolError::NotReady(_))), "{r:?}");
+    };
+    replace();
+    not_ready(chart_at(
+        &ctx,
+        ChartAtArgs {
+            point: pt(40.02, -73.95),
+            radius_nm: None,
+        },
+    ));
+    replace();
+    not_ready(check_route(
+        &ctx,
+        CheckRouteArgs {
+            route: points(&[(40.02, -73.96), (40.02, -73.93)]),
+            min_depth_m: None,
+            clearance_m: None,
+        },
+    ));
+    replace();
+    not_ready(chart_image(
+        &ctx,
+        ChartImageArgs {
+            centre: pt(40.02, -73.95),
+            width_nm: 2.0,
+            mode: None,
+        },
+    ));
+    // Nothing replaces it now.
+    assert!(
+        chart_at(
+            &ctx,
+            ChartAtArgs {
+                point: pt(40.02, -73.95),
+                radius_nm: None,
+            },
+        )
+        .is_ok()
+    );
 }

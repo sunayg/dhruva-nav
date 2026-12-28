@@ -297,7 +297,7 @@ pub fn check_route(ctx: &Ctx, args: CheckRouteArgs) -> Result<Answer, ToolError>
         None => (
             ctx.reader.safety_depth_m(),
             match ctx.reader.safety_from() {
-                SafetyFrom::Saved => "The safety depth the person saved in Dhruva.",
+                SafetyFrom::Saved => "The safety depth in Dhruva's saved chart settings.",
                 SafetyFrom::Default => {
                     "Dhruva's default safety depth, because the person has not saved one."
                 }
@@ -325,6 +325,7 @@ pub fn check_route(ctx: &Ctx, args: CheckRouteArgs) -> Result<Answer, ToolError>
             to: wire(w[1]),
         })
         .collect();
+    let engine = ctx.reader.engine_id();
     let mut results = ctx.reader.check(
         &segments,
         &ChartOptions {
@@ -335,7 +336,7 @@ pub fn check_route(ctx: &Ctx, args: CheckRouteArgs) -> Result<Answer, ToolError>
     if results.len() != segments.len() {
         return Err(ToolError::Failed("the chart check was not complete".into()));
     }
-    let gaps = gaps(ctx.reader);
+    let gaps = gaps(ctx.reader, engine)?;
     let missing = !gaps.missing_chart_folders.is_empty();
     // Before clear legs are taken back below: they have nothing to name.
     let asked = Asked {
