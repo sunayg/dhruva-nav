@@ -1224,6 +1224,42 @@ fn an_action_on_an_off_node_is_dropped_quietly() {
     assert_eq!(r.strikes(A), 0);
 }
 
+/// A second tap waits while the plugin handles the first, which greys the
+/// button. It never arrives, also when the button is on again by then.
+#[test]
+fn a_waiting_press_goes_when_its_node_is_greyed_out() {
+    for on_again in [false, true] {
+        let r = Rig::new(vec![plug(A, &[])]);
+        let h = r.up(&[A], &["main"]);
+        let tree = |go: UiNode| col("root", vec![go, button("other")]);
+        assert_eq!(
+            r.set_panel(&h, A, "main", tree(button("go"))),
+            Ok(Reply::Done)
+        );
+        for id in ["go", "go", "other"] {
+            r.engine.plugin_ui(A, "main", id, UiAction::Press).unwrap();
+        }
+        let first = h.wait_for(WAIT, is_ui);
+        let Some(ToHost::Call { id: call, .. }) = first else {
+            panic!("no ui call: {first:?}")
+        };
+        let off = tree(button("go").with_off("Working"));
+        assert_eq!(r.set_panel(&h, A, "main", off), Ok(Reply::Done));
+        if on_again {
+            assert_eq!(
+                r.set_panel(&h, A, "main", tree(button("go"))),
+                Ok(Reply::Done)
+            );
+        }
+        h.send(&FromHost::CallDone {
+            id: call,
+            result: Ok(CallOutput::Done),
+        });
+        assert_eq!(next_ui(&h).0, "other", "on again: {on_again}");
+        assert_eq!(r.strikes(A), 0);
+    }
+}
+
 #[test]
 fn a_node_inside_an_off_section_is_off() {
     let r = Rig::new(vec![plug(A, &[])]);

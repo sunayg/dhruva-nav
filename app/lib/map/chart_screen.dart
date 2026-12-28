@@ -1171,7 +1171,10 @@ class _ChartScreenState extends State<ChartScreen> {
       setState(() => _jobs = jobs);
       // The open panel shows the result itself: no chip for it later. Each
       // one taken away brings an event, and this runs again.
+      // A plugin that crashed offers no panel: its open one goes, and the
+      // chip is what says that the job stopped.
       final open = _openPanelPlugin;
+      if (open == null || !_offersPanel(open)) return;
       for (final j in jobs) {
         if (j.plugin == open && jobEnded(j)) {
           widget.api.pluginDismissJob(j.plugin, j.job);
@@ -1183,14 +1186,20 @@ class _ChartScreenState extends State<ChartScreen> {
     }
   }
 
-  /// A chip was tapped: the panel the job was started from.
+  /// Whether the engine lists a panel of [plugin] now ([panel], or any):
+  /// it does while the plugin runs.
+  bool _offersPanel(String plugin, [String? panel]) => widget.api
+      .pluginPanels()
+      .any((p) => p.plugin == plugin && (panel == null || p.panel == panel));
+
+  /// The panel the job was started from, if the plugin offers it now.
+  PluginPanelInfoDto? _jobPanel(PluginJobDto j) => _pluginPanels
+      .where((p) => p.plugin == j.plugin && p.panel == j.panel)
+      .firstOrNull;
+
+  /// A chip was tapped.
   void _openJobPanel(PluginJobDto j) {
-    for (final p in _pluginPanels) {
-      if (p.plugin == j.plugin && p.panel == j.panel) {
-        _openPluginPanel(p);
-        return;
-      }
-    }
+    if (_jobPanel(j) case final p?) _openPluginPanel(p);
   }
 
   void _readDrafts() {
@@ -2152,6 +2161,8 @@ class _ChartScreenState extends State<ChartScreen> {
         _tidePanelId = null;
         _pluginSide = (plugin: p.plugin, panel: p.panel);
       });
+      // It may take the place of another plugin's panel.
+      _readJobs();
       return;
     }
     setState(() => _sheetPlugin = p.plugin);
@@ -2277,13 +2288,16 @@ class _ChartScreenState extends State<ChartScreen> {
   }
 
   /// The plugin stopped or changed its panel: a pick whose field is gone or
-  /// greyed out ends, and nothing is sent.
+  /// greyed out ends, and nothing is sent. After a crash the engine keeps
+  /// the tree but no longer lists the panel.
   void _checkPlacePick() {
     final pick = _placePick;
     if (pick == null) return;
     UiNodeDto? tree;
     try {
-      tree = widget.api.pluginPanel(pick.plugin, pick.panel);
+      if (_offersPanel(pick.plugin, pick.panel)) {
+        tree = widget.api.pluginPanel(pick.plugin, pick.panel);
+      }
     } catch (e) {
       debugPrint('Could not read the panel: $e');
     }
@@ -2602,6 +2616,7 @@ class _ChartScreenState extends State<ChartScreen> {
                       : _jobs,
                   names: _pluginNames,
                   openPanel: _openPanelPlugin,
+                  canOpen: (j) => _jobPanel(j) != null,
                   onOpen: _openJobPanel,
                   onCancel: (j) =>
                       _try(() => widget.api.pluginCancelJob(j.plugin, j.job)),

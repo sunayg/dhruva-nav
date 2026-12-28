@@ -319,6 +319,12 @@ void main() {
       api.panels.remove((ringsId, _panel));
       event(PluginEventKind.stateChanged);
     },
+    // After a crash the engine keeps the panel's tree, but no longer lists
+    // the panel.
+    'the plugin crashed': () {
+      api.pluginPanelList = const [];
+      event(PluginEventKind.stateChanged);
+    },
     'the field is gone': () {
       api.panels[(ringsId, _panel)] = _root(field: false);
       event(PluginEventKind.panelChanged);

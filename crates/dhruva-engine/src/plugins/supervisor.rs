@@ -32,7 +32,7 @@ use super::code::PackageCode;
 use super::launcher::{ExitReason, HostConn, HostLauncher};
 use super::net::{self, PoolLimits};
 use super::outbox::Outbox;
-use super::panels::Gate;
+use super::panels::{ActionError, Gate};
 use super::perms;
 use super::services::{
     self, LogGate, NavPub, NavSource, NavView, QuotaCell, SCAN_EVERY, SCAN_MAX_DEPTH,
@@ -3382,6 +3382,9 @@ impl Sup {
             return;
         }
         // What a person did in a panel goes first (they are waiting for it).
+        // Looked at again here: a press may have joined the queue just as
+        // the plugin greyed its node out.
+        Self::drop_off_actions(&self.shared, id);
         let ui_next = lock(&self.shared.ui)
             .get_mut(id)
             .and_then(|q| q.pop_front());
@@ -3988,17 +3991,31 @@ impl Sup {
         })
     }
 
+    /// What a person did in a control that was greyed out while it waited
+    /// goes, also when the control is on again later: a second tap on a
+    /// button must not start its work a second time.
+    fn drop_off_actions(shared: &Shared, id: &str) {
+        if let Some(q) = lock(&shared.ui).get_mut(id) {
+            let panels = &shared.panels;
+            q.retain(|(panel, node, action)| {
+                panels.check_action(id, panel, node, action) != Err(ActionError::Off)
+            });
+        }
+    }
+
     /// Panels and notices (plan Task 11).
     fn serve_ui(&mut self, id: &str, request: Request, now: Duration) -> Result<Reply, HostError> {
         match request {
             Request::SetPanel { panel, tree } => {
                 self.panel_offered(id, &panel)?;
                 let r = self.shared.panels.set(id, &panel, tree, now);
+                Self::drop_off_actions(&self.shared, id);
                 self.panel_done(id, panel, r, now)
             }
             Request::UpdateNode { panel, node } => {
                 self.panel_offered(id, &panel)?;
                 let r = self.shared.panels.update_node(id, &panel, node, now);
+                Self::drop_off_actions(&self.shared, id);
                 self.panel_done(id, panel, r, now)
             }
             Request::Notice(n) => {

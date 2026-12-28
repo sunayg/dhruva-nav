@@ -23,6 +23,7 @@ class JobChips extends StatelessWidget {
     required this.jobs,
     this.names = const {},
     required this.openPanel,
+    this.canOpen,
     required this.onOpen,
     required this.onCancel,
     required this.onDismiss,
@@ -38,6 +39,10 @@ class JobChips extends StatelessWidget {
 
   /// The plugin whose panel is open: it shows its own job.
   final String? openPanel;
+
+  /// Whether the job's panel is there to open (none: it is). A plugin that
+  /// stopped offers none.
+  final bool Function(PluginJobDto job)? canOpen;
   final void Function(PluginJobDto job) onOpen;
   final void Function(PluginJobDto job) onCancel;
   final void Function(PluginJobDto job) onDismiss;
@@ -80,7 +85,9 @@ class JobChips extends StatelessWidget {
                   child: _JobChip(
                     job: j,
                     name: names[j.plugin] ?? j.plugin,
-                    onOpen: j.panel == null ? null : () => onOpen(j),
+                    onOpen: j.panel != null && (canOpen?.call(j) ?? true)
+                        ? () => onOpen(j)
+                        : null,
                     onCancel: () => onCancel(j),
                     onDismiss: () => onDismiss(j),
                   ),

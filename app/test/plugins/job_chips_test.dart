@@ -327,6 +327,59 @@ void main() {
       expect(api.dismissedJobs, [(ringsId, 7)]);
     });
 
+    for (final size in [_wide, _narrow]) {
+      testWidgets(
+        'a crash with the panel open leaves a "Stopped" chip, ${size.width}',
+        (tester) async {
+          await pumpChart(tester, size);
+          api.emitPluginJobs([_job()]);
+          await openPanel(tester);
+          // The engine's order: the panel is off the list, the jobs changed,
+          // then the plugin's state.
+          api.pluginPanelList = const [];
+          api.emitPluginJobs([
+            _job(state: PluginJobState.failed, text: 'Stopped'),
+          ]);
+          api.emitPluginEvent(
+            const PluginEventDto(
+              kind: PluginEventKind.stateChanged,
+              plugin: ringsId,
+              extensions: [],
+              names: [],
+            ),
+          );
+          await tester.pumpAndSettle();
+          if (size == _narrow) {
+            await tester.tap(find.byKey(const Key('pluginPanelClose')));
+            await tester.pumpAndSettle();
+          }
+          expect(api.dismissedJobs, isEmpty);
+          expect(find.text('Stopped'), findsOneWidget);
+          // Its panel is not there: nothing to tap.
+          expect(find.byKey(const Key('jobChipOpen_$ringsId')), findsNothing);
+        },
+      );
+    }
+
+    testWidgets('a finished chip opened over another panel is gone for good', (
+      tester,
+    ) async {
+      api.pluginPanelList = const [
+        PluginPanelInfoDto(plugin: 'b', panel: 'p', title: 'B'),
+        PluginPanelInfoDto(plugin: ringsId, panel: _panel, title: 'Rings'),
+      ];
+      api.panels[('b', 'p')] = _node('root', UiKindDto.column);
+      await pumpChart(tester, _wide);
+      await openPanel(tester);
+      api.emitPluginJobs([
+        _job(plugin: 'b', panel: 'p', state: PluginJobState.done, text: 'B ok'),
+      ]);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('B ok'));
+      await tester.pumpAndSettle();
+      expect(api.dismissedJobs, [('b', 7)]);
+    });
+
     testWidgets('hidden while a place is picked or an area drawn', (
       tester,
     ) async {
