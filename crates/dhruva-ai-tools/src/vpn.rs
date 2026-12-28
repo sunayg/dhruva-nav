@@ -15,7 +15,9 @@ use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::gate::{GateError, hex, is_private, lock_file, make_private_folder, replace_file};
+use crate::gate::{
+    AppGrant, GateError, Grants, Via, hex, is_private, lock_file, make_private_folder, replace_file,
+};
 
 /// Crockford's base32: no I, L, O or U.
 const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -122,6 +124,16 @@ pub fn read_switch(dhruva_data: &Path) -> Switch {
             device: file.device,
         })
         .unwrap_or_default()
+}
+
+/// Who is in now: Dhruva's list, without the apps on other devices while the
+/// switch is off.
+pub fn apps_in(dhruva_data: &Path) -> Result<Vec<AppGrant>, GateError> {
+    let mut apps = Grants::at(dhruva_data).list()?;
+    if !read_switch(dhruva_data).on {
+        apps.retain(|app| app.via != Via::Vpn);
+    }
+    Ok(apps)
 }
 
 /// Save the switch. Turning off always wins: a switch that can't be written

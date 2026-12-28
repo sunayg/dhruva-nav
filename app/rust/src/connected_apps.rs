@@ -24,6 +24,7 @@ mod linux {
     use dhruva_ai_tools::live::OpenDesk;
     use dhruva_ai_tools::look_ups::{look_ups, remove_look_ups};
     use dhruva_ai_tools::pairing::{PairingEvent, Window};
+    use dhruva_ai_tools::vpn::apps_in;
     use dhruva_engine::{DraftKind, Engine};
     use uuid::Uuid;
 
@@ -33,6 +34,8 @@ mod linux {
     use crate::live_desk::LiveDesk;
 
     const DAMAGED: &str = "The list of apps can't be read, so nobody is let in.";
+    const SWITCHED_OFF: &str = "AI apps on other devices are switched off, \
+                                so this proposal can't be approved.";
     /// How often the list is read for a change made in another window.
     const WATCH_EVERY: Duration = Duration::from_secs(5);
     const NICE: i32 = 10;
@@ -55,6 +58,15 @@ mod linux {
         closed: bool,
         live: Option<Arc<LiveDesk>>,
         open: Option<OpenDesk>,
+        /// Why the socket last failed to start, so it is logged once.
+        failed: Option<String>,
+    }
+
+    /// Whether `error` differs from the last one, which it replaces.
+    pub(super) fn news(last: &mut Option<String>, error: &str) -> bool {
+        let new = last.as_deref() != Some(error);
+        *last = Some(error.to_string());
+        new
     }
 
     pub(crate) struct ConnectedApps {
@@ -87,8 +99,15 @@ mod linux {
                 Ok(_) => {
                     if desk.open.is_none() {
                         match OpenDesk::start(data_dir, live) {
-                            Ok(open) => desk.open = Some(open),
-                            Err(e) => eprintln!("dhruva: AI apps get no answers: {e}"),
+                            Ok(open) => {
+                                desk.open = Some(open);
+                                desk.failed = None;
+                            }
+                            Err(e) => {
+                                if news(&mut desk.failed, &e.to_string()) {
+                                    eprintln!("dhruva: AI apps get no answers: {e}");
+                                }
+                            }
                         }
                     }
                     None
@@ -226,18 +245,25 @@ mod linux {
             lock(&self.desk).live.clone()
         }
 
-        /// Refused when the list no longer lets `app` do what a draft of
-        /// `kind` needs.
+        /// Refused when `app` is not in now, or may no longer do what a draft
+        /// of `kind` needs.
         pub(crate) fn may_approve(&self, app: Uuid, kind: DraftKind) -> Result<(), BridgeError> {
             let gone = |message: &str| BridgeError {
                 kind: BridgeErrorKind::NotFound,
                 message: message.to_string(),
             };
-            let apps = Grants::at(&self.data_dir)
-                .list()
-                .map_err(|_| gone(DAMAGED))?;
+            let apps = apps_in(&self.data_dir).map_err(|_| gone(DAMAGED))?;
             match apps.iter().find(|a| a.id == app) {
-                None => Err(gone("That app was removed, so its proposal is gone.")),
+                None => {
+                    let listed = Grants::at(&self.data_dir)
+                        .list()
+                        .is_ok_and(|list| list.iter().any(|a| a.id == app));
+                    Err(gone(if listed {
+                        SWITCHED_OFF
+                    } else {
+                        "That app was removed, so its proposal is gone."
+                    }))
+                }
                 Some(a) if kind == DraftKind::StartRoute && !a.allow.routes => Err(gone(
                     "That app may no longer use routes, so its proposal is gone.",
                 )),
@@ -496,6 +522,7 @@ mod tests {
     use dhruva_ai_tools::gate::{AppKey, Grants};
     use dhruva_ai_tools::look_ups::{LookUp, add_look_up, look_ups};
     use dhruva_ai_tools::pairing::{Asked, ask};
+    use dhruva_ai_tools::vpn::{Switch, save_switch};
     use dhruva_core::LatLon;
     use dhruva_engine::{
         AnchorState, DraftKind, Engine, EngineConfig, EngineEvent, FixSource, MobState,
@@ -786,6 +813,46 @@ mod tests {
             "That app was removed, so its proposal is gone."
         );
         assert_eq!(err.kind, BridgeErrorKind::NotFound);
+    }
+
+    #[test]
+    fn switched_off_an_app_on_another_device_can_approve_nothing() {
+        let dir = TempDir::new().unwrap();
+        let (apps, _events) = apps(&dir);
+        let data = dir.path().join("data");
+        let grants = Grants::at(&data);
+        let here = grants
+            .add("A", &key(1).sha256(), Default::default())
+            .unwrap();
+        let there = grants
+            .add_vpn("Phone", &key(2).sha256(), Default::default())
+            .unwrap();
+        let switch = |on| save_switch(&data, &Switch { on, device: None }).unwrap();
+        let off = "AI apps on other devices are switched off, \
+                   so this proposal can't be approved.";
+
+        // No switch file yet: off.
+        let err = apps.may_approve(there.id, DraftKind::Marks).unwrap_err();
+        assert_eq!(err.message, off);
+        assert_eq!(err.kind, BridgeErrorKind::NotFound);
+        switch(true);
+        apps.may_approve(there.id, DraftKind::Marks).unwrap();
+        switch(false);
+        let err = apps.may_approve(there.id, DraftKind::Marks).unwrap_err();
+        assert_eq!(err.message, off);
+        apps.may_approve(here.id, DraftKind::Marks).unwrap();
+        std::fs::write(data.join("vpn.json"), "rubbish").unwrap();
+        assert!(apps.may_approve(there.id, DraftKind::Marks).is_err());
+    }
+
+    #[test]
+    fn a_start_that_keeps_failing_is_logged_once() {
+        let mut last = None;
+        assert!(super::linux::news(&mut last, "no room"));
+        assert!(!super::linux::news(&mut last, "no room"));
+        assert!(super::linux::news(&mut last, "no folder"));
+        last = None;
+        assert!(super::linux::news(&mut last, "no folder"));
     }
 
     fn at(east_m: f64) -> LatLon {

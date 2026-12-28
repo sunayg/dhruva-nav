@@ -30,6 +30,7 @@ use dhruva_ai_tools::live::{
     AlarmsNow, Ask, BoatNow, DraftNow, FixNow, Live, No, RouteNow, Told, WeatherAsk, WeatherNow,
     WeatherValue,
 };
+use dhruva_ai_tools::vpn::apps_in;
 use dhruva_core::{LatLon, M_PER_NM};
 use dhruva_engine::plugins::forecast::ForecastValue;
 use dhruva_engine::{
@@ -214,9 +215,9 @@ impl LiveDesk {
         }
     }
 
-    /// The list of apps, or `None` when it can't be read.
+    /// Who is in now, or `None` when the list can't be read.
     fn apps(&self) -> Option<Vec<AppGrant>> {
-        Grants::at(&self.data_dir).list().ok()
+        apps_in(&self.data_dir).ok()
     }
 
     /// `until`: when closing, give up on a busy lock then.
@@ -297,7 +298,12 @@ impl LiveDesk {
                 return;
             }
             if !apps.iter().any(|a| a.id == *app) {
-                if unused_since(&own.join("drafts").join(app.to_string()), STRANGER_KEPT) {
+                // A switched-off app is still listed, and keeps its files.
+                let listed = Grants::at(&self.data_dir)
+                    .list()
+                    .is_ok_and(|list| list.iter().any(|a| a.id == *app));
+                if !listed && unused_since(&own.join("drafts").join(app.to_string()), STRANGER_KEPT)
+                {
                     let _ = remove_box(own, *app);
                 }
                 continue;
@@ -836,6 +842,7 @@ pub(crate) mod tests {
     use dhruva_ai_tools::drafts_box::{BoxPoint, DraftBox, DraftState, Proposal};
     use dhruva_ai_tools::gate::{Allow, AppGrant, AppKey, Grants};
     use dhruva_ai_tools::live::{Ask, Live, No, Reached, Told, WeatherAsk, ask_dhruva};
+    use dhruva_ai_tools::vpn::{Switch, save_switch};
     use dhruva_core::LatLon;
     use dhruva_engine::plugins::forecast::ForecastValue;
     use dhruva_engine::{
@@ -1196,6 +1203,62 @@ pub(crate) mod tests {
         r.desk.mind();
         assert_eq!(r.queued().len(), 1);
         assert!(folder(&stays).exists());
+    }
+
+    fn switch(r: &Rig, on: bool) {
+        save_switch(&r.data(), &Switch { on, device: None }).unwrap();
+    }
+
+    fn app_over_vpn(r: &Rig, n: u8) -> AppGrant {
+        Grants::at(&r.data())
+            .add_vpn("Phone", &key(n).sha256(), ALL)
+            .unwrap()
+    }
+
+    #[test]
+    fn switched_off_an_app_on_another_device_has_no_draft() {
+        let r = Rig::new();
+        let here = r.app(1, ALL);
+        let there = app_over_vpn(&r, 2);
+        switch(&r, true);
+        let kept = r.put(&here, &marks(), TimeDelta::zero());
+        let gone = r.put(&there, &marks(), TimeDelta::zero());
+        r.desk.mind();
+        assert_eq!(r.queued().len(), 2);
+
+        switch(&r, false);
+        r.desk.mind();
+        assert_eq!(r.queued(), [kept]);
+
+        // Switched off while a proposal is on its way: no draft comes of it.
+        let late = r.put(&there, &route("Late"), TimeDelta::zero());
+        assert_eq!(
+            r.answer(&there, Ask::Draft { id: late }),
+            Err(No::NotAllowed)
+        );
+        r.desk.offer_again();
+        r.desk.mind();
+        assert_eq!(r.queued(), [kept]);
+
+        // Switched on again, the waiting files are offered again.
+        switch(&r, true);
+        r.desk.offer_again();
+        r.desk.mind();
+        let queued = r.queued();
+        assert_eq!(queued.len(), 3);
+        assert!(queued.contains(&gone) && queued.contains(&late));
+    }
+
+    #[test]
+    fn switched_off_a_listed_apps_files_are_not_taken_for_a_strangers() {
+        let r = Rig::new();
+        let there = app_over_vpn(&r, 2);
+        r.put(&there, &marks(), TimeDelta::zero());
+        let folder = r.own().join(format!("drafts/{}", there.id));
+        age_folder(&folder, 8);
+        r.desk.mind();
+        assert!(r.queued().is_empty());
+        assert!(folder.exists());
     }
 
     fn age_folder(folder: &Path, days: u64) {

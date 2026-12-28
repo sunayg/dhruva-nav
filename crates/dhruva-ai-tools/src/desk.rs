@@ -11,6 +11,7 @@
 //! in the list. It has one call at work at most, so it can't take both slots.
 
 use std::collections::HashSet;
+use std::fmt;
 use std::fs;
 use std::io;
 use std::net::IpAddr;
@@ -331,13 +332,23 @@ pub struct Reply {
 }
 
 /// Who is calling.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Caller {
     /// The app on this computer that the desk was made for.
     Computer,
     /// An app on another device: the hash of the key it sent, and its VPN
     /// address.
     Vpn { key_sha256: String, device: IpAddr },
+}
+
+/// Never says the key's hash or the device's address.
+impl fmt::Debug for Caller {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Caller::Computer => "Computer",
+            Caller::Vpn { .. } => "Vpn(..)",
+        })
+    }
 }
 
 /// Where the app on another device stands.
@@ -547,6 +558,10 @@ impl Desk {
             Ok(call) => call,
             Err(why) => return say(&why),
         };
+        // A call sent away writes nothing.
+        let Some(place) = self.place(caller) else {
+            return shared.gave_up(caller, STILL_WORKING);
+        };
         // No position and nothing asked. A log that can't be written must not
         // fail the call.
         let _ = add_look_up(
@@ -558,10 +573,8 @@ impl Desk {
                 allowed: call.uses().permitted(app.allow),
             },
         );
-        let slot = match self.slot(caller, deadline) {
-            Ok(slot) => slot,
-            Err(NoSlot::Late) => return shared.gave_up(caller, call.late(false)),
-            Err(NoSlot::OneWaits) => return shared.gave_up(caller, STILL_WORKING),
+        let Some(slot) = self.slot(place, deadline) else {
+            return shared.gave_up(caller, call.late(false));
         };
         let late = call.late(true);
         let theirs = caller.clone();
@@ -586,53 +599,92 @@ impl Desk {
             .unwrap_or_else(|_| shared.gave_up(caller, late))
     }
 
-    /// A free slot, waited for until `deadline`.
-    fn slot(&self, caller: &Caller, deadline: Instant) -> Result<Slot, NoSlot> {
+    /// A slot if one is free, else the caller's turn to wait. `None`: this
+    /// app on another device has a call waiting already.
+    fn place(&self, caller: &Caller) -> Option<Place> {
         let vpn = match caller {
             Caller::Computer => None,
             Caller::Vpn { key_sha256, .. } => Some(key_sha256.clone()),
         };
         let mut working = lock(&self.shared.working);
         if let Some(hash) = &vpn
-            && !working.waiting.insert(hash.clone())
+            && working.waiting.contains(hash)
         {
-            return Err(NoSlot::OneWaits);
+            return None;
         }
-        let full =
-            |w: &Working| w.slots >= SLOTS || vpn.as_ref().is_some_and(|h| w.at_work.contains(h));
+        if working.full(&vpn) {
+            if let Some(hash) = &vpn {
+                working.waiting.insert(hash.clone());
+            }
+            drop(working);
+            return Some(Place::Waiting(Turn {
+                shared: self.shared.clone(),
+                vpn,
+            }));
+        }
+        Some(Place::Free(self.shared.take_slot(&mut working, vpn)))
+    }
+
+    /// The slot of `place`, waited for until `deadline`. `None`: none came
+    /// free in time.
+    fn slot(&self, place: Place, deadline: Instant) -> Option<Slot> {
+        let turn = match place {
+            Place::Free(slot) => return (Instant::now() < deadline).then_some(slot),
+            Place::Waiting(turn) => turn,
+        };
         let left = deadline.saturating_duration_since(Instant::now());
         let (mut working, _) = self
             .shared
             .freed
-            .wait_timeout_while(working, left, |w| full(w))
+            .wait_timeout_while(lock(&self.shared.working), left, |w| w.full(&turn.vpn))
             .unwrap_or_else(PoisonError::into_inner);
-        if let Some(hash) = &vpn {
-            working.waiting.remove(hash);
+        let free = !working.full(&turn.vpn) && Instant::now() < deadline;
+        let slot = free.then(|| self.shared.take_slot(&mut working, turn.vpn.clone()));
+        // Before `turn` goes: it takes the lock too.
+        drop(working);
+        slot
+    }
+}
+
+/// Where a call stands before its work.
+enum Place {
+    Free(Slot),
+    Waiting(Turn),
+}
+
+/// The wait for a slot. An app on another device has one at a time.
+struct Turn {
+    shared: Arc<Shared>,
+    vpn: Option<String>,
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        if let Some(hash) = &self.vpn {
+            lock(&self.shared.working).waiting.remove(hash);
         }
-        if full(&working) || Instant::now() >= deadline {
-            return Err(NoSlot::Late);
-        }
+    }
+}
+
+impl Working {
+    /// Whether a call of `vpn` has to wait.
+    fn full(&self, vpn: &Option<String>) -> bool {
+        self.slots >= SLOTS || vpn.as_ref().is_some_and(|h| self.at_work.contains(h))
+    }
+}
+
+impl Shared {
+    fn take_slot(self: &Arc<Self>, working: &mut Working, vpn: Option<String>) -> Slot {
         working.slots += 1;
         if let Some(hash) = &vpn {
             working.at_work.insert(hash.clone());
         }
-        drop(working);
-        Ok(Slot {
-            shared: self.shared.clone(),
+        Slot {
+            shared: self.clone(),
             vpn,
-        })
+        }
     }
-}
 
-/// Why a call got no slot.
-enum NoSlot {
-    /// None came free in time.
-    Late,
-    /// This app on another device has a call waiting already.
-    OneWaits,
-}
-
-impl Shared {
     /// The caller's grant, if it is let in now.
     fn find(&self, caller: &Caller) -> Option<AppGrant> {
         // With a data file of Dhruva's, only Dhruva's list counts. When that
