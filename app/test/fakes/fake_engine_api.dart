@@ -2161,6 +2161,9 @@ class FakeEngineApi extends EngineApi {
   /// The chart time each [fieldTile] was asked at (what the engine draws).
   final fieldTileTimes = <int>[];
 
+  /// When set, [fieldTile] throws this (after [fieldTileDelay]).
+  Object? fieldTileError;
+
   /// What [fieldLegend] returns.
   List<FieldLegendBandDto> fieldLegendBands = const [];
 
@@ -2546,6 +2549,7 @@ class FakeEngineApi extends EngineApi {
     if (fieldTileDelay > Duration.zero) {
       await Future<void>.delayed(fieldTileDelay);
     }
+    if (fieldTileError case final e?) throw e;
     return fieldTileResult;
   }
 

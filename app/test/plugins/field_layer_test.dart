@@ -4,6 +4,8 @@
 // the chart time asks the engine for its tiles, again when the time moves;
 // one that is off, or has no forecast then, asks for nothing.
 
+import 'dart:typed_data';
+
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/plugins/field_layer.dart';
 import 'package:dhruva/plugins/time_bar.dart';
@@ -27,25 +29,23 @@ void main() {
   });
   tearDown(() => api.close());
 
+  Widget app(ColourModeDto mode) => MaterialApp(
+    home: FlutterMap(
+      options: const MapOptions(
+        initialCenter: LatLng(15, 73.8),
+        initialZoom: 8,
+      ),
+      children: [FieldLayers(api: api, mode: mode, controller: time)],
+    ),
+  );
+
   Future<void> pump(WidgetTester tester) async {
     addTearDown(time.dispose);
     await time.refresh();
     tester.view.physicalSize = const Size(400, 400);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    await tester.pumpWidget(
-      MaterialApp(
-        home: FlutterMap(
-          options: const MapOptions(
-            initialCenter: LatLng(15, 73.8),
-            initialZoom: 8,
-          ),
-          children: [
-            FieldLayers(api: api, mode: ColourModeDto.day, controller: time),
-          ],
-        ),
-      ),
-    );
+    await tester.pumpWidget(app(ColourModeDto.day));
     await tester.pump(const Duration(milliseconds: 200));
   }
 
@@ -167,6 +167,146 @@ void main() {
           .widget<FieldPngLayer>(find.byType(FieldPngLayer))
           .generation;
       expect(state.debugShown.values.toSet(), {latest});
+    });
+  });
+
+  group('PNG shading that fails or changes mode', () {
+    FieldPngLayerState state(WidgetTester tester) =>
+        tester.state<FieldPngLayerState>(find.byType(FieldPngLayer));
+    int generation(WidgetTester tester) =>
+        tester.widget<FieldPngLayer>(find.byType(FieldPngLayer)).generation;
+    // Real decoding needs real time.
+    Future<void> step(WidgetTester tester, [int ms = 100]) async {
+      await tester.pump(Duration(milliseconds: ms));
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 50)),
+      );
+    }
+
+    Future<void> shaded(WidgetTester tester) async {
+      api.fieldLayerList = [w.windLayer(look: FieldLookDto.shading)];
+      api.fieldTileResult = FieldTileDto(
+        png: true,
+        bytes: TileProvider.transparentImage,
+      );
+      await pump(tester);
+      for (var i = 0; i < 6; i++) {
+        await step(tester);
+      }
+      expect(state(tester).debugShown, isNotEmpty);
+    }
+
+    Future<void> failsAfterStep(WidgetTester tester) async {
+      final before = generation(tester);
+      time.seek(w.nowMs + 3 * w.hourMs);
+      for (var i = 0; i < 8; i++) {
+        await step(tester);
+      }
+      expect(generation(tester), isNot(before));
+      expect(
+        state(tester).debugShown,
+        isEmpty,
+        reason: "an older step's shading is left under the new time",
+      );
+    }
+
+    testWidgets("the new step's tile fails: the old shading goes", (
+      tester,
+    ) async {
+      await shaded(tester);
+      api.fieldTileError = const BridgeError(
+        kind: BridgeErrorKind.notFound,
+        message: 'plugin crashed',
+      );
+      await failsAfterStep(tester);
+    });
+
+    testWidgets("the new step's tile is not an image: the old shading goes", (
+      tester,
+    ) async {
+      await shaded(tester);
+      api.fieldTileResult = FieldTileDto(
+        png: true,
+        bytes: Uint8List.fromList([1, 2, 3, 4]),
+      );
+      await failsAfterStep(tester);
+    });
+
+    testWidgets('Day to Night: no Day shading is ever painted in Night', (
+      tester,
+    ) async {
+      await shaded(tester);
+      api.fieldTileDelay = const Duration(milliseconds: 150);
+      // A Day step is still on its way when the mode changes.
+      time.seek(w.nowMs + 3 * w.hourMs);
+      await tester.pump(const Duration(milliseconds: 20));
+      await tester.pumpWidget(app(ColourModeDto.night));
+      final night = generation(tester);
+      void check() => expect(
+        state(tester).debugShown.values.toSet().difference({night}),
+        isEmpty,
+        reason: 'a Day image is painted in Night',
+      );
+      check();
+      for (var i = 0; i < 10; i++) {
+        await step(tester);
+        check();
+      }
+      // The Night tiles came.
+      expect(state(tester).debugShown, isNotEmpty);
+    });
+
+    testWidgets('Day to Night when the Night tile fails: no Day shading', (
+      tester,
+    ) async {
+      await shaded(tester);
+      api.fieldTileError = const BridgeError(
+        kind: BridgeErrorKind.notFound,
+        message: 'plugin crashed',
+      );
+      await tester.pumpWidget(app(ColourModeDto.night));
+      for (var i = 0; i < 6; i++) {
+        expect(state(tester).debugShown, isEmpty);
+        await step(tester);
+      }
+      expect(state(tester).debugShown, isEmpty);
+    });
+
+    testWidgets('a failing tile is not asked again on every frame', (
+      tester,
+    ) async {
+      api.fieldTileError = const BridgeError(
+        kind: BridgeErrorKind.notFound,
+        message: 'plugin crashed',
+      );
+      api.fieldLayerList = [w.windLayer(look: FieldLookDto.shading)];
+      await pump(tester);
+      await step(tester);
+      final first = api.fieldTileRequests.length;
+      expect(first, greaterThan(0));
+      // Small pans rebuild the layer many times within the back-off.
+      for (var i = 0; i < 10; i++) {
+        await tester.timedDrag(
+          find.byType(FlutterMap),
+          Offset(i.isEven ? 30 : -30, 0),
+          const Duration(milliseconds: 300),
+        );
+        await step(tester);
+      }
+      final asked = <(int, int, int), int>{};
+      for (final r in api.fieldTileRequests) {
+        final k = (r.$2, r.$3, r.$4);
+        asked[k] = (asked[k] ?? 0) + 1;
+      }
+      expect(
+        asked.values.where((n) => n > 1),
+        isEmpty,
+        reason: 'a failed tile was asked again within the back-off',
+      );
+      // After the back-off the tiles in view are asked again.
+      await tester.pump(VectorChartLayerState.retryAfter);
+      await step(tester);
+      expect(api.fieldTileRequests.length, greaterThan(asked.length));
     });
   });
 }

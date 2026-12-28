@@ -159,7 +159,10 @@ class FieldLayer extends StatelessWidget {
 /// A shaded field layer: PNG tiles drawn on the map. Like a vector layer
 /// that keeps stale tiles, a new [generation] (the chart time moved) keeps
 /// the images of the step before, each until its new tile is decoded; a
-/// tile of an older step never lands over a newer one.
+/// tile of an older step never lands over a newer one. A tile that fails
+/// (or cannot be decoded) drops the old image there, and is asked again
+/// only after [VectorChartLayerState.retryAfter]. A new colour mode drops
+/// every image at once: no Day shading is ever drawn in Night.
 class FieldPngLayer extends StatefulWidget {
   const FieldPngLayer({
     super.key,
@@ -199,6 +202,13 @@ class FieldPngLayerState extends State<FieldPngLayer> {
   final _queue = RenderQueue(2);
   Set<_PngKey> _wanted = const {};
   Timer? _busy;
+
+  /// Places whose tile failed, kept empty until [_retry] fires.
+  final _failed = <_PngKey>{};
+  Timer? _retry;
+
+  /// Bumped by [_clear]: an answer asked before it is dropped.
+  int _epoch = 0;
   int _rank = 0;
   final _ranks = <int, int>{};
 
@@ -229,7 +239,9 @@ class FieldPngLayerState extends State<FieldPngLayer> {
       };
       _ranks.removeWhere((g, _) => !held.contains(g));
     }
-    if (!identical(old.api, widget.api) || old.layer != widget.layer) {
+    if (!identical(old.api, widget.api) ||
+        old.layer != widget.layer ||
+        old.mode != widget.mode) {
       _clear();
     }
   }
@@ -246,10 +258,28 @@ class FieldPngLayerState extends State<FieldPngLayer> {
       t.image?.dispose();
     }
     _tiles.clear();
+    _failed.clear();
+    _retry?.cancel();
+    _retry = null;
+    _epoch++;
+  }
+
+  /// Empties the failed places, so the next build asks for those in view.
+  void _retryFailed() {
+    _retry = null;
+    if (!mounted || _failed.isEmpty) return;
+    setState(() {
+      for (final key in _failed) {
+        final t = _tiles[key];
+        if (t != null && t.image == null) _tiles.remove(key);
+      }
+      _failed.clear();
+    });
   }
 
   Future<void> _fetch(_PngKey key, int gen) async {
     final id = (key.$1, key.$2, key.$3, gen);
+    final epoch = _epoch;
     _pending.add(id);
     FieldTileDto? tile;
     var failed = false;
@@ -278,7 +308,8 @@ class FieldPngLayerState extends State<FieldPngLayer> {
       _queue.release();
       _pending.remove(id);
     }
-    if (!mounted) return;
+    // Asked before a mode change (or a new layer): dropped.
+    if (!mounted || epoch != _epoch) return;
     if (busy) {
       _busy ??= Timer(const Duration(seconds: 1), () {
         _busy = null;
@@ -286,9 +317,8 @@ class FieldPngLayerState extends State<FieldPngLayer> {
       });
       return;
     }
-    if (failed) return;
     ui.Image? image;
-    if (tile != null && tile.png) {
+    if (!failed && tile != null && tile.png) {
       try {
         final codec = await ui.instantiateImageCodec(tile.bytes);
         final frame = await codec.getNextFrame();
@@ -296,10 +326,10 @@ class FieldPngLayerState extends State<FieldPngLayer> {
         image = frame.image;
       } catch (e) {
         debugPrint('Field tile cannot be drawn: $e');
-        return;
+        failed = true;
       }
     }
-    if (!mounted) {
+    if (!mounted || epoch != _epoch) {
       image?.dispose();
       return;
     }
@@ -309,6 +339,14 @@ class FieldPngLayerState extends State<FieldPngLayer> {
     if (have != null && have.rank > mine) {
       image?.dispose();
       return;
+    }
+    // A failed tile is kept empty: the old image there goes (it is of
+    // another step), and the place is not asked again until [_retry].
+    if (failed) {
+      _failed.add(key);
+      _retry ??= Timer(VectorChartLayerState.retryAfter, _retryFailed);
+    } else {
+      _failed.remove(key);
     }
     setState(() {
       have?.image?.dispose();
