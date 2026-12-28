@@ -40,8 +40,8 @@ pub use downloads::{
     DoneCounts, DownloadJob, InstalledPack, JobPhase, NoRoom, PackCheck, PauseWhy,
 };
 pub use drafts::{
-    AiDraft, AiDraftData, AiDraftEnd, AiDraftRefused, Draft, DraftCheck, DraftData, DraftEnd,
-    DraftKind, DraftSource, DraftSummary, FOLLOW_LIFETIME_MS,
+    ALREADY_KNOWN, AiDraft, AiDraftData, AiDraftEnd, AiDraftRefused, Draft, DraftCheck, DraftData,
+    DraftEnd, DraftKind, DraftSource, DraftSummary, FOLLOW_LIFETIME_MS, TOO_LARGE,
 };
 pub use engine::{
     CellSummary, ChartBand, ChartHere, ChartHereState, ChartObject, Clock, Cm93AreaInfo, Engine,

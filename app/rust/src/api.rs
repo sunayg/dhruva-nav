@@ -2445,14 +2445,15 @@ pub struct GateEvent {
 
 #[frb(opaque)]
 pub struct DhruvaEngine {
+    /// The AI apps' list, gate and desk. Above `engine`, so that the desk
+    /// stops first.
+    apps: ConnectedApps,
     /// Shared with the plugin tile pool's threads while they work.
     engine: Arc<Engine>,
     data_dir: PathBuf,
     tiles: PluginTilePool,
     /// Packages waiting for `plugin_install`, by offer token.
     staged: std::sync::Mutex<std::collections::HashMap<i64, PathBuf>>,
-    /// The AI apps' list and gate, apart from the engine.
-    apps: ConnectedApps,
 }
 
 impl DhruvaEngine {
@@ -2482,9 +2483,12 @@ impl DhruvaEngine {
         // Packages staged by an earlier run are of no use: their offers
         // died with that run.
         let _ = std::fs::remove_dir_all(data_dir.join(PLUGIN_STAGING));
+        let engine = Arc::new(Engine::open(cfg)?);
+        let apps = ConnectedApps::new(&data_dir);
+        apps.attach(&engine);
         Ok(DhruvaEngine {
-            engine: Arc::new(Engine::open(cfg)?),
-            apps: ConnectedApps::new(&data_dir),
+            apps,
+            engine,
             data_dir,
             tiles: PluginTilePool::new(),
             staged: Default::default(),
@@ -2533,9 +2537,12 @@ impl DhruvaEngine {
         };
         let engine = Engine::open_with_hooks(cfg, hooks)?;
         engine.set_chart_sources_for_tests(Some(list));
+        let engine = Arc::new(engine);
+        let apps = ConnectedApps::new(&data_dir);
+        apps.attach(&engine);
         Ok(DhruvaEngine {
-            engine: Arc::new(engine),
-            apps: ConnectedApps::new(&data_dir),
+            apps,
+            engine,
             data_dir,
             tiles: PluginTilePool::new(),
             staged: Default::default(),
@@ -5332,6 +5339,8 @@ pub enum DraftKindDto {
     Route,
     Marks,
     Track,
+    /// Follow a saved route.
+    StartRoute,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -5356,9 +5365,9 @@ pub struct DraftPointDto {
 #[derive(Debug, Clone, PartialEq)]
 pub struct DraftDto {
     pub id: String,
-    /// Plugin id.
+    /// Plugin id; empty for an AI app's draft.
     pub plugin: String,
-    /// The plugin's name as shown.
+    /// The plugin's or AI app's name as shown.
     pub source_name: String,
     pub kind: DraftKindDto,
     /// The route's or track's name; none for marks.
@@ -5372,11 +5381,18 @@ pub struct DraftDto {
     pub created_ms: i64,
     /// 32 bytes.
     pub hash: Vec<u8>,
+    /// Proposed by an AI app.
+    pub from_ai: bool,
+    /// The one line that must be seen before Approve.
+    pub warning: Option<String>,
+    /// Everything the engine's own check of the route has to say.
+    pub check_note: Option<String>,
 }
 
 impl From<dhruva_engine::DraftSummary> for DraftDto {
     fn from(d: dhruva_engine::DraftSummary) -> Self {
         use dhruva_engine::DraftKind;
+        let (warning, check_note) = (d.warning(), d.check_note());
         DraftDto {
             id: d.id.to_string(),
             plugin: d.source.plugin().unwrap_or_default().to_string(),
@@ -5385,8 +5401,7 @@ impl From<dhruva_engine::DraftSummary> for DraftDto {
                 DraftKind::Route => DraftKindDto::Route,
                 DraftKind::Marks => DraftKindDto::Marks,
                 DraftKind::Track => DraftKindDto::Track,
-                // Until the app has a kind for it. No AI draft is made yet.
-                DraftKind::StartRoute => DraftKindDto::Route,
+                DraftKind::StartRoute => DraftKindDto::StartRoute,
             },
             name: d.name,
             points: Vec::new(),
@@ -5395,6 +5410,9 @@ impl From<dhruva_engine::DraftSummary> for DraftDto {
             note: d.note,
             created_ms: d.created_ms,
             hash: d.hash.to_vec(),
+            from_ai: d.source.ai().is_some(),
+            warning,
+            check_note,
         }
     }
 }
@@ -5982,12 +6000,29 @@ impl DhruvaEngine {
     /// the draft they saw: if the draft changed since, this fails.
     pub fn approve_draft(&self, id: String, hash: Vec<u8>) -> Result<(), BridgeError> {
         let hash = hash_of_draft(hash)?;
-        Ok(self.engine.approve_draft(parse_id(&id)?, hash)?)
+        let id = parse_id(&id)?;
+        let ai = self.engine.draft(id).and_then(|d| {
+            let d = dhruva_engine::DraftSummary::from(&d);
+            Some((d.source.ai()?, d.kind))
+        });
+        if let Some((app, kind)) = ai
+            && let Err(e) = self.apps.may_approve(app, kind)
+        {
+            self.apps.drafts_changed();
+            return Err(e);
+        }
+        let done = self.engine.approve_draft(id, hash);
+        if ai.is_some() {
+            self.apps.flush();
+        }
+        Ok(done?)
     }
 
     #[frb(sync)]
     pub fn dismiss_draft(&self, id: String) -> Result<(), BridgeError> {
-        Ok(self.engine.dismiss_draft(parse_id(&id)?)?)
+        self.engine.dismiss_draft(parse_id(&id)?)?;
+        self.apps.drafts_changed();
+        Ok(())
     }
 
     /// The person picked a file for a plugin that asked (`pickFile`,
@@ -6046,6 +6081,32 @@ mod tests {
     }
 
     #[test]
+    fn an_ai_follow_draft_says_so_and_what_was_not_checked() {
+        let dto = DraftDto::from(dhruva_engine::DraftSummary {
+            id: Uuid::new_v4(),
+            source: dhruva_engine::DraftSource::Ai(Uuid::new_v4()),
+            source_name: "AI app".into(),
+            kind: dhruva_engine::DraftKind::StartRoute,
+            name: Some("Bay".into()),
+            point_count: 1,
+            summary: "Start following".into(),
+            note: None,
+            created_ms: 7,
+            check: Some(dhruva_engine::DraftCheck::NotYet),
+            hash: [9; 32],
+        });
+        assert_eq!(
+            (dto.kind, dto.from_ai, dto.plugin.as_str()),
+            (DraftKindDto::StartRoute, true, "")
+        );
+        assert_eq!(dto.warning.as_deref(), Some("Not checked yet."));
+        assert_eq!(
+            dto.check_note.as_deref(),
+            Some("The way from the boat to the first point is not checked.")
+        );
+    }
+
+    #[test]
     fn the_draft_list_carries_a_count_and_no_points() {
         let d = dhruva_engine::Draft {
             id: Uuid::new_v4(),
@@ -6069,6 +6130,10 @@ mod tests {
         assert_eq!(dto.kind, DraftKindDto::Route);
         assert_eq!(dto.name.as_deref(), Some("Passage"));
         assert_eq!(dto.plugin, "org.example.rings");
+        assert_eq!(
+            (dto.from_ai, dto.warning, dto.check_note),
+            (false, None, None)
+        );
         assert_eq!(
             (dto.hash.len(), dto.note.as_deref()),
             (32, Some("fair wind"))

@@ -745,6 +745,7 @@ void main() {
     final hash = Uint8List.fromList(List.filled(32, 7));
     api.draftList = [
       DraftDto(
+        fromAi: false,
         id: 'd1',
         plugin: 'org.example.rings',
         sourceName: 'Rings',
@@ -756,6 +757,7 @@ void main() {
         hash: hash,
       ),
       DraftDto(
+        fromAi: false,
         id: 'd2',
         plugin: 'org.example.rings',
         sourceName: 'Rings',

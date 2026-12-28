@@ -1717,10 +1717,10 @@ class DownloadJobDto {
 class DraftDto {
   final String id;
 
-  /// Plugin id.
+  /// Plugin id; empty for an AI app's draft.
   final String plugin;
 
-  /// The plugin's name as shown.
+  /// The plugin's or AI app's name as shown.
   final String sourceName;
   final DraftKindDto kind;
 
@@ -1739,6 +1739,15 @@ class DraftDto {
   /// 32 bytes.
   final Uint8List hash;
 
+  /// Proposed by an AI app.
+  final bool fromAi;
+
+  /// The one line that must be seen before Approve.
+  final String? warning;
+
+  /// Everything the engine's own check of the route has to say.
+  final String? checkNote;
+
   const DraftDto({
     required this.id,
     required this.plugin,
@@ -1751,6 +1760,9 @@ class DraftDto {
     this.note,
     required this.createdMs,
     required this.hash,
+    required this.fromAi,
+    this.warning,
+    this.checkNote,
   });
 
   @override
@@ -1765,7 +1777,10 @@ class DraftDto {
       summary.hashCode ^
       note.hashCode ^
       createdMs.hashCode ^
-      hash.hashCode;
+      hash.hashCode ^
+      fromAi.hashCode ^
+      warning.hashCode ^
+      checkNote.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1782,10 +1797,20 @@ class DraftDto {
           summary == other.summary &&
           note == other.note &&
           createdMs == other.createdMs &&
-          hash == other.hash;
+          hash == other.hash &&
+          fromAi == other.fromAi &&
+          warning == other.warning &&
+          checkNote == other.checkNote;
 }
 
-enum DraftKindDto { route, marks, track }
+enum DraftKindDto {
+  route,
+  marks,
+  track,
+
+  /// Follow a saved route.
+  startRoute,
+}
 
 class DraftPointDto {
   /// Empty for a track point.

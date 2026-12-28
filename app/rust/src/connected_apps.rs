@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Settings › Connected apps: the list of let-in AI apps and the gate. The
-//! gate has its own lock and nothing here takes an engine lock, so no
-//! alarm can wait on an AI app. Linux only: elsewhere every call fails.
+//! Settings › Connected apps: the list of let-in AI apps, the gate, and the
+//! desk that answers them while Dhruva is open (`crate::live_desk`). The
+//! gate has its own lock and takes no engine lock, so no alarm can wait on
+//! an AI app. Linux only: elsewhere there are no apps.
 
 #[cfg(target_os = "linux")]
 pub(crate) use linux::ConnectedApps;
@@ -15,17 +16,20 @@ pub(crate) const SUPPORTED: bool = cfg!(target_os = "linux");
 mod linux {
     use std::path::{Path, PathBuf};
     use std::sync::mpsc::{Receiver, channel};
-    use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+    use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
     use std::thread;
 
     use dhruva_ai_tools::gate::{Allow, GateError, Grants, own_dir};
+    use dhruva_ai_tools::live::OpenDesk;
     use dhruva_ai_tools::look_ups::{look_ups, remove_look_ups};
     use dhruva_ai_tools::pairing::{PairingEvent, Window};
+    use dhruva_engine::{DraftKind, Engine};
     use uuid::Uuid;
 
     use crate::api::{
         AppAllow, BridgeError, BridgeErrorKind, ConnectedApp, GateEvent, GateEventKind,
     };
+    use crate::live_desk::LiveDesk;
 
     const DAMAGED: &str = "The list of apps can't be read, so nobody is let in.";
 
@@ -39,12 +43,54 @@ mod linux {
         sink: Option<Sink>,
     }
 
+    /// The desk that answers let-in apps, and its socket while one is let in.
+    #[derive(Default)]
+    struct Desk {
+        closed: bool,
+        live: Option<Arc<LiveDesk>>,
+        open: Option<OpenDesk>,
+    }
+
     pub(crate) struct ConnectedApps {
         data_dir: PathBuf,
         /// The MCP server's folder, for the look-ups.
         own_dir: Option<PathBuf>,
         window: Mutex<Option<Window>>,
         watch: Arc<Mutex<Watch>>,
+        desk: Arc<Mutex<Desk>>,
+        #[cfg(test)]
+        test_pause: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    }
+
+    /// Start the desk's socket when an app is let in, and take it away when
+    /// none is. An unreadable list changes nothing.
+    fn sync(desk: &Mutex<Desk>, data_dir: &Path) {
+        let stopped = {
+            let mut desk = lock(desk);
+            let Some(live) = desk.live.clone() else {
+                return;
+            };
+            match Grants::at(data_dir).list() {
+                _ if desk.closed => return,
+                Ok(apps) if apps.is_empty() => desk.open.take().map(|open| {
+                    drop(open);
+                    live
+                }),
+                Ok(_) => {
+                    if desk.open.is_none() {
+                        match OpenDesk::start(data_dir, live) {
+                            Ok(open) => desk.open = Some(open),
+                            Err(e) => eprintln!("dhruva: AI apps get no answers: {e}"),
+                        }
+                    }
+                    None
+                }
+                Err(_) => None,
+            }
+        };
+        if let Some(live) = stopped {
+            live.flush();
+        }
     }
 
     fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -124,7 +170,93 @@ mod linux {
                 own_dir,
                 window: Mutex::default(),
                 watch: Arc::default(),
+                desk: Arc::default(),
+                #[cfg(test)]
+                test_pause: Mutex::default(),
             }
+        }
+
+        /// Answer let-in apps from `engine`, if there are any. Returns at
+        /// once: the desk starts on its own thread.
+        pub(crate) fn attach(&self, engine: &Arc<Engine>) {
+            let live = LiveDesk::new(Arc::downgrade(engine), &self.data_dir, self.own_dir.clone());
+            let (desk, data_dir) = (Arc::downgrade(&self.desk), self.data_dir.clone());
+            live.when_empty(move || {
+                if let Some(desk) = desk.upgrade() {
+                    sync(&desk, &data_dir);
+                }
+            });
+            #[cfg(test)]
+            if let Some(pause) = lock(&self.test_pause).clone() {
+                live.set_pause(pause);
+            }
+            lock(&self.desk).live = Some(live);
+            let (desk, data_dir) = (self.desk.clone(), self.data_dir.clone());
+            let started = thread::Builder::new()
+                .name("ai-attach".to_string())
+                .spawn(move || sync(&desk, &data_dir));
+            if let Err(e) = started {
+                eprintln!("dhruva: AI apps get no answers: {e}");
+            }
+        }
+
+        fn live(&self) -> Option<Arc<LiveDesk>> {
+            lock(&self.desk).live.clone()
+        }
+
+        /// Refused when the list no longer lets `app` do what a draft of
+        /// `kind` needs.
+        pub(crate) fn may_approve(&self, app: Uuid, kind: DraftKind) -> Result<(), BridgeError> {
+            let gone = |message: &str| BridgeError {
+                kind: BridgeErrorKind::NotFound,
+                message: message.to_string(),
+            };
+            let apps = Grants::at(&self.data_dir)
+                .list()
+                .map_err(|_| gone(DAMAGED))?;
+            match apps.iter().find(|a| a.id == app) {
+                None => Err(gone("That app was removed, so its proposal is gone.")),
+                Some(a) if kind == DraftKind::StartRoute && !a.allow.routes => Err(gone(
+                    "That app may no longer use routes, so its proposal is gone.",
+                )),
+                Some(_) => Ok(()),
+            }
+        }
+
+        /// Have the minder look now. Never waits.
+        pub(crate) fn drafts_changed(&self) {
+            let desk = match self.desk.try_lock() {
+                Ok(desk) => desk,
+                Err(TryLockError::Poisoned(e)) => e.into_inner(),
+                // It looks every 2 seconds anyway.
+                Err(TryLockError::WouldBlock) => return,
+            };
+            if let Some(open) = &desk.open {
+                open.wake();
+            }
+        }
+
+        /// Write how AI drafts ended now, so a restart does not offer them.
+        pub(crate) fn flush(&self) {
+            if let Some(live) = self.live() {
+                live.flush();
+            }
+        }
+
+        #[cfg(test)]
+        pub(crate) fn sync(&self) {
+            sync(&self.desk, &self.data_dir);
+        }
+
+        #[cfg(test)]
+        pub(crate) fn desk_open(&self) -> bool {
+            lock(&self.desk).open.is_some()
+        }
+
+        #[cfg(test)]
+        pub(crate) fn set_test_pause(&self, pause: Arc<dyn Fn() + Send + Sync>) {
+            // Before `attach`: kept for the desk it makes.
+            *lock(&self.test_pause) = Some(pause);
         }
 
         /// Hear the gate. The newest listener replaces any earlier one.
@@ -162,7 +294,10 @@ mod linux {
         ) -> Result<(), BridgeError> {
             Grants::at(&self.data_dir)
                 .set_allow(id(app)?, allow(shown), allow(wanted))
-                .map_err(failed)
+                .map_err(failed)?;
+            // A follow draft goes with the routes choice.
+            self.flush();
+            Ok(())
         }
 
         pub(crate) fn remove(&self, app: &str) -> Result<(), BridgeError> {
@@ -172,6 +307,10 @@ mod linux {
             if let Some(own) = &self.own_dir {
                 let _ = remove_look_ups(own, app);
             }
+            if let Some(live) = self.live() {
+                live.drop_app(app);
+            }
+            sync(&self.desk, &self.data_dir);
             Ok(())
         }
 
@@ -213,6 +352,25 @@ mod linux {
             match &*lock(&self.window) {
                 Some(window) => window.answer(request, yes.map(allow)).map_err(failed),
                 None => Err(failed(GateError::Shut)),
+            }?;
+            // The first app let in starts the desk.
+            sync(&self.desk, &self.data_dir);
+            Ok(())
+        }
+    }
+
+    impl Drop for ConnectedApps {
+        /// Dhruva is closing. No worker and no check is waited for.
+        fn drop(&mut self) {
+            let live = {
+                let mut desk = lock(&self.desk);
+                desk.closed = true;
+                desk.open = None;
+                desk.live.take()
+            };
+            if let Some(live) = live {
+                live.shut();
+                live.flush();
             }
         }
     }
@@ -221,6 +379,10 @@ mod linux {
 #[cfg(not(target_os = "linux"))]
 mod other {
     use std::path::Path;
+    use std::sync::Arc;
+
+    use dhruva_engine::{DraftKind, Engine};
+    use uuid::Uuid;
 
     use crate::api::{AppAllow, BridgeError, BridgeErrorKind, ConnectedApp, GateEvent};
 
@@ -237,6 +399,16 @@ mod other {
         pub(crate) fn new(_data_dir: &Path) -> Self {
             ConnectedApps
         }
+
+        pub(crate) fn attach(&self, _engine: &Arc<Engine>) {}
+
+        pub(crate) fn may_approve(&self, _app: Uuid, _kind: DraftKind) -> Result<(), BridgeError> {
+            Ok(())
+        }
+
+        pub(crate) fn drafts_changed(&self) {}
+
+        pub(crate) fn flush(&self) {}
 
         pub(crate) fn listen(&self, _send: impl FnMut(GateEvent) -> bool + Send + 'static) {}
 
@@ -287,8 +459,8 @@ mod tests {
     use dhruva_ai_tools::pairing::{Asked, ask};
     use dhruva_core::LatLon;
     use dhruva_engine::{
-        AnchorState, Engine, EngineConfig, EngineEvent, FixSource, MobState, PositionFix, Route,
-        Waypoint,
+        AnchorState, DraftKind, Engine, EngineConfig, EngineEvent, FixSource, MobState,
+        PositionFix, Route, Waypoint,
     };
     use tempfile::TempDir;
     use uuid::Uuid;
@@ -512,6 +684,69 @@ mod tests {
         holder.join().unwrap().unwrap();
         gate.join().unwrap();
         result.unwrap();
+    }
+
+    #[test]
+    fn no_let_in_app_means_no_socket_and_no_thread() {
+        let dir = TempDir::new().unwrap();
+        let data = dir.path().join("data");
+        let engine = Arc::new(engine(&dir, Arc::default()));
+        let (apps, events) = apps(&dir);
+        apps.attach(&engine);
+        apps.sync();
+        let socket = data.join("ai-open.sock");
+        assert!(!apps.desk_open() && !socket.exists());
+
+        // Allowing the first app starts the desk.
+        apps.open().unwrap();
+        ask(&data, "AI app", &key(1));
+        let e = events.recv_timeout(WAIT).unwrap();
+        apps.answer(&e.id, Some(OFF)).unwrap();
+        assert!(apps.desk_open() && socket.exists());
+
+        // Removing the last stops it.
+        let id = apps.list().unwrap()[0].id.clone();
+        apps.remove(&id).unwrap();
+        assert!(!apps.desk_open() && !socket.exists());
+
+        // So does a removal in another window, once the minder has looked.
+        let grants = Grants::at(&data);
+        let app = grants
+            .add("B", &key(2).sha256(), Default::default())
+            .unwrap();
+        apps.sync();
+        assert!(apps.desk_open());
+        grants.remove(app.id).unwrap();
+        apps.drafts_changed();
+        let start = Instant::now();
+        while apps.desk_open() {
+            assert!(start.elapsed() < WAIT, "the desk stays");
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!socket.exists());
+    }
+
+    #[test]
+    fn approval_needs_the_app_and_for_following_routes() {
+        let dir = TempDir::new().unwrap();
+        let (apps, _events) = apps(&dir);
+        let grants = Grants::at(&dir.path().join("data"));
+        let app = grants
+            .add("A", &key(1).sha256(), Default::default())
+            .unwrap();
+        apps.may_approve(app.id, DraftKind::Route).unwrap();
+        let err = apps.may_approve(app.id, DraftKind::StartRoute).unwrap_err();
+        assert_eq!(
+            err.message,
+            "That app may no longer use routes, so its proposal is gone."
+        );
+        grants.remove(app.id).unwrap();
+        let err = apps.may_approve(app.id, DraftKind::Marks).unwrap_err();
+        assert_eq!(
+            err.message,
+            "That app was removed, so its proposal is gone."
+        );
+        assert_eq!(err.kind, BridgeErrorKind::NotFound);
     }
 
     fn at(east_m: f64) -> LatLon {

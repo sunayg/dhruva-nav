@@ -1127,6 +1127,7 @@ dependencies = [
  "futures-channel",
  "jni",
  "rusqlite",
+ "rustix",
  "serde_json",
  "tempfile",
  "uuid",

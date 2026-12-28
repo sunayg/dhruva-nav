@@ -10543,6 +10543,9 @@ impl SseDecode for crate::api::DraftDto {
         let mut var_note = <Option<String>>::sse_decode(deserializer);
         let mut var_createdMs = <i64>::sse_decode(deserializer);
         let mut var_hash = <Vec<u8>>::sse_decode(deserializer);
+        let mut var_fromAi = <bool>::sse_decode(deserializer);
+        let mut var_warning = <Option<String>>::sse_decode(deserializer);
+        let mut var_checkNote = <Option<String>>::sse_decode(deserializer);
         return crate::api::DraftDto {
             id: var_id,
             plugin: var_plugin,
@@ -10555,6 +10558,9 @@ impl SseDecode for crate::api::DraftDto {
             note: var_note,
             created_ms: var_createdMs,
             hash: var_hash,
+            from_ai: var_fromAi,
+            warning: var_warning,
+            check_note: var_checkNote,
         };
     }
 }
@@ -10567,6 +10573,7 @@ impl SseDecode for crate::api::DraftKindDto {
             0 => crate::api::DraftKindDto::Route,
             1 => crate::api::DraftKindDto::Marks,
             2 => crate::api::DraftKindDto::Track,
+            3 => crate::api::DraftKindDto::StartRoute,
             _ => unreachable!("Invalid variant for DraftKindDto: {}", inner),
         };
     }
@@ -14886,6 +14893,9 @@ impl flutter_rust_bridge::IntoDart for crate::api::DraftDto {
             self.note.into_into_dart().into_dart(),
             self.created_ms.into_into_dart().into_dart(),
             self.hash.into_into_dart().into_dart(),
+            self.from_ai.into_into_dart().into_dart(),
+            self.warning.into_into_dart().into_dart(),
+            self.check_note.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -14903,6 +14913,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::DraftKindDto {
             Self::Route => 0.into_dart(),
             Self::Marks => 1.into_dart(),
             Self::Track => 2.into_dart(),
+            Self::StartRoute => 3.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -17619,6 +17630,9 @@ impl SseEncode for crate::api::DraftDto {
         <Option<String>>::sse_encode(self.note, serializer);
         <i64>::sse_encode(self.created_ms, serializer);
         <Vec<u8>>::sse_encode(self.hash, serializer);
+        <bool>::sse_encode(self.from_ai, serializer);
+        <Option<String>>::sse_encode(self.warning, serializer);
+        <Option<String>>::sse_encode(self.check_note, serializer);
     }
 }
 
@@ -17630,6 +17644,7 @@ impl SseEncode for crate::api::DraftKindDto {
                 crate::api::DraftKindDto::Route => 0,
                 crate::api::DraftKindDto::Marks => 1,
                 crate::api::DraftKindDto::Track => 2,
+                crate::api::DraftKindDto::StartRoute => 3,
                 _ => {
                     unimplemented!("");
                 }
