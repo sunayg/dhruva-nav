@@ -126,6 +126,9 @@ type Loaded = (p::Offers, Option<Vec<u8>>, Vec<p::AssistTool>);
 enum LoadError {
     Plain(String),
     Fault(FaultKind, String),
+    /// A fault inside `tools()`, after a good `init`: the plugin is loaded
+    /// again without tools.
+    Tools(String),
 }
 
 impl Runtime {
@@ -160,7 +163,13 @@ impl Runtime {
     /// Compile (or reload), instantiate and run `init`; tell the engine.
     pub fn load(&self, entry: &PluginEntry, args: LoadArgs, claim: &AtomicBool) {
         let id = entry.shared.id.clone();
-        match self.try_load(entry, args) {
+        let mut loaded = self.try_load(entry, &args, None);
+        if let Err(LoadError::Tools(why)) = &loaded
+            && !(entry.shared.is_dead() || self.host.is_closing())
+        {
+            loaded = self.try_load(entry, &args, Some(why));
+        }
+        match loaded {
             Ok((offers, compiled, tools)) => {
                 if entry.shared.is_dead() || self.host.is_closing() {
                     *lock(&entry.inst) = None;
@@ -186,7 +195,7 @@ impl Runtime {
                     return;
                 }
                 let text = match e {
-                    LoadError::Plain(t) => t,
+                    LoadError::Plain(t) | LoadError::Tools(t) => t,
                     LoadError::Fault(kind, t) => {
                         self.host.out.send(FromHost::Fault {
                             plugin: id.clone(),
@@ -203,7 +212,13 @@ impl Runtime {
         }
     }
 
-    fn try_load(&self, entry: &PluginEntry, args: LoadArgs) -> Result<Loaded, LoadError> {
+    /// `no_tools`: why `tools()` is not asked this time.
+    fn try_load(
+        &self,
+        entry: &PluginEntry,
+        args: &LoadArgs,
+        no_tools: Option<&str>,
+    ) -> Result<Loaded, LoadError> {
         let plain = |what: &str, e: wasmtime::Error| {
             LoadError::Plain(caps::truncate_chars(
                 &format!("{what}: {e:#}"),
@@ -286,8 +301,8 @@ impl Runtime {
             .and_then(|i| instance.get_func(&mut store, i));
         let ctx = w::InitContext {
             api_version: API_VERSION.to_string(),
-            settings_json: args.settings_json,
-            permissions: args.permissions.into_iter().map(Into::into).collect(),
+            settings_json: args.settings_json.clone(),
+            permissions: args.permissions.iter().copied().map(Into::into).collect(),
         };
         let offers = guest
             .dhruva_plugin_guest()
@@ -300,7 +315,22 @@ impl Runtime {
                 ))
             })?;
         // The tools are asked inside the init deadline too.
-        let (assist, tools) = assist_tools(&mut store, &instance).map_err(|e| finish(&store, e))?;
+        let (assist, tools) = match no_tools {
+            None => assist_tools(&mut store, &instance).map_err(|e| {
+                let (_, text) = classify(&e, store.data().limiter.hit, cap);
+                LoadError::Tools(text)
+            })?,
+            Some(why) => {
+                store
+                    .data_mut()
+                    .warn(caps::truncate_chars(
+                        &format!("no tools for AI apps: tools() failed: {why}"),
+                        MAX_TEXT_CHARS,
+                    ))
+                    .map_err(|e| finish(&store, e))?;
+                (None, Vec::new())
+            }
+        };
         end_call(&mut store);
         let offers: p::Offers = offers.into();
         caps::check_offers(&offers).map_err(LoadError::Plain)?;
@@ -442,7 +472,7 @@ impl Runtime {
                     begin_call(store, &self.host, quick, None);
                     a.dhruva_plugin_assistant_guest()
                         .call_ask_person(&mut *store, &name, &args)
-                        .map(assist_answer)
+                        .map(ask_answer)
                 }
                 None => Ok(Err(NO_TOOLS.into())),
             },
@@ -550,6 +580,15 @@ fn assist_answer(r: Result<String, String>) -> Result<CallOutput, String> {
         Ok(t) => Ok(CallOutput::Value(p::Value::Text(t))),
         Err(t) => Err(t),
     }
+}
+
+/// What `ask-person` gave: also a line a person can read as it is.
+fn ask_answer(r: Result<String, String>) -> Result<CallOutput, String> {
+    let out = assist_answer(r)?;
+    if let CallOutput::Value(p::Value::Text(line)) = &out {
+        p::check_ask_line(line)?;
+    }
+    Ok(out)
 }
 
 /// Closes the plugin's execution window when dropped.
@@ -684,7 +723,7 @@ mod tests {
             settings_json: "{}".into(),
             permissions: vec![],
         };
-        assert!(rt.try_load(&entry, args).is_err(), "init traps");
+        assert!(rt.try_load(&entry, &args, None).is_err(), "init traps");
         assert_eq!(
             entry.shared.stuck_after(Duration::ZERO),
             None,

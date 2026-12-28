@@ -218,6 +218,8 @@ pub(crate) enum Cmd {
     Barrier(Sender<()>),
     /// A run or a question for an AI app.
     Assist(super::assist::Ask),
+    /// Master off and both hosts gone; then the sender is answered.
+    Rest(Sender<()>),
 }
 
 /// Something that came from a host connection.
@@ -507,6 +509,10 @@ struct Plug {
     /// The call with an AI's question, and whether a person said yes to it
     /// (compared with `inflight`, so it needs no clearing).
     ai_call: Option<(CallId, bool)>,
+    /// When (plugin time) the approved run that goes is told to stop.
+    approved_until: Option<Duration>,
+    /// It was told to: its answer no longer counts.
+    approved_late: bool,
 }
 
 /// A job that `jobs.start` accepted and that waits for its plugin's `on-ui`
@@ -574,6 +580,8 @@ impl Plug {
             cancel_job: Cell::new(None),
             refusal_logged: None,
             ai_call: None,
+            approved_until: None,
+            approved_late: false,
         }
     }
 
@@ -656,6 +664,8 @@ impl Plug {
         self.pending_job = None;
         self.ui_call = None;
         self.ai_call = None;
+        self.approved_until = None;
+        self.approved_late = false;
     }
 
     /// It is turned on or updated: what held it stopped is over.
@@ -728,6 +738,8 @@ enum Cause {
     Version,
     /// Nothing is wrong: no plugin is wanted any more.
     Quiet,
+    /// A copy of the plugins is to rest: it is started again when asked.
+    Rest,
 }
 
 enum Verdict {
@@ -802,6 +814,8 @@ struct Sup {
     /// dropped quietly (no strike, no kill).
     gone: std::collections::BTreeSet<(usize, String)>,
     barriers: Vec<Sender<()>>,
+    /// Who waits for the hosts to be gone (`Cmd::Rest`).
+    resting: Vec<Sender<()>>,
     /// Navigation reads run on their own thread: a slow query never holds
     /// up the supervisor, and the supervisor never waits for one.
     nav: Option<SyncSender<NavJob>>,
@@ -816,6 +830,8 @@ struct Sup {
     last_disk: Option<Duration>,
     /// The disk is nearly full: plugins stay stopped.
     disk_low: bool,
+    /// Worker threads of each host.
+    workers: usize,
     /// The one run or question for an AI app.
     going: Option<assist::Going>,
 }
@@ -902,6 +918,7 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
         nav_pub,
         drafts,
         charts,
+        copies,
     } = args;
     let time = hooks.time.unwrap_or_else(PluginTime::real);
     #[cfg(feature = "test-hooks")]
@@ -912,6 +929,8 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
     let project_keys = hooks.project_keys;
     #[cfg(feature = "test-hooks")]
     let storage_hook = hooks.storage_hook;
+    #[cfg(feature = "test-hooks")]
+    let copy_hook = hooks.copy_hook;
     #[cfg(feature = "test-hooks")]
     let (charts, chart_limits) = (hooks.charts.or(charts), hooks.chart_limits);
     #[cfg(not(feature = "test-hooks"))]
@@ -926,7 +945,14 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
     let mut store = None;
     match &launcher {
         None => status.error = Some(HOST_NOT_FOUND_TEXT.to_string()),
-        Some(_) => match PluginStore::open(&data_dir) {
+        Some(_) => match PluginStore::open(&data_dir).and_then(|s| {
+            // Copies run only once `plugins_take_copy` says so.
+            if copies {
+                s.set_master_on(false)?;
+                s.set_internet_on(false)?;
+            }
+            Ok(s)
+        }) {
             Ok(s) => store = Some(Arc::new(s)),
             Err(e) => {
                 eprintln!("dhruva: plugins are off: {e}");
@@ -958,6 +984,9 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
         offered_panels: Mutex::new(BTreeMap::new()),
         schemas: Mutex::new(BTreeMap::new()),
         assist: Mutex::default(),
+        copies,
+        #[cfg(feature = "test-hooks")]
+        copy_hook,
         nav,
         log_sink: Mutex::new(None),
         free_space: Mutex::new(None),
@@ -1033,11 +1062,14 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
         }
     }
 
+    #[cfg(feature = "test-hooks")]
+    let workers = hooks.workers;
     let sh = shared.clone();
     let spawned = std::thread::Builder::new()
         .name("dhruva-plugin-events".into())
         .spawn(move || events_loop(events, sh, nav_pub));
-    let sup = Sup::new(
+    #[allow(unused_mut)]
+    let mut sup = Sup::new(
         shared.clone(),
         launcher,
         store,
@@ -1046,6 +1078,10 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
         emit,
         wall_now_ms - i64::try_from(time.now().as_millis()).unwrap_or(0),
     );
+    #[cfg(feature = "test-hooks")]
+    if let Some(n) = workers {
+        sup.workers = n;
+    }
     let spawned2 = spawned.and_then(|_| {
         std::thread::Builder::new()
             .name("dhruva-plugins".into())
@@ -1168,6 +1204,7 @@ impl Sup {
             jit: None,
             next_call: 1,
             next_job: 1,
+            workers: dhruva_plugin_protocol::default_workers(),
             fields_gate: Gate::default(),
             next_generation: 0,
             foreground: true,
@@ -1176,6 +1213,7 @@ impl Sup {
             unclear: VecDeque::new(),
             gone: Default::default(),
             barriers: Vec::new(),
+            resting: Vec::new(),
             nav: nav_tx,
             scans,
             picks: BTreeMap::new(),
@@ -1236,6 +1274,15 @@ impl Sup {
                         Some("Plugins are off: an internal error stopped them".into());
                     self.shared.inbox.close();
                     break;
+                }
+            }
+            // Rested: no host, and no file task of a plugin is still going.
+            if !self.resting.is_empty()
+                && self.slots.iter().all(|s| s.conn.is_none())
+                && self.shared.file_pool.quiet()
+            {
+                for r in self.resting.drain(..) {
+                    let _ = r.send(());
                 }
             }
             // A barrier is answered once nothing is left waiting.
@@ -2674,7 +2721,10 @@ impl Sup {
                 p.inflight = None;
                 // A yes: the answer is not kept, so the chip gets none of it.
                 let approved = p.ai_call == Some((id, true));
-                (pid.clone(), p.job.take(), approved)
+                let late = approved && p.approved_late;
+                p.approved_until = None;
+                p.approved_late = false;
+                (pid.clone(), p.job.take(), approved, late)
             });
         // A host answers only calls it was given. A call of the other host is
         // not ours to clear: that host is lying.
@@ -2683,7 +2733,12 @@ impl Sup {
             return;
         }
         match owner {
-            Some((pid, job, approved)) => {
+            Some((pid, job, approved, late)) => {
+                let result = if late {
+                    Err(assist::TOO_LONG.to_string())
+                } else {
+                    result
+                };
                 if let Some(job) = job {
                     let ended = match &result {
                         Ok(CallOutput::Value(Value::Text(t))) if !approved => Ok(Some(t.as_str())),
@@ -2883,6 +2938,8 @@ impl Sup {
                 // Never restarted: the version will not change.
                 return;
             }
+            // Ended on purpose: the next start waits for nothing.
+            Some(Cause::Rest) => return,
             Some(Cause::Quiet) => Verdict::Nobody,
             Some(Cause::Bad(Some(id)))
             | Some(Cause::Memory(Some(id)))
@@ -3047,6 +3104,13 @@ impl Sup {
         match c {
             Cmd::Barrier(tx) => self.barriers.push(tx),
             Cmd::Assist(ask) => self.assist_cmd(ask),
+            Cmd::Rest(tx) => {
+                self.set_master(false);
+                for k in KINDS {
+                    self.kill_host(k, Cause::Rest);
+                }
+                self.resting.push(tx);
+            }
             Cmd::Colour(m) => {
                 self.colour = Some(m);
                 for p in self.plugs.values_mut() {
@@ -3429,8 +3493,11 @@ impl Sup {
                 p.inflight = Some(call_id);
                 p.job = Some(j.job);
                 p.ai_call = j.assist.is_some().then_some((call_id, true));
+                p.approved_until = j.assist.is_some().then(|| now + super::assist::RUN_LIMIT);
+                p.approved_late = false;
                 let tell = self.shared.jobs.running(id, j.job, now);
                 self.jobs_changed(tell);
+                self.make_room_for_person(kind);
             } else {
                 p.pending_job = Some(j);
             }
@@ -3726,6 +3793,15 @@ impl Sup {
         request: Request,
         now: Duration,
     ) -> Served {
+        // Copies never reach out or ask a person for anything.
+        if self.shared.copies
+            && matches!(
+                request,
+                Request::Fetch(_) | Request::PickFile { .. } | Request::Propose(_)
+            )
+        {
+            return Served::Now(Err(HostError::NotAllowed));
+        }
         // A plugin answers one call at a time, so what comes while a call
         // with an AI's question runs belongs to it. Refused before any work.
         if self.answers_ai(id) {

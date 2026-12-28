@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 //! Test plugin: its list of tools for AI apps breaks a rule. The setting
-//! `case` picks which: `many` (17 tools), `twice` (one name twice) or
-//! `schema` (a schema that is no object). Everything else is fine.
+//! `case` picks which: `many` (17 tools), `twice` (one name twice),
+//! `schema` (a schema that is no object) or `trap` (`tools` crashes).
+//! Everything else is fine.
 
 use dhruva_plugin_sdk::prelude::*;
 
@@ -38,6 +39,7 @@ fn tool(name: &str, schema: &str) -> AssistTool {
 impl AssistantGuest for AssistBad {
     fn tools() -> Vec<AssistTool> {
         let case = settings::get();
+        assert!(!case.contains("trap"), "tools() crashes");
         if case.contains("many") {
             (0..17)
                 .map(|i| tool(&format!("t{i}"), r#"{"type":"object"}"#))

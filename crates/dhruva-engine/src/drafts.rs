@@ -1707,6 +1707,7 @@ mod tests {
             no_tick_thread: true,
             no_tides: true,
             plugins_disabled: true,
+            plugin_copies: false,
             ..EngineConfig::new(dir.path().join("data"), vec![])
         })
         .unwrap();

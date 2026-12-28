@@ -16,9 +16,10 @@ use dhruva_plugin_host::{HostConfig, run};
 use dhruva_plugin_protocol::{
     AssistTool, Call, CallId, CallOutput, DraftProposal, Event, EventKind, FaultKind, FixData,
     FromHost, HostError, LatLon, Limits, MAX_ASSIST_ARGS_BYTES, Notice, Offers, Permission,
-    PluginId, Reply, Request, StorageOp, ToHost, UiAction, UiNode, Value, read_frame, write_frame,
+    PluginId, Reply, Request, StorageOp, ToHost, UiAction, UiNode, Value, check_ask_line,
+    read_frame, write_frame,
 };
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -185,7 +186,10 @@ fn allowed_in(run: Run, req: &Request) -> bool {
 
 struct Shared {
     plugin: PluginId,
-    run: Mutex<Run>,
+    /// The calls the host has not answered, oldest first, with what each may
+    /// do. The first one runs. A call the kit stopped waiting for stays
+    /// here, and restricted, until it ends.
+    calls: Mutex<VecDeque<(CallId, Run)>>,
     permissions: Vec<Permission>,
     clock: FakeClock,
     world: Mutex<World>,
@@ -249,7 +253,8 @@ impl Shared {
     fn answer(&self, req: Request) -> Result<Reply, HostError> {
         let done = |r: Result<(), HostError>| r.map(|()| Reply::Done);
         let reply = |r: Result<Reply, HostError>| r;
-        if !allowed_in(*lock(&self.run), &req) {
+        let run = lock(&self.calls).front().map_or(Run::None, |c| c.1);
+        if !allowed_in(run, &req) {
             return Err(HostError::NotAllowed);
         }
         match req {
@@ -756,7 +761,7 @@ impl KitBuilder {
         let kit_services = services.clone();
         let shared = Arc::new(Shared {
             plugin: PluginId(self.plugin_id.clone()),
-            run: Mutex::new(Run::None),
+            calls: Mutex::new(VecDeque::new()),
             permissions: self.permissions.clone(),
             clock: self.clock.clone(),
             world: Mutex::new(self.world),
@@ -790,7 +795,8 @@ impl KitBuilder {
                 .try_clone()
                 .map_err(|e| KitError::Setup(format!("socket: {e}")))?;
             let (shared, write) = (shared.clone(), write.clone());
-            std::thread::spawn(move || reader_loop(sock, shared, write, tx))
+            let services = kit_services.clone();
+            std::thread::spawn(move || reader_loop(sock, shared, write, tx, services))
         };
         let mut kit = Kit {
             shared,
@@ -801,6 +807,7 @@ impl KitBuilder {
             reader: Some(reader),
             done_rx,
             next_call: 1,
+            next_run: Run::None,
             offers: Offers {
                 layers: vec![],
                 panels: vec![],
@@ -817,11 +824,18 @@ impl KitBuilder {
     }
 }
 
+/// The fields service is read-only while the call that runs is.
+fn restrict(calls: &VecDeque<(CallId, Run)>, services: &Services) {
+    let read_only = calls.front().is_some_and(|c| c.1 == Run::ReadOnly);
+    services.read_only.store(read_only, Ordering::SeqCst);
+}
+
 fn reader_loop(
     mut sock: UnixStream,
     shared: Arc<Shared>,
     write: Arc<Mutex<UnixStream>>,
     tx: Sender<Ev>,
+    services: Arc<Services>,
 ) {
     while let Ok(m) = read_frame::<_, FromHost>(&mut sock) {
         match m {
@@ -848,6 +862,11 @@ fn reader_loop(
                 let _ = tx.send(Ev::LoadFailed(text));
             }
             FromHost::CallDone { id, result } => {
+                {
+                    let mut calls = lock(&shared.calls);
+                    calls.retain(|c| c.0 != id);
+                    restrict(&calls, &services);
+                }
                 let _ = tx.send(Ev::Done(id, result));
             }
             FromHost::Fault { kind, text, .. } => {
@@ -868,6 +887,8 @@ pub struct Kit {
     reader: Option<JoinHandle<()>>,
     done_rx: Receiver<Result<(), dhruva_plugin_host::HostExit>>,
     next_call: u64,
+    /// What the next call may do.
+    next_run: Run,
     offers: Offers,
     tools: Vec<AssistTool>,
     call_timeout: Duration,
@@ -930,6 +951,11 @@ impl Kit {
             _ => Doing::Other,
         };
         {
+            let mut calls = lock(&self.shared.calls);
+            calls.push_back((id, self.next_run));
+            restrict(&calls, &self.services);
+        }
+        {
             let mut g = lock(&self.write);
             write_frame(
                 &mut *g,
@@ -964,6 +990,12 @@ impl Kit {
 
     // ---------------------------------------------------------- calls
 
+    /// Changes how long the next calls are waited for.
+    #[doc(hidden)]
+    pub fn set_call_timeout(&mut self, t: Duration) {
+        self.call_timeout = t;
+    }
+
     /// The plugin's data folder on disk, if it has a quota (see
     /// [`KitBuilder::storage_bytes`]). A test may read what the plugin wrote,
     /// or put files there before the plugin asks for them.
@@ -992,7 +1024,9 @@ impl Kit {
             name: tool.to_string(),
             args: args.to_string(),
         };
-        self.assist_call(Run::ReadOnly, call)
+        let line = self.assist_call(Run::ReadOnly, call)?;
+        check_ask_line(&line).map_err(CallError::Failed)?;
+        Ok(line)
     }
 
     /// Runs a tool as an AI app does without asking a person: the plugin
@@ -1060,12 +1094,9 @@ impl Kit {
     }
 
     fn assist_call(&mut self, run: Run, call: Call) -> Result<String, CallError> {
-        let read_only = &self.services.read_only;
-        read_only.store(run == Run::ReadOnly, Ordering::SeqCst);
-        *lock(&self.shared.run) = run;
+        self.next_run = run;
         let r = self.call(call);
-        *lock(&self.shared.run) = Run::None;
-        self.services.read_only.store(false, Ordering::SeqCst);
+        self.next_run = Run::None;
         match r? {
             CallOutput::Value(Value::Text(t)) => Ok(t),
             _ => Err(CallError::Failed("the tool gave no text".into())),

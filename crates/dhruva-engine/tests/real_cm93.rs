@@ -46,6 +46,7 @@ fn open(root: &Path) -> (TempDir, Engine) {
         storage_limited: false,
         plugin_launcher: None,
         plugins_disabled: false,
+        plugin_copies: false,
         plugin_hooks: Default::default(),
         own_gps_portable: false,
         library_dirs: vec![],

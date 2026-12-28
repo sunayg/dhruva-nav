@@ -133,6 +133,18 @@
 //! use dhruva_engine::plugins::net::NetTest;
 //! ```
 //!
+//! The hooks of a copy of the plugins and of the worker count:
+//!
+//! ```compile_fail
+//! let mut h = dhruva_engine::plugins::PluginHooks::default();
+//! h.copy_hook = None;
+//! ```
+//!
+//! ```compile_fail
+//! let mut h = dhruva_engine::plugins::PluginHooks::default();
+//! h.workers = None;
+//! ```
+//!
 //! `ProjectKeys` is there and can be made empty (positive control); a key
 //! cannot be added by hand:
 //!

@@ -108,7 +108,7 @@ fn a_tool_list_is_checked() {
         assert!(ok(&[tool(name)]).is_err(), "{name:?}");
     }
     let mut t = tool("a");
-    t.description = "é".repeat(1000);
+    t.description = "é".repeat(MAX_ASSIST_DESCRIPTION_CHARS);
     assert!(ok(std::slice::from_ref(&t)).is_ok());
     t.description.push('é');
     assert!(ok(&[t]).unwrap_err().contains("description"));
@@ -120,4 +120,30 @@ fn a_tool_list_is_checked() {
     let mut t = tool("a");
     t.input_schema = format!("{{\"a\":\"{}\"}}", "x".repeat(8192));
     assert!(ok(&[t]).unwrap_err().contains("schema"));
+}
+
+#[test]
+fn the_limits_of_a_tool_list() {
+    assert_eq!(
+        (
+            MAX_ASSIST_TOOLS,
+            MAX_ASSIST_DESCRIPTION_CHARS,
+            MAX_ASSIST_SCHEMA_BYTES
+        ),
+        (16, 300, 2048)
+    );
+}
+
+#[test]
+fn a_line_to_ask_a_person_is_refused_never_cut() {
+    assert_eq!(MAX_ASK_LINE_CHARS, 200);
+    assert_eq!(check_ask_line(&"é".repeat(200)), Ok(()));
+    let long = check_ask_line(&"é".repeat(201)).unwrap_err();
+    assert!(long.contains("200"), "{long}");
+    for c in [
+        '\n', '\r', '\t', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}', '\u{61c}',
+        '\u{200e}', '\u{200f}', '\u{202a}', '\u{202e}', '\u{2066}', '\u{2069}',
+    ] {
+        assert!(check_ask_line(&format!("a{c}b")).is_err(), "{c:?}");
+    }
 }

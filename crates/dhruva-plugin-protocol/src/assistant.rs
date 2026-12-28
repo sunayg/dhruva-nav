@@ -11,13 +11,39 @@ pub const MAX_ASSIST_TOOLS: usize = 16;
 /// Longest name of a tool, in bytes.
 pub const MAX_ASSIST_NAME_BYTES: usize = 64;
 /// Longest description of a tool, in chars.
-pub const MAX_ASSIST_DESCRIPTION_CHARS: usize = 1000;
+pub const MAX_ASSIST_DESCRIPTION_CHARS: usize = 300;
 /// Longest schema of a tool's arguments, in bytes.
-pub const MAX_ASSIST_SCHEMA_BYTES: usize = 8 * 1024;
+pub const MAX_ASSIST_SCHEMA_BYTES: usize = 2 * 1024;
 /// Longest arguments of one call (the AI's question), in bytes.
 pub const MAX_ASSIST_ARGS_BYTES: usize = 8 * 1024;
 /// Longest answer of a tool, in bytes.
 pub const MAX_ASSIST_ANSWER_BYTES: usize = 48 * 1024;
+/// Longest line a person is asked about a tool (`ask-person`), in chars.
+pub const MAX_ASK_LINE_CHARS: usize = 200;
+
+/// The rules of the line a person is asked. It is refused, never cut: a cut
+/// or reordered line could say something else than the plugin will do.
+pub fn check_ask_line(line: &str) -> Result<(), String> {
+    if line.chars().count() > MAX_ASK_LINE_CHARS {
+        return Err(format!(
+            "the line to ask a person is over {MAX_ASK_LINE_CHARS} characters"
+        ));
+    }
+    // Line breaks and other control characters, and the characters that
+    // change the direction of text.
+    let hidden = |c: char| {
+        c.is_control()
+            || matches!(
+                c,
+                '\u{2028}' | '\u{2029}' | '\u{061c}' | '\u{200e}' | '\u{200f}'
+                    | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+            )
+    };
+    if line.chars().any(hidden) {
+        return Err("the line to ask a person holds line breaks or direction characters".into());
+    }
+    Ok(())
+}
 
 /// One tool, as the plugin lists it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

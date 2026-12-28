@@ -135,6 +135,14 @@ fn verify_for(
     package::verify_with(pkg, m.shared.project_keys())
 }
 
+/// A copy of the plugins is changed by the next copy only.
+fn no_install(m: &PluginManager) -> Result<()> {
+    if m.shared.copies {
+        return Err(invalid("This copy of Dhruva's plugins can't install one."));
+    }
+    Ok(())
+}
+
 fn files(m: &PluginManager) -> Result<(&Arc<PluginStore>, &Arc<PackageCode>)> {
     match (m.store(), m.shared.files.as_ref()) {
         (Some(s), Some(f)) => Ok((s, f)),
@@ -258,6 +266,7 @@ fn widening(old: Option<&Installed>, m: &Manifest) -> Widening {
 }
 
 pub(crate) fn inspect(m: &PluginManager, path: &Path) -> Result<InstallOffer> {
+    no_install(m)?;
     let (store, code) = files(m)?;
     let pkg = open_package_file(path).map_err(pkg_err)?;
     let signature = verify_for(m, &pkg).map_err(pkg_err)?;
@@ -339,6 +348,7 @@ pub(crate) fn install(
     turn_on: bool,
     accept_new_key: bool,
 ) -> Result<()> {
+    no_install(m)?;
     let (store, code) = files(m)?;
     let _one_at_a_time = lock(&m.shared.install_lock);
     let held = {

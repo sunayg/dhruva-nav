@@ -190,9 +190,8 @@ impl HostConfig {
 
 impl Default for HostConfig {
     fn default() -> Self {
-        let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
         HostConfig {
-            workers: cores.saturating_sub(1).max(2),
+            workers: dhruva_plugin_protocol::default_workers(),
             epoch_tick: Duration::from_millis(10),
             tick_hook: None,
             import_hook: None,

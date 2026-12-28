@@ -12,20 +12,36 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use dhruva_plugin_protocol::Permission;
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 
 use crate::error::EngineError;
 
 type Result<T> = std::result::Result<T, EngineError>;
 
 /// Schema version stored in `PRAGMA user_version`.
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 /// Strikes kept per plugin (older ones are dropped; the rule only needs
 /// the last few minutes).
 const MAX_STRIKES: i64 = 64;
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a read-only open waits for a lock.
+const READ_ONLY_BUSY: Duration = Duration::from_millis(250);
+
+/// A path in a `file:` URI.
+fn uri_path(path: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    let mut out = String::new();
+    for &b in path.as_os_str().as_bytes() {
+        if b.is_ascii_alphanumeric() || b"/._-".contains(&b) {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
 
 const SCHEMA_V1: &str = "
 CREATE TABLE plugins (
@@ -100,6 +116,22 @@ CREATE TABLE field_choices (
     look     TEXT NOT NULL,
     PRIMARY KEY (plugin, source, quantity, level)
 );
+";
+
+/// What version 4 adds (`network_fact` is only set in a copy of the plugins,
+/// where the permission is taken away: it says what the plugin has in
+/// Dhruva): marks that a plugin was once granted Position or
+/// Routes. It may remember what it read, so revoking, or an update that asks
+/// for less, clears neither; only removing the plugin does. Rows from before
+/// are marked from what is granted now (a revoked permission is still in
+/// `granted`).
+const SCHEMA_V4: &str = "
+ALTER TABLE plugins ADD COLUMN ever_position INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE plugins ADD COLUMN ever_routes INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE plugins ADD COLUMN network_fact INTEGER;
+UPDATE plugins SET
+    ever_position = instr(',' || granted || ',', ',position,') > 0,
+    ever_routes = instr(',' || granted || ',', ',routes_read,') > 0;
 ";
 
 /// Move the version 2 choices (by layer id: `publisher/dataset/quantity/
@@ -264,6 +296,13 @@ impl Default for LayerPref {
     }
 }
 
+/// What a plugin was ever granted that it may remember.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EverGranted {
+    pub position: bool,
+    pub routes: bool,
+}
+
 /// The plugin store. `Send + Sync`; every call takes the store's own lock.
 #[derive(Debug)]
 pub struct PluginStore {
@@ -396,7 +435,50 @@ impl PluginStore {
                 migrate_field_choices(&tx)?;
                 tx.pragma_update(None, "user_version", 3)?;
             }
+            if version < 4 {
+                tx.execute_batch(SCHEMA_V4)?;
+                tx.pragma_update(None, "user_version", 4)?;
+            }
             tx.commit()?;
+        }
+        Ok(PluginStore {
+            conn: Mutex::new(conn),
+        })
+    }
+
+    /// Open Dhruva's `<dir>/plugins.sqlite` for one short read, from a
+    /// program that must not change it: never creates, migrates or switches
+    /// to WAL, and refuses another schema version. Every read sees the file
+    /// as it was at the open, so drop the store as soon as the read is done.
+    pub fn open_read_only(dir: &Path) -> Result<Self> {
+        let path = dir.join("plugins.sqlite");
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let begin = |conn: Connection| -> Result<(Connection, i64)> {
+            conn.busy_timeout(READ_ONLY_BUSY)?;
+            // Ends when the connection closes.
+            conn.execute_batch("BEGIN")?;
+            let version = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+            Ok((conn, version))
+        };
+        let (conn, version) = match begin(Connection::open_with_flags(&path, flags)?) {
+            Ok(ok) => ok,
+            // A folder that may not be written, after a clean close: there is
+            // no `-wal` to read and none can be made. The file is whole.
+            Err(e) => {
+                if dir.join("plugins.sqlite-wal").exists() {
+                    return Err(e);
+                }
+                let uri = format!("file:{}?immutable=1", uri_path(&path));
+                begin(Connection::open_with_flags(
+                    uri,
+                    flags | OpenFlags::SQLITE_OPEN_URI,
+                )?)?
+            }
+        };
+        if version != SCHEMA_VERSION {
+            return Err(EngineError::DataUnavailable(format!(
+                "plugin database schema version {version}, not {SCHEMA_VERSION}"
+            )));
         }
         Ok(PluginStore {
             conn: Mutex::new(conn),
@@ -465,15 +547,24 @@ impl PluginStore {
         raw.map(RawRow::check).transpose()
     }
 
-    /// Insert or replace a plugin.
+    /// Insert or replace a plugin. A grant of Position or Routes is
+    /// remembered ([`ever_granted`](Self::ever_granted)).
     pub fn upsert(&self, p: &InstalledPlugin) -> Result<()> {
         let mem = to_i64(p.memory_bytes, "memory_bytes")?;
         let sto = to_i64(p.storage_bytes, "storage_bytes")?;
         let conn = self.lock();
         conn.execute(
             &format!(
-                "INSERT OR REPLACE INTO plugins ({PLUGIN_COLS}) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"
+                "INSERT INTO plugins ({PLUGIN_COLS}, ever_position, ever_routes) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15) \
+                 ON CONFLICT(id) DO UPDATE SET \
+                 version = excluded.version, sha256 = excluded.sha256, key = excluded.key, \
+                 source = excluded.source, on_ = excluded.on_, granted = excluded.granted, \
+                 revoked = excluded.revoked, memory_bytes = excluded.memory_bytes, \
+                 storage_bytes = excluded.storage_bytes, licence = excluded.licence, \
+                 host = excluded.host, notices_muted = excluded.notices_muted, \
+                 ever_position = ever_position OR excluded.ever_position, \
+                 ever_routes = ever_routes OR excluded.ever_routes"
             ),
             params![
                 p.id,
@@ -489,7 +580,56 @@ impl PluginStore {
                 p.licence,
                 p.host.as_str(),
                 p.notices_muted,
+                p.granted.contains(&Permission::Position),
+                p.granted.contains(&Permission::RoutesRead),
             ],
+        )?;
+        Ok(())
+    }
+
+    /// Was the plugin ever granted Position or Routes, since it was
+    /// installed? No row: no.
+    pub fn ever_granted(&self, id: &str) -> Result<EverGranted> {
+        let ever = self
+            .lock()
+            .query_row(
+                "SELECT ever_position, ever_routes FROM plugins WHERE id = ?1",
+                [id],
+                |r| {
+                    Ok(EverGranted {
+                        position: r.get::<_, i64>(0)? != 0,
+                        routes: r.get::<_, i64>(1)? != 0,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(ever.unwrap_or_default())
+    }
+
+    /// Has the plugin the Network permission? In a copy, has it in Dhruva.
+    pub fn has_network(&self, id: &str) -> Result<bool> {
+        let fact: Option<Option<i64>> = self
+            .lock()
+            .query_row(
+                "SELECT network_fact FROM plugins WHERE id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(Some(fact)) = fact {
+            return Ok(fact != 0);
+        }
+        Ok(self.get(id)?.is_some_and(|p| {
+            p.granted.contains(&Permission::Network) && !p.revoked.contains(&Permission::Network)
+        }))
+    }
+
+    /// Set what Dhruva's own row says about a plugin, in the row of its copy.
+    pub(crate) fn set_facts(&self, id: &str, ever: EverGranted, network: bool) -> Result<()> {
+        self.lock().execute(
+            "UPDATE plugins SET ever_position = ?2, ever_routes = ?3, network_fact = ?4 \
+             WHERE id = ?1",
+            params![id, ever.position, ever.routes, network],
         )?;
         Ok(())
     }

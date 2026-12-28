@@ -46,7 +46,7 @@ fn head(steps: usize) -> FieldHead {
 }
 
 #[test]
-fn protocol_version_is_8() {
+fn protocol_version_is_9() {
     assert_eq!(PROTOCOL_VERSION, 9);
 }
 

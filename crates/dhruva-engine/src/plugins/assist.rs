@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
-use dhruva_plugin_protocol::{Permission, Request, StorageOp};
+use dhruva_plugin_protocol::{Request, StorageOp};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -41,10 +41,12 @@ pub struct AssistPlugin {
     pub name: String,
     /// The hash of the signing key, as hex; `None` when unsigned.
     pub key: Option<String>,
-    /// It was granted Position (revoked or not: it may remember).
+    /// It was ever granted Position (it may remember what it read).
     pub needs_position: bool,
     /// The same for Routes.
     pub needs_routes: bool,
+    /// It may use the internet (in Dhruva, also when this is a copy).
+    pub network: bool,
     /// It broke twice on an AI's question: no AI may use it until Dhruva
     /// restarts.
     pub blocked: bool,
@@ -255,12 +257,13 @@ fn hex(bytes: &[u8]) -> String {
 
 fn plugin(shared: &Shared, id: String, tools: Vec<AssistTool>) -> Option<AssistPlugin> {
     let row = shared.store.as_ref()?.get(&id).ok()??;
-    let granted = |p| row.granted.contains(&p);
+    let ever = shared.store.as_ref()?.ever_granted(&id).ok()?;
     Some(AssistPlugin {
         name: shared.plugin_name(&id),
         key: row.key.map(|k| hex(&Sha256::digest(k))),
-        needs_position: granted(Permission::Position),
-        needs_routes: granted(Permission::RoutesRead),
+        needs_position: ever.position,
+        needs_routes: ever.routes,
+        network: shared.store.as_ref()?.has_network(&id).ok()?,
         blocked: lock(&shared.assist).blocked(&id),
         tools,
         id,

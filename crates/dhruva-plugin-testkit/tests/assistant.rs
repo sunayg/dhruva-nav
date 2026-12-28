@@ -6,6 +6,7 @@ mod common;
 use common::*;
 use dhruva_plugin_testkit::{CallError, Kit, Permission};
 use serde_json::{Value, json};
+use std::time::Duration;
 
 const ALL: &[Permission] = &[
     Permission::Position,
@@ -188,5 +189,41 @@ fn the_kit_holds_a_run_to_the_engines_rules() {
     assert!(failed(kit.assist_ask("echo", "{}")).contains("network"));
     assert!(failed(kit.assist_run_approved("echo", "{}")).contains("network"));
     assert!(kit.faults().is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_line_a_person_could_misread_is_refused() {
+    let dir = temp("say");
+    let mut kit = probe(&dir);
+    let long = json!({ "say": "a".repeat(201) }).to_string();
+    let why = failed(kit.assist_ask("get", &long));
+    assert!(why.contains("200"), "{why}");
+    for say in ["two\nlines", "turned \u{202e}round"] {
+        let why = failed(kit.assist_ask("get", &json!({ "say": say }).to_string()));
+        assert!(why.contains("direction"), "{why}");
+    }
+    let fits = json!({ "say": "a".repeat(200) }).to_string();
+    assert_eq!(kit.assist_ask("get", &fits).unwrap(), "a".repeat(200));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_run_the_kit_gave_up_on_stays_restricted_until_it_ends() {
+    let dir = temp("late");
+    let mut kit = probe(&dir);
+    kit.set_call_timeout(Duration::from_millis(100));
+    assert!(matches!(
+        kit.assist_run("slow", r#"{"ms":1500,"write":true}"#),
+        Err(CallError::TimedOut)
+    ));
+    // The plugin still runs, and writes its file after the wait. The next
+    // call ends after it.
+    kit.set_call_timeout(Duration::from_secs(60));
+    kit.assist_run("echo", "{}").unwrap();
+    assert_eq!(files(&dir).len(), 1, "{:?}", files(&dir));
+    // What comes after is not restricted.
+    kit.assist_run_approved("get", GET).unwrap();
+    assert_eq!(files(&dir).len(), 2);
     let _ = std::fs::remove_dir_all(dir);
 }

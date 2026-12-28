@@ -132,7 +132,7 @@ impl Pool {
                 next_worker: 0,
             }),
             cv: Condvar::new(),
-            max_jobs: (workers - 1).max(1),
+            max_jobs: dhruva_plugin_protocol::job_slots(workers),
             threads: Mutex::new(Vec::new()),
         });
         let pool = Pool { inner };

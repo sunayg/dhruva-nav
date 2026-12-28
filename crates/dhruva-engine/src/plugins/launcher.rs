@@ -370,6 +370,8 @@ impl HostLauncher for ProcessLauncher {
 #[derive(Default)]
 pub struct InProcessLauncher {
     runs: Mutex<HashMap<HostKind, Run>>,
+    /// Worker threads of each host; `None`: as on a real device.
+    workers: Option<usize>,
 }
 
 #[cfg(feature = "in-process-host")]
@@ -384,6 +386,15 @@ impl InProcessLauncher {
     pub fn new() -> Self {
         Self::default()
     }
+
+    /// Hosts with this many worker threads. The engine is told the same
+    /// number by `PluginHooks::workers`.
+    pub fn with_workers(workers: usize) -> Self {
+        InProcessLauncher {
+            workers: Some(workers),
+            ..Self::default()
+        }
+    }
 }
 
 #[cfg(feature = "in-process-host")]
@@ -391,11 +402,13 @@ impl HostLauncher for InProcessLauncher {
     fn launch(&self, kind: HostKind) -> io::Result<HostConn> {
         let (engine_end, host_end) = UnixStream::pair()?;
         let killer = host_end.try_clone()?;
+        let mut cfg = dhruva_plugin_host::HostConfig::default();
+        if let Some(n) = self.workers {
+            cfg.workers = n;
+        }
         let handle = std::thread::Builder::new()
             .name("dhruva-plugin-host-inproc".into())
-            .spawn(move || {
-                dhruva_plugin_host::run(host_end, dhruva_plugin_host::HostConfig::default())
-            })?;
+            .spawn(move || dhruva_plugin_host::run(host_end, cfg))?;
         lock(&self.runs).insert(
             kind,
             Run {
