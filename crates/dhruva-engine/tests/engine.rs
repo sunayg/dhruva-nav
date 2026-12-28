@@ -80,6 +80,7 @@ fn config(dir: &Path, clock: &FakeClock) -> EngineConfig {
         plugin_hooks: Default::default(),
         own_gps_portable: false,
         library_dirs: vec![],
+        may_be_empty_dirs: vec![],
         free_bytes_for_tests: None,
         download_http_for_tests: false,
     }

@@ -307,6 +307,7 @@ fn along(route: &str) -> Call {
 fn wind(places: &[WeatherAsk]) -> Result<Told, No> {
     Ok(Told::Weather(WeatherNow {
         available: true,
+        plugins_on: true,
         values: (0..places.len())
             .map(|ask| WeatherValue {
                 ask,
@@ -663,24 +664,33 @@ fn one_failed_batch_is_the_whole_weather_answer() {
 fn no_downloaded_weather_and_weather_off_read_differently() {
     let w = World::new();
     w.let_in(ALL);
-    let available = Arc::new(Mutex::new(true));
-    let now = available.clone();
+    let state = Arc::new(Mutex::new((true, true)));
+    let now = state.clone();
     let (_open, _) = w.open(fake(move |_, _| {
+        let (available, plugins_on) = *now.lock().unwrap();
         Ok(Told::Weather(WeatherNow {
-            available: *now.lock().unwrap(),
+            available,
+            plugins_on,
             values: Vec::new(),
             unreadable: 0,
         }))
     }));
     let desk = w.desk();
-    for (on, why) in [
-        (true, "No downloaded weather covers this place and time."),
+    for (now, why) in [
         (
-            false,
+            (true, true),
+            "No downloaded weather covers this place and time.",
+        ),
+        (
+            (false, true),
+            "Dhruva has no weather to give: no weather plugin is running.",
+        ),
+        (
+            (false, false),
             "Dhruva has no weather to give: the weather plugin is off, as all plugins are.",
         ),
     ] {
-        *available.lock().unwrap() = on;
+        *state.lock().unwrap() = now;
         let a = ok(desk.call(at_point(0, 3)));
         assert_eq!(a["message"], why);
         assert_eq!(a["places"][0]["message"], why);

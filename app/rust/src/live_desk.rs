@@ -532,11 +532,13 @@ impl LiveDesk {
                 // A plugin that is switched off takes its fields with it, so
                 // only an empty answer can be for that reason.
                 available: !found.values.is_empty() || engine.plugins_may_publish(),
+                plugins_on: engine.plugins_master_on(),
                 values: found.values.iter().map(weather_value).collect(),
                 unreadable: found.unreadable,
             },
             Err(HostError::Unavailable(_)) => WeatherNow {
                 available: false,
+                plugins_on: engine.plugins_master_on(),
                 values: Vec::new(),
                 unreadable: 0,
             },
@@ -1787,6 +1789,34 @@ pub(crate) mod tests {
             panic!("no weather answer")
         };
         assert!(!got.available && got.values.is_empty());
+        assert!(!got.plugins_on);
+    }
+
+    #[test]
+    fn with_plugins_on_and_none_installed_it_is_not_the_switch() {
+        let mut r = Rig::new();
+        let mut cfg = EngineConfig::new(r.dir.path().join("with-plugins"), vec![]);
+        cfg.no_tides = true;
+        cfg.plugins_disabled = false;
+        cfg.plugin_launcher = Some(Arc::new(dhruva_engine::plugins::InProcessLauncher::new()));
+        r.engine = Arc::new(Engine::open(cfg).unwrap());
+        assert!(r.engine.wait_for_data_open(WAIT));
+        assert!(r.engine.plugins_master_on());
+        r.desk = LiveDesk::new(
+            Arc::downgrade(&r.engine),
+            &r.dir.path().join("data"),
+            Some(r.dir.path().join("own")),
+        );
+        let app = r.app(1, NONE);
+        let ask = WeatherAsk {
+            lat_deg: 15.4,
+            lon_deg: 73.7,
+            time_ms: Utc::now().timestamp_millis(),
+        };
+        let Ok(Told::Weather(got)) = r.answer(&app, Ask::Weather(vec![ask])) else {
+            panic!("no weather answer")
+        };
+        assert!(!got.available && got.plugins_on);
     }
 
     #[test]

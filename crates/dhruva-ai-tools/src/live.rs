@@ -239,6 +239,8 @@ pub struct WeatherValue {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WeatherNow {
     pub available: bool,
+    /// The master switch: with it off, no plugin can run.
+    pub plugins_on: bool,
     pub values: Vec<WeatherValue>,
     pub unreadable: usize,
 }

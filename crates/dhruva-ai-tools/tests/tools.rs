@@ -745,10 +745,8 @@ fn missing_folder_is_said_first() {
     });
     let v = check(&w, points(&[(40.02, -73.96), (40.02, -73.93)]), None);
     let summary = v["summary"].as_str().unwrap();
-    assert!(
-        summary.starts_with("A chart folder is missing."),
-        "{summary}"
-    );
+    let said = "A chart folder is missing: unplugged. No leg is called clear.";
+    assert!(summary.starts_with(said), "{summary}");
     assert_eq!(v["legs"][0]["result"], "unknown");
     assert_eq!(
         v["missing_chart_folders"][0]["text_from_files"],
@@ -756,16 +754,16 @@ fn missing_folder_is_said_first() {
     );
     let land = check(&w, points(&[(40.05, -73.97), (40.05, -73.93)]), None);
     let summary = land["summary"].as_str().unwrap();
+    // A leg with a fault comes before what could not be read.
     assert!(
-        summary.starts_with("A chart folder is missing."),
+        summary.starts_with(&format!("Leg 1 crosses land. {said}")),
         "{summary}"
     );
-    assert!(summary.contains("Leg 1 crosses land."), "{summary}");
 
     // A leg that would be clear is not, and no other fault is made up.
     assert_eq!(
         v["summary"],
-        "A chart folder is missing. No leg is called clear. Leg 1 has water with no chart depths."
+        "A chart folder is missing: unplugged. No leg is called clear. Leg 1 can't be checked."
     );
 
     let v = at(&w, 40.02, -73.95, None);
@@ -780,6 +778,16 @@ fn missing_folder_is_said_first() {
         v["missing_chart_folders"][0]["text_from_files"],
         "unplugged"
     );
+}
+
+#[test]
+fn dhruvas_empty_charts_folder_is_not_a_missing_one() {
+    let w = world(Setup::default());
+    std::fs::create_dir(w.tmp.path().join("dhruva/Charts")).unwrap();
+    assert_eq!(w.reader.ready(WAIT), Ok(()));
+    let v = check(&w, points(&[(40.02, -73.96), (40.02, -73.93)]), None);
+    assert_eq!(v["legs"][0]["result"], "clear", "{v}");
+    assert!(v.get("missing_chart_folders").is_none(), "{v}");
 }
 
 #[test]

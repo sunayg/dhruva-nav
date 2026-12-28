@@ -412,6 +412,10 @@ pub struct EngineConfig {
     /// removed by `set_chart_dirs`, and made at open if missing. Imports
     /// write only here.
     pub library_dirs: Vec<PathBuf>,
+    /// Other chart folders that may well be empty (Dhruva's own, for a
+    /// reader of Dhruva's charts). Unlike `library_dirs` they are scanned
+    /// only when listed in `chart_dirs`.
+    pub may_be_empty_dirs: Vec<PathBuf>,
     /// Test hook: free bytes on the volume holding a path, for downloads
     /// (`None`: the real free space).
     #[doc(hidden)]
@@ -437,6 +441,7 @@ impl EngineConfig {
             plugin_hooks: Default::default(),
             own_gps_portable: cfg!(target_os = "android"),
             library_dirs: Vec::new(),
+            may_be_empty_dirs: Vec::new(),
             free_bytes_for_tests: None,
             download_http_for_tests: false,
         }
@@ -1891,21 +1896,31 @@ fn scan_library(
     builtin_dir: &Path,
 ) -> Scanned {
     let in_library = |d: &&PathBuf| library.iter().any(|l| normalise(l) == normalise(d));
+    // Saved folders outside every library folder, while reading is limited.
+    let lib: Vec<PathBuf> = library.iter().map(|l| normalise(l)).collect();
+    let mut limited = if storage_limited {
+        without_library(dirs, library)
+    } else {
+        Vec::new()
+    };
+    limited.retain(|d| {
+        let n = normalise(d);
+        !n.as_os_str().is_empty() && !lib.iter().any(|l| n.starts_with(l))
+    });
     let options = ScanOptions {
+        need_charts: limited.clone(),
         folders_out: library_out.to_vec(),
-        may_be_empty: dirs.iter().filter(in_library).cloned().collect(),
+        may_be_empty: dirs
+            .iter()
+            .filter(in_library)
+            .chain(&options.may_be_empty)
+            .cloned()
+            .collect(),
         ..options.clone()
     };
     let mut scanned = scan(dirs, &options, builtin_dir);
-    if !storage_limited {
-        return scanned;
-    }
-    let lib: Vec<PathBuf> = library.iter().map(|l| normalise(l)).collect();
-    for d in without_library(dirs, library) {
+    for d in limited {
         let n = normalise(&d);
-        if n.as_os_str().is_empty() || lib.iter().any(|l| n.starts_with(l)) {
-            continue;
-        }
         let seen = scanned
             .catalog
             .charts()
@@ -2470,6 +2485,7 @@ impl Engine {
             scan_options: ScanOptions {
                 cell_cache_bytes: cfg.prepared_cache_bytes.unwrap_or(PREPARED_CACHE_BYTES),
                 list_file: Some(cfg.data_dir.join(CHART_LIST_FILE)),
+                may_be_empty: cfg.may_be_empty_dirs.clone(),
                 ..ScanOptions::new(cfg.data_dir.join(PREPARED_DIR))
             },
             builtin_dir: cfg.data_dir.join(BUILTIN_BASEMAP_DIR),
@@ -2958,10 +2974,10 @@ impl Engine {
         })
     }
 
-    /// Whether a chart folder is missing, and whether a chart (or a folder
+    /// The chart folders that are missing, and whether a chart (or a folder
     /// inside one) could not be read. Reads the folders, with no lock held.
     /// See also [`Engine::chart_unread_everywhere`].
-    pub(crate) fn chart_gaps(&self) -> (bool, bool) {
+    pub(crate) fn chart_gaps(&self) -> (Vec<PathBuf>, bool) {
         let library = self.inner.library_dirs();
         let (dirs, out, errors) = {
             let c = lock(&self.inner.charts);
@@ -2972,7 +2988,11 @@ impl Engine {
         // Charts folder may well be empty.
         let gone = |dir: &PathBuf| match std::fs::read_dir(dir) {
             Ok(mut entries) => {
-                entries.next().is_none() && !library.iter().any(|l| normalise(l) == normalise(dir))
+                entries.next().is_none()
+                    && !library
+                        .iter()
+                        .chain(&self.inner.scan_options.may_be_empty)
+                        .any(|l| normalise(l) == normalise(dir))
             }
             Err(_) => true,
         };
@@ -2985,7 +3005,7 @@ impl Engine {
             // The data file's own error is in the list too.
             *p != self.inner.db_path && !missing.iter().any(|d| normalise(d) == normalise(p))
         });
-        (!missing.is_empty(), unread)
+        (missing.into_iter().cloned().collect(), unread)
     }
 
     /// Whether a chart that could not be read has no known place, so no

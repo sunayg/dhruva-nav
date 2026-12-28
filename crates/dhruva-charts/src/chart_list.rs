@@ -294,8 +294,9 @@ pub(crate) struct ListFile {
     /// The charts that scan could not read. Their places are kept here: a
     /// chart that no longer opens has no record.
     pub(crate) lost: Vec<LostChart>,
-    /// Chart folders that are not there and held raster charts only. Their
-    /// records are gone, so this is kept to know that no depth is missing.
+    /// Chart folders known to hold no depths: not there and held raster
+    /// charts only, or may be empty and were read with none. Their records
+    /// are gone, so this is kept to know that no depth is missing.
     pub(crate) raster_only: Vec<PathBuf>,
 }
 

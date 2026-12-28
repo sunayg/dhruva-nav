@@ -365,34 +365,30 @@ fn missing_chart_folder_never_says_clear() {
     let empty = r.dir.path().join("card");
     std::fs::create_dir(&empty).unwrap();
     let id = r.add(new_route("Out", &WATER)).id;
-    let said = "A chart folder is missing. No leg is called clear.";
+    let missing = |name| format!("A chart folder is missing: {name}. No leg is called clear.");
     // Never read, so it may hold charts of anywhere.
-    let leg = "Leg 1 has water with no chart depths.";
-    for gone in [r.dir.path().join("gone"), empty] {
+    let leg = "Leg 1 can't be checked.";
+    for (gone, name) in [(r.dir.path().join("gone"), "gone"), (empty, "card")] {
         r.e.set_chart_dirs(vec![charts.clone(), gone]);
         let s = r.checked(id);
-        assert_eq!(s.warning().as_deref(), Some(leg));
-        assert_eq!(s.check_note().unwrap(), format!("{leg} {said} {TIDE}"));
+        let said = missing(name);
+        assert_eq!(s.warning().as_deref(), Some(said.as_str()));
+        assert_eq!(s.check_note().unwrap(), format!("{said} {leg} {TIDE}"));
     }
     // A finding about a leg comes first.
     let s = r.checked(r.add(new_route("Over", &LAND)).id);
     assert_eq!(s.warning().as_deref(), Some("Leg 1 crosses land."));
-    assert!(s.check_note().unwrap().contains(said));
+    assert!(s.check_note().unwrap().contains(&missing("card")));
     // A chart that cannot be read is a finding too.
     std::fs::write(charts.join("BAD00001.000"), b"not a chart").unwrap();
     let errors = r.e.set_chart_dirs(vec![charts]);
     assert_eq!(errors.len(), 1, "{errors:?}");
     let s = r.checked(id);
     // It never opened, so it may lie anywhere: the leg is not clear either.
-    assert_eq!(
-        s.warning().as_deref(),
-        Some("Leg 1 has water with no chart depths.")
-    );
+    let said = "Some charts could not be read. No leg is called clear.";
+    assert_eq!(s.warning().as_deref(), Some(said));
     let note = s.check_note().unwrap();
-    assert!(
-        note.contains("Some charts could not be read. No leg is called clear."),
-        "{note}"
-    );
+    assert!(note.contains(&format!("{said} {leg}")), "{note}");
     assert!(!note.contains("All legs are clear"), "{note}");
 }
 
