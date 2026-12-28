@@ -346,11 +346,6 @@ impl Inner {
             .find(|f| f.publisher == plugin && f.meta.same_identity(m))
     }
 
-    fn is_pinned(&self, publisher: &str, dataset: &str) -> bool {
-        self.pinned
-            .contains(&(publisher.to_string(), dataset.to_string()))
-    }
-
     fn drop_field(&mut self, key: u64) -> Option<Field> {
         let f = self.fields.remove(&key)?;
         self.by_id.remove(&f.id);
@@ -512,8 +507,9 @@ impl FieldStore {
 
     // -------------------------------------------------------- shown set
 
-    /// The datasets that are shown now, as (publisher, dataset): they are
-    /// never evicted. The engine sets this (empty until a field is drawn).
+    /// The datasets that are kept safe now, as (publisher, dataset): they
+    /// are never evicted. For a layer that is on, that is the run its row
+    /// names; a run of another area may be drawn without being here. The engine sets this (empty until a field is drawn).
     pub fn set_pinned(&self, datasets: Vec<(String, String)>) {
         let ticket = self.pin_ticket();
         self.set_pinned_ticket(ticket, datasets);
@@ -1504,12 +1500,27 @@ impl FieldStore {
         Ok(out)
     }
 
-    /// Every value the shown datasets have at one point and time, for the
-    /// engine's "weather here". One entry for each field (the two halves of
+    /// Every value the pinned datasets have at one point and time. One entry for each field (the two halves of
     /// an antimeridian pair count as one); fields with no data there are
-    /// left out. Empty while nothing is shown ([`FieldStore::set_pinned`]).
+    /// left out. Empty while nothing is pinned ([`FieldStore::set_pinned`]).
     pub fn values_at(
         &self,
+        lat_deg: f64,
+        lon_deg: f64,
+        time_ms: i64,
+    ) -> Result<Vec<PointValue>, HostError> {
+        let pinned = lock(&self.inner).pinned.clone();
+        let shown = |publisher: &str, meta: &FieldMeta| {
+            pinned.contains(&(publisher.to_string(), meta.dataset.clone()))
+        };
+        self.values_of(&shown, lat_deg, lon_deg, time_ms)
+    }
+
+    /// [`values_at`](Self::values_at) for the fields that `want` takes, by
+    /// publisher and meta. `want` is called with the store locked.
+    pub(super) fn values_of(
+        &self,
+        want: &dyn Fn(&str, &FieldMeta) -> bool,
         lat_deg: f64,
         lon_deg: f64,
         time_ms: i64,
@@ -1520,7 +1531,7 @@ impl FieldStore {
             let mut seen: BTreeSet<(String, String, String)> = BTreeSet::new();
             g.fields
                 .values()
-                .filter(|f| g.is_pinned(&f.publisher, &f.meta.dataset))
+                .filter(|f| want(&f.publisher, &f.meta))
                 .filter(|f| {
                     // One entry for a pair: the lowest part's.
                     seen.insert((
