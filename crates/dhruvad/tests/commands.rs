@@ -313,6 +313,7 @@ fn remove_takes_away_one_app_by_its_name() {
         position: false,
     };
     w.let_in(off);
+    let old_key = AppKey::load_or_make(&w.own(), NAME).unwrap().sha256();
     // The same name on another device goes too, another name stays.
     let grants = Grants::at(&w.own());
     for name in [NAME, "Other app"] {
@@ -324,6 +325,9 @@ fn remove_takes_away_one_app_by_its_name() {
     assert_eq!(said_out(&o), "Removed.\n");
     let left: Vec<String> = grants.list().unwrap().into_iter().map(|a| a.name).collect();
     assert_eq!(left, ["Other app"]);
+    // Its saved key is gone too: a new yes starts with a new key.
+    let new_key = AppKey::load_or_make(&w.own(), NAME).unwrap().sha256();
+    assert_ne!(new_key, old_key);
 
     let o = run(&w, &["remove", "--name", NAME]);
     assert_eq!(o.status.code(), Some(1));

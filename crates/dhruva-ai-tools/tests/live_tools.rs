@@ -818,7 +818,7 @@ fn a_route_and_marks_become_drafts_that_dhruva_read() {
     assert_eq!(a["summary"]["text_from_files"], "To the bar: 2 points");
     assert_eq!(
         a["warning"],
-        "Dhruva checks it now and shows the result to the person before they approve."
+        "Dhruva checks it now. The person sees the result, or that it isn't checked yet."
     );
     assert_eq!(a["nothing_saved"], NOTHING);
     // The same again is the same draft.

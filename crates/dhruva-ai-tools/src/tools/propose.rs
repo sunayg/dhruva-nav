@@ -27,7 +27,7 @@ const NOTHING: &str = nothing!();
 const NOT_CHECKED_YET: &str = "Not checked yet.";
 /// What the app is told instead: it is not for the app to check.
 const CHECKS_NOW: &str =
-    "Dhruva checks it now and shows the result to the person before they approve.";
+    "Dhruva checks it now. The person sees the result, or that it isn't checked yet.";
 const NOT_SET_UP: &str = "Dhruva is not set up on this computer, so nobody could approve a \
      proposal. Nothing was made.";
 const WAITS: &str = "The draft waits. A person sees it when Dhruva next opens on this computer.";

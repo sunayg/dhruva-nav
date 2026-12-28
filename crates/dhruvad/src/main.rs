@@ -291,7 +291,8 @@ fn without_dhruva(dhruva_data: Option<PathBuf>, why: &str) -> Result<(), String>
 /// `dhruvad remove`: every app of that name, on this computer and on others.
 fn remove(name: &str, dhruva_data: Option<PathBuf>) -> Result<(), String> {
     without_dhruva(dhruva_data, SET_UP_REMOVE)?;
-    let grants = Grants::at(&own_dir().ok_or(NO_HOME)?);
+    let own = own_dir().ok_or(NO_HOME)?;
+    let grants = Grants::at(&own);
     let apps = grants.list().map_err(|e| e.to_string())?;
     let named: Vec<_> = apps.iter().filter(|a| a.name == name).collect();
     if named.is_empty() {
@@ -299,6 +300,8 @@ fn remove(name: &str, dhruva_data: Option<PathBuf>) -> Result<(), String> {
     }
     for app in named {
         grants.remove(app.id).map_err(|e| e.to_string())?;
+        // Its saved key would otherwise work again after a new yes.
+        AppKey::forget(&own, &app.name, &app.key_sha256).map_err(|e| e.to_string())?;
     }
     say("Removed.");
     Ok(())
