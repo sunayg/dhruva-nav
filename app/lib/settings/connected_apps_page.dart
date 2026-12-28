@@ -2,7 +2,7 @@
 
 /// Settings → Connected apps: the AI apps a person let in, what each may
 /// use, and the one place where a new one gets that yes. The gate is open
-/// only while this page is in sight inside Dhruva.
+/// only while this page is in sight inside Dhruva, with no alarm over it.
 library;
 
 import 'dart:async';
@@ -10,6 +10,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../alarm/full_screen_scope.dart';
 import '../engine/engine_api.dart';
 import '../layout/sidebar.dart';
 import '../plugins/plugin_widgets.dart';
@@ -96,6 +97,7 @@ class _ConnectedAppsPageState extends State<ConnectedAppsPage> {
     final side = SidebarScope.maybeOf(context);
     final current = ModalRoute.of(context)?.isCurrent ?? true;
     final shown =
+        !FullScreenAlarmScope.upOf(context) &&
         (side?.shown ?? true) &&
         (_confirming || (current && (side?.onTop ?? true)));
     if (shown || !_open) return;
@@ -188,7 +190,7 @@ class _ConnectedAppsPageState extends State<ConnectedAppsPage> {
   }
 
   Future<void> _connect() async {
-    if (_busy || _open) return;
+    if (_busy || _open || FullScreenAlarmScope.upOf(context)) return;
     _proposed = _freeName();
     _name.text = _proposed;
     // Open from now: a request may come before the call returns.

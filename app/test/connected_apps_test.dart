@@ -12,6 +12,7 @@ import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/layout/places.dart';
 import 'package:dhruva/layout/sidebar.dart';
 import 'package:dhruva/map/chart_screen.dart';
+import 'package:dhruva/mob/mob_screen.dart';
 import 'package:dhruva/settings/connected_apps_page.dart';
 import 'package:dhruva/settings/settings_screen.dart';
 import 'package:dhruva/settings/settings_summary.dart';
@@ -671,6 +672,112 @@ void main() {
     await settle(tester);
     expect(find.byKey(_connect), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  // The alarm and MOB screens are drawn above the Navigator: the page's
+  // route stays current under them.
+
+  const dragging = AnchorStateDto(
+    kind: AnchorStateKind.dragging,
+    isAlarm: true,
+    distanceM: 60,
+    bearingDeg: 0,
+  );
+
+  /// The app with Connected apps open and waiting: in the sidebar of a
+  /// wide window, or as a page on a phone.
+  Future<void> inApp(WidgetTester tester, Variant v, bool isWide) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = isWide ? const Size(1280, 800) : phone;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      DhruvaApp(
+        api: api,
+        alarmService: FakeAlarmService(),
+        alarmPlayer: FakeAlarmPlayer(),
+        initialSize: v.density == UiDensity.compact
+            ? UiSize.compact
+            : UiSize.comfortable,
+        initialMode: v.mode,
+      ),
+    );
+    await settle(tester);
+    if (isWide) {
+      await tapIn(tester, const Key('menuPlace_settings'));
+      await tapIn(tester, const Key('settingsRow_apps'));
+    } else {
+      unawaited(
+        openPlace<void>(
+          tester.element(find.byType(ChartScreen)),
+          (_) => ConnectedAppsPage(api: api),
+        ),
+      );
+      await settle(tester);
+    }
+    await tapIn(tester, _connect);
+    expect(api.gateOpen, isTrue);
+  }
+
+  for (final isWide in [true, false]) {
+    final layout = isWide ? 'wide' : 'narrow';
+    for (final (screen, shown, raise) in [
+      (
+        'alarm',
+        find.byKey(const Key('alarmScreen')),
+        () => api.emitAnchor(dragging),
+      ),
+      ('MOB', find.byType(MobScreen), () => api.markMob()),
+    ]) {
+      _each('the $screen screen shuts the gate, $layout', (tester, v) async {
+        await inApp(tester, v, isWide);
+        api.emitRequest();
+        await settle(tester);
+        raise();
+        await settle(tester);
+        expect(shown, findsOneWidget);
+        expect(api.gateOpen, isFalse);
+
+        // Behind the screen the page is back at its button, which does
+        // not open the gate (a key press could still reach it).
+        final button = find.byKey(_connect, skipOffstage: false);
+        expect(button, findsOneWidget);
+        expect(find.byKey(_allow, skipOffstage: false), findsNothing);
+        final calls = api.gateCalls.length;
+        tester.widget<OutlinedButton>(button).onPressed!();
+        await settle(tester);
+        expect(api.gateOpen, isFalse);
+        expect(api.gateCalls, hasLength(calls));
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox());
+      });
+    }
+  }
+
+  _each('a dialog on the app closes the gate, wide', (tester, v) async {
+    await wide(tester, v);
+    unawaited(
+      showDialog<void>(
+        context: tester.element(find.byType(ChartScreen)),
+        builder: (_) => const AlertDialog(title: Text('Over')),
+      ),
+    );
+    await settle(tester);
+    expect(api.gateOpen, isFalse);
+    expect(tester.takeException(), isNull);
+  });
+
+  _each('a page on top closes the gate, narrow', (tester, v) async {
+    await inApp(tester, v, false);
+    unawaited(
+      openPlace<void>(
+        tester.element(find.byType(ConnectedAppsPage)),
+        (_) => const Scaffold(),
+      ),
+    );
+    await settle(tester);
+    expect(api.gateOpen, isFalse);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
   });
 
   _each('damaged list says nobody is let in', (tester, v) async {
