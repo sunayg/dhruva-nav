@@ -72,7 +72,7 @@ the engine's existing draw-list format and painters, Flutter 3.50.3 and
   - Never poll grib.bosun.io; check `lastrun` in `/models` first.
 - **Manifest** (spec §5.6):
   - id `org.dhruva.weather`;
-  - permissions `network`, `files`, `routes-read`, `notices`, and never `position`;
+  - permissions `network`, `files`, `routes-read`, and never `position` (`notices` dropped 2026-12-28: the app's job chip covers a closed panel);
   - hosts `grib.bosun.io` and `nomads.ncep.noaa.gov`;
   - memory 256 MiB, storage 256 MiB;
   - the plugin's own dataset limit defaults to 200 MiB.
@@ -509,7 +509,7 @@ Part C was rewritten on 2026-12-28, after stage 4 and Part B were merged (main b
   - Export with `export_plugin_with_time!`, because the plugin listens for `field-dropped`/`field-replaced`.
   - The SDK pins wit-bindgen `=0.64.1` and needs edition 2024.
 - **The manifest holds no settings or commands.** Commands, jobs (`is-job`, `effect`), the settings JSON schema, `wants` and the panel all come in `init`'s offers.
-- **Permission names in `plugin.toml`:** `network`, `files`, `routes_read`, `notices`, with `[network] hosts`, `memory_mib = 256`, `storage_mib = 256`.
+- **Permission names in `plugin.toml`:** `network`, `files`, `routes_read`, with `[network] hosts`, `memory_mib = 256`, `storage_mib = 256`.
 - **`org.dhruva.weather` is reserved.** A package installs only when it is signed with a shipped project key (`crates/dhruva-engine/assets/plugin-keys/dhruva-plugins.pub`).
 - **Panel widgets:**
   - `area` exists (a west edge greater than the east edge means the area crosses 180°), and so do `choice`, `number` (slider), `toggle`, `row`, `section`, `status`, `progress` (a `job` shows Cancel) and `button` (normal, primary or danger).
@@ -551,7 +551,7 @@ Part C was rewritten on 2026-12-28, after stage 4 and Part B were merged (main b
   - The plugin checks that the head starts with `GRIB` (`check_reply`), then renames the file into `datasets/<id>/<n>.grib`.
   - Resume skips the parts already in `datasets/<id>/`.
 - **Pacing:** NOMADS gets at most one request a second, and the job checks `is-cancelled` between fetches. A real WASI sleep works in the host. The pacing goes through a small `Pacer` trait, so native tests use a fake. Kit tests use short downloads, a few steps each, so they don't wait long.
-- **Notices:** a plugin can't tell whether the panel is open. So a notice is raised when a download ends, finished or failed, and the panel shows the same line.
+- **Notices:** none. The app's job chip shows a finished or failed download when the panel is closed (plugin protocol v8), so the plugin asks for no `notices` permission (decided 2026-12-28 in the final review).
 - **The panel waits for the user.** The panel (C1b) is built only after the user OKs the prototype, which the Widgetbook session is redoing with the real panel code. Everything else is built first, with panel-free logic behind plain Rust functions that are tested natively, and the job and command paths tested under the kit.
 
 ### Task C0 (dhruva-nav): test kit gaps

@@ -380,7 +380,7 @@ picker, gap G8):
 
 | | Weather (`org.dhruva.weather`) |
 |---|---|
-| Permissions | `network` (download forecasts), `files` (open a GRIB file), `routes-read` (area around the active route), `notices` (download finished or failed while the panel is closed) |
+| Permissions | `network` (download forecasts), `files` (open a GRIB file), `routes-read` (area around the active route) (no `notices`: the app's job chip shows a finished or failed download, decided 2026-12-28) |
 | Not asked | `position`: the plugin never learns where the boat is |
 | Hosts | `grib.bosun.io`, `nomads.ncep.noaa.gov` |
 | Memory | 256 MiB (decoding a large file) |
