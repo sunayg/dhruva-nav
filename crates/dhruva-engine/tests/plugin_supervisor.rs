@@ -344,7 +344,9 @@ impl Rig {
         // death: if no host comes, the back-off has not started yet.
         for _ in 0..20 {
             self.advance(backoff_s);
-            if let Ok(h) = self.hosts.recv_timeout(Duration::from_millis(250)) {
+            // Generous: a second advance while the new host is still starting
+            // would let its heartbeat run out and count an extra death.
+            if let Ok(h) = self.hosts.recv_timeout(Duration::from_secs(10)) {
                 return h;
             }
         }

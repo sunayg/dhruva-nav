@@ -856,6 +856,7 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
         closed: AtomicBool::new(false),
         supervised: AtomicBool::new(false),
         pongs: AtomicU64::new(0),
+        pings: AtomicU64::new(0),
         store: store.clone(),
         time: time.clone(),
         files: files.clone(),
@@ -1639,6 +1640,7 @@ impl Sup {
             let n = self.slots[i].ping_n;
             self.slots[i].last_ping = now;
             self.send(kind, ToHost::Ping { n });
+            self.shared.pings.fetch_add(1, Ordering::SeqCst);
         }
         if now.saturating_sub(self.slots[i].last_pong) >= HEARTBEAT_DEAD {
             eprintln!("dhruva: the plugin host did not answer for 10 s; stopping it");
