@@ -60,8 +60,9 @@ named.
 4. **Positions a model gets wrong:** latitude over 90, not a number, swapped order,
    or a leg over the 180° line. Refuse the first two by name; the last one works.
    (Task 5)
-5. **Two AI apps with the same name:** the second is a separate request with its
-   own key, and removing one leaves the other. (Task 3)
+5. **One AI app open twice** (two terminals, the same `--name`): both work, with
+   one yes. The name is the app, so the page proposes a name that isn't used yet
+   and the manual says to give each AI app its own. (Tasks 3 and 8)
 
 ## Files
 
@@ -216,9 +217,10 @@ Decided here:
   opened again.
 - A socket file left by a crash is replaced. One that another Dhruva window
   answers on is left alone, with `Another Dhruva window has this open.`
-- **Same name twice:** keys are stored as `keys/<sha256 of name>.<n>.key`, each
-  locked with `flock` by the running server. A second server with the same name
-  takes the next free `n`, so it is a new request.
+- **Same name twice is the same app:** the key is `keys/<sha256 of name>.key`, made
+  once, and every server started with that name uses it. (Changed while building:
+  a key for each running copy asked again for a second window, and mixed up who
+  had which permission.)
 
 - [ ] **Step 1: Failing tests.**
 
@@ -229,7 +231,8 @@ Decided here:
 #[test] fn new_app_has_routes_and_position_off()
 #[test] fn code_is_the_same_on_both_sides()              // code(hash) for a fixed hash; leading zeros kept
 #[test] fn key_is_never_in_debug_text_or_the_list()
-#[test] fn two_running_apps_with_one_name_get_two_keys() // and removing one leaves the other
+#[test] fn one_name_is_one_key_also_when_started_together()
+#[test] fn another_name_is_another_key()
 #[test] fn killed_while_saving_keeps_the_old_list()
 // pairing.rs
 #[test] fn shut_gate_has_no_socket_and_says_shut()
@@ -512,7 +515,8 @@ The page, top to bottom:
    Remove
 ```
 
-After **Connect an AI app**: the line to add to the AI app, with a Copy button and
+After **Connect an AI app**: the line to add to the AI app, with a name not in the
+list yet (`AI app`, `AI app 2`), with a Copy button and
 the full path of `dhruvad`; `Open for 9:42`; `Waiting for the app…`. Then the
 request, as drawn in the design's §4, with **Allow** and **Refuse**. Leaving the
 page closes the gate.
