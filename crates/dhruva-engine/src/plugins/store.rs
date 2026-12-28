@@ -12,14 +12,14 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use dhruva_plugin_protocol::Permission;
-use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, TransactionBehavior, params};
 
 use crate::error::EngineError;
 
 type Result<T> = std::result::Result<T, EngineError>;
 
 /// Schema version stored in `PRAGMA user_version`.
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 3;
 
 /// Strikes kept per plugin (older ones are dropped; the rule only needs
 /// the last few minutes).
@@ -118,21 +118,50 @@ CREATE TABLE field_choices (
 );
 ";
 
-/// What version 4 adds (`network_fact` is only set in a copy of the plugins,
-/// where the permission is taken away: it says what the plugin has in
-/// Dhruva): marks that a plugin was once granted Position or
-/// Routes. It may remember what it read, so revoking, or an update that asks
-/// for less, clears neither; only removing the plugin does. Rows from before
-/// are marked from what is granted now (a revoked permission is still in
-/// `granted`).
-const SCHEMA_V4: &str = "
-ALTER TABLE plugins ADD COLUMN ever_position INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE plugins ADD COLUMN ever_routes INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE plugins ADD COLUMN network_fact INTEGER;
-UPDATE plugins SET
-    ever_position = instr(',' || granted || ',', ',position,') > 0,
-    ever_routes = instr(',' || granted || ',', ',routes_read,') > 0;
+/// Marks that a plugin was once granted Position or Routes. It may remember
+/// what it read, so revoking, or an update that asks for less, clears
+/// neither; only removing the plugin does.
+///
+/// A side table, made at every open, not a new schema version: a Dhruva from
+/// before it still opens the database, so going back a version keeps the
+/// plugins on. That one neither writes nor removes marks, so each open marks
+/// from what is granted now (a revoked permission is still in `granted`). A
+/// mark left over from a plugin it removed only holds an AI app to more.
+const SCHEMA_MARKS: &str = "
+CREATE TABLE IF NOT EXISTS plugin_marks (
+    id       TEXT PRIMARY KEY NOT NULL,
+    position INTEGER NOT NULL,
+    routes   INTEGER NOT NULL
+);
+INSERT INTO plugin_marks (id, position, routes)
+    SELECT id,
+        instr(',' || granted || ',', ',position,') > 0,
+        instr(',' || granted || ',', ',routes_read,') > 0
+    FROM plugins WHERE true
+    ON CONFLICT(id) DO UPDATE SET
+        position = position OR excluded.position,
+        routes = routes OR excluded.routes;
 ";
+
+/// Only a copy of the plugins has this: it takes the permission away, so
+/// this says whether the plugin has Network in Dhruva.
+const SCHEMA_COPY_FACTS: &str = "
+CREATE TABLE IF NOT EXISTS copy_facts (
+    id      TEXT PRIMARY KEY NOT NULL,
+    network INTEGER NOT NULL
+);
+";
+
+fn has_table(conn: &Connection, name: &str) -> Result<bool> {
+    let found = conn
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            [name],
+            |_| Ok(()),
+        )
+        .optional()?;
+    Ok(found.is_some())
+}
 
 /// Move the version 2 choices (by layer id: `publisher/dataset/quantity/
 /// level`) to version 3. Several datasets of one thing become one choice:
@@ -435,10 +464,7 @@ impl PluginStore {
                 migrate_field_choices(&tx)?;
                 tx.pragma_update(None, "user_version", 3)?;
             }
-            if version < 4 {
-                tx.execute_batch(SCHEMA_V4)?;
-                tx.pragma_update(None, "user_version", 4)?;
-            }
+            tx.execute_batch(SCHEMA_MARKS)?;
             tx.commit()?;
         }
         Ok(PluginStore {
@@ -451,22 +477,39 @@ impl PluginStore {
     /// to WAL, and refuses another schema version. Every read sees the file
     /// as it was at the open, so drop the store as soon as the read is done.
     pub fn open_read_only(dir: &Path) -> Result<Self> {
+        let (store, version) = Self::open_as_it_is(dir)?;
+        if version != SCHEMA_VERSION {
+            return Err(EngineError::DataUnavailable(format!(
+                "plugin database schema version {version}, not {SCHEMA_VERSION}"
+            )));
+        }
+        Ok(store)
+    }
+
+    /// As [`open_read_only`](Self::open_read_only), with any schema version:
+    /// the store and the file's version.
+    pub(crate) fn open_as_it_is(dir: &Path) -> Result<(Self, i64)> {
         let path = dir.join("plugins.sqlite");
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let begin = |conn: Connection| -> Result<(Connection, i64)> {
+        let begin = |conn: Connection| -> rusqlite::Result<(Connection, i64)> {
             conn.busy_timeout(READ_ONLY_BUSY)?;
             // Ends when the connection closes.
             conn.execute_batch("BEGIN")?;
             let version = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
             Ok((conn, version))
         };
-        let (conn, version) = match begin(Connection::open_with_flags(&path, flags)?) {
+        let (conn, version) = match Connection::open_with_flags(&path, flags).and_then(begin) {
             Ok(ok) => ok,
             // A folder that may not be written, after a clean close: there is
-            // no `-wal` to read and none can be made. The file is whole.
+            // no `-wal` to read and none can be made. The file is whole. Not
+            // for any other error: a locked file may be half written.
             Err(e) => {
-                if dir.join("plugins.sqlite-wal").exists() {
-                    return Err(e);
+                let closed = matches!(
+                    e.sqlite_error_code(),
+                    Some(ErrorCode::CannotOpen | ErrorCode::ReadOnly)
+                );
+                if !closed || dir.join("plugins.sqlite-wal").exists() {
+                    return Err(e.into());
                 }
                 let uri = format!("file:{}?immutable=1", uri_path(&path));
                 begin(Connection::open_with_flags(
@@ -475,14 +518,10 @@ impl PluginStore {
                 )?)?
             }
         };
-        if version != SCHEMA_VERSION {
-            return Err(EngineError::DataUnavailable(format!(
-                "plugin database schema version {version}, not {SCHEMA_VERSION}"
-            )));
-        }
-        Ok(PluginStore {
+        let store = PluginStore {
             conn: Mutex::new(conn),
-        })
+        };
+        Ok((store, version))
     }
 
     fn lock(&self) -> MutexGuard<'_, Connection> {
@@ -552,19 +591,12 @@ impl PluginStore {
     pub fn upsert(&self, p: &InstalledPlugin) -> Result<()> {
         let mem = to_i64(p.memory_bytes, "memory_bytes")?;
         let sto = to_i64(p.storage_bytes, "storage_bytes")?;
-        let conn = self.lock();
-        conn.execute(
+        let mut conn = self.lock();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
             &format!(
-                "INSERT INTO plugins ({PLUGIN_COLS}, ever_position, ever_routes) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15) \
-                 ON CONFLICT(id) DO UPDATE SET \
-                 version = excluded.version, sha256 = excluded.sha256, key = excluded.key, \
-                 source = excluded.source, on_ = excluded.on_, granted = excluded.granted, \
-                 revoked = excluded.revoked, memory_bytes = excluded.memory_bytes, \
-                 storage_bytes = excluded.storage_bytes, licence = excluded.licence, \
-                 host = excluded.host, notices_muted = excluded.notices_muted, \
-                 ever_position = ever_position OR excluded.ever_position, \
-                 ever_routes = ever_routes OR excluded.ever_routes"
+                "INSERT OR REPLACE INTO plugins ({PLUGIN_COLS}) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"
             ),
             params![
                 p.id,
@@ -580,57 +612,85 @@ impl PluginStore {
                 p.licence,
                 p.host.as_str(),
                 p.notices_muted,
+            ],
+        )?;
+        tx.execute(
+            "INSERT INTO plugin_marks (id, position, routes) VALUES (?1, ?2, ?3) \
+             ON CONFLICT(id) DO UPDATE SET position = position OR excluded.position, \
+             routes = routes OR excluded.routes",
+            params![
+                p.id,
                 p.granted.contains(&Permission::Position),
                 p.granted.contains(&Permission::RoutesRead),
             ],
         )?;
+        tx.commit()?;
         Ok(())
     }
 
     /// Was the plugin ever granted Position or Routes, since it was
     /// installed? No row: no.
     pub fn ever_granted(&self, id: &str) -> Result<EverGranted> {
-        let ever = self
-            .lock()
-            .query_row(
-                "SELECT ever_position, ever_routes FROM plugins WHERE id = ?1",
-                [id],
-                |r| {
-                    Ok(EverGranted {
-                        position: r.get::<_, i64>(0)? != 0,
-                        routes: r.get::<_, i64>(1)? != 0,
-                    })
-                },
-            )
-            .optional()?;
-        Ok(ever.unwrap_or_default())
+        let Some(row) = self.get(id)? else {
+            return Ok(EverGranted::default());
+        };
+        let mut ever = EverGranted {
+            position: row.granted.contains(&Permission::Position),
+            routes: row.granted.contains(&Permission::RoutesRead),
+        };
+        // A database not opened for writing since the marks came has none.
+        let conn = self.lock();
+        if has_table(&conn, "plugin_marks")? {
+            let marked: Option<(i64, i64)> = conn
+                .query_row(
+                    "SELECT position, routes FROM plugin_marks WHERE id = ?1",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            if let Some((position, routes)) = marked {
+                ever.position |= position != 0;
+                ever.routes |= routes != 0;
+            }
+        }
+        Ok(ever)
     }
 
     /// Has the plugin the Network permission? In a copy, has it in Dhruva.
     pub fn has_network(&self, id: &str) -> Result<bool> {
-        let fact: Option<Option<i64>> = self
-            .lock()
-            .query_row(
-                "SELECT network_fact FROM plugins WHERE id = ?1",
-                [id],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if let Some(Some(fact)) = fact {
-            return Ok(fact != 0);
+        {
+            let conn = self.lock();
+            if has_table(&conn, "copy_facts")? {
+                let fact: Option<i64> = conn
+                    .query_row("SELECT network FROM copy_facts WHERE id = ?1", [id], |r| {
+                        r.get(0)
+                    })
+                    .optional()?;
+                if let Some(fact) = fact {
+                    return Ok(fact != 0);
+                }
+            }
         }
         Ok(self.get(id)?.is_some_and(|p| {
             p.granted.contains(&Permission::Network) && !p.revoked.contains(&Permission::Network)
         }))
     }
 
-    /// Set what Dhruva's own row says about a plugin, in the row of its copy.
+    /// Set what Dhruva's own row says about a plugin, beside the row of its
+    /// copy.
     pub(crate) fn set_facts(&self, id: &str, ever: EverGranted, network: bool) -> Result<()> {
-        self.lock().execute(
-            "UPDATE plugins SET ever_position = ?2, ever_routes = ?3, network_fact = ?4 \
-             WHERE id = ?1",
-            params![id, ever.position, ever.routes, network],
+        let mut conn = self.lock();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch(SCHEMA_COPY_FACTS)?;
+        tx.execute(
+            "INSERT OR REPLACE INTO plugin_marks (id, position, routes) VALUES (?1, ?2, ?3)",
+            params![id, ever.position, ever.routes],
         )?;
+        tx.execute(
+            "INSERT OR REPLACE INTO copy_facts (id, network) VALUES (?1, ?2)",
+            params![id, network],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -644,6 +704,10 @@ impl PluginStore {
         tx.execute("DELETE FROM layer_prefs WHERE plugin = ?1", [id])?;
         tx.execute("DELETE FROM field_choices WHERE plugin = ?1", [id])?;
         tx.execute("DELETE FROM strikes WHERE id = ?1", [id])?;
+        tx.execute("DELETE FROM plugin_marks WHERE id = ?1", [id])?;
+        if has_table(&tx, "copy_facts")? {
+            tx.execute("DELETE FROM copy_facts WHERE id = ?1", [id])?;
+        }
         tx.commit()?;
         Ok(())
     }

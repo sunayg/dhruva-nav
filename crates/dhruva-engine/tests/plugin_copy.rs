@@ -526,7 +526,7 @@ fn a_dropped_copy_is_gone_and_can_be_made_again() {
 fn another_store_version_says_open_dhruva_once() {
     let r = Rig::new(&[ID]);
     let c = rusqlite::Connection::open(r.dhruva().join("plugins.sqlite")).unwrap();
-    c.pragma_update(None, "user_version", 3).unwrap();
+    c.pragma_update(None, "user_version", 2).unwrap();
     drop(c);
     let e = r.engine(true);
     assert_eq!(r.take(&e).unwrap_err(), CopyError::OpenDhruvaOnce);
@@ -568,7 +568,7 @@ fn a_failed_copy_leaves_nothing_running_and_nothing_answering() {
         }
         old
     };
-    let good = version(Some(3));
+    let good = version(Some(2));
     assert_eq!(r.take(&e).unwrap_err(), CopyError::OpenDhruvaOnce);
     e.plugins_barrier();
     assert!(ids(&e).is_empty());
