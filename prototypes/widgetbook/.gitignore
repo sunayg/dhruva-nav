@@ -1,0 +1,5 @@
+.dart_tool/
+build/
+pubspec.lock
+.frb_web_int/
+.idea/

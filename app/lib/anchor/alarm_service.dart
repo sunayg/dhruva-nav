@@ -126,7 +126,10 @@ const _silenceAction = AndroidNotificationAction(
 
 /// What this platform cannot do in the background, told on the anchor
 /// sheet. Null when the watch keeps working with the screen off.
-String? get alarmLimitation => Platform.isAndroid
+///
+/// Not on Android on the web too (prototypes), where dart:io's Platform
+/// throws.
+String? get alarmLimitation => !kIsWeb && Platform.isAndroid
     ? null
     : 'On this computer the alarm only sounds while Dhruva stays open. '
           'Do not close it or let the computer sleep.';
