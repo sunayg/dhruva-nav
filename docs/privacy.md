@@ -41,7 +41,8 @@ A let-in app can ask Dhruva's MCP server, a program on your computer, for
 these things. These are its look-ups:
 
 - tide stations by name, tides and currents;
-- downloaded weather. It downloads nothing;
+- downloaded weather. It downloads nothing. What is downloaded can hint at
+  the area you downloaded it for;
 - what the charts show around a point, and pictures of the chart;
 - a route check, and distances and times along a route;
 - your saved routes and marks, only if you allow "Routes and marks". Marks
@@ -78,15 +79,18 @@ An AI app on your other devices can ask too, over your own VPN. Nothing
 listens for it until you turn on **Allow over a VPN**, which is off at first.
 Then Dhruva's MCP server answers only on your VPN's own address, and only an
 app with a key from Dhruva that you allowed. It keeps running when Dhruva is
-closed, until you turn the switch off, log out or restart this computer,
-unless you set it up as a service yourself. What an allowed app reads goes to
+closed, until you turn the switch off or restart this computer, unless you set
+it up as a service yourself. It may stop when you log out. To be sure, turn
+this off. What an allowed app reads goes to
 that device, such as your phone, and from there may go to the app's own AI
 service.
 
 Dhruva stores a list of the connected apps on your computer: each app's
 name, a hash of its key, what it may read, the plugins it may use and when
 it was last used. It also stores the Allow over a VPN switch and, if you
-picked a VPN, its name and this computer's address on it.
+picked a VPN, its name and this computer's address on it. If that list gets
+damaged, the next app you let in starts a new one, and the old file stays
+beside it as `connected_apps.json.damaged`, with what it held.
 
 Dhruva's MCP server keeps its own folder (`~/.local/share/dhruvad`) on your
 computer: a key for each app, a list of the last 50 look-ups of each app
@@ -99,14 +103,19 @@ and can't read the position or routes from Dhruva, but their saved files may
 hold what a plugin read before. They are deleted when Dhruva's MCP server is
 next asked something after no app is let in. While it serves over a VPN, it
 also keeps there what it is doing and this computer's VPN address.
-Uninstalling Dhruva may leave this folder; delete it yourself.
+Uninstalling Dhruva leaves this folder; see
+[What stays on your device](#what-stays-on-your-device).
 
 ## What stays on your device
 
 Your charts, marks, routes, tracks, settings and alarm state are stored
 on your device only. You can export marks, routes and tracks as GPX files
-yourself; Dhruva never does it for you. Uninstalling Dhruva deletes this
-data.
+yourself; Dhruva never does it for you.
+
+On Android, uninstalling Dhruva deletes this data. On Linux it does not. To
+remove everything, turn off **Allow over a VPN** (and remove your own service,
+if you made one), then delete the program and both data folders:
+`~/.local/share/org.dhruvanav.dhruva` and `~/.local/share/dhruvad`.
 
 Dhruva keeps its data out of Google cloud backup, even when backup is
 turned on in your phone's settings. To move to a new phone, use

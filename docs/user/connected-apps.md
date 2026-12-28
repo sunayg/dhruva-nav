@@ -80,6 +80,9 @@ A plugin, such as weather routing, can offer tools to AI apps. Each one that
 does shows under each app in Settings › Connected apps, off at first. A
 plugin with no switch offers no tools. It may need an update.
 
+No released plugin offers tools to AI apps yet. Weather routing for AI apps
+comes when the Weather and Routing plugins are updated.
+
 - A plugin that was ever allowed to read the position or routes can be
   switched on only for an app that has **Position and tracks** or **Routes and
   marks** too. Until then its switch is grey.
@@ -100,6 +103,9 @@ plugin with no switch offers no tools. It may need an update.
   propose it, and then Dhruva checks it.
 
 ### A download needs your yes
+
+No released plugin offers a download to AI apps yet: that comes when the
+Weather and Routing plugins are updated.
 
 An AI app can't make a plugin download anything by itself. The download shows
 in the strip as a proposal, for example "Weather wants to download: …", with
@@ -226,7 +232,8 @@ The key is shown once. If you leave the page before you have typed it, tap
 **Connect an AI app** again for a new one. Dhruva keeps no copy of it.
 
 Rikka and Kelivo are phone AI apps that can call an MCP server themselves and
-send a header. Look for **MCP** in their settings. **The Claude and ChatGPT
+send a header. Look for **MCP** in their settings. Not tried with Dhruva yet.
+**The Claude and ChatGPT
 phone apps can't use this:** their companies' computers call the server, and
 those are not on your VPN.
 
@@ -249,6 +256,8 @@ the computer, not on the phone.
 
 Turning the switch off cuts every app on another device at once. They stay in
 the list, and turning it on lets them in again.
+
+**Before you go back to an older Dhruva**, turn off **Allow over a VPN**.
 
 **A lost phone:** tap **Remove** beside its app in Dhruva, and take the phone
 off your VPN.
@@ -324,7 +333,7 @@ leave the switches off unless you need them.
 The Claude and ChatGPT phone apps can't reach Dhruva's MCP server by
 themselves, also not over a VPN. An AI app on the phone that calls servers
 itself can: see [Over a VPN](#over-a-vpn-an-ai-app-on-your-phone). These two
-ways work too, with the computer on:
+ways work too, with the computer on. Not tried with Dhruva yet.
 
 - **Claude Code on the computer, driven from the Claude app** (Remote
   Control). Claude Code uses Dhruva's MCP server on the computer. The
@@ -382,6 +391,11 @@ For an app on another device, over your VPN:
 To run it as a service, use the file above with the same options on the
 `ExecStart` line.
 
-To take access away, delete `~/.local/share/dhruvad/connected_apps.json`.
-This removes every app. Where Dhruva is set up, `dhruvad allow` is refused:
-use the Connected apps page.
+To take an app's access away, give its name:
+
+```
+<path>/dhruvad remove --name "My AI app"
+```
+
+Where Dhruva is set up, `dhruvad allow` and `dhruvad remove` are refused: use
+the Connected apps page.

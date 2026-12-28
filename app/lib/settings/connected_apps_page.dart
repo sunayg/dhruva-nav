@@ -822,8 +822,8 @@ class _ConnectedAppsPageState extends State<ConnectedAppsPage> {
           VpnServerState.failed => line(_stoppedText),
           VpnServerState.listening => line(
             'On ${Uri.tryParse(vpn.url ?? '')?.host} (${vpn.device}). '
-            'Works with Dhruva closed, until you log out or restart '
-            'this computer.',
+            'Works with Dhruva closed, until you restart this computer. '
+            'It may stop when you log out. To be sure, turn this off.',
           ),
           VpnServerState.choose => Column(
             crossAxisAlignment: CrossAxisAlignment.start,

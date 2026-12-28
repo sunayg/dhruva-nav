@@ -2,7 +2,7 @@
 # AI (stage 6): design
 
 Date: 2026-12-28, fourth version. Status: **approved by the user, 2026-12-28.
-Nothing is built yet.** Builds on `2026-12-19-dhruva-nav-design.md` §7.1
+Built on its branch, not merged, not tried with real AI apps or phones.** Builds on `2026-12-19-dhruva-nav-design.md` §7.1
 and §8 ("main design") and `2026-12-21-plugin-system-design.md` ("plugin
 design"). The plugin API question is settled: `2026-12-28-plugin-api-for-ai.md`.
 
@@ -93,6 +93,9 @@ model made up; position leaves the device without the person knowing.
 **The person says yes in Dhruva,** never in the AI app. After that the app works
 without asking again, also while Dhruva is closed. The MCP server holds a key made
 for that app. Dhruva keeps only the key's hash and what was allowed.
+
+As built: connecting closes before the 10 minutes are up when the page is left,
+when something covers it, or when an alarm or man overboard screen comes up.
 
 On a computer where Dhruva was never set up, such as a server, there is no screen
 to say yes on. There, and only there, `dhruvad allow` in a terminal does it.
@@ -274,6 +277,7 @@ Names are final only once they are built.
 
 - `chart_image` leaves out the boat, tracks, routes and marks unless the app was
   allowed them.
+  As built: the picture never shows the boat, routes or marks.
 - A tool that takes a saved route's name or id also needs Routes allowed. Without
   it, the caller must give the points.
 - `check_route` says "unknown" where no chart has depths, never "clear".
