@@ -41,6 +41,8 @@ fn safety_code_has_no_network() {
             "dhruva_ai_tools",
             "dhruvad",
             "rmcp",
+            "DraftSource",
+            "ai_draft",
         ] {
             assert!(!text.contains(bad), "{name} mentions {bad}");
         }

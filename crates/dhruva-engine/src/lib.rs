@@ -39,7 +39,10 @@ pub use dhruva_tides::{Prediction, StationInfo, StationState};
 pub use downloads::{
     DoneCounts, DownloadJob, InstalledPack, JobPhase, NoRoom, PackCheck, PauseWhy,
 };
-pub use drafts::{Draft, DraftData, DraftKind, DraftSource, DraftSummary};
+pub use drafts::{
+    AiDraft, AiDraftData, AiDraftEnd, AiDraftRefused, Draft, DraftCheck, DraftData, DraftEnd,
+    DraftKind, DraftSource, DraftSummary, FOLLOW_LIFETIME_MS,
+};
 pub use engine::{
     CellSummary, ChartBand, ChartHere, ChartHereState, ChartObject, Clock, Cm93AreaInfo, Engine,
     EngineConfig, EngineEvent, GroupNotice, ImportState, MobClearReport, NO_ACCESS_PREFIX,

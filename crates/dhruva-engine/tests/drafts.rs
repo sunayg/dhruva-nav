@@ -877,14 +877,16 @@ fn drafts_not_kept_over_restart() {
 }
 
 #[test]
-fn no_way_to_activate_or_arm_in_stage_4() {
-    // An exhaustive match: a new kind (activate, arm) must be added here on
-    // purpose, with its own failure-path tests.
+fn no_way_to_arm() {
+    // An exhaustive match: a new kind must be added here on purpose, with
+    // its own failure-path tests. None arms the anchor watch.
     fn kind(d: &DraftData) -> &'static str {
         match d {
             DraftData::NewRoute(_) => "route",
             DraftData::NewMarks(_) => "marks",
             DraftData::NewTrack(_) => "track",
+            // An AI app's only: a plugin cannot propose it (below).
+            DraftData::StartRoute(_) => "follow",
         }
     }
     fn proposed(d: &ProposedData) -> &'static str {
@@ -896,6 +898,27 @@ fn no_way_to_activate_or_arm_in_stage_4() {
     }
     assert_eq!(kind(&DraftData::NewMarks(vec![])), "marks");
     assert_eq!(proposed(&ProposedData::NewMarks(vec![])), "marks");
+}
+
+/// The chart check is for AI drafts: a plugin's has none, the AI calls do
+/// not touch it, and it lives its 24 hours by the wall clock as before.
+#[test]
+fn plugin_drafts_have_no_check_and_work_as_before() {
+    let r = Rig::new(vec![plug(A, PROPOSE)]);
+    let h = r.up(&[A]);
+    let d = r.made(&h, A, route("Passage", 3), None);
+    assert_eq!(d.check, None);
+    assert!(!r.engine.check_ai_draft());
+    r.engine.settle_ai_drafts(&|_, _| false);
+    let s = r.engine.draft_summaries().remove(0);
+    assert_eq!((s.warning(), s.check_note(), s.hash), (None, None, d.hash));
+    r.clock.advance(-3600);
+    assert_eq!(r.engine.drafts().len(), 1);
+    r.engine.approve_draft(d.id, d.hash).unwrap();
+    let (_, approved) = r.next_result(&h);
+    assert!(approved);
+    assert_eq!(r.engine.list_routes().unwrap().len(), 1);
+    assert!(r.engine.take_ai_ends().is_empty(), "the plugin was told");
 }
 
 #[test]
