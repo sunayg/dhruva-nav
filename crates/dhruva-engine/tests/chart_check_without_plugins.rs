@@ -14,7 +14,7 @@ use std::path::Path;
 use common::FakeClock;
 use dhruva_engine::{AiDraft, AiDraftData, Engine};
 use dhruva_plugin_protocol::{ChartSegment, ProposedData, RouteData, SegmentClass};
-use s57_writer::{CellSpec, write_cell};
+use s57_writer::{CellSpec, UpdateSpec, write_cell, write_update};
 use synth::{opts, seg};
 use tempfile::TempDir;
 
@@ -94,6 +94,36 @@ fn two_cells(charts: &Path) {
                 ..CellSpec::default()
             },
         );
+    }
+}
+
+/// Its producer cancelled the finer cell (an update with edition 0): what it
+/// and the coarser one say is not to be relied on.
+#[test]
+fn a_cancelled_cell_is_never_clear() {
+    let water = [seg((40.02, -73.96), (40.02, -73.93))];
+    let dir = TempDir::new().unwrap();
+    let charts = dir.path().join("charts");
+    std::fs::create_dir(&charts).unwrap();
+    two_cells(&charts);
+    write_update(
+        &charts.join("DH5FINE1.001"),
+        &UpdateSpec {
+            name: "DH5FINE1".into(),
+            edition: 0,
+            update: 1,
+            records: Vec::new(),
+        },
+    );
+    let data = dir.path().join("data");
+    // The second start takes the charts from the saved list.
+    for start in ["scanned", "listed"] {
+        let mut cfg = common::config(&data, &FakeClock::new());
+        cfg.plugins_disabled = true;
+        let e = common::open(cfg);
+        e.set_chart_dirs(vec![charts.clone()]);
+        let got = e.check_chart_segments(&water, &opts(5.0, 0.0)).unwrap();
+        assert_eq!(got[0].class, SegmentClass::Unknown, "{start}: {got:?}");
     }
 }
 

@@ -938,6 +938,7 @@ impl Taken {
 
 pub struct Drafts {
     clock: Clock,
+    /// The queue. A leaf: may be taken under core or data, takes nothing.
     m: Mutex<Inner>,
     /// Test hook: runs in `approve_draft` between taking the draft out and
     /// applying it, with no lock held.

@@ -27,8 +27,8 @@ Dhruva uses your device's location only on the device. It uses it to
 draw the boat on the chart, to record tracks, to follow a route, and to
 run the man overboard (MOB) alarm and other alarms. Dhruva itself never
 sends your location anywhere. If you let an AI app in (Settings ›
-Connected apps) and allow it, that app can read your routes, marks and
-tracks, and may send them to its own service.
+Connected apps) and allow it, that app can read where the boat is now, your
+routes, marks and tracks, and may send them to its own service.
 
 ## AI apps (Linux only)
 
