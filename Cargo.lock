@@ -869,11 +869,17 @@ checksum = "9e9de72ce2ad1f90dc62fa25f0f430ef85eb4b0d8fa0be4f30373bc40a21d28e"
 name = "dhruva-ai-tools"
 version = "1.0.0-dev"
 dependencies = [
+ "chrono",
  "dhruva-core",
  "dhruva-engine",
+ "getrandom 0.4.4",
  "rusqlite",
  "rustix",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
  "tempfile",
+ "thiserror 2.0.21",
  "uuid",
 ]
 

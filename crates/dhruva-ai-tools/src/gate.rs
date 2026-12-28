@@ -1,0 +1,395 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The gate's list: which AI apps were let in, what each may use, and their
+//! keys. Anything unexpected means "not let in".
+//!
+//! Dhruva keeps only the SHA-256 of a key. The key itself stays in the MCP
+//! server's folder and is never printed or sent.
+
+use std::ffi::OsString;
+use std::fmt;
+use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+
+use chrono::{DateTime, Utc};
+use rustix::fs::{FlockOperation, OFlags, flock};
+use rustix::io::Errno;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+const LIST_FILE: &str = "connected_apps.json";
+const DAMAGED_FILE: &str = "connected_apps.json.damaged";
+const TEMP_FILE: &str = "connected_apps.json.tmp";
+const LOCK_FILE: &str = "connected_apps.lock";
+const LIST_VERSION: u32 = 1;
+/// A longer list is not read, so it is never written either.
+const MAX_LIST_BYTES: usize = 256 * 1024;
+const MAX_NAME_CHARS: usize = 40;
+/// How many servers may run at once under one name.
+const MAX_SAME_NAME: u32 = 64;
+
+#[derive(Debug, thiserror::Error)]
+pub enum GateError {
+    #[error("The list of connected apps is damaged. No app is let in.")]
+    Damaged,
+    #[error("The list of connected apps is full. Remove an app first.")]
+    TooMany,
+    #[error("That app is not in the list.")]
+    NoSuchApp,
+    #[error("That is not a key hash.")]
+    BadKeyHash,
+    #[error("Too many AI apps with this name are running.")]
+    TooManyKeys,
+    #[error("Another Dhruva window has this open.")]
+    AnotherWindow,
+    #[error("Connecting has closed. Tap Connect an AI app again.")]
+    Shut,
+    #[error("That request is no longer waiting.")]
+    NoRequest,
+    #[error("{0}")]
+    Io(#[from] io::Error),
+}
+
+impl From<Errno> for GateError {
+    fn from(e: Errno) -> GateError {
+        GateError::Io(e.into())
+    }
+}
+
+/// What an app may use beyond charts, tides and weather. Off at first.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Allow {
+    pub routes: bool,
+    pub position: bool,
+}
+
+/// One let-in app.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppGrant {
+    pub id: Uuid,
+    pub name: String,
+    pub key_sha256: String,
+    pub allow: Allow,
+    pub added: DateTime<Utc>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ListFile {
+    v: u32,
+    apps: Vec<AppGrant>,
+}
+
+/// The list of let-in apps, in Dhruva's data folder.
+#[derive(Debug, Clone)]
+pub struct Grants {
+    path: PathBuf,
+}
+
+impl Grants {
+    pub fn at(folder: &Path) -> Grants {
+        Grants {
+            path: folder.join(LIST_FILE),
+        }
+    }
+
+    /// Every let-in app. A missing list is an empty one.
+    pub fn list(&self) -> Result<Vec<AppGrant>, GateError> {
+        // Not following a link, and not waiting on a pipe put there.
+        let opened = OpenOptions::new()
+            .read(true)
+            .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
+            .open(&self.path);
+        let file = match opened {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) if e.raw_os_error() == Some(Errno::LOOP.raw_os_error()) => {
+                return Err(GateError::Damaged);
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let meta = file.metadata()?;
+        if !meta.is_file() || !is_private(&meta) {
+            return Err(GateError::Damaged);
+        }
+        let mut bytes = Vec::new();
+        file.take(MAX_LIST_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() > MAX_LIST_BYTES {
+            return Err(GateError::Damaged);
+        }
+        let list: ListFile = serde_json::from_slice(&bytes).map_err(|_| GateError::Damaged)?;
+        if list.v != LIST_VERSION {
+            return Err(GateError::Damaged);
+        }
+        for (i, app) in list.apps.iter().enumerate() {
+            let twice = list.apps[..i]
+                .iter()
+                .any(|a| a.id == app.id || a.key_sha256 == app.key_sha256);
+            if twice || !is_key_hash(&app.key_sha256) {
+                return Err(GateError::Damaged);
+            }
+        }
+        Ok(list.apps)
+    }
+
+    /// The app that holds `key`, if it was let in. Any error: `None`.
+    pub fn find(&self, key: &AppKey) -> Option<AppGrant> {
+        // Digests are compared, so timing tells nothing about a key.
+        let hash = key.sha256();
+        self.list().ok()?.into_iter().find(|a| a.key_sha256 == hash)
+    }
+
+    /// Let an app in. A key that is already listed keeps its id and gets the
+    /// new name and choices. A damaged list is set aside and a new one begun.
+    pub fn add(&self, name: &str, key_sha256: &str, allow: Allow) -> Result<AppGrant, GateError> {
+        if !is_key_hash(key_sha256) {
+            return Err(GateError::BadKeyHash);
+        }
+        let _lock = self.lock()?;
+        let mut apps = match self.list() {
+            Ok(apps) => apps,
+            Err(GateError::Damaged) => {
+                let kept = self.path.with_file_name(DAMAGED_FILE);
+                fs::rename(&self.path, kept)?;
+                Vec::new()
+            }
+            Err(e) => return Err(e),
+        };
+        let id = match apps.iter().position(|a| a.key_sha256 == key_sha256) {
+            Some(i) => apps.remove(i).id,
+            None => Uuid::new_v4(),
+        };
+        let app = AppGrant {
+            id,
+            name: clean_name(name),
+            key_sha256: key_sha256.to_string(),
+            allow,
+            added: Utc::now(),
+        };
+        apps.push(app.clone());
+        self.save(apps)?;
+        Ok(app)
+    }
+
+    pub fn set_allow(&self, id: Uuid, allow: Allow) -> Result<(), GateError> {
+        let _lock = self.lock()?;
+        let mut apps = self.list()?;
+        let app = apps.iter_mut().find(|a| a.id == id);
+        app.ok_or(GateError::NoSuchApp)?.allow = allow;
+        self.save(apps)
+    }
+
+    pub fn remove(&self, id: Uuid) -> Result<(), GateError> {
+        let _lock = self.lock()?;
+        let mut apps = self.list()?;
+        let before = apps.len();
+        apps.retain(|a| a.id != id);
+        if apps.len() == before {
+            return Err(GateError::NoSuchApp);
+        }
+        self.save(apps)
+    }
+
+    fn folder(&self) -> &Path {
+        self.path.parent().unwrap_or(Path::new("."))
+    }
+
+    /// Held over a read and the write after it, so two Dhruva windows don't
+    /// lose each other's change. Let go when the file is dropped.
+    fn lock(&self) -> Result<File, GateError> {
+        make_private_folder(self.folder())?;
+        let file = open_lock_file(&self.folder().join(LOCK_FILE))?;
+        flock(&file, FlockOperation::LockExclusive)?;
+        Ok(file)
+    }
+
+    /// Replace the list in one step. Only under [`Grants::lock`].
+    fn save(&self, apps: Vec<AppGrant>) -> Result<(), GateError> {
+        let list = ListFile {
+            v: LIST_VERSION,
+            apps,
+        };
+        let bytes = serde_json::to_vec(&list).map_err(io::Error::from)?;
+        if bytes.len() > MAX_LIST_BYTES {
+            return Err(GateError::TooMany);
+        }
+        let temp = self.path.with_file_name(TEMP_FILE);
+        match fs::remove_file(&temp) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temp)?;
+        // The umask may have taken bits away.
+        file.set_permissions(Permissions::from_mode(0o600))?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        fs::rename(&temp, &self.path)?;
+        File::open(self.folder())?.sync_all()?;
+        Ok(())
+    }
+}
+
+/// An app's secret: 32 random bytes. Never printed.
+pub struct AppKey {
+    bytes: [u8; 32],
+    /// The lock on the key file, held as long as the key is.
+    _lock: Option<File>,
+}
+
+impl fmt::Debug for AppKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AppKey(..)")
+    }
+}
+
+impl AppKey {
+    pub fn from_bytes(bytes: [u8; 32]) -> AppKey {
+        AppKey { bytes, _lock: None }
+    }
+
+    /// The key of the app called `name`, kept under `folder`. While this key
+    /// is held, another server with the same name gets another key.
+    pub fn load_or_make(folder: &Path, name: &str) -> Result<AppKey, GateError> {
+        let keys = folder.join("keys");
+        make_private_folder(&keys)?;
+        let stem = hex(&Sha256::digest(name.as_bytes()));
+        for n in 0..MAX_SAME_NAME {
+            let file = open_lock_file(&keys.join(format!("{stem}.{n}.key")))?;
+            match flock(&file, FlockOperation::NonBlockingLockExclusive) {
+                Ok(()) => return AppKey::from_file(file),
+                Err(Errno::WOULDBLOCK) => continue,
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Err(GateError::TooManyKeys)
+    }
+
+    /// Read the key in a locked key file, or put a new one there when it is
+    /// empty, cut short, or could have been read by others.
+    fn from_file(mut file: File) -> Result<AppKey, GateError> {
+        let private = is_private(&file.metadata()?);
+        let mut held = Vec::new();
+        (&mut file).take(33).read_to_end(&mut held)?;
+        let bytes = match <[u8; 32]>::try_from(held) {
+            Ok(bytes) if private => bytes,
+            _ => {
+                let mut bytes = [0; 32];
+                getrandom::fill(&mut bytes).map_err(|e| io::Error::other(e.to_string()))?;
+                file.set_permissions(Permissions::from_mode(0o600))?;
+                file.set_len(0)?;
+                std::os::unix::fs::FileExt::write_all_at(&file, &bytes, 0)?;
+                file.sync_all()?;
+                bytes
+            }
+        };
+        Ok(AppKey {
+            bytes,
+            _lock: Some(file),
+        })
+    }
+
+    /// The hash Dhruva keeps: 64 lowercase hex digits.
+    pub fn sha256(&self) -> String {
+        hex(&Sha256::digest(self.bytes))
+    }
+}
+
+/// The 4 digits a person compares: the first 4 bytes of the key's hash, big
+/// endian, modulo 10000.
+pub fn code(key_sha256: &str) -> String {
+    let first = key_sha256.get(..8).unwrap_or_default();
+    let number = u32::from_str_radix(first, 16).unwrap_or_default();
+    format!("{:04}", number % 10_000)
+}
+
+/// A name fit to show: no control or direction characters, at most 40 long.
+pub fn clean_name(name: &str) -> String {
+    let hidden = |c: char| {
+        c.is_control()
+            || matches!(c,
+                '\u{061c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}')
+    };
+    let seen: String = name.chars().filter(|c| !hidden(*c)).collect();
+    let cut: String = seen.trim().chars().take(MAX_NAME_CHARS).collect();
+    match cut.trim_end() {
+        "" => "Unnamed app".to_string(),
+        name => name.to_string(),
+    }
+}
+
+/// The MCP server's own folder.
+pub fn own_dir() -> Option<PathBuf> {
+    data_dir_from(env("XDG_DATA_HOME"), env("HOME"), "dhruvad")
+}
+
+/// Dhruva's data folder, where the app keeps its files on Linux.
+pub fn dhruva_data_dir() -> Option<PathBuf> {
+    data_dir_from(env("XDG_DATA_HOME"), env("HOME"), "org.dhruvanav.dhruva")
+}
+
+fn env(name: &str) -> Option<OsString> {
+    std::env::var_os(name)
+}
+
+/// The XDG rule: a relative or empty value counts as not set.
+fn data_dir_from(xdg: Option<OsString>, home: Option<OsString>, name: &str) -> Option<PathBuf> {
+    let absolute = |value: Option<OsString>| value.map(PathBuf::from).filter(|p| p.is_absolute());
+    let base = match absolute(xdg) {
+        Some(base) => base,
+        None => absolute(home)?.join(".local/share"),
+    };
+    Some(base.join(name))
+}
+
+/// Ours, and nobody else can read or write it.
+fn is_private(meta: &fs::Metadata) -> bool {
+    meta.mode() & 0o077 == 0 && meta.uid() == rustix::process::getuid().as_raw()
+}
+
+pub(crate) fn make_private_folder(folder: &Path) -> io::Result<()> {
+    DirBuilder::new().recursive(true).mode(0o700).create(folder)
+}
+
+/// Open a file to `flock`, making it if need be. Its content is left alone.
+pub(crate) fn open_lock_file(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(OFlags::NOFOLLOW.bits() as i32)
+        .open(path)
+}
+
+pub(crate) fn is_key_hash(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn data_folders_follow_xdg_and_ignore_relative_values() {
+        let dir =
+            |xdg: &str, home: &str| data_dir_from(Some(xdg.into()), Some(home.into()), "dhruvad");
+        assert_eq!(dir("/x", "/h"), Some("/x/dhruvad".into()));
+        assert_eq!(dir("x", "/h"), Some("/h/.local/share/dhruvad".into()));
+        assert_eq!(dir("", "/h"), Some("/h/.local/share/dhruvad".into()));
+        assert_eq!(dir("", "h"), None);
+        assert_eq!(data_dir_from(None, None, "dhruvad"), None);
+    }
+}
