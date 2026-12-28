@@ -1027,3 +1027,140 @@ fn real_enc_land_is_land_and_the_mask_agrees() {
         eprintln!("mask: {tested} open cells bear out");
     }
 }
+
+/// Faults that the tests above did not catch (found by breaking the code
+/// on purpose): each test here fails if its fault is put back.
+mod guards {
+    use super::*;
+    use SegmentClass as C;
+    use dhruva_s57::{Feature, Geometry};
+    use std::sync::atomic::Ordering;
+
+    const BOX: (f64, f64, f64, f64) = (50.0, 5.0, 50.2, 5.3);
+
+    fn with(f: Vec<Feature>) -> ChartQuery {
+        ChartQuery::new(Synth::new(vec![water_cell("T", 22_000, BOX, 30.0, f)]).arc())
+    }
+
+    fn over(q: &ChartQuery, d: f64) -> C {
+        one(q, (50.05, 5.1), (50.15, 5.1), d, 0.0).class
+    }
+
+    fn pt(class: &str, a: &[(&str, &str)]) -> Feature {
+        feature(class, Geometry::Point(ll(50.1, 5.1)), a)
+    }
+
+    #[test]
+    fn unknown_depth_danger() {
+        assert_eq!(over(&with(vec![pt("OBSTRN", &[])]), 2.0), C::Shallow);
+    }
+
+    #[test]
+    fn drying_danger_at_zero_depth() {
+        let q = with(vec![pt("UWTROC", &[("WATLEV", "4")])]);
+        assert_eq!(over(&q, 0.0), C::Shallow);
+    }
+
+    #[test]
+    fn danger_area() {
+        let f = area(
+            "OBSTRN",
+            vec![ring(50.09, 5.09, 50.11, 5.11)],
+            &[("VALSOU", "1")],
+        );
+        assert_eq!(over(&with(vec![f]), 5.0), C::Shallow);
+    }
+
+    #[test]
+    fn great_circle() {
+        let cover = (59.0, 0.0, 63.0, 40.0);
+        // The arc between two points at 60 N, 20 degrees apart, bulges
+        // north of 60: a rock on the straight lat/lon line is not on it.
+        let q = ChartQuery::new(
+            Synth::new(vec![water_cell(
+                "G",
+                90_000,
+                cover,
+                50.0,
+                vec![rock(60.0, 20.0, 1.0)],
+            )])
+            .arc(),
+        );
+        let r = one(&q, (60.0, 10.0), (60.0, 30.0), 5.0, 0.0);
+        assert_eq!(r.class, C::Clear, "{r:?}");
+        // The latitude of the arc at 20 E.
+        let lat = {
+            let (p, dl) = (60f64.to_radians(), 20f64.to_radians());
+            let (bx, by) = (p.cos() * dl.cos(), p.cos() * dl.sin());
+            (p.sin() + p.sin())
+                .atan2(((p.cos() + bx).powi(2) + by * by).sqrt())
+                .to_degrees()
+        };
+        let q = ChartQuery::new(
+            Synth::new(vec![water_cell(
+                "G",
+                90_000,
+                cover,
+                50.0,
+                vec![rock(lat, 20.0, 1.0)],
+            )])
+            .arc(),
+        );
+        assert_eq!(
+            one(&q, (60.0, 10.0), (60.0, 30.0), 5.0, 5.0).class,
+            C::Shallow
+        );
+    }
+
+    #[test]
+    fn across_180() {
+        let w = water_cell("W", 22_000, (10.0, 179.8, 10.2, 180.0), 30.0, vec![]);
+        let e = water_cell(
+            "E",
+            22_000,
+            (10.0, -180.0, 10.2, -179.8),
+            30.0,
+            vec![rock(10.1, -179.95, 1.0)],
+        );
+        let q = ChartQuery::new(Synth::new(vec![w, e]).arc());
+        let r = one(&q, (10.1, 179.9), (10.1, -179.9), 5.0, 50.0);
+        assert_eq!(r.class, C::Shallow, "{r:?}");
+        let r = one(&q, (10.05, 179.9), (10.05, -179.9), 5.0, 50.0);
+        assert_eq!(r.class, C::Clear, "{r:?}");
+        // Clearance from the west side reaches a rock just east of 180.
+        let w = water_cell("W", 22_000, (10.0, 179.8, 10.2, 180.0), 30.0, vec![]);
+        let e = water_cell(
+            "E",
+            22_000,
+            (10.0, -180.0, 10.2, -179.8),
+            30.0,
+            vec![rock(10.1, -179.9999, 1.0)],
+        );
+        let q = ChartQuery::new(Synth::new(vec![w, e]).arc());
+        assert_eq!(
+            one(&q, (10.1, 179.9), (10.1, 179.999), 5.0, 500.0).class,
+            C::Shallow
+        );
+    }
+
+    #[test]
+    fn new_generation_is_read() {
+        let s = Arc::new(Synth::new(vec![water_cell("T", 22_000, BOX, 3.0, vec![])]));
+        let q = ChartQuery::new(s.clone());
+        assert_eq!(over(&q, 5.0), C::Shallow);
+        let n = q.tiles_built();
+        assert_eq!(over(&q, 5.0), C::Shallow);
+        assert_eq!(q.tiles_built(), n);
+        s.generation.store(2, Ordering::Relaxed);
+        over(&q, 5.0);
+        assert!(q.tiles_built() > n);
+    }
+
+    #[test]
+    fn coarse_rock_under_finer_chart() {
+        let c = water_cell("C", 90_000, BOX, 30.0, vec![rock(50.1, 5.1, 1.0)]);
+        let f = water_cell("F", 5_000, (50.05, 5.05, 50.15, 5.15), 30.0, vec![]);
+        let q = ChartQuery::new(Synth::new(vec![c, f]).arc());
+        assert_eq!(over(&q, 5.0), C::Clear);
+    }
+}
