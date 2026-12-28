@@ -19,7 +19,9 @@ import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'fakes/download_fixtures.dart';
+
 import 'package:dhruva_fakes/fake_engine_api.dart';
+
 import 'fakes/test_view.dart';
 
 class _MemStore implements TidePrefsStore {

@@ -22,6 +22,7 @@ import 'package:dhruva_fakes/fake_chart_import_platform.dart';
 import 'package:dhruva_fakes/fake_engine_api.dart';
 import 'package:dhruva_fakes/fake_gpx_files.dart';
 import 'package:dhruva_fakes/fake_settings_platform.dart';
+
 import 'fakes/test_view.dart';
 import 'helpers/open_settings_row.dart';
 import 'helpers/strips_beside.dart';

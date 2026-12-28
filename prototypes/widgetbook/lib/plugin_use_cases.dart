@@ -25,7 +25,7 @@ Future<void> _wait(int ms) => Future<void>.delayed(Duration(milliseconds: ms));
 /// Menu, then the plugin's row: the panel opens beside the chart on a
 /// laptop, as a sheet on a phone.
 _Step _open(int s, String plugin, String what) =>
-    (w) => ScriptStep(Duration(seconds: s), 'Crew opens Menu, then $what.', (
+    (w) => ScriptStep(Duration(seconds: s), 'Menu › $what', (
       d,
     ) async {
       await d.press(const Key('menuButton'));
@@ -47,32 +47,32 @@ _Step _tap(int s, String label, String button) =>
 // ---- weather ----
 
 final _wxDownload = <_Step>[
-  _say(1, 'A route is active, so the area is already around it.'),
+  _say(1, 'Route active: area set'),
   _open(2, _wx, 'Weather'),
-  _tap(5, 'GFS, 3 days, about 6.6 MB: crew taps Download.', 'Download'),
-  _say(8, 'NOAA counts the steps; Cancel works all the time.'),
-  _say(12, 'Done: the new forecast is on the chart and in the list.'),
+  _tap(5, 'GFS, 3 days, 6.6 MB: Download', 'Download'),
+  _say(8, 'Steps counted; Cancel any time'),
+  _say(12, 'On chart and in list'),
   (w) => ScriptStep(
     const Duration(seconds: 15),
-    'Crew taps Open GRIB file… (a club file with bad messages).',
+    'Open GRIB file (bad messages)',
     (d) {
       w.weather?.file = GribFile.mixed;
       return d.pressText('Open GRIB file…');
     },
   ),
-  _say(18, 'What could not be read is named; the rest is shown.'),
+  _say(18, 'Unreadable parts named'),
 ];
 
 final _wxServerFails = <_Step>[
   (w) => ScriptStep(
     const Duration(seconds: 1),
-    'grib.bosun.io will not answer this time.',
+    'grib.bosun.io down',
     (_) => w.weather?.server = ServerAnswer.down,
   ),
   _open(2, _wx, 'Weather'),
   (w) => ScriptStep(
     const Duration(seconds: 5),
-    'Crew picks DWD ICON 0.25° (community server).',
+    'Pick DWD ICON (community)',
     (_) => _ui(
       w,
       _wx,
@@ -80,26 +80,24 @@ final _wxServerFails = <_Step>[
       const UiActionDto(kind: UiActionKind.setChoice, index: 2),
     ),
   ),
-  _tap(7, 'Crew taps Download.', 'Download'),
-  _say(9, 'No answer: the forecast on the chart stays; GFS is one tap away.'),
-  (w) => ScriptStep(
-    const Duration(seconds: 12),
-    'Crew taps Get GFS from NOAA instead, then Download.',
-    (d) async {
-      w.weather?.server = ServerAnswer.works;
-      await d.pressText('Get GFS from NOAA instead');
-      await _wait(800);
-      await d.pressText('Download');
-    },
-  ),
-  _say(18, 'GFS downloads from NOAA.'),
+  _tap(7, 'Download', 'Download'),
+  _say(9, 'No answer: chart keeps old forecast'),
+  (w) => ScriptStep(const Duration(seconds: 12), 'GFS from NOAA, Download', (
+    d,
+  ) async {
+    w.weather?.server = ServerAnswer.works;
+    await d.pressText('Get GFS from NOAA instead');
+    await _wait(800);
+    await d.pressText('Download');
+  }),
+  _say(18, 'GFS downloading'),
 ];
 
 final _wxBigCancel = <_Step>[
   _open(1, _wx, 'Weather'),
   (w) => ScriptStep(
     const Duration(seconds: 4),
-    'Crew sets 7 days: about 15 MB.',
+    '7 days: 15 MB',
     (_) => _ui(
       w,
       _wx,
@@ -107,37 +105,29 @@ final _wxBigCancel = <_Step>[
       const UiActionDto(kind: UiActionKind.setNumber, number: 7),
     ),
   ),
-  _tap(
-    6,
-    'Download: over 10 MB, so it asks once more, in the panel.',
-    'Download',
-  ),
-  _tap(9, 'Crew taps Download 15.4 MB.', 'Download 15.4 MB'),
-  _tap(12, 'Crew taps Cancel halfway: the steps so far are kept.', 'Cancel'),
-  _tap(15, 'Crew taps Resume: it goes on from there.', 'Resume'),
+  _tap(6, 'Over 10 MB: asks first', 'Download'),
+  _tap(9, 'Confirm', 'Download 15.4 MB'),
+  _tap(12, 'Cancel: steps kept', 'Cancel'),
+  _tap(15, 'Resume', 'Resume'),
   _say(20, 'Done.'),
 ];
 
 final _wxProblems = <_Step>[
   (w) => ScriptStep(
     const Duration(seconds: 1),
-    'NOAA will ask us to slow down (429).',
+    'NOAA will send 429',
     (_) => w.weather?.server = ServerAnswer.slowDown,
   ),
   _open(2, _wx, 'Weather'),
-  _tap(5, 'Crew taps Download.', 'Download'),
-  _say(9, '429: it stops, names the source, and does not retry.'),
-  (w) => ScriptStep(
-    const Duration(seconds: 12),
-    'Now the storage is full. Crew taps Download again.',
-    (d) {
-      w.weather?.server = ServerAnswer.noRoom;
-      return d.pressText('Download');
-    },
-  ),
-  _say(16, 'No room: it says to delete a saved forecast.'),
-  _tap(19, 'Crew taps Delete on a saved forecast: asked in place.', 'Delete'),
-  _tap(22, 'Crew taps Delete again to confirm.', 'Delete'),
+  _tap(5, 'Download', 'Download'),
+  _say(9, '429: stops, no retry'),
+  (w) => ScriptStep(const Duration(seconds: 12), 'Storage full: Download', (d) {
+    w.weather?.server = ServerAnswer.noRoom;
+    return d.pressText('Download');
+  }),
+  _say(16, 'No room'),
+  _tap(19, 'Delete: asks in place', 'Delete'),
+  _tap(22, 'Confirm delete', 'Delete'),
 ];
 
 // ---- routing ----
@@ -148,14 +138,14 @@ LatLonDto _harbour(World w) =>
 final _wrSave = <_Step>[
   (w) => ScriptStep(
     const Duration(seconds: 1),
-    'A short run (8 s) for the demo.',
+    '8 s run',
     (_) => w.routing?.runTakes = const Duration(seconds: 8),
   ),
   _open(2, _wr, 'Weather routing'),
-  _say(5, 'Compute waits for a destination; the reason is under it.'),
+  _say(5, 'Compute needs a To'),
   (w) => ScriptStep(
     const Duration(seconds: 7),
-    'Crew sets To: Harbour Bay.',
+    'To: Harbour Bay',
     (_) => _ui(
       w,
       _wr,
@@ -163,62 +153,54 @@ final _wrSave = <_Step>[
       UiActionDto(kind: UiActionKind.setPosition, at: _harbour(w)),
     ),
   ),
-  _tap(9, 'Crew taps Compute.', 'Compute'),
-  _say(11, 'Loading weather, checking charts, then isochrones.'),
-  _say(19, 'Arrive Wed 13:28. The legs table is below.'),
-  _tap(
-    21,
-    'Crew taps Save as route: a draft, not a route yet.',
-    'Save as route',
-  ),
-  _say(23, 'The app\'s drafts strip shows it; approve there to keep it.'),
+  _tap(9, 'Compute', 'Compute'),
+  _say(11, 'Weather, charts, isochrones'),
+  _say(19, 'Arrive Wed 13:28'),
+  _tap(21, 'Save as route: a draft', 'Save as route'),
+  _say(23, 'In drafts strip'),
 ];
 
 final _wrCancel = <_Step>[
   _open(1, _wr, 'Weather routing'),
-  (w) => ScriptStep(
-    const Duration(seconds: 4),
-    'Crew sets To: Harbour Bay and taps Compute.',
-    (d) async {
-      await _ui(
-        w,
-        _wr,
-        'to',
-        UiActionDto(kind: UiActionKind.setPosition, at: _harbour(w)),
-      );
-      await _wait(600);
-      await d.pressText('Compute');
-    },
-  ),
-  _say(9, 'It says the time left once the run passes 10 s.'),
-  _tap(12, 'Crew taps Cancel.', 'Cancel'),
-  _say(14, 'Cancelled: Compute again or Clear.'),
+  (w) => ScriptStep(const Duration(seconds: 4), 'To: Harbour Bay, Compute', (
+    d,
+  ) async {
+    await _ui(
+      w,
+      _wr,
+      'to',
+      UiActionDto(kind: UiActionKind.setPosition, at: _harbour(w)),
+    );
+    await _wait(600);
+    await d.pressText('Compute');
+  }),
+  _say(9, 'Time left after 10 s'),
+  _tap(12, 'Cancel', 'Cancel'),
+  _say(14, 'Cancelled'),
 ];
 
 final _wrBlocked = <_Step>[
   (w) => ScriptStep(
     const Duration(seconds: 1),
-    'Case: no way through (8 s run).',
+    'No way through, 8 s run',
     (_) => w.routing
       ?..kase = RouteCase.blocked
       ..runTakes = const Duration(seconds: 8),
   ),
   _open(2, _wr, 'Weather routing'),
-  (w) => ScriptStep(
-    const Duration(seconds: 5),
-    'Crew sets To: Harbour Bay and taps Compute.',
-    (d) async {
-      await _ui(
-        w,
-        _wr,
-        'to',
-        UiActionDto(kind: UiActionKind.setPosition, at: _harbour(w)),
-      );
-      await _wait(600);
-      await d.pressText('Compute');
-    },
-  ),
-  _say(12, 'Stopped: land or shoal blocks every heading; what to try next.'),
+  (w) => ScriptStep(const Duration(seconds: 5), 'To: Harbour Bay, Compute', (
+    d,
+  ) async {
+    await _ui(
+      w,
+      _wr,
+      'to',
+      UiActionDto(kind: UiActionKind.setPosition, at: _harbour(w)),
+    );
+    await _wait(600);
+    await d.pressText('Compute');
+  }),
+  _say(12, 'Blocked: land or shoal'),
 ];
 
 final pluginDirectories = <WidgetbookNode>[

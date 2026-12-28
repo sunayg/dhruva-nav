@@ -319,11 +319,7 @@ class WeatherSim extends SimPlugin {
     switch (_phase) {
       case _Phase.confirm:
         return [
-          status(
-            'confirm',
-            'This download is about $mb MB. Download anyway?',
-            warn: true,
-          ),
+          status('confirm', 'About $mb MB. Download?', warn: true),
           row('confirmRow', [
             button('downloadBig', 'Download $mb MB', ButtonStyleDto.primary),
             button('notNow', 'Not now'),
@@ -355,9 +351,8 @@ class WeatherSim extends SimPlugin {
         out.addAll([
           status(
             'over',
-            'Saved forecasts use ${_used.round()} MB, over your 200 MB. '
-                'Delete the oldest (${o.title}, run ${o.run}, ${o.age}, '
-                '${_mbText(o.mb)} MB)?',
+            '${_used.round()} MB saved, over 200 MB. Delete oldest '
+                '(${o.title} ${o.run}, ${_mbText(o.mb)} MB)?',
             warn: true,
           ),
           button('delOld:${o.id}', 'Delete it', ButtonStyleDto.danger),
@@ -365,9 +360,7 @@ class WeatherSim extends SimPlugin {
       }
     }
     if (_saved.isEmpty) {
-      out.add(
-        caption('none', 'None yet. Download a forecast or open a GRIB file.'),
-      );
+      out.add(caption('none', 'None yet'));
     }
     for (final d in _saved) {
       out.add(divider('div:${d.id}'));
@@ -502,7 +495,7 @@ class WeatherSim extends SimPlugin {
       final steps = _steps;
       final keptSteps = (_stoppedAt * steps).round();
       _msg = () => column([
-        status('msg', 'Stopped. $keptSteps of $steps steps kept. $kept'),
+        status('msg', 'Stopped · $keptSteps of $steps kept. $kept'),
         button('resume', 'Resume', ButtonStyleDto.primary),
       ]);
     } else {
@@ -550,14 +543,12 @@ class WeatherSim extends SimPlugin {
       ]),
       ServerAnswer.slowDown => () => status(
         'msg',
-        'NOAA asked us to slow down (429). Download stopped; try again '
-            'later. $pct% kept. $kept',
+        'NOAA busy (429) · $pct% kept. Try later. $kept',
         warn: true,
       ),
       ServerAnswer.noRoom => () => status(
         'msg',
-        'No room left for forecasts. Delete a saved forecast below, then '
-            'try again. $kept',
+        'Storage full · delete a forecast below. $kept',
         warn: true,
       ),
       ServerAnswer.works => null,
@@ -586,11 +577,7 @@ class WeatherSim extends SimPlugin {
         true,
       ),
     );
-    _msg = () => status(
-      'msg',
-      'Done. ${m.name}, run $run, is on the chart. Use the time bar to step '
-          'through it.',
-    );
+    _msg = () => status('msg', '${m.name} $run on chart');
     changed();
   }
 
@@ -609,16 +596,13 @@ class WeatherSim extends SimPlugin {
       ),
     );
     _msg = good
-        ? () => status(
-            'msg',
-            'Opened saildocs-gfs.grb: wind, pressure, rain. It is on the chart.',
-          )
+        ? () =>
+              status('msg', 'saildocs-gfs.grb on chart · wind, pressure, rain')
         : () => status(
             'msg',
-            'Opened club-forecast.grb2: wind and pressure are on the chart. '
-                'In the file, not shown yet: air temperature, humidity. Could '
-                'not read 2 messages: no. 14 (PNG packing, not supported), '
-                'no. 15 (damaged).',
+            'club-forecast.grb2 on chart · wind, pressure. '
+                'Not shown: air temp, humidity. '
+                'Unreadable: msg 14 (PNG packing), msg 15 (damaged)',
             warn: true,
           );
   }

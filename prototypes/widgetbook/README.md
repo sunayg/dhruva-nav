@@ -23,6 +23,14 @@ that does not exist in Dart yet is often faster as a single HTML file.
   rings and button states animate as with a finger.
 - `lib/use_cases.dart`: Man overboard (alarm, Silence, strip) and Safety
   strips (anchor and GPS-off strips over a page, anchor drags, Stop).
+- `lib/plugin_sim.dart`: `PluginApi`, the fake engine plus fake plugins.
+  A `SimPlugin` answers the app's real plugin panel with a node tree and
+  takes its actions, so the panel, Menu row and drafts strip are the
+  app's own code.
+- `lib/weather_sim.dart`, `lib/routing_sim.dart`: the Weather and Weather
+  routing panels, after the HTML mocks in `docs/superpowers/specs/`.
+- `lib/plugin_use_cases.dart`: their played flows and problem cases, and
+  a knobs use case each (server answer, file, route case, run time).
 - `tool/frb_web_int.sh`: the bridge patch (see below).
 - `tool/serve.py`: serves the build gzipped, on one address.
 
@@ -64,10 +72,14 @@ Open `http://<tailscale-ip>:8765` on a phone or laptop in your tailnet.
 3. `steps` is the played sequence: `ScriptStep(at, label, run)`. A step
    sends an event (`world.api.emit…`, `world.gpsOff.value = true`) or
    taps a real button with `driver.press(const Key('…'))`. Give the
-   button a key in the app if it has none. Keep the label a short
-   sentence: it is the caption.
+   button a key in the app if it has none. `driver.pressText('…')`
+   taps a button by its label (plugin panels have no keys). Keep the
+   label a short phrase: it is the caption.
 4. Knobs (`context.knobs.boolean`) suit states to flip by hand.
-5. Build, then check it in all three colours, both sizes and both
+5. A plugin panel: subclass `SimPlugin` (`build` returns the node tree,
+   `act` takes the actions, `changed()` redraws), add it with
+   `world.api.addSim`, and put the use case in `lib/plugin_use_cases.dart`.
+6. Build, then check it in all three colours, both sizes and both
    viewports.
 
 ## Bridge upgrades

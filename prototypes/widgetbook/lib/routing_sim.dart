@@ -154,7 +154,7 @@ class RoutingSim extends SimPlugin {
         : _noBoat
         ? 'Add your boat first'
         : _noWx
-        ? 'No wind forecast covers this area'
+        ? 'No wind forecast'
         : null;
     return column([
       positionField('from', 'From (the boat)', boat),
@@ -169,19 +169,11 @@ class RoutingSim extends SimPlugin {
         _leaveMs ?? DateTime.now().millisecondsSinceEpoch,
       ),
       if (_noBoat)
-        fileField(
-          'boat',
-          'Boat: add a polar file, from your sailmaker or designer',
-          null,
-        )
+        fileField('boat', 'Boat: add polar file', null)
       else
         fileField('boat', 'Boat', 'Cruiser 35 (polar file)'),
       if (_noWx)
-        status(
-          'wx',
-          'Wind: no forecast here. Get one in Weather first.',
-          warn: true,
-        )
+        status('wx', 'No wind forecast here', warn: true)
       else
         facts('wx', [
           ('Wind', 'GFS 0.25°'),
@@ -204,10 +196,7 @@ class RoutingSim extends SimPlugin {
     return column([
       heading('stage', 'Routing…'),
       progress('progress', sub, f, _job),
-      caption(
-        'hint',
-        'You can keep using the chart. Close this panel; the run goes on.',
-      ),
+      caption('hint', 'Runs on if you close the panel'),
     ]);
   }
 
@@ -218,10 +207,7 @@ class RoutingSim extends SimPlugin {
       case _How.cancelled:
         return column([
           heading('h', 'Cancelled'),
-          caption(
-            'sub',
-            'The isochrones so far stay on the chart until you clear them.',
-          ),
+          caption('sub', 'Isochrones stay until cleared'),
           row('btns', [
             button('again', 'Compute again', ButtonStyleDto.primary),
             button('clear', 'Clear'),
@@ -229,13 +215,7 @@ class RoutingSim extends SimPlugin {
         ]);
       case _How.background:
         return column([
-          status(
-            'bg',
-            'Routing stopped: Dhruva was in the background. Android pauses '
-                'it about 10 s after you switch apps. Run again and keep '
-                'Dhruva open.',
-            warn: true,
-          ),
+          status('bg', 'Stopped in background · keep Dhruva open', warn: true),
           row('btns', [
             button('again', 'Run again', ButtonStyleDto.primary),
             button('clear', 'Clear'),
@@ -245,9 +225,7 @@ class RoutingSim extends SimPlugin {
         return column([
           status(
             'blocked',
-            'No way through. Land or water shallower than 3.0 m blocks every '
-                'heading past the island. Try a smaller safety depth or '
-                'clearance in Route settings, or another destination.',
+            'No way through · land or under 3.0 m past the island',
             warn: true,
           ),
           row('btns', [
@@ -272,19 +250,11 @@ class RoutingSim extends SimPlugin {
               ('Average', '5.2 kn'),
               ('Leave', leave),
             ]),
-          if (ended)
-            status(
-              'ends',
-              'The wind forecast ends before arrival. The route stops where '
-                  'the forecast stops. Load a longer forecast to route all '
-                  'the way.',
-              warn: true,
-            ),
+          if (ended) status('ends', 'Forecast ends before arrival', warn: true),
           if (unknown)
             status(
               'unknown',
-              '6.1 nm with unknown depth (dashed). Only the world map covers '
-                  'that water: check it on a proper chart before you go.',
+              '6.1 nm unknown depth (dashed) · check a chart',
               warn: true,
             ),
           row('btns', [
@@ -295,12 +265,7 @@ class RoutingSim extends SimPlugin {
             ),
             button('edit', 'Change'),
           ]),
-          if (_drafted)
-            status(
-              'sent',
-              'Sent to drafts: approve it there to keep it. Nothing is '
-                  'activated.',
-            ),
+          if (_drafted) status('sent', 'In drafts · approve to keep'),
           section('legs', 'Legs and weather', [
             table(
               'legsT',
@@ -334,11 +299,7 @@ class RoutingSim extends SimPlugin {
         // The chart's centre; a tap on Harbour Bay names it.
         _to = a.at == null ? _harbour : _near(a.at!, _harbour) ?? a.at;
       case 'from':
-        _note = status(
-          'note',
-          'The route starts at the boat. A mark or a point on the chart '
-              'would go here.',
-        );
+        _note = status('note', 'Starts at the boat');
       case 'addStop':
         _stops.add(
           _stops.isEmpty
@@ -357,10 +318,10 @@ class RoutingSim extends SimPlugin {
           _note = status(
             'note',
             _to == null
-                ? 'Choose where to go first.'
+                ? 'Set To first'
                 : _noBoat
-                ? 'Add your boat first.'
-                : 'No wind forecast covers this area. Get one in Weather.',
+                ? 'Add boat first'
+                : 'No wind forecast',
             warn: true,
           );
         } else {
@@ -379,11 +340,7 @@ class RoutingSim extends SimPlugin {
         if (!_drafted) _propose();
         _drafted = true;
       case 'settings':
-        _note = status(
-          'note',
-          'Route settings (headings, penalties, depth, clearance) are on '
-              'the plugin\'s settings page: Menu, Plugins, Weather routing.',
-        );
+        _note = status('note', 'Settings: Menu › Plugins › Weather routing');
     }
     changed();
   }
