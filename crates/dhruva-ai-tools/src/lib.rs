@@ -24,3 +24,5 @@ mod socket;
 /// gate.
 #[cfg(feature = "reader")]
 pub mod tools;
+#[cfg(feature = "gate")]
+pub mod vpn;
