@@ -277,21 +277,18 @@ class WeatherSim extends SimPlugin {
       section('get', 'Get a forecast', [
         areaField(
           'area',
-          _areaFromRoute && _area != null
-              ? 'Area (around the active route)'
-              : 'Area',
+          _areaFromRoute && _area != null ? 'Area (route)' : 'Area',
           _area,
         ),
-        if (_area == null)
-          caption('areaHint', 'Not set. Draw the area you will sail in.'),
+        if (_area == null) caption('areaHint', 'Not set'),
         choice('model', 'Model', [
           for (final x in _models)
             x.group == 'Currents' ? '${x.name}, currents' : x.name,
         ], _models.indexOf(m)),
         caption(
           'modelCap',
-          '${m.res}, up to ${m.days} days. ${m.lic}'
-              '${m.bosun ? '. Via grib.bosun.io, community server, best effort.' : '.'}',
+          '${m.days} days max · ${m.lic}'
+              '${m.bosun ? ' · community server' : ''}',
         ),
         slider('days', 'Length, days', _days.toDouble(), 1, m.days.toDouble()),
         if (!m.bosun) toggle('more', 'More choices', _more),
@@ -301,14 +298,14 @@ class WeatherSim extends SimPlugin {
             'Every 3 h',
             'Every 6 h',
           ], [1, 3, 6].indexOf(_step)),
-          caption('getCap', 'What to get. Wind always comes.'),
+          caption('getCap', 'Wind always'),
           toggle('gust', 'Gusts', _get['gust']!),
           toggle('pressure', 'Pressure', _get['pressure']!),
           toggle('waves', 'Waves', _get['waves']!),
           toggle('rain', 'Rain', _get['rain']!),
         ],
         heading('size', 'About $mb MB'),
-        caption('privacy', '$_server will see the area you ask for.'),
+        caption('privacy', 'Area sent to $_server'),
         ..._action(mb),
       ]),
       section('savedSec', 'Saved forecasts', _savedNodes()),
@@ -351,8 +348,7 @@ class WeatherSim extends SimPlugin {
         out.addAll([
           status(
             'over',
-            '${_used.round()} MB saved, over 200 MB. Delete oldest '
-                '(${o.title} ${o.run}, ${_mbText(o.mb)} MB)?',
+            'Over 200 MB · delete ${o.title} ${o.run}?',
             warn: true,
           ),
           button('delOld:${o.id}', 'Delete it', ButtonStyleDto.danger),
@@ -373,7 +369,7 @@ class WeatherSim extends SimPlugin {
         ),
       );
       if (_delAsk == d.id) {
-        out.add(text('ask:${d.id}', 'Delete this forecast?'));
+        out.add(text('ask:${d.id}', 'Delete?'));
         out.add(
           row('askRow:${d.id}', [
             button('del:${d.id}', 'Delete', ButtonStyleDto.danger),
@@ -384,12 +380,7 @@ class WeatherSim extends SimPlugin {
         out.add(button('delAsk:${d.id}', 'Delete'));
       }
     }
-    out.add(
-      caption(
-        'used',
-        '${_used.round()} of 200 MB used. Change the limit in the plugin\'s settings.',
-      ),
-    );
+    out.add(caption('used', '${_used.round()} of 200 MB'));
     return out;
   }
 
@@ -417,7 +408,7 @@ class WeatherSim extends SimPlugin {
         _get[node] = a.on_ ?? false;
       case 'download':
         if (_area == null) {
-          _msg = () => status('msg', 'Draw an area first.', warn: true);
+          _msg = () => status('msg', 'Draw an area first', warn: true);
         } else if (_sizeMb > 10) {
           _phase = _Phase.confirm;
           _msg = null;
@@ -489,13 +480,13 @@ class WeatherSim extends SimPlugin {
     if (job != _job || !_busy) return;
     dispose(); // stops the download's timer
     _phase = _Phase.idle;
-    const kept = 'The forecast already on the chart stays.';
+    const kept = 'Old forecast kept.';
     if (!_m.bosun) {
       _stoppedAt = _progress;
       final steps = _steps;
       final keptSteps = (_stoppedAt * steps).round();
       _msg = () => column([
-        status('msg', 'Stopped · $keptSteps of $steps kept. $kept'),
+        status('msg', 'Stopped · $keptSteps of $steps kept'),
         button('resume', 'Resume', ButtonStyleDto.primary),
       ]);
     } else {
@@ -507,48 +498,36 @@ class WeatherSim extends SimPlugin {
 
   void _fail(ServerAnswer kind) {
     _phase = _Phase.idle;
-    const kept = 'The forecast already on the chart stays.';
+    const kept = 'Old forecast kept.';
     final currents = _m.group == 'Currents';
-    final gfs = button(
-      'gfs',
-      'Get GFS from NOAA instead',
-      ButtonStyleDto.primary,
-    );
+    final gfs = button('gfs', 'Get GFS instead', ButtonStyleDto.primary);
     final pct = (_progress * 100).round();
     _msg = switch (kind) {
       ServerAnswer.tooLarge => () => column([
-        status(
-          'msg',
-          'grib.bosun.io said: "requested area is too large". $kept',
-          warn: true,
-        ),
+        status('msg', 'Area too large · $kept', warn: true),
         gfs,
       ]),
       ServerAnswer.down => () => column([
         status(
           'msg',
-          'grib.bosun.io did not answer. $kept'
-              '${currents ? ' Currents have no other source yet.' : ''}',
+          'No answer · $kept'
+              '${currents ? ' No other currents source.' : ''}',
           warn: true,
         ),
         if (!currents) gfs,
       ]),
       ServerAnswer.outdated => () => column([
-        status(
-          'msg',
-          'grib.bosun.io says this model is out of date. $kept',
-          warn: true,
-        ),
+        status('msg', 'Model out of date · $kept', warn: true),
         gfs,
       ]),
       ServerAnswer.slowDown => () => status(
         'msg',
-        'NOAA busy (429) · $pct% kept. Try later. $kept',
+        'NOAA busy (429) · try later. $kept',
         warn: true,
       ),
       ServerAnswer.noRoom => () => status(
         'msg',
-        'Storage full · delete a forecast below. $kept',
+        'Storage full · delete one below',
         warn: true,
       ),
       ServerAnswer.works => null,
@@ -596,13 +575,10 @@ class WeatherSim extends SimPlugin {
       ),
     );
     _msg = good
-        ? () =>
-              status('msg', 'saildocs-gfs.grb on chart · wind, pressure, rain')
+        ? () => status('msg', 'saildocs-gfs.grb on chart')
         : () => status(
             'msg',
-            'club-forecast.grb2 on chart · wind, pressure. '
-                'Not shown: air temp, humidity. '
-                'Unreadable: msg 14 (PNG packing), msg 15 (damaged)',
+            'club-forecast.grb2 on chart · 2 messages unreadable',
             warn: true,
           );
   }

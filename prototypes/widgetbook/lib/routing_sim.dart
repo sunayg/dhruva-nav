@@ -150,9 +150,9 @@ class RoutingSim extends SimPlugin {
   UiNodeDto _plan() {
     final to = _to;
     final why = to == null
-        ? 'Choose where to go'
+        ? 'Set To'
         : _noBoat
-        ? 'Add your boat first'
+        ? 'Add boat'
         : _noWx
         ? 'No wind forecast'
         : null;
@@ -169,11 +169,11 @@ class RoutingSim extends SimPlugin {
         _leaveMs ?? DateTime.now().millisecondsSinceEpoch,
       ),
       if (_noBoat)
-        fileField('boat', 'Boat: add polar file', null)
+        fileField('boat', 'Boat: add polar', null)
       else
-        fileField('boat', 'Boat', 'Cruiser 35 (polar file)'),
+        fileField('boat', 'Boat', 'Cruiser 35'),
       if (_noWx)
-        status('wx', 'No wind forecast here', warn: true)
+        status('wx', 'No wind forecast', warn: true)
       else
         facts('wx', [
           ('Wind', 'GFS 0.25°'),
@@ -196,7 +196,7 @@ class RoutingSim extends SimPlugin {
     return column([
       heading('stage', 'Routing…'),
       progress('progress', sub, f, _job),
-      caption('hint', 'Runs on if you close the panel'),
+      caption('hint', 'Runs on if closed'),
     ]);
   }
 
@@ -215,7 +215,7 @@ class RoutingSim extends SimPlugin {
         ]);
       case _How.background:
         return column([
-          status('bg', 'Stopped in background · keep Dhruva open', warn: true),
+          status('bg', 'Stopped in background', warn: true),
           row('btns', [
             button('again', 'Run again', ButtonStyleDto.primary),
             button('clear', 'Clear'),
@@ -223,13 +223,9 @@ class RoutingSim extends SimPlugin {
         ]);
       case _How.blocked:
         return column([
-          status(
-            'blocked',
-            'No way through · land or under 3.0 m past the island',
-            warn: true,
-          ),
+          status('blocked', 'No way through · land or shoal', warn: true),
           row('btns', [
-            button('edit', 'Change the route', ButtonStyleDto.primary),
+            button('edit', 'Change', ButtonStyleDto.primary),
             button('clear', 'Clear'),
           ]),
         ]);
@@ -251,12 +247,7 @@ class RoutingSim extends SimPlugin {
               ('Leave', leave),
             ]),
           if (ended) status('ends', 'Forecast ends before arrival', warn: true),
-          if (unknown)
-            status(
-              'unknown',
-              '6.1 nm unknown depth (dashed) · check a chart',
-              warn: true,
-            ),
+          if (unknown) status('unknown', '6.1 nm unknown depth', warn: true),
           row('btns', [
             button(
               'save',
@@ -265,7 +256,7 @@ class RoutingSim extends SimPlugin {
             ),
             button('edit', 'Change'),
           ]),
-          if (_drafted) status('sent', 'In drafts · approve to keep'),
+          if (_drafted) status('sent', 'In drafts'),
           section('legs', 'Legs and weather', [
             table(
               'legsT',
@@ -301,11 +292,7 @@ class RoutingSim extends SimPlugin {
       case 'from':
         _note = status('note', 'Starts at the boat');
       case 'addStop':
-        _stops.add(
-          _stops.isEmpty
-              ? 'Stop: Cowes, 12 h'
-              : 'Via: Nab Tower, leave to port, 0.5 nm',
-        );
+        _stops.add(_stops.isEmpty ? 'Stop: Cowes, 12 h' : 'Via: Nab Tower');
       case 'rm':
         _stops.removeAt(int.parse(parts[1]));
       case 'leave':
@@ -318,9 +305,9 @@ class RoutingSim extends SimPlugin {
           _note = status(
             'note',
             _to == null
-                ? 'Set To first'
+                ? 'Set To'
                 : _noBoat
-                ? 'Add boat first'
+                ? 'Add boat'
                 : 'No wind forecast',
             warn: true,
           );
@@ -340,7 +327,7 @@ class RoutingSim extends SimPlugin {
         if (!_drafted) _propose();
         _drafted = true;
       case 'settings':
-        _note = status('note', 'Settings: Menu › Plugins › Weather routing');
+        _note = status('note', 'Menu › Plugins › Weather routing');
     }
     changed();
   }

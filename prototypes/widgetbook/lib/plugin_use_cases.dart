@@ -25,9 +25,7 @@ Future<void> _wait(int ms) => Future<void>.delayed(Duration(milliseconds: ms));
 /// Menu, then the plugin's row: the panel opens beside the chart on a
 /// laptop, as a sheet on a phone.
 _Step _open(int s, String plugin, String what) =>
-    (w) => ScriptStep(Duration(seconds: s), 'Menu › $what', (
-      d,
-    ) async {
+    (w) => ScriptStep(Duration(seconds: s), 'Menu › $what', (d) async {
       await d.press(const Key('menuButton'));
       await _wait(700);
       await d.scrollAndPress(Key('menuExtra_$plugin/main'));
@@ -82,11 +80,11 @@ final _wxServerFails = <_Step>[
   ),
   _tap(7, 'Download', 'Download'),
   _say(9, 'No answer: chart keeps old forecast'),
-  (w) => ScriptStep(const Duration(seconds: 12), 'GFS from NOAA, Download', (
+  (w) => ScriptStep(const Duration(seconds: 12), 'Get GFS instead, Download', (
     d,
   ) async {
     w.weather?.server = ServerAnswer.works;
-    await d.pressText('Get GFS from NOAA instead');
+    await d.pressText('Get GFS instead');
     await _wait(800);
     await d.pressText('Download');
   }),
