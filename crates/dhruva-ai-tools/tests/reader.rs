@@ -179,8 +179,11 @@ fn sees_dhruvas_charts_and_tides() {
     );
     let png = r.tile_png(3, 2, 3, ColourMode::Night).unwrap();
     assert!(png.starts_with(b"\x89PNG"));
-    assert_eq!(station_ids(r.stations_in(INVENTED, at, 100)), user);
-    assert_eq!(station_ids(r.stations_in(SF_BAY, at, 100)), builtin);
+    assert_eq!(station_ids(r.stations_in(INVENTED, at, 100).unwrap()), user);
+    assert_eq!(
+        station_ids(r.stations_in(SF_BAY, at, 100).unwrap()),
+        builtin
+    );
     let id = &builtin[0];
     let p = r
         .prediction(id, at, at + chrono::Duration::days(1))
@@ -224,7 +227,8 @@ fn an_unplugged_chart_folder_is_named() {
     assert_eq!(class(&r, 1.0), SegmentClass::Clear);
 
     std::fs::rename(&disk, f.tmp.path().join("unplugged")).unwrap();
-    assert_eq!(r.missing_folders(), std::slice::from_ref(&disk));
+    // Known from the last ready(): no disk is touched to answer.
+    assert!(r.missing_folders().is_empty());
     assert_eq!(r.ready(WAIT), Ok(()));
     assert_eq!(r.missing_folders(), [disk]);
     assert_eq!(class(&r, 1.0), SegmentClass::Unknown);
@@ -254,11 +258,11 @@ fn preparing_is_said_in_time_and_carries_on() {
     for _ in 0..2 {
         let start = Instant::now();
         assert_eq!(r.ready(Duration::from_secs(1)), Err(NotReady::Preparing));
-        assert!(start.elapsed() < Duration::from_secs(10));
+        assert!(start.elapsed() < Duration::from_secs(3));
     }
     go.send(()).unwrap();
     assert_eq!(r.ready(WAIT), Ok(()));
-    assert_eq!(r.ready(Duration::ZERO), Ok(()));
+    assert_eq!(r.ready(WAIT), Ok(()));
     assert_eq!(scans.load(Ordering::SeqCst), 1);
     assert_eq!(*nice.lock().unwrap(), Some(10));
 }
@@ -486,5 +490,349 @@ fn named_charts_and_tides_need_no_dhruva() {
     assert!(f.own().join("engine/user-tides/small.IDX").is_file());
     assert!(f.own().join("engine/user-tides/small").is_file());
     let at = Utc.with_ymd_and_hms(2026, 12, 20, 12, 0, 0).unwrap();
-    assert!(!r.stations_in(INVENTED, at, 100).is_empty());
+    assert!(!r.stations_in(INVENTED, at, 100).unwrap().is_empty());
+}
+
+/// Run `f` on another thread. It must end soon: a hang fails the test
+/// after `release` has let the other thread go.
+fn soon<T: Send>(release: impl FnOnce(), f: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|scope| {
+        let (tx, rx) = mpsc::channel();
+        scope.spawn(move || tx.send(f()));
+        let got = rx.recv_timeout(Duration::from_secs(10));
+        release();
+        got.expect("it did not end in time")
+    })
+}
+
+#[test]
+fn an_unreachable_charts_folder_of_dhruva_is_named() {
+    let f = Folders::new();
+    f.set_up_dhruva();
+    // Charts is on a disk, linked into Dhruva's folder.
+    let disk = f.tmp.path().join("disk");
+    chart(&disk, "DH5TEST2", 1.0);
+    let own = f.dhruva().join("Charts");
+    std::os::unix::fs::symlink(&disk, &own).unwrap();
+    let r = reader(f.config());
+    assert!(r.missing_folders().is_empty());
+    assert_eq!(class(&r, 1.0), SegmentClass::Clear);
+
+    std::fs::rename(&disk, f.tmp.path().join("unplugged")).unwrap();
+    assert_eq!(r.ready(WAIT), Ok(()));
+    assert_eq!(r.missing_folders(), std::slice::from_ref(&own));
+    // Also for a server that starts now.
+    drop(r);
+    assert_eq!(reader(f.config()).missing_folders(), [own]);
+}
+
+#[test]
+fn a_charts_folder_dhruva_knew_and_lost_is_named() {
+    let f = Folders::new();
+    f.set_up_dhruva();
+    let own = f.dhruva().join("Charts");
+    std::fs::create_dir_all(&own).unwrap();
+    let mut cfg = EngineConfig::new(f.dhruva(), Vec::new());
+    cfg.no_tick_thread = true;
+    cfg.plugins_disabled = true;
+    cfg.library_dirs = vec![own.clone()];
+    let e = Engine::open(cfg).unwrap();
+    assert!(e.wait_for_data_open(WAIT));
+    assert!(e.wait_for_first_chart_scan(WAIT));
+    drop(e);
+    // There and empty is how a new Dhruva looks: not named.
+    assert!(reader(f.config()).missing_folders().is_empty());
+    std::fs::remove_dir(&own).unwrap();
+    assert_eq!(reader(f.config()).missing_folders(), [own]);
+}
+
+#[test]
+fn queries_fail_at_once_while_the_charts_are_prepared_again() {
+    let f = Folders::new();
+    f.set_up_dhruva();
+    let scans = Arc::new(AtomicUsize::new(0));
+    let (entered, in_scan) = mpsc::channel();
+    let (go, wait) = mpsc::channel::<()>();
+    let wait = Mutex::new(wait);
+    let count = scans.clone();
+    let hooks = ReaderHooks {
+        open: OpenHooks {
+            before_chart_scan: Some(Arc::new(move || {
+                if count.fetch_add(1, Ordering::SeqCst) == 1 {
+                    let _ = entered.send(());
+                    let _ = wait.lock().unwrap().recv();
+                }
+            })),
+            ..OpenHooks::default()
+        },
+        ..ReaderHooks::default()
+    };
+    let r = Reader::with_hooks(f.config(), hooks);
+    assert_eq!(r.ready(WAIT), Ok(()));
+    let e = dhruva_engine(&f.dhruva());
+    assert!(e.set_chart_dirs(Vec::new()).is_empty());
+    drop(e);
+    assert_eq!(r.ready(Duration::ZERO), Err(NotReady::Preparing));
+    in_scan.recv_timeout(WAIT).unwrap();
+
+    let at = Utc.with_ymd_and_hms(2026, 12, 20, 12, 0, 0).unwrap();
+    let o = ChartOptions {
+        min_depth_m: 5.0,
+        clearance_m: 0.0,
+    };
+    let here = LatLon {
+        lat: 40.02,
+        lon: -73.95,
+    };
+    let errors = soon(
+        || go.send(()).unwrap(),
+        || {
+            [
+                r.objects_at(here, 14.0, 10.0).err().map(|e| e.to_string()),
+                r.tile_png(3, 2, 3, ColourMode::Day)
+                    .err()
+                    .map(|e| e.to_string()),
+                r.check(&[leg(0.0)], &o).err().map(|e| format!("{e:?}")),
+                r.stations_in(SF_BAY, at, 1).err().map(|e| e.to_string()),
+                r.prediction("x", at, at).err().map(|e| e.to_string()),
+            ]
+        },
+    );
+    for text in errors {
+        let text = text.expect("an error");
+        assert!(text.contains("not ready"), "{text}");
+    }
+    assert_eq!(r.ready(WAIT), Ok(()));
+    assert_eq!(class(&r, 0.0), SegmentClass::Unknown);
+}
+
+#[test]
+fn a_disk_that_hangs_does_not_hold_ready() {
+    static DISK: Mutex<()> = Mutex::new(());
+    let f = Folders::new();
+    f.set_up_dhruva();
+    let hooks = ReaderHooks {
+        before_check: Some(|| drop(DISK.lock())),
+        ..ReaderHooks::default()
+    };
+    let r = Reader::with_hooks(f.config(), hooks);
+    assert_eq!(r.ready(WAIT), Ok(()));
+    let hung = DISK.lock().unwrap();
+    let got = soon(
+        || drop(hung),
+        || {
+            let start = Instant::now();
+            let got = r.ready(Duration::from_secs(1));
+            // Only a check is running: the charts still answer.
+            assert_eq!(class(&r, 0.0), SegmentClass::Clear);
+            assert!(r.missing_folders().is_empty());
+            assert!(start.elapsed() < Duration::from_secs(3));
+            got
+        },
+    );
+    assert_eq!(got, Err(NotReady::Preparing));
+    assert_eq!(r.ready(WAIT), Ok(()));
+}
+
+#[test]
+fn what_is_removed_in_dhruva_is_gone_here() {
+    let f = Folders::new();
+    f.set_up_dhruva();
+    let more = f.tmp.path().join("more");
+    chart(&more, "DH5TEST2", 1.0);
+    let e = dhruva_engine(&f.dhruva());
+    assert!(e.set_chart_dirs(vec![f.charts(), more.clone()]).is_empty());
+    let group = dhruva_engine::ChartGroup {
+        id: "g".into(),
+        name: "One".into(),
+        elements: vec![dhruva_engine::GroupElement {
+            path: f.charts(),
+            excluded: Vec::new(),
+        }],
+    };
+    e.save_chart_group(&group).unwrap();
+    e.set_active_chart_group(Some("g")).unwrap();
+    e.add_tide_files(&[idx_fixtures().join("small.IDX")])
+        .unwrap();
+    assert!(e.wait_for_tides(WAIT));
+    let key = e.tide_sources()[0].key.clone();
+    drop(e);
+
+    let at = Utc.with_ymd_and_hms(2026, 12, 20, 12, 0, 0).unwrap();
+    let r = reader(f.config());
+    // The active group hides the other folder's chart.
+    let drawn = |r: &Reader| {
+        let at = LatLon {
+            lat: 40.02,
+            lon: -72.95,
+        };
+        let found = r.objects_at(at, 14.0, 10.0).unwrap();
+        found.objects.iter().any(|o| o.class == "DEPARE")
+    };
+    assert!(!drawn(&r));
+    assert!(!r.stations_in(INVENTED, at, 100).unwrap().is_empty());
+
+    let e = dhruva_engine(&f.dhruva());
+    e.delete_chart_group("g").unwrap();
+    e.remove_tide_source(&key).unwrap();
+    drop(e);
+    assert_eq!(r.ready(WAIT), Ok(()));
+    assert!(drawn(&r));
+    assert!(r.stations_in(INVENTED, at, 100).unwrap().is_empty());
+
+    let e = dhruva_engine(&f.dhruva());
+    assert!(e.set_chart_dirs(vec![f.charts()]).is_empty());
+    drop(e);
+    assert_eq!(r.ready(WAIT), Ok(()));
+    assert_eq!(class(&r, 1.0), SegmentClass::Unknown);
+}
+
+#[test]
+fn a_retry_after_a_failed_open_works() {
+    static FULL: AtomicBool = AtomicBool::new(true);
+    let f = Folders::new();
+    f.set_up_dhruva();
+    let hooks = ReaderHooks {
+        free_bytes: Some(|_| {
+            Ok(if FULL.load(Ordering::SeqCst) {
+                0
+            } else {
+                u64::MAX
+            })
+        }),
+        ..ReaderHooks::default()
+    };
+    let r = Reader::with_hooks(f.config(), hooks);
+    assert_eq!(failure(&r), "Not enough free space to prepare the charts.");
+    FULL.store(false, Ordering::SeqCst);
+    assert_eq!(r.ready(WAIT), Ok(()));
+    assert_eq!(class(&r, 0.0), SegmentClass::Clear);
+}
+
+#[test]
+fn with_no_room_the_old_charts_answer_only_for_the_same_folders() {
+    static FULL: AtomicBool = AtomicBool::new(false);
+    let f = Folders::new();
+    f.set_up_dhruva();
+    let hooks = ReaderHooks {
+        free_bytes: Some(|_| {
+            Ok(if FULL.load(Ordering::SeqCst) {
+                0
+            } else {
+                u64::MAX
+            })
+        }),
+        ..ReaderHooks::default()
+    };
+    let r = Reader::with_hooks(f.config(), hooks);
+    assert_eq!(r.ready(WAIT), Ok(()));
+    FULL.store(true, Ordering::SeqCst);
+    let e = dhruva_engine(&f.dhruva());
+    let mut s52 = e.s52_settings();
+    s52.safety_m = 5.5;
+    e.set_s52_settings(s52).unwrap();
+    drop(e);
+    assert_eq!(r.ready(WAIT), Ok(()));
+    assert_eq!(class(&r, 0.0), SegmentClass::Clear);
+
+    let e = dhruva_engine(&f.dhruva());
+    assert!(e.set_chart_dirs(Vec::new()).is_empty());
+    drop(e);
+    assert_eq!(failure(&r), "Not enough free space to prepare the charts.");
+    let o = ChartOptions {
+        min_depth_m: 5.0,
+        clearance_m: 0.0,
+    };
+    assert!(r.check(&[leg(0.0)], &o).is_err());
+}
+
+#[test]
+fn two_threads_use_one_reader() {
+    let f = Folders::new();
+    f.set_up_dhruva();
+    let r = Reader::new(f.config());
+    std::thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| {
+                for _ in 0..10 {
+                    assert_eq!(r.ready(WAIT), Ok(()));
+                    assert_eq!(class(&r, 0.0), SegmentClass::Clear);
+                }
+            });
+        }
+    });
+}
+
+#[test]
+fn an_empty_saved_chart_folder_is_named() {
+    let f = Folders::new();
+    f.set_up_dhruva();
+    // As an unmounted disk leaves its mount point.
+    let mount = f.tmp.path().join("mount");
+    std::fs::create_dir_all(&mount).unwrap();
+    let e = dhruva_engine(&f.dhruva());
+    e.set_chart_dirs(vec![f.charts(), mount.clone()]);
+    drop(e);
+    assert_eq!(reader(f.config()).missing_folders(), [mount]);
+}
+
+#[test]
+fn with_named_charts_dhruvas_chart_list_is_not_watched() {
+    let f = Folders::new();
+    f.set_up_dhruva();
+    let scans = Arc::new(AtomicUsize::new(0));
+    let count = scans.clone();
+    let hooks = ReaderHooks {
+        open: OpenHooks {
+            before_chart_scan: Some(Arc::new(move || {
+                count.fetch_add(1, Ordering::SeqCst);
+            })),
+            ..OpenHooks::default()
+        },
+        ..ReaderHooks::default()
+    };
+    let mut cfg = f.config();
+    cfg.charts = vec![f.charts()];
+    let r = Reader::with_hooks(cfg, hooks);
+    assert_eq!(r.ready(WAIT), Ok(()));
+    std::fs::write(f.dhruva().join("charts.list"), b"changed").unwrap();
+    assert_eq!(r.ready(WAIT), Ok(()));
+    assert_eq!(scans.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn two_tide_files_with_one_name_are_refused() {
+    let f = Folders::new();
+    let files = ["a", "b"].map(|d| {
+        let dir = f.tmp.path().join(d);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("same.tcd"), b"x").unwrap();
+        dir.join("same.tcd")
+    });
+    let r = Reader::new(ReaderConfig {
+        own_dir: f.own(),
+        dhruva_data: None,
+        charts: vec![f.charts()],
+        tides: files.to_vec(),
+    });
+    let text = failure(&r);
+    assert!(text.contains("same.tcd"), "{text}");
+}
+
+#[test]
+fn skipped_charts_are_named() {
+    let f = Folders::new();
+    chart(&f.charts(), "DH5TEST1", 0.0);
+    for i in 0..25 {
+        std::fs::write(f.charts().join(format!("bad{i:02}.mbtiles")), b"junk").unwrap();
+    }
+    let r = reader(ReaderConfig {
+        own_dir: f.own(),
+        dhruva_data: None,
+        charts: vec![f.charts()],
+        tides: Vec::new(),
+    });
+    let errors = r.chart_errors();
+    assert_eq!(errors.len(), 20, "{errors:?}");
+    assert!(errors[0].starts_with("bad00.mbtiles: "), "{errors:?}");
 }

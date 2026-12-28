@@ -8,13 +8,16 @@
 //! The engine is opened on a thread of low priority, so a large chart set
 //! does not slow Dhruva down and [`Reader::ready`] can answer in time.
 
+use std::collections::HashMap;
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock};
+use std::sync::{
+    Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock, RwLockWriteGuard, TryLockError,
+};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -32,6 +35,7 @@ use dhruva_engine::{
 use dhruva_plugin_protocol::{ChartOptions, ChartSegment, HostError, SegmentResult};
 use dhruva_s52::{LOGICAL_PX_PER_MM, S52Settings};
 use rustix::fs::{FlockOperation, flock};
+use rustix::io::Errno;
 
 use crate::saved::{COPIED_KEYS, Saved};
 
@@ -44,6 +48,8 @@ const NO_SPACE: &str = "Not enough free space to prepare the charts.";
 const IN_DHRUVA: &str =
     "The MCP server's folder is in Dhruva's folder. It needs a folder of its own.";
 const NOT_READY: &str = "The charts are not ready.";
+/// The most skipped charts [`Reader::chart_errors`] names.
+const MAX_CHART_ERRORS: usize = 20;
 /// Free space wanted on top of what the prepared charts take.
 const SPARE_BYTES: u64 = 1 << 30;
 /// Dhruva's own Charts folder, in its data folder.
@@ -72,6 +78,8 @@ pub struct ReaderHooks {
     /// Free bytes on the volume holding a path (`None`: the real number).
     pub free_bytes: Option<fn(&Path) -> io::Result<u64>>,
     pub open: OpenHooks,
+    /// Runs before what the engine is made from is read.
+    pub before_check: Option<fn()>,
 }
 
 /// Why the reader can't answer yet.
@@ -101,14 +109,17 @@ struct Shared {
 struct State {
     worker: Option<JoinHandle<()>>,
     running: bool,
-    /// The fingerprint of what the open engine was made from.
-    opened: Option<u64>,
+    /// The worker is replacing the engine: queries don't wait for it.
+    replacing: bool,
+    /// The fingerprint and chart folders the open engine was made from.
+    opened: Option<(u64, Vec<PathBuf>)>,
     /// Why the last open failed.
     error: Option<String>,
     /// No caller has been told `error` yet.
     untold: bool,
-    /// The chart folders (and named tide files) that must be there.
-    wanted: Vec<PathBuf>,
+    /// What was missing when the engine was opened, and at the last check.
+    missing_open: Vec<PathBuf>,
+    missing_check: Vec<PathBuf>,
     safety_m: f64,
     slot: Option<Slot>,
 }
@@ -125,6 +136,8 @@ struct Plan {
     rows: Vec<(String, String)>,
     groups: Vec<ChartGroup>,
     dirs: Vec<PathBuf>,
+    /// Dhruva's own Charts folder, which may well be empty.
+    own_charts: Option<PathBuf>,
     /// Changes when the engine must be made again.
     fingerprint: u64,
 }
@@ -148,10 +161,12 @@ impl Reader {
                 state: Mutex::new(State {
                     worker: None,
                     running: false,
+                    replacing: false,
                     opened: None,
                     error: None,
                     untold: false,
-                    wanted: Vec::new(),
+                    missing_open: Vec::new(),
+                    missing_check: Vec::new(),
                     safety_m: S52Settings::default().safety_m,
                     slot: None,
                 }),
@@ -162,11 +177,14 @@ impl Reader {
     }
 
     /// Open the engine, or open it again if what it was made from has
-    /// changed, and wait for it for at most `wait`.
+    /// changed, and wait for it for at most `wait`. All reading of disks is
+    /// done on the worker thread, so `wait` holds even if a disk hangs.
     pub fn ready(&self, wait: Duration) -> std::result::Result<(), NotReady> {
         let shared = &self.shared;
         let deadline = Instant::now() + wait;
         let mut waited = false;
+        // A worker of this call, which saw everything changed before it.
+        let mut mine = false;
         loop {
             let mut state = lock(&shared.state);
             while state.running {
@@ -186,29 +204,20 @@ impl Reader {
                 let _ = worker.join();
             }
             if let Some(why) = state.error.clone()
-                && (waited || state.untold)
+                && (mine || waited || state.untold)
             {
                 state.untold = false;
                 return Err(NotReady::Failed(why));
             }
-            drop(state);
-
-            let plan = plan(&shared.cfg).map_err(|e| NotReady::Failed(e.to_string()))?;
-            let mut state = lock(&shared.state);
-            if state.running {
-                continue;
-            }
-            state.wanted = plan.dirs.iter().chain(&shared.cfg.tides).cloned().collect();
-            if state.opened == Some(plan.fingerprint) {
+            if mine {
                 return Ok(());
             }
-            state.opened = None;
             state.error = None;
             state.running = true;
             let me = shared.clone();
             let spawned = std::thread::Builder::new()
                 .name("dhruva-reader".into())
-                .spawn(move || me.work(plan));
+                .spawn(move || me.work());
             match spawned {
                 Ok(worker) => state.worker = Some(worker),
                 Err(e) => {
@@ -216,32 +225,52 @@ impl Reader {
                     return Err(NotReady::Failed(format!("cannot start a thread: {e}")));
                 }
             }
+            mine = true;
         }
     }
 
-    /// The chart folders, and tide files named in the config, that can't be
-    /// read now (an unplugged disk). Known from the first [`Reader::ready`].
+    /// The chart folders, and tide files named in the config, that the last
+    /// [`Reader::ready`] could not read (an unplugged disk), when the engine
+    /// was opened or since. A saved or named chart folder that is there but
+    /// empty counts too: an unmounted disk leaves such a folder. Dhruva's
+    /// own Charts folder may be empty. Reads no disk.
     pub fn missing_folders(&self) -> Vec<PathBuf> {
-        let wanted = lock(&self.shared.state).wanted.clone();
-        let tides = &self.shared.cfg.tides;
-        wanted
+        let state = lock(&self.shared.state);
+        let mut missing = state.missing_open.clone();
+        for p in &state.missing_check {
+            if !missing.contains(p) {
+                missing.push(p.clone());
+            }
+        }
+        missing
+    }
+
+    /// Charts the engine skipped, as "file name: reason", at most 20. Empty
+    /// while the engine is not there.
+    pub fn chart_errors(&self) -> Vec<String> {
+        let mut errors = self.with_engine(Engine::chart_errors).unwrap_or_default();
+        errors.sort();
+        errors
             .into_iter()
-            .filter(|p| {
-                if tides.contains(p) {
-                    !p.is_file()
-                } else {
-                    fs::read_dir(p).is_err()
-                }
+            .take(MAX_CHART_ERRORS)
+            .map(|(path, why)| {
+                let name = path.file_name().unwrap_or(path.as_os_str());
+                format!("{}: {why}", name.to_string_lossy())
             })
             .collect()
     }
 
+    /// `None` while there is no engine to ask: a caller never waits for one
+    /// to be prepared. A running query makes the preparing wait.
     fn with_engine<T>(&self, f: impl FnOnce(&Engine) -> T) -> Option<T> {
-        let engine = self
-            .shared
-            .engine
-            .read()
-            .unwrap_or_else(PoisonError::into_inner);
+        if lock(&self.shared.state).replacing {
+            return None;
+        }
+        let engine = match self.shared.engine.try_read() {
+            Ok(engine) => engine,
+            Err(TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(TryLockError::WouldBlock) => return None,
+        };
         engine.as_ref().map(f)
     }
 
@@ -276,9 +305,13 @@ impl Reader {
     }
 
     /// [`Engine::tide_stations_in`].
-    pub fn stations_in(&self, b: Bounds, at: DateTime<Utc>, max: usize) -> Vec<StationState> {
-        self.with_engine(|e| e.tide_stations_in(b, at, max))
-            .unwrap_or_default()
+    pub fn stations_in(
+        &self,
+        b: Bounds,
+        at: DateTime<Utc>,
+        max: usize,
+    ) -> Result<Vec<StationState>> {
+        self.engine_result(|e| Ok(e.tide_stations_in(b, at, max)))
     }
 
     /// The curve and events of a tide station.
@@ -305,49 +338,84 @@ impl Reader {
 }
 
 impl Shared {
-    /// The worker thread: replace the engine with one made from `plan`.
-    fn work(&self, plan: Plan) {
+    /// The worker thread: [`Shared::refresh`], and keep why it failed.
+    fn work(&self) {
         // Dhruva comes first. The engine's threads inherit this.
         let _ = rustix::process::setpriority_process(None, 10);
-        let made = catch_unwind(AssertUnwindSafe(|| {
-            let mut engine = self.engine.write().unwrap_or_else(PoisonError::into_inner);
-            // Closed before its folder is filled again.
-            *engine = None;
-            let new = self.open(&plan)?;
-            let safety_m = new.s52_settings().safety_m;
-            *engine = Some(new);
-            Ok::<f64, EngineError>(safety_m)
-        }));
+        let made = catch_unwind(AssertUnwindSafe(|| self.refresh()));
         let mut state = lock(&self.state);
-        match made {
-            Ok(Ok(safety_m)) => {
-                state.safety_m = safety_m;
-                state.opened = Some(plan.fingerprint);
-            }
-            Ok(Err(e)) => {
-                state.error = Some(match e {
-                    EngineError::InvalidInput(text) => text,
-                    e => e.to_string(),
-                });
-                state.untold = true;
-            }
-            Err(_) => {
-                state.error = Some("The charts could not be prepared.".into());
-                state.untold = true;
-            }
-        }
+        let why = match made {
+            Ok(Ok(())) => None,
+            Ok(Err(EngineError::InvalidInput(text))) => Some(text),
+            Ok(Err(e)) => Some(e.to_string()),
+            Err(_) => Some("The charts could not be prepared.".into()),
+        };
+        state.untold = why.is_some();
+        state.error = why;
         state.running = false;
+        state.replacing = false;
         drop(state);
         self.done.notify_all();
     }
 
-    fn open(&self, plan: &Plan) -> Result<Engine> {
+    /// Replace the engine if what it is made from has changed.
+    fn refresh(&self) -> Result<()> {
+        if let Some(hook) = self.hooks.before_check {
+            hook();
+        }
+        let plan = plan(&self.cfg)?;
+        let missing = find_missing(&self.cfg, &plan);
+        let opened = {
+            let mut state = lock(&self.state);
+            state.missing_check = missing;
+            state.opened.clone()
+        };
+        if opened.as_ref().is_some_and(|o| o.0 == plan.fingerprint) {
+            return Ok(());
+        }
         let slot = self.slot()?;
-        self.check_space(&slot.dir)?;
-        private_folder(&slot.dir)?;
-        self.copy(plan, &slot.dir)?;
+        // Asked before the working engine is dropped.
+        if let Err(e) = self.check_space(&slot.dir) {
+            // The old charts will do if they are from the same folders.
+            if opened.as_ref().is_some_and(|o| o.1 == plan.dirs) {
+                return Ok(());
+            }
+            drop(self.close());
+            return Err(e);
+        }
+        let mut engine = self.close();
+        let new = self.open(&plan, slot.dir)?;
+        let safety_m = new.s52_settings().safety_m;
+        *engine = Some(new);
+        drop(engine);
+        let missing = find_missing(&self.cfg, &plan);
+        let mut state = lock(&self.state);
+        state.safety_m = safety_m;
+        state.opened = Some((plan.fingerprint, plan.dirs));
+        state.missing_open = missing;
+        Ok(())
+    }
 
-        let mut cfg = EngineConfig::new(slot.dir, plan.dirs.clone());
+    /// Drop the engine, once the running queries are done. Its place is
+    /// returned, held.
+    fn close(&self) -> RwLockWriteGuard<'_, Option<Engine>> {
+        {
+            let mut state = lock(&self.state);
+            state.replacing = true;
+            state.opened = None;
+            state.missing_open.clear();
+        }
+        let mut engine = self.engine.write().unwrap_or_else(PoisonError::into_inner);
+        // Closed before its folder is filled again.
+        *engine = None;
+        engine
+    }
+
+    fn open(&self, plan: &Plan, dir: PathBuf) -> Result<Engine> {
+        private_folder(&dir)?;
+        self.copy(plan, &dir)?;
+
+        let mut cfg = EngineConfig::new(dir, plan.dirs.clone());
         cfg.plugins_disabled = true;
         cfg.no_tick_thread = true;
         cfg.plugin_launcher = None;
@@ -383,8 +451,10 @@ impl Shared {
                 .mode(0o600)
                 .open(&path)
                 .map_err(|e| cannot(&path, e))?;
-            if flock(&file, FlockOperation::NonBlockingLockExclusive).is_err() {
-                continue;
+            match flock(&file, FlockOperation::NonBlockingLockExclusive) {
+                Ok(()) => {}
+                Err(Errno::WOULDBLOCK) => continue,
+                Err(e) => return Err(cannot(&path, e.into())),
             }
             let dir = own.join(name);
             self.refuse_dhruvas(&dir)?;
@@ -497,11 +567,17 @@ fn plan(cfg: &ReaderConfig) -> Result<Plan> {
         .iter()
         .find(|(k, _)| k == KEY_CHART_DIRS)
         .and_then(|(_, json)| serde_json::from_str(json).ok());
+    let known = rows
+        .iter()
+        .find(|(k, _)| k == KEY_LIBRARY_KNOWN)
+        .and_then(|(_, json)| serde_json::from_str::<Vec<KnownFolder>>(json).ok())
+        .unwrap_or_default();
     // The engine here has no library folders: it would name Dhruva's as
     // lost. Dhruva's Charts folder is one of the chart folders instead.
     // The chart folders are set below.
     rows.retain(|(k, _)| k != KEY_LIBRARY_KNOWN && k != KEY_CHART_DIRS);
 
+    let mut own_charts = None;
     let dirs = if cfg.charts.is_empty() {
         let mut dirs = saved_dirs.unwrap_or_else(|| {
             default_chart_dirs(
@@ -511,9 +587,13 @@ fn plan(cfg: &ReaderConfig) -> Result<Plan> {
         });
         if let Some(dhruva) = &cfg.dhruva_data {
             let own = dhruva.join(DHRUVA_CHARTS);
-            if own.is_dir() && !dirs.contains(&own) {
-                dirs.push(own);
+            // Wanted also when it can't be reached, unless it never was.
+            let was_there = Saved::at(dhruva).exists()
+                && (fs::symlink_metadata(&own).is_ok() || known.iter().any(|k| k.path == own));
+            if (own.is_dir() || was_there) && !dirs.contains(&own) {
+                dirs.push(own.clone());
             }
+            own_charts = Some(own);
         }
         dirs
     } else {
@@ -524,6 +604,7 @@ fn plan(cfg: &ReaderConfig) -> Result<Plan> {
     let json = |v| serde_json::to_string(v).map_err(|e| EngineError::Store(e.to_string()));
     rows.push((KEY_CHART_DIRS.into(), json(&dirs)?));
     if !cfg.tides.is_empty() {
+        one_name_each(&cfg.tides)?;
         rows.retain(|(k, _)| k != KEY_FILES);
         // A HARMONIC file named with its IDX is not a source of its own.
         let companions: Vec<PathBuf> = cfg.tides.iter().filter_map(|p| harmonic_of(p)).collect();
@@ -553,7 +634,10 @@ fn plan(cfg: &ReaderConfig) -> Result<Plan> {
         hash_file(file, &mut h);
     }
     if let Some(dhruva) = &cfg.dhruva_data {
-        hash_file(&dhruva.join(CHART_LIST_FILE), &mut h);
+        // Not copied when charts are named: it may change at any time.
+        if cfg.charts.is_empty() {
+            hash_file(&dhruva.join(CHART_LIST_FILE), &mut h);
+        }
         for file in files_in(&dhruva.join(USER_DIR)) {
             file.hash(&mut h);
             hash_file(&file, &mut h);
@@ -563,8 +647,47 @@ fn plan(cfg: &ReaderConfig) -> Result<Plan> {
         rows,
         groups,
         dirs,
+        own_charts,
         fingerprint: h.finish(),
     })
+}
+
+/// The chart folders and named tide files that can't be read now, and the
+/// chart folders that are empty (see [`Reader::missing_folders`]).
+fn find_missing(cfg: &ReaderConfig, plan: &Plan) -> Vec<PathBuf> {
+    let dirs = plan.dirs.iter().filter(|dir| match fs::read_dir(dir) {
+        Ok(mut entries) => plan.own_charts.as_ref() != Some(*dir) && entries.next().is_none(),
+        Err(_) => true,
+    });
+    let tides = cfg.tides.iter().filter(|p| !p.is_file());
+    dirs.chain(tides).cloned().collect()
+}
+
+/// Named tide files are copied into one folder: two of one name would
+/// leave only one.
+fn one_name_each(tides: &[PathBuf]) -> Result<()> {
+    let mut seen: HashMap<_, PathBuf> = HashMap::new();
+    let companions = tides.iter().filter_map(|p| harmonic_of(p));
+    for file in tides.iter().cloned().chain(companions) {
+        let Some(name) = file.file_name().filter(|_| file.is_file()) else {
+            continue;
+        };
+        if let Some(other) = seen.insert(name.to_os_string(), file.clone())
+            && other != file
+        {
+            return Err(EngineError::InvalidInput(format!(
+                "Two tide files are named {}. Give them different names.",
+                name.to_string_lossy()
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// A folder of Dhruva's `library_dirs_known` setting.
+#[derive(serde::Deserialize)]
+struct KnownFolder {
+    path: PathBuf,
 }
 
 /// The chart folders of a Dhruva that has saved none, as the app picks them
