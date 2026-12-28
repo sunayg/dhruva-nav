@@ -78,6 +78,7 @@ ConnectedApp _app(
   routes: routes,
   position: position,
   lastUsedMs: lastUsedMs,
+  overVpn: false,
 );
 
 void main() {

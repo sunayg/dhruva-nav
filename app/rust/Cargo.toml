@@ -29,8 +29,11 @@ jni = "0.21"
 # The AI apps' list and gate (its `gate` feature only: no engine, no MCP).
 [target.'cfg(target_os = "linux")'.dependencies]
 dhruva-ai-tools = { path = "../../crates/dhruva-ai-tools" }
-# The desk's chart-check thread runs at a low priority.
-rustix = { version = "1", features = ["process"] }
+# The desk's chart-check thread runs at a low priority; the server's lock is
+# looked at.
+rustix = { version = "1", features = ["fs", "process"] }
+# The server is started with none of Dhruva's files open.
+libc = "0.2"
 
 # The end-to-end test drives the MCP server's tools against the real desk.
 [target.'cfg(target_os = "linux")'.dev-dependencies]

@@ -115,9 +115,60 @@ class FakeEngineApi extends EngineApi {
     String id = 'req1',
     String name = 'My AI app',
     String code = '4827',
+    String? device,
   }) => emitGate(
-    GateEvent(kind: GateEventKind.request, id: id, name: name, code: code),
+    GateEvent(
+      kind: GateEventKind.request,
+      id: id,
+      name: name,
+      code: code,
+      device: device,
+    ),
   );
+
+  // Allow over a VPN. Set [vpn] to what the engine would say; turning the
+  // switch changes it to [vpnWhenOn] or off.
+  static const vpnOff = VpnStatus(
+    state: VpnServerState.off,
+    choices: [],
+    forwarded: false,
+  );
+  VpnStatus vpn = vpnOff;
+  VpnStatus vpnWhenOn = const VpnStatus(
+    state: VpnServerState.listening,
+    url: 'http://100.101.2.3:8725/mcp',
+    device: 'tailscale0',
+    choices: [],
+    forwarded: false,
+  );
+  String vpnKey = '7k3m-q2xd-9f4h-b6np-3rtv-c8wz-5jgs';
+  int vpnStatusCalls = 0;
+
+  /// The next [setVpnAllowed] throws this, having done what it can.
+  BridgeError? vpnError;
+
+  @override
+  Future<VpnStatus> vpnStatus() async {
+    vpnStatusCalls++;
+    return vpn;
+  }
+
+  @override
+  Future<void> setVpnAllowed(bool on, {String? device}) async {
+    gateCalls.add('vpn $on ${device ?? ''}'.trim());
+    vpn = on ? vpnWhenOn : vpnOff;
+    final error = vpnError;
+    if (error != null) {
+      vpnError = null;
+      throw error;
+    }
+  }
+
+  @override
+  Future<String> newVpnKey(String name) async {
+    gateCalls.add('key $name');
+    return vpnKey;
+  }
 
   @override
   Stream<GateEvent> gateEvents() => _gate.stream;
@@ -157,6 +208,7 @@ class FakeEngineApi extends EngineApi {
                 routes: wanted.routes,
                 position: wanted.position,
                 lastUsedMs: a.lastUsedMs,
+                overVpn: a.overVpn,
               )
             : a,
     ];
@@ -207,6 +259,7 @@ class FakeEngineApi extends EngineApi {
           name: asked.name,
           routes: routes,
           position: position,
+          overVpn: asked.device != null,
         ),
       ];
     }

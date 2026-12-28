@@ -28,9 +28,13 @@ socket2 = { version = "0.6", features = ["all"] }
 tokio = { version = "1", features = ["io-std", "macros", "net", "rt", "sync", "time"] }
 
 [dev-dependencies]
+chrono.workspace = true
+# Positions for the alarm test.
+dhruva-core = { path = "../dhruva-core" }
 # Makes Dhruva's data file for the tests.
 dhruva-engine = { path = "../dhruva-engine" }
 rustix = { version = "1", features = ["fs", "process", "pty", "thread"] }
 tempfile.workspace = true
 # A clock that the tests move.
 tokio = { version = "1", features = ["test-util"] }
+uuid.workspace = true

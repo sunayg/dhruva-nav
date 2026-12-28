@@ -58,6 +58,20 @@ abstract class EngineApi {
   /// listener hears them.
   Stream<GateEvent> gateEvents();
 
+  // Allow over a VPN: AI apps on the person's other devices.
+
+  /// The switch ([VpnServerState.off] when it is off) and what Dhruva's MCP
+  /// server says.
+  Future<VpnStatus> vpnStatus();
+
+  /// [device] is the VPN the person picked from [VpnStatus.choices].
+  Future<void> setVpnAllowed(bool on, {String? device});
+
+  /// A key for an app on another device, which may then ask under [name].
+  /// Only after [openGate]. This is the only time the key exists here: never
+  /// store or log it.
+  Future<String> newVpnKey(String name);
+
   // Chart import (issues #81, #173). Plans write nothing. `importStart`
   // turns a plan into a job that the Android import service copies; the
   // end comes as an `ImportEnded` event.
@@ -828,6 +842,14 @@ class BridgeEngineApi extends EngineApi {
     routes: routes,
     position: position,
   );
+
+  @override
+  Future<VpnStatus> vpnStatus() => _engine.vpnStatus();
+  @override
+  Future<void> setVpnAllowed(bool on, {String? device}) =>
+      _engine.setVpnAllowed(allowed: on, device: device);
+  @override
+  Future<String> newVpnKey(String name) => _engine.newVpnKey(name: name);
 
   /// Ends at once if the engine cannot send them, as [events] does.
   @override

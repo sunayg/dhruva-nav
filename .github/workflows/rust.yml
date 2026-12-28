@@ -111,8 +111,9 @@ jobs:
             exit 1
           fi
       # The MCP library stays out of the app, which keeps the alarms: it
-      # belongs to dhruvad, a separate program. (The app already has tokio,
-      # through flutter_rust_bridge.)
+      # belongs to dhruvad, a separate program, and so do the web server and
+      # the reader of network devices. (The app already has tokio, through
+      # flutter_rust_bridge.)
       - name: Only dhruvad uses the MCP library
         run: |
           tree="$(cargo tree -i rmcp -e normal --workspace --depth 1 --prefix none)"
@@ -123,8 +124,8 @@ jobs:
             exit 1
           fi
           app="$(cargo tree --manifest-path app/rust/Cargo.toml -e normal --prefix none)"
-          if grep -q '^rmcp' <<<"$app"; then
-            echo "::error::The app's Rust bridge must not hold rmcp"
+          if grep -E '^(rmcp|hyper|netlink-sys) ' <<<"$app"; then
+            echo "::error::The app's Rust bridge must not hold rmcp, hyper or netlink-sys"
             exit 1
           fi
       # The licences page lists every Rust crate in the app. The list is

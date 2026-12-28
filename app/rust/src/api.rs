@@ -2423,6 +2423,8 @@ pub struct ConnectedApp {
     pub position: bool,
     /// When it last looked something up (ms since 1970).
     pub last_used_ms: Option<i64>,
+    /// It is on another device and comes in over the VPN.
+    pub over_vpn: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2439,6 +2441,41 @@ pub struct GateEvent {
     pub id: String,
     pub name: String,
     pub code: String,
+    /// The VPN address of an app on another device.
+    pub device: Option<String>,
+}
+
+/// What Dhruva's MCP server for other devices is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VpnServerState {
+    /// The switch is off.
+    Off,
+    Starting,
+    NoVpn,
+    /// The person picks one of `choices`.
+    Choose,
+    Listening,
+    PortInUse,
+    Failed,
+}
+
+/// A VPN's network device and this computer's address on it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VpnChoice {
+    pub device: String,
+    pub address: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VpnStatus {
+    pub state: VpnServerState,
+    /// What an AI app is told, when `state` is `Listening`.
+    pub url: Option<String>,
+    /// The VPN's network device, when `state` is `Listening`.
+    pub device: Option<String>,
+    pub choices: Vec<VpnChoice>,
+    /// A program on this computer has passed calls on. They were refused.
+    pub forwarded: bool,
 }
 
 // The engine.
@@ -2596,6 +2633,28 @@ impl DhruvaEngine {
 
     pub fn close_gate(&self) {
         self.apps.close()
+    }
+
+    /// Allow over a VPN: the switch and what the server says. Takes no
+    /// engine lock.
+    pub fn vpn_status(&self) -> Result<VpnStatus, BridgeError> {
+        self.apps.vpn_status()
+    }
+
+    /// Turn Allow over a VPN on or off. `device` is the VPN the person
+    /// picked from `choices`. Turning off waits up to 2 s for the server.
+    pub fn set_vpn_allowed(
+        &self,
+        allowed: bool,
+        device: Option<String>,
+    ) -> Result<(), BridgeError> {
+        self.apps.set_vpn(allowed, device)
+    }
+
+    /// A key for an app on another device, which may then ask under `name`.
+    /// Only after `open_gate`. This is the one time the key is told.
+    pub fn new_vpn_key(&self, name: String) -> Result<String, BridgeError> {
+        self.apps.new_vpn_key(&name)
     }
 
     /// The person's answer to the request `id`. `routes` and `position`
