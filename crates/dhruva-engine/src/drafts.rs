@@ -147,6 +147,8 @@ pub enum DraftData {
         asks: String,
         /// The sites its manifest names.
         hosts: Vec<String>,
+        /// The SHA-256 of the plugin's component: the yes is for this one.
+        file: [u8; 32],
     },
 }
 
@@ -207,6 +209,7 @@ pub fn estimated_bytes(data: &DraftData, note: Option<&str>, summary: &str) -> u
             args,
             asks,
             hosts,
+            ..
         } => {
             let hosts: usize = hosts.iter().map(String::len).sum();
             plugin.len() + name.len() + tool.len() + args.len() + asks.len() + hosts
@@ -419,7 +422,11 @@ fn not_started(why: AssistRefused) -> String {
         AssistRefused::NoSuchTool | AssistRefused::NeedsYes => {
             "That plugin no longer offers this.".into()
         }
-        AssistRefused::Bad(why) => why,
+        AssistRefused::Bad(why) | AssistRefused::Plugin(why) => why,
+        AssistRefused::Person => "That plugin is busy. Try again in a moment.".into(),
+        AssistRefused::TooLate => "The plugin did not answer in time.".into(),
+        AssistRefused::Stopped => "That plugin stopped.".into(),
+        AssistRefused::Broke => "That plugin broke.".into(),
     }
 }
 
@@ -856,8 +863,10 @@ pub fn hash_of(
             args,
             asks,
             hosts,
+            file,
         } => {
             put(&mut h, b"plugin run");
+            h.update(file);
             for text in [plugin, name, tool, args, asks] {
                 put(&mut h, text.as_bytes());
             }
@@ -1439,10 +1448,11 @@ impl Engine {
                 tool,
                 args,
                 hosts,
+                file,
                 ..
             } => {
-                // The yes is to the sites the person read.
-                if self.plugin_hosts(plugin) != *hosts {
+                // The yes is to the plugin and the sites the person read.
+                if self.plugin_hosts(plugin) != *hosts || self.plugin_file(plugin) != Some(*file) {
                     let e = EngineError::InvalidInput("The plugin has changed".into());
                     return Err((e, Some(DraftEnd::Expired)));
                 }
@@ -1586,6 +1596,12 @@ impl Engine {
             .unwrap_or_default()
     }
 
+    /// The hash of the installed plugin's component.
+    fn plugin_file(&self, plugin: &str) -> Option<[u8; 32]> {
+        let row = self.plugin_manager()?.store()?.get(plugin).ok()??;
+        Some(row.sha256)
+    }
+
     /// The draft to run `tool` of `plugin`. The name and the sites are the
     /// installed plugin's own, never the caller's.
     fn plugin_run_draft(
@@ -1614,6 +1630,9 @@ impl Engine {
             args: args.to_string(),
             asks: asks.to_string(),
             hosts: self.plugin_hosts(plugin),
+            file: self
+                .plugin_file(plugin)
+                .ok_or_else(|| no("That plugin is not installed."))?,
         };
         check(&data).map_err(AiDraftRefused::Plugin)?;
         Ok(data)

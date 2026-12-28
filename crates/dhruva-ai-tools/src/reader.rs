@@ -31,7 +31,7 @@ use dhruva_engine::engine::{
     CHART_LIST_FILE, DB_FILE, KEY_CHART_DIRS, KEY_CM93_OFFSETS, KEY_GROUP_ACTIVE,
     KEY_LIBRARY_KNOWN, KEY_S52, PREPARED_DIR,
 };
-use dhruva_engine::plugins::copy::CopyError;
+use dhruva_engine::plugins::copy::{CopyError, NEWER_TEXT, STOPPED_TEXT, TOO_SLOW_TEXT};
 use dhruva_engine::plugins::{
     ExitReason, HostConn, HostLauncher, HostMemory, PluginState, ProcessLauncher,
 };
@@ -78,8 +78,11 @@ const IDLE: Duration = Duration::from_secs(600);
 const RESEND_EVERY: Duration = Duration::from_secs(1);
 /// The list of forecasts has settled when it was the same this long.
 const SAME_FOR: Duration = Duration::from_secs(3);
-/// Settling ends after this long at most.
+/// Settling ends this long after the last plugin has loaded, at most.
 const SETTLE_WITHIN: Duration = Duration::from_secs(30);
+/// The engine stops a plugin that does not load. This is for one that it
+/// does not.
+const LOAD_WITHIN: Duration = Duration::from_secs(600);
 /// A plugin whose list changed after more resends than this gets no more.
 const MAX_CHANGES: u32 = 5;
 /// The plugin host is stopped before Dhruva when memory runs out.
@@ -114,6 +117,10 @@ pub struct ReaderHooks {
     pub after_query: Option<fn()>,
     /// How long the plugins run with no question (`None`: 10 minutes).
     pub idle: Option<Duration>,
+    /// How long settling takes at most once all has loaded (`None`: 30 s).
+    pub settle_within: Option<Duration>,
+    /// Runs after the plugins are copied and started.
+    pub after_copy: Option<fn()>,
 }
 
 /// Where [`Reader::safety_depth_m`] came from.
@@ -360,6 +367,8 @@ impl Reader {
         let shared = &self.shared;
         let deadline = Instant::now() + wait;
         if dhruva_open() {
+            // A copy still going is of no use now.
+            self.stop_copy();
             return Err(PluginsNotReady::DhruvaIsOpen);
         }
         match self.ready(wait) {
@@ -444,6 +453,11 @@ impl Reader {
         shared.drop_copies();
         lock(&shared.plugins).busy = false;
         shared.plugins_done.notify_all();
+    }
+
+    /// End a copy that goes now. It leaves no copy.
+    fn stop_copy(&self) {
+        let _ = self.with_engine(Engine::plugins_stop_copy);
     }
 
     /// The thread that stops idle plugins, started once.
@@ -664,6 +678,12 @@ impl Reader {
     }
 }
 
+impl Drop for Reader {
+    fn drop(&mut self) {
+        self.stop_copy();
+    }
+}
+
 impl Shared {
     /// The worker thread: [`Shared::refresh`], and keep why it failed.
     fn work(&self) {
@@ -689,8 +709,15 @@ impl Shared {
     fn plugins_work(&self) {
         // Dhruva comes first. The plugin threads inherit this.
         let _ = rustix::process::setpriority_process(None, 10);
-        let outcome = catch_unwind(AssertUnwindSafe(|| self.take_plugins()))
-            .unwrap_or_else(|_| Err(PluginsNotReady::None(NOT_STARTED.into())));
+        let outcome = catch_unwind(AssertUnwindSafe(|| self.take_plugins())).unwrap_or_else(|_| {
+            // Whatever it had started goes.
+            let engine = self.engine.read().unwrap_or_else(PoisonError::into_inner);
+            if let Some(e) = engine.as_ref() {
+                e.plugins_rest();
+            }
+            lock(&self.plugins).settled = None;
+            Err(PluginsNotReady::None(NOT_STARTED.into()))
+        });
         let mut plugins = lock(&self.plugins);
         if outcome.is_err() {
             plugins.ready = None;
@@ -729,7 +756,7 @@ impl Shared {
         let dir = slot.ok_or(PluginsNotReady::Preparing)?.dir;
         let id = self.engine_id.load(Ordering::SeqCst);
 
-        if !self.room_for_plugins(dhruva, &dir) {
+        if !self.room_for_plugins(id, dhruva, &dir)? {
             self.on_engine(id, Engine::plugins_rest)?;
             return Err(none(NO_PLUGIN_SPACE));
         }
@@ -740,6 +767,11 @@ impl Shared {
                 self.on_engine(id, Engine::plugins_rest)?;
                 return Err(match e {
                     CopyError::Changed => PluginsNotReady::Preparing,
+                    // Stopped because Dhruva has opened.
+                    CopyError::Failed(why) if why == STOPPED_TEXT => PluginsNotReady::Preparing,
+                    CopyError::Failed(why) if why == NEWER_TEXT || why == TOO_SLOW_TEXT => {
+                        none(&why)
+                    }
                     CopyError::NoSpace => none(NO_PLUGIN_SPACE),
                     CopyError::OpenDhruvaOnce => none(OPEN_ONCE),
                     CopyError::Failed(why) => {
@@ -750,6 +782,9 @@ impl Shared {
                 });
             }
         };
+        if let Some(hook) = self.hooks.after_copy {
+            hook();
+        }
         if report.copied + report.unchanged == 0 {
             return Err(match report.skipped.first() {
                 None => none(PLUGINS_OFF),
@@ -773,6 +808,8 @@ impl Shared {
         let incomplete = if settle {
             match self.settle(id) {
                 Ok(incomplete) => Some(incomplete),
+                // Something still loads: it is left to do so.
+                Err(PluginsNotReady::Preparing) => return Err(PluginsNotReady::Preparing),
                 Err(e) => {
                     self.on_engine(id, Engine::plugins_rest)?;
                     return Err(e);
@@ -790,24 +827,24 @@ impl Shared {
         Ok(report.taken)
     }
 
-    /// Room for what of Dhruva's plugins is not copied yet, and the spare.
-    fn room_for_plugins(&self, dhruva: &Path, dir: &Path) -> bool {
-        let copied: u64 = fs::read_dir(dir.join("plugins"))
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| {
-                let file = |n| fs::metadata(e.path().join(n)).map_or(0, |m| m.len());
-                folder_bytes(&e.path().join("data")) + file("plugin.wasm") + file("plugin.toml")
-            })
-            .sum();
-        let need = Engine::plugins_bytes_to_copy(dhruva).saturating_sub(copied) + SPARE_BYTES;
+    /// Room for what a copy of Dhruva's plugins would write now, and the
+    /// spare. An unchanged copy writes nothing and needs none.
+    fn room_for_plugins(
+        &self,
+        id: u64,
+        dhruva: &Path,
+        dir: &Path,
+    ) -> std::result::Result<bool, PluginsNotReady> {
+        let bytes = self.on_engine(id, |e| e.plugins_bytes_to_take(dhruva))?;
+        if bytes == 0 {
+            return Ok(true);
+        }
         let free_bytes = self
             .hooks
             .free_bytes
             .unwrap_or(dhruva_engine::import::free_bytes);
         // Where free space can't be told, go on.
-        !matches!(free_bytes(dir), Ok(free) if free < need)
+        Ok(!matches!(free_bytes(dir), Ok(free) if free < bytes.saturating_add(SPARE_BYTES)))
     }
 
     /// Wait until no plugin is starting and the list of forecasts stays the
@@ -815,7 +852,10 @@ impl Shared {
     /// the one every plugin gets is "settings changed": each is told its own
     /// again, once a second. True: the list may not be complete.
     fn settle(&self, id: u64) -> std::result::Result<bool, PluginsNotReady> {
-        let end = Instant::now() + SETTLE_WITHIN;
+        let within = self.hooks.settle_within.unwrap_or(SETTLE_WITHIN);
+        let loaded_by = Instant::now() + LOAD_WITHIN;
+        // Set once nothing loads: the time to settle starts then.
+        let mut end: Option<Instant> = None;
         let mut changes: HashMap<String, u32> = HashMap::new();
         // The list of each plugin when it was last told.
         let mut told: HashMap<String, Vec<String>> = HashMap::new();
@@ -841,13 +881,20 @@ impl Shared {
                 Some((last, _)) if !starting && *last == list => {}
                 _ => same = Some((list.clone(), now)),
             }
+            if end.is_none() && (!starting || now >= loaded_by) {
+                end = Some(now + within);
+                resend_at = now;
+            }
             let settled = !starting
                 && same
                     .as_ref()
                     .is_some_and(|(_, since)| now - *since >= SAME_FOR);
-            if settled || now >= end {
+            if settled || end.is_some_and(|end| now >= end) {
                 return if running {
                     Ok(incomplete || !settled)
+                } else if starting && now < loaded_by {
+                    // Loading again.
+                    Err(PluginsNotReady::Preparing)
                 } else {
                     Err(PluginsNotReady::None(NOT_STARTED.into()))
                 };

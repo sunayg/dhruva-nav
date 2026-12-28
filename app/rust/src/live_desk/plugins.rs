@@ -4,13 +4,15 @@
 //! use a plugin is read again, facts and list both, before every answer and
 //! every queued draft. No call here waits for a run.
 
-use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use dhruva_ai_tools::drafts_box::{DraftBox, DraftState, Proposal};
 pub(crate) use dhruva_ai_tools::engine_side::May;
-use dhruva_ai_tools::engine_side::{self, not_run, run_now, started, switched, usable};
+pub(super) use dhruva_ai_tools::engine_side::Runs;
+use dhruva_ai_tools::engine_side::{
+    self, not_run, remember_run, run_now, started, switched, take_runs, usable,
+};
 use dhruva_ai_tools::gate::AppGrant;
 use dhruva_ai_tools::live::words::{NO_SUCH_RUN, NOT_SWITCHED_ON, PLUGIN_REFUSED};
 use dhruva_ai_tools::live::{No, Told};
@@ -21,13 +23,14 @@ use uuid::Uuid;
 
 use super::{LiveDesk, end, lock};
 
-/// Runs remembered; the engine keeps fewer results.
-const RUNS_KEPT: usize = 64;
 /// What the socket's caller still needs after the plugin has answered.
 const ANSWER_MARGIN: Duration = Duration::from_secs(1);
 
-/// The runs apps started: which app, and with which plugin.
-pub(super) type Runs = BTreeMap<u64, (Uuid, String)>;
+/// What a plugin was asked about, and the line it gave.
+pub(super) struct Asked {
+    pub(super) proposal: Proposal,
+    pub(super) line: String,
+}
 
 fn refused(why: &str) -> No {
     No::Refused(why.to_string())
@@ -93,14 +96,11 @@ impl LiveDesk {
             .map_err(not_run)?;
         // Taken away while the run was being started.
         if let Err(no) = usable(self.may_use_now(app, plugin)) {
-            self.cancel_runs(&engine, app);
+            engine.assist_cancel_run(app, run);
+            self.cancel_runs(&engine, app, plugin);
             return Err(no);
         }
-        let mut runs = lock(&self.runs);
-        if runs.len() >= RUNS_KEPT {
-            runs.pop_first();
-        }
-        runs.insert(run, (app, plugin.to_string()));
+        remember_run(&mut lock(&self.runs), run, app, plugin);
         Ok(Told::Run(started(run)))
     }
 
@@ -117,7 +117,7 @@ impl LiveDesk {
             May::Yes(_) => true,
             May::NotRunning => false,
             May::No => {
-                self.cancel_runs(&engine, app);
+                self.cancel_runs(&engine, app, &plugin);
                 return Err(refused(NOT_SWITCHED_ON));
             }
         };
@@ -127,9 +127,11 @@ impl LiveDesk {
         run_now(run, state, forecasts, running).map(Told::Run)
     }
 
-    fn cancel_runs(&self, engine: &Engine, app: Uuid) {
-        engine.assist_cancel(app);
-        lock(&self.runs).retain(|_, (of, _)| *of != app);
+    /// Cancel the app's runs with this plugin, and no others.
+    fn cancel_runs(&self, engine: &Engine, app: Uuid, plugin: &str) {
+        for run in take_runs(&mut lock(&self.runs), app, plugin) {
+            engine.assist_cancel_run(app, run);
+        }
     }
 
     /// Cancel the runs the list no longer allows. `apps`: the let-in apps, or
@@ -143,8 +145,16 @@ impl LiveDesk {
         let runs: Vec<(Uuid, String)> = lock(&self.runs).values().cloned().collect();
         for (app, plugin) in runs {
             let grant = apps.into_iter().flatten().find(|a| a.id == app);
-            if grant.is_none_or(|a| matches!(switched(a, &plugin, facts), May::No)) {
-                self.cancel_runs(engine, app);
+            match grant {
+                // Gone from the list: all of it goes.
+                None => {
+                    engine.assist_cancel(app);
+                    lock(&self.runs).retain(|_, (of, _)| *of != app);
+                }
+                Some(a) if matches!(switched(a, &plugin, facts), May::No) => {
+                    self.cancel_runs(engine, app, &plugin);
+                }
+                Some(_) => {}
             }
         }
     }
@@ -158,7 +168,8 @@ impl LiveDesk {
         plugin.is_some_and(|id| !matches!(switched(app, id, facts), May::No))
     }
 
-    /// The line a download draft asks the person with, from its plugin. Asked
+    /// The line a download draft asks the person with, from its plugin, and
+    /// the proposal it was asked about. Asked
     /// before the drafts' lock is taken, as a plugin may be slow. `None` for
     /// anything but a fresh download file.
     pub(super) fn ask_the_plugin(
@@ -166,7 +177,7 @@ impl LiveDesk {
         app: &AppGrant,
         id: Uuid,
         until: Instant,
-    ) -> Result<Option<String>, No> {
+    ) -> Result<Option<Asked>, No> {
         let engine = self.engine.upgrade().ok_or(No::Failed)?;
         if engine.draft(id).is_some() || lock(&self.book).ended.contains(&(app.id, id)) {
             return Ok(None);
@@ -179,15 +190,18 @@ impl LiveDesk {
         let Ok(waiting) = files.read(id, &app.key_sha256, Utc::now()) else {
             return Ok(None);
         };
-        let Proposal::PluginRun { plugin, tool, args } = waiting.proposal else {
+        let Proposal::PluginRun { plugin, tool, args } = &waiting.proposal else {
             return Ok(None);
         };
-        usable(self.may_use_now(app.id, &plugin))?;
+        usable(self.may_use_now(app.id, plugin))?;
         let until = until.checked_sub(ANSWER_MARGIN).unwrap_or(until);
-        match engine.assist_ask(&plugin, &tool, &args.to_string(), until) {
-            Ok(line) => Ok(Some(line)),
-            // Its arguments will not get better.
-            Err(AssistRefused::Bad(why)) => {
+        match engine.assist_ask(plugin, tool, &args.to_string(), until) {
+            Ok(line) => Ok(Some(Asked {
+                proposal: waiting.proposal,
+                line,
+            })),
+            // The plugin's own no: its arguments will not get better.
+            Err(AssistRefused::Plugin(why)) => {
                 let mut book = lock(&self.book);
                 end(
                     &mut book,
@@ -199,6 +213,7 @@ impl LiveDesk {
                 );
                 Err(No::Plugin(why))
             }
+            // Not the file's fault. The server takes it back and says why.
             Err(why) => Err(not_run(why)),
         }
     }

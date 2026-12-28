@@ -248,7 +248,6 @@ impl LiveDesk {
     fn settle(&self, book: &mut Book, until: Option<Instant>) -> Option<Vec<AppGrant>> {
         let engine = self.engine.upgrade()?;
         let apps = self.apps();
-        // An unreadable list allows nothing, and no file is touched for it.
         // The plugins' facts, read once for drafts and runs. Only needed
         // while a plugin is switched on.
         let switched = apps.iter().flatten().any(|a| !a.plugins.is_empty());
@@ -257,6 +256,7 @@ impl LiveDesk {
         } else {
             Vec::new()
         };
+        // An unreadable list allows nothing, and no file is touched for it.
         engine.settle_ai_drafts(&|app, kind, plugin| {
             apps.iter().flatten().any(|a| {
                 a.id == app
@@ -366,15 +366,16 @@ impl LiveDesk {
     }
 
     /// Queue the draft `id` of `app`, or say why not. `asked`: the MCP server
-    /// asked for it over the socket, just after making it. `line`: what a
-    /// download's plugin asks the person, from [`LiveDesk::ask_the_plugin`].
+    /// asked for it over the socket, just after making it. `plugin_asked`:
+    /// what a download's plugin asks the person, from
+    /// [`LiveDesk::ask_the_plugin`].
     fn offer(
         &self,
         book: &mut Book,
         app: &AppGrant,
         id: Uuid,
         asked: bool,
-        line: Option<String>,
+        plugin_asked: Option<plugins::Asked>,
     ) -> Result<DraftNow, No> {
         let refused = |why: &str| No::Refused(why.to_string());
         if book.ended.contains(&(app.id, id)) {
@@ -437,11 +438,12 @@ impl LiveDesk {
             }
             book.followed = Some(Instant::now());
         }
+        let mut line = None;
         if let Some(plugin) = &download {
-            // A file that changed since the plugin was asked.
-            if line.is_none() {
-                return Err(No::Busy);
-            }
+            // The line is for exactly what runs: not for a file that changed
+            // since the plugin was asked.
+            let asked = plugin_asked.filter(|a| a.proposal == waiting.proposal);
+            line = Some(asked.ok_or(No::Busy)?.line);
             self.may_queue(app.id, plugin)?;
         }
         match engine.add_ai_draft(&ai_draft(app, waiting, line)) {
@@ -594,7 +596,7 @@ impl Live for LiveDesk {
             Ask::PluginRun { plugin, tool, args } => self.plugin_run(app.id, &plugin, &tool, &args),
             Ask::PluginResult { run } => self.plugin_result(app.id, run),
             Ask::Draft { id } => {
-                let line = self.ask_the_plugin(app, id, until)?;
+                let asked = self.ask_the_plugin(app, id, until)?;
                 let told = {
                     let mut book = lock(&self.book);
                     // The wait may have been long: the server has gone, or
@@ -604,7 +606,7 @@ impl Live for LiveDesk {
                     }
                     let app = self.apps().into_iter().flatten().find(|a| a.id == app.id);
                     let app = app.ok_or(No::NotAllowed)?;
-                    self.offer(&mut book, &app, id, true, line)
+                    self.offer(&mut book, &app, id, true, asked)
                 };
                 self.wake_checker();
                 told.map(Told::Draft)

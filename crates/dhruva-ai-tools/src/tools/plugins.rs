@@ -7,7 +7,6 @@
 //!
 //! Everything a plugin wrote goes out under `data_from_plugin`.
 
-use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -17,14 +16,14 @@ use dhruva_engine::Engine;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use uuid::Uuid;
 
 use super::live::{CLOSED, Source, ask, how_long, told};
 use super::propose::{MUST_OPEN_DOWNLOAD, propose};
 use super::{Answer, Ctx, Dhruva, NAVIGATION, ToolError, clean, round, text, utc};
 use crate::drafts_box::Proposal;
 use crate::engine_side::{
-    May, not_run, plugin_list, run_now, started, switched, tool_now, usable, weather,
+    May, Runs, not_run, plugin_list, remember_run, run_now, started, switched, take_runs, tool_now,
+    usable, weather,
 };
 use crate::gate::AppGrant;
 use crate::live::words::{NO_SUCH_RUN, NOT_SWITCHED_ON, PLUGIN_REFUSED};
@@ -41,8 +40,6 @@ const MARGIN: Duration = Duration::from_millis(1500);
 /// Runs of the copy are numbered from here, so that none is taken for a run
 /// of an open Dhruva.
 const COPY_RUNS: u64 = 1 << 40;
-/// Runs of the copy remembered; the engine keeps fewer results.
-const RUNS_KEPT: usize = 64;
 const DAY_S: i64 = 24 * 3600;
 /// How far ahead of the clock a forecast's time may be.
 const AHEAD_S: i64 = 60;
@@ -51,6 +48,8 @@ const NO_TOOLS: &str = "No plugin offers tools to AI apps. A plugin may need an 
 const PREPARING: &str = "Still preparing the plugins. Ask again in a minute.";
 const NOT_COPIED: &str = "The plugins can't be copied.";
 const CANT_RUN: &str = "The plugins can't run while Dhruva is closed.";
+/// Said for a run of the copy while Dhruva is open.
+const OPENED: &str = "Dhruva has opened. Ask again.";
 pub(super) const INCOMPLETE: &str = "The list of forecasts may not be complete.";
 const OLD: &str = "This forecast is old. Get a new one in Dhruva before you rely on it.";
 const CLOCK: &str = "This computer's clock may be wrong: a forecast is dated later than now.";
@@ -62,13 +61,12 @@ const ASK_RESULT: &str = "Ask plugin_result with this run number.";
 const FROM_OPEN: &str = "A plugin in Dhruva, open on this computer.";
 const FROM_COPY: &str = "A plugin running in Dhruva's MCP server, on a copy.";
 
-/// The runs started in the server's copy of the plugins: the number told to
-/// the app, the app and the plugin.
+/// The runs started in the server's copy of the plugins.
 #[derive(Debug, Default)]
-pub struct ClosedRuns(Mutex<BTreeMap<u64, (Uuid, String)>>);
+pub struct ClosedRuns(Mutex<Runs>);
 
 impl ClosedRuns {
-    fn lock(&self) -> MutexGuard<'_, BTreeMap<u64, (Uuid, String)>> {
+    fn lock(&self) -> MutexGuard<'_, Runs> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -202,6 +200,21 @@ fn no(why: No) -> ToolError {
     }
 }
 
+/// What an open Dhruva said. It knows nothing of a run in the server's copy:
+/// that one is not lost, so the app is told why it can't have it now.
+fn from_dhruva(d: &Dhruva, what: &Ask, got: Reached) -> Result<Told, ToolError> {
+    if let Ask::PluginResult { run } = what
+        && matches!(&got, Reached::No(No::Refused(why)) if why == NO_SUCH_RUN)
+        && d.runs
+            .lock()
+            .get(run)
+            .is_some_and(|(app, _)| *app == d.app.id)
+    {
+        return Err(refused(OPENED));
+    }
+    told(got, CLOSED)
+}
+
 /// Ask an open Dhruva. With Dhruva closed, ask the copy of its plugins; the
 /// second value says when its files were read.
 pub(super) fn either(ctx: &Ctx, what: Ask) -> Result<(Told, Option<DateTime<Utc>>), ToolError> {
@@ -212,7 +225,7 @@ pub(super) fn either(ctx: &Ctx, what: Ask) -> Result<(Told, Option<DateTime<Utc>
     let got = ask(d, &what);
     // A computer without Dhruva has no plugins to copy.
     if got != Reached::Closed || !ctx.saved.is_some_and(|s| s.exists()) {
-        return told(got, CLOSED).map(|told| (told, None));
+        return from_dhruva(d, &what, got).map(|told| (told, None));
     }
     // An app with no plugin switched on gets nothing copied, and no name.
     if d.app.plugins.is_empty() {
@@ -235,7 +248,8 @@ pub(super) fn either(ctx: &Ctx, what: Ask) -> Result<(Told, Option<DateTime<Utc>
         Ok(taken) => taken,
         // It opened meanwhile: it answers.
         Err(PluginsNotReady::DhruvaIsOpen) => {
-            return told(ask(d, &what), CLOSED).map(|told| (told, None));
+            let got = ask(d, &what);
+            return from_dhruva(d, &what, got).map(|told| (told, None));
         }
         Err(PluginsNotReady::Preparing) => return Err(refused(PREPARING)),
         // Why one plugin was left out names it: not for every app.
@@ -277,16 +291,10 @@ fn from_copy(ctx: &Ctx, d: &Dhruva, what: Ask, end: Instant) -> Result<Told, Too
             })?
             .map_err(|why| no(not_run(why)))?;
             let run = COPY_RUNS + run;
-            {
-                let mut runs = d.runs.lock();
-                if runs.len() >= RUNS_KEPT {
-                    runs.pop_first();
-                }
-                runs.insert(run, (app, plugin.clone()));
-            }
+            remember_run(&mut d.runs.lock(), run, app, &plugin);
             // Taken away while the run was being started.
             if let Err(e) = may_use_copy(ctx, d, &plugin) {
-                cancel_runs(ctx, d);
+                cancel_runs(ctx, d, &plugin);
                 return Err(e);
             }
             Ok(Told::Run(started(run)))
@@ -307,10 +315,15 @@ fn may_use_copy(
     usable(switched(&grant_now(d)?, plugin, &facts)).map_err(no)
 }
 
-fn cancel_runs(ctx: &Ctx, d: &Dhruva) {
+/// Cancel the app's runs with this plugin, and no others.
+fn cancel_runs(ctx: &Ctx, d: &Dhruva, plugin: &str) {
     let app = d.app.id;
-    let _ = ctx.reader.with_plugins(|e| e.assist_cancel(app));
-    d.runs.lock().retain(|_, (of, _)| *of != app);
+    let gone = take_runs(&mut d.runs.lock(), app, plugin);
+    let _ = ctx.reader.with_plugins(|e| {
+        for run in gone {
+            e.assist_cancel_run(app, run - COPY_RUNS);
+        }
+    });
 }
 
 /// How a run of the copy stands.
@@ -329,7 +342,7 @@ fn copy_result(ctx: &Ctx, d: &Dhruva, run: u64) -> Result<RunNow, ToolError> {
         May::Yes(_) => true,
         May::NotRunning => false,
         May::No => {
-            cancel_runs(ctx, d);
+            cancel_runs(ctx, d, &plugin);
             return Err(refused(NOT_SWITCHED_ON));
         }
     };

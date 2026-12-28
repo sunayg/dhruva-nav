@@ -261,6 +261,15 @@ impl Vpn {
             forwarded: false,
         };
         if !read_switch(&self.0.data_dir).on {
+            // Off only until an old server has gone: the person left it on,
+            // and it is shown so, or it would turn on by itself.
+            if is_replacing(&self.0.data_dir) {
+                shown.state = if self.0.children.load(Ordering::SeqCst) > 0 {
+                    VpnServerState::Starting
+                } else {
+                    VpnServerState::Failed
+                };
+            }
             return shown;
         }
         let said = self.0.own_dir.as_deref().and_then(read_status);
@@ -626,9 +635,11 @@ mod tests {
         write_status(&dir, "0.0.1", VpnState::NoVpn, false);
         first.attach(&engine(&dir));
         until("not turned off", || !read_switch(&data(&dir)).on);
-        // Longer than Dhruva waits for it: it gives up.
+        // Longer than Dhruva waits for it: it gives up. The switch still
+        // shows as the person left it, with a server that stopped.
         thread::sleep(SERVER_TIME + Duration::from_millis(500));
         assert!(!read_switch(&data(&dir)).on);
+        assert_eq!(first.vpn_status().unwrap().state, VpnServerState::Failed);
         assert!(starts(&dir).is_empty());
         drop(first);
         drop(server);
@@ -636,6 +647,30 @@ mod tests {
         next.attach(&engine(&dir));
         until("not on again", || read_switch(&data(&dir)).on);
         until("no new server", || !starts(&dir).is_empty());
+    }
+
+    #[test]
+    fn off_after_a_failed_replacement_is_off_for_good() {
+        let dir = TempDir::new().unwrap();
+        let first = apps(&dir, RECORD);
+        switch_on(&dir, Some(wg0()));
+        let server = hold_lock(&dir);
+        write_status(&dir, "0.0.1", VpnState::NoVpn, false);
+        first.attach(&engine(&dir));
+        until("not failed", || {
+            !read_switch(&data(&dir)).on
+                && first.vpn_status().unwrap().state == VpnServerState::Failed
+        });
+        // The person taps it off. The old server is still there.
+        assert!(first.set_vpn(false, None).is_err());
+        assert_eq!(first.vpn_status().unwrap().state, VpnServerState::Off);
+        drop(first);
+        drop(server);
+        let next = apps(&dir, RECORD);
+        next.attach(&engine(&dir));
+        thread::sleep(Duration::from_millis(500));
+        assert_eq!(read_switch(&data(&dir)), Switch::default());
+        assert!(starts(&dir).is_empty());
     }
 
     #[test]

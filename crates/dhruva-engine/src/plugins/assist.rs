@@ -67,7 +67,18 @@ pub enum AssistRefused {
     NeedsYes,
     /// "Plugins may use the internet" is off.
     InternetOff,
+    /// Why, in the engine's words.
     Bad(String),
+    /// The plugin's own refusal, in its words.
+    Plugin(String),
+    /// A person came to use the plugin.
+    Person,
+    /// The plugin did not answer in time.
+    TooLate,
+    /// The plugin stopped.
+    Stopped,
+    /// The plugin, or its host, broke on this question.
+    Broke,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -357,6 +368,16 @@ impl Engine {
     pub fn assist_cancel(&self, app: Uuid) {
         if let Some(m) = self.plugin_manager() {
             lock(&m.shared.assist).runs.retain(|_, r| r.app != app);
+            m.shared.inbox.wake();
+        }
+    }
+
+    /// Forget this run of the app; if it is going it is told to stop.
+    pub fn assist_cancel_run(&self, app: Uuid, run: u64) {
+        if let Some(m) = self.plugin_manager() {
+            lock(&m.shared.assist)
+                .runs
+                .retain(|n, r| *n != run || r.app != app);
             m.shared.inbox.wake();
         }
     }
