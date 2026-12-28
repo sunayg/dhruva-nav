@@ -11,8 +11,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Answer, Ctx, FromFiles, NAVIGATION, Point, Pos, ToolError, degrees, from_files, metres, nm,
-    pos, round, text, utc,
+    Answer, Ctx, FromFiles, NAVIGATION, Point, Pos, TideGaps, ToolError, degrees, from_files,
+    height_m, library_station_id, nm, pos, round, station_id, text, tide_gaps, utc,
 };
 
 const MAX_STATIONS: usize = 5;
@@ -58,7 +58,7 @@ fn kind(k: StationKind) -> &'static str {
 
 fn station(s: &StationInfo, from: Option<LatLon>) -> Station {
     Station {
-        station_id: s.id.0.clone(),
+        station_id: station_id(&s.id.0),
         name: from_files(&s.name),
         kind: kind(s.kind),
         at: pos(s.pos),
@@ -72,6 +72,8 @@ struct Near {
     stations: Vec<Station>,
     #[serde(skip_serializing_if = "Option::is_none")]
     message: Option<&'static str>,
+    #[serde(flatten)]
+    gaps: TideGaps,
     note: &'static str,
 }
 
@@ -107,6 +109,7 @@ fn near(ctx: &Ctx, p: LatLon) -> Result<Answer, ToolError> {
         source: SOURCE,
         message: stations.is_empty().then_some("No station near here."),
         stations,
+        gaps: tide_gaps(ctx.reader),
         note: NAVIGATION,
     })
 }
@@ -173,6 +176,8 @@ struct Day {
     /// Every 30 minutes, for a current station. Directions are true, towards.
     #[serde(skip_serializing_if = "Option::is_none")]
     currents: Option<Vec<Flow>>,
+    #[serde(flatten)]
+    gaps: TideGaps,
     note: &'static str,
 }
 
@@ -186,11 +191,17 @@ fn direction(info: &StationInfo, v: f64) -> Option<u16> {
     .map(degrees)
 }
 
-fn unknown_station(e: EngineError) -> ToolError {
+fn unknown_station(ctx: &Ctx, e: EngineError) -> ToolError {
     match e {
-        EngineError::NotFound => ToolError::BadInput(
-            "No station has that station_id. Ask with a point to find stations.".into(),
-        ),
+        EngineError::NotFound => {
+            let gaps = tide_gaps(ctx.reader);
+            let mut text =
+                "No station has that station_id. Ask with a point to find stations.".to_string();
+            if !gaps.missing_tide_files.is_empty() || !gaps.tide_files_not_loaded.is_empty() {
+                text.push_str(" Some tide files could not be read.");
+            }
+            ToolError::BadInput(text)
+        }
         e => e.into(),
     }
 }
@@ -202,7 +213,9 @@ fn day(ctx: &Ctx, id: &str, date: Option<&str>) -> Result<Answer, ToolError> {
                 .map_err(|_| ToolError::BadInput("date must be like 2026-05-01.".into()))
         })
         .transpose()?;
-    let predict = |from, to| ctx.reader.prediction(id, from, to).map_err(unknown_station);
+    let id = &library_station_id(ctx.reader, id)?;
+    let unknown = |e| unknown_station(ctx, e);
+    let predict = |from, to| ctx.reader.prediction(id, from, to).map_err(unknown);
     let date = match date {
         Some(d) => d,
         // Today where the station is.
@@ -212,7 +225,7 @@ fn day(ctx: &Ctx, id: &str, date: Option<&str>) -> Result<Answer, ToolError> {
             ctx.now.with_timezone(&zone).date_naive()
         }
     };
-    let (from, to) = ctx.reader.station_day(id, date).map_err(unknown_station)?;
+    let (from, to) = ctx.reader.station_day(id, date).map_err(unknown)?;
     let Prediction {
         info,
         points,
@@ -241,7 +254,7 @@ fn day(ctx: &Ctx, id: &str, date: Option<&str>) -> Result<Answer, ToolError> {
                     EventKind::MaxEbb => "maximum ebb",
                 },
                 at: times(e.t_s, tz)?,
-                height_m: (!current).then(|| metres(e.value)),
+                height_m: (!current).then(|| height_m(e.value)),
                 speed_kn: speed,
                 direction_deg: match e.kind {
                     EventKind::MaxFlood => info.flood_dir_deg.map(degrees),
@@ -257,7 +270,7 @@ fn day(ctx: &Ctx, id: &str, date: Option<&str>) -> Result<Answer, ToolError> {
             .filter_map(|&(t, v)| {
                 Some(Height {
                     at: times(t, tz)?,
-                    height_m: metres(v),
+                    height_m: height_m(v),
                 })
             })
             .collect()
@@ -287,6 +300,7 @@ fn day(ctx: &Ctx, id: &str, date: Option<&str>) -> Result<Answer, ToolError> {
         events,
         heights,
         currents,
+        gaps: tide_gaps(ctx.reader),
         note: NAVIGATION,
     })
 }

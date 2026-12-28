@@ -17,8 +17,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Answer, Ctx, DEPTH_NOTE, FromFiles, Gaps, Point, Pos, ToolError, clean, from_files, gaps,
-    metres, nm_to_m, pos, text,
+    Answer, Ctx, DEPTH_NOTE, FromFiles, Gaps, Point, Pos, ToolError, clean, depth_m, from_files,
+    gaps, nm_to_m, pos, text,
 };
 
 const DEFAULT_RADIUS_NM: f64 = 0.25;
@@ -112,7 +112,7 @@ fn rank(class: &str) -> Option<u8> {
 fn depth(o: &ChartObject, acronym: &str) -> Option<f64> {
     let value = &o.attributes.iter().find(|a| a.acronym == acronym)?.value;
     let number: f64 = value.split_whitespace().next()?.parse().ok()?;
-    number.is_finite().then(|| metres(number))
+    number.is_finite().then(|| depth_m(number))
 }
 
 fn object(o: &ChartObject) -> Object {

@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use super::{
     Answer, Ctx, FromFiles, NAVIGATION, NOTHING_SAVED, POSITION_OFF, Point, Pos, ROUTES_OFF,
-    ToolError, from_files, nm, pos, text, time_arg, utc,
+    TideGaps, ToolError, WORLD, from_files, nm, pos, station_id, text, tide_gaps, time_arg, utc,
 };
 
 const MAX_PLACES: usize = 20;
@@ -29,12 +29,6 @@ const PAGE: usize = 500;
 const ROUTES_SOURCE: &str = "Routes saved in Dhruva on this computer.";
 const MARKS_SOURCE: &str = "Marks saved in Dhruva on this computer.";
 const TRACKS_SOURCE: &str = "Tracks saved in Dhruva on this computer.";
-const WORLD: Bounds = Bounds {
-    south: -90.0,
-    west: -180.0,
-    north: 90.0,
-    east: 180.0,
-};
 
 /// Look for a place by name.
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
@@ -134,6 +128,8 @@ struct Places {
     more_not_listed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     message: Option<&'static str>,
+    #[serde(flatten)]
+    gaps: TideGaps,
     note: &'static str,
 }
 
@@ -173,10 +169,16 @@ pub fn find_place(ctx: &Ctx, args: FindPlaceArgs) -> Result<Answer, ToolError> {
     if ctx.allow.routes
         && let Some(saved) = ctx.saved.filter(|s| s.exists())
     {
-        let (list, total) =
-            saved.read(|s| s.list_marks_page(0, MAX_PLACE_MARKS, Some(wanted.as_str())))?;
-        more_marks = total > list.len();
-        marks = list.iter().map(|w| mark(w, near)).collect();
+        let mut list = saved.read(|s| marks_named(s, &lower))?;
+        if let Some(n) = near {
+            list.sort_by(|a, b| distance_nm(n, a.pos).total_cmp(&distance_nm(n, b.pos)));
+        }
+        more_marks = list.len() > MAX_PLACE_MARKS;
+        marks = list
+            .iter()
+            .take(MAX_PLACE_MARKS)
+            .map(|w| mark(w, near))
+            .collect();
     }
 
     let room = MAX_PLACES - marks.len();
@@ -196,13 +198,22 @@ pub fn find_place(ctx: &Ctx, args: FindPlaceArgs) -> Result<Answer, ToolError> {
         marks,
         more_not_listed: more,
         message,
+        gaps: tide_gaps(ctx.reader),
         note: NAVIGATION,
     })
 }
 
+/// Every saved mark whose name holds `part` (lower case already), newest
+/// first. Not the store's own search: that ignores case for ASCII only.
+fn marks_named(s: &Store, part: &str) -> Result<Vec<Waypoint>, EngineError> {
+    let mut list = all(|from, n| s.list_marks_page(from, n, None))?;
+    list.retain(|w| holds(&w.name, part));
+    Ok(list)
+}
+
 fn station(s: &StationInfo, near: Option<LatLon>) -> Station {
     Station {
-        station_id: s.id.0.clone(),
+        station_id: station_id(&s.id.0),
         kind: match s.kind {
             StationKind::Tide => "tide",
             StationKind::Current => "current",
@@ -403,9 +414,15 @@ pub fn marks(ctx: &Ctx, args: MarksArgs) -> Result<Answer, ToolError> {
     let Some(saved) = ctx.saved.filter(|s| s.exists()) else {
         return nothing(MARKS_SOURCE);
     };
-    let (list, total) = saved.read(|s: &Store| match area {
-        Some(b) => s.marks_in_box(b.south, b.west, b.north, b.east, MAX_MARKS),
-        None => s.list_marks_page(0, MAX_MARKS, part.as_deref()),
+    let (list, total) = saved.read(|s: &Store| match (area, &part) {
+        (Some(b), _) => s.marks_in_box(b.south, b.west, b.north, b.east, MAX_MARKS),
+        (None, None) => s.list_marks_page(0, MAX_MARKS, None),
+        (None, Some(part)) => {
+            let mut list = marks_named(s, &part.to_lowercase())?;
+            let total = list.len();
+            list.truncate(MAX_MARKS);
+            Ok((list, total))
+        }
     })?;
     text(&MarkList {
         source: MARKS_SOURCE,
@@ -467,7 +484,11 @@ pub fn tracks(ctx: &Ctx, args: TracksArgs) -> Result<Answer, ToolError> {
     if let Some(id) = id {
         let millis = |t: Option<chrono::DateTime<chrono::Utc>>| t.map(|t| t.timestamp_millis());
         let track = saved
-            .read(|s| s.track_thinned(id, millis(from), millis(to), MAX_TRACK_POINTS))?
+            .read(|s| {
+                // A point without a time counts as 0: in no time window.
+                let from = millis(from).or(to.map(|_| 1));
+                s.track_thinned(id, from, millis(to), MAX_TRACK_POINTS)
+            })?
             .ok_or_else(|| ToolError::BadInput("No saved track has that id.".into()))?;
         return text(&OneTrack {
             source: TRACKS_SOURCE,

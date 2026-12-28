@@ -113,6 +113,7 @@ struct Picture {
     height_px: u32,
     projection: &'static str,
     not_drawn: &'static str,
+    left_out: &'static str,
     #[serde(flatten)]
     gaps: Gaps,
     note: &'static str,
@@ -161,6 +162,9 @@ pub fn chart_image(ctx: &Ctx, args: ChartImageArgs) -> Result<Answer, ToolError>
         projection: "Web Mercator, north up. The scale holds at the centre.",
         not_drawn: "Saved routes, marks, tracks and the boat are never drawn here, \
                     so this picture says nothing about them.",
+        left_out: "Small dangers and soundings are left out of wide pictures. Ask for a \
+                   narrower one, or use check_route. Places without a chart show only the \
+                   base map.",
         gaps: gaps(ctx.reader),
         note: DEPTH_NOTE,
     })?;

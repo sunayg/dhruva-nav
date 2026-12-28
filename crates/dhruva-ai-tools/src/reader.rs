@@ -82,6 +82,17 @@ pub struct ReaderHooks {
     pub before_check: Option<fn()>,
 }
 
+/// Where [`Reader::safety_depth_m`] came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SafetyFrom {
+    /// Saved by the person in Dhruva.
+    Saved,
+    /// Dhruva's default: none is saved.
+    Default,
+    /// Dhruva's default: the saved one can't be read.
+    Unreadable,
+}
+
 /// Why the reader can't answer yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotReady {
@@ -118,10 +129,18 @@ struct State {
     /// No caller has been told `error` yet.
     untold: bool,
     /// What was missing when the engine was opened, and at the last check.
-    missing_open: Vec<PathBuf>,
-    missing_check: Vec<PathBuf>,
+    missing_open: Missing,
+    missing_check: Missing,
     safety_m: f64,
+    safety_from: SafetyFrom,
     slot: Option<Slot>,
+}
+
+/// What could not be read.
+#[derive(Default)]
+struct Missing {
+    dirs: Vec<PathBuf>,
+    tides: Vec<PathBuf>,
 }
 
 #[derive(Clone)]
@@ -182,9 +201,10 @@ impl Reader {
                     opened: None,
                     error: None,
                     untold: false,
-                    missing_open: Vec::new(),
-                    missing_check: Vec::new(),
+                    missing_open: Missing::default(),
+                    missing_check: Missing::default(),
                     safety_m: S52Settings::default().safety_m,
+                    safety_from: SafetyFrom::Default,
                     slot: None,
                 }),
                 done: Condvar::new(),
@@ -246,15 +266,25 @@ impl Reader {
         }
     }
 
-    /// The chart folders, and tide files named in the config, that the last
-    /// [`Reader::ready`] could not read (an unplugged disk), when the engine
-    /// was opened or since. A saved or named chart folder that is there but
-    /// empty counts too: an unmounted disk leaves such a folder. Dhruva's
-    /// own Charts folder may be empty. Reads no disk.
+    /// The chart folders that the last [`Reader::ready`] could not read (an
+    /// unplugged disk), when the engine was opened or since. A saved or named
+    /// chart folder that is there but empty counts too: an unmounted disk
+    /// leaves such a folder. Dhruva's own Charts folder may be empty. Reads
+    /// no disk.
     pub fn missing_folders(&self) -> Vec<PathBuf> {
+        self.missing(|m| &m.dirs)
+    }
+
+    /// The tide files named in the config that could not be read, as
+    /// [`Reader::missing_folders`].
+    pub fn missing_tide_files(&self) -> Vec<PathBuf> {
+        self.missing(|m| &m.tides)
+    }
+
+    fn missing(&self, of: fn(&Missing) -> &Vec<PathBuf>) -> Vec<PathBuf> {
         let state = lock(&self.shared.state);
-        let mut missing = state.missing_open.clone();
-        for p in &state.missing_check {
+        let mut missing = of(&state.missing_open).clone();
+        for p in of(&state.missing_check) {
             if !missing.contains(p) {
                 missing.push(p.clone());
             }
@@ -262,19 +292,44 @@ impl Reader {
         missing
     }
 
+    /// The names of the tide files the engine could not load. Empty while the
+    /// engine is not there.
+    pub fn tide_load_errors(&self) -> Vec<String> {
+        self.with_engine(Engine::tide_sources)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|s| s.enabled && s.error.is_some())
+            // The reason holds paths: the name is enough.
+            .map(|s| {
+                let name = Path::new(&s.name).file_name();
+                name.map_or(s.name.clone(), |n| n.to_string_lossy().into_owned())
+            })
+            .collect()
+    }
+
     /// Charts the engine skipped, as "file name: reason", at most 20. Empty
     /// while the engine is not there.
     pub fn chart_errors(&self) -> Vec<String> {
+        self.skipped_charts().0
+    }
+
+    /// [`Reader::chart_errors`], and how many more there are than it names.
+    pub fn skipped_charts(&self) -> (Vec<String>, usize) {
         let mut errors = self.with_engine(Engine::chart_errors).unwrap_or_default();
+        // A missing folder is named as that, not as a skipped chart too.
+        let missing = self.missing_folders();
+        errors.retain(|(path, _)| !missing.contains(path));
         errors.sort();
-        errors
+        let more = errors.len().saturating_sub(MAX_CHART_ERRORS);
+        let named = errors
             .into_iter()
             .take(MAX_CHART_ERRORS)
             .map(|(path, why)| {
                 let name = path.file_name().unwrap_or(path.as_os_str());
                 format!("{}: {why}", name.to_string_lossy())
             })
-            .collect()
+            .collect();
+        (named, more)
     }
 
     /// `None` while there is no engine to ask: a caller never waits for one
@@ -319,6 +374,11 @@ impl Reader {
     /// The person's own safety depth, as of the last [`Reader::ready`].
     pub fn safety_depth_m(&self) -> f64 {
         lock(&self.shared.state).safety_m
+    }
+
+    /// Where [`Reader::safety_depth_m`] came from.
+    pub fn safety_from(&self) -> SafetyFrom {
+        lock(&self.shared.state).safety_from
     }
 
     /// [`Engine::tide_stations_in`].
@@ -421,11 +481,19 @@ impl Shared {
         let mut engine = self.close();
         let new = self.open(&plan, slot.dir)?;
         let safety_m = new.s52_settings().safety_m;
+        let safety_from = if new.s52_restore_error().is_some() {
+            SafetyFrom::Unreadable
+        } else if plan.s52().is_some() {
+            SafetyFrom::Saved
+        } else {
+            SafetyFrom::Default
+        };
         *engine = Some(new);
         drop(engine);
         let missing = find_missing(&self.cfg, &plan);
         let mut state = lock(&self.state);
         state.safety_m = safety_m;
+        state.safety_from = safety_from;
         state.opened = Some(Opened {
             s52: plan.s52(),
             fingerprint: plan.fingerprint,
@@ -442,7 +510,7 @@ impl Shared {
             let mut state = lock(&self.state);
             state.replacing = true;
             state.opened = None;
-            state.missing_open.clear();
+            state.missing_open = Missing::default();
         }
         let mut engine = self.engine.write().unwrap_or_else(PoisonError::into_inner);
         // Closed before its folder is filled again.
@@ -699,13 +767,15 @@ fn plan(cfg: &ReaderConfig) -> Result<Plan> {
 
 /// The chart folders and named tide files that can't be read now, and the
 /// chart folders that are empty (see [`Reader::missing_folders`]).
-fn find_missing(cfg: &ReaderConfig, plan: &Plan) -> Vec<PathBuf> {
+fn find_missing(cfg: &ReaderConfig, plan: &Plan) -> Missing {
     let dirs = plan.dirs.iter().filter(|dir| match fs::read_dir(dir) {
         Ok(mut entries) => plan.own_charts.as_ref() != Some(*dir) && entries.next().is_none(),
         Err(_) => true,
     });
-    let tides = cfg.tides.iter().filter(|p| !p.is_file());
-    dirs.chain(tides).cloned().collect()
+    Missing {
+        dirs: dirs.cloned().collect(),
+        tides: cfg.tides.iter().filter(|p| !p.is_file()).cloned().collect(),
+    }
 }
 
 /// Named tide files are copied into one folder: two of one name would

@@ -13,8 +13,11 @@ mod route;
 mod saved;
 mod tides;
 
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::Path;
+
 use chrono::{DateTime, SecondsFormat, Utc};
-use dhruva_core::{LatLon, M_PER_NM};
+use dhruva_core::{Bounds, LatLon, M_PER_NM};
 use dhruva_engine::EngineError;
 use dhruva_plugin_protocol::HostError;
 use schemars::JsonSchema;
@@ -47,6 +50,13 @@ const BUSY: &str = "The charts are busy. Ask again in a few seconds. \
 /// The most characters of one `text_from_files`.
 const MAX_TEXT_CHARS: usize = 500;
 
+const WORLD: Bounds = Bounds {
+    south: -90.0,
+    west: -180.0,
+    north: 90.0,
+    east: 180.0,
+};
+
 /// What a tool may work with.
 pub struct Ctx<'a> {
     pub reader: &'a Reader,
@@ -75,7 +85,8 @@ impl From<EngineError> for ToolError {
             // No engine yet, or Dhruva's data file needs Dhruva.
             EngineError::DataUnavailable(text) => ToolError::NotReady(text),
             EngineError::InvalidInput(text) => ToolError::BadInput(text),
-            e => ToolError::Failed(e.to_string()),
+            // The engine's words hold paths.
+            _ => ToolError::Failed("Dhruva could not read that.".into()),
         }
     }
 }
@@ -87,8 +98,7 @@ impl From<HostError> for ToolError {
             HostError::Unavailable(_) => ToolError::NotReady(NOT_READY.into()),
             HostError::InvalidInput(text) => ToolError::BadInput(text),
             HostError::TooLarge => ToolError::BadInput("The route is too long to check.".into()),
-            HostError::Failed(text) => ToolError::Failed(text),
-            e => ToolError::Failed(format!("the chart check failed: {e:?}")),
+            _ => ToolError::Failed("The chart check failed.".into()),
         }
     }
 }
@@ -143,11 +153,15 @@ fn pos(p: LatLon) -> Pos {
 #[derive(Debug, Clone, Serialize)]
 struct FromFiles {
     text_from_files: String,
+    /// The text was longer than is given.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    text_cut: bool,
 }
 
 fn clean(text: &str) -> String {
     text.chars()
-        .filter(|c| !c.is_control())
+        // A space, so that words don't run together.
+        .map(|c| if c.is_control() { ' ' } else { c })
         .take(MAX_TEXT_CHARS)
         .collect()
 }
@@ -155,7 +169,44 @@ fn clean(text: &str) -> String {
 fn from_files(text: &str) -> FromFiles {
     FromFiles {
         text_from_files: clean(text),
+        text_cut: text.chars().nth(MAX_TEXT_CHARS).is_some(),
     }
+}
+
+/// A file's or folder's own name: its full path says more than is needed.
+fn name_of(path: &Path) -> FromFiles {
+    from_files(
+        &path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy(),
+    )
+}
+
+/// A station id with no file name or path in it. A built-in station keeps its
+/// id; one from a file gets a hash of the file's name.
+fn station_id(id: &str) -> String {
+    match id.rsplit_once('#') {
+        Some((key, record)) if !key.starts_with("builtin:") => {
+            let name = Path::new(key).file_name().unwrap_or_default();
+            let mut h = DefaultHasher::new();
+            name.hash(&mut h);
+            format!("file:{:016x}#{record}", h.finish())
+        }
+        _ => id.to_string(),
+    }
+}
+
+/// The library's id of the station that [`station_id`] named `id`.
+fn library_station_id(reader: &Reader, id: &str) -> Result<String, ToolError> {
+    if !id.starts_with("file:") {
+        return Ok(id.to_string());
+    }
+    Ok(reader
+        .list_stations(WORLD, usize::MAX)?
+        .into_iter()
+        .find(|s| station_id(&s.id.0) == id)
+        .map_or_else(|| id.to_string(), |s| s.id.0))
 }
 
 /// What the charts could not read, named in every answer about them.
@@ -165,20 +216,47 @@ struct Gaps {
     missing_chart_folders: Vec<FromFiles>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     skipped_charts: Vec<FromFiles>,
+    #[serde(skip_serializing_if = "is_zero")]
+    skipped_charts_not_named: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 fn gaps(reader: &Reader) -> Gaps {
+    let (skipped, skipped_charts_not_named) = reader.skipped_charts();
     Gaps {
-        // The folder's own name: its full path says more than is needed.
         missing_chart_folders: reader
             .missing_folders()
             .iter()
-            .map(|p| from_files(&p.file_name().unwrap_or(p.as_os_str()).to_string_lossy()))
+            .map(|p| name_of(p))
             .collect(),
-        skipped_charts: reader
-            .chart_errors()
+        skipped_charts: skipped.iter().map(|e| from_files(e)).collect(),
+        skipped_charts_not_named,
+    }
+}
+
+/// What the tide data could not read, named in every answer made from it.
+#[derive(Debug, Serialize)]
+struct TideGaps {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    missing_tide_files: Vec<FromFiles>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    tide_files_not_loaded: Vec<FromFiles>,
+}
+
+fn tide_gaps(reader: &Reader) -> TideGaps {
+    TideGaps {
+        missing_tide_files: reader
+            .missing_tide_files()
             .iter()
-            .map(|e| from_files(e))
+            .map(|p| name_of(p))
+            .collect(),
+        tide_files_not_loaded: reader
+            .tide_load_errors()
+            .iter()
+            .map(|n| from_files(n))
             .collect(),
     }
 }
@@ -194,9 +272,15 @@ fn nm(v: f64) -> f64 {
     round(v, 2)
 }
 
-/// Depths and heights, in metres.
-fn metres(v: f64) -> f64 {
-    round(v, 1)
+/// A chart depth in metres: rounded down, so never deeper than charted. A
+/// drying height (below zero) comes out drier.
+fn depth_m(v: f64) -> f64 {
+    (v * 10.0).floor() / 10.0 + 0.0
+}
+
+/// A tide height in metres, to the nearest centimetre.
+fn height_m(v: f64) -> f64 {
+    round(v, 2)
 }
 
 /// A true bearing in whole degrees, 0 to 359.
@@ -235,6 +319,30 @@ fn nm_to_m(nm: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_depth_is_never_given_deeper_than_charted() {
+        for (charted, given) in [(3.6576, 3.6), (-0.35, -0.4), (4.2, 4.2), (12.3, 12.3)] {
+            assert_eq!(depth_m(charted), given, "{charted}");
+        }
+        assert_eq!(height_m(1.236), 1.24);
+        assert_eq!(height_m(-0.354), -0.35);
+    }
+
+    #[test]
+    fn a_failure_never_carries_the_engines_words() {
+        let secret = || "cannot read /home/x/chart.000".to_string();
+        for e in [
+            ToolError::from(EngineError::Store(secret())),
+            ToolError::from(EngineError::Tide(secret())),
+            ToolError::from(HostError::Failed(secret())),
+        ] {
+            let ToolError::Failed(text) = e else {
+                panic!("{e:?}");
+            };
+            assert!(!text.contains('/'), "{text}");
+        }
+    }
 
     #[test]
     fn busy_and_not_ready_are_never_an_answer() {

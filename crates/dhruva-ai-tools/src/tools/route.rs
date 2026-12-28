@@ -3,8 +3,9 @@
 //! Checking a route against the charts, and its distances and times.
 
 use chrono::Duration;
-use dhruva_core::{LatLon, bearing_deg, distance_nm};
+use dhruva_core::{LatLon, M_PER_NM, bearing_deg, distance_nm};
 use dhruva_engine::EngineError;
+use dhruva_engine::plugins::chart_query::BASE_MAP_BERTH_MIN_M;
 use dhruva_engine::store::Store;
 use dhruva_plugin_protocol::{
     ChartOptions, ChartSegment, LatLon as WireLatLon, SegmentClass, SegmentResult,
@@ -16,8 +17,9 @@ use uuid::Uuid;
 use super::saved::all;
 use super::{
     Answer, Ctx, DEPTH_NOTE, FromFiles, Gaps, NAVIGATION, NOTHING_SAVED, Point, Pos, ROUTES_OFF,
-    ToolError, degrees, from_files, gaps, metres, nm, pos, text, time_arg, utc,
+    ToolError, degrees, from_files, gaps, nm, pos, round, text, time_arg, utc,
 };
+use crate::reader::SafetyFrom;
 
 const MAX_POINTS: usize = 500;
 const MIN_SPEED_KN: f64 = 0.1;
@@ -139,6 +141,8 @@ struct Leg {
     result: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     first_bad_point: Option<Pos>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    first_bad_point_note: Option<String>,
     base_map_only: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     base_map_note: Option<&'static str>,
@@ -177,56 +181,103 @@ fn sentence(legs: &[usize], one: &str, many: &str) -> String {
     format!("Legs {} and {last} {many}.", names.join(", "))
 }
 
-/// The first line: the worst there is.
-fn summary(results: &[SegmentResult], min_depth_m: f64, missing: bool, skipped: bool) -> String {
-    let of = |class| -> Vec<usize> {
-        results
+/// A depth or distance asked for, in metres, as it was used: up to 4
+/// decimals, at least 1.
+fn as_used(v: f64) -> String {
+    let text = format!("{v:.4}");
+    let text = text.trim_end_matches('0');
+    if text.ends_with('.') {
+        format!("{text}0")
+    } else {
+        text.to_string()
+    }
+}
+
+/// What the check was asked, to word its findings.
+#[derive(Clone, Copy)]
+struct Asked {
+    min_depth_m: f64,
+    clearance_m: f64,
+}
+
+impl Asked {
+    /// What one leg, and several, do to get this result; none for clear.
+    /// With a clearance a leg need not cross what it is faulted for.
+    fn fault(self, class: SegmentClass, base_map_only: bool) -> Option<(String, String)> {
+        let near = |within: &str, what: &str| {
+            (
+                format!("crosses or comes within {within} of {what}"),
+                format!("cross or come within {within} of {what}"),
+            )
+        };
+        let clearance = format!("{} m", as_used(self.clearance_m));
+        let close = self.clearance_m > 0.0;
+        let water = format!(
+            "a danger or water shallower than {} m",
+            as_used(self.min_depth_m)
+        );
+        Some(match class {
+            // The base map is coarse: the engine keeps well off its land.
+            SegmentClass::Land if base_map_only => {
+                let berth = if self.clearance_m > BASE_MAP_BERTH_MIN_M {
+                    clearance
+                } else {
+                    format!("{} nm", BASE_MAP_BERTH_MIN_M / M_PER_NM)
+                };
+                near(&berth, "land on the coarse base map")
+            }
+            SegmentClass::Land if close => near(&clearance, "land"),
+            SegmentClass::Land => ("crosses land".into(), "cross land".into()),
+            SegmentClass::Shallow if close => near(&clearance, &water),
+            SegmentClass::Shallow => (format!("has {water}"), format!("have {water}")),
+            SegmentClass::Unknown if close => near(&clearance, "water with no chart depths"),
+            SegmentClass::Unknown => (
+                "has water with no chart depths".into(),
+                "have water with no chart depths".into(),
+            ),
+            SegmentClass::Clear => return None,
+        })
+    }
+}
+
+/// The first line: what could not be read, then the worst there is.
+fn summary(results: &[SegmentResult], asked: Asked, missing: bool, skipped: bool) -> String {
+    let of = |class, base: Option<bool>| -> Option<String> {
+        let legs: Vec<usize> = results
             .iter()
             .enumerate()
-            .filter(|(_, r)| r.class == class)
+            .filter(|(_, r)| r.class == class && base.is_none_or(|b| r.base_map_only == b))
             .map(|(i, _)| i + 1)
-            .collect()
+            .collect();
+        let (one, many) = asked.fault(class, base == Some(true))?;
+        (!legs.is_empty()).then(|| sentence(&legs, &one, &many))
     };
-    let (land, shallow, unknown) = (
-        of(SegmentClass::Land),
-        of(SegmentClass::Shallow),
-        of(SegmentClass::Unknown),
-    );
-    let worst = if !land.is_empty() {
-        Some(sentence(&land, "crosses land", "cross land"))
-    } else if !shallow.is_empty() {
-        let water = format!("a danger or water shallower than {min_depth_m:.1} m");
-        Some(sentence(
-            &shallow,
-            &format!("has {water}"),
-            &format!("have {water}"),
-        ))
-    } else if !unknown.is_empty() {
-        Some(sentence(
-            &unknown,
-            "has water with no chart depths",
-            "have water with no chart depths",
-        ))
-    } else {
-        None
-    };
+    // Charted land and the base map's are worded apart.
+    let land: Vec<String> = [false, true]
+        .into_iter()
+        .filter_map(|base| of(SegmentClass::Land, Some(base)))
+        .collect();
+    let worst = (!land.is_empty())
+        .then(|| land.join(" "))
+        .or_else(|| of(SegmentClass::Shallow, None))
+        .or_else(|| of(SegmentClass::Unknown, None));
+    let mut line = Vec::new();
     if missing {
-        let first = "A chart folder is missing. No leg is called clear.";
-        return match worst {
-            Some(worst) => format!("{first} {worst}"),
-            None => first.into(),
-        };
+        line.push("A chart folder is missing. No leg is called clear.".to_string());
     }
-    let mut line = worst.unwrap_or_else(|| {
-        format!(
-            "All legs are clear of land, dangers and water shallower than \
-             {min_depth_m:.1} m on the charts read."
-        )
-    });
     if skipped {
-        line.push_str(" Some charts could not be read.");
+        line.push("Some charts could not be read.".to_string());
     }
-    line
+    match worst {
+        Some(worst) => line.push(worst),
+        None if !missing => line.push(format!(
+            "All legs are clear of land, dangers and water shallower than \
+             {} m on the charts read.",
+            as_used(asked.min_depth_m)
+        )),
+        None => {}
+    }
+    line.join(" ")
 }
 
 pub fn check_route(ctx: &Ctx, args: CheckRouteArgs) -> Result<Answer, ToolError> {
@@ -245,7 +296,16 @@ pub fn check_route(ctx: &Ctx, args: CheckRouteArgs) -> Result<Answer, ToolError>
         ),
         None => (
             ctx.reader.safety_depth_m(),
-            "The person's safety depth in Dhruva.",
+            match ctx.reader.safety_from() {
+                SafetyFrom::Saved => "The safety depth the person saved in Dhruva.",
+                SafetyFrom::Default => {
+                    "Dhruva's default safety depth, because the person has not saved one."
+                }
+                SafetyFrom::Unreadable => {
+                    "Dhruva's default safety depth: the one the person saved could not be \
+                     read. It may have been deeper."
+                }
+            },
         ),
     };
     let clearance_m = in_range(
@@ -278,12 +338,11 @@ pub fn check_route(ctx: &Ctx, args: CheckRouteArgs) -> Result<Answer, ToolError>
     let gaps = gaps(ctx.reader);
     let missing = !gaps.missing_chart_folders.is_empty();
     // Before clear legs are taken back below: they have nothing to name.
-    let summary = summary(
-        &results,
-        metres(min_depth_m),
-        missing,
-        !gaps.skipped_charts.is_empty(),
-    );
+    let asked = Asked {
+        min_depth_m,
+        clearance_m,
+    };
+    let summary = summary(&results, asked, missing, !gaps.skipped_charts.is_empty());
     if missing {
         // What is not there may hold a danger.
         for r in &mut results {
@@ -312,6 +371,10 @@ pub fn check_route(ctx: &Ctx, args: CheckRouteArgs) -> Result<Answer, ToolError>
                     lon: p.lon_deg,
                 })
             }),
+            first_bad_point_note: r
+                .first_fail
+                .and(asked.fault(r.class, r.base_map_only))
+                .map(|(one, _)| format!("First point where this leg {one}.")),
             base_map_only: r.base_map_only,
             base_map_note: r
                 .base_map_only
@@ -322,9 +385,9 @@ pub fn check_route(ctx: &Ctx, args: CheckRouteArgs) -> Result<Answer, ToolError>
         summary,
         source: "The charts on this computer, checked by Dhruva.",
         route: route.name.as_deref().map(from_files),
-        min_depth_m: metres(min_depth_m),
+        min_depth_m: round(min_depth_m, 4),
         min_depth_from,
-        clearance_m: metres(clearance_m),
+        clearance_m: round(clearance_m, 4),
         legs,
         gaps,
         note: DEPTH_NOTE,
