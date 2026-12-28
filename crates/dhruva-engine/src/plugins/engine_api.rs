@@ -9,6 +9,7 @@ use dhruva_plugin_protocol::{
     ColourModeKind, HostError, MAX_SETTINGS_BYTES, Permission, UiAction, UiNode,
 };
 
+use super::jobs::JobView;
 use super::panels::ActionError;
 use super::{
     InstallOffer, NoticeView, PluginEvent, PluginInfo, PluginLayerInfo, PluginState, PluginStore,
@@ -215,13 +216,12 @@ impl Engine {
             Some(_) => return Err(EngineError::InvalidInput("plugin is not running".into())),
             None => return Err(EngineError::NotFound),
         }
-        m.shared
-            .panels
-            .check_action(id, panel, node, &action)
-            .map_err(|e| match e {
-                ActionError::NoPanel | ActionError::NoNode => EngineError::NotFound,
-                ActionError::Misfit(why) => EngineError::InvalidInput(why.into()),
-            })?;
+        match m.shared.panels.check_action(id, panel, node, &action) {
+            Ok(()) => {}
+            Err(ActionError::Off) => return Ok(()),
+            Err(ActionError::NoPanel | ActionError::NoNode) => return Err(EngineError::NotFound),
+            Err(ActionError::Misfit(why)) => return Err(EngineError::InvalidInput(why.into())),
+        }
         {
             let mut ui = super::lock(&m.shared.ui);
             let q = ui.entry(id.to_string()).or_default();
@@ -271,6 +271,24 @@ impl Engine {
     pub fn plugin_cancel_job(&self, id: &str, job: u64) {
         if let Some(m) = self.plugin_manager() {
             m.cancel_job(id, job);
+        }
+    }
+
+    /// The jobs people started in plugin panels, at most one a plugin: those
+    /// that wait or run first, then the newest. The app asks for it when it
+    /// gets `PluginEvent::JobsChanged`.
+    pub fn plugin_jobs(&self) -> Vec<JobView> {
+        self.plugin_manager()
+            .map_or_else(Vec::new, |m| m.shared.jobs.list())
+    }
+
+    /// The person is done with a job that ended: it leaves the list. One that
+    /// waits or runs stays (cancel it instead).
+    pub fn plugin_dismiss_job(&self, id: &str, job: u64) {
+        if let Some(m) = self.plugin_manager()
+            && m.shared.jobs.dismiss(id, job)
+        {
+            m.shared.inbox.wake();
         }
     }
 

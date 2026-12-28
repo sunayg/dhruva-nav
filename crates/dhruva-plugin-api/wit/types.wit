@@ -587,6 +587,17 @@ interface types {
     record ui-position {
         label: string,
         at: option<lat-lon>,
+        /// Shown instead of the coordinates, for example the name of the
+        /// mark the person picked (at most 200 characters).
+        name: option<string>,
+    }
+
+    /// A place a person picked on the chart.
+    record picked-place {
+        at: lat-lon,
+        /// The mark's name, when the person tapped a mark. A copy: it does
+        /// not follow the mark when it is moved or renamed.
+        name: option<string>,
     }
 
     record ui-file {
@@ -612,6 +623,17 @@ interface types {
         id: string,
         kind: ui-kind,
         child-count: u32,
+        /// Set: this node and everything in it is greyed out and takes no
+        /// action. The text says why, in a few words ("Set To first", at
+        /// most 80 characters); an empty one shows no reason. Nodes that
+        /// only show something ignore it, and the Cancel of a running job
+        /// always works.
+        off: option<string>,
+        /// How the app may show this node, as (name, value) pairs: at most
+        /// 8, a name of at most 32 bytes, a value of at most 64. Looks
+        /// only: the panel must make sense with every hint ignored, and the
+        /// app ignores a name it does not know. None is defined yet.
+        hints: list<tuple<string, string>>,
     }
 
     /// A whole panel tree, or the subtree of one node, as a pre-order list.
@@ -625,7 +647,7 @@ interface types {
         set-number(f64),
         set-text(string),
         set-date-time(s64),
-        set-position(lat-lon),
+        set-position(picked-place),
         /// The person drew or typed a box for an `area` node.
         set-area(geo-box),
     }

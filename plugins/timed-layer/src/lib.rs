@@ -93,6 +93,7 @@ impl TimeGuest for TimedLayer {
             TimeEvent::ChartTimeNow => "now".to_string(),
             TimeEvent::FieldDropped(id) => format!("dropped {id}"),
             TimeEvent::FieldReplaced(id) => format!("replaced {id}"),
+            TimeEvent::FieldsChanged => "fields changed".to_string(),
         };
         log::log(&LogLine {
             level: LogLevel::Info,

@@ -47,11 +47,14 @@ import '../plugins/drafts_strip.dart';
 import '../plugins/field_layer.dart';
 import '../plugins/time_bar.dart';
 import '../plugins/weather_format.dart';
+import '../plugins/job_chips.dart';
 import '../plugins/notice_banner.dart';
 import '../plugins/notice_sound.dart';
 import '../plugins/area_pick.dart';
 import '../plugins/panel_units.dart';
 import '../plugins/panel_view.dart';
+import '../plugins/panel_widgets.dart' show canPickPlace;
+import '../plugins/place_pick.dart';
 import '../plugins/plugin_file_pick.dart';
 import '../plugins/plugin_layer.dart';
 import '../mob/mob_button.dart';
@@ -221,6 +224,14 @@ class _ChartScreenState extends State<ChartScreen> {
   /// a tide panel).
   ({String plugin, String panel})? _pluginSide;
 
+  /// Whether that panel is really beside the chart (there may be no room),
+  /// and the plugin whose panel is up as a sheet.
+  final _sideShown = ValueNotifier<bool>(false);
+  String? _sheetPlugin;
+
+  /// The plugins' long jobs, for the chips on the chart.
+  List<PluginJobDto> _jobs = const [];
+
   /// What the Menu lists: the panels of running plugins and the plugins'
   /// names.
   List<PluginPanelInfoDto> _pluginPanels = const [];
@@ -361,6 +372,9 @@ class _ChartScreenState extends State<ChartScreen> {
   /// Non-null while a person draws the box a plugin asked for, and the
   /// answer the plugin's panel is waiting for.
   AreaEdit? _areaEdit;
+
+  /// A plugin's position field waiting for a tap on the chart.
+  _PlacePick? _placePick;
   Completer<GeoBoxDto?>? _areaDone;
 
   /// A recorded track the user chose to show.
@@ -478,6 +492,8 @@ class _ChartScreenState extends State<ChartScreen> {
   @override
   void initState() {
     super.initState();
+    widget.watch.addListener(_alarmEndsPick);
+    widget.mob.addListener(_alarmEndsPick);
     _notices = NoticeCenter(
       api: widget.api,
       sound: widget.noticeSound ?? defaultNoticeSound(),
@@ -529,6 +545,7 @@ class _ChartScreenState extends State<ChartScreen> {
     _readDataStoreError();
     unawaited(_readPlugins());
     _readDrafts();
+    _readJobs();
     _fix = widget.api.lastFix();
     _shown = _motionOrNull(widget.api.lastMotion());
     _follow = widget.api.followStatus();
@@ -1010,6 +1027,7 @@ class _ChartScreenState extends State<ChartScreen> {
     _draftOnChart.dispose();
     _folderOutline.dispose();
     _hover.dispose();
+    _sideShown.dispose();
     _ownBearings.dispose();
     _credit.dispose();
     unawaited(_userMoved.close());
@@ -1024,6 +1042,9 @@ class _ChartScreenState extends State<ChartScreen> {
     _edit?.dispose();
     _areaEdit?.dispose();
     if (_areaDone case final c? when !c.isCompleted) c.complete(null);
+    widget.watch.removeListener(_alarmEndsPick);
+    widget.mob.removeListener(_alarmEndsPick);
+    _placePick?.end(null);
     if (widget.mapController == null) _map.dispose();
     super.dispose();
   }
@@ -1101,6 +1122,7 @@ class _ChartScreenState extends State<ChartScreen> {
       case EngineEventKind.tidesChanged:
         _tides.refreshNow();
       case EngineEventKind.plugins:
+        _checkPlacePick();
         // Layers and panels follow their own events; the Menu's rows follow
         // a plugin starting or stopping.
         final k = e.plugin?.kind;
@@ -1108,12 +1130,17 @@ class _ChartScreenState extends State<ChartScreen> {
             k == PluginEventKind.hostRestarted) {
           unawaited(_readPlugins());
         }
-        // A layer or a plugin changed: the forecast layers and steps may
-        // have too (the engine has no event of its own for them).
+        // A forecast came, went or changed, or a plugin did: read the
+        // layers and the steps again now, not at the next minute.
         if (k == PluginEventKind.stateChanged ||
             k == PluginEventKind.layerChanged ||
+            k == PluginEventKind.fieldsChanged ||
             k == PluginEventKind.hostRestarted) {
           unawaited(_chartTime.refresh());
+        }
+        if (k == PluginEventKind.jobsChanged ||
+            k == PluginEventKind.hostRestarted) {
+          _readJobs();
         }
         if (k == PluginEventKind.draftsChanged) _readDrafts();
         if (k == PluginEventKind.notice) {
@@ -1131,6 +1158,48 @@ class _ChartScreenState extends State<ChartScreen> {
         // Applied by the GPS source, not this screen.
         break;
     }
+  }
+
+  /// The plugin whose panel is open, beside the chart or as a sheet.
+  String? get _openPanelPlugin =>
+      _sheetPlugin ?? (_sideShown.value ? _pluginSide?.plugin : null);
+
+  void _readJobs() {
+    if (!mounted) return;
+    try {
+      final jobs = widget.api.pluginJobs();
+      setState(() => _jobs = jobs);
+      // The open panel shows the result itself: no chip for it later. Each
+      // one taken away brings an event, and this runs again.
+      // A plugin that crashed offers no panel: its open one goes, and the
+      // chip is what says that the job stopped.
+      final open = _openPanelPlugin;
+      if (open == null || !_offersPanel(open)) return;
+      for (final j in jobs) {
+        if (j.plugin == open && jobEnded(j)) {
+          widget.api.pluginDismissJob(j.plugin, j.job);
+        }
+      }
+    } catch (e) {
+      // Plugins are an extra: the chart is unaffected.
+      debugPrint('Could not read the plugin jobs: $e');
+    }
+  }
+
+  /// Whether the engine lists a panel of [plugin] now ([panel], or any):
+  /// it does while the plugin runs.
+  bool _offersPanel(String plugin, [String? panel]) => widget.api
+      .pluginPanels()
+      .any((p) => p.plugin == plugin && (panel == null || p.panel == panel));
+
+  /// The panel the job was started from, if the plugin offers it now.
+  PluginPanelInfoDto? _jobPanel(PluginJobDto j) => _pluginPanels
+      .where((p) => p.plugin == j.plugin && p.panel == j.panel)
+      .firstOrNull;
+
+  /// A chip was tapped.
+  void _openJobPanel(PluginJobDto j) {
+    if (_jobPanel(j) case final p?) _openPluginPanel(p);
   }
 
   void _readDrafts() {
@@ -1442,16 +1511,18 @@ class _ChartScreenState extends State<ChartScreen> {
   // Marks.
 
   Future<void> _dropMark(LatLng at) async {
-    if (_edit != null || _areaEdit != null) return;
+    if (_edit != null || _areaEdit != null || _placePick != null) return;
     int marks;
     try {
       marks = (await widget.api.listMarksPage(0, 1)).total;
     } on BridgeError {
       marks = 0;
     }
-    // A route edit or an area may have started while the number was being
-    // read.
-    if (!mounted || _edit != null || _areaEdit != null) return;
+    // A route edit, an area or a pick may have started while the number was
+    // being read.
+    if (!mounted || _edit != null || _areaEdit != null || _placePick != null) {
+      return;
+    }
     final mark = WaypointDto(
       id: newId(),
       name: 'Mark ${marks + 1}',
@@ -1720,8 +1791,9 @@ class _ChartScreenState extends State<ChartScreen> {
   // Routes.
 
   void _startEdit([RouteDto? route]) {
-    // Drawing an area takes the chart's taps: one mode at a time.
-    if (_areaEdit != null) return;
+    // Drawing an area or picking a place takes the chart's taps: one mode
+    // at a time.
+    if (_areaEdit != null || _placePick != null) return;
     // Play must not run on unseen while a route is drawn.
     _chartTime.stopPlay();
     setState(() {
@@ -1759,6 +1831,10 @@ class _ChartScreenState extends State<ChartScreen> {
   /// the vector chart under it.
   void _onMapTap(LatLng at) {
     if (_areaEdit != null) return;
+    if (_placePick case final pick?) {
+      unawaited(_takePlace(pick, at));
+      return;
+    }
     if (_edit != null) {
       _addEditPoint(at);
       return;
@@ -1895,6 +1971,8 @@ class _ChartScreenState extends State<ChartScreen> {
       sheet.close();
     } else if (_areaEdit != null) {
       _finishArea(save: false);
+    } else if (_placePick != null) {
+      _finishPlace(null);
     } else if (_places case final places?
         when places.usable &&
             (places.navigator?.canPop() ?? false) &&
@@ -2070,6 +2148,8 @@ class _ChartScreenState extends State<ChartScreen> {
   }
 
   void _openPluginPanel(PluginPanelInfoDto p) {
+    // A place being picked was for the panel before this one.
+    _finishPlace(null, reopen: false);
     final name = _pluginNames[p.plugin] ?? p.plugin;
     // The chart page's own width: a strips column beside the chart is not
     // room for a panel.
@@ -2081,9 +2161,13 @@ class _ChartScreenState extends State<ChartScreen> {
         _tidePanelId = null;
         _pluginSide = (plugin: p.plugin, panel: p.panel);
       });
+      // It may take the place of another plugin's panel.
+      _readJobs();
       return;
     }
-    showPluginPanelSheet(
+    setState(() => _sheetPlugin = p.plugin);
+    _readJobs();
+    final closed = showPluginPanelSheet(
       context,
       api: widget.api,
       plugin: p.plugin,
@@ -2091,7 +2175,14 @@ class _ChartScreenState extends State<ChartScreen> {
       panel: p.panel,
       title: p.title,
       bearings: widget.bearingsListenable?.value ?? BearingMode.trueOnly,
-      pickPosition: _centrePosition,
+      pickPlace: (node) async {
+        final reopen = Completer<bool>();
+        final place = await _pickPlace(p.plugin, p.panel, node, reopen);
+        if (mounted && await reopen.future) {
+          if (mounted) _openPluginPanel(p);
+        }
+        return place;
+      },
       // The sheet covers the chart, so it closes while the box is drawn and
       // opens again after.
       pickArea: (initial) async {
@@ -2101,6 +2192,11 @@ class _ChartScreenState extends State<ChartScreen> {
       },
       units: PanelUnits.fromPrefs(_tidePrefs.value),
     );
+    unawaited(
+      closed.whenComplete(() {
+        if (mounted) setState(() => _sheetPlugin = null);
+      }),
+    );
   }
 
   /// A person draws the box for a plugin's area field: two corners to drag
@@ -2108,7 +2204,7 @@ class _ChartScreenState extends State<ChartScreen> {
   /// Answers the box, or null when cancelled.
   Future<GeoBoxDto?> _pickArea(GeoBoxDto? initial) {
     // Editing a route takes the chart's taps: one mode at a time.
-    if (_edit != null) return Future.value(null);
+    if (_edit != null || _placePick != null) return Future.value(null);
     if (_areaDone case final c? when !c.isCompleted) c.complete(null);
     final done = _areaDone = Completer<GeoBoxDto?>();
     final AreaEdit edit;
@@ -2147,9 +2243,77 @@ class _ChartScreenState extends State<ChartScreen> {
     if (done != null && !done.isCompleted) done.complete(box);
   }
 
-  Future<LatLonDto?> _centrePosition() async {
-    final c = _mapReady ? _map.camera.center : _startCentre;
-    return LatLonDto(lat: c.latitude, lon: c.longitude);
+  /// A person picks a place for a plugin's position field with one tap (see
+  /// [placeAtTap]). Answers null when cancelled, refused or ended.
+  /// [reopen] is told whether a panel that closed for the pick comes back.
+  Future<PickedPlaceResult?> _pickPlace(
+    String plugin,
+    String panel,
+    String node, [
+    Completer<bool>? reopen,
+  ]) {
+    // Editing a route or an area takes the chart's taps, and the crew
+    // placing a MOB mark comes first.
+    if (_edit != null || _areaEdit != null || widget.mob.placingId != null) {
+      reopen?.complete(true);
+      return Future.value(null);
+    }
+    _finishPlace(null, reopen: false);
+    _chartTime.stopPlay();
+    final pick = _PlacePick(plugin, panel, node, reopen);
+    setState(() => _placePick = pick);
+    return pick.done.future;
+  }
+
+  Future<void> _takePlace(_PlacePick pick, LatLng at) async {
+    final seq = ++_pickSeq;
+    final sizes = DhruvaSizes.of(context);
+    final place = await placeAtTap(
+      widget.api,
+      _map.camera,
+      at,
+      radius: sizes.pickRadius,
+      cellPx: sizes.clusterCellPx,
+    );
+    // Cancelled, ended or tapped again meanwhile.
+    if (!mounted || _placePick != pick || seq != _pickSeq) return;
+    _finishPlace(place);
+  }
+
+  void _finishPlace(PickedPlaceResult? place, {bool reopen = true}) {
+    final pick = _placePick;
+    if (pick == null) return;
+    setState(() => _placePick = null);
+    pick.end(place, reopen: reopen);
+  }
+
+  /// The plugin stopped or changed its panel: a pick whose field is gone or
+  /// greyed out ends, and nothing is sent. After a crash the engine keeps
+  /// the tree but no longer lists the panel.
+  void _checkPlacePick() {
+    final pick = _placePick;
+    if (pick == null) return;
+    UiNodeDto? tree;
+    try {
+      if (_offersPanel(pick.plugin, pick.panel)) {
+        tree = widget.api.pluginPanel(pick.plugin, pick.panel);
+      }
+    } catch (e) {
+      debugPrint('Could not read the panel: $e');
+    }
+    if (tree != null && canPickPlace(tree, pick.node)) return;
+    _finishPlace(null, reopen: tree != null);
+  }
+
+  /// An alarm or MOB takes the screen: the pick ends, and no panel comes
+  /// back over the chart.
+  void _alarmEndsPick() {
+    if (_placePick == null || !mounted) return;
+    if (widget.watch.showAlarmScreen ||
+        widget.mob.showFullScreen ||
+        widget.mob.placingId != null) {
+      _finishPlace(null, reopen: false);
+    }
   }
 
   void _openGetCharts(LatLng centre) {
@@ -2415,12 +2579,88 @@ class _ChartScreenState extends State<ChartScreen> {
     );
   }
 
+  /// The chart's top left corner: the plugins' job chips, then the pointer
+  /// readout. The chips keep to the left of the map buttons, and are away
+  /// while the chart's taps are for something else.
+  Widget _topLeft(bool wide) => Positioned.fill(
+    child: SafeArea(
+      child: LayoutBuilder(
+        builder: (context, box) {
+          final sizes = DhruvaSizes.of(context);
+          final inset = MapButtons.inset(context);
+          final buttons = wide
+              ? 0.0
+              : inset +
+                    MapButtons.widthFor(
+                      sizes,
+                      box.maxHeight - inset,
+                      box.maxWidth - inset,
+                    );
+          return Padding(
+            padding: EdgeInsets.only(
+              left: sizes.gap,
+              top: sizes.gap,
+              right: buttons + sizes.gap,
+            ),
+            child: Align(
+              alignment: Alignment.topLeft,
+              child: ListenableBuilder(
+                listenable: widget.mob,
+                builder: (context, _) => JobChips(
+                  jobs:
+                      _edit != null ||
+                          _areaEdit != null ||
+                          _placePick != null ||
+                          widget.mob.placingId != null
+                      ? const []
+                      : _jobs,
+                  names: _pluginNames,
+                  openPanel: _openPanelPlugin,
+                  canOpen: (j) => _jobPanel(j) != null,
+                  onOpen: _openJobPanel,
+                  onCancel: (j) =>
+                      _try(() => widget.api.pluginCancelJob(j.plugin, j.job)),
+                  onDismiss: (j) =>
+                      _try(() => widget.api.pluginDismissJob(j.plugin, j.job)),
+                  below: _fix == null ? null : _readout(),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    ),
+  );
+
+  Widget _readout() => IgnorePointer(
+    child: ValueListenableBuilder<LatLng?>(
+      valueListenable: _hover,
+      builder: (context, at, _) => at == null
+          ? const SizedBox.shrink()
+          : _PointerReadout(
+              api: widget.api,
+              boat: _fix!.pos,
+              at: LatLonDto(lat: at.latitude, lon: at.longitude),
+              bearings: widget.bearingsListenable,
+            ),
+    ),
+  );
+
   /// The plugin panel beside the chart, if one is open.
   Widget? _pluginSidePanel(double pageWidth) {
     final side = _pluginSide;
     // No room (strips came up beside the chart): the chart wins, and the
     // panel waits until there is.
-    if (side == null || !panelBesideChart(context, pageWidth)) return null;
+    final shown = side != null && panelBesideChart(context, pageWidth);
+    if (shown != _sideShown.value) {
+      // This runs while the page is laid out: told after the frame.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        setState(() => _sideShown.value = shown);
+        if (shown) _readJobs();
+      });
+    }
+    if (!shown) return null;
     PluginPanelInfoDto? info;
     for (final p in _pluginPanels) {
       if (p.plugin == side.plugin && p.panel == side.panel) info = p;
@@ -2437,10 +2677,13 @@ class _ChartScreenState extends State<ChartScreen> {
           panel: side.panel,
           title: info?.title,
           bearings: mode,
-          pickPosition: _centrePosition,
+          pickPlace: (node) => _pickPlace(side.plugin, side.panel, node),
           pickArea: _pickArea,
           units: PanelUnits.fromPrefs(prefs),
-          onClose: () => setState(() => _pluginSide = null),
+          onClose: () {
+            _finishPlace(null, reopen: false);
+            setState(() => _pluginSide = null);
+          },
         ),
       ),
     );
@@ -2680,25 +2923,36 @@ class _ChartScreenState extends State<ChartScreen> {
                               ),
                               if (_shownTrack != null)
                                 TrackLayer(track: _shownTrack!),
-                              TideStationsLayer(
-                                controller: _tides,
-                                onTap: (id) => showTidePanel(
-                                  context,
-                                  api: widget.api,
-                                  prefs: _tidePrefs,
-                                  id: id,
-                                  openSide: (id) => setState(() {
-                                    _pluginSide = null;
-                                    _tidePanelId = id;
-                                  }),
+                              // While a place is picked, a tap on a station
+                              // or a mark is a pick, not a way to open it.
+                              IgnorePointer(
+                                ignoring: _placePick != null,
+                                child: TideStationsLayer(
+                                  controller: _tides,
+                                  onTap: (id) => showTidePanel(
+                                    context,
+                                    api: widget.api,
+                                    prefs: _tidePrefs,
+                                    id: id,
+                                    openSide: (id) {
+                                      _finishPlace(null, reopen: false);
+                                      setState(() {
+                                        _pluginSide = null;
+                                        _tidePanelId = id;
+                                      });
+                                    },
+                                  ),
                                 ),
                               ),
-                              MarksLayer(
-                                api: widget.api,
-                                version: _marksVersion,
-                                onTap: _openMark,
-                                onError: (e) => _say(
-                                  'Could not read the marks: ${errorText(e)}',
+                              IgnorePointer(
+                                ignoring: _placePick != null,
+                                child: MarksLayer(
+                                  api: widget.api,
+                                  version: _marksVersion,
+                                  onTap: _openMark,
+                                  onError: (e) => _say(
+                                    'Could not read the marks: ${errorText(e)}',
+                                  ),
                                 ),
                               ),
                               // The followed route is above the marks and their
@@ -2822,27 +3076,7 @@ class _ChartScreenState extends State<ChartScreen> {
                             );
                           },
                         ),
-                        if (_fix != null)
-                          Positioned(
-                            left: DhruvaSizes.of(context).gap,
-                            top: DhruvaSizes.of(context).gap,
-                            child: IgnorePointer(
-                              child: ValueListenableBuilder<LatLng?>(
-                                valueListenable: _hover,
-                                builder: (context, at, _) => at == null
-                                    ? const SizedBox.shrink()
-                                    : _PointerReadout(
-                                        api: widget.api,
-                                        boat: _fix!.pos,
-                                        at: LatLonDto(
-                                          lat: at.latitude,
-                                          lon: at.longitude,
-                                        ),
-                                        bearings: widget.bearingsListenable,
-                                      ),
-                              ),
-                            ),
-                          ),
+                        _topLeft(wide),
                         // On a wide window MOB, Centre and the menu are in the
                         // sidebar.
                         if (wide)
@@ -2918,6 +3152,8 @@ class _ChartScreenState extends State<ChartScreen> {
                       onDone: () => _finishArea(save: true),
                       onCancel: () => _finishArea(save: false),
                     ),
+                  if (_placePick != null)
+                    PlacePickBar(onCancel: () => _finishPlace(null)),
                   // On a wide window the bar is in the sidebar instead.
                   if (_edit != null && !(wide && !_sidebarTooNarrow))
                     _editBar(sidebar: false),
@@ -3579,6 +3815,23 @@ class _PointerReadout extends StatelessWidget {
         child: Text(text, style: theme.textTheme.titleMedium),
       ),
     );
+  }
+}
+
+/// One place being picked for the position field [node] of a plugin's panel.
+class _PlacePick {
+  _PlacePick(this.plugin, this.panel, this.node, this.reopen);
+
+  final String plugin;
+  final String panel;
+  final String node;
+  final Completer<bool>? reopen;
+  final done = Completer<PickedPlaceResult?>();
+
+  void end(PickedPlaceResult? place, {bool reopen = false}) {
+    if (done.isCompleted) return;
+    this.reopen?.complete(reopen);
+    done.complete(place);
   }
 }
 

@@ -62,7 +62,10 @@ void main() {
           (c) => c is TileLayer || c is VectorChartLayer,
         );
         expect(
-          children.indexWhere((c) => c is TideStationsLayer),
+          children.indexWhere(
+            // In an IgnorePointer, for picking a place.
+            (c) => c is IgnorePointer && c.child is TideStationsLayer,
+          ),
           greaterThan(top),
         );
       });

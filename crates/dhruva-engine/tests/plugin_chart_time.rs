@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 
 use common::FakeClock;
 use dhruva_engine::plugins::fields::{Budget, FieldNoticeKind, FieldStore};
-use dhruva_engine::plugins::{ChartTime, PluginCode, PluginHooks, PluginState};
-use dhruva_engine::{Engine, PluginStore};
+use dhruva_engine::plugins::{ChartTime, PluginCode, PluginEvent, PluginHooks, PluginState};
+use dhruva_engine::{Engine, EngineEvent, InstalledPlugin, PluginStore};
 use dhruva_plugin_protocol::*;
 use fake_host::FakeHost;
 use rig::*;
@@ -34,6 +34,12 @@ fn up_wants(r: &Rig, specs: &[(&str, Vec<EventKind>)], layers: &[(&str, &str)]) 
     let h = r.hosts.recv_timeout(WAIT).expect("a host was launched");
     h.wait_for(WAIT, |m| matches!(m, ToHost::Hello { .. }))
         .expect("hello");
+    load_all(&h, r, specs, layers);
+    h
+}
+
+/// Answer the `Load` of each plugin.
+fn load_all(h: &FakeHost, r: &Rig, specs: &[(&str, Vec<EventKind>)], layers: &[(&str, &str)]) {
     for _ in specs {
         let Some(ToHost::Load { plugin, .. }) = h.wait_for(WAIT, is_load) else {
             panic!("no load")
@@ -56,7 +62,6 @@ fn up_wants(r: &Rig, specs: &[(&str, Vec<EventKind>)], layers: &[(&str, &str)]) 
             r.state(id) == Some(PluginState::Running)
         });
     }
-    h
 }
 
 /// The time events sent to `plugin` so far, with their call ids.
@@ -98,6 +103,16 @@ fn next_time_event(h: &FakeHost, plugin: &str) -> TimeEvent {
         result: Ok(CallOutput::Done),
     });
     e
+}
+
+/// The next one that names a field (`FieldsChanged` may come in between).
+fn next_named_event(h: &FakeHost, plugin: &str) -> TimeEvent {
+    loop {
+        let e = next_time_event(h, plugin);
+        if e != TimeEvent::FieldsChanged {
+            return e;
+        }
+    }
 }
 
 fn field_head(dataset: &str, steps: usize, replaces: Option<String>) -> FieldHead {
@@ -400,6 +415,8 @@ fn reader_told_when_field_replaced_or_dropped() {
         &[],
     );
     let id = send_field(&r, &h, A, "run-a", 2, None).unwrap();
+    // B may read fields, so it hears of the new one; C may not.
+    assert_eq!(next_time_event(&h, B), TimeEvent::FieldsChanged);
     // B reads A's field (a sample counts as reading); C never does.
     r.ask(
         &h,
@@ -415,14 +432,243 @@ fn reader_told_when_field_replaced_or_dropped() {
     // A replaces it: the reader hears, the owner (who did it) does not, and
     // a plugin that never read it does not either.
     send_field(&r, &h, A, "run-a", 2, Some(id.clone())).unwrap();
-    assert_eq!(next_time_event(&h, B), TimeEvent::FieldReplaced(id.clone()));
+    assert_eq!(
+        next_named_event(&h, B),
+        TimeEvent::FieldReplaced(id.clone())
+    );
     // Then A removes it: the reader hears again, in order.
     r.ask(&h, A, Request::FieldRemove(id.clone())).unwrap();
-    assert_eq!(next_time_event(&h, B), TimeEvent::FieldDropped(id.clone()));
+    assert_eq!(next_named_event(&h, B), TimeEvent::FieldDropped(id.clone()));
     r.engine.plugins_barrier();
     assert!(time_calls(&h, A).is_empty(), "the owner did it itself");
     assert!(time_calls(&h, C).is_empty(), "C never read it");
+    let named = time_calls(&h, B)
+        .into_iter()
+        .filter(|(_, e)| *e != TimeEvent::FieldsChanged)
+        .count();
+    assert_eq!(named, 2);
+}
+
+/// A plugin that may read fields.
+fn reader(id: &str) -> InstalledPlugin {
+    let mut p = plug(id);
+    p.granted = vec![Permission::FieldsRead];
+    p
+}
+
+const FIELDS: EventKind = EventKind::FieldsChanged;
+
+fn app_events(rx: &std::sync::mpsc::Receiver<EngineEvent>) -> usize {
+    rx.try_iter()
+        .filter(|e| matches!(e, EngineEvent::Plugins(PluginEvent::FieldsChanged)))
+        .count()
+}
+
+/// Wait until the supervisor has heard of every field change `plugin` made.
+/// The plugin gets its answer a moment before that; its field calls run one
+/// at a time, so the answer to one more says that the last is over. (Skips
+/// what the host was sent meanwhile: count with `time_calls`.)
+fn settle(r: &Rig, h: &FakeHost, plugin: &str) {
+    let _ = r.ask(h, plugin, Request::FieldAbort { upload: 99 });
+    r.engine.plugins_barrier();
+}
+
+fn advance_ms(r: &Rig, ms: u64) {
+    r.time.advance(Duration::from_millis(ms));
+    r.engine.plugins_barrier();
+}
+
+#[test]
+fn the_app_hears_when_a_field_is_published_replaced_removed_or_evicted() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = up_wants(&r, &[(A, vec![])], &[]);
+    let rx = r.engine.subscribe();
+    let heard = |what: &str| {
+        advance_ms(&r, 250);
+        assert_eq!(app_events(&rx), 1, "{what}");
+        advance_ms(&r, 250);
+        assert_eq!(app_events(&rx), 0, "{what}: once");
+    };
+    let id = send_field(&r, &h, A, "run-a", 2, None).unwrap();
+    settle(&r, &h, A);
+    heard("published");
+    send_field(&r, &h, A, "run-a", 2, Some(id.clone())).unwrap();
+    settle(&r, &h, A);
+    heard("replaced");
+    r.ask(&h, A, Request::FieldRemove(id)).unwrap();
+    settle(&r, &h, A);
+    heard("removed");
+    send_field(&r, &h, A, "run-b", 2, None).unwrap();
+    settle(&r, &h, A);
+    heard("published");
+    r.engine.plugin_set_on(A, false).unwrap();
+    heard("gone with its plugin");
+    // Six at once are one, or two with the last. (At most four a second.)
+    r.engine.plugin_set_on(A, true).unwrap();
+    load_all(&h, &r, &[(A, vec![])], &[]);
+    for i in 0..6 {
+        send_field(&r, &h, A, &format!("run-{i}"), 2, None).unwrap();
+    }
+    settle(&r, &h, A);
+    advance_ms(&r, 250);
+    assert!((1..=2).contains(&app_events(&rx)));
+}
+
+#[test]
+fn an_eviction_is_a_change_by_the_plugin_that_needed_the_room() {
+    let d = TempDir::new().unwrap();
+    let budget = Budget {
+        disk_bytes: 150,
+        ram_bytes: 1 << 20,
+    };
+    let s = FieldStore::new(d.path().join("field-cache"), budget);
+    let publish = |plugin: &str, ds: &str| {
+        let head = field_head(ds, 1, None);
+        let grid = Grid {
+            area: head.area,
+            columns: 3,
+            rows: 3,
+            values: vec![1.0; 9],
+        };
+        s.publish(plugin, head.meta, vec![grid])
+    };
+    assert!(s.take_changes().is_empty());
+    publish("org.a", "one").unwrap();
+    assert!(s.has_notices(), "a new field is news, read by nobody");
+    assert_eq!(s.take_changes(), ["org.a".to_string()].into());
+    assert!(!s.has_notices(), "said once");
+    // 36 bytes each: there is room for four.
+    for (plugin, ds) in [("org.a", "two"), ("org.b", "one"), ("org.b", "two")] {
+        publish(plugin, ds).unwrap();
+    }
+    s.take_changes();
+    publish("org.c", "one").unwrap();
+    assert_eq!(s.field_count(), 4, "one of org.a's went");
+    assert_eq!(s.take_changes(), ["org.c".to_string()].into());
+}
+
+#[test]
+fn the_app_hears_when_a_field_layer_is_switched_or_changes_look() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = up_wants(&r, &[(A, vec![])], &[]);
+    send_field(&r, &h, A, "run-a", 2, None).unwrap();
+    settle(&r, &h, A);
+    advance_ms(&r, 500);
+    let rx = r.engine.subscribe();
+    let l = r.engine.field_layers().remove(0);
+    r.engine.set_field_layer(&l.id, true, l.look).unwrap();
+    advance_ms(&r, 250);
+    assert_eq!(app_events(&rx), 1);
+    // Refused: nothing changed.
+    assert!(r.engine.set_field_layer("nope", true, l.look).is_err());
+    advance_ms(&r, 250);
+    assert_eq!(app_events(&rx), 0);
+}
+
+/// The plugin half of issue 197: a new forecast run is a new field, and
+/// `field-replaced` only names fields the plugin has read.
+#[test]
+fn a_plugin_that_never_read_a_field_hears_of_a_new_dataset() {
+    let r = Rig::new(vec![plug(A), reader(B)]);
+    let h = up_wants(&r, &[(A, vec![]), (B, vec![FIELDS])], &[]);
+    send_field(&r, &h, A, "run-06z", 2, None).unwrap();
+    assert_eq!(next_time_event(&h, B), TimeEvent::FieldsChanged);
+    advance_ms(&r, 1_000);
+    let id = send_field(&r, &h, A, "run-12z", 2, None).unwrap();
+    assert_eq!(next_time_event(&h, B), TimeEvent::FieldsChanged);
+    advance_ms(&r, 1_000);
+    r.ask(&h, A, Request::FieldRemove(id)).unwrap();
+    assert_eq!(next_time_event(&h, B), TimeEvent::FieldsChanged);
+}
+
+/// What arrives while a plugin loads may be missing from the list it read in
+/// `init`.
+#[test]
+fn a_change_while_a_plugin_starts_is_not_missed() {
+    let mut off = reader(B);
+    off.on = false;
+    let r = Rig::new(vec![plug(A), off]);
+    let h = up_wants(&r, &[(A, vec![])], &[]);
+    r.engine.plugin_turn_on(B).unwrap();
+    let is_load = |m: &ToHost| matches!(m, ToHost::Load { plugin, .. } if plugin.0 == B);
+    h.wait_for(WAIT, is_load).expect("load");
+    send_field(&r, &h, A, "run-a", 2, None).unwrap();
+    settle(&r, &h, A);
+    h.send(&FromHost::Loaded {
+        plugin: PluginId(B.into()),
+        offers: Offers {
+            layers: vec![],
+            panels: vec![],
+            commands: vec![],
+            settings_schema: None,
+            wants: vec![FIELDS],
+        },
+        compiled: None,
+    });
+    assert_eq!(next_time_event(&h, B), TimeEvent::FieldsChanged);
+}
+
+#[test]
+fn a_plugin_is_not_told_of_its_own_fields() {
+    let r = Rig::new(vec![reader(A), reader(B)]);
+    let h = up_wants(&r, &[(A, vec![FIELDS]), (B, vec![FIELDS])], &[]);
+    let id = send_field(&r, &h, A, "run-a", 2, None).unwrap();
+    assert_eq!(next_time_event(&h, B), TimeEvent::FieldsChanged);
+    send_field(&r, &h, A, "run-a", 2, Some(id.clone())).unwrap();
+    r.ask(&h, A, Request::FieldRemove(id)).unwrap();
+    settle(&r, &h, A);
+    for _ in 0..3 {
+        advance_ms(&r, 1_000);
+    }
+    assert!(time_calls(&h, A).is_empty());
+}
+
+#[test]
+fn no_event_without_fields_read_or_without_asking() {
+    let r = Rig::new(vec![plug(A), plug(B), reader(C)]);
+    // B asks without the permission; C has it and does not ask.
+    let h = up_wants(&r, &[(A, vec![]), (B, vec![FIELDS]), (C, vec![])], &[]);
+    send_field(&r, &h, A, "run-a", 2, None).unwrap();
+    settle(&r, &h, A);
+    for _ in 0..3 {
+        advance_ms(&r, 1_000);
+    }
+    assert!(time_calls(&h, B).is_empty());
+    assert!(time_calls(&h, C).is_empty());
+}
+
+#[test]
+fn forty_fields_make_one_waiting_event() {
+    let r = Rig::new(vec![plug(A), reader(B)]);
+    let wants = vec![FIELDS, EventKind::ChartTime];
+    let h = up_wants(&r, &[(A, vec![]), (B, wants)], &[]);
+    // B is busy (as it is while its job runs).
+    r.engine.set_chart_time(Some(1_000));
+    let (busy, _) = take_time_event(&h, B);
+    for i in 0..40 {
+        send_field(&r, &h, A, &format!("run-{i}"), 2, None).unwrap();
+    }
+    settle(&r, &h, A);
+    advance_ms(&r, 5_000);
+    assert_eq!(time_calls(&h, B).len(), 1, "nothing while it is busy");
+    h.send(&FromHost::CallDone {
+        id: busy,
+        result: Ok(CallOutput::Done),
+    });
+    assert_eq!(next_time_event(&h, B), TimeEvent::FieldsChanged);
+    r.engine.plugins_barrier();
+    assert_eq!(time_calls(&h, B).len(), 2, "one for all forty");
+    // Two more, inside the same second: told when it is over.
+    for i in 0..2 {
+        send_field(&r, &h, A, &format!("more-{i}"), 2, None).unwrap();
+        settle(&r, &h, A);
+        advance_ms(&r, 100);
+    }
     assert_eq!(time_calls(&h, B).len(), 2);
+    advance_ms(&r, 900);
+    assert_eq!(next_time_event(&h, B), TimeEvent::FieldsChanged);
+    advance_ms(&r, 2_000);
+    assert_eq!(time_calls(&h, B).len(), 3);
 }
 
 #[test]

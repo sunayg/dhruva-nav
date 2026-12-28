@@ -356,6 +356,8 @@ binary for Rust-heavy work like routing nor a typed API.
     host first sets a cancel flag the plugin can read, and after 5 s bumps
     the epoch so the plugin traps. A job's time and progress show in the
     plugin's panel.
+  - **With the panel closed**, the chart shows a small chip for the job,
+    with its Cancel and its result (added in stage 5; [plugin panel gaps design](2026-12-28-plugin-panel-gaps-design.md), §4).
   - **Starting a job from the panel** (`jobs.start`, added in stage 5 by
     the routing work, 2026-12-28; the user chose it over a button that
     names a job). A plugin calls `jobs.start(name, args) -> result<u64,
@@ -560,7 +562,8 @@ What the **plugin exports** (the host calls these):
 - `on-event(event)`: position fix, active route changed, follow status,
   colour mode, settings changed, paused and resumed (app in the
   background), draft approved or dismissed, network response. Stage 5
-  adds chart time changed and field dropped. Room for boat data later
+  adds chart time changed, field dropped and fields changed (a forecast
+  came or went; [plugin panel gaps design](2026-12-28-plugin-panel-gaps-design.md), §5). Room for boat data later
   (new event cases in a new `@since` interface, never by changing this
   variant).
 - `on-ui(panel, node-id, action, value)`: a button, toggle, field or slider
@@ -618,6 +621,11 @@ New interfaces, each added with `@since`, without changing the ones above:
 - a `catalogue` field in the manifest (stage 8).
 
 ### 7.5 Designed here, built in stage 5
+
+Changed before the API freeze (protocol v8, every plugin rebuilt once): a
+picked place carries its name, any panel item can be greyed out with a
+reason, items take display hints, and a plugin hears when forecasts
+change. See the [plugin panel gaps design](2026-12-28-plugin-panel-gaps-design.md).
 
 So stage 5 is not blocked, the API reserves (as `@unstable` in `0.x`).
 A plugin that imports an `@unstable` interface is refused at load (stopped,
@@ -979,9 +987,11 @@ the same queue (main design §7.1), so there is one approval path, not two
     bounded), chart (line or bar series against time or distance, drawn
     like the tide graph), progress (with Cancel for jobs), status line;
   - input: toggle, choice, number (with unit, slider or box), text field,
-    date/time, position (pick on the chart), file (through the host picker);
+    date/time, position (one tap on the chart, a mark gives its name), file (through the host picker);
   - act: button (normal, primary, danger). A button that would change a
     route, alarm or setting can only make a draft.
+  - Any item can be **off** (greyed out) with a short reason; the engine
+    refuses a press on it. A job's Cancel is never off ([plugin panel gaps design](2026-12-28-plugin-panel-gaps-design.md), §3).
 - Plugins send **no pixel sizes, no colours, no fonts, no images** and no
   code. Each widget reads `DhruvaSizes` and `DhruvaColors`, so both sizes
   and every colour mode come for free. Tap targets keep the floors in

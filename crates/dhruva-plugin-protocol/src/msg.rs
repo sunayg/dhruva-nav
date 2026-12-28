@@ -11,7 +11,10 @@
 
 use crate::bounds::*;
 use crate::fields::{MAX_LISTED_FIELDS, MAX_SAMPLE_BYTES};
-use crate::{MAX_PANEL_DEPTH, MAX_PANEL_NODES};
+use crate::{
+    MAX_HINT_NAME_BYTES, MAX_HINT_VALUE_BYTES, MAX_HINTS, MAX_LABEL_CHARS, MAX_OFF_CHARS,
+    MAX_PANEL_DEPTH, MAX_PANEL_NODES,
+};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 // ---------------------------------------------------------------- ids
@@ -583,8 +586,8 @@ pub enum EventKind {
     /// Wanted by a plugin: it is sent `chart-time-changed` and
     /// `chart-time-now` ([`TimeEvent`]). The plugin must export `time-guest`.
     ChartTime,
-    /// Wanted by a plugin: it is sent `field-dropped` and `field-replaced`
-    /// ([`TimeEvent`]). The plugin must export `time-guest`.
+    /// Wanted by a plugin: it is sent `field-dropped`, `field-replaced` and,
+    /// with `fields-read`, `fields-changed` ([`TimeEvent`]). The plugin must export `time-guest`.
     FieldsChanged,
 }
 
@@ -601,6 +604,8 @@ pub enum TimeEvent {
     FieldDropped(String),
     /// A field this plugin read was replaced by a new one (the field id).
     FieldReplaced(String),
+    /// The list of fields changed by another plugin's doing.
+    FieldsChanged,
 }
 
 /// Events the engine pushes to a plugin (stage 4 set, spec §7.3).
@@ -1121,6 +1126,9 @@ pub enum UiKind {
     Position {
         label: String,
         at: Option<LatLon>,
+        /// Shown instead of the coordinates.
+        #[serde(deserialize_with = "opt_chars_str::<_, MAX_LABEL_CHARS>")]
+        name: Option<String>,
     },
     File {
         label: String,
@@ -1152,6 +1160,14 @@ pub enum UiKind {
     },
 }
 
+/// A place a person picked on the chart: a point, or a mark with its name.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PickedPlace {
+    pub at: LatLon,
+    #[serde(deserialize_with = "opt_chars_str::<_, MAX_LABEL_CHARS>")]
+    pub name: Option<String>,
+}
+
 /// What a person did in a panel.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum UiAction {
@@ -1161,14 +1177,16 @@ pub enum UiAction {
     SetNumber(f64),
     SetText(#[serde(deserialize_with = "chars_str::<_, MAX_TEXT_FIELD_CHARS>")] String),
     SetDateTime(i64),
-    SetPosition(LatLon),
+    SetPosition(PickedPlace),
     /// The person drew or typed a box for an `Area` node.
     SetArea(GeoBox),
 }
 
-/// A node of a panel tree: `{ id, kind, children }`.
+/// A node of a panel tree: `{ id, kind, children }`, whether it is off, and
+/// display hints.
 ///
-/// On the wire the tree is a flat pre-order list of `(id, kind, child_count)`,
+/// On the wire the tree is a flat pre-order list of
+/// `(id, kind, child_count, off, hints)`,
 /// so decoding a hostile, very deep tree cannot overflow the stack. `Drop` is
 /// iterative for the same reason.
 #[derive(Debug, Clone, PartialEq)]
@@ -1176,7 +1194,28 @@ pub struct UiNode {
     pub id: String,
     pub kind: UiKind,
     pub children: Vec<UiNode>,
+    /// Set: this node and everything in it takes no action. The text says
+    /// why (may be empty).
+    pub off: Option<String>,
+    /// `(name, value)` pairs about looks only. The app ignores what it does
+    /// not know.
+    pub hints: Vec<(String, String)>,
 }
+
+/// What of a node goes on the wire after its id, kind and child count.
+#[derive(Deserialize)]
+struct NodeExtras {
+    #[serde(deserialize_with = "opt_chars_str::<_, MAX_OFF_CHARS>")]
+    off: Option<String>,
+    #[serde(deserialize_with = "capped_vec::<_, _, MAX_HINTS>")]
+    hints: Vec<Hint>,
+}
+
+#[derive(Deserialize)]
+struct Hint(
+    #[serde(deserialize_with = "bytes_str::<_, MAX_HINT_NAME_BYTES>")] String,
+    #[serde(deserialize_with = "bytes_str::<_, MAX_HINT_VALUE_BYTES>")] String,
+);
 
 impl UiNode {
     pub fn new(id: impl Into<String>, kind: UiKind, children: Vec<UiNode>) -> Self {
@@ -1184,7 +1223,21 @@ impl UiNode {
             id: id.into(),
             kind,
             children,
+            off: None,
+            hints: Vec::new(),
         }
+    }
+
+    /// The same node, greyed out. `reason` may be empty.
+    pub fn with_off(mut self, reason: impl Into<String>) -> Self {
+        self.off = Some(reason.into());
+        self
+    }
+
+    /// The same node with one more display hint.
+    pub fn with_hint(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.hints.push((name.into(), value.into()));
+        self
     }
 }
 
@@ -1212,7 +1265,7 @@ impl Serialize for UiNode {
         while let Some(n) = todo.pop() {
             let kids = u32::try_from(n.children.len())
                 .map_err(|_| S::Error::custom("too many children"))?;
-            seq.serialize_element(&(&n.id, &n.kind, kids))?;
+            seq.serialize_element(&(&n.id, &n.kind, kids, &n.off, &n.hints))?;
             todo.extend(n.children.iter().rev());
         }
         seq.end()
@@ -1242,7 +1295,9 @@ impl<'de> Deserialize<'de> for UiNode {
                 let mut stack: Vec<(UiNode, u32)> = Vec::new();
                 let mut root: Option<UiNode> = None;
                 let mut count = 0usize;
-                while let Some((id, kind, kids)) = seq.next_element::<(String, UiKind, u32)>()? {
+                while let Some((id, kind, kids, extras)) =
+                    seq.next_element::<(String, UiKind, u32, NodeExtras)>()?
+                {
                     if root.is_some() {
                         return Err(A::Error::custom("extra nodes after the tree"));
                     }
@@ -1250,7 +1305,10 @@ impl<'de> Deserialize<'de> for UiNode {
                     if count > MAX_PANEL_NODES {
                         return Err(A::Error::custom("panel tree has too many nodes"));
                     }
-                    stack.push((UiNode::new(id, kind, Vec::new()), kids));
+                    let mut node = UiNode::new(id, kind, Vec::new());
+                    node.off = extras.off;
+                    node.hints = extras.hints.into_iter().map(|h| (h.0, h.1)).collect();
+                    stack.push((node, kids));
                     if stack.len() > MAX_PANEL_DEPTH {
                         return Err(A::Error::custom("panel tree is too deep"));
                     }

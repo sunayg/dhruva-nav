@@ -160,6 +160,7 @@ class _ChartsPanelState extends State<ChartsPanel> {
       if (e.kind == EngineEventKind.plugins &&
           mounted &&
           (k == PluginEventKind.layerChanged ||
+              k == PluginEventKind.fieldsChanged ||
               k == PluginEventKind.stateChanged)) {
         unawaited(_loadPlugins());
       }

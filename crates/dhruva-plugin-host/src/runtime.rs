@@ -516,6 +516,7 @@ fn time_val(e: &p::TimeEvent) -> Val {
         p::TimeEvent::ChartTimeNow => case("chart-time-now", None),
         p::TimeEvent::FieldDropped(id) => case("field-dropped", Some(Val::String(id.clone()))),
         p::TimeEvent::FieldReplaced(id) => case("field-replaced", Some(Val::String(id.clone()))),
+        p::TimeEvent::FieldsChanged => case("fields-changed", None),
     }
 }
 

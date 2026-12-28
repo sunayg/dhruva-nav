@@ -365,6 +365,19 @@ pub(crate) fn ser_opt_bytes<S: serde::Serializer>(
     }
 }
 
+/// An optional string of at most `MAX` chars.
+pub(crate) fn opt_chars_str<'de, D: Deserializer<'de>, const MAX: usize>(
+    d: D,
+) -> Result<Option<String>, D::Error> {
+    struct S<const MAX: usize>(String);
+    impl<'de, const MAX: usize> Deserialize<'de> for S<MAX> {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            chars_str::<D, MAX>(d).map(S)
+        }
+    }
+    Ok(Option::<S<MAX>>::deserialize(d)?.map(|s| s.0))
+}
+
 /// An optional string of at most `MAX` UTF-8 bytes.
 pub(crate) fn opt_bytes_str<'de, D: Deserializer<'de>, const MAX: usize>(
     d: D,

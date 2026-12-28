@@ -11,12 +11,14 @@ import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:dhruva/plugins/field_layer_row.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'package:dhruva_fakes/fake_engine_api.dart';
 
 import 'helpers/set_colour_mode.dart';
 import 'fakes/test_view.dart';
+import 'plugins/weather_support.dart' as w;
 
 /// Records group and chart switches, and works out the "Charts here" states
 /// from what was switched off, as the engine does.
@@ -256,6 +258,17 @@ void main() {
     }
 
     for (final ui in sizes) {
+      testWidgets('a new forecast gets its row at once', (tester) async {
+        await pumpPanel(tester);
+        await tester.pump();
+        expect(find.byType(FieldLayerRow), findsNothing);
+        api.fieldLayerList = [w.windLayer()];
+        api.emitFieldsChanged();
+        await tester.pump();
+        await tester.pump();
+        expect(find.byType(FieldLayerRow, skipOffstage: false), findsOneWidget);
+      });
+
       testWidgets('charts_place_refreshes_after_pan_${ui.name}', (
         tester,
       ) async {

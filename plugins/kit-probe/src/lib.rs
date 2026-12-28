@@ -302,6 +302,7 @@ impl Guest for KitProbe {
                     features: vec![dot(at, ColourRole::Primary)],
                 })
                 .map_err(|e| format!("{e:?}"))?;
+                // API 1.0 defines no hint: the kit warns, the app ignores it.
                 ui::set_panel(
                     "main",
                     &[UiFlatNode {
@@ -311,6 +312,8 @@ impl Guest for KitProbe {
                             style: TextStyle::Body,
                         }),
                         child_count: 0,
+                        off: None,
+                        hints: vec![("sparkle".to_string(), "yes".to_string())],
                     }],
                 )
                 .map_err(|e| format!("{e:?}"))?;
@@ -362,6 +365,8 @@ impl Guest for KitProbe {
                     id: id.to_string(),
                     kind,
                     child_count: kids,
+                    off: None,
+                    hints: Vec::new(),
                 };
                 let t = |s: &str| {
                     UiKind::Text(UiText {

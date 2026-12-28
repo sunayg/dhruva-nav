@@ -43,8 +43,11 @@ pub use msg::*;
 /// into the world: `Request::ChartCheck`, `ChartMask` and `ChartSafetyDepth`
 /// with `Reply::ChartResults`, `ChartGrid` and `ChartDepth`; `Request::Reserved`
 /// and `ReservedService` are gone (nothing is reserved on the wire). 7 after
-/// `jobs.start`: `Request::StartJob` and `Reply::JobStarted`.
-pub const PROTOCOL_VERSION: u16 = 7;
+/// `jobs.start`: `Request::StartJob` and `Reply::JobStarted`. 8 after the panel
+/// gaps before 1.0: `UiNode` has `off` and `hints`, `UiKind::Position` has a
+/// `name`, `UiAction::SetPosition` carries a [`PickedPlace`], and
+/// `TimeEvent::FieldsChanged` is new.
+pub const PROTOCOL_VERSION: u16 = 8;
 /// Largest frame body, checked before allocating.
 pub const MAX_FRAME_BYTES: u32 = 16 * 1024 * 1024;
 /// Largest body of any one message a host sends to the engine (a `Loaded`
@@ -58,6 +61,14 @@ pub const MAX_HOST_MSG_BODY: usize = 2 * 1024 * 1024 - 64 * 1024;
 pub const MAX_ID_BYTES: usize = 128;
 /// Longest label, name or title, in chars.
 pub const MAX_LABEL_CHARS: usize = 200;
+/// Longest reason why a panel node is off, in chars.
+pub const MAX_OFF_CHARS: usize = 80;
+/// Most display hints on one panel node.
+pub const MAX_HINTS: usize = 8;
+/// Longest name of a display hint, in bytes.
+pub const MAX_HINT_NAME_BYTES: usize = 32;
+/// Longest value of a display hint, in bytes.
+pub const MAX_HINT_VALUE_BYTES: usize = 64;
 /// Longest note on one point of a route draft, in chars. The engine cuts a
 /// longer one. A stop's note ("Horta, stop 12 h, leave Wed 07:00") is under
 /// 50; 120 keeps two short lines on the review sheet, and a long trip's

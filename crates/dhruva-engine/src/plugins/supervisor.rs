@@ -32,6 +32,7 @@ use super::code::PackageCode;
 use super::launcher::{ExitReason, HostConn, HostLauncher};
 use super::net::{self, PoolLimits};
 use super::outbox::Outbox;
+use super::panels::{ActionError, Gate};
 use super::perms;
 use super::services::{
     self, LogGate, NavPub, NavSource, NavView, QuotaCell, SCAN_EVERY, SCAN_MAX_DEPTH,
@@ -134,6 +135,10 @@ const REQUESTS_PER_SECOND: u32 = 100;
 const FIX_EVERY: Duration = Duration::from_secs(1);
 /// The host process may use its plugins' caps plus this much (spec §6.6).
 const HOST_EXTRA_BYTES: u64 = 256 << 20;
+/// A plugin is told that the list of fields changed at most this often.
+const FIELDS_EVERY: Duration = Duration::from_secs(1);
+/// The app is told that forecasts changed at most this often.
+const FIELDS_APP_EVERY: Duration = Duration::from_millis(250);
 /// Longest the supervisor sleeps without looking at its timers.
 const MAX_WAIT: Duration = Duration::from_secs(1);
 const MIN_WAIT: Duration = Duration::from_millis(5);
@@ -163,9 +168,11 @@ pub(crate) enum Cmd {
     /// The chart time moved (`None`: back to now). The shared value is
     /// already set.
     ChartTime,
-    /// The field store has notices to deliver (a field was replaced,
-    /// removed or evicted).
+    /// The field store has something to tell (a field was published,
+    /// replaced, removed or evicted).
     FieldNotices,
+    /// A field layer was switched or changed its look.
+    FieldLayerChanged,
     TurnOn(String),
     /// The user turned it off (the record already says so).
     TurnOff(String),
@@ -411,6 +418,9 @@ struct PQueue {
     chart_time: Option<TimeEvent>,
     /// `FieldDropped` and `FieldReplaced`, oldest first.
     time_fifo: VecDeque<TimeEvent>,
+    /// Another plugin changed the list of fields: one `FieldsChanged`,
+    /// however many changes.
+    fields: bool,
     fifo: VecDeque<Event>,
 }
 
@@ -434,6 +444,8 @@ struct Plug {
     rate_start: Option<Duration>,
     rate_count: u32,
     last_fix_sent: Option<Duration>,
+    /// When it was last told that the list of fields changed.
+    last_fields_sent: Option<Duration>,
     /// The fix generation of the snapshot last looked at.
     snap_seen: u64,
     /// What this plugin was last told (or starts with) about the route.
@@ -477,9 +489,9 @@ struct Plug {
     /// The job the call in flight runs, if it is one.
     job: Option<u64>,
     /// The call in flight is an `on-ui` call (the only place `jobs.start`
-    /// is allowed): its id. Compared with `inflight`, so it needs no
-    /// clearing.
-    ui_call: Option<CallId>,
+    /// is allowed): its id, and the panel. The id is compared with
+    /// `inflight`, so it needs no clearing.
+    ui_call: Option<(CallId, String)>,
     /// A job the plugin started from `on-ui` that has not been sent yet: it
     /// goes out when that call is done.
     pending_job: Option<PendingJob>,
@@ -529,6 +541,7 @@ impl Plug {
             rate_start: None,
             rate_count: 0,
             last_fix_sent: None,
+            last_fields_sent: None,
             snap_seen: 0,
             active_sent: None,
             follow_sent: FollowState::Off,
@@ -610,6 +623,7 @@ impl Plug {
         self.inflight = None;
         self.queue = PQueue::default();
         self.last_fix_sent = None;
+        self.last_fields_sent = None;
         self.snap_seen = 0;
         self.active_sent = None;
         self.follow_sent = FollowState::Off;
@@ -763,6 +777,8 @@ struct Sup {
     next_call: u64,
     /// The next id for a job a plugin starts (`jobs.start`).
     next_job: u64,
+    /// "Forecasts changed" for the app.
+    fields_gate: Gate,
     next_generation: u64,
     foreground: bool,
     /// The master switch.
@@ -931,6 +947,7 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
         log_sink: Mutex::new(None),
         free_space: Mutex::new(None),
         panels: super::panels::Panels::default(),
+        jobs: super::jobs::Jobs::default(),
         layers: super::layers::Layers::new(),
         notices: super::notices::Notices::default(),
         drafts,
@@ -1136,6 +1153,7 @@ impl Sup {
             jit: None,
             next_call: 1,
             next_job: 1,
+            fields_gate: Gate::default(),
             next_generation: 0,
             foreground: true,
             master: true,
@@ -1254,6 +1272,14 @@ impl Sup {
                 {
                     due(t + FIX_EVERY);
                 }
+                // (While it is busy, the end of its call is what wakes us.)
+                if p.queue.fields
+                    && p.inflight.is_none()
+                    && p.state == PluginState::Running
+                    && let Some(t) = p.last_fields_sent
+                {
+                    due(t + FIELDS_EVERY);
+                }
                 if p.state == PluginState::Running
                     && let Some(t) = p.last_scan
                 {
@@ -1277,6 +1303,12 @@ impl Sup {
         // A panel change the app was not told of yet (10 a second), and a
         // notice waiting for its minute.
         if let Some(t) = self.shared.panels.next_due() {
+            due(t);
+        }
+        if let Some(t) = self.fields_gate.next_due(FIELDS_APP_EVERY) {
+            due(t);
+        }
+        if let Some(t) = self.shared.jobs.next_due() {
             due(t);
         }
         if let Some(t) = self.shared.notices.next_due() {
@@ -1318,6 +1350,10 @@ impl Sup {
         }
         for (id, panel) in self.shared.panels.due(now) {
             self.emit(PluginEvent::PanelChanged { id, panel });
+        }
+        self.jobs_changed(self.shared.jobs.due(now));
+        if self.fields_gate.due(now, FIELDS_APP_EVERY) {
+            self.emit(PluginEvent::FieldsChanged);
         }
         for s in self.shared.notices.due(now) {
             self.show_notice(s);
@@ -1518,6 +1554,12 @@ impl Sup {
         (self.emit)(ev);
     }
 
+    fn jobs_changed(&self, tell_now: bool) {
+        if tell_now {
+            self.emit(PluginEvent::JobsChanged);
+        }
+    }
+
     /// A plugin's layers go (it is off, removed or updated); the app is told
     /// of each.
     fn clear_layers(&self, id: &str) {
@@ -1569,6 +1611,15 @@ impl Sup {
             self.shared.notices.clear_plugin(id);
             self.drop_drafts(id);
         }
+        // Its job stopped with it. Turned off, the chip goes too.
+        let tell = match state {
+            PluginState::Running => false,
+            PluginState::Off | PluginState::TurnedOff { .. } => {
+                self.shared.jobs.clear_plugin(id, self.now())
+            }
+            _ => self.shared.jobs.interrupted(id, self.now()),
+        };
+        self.jobs_changed(tell);
         lock(&self.shared.states).insert(id.to_string(), state);
         self.emit(PluginEvent::StateChanged { id: id.to_string() });
     }
@@ -2609,8 +2660,7 @@ impl Sup {
             .find(|(_, p)| p.kind() == kind && p.inflight == Some(id))
             .map(|(pid, p)| {
                 p.inflight = None;
-                p.job = None;
-                pid.clone()
+                (pid.clone(), p.job.take())
             });
         // A host answers only calls it was given. A call of the other host is
         // not ours to clear: that host is lying.
@@ -2619,7 +2669,16 @@ impl Sup {
             return;
         }
         match owner {
-            Some(pid) => {
+            Some((pid, job)) => {
+                if let Some(job) = job {
+                    let ended = match &result {
+                        Ok(CallOutput::Value(Value::Text(t))) => Ok(Some(t.as_str())),
+                        Ok(_) => Ok(None),
+                        Err(t) => Err(t.as_str()),
+                    };
+                    let tell = self.shared.jobs.ended(&pid, job, ended, self.now());
+                    self.jobs_changed(tell);
+                }
                 if let Err(text) = result {
                     eprintln!(
                         "dhruva: plugin {pid}: a call failed: {}",
@@ -2906,6 +2965,19 @@ impl Sup {
     /// asked for the `fields-changed` kind and are running, each in order.
     fn deliver_field_notices(&mut self) {
         use super::fields::FieldNoticeKind;
+        let by = self.shared.fields.take_changes();
+        if !by.is_empty() {
+            self.fields_gate.mark();
+            for (id, p) in &mut self.plugs {
+                // One that is starting may have read the list already. Who
+                // wants it, and may, is looked at when it is sent.
+                if matches!(p.state, PluginState::Running | PluginState::Starting)
+                    && by.iter().any(|b| b != id)
+                {
+                    p.queue.fields = true;
+                }
+            }
+        }
         for n in self.shared.fields.take_notices() {
             let Some(p) = self.plugs.get_mut(&n.plugin) else {
                 continue;
@@ -2953,6 +3025,7 @@ impl Sup {
                 }
             }
             Cmd::FieldNotices => self.deliver_field_notices(),
+            Cmd::FieldLayerChanged => self.fields_gate.mark(),
             Cmd::Settings(id, json) => {
                 if let Some(p) = self.plugs.get_mut(&id)
                     && p.state == PluginState::Running
@@ -2987,6 +3060,8 @@ impl Sup {
                     && p.pending_job.as_ref().is_some_and(|j| j.job == job)
                 {
                     p.pending_job = None;
+                    let tell = self.shared.jobs.dropped(&plugin, job, self.now());
+                    self.jobs_changed(tell);
                     return;
                 }
                 // Straight to the host: the call that runs the job is still
@@ -2995,6 +3070,8 @@ impl Sup {
                     && p.state == PluginState::Running
                 {
                     let kind = p.kind();
+                    let tell = self.shared.jobs.stopping(&plugin, job, self.now());
+                    self.jobs_changed(tell);
                     self.send(
                         kind,
                         ToHost::Cancel {
@@ -3076,8 +3153,11 @@ impl Sup {
         let wanted = p.info.on && self.master;
         p.reset_runtime();
         p.clear_halt();
-        // The old version's panels, layers and drafts are not the new one's.
+        // The old version's panels, layers, drafts and job are not the new
+        // one's.
         self.clear_layers(id);
+        let tell = self.shared.jobs.clear_plugin(id, self.now());
+        self.jobs_changed(tell);
         self.shared.panels.clear_plugin(id);
         self.drop_drafts(id);
         if let Some(old) = old {
@@ -3140,6 +3220,8 @@ impl Sup {
         self.shared.panels.clear_plugin(id);
         self.shared.notices.clear_plugin(id);
         self.drop_drafts(id);
+        let tell = self.shared.jobs.clear_plugin(id, self.now());
+        self.jobs_changed(tell);
         self.emit(PluginEvent::StateChanged { id: id.to_string() });
     }
 
@@ -3292,12 +3374,17 @@ impl Sup {
                 self.next_call += 1;
                 p.inflight = Some(call_id);
                 p.job = Some(j.job);
+                let tell = self.shared.jobs.running(id, j.job, now);
+                self.jobs_changed(tell);
             } else {
                 p.pending_job = Some(j);
             }
             return;
         }
         // What a person did in a panel goes first (they are waiting for it).
+        // Looked at again here: a press may have joined the queue just as
+        // the plugin greyed its node out.
+        Self::drop_off_actions(&self.shared, id);
         let ui_next = lock(&self.shared.ui)
             .get_mut(id)
             .and_then(|q| q.pop_front());
@@ -3315,7 +3402,7 @@ impl Sup {
             if conn.outbox.push(msg).is_ok() {
                 self.next_call += 1;
                 p.inflight = Some(call_id);
-                p.ui_call = Some(call_id);
+                p.ui_call = Some((call_id, panel));
             } else {
                 // Not sent: keep it for the next pass.
                 lock(&self.shared.ui)
@@ -3324,6 +3411,9 @@ impl Sup {
                     .push_front((panel, node, action));
             }
             return;
+        }
+        if p.queue.fields && !p.wants(EventKind::FieldsChanged) {
+            p.queue.fields = false;
         }
         // What a plugin may see is asked of the store each time, so a
         // revoked permission stops events at once. A store that cannot be
@@ -3335,6 +3425,17 @@ impl Sup {
             Outgoing::Time(e)
         } else if let Some(e) = p.queue.chart_time.take() {
             Outgoing::Time(e)
+        } else if p.queue.fields
+            && p.last_fields_sent
+                .is_none_or(|t| now.saturating_sub(t) >= FIELDS_EVERY)
+        {
+            p.queue.fields = false;
+            if perms::allowed(&self.store, id, Permission::FieldsRead) {
+                p.last_fields_sent = Some(now);
+            } else {
+                denied = true;
+            }
+            Outgoing::Time(TimeEvent::FieldsChanged)
         } else if let Some(r) = p.queue.route.take() {
             if !perms::allowed(&self.store, id, Permission::RoutesRead) {
                 denied = true;
@@ -3392,6 +3493,10 @@ impl Sup {
                 // A newer chart time may have come meanwhile: it wins.
                 Outgoing::Time(e @ (TimeEvent::ChartTimeChanged(_) | TimeEvent::ChartTimeNow)) => {
                     p.queue.chart_time.get_or_insert(e);
+                }
+                Outgoing::Time(TimeEvent::FieldsChanged) => {
+                    p.queue.fields = true;
+                    p.last_fields_sent = None;
                 }
                 Outgoing::Time(e) => p.queue.time_fifo.push_front(e),
             }
@@ -3707,7 +3812,7 @@ impl Sup {
                 self.may(id, Permission::Propose)?;
                 self.propose(id, d)
             }
-            Request::StartJob { name, args } => self.start_job(id, name, args),
+            Request::StartJob { name, args } => self.start_job(id, name, args, now),
             // Handled by `serve_io`.
             Request::Fetch(_) | Request::PickFile { .. } => {
                 Err(HostError::Failed("not handled here".into()))
@@ -3726,15 +3831,17 @@ impl Sup {
         id: &str,
         name: &str,
         args: &[(String, Value)],
+        now: Duration,
     ) -> Result<Reply, HostError> {
         let next = self.next_job;
         let p = self.plugs.get_mut(id).ok_or(HostError::NotAllowed)?;
         // Only while the plugin runs `on-ui`, that is, right after a person
         // pressed something. From init, an event, a command or a job it is
         // refused, whether or not a job is running.
-        if p.inflight.is_none() || p.ui_call != p.inflight {
-            return Err(HostError::NotAllowed);
-        }
+        let pressed = match (&p.ui_call, p.inflight) {
+            (Some((call, panel)), Some(inflight)) if *call == inflight => panel.clone(),
+            _ => return Err(HostError::NotAllowed),
+        };
         let info = p
             .offers
             .as_ref()
@@ -3759,6 +3866,8 @@ impl Sup {
             name: name.to_string(),
             args: args.to_vec(),
         });
+        let tell = self.shared.jobs.started(id, next, Some(pressed), now);
+        self.jobs_changed(tell);
         Ok(Reply::JobStarted { job: next })
     }
 
@@ -3882,17 +3991,31 @@ impl Sup {
         })
     }
 
+    /// What a person did in a control that was greyed out while it waited
+    /// goes, also when the control is on again later: a second tap on a
+    /// button must not start its work a second time.
+    fn drop_off_actions(shared: &Shared, id: &str) {
+        if let Some(q) = lock(&shared.ui).get_mut(id) {
+            let panels = &shared.panels;
+            q.retain(|(panel, node, action)| {
+                panels.check_action(id, panel, node, action) != Err(ActionError::Off)
+            });
+        }
+    }
+
     /// Panels and notices (plan Task 11).
     fn serve_ui(&mut self, id: &str, request: Request, now: Duration) -> Result<Reply, HostError> {
         match request {
             Request::SetPanel { panel, tree } => {
                 self.panel_offered(id, &panel)?;
                 let r = self.shared.panels.set(id, &panel, tree, now);
+                Self::drop_off_actions(&self.shared, id);
                 self.panel_done(id, panel, r, now)
             }
             Request::UpdateNode { panel, node } => {
                 self.panel_offered(id, &panel)?;
                 let r = self.shared.panels.update_node(id, &panel, node, now);
+                Self::drop_off_actions(&self.shared, id);
                 self.panel_done(id, panel, r, now)
             }
             Request::Notice(n) => {
@@ -3902,20 +4025,21 @@ impl Sup {
                 }
                 Ok(Reply::Done)
             }
-            // A job's progress is the progress bar of that job in the
-            // plugin's panel (if it has one).
+            // A job's progress is its chip on the chart, and the progress bar
+            // of that job in the plugin's panel (if it has one).
             Request::Progress {
                 job,
                 fraction,
                 text,
-            } => match self
-                .shared
-                .panels
-                .set_progress(id, job, fraction, &text, now)
-            {
-                None => Ok(Reply::Done),
-                Some((panel, r)) => self.panel_done(id, panel, r, now),
-            },
+            } => {
+                let jobs = &self.shared.jobs;
+                self.jobs_changed(jobs.progress(id, job, fraction, &text, now));
+                let panels = &self.shared.panels;
+                match panels.set_progress(id, job, fraction, &text, now) {
+                    None => Ok(Reply::Done),
+                    Some((panel, r)) => self.panel_done(id, panel, r, now),
+                }
+            }
             _ => Err(HostError::Failed("not handled here".into())),
         }
     }
@@ -4244,17 +4368,17 @@ impl Sup {
                 }
                 let result = catch_unwind(AssertUnwindSafe(work))
                     .unwrap_or_else(|_| Err(HostError::Failed("the field call failed".into())));
-                if epoch.load(Ordering::SeqCst) != want {
-                    return;
-                }
-                if outbox.push(ToHost::Reply { req, result }).is_err() {
+                if epoch.load(Ordering::SeqCst) == want
+                    && outbox.push(ToHost::Reply { req, result }).is_err()
+                {
                     let _ = outbox.push(ToHost::Reply {
                         req,
                         result: Err(HostError::Busy),
                     });
                 }
                 // A replace, a remove or an eviction tells the readers: the
-                // supervisor delivers it (never waits).
+                // supervisor delivers it (never waits). Also when the run has
+                // stopped meanwhile: the change is made.
                 if fields_after.has_notices() {
                     inbox_shared.inbox.push_ctl(Cmd::FieldNotices);
                 }

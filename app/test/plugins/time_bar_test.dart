@@ -312,6 +312,25 @@ void main() {
     });
   });
 
+  testWidgets('a new forecast shows at once, with its own steps', (
+    tester,
+  ) async {
+    addTearDown(controller.dispose);
+    tester.view.physicalSize = const Size(500, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    api.fieldLayerList = const [];
+    await tester.pumpWidget(DhruvaApp(api: api, initialSize: UiSize.compact));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.byKey(const Key('timeSlider')), findsNothing);
+    api.fieldLayerList = [w.windLayer()];
+    api.emitFieldsChanged();
+    // Two frames, no time: not the one-minute refresh.
+    await tester.pump();
+    await tester.pump();
+    expect(find.byKey(const Key('timeSlider')), findsOneWidget);
+  });
+
   group('while a route is drawn', () {
     for (final density in UiDensity.values) {
       for (final size in const [

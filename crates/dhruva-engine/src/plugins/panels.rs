@@ -24,8 +24,8 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use dhruva_plugin_protocol::{
-    Cell, LatLon, MAX_PANEL_DEPTH, MAX_PANEL_NODES, MAX_TEXT_FIELD_CHARS, UiAction, UiKind, UiNode,
-    tree_depth,
+    Cell, LatLon, MAX_LABEL_CHARS, MAX_PANEL_DEPTH, MAX_PANEL_NODES, MAX_TEXT_FIELD_CHARS,
+    UiAction, UiKind, UiNode, tree_depth,
 };
 
 use super::lock;
@@ -65,28 +65,46 @@ impl PanelError {
     }
 }
 
+/// Coalesces changes into events at least `every` apart, the last one always
+/// told. Used for panels, jobs and forecasts.
 #[derive(Default)]
-struct Gate {
+pub(super) struct Gate {
     last: Option<Duration>,
     /// A change since `last` that the app has not been told of.
     dirty: bool,
 }
 
 impl Gate {
+    fn open(&self, now: Duration, every: Duration) -> bool {
+        self.last.is_none_or(|t| now.saturating_sub(t) >= every)
+    }
+
+    /// A change that `due` is to tell.
+    pub(super) fn mark(&mut self) {
+        self.dirty = true;
+    }
+
     /// A change at `now`: true if the app is to be told now. If not, it is
-    /// told by [`Panels::due`] when 100 ms have passed.
-    fn touch(&mut self, now: Duration) -> bool {
-        if self
-            .last
-            .is_none_or(|t| now.saturating_sub(t) >= EVENT_EVERY)
-        {
-            self.last = Some(now);
+    /// told by `due` when `every` has passed.
+    pub(super) fn touch(&mut self, now: Duration, every: Duration) -> bool {
+        self.dirty = true;
+        self.due(now, every)
+    }
+
+    /// Is there a change to tell now? Said once.
+    pub(super) fn due(&mut self, now: Duration, every: Duration) -> bool {
+        let tell = self.dirty && self.open(now, every);
+        if tell {
             self.dirty = false;
-            true
-        } else {
-            self.dirty = true;
-            false
+            self.last = Some(now);
         }
+        tell
+    }
+
+    /// When the change that waits may be told.
+    pub(super) fn next_due(&self, every: Duration) -> Option<Duration> {
+        self.dirty
+            .then(|| self.last.map_or(Duration::ZERO, |t| t + every))
     }
 }
 
@@ -133,7 +151,6 @@ fn clean_kind(k: &mut UiKind) {
         UiKind::Toggle { label, .. }
         | UiKind::Number { label, .. }
         | UiKind::DateTime { label, .. }
-        | UiKind::Position { label, .. }
         | UiKind::Button { label, .. } => c(label),
         UiKind::Choice { label, options, .. } => {
             c(label);
@@ -143,7 +160,7 @@ fn clean_kind(k: &mut UiKind) {
             c(label);
             c(value);
         }
-        UiKind::File { label, name } => {
+        UiKind::File { label, name } | UiKind::Position { label, name, .. } => {
             c(label);
             if let Some(n) = name {
                 c(n);
@@ -157,6 +174,13 @@ fn clean_tree(root: &mut UiNode) {
     let mut todo: Vec<&mut UiNode> = vec![root];
     while let Some(n) = todo.pop() {
         clean_kind(&mut n.kind);
+        if let Some(why) = &mut n.off {
+            *why = strip_text(why);
+        }
+        for (name, value) in &mut n.hints {
+            *name = strip_text(name);
+            *value = strip_text(value);
+        }
         todo.extend(n.children.iter_mut());
     }
 }
@@ -226,7 +250,7 @@ impl Panels {
                 gate: Gate::default(),
             });
         e.tree = tree;
-        Ok(e.gate.touch(now))
+        Ok(e.gate.touch(now, EVENT_EVERY))
     }
 
     /// A plugin replaced the node with the id of `node`. True: tell the app
@@ -249,7 +273,7 @@ impl Panels {
             *at_path(&mut e.tree, &path) = old;
             return Err(why);
         }
-        Ok(e.gate.touch(now))
+        Ok(e.gate.touch(now, EVENT_EVERY))
     }
 
     /// A job reports progress: the `Progress` node of this job in one of the
@@ -264,7 +288,7 @@ impl Panels {
         text: &str,
         now: Duration,
     ) -> Option<(String, Result<bool, PanelError>)> {
-        let (panel, id) = {
+        let (panel, mut node) = {
             let g = lock(&self.m);
             g.iter()
                 .filter(|((p, _), _)| p == plugin)
@@ -272,22 +296,27 @@ impl Panels {
                     let mut stack = vec![&e.tree];
                     while let Some(n) = stack.pop() {
                         if matches!(n.kind, UiKind::Progress { job: Some(j), .. } if j == job) {
-                            return Some((panel.clone(), n.id.clone()));
+                            let mut new = UiNode::new(
+                                n.id.clone(),
+                                UiKind::Progress {
+                                    job: Some(job),
+                                    fraction,
+                                    text: String::new(),
+                                },
+                                vec![],
+                            );
+                            new.off = n.off.clone();
+                            new.hints = n.hints.clone();
+                            return Some((panel.clone(), new));
                         }
                         stack.extend(n.children.iter());
                     }
                     None
                 })?
         };
-        let node = UiNode::new(
-            id,
-            UiKind::Progress {
-                job: Some(job),
-                fraction,
-                text: text.to_string(),
-            },
-            vec![],
-        );
+        if let UiKind::Progress { text: t, .. } = &mut node.kind {
+            *t = text.to_string();
+        }
         let r = self.update_node(plugin, &panel, node, now);
         Some((panel, r))
     }
@@ -304,13 +333,7 @@ impl Panels {
     pub fn due(&self, now: Duration) -> Vec<(String, String)> {
         let mut out = Vec::new();
         for (k, e) in lock(&self.m).iter_mut() {
-            if e.gate.dirty
-                && e.gate
-                    .last
-                    .is_none_or(|t| now.saturating_sub(t) >= EVENT_EVERY)
-            {
-                e.gate.dirty = false;
-                e.gate.last = Some(now);
+            if e.gate.due(now, EVENT_EVERY) {
                 out.push(k.clone());
             }
         }
@@ -321,8 +344,7 @@ impl Panels {
     pub fn next_due(&self) -> Option<Duration> {
         lock(&self.m)
             .values()
-            .filter(|e| e.gate.dirty)
-            .filter_map(|e| e.gate.last.map(|t| t + EVENT_EVERY))
+            .filter_map(|e| e.gate.next_due(EVENT_EVERY))
             .min()
     }
 
@@ -331,7 +353,7 @@ impl Panels {
         lock(&self.m).retain(|(p, _), _| p != plugin);
     }
 
-    /// Does `action` fit the node `node` of this panel?
+    /// Does `action` fit the node `node` of this panel, and may it be done?
     pub fn check_action(
         &self,
         plugin: &str,
@@ -339,12 +361,21 @@ impl Panels {
         node: &str,
         action: &UiAction,
     ) -> Result<(), ActionError> {
-        let mut g = lock(&self.m);
+        let g = lock(&self.m);
         let e = g
-            .get_mut(&(plugin.to_string(), panel.to_string()))
+            .get(&(plugin.to_string(), panel.to_string()))
             .ok_or(ActionError::NoPanel)?;
         let path = path_to(&e.tree, node).ok_or(ActionError::NoNode)?;
-        let n = at_path(&mut e.tree, &path);
+        // A node is off when it, or anything it is in, is off.
+        let mut n = &e.tree;
+        let mut off = n.off.is_some();
+        for i in &path {
+            n = &n.children[*i];
+            off |= n.off.is_some();
+        }
+        if off {
+            return Err(ActionError::Off);
+        }
         action_fits(&n.kind, action).map_err(ActionError::Misfit)
     }
 }
@@ -354,6 +385,9 @@ impl Panels {
 pub enum ActionError {
     NoPanel,
     NoNode,
+    /// The node is greyed out: the action is dropped, and it is not an error
+    /// (the tap and the panel crossed on the way).
+    Off,
     Misfit(&'static str),
 }
 
@@ -397,10 +431,16 @@ fn action_fits(kind: &UiKind, action: &UiAction) -> Result<(), &'static str> {
         }
         (UiKind::DateTime { .. }, UiAction::SetDateTime(_)) => Ok(()),
         (UiKind::Position { .. }, UiAction::SetPosition(p)) => {
-            if latlon_ok(p) {
-                Ok(())
-            } else {
+            if !latlon_ok(&p.at) {
                 Err("that position is off the globe")
+            } else if p
+                .name
+                .as_ref()
+                .is_some_and(|n| n.chars().count() > MAX_LABEL_CHARS)
+            {
+                Err("that name is too long")
+            } else {
+                Ok(())
             }
         }
         (UiKind::Area { .. }, UiAction::SetArea(b)) => {

@@ -496,7 +496,7 @@ fn run_cases(only: Option<String>) -> Vec<String> {
     case!(
         "ui_facts",
         K::From,
-        craft(&panel(UiKind::Facts { rows: vec![] }), 1, &hdr)
+        craft(&panel(UiKind::Facts { rows: vec![] }), 3, &hdr)
     );
     case!(
         "ui_table_columns",
@@ -506,7 +506,7 @@ fn run_cases(only: Option<String>) -> Vec<String> {
                 columns: vec![],
                 rows: vec![]
             }),
-            2,
+            4,
             &s()
         )
     );
@@ -518,7 +518,7 @@ fn run_cases(only: Option<String>) -> Vec<String> {
                 columns: vec![],
                 rows: vec![],
             }),
-            1,
+            3,
             &Vec::<String>::new(),
         ),
     );
@@ -530,7 +530,7 @@ fn run_cases(only: Option<String>) -> Vec<String> {
                 columns: vec![],
                 rows: vec![vec![]],
             }),
-            1,
+            3,
             &s(),
         ),
     );
@@ -543,7 +543,7 @@ fn run_cases(only: Option<String>) -> Vec<String> {
                 x: Axis::Time,
                 series: vec![],
             }),
-            1,
+            3,
             &series(),
         ),
     );
@@ -556,7 +556,7 @@ fn run_cases(only: Option<String>) -> Vec<String> {
                 x: Axis::Time,
                 series: vec![series()],
             }),
-            1,
+            3,
             &(0f64, 0f64),
         ),
     );
@@ -569,10 +569,11 @@ fn run_cases(only: Option<String>) -> Vec<String> {
                 options: vec![],
                 selected: 0,
             }),
-            2,
+            4,
             &s(),
         ),
     );
+    case!("ui_hints", K::From, craft(&panel(UiKind::Column), 0, &hdr));
 
     bad
 }
@@ -919,6 +920,13 @@ fn crafted_frames_are_well_formed() {
     );
 }
 
+fn no_off() -> Option<String> {
+    None
+}
+fn no_hints() -> Vec<(String, String)> {
+    vec![]
+}
+
 fn tables_body(leaves: usize) -> Vec<u8> {
     let leaf = postcard::to_allocvec(&(
         "a".to_string(),
@@ -927,10 +935,15 @@ fn tables_body(leaves: usize) -> Vec<u8> {
             rows: vec![vec![s(); MAX_TABLE_COLUMNS]; MAX_TABLE_ROWS],
         },
         0u32,
+        no_off(),
+        no_hints(),
     ))
     .unwrap();
-    let root = postcard::to_allocvec(&("r".to_string(), UiKind::Column, leaves as u32)).unwrap();
-    let root0 = postcard::to_allocvec(&("r".to_string(), UiKind::Column, 0u32)).unwrap();
+    let root_of = |kids: u32| {
+        let r = ("r".to_string(), UiKind::Column, kids, no_off(), no_hints());
+        postcard::to_allocvec(&r).unwrap()
+    };
+    let (root, root0) = (root_of(leaves as u32), root_of(0));
     let t = postcard::to_allocvec(&request(Request::SetPanel {
         panel: s(),
         tree: UiNode::new("r", UiKind::Column, vec![]),
