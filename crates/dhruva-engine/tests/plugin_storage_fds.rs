@@ -156,7 +156,11 @@ fn a_host_that_dies_mid_transfer_leaves_no_file_open_in_the_engine() {
         )
         .expect("picked");
     }
-    assert_eq!(engine.plugin_picked_open(A), 3);
+    // The engine publishes the count after its own pass, so it can lag the
+    // reply on a loaded machine.
+    wait_until("three picked files are open", || {
+        engine.plugin_picked_open(A) == 3
+    });
     assert!(open_fds() >= base + 3, "the engine holds the files now");
     // What must be gone when the host dies: the picked file, and anything
     // under the plugin's data folder (the folder itself is held open too).

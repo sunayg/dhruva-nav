@@ -713,6 +713,12 @@ impl Engine {
         }
     }
 
+    /// Pings the supervisor has sent. Test hook.
+    #[doc(hidden)]
+    pub fn plugin_pings(&self) -> u64 {
+        self.plugin_manager().map_or(0, |p| p.pings())
+    }
+
     /// Pongs the supervisor has handled. Test hook.
     #[doc(hidden)]
     pub fn plugin_pongs(&self) -> u64 {

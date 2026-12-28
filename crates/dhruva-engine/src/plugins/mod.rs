@@ -365,6 +365,8 @@ pub(crate) struct Shared {
     pub supervised: AtomicBool,
     /// Pongs handled, for tests.
     pub pongs: AtomicU64,
+    /// Pings sent, for tests (so a test can wait for every pong due).
+    pub pings: AtomicU64,
     pub store: Option<Arc<PluginStore>>,
     pub time: PluginTime,
     /// The plugin folders (install, remove, the compile cache).
@@ -615,6 +617,11 @@ impl PluginManager {
         if self.shared.inbox.push_ctl(supervisor::Cmd::Barrier(tx)) {
             let _ = rx.recv_timeout(Duration::from_secs(10));
         }
+    }
+
+    /// Pings the supervisor has sent. Test hook.
+    pub fn pings(&self) -> u64 {
+        self.shared.pings.load(Ordering::SeqCst)
     }
 
     /// Pongs the supervisor has handled. Test hook.

@@ -154,9 +154,12 @@ impl Rig {
     /// `advance`, but only once host `h` has answered every ping it was sent.
     /// The fake clock can run far ahead of the fake host's reader thread on a
     /// busy machine; without this the heartbeat (10 fake seconds) ends a
-    /// healthy host and the test fails for the wrong reason.
-    fn advance_alive(&self, h: &FakeHost, secs: u64) {
-        let pings = h.count(|m| matches!(m, ToHost::Ping { .. })) as u64;
+    /// healthy host and the test fails for the wrong reason. It waits for
+    /// every ping the engine has sent, not only those the fake host has
+    /// already read: a ping still on its way would otherwise be answered
+    /// after the clock has moved on.
+    fn advance_alive(&self, _h: &FakeHost, secs: u64) {
+        let pings = self.engine.plugin_pings();
         // A host the engine has stopped answers nothing more: then there is
         // no heartbeat to keep.
         wait_until("the host answered its pings", || {

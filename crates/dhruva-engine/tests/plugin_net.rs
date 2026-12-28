@@ -1426,7 +1426,9 @@ fn at_most_four_picked_files_are_open_and_a_drop_frees_a_slot() {
         };
         picks.push(pick);
     }
-    assert_eq!(r.engine.plugin_picked_open(A), 4);
+    wait_until("four picked files are open", || {
+        r.engine.plugin_picked_open(A) == 4
+    });
     // The fifth is refused before the picker is shown.
     let n = r.send(
         &host,
@@ -1540,7 +1542,9 @@ fn picked_files_are_closed_when_the_plugin_stops() {
         pick_one(&r, &host, &rx, &p),
         Ok(Reply::Picked { .. })
     ));
-    assert_eq!(r.engine.plugin_picked_open(A), 1);
+    wait_until("the picked file is open", || {
+        r.engine.plugin_picked_open(A) == 1
+    });
     r.engine.plugin_set_on(A, false).unwrap();
     wait_until("closed with the plugin", || {
         r.engine.plugin_picked_open(A) == 0
