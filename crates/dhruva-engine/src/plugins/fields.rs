@@ -289,6 +289,8 @@ struct Inner {
     /// The ticket of the list that is in force.
     pin_ticket: u64,
     notices: VecDeque<FieldNotice>,
+    /// The plugins that changed the list of fields since `take_changes`.
+    changed_by: BTreeSet<String>,
     next_id: u64,
     next_file: u64,
     tick: u64,
@@ -417,7 +419,9 @@ impl Inner {
         }
     }
 
-    fn evict_dataset(&mut self, publisher: &str, dataset: &str) {
+    /// `by` needs the room.
+    fn evict_dataset(&mut self, publisher: &str, dataset: &str, by: &str) {
+        self.changed_by.insert(by.to_string());
         let keys: Vec<u64> = self
             .fields
             .iter()
@@ -551,6 +555,12 @@ impl FieldStore {
         }
     }
 
+    /// The plugins that published, replaced or removed a field, or made
+    /// room for one, since the last call.
+    pub fn take_changes(&self) -> BTreeSet<String> {
+        std::mem::take(&mut lock(&self.inner).changed_by)
+    }
+
     /// Take what is waiting to be told to plugins (oldest first).
     pub fn take_notices(&self) -> Vec<FieldNotice> {
         lock(&self.inner).notices.drain(..).collect()
@@ -583,7 +593,8 @@ impl FieldStore {
 
     /// Notices are waiting to be taken.
     pub fn has_notices(&self) -> bool {
-        !lock(&self.inner).notices.is_empty()
+        let g = lock(&self.inner);
+        !g.notices.is_empty() || !g.changed_by.is_empty()
     }
 
     pub fn field_count(&self) -> usize {
@@ -849,13 +860,13 @@ impl FieldStore {
             let Some((p, d)) = g.lru_dataset(Some(plugin), keep) else {
                 return Err(HostError::TooLarge);
             };
-            g.evict_dataset(&p, &d);
+            g.evict_dataset(&p, &d, plugin);
         }
         while g.disk_used().saturating_sub(freed) + need > self.budget.disk_bytes {
             let Some((p, d)) = g.lru_dataset(None, keep) else {
                 return Err(HostError::TooLarge);
             };
-            g.evict_dataset(&p, &d);
+            g.evict_dataset(&p, &d, plugin);
         }
         Ok(())
     }
@@ -965,6 +976,10 @@ impl FieldStore {
                 f.warming = None;
                 f.unreadable = false;
                 f.last_used = tick;
+                g.changed_by.insert(plugin.to_string());
+                let Some(f) = g.fields.get(&key) else {
+                    return Err(invalid("the field was removed while it was sent"));
+                };
                 let (fid, readers) = (f.id.clone(), f.readers.clone());
                 let (publisher, dataset) = (f.publisher.clone(), f.meta.dataset.clone());
                 for plugin in readers {
@@ -986,6 +1001,7 @@ impl FieldStore {
                 if mine >= MAX_FIELDS_PER_PLUGIN {
                     return Err(HostError::TooLarge);
                 }
+                g.changed_by.insert(plugin.to_string());
                 g.next_id += 1;
                 let n = g.next_id;
                 let id = format!("fld-{n}");
@@ -1027,6 +1043,7 @@ impl FieldStore {
                 .filter(|k| g.fields.get(k).is_some_and(|f| f.publisher == plugin));
             match key {
                 Some(k) => {
+                    g.changed_by.insert(plugin.to_string());
                     g.drop_told(k, FieldNoticeKind::Removed);
                     Ok(())
                 }
@@ -1047,6 +1064,9 @@ impl FieldStore {
                 .filter(|(_, f)| f.publisher == plugin && f.meta.dataset == dataset)
                 .map(|(k, _)| *k)
                 .collect();
+            if !keys.is_empty() {
+                g.changed_by.insert(plugin.to_string());
+            }
             for k in keys {
                 g.drop_told(k, FieldNoticeKind::Removed);
             }
@@ -1065,6 +1085,9 @@ impl FieldStore {
                 .filter(|(_, f)| f.publisher == plugin)
                 .map(|(k, _)| *k)
                 .collect();
+            if !keys.is_empty() {
+                g.changed_by.insert(plugin.to_string());
+            }
             for k in keys {
                 g.drop_told(k, FieldNoticeKind::Removed);
             }

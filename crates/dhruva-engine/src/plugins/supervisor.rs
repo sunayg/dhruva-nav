@@ -32,6 +32,7 @@ use super::code::PackageCode;
 use super::launcher::{ExitReason, HostConn, HostLauncher};
 use super::net::{self, PoolLimits};
 use super::outbox::Outbox;
+use super::panels::Gate;
 use super::perms;
 use super::services::{
     self, LogGate, NavPub, NavSource, NavView, QuotaCell, SCAN_EVERY, SCAN_MAX_DEPTH,
@@ -134,6 +135,10 @@ const REQUESTS_PER_SECOND: u32 = 100;
 const FIX_EVERY: Duration = Duration::from_secs(1);
 /// The host process may use its plugins' caps plus this much (spec §6.6).
 const HOST_EXTRA_BYTES: u64 = 256 << 20;
+/// A plugin is told that the list of fields changed at most this often.
+const FIELDS_EVERY: Duration = Duration::from_secs(1);
+/// The app is told that forecasts changed at most this often.
+const FIELDS_APP_EVERY: Duration = Duration::from_millis(250);
 /// Longest the supervisor sleeps without looking at its timers.
 const MAX_WAIT: Duration = Duration::from_secs(1);
 const MIN_WAIT: Duration = Duration::from_millis(5);
@@ -163,9 +168,11 @@ pub(crate) enum Cmd {
     /// The chart time moved (`None`: back to now). The shared value is
     /// already set.
     ChartTime,
-    /// The field store has notices to deliver (a field was replaced,
-    /// removed or evicted).
+    /// The field store has something to tell (a field was published,
+    /// replaced, removed or evicted).
     FieldNotices,
+    /// A field layer was switched or changed its look.
+    FieldLayerChanged,
     TurnOn(String),
     /// The user turned it off (the record already says so).
     TurnOff(String),
@@ -411,6 +418,9 @@ struct PQueue {
     chart_time: Option<TimeEvent>,
     /// `FieldDropped` and `FieldReplaced`, oldest first.
     time_fifo: VecDeque<TimeEvent>,
+    /// Another plugin changed the list of fields: one `FieldsChanged`,
+    /// however many changes.
+    fields: bool,
     fifo: VecDeque<Event>,
 }
 
@@ -434,6 +444,8 @@ struct Plug {
     rate_start: Option<Duration>,
     rate_count: u32,
     last_fix_sent: Option<Duration>,
+    /// When it was last told that the list of fields changed.
+    last_fields_sent: Option<Duration>,
     /// The fix generation of the snapshot last looked at.
     snap_seen: u64,
     /// What this plugin was last told (or starts with) about the route.
@@ -529,6 +541,7 @@ impl Plug {
             rate_start: None,
             rate_count: 0,
             last_fix_sent: None,
+            last_fields_sent: None,
             snap_seen: 0,
             active_sent: None,
             follow_sent: FollowState::Off,
@@ -610,6 +623,7 @@ impl Plug {
         self.inflight = None;
         self.queue = PQueue::default();
         self.last_fix_sent = None;
+        self.last_fields_sent = None;
         self.snap_seen = 0;
         self.active_sent = None;
         self.follow_sent = FollowState::Off;
@@ -763,6 +777,8 @@ struct Sup {
     next_call: u64,
     /// The next id for a job a plugin starts (`jobs.start`).
     next_job: u64,
+    /// "Forecasts changed" for the app.
+    fields_gate: Gate,
     next_generation: u64,
     foreground: bool,
     /// The master switch.
@@ -1137,6 +1153,7 @@ impl Sup {
             jit: None,
             next_call: 1,
             next_job: 1,
+            fields_gate: Gate::default(),
             next_generation: 0,
             foreground: true,
             master: true,
@@ -1255,6 +1272,14 @@ impl Sup {
                 {
                     due(t + FIX_EVERY);
                 }
+                // (While it is busy, the end of its call is what wakes us.)
+                if p.queue.fields
+                    && p.inflight.is_none()
+                    && p.state == PluginState::Running
+                    && let Some(t) = p.last_fields_sent
+                {
+                    due(t + FIELDS_EVERY);
+                }
                 if p.state == PluginState::Running
                     && let Some(t) = p.last_scan
                 {
@@ -1278,6 +1303,9 @@ impl Sup {
         // A panel change the app was not told of yet (10 a second), and a
         // notice waiting for its minute.
         if let Some(t) = self.shared.panels.next_due() {
+            due(t);
+        }
+        if let Some(t) = self.fields_gate.next_due(FIELDS_APP_EVERY) {
             due(t);
         }
         if let Some(t) = self.shared.jobs.next_due() {
@@ -1324,6 +1352,9 @@ impl Sup {
             self.emit(PluginEvent::PanelChanged { id, panel });
         }
         self.jobs_changed(self.shared.jobs.due(now));
+        if self.fields_gate.due(now, FIELDS_APP_EVERY) {
+            self.emit(PluginEvent::FieldsChanged);
+        }
         for s in self.shared.notices.due(now) {
             self.show_notice(s);
         }
@@ -2934,6 +2965,19 @@ impl Sup {
     /// asked for the `fields-changed` kind and are running, each in order.
     fn deliver_field_notices(&mut self) {
         use super::fields::FieldNoticeKind;
+        let by = self.shared.fields.take_changes();
+        if !by.is_empty() {
+            self.fields_gate.mark();
+            for (id, p) in &mut self.plugs {
+                // One that is starting may have read the list already. Who
+                // wants it, and may, is looked at when it is sent.
+                if matches!(p.state, PluginState::Running | PluginState::Starting)
+                    && by.iter().any(|b| b != id)
+                {
+                    p.queue.fields = true;
+                }
+            }
+        }
         for n in self.shared.fields.take_notices() {
             let Some(p) = self.plugs.get_mut(&n.plugin) else {
                 continue;
@@ -2981,6 +3025,7 @@ impl Sup {
                 }
             }
             Cmd::FieldNotices => self.deliver_field_notices(),
+            Cmd::FieldLayerChanged => self.fields_gate.mark(),
             Cmd::Settings(id, json) => {
                 if let Some(p) = self.plugs.get_mut(&id)
                     && p.state == PluginState::Running
@@ -3364,6 +3409,9 @@ impl Sup {
             }
             return;
         }
+        if p.queue.fields && !p.wants(EventKind::FieldsChanged) {
+            p.queue.fields = false;
+        }
         // What a plugin may see is asked of the store each time, so a
         // revoked permission stops events at once. A store that cannot be
         // read gives nothing.
@@ -3374,6 +3422,17 @@ impl Sup {
             Outgoing::Time(e)
         } else if let Some(e) = p.queue.chart_time.take() {
             Outgoing::Time(e)
+        } else if p.queue.fields
+            && p.last_fields_sent
+                .is_none_or(|t| now.saturating_sub(t) >= FIELDS_EVERY)
+        {
+            p.queue.fields = false;
+            if perms::allowed(&self.store, id, Permission::FieldsRead) {
+                p.last_fields_sent = Some(now);
+            } else {
+                denied = true;
+            }
+            Outgoing::Time(TimeEvent::FieldsChanged)
         } else if let Some(r) = p.queue.route.take() {
             if !perms::allowed(&self.store, id, Permission::RoutesRead) {
                 denied = true;
@@ -3431,6 +3490,10 @@ impl Sup {
                 // A newer chart time may have come meanwhile: it wins.
                 Outgoing::Time(e @ (TimeEvent::ChartTimeChanged(_) | TimeEvent::ChartTimeNow)) => {
                     p.queue.chart_time.get_or_insert(e);
+                }
+                Outgoing::Time(TimeEvent::FieldsChanged) => {
+                    p.queue.fields = true;
+                    p.last_fields_sent = None;
                 }
                 Outgoing::Time(e) => p.queue.time_fifo.push_front(e),
             }

@@ -156,6 +156,10 @@ pub enum PluginEvent {
     DraftsChanged,
     /// `Engine::plugin_jobs` changed. At most four a second.
     JobsChanged,
+    /// A forecast field was published, replaced, removed or dropped, or a
+    /// field layer was switched or changed its look: read `field_layers`
+    /// and `chart_time_steps` again. At most four a second.
+    FieldsChanged,
     /// A plugin asks the person to pick a file (spec §10.3). The app shows
     /// its picker and answers with `Engine::plugin_file_picked` (or
     /// `plugin_file_picked_fd`) for this `req`, with nothing if they cancel.
