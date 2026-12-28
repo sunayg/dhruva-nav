@@ -167,7 +167,7 @@ pub(super) fn tile(job: &Job, sink: &mut Sink) -> Result<(), Over> {
         .iter()
         .map(|&(wx, wy)| lat_lon(wx, wy, job.tile.z))
         .collect();
-    let values = job.sample(job.ids, &points)?;
+    let values = job.sample(&points)?;
     for ((&(wx, wy), &(lat, _)), v) in at.iter().zip(&points).zip(values.as_chunks::<2>().0.iter())
     {
         let (u, vv) = (v[0], v[1]);

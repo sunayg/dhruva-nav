@@ -185,6 +185,13 @@ fn class_rename(class: &str) -> &str {
 pub fn map_feature(class: &str, kind: u8, attrs: &mut BTreeMap<String, String>) -> String {
     let final_class = class_rename(class).to_string();
 
+    // Not in OpenCPN: an intertidal area mostly has no depth, and the new
+    // class no longer says that it dries. `WATLEV` 4 (covers and uncovers)
+    // does, so the chart check never takes it for a depth nobody knows.
+    if class == "ITDARE" {
+        attrs.insert("WATLEV".to_string(), "4".to_string());
+    }
+
     // $SCODE II25 on an area outline is the background fill (3362-3368).
     if class == "$AREAS"
         && let Some(v) = attrs.get_mut("$SCODE")

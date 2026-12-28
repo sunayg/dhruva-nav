@@ -1654,6 +1654,8 @@ fn load_leaves_out_the_cache_when_wasm_and_cache_will_not_fit_a_frame() {
 /// A gate the file workers wait at: a stuck disk. `open` lets them go.
 struct Disk {
     open: Mutex<bool>,
+    /// Tasks that have reached it.
+    reached: std::sync::atomic::AtomicUsize,
     cv: std::sync::Condvar,
 }
 
@@ -1661,6 +1663,7 @@ impl Disk {
     fn stuck() -> Arc<Disk> {
         Arc::new(Disk {
             open: Mutex::new(false),
+            reached: std::sync::atomic::AtomicUsize::new(0),
             cv: std::sync::Condvar::new(),
         })
     }
@@ -1676,6 +1679,7 @@ impl Disk {
         Arc::new(
             move |p: &str, task: &str, _f: Option<&dhruva_engine::plugins::storage::Folder>| {
                 if p == plugin && task != "open" {
+                    d.reached.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     let mut g = d.open.lock().unwrap();
                     while !*g {
                         g = d.cv.wait(g).unwrap();
@@ -1949,6 +1953,12 @@ fn a_full_file_pool_keeps_a_plugin_starting_until_its_folder_opens() {
     wait_until("its share of the pool is full", || {
         r.engine.plugin_file_counts(A) == (1, 8)
     });
+    // The one on the worker must be stuck on the disk by now: one that only
+    // just left the queue ends at once when its plugin goes off, and the
+    // share is free again (#206).
+    wait_until("a call is stuck on the disk", || {
+        disk.reached.load(std::sync::atomic::Ordering::SeqCst) == 1
+    });
     // Off and on: the new run needs the pool to open its folder.
     r.engine.plugin_set_on(A, false).unwrap();
     r.wait_state(A, |s| *s == PluginState::Off);
@@ -1956,15 +1966,20 @@ fn a_full_file_pool_keeps_a_plugin_starting_until_its_folder_opens() {
     r.wait_state(A, |s| *s == PluginState::Starting);
     // However often it tries, it is not stopped, and no `Load` goes out.
     let loads = h.count(is_load);
-    for _ in 0..20 {
-        r.advance(1);
+    // (The host's answers are waited for: the clock must not run past its
+    // heartbeat, or it is replaced and the `Load` goes to the next one.)
+    for _ in 0..10 {
+        r.advance_alive(1);
         assert_eq!(r.state(A), Some(PluginState::Starting));
     }
     assert_eq!(h.count(is_load), loads, "no load while its folder is shut");
     // The disk answers; the pool drains; the next try opens the folder.
     disk.open();
+    wait_until("the pool has drained", || {
+        r.engine.plugin_file_counts(A) == (0, 0)
+    });
     wait_until("the plugin is loaded again", || {
-        r.advance(1);
+        r.advance_alive(1);
         h.count(is_load) > loads
     });
     let Some(ToHost::Load { plugin, .. }) = h.wait_for(WAIT, is_load) else {

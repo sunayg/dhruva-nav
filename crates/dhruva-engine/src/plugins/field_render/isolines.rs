@@ -265,7 +265,7 @@ pub(super) fn tile(job: &Job, spacing: Spacing, sink: &mut Sink) -> Result<(), O
     if points.is_empty() {
         return Ok(());
     }
-    let values = job.sample(job.ids, &points)?;
+    let values = job.sample(&points)?;
     for (slot, v) in slots.into_iter().zip(values) {
         // Garbage is no data, so no contour and no extreme comes from it.
         let d = ramps::to_display(q, v);

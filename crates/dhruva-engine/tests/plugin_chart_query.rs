@@ -179,6 +179,47 @@ fn drying_area_is_shallow() {
     );
 }
 
+/// CM93's drying ground (`ITDARE`) as the reader hands it over: a depth
+/// area, mostly with no depth at all (issue #215).
+fn cm93_drying(s: f64, w: f64, n: f64, e: f64, attrs: &[(&str, &str)]) -> dhruva_s57::Feature {
+    let mut a = attrs
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    let class = dhruva_cm93::map_feature("ITDARE", 4, &mut a);
+    let a: Vec<(&str, &str)> = a.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    area(&class, vec![ring(s, w, n, e)], &a)
+}
+
+#[test]
+fn cm93_drying_ground_is_shallow_not_unknown() {
+    // With no depth, with only a deepest one, and with a shallowest one of
+    // 0: ground that dries is shallow, whatever depth is asked for.
+    let cases: [&[(&str, &str)]; 3] = [&[], &[("DRVAL2", "0")], &[("DRVAL1", "0")]];
+    for attrs in cases {
+        let c = cm93_cell(
+            "CM93DRY",
+            7,
+            (50.00, 5.00, 50.20, 5.30),
+            vec![
+                depare(50.00, 5.00, 50.10, 5.30, 12.0),
+                cm93_drying(50.10, 5.00, 50.20, 5.30, attrs),
+            ],
+        );
+        let q = svc(Synth::new(vec![c]));
+        // A leg that ends on it, with no clearance and no depth asked for.
+        let r = one(&q, (50.05, 5.10), (50.15, 5.10), 0.0, 0.0);
+        assert_eq!(r.class, SegmentClass::Shallow, "{attrs:?}: {r:?}");
+        assert!(near(r.first_fail, 50.10, 5.10, 2e-4), "{attrs:?}: {r:?}");
+        // One that lies on it all the way.
+        let r = one(&q, (50.12, 5.10), (50.18, 5.20), 0.0, 0.0);
+        assert_eq!(r.class, SegmentClass::Shallow, "{attrs:?}: {r:?}");
+        // The water beside it stays clear.
+        let r = one(&q, (50.05, 5.05), (50.05, 5.25), 5.0, 0.0);
+        assert_eq!(r.class, SegmentClass::Clear, "{attrs:?}: {r:?}");
+    }
+}
+
 #[test]
 fn wreck_within_clearance_is_shallow() {
     let c = water_cell(

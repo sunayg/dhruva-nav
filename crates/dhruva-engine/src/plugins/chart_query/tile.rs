@@ -10,7 +10,8 @@
 //!
 //! - `land`: vector land (`LNDARE`; areas, islets, lines) and fixed
 //!   structures above the water (`STRUCTURES`);
-//! - `shallow`: depth areas (`DEPARE`, `DRGARE`; the tag is `DRVAL1`),
+//! - `shallow`: depth areas (`DEPARE`, `DRGARE`; the tag is `DRVAL1`,
+//!   or -1 for ground that covers and uncovers),
 //!   dangers (`UWTROC`, `WRECKS`, `OBSTRN`, submerged `STRUCTURES`) and soundings, each with its
 //!   depth as the tag. Which are shallow depends on the depth asked;
 //! - `gap`: places a vector chart covers but gives no depth for (no
@@ -102,6 +103,17 @@ fn danger_depth(f: &Feature) -> f64 {
     }
 }
 
+/// The shallowest depth of a depth area: `DRVAL1`. One that covers and
+/// uncovers (`WATLEV` 4: CM93's intertidal areas) dries, so it is above
+/// every depth asked for, whatever depth it has or lacks. `None`: not known.
+fn area_depth(f: &Feature) -> Option<f64> {
+    let d = num(f, "DRVAL1");
+    if num(f, "WATLEV") == Some(4.0) {
+        return Some(d.unwrap_or(-1.0).min(-1.0));
+    }
+    d
+}
+
 /// Fixed structures a vessel can hit, as a point, a line or an area. With
 /// a `VALSOU`, or a `WATLEV` of 3 (always under water), 4 (covers and
 /// uncovers) or 5 (awash), one is a danger of that depth; with neither it
@@ -188,8 +200,8 @@ fn extract(cell: &CellRef, mid: f64, b: &Bounds) -> CellOut {
             }
             ("LNDARE", Geometry::Point(p)) => out.land_points.push(pt_in_frame(*p, mid)),
             ("DEPARE" | "DRGARE", Geometry::Area(rings)) => {
-                // No `DRVAL1` (a damaged feature): not charted, so a gap.
-                if let Some(d) = num(feat, "DRVAL1") {
+                // No depth (a damaged feature): not charted, so a gap.
+                if let Some(d) = area_depth(feat) {
                     let r = rings_in_frame(rings, mid);
                     if !r.is_empty() {
                         out.charted.push(canon(&r));
