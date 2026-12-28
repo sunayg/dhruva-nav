@@ -60,6 +60,7 @@ fn loaded(id: &str, compiled: Option<Vec<u8>>) -> FromHost {
         plugin: PluginId(id.into()),
         offers: offers(),
         compiled,
+        tools: Vec::new(),
     }
 }
 

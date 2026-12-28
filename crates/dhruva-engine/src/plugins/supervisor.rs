@@ -2447,6 +2447,7 @@ impl Sup {
                 plugin,
                 offers,
                 compiled,
+                tools: _,
             } => self.on_loaded(kind, &plugin.0, offers, compiled),
             FromHost::LoadFailed { plugin, text } => self.on_load_failed(kind, &plugin.0, &text),
             FromHost::CallDone { id, result } => self.on_call_done(kind, id, result),

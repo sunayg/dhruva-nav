@@ -1100,6 +1100,7 @@ impl Rig {
                     wants: vec![EventKind::Fix],
                 },
                 compiled: None,
+                tools: Vec::new(),
             });
         }
         for id in ids {

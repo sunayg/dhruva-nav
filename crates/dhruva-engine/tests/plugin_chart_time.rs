@@ -55,6 +55,7 @@ fn load_all(h: &FakeHost, r: &Rig, specs: &[(&str, Vec<EventKind>)], layers: &[(
             plugin,
             offers,
             compiled: None,
+            tools: Vec::new(),
         });
     }
     for (id, _) in specs {
@@ -604,6 +605,7 @@ fn a_change_while_a_plugin_starts_is_not_missed() {
             wants: vec![FIELDS],
         },
         compiled: None,
+        tools: Vec::new(),
     });
     assert_eq!(next_time_event(&h, B), TimeEvent::FieldsChanged);
 }

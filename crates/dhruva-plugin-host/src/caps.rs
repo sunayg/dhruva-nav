@@ -627,11 +627,13 @@ pub fn fit_loaded(m: p::FromHost) -> p::FromHost {
             plugin,
             offers,
             compiled: Some(bytes),
+            tools,
         } => {
             let bare = p::FromHost::Loaded {
                 plugin: plugin.clone(),
                 offers: offers.clone(),
                 compiled: None,
+                tools: tools.clone(),
             };
             let base = postcard::experimental::serialized_size(&bare).unwrap_or(usize::MAX);
             // Some(1) replaces None(1); then a length (at most 5) and the bytes.
@@ -643,6 +645,7 @@ pub fn fit_loaded(m: p::FromHost) -> p::FromHost {
                     plugin,
                     offers,
                     compiled: Some(bytes),
+                    tools,
                 }
             }
         }
@@ -1640,6 +1643,7 @@ mod tests {
             plugin: p::PluginId("a".into()),
             offers: offers(),
             compiled: Some(vec![0u8; n]),
+            tools: Vec::new(),
         };
         // Just under the cap stays; over it, the bytes go.
         let ok = fit_loaded(loaded(MAX_REQUEST_BYTES - 100));
@@ -1665,6 +1669,7 @@ mod tests {
             plugin: p::PluginId("a".into()),
             offers: offers(),
             compiled: Some(vec![7u8; n]),
+            tools: Vec::new(),
         };
         // The engine reads host frames with a 4 MiB decode budget.
         let through = |m: &p::FromHost| {
@@ -1746,6 +1751,7 @@ mod tests {
             plugin: p::PluginId("a".into()),
             offers: o,
             compiled: None,
+            tools: Vec::new(),
         };
         assert!(size(&loaded) > p::MAX_HOST_MSG_BODY);
         let Some(p::FromHost::LoadFailed { plugin, .. }) = fit_body(loaded) else {
@@ -1803,6 +1809,7 @@ mod tests {
             plugin: p::PluginId("a".into()),
             offers: offers(),
             compiled: None,
+            tools: Vec::new(),
         };
         assert!(matches!(
             shrink(loaded),

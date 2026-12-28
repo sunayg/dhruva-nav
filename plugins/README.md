@@ -68,3 +68,13 @@ Not a sample and not bad: a plugin whose commands call the host API and
 answer with a short text (`check`, `mask`, `depth`, `fields`, `fetch`,
 `show`, `messy`). `crates/dhruva-plugin-testkit` tests use it. It uses
 `fields` and `chart-query`, which the kit answers with fakes.
+
+## `assist-probe`: tools for AI apps
+
+Exports the optional, unstable `assistant-guest` beside the usual exports:
+`echo`, `slow` (a job that checks cancel), `stubborn` (never checks),
+`touch` (tries everything a run may not do and says what each try got),
+`field` (reads a saved forecast) and `get` (uses the network). It publishes
+one saved forecast (a `forecast-*` file holding a number) at `init` and the
+others on later events, as the Weather plugin does. `bad/assist-bad` lists
+tools that break a rule.

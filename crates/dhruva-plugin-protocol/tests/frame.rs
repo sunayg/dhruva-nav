@@ -413,6 +413,7 @@ fn round_trips_every_message_kind() {
             plugin: p.clone(),
             offers: offers(),
             compiled: Some(vec![1]),
+            tools: Vec::new(),
         },
         FromHost::LoadFailed {
             plugin: p.clone(),
@@ -832,11 +833,12 @@ fn byte_fields_keep_the_vec_wire_form() {
             wants: vec![],
         },
         compiled: Some(vec![9, 8, 7]),
+        tools: Vec::new(),
     };
     let mut buf = Vec::new();
     write_frame(&mut buf, &m).expect("write");
-    // ... Some(1), length 3, the bytes.
-    assert_eq!(&buf[buf.len() - 5..], &[1, 3, 9, 8, 7]);
+    // ... Some(1), length 3, the bytes, and the empty list of tools.
+    assert_eq!(&buf[buf.len() - 6..], &[1, 3, 9, 8, 7, 0]);
     let none = FromHost::Loaded {
         plugin: id("p"),
         offers: Offers {
@@ -847,6 +849,7 @@ fn byte_fields_keep_the_vec_wire_form() {
             wants: vec![],
         },
         compiled: None,
+        tools: Vec::new(),
     };
     round_trip(m);
     round_trip(none);
@@ -1189,5 +1192,6 @@ fn every_permission_and_event_kind_fits_the_caps() {
         plugin: id("org.example.rings"),
         offers: o,
         compiled: None,
+        tools: Vec::new(),
     });
 }

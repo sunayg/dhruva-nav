@@ -141,6 +141,7 @@ fn offers(o: Offers) -> FromHost {
         plugin: PluginId(s()),
         offers: o,
         compiled: None,
+        tools: Vec::new(),
     }
 }
 fn no_offers() -> Offers {
@@ -349,14 +350,14 @@ fn run_cases(only: Option<String>) -> Vec<String> {
     case!(
         "offers_layers",
         K::From,
-        craft(&offers(no_offers()), 5, &LayerInfo { id: s(), name: s() })
+        craft(&offers(no_offers()), 6, &LayerInfo { id: s(), name: s() })
     );
     case!(
         "offers_panels",
         K::From,
         craft(
             &offers(no_offers()),
-            4,
+            5,
             &PanelInfo {
                 id: s(),
                 title: s()
@@ -368,7 +369,7 @@ fn run_cases(only: Option<String>) -> Vec<String> {
         K::From,
         craft(
             &offers(no_offers()),
-            3,
+            4,
             &CommandInfo {
                 name: s(),
                 title: s(),
@@ -381,7 +382,22 @@ fn run_cases(only: Option<String>) -> Vec<String> {
     case!(
         "offers_wants",
         K::From,
-        craft(&offers(no_offers()), 1, &EventKind::Fix)
+        craft(&offers(no_offers()), 2, &EventKind::Fix)
+    );
+    case!(
+        "loaded_tools",
+        K::From,
+        craft(
+            &offers(no_offers()),
+            0,
+            &AssistTool {
+                name: s(),
+                description: s(),
+                input_schema: s(),
+                is_job: false,
+                uses_network: false,
+            }
+        )
     );
     case!(
         "layer_features",
@@ -994,6 +1010,7 @@ fn large_honest_frames_are_accepted() {
         plugin: PluginId(s()),
         offers: no_offers(),
         compiled: Some(vec![7; big]),
+        tools: Vec::new(),
     };
     for (name, m) in [("LoadFailed.text", text), ("Loaded.compiled", compiled)] {
         let body = postcard::to_allocvec(&m).unwrap();

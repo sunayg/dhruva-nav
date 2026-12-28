@@ -6,11 +6,15 @@ use crate::fields::FakeFields;
 use dhruva_plugin_host::testkit::{HostError, LatLon, UnstableServices, chart_query, fields};
 use dhruva_plugin_protocol::Permission;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub struct Services {
     pub charts: ChartSet,
     pub fields: FakeFields,
     pub permissions: Vec<Permission>,
+    /// Set while a run for an AI app goes: no field is published, replaced
+    /// or removed ([`crate::Kit::assist_run`]).
+    pub read_only: AtomicBool,
 }
 
 impl Services {
@@ -19,7 +23,16 @@ impl Services {
             charts,
             fields: FakeFields::new(plugin_id, permissions.contains(&Permission::FieldsRead)),
             permissions: permissions.to_vec(),
+            read_only: AtomicBool::new(false),
         })
+    }
+
+    fn may_change(&self) -> Result<(), HostError> {
+        if self.read_only.load(Ordering::SeqCst) {
+            Err(HostError::NotAllowed)
+        } else {
+            Ok(())
+        }
     }
 
     fn chart_ok(&self) -> Result<(), HostError> {
@@ -40,6 +53,7 @@ impl UnstableServices for Services {
         meta: fields::FieldMeta,
         data: Vec<fields::Grid>,
     ) -> Result<String, HostError> {
+        self.may_change()?;
         self.fields.publish(meta, data)
     }
     fn replace(
@@ -48,12 +62,15 @@ impl UnstableServices for Services {
         meta: fields::FieldMeta,
         data: Vec<fields::Grid>,
     ) -> Result<(), HostError> {
+        self.may_change()?;
         self.fields.replace(&field_id, meta, data)
     }
     fn remove(&self, field_id: String) -> Result<(), HostError> {
+        self.may_change()?;
         self.fields.remove(&field_id)
     }
     fn remove_dataset(&self, dataset: String) -> Result<(), HostError> {
+        self.may_change()?;
         self.fields.remove_dataset(&dataset)
     }
     fn sample(

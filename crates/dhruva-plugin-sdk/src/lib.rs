@@ -37,6 +37,17 @@
 //! being dropped past that); nothing is kept for a plugin that is not
 //! running. A plugin that wants those kinds but has no `time-guest`
 //! export is refused at load.
+//!
+//! # Tools for AI apps (not stable yet)
+//!
+//! A plugin may also offer tools to AI apps: implement [`AssistantGuest`] and
+//! add [`export_assistant!`] beside [`export_plugin!`] or
+//! [`export_plugin_with_time!`]:
+//!
+//! ```ignore
+//! dhruva_plugin_sdk::export_plugin!(MyPlugin);
+//! dhruva_plugin_sdk::export_assistant!(MyPlugin);
+//! ```
 
 wit_bindgen::generate!({
     world: "plugin-timed",
@@ -48,6 +59,23 @@ wit_bindgen::generate!({
 
 pub use exports::dhruva::plugin::guest::Guest;
 pub use exports::dhruva::plugin::time_guest::Guest as TimeGuest;
+
+/// The bindings of the optional, unstable export `assistant-guest`.
+pub mod assistant {
+    wit_bindgen::generate!({
+        world: "assistant-only",
+        path: "../dhruva-plugin-api/wit",
+        features: ["assistant"],
+        pub_export_macro: true,
+        export_macro_name: "export_assistant",
+        default_bindings_module: "dhruva_plugin_sdk::assistant",
+    });
+}
+
+pub use assistant::export_assistant;
+pub use assistant::exports::dhruva::plugin::assistant_guest::{
+    Guest as AssistantGuest, Tool as AssistTool,
+};
 
 /// Export your plugin (it implements [`Guest`]). It also exports `time-guest`
 /// with a handler that does nothing; use [`export_plugin_with_time!`] to act
@@ -76,6 +104,7 @@ pub mod prelude {
     };
     pub use crate::exports::dhruva::plugin::guest::Guest;
     pub use crate::storage::StorageFile;
+    pub use crate::{AssistTool, AssistantGuest};
     pub use crate::{Node, empty_offers};
 }
 

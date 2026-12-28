@@ -210,6 +210,17 @@ impl PluginState {
         })
     }
 
+    /// A warning of the host's own in the plugin's log.
+    pub(crate) fn warn(&mut self, text: String) -> wasmtime::Result<()> {
+        let line = p::LogLine {
+            level: p::LogLevel::Warn,
+            text: caps::truncate_chars(&text, 500),
+        };
+        // A refused line changes nothing.
+        let _ = self.ask(p::Request::Log(line))?;
+        Ok(())
+    }
+
     /// For requests whose answer is "done".
     fn ask_done(&mut self, req: p::Request) -> Hosted<()> {
         self.ask_with(req, |r| matches!(r, p::Reply::Done).then_some(()))

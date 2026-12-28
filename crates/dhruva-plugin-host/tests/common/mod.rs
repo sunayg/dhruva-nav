@@ -311,6 +311,19 @@ impl Harness {
             .collect()
     }
 
+    /// The tools for AI apps in the `Loaded` of `plugin`.
+    pub fn tools(&self, plugin: &str) -> Vec<AssistTool> {
+        let me = pid(plugin);
+        self.seen
+            .iter()
+            .rev()
+            .find_map(|(_, m)| match m {
+                FromHost::Loaded { plugin, tools, .. } if *plugin == me => Some(tools.clone()),
+                _ => None,
+            })
+            .expect("the plugin loaded")
+    }
+
     pub fn load(&mut self, id: &str, wasm_name: &str) -> LoadResult {
         self.load_spec(LoadSpec::new(id, plugin_wasm(wasm_name))).0
     }
@@ -335,6 +348,7 @@ impl Harness {
                 plugin,
                 offers,
                 compiled,
+                ..
             } if *plugin == me => Some(Ok((offers.clone(), compiled.clone()))),
             FromHost::LoadFailed { plugin, text } if *plugin == me => Some(Err(text.clone())),
             _ => None,

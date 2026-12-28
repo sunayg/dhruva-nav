@@ -14,14 +14,15 @@ use crate::world::World;
 use dhruva_plugin_host::testkit::Unstable;
 use dhruva_plugin_host::{HostConfig, run};
 use dhruva_plugin_protocol::{
-    Call, CallId, CallOutput, DraftProposal, Event, EventKind, FaultKind, FixData, FromHost,
-    HostError, LatLon, Limits, Notice, Offers, Permission, PluginId, Reply, Request, ToHost,
-    UiAction, UiNode, Value, read_frame, write_frame,
+    AssistTool, Call, CallId, CallOutput, DraftProposal, Event, EventKind, FaultKind, FixData,
+    FromHost, HostError, LatLon, Limits, MAX_ASSIST_ARGS_BYTES, Notice, Offers, Permission,
+    PluginId, Reply, Request, StorageOp, ToHost, UiAction, UiNode, Value, read_frame, write_frame,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -55,6 +56,8 @@ pub enum CallError {
     Failed(String),
     /// The plugin does not offer a command with this name.
     NoSuchCommand(String),
+    /// The plugin does not offer AI apps a tool with this name.
+    NoSuchTool(String),
     /// No answer within the kit's guard time ([`KitBuilder::call_timeout`]).
     /// A job with no cancel can end like this.
     TimedOut,
@@ -68,6 +71,7 @@ impl fmt::Display for CallError {
             CallError::Fault { kind, text } => write!(f, "the plugin faulted ({kind:?}): {text}"),
             CallError::Failed(t) => write!(f, "the plugin answered with an error: {t}"),
             CallError::NoSuchCommand(n) => write!(f, "the plugin offers no command named {n:?}"),
+            CallError::NoSuchTool(n) => write!(f, "the plugin offers AI apps no tool named {n:?}"),
             CallError::TimedOut => f.write_str("no answer from the plugin in time"),
             CallError::HostGone => f.write_str("the plugin host ended"),
         }
@@ -133,8 +137,55 @@ struct Published {
     warnings: Vec<String>,
 }
 
+/// What kind of call for an AI app runs, if one does. The engine refuses
+/// some requests during it; the kit does the same.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Run {
+    /// No such call: the person's own.
+    None,
+    /// A tool or `ask-person` without a person's yes: it changes nothing.
+    ReadOnly,
+    /// A `uses-network` tool after the yes.
+    Approved,
+}
+
+/// May a request be served during `run`? A list of what is allowed for
+/// [`Run::ReadOnly`], so that a new kind of request starts refused.
+fn allowed_in(run: Run, req: &Request) -> bool {
+    match run {
+        Run::None => true,
+        Run::Approved => !matches!(req, Request::Propose(_) | Request::PickFile { .. }),
+        Run::ReadOnly => matches!(
+            req,
+            Request::Log(_)
+                | Request::Progress { .. }
+                | Request::ReadFix
+                | Request::ReadVariation(_)
+                | Request::ReadRoutes
+                | Request::ReadRoute(_)
+                | Request::ReadMarksInBox { .. }
+                | Request::ReadMark(_)
+                | Request::ReadTracks { .. }
+                | Request::ReadTrack { .. }
+                | Request::ReadActive { .. }
+                | Request::PickedRead { .. }
+                | Request::PickedClose { .. }
+                | Request::Storage(
+                    StorageOp::Read { .. } | StorageOp::Size { .. } | StorageOp::List
+                )
+                | Request::ChartCheck { .. }
+                | Request::ChartMask { .. }
+                | Request::ChartSafetyDepth
+                | Request::FieldsList
+                | Request::FieldsRead { .. }
+                | Request::FieldsSample { .. }
+        ),
+    }
+}
+
 struct Shared {
     plugin: PluginId,
+    run: Mutex<Run>,
     permissions: Vec<Permission>,
     clock: FakeClock,
     world: Mutex<World>,
@@ -162,6 +213,10 @@ pub struct StartedJob {
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn is_object(text: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(text).is_ok_and(|v| v.is_object())
 }
 
 /// Puts `node` in the place of the node with the same id. (The tree is at
@@ -194,6 +249,9 @@ impl Shared {
     fn answer(&self, req: Request) -> Result<Reply, HostError> {
         let done = |r: Result<(), HostError>| r.map(|()| Reply::Done);
         let reply = |r: Result<Reply, HostError>| r;
+        if !allowed_in(*lock(&self.run), &req) {
+            return Err(HostError::NotAllowed);
+        }
         match req {
             Request::Log(l) => {
                 lock(&self.published).logs.push(l);
@@ -454,7 +512,7 @@ impl Shared {
 }
 
 enum Ev {
-    Loaded(Offers),
+    Loaded(Offers, Vec<AssistTool>),
     LoadFailed(String),
     Done(CallId, Result<CallOutput, String>),
 }
@@ -698,6 +756,7 @@ impl KitBuilder {
         let kit_services = services.clone();
         let shared = Arc::new(Shared {
             plugin: PluginId(self.plugin_id.clone()),
+            run: Mutex::new(Run::None),
             permissions: self.permissions.clone(),
             clock: self.clock.clone(),
             world: Mutex::new(self.world),
@@ -749,6 +808,7 @@ impl KitBuilder {
                 settings_schema: None,
                 wants: vec![],
             },
+            tools: Vec::new(),
             call_timeout: self.call_timeout,
             services: kit_services,
         };
@@ -776,13 +836,13 @@ fn reader_loop(
                 let g = lock(&write);
                 let _ = write_frame(&mut &*g, &msg);
             }
-            FromHost::Loaded { offers, .. } => {
+            FromHost::Loaded { offers, tools, .. } => {
                 {
                     let mut j = lock(&shared.jobs);
                     j.commands = offers.commands.clone();
                     j.doing = Doing::Idle;
                 }
-                let _ = tx.send(Ev::Loaded(offers));
+                let _ = tx.send(Ev::Loaded(offers, tools));
             }
             FromHost::LoadFailed { text, .. } => {
                 let _ = tx.send(Ev::LoadFailed(text));
@@ -809,6 +869,7 @@ pub struct Kit {
     done_rx: Receiver<Result<(), dhruva_plugin_host::HostExit>>,
     next_call: u64,
     offers: Offers,
+    tools: Vec<AssistTool>,
     call_timeout: Duration,
     services: Arc<Services>,
 }
@@ -839,8 +900,9 @@ impl Kit {
             write_frame(&mut &*g, &msg).map_err(|_| KitError::HostGone)?;
         }
         match self.rx.recv_timeout(self.call_timeout) {
-            Ok(Ev::Loaded(o)) => {
+            Ok(Ev::Loaded(o, tools)) => {
                 self.offers = o;
+                self.tools = tools;
                 Ok(())
             }
             Ok(Ev::LoadFailed(text)) => Err(KitError::LoadFailed {
@@ -913,6 +975,104 @@ impl Kit {
     pub fn offers(&self) -> &Offers {
         &self.offers
     }
+
+    // ---------------------------------------------------------- tools for AI apps
+
+    /// The tools the plugin offers to AI apps: none without the export, or
+    /// if its list breaks a rule (the plugin's log says why).
+    pub fn assist_tools(&self) -> &[AssistTool] {
+        &self.tools
+    }
+
+    /// The line a person would be asked about a `uses-network` tool
+    /// (`ask-person`). It runs with the limits of [`Kit::assist_run`].
+    pub fn assist_ask(&mut self, tool: &str, args: &str) -> Result<String, CallError> {
+        self.assist_check(tool, args, true)?;
+        let call = Call::AssistAsk {
+            name: tool.to_string(),
+            args: args.to_string(),
+        };
+        self.assist_call(Run::ReadOnly, call)
+    }
+
+    /// Runs a tool as an AI app does without asking a person: the plugin
+    /// can't use the internet, write or delete files, publish or remove
+    /// forecasts, change its panel or layers, send a notice, propose, start
+    /// a job or open a file picker (each is `not-allowed`). The answer must
+    /// be a JSON object. A `uses-network` tool is refused here.
+    pub fn assist_run(&mut self, tool: &str, args: &str) -> Result<String, CallError> {
+        let is_job = self.assist_check(tool, args, false)?;
+        self.assist_tool(Run::ReadOnly, tool, args, is_job)
+    }
+
+    /// Runs a `uses-network` tool as after the person's yes: a job of the
+    /// person's own, with the plugin's permissions, except that it can't
+    /// propose or open a file picker.
+    pub fn assist_run_approved(&mut self, tool: &str, args: &str) -> Result<String, CallError> {
+        self.assist_check(tool, args, true)?;
+        self.assist_tool(Run::Approved, tool, args, true)
+    }
+
+    /// The checks the engine makes before it calls. Gives the tool's
+    /// `is-job`.
+    fn assist_check(&self, tool: &str, args: &str, network: bool) -> Result<bool, CallError> {
+        let Some(t) = self.tools.iter().find(|t| t.name == tool) else {
+            return Err(CallError::NoSuchTool(tool.to_string()));
+        };
+        let refuse = |why: &str| Err(CallError::Failed(why.to_string()));
+        match (network, t.uses_network) {
+            (false, true) => {
+                return refuse(
+                    "this tool uses the network: a person says yes first (assist_run_approved)",
+                );
+            }
+            (true, false) => return refuse("this tool does not use the network: use assist_run"),
+            _ => {}
+        }
+        if args.len() > MAX_ASSIST_ARGS_BYTES {
+            return refuse("the question is too large: at most 8 KiB");
+        }
+        if !is_object(args) {
+            return refuse("the arguments are not a JSON object");
+        }
+        Ok(t.is_job)
+    }
+
+    fn assist_tool(
+        &mut self,
+        run: Run,
+        tool: &str,
+        args: &str,
+        is_job: bool,
+    ) -> Result<String, CallError> {
+        let call = Call::Assist {
+            job: self.next_call,
+            name: tool.to_string(),
+            args: args.to_string(),
+            is_job,
+        };
+        let answer = self.assist_call(run, call)?;
+        if is_object(&answer) {
+            Ok(answer)
+        } else {
+            Err(CallError::Failed("the answer is not a JSON object".into()))
+        }
+    }
+
+    fn assist_call(&mut self, run: Run, call: Call) -> Result<String, CallError> {
+        let read_only = &self.services.read_only;
+        read_only.store(run == Run::ReadOnly, Ordering::SeqCst);
+        *lock(&self.shared.run) = run;
+        let r = self.call(call);
+        *lock(&self.shared.run) = Run::None;
+        self.services.read_only.store(false, Ordering::SeqCst);
+        match r? {
+            CallOutput::Value(Value::Text(t)) => Ok(t),
+            _ => Err(CallError::Failed("the tool gave no text".into())),
+        }
+    }
+
+    // ---------------------------------------------------------- commands and events
 
     /// Runs a command. The plugin must offer it (as the engine requires).
     pub fn command(&mut self, name: &str, args: &[(&str, Value)]) -> Result<Value, CallError> {

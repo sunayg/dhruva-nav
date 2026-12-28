@@ -32,6 +32,19 @@ pub struct Runtime {
     pub host: Arc<HostShared>,
 }
 
+/// Typed bindings of the optional export `assistant-guest`.
+mod assist_bindings {
+    wasmtime::component::bindgen!({
+        path: "../dhruva-plugin-api/wit",
+        world: "assistant-only",
+    });
+}
+
+use assist_bindings::AssistantOnly;
+
+/// What a call of an AI app's tool says when the plugin has none.
+const NO_TOOLS: &str = "the plugin offers no tools to AI apps";
+
 /// A loaded plugin: its store and the typed guest.
 pub struct Instance {
     store: Store<PluginState>,
@@ -40,12 +53,20 @@ pub struct Instance {
     /// by name when the component is loaded: the host's world (`plugin`)
     /// does not list it, so a component without it still links.
     time: Option<wasmtime::component::Func>,
+    /// `assistant-guest`, if the component exports it and its tool list is
+    /// good.
+    assist: Option<AssistantOnly>,
 }
 
 /// The name of the optional export: the interface in this host's package
 /// version ([`API_VERSION`]).
 fn time_guest_name() -> String {
     format!("dhruva:plugin/time-guest@{API_VERSION}")
+}
+
+/// The name of the other optional export.
+fn assistant_guest_name() -> String {
+    format!("dhruva:plugin/assistant-guest@{API_VERSION}")
 }
 
 /// A plugin the host knows about. The instance is `None` while loading and
@@ -96,6 +117,10 @@ fn built_for_another_interface(error_text: &str) -> bool {
     false
 }
 
+/// What a good load gives: the offers, newly compiled bytes to keep, and the
+/// tools for AI apps.
+type Loaded = (p::Offers, Option<Vec<u8>>, Vec<p::AssistTool>);
+
 /// Why a load failed. Only a run-time failure of `init` is a fault of the
 /// plugin; the rest (not a component, a missing import) is plain.
 enum LoadError {
@@ -136,7 +161,7 @@ impl Runtime {
     pub fn load(&self, entry: &PluginEntry, args: LoadArgs, claim: &AtomicBool) {
         let id = entry.shared.id.clone();
         match self.try_load(entry, args) {
-            Ok((offers, compiled)) => {
+            Ok((offers, compiled, tools)) => {
                 if entry.shared.is_dead() || self.host.is_closing() {
                     *lock(&entry.inst) = None;
                     return;
@@ -148,6 +173,7 @@ impl Runtime {
                     plugin: id,
                     offers,
                     compiled,
+                    tools,
                 }));
             }
             Err(e) => {
@@ -177,11 +203,7 @@ impl Runtime {
         }
     }
 
-    fn try_load(
-        &self,
-        entry: &PluginEntry,
-        args: LoadArgs,
-    ) -> Result<(p::Offers, Option<Vec<u8>>), LoadError> {
+    fn try_load(&self, entry: &PluginEntry, args: LoadArgs) -> Result<Loaded, LoadError> {
         let plain = |what: &str, e: wasmtime::Error| {
             LoadError::Plain(caps::truncate_chars(
                 &format!("{what}: {e:#}"),
@@ -277,6 +299,8 @@ impl Runtime {
                     MAX_TEXT_CHARS,
                 ))
             })?;
+        // The tools are asked inside the init deadline too.
+        let (assist, tools) = assist_tools(&mut store, &instance).map_err(|e| finish(&store, e))?;
         end_call(&mut store);
         let offers: p::Offers = offers.into();
         caps::check_offers(&offers).map_err(LoadError::Plain)?;
@@ -293,8 +317,13 @@ impl Runtime {
                     .to_string(),
             ));
         }
-        *lock(&entry.inst) = Some(Instance { store, guest, time });
-        Ok((offers, fresh))
+        *lock(&entry.inst) = Some(Instance {
+            store,
+            guest,
+            time,
+            assist,
+        });
+        Ok((offers, fresh, tools))
     }
 
     /// The component: from the compiled bytes if they load, else compiled
@@ -354,7 +383,12 @@ impl Runtime {
             entry.limits.quick_ms
         };
         let quick = Some(Duration::from_millis(u64::from(quick_ms)));
-        let Instance { store, guest, time } = inst;
+        let Instance {
+            store,
+            guest,
+            time,
+            assist,
+        } = inst;
         let g = guest.dhruva_plugin_guest();
 
         let result: wasmtime::Result<Result<CallOutput, String>> = match call {
@@ -403,6 +437,39 @@ impl Runtime {
                 entry.shared.job_ended();
                 r
             }
+            Call::AssistAsk { name, args } => match assist {
+                Some(a) => {
+                    begin_call(store, &self.host, quick, None);
+                    a.dhruva_plugin_assistant_guest()
+                        .call_ask_person(&mut *store, &name, &args)
+                        .map(assist_answer)
+                }
+                None => Ok(Err(NO_TOOLS.into())),
+            },
+            Call::Assist {
+                job,
+                name,
+                args,
+                is_job,
+            } => match assist {
+                Some(a) => {
+                    if is_job {
+                        begin_call(store, &self.host, None, Some(job));
+                        entry.shared.job_started(job, self.host.clock.now());
+                    } else {
+                        begin_call(store, &self.host, quick, None);
+                    }
+                    let r = a
+                        .dhruva_plugin_assistant_guest()
+                        .call_run_tool(&mut *store, job, &name, &args)
+                        .map(assist_answer);
+                    if is_job {
+                        entry.shared.job_ended();
+                    }
+                    r
+                }
+                None => Ok(Err(NO_TOOLS.into())),
+            },
         };
         end_call(store);
 
@@ -430,6 +497,58 @@ impl Runtime {
                 });
             }
         }
+    }
+}
+
+/// The tool list of the optional export `assistant-guest`, and its bindings.
+/// A plugin without the export, or with a list that breaks a rule, gets
+/// neither; the second is said in the plugin's log.
+fn assist_tools(
+    store: &mut Store<PluginState>,
+    instance: &wasmtime::component::Instance,
+) -> wasmtime::Result<(Option<AssistantOnly>, Vec<p::AssistTool>)> {
+    if instance
+        .get_export_index(&mut *store, None, &assistant_guest_name())
+        .is_none()
+    {
+        return Ok((None, Vec::new()));
+    }
+    let listed = match AssistantOnly::new(&mut *store, instance) {
+        Ok(a) => {
+            let tools: Vec<p::AssistTool> = a
+                .dhruva_plugin_assistant_guest()
+                .call_tools(&mut *store)?
+                .into_iter()
+                .map(|t| p::AssistTool {
+                    name: t.name,
+                    description: t.description,
+                    input_schema: t.input_schema,
+                    is_job: t.is_job,
+                    uses_network: t.uses_network,
+                })
+                .collect();
+            p::check_assist_tools(&tools).map(|()| (a, tools))
+        }
+        // Another shape of the unstable interface.
+        Err(e) => Err(format!("{e:#}")),
+    };
+    match listed {
+        Ok((a, tools)) => Ok((Some(a), tools)),
+        Err(why) => {
+            store
+                .data_mut()
+                .warn(format!("no tools for AI apps: {why}"))?;
+            Ok((None, Vec::new()))
+        }
+    }
+}
+
+/// What a tool or `ask-person` gave, within the answer's limit.
+fn assist_answer(r: Result<String, String>) -> Result<CallOutput, String> {
+    match r {
+        Ok(t) if t.len() > p::MAX_ASSIST_ANSWER_BYTES => Err("the result is too large".into()),
+        Ok(t) => Ok(CallOutput::Value(p::Value::Text(t))),
+        Err(t) => Err(t),
     }
 }
 

@@ -734,6 +734,7 @@ fn parts_sent_during_init_are_staged_and_the_commit_waits_for_loaded() {
         plugin,
         offers: offers_layers(&[(RING, "Ring")]),
         compiled: None,
+        tools: Vec::new(),
     });
     wait_until("running", || r.state(A) == Some(PluginState::Running));
     wait_until("applied", || r.features(A, RING) == Some(160_000));
@@ -756,6 +757,7 @@ fn parts_of_a_layer_never_offered_are_dropped_at_loaded() {
         plugin,
         offers: offers_layers(&[(RING, "Ring")]),
         compiled: None,
+        tools: Vec::new(),
     });
     wait_until("running", || r.state(A) == Some(PluginState::Running));
     r.engine.plugins_barrier();
@@ -953,6 +955,7 @@ fn set_layer_and_a_parted_layer_during_init_both_apply() {
         plugin,
         offers: offers_layers(&[("small", "S"), ("big", "B"), ("both", "C"), ("twice", "T")]),
         compiled: None,
+        tools: Vec::new(),
     });
     wait_until("running", || r.state(A) == Some(PluginState::Running));
     wait_until("small", || r.features(A, "small") == Some(2));

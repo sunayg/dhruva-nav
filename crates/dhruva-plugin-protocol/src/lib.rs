@@ -13,6 +13,7 @@
 //! Nothing here touches process-wide state (no signals, no globals, no
 //! environment), so the host may also run on threads inside the app.
 
+pub mod assistant;
 pub mod bounds;
 pub mod chart_query;
 pub mod data_check;
@@ -20,6 +21,7 @@ pub mod fields;
 pub mod frame;
 pub mod msg;
 
+pub use assistant::*;
 pub use bounds::*;
 pub use chart_query::*;
 pub use data_check::*;
@@ -46,8 +48,10 @@ pub use msg::*;
 /// `jobs.start`: `Request::StartJob` and `Reply::JobStarted`. 8 after the panel
 /// gaps before 1.0: `UiNode` has `off` and `hints`, `UiKind::Position` has a
 /// `name`, `UiAction::SetPosition` carries a [`PickedPlace`], and
-/// `TimeEvent::FieldsChanged` is new.
-pub const PROTOCOL_VERSION: u16 = 8;
+/// `TimeEvent::FieldsChanged` is new. 9 after the tools for AI apps:
+/// `FromHost::Loaded` has `tools`, and `Call::AssistAsk` and `Call::Assist`
+/// are new.
+pub const PROTOCOL_VERSION: u16 = 9;
 /// Largest frame body, checked before allocating.
 pub const MAX_FRAME_BYTES: u32 = 16 * 1024 * 1024;
 /// Largest body of any one message a host sends to the engine (a `Loaded`

@@ -393,6 +393,92 @@ comments there. The main limits:
 - In both: a number that is NaN, infinite or out of range is
   `invalid-input`.
 
+## Tools for AI apps (not stable yet)
+
+A person can let an AI app use Dhruva. Your plugin may offer it tools, for
+example "find a route" or "what does the forecast say here". This part of the
+API is **unstable**: it may change in a later Dhruva. Your manifest's `api`
+stays as it is, and a Dhruva without this part loads your plugin and ignores
+the tools.
+
+Implement `AssistantGuest` and export it beside your plugin:
+
+```rust
+dhruva_plugin_sdk::export_plugin!(MyPlugin);
+dhruva_plugin_sdk::export_assistant!(MyPlugin);
+
+impl AssistantGuest for MyPlugin {
+    fn tools() -> Vec<AssistTool> {
+        vec![AssistTool {
+            name: "wind_at".to_string(),
+            description: "Wind from the saved forecast. Position in degrees, \
+                          WGS84; time in UTC, ISO 8601. Answers speed_kn and \
+                          from_deg (true), with the forecast's source and age."
+                .to_string(),
+            input_schema: r#"{"type":"object","properties":{
+                "lat_deg":{"type":"number"},"lon_deg":{"type":"number"},
+                "time":{"type":"string"}},
+                "required":["lat_deg","lon_deg"]}"#
+                .to_string(),
+            is_job: false,
+            uses_network: false,
+        }]
+    }
+    fn ask_person(name: String, args: String) -> Result<String, String> { /* network tools */ }
+    fn run_tool(job: u64, name: String, args: String) -> Result<String, String> { /* JSON */ }
+}
+```
+
+**When to offer a tool.** Offer one when it answers a question a sailor would
+ask and needs what only your plugin has: its data or its sums. Offer few, and
+make each do one whole thing. Do not wrap your buttons one by one. Dhruva
+runs none of your commands for an AI app, only these tools.
+
+**Write the description for a model, with units.** A model reads it to choose
+the tool and to fill in the arguments. Say what the tool answers, what each
+argument means, and every unit (`_nm`, `_kn`, `_deg` true, `_m`, UTC). Put
+units in the field names of the answer too, and say where the data is from and
+how old it is.
+
+**Never put a position you were given earlier in an answer.** The AI app may
+have no permission to see where the boat is, and a person can take a
+permission away at any time. Do not echo back the position of a past fix,
+start point or saved route that you remember; answer only from this question's
+arguments and your data. Dhruva offers a plugin that was ever granted
+Position or Routes only to an app that has the same.
+
+**What a run may do.** A tool without `uses_network` only reads and computes.
+While it runs, these give `not-allowed`: the network, writing or deleting your
+files, publishing or removing forecasts (fields), changing your panel or
+layers, sending a notice, proposing, starting a job and opening the file
+picker. Reading your files and forecasts, chart checks, progress and the log
+work. An AI proposes routes itself, never your tool.
+
+A tool with `uses_network` runs only after a person says yes in Dhruva, each
+time. `ask_person` checks the arguments and says in one line what you will
+fetch, how much and for where. After the yes the run is the person's own job,
+with its chip and Cancel. It still cannot propose or open the file picker. The
+AI does not get its answer: it asks a reading tool what arrived.
+
+The person comes first: a press in your panel cancels an AI's run.
+
+| What | Limit |
+|---|---|
+| Tools | 16; a name is 1 to 64 of `a-z`, `0-9`, `_`, each once |
+| Description | 1,000 characters |
+| Input schema | a JSON object, 8 KiB |
+| Arguments | a JSON object, 8 KiB |
+| Answer | a JSON object, 48 KiB |
+| A tool that is no job | the quick deadline, 2 s |
+| A job (`is_job`) | cancelled after 5 minutes; check `jobs::is_cancelled` |
+| Runs | one at a time in all; a result is kept 10 minutes |
+
+A list that breaks a rule gives your plugin **no tools**; its log says why.
+The text of your tools and answers reaches the AI marked as data from a
+plugin, with control characters removed and long strings cut to 500
+characters. A run that crashes is no strike against your plugin, but after
+the second one AI apps cannot use it until Dhruva restarts.
+
 ## The manifest, `plugin.toml`
 
 The sample's manifest:
@@ -674,6 +760,14 @@ fn draws_three_rings() {
   `kit.started_jobs()` gives each one: its id, name, arguments and what
   `run-job` returned (`result`). A job that never ends ends the press with
   `CallError::TimedOut`; test cancel on the real app.
+
+**Tools for AI apps.** `kit.assist_tools()` is your list (empty if it broke a
+rule; see `kit.logs()`). `kit.assist_run("wind_at", r#"{"lat_deg":60}"#)` runs
+a tool with the engine's limits for a run: what a run may not do is refused
+with `not-allowed`, and the answer must be a JSON object.
+`kit.assist_ask(tool, args)` gives the line a person would see, and
+`kit.assist_run_approved(tool, args)` runs a `uses_network` tool as after
+their yes. The kit has no 5 minute limit and no press that cancels a run.
 
 **What you can look at.** `kit.layer(id)`, `kit.panel(id)`, `kit.notices()`,
 `kit.drafts()`, `kit.logs()`, `kit.progress()`. Every layer, panel, notice
