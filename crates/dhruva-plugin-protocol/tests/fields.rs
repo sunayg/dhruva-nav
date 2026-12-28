@@ -252,6 +252,33 @@ fn rules_refuse_what_the_wit_refuses() {
 }
 
 #[test]
+fn times_outside_1970_to_9999_are_refused() {
+    let max = 128 << 20;
+    let invalid =
+        |h: &FieldHead| matches!(check_field_head(h, max), Err(HostError::InvalidInput(_)));
+    for run in [i64::MIN, -1, MAX_PANEL_TIME_MS + 1, i64::MAX] {
+        let mut h = head(2);
+        h.meta.run_time_ms = run;
+        assert!(invalid(&h), "run time {run}");
+    }
+    for t in [
+        vec![i64::MIN, 0],
+        vec![-1, 0],
+        vec![0, MAX_PANEL_TIME_MS + 1],
+        vec![0, i64::MAX],
+    ] {
+        let mut h = head(2);
+        h.meta.valid_times_ms = t.clone();
+        assert!(invalid(&h), "valid times {t:?}");
+    }
+    // Both ends of the range are allowed.
+    let mut h = head(2);
+    h.meta.run_time_ms = MIN_PANEL_TIME_MS;
+    h.meta.valid_times_ms = vec![MIN_PANEL_TIME_MS, MAX_PANEL_TIME_MS];
+    check_field_head(&h, max).unwrap();
+}
+
+#[test]
 fn limits_are_too_large() {
     let max = 128 << 20;
     assert_eq!(

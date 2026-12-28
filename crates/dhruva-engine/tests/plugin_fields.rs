@@ -1710,6 +1710,55 @@ mod weather_at {
     }
 
     #[test]
+    fn hostile_times_are_refused_and_never_overflow() {
+        let r = rig();
+        let fields = r.engine.plugin_fields().unwrap();
+        let area = Bbox {
+            south_deg: 0.0,
+            west_deg: 0.0,
+            north_deg: 10.0,
+            east_deg: 10.0,
+        };
+        let grid = || Grid {
+            area,
+            columns: 2,
+            rows: 2,
+            values: vec![1.0; 4],
+        };
+        for (run, times) in [
+            (i64::MIN, vec![T0]),
+            (T0, vec![i64::MIN]),
+            (T0, vec![i64::MAX]),
+            (i64::MAX, vec![T0]),
+        ] {
+            let got = fields.publish(
+                A,
+                FieldMeta {
+                    dataset: "bad".into(),
+                    quantity: FieldQuantity::PressureMslPa,
+                    level: FieldLevel::Surface,
+                    part: 0,
+                    run_time_ms: run,
+                    valid_times_ms: times.clone(),
+                    source: "Test model".into(),
+                },
+                vec![grid()],
+            );
+            assert!(
+                matches!(got, Err(HostError::InvalidInput(_))),
+                "run {run}, times {times:?}: {got:?}"
+            );
+        }
+        // A good field read at extreme chart times: nothing, and no panic.
+        publish(&r, A, "gfs", FieldQuantity::PressureMslPa, |_| 101_300.0);
+        on(&r, FieldQuantity::PressureMslPa, A);
+        for at in [i64::MIN, i64::MIN + 1, -1, i64::MAX - 1, i64::MAX] {
+            r.engine.set_chart_time(Some(at));
+            assert!(r.engine.weather_at(5.0, 5.0).is_empty(), "at {at}");
+        }
+    }
+
+    #[test]
     fn weather_at_outside_dataset_is_empty() {
         let r = rig();
         publish(&r, A, "gfs", FieldQuantity::WindMps, |_| 1.0);

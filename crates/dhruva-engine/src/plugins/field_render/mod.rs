@@ -21,8 +21,10 @@
 //! same sample, and the parts meet. Text is not cut by the painter, so a
 //! label belongs to the one tile that holds its anchor.
 //!
-//! A **field tile** is made at the chart time, by sampling the field store
-//! (so a chart time between two steps is interpolated), on the plugin tile
+//! A **field tile** is made at the time it is asked for (the chart time the
+//! app showed when it asked: during Play the chart time may have moved on
+//! before the tile is made), by sampling the field store (so a time between
+//! two steps is interpolated), on the plugin tile
 //! workers and within their 500 ms budget: never on the supervisor, never
 //! under `core`. A tile that is over budget is `None` and is not cached.
 //! Tiles are kept in a cache of their own ([`FIELD_CACHE_BYTES`]), never the
@@ -302,6 +304,10 @@ pub struct FieldLayerInfo {
     /// The publishing plugin was stopped by a fault: the field is kept, not
     /// updated.
     pub stopped: bool,
+    /// Changes whenever the layer's data does (a replace, even with the
+    /// same run, or the other antimeridian part arriving): tiles drawn
+    /// before are of old data.
+    pub generation: u64,
 }
 
 /// A field tile: a `DDL2` draw list (plugin palette) or an RGBA PNG.
@@ -596,18 +602,19 @@ impl Group {
 impl Engine {
     /// The time a field is drawn at: the chart time, and for "now" the
     /// clock's minute (so a tile at "now" has one key for a minute).
-    fn field_time_ms(&self) -> i64 {
+    pub(crate) fn field_time_ms(&self) -> i64 {
         let c = self.chart_time();
         if c.is_now {
-            c.utc_ms - c.utc_ms.rem_euclid(60_000)
+            c.utc_ms.saturating_sub(c.utc_ms.rem_euclid(60_000))
         } else {
             c.utc_ms
         }
     }
 
-    /// Every field layer with what the person chose. Also keeps what is
-    /// shown safe from eviction ([`FieldStore::set_pinned`]) and drops the
-    /// cached tiles of a layer that was replaced or removed.
+    /// Every field layer with what the person chose. As a side effect it
+    /// pins what is shown, safe from eviction ([`FieldStore::set_pinned`]),
+    /// and drops the cached tiles of a layer that was replaced or removed:
+    /// so every caller that reads the layers keeps those right.
     fn field_entries(&self) -> Vec<Entry> {
         let Some(m) = self.plugin_manager() else {
             return Vec::new();
@@ -718,6 +725,7 @@ impl Engine {
                 valid_times: e.group.valid_times,
                 on: e.on,
                 look: e.look,
+                generation: e.group.generation,
             })
             .collect()
     }
@@ -756,12 +764,15 @@ impl Engine {
             .collect()
     }
 
-    /// One tile of a field layer at the chart time: a draw list (colour
+    /// One tile of a field layer at `time_ms` (the chart time the caller
+    /// showed when it asked; the tile is drawn at exactly that time, never
+    /// at a chart time that has moved on since): a draw list (colour
     /// ids index [`Engine::plugin_palette`]) or a PNG. `None`: the layer is
-    /// off or not there, the chart time is outside the field's steps, there
+    /// off or not there, `time_ms` is outside the field's steps, there
     /// is no data in the tile, or the tile took over its 500 ms (it is then
     /// logged and not cached). Made on the plugin tile workers; never under
     /// `core`.
+    #[allow(clippy::too_many_arguments)]
     pub fn field_tile(
         &self,
         layer: &str,
@@ -770,12 +781,13 @@ impl Engine {
         y: u32,
         px_per_mm: f32,
         mode: ColourMode,
+        time_ms: i64,
     ) -> Result<Option<FieldTile>> {
         let tile = checked_tile(z, x, y)?;
         let Some(m) = self.plugin_manager() else {
             return Ok(None);
         };
-        let at_ms = self.field_time_ms();
+        let at_ms = time_ms;
         let Some(e) = self
             .field_entries()
             .into_iter()

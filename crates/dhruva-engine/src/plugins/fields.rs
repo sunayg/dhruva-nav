@@ -1643,7 +1643,8 @@ fn time_weights(times: &[i64], t: i64) -> Option<(usize, usize, f64)> {
         return Some((hi, hi, 0.0));
     }
     let lo = hi - 1;
-    let w = (t - times[lo]) as f64 / (times[hi] - times[lo]) as f64;
+    // Times are checked to 1970..9999 on publish; saturating all the same.
+    let w = t.saturating_sub(times[lo]) as f64 / times[hi].saturating_sub(times[lo]) as f64;
     Some((lo, hi, w))
 }
 

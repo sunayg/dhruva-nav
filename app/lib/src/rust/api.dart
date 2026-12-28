@@ -179,8 +179,10 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
     required ColourModeDto mode,
   });
 
-  /// One tile of a field layer at the chart time: a draw list or a PNG;
-  /// none when the layer is off, the chart time is outside its steps or
+  /// One tile of a field layer at `time_ms`, UTC milliseconds (pass the
+  /// chart time the tile is shown for: it is drawn at exactly that time,
+  /// even if the chart time moved on while it was made): a draw list or
+  /// a PNG; none when the layer is off, `time_ms` is outside its steps or
   /// the tile has nothing. Runs on the plugin tile pool; when that is busy
   /// this fails with `invalidInput` ("plugin layers are busy"): ask again.
   Future<FieldTileDto?> fieldTile({
@@ -190,6 +192,7 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
     required int y,
     required double pxPerMm,
     required ColourModeDto mode,
+    required PlatformInt64 timeMs,
   });
 
   /// Median seconds between device fixes (`None` until known).
@@ -1913,6 +1916,10 @@ class FieldLayerDto {
   /// kept, not updated.
   final bool stopped;
 
+  /// Changes whenever the layer's data does, even with the same run (a
+  /// replace): tiles asked before are of old data. Only compare it.
+  final PlatformInt64 generation;
+
   const FieldLayerDto({
     required this.id,
     required this.plugin,
@@ -1925,6 +1932,7 @@ class FieldLayerDto {
     required this.looks,
     required this.inRangeAtChartTime,
     required this.stopped,
+    required this.generation,
   });
 
   @override
@@ -1939,7 +1947,8 @@ class FieldLayerDto {
       look.hashCode ^
       looks.hashCode ^
       inRangeAtChartTime.hashCode ^
-      stopped.hashCode;
+      stopped.hashCode ^
+      generation.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1956,7 +1965,8 @@ class FieldLayerDto {
           look == other.look &&
           looks == other.looks &&
           inRangeAtChartTime == other.inRangeAtChartTime &&
-          stopped == other.stopped;
+          stopped == other.stopped &&
+          generation == other.generation;
 }
 
 /// One step of a shading legend: from `lo` (in the unit people read:

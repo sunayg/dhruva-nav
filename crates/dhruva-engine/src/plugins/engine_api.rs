@@ -570,8 +570,9 @@ impl Engine {
         // Field layers that are on (weather) lie under the plugin layers:
         // the same tiles the app is given, painted the way it paints them.
         let mut under: Vec<super::field_render::FieldTile> = Vec::new();
+        let field_ms = self.field_time_ms();
         for l in self.field_layers().into_iter().filter(|l| l.on) {
-            if let Some(t) = self.field_tile(&l.id, z, x, y, px_per_mm, mode)? {
+            if let Some(t) = self.field_tile(&l.id, z, x, y, px_per_mm, mode, field_ms)? {
                 under.push(t);
             }
         }

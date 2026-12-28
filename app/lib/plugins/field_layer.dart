@@ -6,7 +6,7 @@
 /// the vector painter with the plugin palette, or a PNG (shading) through a
 /// tile provider. The engine draws for the chart time, so a tile's key holds
 /// the time, the look, the run and the colour mode: a change of any asks for
-/// new tiles. Drawn above the charts and below the track.
+/// new tiles. Drawn above the charts, under the plugin layers and the track.
 library;
 
 import 'dart:async';
@@ -37,7 +37,8 @@ bool _isBusy(Object e) =>
     e.kind == BridgeErrorKind.invalidInput &&
     e.message.contains('busy');
 
-/// The tile of a field layer, asked again while the engine is busy.
+/// The tile of a field layer at [timeMs], asked again while the engine is
+/// busy.
 Future<FieldTileDto?> _askTile(
   EngineApi api,
   String layer,
@@ -46,10 +47,11 @@ Future<FieldTileDto?> _askTile(
   int y,
   double pxPerMm,
   ColourModeDto mode,
+  int timeMs,
 ) async {
   for (var i = 0; ; i++) {
     try {
-      return await api.fieldTile(layer, z, x, y, pxPerMm, mode);
+      return await api.fieldTile(layer, z, x, y, pxPerMm, mode, timeMs);
     } catch (e) {
       if (!_isBusy(e)) rethrow;
       if (i >= fieldTileBackoff.length) throw const TileBusy();
@@ -91,6 +93,7 @@ class FieldLayers extends StatelessWidget {
               layer: l.id,
               look: l.look,
               runMs: l.runMs,
+              dataGeneration: l.generation,
               chartMs: t,
               mode: mode,
             ),
@@ -108,6 +111,7 @@ class FieldLayer extends StatelessWidget {
     required this.layer,
     required this.look,
     required this.runMs,
+    this.dataGeneration = 0,
     required this.chartMs,
     required this.mode,
   });
@@ -117,16 +121,23 @@ class FieldLayer extends StatelessWidget {
   final FieldLookDto look;
   final int runMs;
 
+  /// The engine's generation of the layer's data: it changes when the data
+  /// does, even with the same run (a resumed download, a wider area).
+  final int dataGeneration;
+
   /// The chart time the tiles are drawn for.
   final int chartMs;
   final ColourModeDto mode;
 
-  /// What the tiles depend on: look, run, time and colour mode.
+  /// What the tiles depend on: look, run, data, time and colour mode.
   int get generation =>
-      Object.hash(look.index, runMs, chartMs, mode.index) & 0x3fffffff;
+      Object.hash(look.index, runMs, dataGeneration, chartMs, mode.index) &
+      0x3fffffff;
 
   Future<Uint8List?> _drawList(int z, int x, int y, double pxPerMm) async {
-    final t = await _askTile(api, layer, z, x, y, pxPerMm, mode);
+    // Asked for this widget's time: the time of the generation the tile is
+    // kept under, whatever the chart time is when the engine draws it.
+    final t = await _askTile(api, layer, z, x, y, pxPerMm, mode, chartMs);
     // A PNG here means the look changed under the request: the new
     // generation asks again.
     return t == null || t.png ? null : t.bytes;
@@ -142,6 +153,7 @@ class FieldLayer extends StatelessWidget {
         layer: layer,
         mode: mode,
         generation: generation,
+        chartMs: chartMs,
       );
     }
     return VectorChartLayer(
@@ -170,12 +182,16 @@ class FieldPngLayer extends StatefulWidget {
     required this.layer,
     required this.mode,
     required this.generation,
+    required this.chartMs,
   });
 
   final EngineApi api;
   final String layer;
   final ColourModeDto mode;
   final int generation;
+
+  /// The chart time of [generation]: what its tiles are asked for.
+  final int chartMs;
 
   @override
   State<FieldPngLayer> createState() => FieldPngLayerState();
@@ -184,8 +200,11 @@ class FieldPngLayer extends StatefulWidget {
 typedef _PngKey = (int, int, int);
 
 class _PngTile {
-  _PngTile(this.generation, this.image, this.rank);
+  _PngTile(this.generation, this.timeMs, this.image, this.rank);
   final int generation;
+
+  /// The time the tile was asked for, and so is drawn at.
+  final int timeMs;
 
   /// Null: the tile has nothing.
   final ui.Image? image;
@@ -219,6 +238,17 @@ class FieldPngLayerState extends State<FieldPngLayer> {
     for (final e in _tiles.entries)
       if (e.value.image != null) e.key: e.value.generation,
   };
+
+  /// Tiles painted now, for tests: place and the time they were asked for.
+  @visibleForTesting
+  Map<(int, int, int), int> get debugShownTimes => {
+    for (final e in _tiles.entries)
+      if (e.value.image != null) e.key: e.value.timeMs,
+  };
+
+  /// Tiles kept now, with or without an image, for tests.
+  @visibleForTesting
+  int get debugTileCount => _tiles.length;
 
   @override
   void initState() {
@@ -277,7 +307,7 @@ class FieldPngLayerState extends State<FieldPngLayer> {
     });
   }
 
-  Future<void> _fetch(_PngKey key, int gen) async {
+  Future<void> _fetch(_PngKey key, int gen, int timeMs) async {
     final id = (key.$1, key.$2, key.$3, gen);
     final epoch = _epoch;
     _pending.add(id);
@@ -298,6 +328,7 @@ class FieldPngLayerState extends State<FieldPngLayer> {
         key.$3,
         logicalPxPerMm(),
         widget.mode,
+        timeMs,
       );
     } on TileBusy {
       busy = true;
@@ -350,13 +381,29 @@ class FieldPngLayerState extends State<FieldPngLayer> {
     }
     setState(() {
       have?.image?.dispose();
-      _tiles[key] = _PngTile(gen, image, mine);
-      while (_tiles.length > maxTiles) {
-        final first = _tiles.keys.first;
-        if (_wanted.contains(first)) break;
-        _tiles.remove(first)?.image?.dispose();
-      }
+      // Least recently used first: an update goes to the end.
+      _tiles.remove(key);
+      _tiles[key] = _PngTile(gen, timeMs, image, mine);
+      _evict();
     });
+  }
+
+  /// Drop the tiles used least recently, never one in view, down to
+  /// [maxTiles].
+  void _evict() {
+    if (_tiles.length <= maxTiles) return;
+    final out = <_PngKey>[];
+    var over = _tiles.length - maxTiles;
+    for (final k in _tiles.keys) {
+      if (over == 0) break;
+      if (_wanted.contains(k)) continue;
+      out.add(k);
+      over--;
+    }
+    for (final k in out) {
+      _tiles.remove(k)?.image?.dispose();
+      _failed.remove(k);
+    }
   }
 
   @override
@@ -372,8 +419,13 @@ class FieldPngLayerState extends State<FieldPngLayer> {
       final have = _tiles[key];
       if (have == null || have.generation != widget.generation) {
         if (!_pending.contains((key.$1, key.$2, key.$3, widget.generation))) {
-          _fetch(key, widget.generation);
+          _fetch(key, widget.generation, widget.chartMs);
         }
+      }
+      if (have != null) {
+        // In view: used now.
+        _tiles.remove(key);
+        _tiles[key] = have;
       }
       if (have?.image case final img?) shown.add(((z, x, y), img));
     }

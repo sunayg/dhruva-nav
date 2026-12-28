@@ -4960,6 +4960,9 @@ pub struct FieldLayerDto {
     /// The plugin that publishes it was stopped by a fault: the field is
     /// kept, not updated.
     pub stopped: bool,
+    /// Changes whenever the layer's data does, even with the same run (a
+    /// replace): tiles asked before are of old data. Only compare it.
+    pub generation: i64,
 }
 
 impl From<dhruva_engine::plugins::field_render::FieldLayerInfo> for FieldLayerDto {
@@ -4976,6 +4979,8 @@ impl From<dhruva_engine::plugins::field_render::FieldLayerInfo> for FieldLayerDt
             looks: l.looks.into_iter().map(Into::into).collect(),
             in_range_at_chart_time: l.in_range_at_chart_time,
             stopped: l.stopped,
+            // The bits as they are: only compared.
+            generation: l.generation as i64,
         }
     }
 }
@@ -5364,6 +5369,7 @@ type FieldTileAnswer = Result<Option<FieldTileDto>, BridgeError>;
 impl DhruvaEngine {
     /// Queue one field tile on the plugin pool. A full queue is an error,
     /// never an empty answer.
+    #[allow(clippy::too_many_arguments)]
     fn start_field_tile(
         &self,
         layer: String,
@@ -5372,13 +5378,14 @@ impl DhruvaEngine {
         y: u32,
         px_per_mm: f32,
         mode: ColourMode,
+        time_ms: i64,
     ) -> Result<futures_channel::oneshot::Receiver<FieldTileAnswer>, BridgeError> {
         let (tx, rx) = futures_channel::oneshot::channel();
         let engine = self.engine.clone();
         self.tiles.submit(Box::new(move || {
             use dhruva_engine::plugins::field_render::FieldTile;
             let answer: FieldTileAnswer = engine
-                .field_tile(&layer, z, x, y, px_per_mm, mode)
+                .field_tile(&layer, z, x, y, px_per_mm, mode, time_ms)
                 .map(|o| {
                     o.map(|t| match t {
                         FieldTile::DrawList(b) => FieldTileDto {
@@ -5696,10 +5703,13 @@ impl DhruvaEngine {
         Ok(self.engine.set_field_layer(&id, on, look.into())?)
     }
 
-    /// One tile of a field layer at the chart time: a draw list or a PNG;
-    /// none when the layer is off, the chart time is outside its steps or
+    /// One tile of a field layer at `time_ms`, UTC milliseconds (pass the
+    /// chart time the tile is shown for: it is drawn at exactly that time,
+    /// even if the chart time moved on while it was made): a draw list or
+    /// a PNG; none when the layer is off, `time_ms` is outside its steps or
     /// the tile has nothing. Runs on the plugin tile pool; when that is busy
     /// this fails with `invalidInput` ("plugin layers are busy"): ask again.
+    #[allow(clippy::too_many_arguments)]
     pub async fn field_tile(
         &self,
         layer: String,
@@ -5708,8 +5718,9 @@ impl DhruvaEngine {
         y: u32,
         px_per_mm: f32,
         mode: ColourModeDto,
+        time_ms: i64,
     ) -> Result<Option<FieldTileDto>, BridgeError> {
-        let rx = self.start_field_tile(layer, z, x, y, px_per_mm, mode.into())?;
+        let rx = self.start_field_tile(layer, z, x, y, px_per_mm, mode.into(), time_ms)?;
         rx.await
             .map_err(|_| invalid("plugin layers stopped".into()))?
     }

@@ -116,9 +116,11 @@ fn layer_of(r: &Rig, q: FieldQuantity) -> String {
         .id
 }
 
+/// A tile at the chart time.
 fn tile(r: &Rig, layer: &str, (z, x, y): (u8, u32, u32), mode: ColourMode) -> Option<FieldTile> {
+    let at = r.engine.chart_time().utc_ms;
     r.engine
-        .field_tile(layer, z, x, y, PPM, mode)
+        .field_tile(layer, z, x, y, PPM, mode, at)
         .expect("a tile call")
 }
 
@@ -532,6 +534,104 @@ fn replace_keeps_the_layer_and_drops_its_cache() {
     assert!(tile(&r, &id, TILE, ColourMode::Day).is_none());
 }
 
+/// Pressure over the wide area whose value is 1000 hPa at the first step
+/// and 1020 hPa at the second.
+fn publish_two_steps(r: &Rig) -> String {
+    let w = wide("run", FieldQuantity::PressureMslPa);
+    let grids = [100_000.0f32, 102_000.0]
+        .iter()
+        .map(|&v| grid(w.area, w.cols, w.rows, 1, &|_, _, _| v))
+        .collect();
+    r.engine
+        .plugin_fields()
+        .unwrap()
+        .publish(
+            A,
+            FieldMeta {
+                dataset: "run".into(),
+                quantity: FieldQuantity::PressureMslPa,
+                level: FieldLevel::Surface,
+                part: 0,
+                run_time_ms: T0,
+                valid_times_ms: w.times.clone(),
+                source: "Test model".into(),
+            },
+            grids,
+        )
+        .unwrap()
+}
+
+#[test]
+fn a_tile_is_drawn_at_the_time_asked_not_the_chart_time() {
+    let r = rig();
+    publish_two_steps(&r);
+    let id = layer_of(&r, FieldQuantity::PressureMslPa);
+    switch(&r, &id, FieldLook::Numbers);
+    let at = |ms: i64| {
+        let t = r
+            .engine
+            .field_tile(&id, TILE.0, TILE.1, TILE.2, PPM, ColourMode::Day, ms)
+            .expect("a tile call");
+        texts_of(&list(t))
+    };
+    // The chart time moved on to the second step while the tile for the
+    // first was asked: the tile is of the first.
+    r.engine.set_chart_time(Some(T0 + 3 * HOUR));
+    assert!(at(T0).iter().all(|t| t == "1000"), "{:?}", at(T0));
+    assert!(at(T0 + 3 * HOUR).iter().all(|t| t == "1020"));
+    // And the other way, from the cache too.
+    r.engine.set_chart_time(Some(T0));
+    assert!(at(T0 + 3 * HOUR).iter().all(|t| t == "1020"));
+    assert!(at(T0).iter().all(|t| t == "1000"));
+    // A time outside the steps draws nothing, whatever the chart time.
+    let t = r
+        .engine
+        .field_tile(
+            &id,
+            TILE.0,
+            TILE.1,
+            TILE.2,
+            PPM,
+            ColourMode::Day,
+            T0 + 4 * HOUR,
+        )
+        .unwrap();
+    assert!(t.is_none());
+}
+
+#[test]
+fn a_replace_with_the_same_run_changes_the_layer_generation() {
+    let r = rig();
+    let first = publish_two_steps(&r);
+    let g0 = r.engine.field_layers()[0].generation;
+    assert_eq!(r.engine.field_layers()[0].generation, g0, "stable");
+    let w = wide("run", FieldQuantity::PressureMslPa);
+    r.engine
+        .plugin_fields()
+        .unwrap()
+        .replace(
+            A,
+            &first,
+            FieldMeta {
+                dataset: "run".into(),
+                quantity: FieldQuantity::PressureMslPa,
+                level: FieldLevel::Surface,
+                part: 0,
+                run_time_ms: T0,
+                valid_times_ms: w.times.clone(),
+                source: "Test model".into(),
+            },
+            w.times
+                .iter()
+                .map(|_| grid(w.area, w.cols, w.rows, 1, &|_, _, _| 99_000.0))
+                .collect(),
+        )
+        .unwrap();
+    let l = &r.engine.field_layers()[0];
+    assert_eq!(l.run_ms, T0, "the same run");
+    assert_ne!(l.generation, g0, "a new generation");
+}
+
 // ---------------------------------------------------- the tile call itself
 
 #[test]
@@ -568,7 +668,15 @@ fn a_tile_off_the_field_is_none() {
     assert!(tile(&r, &id, (3, 0, 3), ColourMode::Day).is_none());
     assert!(
         r.engine
-            .field_tile(&id, 3, 99, 3, PPM, ColourMode::Day)
+            .field_tile(
+                &id,
+                3,
+                99,
+                3,
+                PPM,
+                ColourMode::Day,
+                r.engine.chart_time().utc_ms
+            )
             .is_err(),
         "a tile off the world is an error"
     );
@@ -661,7 +769,15 @@ fn busy_and_over_budget_log_lines_are_rate_limited() {
         for y in 20..24 {
             assert!(
                 r.engine
-                    .field_tile(&id, 6, x, y, PPM, ColourMode::Day)
+                    .field_tile(
+                        &id,
+                        6,
+                        x,
+                        y,
+                        PPM,
+                        ColourMode::Day,
+                        r.engine.chart_time().utc_ms
+                    )
                     .unwrap()
                     .is_none()
             );
@@ -1621,7 +1737,15 @@ fn a_realistic_dense_tile_is_far_under_the_cap() {
         switch(&r, &id, look);
         let t = r
             .engine
-            .field_tile(&id, 3, 4, 3, ANDROID_PPM, ColourMode::Day)
+            .field_tile(
+                &id,
+                3,
+                4,
+                3,
+                ANDROID_PPM,
+                ColourMode::Day,
+                r.engine.chart_time().utc_ms,
+            )
             .unwrap();
         let l = list(t);
         let c = counts(&l);
@@ -1688,6 +1812,7 @@ fn hostile_field_tile_stays_under_the_work_cap() {
                         tile_id.2,
                         ANDROID_PPM,
                         ColourMode::Day,
+                        r.engine.chart_time().utc_ms,
                     )
                     .unwrap();
                 let took = started.elapsed();

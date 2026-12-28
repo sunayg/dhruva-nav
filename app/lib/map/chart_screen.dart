@@ -2612,19 +2612,20 @@ class _ChartScreenState extends State<ChartScreen> {
                             ),
                             children: [
                               ..._bandLayers(),
-                              // Plugin layers: above the charts and packs,
-                              // below the track, tides, marks, anchor ring and
-                              // boat.
-                              PluginLayers(
-                                api: widget.api,
-                                mode: widget.mode,
-                                chartTime: _chartTime,
-                              ),
-                              // Forecast layers, drawn for the chart time.
+                              // Forecast layers, drawn for the chart time:
+                              // above the charts, under the plugin layers.
                               FieldLayers(
                                 api: widget.api,
                                 mode: widget.mode,
                                 controller: _chartTime,
+                              ),
+                              // Plugin layers: above the charts, packs and
+                              // forecasts, below the track, tides, marks,
+                              // anchor ring and boat.
+                              PluginLayers(
+                                api: widget.api,
+                                mode: widget.mode,
+                                chartTime: _chartTime,
                               ),
                               ValueListenableBuilder<List<LatLng>?>(
                                 valueListenable: _cm93Outline,

@@ -2367,6 +2367,7 @@ fn wire__crate__api__DhruvaEngine_field_tile_impl(
             let api_y = <u32>::sse_decode(&mut deserializer);
             let api_px_per_mm = <f32>::sse_decode(&mut deserializer);
             let api_mode = <crate::api::ColourModeDto>::sse_decode(&mut deserializer);
+            let api_time_ms = <i64>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
                 transform_result_sse::<_, crate::api::BridgeError>(
@@ -2396,6 +2397,7 @@ fn wire__crate__api__DhruvaEngine_field_tile_impl(
                             api_y,
                             api_px_per_mm,
                             api_mode,
+                            api_time_ms,
                         )
                         .await?;
                         std::result::Result::Ok(output_ok)
@@ -10139,6 +10141,7 @@ impl SseDecode for crate::api::FieldLayerDto {
         let mut var_looks = <Vec<crate::api::FieldLookDto>>::sse_decode(deserializer);
         let mut var_inRangeAtChartTime = <bool>::sse_decode(deserializer);
         let mut var_stopped = <bool>::sse_decode(deserializer);
+        let mut var_generation = <i64>::sse_decode(deserializer);
         return crate::api::FieldLayerDto {
             id: var_id,
             plugin: var_plugin,
@@ -10151,6 +10154,7 @@ impl SseDecode for crate::api::FieldLayerDto {
             looks: var_looks,
             in_range_at_chart_time: var_inRangeAtChartTime,
             stopped: var_stopped,
+            generation: var_generation,
         };
     }
 }
@@ -14316,6 +14320,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::FieldLayerDto {
             self.looks.into_into_dart().into_dart(),
             self.in_range_at_chart_time.into_into_dart().into_dart(),
             self.stopped.into_into_dart().into_dart(),
+            self.generation.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -16919,6 +16924,7 @@ impl SseEncode for crate::api::FieldLayerDto {
         <Vec<crate::api::FieldLookDto>>::sse_encode(self.looks, serializer);
         <bool>::sse_encode(self.in_range_at_chart_time, serializer);
         <bool>::sse_encode(self.stopped, serializer);
+        <i64>::sse_encode(self.generation, serializer);
     }
 }
 

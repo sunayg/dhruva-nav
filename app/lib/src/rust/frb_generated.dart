@@ -274,6 +274,7 @@ abstract class RustLibApi extends BaseApi {
     required int y,
     required double pxPerMm,
     required ColourModeDto mode,
+    required PlatformInt64 timeMs,
   });
 
   double? crateApiDhruvaEngineFixIntervalS({required DhruvaEngine that});
@@ -2581,6 +2582,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required int y,
     required double pxPerMm,
     required ColourModeDto mode,
+    required PlatformInt64 timeMs,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -2596,6 +2598,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_u_32(y, serializer);
           sse_encode_f_32(pxPerMm, serializer);
           sse_encode_colour_mode_dto(mode, serializer);
+          sse_encode_i_64(timeMs, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -2608,7 +2611,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_bridge_error,
         ),
         constMeta: kCrateApiDhruvaEngineFieldTileConstMeta,
-        argValues: [that, layer, z, x, y, pxPerMm, mode],
+        argValues: [that, layer, z, x, y, pxPerMm, mode, timeMs],
         apiImpl: this,
       ),
     );
@@ -2617,7 +2620,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiDhruvaEngineFieldTileConstMeta =>
       const TaskConstMeta(
         debugName: "DhruvaEngine_field_tile",
-        argNames: ["that", "layer", "z", "x", "y", "pxPerMm", "mode"],
+        argNames: ["that", "layer", "z", "x", "y", "pxPerMm", "mode", "timeMs"],
       );
 
   @override
@@ -8577,8 +8580,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   FieldLayerDto dco_decode_field_layer_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 11)
-      throw Exception('unexpected arr length: expect 11 but see ${arr.length}');
+    if (arr.length != 12)
+      throw Exception('unexpected arr length: expect 12 but see ${arr.length}');
     return FieldLayerDto(
       id: dco_decode_String(arr[0]),
       plugin: dco_decode_String(arr[1]),
@@ -8591,6 +8594,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       looks: dco_decode_list_field_look_dto(arr[8]),
       inRangeAtChartTime: dco_decode_bool(arr[9]),
       stopped: dco_decode_bool(arr[10]),
+      generation: dco_decode_i_64(arr[11]),
     );
   }
 
@@ -11508,6 +11512,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_looks = sse_decode_list_field_look_dto(deserializer);
     var var_inRangeAtChartTime = sse_decode_bool(deserializer);
     var var_stopped = sse_decode_bool(deserializer);
+    var var_generation = sse_decode_i_64(deserializer);
     return FieldLayerDto(
       id: var_id,
       plugin: var_plugin,
@@ -11520,6 +11525,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       looks: var_looks,
       inRangeAtChartTime: var_inRangeAtChartTime,
       stopped: var_stopped,
+      generation: var_generation,
     );
   }
 
@@ -15282,6 +15288,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_list_field_look_dto(self.looks, serializer);
     sse_encode_bool(self.inRangeAtChartTime, serializer);
     sse_encode_bool(self.stopped, serializer);
+    sse_encode_i_64(self.generation, serializer);
   }
 
   @protected
@@ -17961,8 +17968,10 @@ class DhruvaEngineImpl extends RustOpaque implements DhruvaEngine {
     mode: mode,
   );
 
-  /// One tile of a field layer at the chart time: a draw list or a PNG;
-  /// none when the layer is off, the chart time is outside its steps or
+  /// One tile of a field layer at `time_ms`, UTC milliseconds (pass the
+  /// chart time the tile is shown for: it is drawn at exactly that time,
+  /// even if the chart time moved on while it was made): a draw list or
+  /// a PNG; none when the layer is off, `time_ms` is outside its steps or
   /// the tile has nothing. Runs on the plugin tile pool; when that is busy
   /// this fails with `invalidInput` ("plugin layers are busy"): ask again.
   Future<FieldTileDto?> fieldTile({
@@ -17972,6 +17981,7 @@ class DhruvaEngineImpl extends RustOpaque implements DhruvaEngine {
     required int y,
     required double pxPerMm,
     required ColourModeDto mode,
+    required PlatformInt64 timeMs,
   }) => RustLib.instance.api.crateApiDhruvaEngineFieldTile(
     that: this,
     layer: layer,
@@ -17980,6 +17990,7 @@ class DhruvaEngineImpl extends RustOpaque implements DhruvaEngine {
     y: y,
     pxPerMm: pxPerMm,
     mode: mode,
+    timeMs: timeMs,
   );
 
   /// Median seconds between device fixes (`None` until known).

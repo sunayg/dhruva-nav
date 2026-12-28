@@ -15,6 +15,7 @@
 //! same area, columns and rows, so the head says them once.
 
 use crate::bounds::*;
+use crate::data_check::{MAX_PANEL_TIME_MS, MIN_PANEL_TIME_MS};
 use crate::msg::HostError;
 use serde::{Deserialize, Serialize};
 
@@ -358,6 +359,12 @@ pub fn check_field_head(h: &FieldHead, max_bytes: u64) -> Result<(), HostError> 
     }
     if t.windows(2).any(|w| w[1] <= w[0]) {
         return Err(invalid("valid times must be strictly ascending"));
+    }
+    // The range every plugin time keeps (as the timed layers'), so the
+    // engine's sums on times never overflow.
+    let in_range = |ms: i64| (MIN_PANEL_TIME_MS..=MAX_PANEL_TIME_MS).contains(&ms);
+    if !in_range(m.run_time_ms) || !t.iter().all(|&ms| in_range(ms)) {
+        return Err(invalid("run and valid times must be in 1970 to 9999"));
     }
     check_bbox(&h.area, "the grid area")?;
     if h.area.south_deg >= h.area.north_deg {

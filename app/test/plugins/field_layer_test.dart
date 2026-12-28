@@ -86,6 +86,24 @@ void main() {
     expect(api.fieldTileRequests, isEmpty);
   });
 
+  testWidgets('new data with the same run asks for the tiles again', (
+    tester,
+  ) async {
+    api.fieldTileResult = FieldTileDto(
+      png: false,
+      bytes: FakeEngineApi.drawListSample,
+    );
+    await pump(tester);
+    await tester.pump(const Duration(milliseconds: 300));
+    final first = api.fieldTileRequests.length;
+    expect(first, greaterThan(0));
+    // A resumed download adds steps to the same run: a new generation.
+    api.fieldLayerList = [w.windLayer(generation: 2)];
+    await time.refresh();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(api.fieldTileRequests.length, greaterThan(first));
+  });
+
   group('while the chart time moves', () {
     VectorPainter painter(WidgetTester tester) => tester
         .widgetList<CustomPaint>(find.byType(CustomPaint))
@@ -167,6 +185,103 @@ void main() {
           .widget<FieldPngLayer>(find.byType(FieldPngLayer))
           .generation;
       expect(state.debugShown.values.toSet(), {latest});
+    });
+  });
+
+  group('PNG shading tiles', () {
+    FieldPngLayerState state(WidgetTester tester) =>
+        tester.state<FieldPngLayerState>(find.byType(FieldPngLayer));
+    // Real decoding needs real time.
+    Future<void> step(WidgetTester tester, [int ms = 100]) async {
+      await tester.pump(Duration(milliseconds: ms));
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 50)),
+      );
+    }
+
+    testWidgets('answers out of order: each tile is of the time it shows', (
+      tester,
+    ) async {
+      api.fieldLayerList = [w.windLayer(look: FieldLookDto.shading)];
+      api.fieldTileResult = FieldTileDto(
+        png: true,
+        bytes: TileProvider.transparentImage,
+      );
+      await pump(tester);
+      for (var i = 0; i < 6; i++) {
+        await step(tester);
+      }
+      final t1 = w.nowMs + 3 * w.hourMs;
+      final t2 = w.nowMs + 6 * w.hourMs;
+      // The tiles of t1 are slow and come after those of t2.
+      api.fieldTileDelayFor = (t) => t == t1
+          ? const Duration(milliseconds: 800)
+          : const Duration(milliseconds: 50);
+      time.seek(t1);
+      await step(tester, 20);
+      time.seek(t2);
+      for (var i = 0; i < 15; i++) {
+        await step(tester);
+      }
+      expect(api.fieldTileTimes, contains(t1), reason: 't1 was asked');
+      expect(state(tester).debugShownTimes.values.toSet(), {t2});
+      // Back a step: what is shown is of t1, asked for t1.
+      api.fieldTileDelayFor = null;
+      time.seek(t1);
+      for (var i = 0; i < 8; i++) {
+        await step(tester);
+      }
+      expect(state(tester).debugShownTimes.values.toSet(), {t1});
+    });
+
+    testWidgets('the tiles kept stay within the cap across many pans', (
+      tester,
+    ) async {
+      api.fieldLayerList = [w.windLayer(look: FieldLookDto.shading)];
+      api.fieldTileResult = FieldTileDto(
+        png: true,
+        bytes: TileProvider.transparentImage,
+      );
+      addTearDown(time.dispose);
+      await time.refresh();
+      // A big view: about 7 by 7 tiles at a time.
+      tester.view.physicalSize = const Size(1600, 1600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(app(ColourModeDto.day));
+      for (var i = 0; i < 4; i++) {
+        await step(tester);
+      }
+      // Pans of up to 700 px each way: the tiles at the centre stay in
+      // view throughout, while some 150 places are visited.
+      const moves = [
+        Offset(700, 0),
+        Offset(0, 700),
+        Offset(-700, 0),
+        Offset(-700, 0),
+        Offset(0, -700),
+        Offset(0, -700),
+        Offset(700, 0),
+        Offset(700, 0),
+        Offset(0, 700),
+      ];
+      var most = 0;
+      for (var round = 0; round < 2; round++) {
+        for (final m in moves) {
+          await tester.timedDrag(
+            find.byType(FlutterMap),
+            m,
+            const Duration(milliseconds: 400),
+          );
+          for (var i = 0; i < 3; i++) {
+            await step(tester);
+          }
+          final n = state(tester).debugTileCount;
+          if (n > most) most = n;
+        }
+      }
+      expect(most, lessThanOrEqualTo(FieldPngLayerState.maxTiles));
+      expect(api.fieldTileRequests.length, greaterThan(100));
     });
   });
 

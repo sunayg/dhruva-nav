@@ -624,9 +624,11 @@ abstract class EngineApi {
   /// Turn a field layer on or off and choose its look.
   Future<void> setFieldLayer(String id, bool on, FieldLookDto look);
 
-  /// One tile of a field layer at the chart time: a draw list (colour ids
-  /// index [pluginPalette]) or a PNG; null when it has nothing. May fail
-  /// with invalidInput "plugin layers are busy": ask again.
+  /// One tile of a field layer at [timeMs] (the chart time the tile is
+  /// shown for; it is drawn at exactly that time, even if the chart time
+  /// moves on before it is made): a draw list (colour ids index
+  /// [pluginPalette]) or a PNG; null when it has nothing. May fail with
+  /// invalidInput "plugin layers are busy": ask again.
   Future<FieldTileDto?> fieldTile(
     String layer,
     int z,
@@ -634,6 +636,7 @@ abstract class EngineApi {
     int y,
     double pxPerMm,
     ColourModeDto mode,
+    int timeMs,
   );
 
   /// The colour steps of a shaded layer, in the unit people read.
@@ -1412,6 +1415,7 @@ class BridgeEngineApi extends EngineApi {
     int y,
     double pxPerMm,
     ColourModeDto mode,
+    int timeMs,
   ) async {
     _checkTile(z, x, y);
     return _engine.fieldTile(
@@ -1421,6 +1425,7 @@ class BridgeEngineApi extends EngineApi {
       y: y,
       pxPerMm: pxPerMm,
       mode: mode,
+      timeMs: timeMs,
     );
   }
 

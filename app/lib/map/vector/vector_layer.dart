@@ -136,6 +136,10 @@ class VectorChartLayerState extends State<VectorChartLayer> {
   /// With [VectorChartLayer.keepStale]: the order the generations were
   /// shown in (a later one has a higher number).
   final _rank = <int, int>{};
+
+  /// How many generations [_rank] holds, for tests.
+  @visibleForTesting
+  int get debugRankCount => _rank.length;
   int _nextRank = 0;
 
   /// Each tile's areas and lines as an image (ruling R36), bounded in
@@ -165,7 +169,7 @@ class VectorChartLayerState extends State<VectorChartLayer> {
   @override
   void initState() {
     super.initState();
-    _rank[widget.generation] = _nextRank++;
+    if (widget.keepStale) _rank[widget.generation] = _nextRank++;
     _loadStyle(widget.mode);
   }
 
@@ -178,7 +182,8 @@ class VectorChartLayerState extends State<VectorChartLayer> {
       _loadStyle(widget.mode);
     }
     final genChanged = oldWidget.generation != widget.generation;
-    if (genChanged) _rank[widget.generation] = _nextRank++;
+    // Only a layer that keeps old tiles needs the order of generations.
+    if (genChanged && widget.keepStale) _rank[widget.generation] = _nextRank++;
     if (widget.keepStale &&
         genChanged &&
         oldWidget.band == widget.band &&

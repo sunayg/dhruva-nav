@@ -37,6 +37,7 @@ FieldLayerDto windLayer({
   String id = 'org.dhruva.weather/gfs/WindMps/surface',
   List<FieldLookDto>? looks,
   bool stopped = false,
+  int generation = 1,
 }) => FieldLayerDto(
   id: id,
   plugin: 'org.dhruva.weather',
@@ -56,6 +57,7 @@ FieldLayerDto windLayer({
       ],
   inRangeAtChartTime: true,
   stopped: stopped,
+  generation: generation,
 );
 
 /// A fake engine whose clock is [nowMs], with one wind forecast.

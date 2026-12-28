@@ -100,7 +100,7 @@ impl Engine {
                     }
                     _ => return None,
                 };
-                let hours = (at - p.run_time_ms) as f64 / 3_600_000.0;
+                let hours = at.saturating_sub(p.run_time_ms) as f64 / 3_600_000.0;
                 Some((
                     rank(q),
                     id,

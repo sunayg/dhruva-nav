@@ -124,6 +124,7 @@ void main() {
         looks: const [FieldLookDto.isolines],
         inRangeAtChartTime: true,
         stopped: false,
+        generation: 1,
       );
       await pumpRow(tester, v, sparse, chartMs: w.runMs + 6 * w.hourMs);
       expect(
