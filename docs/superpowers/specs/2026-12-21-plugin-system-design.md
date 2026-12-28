@@ -343,12 +343,43 @@ binary for Rust-heavy work like routing nor a typed API.
   - **`init`**: 10 s the first time after install or update, 5 s after.
   - **Quick calls** (events, UI events, settings changes, commands that
     are not jobs): 2 s, counted from when the call starts running, not
-    from when it was queued. Overrunning is a fault (§6.4).
+    from when it was queued. Overrunning is a fault (§6.4). **A wait for
+    the person is not counted** (2026-12-28): while `files.pick-file` waits
+    for the user's pick, the call's deadline, and the watchdog's grace after
+    it, stand still and resume with the same time left when the answer
+    comes. The wait is capped at 10 minutes, after which the call is held
+    to its deadline again. Without this a pick from `on-ui` (a button) was
+    cut off after 2 s of the user choosing. Any other wait (a download, a
+    slow read) still counts.
   - **Jobs** (for example, in stage 5, a routing run or a GRIB decode): no deadline, but
     they report progress, the user can cancel them, and cancel works: the
     host first sets a cancel flag the plugin can read, and after 5 s bumps
     the epoch so the plugin traps. A job's time and progress show in the
     plugin's panel.
+  - **Starting a job from the panel** (`jobs.start`, added in stage 5 by
+    the routing work, 2026-12-28; the user chose it over a button that
+    names a job). A plugin calls `jobs.start(name, args) -> result<u64,
+    host-error>` from inside `on-ui`, so a press on its own panel button
+    (routing's Compute, weather's Download) starts one of its jobs.
+    Rules:
+    - Only during `on-ui`, that is, only right after a person pressed
+      something. From `init`, `on-event`, `run-command` or a job it is
+      refused (`denied`), so a plugin cannot start work nobody asked for.
+    - `name` must be a command the plugin offered with `is-job`; `args`
+      are checked against that command's declared arguments
+      (`invalid-input` otherwise).
+    - At most one job per plugin, running or waiting. A second start
+      while one is running or waiting is refused (`busy`); the plugin
+      shows that and the user can cancel the first.
+    - No extra permission: the job can only use what the plugin's
+      permissions already give, and its effect class is the command's.
+    - It returns the job id at once. The job runs after `on-ui` returns
+      (one call at a time per plugin), with the usual progress, cancel
+      and crash handling. The job itself updates the panel and layers
+      as it goes and when it ends.
+    Why: commands were meant to be how panels ask a plugin to do
+    something, but nothing let a panel press reach a job, so Compute and
+    Download could not run.
 - **One call at a time per plugin**, so a plugin needs no locks. Different
   plugins run in parallel on a worker pool of at most (CPU cores − 1),
   with one worker kept for quick calls so a long job never makes another
@@ -563,7 +594,7 @@ permission where marked. The engine enforces every permission (§6.7). The
 | `files` | ask the user to pick a file (for example a GRIB file); the plugin reads that file only, in parts, through the engine | `files` | 4 |
 | `net` | HTTP GET/POST through the engine's broker, only to the hosts in its manifest (§10.2) | `network` | 4 |
 | `fields` | publish gridded fields; read fields (§9.3) | `fields-read` to read other plugins' fields | 5 |
-| `jobs` | long jobs: progress, the cancel flag | none | 4 |
+| `jobs` | long jobs: progress, the cancel flag; `start` from a panel press (§6.3) | none | 4 (`start`: 5) |
 | `chart-query` | land and depth checks along segments, in batches (§7.5) | `chart-query` | 5 |
 
 **Never available, whatever a plugin asks:** changing settings, alarms or

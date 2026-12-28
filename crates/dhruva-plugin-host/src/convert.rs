@@ -4,7 +4,9 @@
 //! out so that a change to one side is a compile error here, not a silent
 //! mismatch.
 
-use crate::linker::bindings::dhruva::plugin::{fields as wf, route_drafts, types as w};
+use crate::linker::bindings::dhruva::plugin::{
+    chart_query as wc, fields as wf, route_drafts, types as w,
+};
 use dhruva_plugin_protocol as p;
 
 /// Both directions for an enum whose cases carry nothing.
@@ -725,6 +727,81 @@ impl From<p::FieldInfo> for wf::FieldInfo {
             area: x.area.into(),
             columns: x.columns,
             rows: x.rows,
+        }
+    }
+}
+
+// ---------------------------------------------------------------- chart-query
+
+impl From<wc::Segment> for p::ChartSegment {
+    fn from(x: wc::Segment) -> Self {
+        p::ChartSegment {
+            from: x.from.into(),
+            to: x.to.into(),
+        }
+    }
+}
+
+impl From<wc::CheckOptions> for p::ChartOptions {
+    fn from(x: wc::CheckOptions) -> Self {
+        p::ChartOptions {
+            min_depth_m: x.min_depth_m,
+            clearance_m: x.clearance_m,
+        }
+    }
+}
+
+impl From<wc::MaskArea> for p::MaskArea {
+    fn from(x: wc::MaskArea) -> Self {
+        p::MaskArea {
+            south_deg: x.south_deg,
+            west_deg: x.west_deg,
+            north_deg: x.north_deg,
+            east_deg: x.east_deg,
+        }
+    }
+}
+
+impl From<p::MaskArea> for wc::MaskArea {
+    fn from(x: p::MaskArea) -> Self {
+        wc::MaskArea {
+            south_deg: x.south_deg,
+            west_deg: x.west_deg,
+            north_deg: x.north_deg,
+            east_deg: x.east_deg,
+        }
+    }
+}
+
+impl From<p::SegmentClass> for wc::SegmentClass {
+    fn from(x: p::SegmentClass) -> Self {
+        match x {
+            p::SegmentClass::Land => wc::SegmentClass::Land,
+            p::SegmentClass::Shallow => wc::SegmentClass::Shallow,
+            p::SegmentClass::Unknown => wc::SegmentClass::Unknown,
+            p::SegmentClass::Clear => wc::SegmentClass::Clear,
+        }
+    }
+}
+
+impl From<p::SegmentResult> for wc::SegmentResult {
+    fn from(x: p::SegmentResult) -> Self {
+        wc::SegmentResult {
+            class: x.class.into(),
+            first_fail: x.first_fail.map(Into::into),
+            base_map_only: x.base_map_only,
+        }
+    }
+}
+
+impl From<p::SafetyGrid> for wc::SafetyGrid {
+    fn from(x: p::SafetyGrid) -> Self {
+        wc::SafetyGrid {
+            area: x.area.into(),
+            cell_deg: x.cell_deg,
+            columns: x.columns,
+            rows: x.rows,
+            cells: x.cells,
         }
     }
 }

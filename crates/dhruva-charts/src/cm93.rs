@@ -56,6 +56,15 @@ pub struct Cm93Tile {
     pub capped: bool,
 }
 
+/// The cells for one tile from the finest level (see
+/// [`Cm93Set::finest_cells_for`]).
+pub struct FinestCells {
+    /// Each cell with its level (0 the coarsest), coarse to fine.
+    pub cells: Vec<(u8, PathBuf, Arc<PreparedCell>)>,
+    /// Cells that failed to load in this call, with the reason.
+    pub newly_bad: Vec<(PathBuf, String)>,
+}
+
 type Offsets = Arc<HashMap<String, (f64, f64)>>;
 type Names = LruCache<PathBuf, Option<PathBuf>>;
 
@@ -75,6 +84,14 @@ pub struct Cm93Set {
     areas: Mutex<LruCache<String, CellArea>>,
     loads: AtomicU64,
     cap_logged: AtomicBool,
+}
+
+/// 0 for the coarsest level (`Z`) to 7 for the finest (`G`).
+fn level_no(l: Level) -> u8 {
+    Level::ALL
+        .iter()
+        .position(|x| *x == l)
+        .map_or(0, |i| i as u8)
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -284,6 +301,32 @@ impl Cm93Set {
     /// The cells to draw for `tile`, coarse to fine. `detail` is the user's
     /// chart detail setting (-5..=5).
     pub fn cells_for(&self, tile: TileId, detail: i8) -> Cm93Tile {
+        self.cells_from(tile, level_for_zoom(tile.z, detail)).0
+    }
+
+    /// The cells of `tile` from the finest level, whatever the zoom: for a
+    /// check that wants the best the set has, not what is drawn. Coarse to
+    /// fine as in [`Cm93Set::cells_for`]. Each cell comes with its level, 0
+    /// for the coarsest (`Z`) to 7 for the finest (`G`): the file's name is
+    /// no guide (it may be lower case or packed as `.xz`).
+    ///
+    /// A cell that failed here for the first time is in `newly_bad`, as for
+    /// [`Cm93Set::cells_for`]: only the first reader is told, so the caller
+    /// must pass it on.
+    pub fn finest_cells_for(&self, tile: TileId) -> FinestCells {
+        let (t, ids) = self.cells_from(tile, Level::G);
+        FinestCells {
+            cells: t
+                .cells
+                .into_iter()
+                .zip(ids)
+                .map(|((p, c), l)| (l, p, c))
+                .collect(),
+            newly_bad: t.newly_bad,
+        }
+    }
+
+    fn cells_from(&self, tile: TileId, first: Level) -> (Cm93Tile, Vec<u8>) {
         // Version and offsets are read together: a cell loaded under this
         // version is cached under this version, even if a save comes midway.
         let (version, offsets) = {
@@ -292,10 +335,12 @@ impl Cm93Set {
         };
         let bounds = tile_bounds(tile);
         let mut levels: Vec<Vec<(PathBuf, Arc<PreparedCell>)>> = Vec::new();
+        // The level of each entry of `levels`, 0 for `Z` to 7 for `G`.
+        let mut level_ids: Vec<u8> = Vec::new();
         let mut newly_bad = Vec::new();
         let mut files = 0usize;
         let mut capped = false;
-        let mut level = Some(level_for_zoom(tile.z, detail));
+        let mut level = Some(first);
         'levels: while let Some(l) = level {
             let mut here = Vec::new();
             for index in cells_meeting(&bounds, l) {
@@ -312,6 +357,7 @@ impl Cm93Set {
                     if files >= MAX_FILES_PER_TILE {
                         capped = true;
                         levels.push(std::mem::take(&mut here));
+                        level_ids.push(level_no(l));
                         break 'levels;
                     }
                     files += 1;
@@ -330,6 +376,7 @@ impl Cm93Set {
                 }
             }
             levels.push(here);
+            level_ids.push(level_no(l));
             let refs: Vec<&[Vec<LatLon>]> = levels
                 .iter()
                 .flatten()
@@ -346,11 +393,20 @@ impl Cm93Set {
                 self.info.path.display()
             );
         }
-        Cm93Tile {
-            cells: levels.into_iter().rev().flatten().collect(),
-            newly_bad,
-            capped,
-        }
+        let ids: Vec<u8> = levels
+            .iter()
+            .zip(&level_ids)
+            .rev()
+            .flat_map(|(cells, id)| std::iter::repeat_n(*id, cells.len()))
+            .collect();
+        (
+            Cm93Tile {
+                cells: levels.into_iter().rev().flatten().collect(),
+                newly_bad,
+                capped,
+            },
+            ids,
+        )
     }
 }
 

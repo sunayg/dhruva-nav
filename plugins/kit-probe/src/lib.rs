@@ -1,14 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 //! Test plugin for the test kit (`crates/dhruva-plugin-testkit`). Each
 //! command does one thing with the host API and answers with a short text,
-//! so a test can say exactly what it expects. A stage 4 host refuses it at
-//! load (it imports the unstable `fields` and `chart-query`); the kit does
-//! not.
+//! so a test can say exactly what it expects.
 
 wit_bindgen::generate!({
     world: "kit-probe",
     path: "wit",
-    features: ["chart-query"],
     generate_all,
 });
 
@@ -17,10 +14,16 @@ use dhruva::plugin::chart_query::{
 };
 use dhruva::plugin::fields::{Bbox, FieldLevel, FieldMeta, FieldQuantity, Grid};
 use dhruva::plugin::types::*;
-use dhruva::plugin::{drafts, fields, layers, net, notices, ui};
+use dhruva::plugin::{drafts, fields, files, jobs, layers, log, net, notices, ui};
 use exports::dhruva::plugin::guest::Guest;
 
 struct KitProbe;
+
+thread_local! {
+    /// What `jobs.start` said in `init` (it cannot log there: some tests
+    /// answer no request at load).
+    static INIT_START: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
 
 fn float(args: &[Arg], name: &str) -> Result<f64, String> {
     match args.iter().find(|(n, _)| n == name) {
@@ -74,9 +77,26 @@ fn dot(at: LatLon, role: ColourRole) -> Feature {
     }
 }
 
+fn say(text: String) {
+    log::log(&LogLine {
+        level: LogLevel::Info,
+        text,
+    });
+}
+
+/// `jobs.start`, told in one line.
+fn try_start(name: &str, args: &[Arg]) -> String {
+    match jobs::start(name, args) {
+        Ok(job) => format!("start {name}: job {job}"),
+        Err(e) => format!("start {name}: {e:?}"),
+    }
+}
+
 impl Guest for KitProbe {
     fn init(ctx: InitContext) -> Result<Offers, String> {
         let _ = ctx;
+        // Not allowed from init: the engine says so.
+        INIT_START.with(|c| *c.borrow_mut() = try_start("work", &[]));
         let cmd = |name: &str| CommandInfo {
             name: name.to_string(),
             title: name.to_string(),
@@ -94,19 +114,84 @@ impl Guest for KitProbe {
                 title: "Probe".to_string(),
             }],
             commands: [
-                "check", "mask", "depth", "fields", "fetch", "download", "show", "messy",
+                "check",
+                "mask",
+                "depth",
+                "fields",
+                "fetch",
+                "download",
+                "show",
+                "messy",
+                "start",
+                "init-start",
             ]
             .into_iter()
             .map(cmd)
+            .chain(["work", "work-at"].into_iter().map(|name| CommandInfo {
+                is_job: true,
+                takes_position: name == "work-at",
+                ..cmd(name)
+            }))
             .collect(),
             settings_schema: None,
             wants: vec![EventKind::Fix],
         })
     }
 
-    fn on_event(_e: Event) {}
+    fn on_event(e: Event) {
+        // Not allowed from an event.
+        if matches!(e, Event::Fix(_)) {
+            say(format!("event {}", try_start("work", &[])));
+        }
+    }
 
-    fn on_ui(_panel: String, _node: String, _action: UiAction) {}
+    // What a press does, by the id of the node (a button the panel would
+    // have). Each says what happened in the log.
+    fn on_ui(_panel: String, node: String, _action: UiAction) {
+        match node.as_str() {
+            "start" => say(try_start("work", &[])),
+            "start-with-args" => say(try_start(
+                "work",
+                &[
+                    ("steps".to_string(), Value::Int(3)),
+                    ("label".to_string(), Value::Text("x".to_string())),
+                ],
+            )),
+            "start-at" => say(try_start(
+                "work-at",
+                &[(
+                    "to".to_string(),
+                    Value::Position(LatLon {
+                        lat_deg: 60.0,
+                        lon_deg: 5.0,
+                    }),
+                )],
+            )),
+            "start-twice" => {
+                say(try_start("work", &[]));
+                say(try_start("work", &[]));
+            }
+            "start-not-a-job" => say(try_start("check", &[])),
+            "start-unknown" => say(try_start("nope", &[])),
+            "start-bad-args" => say(try_start(
+                "work",
+                &[(
+                    "to".to_string(),
+                    Value::Position(LatLon {
+                        lat_deg: 60.0,
+                        lon_deg: 5.0,
+                    }),
+                )],
+            )),
+            // The person picks a file: the wait is theirs, not the call's.
+            "pick" => say(match files::pick_file("Pick", &[]) {
+                Ok(Some(f)) => format!("picked {} {}", f.name(), f.size_bytes()),
+                Ok(None) => "pick cancelled".to_string(),
+                Err(e) => format!("pick {e:?}"),
+            }),
+            _ => {}
+        }
+    }
 
     fn run_command(name: String, args: Vec<Arg>) -> Result<Value, String> {
         match name.as_str() {
@@ -314,12 +399,23 @@ impl Guest for KitProbe {
                 .map_err(|e| format!("{e:?}"))?;
                 Ok(Value::Bool(true))
             }
+            // Not allowed from a command.
+            "start" => Ok(Value::Text(try_start("work", &[]))),
+            "init-start" => Ok(Value::Text(INIT_START.with(|c| c.borrow().clone()))),
             other => Err(format!("no command {other}")),
         }
     }
 
-    fn run_job(_job: u64, _name: String, _args: Vec<Arg>) -> Result<Value, String> {
-        Err("no jobs".to_string())
+    fn run_job(job: u64, name: String, args: Vec<Arg>) -> Result<Value, String> {
+        match name.as_str() {
+            "work" | "work-at" => {
+                jobs::progress(job, Some(0.5), "half").map_err(|e| format!("{e:?}"))?;
+                // Not allowed from a job, and not `busy` either.
+                say(format!("job {}", try_start("work", &[])));
+                Ok(Value::Text(format!("{name} {job} args={}", args.len())))
+            }
+            _ => Err("no jobs".to_string()),
+        }
     }
 }
 

@@ -9,6 +9,8 @@
 mod common;
 #[path = "support/fake_host.rs"]
 mod fake_host;
+#[path = "support/synth_charts.rs"]
+mod synth;
 
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
@@ -138,13 +140,22 @@ impl Rig {
     }
 
     fn build_with_code(plugins: Vec<InstalledPlugin>, code: Arc<dyn PluginCode>) -> Rig {
-        Self::build_inner(plugins, false, |_| {}, Some(code), None)
+        Self::build_inner(plugins, false, |_| {}, Some(code), None, None)
     }
 
     /// A rig whose file workers call `hook` (plugin id, task) before each
     /// file task: a test blocks in it to make the disk slow.
     fn with_storage_hook(plugins: Vec<InstalledPlugin>, alone: bool, hook: StorageHook) -> Rig {
-        Self::build_inner(plugins, alone, |_| {}, None, Some(hook))
+        Self::build_inner(plugins, alone, |_| {}, None, Some(hook), None)
+    }
+
+    /// A rig whose `chart-query` reads `charts` (and runs under `limits`).
+    fn with_charts(
+        plugins: Vec<InstalledPlugin>,
+        charts: Arc<dyn dhruva_engine::plugins::chart_query::ChartData>,
+        limits: Option<dhruva_engine::plugins::chart_query::Limits>,
+    ) -> Rig {
+        Self::build_inner(plugins, false, |_| {}, None, None, Some((charts, limits)))
     }
 
     fn build(
@@ -152,7 +163,7 @@ impl Rig {
         alone: bool,
         before_open: impl FnOnce(&FakeLauncher),
     ) -> Rig {
-        Self::build_inner(plugins, alone, before_open, None, None)
+        Self::build_inner(plugins, alone, before_open, None, None, None)
     }
 
     fn build_inner(
@@ -161,6 +172,10 @@ impl Rig {
         before_open: impl FnOnce(&FakeLauncher),
         code: Option<Arc<dyn PluginCode>>,
         storage_hook: Option<StorageHook>,
+        charts: Option<(
+            Arc<dyn dhruva_engine::plugins::chart_query::ChartData>,
+            Option<dhruva_engine::plugins::chart_query::Limits>,
+        )>,
     ) -> Rig {
         let gate = if alone {
             Gate::Alone(GATE.write().unwrap_or_else(|e| e.into_inner()))
@@ -186,6 +201,8 @@ impl Rig {
             time: Some(time.clone()),
             code: Some(code.unwrap_or_else(|| Arc::new(FakeCode))),
             storage_hook,
+            charts: charts.as_ref().map(|c| c.0.clone()),
+            chart_limits: charts.and_then(|c| c.1),
             ..Default::default()
         };
         let engine = common::open(cfg);
@@ -801,7 +818,10 @@ fn start_check_three_deaths_while_loading_starts_all_off() {
     r.launcher.set_exit(ExitReason::Crashed);
     let mut h = r.host();
     for delay in [1u64, 5, 0] {
-        h.wait_for(WAIT, is_load).expect("load starts");
+        // Both loads, so both plugins are loading when the host dies: with
+        // only the first sent, it alone would be struck.
+        h.wait_for(WAIT, is_load).expect("first load starts");
+        h.wait_for(WAIT, is_load).expect("second load starts");
         h.die();
         if delay > 0 {
             h = r.restart_after(delay);
@@ -1952,4 +1972,252 @@ fn a_full_file_pool_keeps_a_plugin_starting_until_its_folder_opens() {
     };
     h.send(&loaded(&plugin.0));
     r.wait_state(A, |s| *s == PluginState::Running);
+}
+
+// ---------------------------------------------------------------- chart-query
+
+fn chart_request(plugin: &str, req: u64, segments: usize, lon_span: f64) -> FromHost {
+    let seg = |i: usize| ChartSegment {
+        from: LatLon {
+            lat_deg: 50.05,
+            lon_deg: 5.005 + i as f64 * 1e-6,
+        },
+        to: LatLon {
+            lat_deg: 50.05,
+            lon_deg: 5.005 + lon_span,
+        },
+    };
+    FromHost::Request {
+        plugin: PluginId(plugin.into()),
+        req: ReqId(req),
+        request: Request::ChartCheck {
+            segments: (0..segments).map(seg).collect(),
+            options: ChartOptions {
+                min_depth_m: 5.0,
+                clearance_m: 0.0,
+            },
+        },
+    }
+}
+
+fn reply_to(h: &FakeHost, req: u64) -> Option<Result<Reply, HostError>> {
+    match h.wait_for(
+        WAIT,
+        |m| matches!(m, ToHost::Reply { req: r, .. } if r.0 == req),
+    ) {
+        Some(ToHost::Reply { result, .. }) => Some(result),
+        _ => None,
+    }
+}
+
+fn open_water() -> Arc<dyn dhruva_engine::plugins::chart_query::ChartData> {
+    synth::Synth::new(vec![synth::water_cell(
+        "SUP1",
+        22_000,
+        (50.0, 5.0, 50.2, 5.4),
+        20.0,
+        vec![],
+    )])
+    .arc()
+}
+
+/// The service is used through the supervisor: a plugin without the
+/// permission is refused and nothing runs, one with it gets one answer for
+/// each segment, and the sizes of the rule are held at the door.
+#[test]
+fn chart_query_through_the_supervisor_needs_its_permission() {
+    let r = Rig::with_charts(
+        vec![plug(A, &[]), plug(B, &[Permission::ChartQuery])],
+        open_water(),
+        None,
+    );
+    let h = r.up(&[A, B]);
+    h.send(&chart_request(A, 1, 2, 0.1));
+    assert_eq!(reply_to(&h, 1), Some(Err(HostError::NotAllowed)));
+    h.send(&chart_request(B, 2, 3, 0.1));
+    match reply_to(&h, 2) {
+        Some(Ok(Reply::ChartResults(v))) => {
+            assert_eq!(v.len(), 3);
+            assert!(v.iter().all(|x| x.class == SegmentClass::Clear), "{v:?}");
+        }
+        other => panic!("{other:?}"),
+    }
+    // One too many is refused before any work.
+    h.send(&chart_request(B, 3, MAX_CHECK_SEGMENTS + 1, 0.1));
+    assert_eq!(reply_to(&h, 3), Some(Err(HostError::TooLarge)));
+    // A mask over the cap likewise, and the safety depth is the app's.
+    h.send(&FromHost::Request {
+        plugin: PluginId(B.into()),
+        req: ReqId(4),
+        request: Request::ChartMask {
+            area: MaskArea {
+                south_deg: 0.0,
+                west_deg: 0.0,
+                north_deg: 20.0,
+                east_deg: 20.002,
+            },
+            cell_deg: 0.01,
+            options: ChartOptions {
+                min_depth_m: 0.0,
+                clearance_m: 0.0,
+            },
+        },
+    });
+    assert_eq!(reply_to(&h, 4), Some(Err(HostError::TooLarge)));
+    h.send(&FromHost::Request {
+        plugin: PluginId(B.into()),
+        req: ReqId(5),
+        request: Request::ChartSafetyDepth,
+    });
+    assert_eq!(reply_to(&h, 5), Some(Ok(Reply::ChartDepth(5.0))));
+    assert_eq!(r.state(B), Some(PluginState::Running), "no strike");
+}
+
+/// A plugin floods `chart-query` with big calls on slow charts: the work is
+/// on the chart worker, so the anchor watch goes on raising its alarm, the
+/// supervisor still answers another plugin, the queue is short and the
+/// excess is told `busy` at once.
+#[test]
+fn alarm_not_delayed_while_chart_query_floods() {
+    let mut slow = synth::Synth::new(vec![synth::water_cell(
+        "SLOW1",
+        22_000,
+        (50.0, 5.0, 50.2, 5.4),
+        20.0,
+        vec![],
+    )]);
+    slow.delay = Duration::from_millis(40);
+    let r = Rig::with_charts(
+        vec![
+            plug(A, &[Permission::ChartQuery, Permission::Position]),
+            plug(B, &[]),
+        ],
+        slow.arc(),
+        // A long call time: the flood is held back by the queue, not by the
+        // deadline.
+        Some(dhruva_engine::plugins::chart_query::Limits {
+            call_deadline: Duration::from_secs(30),
+            budget_burst_ms: 1.0e9,
+            budget_refill_ms_per_s: 1.0e9,
+            ..Default::default()
+        }),
+    );
+    r.arm_dragging_anchor();
+    for _ in 0..5 {
+        r.tick();
+    }
+    let h = r.up(&[A, B]);
+    let before = *r.anchors.lock().unwrap();
+    let mut req = 100;
+    for round in 0..20 {
+        for _ in 0..20 {
+            req += 1;
+            // A long leg: many tiles, each one slow to build.
+            h.send(&chart_request(A, req, 50, 0.38));
+        }
+        r.tick();
+        if round % 5 == 0 {
+            r.engine.plugins_barrier();
+        }
+    }
+    let (running, waiting) = r.engine.plugin_chart_counts(A);
+    assert!(running <= 1, "running {running}");
+    assert!(waiting <= 4, "waiting {waiting}");
+    // Another plugin is still answered at once.
+    h.send(&FromHost::Request {
+        plugin: PluginId(B.into()),
+        req: ReqId(5000),
+        request: Request::FieldsList,
+    });
+    let ans = h.wait_for(
+        WAIT,
+        |m| matches!(m, ToHost::Reply { req, .. } if req.0 == 5000),
+    );
+    assert!(
+        matches!(
+            ans,
+            Some(ToHost::Reply {
+                result: Ok(Reply::Fields(_)),
+                ..
+            })
+        ),
+        "{ans:?}"
+    );
+    for _ in 0..5 {
+        r.tick();
+    }
+    assert!(
+        *r.anchors.lock().unwrap() >= before + 10,
+        "anchor events kept coming: {}",
+        r.anchors.lock().unwrap()
+    );
+    assert!(r.engine.anchor_state().is_alarm());
+    let busy = h.count(|m| {
+        matches!(
+            m,
+            ToHost::Reply {
+                result: Err(HostError::Busy),
+                ..
+            }
+        )
+    });
+    assert!(busy > 0, "the excess was refused");
+    wait_until("the chart worker is idle", || {
+        r.engine.plugin_chart_pool_idle()
+    });
+    assert!(r.engine.anchor_state().is_alarm());
+}
+
+/// The engine's own charts, not a test double: with no chart folder, the
+/// built-in base map is all there is. A leg inland is `land` from the base
+/// map only, a leg far out at sea is `unknown`, and a leg that ends near
+/// the coast is `land` (the 2 nm berth). The first call builds tiles of
+/// real coast, and says how long it took.
+#[test]
+fn chart_query_on_the_engines_own_base_map() {
+    let r = Rig::new(vec![plug(A, &[Permission::ChartQuery])]);
+    let h = r.up(&[A]);
+    let leg = |req: u64, a: (f64, f64), b: (f64, f64)| FromHost::Request {
+        plugin: PluginId(A.into()),
+        req: ReqId(req),
+        request: Request::ChartCheck {
+            segments: vec![ChartSegment {
+                from: LatLon {
+                    lat_deg: a.0,
+                    lon_deg: a.1,
+                },
+                to: LatLon {
+                    lat_deg: b.0,
+                    lon_deg: b.1,
+                },
+            }],
+            options: ChartOptions {
+                min_depth_m: 5.0,
+                clearance_m: 0.0,
+            },
+        },
+    };
+    let one = |req: u64| match reply_to(&h, req) {
+        Some(Ok(Reply::ChartResults(mut v))) => v.remove(0),
+        other => panic!("{req}: {other:?}"),
+    };
+    let started = Instant::now();
+    h.send(&leg(1, (48.0, 2.0), (48.05, 2.05)));
+    let inland = one(1);
+    eprintln!("inland leg took {:?}", started.elapsed());
+    assert_eq!(inland.class, SegmentClass::Land, "{inland:?}");
+    assert!(inland.base_map_only);
+    h.send(&leg(2, (45.0, -30.0), (45.0, -29.9)));
+    let sea = one(2);
+    assert_eq!(sea.class, SegmentClass::Unknown, "{sea:?}");
+    assert!(sea.base_map_only);
+    // Brest, the Atlantic coast of France: a leg from open water to the
+    // coast ends on land, found well before the leg's end.
+    let started = Instant::now();
+    h.send(&leg(3, (48.4, -5.5), (48.39, -4.5)));
+    let coast = one(3);
+    eprintln!("coastal leg took {:?}", started.elapsed());
+    assert_eq!(coast.class, SegmentClass::Land, "{coast:?}");
+    let first = coast.first_fail.expect("where it starts");
+    assert!(first.lon_deg < -4.6, "{first:?}");
 }

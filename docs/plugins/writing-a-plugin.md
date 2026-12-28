@@ -140,6 +140,46 @@ in its own module so you can unit-test it on the host:
 Calls to a plugin run one at a time. `init` and the other calls have
 deadlines (see Limits).
 
+**Starting a job from a panel.** A button in your panel is a press, and a
+press reaches `on-ui`. To run a long piece of work on a press (a Compute or
+Download button), call `jobs::start(name, args)` from `on-ui`. `name` is a
+command you offered with `is_job: true`. It returns the job id at once, and
+the job runs, as `run-job(id, name, args)`, after `on-ui` returns. Show the
+id in a `Progress` node (`job: Some(id)`) to get a progress bar and a Cancel
+button.
+
+```rust
+fn on_ui(_panel: String, node: String, _action: UiAction) {
+    if node == "compute" {
+        match jobs::start("compute", &[("legs".to_string(), Value::Int(4))]) {
+            Ok(job) => show_progress(job),                       // your panel code
+            Err(HostError::Busy) => show("A run is already going."),
+            Err(e) => show(&format!("Could not start: {e:?}")),
+        }
+    }
+}
+
+fn run_job(job: u64, name: String, args: Vec<Arg>) -> Result<Value, String> {
+    // ... jobs::progress(job, Some(0.5), "half way"); stop if jobs::is_cancelled(job)
+    Ok(Value::Text("done".into()))
+}
+```
+
+The rules, all kept by the engine:
+
+- Only `on-ui` may start a job. From `init`, `on-event`, `run-command` or a
+  job the answer is `not-allowed`.
+- `name` must be an offered command with `is_job`, else `invalid-input`.
+  Commands do not declare typed arguments yet, so the arguments are checked
+  for what any argument must be (at most 64, distinct names, finite numbers,
+  positions on the globe, text up to 16 KiB), and a command that
+  `takes_position` needs exactly one position argument and any other none.
+- One job per plugin, running or waiting. A second start is `busy`. (A job
+  holds your one call at a time, so a press during a job waits until it
+  ends; the Cancel of its progress bar still reaches it at once.)
+- It needs no permission. The job can use only what your permissions give.
+- Progress, cancel (the flag, then 5 s) and a crash are as for any job.
+
 **Chart time and fields.** Ask for the `ChartTime` or `FieldsChanged` kind in
 `wants` and the engine tells you through `on-time-event`. The SDK exports a
 handler that does nothing, so you only write one if you care: implement
@@ -590,6 +630,12 @@ fn draws_three_rings() {
   memory; each `pick_file` of the plugin takes the next one, and when none
   is left the picker is cancelled. It needs the `files` permission and
   holds at most 4 open.
+- **Starting a job from a press.** `kit.ui("main", "compute", UiAction::Press)`
+  runs your `on-ui`; if it calls `jobs::start`, the kit answers as the
+  engine does (same rules) and runs the job when the press has returned.
+  `kit.started_jobs()` gives each one: its id, name, arguments and what
+  `run-job` returned (`result`). A job that never ends ends the press with
+  `CallError::TimedOut`; test cancel on the real app.
 
 **What you can look at.** `kit.layer(id)`, `kit.panel(id)`, `kit.notices()`,
 `kit.drafts()`, `kit.logs()`, `kit.progress()`. Every layer, panel, notice
@@ -700,7 +746,9 @@ The engine and the plugin host enforce these. Plan for them.
 
 Deadlines: `init` gets 10 s the first time after an install or update, 5 s
 after that. Quick calls get 2 s from the start of execution. Jobs have no
-deadline, but must stop soon after the cancel flag is set (5 s). Three
+deadline, but must stop soon after the cancel flag is set (5 s). The time a
+call spends waiting for the person at the file picker (`files::pick_file`)
+does not count against its deadline (at most 10 minutes). Three
 failures in 10 minutes turn a plugin off. Dhruva restarts a crashed host
 after 1 s, 5 s, 30 s, then 5 minutes.
 

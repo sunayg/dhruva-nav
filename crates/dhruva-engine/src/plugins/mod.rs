@@ -44,6 +44,7 @@
 //! Nothing here is joined at shutdown (see `PluginManager::shutdown`): the
 //! threads hold no reference to the engine, only a weak emitter.
 
+pub mod chart_query;
 pub mod chart_time;
 mod code;
 mod engine_api;
@@ -287,6 +288,14 @@ pub struct PluginHooks {
     /// the `test-hooks` feature.
     #[cfg(feature = "test-hooks")]
     pub storage_hook: Option<StorageHook>,
+    /// Charts for `chart-query` in place of the device's. Compiled only with
+    /// the `test-hooks` feature.
+    #[cfg(feature = "test-hooks")]
+    pub charts: Option<Arc<dyn chart_query::ChartData>>,
+    /// Smaller limits for `chart-query` (a call's time, the CPU budget).
+    /// Compiled only with the `test-hooks` feature.
+    #[cfg(feature = "test-hooks")]
+    pub chart_limits: Option<chart_query::Limits>,
 }
 
 /// See [`PluginHooks::storage_hook`].
@@ -312,6 +321,9 @@ pub struct StartArgs {
     pub nav_pub: Arc<services::NavPub>,
     /// The drafts queue the engine owns (plan Task 12).
     pub drafts: Arc<crate::drafts::Drafts>,
+    /// The device's charts for `chart-query`. `None`: the service answers
+    /// "unavailable".
+    pub charts: Option<Arc<dyn chart_query::ChartData>>,
 }
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -413,6 +425,10 @@ pub(crate) struct Shared {
     /// field store's work, and the opening of data folders (never on the
     /// supervisor's thread).
     pub file_pool: Arc<net::FetchPool>,
+    /// The chart worker (`chart-query`): CPU work, a thread of its own.
+    pub chart_pool: Arc<net::FetchPool>,
+    /// The `chart-query` service; `None` when the engine gave no charts.
+    pub charts: Option<Arc<chart_query::ChartQuery>>,
     /// The field store (G15): gridded data plugins publish.
     pub fields: Arc<fields::FieldStore>,
     /// The chart time the person chose; `None` is "now" (see
@@ -480,6 +496,7 @@ impl PluginManager {
         self.shared.closed.store(true, Ordering::SeqCst);
         self.shared.fetches.close();
         self.shared.file_pool.close();
+        self.shared.chart_pool.close();
         self.shared.inbox.close();
         if let Some(l) = &self.launcher {
             l.kill(HostKind::Gpl);
@@ -614,6 +631,25 @@ impl PluginManager {
     #[doc(hidden)]
     pub fn quota_stored(&self, id: &str) -> Option<u64> {
         lock(&self.shared.quota_cells).get(id).map(|c| c.stored())
+    }
+
+    /// The `chart-query` service (tests).
+    pub fn chart_query(&self) -> Option<Arc<chart_query::ChartQuery>> {
+        self.shared.charts.clone()
+    }
+
+    /// Nothing runs or waits on the chart worker. Test hook.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn chart_pool_idle(&self) -> bool {
+        self.shared.chart_pool.idle()
+    }
+
+    /// Chart calls of a plugin that run and wait. Test hook.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn chart_counts(&self, id: &str) -> (usize, usize) {
+        self.shared.chart_pool.counts(id)
     }
 
     /// File tasks of a plugin that run and wait. Test hook.

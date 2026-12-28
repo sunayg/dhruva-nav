@@ -7,6 +7,7 @@ use crate::chart::ChartSet;
 use crate::checks;
 use crate::clock::FakeClock;
 use crate::folder::{KitFolder, PickedFiles};
+use crate::jobs::{Doing, JobRules};
 use crate::replies::RecordedReplies;
 use crate::services::Services;
 use crate::world::World;
@@ -141,6 +142,21 @@ struct Shared {
     /// The plugin's data folder; none when its quota is 0.
     folder: Option<KitFolder>,
     picked: Mutex<PickedFiles>,
+    /// `jobs.start`: what the plugin is doing, and the job it started.
+    jobs: Mutex<JobRules>,
+    /// The jobs a panel press started, run after their `on-ui` call.
+    started: Mutex<Vec<StartedJob>>,
+}
+
+/// A job that `jobs.start` started from a panel press, and how it ended.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StartedJob {
+    /// The id the engine (the kit) gave the job; the plugin got the same.
+    pub job: u64,
+    pub name: String,
+    pub args: Vec<(String, Value)>,
+    /// What `run-job` returned, or why it did not.
+    pub result: Result<Value, CallError>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -383,20 +399,22 @@ impl Shared {
                 lock(&self.published).progress.push((job, fraction, text));
                 done(Ok(()))
             }
-            Request::Reserved(_) => reply(Err(HostError::Unavailable(
-                "this service is not available yet".into(),
-            ))),
-            // `fields` is answered by the kit's `FakeFields` inside the host
-            // (it never sends these); a request that comes anyway is told so.
+            Request::StartJob { name, args } => lock(&self.jobs).start(&name, &args),
+            // `fields` and `chart-query` are answered by the kit's fakes
+            // inside the host (it never sends these); a request that comes
+            // anyway is told so.
             Request::FieldPart(_)
             | Request::FieldCommit { .. }
             | Request::FieldAbort { .. }
             | Request::FieldsList
+            | Request::ChartCheck { .. }
+            | Request::ChartMask { .. }
+            | Request::ChartSafetyDepth
             | Request::FieldsRead { .. }
             | Request::FieldsSample { .. }
             | Request::FieldRemove(_)
             | Request::FieldRemoveDataset(_) => reply(Err(HostError::Unavailable(
-                "fields are answered by the kit's fake".into(),
+                "fields and charts are answered by the kit's fakes".into(),
             ))),
         }
     }
@@ -684,6 +702,8 @@ impl KitBuilder {
             replies,
             folder,
             picked: Mutex::new(self.picked),
+            jobs: Mutex::new(JobRules::default()),
+            started: Mutex::new(Vec::new()),
         });
         let (engine_end, host_end) =
             UnixStream::pair().map_err(|e| KitError::Setup(format!("socket pair: {e}")))?;
@@ -754,6 +774,11 @@ fn reader_loop(
                 let _ = write_frame(&mut &*g, &msg);
             }
             FromHost::Loaded { offers, .. } => {
+                {
+                    let mut j = lock(&shared.jobs);
+                    j.commands = offers.commands.clone();
+                    j.doing = Doing::Idle;
+                }
                 let _ = tx.send(Ev::Loaded(offers));
             }
             FromHost::LoadFailed { text, .. } => {
@@ -826,9 +851,19 @@ impl Kit {
     }
 
     fn call(&mut self, call: Call) -> Result<CallOutput, CallError> {
+        let r = self.call_running(call);
+        lock(&self.shared.jobs).doing = Doing::Idle;
+        r
+    }
+
+    fn call_running(&mut self, call: Call) -> Result<CallOutput, CallError> {
         let id = CallId(self.next_call);
         self.next_call += 1;
         let faults_before = lock(&self.shared.published).faults.len();
+        lock(&self.shared.jobs).doing = match call {
+            Call::Ui { .. } => Doing::Ui,
+            _ => Doing::Other,
+        };
         {
             let mut g = lock(&self.write);
             write_frame(
@@ -962,14 +997,46 @@ impl Kit {
         self.time_event(dhruva_plugin_protocol::TimeEvent::FieldReplaced(id.into()))
     }
 
-    /// A press, a toggle, a typed value in one of the plugin's panels.
+    /// A press, a toggle, a typed value in one of the plugin's panels. If
+    /// the plugin starts a job with `jobs.start` while it handles it, the
+    /// job runs when this call has returned, as it does in the app, and ends
+    /// before this returns (a job that never ends ends with
+    /// [`CallError::TimedOut`]). What it did is in [`Kit::started_jobs`]; a
+    /// failed job is not an error of `ui`.
     pub fn ui(&mut self, panel: &str, node: &str, action: UiAction) -> Result<(), CallError> {
-        self.call(Call::Ui {
+        let r = self.call(Call::Ui {
             panel: panel.to_string(),
             node: node.to_string(),
             action,
-        })
-        .map(|_| ())
+        });
+        let pending = lock(&self.shared.jobs).pending.take();
+        // A call that faulted starts nothing.
+        let (Ok(_), Some(p)) = (&r, pending) else {
+            return r.map(|_| ());
+        };
+        let result = self
+            .call(Call::Job {
+                job: p.job,
+                name: p.name.clone(),
+                args: p.args.clone(),
+            })
+            .and_then(|o| match o {
+                CallOutput::Value(v) => Ok(v),
+                CallOutput::Done => Err(CallError::Failed("the job gave no value".into())),
+            });
+        lock(&self.shared.started).push(StartedJob {
+            job: p.job,
+            name: p.name,
+            args: p.args,
+            result,
+        });
+        Ok(())
+    }
+
+    /// The jobs the plugin started with `jobs.start` while it handled a
+    /// press ([`Kit::ui`]), in order, with how each ended.
+    pub fn started_jobs(&self) -> Vec<StartedJob> {
+        lock(&self.shared.started).clone()
     }
 
     /// A new fix: the fake `nav` now answers with it, stamped with the fake

@@ -530,3 +530,100 @@ fn a_time_event_for_a_guest_without_the_export_is_an_error_not_a_panic() {
     // The plugin is fine afterwards.
     assert!(kit.faults().is_empty());
 }
+
+// ------------------------------------------------------------ jobs.start
+
+fn press(kit: &mut dhruva_plugin_testkit::Kit, node: &str) {
+    kit.ui("main", node, dhruva_plugin_testkit::UiAction::Press)
+        .expect("the press is handled");
+}
+
+fn log_texts(kit: &dhruva_plugin_testkit::Kit) -> Vec<String> {
+    kit.logs().into_iter().map(|l| l.text).collect()
+}
+
+#[test]
+fn a_press_that_starts_a_job_runs_it_after_the_press_returns() {
+    let mut kit = plugin("kit-probe").start().expect("starts");
+    press(&mut kit, "start");
+    let started = kit.started_jobs();
+    assert_eq!(started.len(), 1, "{started:?}");
+    assert_eq!(started[0].name, "work");
+    let job = started[0].job;
+    assert_eq!(
+        started[0].result,
+        Ok(Value::Text(format!("work {job} args=0")))
+    );
+    // The plugin was told the same id, at once.
+    assert!(log_texts(&kit).contains(&format!("start work: job {job}")));
+    // The job's progress shows like any job's.
+    assert_eq!(kit.progress(), vec![(job, Some(0.5), "half".to_string())]);
+    // Another press starts another job, with a new id.
+    press(&mut kit, "start-with-args");
+    let started = kit.started_jobs();
+    assert_eq!(started.len(), 2);
+    assert_ne!(started[1].job, job);
+    assert_eq!(started[1].args.len(), 2);
+    assert_eq!(
+        started[1].result,
+        Ok(Value::Text(format!("work {} args=2", started[1].job)))
+    );
+    press(&mut kit, "start-at");
+    assert_eq!(kit.started_jobs()[2].name, "work-at");
+    assert!(kit.faults().is_empty(), "{:?}", kit.faults());
+}
+
+#[test]
+fn start_is_refused_from_init_events_commands_and_jobs() {
+    let mut kit = plugin("kit-probe").fix(60.0, 5.0).start().expect("starts");
+    assert_eq!(
+        kit.command("init-start", &[]),
+        Ok(Value::Text("start work: HostError::NotAllowed".into()))
+    );
+    // From an event: the probe wants fixes.
+    kit.push_fix(60.1, 5.1).expect("a fix");
+    assert!(log_texts(&kit).contains(&"event start work: HostError::NotAllowed".to_string()));
+    // From a command.
+    assert_eq!(
+        kit.command("start", &[]),
+        Ok(Value::Text("start work: HostError::NotAllowed".into()))
+    );
+    // From a job: refused, not busy.
+    press(&mut kit, "start");
+    assert!(log_texts(&kit).contains(&"job start work: HostError::NotAllowed".to_string()));
+    assert!(kit.started_jobs().len() == 1, "only the press started one");
+}
+
+#[test]
+fn start_refuses_what_is_not_an_offered_job_or_has_bad_arguments() {
+    let mut kit = plugin("kit-probe").start().expect("starts");
+    press(&mut kit, "start-not-a-job");
+    press(&mut kit, "start-unknown");
+    press(&mut kit, "start-bad-args");
+    let logs = log_texts(&kit);
+    for line in [
+        "start check: HostError::InvalidInput",
+        "start nope: HostError::InvalidInput",
+        "start work: HostError::InvalidInput",
+    ] {
+        assert!(logs.iter().any(|l| l.starts_with(line)), "{line}: {logs:?}");
+    }
+    assert!(kit.started_jobs().is_empty());
+}
+
+#[test]
+fn a_second_start_in_one_press_is_busy() {
+    let mut kit = plugin("kit-probe").start().expect("starts");
+    press(&mut kit, "start-twice");
+    let logs = log_texts(&kit);
+    let first = kit.started_jobs();
+    assert_eq!(first.len(), 1, "one job ran");
+    assert!(logs.contains(&format!("start work: job {}", first[0].job)));
+    assert!(
+        logs.contains(&"start work: HostError::Busy".to_string()),
+        "{logs:?}"
+    );
+    // The next press may start one again.
+    press(&mut kit, "start");
+    assert_eq!(kit.started_jobs().len(), 2);
+}

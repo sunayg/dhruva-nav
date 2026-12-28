@@ -60,12 +60,11 @@ For the host's tests. Each does one thing, and nothing else.
 | `storage-ops` | drives `storage` and `files`: write, read, set-size, size, list, remove, rename, fill, fill-files, read-all, pick, pick-read, pick-drop, picks | `run-command("go")`; jobs `script` (the fixed scripts, job `read-big` for the perf test) |
 | `host-block` | makes one host call (a log line) in `go` and in the job `work`; the tests block that call | `run-command("go")`, job `work` |
 | `old-interface` | built for a made-up `dhruva:plugin@0.0.9`; the host refuses it at load with "Rebuild this plugin for this Dhruva" | load |
-| `chart-query-stub` | checks a segment, asks for a safety mask and reads the safety depth (`chart-query`, stage 5); only has to build, the host refuses it at load | load |
+| `drafts-later-stub` | proposes a stage 6 draft (`drafts-later`, still reserved and `@unstable`); only has to build, the host refuses it at load | load |
 
 ## `kit-probe`: for the test kit
 
 Not a sample and not bad: a plugin whose commands call the host API and
 answer with a short text (`check`, `mask`, `depth`, `fields`, `fetch`,
-`show`, `messy`). `crates/dhruva-plugin-testkit` tests use it. It imports the
-reserved, unstable `fields` and `chart-query`, so the real host refuses it at
-load; only the kit links fakes for them.
+`show`, `messy`). `crates/dhruva-plugin-testkit` tests use it. It uses
+`fields` and `chart-query`, which the kit answers with fakes.
