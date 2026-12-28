@@ -363,11 +363,14 @@ void main() {
       await s.pause(const Duration(seconds: 1));
       await _panelShow(s, _node('size'));
       _say('big request: ${_textOf(_node('size'))}');
-      // Over the plugin's 48 MB file cap: no ask, refused at once.
-      await _panelTap(s, 'download');
-      await s.pause(const Duration(seconds: 3));
-      await _waitJob(s, 'too big');
-      await _panelShow(s, _node('msg-0'));
+      // Over the plugin's 48 MB file cap: Download is off, with the reason,
+      // and no job starts.
+      expect(
+        find.text('Too big: smaller area'),
+        findsWidgets,
+        reason: 'Download is off: too big',
+      );
+      expect(_node('progress'), findsNothing, reason: 'no job started');
       await s.screenshot('too-big');
       // 4 days of the same area: between 10 and 48 MB, so it asks.
       await s.api.pluginUi(

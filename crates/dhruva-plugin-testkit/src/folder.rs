@@ -320,14 +320,6 @@ impl KitFolder {
         }
     }
 
-    /// A finished download: the whole body, under the same rules, with the
-    /// name rule of `to-file` ([`safe_file_name`]). Over the quota or the cap
-    /// on entries it is `TooLarge`, as in the engine (storage says "no
-    /// room"; a download says too large). One difference from the
-    /// engine: the engine writes a download beside the old file and swaps, so
-    /// it needs room for the whole new body while the old file is still there;
-    /// the kit counts only what the file grows by, so a replacing download
-    /// that the engine would refuse for room can pass here.
     /// What the engine checks before it fetches into a file: the folder has
     /// room at all, and the name is one plain name.
     pub fn precheck_download(&self, name: &str) -> Result<(), HostError> {
@@ -338,6 +330,14 @@ impl KitFolder {
         Ok(())
     }
 
+    /// A finished download: the whole body, under the same rules, with the
+    /// name rule of `to-file` ([`safe_file_name`]). Over the quota or the cap
+    /// on entries it is `TooLarge`, as in the engine (storage says "no
+    /// room"; a download says too large). One difference from the
+    /// engine: the engine writes a download beside the old file and swaps, so
+    /// it needs room for the whole new body while the old file is still there;
+    /// the kit counts only what the file grows by, so a replacing download
+    /// that the engine would refuse for room can pass here.
     pub fn write_whole(&self, name: &str, body: &[u8]) -> Result<(), HostError> {
         if self.limit_bytes == 0 {
             return Err(HostError::NotAllowed);
