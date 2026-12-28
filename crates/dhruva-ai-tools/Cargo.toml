@@ -62,6 +62,7 @@ unicode-normalization = { version = "0.1", optional = true }
 uuid = { workspace = true, optional = true }
 
 [dev-dependencies]
+chrono.workspace = true
 image.workspace = true
 schemars = "1"
 serde_json.workspace = true
@@ -106,3 +107,7 @@ required-features = ["gate"]
 [[test]]
 name = "live"
 required-features = ["gate"]
+
+[[test]]
+name = "live_tools"
+required-features = ["reader"]

@@ -1,0 +1,796 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The tools that need an open Dhruva, through the desk: a fake Dhruva on a
+//! real socket, and real draft files.
+
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use chrono::Utc;
+use dhruva_ai_tools::desk::{Call, Desk, DeskConfig, DeskHooks, Reply};
+use dhruva_ai_tools::drafts_box::{DraftBox, DraftState, Proposal};
+use dhruva_ai_tools::gate::{Allow, AppGrant, AppKey, Grants};
+use dhruva_ai_tools::live::{
+    AlarmsNow, Ask, BoatNow, DraftNow, FixNow, Live, No, OpenDesk, RouteNow, Told, WeatherAsk,
+    WeatherNow, WeatherValue,
+};
+use dhruva_ai_tools::reader::ReaderConfig;
+use dhruva_ai_tools::tools::*;
+use dhruva_core::LatLon;
+use dhruva_engine::store::Store;
+use dhruva_engine::{Engine, EngineConfig, Route, Waypoint};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use uuid::Uuid;
+
+const NAME: &str = "Test app";
+const NAV: &str = "Check it on the chart. Not for primary navigation.";
+const NOTHING: &str = "Nothing is saved or started until a person approves it in Dhruva.";
+const CLOSED: &str = "Can't tell: Dhruva is not open on this computer, or needs an update.";
+const ALARMS_CLOSED: &str = "Can't tell: Dhruva is not open on this computer, or needs an update. \
+     This does not mean that all is well. Look at Dhruva.";
+const NO_ANSWER: &str = "Can't tell: Dhruva did not answer in time. Look at Dhruva.";
+const LATE: &str = "Look at my_drafts before you propose again. Nothing is saved or started \
+     until a person approves it in Dhruva.";
+const WAITS: &str = "The draft waits. A person sees it when Dhruva next opens on this computer.";
+const FIXED: &str = "Not connected. In Dhruva, open Settings › Connected apps.";
+const ALL: Allow = Allow {
+    routes: true,
+    position: true,
+};
+
+struct World {
+    tmp: TempDir,
+}
+
+impl World {
+    fn new() -> World {
+        let w = World::bare();
+        let mut cfg = EngineConfig::new(w.data(), Vec::new());
+        cfg.no_tick_thread = true;
+        cfg.plugins_disabled = true;
+        let e = Engine::open(cfg).unwrap();
+        assert!(e.wait_for_data_open(Duration::from_secs(10)));
+        w
+    }
+
+    /// Without Dhruva's data file.
+    fn bare() -> World {
+        let tmp = TempDir::new().unwrap();
+        fs::create_dir_all(tmp.path().join("dhruva")).unwrap();
+        World { tmp }
+    }
+
+    fn data(&self) -> PathBuf {
+        self.tmp.path().join("dhruva")
+    }
+
+    fn own(&self) -> PathBuf {
+        self.tmp.path().join("own")
+    }
+
+    fn config(&self) -> DeskConfig {
+        DeskConfig {
+            name: NAME.into(),
+            dhruva_data: self.data(),
+            reader: ReaderConfig {
+                own_dir: self.own(),
+                dhruva_data: Some(self.data()),
+                charts: Vec::new(),
+                tides: Vec::new(),
+            },
+        }
+    }
+
+    fn desk(&self) -> Desk {
+        Desk::new(self.config()).unwrap()
+    }
+
+    fn desk_with(&self, hooks: DeskHooks) -> Desk {
+        Desk::with_hooks(self.config(), hooks).unwrap()
+    }
+
+    fn let_in(&self, allow: Allow) -> AppGrant {
+        let key = AppKey::load_or_make(&self.own(), NAME).unwrap();
+        Grants::at(&self.data())
+            .add(NAME, &key.sha256(), allow)
+            .unwrap()
+    }
+
+    fn save_route(&self, name: &str, points: usize) -> Route {
+        let route = Route {
+            id: Uuid::new_v4(),
+            name: name.into(),
+            points: (0..points)
+                .map(|i| Waypoint {
+                    id: Uuid::new_v4(),
+                    name: "Secret point".into(),
+                    pos: LatLon {
+                        lat: 40.0 + i as f64 * 0.1,
+                        lon: -73.95,
+                    },
+                    sym: None,
+                    note: None,
+                    created: None,
+                    eta: None,
+                })
+                .collect(),
+        };
+        Store::open(&self.data().join("dhruva.sqlite"))
+            .unwrap()
+            .save_route(&route)
+            .unwrap();
+        route
+    }
+
+    fn drafts(&self, app: &AppGrant) -> DraftBox {
+        DraftBox::at(&self.own(), app.id)
+    }
+
+    fn open(&self, fake: Fake) -> (OpenDesk, Arc<Fake>) {
+        let fake = Arc::new(fake);
+        (OpenDesk::start(&self.data(), fake.clone()).unwrap(), fake)
+    }
+}
+
+type Act = Box<dyn Fn(&AppGrant, &Ask) -> Result<Told, No> + Send + Sync>;
+
+struct Fake {
+    act: Act,
+    asked: Mutex<Vec<Ask>>,
+}
+
+impl Live for Fake {
+    fn answer(&self, app: &AppGrant, ask: Ask, _: Instant) -> Result<Told, No> {
+        self.asked.lock().unwrap().push(ask.clone());
+        (self.act)(app, &ask)
+    }
+
+    fn mind(&self) {}
+}
+
+fn fake(act: impl Fn(&AppGrant, &Ask) -> Result<Told, No> + Send + Sync + 'static) -> Fake {
+    Fake {
+        act: Box::new(act),
+        asked: Mutex::default(),
+    }
+}
+
+fn fix(age_s: i64) -> FixNow {
+    FixNow {
+        lat_deg: 40.123456,
+        lon_deg: -73.9,
+        age_s,
+        accuracy_m: Some(4.0),
+        sog_kn: Some(5.25),
+        cog_deg: Some(359.7),
+    }
+}
+
+fn boat(age_s: i64, simulator: bool) -> Told {
+    Told::Boat(BoatNow {
+        fix: Some(fix(age_s)),
+        simulator,
+        route: Some(RouteNow {
+            name: Some("Home\nrun".into()),
+            next_name: Some("Bar".into()),
+            next_point: Some(2),
+            points: 3,
+            to_next_nm: Some(1.234),
+            bearing_deg: Some(90.0),
+            off_track_nm: Some(0.1),
+            arrive_ms: Some(0),
+        }),
+    })
+}
+
+fn alarms() -> AlarmsNow {
+    AlarmsNow {
+        known: true,
+        anchor: "off".into(),
+        anchor_alarm: false,
+        anchor_distance_m: None,
+        anchor_radius_m: None,
+        mob: false,
+        mob_sounding: false,
+        mob_elapsed_s: None,
+        problems: Vec::new(),
+    }
+}
+
+/// A Dhruva that answers drafts from the real files.
+fn reads_drafts(w: &World) -> Fake {
+    let own = w.own();
+    fake(move |app, ask| {
+        let Ask::Draft { id } = ask else {
+            return Err(No::Failed);
+        };
+        let waiting = DraftBox::at(&own, app.id)
+            .read(*id, &app.key_sha256, Utc::now())
+            .map_err(No::Refused)?;
+        let summary = match waiting.proposal {
+            Proposal::Route { name, points } => format!("{name}: {} points", points.len()),
+            Proposal::Marks { marks } => format!("{} marks", marks.len()),
+            Proposal::Follow { .. } => "Follow".to_string(),
+        };
+        Ok(Told::Draft(DraftNow {
+            summary,
+            warning: Some("Not checked yet.".into()),
+        }))
+    })
+}
+
+fn said(r: Reply) -> (String, bool) {
+    let Answer::Text(text) = r.answer else {
+        panic!("{:?}", r.answer);
+    };
+    (text, r.is_error)
+}
+
+/// A good answer, which ends with the fixed note.
+fn ok(r: Reply) -> Value {
+    let (text, is_error) = said(r);
+    assert!(!is_error, "{text}");
+    assert!(text.ends_with(&format!("\"note\":\"{NAV}\"}}")), "{text}");
+    serde_json::from_str(&text).unwrap()
+}
+
+fn error(r: Reply) -> String {
+    let (text, is_error) = said(r);
+    assert!(is_error, "{text}");
+    text
+}
+
+fn route_call() -> Call {
+    Call::ProposeRoute(ProposeRouteArgs {
+        name: "To the bar".into(),
+        points: [40.0, 40.1]
+            .map(|lat_deg| RoutePoint {
+                lat_deg,
+                lon_deg: -73.95,
+                name: None,
+            })
+            .to_vec(),
+        note: None,
+    })
+}
+
+fn marks_call() -> Call {
+    Call::ProposeMarks(ProposeMarksArgs {
+        points: vec![MarkPoint {
+            lat_deg: 40.0,
+            lon_deg: -73.95,
+            name: "Rock".into(),
+        }],
+        note: Some("Seen at low water".into()),
+    })
+}
+
+fn follow(route: &str) -> Call {
+    Call::ProposeFollow(ProposeFollowArgs {
+        route: route.into(),
+        note: None,
+    })
+}
+
+fn at_point(hours: u32, step_h: u32) -> Call {
+    Call::Weather(WeatherArgs {
+        point: Some(Point {
+            lat_deg: 40.0,
+            lon_deg: -73.95,
+        }),
+        time_utc: Some("2026-05-01T00:00:00Z".into()),
+        hours: Some(hours),
+        step_h: Some(step_h),
+        ..WeatherArgs::default()
+    })
+}
+
+fn along(route: &str) -> Call {
+    Call::Weather(WeatherArgs {
+        route: Some(RouteRef::Saved(route.into())),
+        time_utc: Some("2026-05-01T00:00:00Z".into()),
+        speed_kn: Some(6.0),
+        ..WeatherArgs::default()
+    })
+}
+
+fn wind(places: &[WeatherAsk]) -> Result<Told, No> {
+    Ok(Told::Weather(WeatherNow {
+        available: true,
+        values: (0..places.len())
+            .map(|ask| WeatherValue {
+                ask,
+                what: "wind_kn".into(),
+                value: 12.346,
+                from_deg: Some(270.0),
+                towards_deg: None,
+                level: "10 m".into(),
+                source: "Model\nA".into(),
+                run_ms: 0,
+            })
+            .collect(),
+        unreadable: 0,
+    }))
+}
+
+#[test]
+fn boat_status_gives_the_position_and_the_route() {
+    let w = World::new();
+    w.let_in(ALL);
+    let (_open, _) = w.open(fake(|_, _| Ok(boat(5, false))));
+    let a = ok(w.desk().call(Call::BoatStatus));
+    assert_eq!(a["summary"], "Position from 5 seconds ago.");
+    assert_eq!(a["position"]["lat_deg"], 40.12346);
+    assert_eq!(a["age_s"], 5);
+    assert_eq!(a["cog_deg"], 0);
+    assert_eq!(a["sog_kn"], 5.3);
+    assert_eq!(a["route"]["to_next_nm"], 1.23);
+    assert_eq!(a["route"]["arrive_utc"], "1970-01-01T00:00:00Z");
+    assert!(a["source"].as_str().unwrap().contains("Dhruva"));
+}
+
+#[test]
+fn an_old_fix_and_the_simulator_are_said_first() {
+    let w = World::new();
+    w.let_in(ALL);
+    let (_open, _) = w.open(fake(|_, _| Ok(boat(14 * 60 + 20, true))));
+    let (text, _) = said(w.desk().call(Call::BoatStatus));
+    assert!(
+        text.starts_with(
+            "{\"summary\":\"The simulator is on. This is not the boat's real position. \
+             No new position for 14 minutes. The boat may have moved.\""
+        ),
+        "{text}"
+    );
+}
+
+#[test]
+fn route_names_from_dhruva_are_text_from_files() {
+    let w = World::new();
+    w.let_in(ALL);
+    let (_open, _) = w.open(fake(|_, _| Ok(boat(1, false))));
+    let a = ok(w.desk().call(Call::BoatStatus));
+    assert_eq!(a["route"]["name"], json!({"text_from_files": "Home run"}));
+    assert_eq!(a["route"]["next_name"], json!({"text_from_files": "Bar"}));
+}
+
+#[test]
+fn route_names_are_left_out_without_routes() {
+    let w = World::new();
+    w.let_in(Allow {
+        routes: false,
+        position: true,
+    });
+    let (_open, _) = w.open(fake(|_, _| Ok(boat(1, false))));
+    let (text, _) = said(w.desk().call(Call::BoatStatus));
+    assert!(!text.contains("Home") && !text.contains("Bar"), "{text}");
+}
+
+#[test]
+fn alarm_status_gives_each_state_and_no_verdict() {
+    let w = World::new();
+    w.let_in(ALL);
+    let (_open, _) = w.open(fake(|_, _| Ok(Told::Alarms(alarms()))));
+    let a = ok(w.desk().call(Call::AlarmStatus));
+    assert_eq!(a["anchor_watch"], "The anchor watch is off.");
+    assert_eq!(a["man_overboard"], false);
+    assert_eq!(
+        a["summary"],
+        "The anchor watch is off. This is one look, not a watch."
+    );
+    let text = a.to_string().to_lowercase();
+    assert!(!text.contains("well") && !text.contains("\"ok"), "{text}");
+}
+
+#[test]
+fn an_alarm_is_said_first_also_when_the_rest_is_not_known() {
+    let w = World::new();
+    w.let_in(ALL);
+    let known = Arc::new(Mutex::new(true));
+    let now = known.clone();
+    let (_open, _) = w.open(fake(move |_, _| {
+        Ok(Told::Alarms(AlarmsNow {
+            known: *now.lock().unwrap(),
+            anchor: "dragging".into(),
+            anchor_alarm: true,
+            mob: true,
+            ..alarms()
+        }))
+    }));
+    let desk = w.desk();
+    let a = ok(desk.call(Call::AlarmStatus));
+    assert_eq!(
+        a["summary"],
+        "The anchor alarm is on. A man overboard is active. Anchor watch: dragging. \
+         This is one look, not a watch."
+    );
+    *known.lock().unwrap() = false;
+    assert_eq!(
+        error(desk.call(Call::AlarmStatus)),
+        "Can't tell: Dhruva has not read its alarm state yet. Look at Dhruva. \
+         The anchor alarm is on. A man overboard is active."
+    );
+}
+
+#[test]
+fn closed_older_and_silent_dhruva_say_cant_tell() {
+    let w = World::new();
+    w.let_in(ALL);
+    let desk = w.desk();
+    // Closed, and also what an older Dhruva gives: no socket.
+    assert_eq!(error(desk.call(Call::AlarmStatus)), ALARMS_CLOSED);
+    assert_eq!(error(desk.call(Call::BoatStatus)), CLOSED);
+    assert_eq!(error(desk.call(at_point(0, 3))), CLOSED);
+    // Silent: longer than the desk waits.
+    let (_open, _) = w.open(fake(|_, _| {
+        thread::sleep(Duration::from_secs(3));
+        Err(No::Failed)
+    }));
+    let desk = w.desk_with(DeskHooks {
+        wait: Some(Duration::from_secs(1)),
+        ..DeskHooks::default()
+    });
+    assert_eq!(error(desk.call(Call::AlarmStatus)), NO_ANSWER);
+}
+
+#[test]
+fn another_version_is_said() {
+    let w = World::new();
+    w.let_in(ALL);
+    let (_open, _) = w.open(fake(|_, _| Err(No::Version)));
+    assert_eq!(
+        error(w.desk().call(Call::AlarmStatus)),
+        "Dhruva and its MCP server are different versions. Restart both."
+    );
+}
+
+#[test]
+fn a_busy_dhruva_is_asked_again() {
+    let w = World::new();
+    w.let_in(ALL);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let (_open, _) = w.open(fake(move |_, _| {
+        if count.fetch_add(1, Ordering::SeqCst) == 0 {
+            Err(No::Busy)
+        } else {
+            Ok(boat(1, false))
+        }
+    }));
+    ok(w.desk().call(Call::BoatStatus));
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    // Near the end of the call it is not.
+    calls.store(0, Ordering::SeqCst);
+    let desk = w.desk_with(DeskHooks {
+        wait: Some(Duration::from_secs(3)),
+        ..DeskHooks::default()
+    });
+    assert_eq!(
+        error(desk.call(Call::BoatStatus)),
+        "Dhruva is busy. Ask again in a few seconds."
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn weather_at_a_point_gives_source_run_and_age() {
+    let w = World::new();
+    w.let_in(Allow {
+        routes: false,
+        position: false,
+    });
+    let (_open, dhruva) = w.open(fake(|_, ask| match ask {
+        Ask::Weather(places) => wind(places),
+        _ => Err(No::Failed),
+    }));
+    let a = ok(w.desk().call(at_point(72, 1)));
+    assert_eq!(a["places"].as_array().unwrap().len(), 73);
+    assert_eq!(a["places"][72]["time_utc"], "2026-05-04T00:00:00Z");
+    assert_eq!(a["places"][72]["values"][0]["value"], 12.35);
+    assert_eq!(a["places"][72]["values"][0]["from_deg"], 270);
+    assert_eq!(a["forecasts"].as_array().unwrap().len(), 1);
+    assert_eq!(a["forecasts"][0]["text_from_files"], "Model A");
+    assert_eq!(a["forecasts"][0]["run_utc"], "1970-01-01T00:00:00Z");
+    assert!(a["forecasts"][0]["age_h"].as_f64().unwrap() > 1000.0);
+    let sizes: Vec<usize> = dhruva
+        .asked
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|a| match a {
+            Ask::Weather(p) => p.len(),
+            _ => 0,
+        })
+        .collect();
+    assert_eq!(sizes, [25, 25, 23]);
+}
+
+#[test]
+fn one_failed_batch_is_the_whole_weather_answer() {
+    let w = World::new();
+    w.let_in(ALL);
+    let calls = AtomicUsize::new(0);
+    let (_open, _) = w.open(fake(move |_, ask| match ask {
+        Ask::Weather(places) if calls.fetch_add(1, Ordering::SeqCst) == 0 => wind(places),
+        _ => Err(No::Failed),
+    }));
+    assert_eq!(
+        error(w.desk().call(at_point(72, 1))),
+        "Can't tell: Dhruva could not answer. Look at Dhruva."
+    );
+}
+
+#[test]
+fn no_downloaded_weather_is_said() {
+    let w = World::new();
+    w.let_in(ALL);
+    let (_open, _) = w.open(fake(|_, _| {
+        Ok(Told::Weather(WeatherNow {
+            available: false,
+            values: Vec::new(),
+            unreadable: 0,
+        }))
+    }));
+    let a = ok(w.desk().call(at_point(0, 3)));
+    let none = "No downloaded weather covers this place and time.";
+    assert_eq!(a["message"], none);
+    assert_eq!(a["places"][0]["message"], none);
+}
+
+#[test]
+fn weather_on_a_saved_route_needs_routes_and_sends_only_points() {
+    let w = World::new();
+    w.save_route("Secret cove", 130);
+    let app = w.let_in(Allow {
+        routes: false,
+        position: true,
+    });
+    let (_open, dhruva) = w.open(fake(|_, ask| match ask {
+        Ask::Weather(places) => wind(places),
+        _ => Err(No::Failed),
+    }));
+    let desk = w.desk();
+    let no = error(desk.call(along("Secret cove")));
+    assert!(no.starts_with("This app may not read saved routes"), "{no}");
+    assert!(dhruva.asked.lock().unwrap().is_empty());
+    Grants::at(&w.data())
+        .set_allow(app.id, app.allow, ALL)
+        .unwrap();
+    let a = ok(desk.call(along("Secret cove")));
+    assert_eq!(a["places"].as_array().unwrap().len(), 100);
+    assert_eq!(a["route_points_not_asked"], 30);
+    assert_eq!(a["route"]["text_from_files"], "Secret cove");
+    // The first and the last point, and the time the boat gets to it.
+    assert_eq!(a["places"][0]["time_utc"], "2026-05-01T00:00:00Z");
+    assert_eq!(a["places"][99]["lat_deg"], 52.9);
+    let sent = format!("{:?}", dhruva.asked.lock().unwrap());
+    assert!(!sent.contains("Secret"), "{sent}");
+}
+
+#[test]
+fn a_route_and_marks_become_drafts_that_dhruva_read() {
+    let w = World::new();
+    let app = w.let_in(Allow {
+        routes: false,
+        position: false,
+    });
+    let (_open, _) = w.open(reads_drafts(&w));
+    let desk = w.desk();
+    let a = ok(desk.call(route_call()));
+    assert_eq!(a["state"], "waiting");
+    assert_eq!(a["summary"]["text_from_files"], "To the bar: 2 points");
+    assert_eq!(a["warning"], "Not checked yet.");
+    assert_eq!(a["nothing_saved"], NOTHING);
+    // The same again is the same draft.
+    assert_eq!(ok(desk.call(route_call()))["draft_id"], a["draft_id"]);
+    let b = ok(desk.call(marks_call()));
+    assert_eq!(b["summary"]["text_from_files"], "1 marks");
+    assert_eq!(w.drafts(&app).waiting().len(), 2);
+}
+
+#[test]
+fn a_route_waits_when_dhruva_is_closed_and_my_drafts_says_so() {
+    let w = World::new();
+    let app = w.let_in(ALL);
+    let desk = w.desk();
+    let a = ok(desk.call(route_call()));
+    assert_eq!(a["message"], WAITS);
+    assert_eq!(a["nothing_saved"], NOTHING);
+    let mine = ok(desk.call(Call::MyDrafts));
+    assert_eq!(mine["drafts"][0]["draft_id"], a["draft_id"]);
+    assert_eq!(mine["drafts"][0]["state"], "waiting");
+    assert_eq!(
+        mine["drafts"][0]["what"]["text_from_files"],
+        "Route “To the bar” (2 points)"
+    );
+    // What a person then did.
+    let id: Uuid = a["draft_id"].as_str().unwrap().parse().unwrap();
+    let saved = Uuid::new_v4();
+    w.drafts(&app)
+        .end(id, DraftState::Approved, &[saved], None)
+        .unwrap();
+    let mine = ok(desk.call(Call::MyDrafts));
+    assert_eq!(mine["drafts"][0]["state"], "approved");
+    assert_eq!(mine["drafts"][0]["saved_ids"], json!([saved]));
+}
+
+#[test]
+fn my_drafts_shows_only_this_apps() {
+    let w = World::new();
+    w.let_in(ALL);
+    let other = DraftBox::at(&w.own(), Uuid::new_v4());
+    other
+        .put(
+            &AppKey::from_bytes([7; 32]).sha256(),
+            &Proposal::Follow {
+                route: Uuid::new_v4(),
+            },
+            None,
+            Utc::now(),
+        )
+        .unwrap();
+    let mine = ok(w.desk().call(Call::MyDrafts));
+    assert_eq!(mine["drafts"], json!([]));
+}
+
+#[test]
+fn a_proposal_is_refused_where_dhruva_is_not_set_up() {
+    let w = World::bare();
+    let key = AppKey::load_or_make(&w.own(), NAME).unwrap();
+    let app = Grants::at(&w.own()).add(NAME, &key.sha256(), ALL).unwrap();
+    let no = error(w.desk().call(route_call()));
+    assert!(no.starts_with("Dhruva is not set up"), "{no}");
+    assert!(w.drafts(&app).waiting().is_empty());
+}
+
+#[test]
+fn what_is_wrong_with_a_proposal_is_said() {
+    let w = World::new();
+    w.let_in(ALL);
+    let one = Call::ProposeRoute(ProposeRouteArgs {
+        name: "x".into(),
+        points: Vec::new(),
+        note: None,
+    });
+    assert_eq!(error(w.desk().call(one)), "A route takes 2 to 500 points.");
+}
+
+#[test]
+fn follow_needs_an_open_dhruva_and_leaves_no_file() {
+    let w = World::new();
+    let route = w.save_route("Home", 3);
+    let app = w.let_in(ALL);
+    let desk = w.desk();
+    assert_eq!(
+        error(desk.call(follow("Home"))),
+        format!("Dhruva must be open to propose following a route. {NOTHING}")
+    );
+    assert!(w.drafts(&app).waiting().is_empty());
+
+    let following = "A route is being followed. A person must stop it first.";
+    let (open, _) = w.open(fake(move |_, _| Err(No::Refused(following.into()))));
+    assert_eq!(
+        error(desk.call(follow("Home"))),
+        format!("{following} {NOTHING}")
+    );
+    assert!(w.drafts(&app).waiting().is_empty());
+    drop(open);
+
+    let (_open, dhruva) = w.open(reads_drafts(&w));
+    let a = ok(desk.call(follow(&route.id.to_string())));
+    assert_eq!(a["state"], "waiting");
+    assert_eq!(w.drafts(&app).waiting().len(), 1);
+    assert_eq!(dhruva.asked.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_reason_from_dhruva_with_a_path_is_not_passed_on() {
+    let w = World::new();
+    w.let_in(ALL);
+    let (_open, _) = w.open(fake(|_, _| Err(No::Refused("no /home/x/file".into()))));
+    assert_eq!(
+        error(w.desk().call(route_call())),
+        "Dhruva refused this. Look at my_drafts."
+    );
+}
+
+#[test]
+fn a_timed_out_proposal_points_to_my_drafts() {
+    let w = World::new();
+    w.save_route("Home", 3);
+    let app = w.let_in(ALL);
+    let (_open, _) = w.open(fake(|_, _| {
+        thread::sleep(Duration::from_secs(3));
+        Err(No::Failed)
+    }));
+    let desk = w.desk_with(DeskHooks {
+        wait: Some(Duration::from_secs(1)),
+        ..DeskHooks::default()
+    });
+    assert_eq!(error(desk.call(route_call())), LATE);
+    // The route's file stays; a follow's is taken back.
+    thread::sleep(Duration::from_secs(3));
+    assert_eq!(error(desk.call(follow("Home"))), LATE);
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(w.drafts(&app).waiting().len(), 1);
+}
+
+#[test]
+fn removed_halfway_gets_the_fixed_text_open_and_closed() {
+    let w = World::new();
+    w.save_route("Home", 3);
+    for open in [false, true] {
+        let _open = open.then(|| w.open(reads_drafts(&w)));
+        for call in [
+            Call::BoatStatus,
+            Call::MyDrafts,
+            route_call(),
+            follow("Home"),
+        ] {
+            let app = w.let_in(ALL);
+            let data = w.data();
+            let desk = w.desk_with(DeskHooks {
+                after_work: Some(Arc::new(move || {
+                    let _ = Grants::at(&data).remove(app.id);
+                })),
+                ..DeskHooks::default()
+            });
+            assert_eq!(said(desk.call(call)), (FIXED.to_string(), true));
+        }
+    }
+}
+
+#[test]
+fn a_long_weather_answer_leaves_places_out_and_says_so() {
+    let w = World::new();
+    w.save_route("Long", 100);
+    w.let_in(ALL);
+    let (_open, _) = w.open(fake(|_, ask| {
+        let Ask::Weather(places) = ask else {
+            return Err(No::Failed);
+        };
+        let Ok(Told::Weather(mut weather)) = wind(places) else {
+            return Err(No::Failed);
+        };
+        let each = weather.values.clone();
+        for _ in 0..9 {
+            weather.values.extend(each.clone());
+        }
+        Ok(Told::Weather(weather))
+    }));
+    let a = ok(w.desk().call(along("Long")));
+    let places = a["places"].as_array().unwrap();
+    assert!(places.len() < 100);
+    assert_eq!(places[0]["lat_deg"], 40.0);
+    assert_eq!(places[places.len() - 1]["lat_deg"], 49.9);
+    let left = format!("{} of 100 places", 100 - places.len());
+    assert!(a["places_not_shown"].as_str().unwrap().contains(&left));
+}
+
+#[test]
+fn a_problem_with_a_path_in_it_is_not_passed_on() {
+    let w = World::new();
+    w.let_in(ALL);
+    let (_open, _) = w.open(fake(|_, _| {
+        Ok(Told::Alarms(AlarmsNow {
+            problems: vec!["cannot read /home/x/safety.sqlite".into()],
+            ..alarms()
+        }))
+    }));
+    let a = ok(w.desk().call(Call::AlarmStatus));
+    assert_eq!(
+        a["problems"][0]["text_from_files"],
+        "Dhruva reports a problem. Look at Dhruva."
+    );
+    assert!(
+        a["summary"]
+            .as_str()
+            .unwrap()
+            .starts_with("Dhruva reports a problem")
+    );
+}
