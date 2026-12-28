@@ -179,6 +179,9 @@ The rules, all kept by the engine:
   ends; the Cancel of its progress bar still reaches it at once.)
 - It needs no permission. The job can use only what your permissions give.
 - Progress, cancel (the flag, then 5 s) and a crash are as for any job.
+- When the job ends with your panel closed, its chip on the chart shows the
+  text `run-job` returned, or its error. Return one short line for the
+  person ("Arrive Tue 06:16 UTC"), never data; keep data in your own state.
 
 **Chart time and fields.** Ask for the `ChartTime` or `FieldsChanged` kind in
 `wants` and the engine tells you through `on-time-event`. The SDK exports a
@@ -776,7 +779,7 @@ The engine and the plugin host enforce these. Plan for them.
 | Drafts waiting | 20 per source and about 4 MiB of them (the longest route, 10,000 points, fits); gone after 24 hours. Over either, the proposal is refused (`invalid-input`), no strike |
 | Notices | 1 a minute shown per plugin; more are folded into a count |
 | Network | 4 requests at once, 30 s to connect; 30 s with no bytes ends a request; a reply kept in memory takes 2 minutes at most, a download to a file 60 minutes; downloads count against the data folder |
-| Calls to the engine | 100 a second per plugin; storage and picked-file calls are exempt, the file pool bounds them |
+| Calls to the engine | 100 a second per plugin, then `rate-limited`: wait up to a second and ask again; storage and picked-file calls are exempt, the file pool bounds them |
 | Plugin code | 12 MiB |
 
 Deadlines: `init` gets 10 s the first time after an install or update, 5 s

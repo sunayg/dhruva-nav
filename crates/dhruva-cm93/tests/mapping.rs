@@ -162,6 +162,22 @@ fn class_renames() {
 }
 
 #[test]
+fn an_intertidal_area_keeps_that_it_dries() {
+    // `ITDARE` becomes a depth area, mostly with no depth. That it covers
+    // and uncovers is known, and must not be lost with the class.
+    let (class, a) = map("ITDARE", 4, &[]);
+    assert_eq!(class, "DEPARE");
+    assert_eq!(get(&a, "WATLEV"), Some("4"));
+    assert_eq!(get(&a, "DRVAL1"), None, "no depth is made up");
+    // The class decides, also against a `WATLEV` that says otherwise.
+    let (_, a) = map("ITDARE", 4, &[("WATLEV", "3")]);
+    assert_eq!(get(&a, "WATLEV"), Some("4"));
+    // Any other depth area says nothing of the kind.
+    let (_, a) = map("DEPARE", 4, &[]);
+    assert_eq!(get(&a, "WATLEV"), None);
+}
+
+#[test]
 fn colmar_becomes_colour() {
     let table = [
         (1, "4"),
