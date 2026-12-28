@@ -70,6 +70,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   AppAllow dco_decode_app_allow(dynamic raw);
 
   @protected
+  AppPlugin dco_decode_app_plugin(dynamic raw);
+
+  @protected
   bool dco_decode_bool(dynamic raw);
 
   @protected
@@ -404,6 +407,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<String> dco_decode_list_String(dynamic raw);
+
+  @protected
+  List<AppPlugin> dco_decode_list_app_plugin(dynamic raw);
 
   @protected
   List<ChartBandDto> dco_decode_list_chart_band_dto(dynamic raw);
@@ -1029,6 +1035,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   AppAllow sse_decode_app_allow(SseDeserializer deserializer);
 
   @protected
+  AppPlugin sse_decode_app_plugin(SseDeserializer deserializer);
+
+  @protected
   bool sse_decode_bool(SseDeserializer deserializer);
 
   @protected
@@ -1441,6 +1450,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<String> sse_decode_list_String(SseDeserializer deserializer);
+
+  @protected
+  List<AppPlugin> sse_decode_list_app_plugin(SseDeserializer deserializer);
 
   @protected
   List<ChartBandDto> sse_decode_list_chart_band_dto(
@@ -2245,6 +2257,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_app_allow(AppAllow self, SseSerializer serializer);
 
   @protected
+  void sse_encode_app_plugin(AppPlugin self, SseSerializer serializer);
+
+  @protected
   void sse_encode_bool(bool self, SseSerializer serializer);
 
   @protected
@@ -2786,6 +2801,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_list_String(List<String> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_app_plugin(
+    List<AppPlugin> self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_list_chart_band_dto(

@@ -219,6 +219,7 @@ fn reads_drafts(w: &World) -> Fake {
             Proposal::Route { name, points } => format!("{name}: {} points", points.len()),
             Proposal::Marks { marks } => format!("{} marks", marks.len()),
             Proposal::Follow { .. } => "Follow".to_string(),
+            Proposal::PluginRun { .. } => "Download".to_string(),
         };
         Ok(Told::Draft(DraftNow {
             summary,

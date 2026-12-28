@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 
 use dhruva_ai_tools::gate::{Allow, AppGrant, AppKey, Grants};
 use dhruva_ai_tools::live::{
-    AlarmsNow, Ask, BoatNow, DraftNow, Live, No, OpenDesk, Reached, Told, WeatherAsk, WeatherNow,
-    ask_dhruva,
+    AlarmsNow, Ask, BoatNow, DraftNow, ForecastNow, Live, No, OpenDesk, PluginsNow, Reached,
+    RunNow, Told, ToolNow, WeatherAsk, WeatherNow, ask_dhruva,
 };
 use dhruva_ai_tools::pairing::{Asked, PairingEvent, Window, ask};
 use dhruva_ai_tools::vpn::{Switch, save_switch};
@@ -118,8 +118,66 @@ fn plain() -> Arc<Fake> {
                 summary: id.to_string(),
                 warning: None,
             }),
+            Ask::Plugins => Told::Plugins(PluginsNow {
+                plugins: vec![],
+                left_out: vec!["Big".into()],
+            }),
+            Ask::PluginTool { tool, .. } => Told::PluginTool(ToolNow {
+                name: tool.clone(),
+                description: String::new(),
+                needs_yes: false,
+                input_schema: Some(serde_json::json!({"type": "object"})),
+            }),
+            // The arguments come back as the answer.
+            Ask::PluginRun { args, .. } => Told::Run(run(1, Some(args.clone()))),
+            Ask::PluginResult { run: n } => Told::Run(run(*n, None)),
         })
     })
+}
+
+fn run(n: u64, answer: Option<serde_json::Value>) -> RunNow {
+    RunNow {
+        run: n,
+        running: answer.is_none(),
+        text: String::new(),
+        answer,
+        failed: None,
+        forecasts: vec![ForecastNow {
+            source: "GFS".into(),
+            run_ms: 1,
+            last_valid_ms: 2,
+        }],
+    }
+}
+
+/// The largest arguments there are fit, also when every byte must be escaped
+/// on the way.
+#[test]
+fn the_plugin_questions_cross_with_8_kib_of_arguments() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = let_in(dir.path(), 1);
+    let live = plain();
+    let _desk = start(dir.path(), &live);
+    // 8 KiB of JSON, nearly all of it quotes.
+    let args = serde_json::json!({ "a": vec![""; 2728] });
+    assert!(args.to_string().len() > 8 * 1024 - 10 && args.to_string().len() <= 8 * 1024);
+    let (plugin, tool) = ("org.example.probe".to_string(), "echo".to_string());
+    let ask = Ask::PluginRun {
+        plugin: plugin.clone(),
+        tool: tool.clone(),
+        args: args.clone(),
+    };
+    let told = call(dir.path(), &app, 1, &ask);
+    assert!(
+        matches!(&told, Reached::Told(Told::Run(r)) if r.answer == Some(args.clone())),
+        "{told:?}"
+    );
+    let told = call(dir.path(), &app, 1, &Ask::Plugins);
+    assert!(matches!(told, Reached::Told(Told::Plugins(p)) if p.left_out == ["Big"]));
+    let told = call(dir.path(), &app, 1, &Ask::PluginTool { plugin, tool });
+    assert!(matches!(told, Reached::Told(Told::PluginTool(t)) if t.input_schema.is_some()));
+    let told = call(dir.path(), &app, 1, &Ask::PluginResult { run: 7 });
+    assert!(matches!(told, Reached::Told(Told::Run(r)) if r.run == 7 && r.running));
 }
 
 /// An answer that waits until the test lets it go.
@@ -307,7 +365,7 @@ fn made_up_removed_and_replayed_proofs_get_nothing_and_no_work() {
     let extra = good.replacen('{', "{\"allow\":true,", 1);
     assert_eq!(send(&mut stream, extra.as_bytes()), "");
     let (mut stream, _) = hello(dir.path());
-    assert_eq!(send(&mut stream, &[b'x'; 20_000]), "", "over 16 KiB");
+    assert_eq!(send(&mut stream, &[b'x'; 30_000]), "", "over 20 KiB");
     assert_eq!(live.answered.load(Ordering::SeqCst), 0);
 }
 

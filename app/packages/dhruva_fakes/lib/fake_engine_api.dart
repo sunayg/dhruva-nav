@@ -209,6 +209,46 @@ class FakeEngineApi extends EngineApi {
                 position: wanted.position,
                 lastUsedMs: a.lastUsedMs,
                 overVpn: a.overVpn,
+                plugins: a.plugins,
+              )
+            : a,
+    ];
+  }
+
+  @override
+  Future<void> setAppPlugin(
+    String app,
+    String plugin, {
+    required bool on,
+  }) async {
+    gateCalls.add('plugin $app $plugin $on');
+    final error = setAppError;
+    if (error != null) {
+      setAppError = null;
+      throw error;
+    }
+    apps = [
+      for (final a in apps)
+        a.id == app
+            ? ConnectedApp(
+                id: a.id,
+                name: a.name,
+                routes: a.routes,
+                position: a.position,
+                lastUsedMs: a.lastUsedMs,
+                overVpn: a.overVpn,
+                plugins: [
+                  for (final p in a.plugins)
+                    p.id == plugin
+                        ? AppPlugin(
+                            id: p.id,
+                            name: p.name,
+                            on_: on,
+                            needs: p.needs,
+                            network: p.network,
+                          )
+                        : p,
+                ],
               )
             : a,
     ];
@@ -260,6 +300,7 @@ class FakeEngineApi extends EngineApi {
           routes: routes,
           position: position,
           overVpn: asked.device != null,
+          plugins: const [],
         ),
       ];
     }

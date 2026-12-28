@@ -21,6 +21,9 @@
 //!   deleted, or any route starts. Approving it never replaces a followed
 //!   route and is refused during a MOB. There is no draft for the anchor
 //!   watch or a MOB.
+//! - An AI app can also ask for a plugin's download ([`DraftData::PluginRun`]).
+//!   The draft lasts 15 minutes; approving it starts the plugin's tool as the
+//!   person's own job.
 //! - The engine checks an AI's routes against the charts itself
 //!   ([`Engine::check_ai_draft`]). The hash covers what it found, so a yes to
 //!   an older answer is refused. A finding warns; the person decides.
@@ -38,8 +41,9 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use dhruva_core::{LatLon, distance_nm};
 use dhruva_plugin_protocol::{
-    ChartOptions, ChartSegment, DraftProposal, HostError, MAX_CHECK_SEGMENTS, MAX_FEATURE_POINTS,
-    MAX_LABEL_CHARS, MAX_MARKS_IN_BOX, MAX_POINT_NOTE_CHARS, ProposedData, check_eta_ms,
+    ChartOptions, ChartSegment, DraftProposal, HostError, MAX_ASSIST_ARGS_BYTES,
+    MAX_CHECK_SEGMENTS, MAX_FEATURE_POINTS, MAX_LABEL_CHARS, MAX_MARKS_IN_BOX,
+    MAX_POINT_NOTE_CHARS, ProposedData, check_ask_line, check_eta_ms,
 };
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -49,6 +53,7 @@ use crate::error::EngineError;
 use crate::mob::MobState;
 use crate::model::{Route, Track, TrackPoint, Waypoint};
 use crate::plugins::PluginEvent;
+use crate::plugins::assist::AssistRefused;
 use crate::plugins::notices::cut_chars;
 use crate::plugins::services::strip_text;
 use crate::route_check::{Asked, all_clear, findings};
@@ -129,6 +134,20 @@ pub enum DraftData {
     NewTrack(Track),
     /// Follow this saved route, as it was when it was proposed.
     StartRoute(Route),
+    /// Run a plugin's tool that uses the internet.
+    PluginRun {
+        /// The plugin's id.
+        plugin: String,
+        /// Its name, as shown.
+        name: String,
+        tool: String,
+        /// A JSON object.
+        args: String,
+        /// The plugin's line about what it will fetch.
+        asks: String,
+        /// The sites its manifest names.
+        hosts: Vec<String>,
+    },
 }
 
 /// What the engine's own chart check found on an AI's route.
@@ -181,6 +200,17 @@ pub fn estimated_bytes(data: &DraftData, note: Option<&str>, summary: &str) -> u
         DraftData::NewTrack(t) => {
             size_of::<Track>() + t.name.len() + t.points.len() * size_of::<TrackPoint>()
         }
+        DraftData::PluginRun {
+            plugin,
+            name,
+            tool,
+            args,
+            asks,
+            hosts,
+        } => {
+            let hosts: usize = hosts.iter().map(String::len).sum();
+            plugin.len() + name.len() + tool.len() + args.len() + asks.len() + hosts
+        }
     };
     size_of::<Draft>() + body + note.map_or(0, str::len) + summary.len()
 }
@@ -193,6 +223,8 @@ pub enum DraftKind {
     Track,
     /// Follow a saved route.
     StartRoute,
+    /// A plugin's download.
+    PluginRun,
 }
 
 /// A draft as the app lists it: everything but its points, which are many
@@ -203,8 +235,10 @@ pub struct DraftSummary {
     pub source: DraftSource,
     pub source_name: String,
     pub kind: DraftKind,
-    /// The route's or track's name; none for marks.
+    /// The route's or track's name, or the plugin's; none for marks.
     pub name: Option<String>,
+    /// The id of the plugin a [`DraftKind::PluginRun`] would run.
+    pub run_plugin: Option<String>,
     pub point_count: usize,
     pub summary: String,
     pub note: Option<String>,
@@ -280,6 +314,7 @@ impl From<&Draft> for DraftSummary {
                 Some(clean_name(&r.name, "Route")),
                 r.points.len(),
             ),
+            DraftData::PluginRun { name, .. } => (DraftKind::PluginRun, Some(name.clone()), 0),
         };
         DraftSummary {
             id: d.id,
@@ -287,6 +322,10 @@ impl From<&Draft> for DraftSummary {
             source_name: d.source_name.clone(),
             kind,
             name,
+            run_plugin: match &d.data {
+                DraftData::PluginRun { plugin, .. } => Some(plugin.clone()),
+                _ => None,
+            },
             point_count,
             summary: d.summary.clone(),
             note: d.note.clone(),
@@ -315,6 +354,14 @@ pub enum AiDraftData {
     New(ProposedData),
     /// Follow the saved route with this id.
     StartRoute(Uuid),
+    /// Run a plugin's tool that uses the internet. `asks` is the line the
+    /// plugin gave for `args`.
+    PluginRun {
+        plugin: String,
+        tool: String,
+        args: String,
+        asks: String,
+    },
 }
 
 /// [`AiDraftRefused::Bad`] texts for a draft that is not at fault: it waits.
@@ -335,6 +382,8 @@ pub enum AiDraftRefused {
     /// The saved routes or the alarm state cannot be read yet.
     NotReady,
     Bad(String),
+    /// The plugin can't be asked for this now.
+    Plugin(String),
 }
 
 /// How an AI's draft ended.
@@ -356,6 +405,22 @@ pub struct AiDraftEnd {
     pub end: DraftEnd,
     /// The ids of the route or marks that were saved.
     pub saved: Vec<Uuid>,
+}
+
+/// Why an approved download did not start, to show as it is.
+fn not_started(why: AssistRefused) -> String {
+    match why {
+        AssistRefused::InternetOff => "Turn on \"Plugins may use the internet\" first.".into(),
+        AssistRefused::Busy => "That plugin is busy. Try again in a moment.".into(),
+        AssistRefused::NotRunning => "That plugin is not running.".into(),
+        AssistRefused::Blocked => {
+            "That plugin broke on an AI app's question. Restart Dhruva first.".into()
+        }
+        AssistRefused::NoSuchTool | AssistRefused::NeedsYes => {
+            "That plugin no longer offers this.".into()
+        }
+        AssistRefused::Bad(why) => why,
+    }
 }
 
 // ------------------------------------------------------------ building
@@ -474,6 +539,14 @@ pub fn summarise(data: &DraftData) -> String {
             summary_name(&t.name),
             path_nm(t.points.iter().map(|p| p.pos))
         ),
+        // The plugin's name comes first, so that its line can't pass for
+        // Dhruva's.
+        DraftData::PluginRun {
+            name, asks, hosts, ..
+        } => format!(
+            "{name} wants to download: {asks}\nFrom {}",
+            hosts.join(", ")
+        ),
     }
 }
 
@@ -527,6 +600,17 @@ pub fn check(data: &DraftData) -> std::result::Result<(), String> {
                 return Err("the route has no points".into());
             }
             r.points.iter().try_for_each(|p| pos(&p.pos))
+        }
+        DraftData::PluginRun {
+            args, asks, hosts, ..
+        } => {
+            if args.len() > MAX_ASSIST_ARGS_BYTES {
+                return Err("the question is over 8 KiB".into());
+            }
+            if hosts.is_empty() {
+                return Err("the plugin names no site".into());
+            }
+            check_ask_line(asks)
         }
     }
 }
@@ -765,6 +849,21 @@ pub fn hash_of(
                 h.update(p.segment.to_le_bytes());
             }
         }
+        DraftData::PluginRun {
+            plugin,
+            name,
+            tool,
+            args,
+            asks,
+            hosts,
+        } => {
+            put(&mut h, b"plugin run");
+            for text in [plugin, name, tool, args, asks] {
+                put(&mut h, text.as_bytes());
+            }
+            h.update((hosts.len() as u64).to_le_bytes());
+            hosts.iter().for_each(|host| put(&mut h, host.as_bytes()));
+        }
     }
     put_check(&mut h, check);
     h.finalize().into()
@@ -845,7 +944,7 @@ impl Age {
 
 fn lifetime_ms(data: &DraftData) -> i64 {
     match data {
-        DraftData::StartRoute(_) => FOLLOW_LIFETIME_MS,
+        DraftData::StartRoute(_) | DraftData::PluginRun { .. } => FOLLOW_LIFETIME_MS,
         _ => LIFETIME_MS,
     }
 }
@@ -1277,7 +1376,11 @@ impl Engine {
                 let d = queue.finish(taken, DraftEnd::Approved, saved);
                 self.draft_done(&d, true);
                 // Following a route changes no saved data.
-                if !matches!(d.data, DraftData::StartRoute(_)) {
+                let saves = !matches!(
+                    d.data,
+                    DraftData::StartRoute(_) | DraftData::PluginRun { .. }
+                );
+                if saves {
                     self.emit_engine(EngineEvent::DataChanged);
                 }
                 Ok(())
@@ -1331,6 +1434,22 @@ impl Engine {
                 Ok(saved)
             }
             DraftData::NewTrack(t) => self.save_track(t).map(|()| vec![t.id]).map_err(stays),
+            DraftData::PluginRun {
+                plugin,
+                tool,
+                args,
+                hosts,
+                ..
+            } => {
+                // The yes is to the sites the person read.
+                if self.plugin_hosts(plugin) != *hosts {
+                    let e = EngineError::InvalidInput("The plugin has changed".into());
+                    return Err((e, Some(DraftEnd::Expired)));
+                }
+                self.assist_approved(plugin, tool, args)
+                    .map(|()| Vec::new())
+                    .map_err(|why| stays(EngineError::InvalidInput(not_started(why))))
+            }
             DraftData::StartRoute(proposed) => {
                 let changed = |why: &str| {
                     let e = EngineError::InvalidInput(why.into());
@@ -1386,7 +1505,7 @@ impl Engine {
         let (now_ms, made_ms) = (now.timestamp_millis(), d.made.timestamp_millis());
         let lifetime = match d.what {
             AiDraftData::New(_) => LIFETIME_MS,
-            AiDraftData::StartRoute(_) => FOLLOW_LIFETIME_MS,
+            AiDraftData::StartRoute(_) | AiDraftData::PluginRun { .. } => FOLLOW_LIFETIME_MS,
         };
         if made_ms.saturating_sub(now_ms) > MAX_AHEAD_MS
             || now_ms.saturating_sub(made_ms) >= lifetime
@@ -1411,6 +1530,15 @@ impl Engine {
             AiDraftData::StartRoute(id) => {
                 let data = DraftData::StartRoute(self.route_to_propose(*id)?);
                 check(&data).map_err(AiDraftRefused::Bad)?;
+                (data, clean_note(&d.note))
+            }
+            AiDraftData::PluginRun {
+                plugin,
+                tool,
+                args,
+                asks,
+            } => {
+                let data = self.plugin_run_draft(plugin, tool, args, asks)?;
                 (data, clean_note(&d.note))
             }
         };
@@ -1450,6 +1578,45 @@ impl Engine {
         }
         self.emit_drafts_changed();
         Ok((&draft).into())
+    }
+
+    fn plugin_hosts(&self, plugin: &str) -> Vec<String> {
+        self.plugin_manager()
+            .map(|m| m.shared.plugin_hosts(plugin))
+            .unwrap_or_default()
+    }
+
+    /// The draft to run `tool` of `plugin`. The name and the sites are the
+    /// installed plugin's own, never the caller's.
+    fn plugin_run_draft(
+        &self,
+        plugin: &str,
+        tool: &str,
+        args: &str,
+        asks: &str,
+    ) -> std::result::Result<DraftData, AiDraftRefused> {
+        let no = |why: &str| AiDraftRefused::Plugin(why.to_string());
+        // Refused, never cut.
+        check_ask_line(asks).map_err(AiDraftRefused::Plugin)?;
+        let running = self.assist_plugins().into_iter().find(|p| p.id == plugin);
+        let running = running.ok_or_else(|| no("That plugin is not running."))?;
+        if !running
+            .tools
+            .iter()
+            .any(|t| t.name == tool && t.uses_network)
+        {
+            return Err(no("That plugin has no such download."));
+        }
+        let data = DraftData::PluginRun {
+            plugin: plugin.to_string(),
+            name: clean_name(&running.name, "Plugin"),
+            tool: tool.to_string(),
+            args: args.to_string(),
+            asks: asks.to_string(),
+            hosts: self.plugin_hosts(plugin),
+        };
+        check(&data).map_err(AiDraftRefused::Plugin)?;
+        Ok(data)
     }
 
     /// The saved route an AI proposes to follow, if one may be proposed now.
@@ -1582,10 +1749,10 @@ impl Engine {
     }
 
     /// Drop the AI drafts past their time, the ones to follow a route while
-    /// a route is followed, and those `keep` refuses (by app and kind). Of
-    /// the last no end is recorded. Never takes `core`; `keep` is called
-    /// with no lock held.
-    pub fn settle_ai_drafts(&self, keep: &dyn Fn(Uuid, DraftKind) -> bool) {
+    /// a route is followed, and those `keep` refuses (by app, kind and, for a
+    /// plugin's download, the plugin's id). Of the last no end is recorded.
+    /// Never takes `core`; `keep` is called with no lock held.
+    pub fn settle_ai_drafts(&self, keep: &dyn Fn(Uuid, DraftKind, Option<&str>) -> bool) {
         self.settle_expired_drafts();
         // A followed route can come back late, when the safety file opens.
         if self.nav_pub().active().is_some() {
@@ -1594,7 +1761,8 @@ impl Engine {
         let queue = self.drafts_queue();
         let mut any = false;
         for d in queue.summaries() {
-            if d.source.ai().is_some_and(|app| !keep(app, d.kind)) {
+            let plugin = d.run_plugin.as_deref();
+            if d.source.ai().is_some_and(|app| !keep(app, d.kind, plugin)) {
                 any |= queue.remove(d.id, None).is_some();
             }
         }
@@ -1603,14 +1771,15 @@ impl Engine {
         }
     }
 
-    /// Drop the AI drafts to follow a route that `gone` names (by app and
-    /// draft): they were taken back. No end is recorded. One that is being
+    /// Drop the AI drafts to follow a route, or to download, that `gone`
+    /// names (by app and draft): they were taken back. No end is recorded. One that is being
     /// approved is out of the queue and stays.
     pub fn drop_ai_follows(&self, gone: &dyn Fn(Uuid, Uuid) -> bool) {
         let queue = self.drafts_queue();
         let mut any = false;
         for d in queue.summaries() {
-            let app = d.source.ai().filter(|_| d.kind == DraftKind::StartRoute);
+            let asked_now = matches!(d.kind, DraftKind::StartRoute | DraftKind::PluginRun);
+            let app = d.source.ai().filter(|_| asked_now);
             if app.is_some_and(|app| gone(app, d.id)) {
                 any |= queue.remove(d.id, None).is_some();
             }
@@ -1739,7 +1908,7 @@ mod tests {
             note: None,
         };
         e.add_ai_draft(&draft).unwrap();
-        e.settle_ai_drafts(&|_, _| true);
+        e.settle_ai_drafts(&|_, _, _| true);
         assert_eq!(e.drafts().len(), 1, "nothing is followed yet");
         e.nav_pub()
             .set_active(Some(crate::plugins::services::ActiveInfo {
@@ -1749,7 +1918,7 @@ mod tests {
                 length_nm: 0.0,
                 points: vec![],
             }));
-        e.settle_ai_drafts(&|_, _| true);
+        e.settle_ai_drafts(&|_, _, _| true);
         assert!(e.drafts().is_empty());
         let ends: Vec<_> = e.take_ai_ends().into_iter().map(|x| x.end).collect();
         assert_eq!(ends, [DraftEnd::RouteStarted]);

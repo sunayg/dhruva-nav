@@ -24,19 +24,22 @@ mod linux {
     use std::time::Duration;
 
     use dhruva_ai_tools::gate::Via;
-    use dhruva_ai_tools::gate::{Allow, GateError, Grants, own_dir};
+    use dhruva_ai_tools::gate::{Allow, AppGrant, GateError, Grants, PluginGrant, own_dir};
     use dhruva_ai_tools::live::OpenDesk;
     use dhruva_ai_tools::look_ups::{look_ups, remove_look_ups};
     use dhruva_ai_tools::pairing::{PairingEvent, Window};
     use dhruva_ai_tools::vpn::{VpnKey, apps_in};
+    use dhruva_engine::plugins::assist::AssistPlugin;
     use dhruva_engine::{DraftKind, Engine};
     use uuid::Uuid;
 
     use crate::api::{
-        AppAllow, BridgeError, BridgeErrorKind, ConnectedApp, GateEvent, GateEventKind, VpnStatus,
+        AppAllow, AppPlugin, BridgeError, BridgeErrorKind, ConnectedApp, GateEvent, GateEventKind,
+        VpnStatus,
     };
     use crate::connected_apps::vpn::Vpn;
     use crate::live_desk::LiveDesk;
+    use crate::live_desk::plugins::May;
 
     const DAMAGED: &str = "The list of apps can't be read, so nobody is let in.";
     const SWITCHED_OFF: &str = "AI apps on other devices are switched off, \
@@ -161,6 +164,46 @@ mod linux {
         }
     }
 
+    /// The page's rows for `app`: the running plugins with tools, and those
+    /// switched on that are not running.
+    fn rows(app: &AppGrant, facts: &[AssistPlugin], live: Option<&LiveDesk>) -> Vec<AppPlugin> {
+        let on = |p: &AssistPlugin| app.plugins.iter().any(|g| g.id == p.id && g.key == p.key);
+        let mut rows: Vec<AppPlugin> = facts
+            .iter()
+            .map(|p| {
+                let needs = [
+                    (p.needs_position, "Position"),
+                    (p.needs_routes, "Routes and marks"),
+                ];
+                AppPlugin {
+                    id: p.id.clone(),
+                    name: p.name.clone(),
+                    on: on(p),
+                    needs: needs
+                        .into_iter()
+                        .filter(|(needed, _)| *needed)
+                        .map(|(_, name)| name.to_string())
+                        .collect(),
+                    network: p.network,
+                }
+            })
+            .collect();
+        for g in &app.plugins {
+            if !facts.iter().any(|p| p.id == g.id) {
+                rows.push(AppPlugin {
+                    id: g.id.clone(),
+                    name: live
+                        .and_then(|l| l.plugin_name(&g.id))
+                        .unwrap_or_else(|| g.id.clone()),
+                    on: true,
+                    needs: Vec::new(),
+                    network: g.network,
+                });
+            }
+        }
+        rows
+    }
+
     fn event(e: PairingEvent) -> GateEvent {
         match e {
             PairingEvent::Request {
@@ -258,17 +301,18 @@ mod linux {
             }
         }
 
-        fn live(&self) -> Option<Arc<LiveDesk>> {
+        pub(crate) fn live(&self) -> Option<Arc<LiveDesk>> {
             lock(&self.desk).live.clone()
         }
 
         /// Refused when `app` is not in now, or may no longer do what a draft
-        /// of `kind` needs.
+        /// of `kind` needs. `plugin`: the one a download draft is for.
         pub(crate) fn may_approve(
             &self,
             app: Uuid,
             draft: Uuid,
             kind: DraftKind,
+            plugin: Option<&str>,
         ) -> Result<(), BridgeError> {
             let gone = |message: &str| BridgeError {
                 kind: BridgeErrorKind::NotFound,
@@ -291,10 +335,26 @@ mod linux {
                 )),
                 // Taken back: its server got no answer in time.
                 Some(_)
-                    if kind == DraftKind::StartRoute
+                    if matches!(kind, DraftKind::StartRoute | DraftKind::PluginRun)
                         && self.live().is_some_and(|l| !l.follow_waits(app, draft)) =>
                 {
                     Err(gone("That proposal is gone."))
+                }
+                Some(_) if kind == DraftKind::PluginRun => {
+                    let may = self
+                        .live()
+                        .zip(plugin)
+                        .map(|(live, id)| live.may_use_now(app, id));
+                    match may {
+                        Some(May::Yes(_)) => Ok(()),
+                        Some(May::NotRunning) => Err(BridgeError {
+                            kind: BridgeErrorKind::InvalidInput,
+                            message: "That plugin is not running.".to_string(),
+                        }),
+                        _ => Err(gone(
+                            "That app may no longer use that plugin, so its proposal is gone.",
+                        )),
+                    }
                 }
                 Some(_) => Ok(()),
             }
@@ -359,9 +419,12 @@ mod linux {
                 kind: BridgeErrorKind::Store,
                 message: DAMAGED.to_string(),
             })?;
+            let live = self.live();
+            let facts = live.as_ref().map_or_else(Vec::new, |l| l.assist_facts());
             Ok(apps
                 .into_iter()
                 .map(|app| ConnectedApp {
+                    plugins: rows(&app, &facts, live.as_deref()),
                     last_used_ms: self.own_dir.as_deref().and_then(|own| {
                         look_ups(own, app.id)
                             .first()
@@ -388,6 +451,67 @@ mod linux {
             // A follow draft goes with the routes choice.
             self.flush();
             Ok(())
+        }
+
+        /// Let `app` use the plugin `plugin`, or stop it. It is let only if
+        /// the app may already read what the plugin may remember.
+        pub(crate) fn set_plugin(
+            &self,
+            app: &str,
+            plugin: &str,
+            on: bool,
+        ) -> Result<(), BridgeError> {
+            let app = id(app)?;
+            let grants = Grants::at(&self.data_dir);
+            let listed = grants.list().map_err(failed)?;
+            let shown = listed.into_iter().find(|a| a.id == app);
+            let shown = shown.ok_or_else(|| failed(GateError::NoSuchApp))?;
+            let grant = if on {
+                let facts = self.live().map_or_else(Vec::new, |l| l.assist_facts());
+                let p = facts.into_iter().find(|p| p.id == plugin);
+                let p = p.ok_or_else(|| BridgeError {
+                    kind: BridgeErrorKind::NotFound,
+                    message: "That plugin is not running.".to_string(),
+                })?;
+                let mut off = Vec::new();
+                if p.needs_position && !shown.allow.position {
+                    off.push("Position");
+                }
+                if p.needs_routes && !shown.allow.routes {
+                    off.push("Routes and marks");
+                }
+                if !off.is_empty() {
+                    return Err(BridgeError {
+                        kind: BridgeErrorKind::InvalidInput,
+                        message: format!("Turn on {} for this app first.", off.join(" and ")),
+                    });
+                }
+                PluginGrant {
+                    id: p.id,
+                    key: p.key,
+                    network: p.network,
+                }
+            } else {
+                PluginGrant {
+                    id: plugin.to_string(),
+                    key: None,
+                    network: false,
+                }
+            };
+            grants
+                .set_plugin(app, &shown.plugins, grant, on)
+                .map_err(failed)?;
+            // Its runs and download drafts go with the switch.
+            self.flush();
+            Ok(())
+        }
+
+        /// The plugin `plugin` was removed: it is off for every app.
+        pub(crate) fn forget_plugin(&self, plugin: &str) {
+            if let Err(e) = Grants::at(&self.data_dir).forget_plugin(plugin) {
+                eprintln!("dhruva: AI apps keep their switch for a removed plugin: {e}");
+            }
+            self.flush();
         }
 
         pub(crate) fn remove(&self, app: &str) -> Result<(), BridgeError> {
@@ -521,6 +645,7 @@ mod other {
             _app: Uuid,
             _draft: Uuid,
             _kind: DraftKind,
+            _plugin: Option<&str>,
         ) -> Result<(), BridgeError> {
             Ok(())
         }
@@ -549,6 +674,17 @@ mod other {
         ) -> Result<(), BridgeError> {
             Err(unsupported())
         }
+
+        pub(crate) fn set_plugin(
+            &self,
+            _app: &str,
+            _plugin: &str,
+            _on: bool,
+        ) -> Result<(), BridgeError> {
+            Err(unsupported())
+        }
+
+        pub(crate) fn forget_plugin(&self, _plugin: &str) {}
 
         pub(crate) fn remove(&self, _app: &str) -> Result<(), BridgeError> {
             Err(unsupported())
@@ -876,10 +1012,10 @@ mod tests {
         let app = grants
             .add("A", &key(1).sha256(), Default::default())
             .unwrap();
-        apps.may_approve(app.id, Uuid::nil(), DraftKind::Route)
+        apps.may_approve(app.id, Uuid::nil(), DraftKind::Route, None)
             .unwrap();
         let err = apps
-            .may_approve(app.id, Uuid::nil(), DraftKind::StartRoute)
+            .may_approve(app.id, Uuid::nil(), DraftKind::StartRoute, None)
             .unwrap_err();
         assert_eq!(
             err.message,
@@ -887,7 +1023,7 @@ mod tests {
         );
         grants.remove(app.id).unwrap();
         let err = apps
-            .may_approve(app.id, Uuid::nil(), DraftKind::Marks)
+            .may_approve(app.id, Uuid::nil(), DraftKind::Marks, None)
             .unwrap_err();
         assert_eq!(
             err.message,
@@ -914,23 +1050,23 @@ mod tests {
 
         // No switch file yet: off.
         let err = apps
-            .may_approve(there.id, Uuid::nil(), DraftKind::Marks)
+            .may_approve(there.id, Uuid::nil(), DraftKind::Marks, None)
             .unwrap_err();
         assert_eq!(err.message, off);
         assert_eq!(err.kind, BridgeErrorKind::NotFound);
         switch(true);
-        apps.may_approve(there.id, Uuid::nil(), DraftKind::Marks)
+        apps.may_approve(there.id, Uuid::nil(), DraftKind::Marks, None)
             .unwrap();
         switch(false);
         let err = apps
-            .may_approve(there.id, Uuid::nil(), DraftKind::Marks)
+            .may_approve(there.id, Uuid::nil(), DraftKind::Marks, None)
             .unwrap_err();
         assert_eq!(err.message, off);
-        apps.may_approve(here.id, Uuid::nil(), DraftKind::Marks)
+        apps.may_approve(here.id, Uuid::nil(), DraftKind::Marks, None)
             .unwrap();
         std::fs::write(data.join("vpn.json"), "rubbish").unwrap();
         assert!(
-            apps.may_approve(there.id, Uuid::nil(), DraftKind::Marks)
+            apps.may_approve(there.id, Uuid::nil(), DraftKind::Marks, None)
                 .is_err()
         );
     }

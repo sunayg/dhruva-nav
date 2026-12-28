@@ -38,8 +38,9 @@ libc = "0.2"
 # The end-to-end test drives the MCP server's tools against the real desk.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 dhruva-ai-tools = { path = "../../crates/dhruva-ai-tools", features = ["reader"] }
-# Holds a forecast sample while the alarms are timed.
-dhruva-engine = { path = "../../crates/dhruva-engine", features = ["test-hooks"] }
+# Holds a forecast sample while the alarms are timed, and runs the test
+# plugin in this process.
+dhruva-engine = { path = "../../crates/dhruva-engine", features = ["test-hooks", "in-process-host"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"

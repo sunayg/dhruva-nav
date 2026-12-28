@@ -888,6 +888,8 @@ fn no_way_to_arm() {
             DraftData::NewTrack(_) => "track",
             // An AI app's only: a plugin cannot propose it (below).
             DraftData::StartRoute(_) => "follow",
+            // An AI app's only: approving it runs a plugin's tool.
+            DraftData::PluginRun { .. } => "download",
         }
     }
     fn proposed(d: &ProposedData) -> &'static str {
@@ -910,7 +912,7 @@ fn plugin_drafts_have_no_check_and_work_as_before() {
     let d = r.made(&h, A, route("Passage", 3), None);
     assert_eq!(d.check, None);
     assert!(!r.engine.check_ai_draft());
-    r.engine.settle_ai_drafts(&|_, _| false);
+    r.engine.settle_ai_drafts(&|_, _, _| false);
     let s = r.engine.draft_summaries().remove(0);
     assert_eq!((s.warning(), s.check_note(), s.hash), (None, None, d.hash));
     r.clock.advance(-3600);

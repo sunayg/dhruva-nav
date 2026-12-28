@@ -612,9 +612,9 @@ fn follow_expires_after_15_minutes_and_a_clock_set_back_does_not_extend() {
     // 12 minutes old, then the clock goes back 10: 3 minutes are left, not 13.
     let d = r.propose_follow(bay.id).unwrap();
     r.clock.advance(12 * 60);
-    r.e.settle_ai_drafts(&|_, _| true);
+    r.e.settle_ai_drafts(&|_, _, _| true);
     r.clock.advance(-10 * 60);
-    r.e.settle_ai_drafts(&|_, _| true);
+    r.e.settle_ai_drafts(&|_, _, _| true);
     r.clock.advance(3 * 60 - 1);
     assert_eq!(r.e.drafts().len(), 1);
     r.clock.advance(1);
@@ -624,7 +624,7 @@ fn follow_expires_after_15_minutes_and_a_clock_set_back_does_not_extend() {
     // Set back to before it was made.
     let d = r.propose_follow(bay.id).unwrap();
     r.clock.advance(-61);
-    r.e.settle_ai_drafts(&|_, _| true);
+    r.e.settle_ai_drafts(&|_, _, _| true);
     assert_eq!(r.ends(), [(d.id, DraftEnd::Expired)]);
 
     // A file that claims a time ahead, and one that waited too long.
@@ -660,14 +660,14 @@ fn twenty_first_draft_of_one_app_refused_other_app_not() {
     r.e.add_ai_draft(&d).unwrap();
 
     // An app no longer let in loses its drafts; nobody is told of an end.
-    r.e.settle_ai_drafts(&|app, _| app == d.app);
+    r.e.settle_ai_drafts(&|app, _, _| app == d.app);
     let left: Vec<_> = r.e.drafts().iter().map(|d| d.id).collect();
     assert_eq!(left, [d.id]);
     assert!(r.ends().is_empty());
     // By kind too: following without the Routes switch.
     let bay = r.save("Harbour Bay", &WATER);
     r.propose_follow(bay.id).unwrap();
-    r.e.settle_ai_drafts(&|_, kind| kind != DraftKind::StartRoute);
+    r.e.settle_ai_drafts(&|_, kind, _| kind != DraftKind::StartRoute);
     let left: Vec<_> = r.e.drafts().iter().map(|d| d.id).collect();
     assert_eq!(left, [d.id]);
 }
@@ -748,7 +748,7 @@ fn proposing_and_checking_take_no_core_while_core_is_held() {
             let ((), core) = core_takes(|| {
                 e.add_ai_draft(&d).unwrap();
                 assert!(e.check_ai_draft());
-                e.settle_ai_drafts(&|_, _| true);
+                e.settle_ai_drafts(&|_, _, _| true);
             });
             done.store(true, Ordering::SeqCst);
             core
@@ -820,7 +820,7 @@ fn a_follow_can_be_proposed_after_arrival() {
     }
     assert_eq!(r.e.active_route_id(), None, "arrived");
     let d = r.propose_follow(bay.id).unwrap();
-    r.e.settle_ai_drafts(&|_, _| true);
+    r.e.settle_ai_drafts(&|_, _, _| true);
     assert_eq!(r.now(d.id).kind, DraftKind::StartRoute);
     assert!(r.ends().is_empty());
 }
@@ -926,4 +926,32 @@ fn a_busy_check_says_so_and_is_tried_again() {
     r.clock.advance(61);
     assert!(r.e.check_ai_draft());
     assert_eq!(r.now(d.id).warning(), None);
+}
+
+/// A download draft needs a plugin that offers it, and its line is refused,
+/// never cut. With none installed nothing is queued.
+#[test]
+fn a_download_that_no_plugin_offers_is_not_queued() {
+    let r = Rig::new();
+    let download = |asks: &str| {
+        let what = AiDraftData::PluginRun {
+            plugin: "org.example.none".into(),
+            tool: "get".into(),
+            args: "{}".into(),
+            asks: asks.into(),
+        };
+        r.e.add_ai_draft(&r.draft(what))
+    };
+    for bad in ["a\nb", "a\u{202e}b", &"x".repeat(201)] {
+        let got = download(bad);
+        assert!(
+            matches!(&got, Err(AiDraftRefused::Plugin(why)) if why.contains("line")),
+            "{got:?}"
+        );
+    }
+    assert_eq!(
+        download("Fetch it"),
+        Err(AiDraftRefused::Plugin("That plugin is not running.".into()))
+    );
+    assert!(r.e.draft_summaries().is_empty());
 }

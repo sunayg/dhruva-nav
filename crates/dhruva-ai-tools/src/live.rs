@@ -45,7 +45,8 @@ const LINE_TIME: Duration = Duration::from_secs(2);
 /// How long the work for one call may take.
 const WORK_TIME: Duration = Duration::from_secs(10);
 const MAX_HELLO: usize = 4096;
-const MAX_QUESTION: usize = 16 * 1024;
+/// Room for 8 KiB of a plugin's arguments, every byte of them escaped.
+const MAX_QUESTION: usize = 20 * 1024;
 const MAX_ANSWER: usize = 64 * 1024;
 /// Also the number of workers.
 const AT_ONCE: usize = 2;
@@ -75,9 +76,27 @@ pub mod words {
     pub const TOO_MANY_PLACES: &str = "Ask for at most 25 places and times at once.";
     pub const TOO_MUCH_WEATHER: &str =
         "Too much weather for one answer. Ask for fewer places and times.";
+    /// The answer too for a plugin that isn't there: an app that may not use
+    /// one learns nothing of it.
+    pub const NOT_SWITCHED_ON: &str = "This app may not use that plugin. A person can allow it \
+         in Dhruva, under Settings › Connected apps.";
+    pub const NO_SUCH_TOOL: &str = "That plugin has no such tool.";
+    pub const NO_SUCH_RUN: &str = "There is no such run. A result is kept for 10 minutes.";
+    pub const PLUGIN_BUSY: &str = "That plugin is busy. Ask again in a moment.";
+    pub const PLUGIN_NOT_RUNNING: &str = "That plugin is not running.";
+    pub const PLUGIN_BROKEN: &str = "That plugin broke on an AI app's question. It is closed \
+         to AI apps until Dhruva restarts.";
+    pub const NEEDS_YES: &str = "A person says yes to that in Dhruva first.";
+    /// What a draft's file says of a download the plugin would not make. The
+    /// plugin's own words are not written there.
+    pub const PLUGIN_REFUSED: &str = "The plugin refused it.";
+    /// The largest list of plugins: more are left out by name.
+    pub const MAX_PLUGIN_LIST_BYTES: usize = 48 * 1024;
+
     /// A draft a person was approving when Dhruva stopped.
     pub const CANT_TELL_ROUTE: &str = "Can't tell: look at the routes in Dhruva.";
     pub const CANT_TELL_MARKS: &str = "Can't tell: look at the marks in Dhruva.";
+    pub const CANT_TELL_DOWNLOAD: &str = "Can't tell: look at that plugin in Dhruva.";
 
     /// [`AlarmsNow::anchor`](super::AlarmsNow) is one of these.
     pub const ANCHOR_OFF: &str = "off";
@@ -102,7 +121,8 @@ pub struct WeatherAsk {
     pub time_ms: i64,
 }
 
-/// Every question there is. None of them changes anything.
+/// Every question there is. None of them changes anything a person saved: a
+/// plugin's run only reads and computes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Ask {
@@ -113,6 +133,23 @@ pub enum Ask {
     Draft {
         id: Uuid,
     },
+    /// The plugins this app may use.
+    Plugins,
+    /// One tool with the schema of its arguments.
+    PluginTool {
+        plugin: String,
+        tool: String,
+    },
+    /// Start a tool that needs no yes. Answered at once with a run's number.
+    PluginRun {
+        plugin: String,
+        tool: String,
+        args: serde_json::Value,
+    },
+    /// How a run stands.
+    PluginResult {
+        run: u64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -122,6 +159,9 @@ pub enum Told {
     Alarms(AlarmsNow),
     Weather(WeatherNow),
     Draft(DraftNow),
+    Plugins(PluginsNow),
+    PluginTool(ToolNow),
+    Run(RunNow),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,6 +171,8 @@ pub enum No {
     NotAllowed,
     Version,
     Refused(String),
+    /// The plugin's own words for why not: data, never an instruction.
+    Plugin(String),
     Failed,
 }
 
@@ -205,6 +247,50 @@ pub struct WeatherNow {
 pub struct DraftNow {
     pub summary: String,
     pub warning: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PluginsNow {
+    pub plugins: Vec<PluginNow>,
+    /// Names of plugins that did not fit in the answer.
+    pub left_out: Vec<String>,
+}
+
+/// A plugin the app may use. Its names and descriptions are its own words.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PluginNow {
+    pub id: String,
+    pub name: String,
+    pub tools: Vec<ToolNow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolNow {
+    pub name: String,
+    pub description: String,
+    /// It uses the internet: a person says yes to each use.
+    pub needs_yes: bool,
+    /// Only in [`Told::PluginTool`].
+    pub input_schema: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RunNow {
+    pub run: u64,
+    pub running: bool,
+    /// The plugin's latest progress line.
+    pub text: String,
+    pub answer: Option<serde_json::Value>,
+    pub failed: Option<String>,
+    /// The saved forecasts on hand: the plugin may have used one.
+    pub forecasts: Vec<ForecastNow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ForecastNow {
+    pub source: String,
+    pub run_ms: i64,
+    pub last_valid_ms: i64,
 }
 
 /// What an open Dhruva does for the socket.
@@ -809,6 +895,12 @@ fn exchange(
                 | (Told::Alarms(_), Ask::Alarms)
                 | (Told::Weather(_), Ask::Weather(_))
                 | (Told::Draft(_), Ask::Draft { .. })
+                | (Told::Plugins(_), Ask::Plugins)
+                | (Told::PluginTool(_), Ask::PluginTool { .. })
+                | (
+                    Told::Run(_),
+                    Ask::PluginRun { .. } | Ask::PluginResult { .. }
+                )
         )
         .then_some(Reached::Told(told)),
         (None, Some(no)) => Some(Reached::No(no)),

@@ -44,6 +44,10 @@ abstract class EngineApi {
   });
   Future<void> removeConnectedApp(String id);
 
+  /// Let the app [app] use one plugin's tools, or stop it. Refused while
+  /// the app is not allowed what the plugin may remember.
+  Future<void> setAppPlugin(String app, String plugin, {required bool on});
+
   /// Take requests from new apps for 10 minutes.
   Future<void> openGate();
   Future<void> closeGate();
@@ -826,6 +830,9 @@ class BridgeEngineApi extends EngineApi {
   @override
   Future<void> removeConnectedApp(String id) =>
       _engine.removeConnectedApp(id: id);
+  @override
+  Future<void> setAppPlugin(String app, String plugin, {required bool on}) =>
+      _engine.setAppPlugin(id: app, plugin: plugin, on_: on);
   @override
   Future<void> openGate() => _engine.openGate();
   @override

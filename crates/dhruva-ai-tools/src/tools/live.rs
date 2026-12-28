@@ -19,7 +19,7 @@ use super::{
 };
 use crate::live::words::{
     ANCHOR_DRAGGING, ANCHOR_GPS_LOST, ANCHOR_NOT_ON_THIS_DEVICE, ANCHOR_OFF, ANCHOR_POOR_ACCURACY,
-    ANCHOR_WATCHING, MAX_WEATHER_ASKS, MAX_WEATHER_BYTES, TOO_MUCH_WEATHER,
+    ANCHOR_WATCHING, MAX_WEATHER_ASKS, MAX_WEATHER_BYTES, PLUGIN_REFUSED, TOO_MUCH_WEATHER,
 };
 use crate::live::{
     AlarmsNow, Ask, No, Reached, RouteNow, Told, WeatherAsk, WeatherValue, ask_dhruva_by_hash,
@@ -171,6 +171,8 @@ fn read(ctx: &Ctx, what: Ask, closed: &str) -> Result<Told, ToolError> {
         Reached::No(No::NotAllowed) => ToolError::NotAllowed(NOT_ALLOWED),
         Reached::No(No::Version) => cant(VERSIONS),
         Reached::No(No::Refused(why)) => ToolError::Refused(why),
+        // Its words are data, and nothing here marks them as that.
+        Reached::No(No::Plugin(_)) => ToolError::Refused(PLUGIN_REFUSED.to_string()),
         Reached::No(No::Failed) => cant(COULD_NOT),
     })
 }
