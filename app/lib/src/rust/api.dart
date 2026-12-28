@@ -840,9 +840,9 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// start off the globe.
   void setSimulator({SimConfigDto? cfg});
 
-  /// Turn Allow over a VPN on or off. `device` is the VPN the person
-  /// picked from `choices`. Turning off waits up to 2 s for the server.
-  Future<void> setVpnAllowed({required bool allowed, String? device});
+  /// Turn Allow over a VPN on or off. `pick` is the VPN the person
+  /// picked from `choices`, refused when it is not on offer any more. Turning off waits up to 2 s for the server.
+  Future<void> setVpnAllowed({required bool allowed, VpnChoice? pick});
 
   void silenceMob();
 

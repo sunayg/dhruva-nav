@@ -9254,7 +9254,7 @@ fn wire__crate__api__DhruvaEngine_set_vpn_allowed_impl(
                 flutter_rust_bridge::for_generated::RustAutoOpaqueInner<DhruvaEngine>,
             >>::sse_decode(&mut deserializer);
             let api_allowed = <bool>::sse_decode(&mut deserializer);
-            let api_device = <Option<String>>::sse_decode(&mut deserializer);
+            let api_pick = <Option<crate::api::VpnChoice>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, crate::api::BridgeError>((move || {
@@ -9275,7 +9275,7 @@ fn wire__crate__api__DhruvaEngine_set_vpn_allowed_impl(
                     let output_ok = crate::api::DhruvaEngine::set_vpn_allowed(
                         &*api_that_guard,
                         api_allowed,
-                        api_device,
+                        api_pick,
                     )?;
                     std::result::Result::Ok(output_ok)
                 })())
@@ -12848,6 +12848,17 @@ impl SseDecode for Option<crate::api::VariationDto> {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         if (<bool>::sse_decode(deserializer)) {
             return Some(<crate::api::VariationDto>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
+impl SseDecode for Option<crate::api::VpnChoice> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::api::VpnChoice>::sse_decode(deserializer));
         } else {
             return None;
         }
@@ -19702,6 +19713,16 @@ impl SseEncode for Option<crate::api::VariationDto> {
         <bool>::sse_encode(self.is_some(), serializer);
         if let Some(value) = self {
             <crate::api::VariationDto>::sse_encode(value, serializer);
+        }
+    }
+}
+
+impl SseEncode for Option<crate::api::VpnChoice> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::api::VpnChoice>::sse_encode(value, serializer);
         }
     }
 }

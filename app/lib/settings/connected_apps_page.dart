@@ -205,7 +205,7 @@ class _ConnectedAppsPageState extends State<ConnectedAppsPage> {
     }
   }
 
-  Future<void> _setVpn(bool on, {String? device}) async {
+  Future<void> _setVpn(bool on, {VpnChoice? pick}) async {
     if (_vpnBusy) return;
     _vpnAsked++;
     setState(() {
@@ -219,7 +219,7 @@ class _ConnectedAppsPageState extends State<ConnectedAppsPage> {
     }
     String? failed;
     try {
-      await _api.setVpnAllowed(on, device: device);
+      await _api.setVpnAllowed(on, pick: pick);
     } catch (e) {
       failed = errorText(e);
     }
@@ -549,9 +549,10 @@ class _ConnectedAppsPageState extends State<ConnectedAppsPage> {
         ),
         SizedBox(height: sizes.gap),
         Text(left, style: detail),
-      ] else if (request == null && where == _Where.device)
-        ..._onDevice(context, left)
-      else if (request == null) ...[
+      ] else if (request == null && where == _Where.device) ...[
+        ..._onDevice(context, left),
+        ..._cancelConnect(context),
+      ] else if (request == null) ...[
         Text('Add this line to your AI app:', style: detail),
         SizedBox(height: sizes.gapSmall),
         SelectableText(
@@ -588,6 +589,7 @@ class _ConnectedAppsPageState extends State<ConnectedAppsPage> {
         SizedBox(height: sizes.gap),
         Text(left, style: detail),
         Text('Waiting for the app…', style: title),
+        ..._cancelConnect(context),
       ] else
         PluginNotice(
           key: const Key('appRequest'),
@@ -671,6 +673,24 @@ class _ConnectedAppsPageState extends State<ConnectedAppsPage> {
         ),
     ];
   }
+
+  /// The way back: the gate closes, and a key shown for it is gone.
+  List<Widget> _cancelConnect(BuildContext context) => [
+    SizedBox(height: DhruvaSizes.of(context).gap),
+    Align(
+      alignment: Alignment.centerLeft,
+      child: _button(
+        key: const Key('cancelConnectButton'),
+        label: 'Cancel',
+        onPressed: _busy
+            ? null
+            : () {
+                unawaited(_shut());
+                _closed();
+              },
+      ),
+    ),
+  ];
 
   Widget _copyButton(String key, String text) => _button(
     key: Key(key),
@@ -798,7 +818,8 @@ class _ConnectedAppsPageState extends State<ConnectedAppsPage> {
           VpnServerState.failed => line(_stoppedText),
           VpnServerState.listening => line(
             'On ${Uri.tryParse(vpn.url ?? '')?.host} (${vpn.device}). '
-            'Works with Dhruva closed, until this computer restarts.',
+            'Works with Dhruva closed, until you log out or restart '
+            'this computer.',
           ),
           VpnServerState.choose => Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -813,9 +834,7 @@ class _ConnectedAppsPageState extends State<ConnectedAppsPage> {
                     _button(
                       key: Key('vpnChoice_${c.device}_${c.address}'),
                       label: '${c.device}  ${c.address}',
-                      onPressed: _vpnBusy
-                          ? null
-                          : () => _setVpn(true, device: c.device),
+                      onPressed: _vpnBusy ? null : () => _setVpn(true, pick: c),
                     ),
                 ],
               ),

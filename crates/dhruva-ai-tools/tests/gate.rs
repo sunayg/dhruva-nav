@@ -775,3 +775,31 @@ fn at_most_64_plugins() {
     let shown = plugins_of(&grants, id);
     grants.set_plugin(id, &shown, first, false).unwrap();
 }
+
+#[test]
+fn letting_a_listed_key_in_again_clears_its_plugins() {
+    let dir = tempfile::tempdir().unwrap();
+    let grants = Grants::at(dir.path());
+    let id = grants.add("A", &key(1).sha256(), BOTH).unwrap().id;
+    grants
+        .set_plugin(id, &[], plugin("org.a", None), true)
+        .unwrap();
+    let again = grants.add("A", &key(1).sha256(), BOTH).unwrap();
+    assert_eq!(again.id, id);
+    assert!(plugins_of(&grants, id).is_empty());
+}
+
+#[test]
+fn a_plugin_with_the_network_keeps_it_through_a_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let grants = Grants::at(dir.path());
+    let id = grants.add("A", &key(1).sha256(), BOTH).unwrap().id;
+    let online = PluginGrant {
+        network: true,
+        ..plugin("org.a", None)
+    };
+    grants.set_plugin(id, &[], online.clone(), true).unwrap();
+    // Another change writes the list again.
+    grants.set_allow(id, BOTH, Allow::default()).unwrap();
+    assert_eq!(plugins_of(&grants, id), [online]);
+}

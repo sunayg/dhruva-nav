@@ -223,6 +223,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   VariationDto dco_decode_box_autoadd_variation_dto(dynamic raw);
 
   @protected
+  VpnChoice dco_decode_box_autoadd_vpn_choice(dynamic raw);
+
+  @protected
   WaypointDto dco_decode_box_autoadd_waypoint_dto(dynamic raw);
 
   @protected
@@ -761,6 +764,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   VariationDto? dco_decode_opt_box_autoadd_variation_dto(dynamic raw);
 
   @protected
+  VpnChoice? dco_decode_opt_box_autoadd_vpn_choice(dynamic raw);
+
+  @protected
   WaypointDto? dco_decode_opt_box_autoadd_waypoint_dto(dynamic raw);
 
   @protected
@@ -1248,6 +1254,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   VariationDto sse_decode_box_autoadd_variation_dto(
     SseDeserializer deserializer,
   );
+
+  @protected
+  VpnChoice sse_decode_box_autoadd_vpn_choice(SseDeserializer deserializer);
 
   @protected
   WaypointDto sse_decode_box_autoadd_waypoint_dto(SseDeserializer deserializer);
@@ -1946,6 +1955,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  VpnChoice? sse_decode_opt_box_autoadd_vpn_choice(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   WaypointDto? sse_decode_opt_box_autoadd_waypoint_dto(
     SseDeserializer deserializer,
   );
@@ -2535,6 +2549,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_variation_dto(
     VariationDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_vpn_choice(
+    VpnChoice self,
     SseSerializer serializer,
   );
 
@@ -3438,6 +3458,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_variation_dto(
     VariationDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_vpn_choice(
+    VpnChoice? self,
     SseSerializer serializer,
   );
 

@@ -17,7 +17,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use dhruva_ai_tools::vpn::{
-    Found, SERVE_LOCK_FILE, Switch, VpnState, read_status, read_switch, save_switch,
+    Found, SERVE_LOCK_FILE, Switch, VpnState, begin_replacing, finish_replacing, is_replacing,
+    read_status, read_switch, save_switch,
 };
 use rustix::fs::{FlockOperation, OFlags, flock};
 use rustix::io::Errno;
@@ -187,12 +188,13 @@ impl Vpn {
 
     /// Dhruva has opened. Returns at once.
     pub(super) fn opened(&self) {
-        if read_switch(&self.0.data_dir).on {
+        if read_switch(&self.0.data_dir).on || is_replacing(&self.0.data_dir) {
             self.on_a_thread(Vpn::start_at_open);
         }
     }
 
-    /// With the switch on, have a server of this version running.
+    /// With the switch on, have a server of this version running. A
+    /// replacement that did not end is ended first.
     fn start_at_open(&self) {
         let _one = lock(&self.0.switching);
         let switch = read_switch(&self.0.data_dir);
@@ -200,6 +202,9 @@ impl Vpn {
             return;
         };
         if !switch.on {
+            if is_replacing(&self.0.data_dir) && self.finish(own) {
+                self.serve();
+            }
             return;
         }
         // One just started has not said its version yet.
@@ -209,7 +214,7 @@ impl Vpn {
                 Some(status) if status.version == VERSION => return,
                 None if Instant::now() < until => thread::sleep(LOOK_EVERY),
                 _ => {
-                    if self.replace(own, switch) {
+                    if self.replace(own) {
                         self.serve();
                     }
                     return;
@@ -220,20 +225,31 @@ impl Vpn {
     }
 
     /// Turn the running server off and the switch on again. When it does not
-    /// go, the switch stays off.
-    fn replace(&self, own: &Path, on: Switch) -> bool {
-        let off = Switch {
-            on: false,
-            ..on.clone()
-        };
-        let done = save_switch(&self.0.data_dir, &off)
-            .map_err(|e| e.to_string())
-            .and_then(|()| gone(own).then_some(()).ok_or(DID_NOT_STOP.to_string()))
-            .and_then(|()| save_switch(&self.0.data_dir, &on).map_err(|e| e.to_string()));
-        if let Err(e) = &done {
-            eprintln!("dhruva: AI apps on other devices can't ask: {e}");
+    /// go, the switch stays off until the next open.
+    fn replace(&self, own: &Path) -> bool {
+        match begin_replacing(&self.0.data_dir) {
+            Ok(true) => self.finish(own),
+            // Turned off meanwhile.
+            Ok(false) => false,
+            Err(e) => {
+                eprintln!("dhruva: AI apps on other devices can't ask: {e}");
+                false
+            }
         }
-        done.is_ok()
+    }
+
+    /// The switch on again, once the old server has gone. False also when a
+    /// person has written the switch meanwhile.
+    fn finish(&self, own: &Path) -> bool {
+        let done = if gone(own) {
+            finish_replacing(&self.0.data_dir).map_err(|e| e.to_string())
+        } else {
+            Err(DID_NOT_STOP.to_string())
+        };
+        done.unwrap_or_else(|e| {
+            eprintln!("dhruva: AI apps on other devices can't ask: {e}");
+            false
+        })
     }
 
     pub(super) fn status(&self) -> VpnStatus {
@@ -285,15 +301,18 @@ impl Vpn {
         shown
     }
 
-    /// The VPN on `device` that the server offered.
-    fn offered(&self, device: &str) -> Option<Found> {
+    /// The VPN the person picked, if the server still offers it: the same
+    /// device with the same address.
+    fn offered(&self, pick: &VpnChoice) -> Option<Found> {
         match read_status(self.0.own_dir.as_deref()?)?.state {
-            VpnState::Choose(found) => found.into_iter().find(|f| f.device == device),
+            VpnState::Choose(found) => found
+                .into_iter()
+                .find(|f| f.device == pick.device && f.address.to_string() == pick.address),
             _ => None,
         }
     }
 
-    pub(super) fn set(&self, on: bool, device: Option<&str>) -> Result<(), BridgeError> {
+    pub(super) fn set(&self, on: bool, pick: Option<&VpnChoice>) -> Result<(), BridgeError> {
         let _one = lock(&self.0.switching);
         let save = |switch: Switch| {
             save_switch(&self.0.data_dir, &switch)
@@ -311,8 +330,8 @@ impl Vpn {
             return Err(error(BridgeErrorKind::Store, "No home folder: set HOME."));
         }
         let device =
-            match device {
-                Some(name) => Some(self.offered(name).ok_or_else(|| {
+            match pick {
+                Some(pick) => Some(self.offered(pick).ok_or_else(|| {
                     error(BridgeErrorKind::NotFound, "That VPN is no longer there.")
                 })?),
                 None => read_switch(&self.0.data_dir).device,
@@ -336,15 +355,16 @@ mod tests {
 
     use chrono::Utc;
     use dhruva_ai_tools::vpn::{
-        Found, SERVE_LOCK_FILE, STATUS_FILE, Status, Switch, VpnState, read_switch, save_switch,
+        Found, SERVE_LOCK_FILE, STATUS_FILE, Status, Switch, VpnState, begin_replacing,
+        read_switch, save_switch,
     };
     use dhruva_core::LatLon;
     use dhruva_engine::{AnchorState, Engine, EngineConfig, FixSource, PositionFix};
     use rustix::fs::{FlockOperation, flock};
     use tempfile::TempDir;
 
-    use super::VERSION;
-    use crate::api::{BridgeErrorKind, VpnServerState};
+    use super::{SERVER_TIME, VERSION};
+    use crate::api::{BridgeErrorKind, VpnChoice, VpnServerState};
     use crate::connected_apps::ConnectedApps;
 
     const WAIT: Duration = Duration::from_secs(10);
@@ -498,10 +518,17 @@ mod tests {
         assert_eq!(status.choices[0].device, "wg0");
         assert_eq!(status.choices[0].address, "10.8.0.2");
 
-        let err = apps.set_vpn(true, Some("tun9".into())).unwrap_err();
-        assert_eq!(err.kind, BridgeErrorKind::NotFound);
-        assert_eq!(read_switch(&data(&dir)).device, None);
-        apps.set_vpn(true, Some("wg0".into())).unwrap();
+        let choice = |device: &str, address: &str| VpnChoice {
+            device: device.into(),
+            address: address.into(),
+        };
+        // Not offered, and offered with another address now.
+        for gone in [choice("tun9", "10.8.0.2"), choice("wg0", "10.8.0.9")] {
+            let err = apps.set_vpn(true, Some(gone)).unwrap_err();
+            assert_eq!(err.kind, BridgeErrorKind::NotFound);
+            assert_eq!(read_switch(&data(&dir)).device, None);
+        }
+        apps.set_vpn(true, Some(choice("wg0", "10.8.0.2"))).unwrap();
         assert_eq!(read_switch(&data(&dir)).device, Some(wg0()));
     }
 
@@ -572,6 +599,60 @@ mod tests {
                 device: Some(wg0())
             }
         );
+    }
+
+    /// Dhruva ended between turning the switch off and on again.
+    #[test]
+    fn a_replacement_left_unfinished_is_finished_at_the_next_open() {
+        let dir = TempDir::new().unwrap();
+        let apps = apps(&dir, RECORD);
+        switch_on(&dir, Some(wg0()));
+        assert!(begin_replacing(&data(&dir)).unwrap());
+        apps.attach(&engine(&dir));
+        until("no new server", || !starts(&dir).is_empty());
+        let on = Switch {
+            on: true,
+            device: Some(wg0()),
+        };
+        assert_eq!(read_switch(&data(&dir)), on);
+    }
+
+    #[test]
+    fn a_server_that_would_not_go_is_replaced_at_the_next_open() {
+        let dir = TempDir::new().unwrap();
+        let first = apps(&dir, RECORD);
+        switch_on(&dir, None);
+        let server = hold_lock(&dir);
+        write_status(&dir, "0.0.1", VpnState::NoVpn, false);
+        first.attach(&engine(&dir));
+        until("not turned off", || !read_switch(&data(&dir)).on);
+        // Longer than Dhruva waits for it: it gives up.
+        thread::sleep(SERVER_TIME + Duration::from_millis(500));
+        assert!(!read_switch(&data(&dir)).on);
+        assert!(starts(&dir).is_empty());
+        drop(first);
+        drop(server);
+        let next = apps(&dir, RECORD);
+        next.attach(&engine(&dir));
+        until("not on again", || read_switch(&data(&dir)).on);
+        until("no new server", || !starts(&dir).is_empty());
+    }
+
+    #[test]
+    fn a_persons_off_during_a_replacement_stays() {
+        let dir = TempDir::new().unwrap();
+        let apps = apps(&dir, RECORD);
+        switch_on(&dir, None);
+        let server = hold_lock(&dir);
+        write_status(&dir, "0.0.1", VpnState::NoVpn, false);
+        apps.attach(&engine(&dir));
+        until("not turned off", || !read_switch(&data(&dir)).on);
+        // Another window of Dhruva.
+        save_switch(&data(&dir), &Switch::default()).unwrap();
+        drop(server);
+        thread::sleep(Duration::from_millis(500));
+        assert_eq!(read_switch(&data(&dir)), Switch::default());
+        assert!(starts(&dir).is_empty());
     }
 
     #[test]

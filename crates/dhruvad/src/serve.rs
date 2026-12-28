@@ -17,7 +17,6 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::pin::{Pin, pin};
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, ready};
 use std::thread;
@@ -69,6 +68,8 @@ const BODY_TIME: Duration = Duration::from_secs(10);
 /// A whole call, sending its answer included.
 const CALL_TIME: Duration = Duration::from_secs(60);
 const IDLE_TIME: Duration = Duration::from_secs(30);
+/// How long after the last call a program here passed on that is still told.
+const FORWARDED_FOR: Duration = Duration::from_secs(5 * 60);
 /// How often the switch is read.
 const TICK: Duration = Duration::from_millis(250);
 /// How long another may hold the lock before it counts as a server:
@@ -159,8 +160,8 @@ struct Shared {
     checks: Arc<Semaphore>,
     /// Tool calls in hand.
     free: Arc<Semaphore>,
-    /// A program on this computer passed a call on.
-    forwarded: AtomicBool,
+    /// When a program on this computer last passed a call on.
+    forwarded: Mutex<Option<Instant>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -223,6 +224,11 @@ fn take_lock(own_dir: &Path) -> io::Result<Option<File>> {
         }
     }
     Ok(None)
+}
+
+/// Whether the last such call, at `last`, is recent enough to be told.
+fn passed_on_lately(last: Option<Instant>, now: Instant) -> bool {
+    last.is_some_and(|at| now.saturating_duration_since(at) < FORWARDED_FOR)
 }
 
 fn write_status(own_dir: &Path, state: &VpnState, forwarded: bool) -> io::Result<()> {
@@ -368,7 +374,7 @@ async fn serve(cfg: ServeConfig, hooks: Option<Hooks>) -> Result<(), String> {
         open: Mutex::default(),
         checks: Arc::new(Semaphore::new(MOST)),
         free: Arc::new(Semaphore::new(AT_ONCE)),
-        forwarded: AtomicBool::new(false),
+        forwarded: Mutex::default(),
     });
 
     let mut now = Listening::default();
@@ -399,7 +405,7 @@ async fn serve(cfg: ServeConfig, hooks: Option<Hooks>) -> Result<(), String> {
     let mut tick = interval(TICK);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
-        let forwarded = shared.forwarded.load(Ordering::SeqCst);
+        let forwarded = passed_on_lately(*lock(&shared.forwarded), Instant::now());
         if written.as_ref() != Some(&(state.clone(), forwarded)) {
             written = keep_status(&own, &state, forwarded).then(|| (state.clone(), forwarded));
         }
@@ -671,7 +677,7 @@ async fn answer(
         Verdict::Answer(status) => return Ok(refused(status, clock)),
         Verdict::Close { forwarded } => {
             if forwarded {
-                shared.forwarded.store(true, Ordering::SeqCst);
+                *lock(&shared.forwarded) = Some(Instant::now());
             }
             return Err(Gone);
         }
@@ -715,6 +721,18 @@ mod tests {
         let secs = [HEAD_TIME, BODY_TIME, CALL_TIME, IDLE_TIME].map(|t| t.as_secs());
         assert_eq!(secs, [5, 10, 60, 30]);
         assert_eq!(TICK, Duration::from_millis(250));
+    }
+
+    #[test]
+    fn a_call_passed_on_is_told_for_five_minutes() {
+        let at = Instant::now();
+        let after = |secs| at + Duration::from_secs(secs);
+        assert!(!passed_on_lately(None, at));
+        assert!(passed_on_lately(Some(at), at));
+        assert!(passed_on_lately(Some(at), after(299)));
+        assert!(!passed_on_lately(Some(at), after(300)));
+        // A later call starts the five minutes again.
+        assert!(passed_on_lately(Some(after(200)), after(300)));
     }
 
     #[test]

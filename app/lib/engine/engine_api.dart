@@ -68,8 +68,9 @@ abstract class EngineApi {
   /// server says.
   Future<VpnStatus> vpnStatus();
 
-  /// [device] is the VPN the person picked from [VpnStatus.choices].
-  Future<void> setVpnAllowed(bool on, {String? device});
+  /// [pick] is the VPN the person picked from [VpnStatus.choices], refused
+  /// when it is not on offer any more.
+  Future<void> setVpnAllowed(bool on, {VpnChoice? pick});
 
   /// A key for an app on another device, which may then ask under [name].
   /// Only after [openGate]. This is the only time the key exists here: never
@@ -853,8 +854,8 @@ class BridgeEngineApi extends EngineApi {
   @override
   Future<VpnStatus> vpnStatus() => _engine.vpnStatus();
   @override
-  Future<void> setVpnAllowed(bool on, {String? device}) =>
-      _engine.setVpnAllowed(allowed: on, device: device);
+  Future<void> setVpnAllowed(bool on, {VpnChoice? pick}) =>
+      _engine.setVpnAllowed(allowed: on, pick: pick);
   @override
   Future<String> newVpnKey(String name) => _engine.newVpnKey(name: name);
 

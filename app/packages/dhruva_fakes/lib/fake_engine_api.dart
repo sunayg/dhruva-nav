@@ -154,8 +154,9 @@ class FakeEngineApi extends EngineApi {
   }
 
   @override
-  Future<void> setVpnAllowed(bool on, {String? device}) async {
-    gateCalls.add('vpn $on ${device ?? ''}'.trim());
+  Future<void> setVpnAllowed(bool on, {VpnChoice? pick}) async {
+    final picked = pick == null ? '' : '${pick.device} ${pick.address}';
+    gateCalls.add('vpn $on $picked'.trim());
     vpn = on ? vpnWhenOn : vpnOff;
     final error = vpnError;
     if (error != null) {

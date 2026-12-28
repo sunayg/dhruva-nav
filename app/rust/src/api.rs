@@ -2662,14 +2662,14 @@ impl DhruvaEngine {
         self.apps.vpn_status()
     }
 
-    /// Turn Allow over a VPN on or off. `device` is the VPN the person
-    /// picked from `choices`. Turning off waits up to 2 s for the server.
+    /// Turn Allow over a VPN on or off. `pick` is the VPN the person
+    /// picked from `choices`, refused when it is not on offer any more. Turning off waits up to 2 s for the server.
     pub fn set_vpn_allowed(
         &self,
         allowed: bool,
-        device: Option<String>,
+        pick: Option<VpnChoice>,
     ) -> Result<(), BridgeError> {
-        self.apps.set_vpn(allowed, device)
+        self.apps.set_vpn(allowed, pick)
     }
 
     /// A key for an app on another device, which may then ask under `name`.

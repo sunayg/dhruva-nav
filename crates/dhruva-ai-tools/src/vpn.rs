@@ -112,13 +112,20 @@ struct SwitchFile {
     v: u32,
     on: bool,
     device: Option<Found>,
+    /// Off only while the server is replaced: see [`begin_replacing`].
+    #[serde(default)]
+    replacing: bool,
+}
+
+fn switch_file(dhruva_data: &Path) -> Option<SwitchFile> {
+    read_private(&dhruva_data.join(SWITCH_FILE), MAX_SWITCH_BYTES)
+        .and_then(|bytes| serde_json::from_slice::<SwitchFile>(&bytes).ok())
+        .filter(|file| file.v == SWITCH_VERSION)
 }
 
 /// The switch in Dhruva's folder. Missing, damaged or open to others: off.
 pub fn read_switch(dhruva_data: &Path) -> Switch {
-    read_private(&dhruva_data.join(SWITCH_FILE), MAX_SWITCH_BYTES)
-        .and_then(|bytes| serde_json::from_slice::<SwitchFile>(&bytes).ok())
-        .filter(|file| file.v == SWITCH_VERSION)
+    switch_file(dhruva_data)
         .map(|file| Switch {
             on: file.on,
             device: file.device,
@@ -149,6 +156,43 @@ pub fn save_switch(dhruva_data: &Path, s: &Switch) -> Result<(), GateError> {
     written
 }
 
+/// Whether the switch is off only for a replacement that has not ended.
+pub fn is_replacing(dhruva_data: &Path) -> bool {
+    switch_file(dhruva_data).is_some_and(|file| !file.on && file.replacing)
+}
+
+/// Turn the switch off, so that the server goes, and note in it that this is
+/// for a replacement. False: it is not on.
+pub fn begin_replacing(dhruva_data: &Path) -> Result<bool, GateError> {
+    change_switch(dhruva_data, true, false)
+}
+
+/// Turn the switch on again after [`begin_replacing`]. False: someone else
+/// has written it since, and their word stands.
+pub fn finish_replacing(dhruva_data: &Path) -> Result<bool, GateError> {
+    change_switch(dhruva_data, false, true)
+}
+
+/// Turn the switch over for a replacement if it is now `on` and `replacing`,
+/// with no write between the look and the change.
+fn change_switch(dhruva_data: &Path, on: bool, replacing: bool) -> Result<bool, GateError> {
+    make_private_folder(dhruva_data)?;
+    let _lock = lock_file(&dhruva_data.join(SWITCH_LOCK_FILE))?;
+    let Some(file) = switch_file(dhruva_data).filter(|f| f.on == on && f.replacing == replacing)
+    else {
+        return Ok(false);
+    };
+    put_switch(
+        dhruva_data,
+        &SwitchFile {
+            on: !on,
+            replacing: !replacing,
+            ..file
+        },
+    )?;
+    Ok(true)
+}
+
 /// Remove the switch, and see that it stays removed.
 fn take_switch_away(dhruva_data: &Path) -> io::Result<()> {
     match fs::remove_file(dhruva_data.join(SWITCH_FILE)) {
@@ -167,14 +211,20 @@ fn write_switch(dhruva_data: &Path, s: &Switch) -> Result<(), GateError> {
         v: SWITCH_VERSION,
         on: s.on,
         device: s.device.clone(),
+        replacing: false,
     };
-    let bytes = serde_json::to_vec(&file).map_err(io::Error::from)?;
+    make_private_folder(dhruva_data)?;
+    let _lock = lock_file(&dhruva_data.join(SWITCH_LOCK_FILE))?;
+    put_switch(dhruva_data, &file)
+}
+
+/// Write the file, with [`SWITCH_LOCK_FILE`] held.
+fn put_switch(dhruva_data: &Path, file: &SwitchFile) -> Result<(), GateError> {
+    let bytes = serde_json::to_vec(file).map_err(io::Error::from)?;
     // Never saved and then read as off.
     if bytes.len() > MAX_SWITCH_BYTES {
         return Err(io::Error::from(io::ErrorKind::InvalidInput).into());
     }
-    make_private_folder(dhruva_data)?;
-    let _lock = lock_file(&dhruva_data.join(SWITCH_LOCK_FILE))?;
     let temp = dhruva_data.join(SWITCH_TEMP_FILE);
     match fs::remove_file(&temp) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
