@@ -911,6 +911,7 @@ dependencies = [
  "dhruva-s52",
  "dhruva-tides",
  "getrandom 0.4.4",
+ "hmac",
  "image",
  "rusqlite",
  "rustix",
