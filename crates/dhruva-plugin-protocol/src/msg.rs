@@ -9,6 +9,9 @@
 //! `PartialEq` do recurse: check [`crate::tree_depth`] before using them on a
 //! tree that came from the host.
 
+use crate::assistant::{
+    AssistTool, MAX_ASSIST_ARGS_BYTES, MAX_ASSIST_NAME_BYTES, MAX_ASSIST_TOOLS,
+};
 use crate::bounds::*;
 use crate::fields::{MAX_LISTED_FIELDS, MAX_SAMPLE_BYTES};
 use crate::{
@@ -155,6 +158,25 @@ pub enum Call {
     },
     /// A chart time or field event, for a plugin that exports `time-guest`.
     TimeEvent(TimeEvent),
+    /// `assistant-guest.ask-person`: the line a person is asked about.
+    AssistAsk {
+        #[serde(deserialize_with = "bytes_str::<_, MAX_ASSIST_NAME_BYTES>")]
+        name: String,
+        #[serde(deserialize_with = "bytes_str::<_, MAX_ASSIST_ARGS_BYTES>")]
+        args: String,
+    },
+    /// `assistant-guest.run-tool`. With `is_job` the call has no deadline
+    /// and ends by [`ToHost::Cancel`] of `job`, as a [`Call::Job`] does;
+    /// else it has the quick deadline. The answer is a
+    /// [`CallOutput::Value`] with a text.
+    Assist {
+        job: u64,
+        #[serde(deserialize_with = "bytes_str::<_, MAX_ASSIST_NAME_BYTES>")]
+        name: String,
+        #[serde(deserialize_with = "bytes_str::<_, MAX_ASSIST_ARGS_BYTES>")]
+        args: String,
+        is_job: bool,
+    },
 }
 
 // ---------------------------------------------------------------- host -> engine
@@ -172,6 +194,10 @@ pub enum FromHost {
             deserialize_with = "opt_capped_bytes::<_, { crate::MAX_FRAME_BYTES as usize }>"
         )]
         compiled: Option<Vec<u8>>,
+        /// The tools for AI apps: none without the export, or if the list
+        /// breaks a rule of [`crate::check_assist_tools`].
+        #[serde(deserialize_with = "capped_vec::<_, _, MAX_ASSIST_TOOLS>")]
+        tools: Vec<AssistTool>,
     },
     LoadFailed {
         plugin: PluginId,

@@ -100,6 +100,7 @@ fn a_host_that_dies_mid_transfer_leaves_no_file_open_in_the_engine() {
             wants: vec![],
         },
         compiled: None,
+        tools: Vec::new(),
     });
     wait_until("running", || {
         engine

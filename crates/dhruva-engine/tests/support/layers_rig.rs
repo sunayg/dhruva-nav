@@ -167,6 +167,7 @@ impl Rig {
                 plugin,
                 offers: offers_layers(layers),
                 compiled: None,
+                tools: Vec::new(),
             });
         }
         for id in ids {

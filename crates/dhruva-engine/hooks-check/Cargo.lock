@@ -439,6 +439,7 @@ dependencies = [
  "postcard",
  "rustix",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -340,7 +340,8 @@ mod tests {
                 settings_schema: None,
                 wants: vec![]
             },
-            compiled: None
+            compiled: None,
+            tools: Vec::new(),
         }));
         assert!(refused(&FromHost::LoadFailed {
             plugin: other.clone(),
@@ -474,6 +475,7 @@ mod tests {
                 plugin: me(),
                 offers: offers(bad),
                 compiled: None,
+                tools: Vec::new(),
             };
             assert!(!refused(&loaded), "check() leaves it to offers_data");
         }

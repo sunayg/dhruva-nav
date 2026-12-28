@@ -101,6 +101,7 @@ fn loaded(id: &str) -> FromHost {
         plugin: PluginId(id.into()),
         offers: offers(),
         compiled: None,
+        tools: Vec::new(),
     }
 }
 

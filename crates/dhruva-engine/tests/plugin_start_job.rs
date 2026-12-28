@@ -173,6 +173,7 @@ impl Rig {
                 plugin,
                 offers: offers(),
                 compiled: None,
+                tools: Vec::new(),
             });
         }
         for id in ids {
@@ -350,6 +351,7 @@ fn start_is_refused_outside_on_ui() {
         plugin: PluginId(A.into()),
         offers: offers(),
         compiled: None,
+        tools: Vec::new(),
     });
     wait_until("running", || r.state(A) == Some(PluginState::Running));
     // Idle.

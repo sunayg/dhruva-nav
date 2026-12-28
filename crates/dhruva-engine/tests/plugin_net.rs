@@ -264,6 +264,7 @@ impl Rig {
                 plugin,
                 offers: offers(panels),
                 compiled: None,
+                tools: Vec::new(),
             });
         }
         for id in ids {
@@ -2092,6 +2093,7 @@ fn a_plugin_removed_and_installed_again_is_not_answered_for_the_old_one() {
         plugin,
         offers: offers(&[]),
         compiled: None,
+        tools: Vec::new(),
     });
     wait_until("running again", || r.state(A) == Some(PluginState::Running));
     // The old download goes on and the old picker is answered: neither

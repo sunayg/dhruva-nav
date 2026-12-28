@@ -195,6 +195,7 @@ impl Rig {
                 plugin,
                 offers: offers_panels(panels),
                 compiled: None,
+                tools: Vec::new(),
             });
         }
         for id in ids {
@@ -720,6 +721,7 @@ fn bad_offers_stop_only_that_plugin() {
             plugin,
             offers: offers_panels(&[if bad { "ma\nin" } else { "main" }]),
             compiled: None,
+            tools: Vec::new(),
         });
     }
     wait_until("B running", || r.state(B) == Some(PluginState::Running));

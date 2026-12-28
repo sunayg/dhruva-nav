@@ -1904,3 +1904,195 @@ fn time_waiting_at_the_file_picker_does_not_count_against_the_deadline() {
     h.call(2, "org.test.st", op("list", vec![]));
     assert!(h.wait_done(2, S(5)).expect("done").is_ok());
 }
+
+// ---------------------------------------------------------------- tools for AI apps
+
+const PROBE: &str = "org.test.assist";
+
+fn assist(name: &str, args: &str, is_job: bool) -> Call {
+    Call::Assist {
+        job: 7,
+        name: name.into(),
+        args: args.into(),
+        is_job,
+    }
+}
+
+fn probe(limits: Limits) -> Harness {
+    let mut h = Harness::start();
+    let mut spec = LoadSpec::new(PROBE, plugin_wasm("assist-probe"));
+    spec.limits = limits;
+    h.load_spec(spec).0.expect("assist-probe loads");
+    h
+}
+
+#[test]
+fn a_plugin_without_the_export_loads_and_has_no_tools() {
+    let mut h = Harness::start();
+    h.load("org.test.rings", "range-rings").expect("loads");
+    assert_eq!(h.tools("org.test.rings"), []);
+    h.call(1, "org.test.rings", assist("echo", "{}", false));
+    let r = h.wait_done(1, S(5)).expect("done").expect_err("no tools");
+    assert!(r.contains("no tools"), "{r}");
+    h.call(
+        2,
+        "org.test.rings",
+        Call::AssistAsk {
+            name: "echo".into(),
+            args: "{}".into(),
+        },
+    );
+    assert!(h.wait_done(2, S(5)).expect("done").is_err());
+    assert!(!h.seen_faults());
+}
+
+#[test]
+fn tools_are_listed_and_run() {
+    let mut h = probe(limits());
+    let tools = h.tools(PROBE);
+    let flags: Vec<_> = tools
+        .iter()
+        .map(|t| (t.name.as_str(), t.is_job, t.uses_network))
+        .collect();
+    assert_eq!(
+        flags,
+        [
+            ("echo", false, false),
+            ("slow", true, false),
+            ("stubborn", true, false),
+            ("touch", false, false),
+            ("field", false, false),
+            ("get", true, true),
+        ]
+    );
+    check_assist_tools(&tools).expect("a good list");
+
+    h.call(1, PROBE, assist("echo", r#"{"n":3}"#, false));
+    assert_eq!(
+        h.wait_done(1, S(5)).expect("done"),
+        Ok(CallOutput::Value(Value::Text(r#"{"echo":{"n":3}}"#.into())))
+    );
+    h.call(
+        2,
+        PROBE,
+        Call::AssistAsk {
+            name: "get".into(),
+            args: r#"{"url":"https://example.org/w"}"#.into(),
+        },
+    );
+    assert_eq!(
+        h.wait_done(2, S(5)).expect("done"),
+        Ok(CallOutput::Value(Value::Text(
+            "Get a forecast from https://example.org/w (at most 4 kB)".into()
+        )))
+    );
+    // The plugin's own refusal comes back as its text.
+    h.call(3, PROBE, assist("nope", "{}", false));
+    let r = h.wait_done(3, S(5)).expect("done").expect_err("unknown");
+    assert!(r.contains("nope"), "{r}");
+}
+
+#[test]
+fn bad_tool_lists_give_no_tools_and_the_plugin_runs() {
+    for (case, why) in [("many", "16"), ("twice", "twice"), ("schema", "schema")] {
+        let mut h = Harness::start();
+        let mut spec = LoadSpec::new("org.test.bad", plugin_wasm("assist-bad"));
+        spec.settings_json = format!(r#"{{"case":"{case}"}}"#);
+        h.load_spec(spec).0.expect("loads");
+        assert_eq!(h.tools("org.test.bad"), [], "{case}");
+        let logged = h.requests().iter().any(
+            |r| matches!(r, Request::Log(l) if l.level == LogLevel::Warn && l.text.contains(why)),
+        );
+        assert!(logged, "{case}: {:?}", h.requests());
+        // It runs as any plugin, and offers an AI nothing.
+        h.call(1, "org.test.bad", event_paused());
+        assert_eq!(h.wait_done(1, S(5)).expect("done"), Ok(CallOutput::Done));
+        h.call(2, "org.test.bad", assist("t0", "{}", false));
+        assert!(h.wait_done(2, S(5)).expect("done").is_err());
+        assert!(!h.seen_faults());
+    }
+}
+
+#[test]
+fn a_quick_tool_has_the_quick_deadline_and_a_job_has_none() {
+    let short = Limits {
+        quick_ms: 300,
+        ..limits()
+    };
+    let mut h = probe(short);
+    // A job may take longer than a quick call.
+    h.call(1, PROBE, assist("slow", r#"{"ms":900}"#, true));
+    assert_eq!(
+        h.wait_done(1, S(10)).expect("done"),
+        Ok(CallOutput::Value(Value::Text(
+            r#"{"waited_ms":900}"#.into()
+        )))
+    );
+    // The same work as a quick tool is cut off.
+    h.call(2, PROBE, assist("slow", r#"{"ms":900}"#, false));
+    let (kind, _, _) = h.wait_fault(PROBE, S(10)).expect("a fault");
+    assert_eq!(kind, FaultKind::Deadline);
+}
+
+#[test]
+fn a_cancelled_job_stops_and_a_stubborn_one_is_a_deadline_fault() {
+    let cancel = |h: &Harness| {
+        h.send(&ToHost::Cancel {
+            plugin: pid(PROBE),
+            job: 7,
+        })
+    };
+    let mut h = probe(limits());
+    h.call(1, PROBE, assist("slow", r#"{"ms":60000}"#, true));
+    std::thread::sleep(Duration::from_millis(200));
+    cancel(&h);
+    assert_eq!(
+        h.wait_done(1, S(3)).expect("stops at once"),
+        Err("cancelled".to_string())
+    );
+    assert!(!h.seen_faults());
+
+    h.call(2, PROBE, assist("stubborn", "{}", true));
+    std::thread::sleep(Duration::from_millis(200));
+    let start = Instant::now();
+    cancel(&h);
+    let (kind, _, at) = h.wait_fault(PROBE, S(15)).expect("a fault");
+    assert_eq!(kind, FaultKind::Deadline);
+    let took = at.duration_since(start);
+    assert!(took >= S(4) && took < S(8), "{took:?}");
+}
+
+#[test]
+fn an_answer_over_48_kib_is_refused() {
+    let mut h = probe(limits());
+    let max = MAX_ASSIST_ANSWER_BYTES;
+    assert_eq!(max, 48 * 1024);
+    h.call(
+        1,
+        PROBE,
+        assist("echo", &format!(r#"{{"bytes":{max}}}"#), false),
+    );
+    match h.wait_done(1, S(5)).expect("done") {
+        Ok(CallOutput::Value(Value::Text(t))) => assert_eq!(t.len(), max),
+        other => panic!("{other:?}"),
+    }
+    let over = format!(r#"{{"bytes":{}}}"#, max + 1);
+    h.call(2, PROBE, assist("echo", &over, false));
+    assert_eq!(
+        h.wait_done(2, S(5)).expect("done"),
+        Err("the result is too large".to_string())
+    );
+    h.call(
+        3,
+        PROBE,
+        Call::AssistAsk {
+            name: "get".into(),
+            args: format!(r#"{{"bytes":{}}}"#, max + 1),
+        },
+    );
+    assert_eq!(
+        h.wait_done(3, S(5)).expect("done"),
+        Err("the result is too large".to_string())
+    );
+    assert!(!h.seen_faults());
+}

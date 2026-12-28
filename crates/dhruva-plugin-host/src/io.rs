@@ -288,7 +288,10 @@ pub fn reader_loop(
                     entry.shared.set_settings(settings_json.clone());
                 }
                 let (class, job) = match &call {
-                    Call::Job { job, .. } => (Class::Job, Some(*job)),
+                    Call::Job { job, .. }
+                    | Call::Assist {
+                        job, is_job: true, ..
+                    } => (Class::Job, Some(*job)),
                     _ => (Class::Quick, None),
                 };
                 let (rt2, entry2) = (rt.clone(), entry.clone());

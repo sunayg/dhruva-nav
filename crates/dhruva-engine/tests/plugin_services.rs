@@ -195,6 +195,7 @@ impl Rig {
                 plugin,
                 offers: offers.clone(),
                 compiled: None,
+                tools: Vec::new(),
             });
         }
         for id in ids {
@@ -674,6 +675,7 @@ fn a_schema_that_does_not_parse_stops_the_plugin() {
             Some(r#"{"type":"object","properties":{"a":{"type":"string","pattern":"x"}}}"#),
         ),
         compiled: None,
+        tools: Vec::new(),
     });
     r.wait_state(A, |s| matches!(s, PluginState::Stopped { .. }));
 }
@@ -1216,6 +1218,7 @@ fn the_load_carries_the_quota_and_the_folders_bytes_are_counted() {
             plugin: PluginId(A.into()),
             offers: offers_with(vec![], None),
             compiled: None,
+            tools: Vec::new(),
         });
         r.wait_state(A, |s| *s == PluginState::Running);
         h
@@ -1769,6 +1772,7 @@ fn low_disk_stops_every_plugin() {
             plugin,
             offers: offers_with(vec![EventKind::Fix], None),
             compiled: None,
+            tools: Vec::new(),
         });
     }
     r.wait_state(A, |s| *s == PluginState::Running);
