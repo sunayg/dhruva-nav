@@ -34,9 +34,25 @@ const SAFETY_FILES: [(&str, &str); 9] = [
 #[test]
 fn safety_code_has_no_network() {
     for (name, text) in SAFETY_FILES {
-        for bad in ["dhruva_download", "downloads::", "ureq"] {
+        for bad in [
+            "dhruva_download",
+            "downloads::",
+            "ureq",
+            "dhruva_ai_tools",
+            "dhruvad",
+            "rmcp",
+        ] {
             assert!(!text.contains(bad), "{name} mentions {bad}");
         }
+    }
+}
+
+/// The engine never depends on the AI crates, under either spelling.
+#[test]
+fn engine_does_not_depend_on_ai_code() {
+    let text = include_str!("../Cargo.toml");
+    for bad in ["dhruva-ai-tools", "dhruva_ai_tools", "dhruvad", "rmcp"] {
+        assert!(!text.contains(bad), "Cargo.toml mentions {bad}");
     }
 }
 

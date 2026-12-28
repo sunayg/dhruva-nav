@@ -1669,6 +1669,9 @@ pub(crate) struct Inner {
     /// What plugins may read without `core`: the active route, the variation
     /// setting. Written where `core` changes them, a few instructions each.
     nav_pub: Arc<crate::plugins::services::NavPub>,
+    /// The chart check for [`Engine::check_chart_segments`], built on first
+    /// use. It holds `Inner` weakly.
+    chart_check: std::sync::OnceLock<crate::plugins::chart_query::ChartQuery>,
 }
 
 /// The engine. `Send + Sync`; every method takes `&self`.
@@ -2552,6 +2555,7 @@ impl Engine {
             tides: Arc::new(crate::tides::Tides::new(cfg.data_dir.clone())),
             plugins: std::sync::OnceLock::new(),
             nav_pub,
+            chart_check: std::sync::OnceLock::new(),
         });
 
         // The track writer, with a connection of its own.
@@ -2869,6 +2873,23 @@ impl Engine {
 
     pub(crate) fn emit_engine(&self, ev: EngineEvent) {
         self.inner.emit(ev);
+    }
+
+    /// Check straight legs against the charts, as the `chart-query` service
+    /// does for plugins. Works with the plugin system off.
+    pub fn check_chart_segments(
+        &self,
+        segments: &[dhruva_plugin_protocol::ChartSegment],
+        options: &dhruva_plugin_protocol::ChartOptions,
+    ) -> std::result::Result<
+        Vec<dhruva_plugin_protocol::SegmentResult>,
+        dhruva_plugin_protocol::HostError,
+    > {
+        let query = self.inner.chart_check.get_or_init(|| {
+            let charts = EngineCharts::new(Arc::downgrade(&self.inner));
+            crate::plugins::chart_query::ChartQuery::new(Arc::new(charts))
+        });
+        query.check_segments(segments, options)
     }
 
     /// The `chart-query` service on this engine's charts. Test hook.
@@ -8740,8 +8761,8 @@ fn active_info(route: &Route) -> crate::plugins::services::ActiveInfo {
 /// The charts as `chart-query` reads them (plugin spec §7.5): every ENC and
 /// CM93 cell on the device and every base map, whatever the groups and the
 /// hidden list say (those are about what is drawn). Calls come from the
-/// plugin chart worker; the `charts` lock is held only to clone what is
-/// needed, never `core`.
+/// plugin chart worker or from [`Engine::check_chart_segments`]; the
+/// `charts` lock is held only to clone what is needed, never `core`.
 struct EngineCharts {
     inner: Weak<Inner>,
     snap: Mutex<Option<Arc<ChartSnap>>>,
