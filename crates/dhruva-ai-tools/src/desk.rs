@@ -405,9 +405,23 @@ struct Shared {
     freed: Condvar,
     asking: Mutex<Asking>,
     asked: Condvar,
-    /// Held while Dhruva is asked about an app on another device, so that
+    /// True while Dhruva is asked about an app on another device, so that
     /// unknown keys are taken one at a time.
-    asking_vpn: Mutex<()>,
+    asking_vpn: Mutex<bool>,
+    vpn_asked: Condvar,
+}
+
+/// The most a question about an app on another device waits for its turn.
+const VPN_TURN_WAIT: Duration = Duration::from_secs(2);
+
+/// The turn to ask Dhruva about an app on another device.
+struct VpnTurn<'a>(&'a Shared);
+
+impl Drop for VpnTurn<'_> {
+    fn drop(&mut self) {
+        *lock(&self.0.asking_vpn) = false;
+        self.0.vpn_asked.notify_one();
+    }
 }
 
 /// The one question at Dhruva's socket, shared by all who wait for it.
@@ -506,6 +520,7 @@ impl Desk {
                 asking: Mutex::default(),
                 asked: Condvar::new(),
                 asking_vpn: Mutex::default(),
+                vpn_asked: Condvar::new(),
             }),
         })
     }
@@ -719,10 +734,20 @@ impl Shared {
 
     /// Ask Dhruva about an app on another device, only while the switch is on.
     fn ask_vpn(&self, key_sha256: &str, device: IpAddr) -> Asked {
+        let (mut asking, _) = self
+            .vpn_asked
+            .wait_timeout_while(lock(&self.asking_vpn), VPN_TURN_WAIT, |asking| *asking)
+            .unwrap_or_else(PoisonError::into_inner);
+        if *asking {
+            return Asked::Busy;
+        }
+        *asking = true;
+        drop(asking);
+        let _turn = VpnTurn(self);
+        // Read now: it may have been switched off while waiting.
         if !read_switch(&self.dhruva_data).on {
             return Asked::Shut;
         }
-        let _one = lock(&self.asking_vpn);
         ask_vpn(&self.dhruva_data, key_sha256, device)
     }
 

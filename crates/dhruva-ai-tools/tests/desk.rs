@@ -1297,10 +1297,10 @@ fn unknown_keys_are_asked_about_one_at_a_time() {
     let w = World::new();
     let (known, _) = let_in_vpn(&w, ALL);
     // A Dhruva that takes calls and never answers: each question waits 2 s.
-    let _silent = UnixListener::bind(w.data().join("ai.sock")).unwrap();
+    let silent = UnixListener::bind(w.data().join("ai.sock")).unwrap();
     let desk = Arc::new(vpn_desk(&w, DeskHooks::default()));
     let start = Instant::now();
-    let asking: Vec<_> = (0..2)
+    let asking: Vec<_> = (0..4)
         .map(|_| {
             let desk = desk.clone();
             let hash = VpnKey::make().unwrap().sha256();
@@ -1316,7 +1316,11 @@ fn unknown_keys_are_asked_about_one_at_a_time() {
         // Dhruva says nothing: the key may be the one it waits for.
         assert_eq!(thread.join().unwrap(), Entry::Busy);
     }
-    assert!(start.elapsed() >= Duration::from_millis(3900), "{start:?}");
+    // Nobody waits its turn without end: not 4 times 2 s.
+    assert!(start.elapsed() < Duration::from_secs(6), "{start:?}");
+    silent.set_nonblocking(true).unwrap();
+    let calls = std::iter::from_fn(|| silent.accept().ok()).count();
+    assert!((1..=2).contains(&calls), "{calls} at Dhruva at once");
 }
 
 /// A key Dhruva knows of is not "out" while it can't answer for it: the guard

@@ -4,7 +4,7 @@
 //! for them, the switch, and what the server says of itself. In doubt, off.
 
 use std::fmt;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::net::IpAddr;
 use std::os::unix::fs::OpenOptionsExt;
@@ -140,14 +140,26 @@ pub fn apps_in(dhruva_data: &Path) -> Result<Vec<AppGrant>, GateError> {
 /// is taken away, and a missing one is off.
 pub fn save_switch(dhruva_data: &Path, s: &Switch) -> Result<(), GateError> {
     let written = write_switch(dhruva_data, s);
-    if written.is_err() && !s.on {
-        match fs::remove_file(dhruva_data.join(SWITCH_FILE)) {
-            Ok(()) => return Ok(()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(_) => {}
+    if written.is_err() && !s.on && take_switch_away(dhruva_data).is_ok() {
+        // Another window may have written it back meanwhile.
+        if !read_switch(dhruva_data).on {
+            return Ok(());
         }
     }
     written
+}
+
+/// Remove the switch, and see that it stays removed.
+fn take_switch_away(dhruva_data: &Path) -> io::Result<()> {
+    match fs::remove_file(dhruva_data.join(SWITCH_FILE)) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    match File::open(dhruva_data) {
+        Ok(folder) => folder.sync_all(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 fn write_switch(dhruva_data: &Path, s: &Switch) -> Result<(), GateError> {
