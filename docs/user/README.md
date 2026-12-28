@@ -23,6 +23,7 @@ This short guide covers Dhruva 0.1 on Linux and Android.
 - [Marks, routes, tracks and GPX](routes-marks-tracks.md)
 - [Following a route](following.md)
 - [Tides and currents](tides.md)
+- [Weather](weather.md) (an optional plugin)
 - [Sizes and Day, Dusk, Night](display.md)
 
 ## Words used here
