@@ -2073,7 +2073,7 @@ fn load_vector_cells(
     }
 }
 
-fn cell_summary(meta: &CellMeta) -> CellSummary {
+pub(crate) fn cell_summary(meta: &CellMeta) -> CellSummary {
     CellSummary {
         name: meta.name.clone(),
         edition: meta.edition,
@@ -2127,7 +2127,11 @@ fn cell_warning(issues: &[UpdateIssue]) -> Option<&'static str> {
 
 /// Feature `f` as listed to a person. `depth_m`: a sounding's depth;
 /// `folder`: the cell's folder, where TXTDSC/NTXTDS files are.
-fn chart_object(f: &Feature, depth_m: Option<f64>, folder: Option<&Path>) -> ChartObject {
+pub(crate) fn chart_object(
+    f: &Feature,
+    depth_m: Option<f64>,
+    folder: Option<&Path>,
+) -> ChartObject {
     let mut attrs: BTreeMap<&str, String> = f
         .attrs
         .iter()
@@ -2885,11 +2889,33 @@ impl Engine {
         Vec<dhruva_plugin_protocol::SegmentResult>,
         dhruva_plugin_protocol::HostError,
     > {
-        let query = self.inner.chart_check.get_or_init(|| {
+        self.chart_check().check_segments(segments, options)
+    }
+
+    fn chart_check(&self) -> &crate::plugins::chart_query::ChartQuery {
+        self.inner.chart_check.get_or_init(|| {
             let charts = EngineCharts::new(Arc::downgrade(&self.inner));
             crate::plugins::chart_query::ChartQuery::new(Arc::new(charts))
-        });
-        query.check_segments(segments, options)
+        })
+    }
+
+    /// Every charted depth and danger within `radius_nm` of `at`, at most
+    /// `max` of them, the most dangerous first (see
+    /// [`crate::chart_features`]). `Busy` when it takes too long.
+    pub fn chart_features_near(
+        &self,
+        at: LatLon,
+        radius_nm: f64,
+        max: usize,
+    ) -> std::result::Result<crate::chart_features::ChartFeatures, dhruva_plugin_protocol::HostError>
+    {
+        crate::chart_features::features_near(
+            self.chart_check().data(),
+            at,
+            radius_nm,
+            max,
+            crate::plugins::chart_query::CALL_DEADLINE,
+        )
     }
 
     /// The `chart-query` service on this engine's charts. Test hook.
@@ -8787,6 +8813,8 @@ struct ChartSnap {
     enc: Vec<(Arc<dyn ChartSource>, dhruva_core::Bounds, u32)>,
     cm93: Vec<Arc<dyn ChartSource>>,
     basemaps: Vec<Arc<dyn ChartSource>>,
+    /// Vector charts of the saved chart list that could not be opened.
+    lost: Vec<crate::plugins::chart_query::FailedChart>,
 }
 
 impl EngineCharts {
@@ -8810,6 +8838,7 @@ impl EngineCharts {
             return Some(s.clone());
         }
         let (mut enc, mut cm93, mut basemaps) = (Vec::new(), Vec::new(), Vec::new());
+        let mut lost = Vec::new();
         for src in catalog.sources() {
             let info = src.info();
             if src.as_vector().is_some() {
@@ -8818,6 +8847,14 @@ impl EngineCharts {
                 cm93.push(src.clone());
             } else if info.kind == dhruva_charts::ChartKind::Basemap {
                 basemaps.push(src.clone());
+            } else if matches!(
+                info.kind,
+                dhruva_charts::ChartKind::Enc | dhruva_charts::ChartKind::Cm93
+            ) {
+                lost.push(crate::plugins::chart_query::FailedChart {
+                    name: info.name.clone(),
+                    bounds: Some(info.bounds),
+                });
             }
         }
         let s = Arc::new(ChartSnap {
@@ -8826,9 +8863,46 @@ impl EngineCharts {
             enc,
             cm93,
             basemaps,
+            lost,
         });
         *held = Some(s.clone());
         Some(s)
+    }
+
+    /// The ENC cells meeting `b`, and those that could not be read.
+    fn enc_cells(&self, b: &dhruva_core::Bounds) -> crate::plugins::chart_query::TileCells {
+        let mut out = crate::plugins::chart_query::TileCells::default();
+        let Some(s) = self.snap() else { return out };
+        out.failed.extend(
+            s.lost
+                .iter()
+                .filter(|c| c.bounds.is_none_or(|at| at.intersects(b)))
+                .cloned(),
+        );
+        for (src, bounds, scale) in &s.enc {
+            if !bounds.intersects(b) {
+                continue;
+            }
+            // A cell that cannot be read is left out, so its area counts as
+            // not covered.
+            // A reader that panics on a bad file is a bad cell too.
+            let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                src.as_vector().map(|e| e.prepared())
+            }));
+            let Ok(Some(Ok(cell))) = got else {
+                out.failed.push(crate::plugins::chart_query::FailedChart {
+                    name: src.info().name.clone(),
+                    bounds: Some(*bounds),
+                });
+                continue;
+            };
+            out.cells.push(crate::plugins::chart_query::CellRef {
+                name: src.info().name.clone(),
+                rank: crate::plugins::chart_query::enc_rank(*scale),
+                cell,
+            });
+        }
+        out
     }
 }
 
@@ -8846,43 +8920,38 @@ impl crate::plugins::chart_query::ChartData for EngineCharts {
     }
 
     fn cells_in(&self, b: &dhruva_core::Bounds) -> Vec<crate::plugins::chart_query::CellRef> {
-        let Some(s) = self.snap() else {
-            return Vec::new();
-        };
-        let mut out = Vec::new();
-        for (src, bounds, scale) in &s.enc {
-            if !bounds.intersects(b) {
-                continue;
-            }
-            // A cell that cannot be read is left out, so its area counts as
-            // not covered.
-            // A reader that panics on a bad file is a bad cell too.
-            let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                src.as_vector().map(|e| e.prepared())
-            }));
-            let Ok(Some(Ok(cell))) = got else {
-                continue;
-            };
-            out.push(crate::plugins::chart_query::CellRef {
-                name: src.info().name.clone(),
-                rank: crate::plugins::chart_query::enc_rank(*scale),
-                cell,
-            });
-        }
-        out
+        self.enc_cells(b).cells
     }
 
     fn cells_for_tile(&self, id: dhruva_core::TileId) -> Vec<crate::plugins::chart_query::CellRef> {
-        let mut out = self.cells_in(&dhruva_core::tile_bounds(id));
+        self.tile_cells(id).cells
+    }
+
+    fn tile_cells(&self, id: dhruva_core::TileId) -> crate::plugins::chart_query::TileCells {
+        let mut out = self.enc_cells(&dhruva_core::tile_bounds(id));
         let Some(s) = self.snap() else { return out };
         let mut cm93_bad: Cm93BadCells = Vec::new();
         for set in &s.cm93 {
             let Some(set) = set.as_cm93() else { continue };
             let got =
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| set.finest_cells_for(id)));
-            let Ok(got) = got else { continue };
+            let failed =
+                |name: String| crate::plugins::chart_query::FailedChart { name, bounds: None };
+            let Ok(got) = got else {
+                out.failed.push(failed(set.info().name.clone()));
+                continue;
+            };
+            for path in &got.bad {
+                let file = path.file_name().unwrap_or(path.as_os_str());
+                out.failed
+                    .push(failed(format!("CM93 cell {}", file.to_string_lossy())));
+            }
+            if got.capped {
+                // Some of its cells here were left out.
+                out.failed.push(failed(set.info().name.clone()));
+            }
             for (level, path, cell) in got.cells {
-                out.push(crate::plugins::chart_query::CellRef {
+                out.cells.push(crate::plugins::chart_query::CellRef {
                     name: path.display().to_string(),
                     rank: crate::plugins::chart_query::cm93_rank(level),
                     cell,
@@ -8904,6 +8973,24 @@ impl crate::plugins::chart_query::ChartData for EngineCharts {
             }
         }
         out
+    }
+
+    fn rasters_in(&self, b: &dhruva_core::Bounds) -> Vec<crate::plugins::chart_query::RasterRef> {
+        use dhruva_charts::ChartKind;
+        let Some(s) = self.snap() else {
+            return Vec::new();
+        };
+        s.catalog
+            .sources()
+            .iter()
+            .filter(|c| matches!(c.info().kind, ChartKind::Bsb | ChartKind::MbTiles))
+            .filter(|c| !c.is_overlay_pack() && c.info().bounds.intersects(b))
+            .map(|c| crate::plugins::chart_query::RasterRef {
+                name: c.info().name.clone(),
+                scale: c.info().scale,
+                coverage: c.coverage(),
+            })
+            .collect()
     }
 
     fn base_land(&self, b: &dhruva_core::Bounds) -> Vec<Vec<Vec<LatLon>>> {

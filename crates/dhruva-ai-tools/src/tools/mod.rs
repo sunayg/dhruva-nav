@@ -14,7 +14,7 @@ mod saved;
 mod tides;
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use dhruva_core::{LatLon, M_PER_NM};
+use dhruva_core::LatLon;
 use dhruva_engine::EngineError;
 use dhruva_plugin_protocol::HostError;
 use schemars::JsonSchema;
@@ -225,11 +225,6 @@ fn json(answer: &impl Serialize) -> Result<String, ToolError> {
 
 fn text(answer: &impl Serialize) -> Result<Answer, ToolError> {
     json(answer).map(Answer::Text)
-}
-
-/// Metres in `nm` nautical miles.
-fn nm_to_m(nm: f64) -> f64 {
-    nm * M_PER_NM
 }
 
 #[cfg(test)]

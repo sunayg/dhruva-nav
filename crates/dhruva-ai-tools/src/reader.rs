@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, NaiveDate, Utc};
 use dhruva_core::{Bounds, ColourMode, LatLon};
+use dhruva_engine::chart_features::ChartFeatures;
 use dhruva_engine::engine::{
     CHART_LIST_FILE, DB_FILE, KEY_CHART_DIRS, KEY_CM93_OFFSETS, KEY_GROUP_ACTIVE,
     KEY_LIBRARY_KNOWN, KEY_S52, PREPARED_DIR,
@@ -313,6 +314,17 @@ impl Reader {
         o: &ChartOptions,
     ) -> std::result::Result<Vec<SegmentResult>, HostError> {
         self.with_engine(|e| e.check_chart_segments(legs, o))
+            .unwrap_or_else(|| Err(HostError::Unavailable(NOT_READY.into())))
+    }
+
+    /// [`Engine::chart_features_near`].
+    pub fn features_near(
+        &self,
+        at: LatLon,
+        radius_nm: f64,
+        max: usize,
+    ) -> std::result::Result<ChartFeatures, HostError> {
+        self.with_engine(|e| e.chart_features_near(at, radius_nm, max))
             .unwrap_or_else(|| Err(HostError::Unavailable(NOT_READY.into())))
     }
 
