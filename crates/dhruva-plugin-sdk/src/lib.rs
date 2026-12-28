@@ -96,7 +96,6 @@ pub mod storage;
 /// Everything a plugin usually needs.
 pub mod prelude {
     pub use crate::TimeGuest;
-    pub use crate::{AssistTool, AssistantGuest};
     pub use crate::dhruva::plugin::time_events::TimeEvent;
     pub use crate::dhruva::plugin::types::*;
     pub use crate::dhruva::plugin::{
@@ -105,6 +104,7 @@ pub mod prelude {
     };
     pub use crate::exports::dhruva::plugin::guest::Guest;
     pub use crate::storage::StorageFile;
+    pub use crate::{AssistTool, AssistantGuest};
     pub use crate::{Node, empty_offers};
 }
 

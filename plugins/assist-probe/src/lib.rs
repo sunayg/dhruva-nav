@@ -8,7 +8,8 @@
 //! - `touch`: tries everything a run may not do, and says what each try got.
 //! - `field`: reads a saved forecast.
 //! - `get`: uses the internet: gets `{"url": ...}`, saves the body (a number)
-//!   as a forecast and publishes it.
+//!   as a forecast and publishes it. `{"try": true}` instead tries to
+//!   propose, to open the file picker and to send a notice.
 //!
 //! As the Weather plugin does, it publishes one saved forecast at `init` and
 //! the others on later events.
@@ -272,6 +273,31 @@ fn field() -> Result<serde_json::Value, String> {
     }))
 }
 
+/// What an approved run may still not do, and one thing it may.
+fn after_a_yes() -> serde_json::Value {
+    let mark = MarkData {
+        id: String::new(),
+        name: "Got".to_string(),
+        at: LatLon {
+            lat_deg: 0.5,
+            lon_deg: 0.5,
+        },
+    };
+    serde_json::json!({
+        "propose": tried(drafts::propose(&DraftProposal {
+            data: ProposedData::NewMarks(vec![mark]),
+            note: None,
+        })),
+        "pick_file": tried(files::pick_file("Got", &[])),
+        "notice": tried(notices::raise(&Notice {
+            title: "Got".to_string(),
+            text: "A forecast".to_string(),
+            level: Level::Info,
+            sound: false,
+        })),
+    })
+}
+
 fn get(url: &str) -> Result<serde_json::Value, String> {
     let r = net::fetch(&FetchRequest {
         method: HttpMethod::Get,
@@ -372,6 +398,7 @@ impl AssistantGuest for AssistProbe {
             },
             "touch" => touch(),
             "field" => field()?,
+            "get" if args["try"].as_bool() == Some(true) => after_a_yes(),
             "get" => get(args["url"].as_str().ok_or("url is missing")?)?,
             other => return Err(format!("no tool named {other}")),
         };
