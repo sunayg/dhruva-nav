@@ -3741,6 +3741,7 @@ class PluginEventDto {
   final String? title;
   final List<String> extensions;
   final List<String> names;
+  final String? draft;
 
   const PluginEventDto({
     required this.kind,
@@ -3752,6 +3753,7 @@ class PluginEventDto {
     this.title,
     required this.extensions,
     required this.names,
+    this.draft,
   });
 
   @override
@@ -3764,7 +3766,8 @@ class PluginEventDto {
       req.hashCode ^
       title.hashCode ^
       extensions.hashCode ^
-      names.hashCode;
+      names.hashCode ^
+      draft.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -3779,7 +3782,8 @@ class PluginEventDto {
           req == other.req &&
           title == other.title &&
           extensions == other.extensions &&
-          names == other.names;
+          names == other.names &&
+          draft == other.draft;
 }
 
 enum PluginEventKind {
@@ -3800,6 +3804,10 @@ enum PluginEventKind {
 
   /// Read `drafts()`.
   draftsChanged,
+
+  /// `draft`: a plugin made it right after a person's press, so its sheet
+  /// may open at once.
+  draftFromPress,
 
   /// `plugin`, `req`, `title`, `extensions`: show a file picker and
   /// answer with `plugin_file_picked`.

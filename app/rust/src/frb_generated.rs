@@ -13140,6 +13140,7 @@ impl SseDecode for crate::api::PluginEventDto {
         let mut var_title = <Option<String>>::sse_decode(deserializer);
         let mut var_extensions = <Vec<String>>::sse_decode(deserializer);
         let mut var_names = <Vec<String>>::sse_decode(deserializer);
+        let mut var_draft = <Option<String>>::sse_decode(deserializer);
         return crate::api::PluginEventDto {
             kind: var_kind,
             plugin: var_plugin,
@@ -13150,6 +13151,7 @@ impl SseDecode for crate::api::PluginEventDto {
             title: var_title,
             extensions: var_extensions,
             names: var_names,
+            draft: var_draft,
         };
     }
 }
@@ -13165,13 +13167,14 @@ impl SseDecode for crate::api::PluginEventKind {
             3 => crate::api::PluginEventKind::Notice,
             4 => crate::api::PluginEventKind::NoticeOver,
             5 => crate::api::PluginEventKind::DraftsChanged,
-            6 => crate::api::PluginEventKind::PickFile,
-            7 => crate::api::PluginEventKind::HostRestarted,
-            8 => crate::api::PluginEventKind::JobsChanged,
-            9 => crate::api::PluginEventKind::FieldsChanged,
-            10 => crate::api::PluginEventKind::ChartButtonsChanged,
-            11 => crate::api::PluginEventKind::OpenPanel,
-            12 => crate::api::PluginEventKind::ClosePanel,
+            6 => crate::api::PluginEventKind::DraftFromPress,
+            7 => crate::api::PluginEventKind::PickFile,
+            8 => crate::api::PluginEventKind::HostRestarted,
+            9 => crate::api::PluginEventKind::JobsChanged,
+            10 => crate::api::PluginEventKind::FieldsChanged,
+            11 => crate::api::PluginEventKind::ChartButtonsChanged,
+            12 => crate::api::PluginEventKind::OpenPanel,
+            13 => crate::api::PluginEventKind::ClosePanel,
             _ => unreachable!("Invalid variant for PluginEventKind: {}", inner),
         };
     }
@@ -16510,6 +16513,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::PluginEventDto {
             self.title.into_into_dart().into_dart(),
             self.extensions.into_into_dart().into_dart(),
             self.names.into_into_dart().into_dart(),
+            self.draft.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -16530,13 +16534,14 @@ impl flutter_rust_bridge::IntoDart for crate::api::PluginEventKind {
             Self::Notice => 3.into_dart(),
             Self::NoticeOver => 4.into_dart(),
             Self::DraftsChanged => 5.into_dart(),
-            Self::PickFile => 6.into_dart(),
-            Self::HostRestarted => 7.into_dart(),
-            Self::JobsChanged => 8.into_dart(),
-            Self::FieldsChanged => 9.into_dart(),
-            Self::ChartButtonsChanged => 10.into_dart(),
-            Self::OpenPanel => 11.into_dart(),
-            Self::ClosePanel => 12.into_dart(),
+            Self::DraftFromPress => 6.into_dart(),
+            Self::PickFile => 7.into_dart(),
+            Self::HostRestarted => 8.into_dart(),
+            Self::JobsChanged => 9.into_dart(),
+            Self::FieldsChanged => 10.into_dart(),
+            Self::ChartButtonsChanged => 11.into_dart(),
+            Self::OpenPanel => 12.into_dart(),
+            Self::ClosePanel => 13.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -20094,6 +20099,7 @@ impl SseEncode for crate::api::PluginEventDto {
         <Option<String>>::sse_encode(self.title, serializer);
         <Vec<String>>::sse_encode(self.extensions, serializer);
         <Vec<String>>::sse_encode(self.names, serializer);
+        <Option<String>>::sse_encode(self.draft, serializer);
     }
 }
 
@@ -20108,13 +20114,14 @@ impl SseEncode for crate::api::PluginEventKind {
                 crate::api::PluginEventKind::Notice => 3,
                 crate::api::PluginEventKind::NoticeOver => 4,
                 crate::api::PluginEventKind::DraftsChanged => 5,
-                crate::api::PluginEventKind::PickFile => 6,
-                crate::api::PluginEventKind::HostRestarted => 7,
-                crate::api::PluginEventKind::JobsChanged => 8,
-                crate::api::PluginEventKind::FieldsChanged => 9,
-                crate::api::PluginEventKind::ChartButtonsChanged => 10,
-                crate::api::PluginEventKind::OpenPanel => 11,
-                crate::api::PluginEventKind::ClosePanel => 12,
+                crate::api::PluginEventKind::DraftFromPress => 6,
+                crate::api::PluginEventKind::PickFile => 7,
+                crate::api::PluginEventKind::HostRestarted => 8,
+                crate::api::PluginEventKind::JobsChanged => 9,
+                crate::api::PluginEventKind::FieldsChanged => 10,
+                crate::api::PluginEventKind::ChartButtonsChanged => 11,
+                crate::api::PluginEventKind::OpenPanel => 12,
+                crate::api::PluginEventKind::ClosePanel => 13,
                 _ => {
                     unimplemented!("");
                 }

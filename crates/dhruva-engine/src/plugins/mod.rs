@@ -163,6 +163,11 @@ pub enum PluginEvent {
         id: u64,
     },
     DraftsChanged,
+    /// The plugin made this draft right after a person's press, so the app
+    /// may open it at once. Sent after `DraftsChanged`. It approves nothing.
+    DraftFromPress {
+        draft: uuid::Uuid,
+    },
     /// `Engine::plugin_chart_buttons` changed.
     ChartButtonsChanged,
     /// A plugin, right after a person's press, asks for one of its panels to

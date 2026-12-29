@@ -1231,6 +1231,9 @@ class _ChartScreenState extends State<ChartScreen> {
           if (e.plugin?.plugin case final plugin?) _pluginCloses(plugin);
         }
         if (k == PluginEventKind.draftsChanged) _readDrafts();
+        if (k == PluginEventKind.draftFromPress) {
+          if (e.plugin?.draft case final id?) _openPressedDraft(id);
+        }
         if (k == PluginEventKind.noticeOver) {
           if (e.plugin?.req case final id?) _notices.over(id.toInt());
         }
@@ -1596,15 +1599,60 @@ class _ChartScreenState extends State<ChartScreen> {
     }
   }
 
-  void _showDraft(DraftDto d) {
+  /// A draft's sheet is being opened: its points are not here yet.
+  bool _draftOpening = false;
+
+  /// A plugin made draft [id] right after a person's press: its sheet opens
+  /// at once. Never over an alarm, man overboard, a pick, a route edit or
+  /// another draft: then it waits in the strip, and does not come up later.
+  void _openPressedDraft(String id) {
+    if (_viewAreaBlocked || _draftOpening || _draftOnChart.value != null) {
+      return;
+    }
+    final d = _drafts.where((d) => d.id == id).firstOrNull;
+    if (d == null) return;
+    // Asked again when the points are here: MOB may have been pressed.
+    _showDraft(d, mayOpen: () => !_viewAreaBlocked);
+  }
+
+  void _showDraft(DraftDto d, {bool Function()? mayOpen}) {
+    _draftOpening = true;
     unawaited(
       showDraftSheet(
         context,
         api: widget.api,
         draft: d,
-        onChart: (d) => _draftOnChart.value = d,
+        onChart: (d) {
+          _draftOpening = false;
+          _draftOnChart.value = d;
+        },
         say: _say,
+        approved: () => _draftApproved(d.kind),
+        mayOpen: mayOpen,
         units: PanelUnits.fromPrefs(_tidePrefs.value),
+      ).whenComplete(() => _draftOpening = false),
+    );
+  }
+
+  void _draftApproved(DraftKindDto kind) {
+    if (!mounted) return;
+    if (kind != DraftKindDto.route) {
+      _say('Approved');
+      return;
+    }
+    // A plugin's panel as a sheet would hide the message and its button.
+    _removeSheet?.call();
+    _say(
+      'Route saved',
+      duration: const Duration(seconds: 8),
+      action: (
+        label: 'Open',
+        onPressed: () {
+          // A mode that took the chart since keeps it.
+          if (!mounted || _edit != null || _areaEdit != null) return;
+          if (_placePick != null) return;
+          _openRoutes();
+        },
       ),
     );
   }
@@ -2684,7 +2732,7 @@ class _ChartScreenState extends State<ChartScreen> {
   }
 
   /// Whether something else has the chart or the screen, so it cannot pick
-  /// an area.
+  /// an area, nor a draft open by itself.
   bool get _viewAreaBlocked =>
       _edit != null ||
       _areaEdit != null ||

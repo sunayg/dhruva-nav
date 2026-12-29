@@ -5266,6 +5266,9 @@ pub enum PluginEventKind {
     NoticeOver,
     /// Read `drafts()`.
     DraftsChanged,
+    /// `draft`: a plugin made it right after a person's press, so its sheet
+    /// may open at once.
+    DraftFromPress,
     /// `plugin`, `req`, `title`, `extensions`: show a file picker and
     /// answer with `plugin_file_picked`.
     PickFile,
@@ -5344,6 +5347,7 @@ pub struct PluginEventDto {
     pub title: Option<String>,
     pub extensions: Vec<String>,
     pub names: Vec<String>,
+    pub draft: Option<String>,
 }
 
 impl From<dhruva_engine::plugins::PluginEvent> for PluginEventDto {
@@ -5359,6 +5363,7 @@ impl From<dhruva_engine::plugins::PluginEvent> for PluginEventDto {
             title: None,
             extensions: Vec::new(),
             names: Vec::new(),
+            draft: None,
         };
         match e {
             E::StateChanged { id } => {
@@ -5393,6 +5398,10 @@ impl From<dhruva_engine::plugins::PluginEvent> for PluginEventDto {
                 });
             }
             E::DraftsChanged => d.kind = PluginEventKind::DraftsChanged,
+            E::DraftFromPress { draft } => {
+                d.kind = PluginEventKind::DraftFromPress;
+                d.draft = Some(draft.to_string());
+            }
             E::ChartButtonsChanged => d.kind = PluginEventKind::ChartButtonsChanged,
             E::OpenPanel { plugin, panel } => {
                 d.kind = PluginEventKind::OpenPanel;
@@ -7858,6 +7867,12 @@ mod tests {
             ev(PluginEvent::DraftsChanged).plugin.unwrap().kind,
             PluginEventKind::DraftsChanged
         );
+        let id = uuid::Uuid::from_u128(5);
+        let p = ev(PluginEvent::DraftFromPress { draft: id })
+            .plugin
+            .unwrap();
+        assert_eq!(p.kind, PluginEventKind::DraftFromPress);
+        assert_eq!(p.draft, Some(id.to_string()));
         let p = ev(PluginEvent::PickFile {
             plugin: "a.b".into(),
             req: 7,

@@ -2736,9 +2736,13 @@ class FakeEngineApi extends EngineApi {
   /// The ids [draftPoints] was asked for.
   final draftPointRequests = <String>[];
 
+  /// While set, [draftPoints] waits for it (a slow engine).
+  Completer<void>? draftPointsGate;
+
   @override
   Future<List<DraftPointDto>> draftPoints(String id) async {
     draftPointRequests.add(id);
+    await draftPointsGate?.future;
     return [for (final d in draftList.where((d) => d.id == id)) ...d.points];
   }
 

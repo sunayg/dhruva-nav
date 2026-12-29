@@ -4112,6 +4112,9 @@ impl Sup {
                 crate::drafts::AddError::TooMuch => too_much_in_drafts(),
             })?;
         self.emit(PluginEvent::DraftsChanged);
+        if self.pressed(id).is_ok() {
+            self.emit(PluginEvent::DraftFromPress { draft: draft.id });
+        }
         Ok(Reply::Proposed {
             draft: draft.id.to_string(),
         })

@@ -10666,8 +10666,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   PluginEventDto dco_decode_plugin_event_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 9)
-      throw Exception('unexpected arr length: expect 9 but see ${arr.length}');
+    if (arr.length != 10)
+      throw Exception('unexpected arr length: expect 10 but see ${arr.length}');
     return PluginEventDto(
       kind: dco_decode_plugin_event_kind(arr[0]),
       plugin: dco_decode_opt_String(arr[1]),
@@ -10678,6 +10678,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       title: dco_decode_opt_String(arr[6]),
       extensions: dco_decode_list_String(arr[7]),
       names: dco_decode_list_String(arr[8]),
+      draft: dco_decode_opt_String(arr[9]),
     );
   }
 
@@ -14695,6 +14696,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_title = sse_decode_opt_String(deserializer);
     var var_extensions = sse_decode_list_String(deserializer);
     var var_names = sse_decode_list_String(deserializer);
+    var var_draft = sse_decode_opt_String(deserializer);
     return PluginEventDto(
       kind: var_kind,
       plugin: var_plugin,
@@ -14705,6 +14707,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       title: var_title,
       extensions: var_extensions,
       names: var_names,
+      draft: var_draft,
     );
   }
 
@@ -18552,6 +18555,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_String(self.title, serializer);
     sse_encode_list_String(self.extensions, serializer);
     sse_encode_list_String(self.names, serializer);
+    sse_encode_opt_String(self.draft, serializer);
   }
 
   @protected
