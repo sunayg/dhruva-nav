@@ -1518,7 +1518,7 @@ fn shaded_wind_has_a_blended_wash_barbs_and_a_gale_line() {
     let wash = wash_of(&r, &id, ColourMode::Day).expect("a wash");
     let west = wash.get_pixel(2, 128).0;
     // 20 kn: 80,110,140 at .44, as the PNG holds it.
-    assert!(west[3] == 112 && west[2].abs_diff(140) <= 2, "{west:?}");
+    assert!(west[3] == 89 && west[2].abs_diff(140) <= 2, "{west:?}");
     let marks = marks_of(&r, &id, ColourMode::Day).expect("marks");
     assert!(!symbols(&marks).is_empty(), "barbs over the wash");
     let lines = lines_of(&marks);

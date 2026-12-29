@@ -76,6 +76,41 @@ void main() {
       expect(find.byKey(const Key('timeBarOffset')), findsNothing);
     });
 
+    // The thumb used to sit on the last step, as if that were now.
+    eachVariant('no thumb where the slider has no such time', (
+      tester,
+      v,
+    ) async {
+      final slider = find.descendant(
+        of: find.byKey(const Key('timeSlider')),
+        matching: find.byType(CustomPaint),
+      );
+      final radius =
+          (v.density == UiDensity.compact
+                  ? DhruvaSizes.compact
+                  : DhruvaSizes.comfortable)
+              .timeBarButton *
+          0.2;
+      // A day after the last step, still at now: the text says so.
+      api.fieldLayerList = [
+        w.windLayer(run: w.nowMs - 96 * w.hourMs, hours: 72),
+      ];
+      await pumpBar(tester, v);
+      expect(find.text('Tue 14:00  now'), findsOneWidget);
+      expect(slider, isNot(paints..circle(radius: radius)));
+      // Back into the data, and the thumb is there.
+      await tester.tap(find.byKey(const Key('timeBarPrevious')));
+      await tester.pump();
+      expect(find.text('Showing Mon 14:00, not now'), findsOneWidget);
+      expect(slider, paints..circle(radius: radius));
+      // A forecast that starts later than now is the same.
+      controller.now();
+      api.fieldLayerList = [w.windLayer(run: w.nowMs + 6 * w.hourMs)];
+      await controller.refresh();
+      await tester.pump();
+      expect(slider, isNot(paints..circle(radius: radius)));
+    });
+
     eachVariant('not_now_caution_shown', (tester, v) async {
       await pumpBar(tester, v);
       // Wed 02:00 is 12 h on.
@@ -601,6 +636,10 @@ void main() {
     );
 
     final line = find.byKey(const Key('fieldGap_$buoys'));
+    final arrow = find.descendant(
+      of: line,
+      matching: find.byIcon(Icons.chevron_right),
+    );
 
     Future<void> pumpChart(
       WidgetTester tester,
@@ -641,6 +680,8 @@ void main() {
         find.descendant(of: line, matching: find.byIcon(Icons.warning_amber)),
         findsOneWidget,
       );
+      // No panel to open: no arrow.
+      expect(arrow, findsNothing);
       // At the top of the time bar, inside it.
       final bar = tester.getRect(find.byKey(const Key('timeBar')));
       expect(tester.getRect(line).top, closeTo(bar.top, 1));
@@ -703,6 +744,7 @@ void main() {
       ];
       await pumpChart(tester, v);
       expect(tester.getSize(line).height, greaterThanOrEqualTo(v.floor));
+      expect(arrow, findsOneWidget);
       await tester.tap(line);
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('pluginPanelSheet')), findsOneWidget);

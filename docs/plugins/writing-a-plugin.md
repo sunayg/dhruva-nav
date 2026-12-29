@@ -271,9 +271,18 @@ sets it from a test. `update-node` replaces the whole node, `off` included.
 **Display hints.** `Node::hint(name, value)` asks the app to show a node in
 a certain way: at most 8 on a node, a name of at most 32 bytes and a value of
 at most 64. The panel must make sense with every hint ignored, because an app
-ignores the names it does not know. There is one: `area` = `view` on an
-`Area` node lets the chart's view choose the box. `kit.warnings()` lists the
-others you sent.
+ignores the names it does not know. `kit.warnings()` lists the others you
+sent. The app knows these:
+
+| Hint | On | What the app does |
+|------|----|-------------------|
+| `area` = `view` | an `Area` | The chart's view chooses the box. Your fields are not drawn and the time bar steps aside while the panel is open |
+| `pin` = `bottom` | any node | Keeps it under the scrolling list, for the panel's main button. The first one wins; with large text or a keyboard it goes back into the list |
+| `look` = `quiet` | a normal `Button` | Draws it as plain text, for a lesser action |
+| `opens` = `more` | a `Rows` | Ends each row with an arrow, for a list that opens something; the picked row has no tick |
+
+A panel has one title: its own, or your plugin's name if it has none. A
+`Choice` of 2 to 5 short options is a row of buttons, else a drop-down.
 
 ### Buttons on the chart
 
@@ -309,7 +318,12 @@ old", "6 h old" or "2 days old". The app keeps it right, also when your
 plugin is stopped. `Cell::FieldHere(ids)` (at most 8) is the value of the
 first of those fields that has data at the boat, or at mid-chart, at the
 chart time; you are not told the place or the value. Name your own fields, or
-with `fields_read` any.
+with `fields_read` any. Rows say where it was read, and when, above the list.
+
+In a row, a `Cell::Time` within six days of now is written short ("Sun
+09:00"). Cells are joined with commas, and words before a time run into it,
+so `Text("ends")` then `Time` reads "ends Sun 09:00". Tables and facts keep
+full dates.
 
 **Rows to pick from.** A `Rows` node is a list the person picks from: each
 row has an `id`, a `title`, `detail` cells (at most 6), a `value` cell and a

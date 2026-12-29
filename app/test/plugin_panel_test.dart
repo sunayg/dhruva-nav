@@ -17,6 +17,7 @@ import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:dhruva/theme.dart';
+import 'package:dhruva/widgets/choice_menu.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'package:dhruva_fakes/fake_engine_api.dart';
@@ -189,6 +190,13 @@ UiNodeDto everyKind() => n(
       UiKindDto.choice,
       label: 'Choice label',
       options: const ['One', 'Two'],
+      selected: 1,
+    ),
+    n(
+      'many',
+      UiKindDto.choice,
+      label: 'Long choice',
+      options: const ['One', 'Two', 'Three', 'Four', 'Five', 'Six'],
       selected: 1,
     ),
     n(
@@ -627,7 +635,7 @@ void main() {
     );
     await expectNoGrey(tester, v);
     // The drop-down, open.
-    final choice = find.byWidgetPredicate((w) => w is DropdownButton<int>);
+    final choice = find.byType(ChoiceButton);
     await tester.tap(choice.first);
     await tester.pumpAndSettle();
     await expectNoGrey(tester, v);
@@ -643,6 +651,14 @@ void main() {
           UiKindDto.choice,
           label: 'Model',
           options: const ['One', 'Two'],
+          selected: 0,
+          off: 'Not now',
+        ),
+        n(
+          'm',
+          UiKindDto.choice,
+          label: 'Long',
+          options: const ['One', 'Two', 'Three', 'Four', 'Five', 'Six'],
           selected: 0,
           off: 'Not now',
         ),
@@ -670,6 +686,14 @@ void main() {
         'cho',
         UiKindDto.choice,
         label: 'Choice',
+        options: const ['One', 'Two', 'Three', 'Four', 'Five', 'Six'],
+        selected: 0,
+        off: why,
+      ),
+      n(
+        'seg',
+        UiKindDto.choice,
+        label: 'Short',
         options: const ['One', 'Two'],
         selected: 0,
         off: why,
@@ -705,6 +729,7 @@ void main() {
       'go': Key('panelButton_go'),
       'tog': Key('panelSwitch_tog'),
       'cho': Key('panelChoice_cho'),
+      'seg': Key('choiceSegment_seg_1'),
       'sl': Key('panelSlider_sl'),
       'num': Key('panelNumber_num'),
       'tf': Key('panelText_tf'),
@@ -748,7 +773,7 @@ void main() {
         ),
         view: const Size(420, 3000),
       );
-      expect(find.text('Set To first'), findsNWidgets(10));
+      expect(find.text('Set To first'), findsNWidgets(11));
       for (final e in controls.entries) {
         final f = find.byKey(e.value);
         expect(f, findsOneWidget, reason: e.key);
@@ -957,15 +982,15 @@ void main() {
     },
   );
 
-  eachVariant('every plugin panel shows the plugin name', (tester, v) async {
+  eachVariant('the header shows the panel\'s title', (tester, v) async {
     api.panels[(ringsId, _panel)] = n(
       'root',
       UiKindDto.column,
       children: [n('t', UiKindDto.text, text: 'Hi')],
     );
     await pumpPage(tester, v, Scaffold(body: view(onClose: () {})));
-    expect(find.text('Range rings'), findsOneWidget);
     expect(find.text('Rings panel'), findsOneWidget);
+    expect(find.text('Range rings'), findsNothing);
     expectFloor(tester, v.floor, 'header ${v.name}');
     await expectNoWhite(tester, v);
   });
@@ -981,7 +1006,7 @@ void main() {
             'cho',
             UiKindDto.choice,
             label: 'Pick',
-            options: const ['One', 'Two'],
+            options: const ['One', 'Two', 'Three', 'Four', 'Five', 'Six'],
             selected: 0,
           ),
         ],
@@ -1250,7 +1275,7 @@ void main() {
       expect(find.byKey(const Key('pluginSidePanel')), findsNothing);
       expect(find.byKey(const Key('pluginPanelSheet')), findsOneWidget);
       expect(find.text('Panel body'), findsOneWidget);
-      expect(find.text('Range rings'), findsWidgets);
+      expect(find.text('Rings panel'), findsWidgets);
     });
 
     // The chart is really drawn on: beside the chart the panel stays; in a

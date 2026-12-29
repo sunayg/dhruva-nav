@@ -139,7 +139,7 @@ void main() {
       await open(tester, v, units: const PanelUnits(height: HeightUnit.feet));
       expect(find.text('Harbours'), findsWidgets);
       expect(
-        find.textContaining('Made up · 9.8 ft', findRichText: true),
+        find.textContaining('Made up, 9.8 ft', findRichText: true),
         findsOneWidget,
       );
       final first = find.byKey(const Key('pickRow_north'));
@@ -182,7 +182,7 @@ void main() {
     ]);
     await open(tester, v);
     expect(find.text('12 kn from 270°'), findsNWidgets(2));
-    expect(find.text('At the boat'), findsOneWidget);
+    expect(find.text('At the boat, now'), findsOneWidget);
     expect(api.fieldHereCalls, hasLength(1), reason: 'one ask for one field');
     expect(api.fieldHereCalls.single.$3, _boat);
     expect(api.fieldHereCalls.single.$4, _mid);
@@ -190,8 +190,8 @@ void main() {
     live.changed();
     await tester.pump(LiveValues.gap);
     await tester.pump();
-    expect(find.text('Mid-chart'), findsOneWidget);
-    expect(find.text('At the boat'), findsNothing);
+    expect(find.text('Middle of the chart, now'), findsOneWidget);
+    expect(find.text('At the boat, now'), findsNothing);
     await close(tester);
   });
 

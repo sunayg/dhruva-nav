@@ -49,6 +49,9 @@ class SidebarMobLink {
   /// The sidebar's MOB slot (the leader).
   final link = LayerLink();
 
+  /// On the sidebar's MOB slot, to find where it is.
+  final slot = GlobalKey();
+
   /// How places find the sidebar's Navigator.
   final places = SidebarPlaces();
 
@@ -95,6 +98,13 @@ class SidebarMobLink {
       if (p.widget.inHeader || !lead.widget.inHeader) lead = p;
     }
     return lead == place;
+  }
+
+  BuildContext? _placeContext(Route<dynamic> route) {
+    for (final p in _marked[route] ?? const <_MobPlaceState>[]) {
+      if (_leads(route, p)) return p.context;
+    }
+    return null;
   }
 
   void _mark(Route<dynamic> route, _MobPlaceState place) {
@@ -213,6 +223,25 @@ class SidebarMobLinkScope extends InheritedWidget {
 
   @override
   bool updateShouldNotify(SidebarMobLinkScope old) => link != old.link;
+}
+
+/// Where (in global coordinates) the app's MOB will be while a list opened
+/// from [context] covers its page: what that list must keep clear of. Null
+/// without an app round it.
+Rect? coveredMobRect(BuildContext context) {
+  final link = SidebarMobLinkScope.maybeOf(context);
+  if (link == null) return null;
+  final route = ModalRoute.of(context);
+  final BuildContext? at;
+  if (SidebarScope.maybeOf(context) != null ||
+      (isWide(context) && (route?.isFirst ?? true))) {
+    at = link.slot.currentContext;
+  } else {
+    at = route == null ? null : link._placeContext(route);
+  }
+  final box = at?.findRenderObject();
+  if (box is! RenderBox || !box.hasSize) return null;
+  return box.localToGlobal(Offset.zero) & box.size;
 }
 
 /// The MOB button the app draws over a dialog (or pop-up menu, or a sheet
@@ -382,7 +411,10 @@ class _SidebarState extends State<Sidebar> {
       final link = _mobLink;
       return link == null
           ? slot
-          : CompositedTransformTarget(link: link.link, child: slot);
+          : CompositedTransformTarget(
+              link: link.link,
+              child: KeyedSubtree(key: link.slot, child: slot),
+            );
     }
 
     Widget foldButton(bool iconOnly) => iconOnly
