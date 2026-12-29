@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The wash of wind, gusts, waves and current (wind look design §3): colour
-//! and opacity blended in a straight line between ten steps.
+//! and opacity blended in a straight line between ten steps. The wash is
+//! light enough that the chart under it, coast and dangers, stays readable.
 
 use dhruva_core::ColourMode;
 use dhruva_plugin_protocol::FieldQuantity;
@@ -19,41 +20,41 @@ type Table = [[u8; 4]; 10];
 const DAY: Table = [
     [30, 135, 100, 0],
     [30, 135, 100, 0],
-    [30, 135, 100, 22],
-    [10, 130, 95, 36],
-    [80, 110, 140, 44],
-    [110, 85, 190, 48],
-    [130, 60, 225, 50],
-    [165, 35, 240, 50],
-    [215, 35, 235, 50],
-    [250, 50, 210, 50],
+    [30, 135, 100, 18],
+    [10, 130, 95, 29],
+    [80, 110, 140, 35],
+    [110, 85, 190, 38],
+    [130, 60, 225, 40],
+    [165, 35, 240, 40],
+    [215, 35, 235, 40],
+    [250, 50, 210, 40],
 ];
 
 const DUSK: Table = [
     [40, 125, 100, 0],
     [40, 125, 100, 0],
-    [40, 125, 100, 25],
-    [40, 140, 110, 34],
-    [85, 120, 160, 42],
-    [125, 105, 215, 46],
-    [165, 95, 225, 50],
-    [205, 85, 195, 50],
-    [240, 90, 150, 50],
-    [255, 140, 150, 50],
+    [40, 125, 100, 15],
+    [40, 140, 110, 20],
+    [85, 120, 160, 25],
+    [125, 105, 215, 28],
+    [165, 95, 225, 30],
+    [205, 85, 195, 30],
+    [240, 90, 150, 30],
+    [255, 140, 150, 30],
 ];
 
 /// Red only; the steps the design leaves open are half-way.
 const NIGHT: Table = [
     [80, 0, 0, 0],
     [80, 0, 0, 0],
-    [80, 0, 0, 35],
-    [98, 0, 0, 35],
-    [115, 0, 0, 35],
-    [138, 0, 0, 35],
-    [160, 0, 0, 35],
-    [183, 0, 0, 35],
-    [205, 0, 0, 35],
-    [230, 0, 0, 35],
+    [80, 0, 0, 21],
+    [98, 0, 0, 21],
+    [115, 0, 0, 21],
+    [138, 0, 0, 21],
+    [160, 0, 0, 21],
+    [183, 0, 0, 21],
+    [205, 0, 0, 21],
+    [230, 0, 0, 21],
 ];
 
 /// The wash of one quantity in one colour mode.
@@ -127,22 +128,22 @@ mod tests {
         for calm in [0.0, 4.9, 5.0, f32::NAN] {
             assert_eq!(day.colour_of(calm), None, "{calm}");
         }
-        assert_eq!(day.colour_of(10.0), Some([30, 135, 100, 56]));
-        assert_eq!(day.colour_of(15.0), Some([10, 130, 95, 92]));
-        assert_eq!(day.colour_of(7.5), Some([30, 135, 100, 28]), "no grey edge");
-        assert_eq!(day.colour_of(12.5), Some([20, 133, 98, 74]));
-        assert_eq!(day.colour_of(45.0), Some([233, 43, 223, 128]));
-        assert_eq!(day.colour_of(50.0), Some([250, 50, 210, 128]));
-        assert_eq!(day.colour_of(120.0), Some([250, 50, 210, 128]));
+        assert_eq!(day.colour_of(10.0), Some([30, 135, 100, 46]));
+        assert_eq!(day.colour_of(15.0), Some([10, 130, 95, 74]));
+        assert_eq!(day.colour_of(7.5), Some([30, 135, 100, 23]), "no grey edge");
+        assert_eq!(day.colour_of(12.5), Some([20, 133, 98, 60]));
+        assert_eq!(day.colour_of(45.0), Some([233, 43, 223, 102]));
+        assert_eq!(day.colour_of(50.0), Some([250, 50, 210, 102]));
+        assert_eq!(day.colour_of(120.0), Some([250, 50, 210, 102]));
         let dusk = wash(Q::GustMps, ColourMode::Dusk).unwrap();
-        assert_eq!(dusk.colour_of(20.0), Some([85, 120, 160, 107]));
+        assert_eq!(dusk.colour_of(20.0), Some([85, 120, 160, 64]));
         let waves = wash(Q::WaveHeightM, ColourMode::Day).unwrap();
         assert_eq!(waves.colour_of(0.5), None);
-        assert_eq!(waves.colour_of(1.0), Some([30, 135, 100, 56]));
-        assert_eq!(waves.colour_of(8.0), Some([250, 50, 210, 128]));
+        assert_eq!(waves.colour_of(1.0), Some([30, 135, 100, 46]));
+        assert_eq!(waves.colour_of(8.0), Some([250, 50, 210, 102]));
         let current = wash(Q::CurrentMps, ColourMode::Day).unwrap();
         assert_eq!(current.colour_of(0.25), None);
-        assert_eq!(current.colour_of(0.5), Some([30, 135, 100, 56]));
+        assert_eq!(current.colour_of(0.5), Some([30, 135, 100, 46]));
         assert!(wash(Q::PressureMslPa, ColourMode::Day).is_none());
         assert!(wash(Q::RainRateKgM2S, ColourMode::Day).is_none());
     }
@@ -153,9 +154,9 @@ mod tests {
             for k in 0..600 {
                 let v = k as f32 / 10.0;
                 for (mode, cap) in [
-                    (ColourMode::Day, 128),
-                    (ColourMode::Dusk, 128),
-                    (ColourMode::Night, 89),
+                    (ColourMode::Day, 102),
+                    (ColourMode::Dusk, 77),
+                    (ColourMode::Night, 54),
                 ] {
                     let Some(c) = wash(q, mode).unwrap().colour_of(v) else {
                         continue;

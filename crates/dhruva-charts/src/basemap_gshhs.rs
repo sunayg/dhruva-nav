@@ -26,6 +26,7 @@
 //! offset and then its data are read, when a tile needs it, through a
 //! bounded LRU of decoded cells.
 
+use crate::coast::Coast;
 use crate::error::ChartError;
 use crate::palette;
 use crate::source::{ChartInfo, ChartKind, ChartSource};
@@ -439,6 +440,7 @@ impl ChartSource for GshhsBasemap {
         // edges then leave no anti-aliasing seams where cells meet, and
         // lakes, islands in lakes and ponds nest correctly.
         let mut pb = PathBuilder::new();
+        let mut coast = Coast::default();
         for clon in lon0..lon1 {
             // Cells are stored 0..360; `dx` shifts back to the tile's side of
             // the antimeridian (OpenCPN's `dx = clon - clonx`).
@@ -448,6 +450,16 @@ impl ChartSource for GshhsBasemap {
                 let idx = clonx as u32 * LAT_CELLS as u32 + (clat + 90) as u32;
                 let cell = loaded.cell(idx, &level.path)?;
                 for contour in &cell.contours {
+                    coast.ring(contour, |p| {
+                        let (px, py) = lonlat_to_world_px(
+                            LatLon {
+                                lat: p[1],
+                                lon: p[0] + dx,
+                            },
+                            tile.z,
+                        );
+                        ((px - ox) as f32, (py - oy) as f32)
+                    });
                     let mut last: Option<(f32, f32)> = None;
                     for p in contour {
                         let (px, py) = lonlat_to_world_px(
@@ -490,6 +502,7 @@ impl ChartSource for GshhsBasemap {
                 None,
             );
         }
+        coast.paint(canvas, mode, tile.z);
         Ok(())
     }
 }
