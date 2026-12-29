@@ -4,12 +4,13 @@
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** From the chart to wind on it in three taps, with what shows and
-which forecast chosen on the chart itself.
+which forecast chosen on the chart itself, from blocks any plugin can use.
 
-**Architecture:** The engine stores one weather view and derives which field
-layers are on. The app draws the buttons, sheets and frame from it. The
-weather plugin's panel shrinks to a short form that marks items with display
-hints; Routing follows the list order. No WIT type changes.
+**Architecture:** The app gains general blocks any plugin can use: chart
+buttons, rows to pick from, "draw these of my fields", one switch per plugin,
+and jobs that answer presses. The weather plugin builds the flow from them.
+Nothing in the app is about weather. The plugin API changes once, before the
+freeze (protocol 9).
 
 **Tech Stack:** Rust 2024, `flutter_rust_bridge`, Flutter, `flutter_map`, the
 plugin SDK.
@@ -19,32 +20,38 @@ prototype `…-mocks.html`. Read both.
 
 ## Do not start before
 
-- dhruva-nav PR #221 and dhruva-weather PR #4 are merged. Task 1 replaces
-  #221's `first_wind`; Task 7 builds on #4's smallest area.
+- The user approved §4 of the spec on 2026-12-29. Every task may be built.
+- dhruva-nav PR #221 and dhruva-weather PR #4: merged 2026-12-29.
 
-If names below moved, follow the code.
+If names below moved, follow the code. Task numbers of the first version are
+kept; 11 and 12 are new.
 
-## Pull requests
+## Order and pull requests
 
-- **A** dhruva-nav, Tasks 1–6. **B** dhruva-weather, Tasks 7–8. **C**
-  dhruva-routing, Task 9. Then Task 10 on the emulator with all three. A
-  works with the old plugin, and B with the old app (hints are ignored).
+- **A** dhruva-nav: 3, 5, then 1, 2, 11, 4, 6. Task 1 is pushed first of the
+  new ones, so the plugins can build against the SDK.
+- **B** dhruva-weather: 7, 8, then 12. **C** dhruva-routing: 9.
+- Then 10 on the emulator with all three. Protocol 9 needs both plugins
+  rebuilt, so A, B and C ship together.
 
 ## Global Constraints
 
-- All choosing logic in Rust; Dart shows and asks.
-- No change to any WIT record, enum or variant, or to the protocol version.
-- Hints: name up to 32 bytes, value up to 64. A panel must make sense with
-  every hint ignored.
-- Hint names, exactly: `area`=`view`, `close`=`start`, `forecast-update`,
-  `forecast-delete`, `forecast-delete-yes`, `forecast-delete-no`.
+- **The app and engine never name weather or a forecast** in new code, words
+  or types. Names of quantities (wind, wave height) are fine.
+- All choosing logic in the plugin or the engine; Dart shows and asks.
+- The WIT is exactly spec §4.2. Changing it needs the user.
+- Limits: 3 chart buttons a plugin, 4 cells and 40 characters a label, 200
+  rows, 6 cells a row's detail, 16 shown fields, `wait` 1,000 ms. Over a
+  limit: `too-large` or `invalid-input`, no strike.
+- The one hint is `area`=`view`. A panel must make sense with it ignored.
 - Tap targets 48 px Comfortable, 40 px Compact, from `DhruvaSizes`. No
   hard-coded sizes.
 - No safety strip, SIMULATOR banner or MOB button is ever hidden or covered.
 - No white at Night. Widget tests use `eachVariant`
   (`app/test/plugin_ui_support.dart`), plus Dusk for new widgets.
 - Failing test first. Never edit generated files by hand.
-- Old after 24 h (`staleRunHours`), counted from the run.
+- The weather plugin's `old-after-ms` is 24 h, counted from the run.
+- Licences: API, SDK, host, test kit and `plugins/` are `Apache-2.0 OR MIT`.
 
 ## Review Focus
 
@@ -52,112 +59,107 @@ If names below moved, follow the code.
    at the press, not the one before (Task 5).
 2. An update that fails, is cancelled or keeps only some steps: the old
    forecast stays saved and shown (Task 8).
-3. Start-up republishes saved forecasts in any order: the shown model and a
-   "hidden" choice do not change (Task 1).
-4. Deleting the forecast that is showing: another shows, or the time bar and
-   buttons go, and chart time returns to now (Tasks 1 and 4).
-5. A small window with MOB, anchor and GPS strips up: weather buttons go,
+3. A press while a download hangs on a silent server is answered within a
+   second (Tasks 11 and 12).
+4. Start-up republishes saved forecasts in any order: the shown model, the
+   quantity and the switch being off do not change (Tasks 2 and 12).
+5. A plugin that crashes or is removed: its buttons go, no sheet is left
+   open on nothing, and its fields' age keeps counting (Tasks 1 and 4).
+6. A small window with MOB, anchor and GPS strips up: chart buttons go,
    strips stay (Task 4).
 
 ---
 
-### Task 1: The weather view in the engine
+### Task 1: Chart buttons, rows and open/close, down to the engine
 
 **Files:**
-- Create: `crates/dhruva-engine/src/plugins/weather_view.rs`
-- Modify: `crates/dhruva-engine/src/plugins/field_render/mod.rs`
-  (`field_entries`, `pin_source`, remove `first_wind`),
-  `crates/dhruva-engine/src/plugins/store.rs`,
-  `crates/dhruva-engine/src/plugins/supervisor.rs`
-- Test: `crates/dhruva-engine/tests/plugin_weather_view.rs`
+- Modify: `crates/dhruva-plugin-api/wit/{types,host}.wit`;
+  `crates/dhruva-plugin-protocol/src/msg.rs`, `lib.rs` (`PROTOCOL_VERSION` 9);
+  `crates/dhruva-plugin-host/src/{linker,convert,caps}.rs`;
+  `crates/dhruva-plugin-sdk`; `crates/dhruva-plugin-testkit`;
+  `crates/dhruva-engine/src/plugins/{panels,supervisor,validate,engine_api}.rs`;
+  `docs/plugins/writing-a-plugin.md`; every plugin in `plugins/` (`menu: true`)
+- Create: `crates/dhruva-engine/src/plugins/chart_buttons.rs`,
+  `plugins/chart-buttons/` (sample: "Harbours", a button with a count and an
+  age, a warning button, an outside-only button, rows that reorder, a row
+  that opens a second panel, a job that waits)
+- Test: `crates/dhruva-engine/tests/plugin_chart_buttons.rs`
+
+**Interfaces — Produces:** the whole WIT of spec §4.2 in one commit, with
+`show`, `start-fetch` and `wait` answering `unavailable` until Tasks 2 and
+11. In the engine:
+
+```rust
+pub struct ChartButton { pub plugin: String, pub id: String,
+    pub label: Vec<Cell>, pub level: Level,
+    pub opens: Option<String>, pub outside_only: bool }
+impl Engine {
+    pub fn plugin_chart_buttons(&self) -> Vec<ChartButton>; // running, switched on
+    pub fn plugin_press_chart_button(&self, plugin: &str, id: &str) -> Result<()>;
+}
+// PluginEvent gains ChartButtonsChanged, OpenPanel { plugin, panel }, ClosePanel { plugin }
+```
+
+- [ ] **Step 1: Failing tests:**
+  - `buttons_replace_the_last_list_and_go_when_the_plugin_stops`.
+  - `a_fourth_button_is_too_large_and_the_old_ones_stay`.
+  - `a_button_that_opens_an_unknown_panel_is_invalid_input`.
+  - `a_press_without_opens_reaches_on_ui_and_may_start_a_job`: panel
+    `chart-buttons`.
+  - `a_plugin_may_not_offer_a_panel_named_chart_buttons`.
+  - `open_and_close_panel_only_after_a_press`: from `init`, an event or a job
+    `not-allowed`; another plugin's panel `invalid-input`.
+  - `picking_a_row_sends_its_id`; `a_row_gone_since_is_ignored`.
+  - `bad_ages_and_field_cells_are_invalid_input` (time out of range, over 8
+    ids, a field the plugin may not read).
+- [ ] **Step 2: Run** `cargo test -p dhruva-engine --test plugin_chart_buttons`.
+  Expected: does not compile.
+- [ ] **Step 3: Implement,** and write a "Buttons on the chart" part in the
+  guide from the sample.
+- [ ] **Step 4: Run** it, `plugin_panels`, `plugin_start_job`, the protocol
+  and test kit tests, and `scripts/check-plugin-licences.sh`. Expected: PASS.
+- [ ] **Step 5: Commit** "Plugins: buttons on the chart, and rows to pick from". Push, and
+  tell the dhruva-weather and dhruva-routing work.
+
+### Task 2: The plugin says which of its fields to draw
+
+**Files:** Modify `crates/dhruva-engine/src/plugins/field_render/mod.rs`
+(remove `first_wind` and `pin_source`), `store.rs` (table `plugin_shown`:
+plugin, on; drop `field_choices`), `supervisor.rs`, `fields.rs` (`list`),
+`crates/dhruva-plugin-testkit`, `host.wit` and `reserved.wit` (comments), the
+guide. Test: `plugin_field_render.rs`, `plugin_fields.rs`.
 
 **Interfaces — Produces:**
 
 ```rust
-pub enum WeatherGroup { Wind, Gust, Waves, Rain, Pressure, Current }
-pub struct WeatherModel {
-    pub publisher: String, pub source: String,
-    pub dataset: String,            // newest readable run
-    pub run_ms: i64, pub until_ms: i64,
-    pub areas: Vec<Bbox>,           // all its runs, date-line parts apart
-    pub groups: Vec<WeatherGroup>,
-    pub stopped: bool,
-}
-pub struct WeatherView {
-    pub models: Vec<WeatherModel>,  // shown first, then newest run
-    pub shown: Option<(String, String)>, // publisher, source
-    pub group: WeatherGroup,
-    pub pressure_lines: bool,
-    pub wind_look: FieldLook,       // Barbs or Shading
-    pub hidden: bool,
-}
 impl Engine {
-    pub fn weather_view(&self) -> WeatherView;
-    pub fn show_weather_model(&self, publisher: &str, source: &str) -> Result<()>;
-    pub fn show_weather_group(&self, group: WeatherGroup) -> Result<()>;
-    pub fn set_pressure_lines(&self, on: bool) -> Result<()>;
-    pub fn set_wind_look(&self, look: FieldLook) -> Result<()>;
-    pub fn set_weather_hidden(&self, hidden: bool) -> Result<()>;
+    pub fn plugin_shown(&self, plugin: &str) -> bool;            // default true
+    pub fn set_plugin_shown(&self, plugin: &str, on: bool) -> Result<()>;
+    /// Boxes of the fields a plugin shows, date-line parts apart.
+    pub fn shown_areas(&self, plugin: &str) -> Vec<Bbox>;
+    pub fn field_here(&self, plugin: &str, fields: &[String],
+        boat: Option<LatLon>, mid: LatLon) -> Option<FieldHere>; // value, quantity, at_boat
 }
 ```
 
-The view is one row in a new table `weather_view` in the plugin store. A
-layer is on when its publisher and source are the shown ones and its quantity
-is in the group: Waves is `WaveHeightM` (Shading) and the wave direction
-(Arrows); Pressure is `PressureMslPa` (Isolines), also on when
-`pressure_lines` is set and the group is not Pressure. `field_choices` keeps
-only looks; its on column is no longer read.
+`list-fields`: shown fields of switched-on plugins first, then newest
+`run-time-ms`, then id.
 
-- [ ] **Step 1: Write the failing tests** (rig as in `plugin_field_render.rs`)
-  - `one_model_shows_at_a_time`: publish wind for "GFS" and "ECMWF";
-    `show_weather_model` for each in turn; exactly one wind layer is `on`.
-  - `a_new_download_shows_itself`: showing GFS Gust, a job publishes ICON
-    with gust: shown is ICON, group Gust. Without gust: group Wind.
-  - `a_current_model_shows_current_and_back`.
-  - `a_download_brings_hidden_weather_back`: hidden, then a job publishes:
-    `hidden == false`.
-  - `start_up_changes_nothing`: GFS shown and `hidden == true`; restart the
-    engine; republish ECMWF then GFS from the plugin's start: same view.
-  - `deleting_the_shown_model_shows_the_newest_left`, and with none left
-    `shown == None` and no layer on.
-  - `waves_is_height_and_direction`, `pressure_lines_go_over_any_group`.
-  - `an_old_store_with_two_layers_on_shows_the_newest` (migration: the newest
-    run among layers that were on; none on and none ever chosen: newest wind;
-    all switched off by hand: hidden).
-- [ ] **Step 2: Run** `cargo test -p dhruva-engine --test plugin_weather_view`.
-  Expected: does not compile, no `weather_view`.
-- [ ] **Step 3: Implement.** A publish counts as a download when the
-  publisher has a job running that a press started; anything else (start-up)
-  leaves the view alone, except that with `shown == None` and not hidden the
-  first model shows. Every setter sends `Cmd::FieldLayerChanged`.
-- [ ] **Step 4: Run** the new test, `plugin_field_render`, `plugin_fields`
-  and `plugin_chart_time`. Expected: PASS. Tests that switched two models on
-  with `set_field_layer` now use the view; `set_field_layer` is removed with
-  its last caller in Task 4.
-- [ ] **Step 5: Commit** "Weather: the engine keeps what shows, one forecast at a time".
-
-### Task 2: List order for plugins
-
-**Files:** Modify `crates/dhruva-engine/src/plugins/supervisor.rs`,
-`crates/dhruva-engine/src/plugins/fields.rs` (`list`),
-`crates/dhruva-plugin-api/wit/host.wit` and `reserved.wit` (comments only),
-`crates/dhruva-plugin-testkit`, `docs/plugins/writing-a-plugin.md`.
-Test: `crates/dhruva-engine/tests/plugin_fields.rs`.
-
-**Interfaces — Consumes:** `weather_view().shown`. **Produces:** `list-fields`
-gives the shown source's fields first, then newest `run-time-ms`, then id.
-
-- [ ] **Step 1: Failing tests:** `the_forecast_on_the_chart_is_listed_first`
-  (older GFS shown, newer ECMWF saved: first field's source is GFS; hidden:
-  ECMWF first); `choosing_another_forecast_tells_readers` (a reader with
-  `fields-read` that wants `fields-changed` gets one event after
-  `show_weather_model`).
-- [ ] **Step 2: Run** `cargo test -p dhruva-engine --test plugin_fields`. Expected: both FAIL.
-- [ ] **Step 3: Implement,** write the order into the comment on
-  `list-fields`, add the case to `fields-changed`'s comment, and list all six
-  hints in the guide's "Display hints" with one line each.
-- [ ] **Step 4: Run** it again, and the testkit tests. Expected: PASS.
-- [ ] **Step 5: Commit** "Plugins: the forecast on the chart is listed first".
+- [ ] **Step 1: Failing tests:**
+  - `only_fields_in_the_last_show_are_drawn`, with the look asked for.
+  - `showing_another_plugins_field_is_invalid_input`; `a_look_that_does_not_fit_is_invalid_input` (barbs for pressure).
+  - `a_removed_field_leaves_the_show_list`; `a_replaced_field_stays_in_it`.
+  - `off_hides_fields_layers_and_buttons_and_lasts_a_restart`.
+  - `show_from_a_job_a_person_started_turns_it_on_again`; `show_from_init_or_an_event_does_not`.
+  - `shown_fields_are_listed_first`; `a_new_show_tells_readers_once`
+    (`fields-changed`); `off_lists_newest_first`.
+  - `field_here_is_at_the_boat_or_mid_chart`, over 180° too, at the chart time.
+- [ ] **Step 2: Run** both files. Expected: FAIL.
+- [ ] **Step 3: Implement.** `set_field_layer` goes with its last caller in
+  Task 4. Existing tests that switched layers on use `show`.
+- [ ] **Step 4: Run** both, `plugin_chart_time` and the test kit. Expected:
+  PASS, golden tiles unchanged.
+- [ ] **Step 5: Commit** "Plugins: a plugin chooses which of its fields show".
 
 ### Task 3: Always something to see
 
@@ -173,53 +175,55 @@ Test: `crates/dhruva-engine/tests/plugin_field_render.rs`.
 - [ ] **Step 4: Run** the file. Expected: PASS, golden tiles unchanged.
 - [ ] **Step 5: Commit** "Weather: a small forecast shows at any zoom".
 
-### Task 4: The two buttons and their sheets
+### Task 4: Buttons, rows, scale, edge and switch in the app
 
 **Files:**
-- Modify: `app/rust/src/api.rs` (DTOs `WeatherViewDto`, `WeatherModelDto`,
-  `WeatherGroupDto`; the six functions; `UiNodeDto` gains
-  `hints: Vec<UiHintDto>`, `UiHintDto { name: String, value: String }`), then `flutter_rust_bridge_codegen generate`
-- Modify: `app/lib/engine/engine_api.dart`, `app/packages/dhruva_fakes/`
-- Create: `app/lib/plugins/weather_buttons.dart` (buttons, scale, "No
-  forecast here"), `app/lib/plugins/weather_sheets.dart` (What and Which),
-  `app/lib/plugins/weather_edge.dart` (dotted outline layer)
-- Modify: `app/lib/map/chart_screen.dart`, `app/lib/map/chart_sheet.dart`,
-  `app/lib/plugins/time_bar.dart` (visible from the view); delete
-  `field_layer_row.dart`
-- Test: `app/test/weather_buttons_test.dart`, `app/test/chart_sheet_test.dart`
+- Modify: `app/rust/src/api.rs` (DTOs and functions of Tasks 1 and 2), then `flutter_rust_bridge_codegen generate`;
+  `app/lib/engine/engine_api.dart`, `app/packages/dhruva_fakes/`,
+  `app/lib/map/chart_screen.dart`, `app/lib/map/chart_sheet.dart`,
+  `app/lib/plugins/{panel_view,panel_widgets,time_bar}.dart`
+- Create: `app/lib/plugins/chart_buttons.dart` (buttons, More, scale),
+  `app/lib/plugins/panel_rows.dart` (rows, and one cell-to-text function used
+  by buttons, rows and data tables), `app/lib/plugins/field_edge.dart`
+- Rename: `weather_format.dart` to `field_format.dart`, `weatherAt` to
+  `fieldsAt`; the tap sheet's title is the plugin's name. Delete
+  `field_layer_row.dart` and `staleRunHours`
+- Test: `app/test/chart_buttons_test.dart`, `panel_rows_test.dart`,
+  `chart_sheet_test.dart`
 
-**Interfaces — Produces:** `WeatherController(api)`: `view`, `modelHere(LatLng)`,
-`showModel`, `showGroup`, `hide`, `refresh` (on `fieldsChanged`);
-`pressHinted(String name, String value)`, which finds the button with that
-hint in the publisher's panels and sends `pluginUi(..., press)`, or returns
-false when there is none.
+A panel opened from a chart button is a short sheet over a live chart, with
+the time bar in view. Copy, exactly: "Show on the chart", "Hide <plugin
+name>", "More", "At the boat", "Mid-chart" (one caption under rows that hold
+a `field-here`). An age reads "3 min old", "6 h old", "2 days old"; under a
+minute "just now".
 
-Copy, exactly: "No forecast here. Get it", "Show on the chart", "Which
-forecast", "Pressure lines on top", "Hide weather", "Get another", "Update
-GFS", "Delete GFS?", "Made Tue 09:00, 6 h old. Until Sun 09:00".
-
-- [ ] **Step 1: Failing widget tests,** each over `eachVariant`:
-  - `the buttons name what shows and its age` ("Wind", "GFS, 6 h old").
-  - `over 24 h the age is in the caution colour`.
-  - `picking a model calls showWeatherModel once and closes nothing`.
-  - `values are at the boat, or mid-chart when the boat is outside`.
-  - `mid-chart outside every area shows No forecast here`.
-  - `no Update or Delete without the hinted buttons in the panel`.
-  - `Delete asks, and Yes presses forecast-delete-yes`.
+- [ ] **Step 1: Failing widget tests,** with the "Harbours" sample's data,
+  each over `eachVariant`:
+  - `a button shows its text, time and age`, and `the age moves on by itself`.
+  - `warning and old ages are in the caution colour`.
+  - `a button opens its panel at once`, before the plugin has answered.
+  - `rows show values in the person's units and send the row's id`.
+  - `field-here is at the boat, else mid-chart, and says which`.
+  - `an outside-only button shows only when mid-chart is outside`.
   - `with three strips on a small window the buttons go and strips stay`.
-  - `Charts has one Weather switch, whatever is saved`.
-  - `deleting the last forecast hides the bar and returns to now`.
-- [ ] **Step 2: Run** `flutter test -j 1 test/weather_buttons_test.dart`. Expected: FAIL.
-- [ ] **Step 3: Implement.** Values come from `weatherAt`-style sampling in
-  Rust: add `weather_model_values(publisher, source, lat, lon)`; Dart only
-  formats.
-- [ ] **Step 4: Run** both test files and `time_bar` tests. Expected: PASS.
-- [ ] **Step 5: Commit** "Weather: choose what shows, and which forecast, on the chart".
+  - `eight buttons make two rows and More`.
+  - `the plugin stopping closes its sheet and removes its buttons`.
+  - `Charts has one switch per plugin with something to show`; `Hide and the
+    switch agree`.
+  - `with nothing shown the time bar goes and chart time returns to now`.
+- [ ] **Step 2: Run** `flutter test -j 1 test/chart_buttons_test.dart test/panel_rows_test.dart`. Expected: FAIL.
+- [ ] **Step 3: Implement.** `field_here` is asked at most 4 times a second.
+- [ ] **Step 4: Run** the three files and the `time_bar` tests. Expected:
+  PASS. `grep -rniE "weather|forecast" app/lib crates/dhruva-engine/src`
+  finds only comments that give an example.
+- [ ] **Step 5: Commit** "Plugins: buttons on the chart in the app".
 
 ### Task 5: The chart is the area
 
 **Files:**
 - Create: `app/lib/plugins/view_area.dart`
+- Modify: `app/rust/src/api.rs` (`UiNodeDto` gains `hints: Vec<UiHintDto>`,
+  `UiHintDto { name: String, value: String }`), then generate
 - Modify: `app/lib/map/chart_screen.dart`, `app/lib/plugins/panel_view.dart`,
   `app/lib/plugins/panel_widgets.dart`
 - Test: `app/test/view_area_test.dart`
@@ -249,27 +253,28 @@ before any press in that panel.
   chart`.
 - [ ] **Step 2: Run.** Expected: FAIL.
 - [ ] **Step 3: Implement.** While it is open a chart tap does nothing, and
-  the weather buttons and job chips are hidden.
+  chart buttons and job chips are hidden.
 - [ ] **Step 4: Run** it with `plugin_panel_test.dart`. Expected: PASS.
 - [ ] **Step 5: Commit** "Plugins: the chart's view as the area".
 
-### Task 6: Close on start, Menu, and the tap
+### Task 6: Menu, the tap, and the finished chip
 
 **Files:** Modify `panel_view.dart`, `chart_screen.dart`,
 `map/chart_objects_sheet.dart`, `plugins/job_chips.dart`.
-Test: `plugin_panel_test.dart`, `weather_buttons_test.dart`.
+Test: `plugin_panel_test.dart`, `chart_buttons_test.dart`.
 
-- [ ] **Step 1: Failing tests:** `a close=start button closes the panel when
-  its job starts` and `stays open when no job starts` (the size ask);
-  `Menu, Weather with a forecast opens the short sheet, without one the
-  panel`; `a tap outside the forecast offers Get it for here`; `the "ready"
-  chip of a forecast that now shows goes after 4 s; a failed one stays`.
+- [ ] **Step 1: Failing tests:** `panels with menu false are not in the
+  menu`; `close-panel closes the sheet, and beside the chart too`;
+  `open-panel swaps the sheet`; `an open-panel that comes after the person
+  closed the sheet is ignored` (over 2 s after the press); `the menu panel of
+  a plugin with something to show starts with Show on the chart`; `a tap
+  outside everything shown offers the outside-only button`; `the chip of a
+  job that showed fields goes after 4 s; any other result stays`.
 - [ ] **Step 2: Run.** Expected: FAIL.
-- [ ] **Step 3: Implement.** A plugin is a weather plugin here when it
-  published a field or its panel has an `area`=`view` item.
+- [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** the full app suite once (`flutter test -j 1`), `flutter
   analyze`, and the Rust checks in CLAUDE.md. Expected: PASS. Open PR A.
-- [ ] **Step 5: Commit** "Weather: three taps from the chart to wind".
+- [ ] **Step 5: Commit** "Plugins: panels open and close from the chart".
 
 ### Task 7: The short panel (dhruva-weather)
 
@@ -280,7 +285,8 @@ Test: `plugin_panel_test.dart`, `weather_buttons_test.dart`.
 **Interfaces — Produces:** panel ids `area` (hint `area`=`view`), `where`
 (choice: "This view", "Around route"; only with an active route), `days`
 (choice 2, 3, 5, 7, 10, cut to the model), `model`, `wind-only` (GFS only),
-`download` (hint `close`=`start`, label "Get forecast, 0.3 MB"), `open-file`.
+`download` (label "Get forecast, 0.3 MB"), `open-file`. No API change, except
+that `download` calls `close-panel` after `jobs.start` once Task 1 is pushed.
 
 - [ ] **Step 1: Failing tests:** `the panel has at most seven items before
   Saved`; `a set-area while on Around route switches to This view`;
@@ -299,11 +305,10 @@ Test: `plugin_panel_test.dart`, `weather_buttons_test.dart`.
 **Files:** Modify `crates/plugin/src/panel.rs`, `download.rs`, `datasets.rs`,
 `plugin.rs`. Test: `tests/download.rs`, `tests/panel.rs`.
 
-**Interfaces — Produces:** each saved row has `up-<id>` (hint
-`forecast-update`=id) and `del-<id>` (hint `forecast-delete`=id), the ask
-`del-yes-<id>` and `del-no-<id>` with their hints. The dataset index keeps
-the request (`area`, `days`, `wind_only`); an opened file or an index without
-one has no Update.
+**Interfaces — Produces:** `update(dataset) -> job args` and
+`delete(dataset)`, used by Task 12's buttons. The dataset index keeps the
+request (`area`, `days`, `wind_only`); an opened file or an index without one
+has no Update. No API change.
 
 - [ ] **Step 1: Failing tests:**
   - `update_asks_for_the_same_area_days_and_contents`.
@@ -319,10 +324,12 @@ one has no Update.
 - [ ] **Step 2: Run** `cargo test --workspace`. Expected: FAIL.
 - [ ] **Step 3: Implement.** Save the new dataset, publish it, then delete the
   old. If the field store is full, ask as today and delete nothing.
-- [ ] **Step 4: Run** again. Expected: PASS. Open PR B.
+- [ ] **Step 4: Run** again. Expected: PASS.
 - [ ] **Step 5: Commit** "Weather: update in one tap, plain words".
 
 ### Task 9: Routing follows the chart (dhruva-routing)
+
+**Needs:** Tasks 1 and 2 (protocol 9, `menu: true` on its panel).
 
 **Files:** Modify `crates/plugin/src/fields.rs` (`wind_choices`: keep the
 host's order, drop `newest_first`), the wind line of the panel.
@@ -338,12 +345,84 @@ Test: beside the code.
 - [ ] **Step 4: Run** the workspace tests. Expected: PASS. Open PR C.
 - [ ] **Step 5: Commit** "Routing: use the forecast on the chart".
 
+### Task 11: Jobs that answer presses (dhruva-nav)
+
+**Files:** Modify `msg.rs` (`Request::{NextPress, StartFetch}` and their
+replies), `crates/dhruva-plugin-host/src/{caps,linker}.rs`,
+`supervisor.rs`, `net.rs`, SDK, test kit, the guide.
+Test: `crates/dhruva-engine/tests/plugin_job_wait.rs`.
+
+**Interfaces — Produces:** `net::start_fetch`, `jobs::wait`, and in the SDK
+`jobs::fetch(job, &req, |press| ..) -> Result<FetchResponse, HostError>`,
+which waits and hands presses to the closure.
+
+The host makes `wait` from what the engine sends it, on the job's own worker
+thread: no async, no second call into the plugin. A press taken by `wait`
+leaves the queue as `pump` would take it (greyed-out nodes dropped).
+
+- [ ] **Step 1: Failing tests:** `a_press_during_a_hanging_fetch_is_answered_within_a_second`;
+  `open_panel_works_from_a_press_in_wait_and_not_after_the_next_wait`;
+  `start_job_from_a_press_in_wait_is_busy`; `cancel_wakes_wait`;
+  `start_fetch_outside_a_job_is_not_allowed`; `an_unread_fetch_ends_with_the_job`;
+  `presses_left_when_the_job_ends_reach_on_ui_in_order`; `a_job_that_never_waits_works_as_before`.
+- [ ] **Step 2: Run** `cargo test -p dhruva-engine --test plugin_job_wait`. Expected: does not compile.
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run** it with `plugin_jobs`, `plugin_net`, `plugin_start_job`. Expected: PASS.
+- [ ] **Step 5: Commit** "Plugins: a job can answer presses while it waits".
+
+### Task 12: The weather plugin's buttons and panels (dhruva-weather)
+
+**Needs:** Tasks 1, 2, 11.
+
+**Files:** Create `crates/plugin/src/view.rs` (what shows, saved as
+`view.json`), `crates/plugin/src/chart.rs` (buttons, What, Which). Modify
+`offers.rs`, `plugin.rs`, `download.rs` (`HostNet` uses `jobs::fetch`),
+`docs/user-guide.md`, `CHANGELOG.md`. Test: beside the code, with the kit.
+
+**Interfaces — Produces:** panels `main` (menu; the Get form while nothing is
+saved, else "Get another forecast" and Saved), `get`, `what`, `which` (all
+three `menu: false`). Buttons `what`, `which`, and `get-here` (`outside-only`,
+opens `get`, "No forecast here. Get it").
+
+```rust
+pub enum Group { Wind, Gusts, Waves, Rain, Pressure, Current }
+pub struct View { pub source: Option<String>, pub group: Group,
+    pub pressure_lines: bool, pub wind_colours: bool }
+/// The fields to draw. Waves is height (shading) and direction (arrows).
+pub fn show_list(view: &View, saved: &[Dataset]) -> Vec<FieldShow>;
+```
+
+Copy, exactly: "Which forecast", "Pressure lines on top", "Barbs", "Colours",
+"Get another", "Update GFS", "Delete GFS", "Delete GFS?", "Made", "Until".
+
+- [ ] **Step 1: Failing tests:**
+  - `one_model_shows_at_a_time`; `waves_is_height_and_direction`;
+    `pressure_lines_go_over_any_group`.
+  - `a_new_download_shows_itself`: GFS Gusts showing, ICON with gusts: ICON,
+    Gusts. Without gusts: Wind. A current model: Current.
+  - `start_up_changes_nothing`, whatever order the forecasts load in.
+  - `deleting_the_shown_model_shows_the_newest_left`; with none left no
+    buttons and an empty `show`.
+  - `the_buttons_say_what_and_how_old`: "Wind"; "GFS," and an age from the
+    run, old after 24 h.
+  - `choosing_current_without_a_current_model_offers_to_get_one`.
+  - `a_model_has_one_row_with_made_until_and_the_wind_here`.
+  - `delete_asks_first`; `an_opened_file_has_no_update`.
+  - `gusts_during_a_download_shows_at_once` (the kit's hanging fetch).
+- [ ] **Step 2: Run** `cargo test --workspace`. Expected: FAIL.
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run** again. Expected: PASS. Open PR B.
+- [ ] **Step 5: Commit** "Weather: its own buttons and panels on the chart".
+
 ### Task 10: On the emulator
 
 - [ ] Rebuild both plugins and the app. Run the end-to-end rig's cases
   against the new flow, changing its steps where the screens changed.
+- [ ] Install the "Harbours" sample beside it: both sets of buttons fit, and
+  neither plugin's switch touches the other.
 - [ ] By touch: first forecast in three taps; pan to an edge and get more;
   switch models; update with the network cut half way; delete; Night; both
-  sizes; anchor strip up; Routing after switching models.
+  sizes; anchor strip up; Gusts
+  while a download runs; Routing after switching models.
 - [ ] Put the screenshots beside the prototype, fix what differs, and give
   the user the APK and both plugin files.
