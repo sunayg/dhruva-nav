@@ -62,19 +62,20 @@ half on land and half on sea, and reading the map back is slow.
 By day either ink or outline has at least 4.2 to 1 against any colour.
 
 **Wash.** Straight-line blend between these steps, colour and opacity both.
-Clear below 5 kn. Never over 50 % opacity, 35 % at night (the present caps).
+Clear below 5 kn. Never over 40 % opacity by day, 30 % at dusk and 21 % at night (see The
+chart under the wash).
 
 | kn | Day | Dusk | Night |
 |---|---|---|---|
 | 5 | clear | clear | clear |
-| 10 | 30,135,100 at .22 | 40,125,100 at .25 | 80,0,0 at .35 |
-| 15 | 10,130,95 at .36 | 40,140,110 at .34 | |
-| 20 | 80,110,140 at .44 | 85,120,160 at .42 | 115,0,0 at .35 |
-| 25 | 110,85,190 at .48 | 125,105,215 at .46 | |
-| 30 | 130,60,225 at .5 | 165,95,225 at .5 | 160,0,0 at .35 |
-| 35 | 165,35,240 at .5 | 205,85,195 at .5 | |
-| 40 | 215,35,235 at .5 | 240,90,150 at .5 | 205,0,0 at .35 |
-| 50 and over | 250,50,210 at .5 | 255,140,150 at .5 | 230,0,0 at .35 |
+| 10 | 30,135,100 at .18 | 40,125,100 at .15 | 80,0,0 at .21 |
+| 15 | 10,130,95 at .29 | 40,140,110 at .2 | |
+| 20 | 80,110,140 at .35 | 85,120,160 at .25 | 115,0,0 at .21 |
+| 25 | 110,85,190 at .38 | 125,105,215 at .28 | |
+| 30 | 130,60,225 at .4 | 165,95,225 at .3 | 160,0,0 at .21 |
+| 35 | 165,35,240 at .4 | 205,85,195 at .3 | |
+| 40 | 215,35,235 at .4 | 240,90,150 at .3 | 205,0,0 at .21 |
+| 50 and over | 250,50,210 at .4 | 255,140,150 at .3 | 230,0,0 at .21 |
 
 "Clear" at 5 kn has the hue of the next step, so the blend has no grey edge.
 Waves and current use the same ten steps at 0, 5, 10 ... 50 kn with their own
@@ -91,6 +92,38 @@ must not be dropped: they are what does not depend on colour.
 **Key.** One slim bar, about 190 px wide, drawn over the deep-water colour of
 the mode, with 10, 20, 30, 40 and 50+ and the unit. It replaces the row of
 boxes, and shows only while a wash does. It follows the person's units.
+
+**The chart under the wash.** Colours must never make land or dangers hard to
+read, in any mode. Two things ensure it.
+
+1. *A lighter wash.* Whatever lies beneath keeps at least the part of its
+   colour difference that the wash lets through: 60 % by day, 70 % at dusk,
+   79 % at night. That covers every kind of chart: coast, dangers, depths and
+   satellite pictures. Black chart marks on deep water keep 5.6 to 1 by day
+   even at 50 kn (4 to 1 before).
+2. *A coastline in the base map.* It has none today, and by day its land and
+   sea are almost equally bright, so a wash hides the coast. The line belongs
+   to the base map itself: under the charts and the wash, there with or
+   without weather.
+
+| | Day | Dusk | Night |
+|---|---|---|---|
+| Coastline | `#1E282E` | `#0A0E10` | `#960000` |
+
+The line is 1.25 px wide at zoom 6 and up and 0.75 px below, at every zoom, so
+small islands do not turn into blots. At 50 kn it keeps 4.4 to 1 against sea
+and land by day, 2.6 at dusk and 1.9 at night.
+
+No line is drawn over the wash, and none is added to charts. Vector charts,
+raster charts and satellite pictures show their own coast. The base map's
+coast is coarser than a chart's, so drawing it on top of one would show a
+second, false coast. For the same reason the wash is not cut out over land:
+a bay that the base map lacks would look calm.
+
+Builder: base map polygons are cut into cells (1 degree in GSHHG, 10 degrees
+in the crude shapefile). Do not stroke the polygons, or the cell edges show as
+lines at sea. Take the edge of the filled land mask, with a margin round the
+tile so that the line meets at tile edges.
 
 **Settled with the builder.** Barbs and arrows keep their size at every zoom;
 their spacing is fixed on the map for each whole zoom, so on screen it varies
@@ -124,6 +157,13 @@ change in the plugin's own choice, not in the API.
 - Wind `shading` draws barbs and the line; `barbs` draws neither wash nor
   line; missing data draws nothing at all, never a calm ring.
 - The key matches the wash in all three modes, in both sizes.
+
+- Coast, dangers and depths: under the strongest wash in each mode, land and
+  sea, a danger symbol, a sounding and two depth areas keep at least the part
+  of their colour difference given in §3, on vector, raster and satellite.
+- Base map coastline: there in each mode, no line on a cell edge at sea or
+  inland, none on top of a chart, unbroken across tiles; at night no green or
+  blue.
 
 ## 6. Not now
 
