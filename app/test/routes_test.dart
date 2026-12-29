@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import 'dart:async';
+import 'dart:ui' show GestureSettings;
 
 import 'package:dhruva/app.dart';
 import 'package:dhruva/layout/wide.dart';
@@ -428,6 +429,31 @@ void main() {
     await tester.tap(find.byKey(const Key('doneButton')));
     await tester.pump(const Duration(milliseconds: 100));
 
+    final p = api.savedRoutes.single.points.single.pos;
+    expect(p.lon, greaterThan(72.83 + 0.01));
+  });
+
+  testWidgets('a_slow_drag_on_a_phone_moves_the_point_not_the_chart', (
+    tester,
+  ) async {
+    // A real phone has its own, shorter touch slop, which the chart uses.
+    tester.view.gestureSettings = const GestureSettings(physicalTouchSlop: 8);
+    addTearDown(tester.view.resetGestureSettings);
+    await pumpApp(tester);
+    await openMenuItem(tester, 'New route');
+    final c = tester.getCenter(find.byType(FlutterMap));
+    await tapChart(tester, c);
+    final point = find.byKey(const Key('editPoint0'));
+    final at = tester.getCenter(point);
+    final g = await tester.startGesture(at);
+    for (var i = 0; i < 40; i++) {
+      await g.moveBy(const Offset(3, 0));
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    await g.up();
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.tap(find.byKey(const Key('doneButton')));
+    await tester.pump(const Duration(milliseconds: 100));
     final p = api.savedRoutes.single.points.single.pos;
     expect(p.lon, greaterThan(72.83 + 0.01));
   });

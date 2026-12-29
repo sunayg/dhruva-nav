@@ -87,6 +87,7 @@ class RouteEditLayer extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final camera = MapCamera.of(context);
+    final gestures = MediaQuery.maybeGestureSettingsOf(context);
     final pts = edit.points;
     return Stack(
       children: [
@@ -122,7 +123,9 @@ class RouteEditLayer extends StatelessWidget {
                         GestureRecognizerFactoryWithHandlers<
                           PointDragRecognizer
                         >(PointDragRecognizer.new, (r) {
-                          r.onUpdate = (d) => _drag(camera, i, d.delta);
+                          r
+                            ..gestureSettings = gestures
+                            ..onUpdate = (d) => _drag(camera, i, d.delta);
                         }),
                   },
                   child: NumberedDot(number: i + 1),
@@ -433,9 +436,11 @@ class _RouteEditBarState extends State<RouteEditBar> {
   }
 }
 
-/// A free (both axes) drag that claims the gesture after the same 18 px as
-/// the map's own axis-wise recognisers. A stock [PanGestureRecognizer]
-/// needs twice that and so always loses to the map pan.
+/// A free (both axes) drag that claims the gesture after the same distance
+/// as the map's own axis-wise recognisers. A stock [PanGestureRecognizer]
+/// needs twice that and so always loses to the map pan. Set
+/// [gestureSettings] from the [MediaQuery], as the map does: a phone's own
+/// touch slop is shorter than [kTouchSlop].
 class PointDragRecognizer extends PanGestureRecognizer {
   Offset? _down;
   Offset? _last;
@@ -458,6 +463,8 @@ class PointDragRecognizer extends PanGestureRecognizer {
     double? deviceTouchSlop,
   ) {
     final d = _down, l = _last;
-    return d != null && l != null && (l - d).distance > kTouchSlop;
+    return d != null &&
+        l != null &&
+        (l - d).distance > (deviceTouchSlop ?? kTouchSlop);
   }
 }
