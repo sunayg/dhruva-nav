@@ -626,6 +626,19 @@ impl PluginStore {
             .flatten()
     }
 
+    /// Whether a person ever chose on or off for a field layer of this
+    /// quantity, of any plugin, model and level. A read that fails counts as
+    /// chosen, so nothing comes on by itself.
+    pub fn any_field_choice(&self, quantity: &str) -> bool {
+        self.lock()
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM field_choices WHERE quantity = ?1)",
+                [quantity],
+                |r| r.get(0),
+            )
+            .unwrap_or(true)
+    }
+
     pub fn set_field_choice(
         &self,
         plugin: &str,
