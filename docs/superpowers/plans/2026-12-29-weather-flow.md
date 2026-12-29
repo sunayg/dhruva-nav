@@ -20,8 +20,7 @@ prototype `…-mocks.html`. Read both.
 
 ## Do not start before
 
-- **The user has said yes to §4 of the spec.** Until then only Tasks 3 and 5,
-  and in dhruva-weather the parts of 7 and 8 marked "no API", may be built.
+- The user approved §4 of the spec on 2026-12-29. Every task may be built.
 - dhruva-nav PR #221 and dhruva-weather PR #4: merged 2026-12-29.
 
 If names below moved, follow the code. Task numbers of the first version are

@@ -1,8 +1,8 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Weather flow: design
 
-Date: 2026-12-29. Status: **the flow (§2, §3) is approved by the user for 1.0.
-§4 and §5 were rewritten the same day and wait for the user's yes.** Points
+Date: 2026-12-29. Status: **approved by the user for 1.0: the flow (§2, §3),
+then the rewritten §4 and §5 the same day.** Points
 marked (my call) were settled while writing this.
 Prototype: `2026-12-29-weather-flow-mocks.html` (open it in a browser).
 Plan: `../plans/2026-12-29-weather-flow.md`.
