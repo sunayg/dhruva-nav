@@ -361,6 +361,9 @@ struct Mine {
     note: &'static str,
 }
 
+/// Said instead of why, where the why tells of the boat.
+const NO_LONGER_WAITS: &str = "It no longer waits.";
+
 pub fn my_drafts(ctx: &Ctx) -> Result<Answer, ToolError> {
     let lines = ctx.dhruva.as_ref().map_or_else(Vec::new, |d| {
         DraftBox::at(d.own_dir, d.app.id).lines(&d.app.key_sha256, ctx.now)
@@ -369,18 +372,24 @@ pub fn my_drafts(ctx: &Ctx) -> Result<Answer, ToolError> {
         source: "The proposals of this app on this computer, as they are now.",
         drafts: lines
             .into_iter()
-            .map(|l| Line {
-                draft_id: l.id,
-                made_utc: l.made.map(utc),
-                age_min: l.made.map(|m| (ctx.now - m).num_minutes().max(0)),
-                what: from_files(&l.what),
-                // It tells that a route was started: that is the boat's doing.
-                state: match l.state {
-                    DraftState::RouteStarted if !ctx.allow.position => DraftState::Approved,
-                    state => state,
-                },
-                saved_ids: l.saved,
-                reason: l.why.as_deref().map(clean),
+            .map(|l| {
+                // Another route was started, so this proposal was dropped.
+                // Without Position an app is not told that: the boat's doing.
+                let (state, why) = match l.state {
+                    DraftState::RouteStarted if !ctx.allow.position => {
+                        (DraftState::Expired, Some(NO_LONGER_WAITS.to_string()))
+                    }
+                    state => (state, l.why),
+                };
+                Line {
+                    draft_id: l.id,
+                    made_utc: l.made.map(utc),
+                    age_min: l.made.map(|m| (ctx.now - m).num_minutes().max(0)),
+                    what: from_files(&l.what),
+                    state,
+                    saved_ids: l.saved,
+                    reason: why.as_deref().map(clean),
+                }
             })
             .collect(),
         note: NAVIGATION,

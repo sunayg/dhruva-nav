@@ -81,8 +81,8 @@ const MAX_AHEAD_MS: i64 = 60 * 1000;
 /// Most ends of AI drafts kept until they are taken.
 const MAX_ENDS: usize = 500;
 /// Legs checked in one call, so a long route does not run into the time
-/// limit of a call.
-const CHECK_CHUNK: usize = 100;
+/// limit of a call, and a close waits for few of them.
+const CHECK_CHUNK: usize = 10;
 /// The time the check of one route may take, waits included.
 const CHECK_LIMIT: Duration = Duration::from_secs(30);
 /// The wait after the chart check answered `Busy`.

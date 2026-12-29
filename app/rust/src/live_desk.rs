@@ -433,7 +433,9 @@ impl LiveDesk {
                 return Err(No::Refused(why));
             }
         };
+        // A route's name is for an app let at routes.
         if let Proposal::Follow { route } = &waiting.proposal
+            && app.allow.routes
             && let Ok(route) = engine.get_route(*route)
             && let Err(e) = files.name_route(id, &route.name)
         {
@@ -1069,6 +1071,10 @@ pub(crate) mod tests {
         let id = r.put(&off, &follow, TimeDelta::zero());
         assert_eq!(r.answer(&off, Ask::Draft { id }), Err(No::NotAllowed));
         assert_eq!(r.queued(), [new]);
+        // Its files are not told the route's name either.
+        let lines = DraftBox::at(&r.own(), off.id).lines(&off.key_sha256, Utc::now());
+        let line = lines.iter().find(|l| l.id == id).unwrap();
+        assert_eq!(line.what, "Follow a saved route");
 
         let on = r.app(2, ALL);
         assert!(matches!(r.answer(&on, Ask::Boat), Ok(Told::Boat(_))));

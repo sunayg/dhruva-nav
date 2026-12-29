@@ -19,6 +19,7 @@ use rustix::termios::QueueSelector;
 use dhruva_ai_tools::desk::DeskConfig;
 use dhruva_ai_tools::gate::{Allow, AppKey, Grants, code, dhruva_data_dir, own_dir};
 use dhruva_ai_tools::look_ups::look_ups;
+use dhruva_ai_tools::look_ups::remove_look_ups;
 use dhruva_ai_tools::reader::ReaderConfig;
 use dhruva_ai_tools::vpn::VpnKey;
 use dhruvad::out::{hush, say, tell};
@@ -302,6 +303,7 @@ fn remove(name: &str, dhruva_data: Option<PathBuf>) -> Result<(), String> {
         grants.remove(app.id).map_err(|e| e.to_string())?;
         // Its saved key would otherwise work again after a new yes.
         AppKey::forget(&own, &app.name, &app.key_sha256).map_err(|e| e.to_string())?;
+        remove_look_ups(&own, app.id).map_err(|e| e.to_string())?;
     }
     say("Removed.");
     Ok(())

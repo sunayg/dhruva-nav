@@ -12,6 +12,7 @@ use std::sync::mpsc::channel;
 use std::thread;
 
 use dhruva_ai_tools::gate::{Allow, AppKey, Grants, code};
+use dhruva_ai_tools::look_ups::{LookUp, add_look_up, look_ups};
 use dhruva_ai_tools::vpn::VpnKey;
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use serde_json::json;
@@ -314,6 +315,13 @@ fn remove_takes_away_one_app_by_its_name() {
     };
     w.let_in(off);
     let old_key = AppKey::load_or_make(&w.own(), NAME).unwrap().sha256();
+    let app = Grants::at(&w.own()).list().unwrap()[0].id;
+    let look_up = LookUp {
+        at: chrono::Utc::now(),
+        tool: "my_drafts".into(),
+        allowed: true,
+    };
+    add_look_up(&w.own(), app, look_up).unwrap();
     // The same name on another device goes too, another name stays.
     let grants = Grants::at(&w.own());
     for name in [NAME, "Other app"] {
@@ -325,6 +333,7 @@ fn remove_takes_away_one_app_by_its_name() {
     assert_eq!(said_out(&o), "Removed.\n");
     let left: Vec<String> = grants.list().unwrap().into_iter().map(|a| a.name).collect();
     assert_eq!(left, ["Other app"]);
+    assert_eq!(look_ups(&w.own(), app), []);
     // Its saved key is gone too: a new yes starts with a new key.
     let new_key = AppKey::load_or_make(&w.own(), NAME).unwrap().sha256();
     assert_ne!(new_key, old_key);

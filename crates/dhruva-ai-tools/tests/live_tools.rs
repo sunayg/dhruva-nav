@@ -855,8 +855,12 @@ fn a_route_waits_when_dhruva_is_closed_and_my_drafts_says_so() {
 }
 
 #[test]
-fn a_follow_ended_by_a_started_route_reads_approved_without_position() {
-    for (position, state) in [(false, "approved"), (true, "route_started")] {
+fn a_follow_dropped_for_a_started_route_reads_expired_without_position() {
+    let cases = [
+        (false, "expired", json!("It no longer waits.")),
+        (true, "route_started", json!(null)),
+    ];
+    for (position, state, reason) in cases {
         let w = World::new();
         let app = w.let_in(Allow {
             routes: true,
@@ -872,6 +876,7 @@ fn a_follow_ended_by_a_started_route_reads_approved_without_position() {
         drafts.end(id, DraftState::RouteStarted, &[], None).unwrap();
         let mine = ok(w.desk().call(Call::MyDrafts));
         assert_eq!(mine["drafts"][0]["state"], state, "{mine}");
+        assert_eq!(mine["drafts"][0]["reason"], reason, "{mine}");
     }
 }
 
