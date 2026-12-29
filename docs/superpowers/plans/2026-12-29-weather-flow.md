@@ -10,7 +10,10 @@ which forecast chosen on the chart itself, from blocks any plugin can use.
 buttons, rows to pick from, "draw these of my fields", one switch per plugin,
 and jobs that answer presses. The weather plugin builds the flow from them.
 Nothing in the app is about weather. The plugin API changes once, before the
-freeze (protocol 9).
+freeze (0.2.0, protocol 9).
+
+**First rule:** nothing is tightly coupled (spec §0). A task that breaks it is
+not done.
 
 **Tech Stack:** Rust 2024, `flutter_rust_bridge`, Flutter, `flutter_map`, the
 plugin SDK.
@@ -24,21 +27,29 @@ prototype `…-mocks.html`. Read both.
 - dhruva-nav PR #221 and dhruva-weather PR #4: merged 2026-12-29.
 
 If names below moved, follow the code. Task numbers of the first version are
-kept; 11 to 14 are new.
+kept; 11 to 16 are new.
 
 ## Order and pull requests
 
-- **A** dhruva-nav: 3, 5, then 1, 2, 11, 13, 4, 6. Task 1 is pushed first of the
-  new ones, so the plugins can build against the SDK.
-- **B** dhruva-weather: 7, 8, 14, then 12. **C** dhruva-routing: 9.
-- Then 10 on the emulator with all three. Protocol 9 needs both plugins
-  rebuilt, so A, B and C ship together.
+**Step 1, the app and weather:**
+
+- **A** dhruva-nav: 3, 5, 1, 2, 11, 13, then 15, 4, 6.
+- **B** dhruva-weather: 7, 8, 14, 12, then 16.
+- Then 10 on the emulator, and the user tries it on the phone.
+
+**Step 2, routing,** only when the user is happy with step 1: 9, revised by
+spec §4.6. dhruva-routing PR #4 stays open and waits.
+
+A and B are each built, tested and merged alone. They meet at the API: 0.2.0
+is not 0.1.0, so this one time a plugin needs a rebuild. From 1.0 on each
+updates by itself.
 
 ## Global Constraints
 
-- **The app and engine never name weather or a forecast** in new code, words
-  or types. Names of quantities (wind, wave height) are fine.
+- **The app and engine never name weather, routing or a forecast** in code,
+  words, types or tests. Names of quantities (wind, wave height) are fine.
 - All choosing logic in the plugin or the engine; Dart shows and asks.
+- No code reads the words of an error, or relies on the order of a list.
 - The WIT is exactly spec §4.2. Changing it needs the user.
 - Limits: 3 chart buttons a plugin, 4 cells and 40 characters a label, 200
   rows, 6 cells a row's detail, 16 shown fields, `wait` 1,000 ms. Over a
@@ -350,7 +361,9 @@ has no Update. No API change.
 - [ ] **Step 4: Run** again. Expected: PASS.
 - [ ] **Step 5: Commit** "Weather: update in one tap, plain words".
 
-### Task 9: Routing follows the chart (dhruva-routing)
+### Task 9: Routing follows the chart (dhruva-routing). STEP 2, ON HOLD
+
+Not before the user is happy with step 1. Revise it first by spec §4.6.
 
 **Needs:** Tasks 1 and 2 (protocol 9, `menu: true` on its panel).
 
@@ -438,7 +451,7 @@ Copy, exactly: "Which forecast", "Pressure lines on top", "Barbs", "Colours",
   - `gusts_during_a_download_shows_at_once` (the kit's hanging fetch).
 - [ ] **Step 2: Run** `cargo test --workspace`. Expected: FAIL.
 - [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** again. Expected: PASS. Open PR B.
+- [ ] **Step 4: Run** again. Expected: PASS.
 - [ ] **Step 5: Commit** "Weather: its own buttons and panels on the chart".
 
 ### Task 13: Say why, in the app (dhruva-nav)
@@ -513,19 +526,98 @@ name is the server's or model's short name, as in Task 8.
 - [ ] **Step 4: Run** again. Expected: PASS.
 - [ ] **Step 5: Commit** "Weather: plain errors, and Resume after a restart".
 
+### Task 15: The first rule, in the API and in tests (dhruva-nav)
+
+**Files:** Modify `crates/dhruva-plugin-api/wit/*` and `Cargo.toml`,
+`crates/dhruva-plugin-{protocol,host,sdk,testkit}`,
+`crates/dhruva-engine/src/plugins/{package,supervisor,engine_api,net,storage}.rs`,
+`plugins/`, `app/lib/plugins/plugin_widgets.dart`, `docs/user/weather.md`,
+`docs/plugins/writing-a-plugin.md`, the CI workflow.
+Create: `scripts/check-plugin-independence.sh`.
+Test: `crates/dhruva-plugin-host/tests/versions.rs`, `plugin_install.rs`,
+`plugin_net.rs`, `plugin_storage.rs`, `app/test/no_plugins_test.dart`.
+
+**Interfaces — Produces:** package `dhruva:plugin@0.2.0`, `SUPPORTED_API` and
+`API_VERSION` 0.2.0; while the major is 0 a different minor is refused both
+ways. `host-error` gains `offline`, `timed-out`, `no-room`, `not-found`, used
+wherever the host now says it in words (`fetch`, `storage`, picked files);
+`unavailable` and `failed` keep their text for logs only.
+
+Copy, exactly, for a plugin that does not fit this app: "Routing needs an
+update to work with this version of Dhruva." (the plugin's name). At install
+of an older one: "This plugin was made for an older Dhruva. Get a newer
+version of it."
+
+- [ ] **Step 1: Failing tests:**
+  - `versions.rs`, small components in WAT: a 1.0 plugin loads on a 1.1 host;
+    a 1.1 plugin that uses nothing new loads on 1.0; one that uses a new
+    function is refused; 0.1 on 0.2 is refused.
+  - `a_plugin_that_no_longer_fits_stops_alone`: two installed, one built for
+    0.1.0, the app started: the other runs; the old one has its Menu row by
+    its name (it never loaded, so it offered no panel) with the reason; its
+    data folder and settings are untouched; no strike.
+  - `a_plugin_update_leaves_the_other_running`: a job, a panel and shown
+    fields of the other are as before.
+  - `no_plugins`: chart, Menu, Charts sheet, a tap on the chart and Settings
+    over `eachVariant`: no plugin row, button, switch or time bar.
+  - one test each for the four errors.
+- [ ] **Step 2: Run.** Expected: FAIL.
+- [ ] **Step 3: Implement.** `check-plugin-independence.sh` fails on
+  `org.dhruva.weather`, `org.dhruva.routing`, and the words weather, forecast
+  and routing in `app/lib`, `app/rust/src`, `crates/*/src`, the WIT, and on the
+  first two in `app/test` and `crates/*/tests`. Allowed, listed in the script
+  with the reason: nothing but doc comments that give an example. Tests use
+  made-up plugins ("Harbours", "Buoys"). The by-hand weather check in
+  `app/integration_test/e2e` moves to dhruva-weather's docs or takes the
+  plugin's id from the command line.
+  `RESERVED_NAMES` in `package.rs` holds "weather" and "routing": leave it
+  until the user has answered (asked 2026-12-29); the script allows it.
+- [ ] **Step 4: Guide.** Its first part becomes "The first rule: nothing is
+  tightly coupled", with spec §0's five points and, for each, one thing to do:
+  read by quantity and never by publisher; say what is missing; match on error
+  cases and never on text; do not rely on order; keep working when a
+  permission or a field goes. Say that `list-fields` promises no order.
+- [ ] **Step 5: Run** the new tests, the script, the licence check and the
+  test kit. Expected: PASS.
+- [ ] **Step 6: Commit** "Plugins: nothing is tightly coupled". Do this before
+  Tasks 4 and 6, so the script holds for them.
+
+### Task 16: Weather on its own feet (dhruva-weather)
+
+**Needs:** Task 15.
+
+- [ ] **Step 1: Failing tests:** `errors_are_matched_by_case`: each of the
+  four with its text changed to "x" gives the same words on screen;
+  `works_without_the_routes_permission` (no "Around route", all else the
+  same); `another_plugins_fields_change_nothing`: a made-up plugin publishes
+  a newer "GFS" wind, and the lists, the buttons and `show` are unchanged.
+- [ ] **Step 2: Run.** Expected: FAIL.
+- [ ] **Step 3: Implement.** `api = "0.2.0"` in `plugin.toml`, the plugin's
+  own version to 0.2.0. No `contains(` or `starts_with(` on a host message is
+  left.
+- [ ] **Step 4: Run** `cargo test --workspace`. Expected: PASS. Open PR B.
+- [ ] **Step 5: Commit** "Weather: no reliance on the app's words".
+
 ### Task 10: On the emulator
 
-- [ ] Rebuild both plugins and the app. Run the end-to-end rig's cases
+Step 1: the app and weather only.
+
+- [ ] The app alone, with no plugins: nothing of weather, no gaps.
+- [ ] Update from the draft release with the old Routing installed: Routing
+  says it needs an update, its boats are kept, saved routes work, and Weather
+  works beside it.
+- [ ] Rebuild the weather plugin and the app. Run the end-to-end rig's cases
   against the new flow, changing its steps where the screens changed.
 - [ ] Install the "Harbours" sample beside it: both sets of buttons fit, and
   neither plugin's switch touches the other.
 - [ ] By touch: first forecast in three taps; pan to an edge and get more;
   switch models; update with the network cut half way; delete; Night; both
   sizes; anchor strip up; Gusts
-  while a download runs; Routing after switching models.
+  while a download runs; turn Weather off, remove it and install it again
+  while "Harbours" runs.
 - [ ] The faults the first test found: storage under 512 MB with the panel
   open; a silent server (an answer within 35 s); no internet; a 500 and a 429
   from each server; a damaged file; the app killed during a download; an area
   across the date line, drawn, downloaded and shown on both sides.
 - [ ] Put the screenshots beside the prototype, fix what differs, and give
-  the user the APK and both plugin files.
+  the user the APK and the weather plugin file.
