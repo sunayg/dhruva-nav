@@ -45,21 +45,58 @@ S52SymbolDto _symbol(int id) => S52SymbolDto(
   heightMm: 3,
 );
 
-/// A draw list of one point symbol at tile units (u, v).
-Uint8List _list(List<(int, double, double)> symbols) {
-  final b = ByteData(8 + symbols.length * 15);
-  b.buffer.asUint8List().setAll(0, 'DDL2'.codeUnits);
-  b.setUint32(4, symbols.length, Endian.little);
-  var at = 8;
-  for (final (id, u, v) in symbols) {
-    b.setUint8(at, 2);
-    b.setUint16(at + 1, id, Endian.little);
-    b.setFloat32(at + 3, u, Endian.little);
-    b.setFloat32(at + 7, v, Endian.little);
-    b.setFloat32(at + 11, 0, Endian.little);
-    at += 15;
+/// A draw list: point symbols, then what is to be left clear (a disc on one
+/// point, a band along more), then filled triangles come first of all.
+Uint8List _list({
+  List<(int, double, double)> symbols = const [],
+  List<(double, List<(double, double)>)> clears = const [],
+  bool fill = false,
+  bool line = false,
+}) {
+  final b = BytesBuilder();
+  List<int> u16(int v) =>
+      (ByteData(2)..setUint16(0, v, Endian.little)).buffer.asUint8List();
+  List<int> u32(int v) =>
+      (ByteData(4)..setUint32(0, v, Endian.little)).buffer.asUint8List();
+  List<int> f32(double v) =>
+      (ByteData(4)..setFloat32(0, v, Endian.little)).buffer.asUint8List();
+  List<int> points(List<(double, double)> p) => [
+    ...u32(p.length),
+    for (final (x, y) in p) ...[...f32(x), ...f32(y)],
+  ];
+  b.add('DDL2'.codeUnits);
+  b.add(u32(symbols.length + clears.length + (fill ? 1 : 0) + (line ? 1 : 0)));
+  if (fill) {
+    // The whole tile, colour 1.
+    b.add([0, ...u16(1), 255]);
+    b.add(
+      points([
+        (0, 0),
+        (4096, 0),
+        (4096, 4096),
+        (0, 0),
+        (4096, 4096),
+        (0, 4096),
+      ]),
+    );
   }
-  return b.buffer.asUint8List();
+  if (line) {
+    // Across the tile's middle, 4 px, colour 2.
+    b.add([
+      1,
+      ...u16(2),
+      ...f32(4),
+      0,
+      ...points([(0, 2048), (4096, 2048)]),
+    ]);
+  }
+  for (final (id, u, v) in symbols) {
+    b.add([2, ...u16(id), ...f32(u), ...f32(v), ...f32(0)]);
+  }
+  for (final (radius, p) in clears) {
+    b.add([7, ...f32(radius), ...points(p)]);
+  }
+  return b.toBytes();
 }
 
 /// The middle of tile (9, 358, 228), the map's centre.
@@ -71,15 +108,17 @@ final _centre = const Epsg3857().offsetToLatLng(
 void main() {
   const view = Size(256, 256);
   // Tile units are 4096 to 256 px: a rock 64 px left of the middle of each
-  // tile, a buoy (not a danger) 64 px right of it.
+  // tile, a buoy (not a danger) 64 px right of it, and a danger line down the
+  // tile at its middle.
   const rock = Offset(64, 128);
   const buoy = Offset(192, 128);
+  const onLine = Offset(128, 40);
 
   for (final mode in ColourModeDto.values) {
     for (final density in [UiDensity.compact, UiDensity.comfortable]) {
       testWidgets('the wash is clear over a rock, ${mode.name} '
           '${density.name}', (tester) async {
-        final api = FakeEngineApi()..s52DangerIds = [7];
+        final api = FakeEngineApi();
         addTearDown(api.close);
         final marks = DangerMarks();
         addTearDown(marks.dispose);
@@ -106,8 +145,13 @@ void main() {
                         mode: mode,
                         generation: 0,
                         dangerMarks: marks,
-                        tileSource: (z, x, y, ppm) async =>
-                            _list([(7, 1024, 2048), (8, 3072, 2048)]),
+                        tileSource: (z, x, y, ppm) async => _list(
+                          symbols: [(7, 1024, 2048), (8, 3072, 2048)],
+                          clears: [
+                            (11, [(1024, 2048)]),
+                            (6, [(2048, 0), (2048, 4096)]),
+                          ],
+                        ),
                         colourSource: (_) => Uint8List(72),
                         atlasSource: (_) => (atlas, [_symbol(7), _symbol(8)]),
                       ),
@@ -161,6 +205,8 @@ void main() {
         expect(at(rock), _green, reason: 'the rock is not tinted');
         expect(at(buoy), _red, reason: 'a buoy is under the wash');
         expect(at(rock + const Offset(40, 0)), _red, reason: 'only a halo');
+        expect(at(onLine), isNot(_red), reason: 'clear along a danger line');
+        expect(at(onLine + const Offset(20, 0)), _red);
 
         // The chart goes: so does its clear patch.
         chart = false;
@@ -170,5 +216,84 @@ void main() {
         expect(at(rock), _red);
       });
     }
+  }
+
+  for (final mode in ColourModeDto.values) {
+    testWidgets('a plugin fill is cut over a danger, its line is not, '
+        '${mode.name}', (tester) async {
+      final api = FakeEngineApi();
+      addTearDown(api.close);
+      final marks = DangerMarks();
+      addTearDown(marks.dispose);
+      late Uint8List atlas;
+      await tester.runAsync(() async => atlas = await _png(_green, 16));
+      // Colour 0 unused, 1 the fill (red), 2 the line (blue).
+      final colours = Uint8List(72)
+        ..setAll(4, [255, 0, 0, 255, 0, 0, 255, 255]);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: DhruvaTheme.of(mode),
+          home: Center(
+            child: RepaintBoundary(
+              key: const Key('shot'),
+              child: SizedBox.fromSize(
+                size: view,
+                child: FlutterMap(
+                  options: MapOptions(initialCenter: _centre, initialZoom: 9),
+                  children: [
+                    VectorChartLayer(
+                      api: api,
+                      mode: mode,
+                      generation: 0,
+                      dangerMarks: marks,
+                      tileSource: (z, x, y, ppm) async => _list(
+                        clears: [
+                          (11, [(1024, 2048)]),
+                        ],
+                      ),
+                      colourSource: (_) => colours,
+                      atlasSource: (_) => (atlas, [_symbol(7)]),
+                    ),
+                    VectorChartLayer(
+                      api: api,
+                      mode: mode,
+                      generation: 0,
+                      keepClear: marks,
+                      tileSource: (z, x, y, ppm) async =>
+                          _list(fill: true, line: true),
+                      colourSource: (_) => colours,
+                      atlasSource: (_) => (atlas, [_symbol(7)]),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      for (var i = 0; i < 6; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pump();
+      }
+      final boundary = tester.renderObject<RenderRepaintBoundary>(
+        find.byKey(const Key('shot')),
+      );
+      late ByteData data;
+      await tester.runAsync(() async {
+        final image = await boundary.toImage();
+        data = (await image.toByteData())!;
+        image.dispose();
+      });
+      (int, int, int) at(Offset p) {
+        final i = (p.dy.toInt() * view.width.toInt() + p.dx.toInt()) * 4;
+        return (data.getUint8(i), data.getUint8(i + 1), data.getUint8(i + 2));
+      }
+
+      expect(at(rock + const Offset(0, -40)), (255, 0, 0), reason: 'filled');
+      expect(at(rock + const Offset(0, -6)), isNot((255, 0, 0)));
+      expect(at(rock), (0, 0, 255), reason: 'the plugin\'s line is whole');
+    });
   }
 }

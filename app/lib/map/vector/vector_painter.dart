@@ -14,6 +14,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_map/flutter_map.dart' show MapCamera;
 
 import '../../engine/engine_api.dart';
+import 'danger_marks.dart';
 import 'draw_list.dart';
 import 'symbol_atlas.dart';
 import 'tile_images.dart';
@@ -113,7 +114,12 @@ class PreparedTile {
     this._labels,
     this._firstRound,
     this._plainText,
+    this.clears,
   );
+
+  /// What the tile marks as a danger: radius in logical pixels and x, y
+  /// pairs in tile units ([ClearItem]).
+  final List<(Float32List, double)> clears;
 
   /// [pxPerMm] is the density the list was built at; by default the
   /// platform's ([logicalPxPerMm]).
@@ -121,6 +127,7 @@ class PreparedTile {
     final ppm = sanePxPerMm(pxPerMm ?? logicalPxPerMm());
     final geom = <_Op>[];
     final labels = <_Op>[];
+    final clears = <(Float32List, double)>[];
     var anyLabel = false;
     // Labels between two clip items: all symbols in one drawRawAtlas
     // call, then the texts in list order.
@@ -168,6 +175,10 @@ class PreparedTile {
           final c = _Clip(_clipOutPath(item.rings));
           geom.add(c);
           labels.add(c);
+        case ClearItem():
+          if (item.radiusPx > 0 && item.points.length >= 2) {
+            clears.add((item.points, math.min(item.radiusPx, _maxLinePx)));
+          }
         case ClipResetItem():
           flush();
           geom.add(const _Reset());
@@ -183,6 +194,7 @@ class PreparedTile {
       kept,
       kept.any((o) => o is _Symbols || (o is _Text && o.item.important)),
       kept.any((o) => o is _Text && !o.item.important),
+      clears,
     );
   }
 
@@ -222,16 +234,6 @@ class PreparedTile {
       }
     }
     return out;
-  }
-
-  /// The point symbols among [ids], wherever they are in the tile.
-  Iterable<SymbolItem> symbolsAmong(Set<int> ids) sync* {
-    for (final op in _labels) {
-      if (op is! _Symbols) continue;
-      for (final s in op.items) {
-        if (ids.contains(s.id)) yield s;
-      }
-    }
   }
 
   /// The px_per_mm the list was built with: sizes symbols.
@@ -452,7 +454,12 @@ class VectorPainter extends CustomPainter {
     this.devicePixelRatio = 1.0,
     this.settled = true,
     this.tick = 0,
-  });
+    this.keepClear,
+  }) : super(repaint: keepClear);
+
+  /// Filled areas are cut out where this marks a danger; lines and symbols
+  /// are drawn as they are.
+  final DangerMarks? keepClear;
 
   final MapCamera camera;
   final List<VectorTileView> tiles;
@@ -521,19 +528,20 @@ class VectorPainter extends CustomPainter {
       for (final t in tiles)
         if (!t.tile.disposed) (t, _Xform(camera, t.z, t.x, t.y)),
     ]..sort((a, b) => _byTile(a.$1, b.$1));
-    final cache = images;
+    final marks = (keepClear?.isEmpty ?? true) ? null : keepClear;
+    // A tile's image would hold its fills, so none is used when some of
+    // them must be cut out.
+    final cache = marks == null ? images : null;
     cache?.beginFrame();
-    // Stand-ins first: each is cut to a missing tile, which no tile of
-    // the current zoom covers.
-    for (final s in standIns) {
-      if (!s.view.tile.disposed) _standIn(canvas, cache, s);
-    }
-    for (final (view, xf) in views) {
-      if (cache != null && xf.axisAligned) {
-        _cachedGeometry(canvas, cache, view, xf);
-      } else {
-        _geometry(canvas, view.tile, xf);
-      }
+    if (marks != null) {
+      // The fills alone, cut; then everything else over them.
+      canvas.saveLayer(null, Paint());
+      _areasAndLines(canvas, cache, views, fills: true);
+      marks.cutOut(canvas, camera);
+      canvas.restore();
+      _areasAndLines(canvas, cache, views, fills: false);
+    } else {
+      _areasAndLines(canvas, cache, views);
     }
     _textCount = 0;
     for (final (view, xf) in views) {
@@ -544,6 +552,28 @@ class VectorPainter extends CustomPainter {
     for (final (view, xf) in views) {
       if (view.tile._plainText) {
         _labels(canvas, view.tile, xf, size, important: false);
+      }
+    }
+  }
+
+  /// The stand-ins' and the tiles' areas and lines; with [fills] only the
+  /// filled areas (true) or only the rest (false).
+  void _areasAndLines(
+    Canvas canvas,
+    VectorTileImages? cache,
+    List<(VectorTileView, _Xform)> views, {
+    bool? fills,
+  }) {
+    // Stand-ins first: each is cut to a missing tile, which no tile of
+    // the current zoom covers.
+    for (final s in standIns) {
+      if (!s.view.tile.disposed) _standIn(canvas, cache, s, fills);
+    }
+    for (final (view, xf) in views) {
+      if (cache != null && xf.axisAligned) {
+        _cachedGeometry(canvas, cache, view, xf);
+      } else {
+        _geometry(canvas, view.tile, xf, fills: fills);
       }
     }
   }
@@ -593,7 +623,12 @@ class VectorPainter extends CustomPainter {
   /// A stand-in's areas and lines, cut to the tile it stands in for: from
   /// its image if it has one, scaled; else drawn live. Never drawn into a
   /// new image: it shows only until the missing tile comes.
-  void _standIn(Canvas canvas, VectorTileImages? cache, VectorStandIn s) {
+  void _standIn(
+    Canvas canvas,
+    VectorTileImages? cache,
+    VectorStandIn s,
+    bool? fills,
+  ) {
     final tile = s.view.tile;
     if (tile._geom.isEmpty) return;
     final xf = _Xform(camera, s.view.z, s.view.x, s.view.y);
@@ -606,7 +641,7 @@ class VectorPainter extends CustomPainter {
         doAntiAlias: false,
       );
       canvas.transform(target.inv);
-      _geometry(canvas, tile, xf);
+      _geometry(canvas, tile, xf, fills: fills);
       canvas.restore();
       return;
     }
@@ -616,7 +651,7 @@ class VectorPainter extends CustomPainter {
     if (img != null) {
       _copy(canvas, img, xf, clip);
     } else {
-      _geometry(canvas, tile, xf, clip: clip);
+      _geometry(canvas, tile, xf, clip: clip, fills: fills);
     }
   }
 
@@ -694,7 +729,13 @@ class VectorPainter extends CustomPainter {
 
   /// A tile's areas and lines, drawn live. An axis-aligned tile is cut to
   /// [clip], by default its screen rect.
-  void _geometry(Canvas canvas, PreparedTile tile, _Xform xf, {Rect? clip}) {
+  void _geometry(
+    Canvas canvas,
+    PreparedTile tile,
+    _Xform xf, {
+    Rect? clip,
+    bool? fills,
+  }) {
     if (tile._geom.isEmpty) return;
     canvas.save();
     var open = false;
@@ -719,6 +760,10 @@ class VectorPainter extends CustomPainter {
     }
 
     for (final op in tile._geom) {
+      // Clips apply to both halves.
+      if (fills != null && op is! _Clip && op is! _Reset) {
+        if (fills != (op is _Tris)) continue;
+      }
       switch (op) {
         case _Tris():
           if (!open) openRun();
@@ -879,6 +924,7 @@ class VectorPainter extends CustomPainter {
       !identical(old.camera, camera) ||
       !identical(old.style, style) ||
       !identical(old.images, images) ||
+      !identical(old.keepClear, keepClear) ||
       old.devicePixelRatio != devicePixelRatio ||
       old.settled != settled ||
       old.tick != tick ||

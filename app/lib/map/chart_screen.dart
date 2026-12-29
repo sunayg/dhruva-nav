@@ -3895,6 +3895,7 @@ class _ChartScreenState extends State<ChartScreen> {
                                   api: widget.api,
                                   mode: widget.mode,
                                   chartTime: _chartTime,
+                                  dangerMarks: _dangerMarks,
                                 ),
                                 ValueListenableBuilder<List<LatLng>?>(
                                   valueListenable: _cm93Outline,

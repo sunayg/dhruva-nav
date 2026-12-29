@@ -2676,13 +2676,6 @@ impl DhruvaEngine {
             .collect()
     }
 
-    /// The ids of the symbols that mark a danger: no tint is drawn over
-    /// them.
-    #[frb(sync)]
-    pub fn s52_danger_symbols(&self) -> Vec<u16> {
-        self.engine.s52_danger_symbols()
-    }
-
     #[frb(sync)]
     pub fn s52_settings(&self) -> S52SettingsDto {
         self.engine.s52_settings().into()

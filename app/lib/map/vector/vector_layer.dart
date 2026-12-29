@@ -58,10 +58,15 @@ class VectorChartLayer extends StatefulWidget {
     this.band,
     this.keepStale = false,
     this.dangerMarks,
+    this.keepClear,
   });
 
-  /// Told where this layer shows a danger symbol.
+  /// Told where this layer marks a danger.
   final DangerMarks? dangerMarks;
+
+  /// This layer's filled areas are cut out there: a plugin's layer lies
+  /// over the chart.
+  final DangerMarks? keepClear;
 
   /// A new [generation] does not empty the layer: the tiles of the older
   /// generation stay drawn, each until its tile of the new one arrives (a
@@ -253,7 +258,7 @@ class VectorChartLayerState extends State<VectorChartLayer> {
 
   @override
   void dispose() {
-    widget.dangerMarks?.set(this, const []);
+    widget.dangerMarks?.set(this, const [], () => const []);
     _styleToken++;
     _busyTimer?.cancel();
     _settleTimer?.cancel();
@@ -403,48 +408,35 @@ class VectorChartLayerState extends State<VectorChartLayer> {
             devicePixelRatio: MediaQuery.devicePixelRatioOf(context),
             settled: _settled,
             tick: _tick,
+            keepClear: widget.keepClear,
           ),
         ),
       ),
     );
   }
 
-  /// The danger symbols' ids, read once.
-  late final Set<int> _dangerIds = _readDangerIds();
-
-  Set<int> _readDangerIds() {
-    try {
-      return widget.api.s52DangerSymbols().toSet();
-    } catch (e) {
-      debugPrint('Could not read the danger symbols: $e');
-      return const {};
-    }
-  }
-
-  /// Where [views] show a danger, for what is drawn over the chart. Stand-ins
-  /// show no symbols, so they have none.
+  /// Where [views] mark a danger, for what is drawn over the chart.
+  /// Stand-ins show no symbols, and are gone in a moment.
   void _publishDangers(List<VectorTileView> views) {
-    final marks = widget.dangerMarks;
-    if (marks == null) return;
-    final found = <DangerMark>[];
-    final symbols = _style!.symbols;
-    for (final v in views) {
-      for (final s in v.tile.symbolsAmong(_dangerIds)) {
-        final d = symbols[s.id];
-        if (d == null || d.w == 0 || d.h == 0) continue;
-        // From the pivot to the sprite's farthest side, and a little more.
-        final reach = math.max(
-          math.max(d.pivotX, d.w - d.pivotX) / d.w * d.widthMm,
-          math.max(d.pivotY, d.h - d.pivotY) / d.h * d.heightMm,
-        );
-        found.add((
-          Offset(v.x + s.x / kTileUnits, v.y + s.y / kTileUnits) *
-              (256 / (1 << v.z)),
-          reach * v.tile.pxPerMm + 2,
-        ));
-      }
-    }
-    marks.set(this, found);
+    widget.dangerMarks?.set(
+      this,
+      [...views],
+      () => [
+        for (final v in views)
+          for (final (points, radius) in v.tile.clears)
+            (
+              [
+                for (var i = 0; i + 1 < points.length; i += 2)
+                  Offset(
+                        v.x + points[i] / kTileUnits,
+                        v.y + points[i + 1] / kTileUnits,
+                      ) *
+                      (256 / (1 << v.z)),
+              ],
+              radius,
+            ),
+      ],
+    );
   }
 
   /// What stands in for tile ([z], [x], [y]) until it is drawn (issue

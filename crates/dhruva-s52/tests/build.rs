@@ -4620,3 +4620,90 @@ fn real_cells_stroke_shared_edges_once() {
     }
     assert!(checked > 0, "no shared edge to check");
 }
+
+/// The clear shapes of a list: what a tint drawn over it leaves alone.
+fn clears(list: &DrawList) -> Vec<(f32, Vec<[f32; 2]>)> {
+    list.items
+        .iter()
+        .filter_map(|i| match i {
+            DrawItem::Clear { radius_px, points } => Some((*radius_px, points.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn dangers_say_what_a_tint_leaves_clear() {
+    let c = ll(40.05, -73.95);
+    let t = tile_at(c, 14);
+    let line = vec![ll(40.049, -73.951), ll(40.051, -73.949)];
+    let cover = square(c, 0.05);
+    let list = |features: Vec<Feature>| {
+        let cell = hand_cell(20_000, cover.clone(), features);
+        let r = VectorRequest {
+            settings: other(),
+            ..request(t)
+        };
+        build_draw_list(&[&cell], &r, lib())
+    };
+
+    // A rock: a disc on its symbol.
+    let l = list(vec![feature(
+        "UWTROC",
+        Geometry::Point(c),
+        &[("WATLEV", "3")],
+    )]);
+    let found = clears(&l);
+    assert!(!found.is_empty());
+    assert!(
+        found
+            .iter()
+            .any(|(r, p)| p.len() == 1 && near(p[0], units(c, t), 1.0) && *r >= 10.0)
+    );
+
+    // A line obstruction: a band along it.
+    let l = list(vec![feature(
+        "OBSTRN",
+        Geometry::Line(vec![line.clone()]),
+        &[],
+    )]);
+    let found = clears(&l);
+    assert!(
+        found.iter().any(|(_, p)| p.len() >= 2
+            && near(p[0], units(line[0], t), 1.0)
+            && near(*p.last().unwrap(), units(line[1], t), 1.0)),
+        "{found:?}"
+    );
+
+    // An area: a band round its edge.
+    let ring = square(c, 0.001);
+    let l = list(vec![feature(
+        "WRECKS",
+        Geometry::Area(vec![ring.clone()]),
+        &[("VALSOU", "3")],
+    )]);
+    assert!(clears(&l).iter().any(|(_, p)| p.len() >= 4));
+
+    // Foul ground: each mark of its pattern too.
+    let l = list(vec![feature(
+        "OBSTRN",
+        Geometry::Area(vec![square(c, 0.004)]),
+        &[("CATOBS", "6"), ("WATLEV", "3")],
+    )]);
+    let marks = pattern_marks(&l);
+    assert!(!marks.is_empty());
+    for (_, at) in marks {
+        assert!(clears(&l).iter().any(|(_, p)| p[..] == [at]), "{at:?}");
+    }
+
+    // A buoy and a coastline are no dangers.
+    let l = list(vec![
+        feature("BOYCAR", Geometry::Point(c), &[("CATCAM", "1")]),
+        feature("COALNE", Geometry::Line(vec![line.clone()]), &[]),
+    ]);
+    assert!(clears(&l).is_empty());
+
+    // The list round trips.
+    let l = list(vec![feature("OBSTRN", Geometry::Line(vec![line]), &[])]);
+    assert_eq!(DrawList::decode(&l.encode()).unwrap(), l);
+}

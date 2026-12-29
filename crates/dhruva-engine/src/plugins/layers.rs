@@ -1743,6 +1743,7 @@ fn item_bytes(i: &DrawItem) -> usize {
         DrawItem::Text { text, .. } => 40 + text.len(),
         DrawItem::ClipOut { rings } => rings.iter().map(|r| 8 + r.len() * 8).sum(),
         DrawItem::ClipReset => 1,
+        DrawItem::Clear { points, .. } => 16 + points.len() * 8,
     }
 }
 

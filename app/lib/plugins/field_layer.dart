@@ -538,8 +538,8 @@ class _PngPainter extends CustomPainter {
     final th = camera.rotationRad;
     // The patches are cut out of the tiles alone, not out of the chart
     // under them.
-    final marks = tiles.isEmpty ? const <DangerMark>[] : [...?clear?.all];
-    if (marks.isNotEmpty) canvas.saveLayer(null, Paint());
+    final marks = tiles.isEmpty || (clear?.isEmpty ?? true) ? null : clear;
+    if (marks != null) canvas.saveLayer(null, Paint());
     for (final ((z, x, y), image) in tiles) {
       final f = camera.getZoomScale(camera.zoom, z.toDouble());
       canvas.save();
@@ -555,16 +555,8 @@ class _PngPainter extends CustomPainter {
       );
       canvas.restore();
     }
-    if (marks.isEmpty) return;
-    final scale = camera.getZoomScale(camera.zoom, 0);
-    final cut = Paint()..blendMode = BlendMode.clear;
-    canvas.save();
-    canvas.translate(h.dx, h.dy);
-    canvas.rotate(th);
-    for (final (at, radius) in marks) {
-      canvas.drawCircle(at * scale - c, radius, cut);
-    }
-    canvas.restore();
+    if (marks == null) return;
+    marks.cutOut(canvas, camera);
     canvas.restore();
   }
 

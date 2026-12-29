@@ -121,6 +121,16 @@ class PatternMarkItem extends DrawItem {
   final double y;
 }
 
+/// Not drawn: a part of the chart that marks a danger to the hull. What is
+/// laid over the chart leaves it clear: a disc of [radiusPx] on one point, a
+/// band that far to each side of a line through more. [points] is x, y
+/// pairs in tile units.
+class ClearItem extends DrawItem {
+  const ClearItem(this.radiusPx, this.points);
+  final double radiusPx;
+  final Float32List points;
+}
+
 class DrawList {
   const DrawList(this.items);
   final List<DrawItem> items;
@@ -201,6 +211,8 @@ class DrawList {
           items.add(const ClipResetItem());
         case 6:
           items.add(PatternMarkItem(r.u16(), r.f32(), r.f32()));
+        case 7:
+          items.add(ClearItem(r.f32(), r.points()));
         default:
           throw FormatException('unknown item kind $kind');
       }

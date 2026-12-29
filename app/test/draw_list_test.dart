@@ -116,6 +116,12 @@ void main() {
           got as PatternMarkItem;
           expect(got.id, w['id']);
           expect([got.x, got.y], nums(w['at'] as List));
+        case 'clear':
+          got as ClearItem;
+          expect(got.radiusPx, w['radius_px']);
+          expect(pts(got.points), [
+            for (final p in w['points'] as List) nums(p as List),
+          ]);
         default:
           fail('unknown kind ${w['kind']}');
       }

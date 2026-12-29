@@ -125,6 +125,7 @@ pub fn paint_with_palette(
             } => p.text(text, *at, *offset_px, *size_px, *colour, *hjust, *vjust),
             DrawItem::ClipOut { rings } => p.clip_out(rings),
             DrawItem::ClipReset => p.visible = None,
+            DrawItem::Clear { .. } => {}
             // One tile: the canvas is the tile, so the mark is cut there.
             DrawItem::PatternMark { id, at } => p.symbol(*id, *at, 0.0),
         }

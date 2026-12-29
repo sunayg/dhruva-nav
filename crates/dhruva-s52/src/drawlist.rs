@@ -28,9 +28,10 @@
 //! kind 4 ClipOut:   u32 ring_count | points * ring_count
 //! kind 5 ClipReset: (no fields)
 //! kind 6 PatternMark: u16 id | f32 at_x | f32 at_y
+//! kind 7 Clear:     f32 radius_px | points points
 //! ```
 //!
-//! Kind 6 came later than the "DDL2" magic: a reader that does not know it
+//! Kinds 6 and 7 came later than the "DDL2" magic: a reader that does not know it
 //! rejects the list as an unknown kind, as it must.
 //!
 //! The list ends exactly after the last item: trailing bytes are an error.
@@ -61,6 +62,11 @@
 //!   up to the next `ClipReset`.
 //! - `ClipReset`: clears every `ClipOut` before it; later items are drawn
 //!   unclipped until the next `ClipOut`.
+//! - `Clear`: not drawn. A part of the chart that marks a danger to the
+//!   hull (a rock, wreck or obstruction): what is laid over the chart (a
+//!   wind tint, a plugin's filled area) leaves it clear. One point is a disc
+//!   of `radius_px`; more are a band `radius_px` to each side of the line
+//!   through them. Every `Clear` comes after all the other items.
 //! - `PatternMark`: one mark of a bitmap area pattern (FOULAR01, MARSHES1
 //!   and the like). `id` is the pattern's bitmap symbol and `at` its
 //!   pivot; it is never turned. It is part of the area, not a label: it
@@ -227,6 +233,11 @@ pub enum DrawItem {
     /// One mark of a bitmap area pattern, at its pivot, upright. Drawn
     /// with the areas and lines, in list order, cut at the tile edge.
     PatternMark { id: u16, at: [f32; 2] },
+    /// Not drawn: what tints and fills over the chart leave clear.
+    Clear {
+        radius_px: f32,
+        points: Vec<[f32; 2]>,
+    },
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -313,6 +324,11 @@ impl DrawList {
                     put_f32(&mut o, at[0]);
                     put_f32(&mut o, at[1]);
                 }
+                DrawItem::Clear { radius_px, points } => {
+                    o.push(7);
+                    put_f32(&mut o, *radius_px);
+                    put_points(&mut o, points);
+                }
             }
         }
         o
@@ -390,6 +406,10 @@ impl DrawList {
                 6 => DrawItem::PatternMark {
                     id: r.u16()?,
                     at: [r.f32()?, r.f32()?],
+                },
+                7 => DrawItem::Clear {
+                    radius_px: r.f32()?,
+                    points: r.points()?,
                 },
                 k => return Err(format!("unknown item kind {k}")),
             };
