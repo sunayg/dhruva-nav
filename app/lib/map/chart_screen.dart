@@ -2365,11 +2365,21 @@ class _ChartScreenState extends State<ChartScreen> {
         if (mounted && identical(_areaEdit, edit)) _showAreaCorners(initial);
       });
     } else if (_mapReady) {
-      final b = _map.camera.visibleBounds;
-      final dLat = (b.north - b.south) / 4, dLon = (b.east - b.west) / 4;
+      final cam = _map.camera;
+      final size = cam.nonRotatedSize;
+      final inner = Rect.fromLTRB(
+        size.width / 4,
+        size.height / 4,
+        size.width * 3 / 4,
+        size.height * 3 / 4,
+      );
+      // Not visibleBounds, which ends at 180° (#225).
+      final lons = lonsUnder(cam, inner);
+      final south = cam.screenOffsetToLatLng(inner.bottomLeft).latitude;
+      final north = cam.screenOffsetToLatLng(inner.topLeft).latitude;
       edit = AreaEdit(
-        LatLonDto(lat: b.south + dLat, lon: b.west + dLon),
-        LatLonDto(lat: b.north - dLat, lon: b.east - dLon),
+        LatLonDto(lat: south, lon: lons.west),
+        LatLonDto(lat: north, lon: lons.east),
       );
     } else {
       final c = _startCentre;
@@ -2391,11 +2401,17 @@ class _ChartScreenState extends State<ChartScreen> {
   bool _areaInView(GeoBoxDto b) {
     if (!_mapReady) return true;
     if (b.south == b.north || b.west == b.east) return false;
-    final v = _map.camera.visibleBounds;
+    final cam = _map.camera;
+    final v = cam.visibleBounds;
+    final lons = lonsUnder(cam, Offset.zero & cam.nonRotatedSize);
     final east = b.east < b.west ? b.east + 360 : b.east;
     return b.south <= v.north &&
         b.north >= v.south &&
-        [-360, 0, 360].any((t) => b.west + t <= v.east && east + t >= v.west);
+        [
+          -360,
+          0,
+          360,
+        ].any((t) => b.west + t <= lons.east && east + t >= lons.west);
   }
 
   /// Fits the chart to [b] unless both its corners are in view and far
@@ -2405,8 +2421,12 @@ class _ChartScreenState extends State<ChartScreen> {
     final cam = _map.camera;
     final floor = DhruvaSizes.of(context).tapFloor;
     final east = b.east < b.west ? b.east + 360 : b.east;
-    final sw = cam.latLngToScreenOffset(LatLng(b.south, b.west));
-    final ne = cam.latLngToScreenOffset(LatLng(b.north, east));
+    // The turn of the world nearest the screen.
+    final turn =
+        lonNear((b.west + east) / 2, cam.center.longitude) -
+        (b.west + east) / 2;
+    final sw = cam.latLngToScreenOffset(LatLng(b.south, b.west + turn));
+    final ne = cam.latLngToScreenOffset(LatLng(b.north, east + turn));
     final view = (Offset.zero & cam.nonRotatedSize).deflate(floor / 2);
     final apart =
         (sw.dx - ne.dx).abs() >= floor || (sw.dy - ne.dy).abs() >= floor;

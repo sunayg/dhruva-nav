@@ -23,6 +23,10 @@ double wrapLon(double lon) {
   return ((lon + 180) % 360 + 360) % 360 - 180;
 }
 
+/// [lon] moved by whole turns to within 180° of [near].
+double lonNear(double lon, double near) =>
+    lon + 360 * ((near - lon) / 360).round();
+
 /// A number typed by a person: a comma may stand for the point. Null when it
 /// is not a finite number.
 double? parseDegrees(String s) {
@@ -97,9 +101,16 @@ class AreaEditLayer extends StatelessWidget {
 
   void _drag(MapCamera camera, int i, Offset by) {
     final c = edit.corner(i);
-    final from = camera.latLngToScreenOffset(LatLng(c.lat, c.lon));
+    // The corner as the screen has it, and the answer kept on its own turn
+    // of the world: a drag over 180° must not flip the box the long way.
+    final from = camera.latLngToScreenOffset(
+      LatLng(c.lat, lonNear(c.lon, camera.center.longitude)),
+    );
     final to = camera.screenOffsetToLatLng(from + by);
-    edit.moveCorner(i, LatLonDto(lat: to.latitude, lon: to.longitude));
+    edit.moveCorner(
+      i,
+      LatLonDto(lat: to.latitude, lon: lonNear(to.longitude, c.lon)),
+    );
   }
 
   @override
@@ -114,26 +125,21 @@ class AreaEditLayer extends StatelessWidget {
         final a = edit.corner(0), b = edit.corner(1);
         return Stack(
           children: [
-            PolygonLayer(
-              polygons: [
-                Polygon(
-                  points: [
-                    LatLng(a.lat, a.lon),
-                    LatLng(a.lat, b.lon),
-                    LatLng(b.lat, b.lon),
-                    LatLng(b.lat, a.lon),
-                  ],
-                  color: scheme.primary.withValues(alpha: 0.2),
-                  borderColor: scheme.primary,
-                  borderStrokeWidth: 3,
-                ),
-              ],
+            // Painted here: a PolygonLayer can't have longitudes past 180°.
+            IgnorePointer(
+              child: CustomPaint(
+                size: Size.infinite,
+                painter: _BoxPainter(camera, a, b, scheme.primary),
+              ),
             ),
             MarkerLayer(
               markers: [
                 for (var i = 0; i < 2; i++)
                   Marker(
-                    point: LatLng(edit.corner(i).lat, edit.corner(i).lon),
+                    point: LatLng(
+                      edit.corner(i).lat,
+                      wrapLon(edit.corner(i).lon),
+                    ),
                     width: floor,
                     height: floor,
                     child: RawGestureDetector(
@@ -168,6 +174,42 @@ class AreaEditLayer extends StatelessWidget {
       },
     );
   }
+}
+
+/// The box between two corners, on the turn of the world nearest the screen.
+class _BoxPainter extends CustomPainter {
+  _BoxPainter(this.camera, this.a, this.b, this.colour);
+
+  final MapCamera camera;
+  final LatLonDto a, b;
+  final Color colour;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final middle = (a.lon + b.lon) / 2;
+    final turn = lonNear(middle, camera.center.longitude) - middle;
+    Offset at(double lat, double lon) =>
+        camera.latLngToScreenOffset(LatLng(lat, lon + turn));
+    final path = Path()
+      ..addPolygon([
+        at(a.lat, a.lon),
+        at(a.lat, b.lon),
+        at(b.lat, b.lon),
+        at(b.lat, a.lon),
+      ], true);
+    canvas.drawPath(path, Paint()..color = colour.withValues(alpha: 0.2));
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = colour
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 3,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_BoxPainter old) =>
+      old.camera != camera || old.a != a || old.b != b || old.colour != colour;
 }
 
 /// The bar at the bottom while the box is drawn: Cancel, the corners, Done.

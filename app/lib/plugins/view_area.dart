@@ -78,21 +78,28 @@ LatLng _centreFor(Crs crs, LatLng target, double zoom, Offset fromTarget) {
 
 double _wrap(double lon) => (lon + 180) % 360 - 180;
 
-/// The box under [frame], longitudes wrapped, west above east over 180°.
-GeoBoxDto boxUnder(MapCamera camera, Rect frame) {
-  // Longitudes from the pixels: the camera's own stop at 180°, and the ends
+/// The west and east edges of [frame], not wrapped: east can be past 180°,
+/// west past −180°.
+({double west, double east}) lonsUnder(MapCamera camera, Rect frame) {
+  // From the pixels: the camera's own bounds stop at 180°, and the ends
   // alone cannot tell a wide box from a narrow one.
   final scale = camera.crs.scale(camera.zoom);
   final middle = camera.nonRotatedSize.width / 2;
   double lon(double x) => camera.center.longitude + (x - middle) / scale * 360;
-  final all = frame.width >= scale;
-  var east = _wrap(lon(frame.right));
+  return (west: lon(frame.left), east: lon(frame.right));
+}
+
+/// The box under [frame], longitudes wrapped, west above east over 180°.
+GeoBoxDto boxUnder(MapCamera camera, Rect frame) {
+  final lons = lonsUnder(camera, frame);
+  final all = lons.east - lons.west >= 360;
+  var east = _wrap(lons.east);
   if (east == -180) east = 180;
   double lat(Offset at) =>
       camera.screenOffsetToLatLng(at).latitude.clamp(-90.0, 90.0);
   return GeoBoxDto(
     south: lat(frame.bottomLeft),
-    west: all ? -180 : _wrap(lon(frame.left)),
+    west: all ? -180 : _wrap(lons.west),
     north: lat(frame.topLeft),
     east: all ? 180 : east,
   );

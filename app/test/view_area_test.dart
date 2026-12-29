@@ -137,6 +137,8 @@ void main() {
       UiSize ui = UiSize.comfortable,
       ColourModeDto mode = ColourModeDto.day,
       UiNodeDto? tree,
+      LatLng? at,
+      double zoom = 5,
     }) async {
       tester.view.physicalSize = size;
       tester.view.devicePixelRatio = 1;
@@ -162,6 +164,10 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 100));
       await tester.pump(const Duration(milliseconds: 100));
+      if (at != null) {
+        map.move(at, zoom);
+        await tester.pump(const Duration(milliseconds: 500));
+      }
       // On a wide window the menu is in the sidebar already.
       final menu = find.byKey(const Key('menuButton'));
       if (menu.evaluate().isNotEmpty) {
@@ -403,5 +409,94 @@ void main() {
       expect(box.north, closeTo(whole.north, 0.01));
       expect(box.west, closeTo(whole.west, 0.01));
     });
+
+    /// Whether [lon] is between the box's west and east, going east.
+    bool holds(GeoBoxDto b, double lon) =>
+        (lon - b.west) % 360 <= (b.east - b.west) % 360;
+
+    // The date line (#225): the camera's own bounds stop at 180°.
+    for (final lon in [179.9, -179.9]) {
+      testWidgets('the frame opens over a boat at $lon', (tester) async {
+        await open(tester, at: LatLng(-18, lon));
+        final box = sent().single.area!;
+        expect(box.west, greaterThan(box.east));
+        expect(holds(box, lon), isTrue);
+        expect((box.east - box.west) % 360, lessThan(90));
+      });
+
+      testWidgets('Draw on chart starts round a boat at $lon', (tester) async {
+        await open(tester, tree: _tree(hint: false), at: LatLng(-18, lon));
+        await tester.tap(find.byKey(const Key('areaDraw_area')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('areaDoneButton')));
+        await tester.pumpAndSettle();
+        final box = sent().single.area!;
+        expect(box.west, greaterThan(box.east));
+        expect(holds(box, lon), isTrue);
+        expect((box.east - box.west) % 360, lessThan(90));
+      });
+    }
+
+    testWidgets('a box over 180° from the plugin is shown whole', (
+      tester,
+    ) async {
+      const box = GeoBoxDto(south: -23, west: 174, north: -13, east: -174);
+      final map = await open(tester, tree: _tree(area: box));
+      final framed = boxUnder(map.camera, tester.getRect(frame));
+      for (final lon in [box.west, 180.0, box.east]) {
+        expect(holds(framed, lon), isTrue, reason: '$lon in $framed');
+      }
+      expect((framed.east - framed.west) % 360, lessThan(40));
+      expect(framed.north, greaterThanOrEqualTo(box.north - 1e-6));
+      expect(framed.south, lessThanOrEqualTo(box.south + 1e-6));
+      expect(sent(), isEmpty);
+    });
+
+    testWidgets('an area just past 180° is in view', (tester) async {
+      const box = GeoBoxDto(south: -19, west: -179.5, north: -17, east: -178);
+      await open(
+        tester,
+        tree: _tree(hint: false, area: box),
+        at: const LatLng(-18, 179),
+        zoom: 6,
+      );
+      await tester.tap(find.byKey(const Key('areaDraw_area')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('areaDoneButton')));
+      await tester.pumpAndSettle();
+      final done = sent().single.area!;
+      expect(done.west, closeTo(box.west, 1e-6));
+      expect(done.east, closeTo(box.east, 1e-6));
+    });
+
+    for (final lon in [179.9, -179.9]) {
+      testWidgets('a corner dragged at $lon keeps the box narrow', (
+        tester,
+      ) async {
+        await open(
+          tester,
+          size: const Size(450, 1000),
+          tree: _tree(hint: false),
+          at: LatLng(-18, lon),
+        );
+        await tester.tap(find.byKey(const Key('areaDraw_area')));
+        await tester.pumpAndSettle();
+        for (var i = 0; i < 2; i++) {
+          final g = await tester.startGesture(
+            tester.getCenter(find.byKey(Key('areaCorner$i'))),
+          );
+          for (var k = 0; k < 20; k++) {
+            await g.moveBy(Offset(i == 0 ? 8 : -8, 0));
+            await tester.pump(const Duration(milliseconds: 16));
+          }
+          await g.up();
+          await tester.pumpAndSettle();
+        }
+        await tester.tap(find.byKey(const Key('areaDoneButton')));
+        await tester.pumpAndSettle();
+        final box = sent().single.area!;
+        expect((box.east - box.west) % 360, lessThan(90));
+      });
+    }
   });
 }
