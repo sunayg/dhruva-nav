@@ -46,7 +46,10 @@ import '../plugins/draft_sheet.dart';
 import '../plugins/drafts_strip.dart';
 import '../plugins/field_layer.dart';
 import '../plugins/time_bar.dart';
-import '../plugins/weather_format.dart';
+import '../plugins/chart_buttons.dart';
+import '../plugins/field_edge.dart';
+import '../plugins/field_format.dart';
+import '../plugins/panel_rows.dart';
 import '../plugins/job_chips.dart';
 import '../plugins/notice_banner.dart';
 import '../plugins/notice_sound.dart';
@@ -214,7 +217,7 @@ class _ChartScreenState extends State<ChartScreen> {
   late final TidePrefsController _tidePrefs =
       widget.tidePrefs ?? TidePrefsController();
 
-  /// The chart time and the weather layers: the time bar, the forecast
+  /// The chart time and the field layers: the time bar, the field
   /// layers on the chart and the plugin layers follow it.
   late final ChartTimeController _chartTime = ChartTimeController(
     api: widget.api,
@@ -236,6 +239,26 @@ class _ChartScreenState extends State<ChartScreen> {
   /// What the Menu lists: the panels of running plugins and the plugins'
   /// names.
   List<PluginPanelInfoDto> _pluginPanels = const [];
+
+  /// The buttons plugins put on the chart.
+  List<ChartButtonDto> _chartButtons = const [];
+
+  /// The panel a chart button opened as a short sheet over the live chart.
+  ({String plugin, String panel})? _short;
+
+  /// The panel beside the chart was opened by a chart button.
+  bool _sideFromButton = false;
+
+  /// Ages and field values, for the buttons and the panels.
+  late final _live = LiveValues(
+    api: widget.api,
+    mid: () {
+      if (!_mapReady) return null;
+      final c = _map.camera.center;
+      return LatLonDto(lat: c.latitude, lon: c.longitude);
+    },
+    boat: () => _fix?.pos,
+  );
   Map<String, String> _pluginNames = const {};
   int _pluginReadGen = 0;
   AppLifecycleListener? _lifecycle;
@@ -500,6 +523,7 @@ class _ChartScreenState extends State<ChartScreen> {
     widget.watch.addListener(_alarmEndsPick);
     widget.mob.addListener(_alarmEndsPick);
     widget.watch.addListener(_checkViewArea);
+    _chartTime.addListener(_live.changed);
     widget.mob.addListener(_checkViewArea);
     _notices = NoticeCenter(
       api: widget.api,
@@ -551,6 +575,7 @@ class _ChartScreenState extends State<ChartScreen> {
     _readS52RestoreError();
     _readDataStoreError();
     unawaited(_readPlugins());
+    _readChartButtons();
     _readDrafts();
     _readJobs();
     _fix = widget.api.lastFix();
@@ -1052,6 +1077,8 @@ class _ChartScreenState extends State<ChartScreen> {
     widget.watch.removeListener(_alarmEndsPick);
     widget.mob.removeListener(_alarmEndsPick);
     widget.watch.removeListener(_checkViewArea);
+    _chartTime.removeListener(_live.changed);
+    _live.dispose();
     widget.mob.removeListener(_checkViewArea);
     _viewArea?.controller.dispose();
     _placePick?.end(null);
@@ -1084,6 +1111,7 @@ class _ChartScreenState extends State<ChartScreen> {
         if (f == null) return;
         setState(() {
           _fix = f;
+          _live.changed();
           _shown = e.shown;
           _var = e.var_;
           _cogMag = e.cogMagDeg;
@@ -1140,6 +1168,18 @@ class _ChartScreenState extends State<ChartScreen> {
             k == PluginEventKind.hostRestarted) {
           unawaited(_readPlugins());
         }
+        if (k == PluginEventKind.chartButtonsChanged ||
+            k == PluginEventKind.stateChanged ||
+            k == PluginEventKind.fieldsChanged ||
+            k == PluginEventKind.layerChanged ||
+            k == PluginEventKind.hostRestarted) {
+          _readChartButtons();
+        }
+        if (k == PluginEventKind.stateChanged ||
+            k == PluginEventKind.hostRestarted) {
+          _closeStoppedShort();
+        }
+        if (k == PluginEventKind.fieldsChanged) _live.changed();
         // A forecast came, went or changed, or a plugin did: read the
         // layers and the steps again now, not at the next minute.
         if (k == PluginEventKind.stateChanged ||
@@ -1172,7 +1212,213 @@ class _ChartScreenState extends State<ChartScreen> {
 
   /// The plugin whose panel is open, beside the chart or as a sheet.
   String? get _openPanelPlugin =>
-      _sheetPlugin ?? (_sideShown.value ? _pluginSide?.plugin : null);
+      _sheetPlugin ??
+      _short?.plugin ??
+      (_sideShown.value ? _pluginSide?.plugin : null);
+
+  void _readChartButtons() {
+    if (!mounted) return;
+    try {
+      final list = widget.api.pluginChartButtons();
+      setState(() {
+        _chartButtons = list;
+        // Switched off: its panel goes with its buttons.
+        if (_short case final open? when !widget.api.pluginShown(open.plugin)) {
+          _short = null;
+        }
+      });
+    } catch (e) {
+      // Plugins are an extra: the chart is unaffected.
+      debugPrint('Could not read the chart buttons: $e');
+    }
+  }
+
+  void _closeStoppedShort() {
+    final open = _short;
+    if (open == null || !mounted) return;
+    try {
+      if (!_offersPanel(open.plugin, open.panel)) {
+        setState(() => _short = null);
+      }
+    } catch (e) {
+      debugPrint('Could not read the panels: $e');
+    }
+  }
+
+  /// Is the middle of the chart outside all that [plugin] draws from fields?
+  bool _midOutside(String plugin) {
+    if (!_mapReady) return false;
+    final c = _map.camera.center;
+    try {
+      return !widget.api
+          .shownAreas(plugin)
+          .any((b) => boxHolds(b, c.latitude, c.longitude));
+    } catch (e) {
+      debugPrint('Could not read the shown areas: $e');
+      return false;
+    }
+  }
+
+  /// Something else has the chart: its buttons make way.
+  bool get _chartButtonsHidden =>
+      _viewArea != null || _short != null || _viewAreaBlocked;
+
+  Future<void> _pressChartButton(ChartButtonDto b) async {
+    // The panel opens at once; the plugin fills it in its turn.
+    if (b.opens case final panel?) _openButtonPanel(b.plugin, panel);
+    try {
+      await widget.api.pluginPressChartButton(b.plugin, b.id);
+    } on BridgeError catch (e) {
+      if (mounted) _say(e.message);
+    }
+  }
+
+  CellContext _buttonCells(String plugin, BearingMode bearings) => CellContext(
+    units: PanelUnits.fromPrefs(_tidePrefs.value),
+    bearings: bearings,
+    magnetic: (deg) {
+      final fix = _fix;
+      if (fix == null) return null;
+      try {
+        return widget.api.magneticBearing(fix.pos.lat, fix.pos.lon, deg);
+      } catch (_) {
+        return null;
+      }
+    },
+    live: _live,
+    plugin: plugin,
+  );
+
+  void _openButtonPanel(String plugin, String panel) {
+    _finishPlace(null, reopen: false);
+    _closeViewArea();
+    final info = _pluginPanels
+        .where((p) => p.plugin == plugin && p.panel == panel)
+        .firstOrNull;
+    final pageWidth =
+        _bodyKey.currentContext?.size?.width ??
+        MediaQuery.sizeOf(context).width;
+    final beside = panelBesideChart(context, pageWidth);
+    final wants = info != null && _wantsViewArea(info);
+    setState(() {
+      if (beside) {
+        _tidePanelId = null;
+        _pluginSide = (plugin: plugin, panel: panel);
+        _sideFromButton = true;
+        _short = null;
+      } else {
+        _short = wants ? null : (plugin: plugin, panel: panel);
+      }
+    });
+    if (wants) _openViewArea(info, sheet: !beside);
+    _readJobs();
+  }
+
+  /// The panel a chart button opened, over the lower part of the chart: the
+  /// chart above it and the time bar stay in use.
+  Widget _shortSheet(({String plugin, String panel}) open) {
+    final info = _pluginPanels
+        .where((p) => p.plugin == open.plugin && p.panel == open.panel)
+        .firstOrNull;
+    return Positioned.fill(
+      child: Visibility(
+        // Out of the way while a place or a box is picked, and back after.
+        visible: _placePick == null && _areaEdit == null,
+        maintainState: true,
+        child: Align(
+          alignment: Alignment.bottomCenter,
+          child: FractionallySizedBox(
+            key: const Key('shortSheet'),
+            widthFactor: 1,
+            heightFactor: DhruvaSizes.of(context).viewAreaSheetFraction,
+            child: Material(
+              color: Theme.of(context).extension<DhruvaColors>()!.panel,
+              child: _withBearings(
+                (mode) => ValueListenableBuilder<TidePrefs>(
+                  valueListenable: _tidePrefs,
+                  builder: (context, prefs, _) => PluginPanelView(
+                    key: ValueKey(open),
+                    api: widget.api,
+                    plugin: open.plugin,
+                    pluginName: _pluginNames[open.plugin] ?? open.plugin,
+                    panel: open.panel,
+                    title: info?.title,
+                    bearings: mode,
+                    mobInHeader: true,
+                    hideButton: true,
+                    onHidden: () => setState(() => _short = null),
+                    onClose: () {
+                      _finishPlace(null, reopen: false);
+                      setState(() => _short = null);
+                    },
+                    pickPlace: (node) =>
+                        _pickPlace(open.plugin, open.panel, node),
+                    pickArea: _pickArea,
+                    live: _live,
+                    units: PanelUnits.fromPrefs(prefs),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Bottom left of the chart: the colour scale and the plugins' buttons.
+  /// A chart too low for them has neither.
+  Widget _chartControls(double width, double height) {
+    final sizes = DhruvaSizes.of(context);
+    if (height < sizes.chartButtonsFloor) return const SizedBox.shrink();
+    return ListenableBuilder(
+      listenable: Listenable.merge([
+        _cameraNote,
+        _chartTime,
+        _live,
+        widget.mob,
+        _tidePrefs,
+      ]),
+      builder: (context, _) {
+        if (_chartButtonsHidden) return const SizedBox.shrink();
+        final t = _chartTime.time.utcMs;
+        final shaded = _chartTime.fields
+            .where(
+              (l) =>
+                  l.on_ && l.look == FieldLookDto.shading && fieldInRange(l, t),
+            )
+            .firstOrNull;
+        final buttons = [
+          for (final b in _chartButtons)
+            if (!b.outsideOnly || _midOutside(b.plugin)) b,
+        ];
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (shaded != null) ...[
+              FieldScale(
+                api: widget.api,
+                layer: shaded,
+                mode: widget.mode,
+                units: PanelUnits.fromPrefs(_tidePrefs.value),
+              ),
+              SizedBox(height: sizes.gapSmall),
+            ],
+            _withBearings(
+              (mode) => ChartButtons(
+                buttons: buttons,
+                width: width,
+                cells: (plugin) => _buttonCells(plugin, mode),
+                onPress: (b) => unawaited(_pressChartButton(b)),
+              ),
+            ),
+            SizedBox(height: sizes.gapSmall),
+          ],
+        );
+      },
+    );
+  }
 
   void _readJobs() {
     if (!mounted) return;
@@ -1478,6 +1724,7 @@ class _ChartScreenState extends State<ChartScreen> {
 
   void _onMapMoved(MapCamera camera, bool hasGesture) {
     _viewArea?.controller.moved();
+    _live.changed();
     _cameraNote.value = camera;
     _updateCredit(camera);
     if (hasGesture) _userMoved.add(null);
@@ -1875,22 +2122,25 @@ class _ChartScreenState extends State<ChartScreen> {
       return;
     }
     if (!mounted || seq != _pickSeq || _edit != null) return;
-    // "Weather here": the forecasts that are on, at the chart time. A
-    // failure leaves the block out; the objects are shown as ever.
-    WeatherBlock? weather;
+    // What the shown fields say there, at the chart time. A failure leaves
+    // them out; the objects are shown as ever.
+    var fields = <(String, FieldBlock)>[];
     try {
-      weather = weatherBlock(
-        await widget.api.weatherAt(at.latitude, at.longitude),
-        PanelUnits.fromPrefs(_tidePrefs.value),
-      );
+      fields = [
+        for (final b in fieldBlocks(
+          await widget.api.fieldsAt(at.latitude, at.longitude),
+          PanelUnits.fromPrefs(_tidePrefs.value),
+        ))
+          (_pluginNames[b.plugin] ?? b.plugin, b),
+      ];
     } catch (e) {
-      debugPrint('weatherAt failed: $e');
+      debugPrint('fieldsAt failed: $e');
     }
     if (!mounted || seq != _pickSeq || _edit != null) return;
     await showChartObjectsSheet(
       context,
       found,
-      weather: weather,
+      fields: fields,
       onAdjust: (area) {
         // Close the modal sheet first: nothing modal stays over the chart.
         _closeSheet();
@@ -1992,6 +2242,8 @@ class _ChartScreenState extends State<ChartScreen> {
       _finishArea(save: false);
     } else if (_placePick != null) {
       _finishPlace(null);
+    } else if (_short != null) {
+      setState(() => _short = null);
     } else if (_places case final places?
         when places.usable &&
             (places.navigator?.canPop() ?? false) &&
@@ -2259,7 +2511,18 @@ class _ChartScreenState extends State<ChartScreen> {
 
   /// An alarm, MOB or another use of the chart closes it.
   void _checkViewArea() {
-    if (mounted && _viewArea != null && _viewAreaBlocked) _closeViewArea();
+    if (!mounted) return;
+    if (_viewArea != null && _viewAreaBlocked) _closeViewArea();
+    // A pick for the sheet's own panel is not another use of the chart.
+    if (_short != null &&
+        (_edit != null ||
+            widget.mob.placingId != null ||
+            widget.mob.active ||
+            widget.watch.showAlarmScreen ||
+            widget.watch.state.isAlarm)) {
+      _finishPlace(null, reopen: false);
+      setState(() => _short = null);
+    }
   }
 
   /// The panel that picks an area, as a sheet over the chart's lower part.
@@ -2284,6 +2547,7 @@ class _ChartScreenState extends State<ChartScreen> {
             mobInHeader: true,
             onClose: _closeViewArea,
             viewArea: open.controller,
+            live: _live,
             units: PanelUnits.fromPrefs(prefs),
           ),
         ),
@@ -2306,12 +2570,15 @@ class _ChartScreenState extends State<ChartScreen> {
       setState(() {
         _tidePanelId = null;
         _pluginSide = (plugin: p.plugin, panel: p.panel);
+        _sideFromButton = false;
+        _short = null;
       });
       if (wants) _openViewArea(p, sheet: false);
       // It may take the place of another plugin's panel.
       _readJobs();
       return;
     }
+    if (_short != null) setState(() => _short = null);
     if (_wantsViewArea(p)) {
       _openViewArea(p, sheet: true);
       _readJobs();
@@ -2343,6 +2610,7 @@ class _ChartScreenState extends State<ChartScreen> {
         return box;
       },
       units: PanelUnits.fromPrefs(_tidePrefs.value),
+      live: _live,
     );
     unawaited(
       closed.whenComplete(() {
@@ -2888,6 +3156,8 @@ class _ChartScreenState extends State<ChartScreen> {
           bearings: mode,
           pickPlace: (node) => _pickPlace(side.plugin, side.panel, node),
           pickArea: _pickArea,
+          live: _live,
+          hideButton: _sideFromButton,
           viewArea:
               _viewArea?.plugin == side.plugin && _viewArea?.panel == side.panel
               ? _viewArea?.controller
@@ -3076,6 +3346,11 @@ class _ChartScreenState extends State<ChartScreen> {
                                 mode: widget.mode,
                                 controller: _chartTime,
                               ),
+                              // Where each plugin's fields end.
+                              FieldEdge(
+                                api: widget.api,
+                                controller: _chartTime,
+                              ),
                               // Plugin layers: above the charts, packs and
                               // forecasts, below the track, tides, marks,
                               // anchor ring and boat.
@@ -3227,7 +3502,8 @@ class _ChartScreenState extends State<ChartScreen> {
                             ],
                           ),
                         ),
-                        // The credit, bottom-left. Licences (CC BY-SA,
+                        // Bottom left: the plugins' buttons, and under
+                        // them the credit. Licences (CC BY-SA,
                         // ODbL) need it seen: it ends short of the map
                         // buttons' real width, every column included. On
                         // wide it sits in the sidebar, and over the chart
@@ -3237,11 +3513,10 @@ class _ChartScreenState extends State<ChartScreen> {
                               widget.sidebarFoldedListenable ??
                               _ownSidebarFolded,
                           builder: (context, folded, _) {
-                            if (wide &&
-                                !((folded && _edit == null) ||
-                                    _sidebarTooNarrow)) {
-                              return const SizedBox.shrink();
-                            }
+                            final credit =
+                                !wide ||
+                                (folded && _edit == null) ||
+                                _sidebarTooNarrow;
                             return Positioned.fill(
                               child: LayoutBuilder(
                                 builder: (context, box) {
@@ -3276,13 +3551,33 @@ class _ChartScreenState extends State<ChartScreen> {
                                       right: false,
                                       child: Align(
                                         alignment: Alignment.bottomLeft,
-                                        child: ValueListenableBuilder<String?>(
-                                          valueListenable: _credit,
-                                          builder: (context, text, _) =>
-                                              FadingCredit(
-                                                text: text,
-                                                mapMoved: _userMoved.stream,
+                                        child: Column(
+                                          mainAxisSize: MainAxisSize.min,
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            _chartControls(
+                                              box.maxWidth -
+                                                  sizes.gapSmall -
+                                                  (wide
+                                                      ? sizes.gapSmall
+                                                      : inset +
+                                                            pad.right +
+                                                            buttons +
+                                                            sizes.gapSmall),
+                                              box.maxHeight,
+                                            ),
+                                            if (credit)
+                                              ValueListenableBuilder<String?>(
+                                                valueListenable: _credit,
+                                                builder: (context, text, _) =>
+                                                    FadingCredit(
+                                                      text: text,
+                                                      mapMoved:
+                                                          _userMoved.stream,
+                                                    ),
                                               ),
+                                          ],
                                         ),
                                       ),
                                     ),
@@ -3301,7 +3596,13 @@ class _ChartScreenState extends State<ChartScreen> {
                           _viewAreaSheet(open),
                         ],
                         // A sheet over the chart carries MOB itself.
-                        if (wide || _viewArea?.frame != null)
+                        if (_short case final open? when !wide)
+                          _shortSheet(open),
+                        if (wide ||
+                            _viewArea?.frame != null ||
+                            (_short != null &&
+                                _placePick == null &&
+                                _areaEdit == null))
                           const SizedBox.shrink()
                         else if (_edit == null)
                           Positioned(

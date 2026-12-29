@@ -2145,8 +2145,8 @@ class FakeEngineApi extends EngineApi {
   /// of the features drawn at [pluginNowMs].
   final pluginTileShown = <(String, List<String>)>[];
 
-  /// The weather field layers the fake engine has. [setFieldLayer] changes
-  /// them and sends no event, as the engine does not.
+  /// The field layers the fake engine has. A test changes them and calls
+  /// [emitFieldsChanged].
   List<FieldLayerDto> fieldLayerList = [];
   int fieldLayersCalls = 0;
   Object? fieldLayersError;
@@ -2177,10 +2177,25 @@ class FakeEngineApi extends EngineApi {
   bool chartTimeWorks = true;
   final chartTimeSets = <int?>[];
 
-  /// What [weatherAt] returns, and the points it was asked for.
-  List<WeatherValueDto> weatherValues = [];
-  final weatherAsked = <(double, double)>[];
-  Object? weatherError;
+  /// What [fieldsAt] returns, and the points it was asked for.
+  List<PointValueDto> pointValues = [];
+  final fieldsAsked = <(double, double)>[];
+  Object? fieldsError;
+
+  /// What [pluginChartButtons] lists (less those of a plugin switched off),
+  /// and the presses. [emitChartButtonsChanged] after changing it.
+  List<ChartButtonDto> chartButtonList = [];
+  final pressedChartButtons = <(String, String)>[];
+
+  /// What [fieldHere] answers for a plugin's field ids, and each call.
+  FieldHereDto? Function(String plugin, List<String> ids)? fieldHereResult;
+  final fieldHereCalls = <(String, List<String>, LatLonDto?, LatLonDto)>[];
+
+  /// The plugins the person switched off.
+  final hiddenPlugins = <String>{};
+
+  /// What [shownAreas] answers, by plugin.
+  Map<String, List<GeoBoxDto>> shownAreasByPlugin = {};
 
   /// What [pluginPanels] lists (the engine lists the panels of running
   /// plugins; set it and send a stateChanged event).
@@ -2507,7 +2522,7 @@ class FakeEngineApi extends EngineApi {
           source: l.source,
           runMs: l.runMs,
           validTimes: l.validTimes,
-          on_: l.on_,
+          on_: l.on_ && !hiddenPlugins.contains(l.plugin),
           look: l.look,
           looks: l.looks,
           inRangeAtChartTime:
@@ -2518,31 +2533,6 @@ class FakeEngineApi extends EngineApi {
           generation: l.generation,
         ),
     ];
-  }
-
-  @override
-  Future<void> setFieldLayer(String id, bool on, FieldLookDto look) async {
-    final i = fieldLayerList.indexWhere((l) => l.id == id);
-    if (i < 0) throw _plugErr(BridgeErrorKind.notFound, 'no such field layer');
-    final l = fieldLayerList[i];
-    if (!l.looks.contains(look)) {
-      throw _plugErr(BridgeErrorKind.invalidInput, 'no such look');
-    }
-    fieldLayerList = List.of(fieldLayerList)
-      ..[i] = FieldLayerDto(
-        id: l.id,
-        plugin: l.plugin,
-        quantity: l.quantity,
-        source: l.source,
-        runMs: l.runMs,
-        validTimes: l.validTimes,
-        on_: on,
-        look: look,
-        looks: l.looks,
-        inRangeAtChartTime: l.inRangeAtChartTime,
-        stopped: l.stopped,
-        generation: l.generation,
-      );
   }
 
   @override
@@ -2585,15 +2575,72 @@ class FakeEngineApi extends EngineApi {
   @override
   Future<List<int>> chartTimeSteps() async => ({
     for (final l in fieldLayerList)
-      if (l.on_) ...l.validTimes.inner,
+      if (l.on_ && !hiddenPlugins.contains(l.plugin)) ...l.validTimes.inner,
   }.toList()..sort());
 
   @override
-  Future<List<WeatherValueDto>> weatherAt(double lat, double lon) async {
-    weatherAsked.add((lat, lon));
-    if (weatherError case final e?) throw e;
-    return weatherValues;
+  Future<List<PointValueDto>> fieldsAt(double lat, double lon) async {
+    fieldsAsked.add((lat, lon));
+    if (fieldsError case final e?) throw e;
+    return pointValues;
   }
+
+  @override
+  List<ChartButtonDto> pluginChartButtons() => [
+    for (final b in chartButtonList)
+      if (!hiddenPlugins.contains(b.plugin)) b,
+  ];
+
+  @override
+  Future<void> pluginPressChartButton(String plugin, String id) async {
+    pressedChartButtons.add((plugin, id));
+  }
+
+  @override
+  Future<FieldHereDto?> fieldHere(
+    String plugin,
+    List<String> fieldIds,
+    LatLonDto? boat,
+    LatLonDto mid,
+  ) async {
+    fieldHereCalls.add((plugin, fieldIds, boat, mid));
+    return fieldHereResult?.call(plugin, fieldIds);
+  }
+
+  @override
+  bool pluginShown(String plugin) => !hiddenPlugins.contains(plugin);
+
+  @override
+  Future<void> setPluginShown(String plugin, bool on) async {
+    on ? hiddenPlugins.remove(plugin) : hiddenPlugins.add(plugin);
+    // As the engine does: everything is read again.
+    emitChartButtonsChanged();
+    emitFieldsChanged();
+    for (final l in pluginLayerList.where((l) => l.plugin == plugin)) {
+      emitPluginEvent(
+        PluginEventDto(
+          kind: PluginEventKind.layerChanged,
+          plugin: plugin,
+          layer: l.layer,
+          extensions: const [],
+          names: const [],
+        ),
+      );
+    }
+  }
+
+  @override
+  List<GeoBoxDto> shownAreas(String plugin) => hiddenPlugins.contains(plugin)
+      ? const []
+      : shownAreasByPlugin[plugin] ?? const [];
+
+  void emitChartButtonsChanged() => emitPluginEvent(
+    const PluginEventDto(
+      kind: PluginEventKind.chartButtonsChanged,
+      extensions: [],
+      names: [],
+    ),
+  );
 
   /// Like the engine's list: the drafts without their points.
   @override

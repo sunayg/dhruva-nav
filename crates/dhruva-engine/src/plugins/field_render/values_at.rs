@@ -11,7 +11,7 @@ use dhruva_core::LatLon;
 
 /// One value, or the two parts of a vector, in SI units.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum WeatherNumber {
+pub enum FieldNumber {
     /// Pressure in Pa, heights in m, periods in s, directions in degrees
     /// true (where it comes from), rain in kg m⁻² s⁻¹, gust in m/s.
     Scalar(f32),
@@ -21,9 +21,11 @@ pub enum WeatherNumber {
 
 /// What one shown field says at the point.
 #[derive(Debug, Clone, PartialEq)]
-pub struct WeatherValue {
+pub struct PointValue {
+    /// The id of the plugin that publishes the field.
+    pub plugin: String,
     pub quantity: FieldQuantity,
-    pub value: WeatherNumber,
+    pub value: FieldNumber,
     /// The source text the plugin gave ("GFS 0.25° · NOAA").
     pub source: String,
     pub run_ms: i64,
@@ -35,15 +37,15 @@ pub struct WeatherValue {
 
 /// The sampled values of one field as a number, unless there is no data or
 /// the value is not sane (NaN, a wild number from a bad file).
-fn number(q: FieldQuantity, values: &[f32]) -> Option<WeatherNumber> {
+fn number(q: FieldQuantity, values: &[f32]) -> Option<FieldNumber> {
     match values {
-        [x] if ramps::is_sane(q, ramps::to_display(q, *x)) => Some(WeatherNumber::Scalar(*x)),
+        [x] if ramps::is_sane(q, ramps::to_display(q, *x)) => Some(FieldNumber::Scalar(*x)),
         [u, v]
             if u.is_finite()
                 && v.is_finite()
                 && ramps::is_sane(q, ramps::to_display(q, (*u as f64).hypot(*v as f64) as f32)) =>
         {
-            Some(WeatherNumber::Vector { u: *u, v: *v })
+            Some(FieldNumber::Vector { u: *u, v: *v })
         }
         _ => None,
     }
@@ -53,7 +55,7 @@ fn number(q: FieldQuantity, values: &[f32]) -> Option<WeatherNumber> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FieldHere {
     pub quantity: FieldQuantity,
-    pub value: WeatherNumber,
+    pub value: FieldNumber,
     /// At the boat; if not, at mid-chart.
     pub at_boat: bool,
 }
@@ -93,7 +95,7 @@ impl Engine {
     /// units; the app converts them.
     ///
     /// The store is read under its own short lock, never under `core`.
-    pub fn weather_at(&self, lat_deg: f64, lon_deg: f64) -> Vec<WeatherValue> {
+    pub fn fields_at(&self, lat_deg: f64, lon_deg: f64) -> Vec<PointValue> {
         let at = self.field_time_ms();
         let lon_deg = wrap_lon(lon_deg);
         // Each layer that is on, with the run (dataset) shown at the point.
@@ -120,7 +122,7 @@ impl Engine {
         let Ok(points) = m.fields().values_of(&shown, lat_deg, lon_deg, at) else {
             return Vec::new();
         };
-        let mut out: Vec<(u8, String, WeatherValue)> = points
+        let mut out: Vec<(u8, String, PointValue)> = points
             .into_iter()
             .filter_map(|p| {
                 let id = layer_id(&p.publisher, &p.source, p.quantity, p.level);
@@ -130,7 +132,8 @@ impl Engine {
                 Some((
                     rank(q),
                     id,
-                    WeatherValue {
+                    PointValue {
+                        plugin: p.publisher,
                         quantity: q,
                         value,
                         source: p.source,

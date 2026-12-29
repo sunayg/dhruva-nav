@@ -48,9 +48,9 @@ pub mod barbs;
 pub mod isolines;
 pub mod ramps;
 pub mod shading;
-pub mod weather_at;
+pub mod values_at;
 
-pub use weather_at::{FieldHere, WeatherNumber, WeatherValue};
+pub use values_at::{FieldHere, FieldNumber, PointValue};
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::mpsc::channel;
@@ -879,8 +879,8 @@ impl Engine {
     }
 
     /// Put a layer on the chart or take it off, as its plugin would with
-    /// `fields.show`. For the rows under Layers, until the app has its
-    /// buttons.
+    /// `fields.show`. For tests, which have no plugin to say so.
+    #[cfg(any(test, feature = "test-hooks"))]
     pub fn set_field_layer(&self, id: &str, on: bool, look: FieldLook) -> Result<()> {
         let m = self.plugin_mgr()?;
         let entries = self.field_entries();

@@ -614,15 +614,12 @@ abstract class EngineApi {
     double opacity,
   );
 
-  // Weather fields and the chart time (weather plan, Task B5). A
+  // Field layers and the chart time (weather plan, Task B5). A
   // fieldsChanged event says when to read [fieldLayers] and [chartTimeSteps]
-  // again: a forecast came, went or changed, or a layer was switched.
+  // again: a field came, went or changed, or a layer was switched.
 
-  /// The weather field layers, for the rows under Layers.
+  /// The field layers plugins publish, drawn or not.
   Future<List<FieldLayerDto>> fieldLayers();
-
-  /// Turn a field layer on or off and choose its look.
-  Future<void> setFieldLayer(String id, bool on, FieldLookDto look);
 
   /// One tile of a field layer at [timeMs] (the chart time the tile is
   /// shown for; it is drawn at exactly that time, even if the chart time
@@ -653,11 +650,34 @@ abstract class EngineApi {
   /// plugin system: read [chartTime] for what holds.
   void setChartTime(int? utcMs);
 
-  /// The forecast steps of the layers that are on, sorted.
+  /// The steps of the layers that are on, sorted.
   Future<List<int>> chartTimeSteps();
 
-  /// What the shown forecasts say at a point (SI units).
-  Future<List<WeatherValueDto>> weatherAt(double lat, double lon);
+  /// What the shown fields say at a point (SI units).
+  Future<List<PointValueDto>> fieldsAt(double lat, double lon);
+
+  /// The buttons plugins put on the chart, in the order to show them. A
+  /// chartButtonsChanged event says when to read them again.
+  List<ChartButtonDto> pluginChartButtons();
+
+  /// A person pressed a button on the chart.
+  Future<void> pluginPressChartButton(String plugin, String id);
+
+  /// The value of the first of [fieldIds] with data at [boat], else at
+  /// [mid], at the chart time.
+  Future<FieldHereDto?> fieldHere(
+    String plugin,
+    List<String> fieldIds,
+    LatLonDto? boat,
+    LatLonDto mid,
+  );
+
+  /// The person's one switch for a plugin's fields, layers and buttons.
+  bool pluginShown(String plugin);
+  Future<void> setPluginShown(String plugin, bool on);
+
+  /// The boxes of the fields a plugin has on the chart.
+  List<GeoBoxDto> shownAreas(String plugin);
 
   /// Proposals waiting for a yes, newest first. A quick read: the drafts
   /// have no points ([DraftDto.points] is empty, [DraftDto.pointCount] says
@@ -1413,9 +1433,6 @@ class BridgeEngineApi extends EngineApi {
   @override
   Future<List<FieldLayerDto>> fieldLayers() => _engine.fieldLayers();
   @override
-  Future<void> setFieldLayer(String id, bool on, FieldLookDto look) =>
-      _engine.setFieldLayer(id: id, on_: on, look: look);
-  @override
   Future<FieldTileDto?> fieldTile(
     String layer,
     int z,
@@ -1450,8 +1467,39 @@ class BridgeEngineApi extends EngineApi {
   Future<List<int>> chartTimeSteps() async =>
       (await _engine.chartTimeSteps()).inner.toList();
   @override
-  Future<List<WeatherValueDto>> weatherAt(double lat, double lon) =>
-      _engine.weatherAt(latDeg: lat, lonDeg: lon);
+  Future<List<PointValueDto>> fieldsAt(double lat, double lon) =>
+      _engine.fieldsAt(latDeg: lat, lonDeg: lon);
+
+  @override
+  List<ChartButtonDto> pluginChartButtons() => _engine.pluginChartButtons();
+
+  @override
+  Future<void> pluginPressChartButton(String plugin, String id) =>
+      _engine.pluginPressChartButton(plugin: plugin, id: id);
+
+  @override
+  Future<FieldHereDto?> fieldHere(
+    String plugin,
+    List<String> fieldIds,
+    LatLonDto? boat,
+    LatLonDto mid,
+  ) => _engine.fieldHere(
+    plugin: plugin,
+    fieldIds: fieldIds,
+    boat: boat,
+    mid: mid,
+  );
+
+  @override
+  bool pluginShown(String plugin) => _engine.pluginShown(plugin: plugin);
+
+  @override
+  Future<void> setPluginShown(String plugin, bool on) =>
+      _engine.setPluginShown(plugin: plugin, on_: on);
+
+  @override
+  List<GeoBoxDto> shownAreas(String plugin) =>
+      _engine.shownAreas(plugin: plugin);
   @override
   List<DraftDto> drafts() => _engine.drafts();
   @override

@@ -112,6 +112,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   double dco_decode_box_autoadd_f_64(dynamic raw);
 
   @protected
+  FieldHereDto dco_decode_box_autoadd_field_here_dto(dynamic raw);
+
+  @protected
   FieldTileDto dco_decode_box_autoadd_field_tile_dto(dynamic raw);
 
   @protected
@@ -235,6 +238,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ChartBandDto dco_decode_chart_band_dto(dynamic raw);
 
   @protected
+  ChartButtonDto dco_decode_chart_button_dto(dynamic raw);
+
+  @protected
   ChartErrorDto dco_decode_chart_error_dto(dynamic raw);
 
   @protected
@@ -302,6 +308,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   double dco_decode_f_64(dynamic raw);
+
+  @protected
+  FieldHereDto dco_decode_field_here_dto(dynamic raw);
 
   @protected
   FieldLayerDto dco_decode_field_layer_dto(dynamic raw);
@@ -397,6 +406,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<ChartBandDto> dco_decode_list_chart_band_dto(dynamic raw);
 
   @protected
+  List<ChartButtonDto> dco_decode_list_chart_button_dto(dynamic raw);
+
+  @protected
   List<ChartErrorDto> dco_decode_list_chart_error_dto(dynamic raw);
 
   @protected
@@ -434,6 +446,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<FieldLookDto> dco_decode_list_field_look_dto(dynamic raw);
+
+  @protected
+  List<GeoBoxDto> dco_decode_list_geo_box_dto(dynamic raw);
 
   @protected
   List<GroupElementDto> dco_decode_list_group_element_dto(dynamic raw);
@@ -488,6 +503,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<PluginPermissionDto> dco_decode_list_plugin_permission_dto(dynamic raw);
+
+  @protected
+  List<PointValueDto> dco_decode_list_point_value_dto(dynamic raw);
 
   @protected
   List<PreviewItemDto> dco_decode_list_preview_item_dto(dynamic raw);
@@ -557,9 +575,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<WaypointDto> dco_decode_list_waypoint_dto(dynamic raw);
-
-  @protected
-  List<WeatherValueDto> dco_decode_list_weather_value_dto(dynamic raw);
 
   @protected
   MagZoneDto dco_decode_mag_zone_dto(dynamic raw);
@@ -649,6 +664,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   double? dco_decode_opt_box_autoadd_f_64(dynamic raw);
+
+  @protected
+  FieldHereDto? dco_decode_opt_box_autoadd_field_here_dto(dynamic raw);
 
   @protected
   FieldTileDto? dco_decode_opt_box_autoadd_field_tile_dto(dynamic raw);
@@ -821,6 +839,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PluginStoppedDto dco_decode_plugin_stopped_dto(dynamic raw);
 
   @protected
+  PointValueDto dco_decode_point_value_dto(dynamic raw);
+
+  @protected
   PositionFixDto dco_decode_position_fix_dto(dynamic raw);
 
   @protected
@@ -974,9 +995,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   WaypointDto dco_decode_waypoint_dto(dynamic raw);
 
   @protected
-  WeatherValueDto dco_decode_weather_value_dto(dynamic raw);
-
-  @protected
   AnyhowException sse_decode_AnyhowException(SseDeserializer deserializer);
 
   @protected
@@ -1081,6 +1099,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   double sse_decode_box_autoadd_f_64(SseDeserializer deserializer);
+
+  @protected
+  FieldHereDto sse_decode_box_autoadd_field_here_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   FieldTileDto sse_decode_box_autoadd_field_tile_dto(
@@ -1250,6 +1273,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ChartBandDto sse_decode_chart_band_dto(SseDeserializer deserializer);
 
   @protected
+  ChartButtonDto sse_decode_chart_button_dto(SseDeserializer deserializer);
+
+  @protected
   ChartErrorDto sse_decode_chart_error_dto(SseDeserializer deserializer);
 
   @protected
@@ -1325,6 +1351,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   double sse_decode_f_64(SseDeserializer deserializer);
+
+  @protected
+  FieldHereDto sse_decode_field_here_dto(SseDeserializer deserializer);
 
   @protected
   FieldLayerDto sse_decode_field_layer_dto(SseDeserializer deserializer);
@@ -1430,6 +1459,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<ChartButtonDto> sse_decode_list_chart_button_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<ChartErrorDto> sse_decode_list_chart_error_dto(
     SseDeserializer deserializer,
   );
@@ -1491,6 +1525,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<FieldLookDto> sse_decode_list_field_look_dto(
     SseDeserializer deserializer,
   );
+
+  @protected
+  List<GeoBoxDto> sse_decode_list_geo_box_dto(SseDeserializer deserializer);
 
   @protected
   List<GroupElementDto> sse_decode_list_group_element_dto(
@@ -1567,6 +1604,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<PluginPermissionDto> sse_decode_list_plugin_permission_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<PointValueDto> sse_decode_list_point_value_dto(
     SseDeserializer deserializer,
   );
 
@@ -1656,11 +1698,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<WaypointDto> sse_decode_list_waypoint_dto(SseDeserializer deserializer);
-
-  @protected
-  List<WeatherValueDto> sse_decode_list_weather_value_dto(
-    SseDeserializer deserializer,
-  );
 
   @protected
   MagZoneDto sse_decode_mag_zone_dto(SseDeserializer deserializer);
@@ -1770,6 +1807,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   double? sse_decode_opt_box_autoadd_f_64(SseDeserializer deserializer);
+
+  @protected
+  FieldHereDto? sse_decode_opt_box_autoadd_field_here_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   FieldTileDto? sse_decode_opt_box_autoadd_field_tile_dto(
@@ -2008,6 +2050,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PluginStoppedDto sse_decode_plugin_stopped_dto(SseDeserializer deserializer);
 
   @protected
+  PointValueDto sse_decode_point_value_dto(SseDeserializer deserializer);
+
+  @protected
   PositionFixDto sse_decode_position_fix_dto(SseDeserializer deserializer);
 
   @protected
@@ -2169,9 +2214,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   WaypointDto sse_decode_waypoint_dto(SseDeserializer deserializer);
 
   @protected
-  WeatherValueDto sse_decode_weather_value_dto(SseDeserializer deserializer);
-
-  @protected
   void sse_encode_AnyhowException(
     AnyhowException self,
     SseSerializer serializer,
@@ -2305,6 +2347,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_box_autoadd_f_64(double self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_field_here_dto(
+    FieldHereDto self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_box_autoadd_field_tile_dto(
@@ -2541,6 +2589,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_chart_band_dto(ChartBandDto self, SseSerializer serializer);
 
   @protected
+  void sse_encode_chart_button_dto(
+    ChartButtonDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_chart_error_dto(ChartErrorDto self, SseSerializer serializer);
 
   @protected
@@ -2635,6 +2689,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_f_64(double self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_field_here_dto(FieldHereDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_field_layer_dto(FieldLayerDto self, SseSerializer serializer);
@@ -2772,6 +2829,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_chart_button_dto(
+    List<ChartButtonDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_chart_error_dto(
     List<ChartErrorDto> self,
     SseSerializer serializer,
@@ -2843,6 +2906,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_field_look_dto(
     List<FieldLookDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_geo_box_dto(
+    List<GeoBoxDto> self,
     SseSerializer serializer,
   );
 
@@ -2948,6 +3017,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_plugin_permission_dto(
     List<PluginPermissionDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_point_value_dto(
+    List<PointValueDto> self,
     SseSerializer serializer,
   );
 
@@ -3087,12 +3162,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  void sse_encode_list_weather_value_dto(
-    List<WeatherValueDto> self,
-    SseSerializer serializer,
-  );
-
-  @protected
   void sse_encode_mag_zone_dto(MagZoneDto self, SseSerializer serializer);
 
   @protected
@@ -3220,6 +3289,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_opt_box_autoadd_f_64(double? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_field_here_dto(
+    FieldHereDto? self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_opt_box_autoadd_field_tile_dto(
@@ -3525,6 +3600,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_point_value_dto(PointValueDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_position_fix_dto(
     PositionFixDto self,
     SseSerializer serializer,
@@ -3724,12 +3802,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_waypoint_dto(WaypointDto self, SseSerializer serializer);
-
-  @protected
-  void sse_encode_weather_value_dto(
-    WeatherValueDto self,
-    SseSerializer serializer,
-  );
 }
 
 // Section: wire_class

@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dhruva_core::{ColourMode, LatLon as Place};
-use dhruva_engine::plugins::field_render::{FieldLook, WeatherNumber};
+use dhruva_engine::plugins::field_render::{FieldLook, FieldNumber};
 use dhruva_engine::plugins::{PluginCode, PluginHooks, PluginState, PluginTime};
 use dhruva_engine::{Engine, PluginStore};
 use dhruva_plugin_protocol::*;
@@ -570,8 +570,8 @@ fn field_here_is_at_the_boat_or_mid_chart() {
         r.engine
             .field_here(A, &ids, boat, mid)
             .map(|v| match v.value {
-                WeatherNumber::Vector { u, v: north } => ((u.hypot(north) / KN).round(), v.at_boat),
-                WeatherNumber::Scalar(x) => (x, v.at_boat),
+                FieldNumber::Vector { u, v: north } => ((u.hypot(north) / KN).round(), v.at_boat),
+                FieldNumber::Scalar(x) => (x, v.at_boat),
             })
     };
     assert_eq!(

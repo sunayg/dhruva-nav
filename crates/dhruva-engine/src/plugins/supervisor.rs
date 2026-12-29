@@ -171,7 +171,8 @@ pub(crate) enum Cmd {
     /// The field store has something to tell (a field was published,
     /// replaced, removed or evicted).
     FieldNotices,
-    /// A field layer was switched or changed its look.
+    /// A test switched a field layer or changed its look.
+    #[cfg(any(test, feature = "test-hooks"))]
     FieldLayerChanged,
     /// The person switched a plugin's things on or off.
     ShownChanged(String),
@@ -3052,6 +3053,7 @@ impl Sup {
                 }
             }
             Cmd::FieldNotices => self.deliver_field_notices(),
+            #[cfg(any(test, feature = "test-hooks"))]
             Cmd::FieldLayerChanged => {
                 self.deliver_field_notices();
                 self.fields_gate.mark();

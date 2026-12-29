@@ -169,6 +169,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.pickRadius,
     required this.sheetMaxScreenFraction,
     required this.viewAreaSheetFraction,
+    required this.chartButtonWidth,
+    required this.chartButtonsFloor,
     required this.offsetLabelWidth,
     required this.offsetFieldWidth,
     required this.outlineWidth,
@@ -263,6 +265,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     pickRadius: 24,
     sheetMaxScreenFraction: 0.6,
     viewAreaSheetFraction: 0.5,
+    chartButtonWidth: 176,
+    chartButtonsFloor: 420,
     offsetLabelWidth: 72,
     offsetFieldWidth: 120,
     outlineWidth: 4,
@@ -357,6 +361,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     pickRadius: 20,
     sheetMaxScreenFraction: 0.6,
     viewAreaSheetFraction: 0.5,
+    chartButtonWidth: 148,
+    chartButtonsFloor: 360,
     offsetLabelWidth: 64,
     offsetFieldWidth: 104,
     outlineWidth: 3,
@@ -500,6 +506,12 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// How much of the chart the panel that picks an area from the view
   /// covers.
   final double viewAreaSheetFraction;
+
+  /// A button on the chart is this wide.
+  final double chartButtonWidth;
+
+  /// A chart lower than this has no buttons: they are the first to go.
+  final double chartButtonsFloor;
 
   /// The CM93 offset sheet: the East/North label and number field widths,
   /// and the line width of the area outline on the chart.

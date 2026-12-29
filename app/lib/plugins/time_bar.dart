@@ -21,7 +21,7 @@ import 'package:material_ui/material_ui.dart';
 import '../engine/engine_api.dart';
 import '../theme.dart';
 import 'panel_units.dart';
-import 'weather_format.dart';
+import 'field_format.dart';
 
 /// Reads the field layers, the steps and the chart time, and moves the
 /// chart time. One for the chart screen; the Layers sheet tells it when it
@@ -42,7 +42,7 @@ class ChartTimeController extends ChangeNotifier {
   final Duration playEvery;
   final int Function() _nowMs;
 
-  /// The weather field layers, as the engine had them at the last read.
+  /// The field layers, as the engine had them at the last read.
   List<FieldLayerDto> fields = const [];
 
   /// A time-based plugin layer is on.
@@ -96,7 +96,7 @@ class ChartTimeController extends ChangeNotifier {
       final s = await api.chartTimeSteps();
       if (_disposed || gen != _gen) return;
       fields = f;
-      timedPlugin = p.any((l) => l.on_ && l.timed);
+      timedPlugin = p.any((l) => l.on_ && l.timed && api.pluginShown(l.plugin));
       steps = s;
       time = api.chartTime();
       if (!visible) {
@@ -111,7 +111,7 @@ class ChartTimeController extends ChangeNotifier {
       _syncMinute();
       notifyListeners();
     } catch (e) {
-      debugPrint('Could not read the weather layers: $e');
+      debugPrint('Could not read the field layers: $e');
     }
   }
 
@@ -401,7 +401,7 @@ class _TimeSliderState extends State<_TimeSlider> {
         final w = box.maxWidth;
         return Semantics(
           slider: true,
-          label: 'Forecast time',
+          label: 'Chart time',
           value: dayTime(shown, widget.units),
           increasedValue: c.nextStep == null
               ? null

@@ -19,6 +19,7 @@ import '../settings/ui_prefs.dart';
 import '../theme.dart';
 import '../widgets/dhruva_sheet.dart';
 import 'off_frame.dart';
+import 'panel_rows.dart';
 import 'panel_units.dart';
 import 'panel_widgets.dart';
 import 'place_pick.dart' show PickPlace;
@@ -54,10 +55,21 @@ class PluginPanelView extends StatefulWidget {
     this.pickArea,
     this.viewArea,
     this.units = const PanelUnits(),
+    this.live,
+    this.hideButton = false,
+    this.onHidden,
   });
 
   final EngineApi api;
   final String plugin;
+
+  /// Ages and field values in the panel's rows and tables.
+  final LiveValues? live;
+
+  /// Ends the panel with `Hide <plugin name>`: for one opened from a chart
+  /// button. [onHidden] closes it.
+  final bool hideButton;
+  final VoidCallback? onHidden;
 
   /// The chart picks the area of this panel; see [ViewAreaController].
   final ViewAreaController? viewArea;
@@ -101,12 +113,21 @@ class _PluginPanelViewState extends State<PluginPanelView> {
   void initState() {
     super.initState();
     _sub = widget.api.events().listen(_onEvent);
+    widget.live?.addListener(_liveChanged);
     _read();
+  }
+
+  void _liveChanged() {
+    if (mounted) setState(() {});
   }
 
   @override
   void didUpdateWidget(PluginPanelView old) {
     super.didUpdateWidget(old);
+    if (old.live != widget.live) {
+      old.live?.removeListener(_liveChanged);
+      widget.live?.addListener(_liveChanged);
+    }
     if (old.plugin != widget.plugin ||
         old.panel != widget.panel ||
         !identical(old.api, widget.api)) {
@@ -117,6 +138,7 @@ class _PluginPanelViewState extends State<PluginPanelView> {
   @override
   void dispose() {
     _sub?.cancel();
+    widget.live?.removeListener(_liveChanged);
     super.dispose();
   }
 
@@ -195,6 +217,32 @@ class _PluginPanelViewState extends State<PluginPanelView> {
     }
   }
 
+  /// The plugin's one switch, off. Charts has it to turn on again.
+  Widget _hide(BuildContext context) {
+    final sizes = DhruvaSizes.of(context);
+    return Padding(
+      padding: EdgeInsets.symmetric(vertical: sizes.gap),
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: TextButton(
+          key: const Key('pluginPanelHide'),
+          style: TextButton.styleFrom(
+            minimumSize: Size(sizes.buttonMinWidth, sizes.button),
+          ),
+          onPressed: () async {
+            try {
+              await widget.api.setPluginShown(widget.plugin, false);
+              widget.onHidden?.call();
+            } on BridgeError catch (e) {
+              if (mounted) setState(() => _error = e.message);
+            }
+          },
+          child: Text('Hide ${widget.pluginName}'),
+        ),
+      ),
+    );
+  }
+
   /// In place of the panel while its plugin is stopped. Nothing of the
   /// plugin's to press.
   Widget _stoppedBody(BuildContext context, PluginStoppedDto why) {
@@ -247,6 +295,8 @@ class _PluginPanelViewState extends State<PluginPanelView> {
       pickArea: widget.pickArea,
       areaFromView: widget.viewArea != null,
       units: widget.units,
+      live: widget.live,
+      plugin: widget.plugin,
     );
     final title = widget.title;
     final items = _items;
@@ -323,8 +373,9 @@ class _PluginPanelViewState extends State<PluginPanelView> {
                 )
               : ListView.builder(
                   padding: EdgeInsets.symmetric(horizontal: sizes.gap),
-                  itemCount: items.length,
+                  itemCount: items.length + (widget.hideButton ? 1 : 0),
                   itemBuilder: (context, i) {
+                    if (i == items.length) return _hide(context);
                     PanelStats.built++;
                     final item = items[i];
                     final n = item.node;
@@ -360,8 +411,12 @@ class PluginSidePanel extends StatelessWidget {
     this.pickArea,
     this.viewArea,
     this.units = const PanelUnits(),
+    this.live,
+    this.hideButton = false,
   });
 
+  final LiveValues? live;
+  final bool hideButton;
   final ViewAreaController? viewArea;
   final double availableWidth;
   final EngineApi api;
@@ -395,6 +450,9 @@ class PluginSidePanel extends StatelessWidget {
           pickArea: pickArea,
           viewArea: viewArea,
           units: units,
+          live: live,
+          hideButton: hideButton,
+          onHidden: onClose,
         ),
       ),
     );
@@ -415,6 +473,8 @@ Future<void> showPluginPanelSheet(
   PickPlace? pickPlace,
   Future<GeoBoxDto?> Function(GeoBoxDto? initial)? pickArea,
   PanelUnits units = const PanelUnits(),
+  LiveValues? live,
+  bool hideButton = false,
 }) {
   final sizes = DhruvaSizes.of(context);
   final height =
@@ -450,6 +510,9 @@ Future<void> showPluginPanelSheet(
                 return pickArea(initial);
               },
         units: units,
+        live: live,
+        hideButton: hideButton,
+        onHidden: () => Navigator.of(sheet).pop(),
       ),
     ),
   );

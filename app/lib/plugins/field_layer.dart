@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/// The weather field layers on the chart (weather plan, Task B5). Each layer
+/// The field layers on the chart (weather plan, Task B5). Each layer
 /// that is on, and has a forecast at the chart time, is drawn from the
 /// engine's field tiles: a draw list (barbs, arrows, lines, numbers) through
 /// the vector painter with the plugin palette, or a PNG (shading) through a
@@ -21,7 +21,7 @@ import '../map/engine_tile_provider.dart' show RenderQueue;
 import '../map/vector/draw_list.dart' show logicalPxPerMm;
 import '../map/vector/vector_layer.dart';
 import 'time_bar.dart';
-import 'weather_format.dart';
+import 'field_format.dart';
 
 /// How long to wait before each new try when the engine says its plugin
 /// tile pool is busy. After the last the tile is left for the layer to ask

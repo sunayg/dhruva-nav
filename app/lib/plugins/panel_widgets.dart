@@ -19,6 +19,7 @@ import '../widgets/position_text.dart';
 import 'area_pick.dart';
 import 'view_area.dart';
 import 'off_frame.dart';
+import 'panel_rows.dart';
 import 'panel_units.dart';
 import 'place_pick.dart' show PickPlace;
 import 'plugin_widgets.dart' show PluginSwitchRow;
@@ -34,6 +35,8 @@ class PanelContext {
     this.pickArea,
     this.areaFromView = false,
     this.units = const PanelUnits(),
+    this.live,
+    this.plugin = '',
   });
 
   /// A person acted on the node with this id.
@@ -59,6 +62,18 @@ class PanelContext {
 
   /// The user's height unit and time zone.
   final PanelUnits units;
+
+  /// Ages and values here; [plugin] says whose panel this is.
+  final LiveValues? live;
+  final String plugin;
+
+  CellContext get cells => CellContext(
+    units: units,
+    bearings: bearings,
+    magnetic: magnetic,
+    live: live,
+    plugin: plugin,
+  );
 }
 
 const _knPerMs = 3600 / 1852;
@@ -191,8 +206,17 @@ Widget buildPanelNode(UiNodeDto n, PanelContext c, {bool off = false}) {
     case UiKindDto.status:
       return _StatusNode(key: key, node: n);
     case UiKindDto.rows:
-      // Not drawn yet.
-      return SizedBox.shrink(key: key);
+      return PanelRows(
+        key: key,
+        node: n,
+        ctx: c.cells,
+        onPick: off || n.off != null
+            ? null
+            : (id) => c.act(
+                n.id,
+                UiActionDto(kind: UiActionKind.pickRow, text: id),
+              ),
+      );
     case UiKindDto.toggle:
     case UiKindDto.choice:
     case UiKindDto.number:
@@ -436,42 +460,30 @@ class _DataTableNode extends StatelessWidget {
   final UiNodeDto node;
   final PanelContext ctx;
 
-  String _cell(UiCellDto c) {
-    switch (c.kind) {
-      case UiCellKind.number:
-        return formatQuantity(
-          c.quantity,
-          c.number,
-          bearings: ctx.bearings,
-          magnetic: ctx.magnetic,
-          units: ctx.units,
-        );
-      case UiCellKind.time:
-        final ms = c.utcMs;
-        return ms == null ? '—' : ctx.units.dateTime(ms);
-      case UiCellKind.position:
-        final p = c.at;
-        return p == null ? '—' : '${formatLat(p.lat)} ${formatLon(p.lon)}';
-      case UiCellKind.text:
-        return c.text ?? '';
-      case UiCellKind.age:
-      case UiCellKind.fieldHere:
-        // Not drawn yet.
-        return '';
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     // Only what can be shown is formatted.
+    final cells = ctx.cells;
     final rows = [
       for (final r in node.cells.take(_TextTable.maxRows))
-        [for (final c in r) _cell(c)],
+        [for (final c in r) cells.text(c)],
     ];
-    return _TextTable(
+    final caption = hereCaption(
+      cells,
+      node.cells.take(_TextTable.maxRows).expand((r) => r),
+    );
+    final table = _TextTable(
       columns: node.columns,
       rows: rows,
       total: node.cells.length,
+    );
+    if (caption == null) return table;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        table,
+        Text(caption, style: Theme.of(context).textTheme.bodySmall),
+      ],
     );
   }
 }

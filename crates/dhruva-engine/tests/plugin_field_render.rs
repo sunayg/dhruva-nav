@@ -795,12 +795,12 @@ fn knots_at(r: &Rig, id: &str, at_ms: i64) -> Vec<String> {
 }
 
 fn weather_kn(r: &Rig) -> Vec<f32> {
-    use dhruva_engine::plugins::field_render::WeatherNumber;
+    use dhruva_engine::plugins::field_render::FieldNumber;
     r.engine
-        .weather_at(20.0, 20.0)
+        .fields_at(20.0, 20.0)
         .into_iter()
         .filter_map(|w| match w.value {
-            WeatherNumber::Vector { u, v } => Some((u.hypot(v) / KN).round()),
+            FieldNumber::Vector { u, v } => Some((u.hypot(v) / KN).round()),
             _ => None,
         })
         .collect()
@@ -980,14 +980,14 @@ fn publish_area(r: &Rig, dataset: &str, run_ms: i64, steps: Vec<i64>, a: Bbox, k
         .unwrap()
 }
 
-/// The knots `weather_at` gives at a point.
+/// The knots `values_at` gives at a point.
 fn kn_at(r: &Rig, lat: f64, lon: f64) -> Vec<f32> {
-    use dhruva_engine::plugins::field_render::WeatherNumber;
+    use dhruva_engine::plugins::field_render::FieldNumber;
     r.engine
-        .weather_at(lat, lon)
+        .fields_at(lat, lon)
         .into_iter()
         .filter_map(|w| match w.value {
-            WeatherNumber::Vector { u, v } => Some((u.hypot(v) / KN).round()),
+            FieldNumber::Vector { u, v } => Some((u.hypot(v) / KN).round()),
             _ => None,
         })
         .collect()

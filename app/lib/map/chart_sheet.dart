@@ -8,8 +8,6 @@ import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
-import '../plugins/field_layer_row.dart';
-import '../plugins/panel_units.dart';
 import '../plugins/plugin_widgets.dart' show PluginSwitchRow;
 import '../plugins/time_bar.dart';
 import '../theme.dart';
@@ -101,7 +99,7 @@ class ChartsPanel extends StatefulWidget {
   final ValueListenable<MapCamera> camera;
   final TidePrefsController tidePrefs;
 
-  /// The chart time, for the forecast rows under Layers. The engine sends
+  /// The chart time, read again after a plugin is switched. The engine sends
   /// no event when a field layer is switched, so after a change the panel
   /// reads its rows again and tells this controller to read too.
   final ChartTimeController? chartTime;
@@ -137,8 +135,9 @@ class _ChartsPanelState extends State<ChartsPanel> {
   Map<String, String> _pluginNames = const {};
   int _pluginGen = 0;
 
-  /// The weather field layers (forecast rows under Layers).
-  List<FieldLayerDto> _fieldLayers = const [];
+  /// The plugins with something on the chart, each with its one switch:
+  /// id, name and whether it is on.
+  List<(String, String, bool)> _switches = const [];
 
   /// The folder whose charts are shown, or null for the folder list.
   String? _folder;
@@ -149,7 +148,6 @@ class _ChartsPanelState extends State<ChartsPanel> {
   void initState() {
     super.initState();
     widget.camera.addListener(_cameraMoved);
-    widget.chartTime?.addListener(_timeMoved);
     _read();
     unawaited(_loadPlugins());
     _sub = widget.api.events().listen((e) {
@@ -161,6 +159,7 @@ class _ChartsPanelState extends State<ChartsPanel> {
           mounted &&
           (k == PluginEventKind.layerChanged ||
               k == PluginEventKind.fieldsChanged ||
+              k == PluginEventKind.chartButtonsChanged ||
               k == PluginEventKind.stateChanged)) {
         unawaited(_loadPlugins());
       }
@@ -174,23 +173,13 @@ class _ChartsPanelState extends State<ChartsPanel> {
       old.camera.removeListener(_cameraMoved);
       widget.camera.addListener(_cameraMoved);
     }
-    if (old.chartTime != widget.chartTime) {
-      old.chartTime?.removeListener(_timeMoved);
-      widget.chartTime?.addListener(_timeMoved);
-    }
     if (old.active != widget.active) _active = widget.active;
-  }
-
-  /// The chart time moved: the rows' lines follow it.
-  void _timeMoved() {
-    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
     _settle?.cancel();
     widget.camera.removeListener(_cameraMoved);
-    widget.chartTime?.removeListener(_timeMoved);
     _sub.cancel();
     super.dispose();
   }
@@ -234,15 +223,36 @@ class _ChartsPanelState extends State<ChartsPanel> {
       final layers = await widget.api.pluginLayers();
       final infos = await widget.api.plugins();
       final fields = await widget.api.fieldLayers();
+      final buttons = widget.api.pluginChartButtons();
       if (!mounted || gen != _pluginGen) return;
+      // A plugin that is off keeps its switch: it is how it comes back.
+      final drawing = {
+        for (final l in layers) l.plugin,
+        for (final f in fields) f.plugin,
+        for (final b in buttons) b.plugin,
+      };
       setState(() {
-        _fieldLayers = fields;
         _pluginLayers = layers;
         _pluginNames = {for (final i in infos) i.id: i.name};
+        _switches = [
+          for (final i in infos)
+            if (drawing.contains(i.id) || !widget.api.pluginShown(i.id))
+              (i.id, i.name, widget.api.pluginShown(i.id)),
+        ];
       });
     } on BridgeError {
       // Keep what is shown.
     }
+  }
+
+  Future<void> _setPluginShown(String plugin, bool on) async {
+    try {
+      await widget.api.setPluginShown(plugin, on);
+    } on BridgeError {
+      // Show what the engine has.
+    }
+    await _loadPlugins();
+    await widget.chartTime?.refresh();
   }
 
   Future<void> _setPluginLayer(
@@ -256,22 +266,6 @@ class _ChartsPanelState extends State<ChartsPanel> {
       // Show what the engine has.
     }
     await _loadPlugins();
-  }
-
-  /// A forecast row's switch or look. Saved by the engine; the engine sends
-  /// no event, so the rows and the time bar are read again here.
-  Future<void> _setFieldLayer(
-    FieldLayerDto l,
-    bool on,
-    FieldLookDto look,
-  ) async {
-    try {
-      await widget.api.setFieldLayer(l.id, on, look);
-    } on BridgeError {
-      // Show what the engine has.
-    }
-    await _loadPlugins();
-    await widget.chartTime?.refresh();
   }
 
   /// Bumped by every [_loadGroups]; an older load that finishes late is
@@ -582,6 +576,20 @@ class _ChartsPanelState extends State<ChartsPanel> {
         child: TidesLayerSwitch(prefs: widget.tidePrefs),
       ),
     );
+    for (final (id, name, on) in _switches) {
+      rows.add(
+        (_) => Padding(
+          padding: EdgeInsets.symmetric(horizontal: sizes.gap),
+          child: PluginSwitchRow(
+            key: Key('pluginShownRow_$id'),
+            switchKey: Key('pluginShown_$id'),
+            title: name,
+            value: on,
+            onChanged: (on) => _setPluginShown(id, on),
+          ),
+        ),
+      );
+    }
     for (final l in _pluginLayers) {
       rows.add(
         (_) => _PluginLayerRow(
@@ -589,22 +597,6 @@ class _ChartsPanelState extends State<ChartsPanel> {
           layer: l,
           pluginName: _pluginNames[l.plugin],
           onChanged: (on, opacity) => _setPluginLayer(l, on, opacity),
-        ),
-      );
-    }
-    for (final l in _fieldLayers) {
-      rows.add(
-        (_) => FieldLayerRow(
-          key: Key('fieldLayerRow_${l.id}'),
-          api: widget.api,
-          layer: l,
-          pluginName: _pluginNames[l.plugin],
-          chartMs: widget.chartTime?.time.utcMs ?? widget.api.chartTime().utcMs,
-          nowMs:
-              widget.chartTime?.nowMs ?? DateTime.now().millisecondsSinceEpoch,
-          units: PanelUnits.fromPrefs(widget.tidePrefs.value),
-          mode: widget.mode,
-          onChanged: (on, look) => _setFieldLayer(l, on, look),
         ),
       );
     }

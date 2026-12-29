@@ -5118,7 +5118,9 @@ pub struct ChartTimeDto {
 /// What one shown field says at a point, in SI units: wind and current in
 /// m/s, pressure in Pa, waves in m, s and degrees true, rain in kg m-2 s-1.
 #[derive(Debug, Clone, PartialEq)]
-pub struct WeatherValueDto {
+pub struct PointValueDto {
+    /// The plugin that publishes the field.
+    pub plugin: String,
     pub quantity: FieldQuantityDto,
     /// A vector (wind, current): `a` is u (east) and `b` is v (north).
     /// Otherwise `a` is the value and `b` is 0.
@@ -5133,14 +5135,15 @@ pub struct WeatherValueDto {
     pub step_offset_h: f32,
 }
 
-impl From<dhruva_engine::plugins::field_render::WeatherValue> for WeatherValueDto {
-    fn from(w: dhruva_engine::plugins::field_render::WeatherValue) -> Self {
-        use dhruva_engine::plugins::field_render::WeatherNumber as N;
+impl From<dhruva_engine::plugins::field_render::PointValue> for PointValueDto {
+    fn from(w: dhruva_engine::plugins::field_render::PointValue) -> Self {
+        use dhruva_engine::plugins::field_render::FieldNumber as N;
         let (vector, a, b) = match w.value {
             N::Scalar(x) => (false, x, 0.0),
             N::Vector { u, v } => (true, u, v),
         };
-        WeatherValueDto {
+        PointValueDto {
+            plugin: w.plugin,
             quantity: w.quantity.into(),
             vector,
             a,
@@ -5151,6 +5154,32 @@ impl From<dhruva_engine::plugins::field_render::WeatherValue> for WeatherValueDt
             step_offset_h: w.step_offset_h,
         }
     }
+}
+
+/// A button a plugin put on the chart.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChartButtonDto {
+    pub plugin: String,
+    pub id: String,
+    pub label: Vec<UiCellDto>,
+    pub level: PluginLevelDto,
+    /// The panel it opens. None: a press goes to the plugin.
+    pub opens: Option<String>,
+    /// Only shown when mid-chart is outside every field the plugin shows.
+    pub outside_only: bool,
+}
+
+/// The value of a field at the boat or else at mid-chart, in SI units.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FieldHereDto {
+    pub quantity: FieldQuantityDto,
+    /// A vector: `a` is u (east) and `b` is v (north). Otherwise `a` is the
+    /// value and `b` is 0.
+    pub vector: bool,
+    pub a: f32,
+    pub b: f32,
+    /// At the boat; if not, at mid-chart.
+    pub at_boat: bool,
 }
 
 /// A notice for the banner. `plugin` is empty for one from the plugin
@@ -5885,17 +5914,6 @@ impl DhruvaEngine {
             .collect()
     }
 
-    /// Turn a field layer on or off and choose its look. A `fieldsChanged`
-    /// event follows.
-    pub fn set_field_layer(
-        &self,
-        id: String,
-        on: bool,
-        look: FieldLookDto,
-    ) -> Result<(), BridgeError> {
-        Ok(self.engine.set_field_layer(&id, on, look.into())?)
-    }
-
     /// One tile of a field layer at `time_ms`, UTC milliseconds (pass the
     /// chart time the tile is shown for: it is drawn at exactly that time,
     /// even if the chart time moved on while it was made): a draw list or
@@ -5975,13 +5993,90 @@ impl DhruvaEngine {
         self.engine.chart_time_steps()
     }
 
-    /// What the shown forecasts say at a point and the chart time ("Weather
-    /// here"), in SI units, in the order the sailing set is read.
-    pub fn weather_at(&self, lat_deg: f64, lon_deg: f64) -> Vec<WeatherValueDto> {
+    /// What the shown fields say at a point and the chart time, in SI units,
+    /// in the order the sailing set is read.
+    pub fn fields_at(&self, lat_deg: f64, lon_deg: f64) -> Vec<PointValueDto> {
         self.engine
-            .weather_at(lat_deg, lon_deg)
+            .fields_at(lat_deg, lon_deg)
             .into_iter()
             .map(Into::into)
+            .collect()
+    }
+
+    /// The buttons plugins put on the chart, in the order to show them.
+    #[frb(sync)]
+    pub fn plugin_chart_buttons(&self) -> Vec<ChartButtonDto> {
+        self.engine
+            .plugin_chart_buttons()
+            .into_iter()
+            .map(|b| ChartButtonDto {
+                plugin: b.plugin,
+                id: b.id,
+                label: b.label.iter().map(cell_dto).collect(),
+                level: b.level.into(),
+                opens: b.opens,
+                outside_only: b.outside_only,
+            })
+            .collect()
+    }
+
+    /// A person pressed a button on the chart.
+    pub fn plugin_press_chart_button(&self, plugin: String, id: String) -> Result<(), BridgeError> {
+        Ok(self.engine.plugin_press_chart_button(&plugin, &id)?)
+    }
+
+    /// The value of the first of `field_ids` that has data, at the boat or
+    /// else at mid-chart, at the chart time. For the cells of `plugin`.
+    pub fn field_here(
+        &self,
+        plugin: String,
+        field_ids: Vec<String>,
+        boat: Option<LatLonDto>,
+        mid: LatLonDto,
+    ) -> Option<FieldHereDto> {
+        use dhruva_engine::plugins::field_render::FieldNumber as N;
+        let at = |p: LatLonDto| LatLon {
+            lat: p.lat,
+            lon: p.lon,
+        };
+        let h = self
+            .engine
+            .field_here(&plugin, &field_ids, boat.map(at), at(mid))?;
+        let (vector, a, b) = match h.value {
+            N::Scalar(x) => (false, x, 0.0),
+            N::Vector { u, v } => (true, u, v),
+        };
+        Some(FieldHereDto {
+            quantity: h.quantity.into(),
+            vector,
+            a,
+            b,
+            at_boat: h.at_boat,
+        })
+    }
+
+    /// The person's one switch for a plugin's fields, layers and buttons.
+    #[frb(sync)]
+    pub fn plugin_shown(&self, plugin: String) -> bool {
+        self.engine.plugin_shown(&plugin)
+    }
+
+    pub fn set_plugin_shown(&self, plugin: String, on: bool) -> Result<(), BridgeError> {
+        Ok(self.engine.set_plugin_shown(&plugin, on)?)
+    }
+
+    /// The boxes of the fields a plugin has on the chart.
+    #[frb(sync)]
+    pub fn shown_areas(&self, plugin: String) -> Vec<GeoBoxDto> {
+        self.engine
+            .shown_areas(&plugin)
+            .into_iter()
+            .map(|b| GeoBoxDto {
+                south: b.south_deg,
+                west: b.west_deg,
+                north: b.north_deg,
+                east: b.east_deg,
+            })
             .collect()
     }
 

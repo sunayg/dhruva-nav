@@ -3,7 +3,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
-import '../plugins/weather_format.dart';
+import '../plugins/field_format.dart';
 import '../theme.dart';
 import '../widgets/dhruva_sheet.dart';
 
@@ -16,19 +16,17 @@ import '../widgets/dhruva_sheet.dart';
 /// [onAdjust] opens the position-offset screen for a CM93 area; with none,
 /// the area headers have no Adjust button.
 ///
-/// [weather] is "Weather here": what the forecasts that are on say at the
-/// tapped point. Its lines sit above the chart objects; with none the block
-/// is left out, and with no vector chart under the tap either, so is the
-/// sheet.
+/// [fields] is what the fields plugins show say at the tapped point, one
+/// block under each plugin's name. They sit above the chart objects; with no
+/// vector chart under the tap either, and no block, there is no sheet.
 Future<void> showChartObjectsSheet(
   BuildContext context,
   ObjectsAtDto found, {
   void Function(Cm93AreaDto)? onAdjust,
-  WeatherBlock? weather,
+  List<(String, FieldBlock)> fields = const [],
 }) {
   final cell = found.cell;
-  final block = weather == null || weather.isEmpty ? null : weather;
-  if (cell == null && block == null) return Future.value();
+  if (cell == null && fields.isEmpty) return Future.value();
   final maxHeight =
       MediaQuery.sizeOf(context).height *
       DhruvaSizes.of(context).sheetMaxScreenFraction;
@@ -42,7 +40,7 @@ Future<void> showChartObjectsSheet(
       objects: found.objects,
       areas: found.areas,
       onAdjust: onAdjust,
-      weather: block,
+      fields: fields,
     ),
   );
 }
@@ -54,15 +52,15 @@ class ChartObjectsSheet extends StatelessWidget {
     required this.objects,
     this.areas = const [],
     this.onAdjust,
-    this.weather,
+    this.fields = const [],
   });
 
-  /// The chart cell under the tap; null when only the weather has
+  /// The chart cell under the tap; null when only the fields have
   /// something to say.
   final CellSummaryDto? cell;
 
-  /// "Weather here", above the objects.
-  final WeatherBlock? weather;
+  /// The plugin's name and what its fields say, above the objects.
+  final List<(String, FieldBlock)> fields;
   final List<ChartObjectDto> objects;
   final List<Cm93AreaDto> areas;
   final void Function(Cm93AreaDto)? onAdjust;
@@ -126,7 +124,7 @@ class ChartObjectsSheet extends StatelessWidget {
       ],
     ];
     return SafeArea(
-      child: weather == null
+      child: fields.isEmpty
           ? Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -135,12 +133,13 @@ class ChartObjectsSheet extends StatelessWidget {
                 Flexible(child: ListView(shrinkWrap: true, children: rows)),
               ],
             )
-          // With "Weather here" the whole sheet is one list: it scrolls
+          // With field values the whole sheet is one list: it scrolls
           // together, so a short sheet never squeezes the objects out.
           : ListView(
               shrinkWrap: true,
               children: [
-                _WeatherHere(block: weather!),
+                for (final (name, block) in fields)
+                  _FieldsHere(name: name, block: block),
                 ...heading,
                 ...rows,
               ],
@@ -149,25 +148,26 @@ class ChartObjectsSheet extends StatelessWidget {
   }
 }
 
-/// "Weather here": one line for each thing, "what · value", then the model
-/// and run once at the foot. Directions are true; wind and waves are where
-/// they come from, a current where it goes.
-class _WeatherHere extends StatelessWidget {
-  const _WeatherHere({required this.block});
+/// Under the plugin's name, one line for each thing, "what · value", then
+/// the model and run once at the foot. Directions are true; wind and waves
+/// are where they come from, a current where it goes.
+class _FieldsHere extends StatelessWidget {
+  const _FieldsHere({required this.name, required this.block});
 
-  final WeatherBlock block;
+  final String name;
+  final FieldBlock block;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final sizes = DhruvaSizes.of(context);
     return Padding(
-      key: const Key('weatherHere'),
+      key: Key('fieldsHere_${block.plugin}'),
       padding: EdgeInsets.fromLTRB(24, 0, 24, sizes.gapSmall),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('Weather here', style: theme.textTheme.headlineSmall),
+          Text(name, style: theme.textTheme.headlineSmall),
           SizedBox(height: sizes.gapSmall),
           for (final l in block.lines)
             Padding(
@@ -183,7 +183,7 @@ class _WeatherHere extends StatelessWidget {
                   Expanded(
                     child: Text(
                       l.value,
-                      key: Key('weatherValue_${l.label}'),
+                      key: Key('fieldValue_${l.label}'),
                       style: theme.textTheme.titleMedium,
                     ),
                   ),
@@ -194,7 +194,7 @@ class _WeatherHere extends StatelessWidget {
           for (final f in block.footers)
             Text(
               f,
-              key: const Key('weatherFooter'),
+              key: const Key('fieldsFooter'),
               style: theme.textTheme.bodySmall,
             ),
         ],

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// "Weather here" (weather plan, Task B5): lines above the chart objects in
+// What a tap reads from fields: lines above the chart objects in
 // the sheet a tap opens, in knots, hPa, metres and mm/h, ending in one line
 // with the model, the run and the time.
 
@@ -10,7 +10,7 @@ import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/map/chart_objects_sheet.dart';
 import 'package:dhruva/plugins/panel_units.dart';
-import 'package:dhruva/plugins/weather_format.dart';
+import 'package:dhruva/plugins/field_format.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/tides/tide_prefs.dart';
 import 'package:flutter_map/flutter_map.dart';
@@ -29,7 +29,7 @@ final _run = DateTime.utc(2026, 12, 29, 18).millisecondsSinceEpoch;
 const _kn = 1852 / 3600;
 
 /// A wind of [kn] knots from [fromDeg].
-WeatherValueDto wind(
+PointValueDto wind(
   double kn,
   double fromDeg, {
   String source = 'GFS 0.25° · NOAA',
@@ -44,13 +44,14 @@ WeatherValueDto wind(
   );
 }
 
-WeatherValueDto _v(
+PointValueDto _v(
   FieldQuantityDto q,
   double a, {
   double b = 0,
   bool vector = false,
   String source = 'GFS 0.25° · NOAA',
-}) => WeatherValueDto(
+}) => PointValueDto(
+  plugin: 'org.example.weather',
   quantity: q,
   vector: vector,
   a: a,
@@ -87,14 +88,17 @@ const _buoy = ChartObjectDto(
   attributes: [],
 );
 
+/// The one block of one plugin's values.
+FieldBlock one(List<PointValueDto> v, PanelUnits u) => fieldBlocks(v, u).single;
+
 void main() {
   late FakeEngineApi api;
   setUp(() => api = w.forecastApi());
   tearDown(() => api.close());
 
   group('the lines', () {
-    test('weather_here_in_knots_and_hpa', () {
-      final b = weatherBlock(_sailing, w.units);
+    test('values_here_in_knots_and_hpa', () {
+      final b = one(_sailing, w.units);
       String of(String label) =>
           b.lines.singleWhere((l) => l.label == label).value;
       expect(of('Wind'), '18 kn from 240°');
@@ -111,21 +115,21 @@ void main() {
 
     test('a current is where it goes, in knots', () {
       // 1.5 kn going east.
-      final b = weatherBlock([
+      final b = one([
         _v(FieldQuantityDto.current, 1.5 * _kn, b: 0, vector: true),
       ], w.units);
       expect(b.lines.single.value, '1.5 kn to 090°');
     });
 
     test('waves follow the height unit, directions stay true', () {
-      final b = weatherBlock([
+      final b = one([
         _v(FieldQuantityDto.waveHeight, 2.0),
       ], const PanelUnits(height: HeightUnit.feet, deviceOffset: _zero));
       expect(b.lines.single.value, '6.6 ft');
     });
 
     test('two models for one thing give a line each, with the model', () {
-      final b = weatherBlock([
+      final b = one([
         wind(18, 240),
         wind(20, 250, source: 'ECMWF IFS 0.25° · ECMWF'),
         _v(FieldQuantityDto.pressure, 100900),
@@ -142,8 +146,7 @@ void main() {
     });
 
     test('a calm has no direction', () {
-      String wind1(WeatherValueDto v) =>
-          weatherBlock([v], w.units).lines.single.value;
+      String wind1(PointValueDto v) => one([v], w.units).lines.single.value;
       // u and v both -0: atan2 would say 180°.
       expect(
         wind1(_v(FieldQuantityDto.wind, -0.0, b: -0.0, vector: true)),
@@ -153,7 +156,7 @@ void main() {
       expect(wind1(wind(0.6, 90)), '1 kn from 090°');
       // A current too slow to show has no direction either.
       expect(
-        weatherBlock([
+        one([
           _v(FieldQuantityDto.current, -0.0, b: -0.0, vector: true),
         ], w.units).lines.single.value,
         '0 kn',
@@ -161,7 +164,7 @@ void main() {
     });
 
     test('waves with no height still say from', () {
-      final b = weatherBlock([
+      final b = one([
         _v(FieldQuantityDto.waveDirection, 255),
         _v(FieldQuantityDto.wavePeriod, 7),
       ], w.units);
@@ -169,12 +172,13 @@ void main() {
     });
 
     test('nothing at the point leaves the block empty', () {
-      expect(weatherBlock(const [], w.units).isEmpty, isTrue);
+      expect(fieldBlocks(const [], w.units).isEmpty, isTrue);
     });
 
     test('an hour fraction shows one decimal and the sign', () {
-      final b = weatherBlock([
-        WeatherValueDto(
+      final b = one([
+        PointValueDto(
+          plugin: 'org.example.weather',
           quantity: FieldQuantityDto.pressure,
           vector: false,
           a: 100000,
@@ -195,7 +199,7 @@ void main() {
       Variant v, {
       CellSummaryDto? cell = _cell,
       List<ChartObjectDto> objects = const [_buoy],
-      required List<WeatherValueDto> weather,
+      required List<PointValueDto> weather,
       Size view = phone,
     }) async {
       await pumpPage(
@@ -208,7 +212,10 @@ void main() {
                 onPressed: () => showChartObjectsSheet(
                   context,
                   ObjectsAtDto(cell: cell, objects: objects),
-                  weather: weatherBlock(weather, w.units),
+                  fields: [
+                    for (final b in fieldBlocks(weather, w.units))
+                      ('Weather', b),
+                  ],
                 ),
                 child: const Text('open'),
               ),
@@ -221,19 +228,22 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    eachVariant('Weather here sits above the objects', (tester, v) async {
+    eachVariant('the values sit above the objects, under the plugin\'s name', (
+      tester,
+      v,
+    ) async {
       await show(tester, v, weather: _sailing, view: const Size(500, 1800));
-      expect(find.text('Weather here'), findsOneWidget);
+      expect(find.text('Weather'), findsOneWidget);
       expect(find.text('18 kn from 240°'), findsOneWidget);
       expect(find.text('1009 hPa'), findsOneWidget);
       expect(find.text('GFS 0.25°, run 18Z, +8 h · Wed 02:00'), findsOneWidget);
-      final weather = tester.getRect(find.byKey(const Key('weatherHere')));
+      final weather = tester.getRect(
+        find.byKey(const Key('fieldsHere_org.example.weather')),
+      );
       final objects = tester.getRect(find.text('Gong 4'));
       expect(weather.bottom, lessThanOrEqualTo(objects.top));
-      final footer = tester.getRect(find.byKey(const Key('weatherFooter')));
-      final lastLine = tester.getRect(
-        find.byKey(const Key('weatherValue_Rain')),
-      );
+      final footer = tester.getRect(find.byKey(const Key('fieldsFooter')));
+      final lastLine = tester.getRect(find.byKey(const Key('fieldValue_Rain')));
       expect(footer.top, greaterThanOrEqualTo(lastLine.bottom));
     });
 
@@ -248,7 +258,7 @@ void main() {
         const Variant(UiDensity.compact, false, ColourModeDto.day),
         weather: const [],
       );
-      expect(find.text('Weather here'), findsNothing);
+      expect(find.text('Weather'), findsNothing);
       expect(find.text('Gong 4'), findsOneWidget);
     });
 
@@ -262,16 +272,22 @@ void main() {
         objects: const [],
         weather: _sailing,
       );
-      expect(find.text('Weather here'), findsOneWidget);
+      expect(find.text('Weather'), findsOneWidget);
       expect(find.text('Chart objects'), findsNothing);
     });
   });
 
   group('a tap on the chart', () {
-    testWidgets('asks for the weather at the point and shows it', (
+    testWidgets('asks for the values at the point and shows them', (
       tester,
     ) async {
-      api.weatherValues = _sailing;
+      await installInto(
+        api,
+        offerOf(
+          manifest: manifestOf(id: 'org.example.weather', name: 'Weather'),
+        ),
+      );
+      api.pointValues = _sailing;
       api.objectsAtResult = const ObjectsAtDto(cell: _cell, objects: [_buoy]);
       tester.view.physicalSize = const Size(800, 1200);
       tester.view.devicePixelRatio = 1;
@@ -286,15 +302,15 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
       await tester.tapAt(tester.getCenter(find.byType(FlutterMap)));
       await tester.pump(const Duration(milliseconds: 500));
-      expect(api.weatherAsked, hasLength(1));
-      expect(find.text('Weather here'), findsOneWidget);
+      expect(api.fieldsAsked, hasLength(1));
+      expect(find.text('Weather'), findsOneWidget);
       expect(find.text('Gong 4'), findsOneWidget);
     });
 
     testWidgets('a failed read leaves the block out and the objects stay', (
       tester,
     ) async {
-      api.weatherError = StateError('no weather');
+      api.fieldsError = StateError('no weather');
       api.objectsAtResult = const ObjectsAtDto(cell: _cell, objects: [_buoy]);
       tester.view.physicalSize = const Size(800, 1200);
       tester.view.devicePixelRatio = 1;
@@ -309,7 +325,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
       await tester.tapAt(tester.getCenter(find.byType(FlutterMap)));
       await tester.pump(const Duration(milliseconds: 500));
-      expect(find.text('Weather here'), findsNothing);
+      expect(find.text('Weather'), findsNothing);
       expect(find.text('Gong 4'), findsOneWidget);
     });
   });

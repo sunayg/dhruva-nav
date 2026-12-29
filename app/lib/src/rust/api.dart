@@ -9,7 +9,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `adjusted_areas_of`, `bytes_i64`, `cell_dto`, `chart_dto`, `chart_errors`, `draft_points_of`, `export_check`, `forward_events`, `from_engine`, `from_ms`, `from_state`, `geo_box_dto`, `hash_of_draft`, `host_rule_text`, `invalid`, `known_accuracy`, `latlon_dto`, `new`, `new`, `new`, `parse_id`, `plugin_launcher`, `plugin_state_dto`, `quantity_dto`, `source_entries`, `sources_dto`, `start_field_tile`, `start_plugin_tile`, `submit`, `sweep_staging`, `tile_dto`, `ui_leaf`, `ui_node_at`, `ui_node_dto`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `PluginTilePool`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`, `try_from`, `try_from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`, `try_from`, `try_from`
 
 /// A fresh id (UUID v4 string) for a new chart group. Ids are made here
 /// because the Dart side has no uuid dependency.
@@ -168,6 +168,15 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// no event would ever arrive: the anchor watch is unmonitored).
   Stream<EngineEventDto> events();
 
+  /// The value of the first of `field_ids` that has data, at the boat or
+  /// else at mid-chart, at the chart time. For the cells of `plugin`.
+  Future<FieldHereDto?> fieldHere({
+    required String plugin,
+    required List<String> fieldIds,
+    LatLonDto? boat,
+    required LatLonDto mid,
+  });
+
   /// The weather field layers, for the rows under Layers.
   Future<List<FieldLayerDto>> fieldLayers();
 
@@ -193,6 +202,13 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
     required double pxPerMm,
     required ColourModeDto mode,
     required PlatformInt64 timeMs,
+  });
+
+  /// What the shown fields say at a point and the chart time, in SI units,
+  /// in the order the sailing set is read.
+  Future<List<PointValueDto>> fieldsAt({
+    required double latDeg,
+    required double lonDeg,
   });
 
   /// Median seconds between device fixes (`None` until known).
@@ -459,6 +475,9 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// Stop a plugin's running job.
   void pluginCancelJob({required String id, required PlatformInt64 job});
 
+  /// The buttons plugins put on the chart, in the order to show them.
+  List<ChartButtonDto> pluginChartButtons();
+
   /// The person is done with a job that ended: it leaves `plugin_jobs`.
   void pluginDismissJob({required String id, required PlatformInt64 job});
 
@@ -522,6 +541,12 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// is sync.
   List<PluginPanelInfoDto> pluginPanels();
 
+  /// A person pressed a button on the chart.
+  Future<void> pluginPressChartButton({
+    required String plugin,
+    required String id,
+  });
+
   /// Delete a plugin, its settings, its files and its compiled code.
   Future<void> pluginRemove({required String id});
 
@@ -550,6 +575,9 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// The settings page a running plugin described (a JSON schema), if it
   /// has one.
   String? pluginSettingsSchema({required String id});
+
+  /// The person's one switch for a plugin's fields, layers and buttons.
+  bool pluginShown({required String plugin});
 
   /// Turn a plugin on again after strikes or a safe start.
   Future<void> pluginTurnOn({required String id});
@@ -739,14 +767,6 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
     required double northM,
   });
 
-  /// Turn a field layer on or off and choose its look. A `fieldsChanged`
-  /// event follows.
-  Future<void> setFieldLayer({
-    required String id,
-    required bool on_,
-    required FieldLookDto look,
-  });
-
   /// Switch every chart in a folder on or off, saved. `lat`/`lon` is the
   /// map centre.
   Future<void> setFolderOn({
@@ -786,6 +806,8 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
     required double opacity,
   });
 
+  Future<void> setPluginShown({required String plugin, required bool on_});
+
   /// Depths out of order, below 0, above 1000 m or not finite are
   /// invalidInput and change nothing.
   Future<void> setS52Settings({required S52SettingsDto s});
@@ -794,6 +816,9 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// speed below 0 or not finite, a course outside 0 to 360 degrees, or a
   /// start off the globe.
   void setSimulator({SimConfigDto? cfg});
+
+  /// The boxes of the fields a plugin has on the chart.
+  List<GeoBoxDto> shownAreas({required String plugin});
 
   void silenceMob();
 
@@ -872,13 +897,6 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
     required double lat,
     required double lon,
     required int z,
-  });
-
-  /// What the shown forecasts say at a point and the chart time ("Weather
-  /// here"), in SI units, in the order the sailing set is read.
-  Future<List<WeatherValueDto>> weatherAt({
-    required double latDeg,
-    required double lonDeg,
   });
 }
 
@@ -1130,6 +1148,50 @@ class ChartBandDto {
       other is ChartBandDto &&
           runtimeType == other.runtimeType &&
           vector == other.vector;
+}
+
+/// A button a plugin put on the chart.
+class ChartButtonDto {
+  final String plugin;
+  final String id;
+  final List<UiCellDto> label;
+  final PluginLevelDto level;
+
+  /// The panel it opens. None: a press goes to the plugin.
+  final String? opens;
+
+  /// Only shown when mid-chart is outside every field the plugin shows.
+  final bool outsideOnly;
+
+  const ChartButtonDto({
+    required this.plugin,
+    required this.id,
+    required this.label,
+    required this.level,
+    this.opens,
+    required this.outsideOnly,
+  });
+
+  @override
+  int get hashCode =>
+      plugin.hashCode ^
+      id.hashCode ^
+      label.hashCode ^
+      level.hashCode ^
+      opens.hashCode ^
+      outsideOnly.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ChartButtonDto &&
+          runtimeType == other.runtimeType &&
+          plugin == other.plugin &&
+          id == other.id &&
+          label == other.label &&
+          level == other.level &&
+          opens == other.opens &&
+          outsideOnly == other.outsideOnly;
 }
 
 /// A chart file or folder that could not be read.
@@ -1892,6 +1954,47 @@ class ExportSelectionDto {
           waypoints == other.waypoints &&
           routes == other.routes &&
           tracks == other.tracks;
+}
+
+/// The value of a field at the boat or else at mid-chart, in SI units.
+class FieldHereDto {
+  final FieldQuantityDto quantity;
+
+  /// A vector: `a` is u (east) and `b` is v (north). Otherwise `a` is the
+  /// value and `b` is 0.
+  final bool vector;
+  final double a;
+  final double b;
+
+  /// At the boat; if not, at mid-chart.
+  final bool atBoat;
+
+  const FieldHereDto({
+    required this.quantity,
+    required this.vector,
+    required this.a,
+    required this.b,
+    required this.atBoat,
+  });
+
+  @override
+  int get hashCode =>
+      quantity.hashCode ^
+      vector.hashCode ^
+      a.hashCode ^
+      b.hashCode ^
+      atBoat.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FieldHereDto &&
+          runtimeType == other.runtimeType &&
+          quantity == other.quantity &&
+          vector == other.vector &&
+          a == other.a &&
+          b == other.b &&
+          atBoat == other.atBoat;
 }
 
 /// The row of one field layer under Layers.
@@ -3962,6 +4065,67 @@ class PluginStoppedDto {
           lowStorage == other.lowStorage;
 }
 
+/// What one shown field says at a point, in SI units: wind and current in
+/// m/s, pressure in Pa, waves in m, s and degrees true, rain in kg m-2 s-1.
+class PointValueDto {
+  /// The plugin that publishes the field.
+  final String plugin;
+  final FieldQuantityDto quantity;
+
+  /// A vector (wind, current): `a` is u (east) and `b` is v (north).
+  /// Otherwise `a` is the value and `b` is 0.
+  final bool vector;
+  final double a;
+  final double b;
+  final String source;
+  final PlatformInt64 runMs;
+
+  /// The chart time that was read, UTC milliseconds.
+  final PlatformInt64 validMs;
+
+  /// Hours from the run to `valid_ms`.
+  final double stepOffsetH;
+
+  const PointValueDto({
+    required this.plugin,
+    required this.quantity,
+    required this.vector,
+    required this.a,
+    required this.b,
+    required this.source,
+    required this.runMs,
+    required this.validMs,
+    required this.stepOffsetH,
+  });
+
+  @override
+  int get hashCode =>
+      plugin.hashCode ^
+      quantity.hashCode ^
+      vector.hashCode ^
+      a.hashCode ^
+      b.hashCode ^
+      source.hashCode ^
+      runMs.hashCode ^
+      validMs.hashCode ^
+      stepOffsetH.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PointValueDto &&
+          runtimeType == other.runtimeType &&
+          plugin == other.plugin &&
+          quantity == other.quantity &&
+          vector == other.vector &&
+          a == other.a &&
+          b == other.b &&
+          source == other.source &&
+          runMs == other.runMs &&
+          validMs == other.validMs &&
+          stepOffsetH == other.stepOffsetH;
+}
+
 class PositionFixDto {
   final LatLonDto pos;
   final double? sogKn;
@@ -5452,60 +5616,4 @@ class WaypointDto {
           sym == other.sym &&
           note == other.note &&
           createdMs == other.createdMs;
-}
-
-/// What one shown field says at a point, in SI units: wind and current in
-/// m/s, pressure in Pa, waves in m, s and degrees true, rain in kg m-2 s-1.
-class WeatherValueDto {
-  final FieldQuantityDto quantity;
-
-  /// A vector (wind, current): `a` is u (east) and `b` is v (north).
-  /// Otherwise `a` is the value and `b` is 0.
-  final bool vector;
-  final double a;
-  final double b;
-  final String source;
-  final PlatformInt64 runMs;
-
-  /// The chart time that was read, UTC milliseconds.
-  final PlatformInt64 validMs;
-
-  /// Hours from the run to `valid_ms`.
-  final double stepOffsetH;
-
-  const WeatherValueDto({
-    required this.quantity,
-    required this.vector,
-    required this.a,
-    required this.b,
-    required this.source,
-    required this.runMs,
-    required this.validMs,
-    required this.stepOffsetH,
-  });
-
-  @override
-  int get hashCode =>
-      quantity.hashCode ^
-      vector.hashCode ^
-      a.hashCode ^
-      b.hashCode ^
-      source.hashCode ^
-      runMs.hashCode ^
-      validMs.hashCode ^
-      stepOffsetH.hashCode;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is WeatherValueDto &&
-          runtimeType == other.runtimeType &&
-          quantity == other.quantity &&
-          vector == other.vector &&
-          a == other.a &&
-          b == other.b &&
-          source == other.source &&
-          runMs == other.runMs &&
-          validMs == other.validMs &&
-          stepOffsetH == other.stepOffsetH;
 }
