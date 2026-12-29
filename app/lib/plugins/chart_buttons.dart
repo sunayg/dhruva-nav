@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/// The buttons plugins put on the chart, bottom left, two rows at most with
-/// the rest under "More", and the colour scale over them while colours are
+/// The buttons plugins put on the chart, bottom left, two rows with the rest
+/// under "More" (warnings never go there), and the colour scale over them while colours are
 /// drawn. A plugin gives words and values; the look is Dhruva's.
 library;
 
@@ -52,8 +52,10 @@ class ChartButtons extends StatelessWidget {
     if (buttons.isEmpty || across < 1) return const SizedBox.shrink();
     final room = across * _rows;
     final more = buttons.length > room;
-    final shown = more ? buttons.take(room - 1).toList() : buttons;
-    final rest = more ? buttons.sublist(room - 1) : const <ChartButtonDto>[];
+    final kept = more ? _kept(buttons, room - 1) : buttons.toSet();
+    // Both lists stay in the order given.
+    final shown = buttons.where(kept.contains).toList();
+    final rest = buttons.where((b) => !kept.contains(b)).toList();
     return ConstrainedBox(
       constraints: BoxConstraints(
         maxWidth:
@@ -73,6 +75,24 @@ class ChartButtons extends StatelessWidget {
         ],
       ),
     );
+  }
+
+  /// The buttons that are not put under "More" when [places] is all there
+  /// is room for. A warning, and a button that is only there because the
+  /// chart shows nothing of its plugin's here, has to be seen without a tap,
+  /// or an empty chart reads as "nothing there": every one of those is kept,
+  /// in a third row if need be, and the others fill what is left.
+  static Set<ChartButtonDto> _kept(List<ChartButtonDto> all, int places) {
+    final urgent = [
+      for (final b in all)
+        if (b.outsideOnly || b.level == PluginLevelDto.warning) b,
+    ];
+    return {
+      ...urgent,
+      ...all
+          .where((b) => !urgent.contains(b))
+          .take(math.max(0, places - urgent.length)),
+    };
   }
 
   Widget _button(BuildContext context, ChartButtonDto b, VoidCallback press) {

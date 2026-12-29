@@ -316,6 +316,66 @@ void main() {
     expect(api.pressedChartButtons, [(_id, 'b7')]);
   });
 
+  // A phone has room for one button and More (#250).
+  for (final phone in const [Size(360, 780), Size(411, 914)]) {
+    eachVariant('the button for an empty chart is never under More on a '
+        '${phone.width.round()} px phone', (tester, v) async {
+      const c = LatLng(18.92, 72.83);
+      api.shownAreasByPlugin = {
+        _id: [
+          GeoBoxDto(
+            south: c.latitude - 0.5,
+            west: c.longitude - 0.5,
+            north: c.latitude + 0.5,
+            east: c.longitude + 0.5,
+          ),
+        ],
+      };
+      api.chartButtonList = [
+        button('what', [text('Wind')]),
+        button('which', [text('GFS'), age(360)]),
+        button('get', [text('No harbours here. Get them')], outsideOnly: true),
+      ];
+      await start(tester, v, size: phone);
+      final map = tester.widget<FlutterMap>(find.byType(FlutterMap));
+      map.mapController!.move(LatLng(c.latitude + 3, c.longitude), 11);
+      await settle(tester);
+      expect(chip('get').hitTestable(), findsOneWidget);
+      expect(
+        find.textContaining('No harbours here', findRichText: true),
+        findsOneWidget,
+      );
+      // What did not fit is still under More.
+      if (find.byKey(const Key('chartButtonsMore')).evaluate().isNotEmpty) {
+        await tester.tap(find.byKey(const Key('chartButtonsMore')));
+        await tester.pumpAndSettle();
+        expect(chip('which'), findsOneWidget);
+      }
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  eachVariant('warnings stay out of More, however many, in their order', (
+    tester,
+    v,
+  ) async {
+    api.chartButtonList = [
+      button('a', [text('One')]),
+      button('b', [text('Two')]),
+      button('c', [text('Three')]),
+      button('d', [text('Look out')], level: PluginLevelDto.warning),
+      button('e', [text('Also this')], level: PluginLevelDto.warning),
+    ];
+    await start(tester, v, size: const Size(360, 780));
+    expect(chip('d').hitTestable(), findsOneWidget);
+    expect(chip('e').hitTestable(), findsOneWidget);
+    expect(find.byKey(const Key('chartButtonsMore')), findsOneWidget);
+    final d = tester.getRect(chip('d'));
+    final e = tester.getRect(chip('e'));
+    expect(d.top < e.top || d.left < e.left, isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
   eachVariant('with three strips on a small window the buttons go and strips '
       'stay', (tester, v) async {
     api.chartButtonList = [
