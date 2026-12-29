@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Wind barbs, WMO style (weather design §5.2).
+//! Wind barbs, WMO style (design §5.2).
 //!
 //! - The speed is in knots, rounded to the nearest 5. A half barb is 5 kn,
 //!   a full barb 10 kn and a pennant 50 kn. Under 2.5 kn is calm: a small

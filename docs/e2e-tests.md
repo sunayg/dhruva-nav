@@ -53,11 +53,8 @@ Two optional settings:
 - `E2E_KEEP_APP=1` keeps the app and its data from the last run (no
   uninstall), to check that something survives a restart.
 
-`weather-real` is the one test that uses the real network: it downloads a
-small real forecast from NOAA NOMADS and grib.bosun.io. Run it rarely and
-by hand. It needs `E2E_PUSH` pointing at a folder with a weather plugin
-package under the test id `test.weather` and one small `.grib2` file; see
-the notes at the top of the test.
+The tests here need no particular plugin. A check of one plugin belongs in
+that plugin's repository.
 
 Needs: Linux with `/dev/kvm`, the Android SDK (`~/Android/Sdk` or
 `ANDROID_HOME`), Flutter, `cargo-ndk`, the Rust target

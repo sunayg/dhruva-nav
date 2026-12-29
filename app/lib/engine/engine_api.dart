@@ -614,7 +614,7 @@ abstract class EngineApi {
     double opacity,
   );
 
-  // Field layers and the chart time (weather plan, Task B5). A
+  // Field layers and the chart time (design §5.3). A
   // fieldsChanged event says when to read [fieldLayers] and [chartTimeSteps]
   // again: a field came, went or changed, or a layer was switched.
 

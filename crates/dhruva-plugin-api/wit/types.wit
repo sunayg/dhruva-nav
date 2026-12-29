@@ -35,8 +35,18 @@ interface types {
         rate-limited,
         too-large,
         busy,
+        /// The text is for logs only: match on the case, never on words.
         unavailable(string),
+        /// The text is for logs only.
         failed(string),
+        /// There is no internet.
+        offline,
+        /// It took too long.
+        timed-out,
+        /// No room in the plugin's quota or on the disk.
+        no-room,
+        /// There is no such file.
+        not-found,
     }
 
     // ---- log
@@ -172,7 +182,7 @@ interface types {
     /// What the host tells a plugin when it starts. These are not in the
     /// protocol: the host fills them from what it was loaded with.
     record init-context {
-        /// The API version the host speaks, for example "0.1.0".
+        /// The API version the host speaks, for example "0.2.0".
         api-version: string,
         /// The whole settings object as JSON.
         settings-json: string,

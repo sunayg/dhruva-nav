@@ -698,7 +698,7 @@ impl Engine {
         let png = self.render_tile_with_vectors(z, x, y, mode, px_per_mm)?;
         let night = mode == dhruva_core::ColourMode::Night;
         let bad = |m: String| EngineError::Chart(format!("tile {z}/{x}/{y}: {m}"));
-        // Field layers that are on (weather) lie under the plugin layers:
+        // Field layers that are on lie under the plugin layers:
         // the same tiles the app is given, painted the way it paints them.
         let mut under: Vec<super::field_render::FieldTile> = Vec::new();
         let field_ms = self.field_time_ms();

@@ -466,8 +466,7 @@ interface fields {
     /// Every field the plugin may see: its own, and with `fields-read`
     /// those of other plugins. No silent winner: when two plugins publish
     /// the same quantity the list shows both.
-    /// Shown fields come first, then the other fields of the same publisher
-    /// and source, then the newest run, then by id.
+    /// The order of the list is not promised.
     list-fields: func() -> result<list<field-info>, host-error>;
 
     /// Stores a new field and returns its id. `invalid-input` if the
@@ -521,7 +520,7 @@ interface fields {
     /// no data (outside the area or the time range).
     sample: func(field-ids: list<string>, points: list<lat-lon>, time-ms: s64) -> result<list<list<f32>>, host-error>;
 
-    /// Copies the grids of a field into the plugin once, so a routing run
+    /// Copies the grids of a field into the plugin once, so a long calculation
     /// samples them in its own memory. It returns the grids that cover
     /// `from-ms` to `to-ms` *and* the step at or before `from-ms` and the
     /// step at or after `to-ms` (where they exist), so a time inside the

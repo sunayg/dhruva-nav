@@ -673,7 +673,7 @@ fn map_error(e: ureq::Error, refused: bool, no_lookup: bool, out_of_time: bool) 
         _ => false,
     };
     if out_of_time || silent {
-        return Stop::Answer(HostError::Unavailable("the request timed out".into()));
+        return Stop::Answer(HostError::TimedOut);
     }
     let unreachable = matches!(
         &e,
@@ -683,7 +683,7 @@ fn map_error(e: ureq::Error, refused: bool, no_lookup: bool, out_of_time: bool) 
         )
     );
     if no_lookup || unreachable {
-        return Stop::Answer(HostError::Unavailable("no internet".into()));
+        return Stop::Answer(HostError::Offline);
     }
     if matches!(e, ureq::Error::BodyExceedsLimit(_)) {
         return Stop::Answer(HostError::TooLarge);
@@ -790,7 +790,7 @@ pub(crate) fn run(ctx: &Ctx, f: &FetchRequest) -> Result<Reply, Stop> {
         ctx.check()?;
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            return Err(HostError::Unavailable("the request timed out".into()).into());
+            return Err(HostError::TimedOut.into());
         }
         let agent = agent(test, left, refused.clone(), no_lookup.clone())?;
         let mut rb = http::Request::builder()
@@ -904,7 +904,7 @@ fn read_error(e: &io::Error) -> Stop {
         .and_then(|i| i.downcast_ref::<ureq::Error>())
         .is_some_and(|u| matches!(u, ureq::Error::Timeout(_)));
     Stop::Answer(if timed_out {
-        HostError::Unavailable("the request timed out".into())
+        HostError::TimedOut
     } else {
         eprintln!("dhruva: plugin network: the reply broke off: {e}");
         HostError::Failed("the reply broke off".into())

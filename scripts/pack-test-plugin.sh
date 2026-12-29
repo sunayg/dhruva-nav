@@ -31,7 +31,7 @@ cat > "$dir/plugin.toml" <<'TOML'
 id = "org.example.range-rings"
 name = "Range rings"
 version = "0.1.0"
-api = "0.1.0"
+api = "0.2.0"
 author = "Dhruva contributors"
 licence = "Apache-2.0 OR MIT"
 source = "https://github.com/sunayg/dhruva-nav"

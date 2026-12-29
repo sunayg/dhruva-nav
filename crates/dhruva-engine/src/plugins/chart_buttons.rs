@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The buttons plugins put on the chart (weather flow design §4.2). The
+//! The buttons plugins put on the chart (design §4.2). The
 //! engine keeps each running plugin's last list and serves it to the app,
 //! which decides where the buttons sit and when they are hidden.
 //!

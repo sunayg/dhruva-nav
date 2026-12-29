@@ -58,8 +58,18 @@ pub enum HostError {
     RateLimited,
     TooLarge,
     Busy,
+    /// For logs only: a plugin matches on the case, never on the words.
     Unavailable(String),
+    /// For logs only, as [`Unavailable`](Self::Unavailable).
     Failed(String),
+    /// There is no internet.
+    Offline,
+    /// It took too long.
+    TimedOut,
+    /// No room in the plugin's quota or on the disk.
+    NoRoom,
+    /// There is no such file.
+    NotFound,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

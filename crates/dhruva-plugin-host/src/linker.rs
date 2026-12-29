@@ -30,7 +30,7 @@ use bindings::dhruva::plugin::{
 };
 
 /// The API version told to a plugin in `init-context`.
-pub const API_VERSION: &str = "0.1.0";
+pub const API_VERSION: &str = "0.2.0";
 
 /// How often a worker waiting for the engine looks at its deadline.
 const WAIT_POLL: Duration = Duration::from_millis(50);

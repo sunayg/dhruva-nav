@@ -1180,7 +1180,7 @@ class _ChartScreenState extends State<ChartScreen> {
           _closeStoppedShort();
         }
         if (k == PluginEventKind.fieldsChanged) _live.changed();
-        // A forecast came, went or changed, or a plugin did: read the
+        // Field data came, went or changed, or a plugin did: read the
         // layers and the steps again now, not at the next minute.
         if (k == PluginEventKind.stateChanged ||
             k == PluginEventKind.layerChanged ||
@@ -3339,7 +3339,7 @@ class _ChartScreenState extends State<ChartScreen> {
                             ),
                             children: [
                               ..._bandLayers(),
-                              // Forecast layers, drawn for the chart time:
+                              // Field layers, drawn for the chart time:
                               // above the charts, under the plugin layers.
                               FieldLayers(
                                 api: widget.api,
@@ -3352,7 +3352,7 @@ class _ChartScreenState extends State<ChartScreen> {
                                 controller: _chartTime,
                               ),
                               // Plugin layers: above the charts, packs and
-                              // forecasts, below the track, tides, marks,
+                              // fields, below the track, tides, marks,
                               // anchor ring and boat.
                               PluginLayers(
                                 api: widget.api,

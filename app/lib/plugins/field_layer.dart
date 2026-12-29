@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/// The field layers on the chart (weather plan, Task B5). Each layer
-/// that is on, and has a forecast at the chart time, is drawn from the
+/// The field layers on the chart (design §5.3). Each layer
+/// that is on, and has data at the chart time, is drawn from the
 /// engine's field tiles: a draw list (barbs, arrows, lines, numbers) through
 /// the vector painter with the plugin palette, or a PNG (shading) through a
 /// tile provider. The engine draws for the chart time, so a tile's key holds
@@ -79,7 +79,7 @@ class FieldLayers extends StatelessWidget {
     builder: (context, _) {
       // At now the clock moves on every read: the tiles are drawn for the
       // minute, so they have one key a minute (the bar reads the time
-      // again every minute while a forecast is on).
+      // again every minute while a field layer is on).
       final c = controller.time;
       final t = c.isNow ? c.utcMs - c.utcMs % 60000 : c.utcMs;
       final shown = [

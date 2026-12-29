@@ -641,7 +641,7 @@ impl Store {
             tx.pragma_update(None, "user_version", TABLES_VERSION)
                 .map_err(classify_main)?;
         }
-        // Route points keep a note and an ETA (route drafts from a routing
+        // Route points keep a note and an ETA (route drafts from a
         // plugin). Two nullable columns, added once; no version moves, so an
         // older build still opens the file (it names its columns, and
         // ignores these).

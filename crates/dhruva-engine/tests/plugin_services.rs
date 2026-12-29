@@ -1252,7 +1252,7 @@ fn the_load_carries_the_quota_and_the_folders_bytes_are_counted() {
     );
     assert_eq!(
         fill(seven + left as u64, vec![0]),
-        Err(HostError::Unavailable("no room".into())),
+        Err(HostError::NoRoom),
         "one byte more is 'no room'"
     );
 }
@@ -1459,7 +1459,7 @@ fn with_files(n: usize) -> impl FnOnce(&std::path::Path) {
 }
 
 fn no_room() -> HostError {
-    HostError::Unavailable("no room".into())
+    HostError::NoRoom
 }
 
 /// `steps` plugin-clock steps of 2 s (one ping each), each waited out until

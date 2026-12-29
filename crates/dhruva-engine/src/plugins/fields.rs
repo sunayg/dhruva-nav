@@ -5,7 +5,7 @@
 //! plugins.
 //!
 //! Every field lives in a file of the spill folder (`<data_dir>/field-cache/`,
-//! emptied when the engine starts: a forecast is not kept across restarts).
+//! emptied when the engine starts: a field is not kept across restarts).
 //! A field that is read often is also kept in memory, within the RAM budget.
 //! A field is written to its file part by part as it arrives, so a field of
 //! 16 MB is never held whole while it is received.
@@ -468,7 +468,7 @@ impl Inner {
 // ---------------------------------------------------------------- the store
 
 /// The engine's field store. Shared by every plugin and by the engine's own
-/// drawing and "weather here" reads.
+/// drawing and value-at-a-point reads.
 pub struct FieldStore {
     dir: PathBuf,
     /// False when the spill folder could not be made: nothing is stored.
@@ -482,7 +482,7 @@ pub struct FieldStore {
 
 fn host_io(e: &std::io::Error) -> HostError {
     if e.raw_os_error() == Some(libc::ENOSPC) || e.raw_os_error() == Some(libc::EDQUOT) {
-        HostError::Unavailable("no room on the disk for the field".into())
+        HostError::NoRoom
     } else {
         HostError::Failed("the field could not be written".into())
     }
@@ -1649,7 +1649,7 @@ impl FieldStore {
             let v = match self.sample(std::slice::from_ref(&id), &[(lat_deg, lon_deg)], time_ms) {
                 Ok(v) => v,
                 Err(e) => {
-                    eprintln!("dhruva: weather here: field {id:?} skipped: {e:?}");
+                    eprintln!("dhruva: value here: field {id:?} skipped: {e:?}");
                     continue;
                 }
             };

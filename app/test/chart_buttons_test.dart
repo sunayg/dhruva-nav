@@ -345,7 +345,10 @@ void main() {
     expect(chip('list'), findsNothing);
   });
 
-  eachVariant('the short sheet carries MOB and closes again', (tester, v) async {
+  eachVariant('the short sheet carries MOB and closes again', (
+    tester,
+    v,
+  ) async {
     api.chartButtonList = [
       button('list', [text('3 harbours')], opens: _list),
     ];

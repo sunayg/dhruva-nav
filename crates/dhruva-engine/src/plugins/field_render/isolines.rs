@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Isolines of pressure (isobars every 4 hPa, or 2 hPa) and of wave height
-//! (every metre), with labels, and H and L marks for pressure (weather
-//! design §5.2).
+//! (every metre), with labels, and H and L marks for pressure
+//! (design §5.2).
 //!
 //! The approach is the one of OpenCPN's grib_pi isobar overlay
 //! (`GribOverlayFactory::RenderGribIsobar`, GPL-2.0-or-later): marching

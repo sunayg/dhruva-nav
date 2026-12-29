@@ -51,7 +51,7 @@ PointValueDto _v(
   bool vector = false,
   String source = 'GFS 0.25° · NOAA',
 }) => PointValueDto(
-  plugin: 'org.example.weather',
+  plugin: 'org.example.buoys',
   quantity: q,
   vector: vector,
   a: a,
@@ -178,7 +178,7 @@ void main() {
     test('an hour fraction shows one decimal and the sign', () {
       final b = one([
         PointValueDto(
-          plugin: 'org.example.weather',
+          plugin: 'org.example.buoys',
           quantity: FieldQuantityDto.pressure,
           vector: false,
           a: 100000,
@@ -213,8 +213,7 @@ void main() {
                   context,
                   ObjectsAtDto(cell: cell, objects: objects),
                   fields: [
-                    for (final b in fieldBlocks(weather, w.units))
-                      ('Weather', b),
+                    for (final b in fieldBlocks(weather, w.units)) ('Buoys', b),
                   ],
                 ),
                 child: const Text('open'),
@@ -233,12 +232,12 @@ void main() {
       v,
     ) async {
       await show(tester, v, weather: _sailing, view: const Size(500, 1800));
-      expect(find.text('Weather'), findsOneWidget);
+      expect(find.text('Buoys'), findsOneWidget);
       expect(find.text('18 kn from 240°'), findsOneWidget);
       expect(find.text('1009 hPa'), findsOneWidget);
       expect(find.text('GFS 0.25°, run 18Z, +8 h · Wed 02:00'), findsOneWidget);
       final weather = tester.getRect(
-        find.byKey(const Key('fieldsHere_org.example.weather')),
+        find.byKey(const Key('fieldsHere_org.example.buoys')),
       );
       final objects = tester.getRect(find.text('Gong 4'));
       expect(weather.bottom, lessThanOrEqualTo(objects.top));
@@ -258,7 +257,7 @@ void main() {
         const Variant(UiDensity.compact, false, ColourModeDto.day),
         weather: const [],
       );
-      expect(find.text('Weather'), findsNothing);
+      expect(find.text('Buoys'), findsNothing);
       expect(find.text('Gong 4'), findsOneWidget);
     });
 
@@ -272,7 +271,7 @@ void main() {
         objects: const [],
         weather: _sailing,
       );
-      expect(find.text('Weather'), findsOneWidget);
+      expect(find.text('Buoys'), findsOneWidget);
       expect(find.text('Chart objects'), findsNothing);
     });
   });
@@ -284,7 +283,7 @@ void main() {
       await installInto(
         api,
         offerOf(
-          manifest: manifestOf(id: 'org.example.weather', name: 'Weather'),
+          manifest: manifestOf(id: 'org.example.buoys', name: 'Buoys'),
         ),
       );
       api.pointValues = _sailing;
@@ -303,7 +302,7 @@ void main() {
       await tester.tapAt(tester.getCenter(find.byType(FlutterMap)));
       await tester.pump(const Duration(milliseconds: 500));
       expect(api.fieldsAsked, hasLength(1));
-      expect(find.text('Weather'), findsOneWidget);
+      expect(find.text('Buoys'), findsOneWidget);
       expect(find.text('Gong 4'), findsOneWidget);
     });
 
@@ -325,7 +324,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
       await tester.tapAt(tester.getCenter(find.byType(FlutterMap)));
       await tester.pump(const Duration(milliseconds: 500));
-      expect(find.text('Weather'), findsNothing);
+      expect(find.text('Buoys'), findsNothing);
       expect(find.text('Gong 4'), findsOneWidget);
     });
   });

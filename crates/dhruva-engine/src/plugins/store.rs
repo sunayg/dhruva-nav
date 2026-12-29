@@ -70,8 +70,8 @@ CREATE TABLE flags (
 );
 ";
 
-/// What version 2 adds: the user's choice for each field layer (weather
-/// plan, Task B3). `layer` is the engine's id of the field layer, `look`
+/// What version 2 adds: the user's choice for each field layer (field
+/// layers). `layer` is the engine's id of the field layer, `look`
 /// the name of the look.
 const SCHEMA_V2: &str = "
 CREATE TABLE field_layer_prefs (

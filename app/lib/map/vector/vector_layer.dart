@@ -58,7 +58,7 @@ class VectorChartLayer extends StatefulWidget {
 
   /// A new [generation] does not empty the layer: the tiles of the older
   /// generation stay drawn, each until its tile of the new one arrives (a
-  /// forecast whose time moves: no blank frame between two steps). A tile
+  /// layer whose time moves: no blank frame between two steps). A tile
   /// of an older generation never lands over a newer one, and a request for
   /// an older generation that has not started is dropped.
   final bool keepStale;

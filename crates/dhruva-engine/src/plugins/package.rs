@@ -39,7 +39,31 @@ use zip::ZipArchive;
 use super::{HostKind, PluginStore};
 
 /// The `dhruva:plugin` API this build supports (same as the host's).
-pub const SUPPORTED_API: Version = Version::new(0, 1, 0);
+pub const SUPPORTED_API: Version = Version::new(0, 2, 0);
+/// How a plugin's API version sits with this build's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApiFit {
+    Fits,
+    /// Made for an API this build no longer has.
+    Older,
+    Newer,
+}
+
+/// From 1.0, a plugin of an earlier minor runs; while the major is 0 the
+/// API still changes, so only the same minor does.
+pub fn api_fit(api: &Version) -> ApiFit {
+    use std::cmp::Ordering;
+    match api.major.cmp(&SUPPORTED_API.major) {
+        Ordering::Less => ApiFit::Older,
+        Ordering::Greater => ApiFit::Newer,
+        Ordering::Equal => match api.minor.cmp(&SUPPORTED_API.minor) {
+            Ordering::Greater => ApiFit::Newer,
+            Ordering::Less if SUPPORTED_API.major == 0 => ApiFit::Older,
+            _ => ApiFit::Fits,
+        },
+    }
+}
+
 /// At most this many zip entries (spec §8.2).
 pub const MAX_ENTRIES: usize = 64;
 /// At most this many bytes unpacked in total.
@@ -65,16 +89,7 @@ const PUBKEY: &str = "plugin.toml.pub";
 
 /// Names of built-in plugins and of the plugin system itself. Compared
 /// without case and with spaces folded. (Spec §8.2.)
-const RESERVED_NAMES: &[&str] = &[
-    "weather",
-    "weather routing",
-    "routing",
-    "tides",
-    "charts",
-    "anchor watch",
-    "plugins",
-    "dhruva",
-];
+const RESERVED_NAMES: &[&str] = &["tides", "charts", "anchor watch", "plugins", "dhruva"];
 
 /// A network host a plugin may reach (spec §8.1).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -206,6 +221,8 @@ pub enum PackageError {
     ReservedId(String),
     #[error("Needs a newer Dhruva (plugin API {0})")]
     ApiTooNew(Version),
+    #[error("This plugin was made for an older Dhruva. Get a newer version of it.")]
+    ApiTooOld,
     #[error("the signature does not match")]
     BadSignature,
     #[error("plugin.wasm is not a WebAssembly component")]
@@ -562,14 +579,10 @@ fn open_reader<R: Read + Seek>(mut file: R, len: u64) -> Result<Package, Package
         }
     }
 
-    if manifest.api.major != SUPPORTED_API.major {
-        if manifest.api.major > SUPPORTED_API.major {
-            return Err(PackageError::ApiTooNew(manifest.api.clone()));
-        }
-        return Err(bad("api is older than this Dhruva supports"));
-    }
-    if manifest.api.minor > SUPPORTED_API.minor {
-        return Err(PackageError::ApiTooNew(manifest.api.clone()));
+    match api_fit(&manifest.api) {
+        ApiFit::Fits => {}
+        ApiFit::Older => return Err(PackageError::ApiTooOld),
+        ApiFit::Newer => return Err(PackageError::ApiTooNew(manifest.api.clone())),
     }
 
     if !is_component(&files[WASM]) {
@@ -604,13 +617,16 @@ fn is_component(wasm: &[u8]) -> bool {
     wasm.len() >= 8 && wasm[..4] == *b"\0asm" && wasm[4..8] == [0x0d, 0x00, 0x01, 0x00]
 }
 
-fn is_reserved_name(name: &str) -> bool {
-    let folded = name
-        .split_whitespace()
+/// A name as it is compared: without case, spaces folded.
+pub(super) fn folded_name(name: &str) -> String {
+    name.split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
-        .to_lowercase();
-    RESERVED_NAMES.contains(&folded.as_str())
+        .to_lowercase()
+}
+
+fn is_reserved_name(name: &str) -> bool {
+    RESERVED_NAMES.contains(&folded_name(name).as_str())
 }
 
 #[derive(Deserialize)]

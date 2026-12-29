@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/// The chart time and the bar that moves it (weather plan, Task B5; design
+/// The chart time and the bar that moves it (design
 /// §5.3). The time lives in the engine; [ChartTimeController] only asks for
-/// it and asks to change it. The bar shows while a forecast (a field layer)
+/// it and asks to change it. The bar shows while a field layer
 /// or a time-based plugin layer is on. The boat, track, route and alarms
-/// always stay at now: only forecasts and timed layers move.
+/// always stay at now: only fields and timed layers move.
 ///
 /// The engine's `set_chart_time` does nothing where there is no plugin
 /// system. The controller therefore never assumes a change took: after each
@@ -37,7 +37,7 @@ class ChartTimeController extends ChangeNotifier {
 
   final EngineApi api;
 
-  /// How much forecast one play tick moves (1 h, every 0.5 s).
+  /// How much time one play tick moves (1 h, every 0.5 s).
   final Duration playStep;
   final Duration playEvery;
   final int Function() _nowMs;
@@ -101,7 +101,7 @@ class ChartTimeController extends ChangeNotifier {
       time = api.chartTime();
       if (!visible) {
         // Nothing moves with time any more: the chart goes back to now, so
-        // no forecast is left behind where no bar can bring it back.
+        // no later time is left behind where no bar can bring it back.
         _stopPlaying();
         if (!time.isNow) {
           api.setChartTime(null);
@@ -147,7 +147,7 @@ class ChartTimeController extends ChangeNotifier {
   }
 
   /// The rows again after a move by hand: at another time a layer may show
-  /// another run (an older one where the newest has no forecast), and the
+  /// another run (an older one where the newest has no data), and the
   /// row names the run shown. Not on every Play tick; at its end.
   void _reread() {
     if (!_disposed) unawaited(refresh());
@@ -360,7 +360,7 @@ class _TimeBarBody extends StatelessWidget {
   }
 }
 
-/// The slider: the forecast's span, a thumb at the chart time, a thin mark
+/// The slider: the data's span, a thumb at the chart time, a thin mark
 /// at now and a tick with its weekday at each midnight.
 class _TimeSlider extends StatefulWidget {
   const _TimeSlider({required this.controller, required this.units});

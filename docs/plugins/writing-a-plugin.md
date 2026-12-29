@@ -8,6 +8,29 @@ file. It runs in a separate plugin-host process, not in the engine.
 This guide uses the sample plugin `plugins/range-rings` (rings of 1, 2, 3 ...
 nm around a saved mark). Read its source next to this text.
 
+## The rules
+
+1. **Nothing is tightly coupled.** The app names no plugin and works with
+   none. So must your plugin with every other:
+   - read data by its quantity, never by who published it;
+   - say what is missing when nothing publishes it, and keep the rest working;
+   - match on the case of an error, never on its text;
+   - do not rely on the order of a list (`list-fields` promises none);
+   - keep working when a permission is switched off or a field goes.
+2. **Safety stays in the app.** No alarm, man overboard or anchor watch
+   depends on a plugin, and no plugin can cover them.
+3. **Ask first.** A plugin gets only the access the person allows.
+4. **The person decides.** You can suggest a route, mark or track; none is
+   saved without a yes.
+5. **The app owns the look.** You give words and actions; the app does size,
+   colour, night and place.
+6. **Two uses or it stays out.** A new part of the API must suit at least two
+   different kinds of plugin.
+7. **A 1.x update never breaks a plugin.** New things are only added. This is
+   not in force until 1.0.
+8. **Say what's wrong and leave cleanly.** A stopped plugin says why in plain
+   words. Removing it takes its buttons and layers with it.
+
 ## What a plugin can and cannot do
 
 A plugin can:
@@ -31,16 +54,17 @@ features work with every plugin off.
 
 The API is the WIT package `dhruva:plugin` in
 `crates/dhruva-plugin-api/wit`. It is **0.x until the end of stage 5**
-(today `0.1.0`). Until then it can still change: a plugin built for 0.1.0
-may need a rebuild for a later 0.x. After 1.0.0 a published type never
+(today `0.2.0`). Until then it can still change: a plugin built for one 0.x
+does not load on another, and needs a rebuild. After 1.0.0 a published type never
 changes; new things arrive as new functions and interfaces, and older major
 versions stay supported side by side.
 
-Your manifest names the API version you built for (`api = "0.1.0"`). Dhruva
-today supports API 0.1.x. It refuses a plugin built for a newer API (a newer
-minor or major version), with "Needs a newer Dhruva", and refuses one built
-for an older major version, with "api is older than this Dhruva supports".
-Older minor versions of the same major version are accepted.
+Your manifest names the API version you built for (`api = "0.2.0"`). Dhruva
+today supports API 0.2.x. It refuses a plugin built for a newer API, with
+"Needs a newer Dhruva", and one built for an older one, with "This plugin was
+made for an older Dhruva. Get a newer version of it." From 1.0, older minor
+versions of the same major version are accepted. One already installed that
+no longer fits is stopped, and says that it needs an update.
 
 A built plugin that does not link with this Dhruva (it imports a version of
 the `dhruva:plugin` interface that this Dhruva does not provide, or a
@@ -433,11 +457,9 @@ other plugins with `fields_read` can read them. Read the comments on
   name, and "Show on the chart"). Off hides your fields, layers and chart
   buttons, and stays off after a restart. It comes back on when the person
   says so, or when a job they started calls `show`.
-- `list-fields` puts shown fields first, then the other fields of the same
-  publisher and source, then the newest run, then by id. So a plugin that
-  takes the first field of a quantity gets the model on the chart, also
-  while the chart shows another quantity of it. `shown` on a field says it
-  is drawn now and its plugin is switched on.
+- `list-fields` promises no order. To follow the chart, take the fields with
+  `shown` set (drawn now, and their plugin is switched on); otherwise choose
+  by quantity, run time and area.
 - Shown fields are never dropped for room. Other old runs are: remove them
   when you no longer need them, or the store drops them.
 - Limits: at most 64 fields a plugin, 4,000,000 points a grid, 241 time
@@ -480,7 +502,7 @@ The sample's manifest:
 id = "org.example.range-rings"
 name = "Range rings"
 version = "0.1.0"
-api = "0.1.0"
+api = "0.2.0"
 author = "Dhruva contributors"
 licence = "MIT"
 source = "https://github.com/sunayg/dhruva-nav"
@@ -551,15 +573,14 @@ hosts.
 **Downloads to a file.** A `fetch` with `to-file` writes the body into your
 data folder, in the engine, and counts against the folder's quota and its
 10,000 entries. If the body does not fit, the call returns `too-large` and
-no file is left. (A `storage` write over the same room returns
-`unavailable("no room")`: storage says "no room", a download says too
-large.)
+no file is left. (A `storage` write over the same room returns `no-room`:
+storage says `no-room`, a download says `too-large`.)
 
 A request that gets no answer says one of three things, and only these:
-`unavailable("no internet")` when the name can't be looked up or the network
-is unreachable, `unavailable("the request timed out")` for any time-out, the
-connect one included, and `failed("could not connect")` for the rest. Say to
-the person which it was: they can act on the first two.
+`offline` when the name can't be looked up or the network is unreachable,
+`timed-out` for any time-out, the connect one included, and `failed` for the
+rest. Say to the person which it was: they can act on the first two. The text
+in `failed` and `unavailable` is for logs only.
 
 ### Files: your data folder and picked files
 
@@ -605,13 +626,13 @@ How it works:
 - **Room.** The quota is `storage_mib` from the manifest. It counts the
   bytes plus 4 KiB for each file. The folder also holds at most 10,000
   files and folders together. A write that would pass the quota, or make an
-  entry past that number, writes nothing and returns `unavailable("no room")`
+  entry past that number, writes nothing and returns `no-room`
   (`ErrorKind::StorageFull` from `StorageFile`). A full disk gives the same
   answer but may leave part of the write, so to replace a file safely write a
   temporary name (`state.tmp`), then `rename` it over the old one. With
   `storage_mib = 0` every call is refused with `not-allowed`. Downloads
   (`fetch` with `to-file`) count against the same quota and the same 10,000
-  entries, but they answer differently: **storage says "no room"; a
+  entries, but they answer differently: **storage says `no-room`; a
   download over the room says `too-large`.** A download that replaces a file
   that is already there makes no new entry.
 - **Busy.** If the engine's file queue is full it returns `busy`. That
@@ -741,7 +762,7 @@ fn draws_three_rings() {
   (64 MiB unless `.storage_bytes` says another) and leaves it alone. The
   folder has the engine's rules: the same names, parts of at most 1 MiB,
   the same quota (bytes plus 4 KiB a file), the same cap of 10,000 files and
-  folders, and "no room" for a write over either. A download's `to-file`
+  folders, and `no-room` for a write over either. A download's `to-file`
   name is one plain name of at most 128 bytes, as in the engine, and a
   download over the room is `too-large`, as in the engine. One difference: a
   download that replaces a file needs room only for what the file grows by

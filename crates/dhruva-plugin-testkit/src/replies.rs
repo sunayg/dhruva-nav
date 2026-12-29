@@ -6,7 +6,7 @@
 //!
 //! ```json
 //! [
-//!   { "request": { "method": "GET", "url": "https://api.example.org/forecast?lat=60" },
+//!   { "request": { "method": "GET", "url": "https://api.example.org/table?lat=60" },
 //!     "reply":   { "status": 200,
 //!                  "headers": [["content-type", "application/json"]],
 //!                  "body": "{\"wind_kn\": 12}" } },

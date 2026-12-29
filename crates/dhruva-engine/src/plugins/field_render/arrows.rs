@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Arrows for current, wind and waves (weather design §5.2).
+//! Arrows for current, wind and waves (design §5.2).
 //!
 //! - Current and wind: the arrow points where the water or the air goes
 //!   (u east, v north), coloured by speed from the ramps of the colour

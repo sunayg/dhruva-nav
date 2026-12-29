@@ -137,7 +137,7 @@ const FIX_EVERY: Duration = Duration::from_secs(1);
 const HOST_EXTRA_BYTES: u64 = 256 << 20;
 /// A plugin is told that the list of fields changed at most this often.
 const FIELDS_EVERY: Duration = Duration::from_secs(1);
-/// The app is told that forecasts changed at most this often.
+/// The app is told that fields changed at most this often.
 const FIELDS_APP_EVERY: Duration = Duration::from_millis(250);
 /// Longest the supervisor sleeps without looking at its timers.
 const MAX_WAIT: Duration = Duration::from_secs(1);
@@ -783,7 +783,7 @@ struct Sup {
     next_call: u64,
     /// The next id for a job a plugin starts (`jobs.start`).
     next_job: u64,
-    /// "Forecasts changed" for the app.
+    /// "Fields changed" for the app.
     fields_gate: Gate,
     next_generation: u64,
     foreground: bool,
@@ -1674,16 +1674,24 @@ impl Sup {
         self.emit(PluginEvent::Notice(view));
     }
 
+    /// The name of an installed plugin that no longer fits this app's API.
+    fn outdated(&self, id: &str) -> Option<String> {
+        let api = self.installed_manifest(id)?.api;
+        (super::package::api_fit(&api) != super::package::ApiFit::Fits)
+            .then(|| self.plugin_name(id))
+    }
+
+    fn installed_manifest(&self, id: &str) -> Option<super::package::Manifest> {
+        let dir = self.shared.files.as_ref()?.folder(id).ok()?;
+        let bytes = std::fs::read(dir.join(super::code::MANIFEST)).ok()?;
+        super::package::read_manifest(&bytes).ok()
+    }
+
     /// The name of a plugin for its notices: the one in its manifest, or its
     /// id if there is none (it is plain text, 80 characters at most).
     fn plugin_name(&self, id: &str) -> String {
         let name = self
-            .shared
-            .files
-            .as_ref()
-            .and_then(|f| f.folder(id).ok())
-            .and_then(|d| std::fs::read(d.join(super::code::MANIFEST)).ok())
-            .and_then(|b| super::package::read_manifest(&b).ok())
+            .installed_manifest(id)
             .map(|m| m.name)
             .filter(|n| !n.trim().is_empty());
         super::notices::clean_title(name.as_deref().unwrap_or(id))
@@ -2017,6 +2025,20 @@ impl Sup {
                 id,
                 PluginState::Stopped {
                     reason: super::KEY_WITHDRAWN_TEXT.into(),
+                },
+            );
+            return;
+        }
+        // Built for an API this app does not have: it cannot load, so it
+        // offers no panel. Its Menu row, by its name, is where a person
+        // hears why. Not a fault, so no strike; its files stay as they are.
+        if let Some(name) = self.outdated(id) {
+            lock(&self.shared.stopped_panels)
+                .insert(id.to_string(), vec![(String::new(), String::new(), true)]);
+            self.set_state(
+                id,
+                PluginState::Stopped {
+                    reason: format!("{name} needs an update to work with this version of Dhruva."),
                 },
             );
             return;
@@ -4960,7 +4982,7 @@ fn storage_names(op: &StorageOp) -> Vec<&str> {
 /// "No room": a write that would pass the quota and a full disk look the
 /// same to a plugin (it can do nothing about which).
 fn no_room() -> HostError {
-    HostError::Unavailable("no room".into())
+    HostError::NoRoom
 }
 
 /// One storage call on the plugin's folder. Writes and growth are refused
@@ -4971,7 +4993,6 @@ fn run_storage(f: &Folder, op: StorageOp, shared: &Shared) -> Result<Reply, Host
     let room = |r: Result<(), HostError>| {
         r.map_err(|e| match e {
             HostError::TooLarge => no_room(),
-            HostError::Unavailable(t) if t.starts_with("no room") => no_room(),
             e => e,
         })
     };

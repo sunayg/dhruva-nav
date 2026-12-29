@@ -133,7 +133,7 @@ fn manifest(s: &Spec) -> String {
             .join(", ")
     };
     let mut m = format!(
-        "id = \"{}\"\nname = \"Net test\"\nversion = \"1.0.0\"\napi = \"0.1.0\"\nauthor = \"A\"\n\
+        "id = \"{}\"\nname = \"Net test\"\nversion = \"1.0.0\"\napi = \"0.2.0\"\nauthor = \"A\"\n\
          licence = \"MIT\"\nsource = \"https://example.org/p\"\ndescription = \"A test.\"\n[permissions]\n",
         s.id
     );
@@ -1823,7 +1823,7 @@ fn no_name_lookup_is_no_internet() {
     let h = r.up(&[A], &[]);
     // A name that is nowhere.
     r.resolver.map.lock().unwrap().insert(HOST.into(), vec![]);
-    let none = Err(HostError::Unavailable("no internet".into()));
+    let none = Err(HostError::Offline);
     assert_eq!(r.fetch(&h, A, &format!("https://{HOST}/")), none);
 }
 
@@ -1836,7 +1836,7 @@ fn a_silent_connect_is_a_time_out() {
         n.connect_timeout = Some(Duration::from_millis(300));
     });
     let h = r.up(&[A], &[]);
-    let late = Err(HostError::Unavailable("the request timed out".into()));
+    let late = Err(HostError::TimedOut);
     assert_eq!(r.fetch(&h, A, &format!("https://{HOST}:{port}/")), late);
     drop(l);
 }
@@ -2178,7 +2178,7 @@ fn a_reply_that_stops_coming_ends_after_the_idle_time() {
         A,
         Request::Fetch(to_file(&url(&s, "/stall"), "map.bin")),
     );
-    assert!(matches!(res, Err(HostError::Unavailable(_))), "{res:?}");
+    assert!(matches!(res, Err(HostError::TimedOut)), "{res:?}");
     stuck_rx.recv_timeout(WAIT).unwrap();
     assert_eq!(std::fs::read_dir(r.data_dir(A)).unwrap().count(), 0);
     wait_until("the slot is free", || {
@@ -2186,7 +2186,7 @@ fn a_reply_that_stops_coming_ends_after_the_idle_time() {
     });
     // In memory.
     let res = r.fetch(&host, A, &url(&s, "/stall"));
-    assert!(matches!(res, Err(HostError::Unavailable(_))), "{res:?}");
+    assert!(matches!(res, Err(HostError::TimedOut)), "{res:?}");
     wait_until("the slot is free again", || {
         r.engine.plugin_fetch_counts(A) == (0, 0)
     });
@@ -2238,7 +2238,7 @@ fn slow_download_continues_past_ten_minutes() {
     });
     let host = r.up(&[A], &[]);
     let res = r.fetch(&host, A, &url(&s, "/slow"));
-    assert!(matches!(res, Err(HostError::Unavailable(_))), "{res:?}");
+    assert!(matches!(res, Err(HostError::TimedOut)), "{res:?}");
     let res = r.ask(
         &host,
         A,
@@ -2268,7 +2268,7 @@ fn download_ends_at_sixty_minutes() {
         A,
         Request::Fetch(to_file(&url(&s, "/long"), "map.bin")),
     );
-    assert!(matches!(res, Err(HostError::Unavailable(_))), "{res:?}");
+    assert!(matches!(res, Err(HostError::TimedOut)), "{res:?}");
     // The partial file is gone and the slot is free.
     assert_eq!(std::fs::read_dir(r.data_dir(A)).unwrap().count(), 0);
     wait_until("the slot is free", || {
@@ -2302,7 +2302,7 @@ fn stall_still_ends_after_30_s() {
         A,
         Request::Fetch(to_file(&url(&s, "/stall"), "map.bin")),
     );
-    assert!(matches!(res, Err(HostError::Unavailable(_))), "{res:?}");
+    assert!(matches!(res, Err(HostError::TimedOut)), "{res:?}");
     assert_eq!(std::fs::read_dir(r.data_dir(A)).unwrap().count(), 0);
     let _ = go_tx.send(());
 }
@@ -2326,7 +2326,7 @@ fn one_deadline_spans_all_the_redirects() {
     });
     let host = r.up(&[A], &[]);
     let res = r.fetch(&host, A, &url(&s, "/1"));
-    assert!(matches!(res, Err(HostError::Unavailable(_))), "{res:?}");
+    assert!(matches!(res, Err(HostError::TimedOut)), "{res:?}");
     // Without the chain, in time.
     assert!(r.fetch(&host, A, &url(&s, "/3")).is_ok());
 }
@@ -2537,10 +2537,7 @@ fn an_over_quota_write_is_no_room_to_the_real_guest_and_writes_nothing_more() {
     let (dir, e, logs) = storage_ops_engine(quota, None);
     let lines = run_script(&e, &logs, "over-quota");
     let fill = lines.iter().find(|l| l.starts_with("fill")).unwrap();
-    assert!(
-        fill.contains("Unavailable") && fill.contains("no room"),
-        "{fill}"
-    );
+    assert!(fill.contains("NoRoom"), "{fill}");
     // What reached the disk fits the quota (bytes and 4 KiB for the file).
     let len = std::fs::metadata(plugin_data(&dir).join("big.bin"))
         .unwrap()
@@ -2556,7 +2553,7 @@ fn an_over_quota_write_is_no_room_to_the_real_guest_and_writes_nothing_more() {
     if room_left > 4096 {
         assert_eq!(small, "small ok");
     } else {
-        assert!(small.contains("no room"), "{small}");
+        assert!(small.contains("NoRoom"), "{small}");
     }
     wait_until("the file workers are idle", || e.plugin_file_pool_idle());
     let on_disk = dhruva_engine::plugins::services::scan_folder(&plugin_data(&dir), 1000, 8).bytes;
@@ -2581,7 +2578,7 @@ fn a_full_disk_is_no_room_to_the_real_guest_and_the_count_stays_right() {
     let (dir, e, logs) = storage_ops_engine(1 << 20, Some(hook));
     let lines = run_script(&e, &logs, "disk-full");
     assert!(
-        lines[0].starts_with("first err") && lines[0].contains("no room"),
+        lines[0].starts_with("first err") && lines[0].contains("NoRoom"),
         "{lines:?}"
     );
     assert_eq!(lines[1], "second ok");

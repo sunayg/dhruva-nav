@@ -90,11 +90,11 @@ fn bad(m: &'static str) -> HostError {
 }
 
 fn no_room() -> HostError {
-    HostError::Unavailable("no room on the disk".into())
+    HostError::NoRoom
 }
 
 fn too_many() -> HostError {
-    HostError::Unavailable("no room: the folder holds as many files and folders as it may".into())
+    HostError::NoRoom
 }
 
 fn errno(e: Errno) -> HostError {
@@ -105,7 +105,7 @@ fn errno(e: Errno) -> HostError {
         Errno::LOOP | Errno::NOTDIR | Errno::ISDIR | Errno::NXIO | Errno::MLINK => {
             bad("not a plain file or folder")
         }
-        Errno::NOENT => bad("no such file"),
+        Errno::NOENT => HostError::NotFound,
         Errno::NAMETOOLONG => bad("the file name is too long"),
         e => HostError::Failed(format!("cannot use the file: {e}")),
     }
@@ -145,7 +145,7 @@ impl From<HostError> for Fail {
 impl From<Fail> for HostError {
     fn from(f: Fail) -> Self {
         match f {
-            Fail::Missing => bad("no such file"),
+            Fail::Missing => HostError::NotFound,
             Fail::Host(e) => e,
         }
     }
@@ -623,7 +623,7 @@ impl Folder {
         let parent = o.chain.last().map(|f| f.as_fd()).unwrap_or(root);
         let leaf = parts[parts.len() - 1];
         let Some(st) = self.stat_leaf(parent, leaf)? else {
-            return Err(bad("no such file"));
+            return Err(HostError::NotFound);
         };
         rustix::fs::unlinkat(parent, leaf, AtFlags::empty()).map_err(errno)?;
         self.cell.settle(0, Some(st.st_size.max(0) as u64), None);
@@ -643,7 +643,7 @@ impl Folder {
         let fparent = fo.chain.last().map(|f| f.as_fd()).unwrap_or(root);
         let fleaf = fp[fp.len() - 1];
         let Some(src) = self.stat_leaf(fparent, fleaf)? else {
-            return Err(bad("no such file"));
+            return Err(HostError::NotFound);
         };
         one_link(&src)?;
         if from == to {

@@ -170,7 +170,7 @@ pub enum PluginEvent {
     },
     /// `Engine::plugin_jobs` changed. At most four a second.
     JobsChanged,
-    /// A forecast field was published, replaced, removed or dropped, or a
+    /// A field was published, replaced, removed or dropped, or a
     /// field layer was switched or changed its look: read `field_layers`
     /// and `chart_time_steps` again. At most four a second.
     FieldsChanged,

@@ -4969,7 +4969,7 @@ impl From<dhruva_engine::plugins::PluginLayerInfo> for PluginLayerInfoDto {
     }
 }
 
-// Weather fields and the chart time (weather plan, Task B5). The engine
+// Fields and the chart time (design §5.3). The engine
 // keeps the fields, the chart time and the drawing; these types carry what
 // the app shows.
 
@@ -5220,7 +5220,7 @@ pub enum PluginEventKind {
     HostRestarted,
     /// Read `plugin_jobs()`.
     JobsChanged,
-    /// A forecast came, went or changed, or a forecast layer was switched:
+    /// Field data came, went or changed, or a field layer was switched:
     /// read `field_layers` and `chart_time_steps`.
     FieldsChanged,
     /// Read `plugin_chart_buttons()`.
@@ -5381,7 +5381,7 @@ pub struct DraftPointDto {
     pub at: LatLonDto,
     /// A track point's time, when it has one.
     pub time_ms: Option<i64>,
-    /// A route point's note (a route draft from a routing plugin), plain
+    /// A route point's note (a route draft from a plugin), plain
     /// text.
     pub note: Option<String>,
     /// When the boat is expected at a route point, UTC ms.
@@ -5905,7 +5905,7 @@ impl DhruvaEngine {
         Ok(self.engine.set_plugin_layer(&plugin, &layer, on, opacity)?)
     }
 
-    /// The weather field layers, for the rows under Layers.
+    /// The field layers, for the rows under Layers.
     pub fn field_layers(&self) -> Vec<FieldLayerDto> {
         self.engine
             .field_layers()
@@ -5987,7 +5987,7 @@ impl DhruvaEngine {
         self.engine.set_chart_time(utc_ms);
     }
 
-    /// The steps of the time bar: the forecast steps of the layers that
+    /// The steps of the time bar: the data steps of the layers that
     /// are on, sorted, no repeats.
     pub fn chart_time_steps(&self) -> Vec<i64> {
         self.engine.chart_time_steps()
@@ -6857,7 +6857,7 @@ mod tests {
             "plugin_set_colour_mode",
             e.plugin_set_colour_mode(ColourModeDto::Dusk)
         );
-        // The sync weather calls.
+        // The sync field calls.
         call!("set_chart_time", e.set_chart_time(Some(1_000)));
         call!("chart_time", e.chart_time());
         call!("set_foreground", e.set_foreground(true));
@@ -7706,7 +7706,7 @@ mod tests {
             id: "a.b".into(),
             name: "Rings".into(),
             version: "1.2.3".parse().unwrap(),
-            api: "0.1.0".parse().unwrap(),
+            api: "0.2.0".parse().unwrap(),
             author: "Me".into(),
             licence: "MIT".into(),
             source: None,

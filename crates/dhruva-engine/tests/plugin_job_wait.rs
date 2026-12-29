@@ -8,6 +8,8 @@ mod common;
 mod fake_host;
 #[path = "support/net_server.rs"]
 mod net_server;
+#[path = "support/pkg.rs"]
+mod pkg;
 
 use std::net::IpAddr;
 use std::sync::mpsc::{Receiver, channel};
@@ -95,9 +97,9 @@ fn manifest(s: &Spec) -> String {
             .join(", ")
     };
     let mut m = format!(
-        "id = \"{}\"\nname = \"Net test\"\nversion = \"1.0.0\"\napi = \"0.1.0\"\nauthor = \"A\"\n\
+        "id = \"{}\"\nname = \"Net test {}\"\nversion = \"1.0.0\"\napi = \"0.2.0\"\nauthor = \"A\"\n\
          licence = \"MIT\"\nsource = \"https://example.org/p\"\ndescription = \"A test.\"\n[permissions]\n",
-        s.id
+        s.id, s.id
     );
     for p in s.perms {
         let n = match p {
@@ -502,4 +504,47 @@ fn presses_left_when_the_job_ends_reach_on_ui_in_order() {
     assert_eq!(node, "two");
     done(&h, first);
     assert_eq!(ui_call(&h).1, "go");
+}
+
+/// Updating one plugin is nothing to another: its job, its panel and its
+/// run are as before.
+#[test]
+fn a_plugin_update_leaves_the_other_running() {
+    const B: &str = "org.example.b";
+    let r = Rig::new(&[spec(A), spec(B)], &[], true);
+    let h = r.up(&[A, B], &["main"]);
+    let tree = UiNode::new("root", UiKind::Column, vec![button("go")]);
+    let set = Request::SetPanel {
+        panel: "main".into(),
+        tree,
+    };
+    assert_eq!(r.ask(&h, B, set), Ok(Reply::Done));
+    r.engine.plugin_test_start_job(B, 7, "get");
+    h.wait_for(WAIT, |m| {
+        matches!(
+            m,
+            ToHost::Call {
+                call: Call::Job { .. },
+                ..
+            }
+        )
+    })
+    .expect("no job call");
+    let panel = r.engine.plugin_panel(B, "main");
+    assert!(panel.is_some());
+
+    let file = r.dir.path().join("a.dhruvaplugin");
+    let wasm = pkg::component("a2");
+    let update = pkg::package_named(A, &format!("Net test {A}"), "1.1.0", &wasm, "", None, "MIT");
+    std::fs::write(&file, update).unwrap();
+    let offer = r.engine.plugin_inspect(&file).unwrap();
+    r.engine.plugin_install(offer.token, true, false).unwrap();
+    r.engine.plugins_barrier();
+
+    assert_eq!(r.state(B), Some(PluginState::Running));
+    assert_eq!(r.engine.plugin_panel(B, "main"), panel);
+    // Its job still hears presses.
+    let next = r.ask(&h, B, Request::NextPress { job: 7 });
+    assert_eq!(next, Ok(Reply::Press(None)));
+    assert_eq!(r.strikes(B), 0);
 }

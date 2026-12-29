@@ -578,7 +578,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// The smallest height of anything tappable, whatever the type size.
   final double tapFloor;
 
-  /// The forecast time bar: its height (the line of text and the row of
+  /// The chart time bar: its height (the line of text and the row of
   /// buttons) and the side of its buttons.
   final double timeBarHeight;
   final double timeBarButton;
@@ -662,7 +662,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// buttons takes; more (large text) scrolls, so the chart keeps its room.
   final double editTextMaxScreenFraction;
 
-  /// A forecast legend: the gap between a colour box and its number.
+  /// A field legend: the gap between a colour box and its number.
   final double legendSwatchGap;
 
   /// The time bar's slider: the widths of its track, of the "now" mark and

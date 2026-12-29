@@ -263,11 +263,11 @@ void main() {
         testWidgets(
           'Charts has one switch per plugin with something to show ${ui.name}',
           (tester) async {
-            const weather = 'org.dhruva.weather';
+            const weather = 'org.example.buoys';
             await installInto(
               api,
               offerOf(
-                manifest: manifestOf(id: weather, name: 'Weather'),
+                manifest: manifestOf(id: weather, name: 'Buoys'),
               ),
             );
             await installInto(api, offerOf(manifest: manifestOf()));

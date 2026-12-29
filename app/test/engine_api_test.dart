@@ -601,7 +601,7 @@ void main() {
         id: 'org.example.rings',
         name: 'Rings',
         version: '1.0.0',
-        api: '0.1.0',
+        api: '0.2.0',
         author: 'Someone',
         licence: 'MIT',
         description: 'Range rings',

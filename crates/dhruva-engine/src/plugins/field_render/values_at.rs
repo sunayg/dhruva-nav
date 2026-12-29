@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Tap to read (weather plan, Task B4): what the shown fields say at a
+//! Tap to read (design §5.3): what the shown fields say at a
 //! point, at the chart time. The engine samples the field store; no plugin
 //! is called.
 

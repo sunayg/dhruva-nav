@@ -167,6 +167,10 @@ impl From<w::HostError> for p::HostError {
             w::HostError::Busy => p::HostError::Busy,
             w::HostError::Unavailable(t) => p::HostError::Unavailable(t),
             w::HostError::Failed(t) => p::HostError::Failed(t),
+            w::HostError::Offline => p::HostError::Offline,
+            w::HostError::TimedOut => p::HostError::TimedOut,
+            w::HostError::NoRoom => p::HostError::NoRoom,
+            w::HostError::NotFound => p::HostError::NotFound,
         }
     }
 }
@@ -181,6 +185,10 @@ impl From<p::HostError> for w::HostError {
             p::HostError::Busy => w::HostError::Busy,
             p::HostError::Unavailable(t) => w::HostError::Unavailable(t),
             p::HostError::Failed(t) => w::HostError::Failed(t),
+            p::HostError::Offline => w::HostError::Offline,
+            p::HostError::TimedOut => w::HostError::TimedOut,
+            p::HostError::NoRoom => w::HostError::NoRoom,
+            p::HostError::NotFound => w::HostError::NotFound,
         }
     }
 }

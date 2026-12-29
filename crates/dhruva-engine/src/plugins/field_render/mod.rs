@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Field layers and field tiles (weather plan, Task B3; design §5.2).
+//! Field layers and field tiles (design §5.2).
 //!
 //! A **field layer** is one (publisher, model, quantity, level): the model
 //! is the field's `source` text. Its id is made from that identity, not the
 //! dataset, so it outlives a `replace` and a new download. Each dataset is
 //! a *run* of the layer (antimeridian parts 0 and 1 joined). At each place
 //! one run is shown (`Layer::shown`): the newest readable run that has a
-//! forecast at that time and has the place in its area, so an older run
+//! data at that time and has the place in its area, so an older run
 //! fills in where the newest has none, or when the newest cannot be read,
 //! and two areas of one model are both on the chart. The row gives the
 //! age of the oldest of them; only the newest (`Layer::pick`) is pinned, the others
@@ -324,7 +324,7 @@ pub struct FieldLayerInfo {
     /// The looks the quantity has.
     pub looks: Vec<FieldLook>,
     /// Does the chart time fall within the steps? (Outside, nothing is
-    /// drawn and the row says "No forecast for …".)
+    /// drawn.)
     pub in_range_at_chart_time: bool,
     /// The publishing plugin was stopped by a fault: the field is kept, not
     /// updated.
@@ -564,7 +564,7 @@ struct Layer {
 
 impl Layer {
     /// The run the row names at `at_ms`: the newest readable run with a
-    /// forecast then; else the newest readable run; else the newest. A run still
+    /// data then; else the newest readable run; else the newest. A run still
     /// arriving is not in the store's list, so it is never picked.
     fn pick(&self, at_ms: i64) -> &Group {
         let mut readable = self.runs.iter().filter(|g| g.readable);
@@ -576,7 +576,7 @@ impl Layer {
     }
 
     /// The runs on the chart at `at_ms`, newest first: the readable ones
-    /// with a forecast then, but not one whose whole area a newer one has.
+    /// with data then, but not one whose whole area a newer one has.
     /// Where two overlap the newer is shown ([`sample_shown`]).
     fn shown(&self, at_ms: i64) -> Vec<&Group> {
         let mut out: Vec<&Group> = Vec::new();
@@ -589,7 +589,7 @@ impl Layer {
     }
 
     /// The steps at which some run is shown: the newest's, and an older
-    /// run's where no newer one over its area has a forecast.
+    /// run's where no newer one over its area has data.
     fn steps(&self) -> Vec<i64> {
         let mut runs: Vec<&Group> = self.runs.iter().filter(|g| g.readable).collect();
         if runs.is_empty() {
@@ -1310,7 +1310,7 @@ fn lattice(tile: TileId, step: f64, margin: f64) -> Vec<(f64, f64)> {
 
 /// The points of the barbs or arrows of a tile: the [`lattice`], and for a
 /// run whose area no lattice point of this zoom falls in, the middle of
-/// its area, so a small forecast shows at any zoom. It is worked out over
+/// its area, so a small field shows at any zoom. It is worked out over
 /// the whole world, so every tile the glyph reaches has the same one.
 fn glyph_points(job: &Job, step: f64, margin: f64) -> Vec<(f64, f64)> {
     let z = job.tile.z;
@@ -1321,7 +1321,7 @@ fn glyph_points(job: &Job, step: f64, margin: f64) -> Vec<(f64, f64)> {
     let px = |lat: f64, lon: f64| lonlat_to_world_px(LatLon { lat, lon }, z);
     let mut out = lattice(job.tile, step, margin);
     for run in job.runs {
-        // The parts of a run either side of 180° are one forecast.
+        // The parts of a run either side of 180° are one field.
         let boxes = run.areas.iter().map(|a| {
             let (w, n) = px(a.north_deg, a.west_deg);
             let (e, s) = px(a.south_deg, a.east_deg);

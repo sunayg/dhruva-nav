@@ -175,7 +175,7 @@ fn a_write_that_passes_the_quota_writes_nothing_and_says_no_room() {
         .and_then(|s| s.split(' ').next())
         .and_then(|s| s.parse().ok())
         .unwrap_or_else(|| panic!("{r}"));
-    assert!(r.contains("err HostError::Unavailable(\"no room\")"), "{r}");
+    assert!(r.contains("err HostError::NoRoom"), "{r}");
     assert!(
         landed + 4096 <= 100_000 && landed + 4096 + 4096 > 100_000,
         "{landed}"
@@ -187,7 +187,7 @@ fn a_write_that_passes_the_quota_writes_nothing_and_says_no_room() {
     assert_eq!(size, landed);
     // Files cost 4 KiB each: a few small ones run out too.
     let r = go(&mut kit, &[("op", t("fill-files")), ("cap", i(1000))]);
-    assert!(r.contains("no room"), "{r}");
+    assert!(r.contains("NoRoom"), "{r}");
     // A refused write changed nothing; a cut gives room back.
     assert_eq!(
         go(&mut kit, &[("op", t("remove")), ("name", t("big"))]),
@@ -215,7 +215,7 @@ fn the_tenth_thousandth_entry_is_the_last_and_the_next_says_no_room() {
         &mut kit,
         &[("op", t("write")), ("name", t("new")), ("data", t("x"))],
     );
-    assert_eq!(r, "err HostError::Unavailable(\"no room\")");
+    assert_eq!(r, "err HostError::NoRoom");
     assert!(!dir.join("new").exists());
     // A file that is there takes more bytes.
     assert_eq!(

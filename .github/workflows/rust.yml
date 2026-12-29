@@ -67,6 +67,7 @@ jobs:
             .
             crates/dhruva-plugin-testkit
       - run: cargo fmt --check
+      - run: scripts/check-plugin-independence.sh
       # All targets: the engine's own tests turn `test-hooks` on, so the
       # feature-on code is linted here.
       - run: cargo clippy --workspace --all-targets -- -D warnings
@@ -81,7 +82,7 @@ jobs:
         with:
           tool: wasm-tools@1.264.0,cargo-deny@0.22.3
       - run: scripts/build-plugins.sh
-      - run: wasm-tools component wit target/plugins/range-rings.wasm | grep -q 'dhruva:plugin@0.1.0'
+      - run: wasm-tools component wit target/plugins/range-rings.wasm | grep -q 'dhruva:plugin@0.2.0'
       # The WIT with every @unstable feature on, so reserved.wit is parsed too.
       - run: wasm-tools component wit crates/dhruva-plugin-api/wit --features fields,chart-query,chart-time,stage6-drafts > /dev/null
       # Plugin code outside the root workspace.

@@ -66,7 +66,7 @@ impl PanelError {
 }
 
 /// Coalesces changes into events at least `every` apart, the last one always
-/// told. Used for panels, jobs and forecasts.
+/// told. Used for panels, jobs and fields.
 #[derive(Default)]
 pub(super) struct Gate {
     last: Option<Duration>,
