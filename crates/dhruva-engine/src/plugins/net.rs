@@ -538,9 +538,7 @@ impl Ctx {
             return Err(Stop::Gone);
         };
         if !store.internet_on() {
-            return Err(Stop::Answer(HostError::Unavailable(
-                "Plugins may not use the internet".into(),
-            )));
+            return Err(Stop::Answer(HostError::NotAllowed));
         }
         if !perms::allowed(store, &self.plugin, Permission::Network) {
             return Err(Stop::Answer(HostError::NotAllowed));
@@ -566,9 +564,7 @@ impl Ctx {
             return Err(Stop::Gone);
         }
         if self.shared.disk_low.load(Ordering::SeqCst) {
-            return Err(Stop::Answer(HostError::Unavailable(
-                "The disk is nearly full".into(),
-            )));
+            return Err(Stop::Answer(HostError::NoRoom));
         }
         Ok(())
     }

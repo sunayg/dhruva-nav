@@ -4238,12 +4238,10 @@ impl Sup {
         self.may(id, Permission::Network)?;
         // The whole broker is unused when the switch is off.
         if !self.store.internet_on() {
-            return Err(HostError::Unavailable(
-                "Plugins may not use the internet".into(),
-            ));
+            return Err(HostError::NotAllowed);
         }
         if self.disk_low {
-            return Err(HostError::Unavailable("The disk is nearly full".into()));
+            return Err(HostError::NoRoom);
         }
         let p = self.plugs.get(id).ok_or(HostError::NotAllowed)?;
         net::precheck(&f, p.info.storage_bytes, p.quota.over())?;

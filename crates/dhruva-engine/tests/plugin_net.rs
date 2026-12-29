@@ -996,7 +996,7 @@ fn switch_off_mid_download_cleans_up() {
     r.engine.plugins_set_internet(false).unwrap();
     go_tx.send(()).unwrap();
     let res = r.answer(&host, n);
-    assert!(matches!(res, Err(HostError::Unavailable(_))), "{res:?}");
+    assert_eq!(res, Err(HostError::NotAllowed));
     assert_eq!(
         std::fs::read_dir(r.data_dir(A)).unwrap().count(),
         0,
@@ -1074,7 +1074,7 @@ fn the_broker_is_unused_while_the_internet_switch_is_off() {
     let host = r.up(&[A], &[]);
     r.engine.plugins_set_internet(false).unwrap();
     let res = r.fetch(&host, A, &url(&s, "/"));
-    assert!(matches!(res, Err(HostError::Unavailable(_))), "{res:?}");
+    assert_eq!(res, Err(HostError::NotAllowed));
     assert_eq!(
         r.resolver.calls.load(Ordering::SeqCst),
         0,
