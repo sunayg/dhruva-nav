@@ -20,7 +20,7 @@ colours look unpolished. In the code:
 
 ## 2. What the person sees
 
-- **Colours** for wind: a smooth wash, barbs on top, and a thin line labelled
+- **Colours** for wind: a wash in clear steps, barbs on top, and a thin line labelled
   "Gale" at 34 kn.
 - **Barbs** for wind: the same barbs, with no wash and no line.
 - Waves and current: the same wash scaled to their units, with outlined
@@ -61,37 +61,46 @@ half on land and half on sea, and reading the map back is slow.
 
 By day either ink or outline has at least 4.2 to 1 against any colour.
 
-**Wash.** Straight-line blend between these steps, colour and opacity both.
-Clear below 5 kn. Never over 40 % opacity by day, 30 % at dusk and 21 % at night (see The
-chart under the wash).
+**Wash.** Sunset colours in steps, picked by Sunay on 2026-12-29 after trying
+the first build, whose colours blended in with the chart's blues and greens.
+One flat colour per step, with a visible edge and no blend. A value on an edge
+has the colour of the step above it. Clear below 5 kn. Never over 40 % opacity
+by day, 30 % at dusk and 21 % at night (see The chart under the wash).
 
-| kn | Day | Dusk | Night |
-|---|---|---|---|
-| 5 | clear | clear | clear |
-| 10 | 30,135,100 at .18 | 40,125,100 at .15 | 80,0,0 at .21 |
-| 15 | 10,130,95 at .29 | 40,140,110 at .2 | |
-| 20 | 80,110,140 at .35 | 85,120,160 at .25 | 115,0,0 at .21 |
-| 25 | 110,85,190 at .38 | 125,105,215 at .28 | |
-| 30 | 130,60,225 at .4 | 165,95,225 at .3 | 160,0,0 at .21 |
-| 35 | 165,35,240 at .4 | 205,85,195 at .3 | |
-| 40 | 215,35,235 at .4 | 240,90,150 at .3 | 205,0,0 at .21 |
-| 50 and over | 250,50,210 at .4 | 255,140,150 at .3 | 230,0,0 at .21 |
+| From, kn | Day | Dusk | Night | What changes for a sailor |
+|---|---|---|---|---|
+| 0 | clear | clear | clear | too little to sail |
+| 5 | 255,195,70 at .32 | 255,210,90 at .2 | 40,0,0 at .21 | sailing starts |
+| 10 | 255,125,0 at .38 | 255,125,15 at .23 | 75,0,0 at .21 | good sailing, first whitecaps |
+| 15 | 250,55,60 at .4 | 230,45,40 at .25 | 110,0,0 at .21 | many boats think of a first reef |
+| 20 | 235,0,135 at .4 | 215,15,130 at .28 | 150,0,0 at .21 | small-craft advisories start in parts of the US |
+| 25 | 160,0,185 at .4 | 150,15,180 at .3 | 185,0,0 at .21 | second reef, or head in |
+| 34 | 75,0,225 at .4 | 100,20,255 at .3 | 220,0,0 at .21 | gale warning |
+| 48 | 30,0,140 at .4 | 35,0,170 at .3 | 255,0,0 at .21 | storm warning |
 
-"Clear" at 5 kn has the hue of the next step, so the blend has no grey edge.
-Waves and current use the same ten steps at 0, 5, 10 ... 50 kn with their own
-values: waves 0, 0.5, 1, 1.5, 2, 3, 4, 5, 6, 8 m; current 0, 0.25, 0.5, 1,
-1.5, 2, 2.5, 3, 3.5, 4 kn. Rain and pressure keep their scales.
+There is no step at 30 kn: no common decision starts there, and leaving it out
+gives the other steps more colour.
 
-**Why the top is bright pink.** A scale that ends dark or crimson almost
-disappears on satellite sea for red-blind people. This one stays clear of the
-sea colour on a pale chart and on satellite, for all three kinds of colour
-blindness (simulated). Strong wind looks bluish to red- and green-blind
-people, and steps above 30 kn are close, so the gale line and the thicker barb
-must not be dropped: they are what does not depend on colour.
+Waves and current use the same colours, from these values (my choice, easy to
+change): waves 0.5, 1, 1.5, 2, 3, 4 and 6 m; current 0.25, 0.5, 1, 1.5, 2, 3
+and 4 kn. Rain and pressure keep their scales.
+
+The edges must look like smooth curves. Blend the wind between the forecast's
+grid points first, then pick the step. Blocks of 2 by 2 pixels give a ragged
+edge on a phone, so soften or refine the edge, but by a pixel or so only.
+
+**Weak spots of these colours.** To red-blind people the steps from 20 to
+34 kn are close, and at night all steps are. By day 5 to 10 kn is close to the
+base map's land colour. The storm colour is faint on satellite sea. So the
+barbs, the thicker barb, the gale line and the coastline must not be dropped:
+they do not depend on colour. The gale line lies on the 34 kn edge.
 
 **Key.** One slim bar, about 190 px wide, drawn over the deep-water colour of
-the mode, with 10, 20, 30, 40 and 50+ and the unit. It replaces the row of
-boxes, and shows only while a wash does. It follows the person's units.
+the mode: the seven coloured steps as blocks of equal width, with no blend,
+and the numbers 5, 10, 15, 20, 25, 34 and 48 at their left edges, and the
+unit. It replaces the row of boxes, and shows only while a wash does. It
+follows the person's units: the edges stay where they are and the numbers are
+converted.
 
 **The chart under the wash.** Colours must never make land or dangers hard to
 read, in any mode. Two things ensure it.
@@ -100,7 +109,7 @@ read, in any mode. Two things ensure it.
    colour difference that the wash lets through: 60 % by day, 70 % at dusk,
    79 % at night. That covers every kind of chart: coast, dangers, depths and
    satellite pictures. Black chart marks on deep water keep 5.6 to 1 by day
-   even at 50 kn (4 to 1 before).
+   under every step (4 to 1 before the caps).
 2. *A coastline in the base map.* It has none today, and by day its land and
    sea are almost equally bright, so a wash hides the coast. The line belongs
    to the base map itself: under the charts and the wash, there with or
@@ -111,8 +120,8 @@ read, in any mode. Two things ensure it.
 | Coastline | `#1E282E` | `#0A0E10` | `#960000` |
 
 The line is 1.25 px wide at zoom 6 and up and 0.75 px below, at every zoom, so
-small islands do not turn into blots. At 50 kn it keeps 4.4 to 1 against sea
-and land by day, 2.6 at dusk and 1.9 at night.
+small islands do not turn into blots. Under every step it keeps at least 4.4
+to 1 against sea and land by day, 2.2 at dusk and 1.7 at night.
 
 No line is drawn over the wash, and none is added to charts. Vector charts,
 raster charts and satellite pictures show their own coast. The base map's
@@ -143,7 +152,6 @@ change in the plugin's own choice, not in the API.
   symbols. Symbols already keep their size at every zoom. A barb crosses tile
   edges, so it must not be cut there.
 - The gale line can reuse the isoline code. Its label must not cover a barb.
-- The wash may be sampled as now and blended, not stepped.
 - Drawing speed is an estimate so far. Measure panning and Play on a phone
   before and after; it must not get slower.
 - The headless renderer must draw the same look.
@@ -152,7 +160,9 @@ change in the plugin's own choice, not in the API.
 
 - Barb parts and side at 0, 2, 5, 15, 34, 50 and 65 kn, both hemispheres.
 - Same barb size at zoom 8.0, 8.49 and 8.51, in both sizes.
-- Wash: values at each step and half-way, clear below 5 kn, opacity caps.
+- Wash: just below, on and above each edge; one colour within a step; clear
+  below 5 kn; opacity caps.
+- The gale line and the 34 kn colour edge lie on top of each other.
 - Night: green and blue are zero in everything drawn.
 - Wind `shading` draws barbs and the line; `barbs` draws neither wash nor
   line; missing data draws nothing at all, never a calm ring.
