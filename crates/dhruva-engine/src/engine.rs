@@ -204,6 +204,13 @@ pub type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
 /// from the rect's top-left, drawn width and height in millimetres).
 pub type S52Symbol = (u16, [u16; 4], [i16; 2], [f32; 2]);
 
+/// See [`Engine::s52_danger_symbols`].
+const DANGER_SYMBOLS: [&str; 19] = [
+    "DANGER01", "DANGER02", "DANGER03", "DANGER51", "DANGER52", "ISODGR01", "ISODGR51", "UWTROC03",
+    "UWTROC04", "WRECKS01", "WRECKS04", "WRECKS05", "WRECKS07", "OBSTRN01", "OBSTRN02", "OBSTRN03",
+    "OBSTRN11", "OBSTRN18", "FOULGND1",
+];
+
 /// One attribute of a chart object, as a person reads it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ObjectAttribute {
@@ -3347,6 +3354,17 @@ impl Engine {
             .symbols()
             .iter()
             .map(|d| (d.id, d.atlas_rect, d.pivot, d.size_mm))
+            .collect()
+    }
+
+    /// The ids of the symbols that mark a danger to the hull: rocks,
+    /// wrecks, obstructions, foul ground and isolated dangers. What tints
+    /// the chart leaves the chart clear around them.
+    pub fn s52_danger_symbols(&self) -> Vec<u16> {
+        let lib = Library::builtin();
+        DANGER_SYMBOLS
+            .iter()
+            .filter_map(|n| lib.symbol(n).map(|d| d.id))
             .collect()
     }
 

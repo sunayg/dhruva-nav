@@ -20,6 +20,7 @@ import '../engine/engine_api.dart';
 import '../theme.dart';
 import '../map/engine_tile_provider.dart' show RenderQueue;
 import '../map/vector/draw_list.dart' show logicalPxPerMm;
+import '../map/vector/danger_marks.dart';
 import '../map/vector/vector_layer.dart';
 import 'time_bar.dart';
 import 'field_format.dart';
@@ -85,7 +86,11 @@ class FieldLayers extends StatelessWidget {
     required this.api,
     required this.mode,
     required this.controller,
+    this.dangerMarks,
   });
+
+  /// Where the chart shows dangers: the wash is left clear there.
+  final DangerMarks? dangerMarks;
 
   final EngineApi api;
   final ColourModeDto mode;
@@ -123,6 +128,7 @@ class FieldLayers extends StatelessWidget {
           mode: mode,
           sizes: sizes,
           scale: scale,
+          dangerMarks: wash ? dangerMarks : null,
         );
         return Stack(
           fit: StackFit.expand,
@@ -152,7 +158,10 @@ class FieldLayer extends StatelessWidget {
     required this.mode,
     required this.sizes,
     required this.scale,
+    this.dangerMarks,
   });
+
+  final DangerMarks? dangerMarks;
 
   final EngineApi api;
   final String layer;
@@ -215,6 +224,7 @@ class FieldLayer extends StatelessWidget {
         mode: mode,
         generation: generation,
         chartMs: chartMs,
+        dangerMarks: dangerMarks,
       );
     }
     return VectorChartLayer(
@@ -249,7 +259,11 @@ class FieldPngLayer extends StatefulWidget {
     required this.mode,
     required this.generation,
     required this.chartMs,
+    this.dangerMarks,
   });
+
+  /// Patches left clear in the tiles.
+  final DangerMarks? dangerMarks;
 
   final EngineApi api;
   final String layer;
@@ -499,14 +513,19 @@ class FieldPngLayerState extends State<FieldPngLayer> {
     _wanted = wanted;
     return RepaintBoundary(
       child: SizedBox.expand(
-        child: CustomPaint(painter: _PngPainter(camera, shown)),
+        child: CustomPaint(
+          painter: _PngPainter(camera, shown, widget.dangerMarks),
+        ),
       ),
     );
   }
 }
 
 class _PngPainter extends CustomPainter {
-  _PngPainter(this.camera, this.tiles);
+  _PngPainter(this.camera, this.tiles, this.clear) : super(repaint: clear);
+
+  /// Where nothing may be tinted.
+  final DangerMarks? clear;
 
   final MapCamera camera;
   final List<(_PngKey, ui.Image)> tiles;
@@ -517,6 +536,10 @@ class _PngPainter extends CustomPainter {
     final c = camera.projectAtZoom(camera.center);
     final h = camera.nonRotatedSize.center(Offset.zero);
     final th = camera.rotationRad;
+    // The patches are cut out of the tiles alone, not out of the chart
+    // under them.
+    final marks = tiles.isEmpty ? const <DangerMark>[] : [...?clear?.all];
+    if (marks.isNotEmpty) canvas.saveLayer(null, Paint());
     for (final ((z, x, y), image) in tiles) {
       final f = camera.getZoomScale(camera.zoom, z.toDouble());
       canvas.save();
@@ -532,6 +555,17 @@ class _PngPainter extends CustomPainter {
       );
       canvas.restore();
     }
+    if (marks.isEmpty) return;
+    final scale = camera.getZoomScale(camera.zoom, 0);
+    final cut = Paint()..blendMode = BlendMode.clear;
+    canvas.save();
+    canvas.translate(h.dx, h.dy);
+    canvas.rotate(th);
+    for (final (at, radius) in marks) {
+      canvas.drawCircle(at * scale - c, radius, cut);
+    }
+    canvas.restore();
+    canvas.restore();
   }
 
   // A new frame whenever the widget rebuilt: the tiles list is new.

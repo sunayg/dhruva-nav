@@ -8,6 +8,7 @@ import 'dart:math' as math;
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/mob/mob_watch.dart';
+import 'package:dhruva/map/vector/vector_layer.dart';
 import 'package:dhruva/plugins/field_layer.dart';
 import 'package:dhruva/plugins/view_area.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
@@ -291,6 +292,16 @@ void main() {
             await tester.pumpAndSettle();
             expect(bar, findsOneWidget);
             expect(fields, findsOneWidget);
+            // The tint is told where the vector charts show dangers.
+            final marks = tester.widget<FieldLayers>(fields).dangerMarks;
+            expect(marks, isNotNull);
+            final charts = tester
+                .widgetList<VectorChartLayer>(find.byType(VectorChartLayer))
+                .where((l) => l.tileSource == null);
+            expect(charts, isNotEmpty);
+            for (final l in charts) {
+              expect(l.dangerMarks, same(marks));
+            }
           } finally {
             debugDefaultTargetPlatformOverride = null;
           }

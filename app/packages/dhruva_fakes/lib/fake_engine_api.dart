@@ -645,6 +645,12 @@ class FakeEngineApi extends EngineApi {
 
   @override
   List<S52SymbolDto> s52Symbols() => s52SymbolList;
+
+  /// The ids [s52DangerSymbols] returns.
+  List<int> s52DangerIds = const [];
+
+  @override
+  List<int> s52DangerSymbols() => s52DangerIds;
   @override
   S52SettingsDto s52Settings() => s52;
 

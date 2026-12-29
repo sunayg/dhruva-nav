@@ -224,6 +224,16 @@ class PreparedTile {
     return out;
   }
 
+  /// The point symbols among [ids], wherever they are in the tile.
+  Iterable<SymbolItem> symbolsAmong(Set<int> ids) sync* {
+    for (final op in _labels) {
+      if (op is! _Symbols) continue;
+      for (final s in op.items) {
+        if (ids.contains(s.id)) yield s;
+      }
+    }
+  }
+
   /// The px_per_mm the list was built with: sizes symbols.
   final double pxPerMm;
   final List<_Op> _geom;

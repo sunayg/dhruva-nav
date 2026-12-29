@@ -84,6 +84,7 @@ import 'overlays.dart';
 import 'tap_marker.dart';
 import 'tile_updates.dart';
 import 'vector/draw_list.dart' show logicalPxPerMm;
+import 'vector/danger_marks.dart';
 import 'vector/vector_layer.dart';
 
 export '../widgets/simulator_banner.dart';
@@ -1083,6 +1084,7 @@ class _ChartScreenState extends State<ChartScreen> {
     _openedSub?.cancel();
     _tides.dispose();
     _chartTime.dispose();
+    _dangerMarks.dispose();
     for (final t in _shownChips.values) {
       t.cancel();
     }
@@ -1730,6 +1732,10 @@ class _ChartScreenState extends State<ChartScreen> {
     layer: EngineTileLayer.overlayPacks,
   );
 
+  /// Where the vector charts on screen show dangers: the field tint is
+  /// left clear there.
+  final _dangerMarks = DangerMarks();
+
   /// The layers when the bands cannot be read: today's whole stack. Raster
   /// charts, vector charts, then the overlay packs.
   List<Widget> _wholeStackLayers() => [
@@ -1745,6 +1751,7 @@ class _ChartScreenState extends State<ChartScreen> {
       api: widget.api,
       mode: widget.mode,
       generation: _chartsGeneration,
+      dangerMarks: _dangerMarks,
     ),
     if (_overlayPacksOn)
       TileLayer(
@@ -1782,6 +1789,7 @@ class _ChartScreenState extends State<ChartScreen> {
                 mode: widget.mode,
                 generation: _chartsGeneration,
                 band: i,
+                dangerMarks: _dangerMarks,
               )
             else
               TileLayer(
@@ -3861,6 +3869,7 @@ class _ChartScreenState extends State<ChartScreen> {
                                     api: widget.api,
                                     mode: widget.mode,
                                     controller: _chartTime,
+                                    dangerMarks: _dangerMarks,
                                   )
                                 else
                                   const SizedBox.shrink(),

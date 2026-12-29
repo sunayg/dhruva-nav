@@ -5125,3 +5125,23 @@ fn fix_interval_from_device_fixes_only() {
     }
     assert_eq!(e.fix_interval_s(), Some(2.0));
 }
+
+/// The marks the app keeps clear of a tint (issue #259): rocks, wrecks,
+/// obstructions and dangers, by id in the symbol table. Buoys are not.
+#[test]
+fn danger_symbols_are_rocks_wrecks_obstructions_and_dangers() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = open(config(dir.path(), &FakeClock::new()));
+    let lib = dhruva_s52::Library::builtin();
+    let danger = e.s52_danger_symbols();
+    let id = |name: &str| lib.symbol(name).unwrap().id;
+    for n in [
+        "ISODGR01", "ISODGR51", "UWTROC03", "UWTROC04", "WRECKS01", "WRECKS04", "WRECKS05",
+        "DANGER01", "OBSTRN11", "FOULGND1",
+    ] {
+        assert!(danger.contains(&id(n)), "{n} is a danger");
+    }
+    for n in ["BOYCAR01", "FOULAR01", "SOUNDG10", "LIGHTS11"] {
+        assert!(lib.symbol(n).is_none_or(|d| !danger.contains(&d.id)), "{n}");
+    }
+}

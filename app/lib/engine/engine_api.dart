@@ -194,6 +194,9 @@ abstract class EngineApi {
 
   /// Every symbol, indexed by id.
   List<S52SymbolDto> s52Symbols();
+
+  /// The ids of the symbols that mark a danger: no tint is drawn over them.
+  List<int> s52DangerSymbols();
   S52SettingsDto s52Settings();
 
   /// Depths out of order, below 0, above 1000 m or not finite are
@@ -1037,6 +1040,9 @@ class BridgeEngineApi extends EngineApi {
   Uint8List s52Atlas(ColourModeDto mode) => _engine.s52Atlas(mode: mode);
   @override
   List<S52SymbolDto> s52Symbols() => _engine.s52Symbols();
+
+  @override
+  List<int> s52DangerSymbols() => _engine.s52DangerSymbols();
   @override
   S52SettingsDto s52Settings() => _engine.s52Settings();
   @override
