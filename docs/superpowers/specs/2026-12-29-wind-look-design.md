@@ -29,7 +29,8 @@ colours look unpolished. In the code:
 ## 3. Rules
 
 **Plugins.** No API change. A plugin still asks for a look. The engine draws
-the barbs (wind) over `shading`. Nothing depends on a plugin's name. The wave
+the barbs (wind) over `shading`, and the wash under a current's `arrows`,
+which is the look the weather plugin asks for. Nothing depends on a plugin's name. The wave
 height wash and the wave direction arrows stay two fields, as today.
 
 **Size**, in logical pixels, the same at every zoom. These are theme values
@@ -43,7 +44,7 @@ height wash and the wave direction arrows stay two fields, as today.
 | Pennant width | 5 | 4.6 |
 | Calm ring radius | 4 | 3.5 |
 | Line | 1.7 | 1.5 |
-| Spacing | 54 | 56 |
+| Spacing (at a whole zoom) | 54 | 56 |
 
 **Meaning.** WMO barbs as now: 5, 10 and 50 kn, a ring under 2.5 kn, mirrored
 south of the equator. From 34 kn the line is 1.35 times as thick.
@@ -90,6 +91,17 @@ must not be dropped: they are what does not depend on colour.
 **Key.** One slim bar, about 190 px wide, drawn over the deep-water colour of
 the mode, with 10, 20, 30, 40 and 50+ and the unit. It replaces the row of
 boxes, and shows only while a wash does. It follows the person's units.
+
+**Settled with the builder.** Barbs and arrows keep their size at every zoom;
+their spacing is fixed on the map for each whole zoom, so on screen it varies
+between 0.71 and 1.41 times. Wind drawn as `arrows` has no wash, so arrow
+length follows speed there; a current's arrows are all 18 px, as the wash
+shows speed. Gusts use the wind wash with no barbs and no gale line. Rain and
+pressure keep their row of boxes as key.
+
+**Default.** The picked look must be what a person sees first. The weather
+plugin starts with `barbs`, so its default changes to `shading`. That is a
+change in the plugin's own choice, not in the API.
 
 ## 4. For the builder
 
