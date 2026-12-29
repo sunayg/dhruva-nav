@@ -881,17 +881,21 @@ class _ChoiceNode extends StatelessWidget {
             ),
           ),
           SizedBox(width: sizes.gap),
-          Flexible(
-            child: ChoiceButton(
-              key: Key('panelChoice_${node.id}'),
-              options: node.options,
-              selected: value,
-              onChanged: enabled
-                  ? (i) => ctx.act(
-                      node.id,
-                      UiActionDto(kind: UiActionKind.setChoice, index: i),
-                    )
-                  : null,
+          // The value sits at the row's end, in up to half of it.
+          Expanded(
+            child: Align(
+              alignment: AlignmentDirectional.centerEnd,
+              child: ChoiceButton(
+                key: Key('panelChoice_${node.id}'),
+                options: node.options,
+                selected: value,
+                onChanged: enabled
+                    ? (i) => ctx.act(
+                        node.id,
+                        UiActionDto(kind: UiActionKind.setChoice, index: i),
+                      )
+                    : null,
+              ),
             ),
           ),
         ],

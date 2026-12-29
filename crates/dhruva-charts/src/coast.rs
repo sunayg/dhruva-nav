@@ -21,29 +21,51 @@ pub(crate) struct Coast {
     path: PathBuilder,
 }
 
-/// Both on one whole degree of this axis.
+/// Both on one whole degree of this axis. At the date line the built-in data
+/// is a little short of 180.
 fn along(a: f64, b: f64) -> bool {
-    (a - b).abs() < 1e-6 && (a - a.round()).abs() < 1e-6
+    let near = if a.abs() > 179.0 { 1e-4 } else { 1e-6 };
+    (a - b).abs() < 1e-6 && (a - a.round()).abs() < near
+}
+
+/// Both ends off the same side of the 256 px tile, so nothing of the line
+/// between them can show.
+fn off_tile(a: (f32, f32), b: (f32, f32)) -> bool {
+    let out = |u: f32, v: f32| (u < -2.0 && v < -2.0) || (u > 258.0 && v > 258.0);
+    out(a.0, b.0) || out(a.1, b.1)
 }
 
 impl Coast {
     /// Add one closed contour of `[lon, lat]` points; `px` places a point on
     /// the tile.
     pub(crate) fn ring(&mut self, ring: &[[f64; 2]], px: impl Fn([f64; 2]) -> (f32, f32)) {
-        // Where the pen is; `None` after a cut.
+        // Where the pen is; `None` after a gap.
         let mut pen: Option<(f32, f32)> = None;
+        // The last point placed, so each is placed once.
+        let mut placed: Option<(usize, (f32, f32))> = None;
         for (i, &a) in ring.iter().enumerate() {
-            let b = ring[(i + 1) % ring.len()];
+            let j = (i + 1) % ring.len();
+            let b = ring[j];
             if along(a[0], b[0]) || along(a[1], b[1]) {
                 pen = None;
                 continue;
             }
-            let from = *pen.get_or_insert_with(|| {
-                let p = px(a);
-                self.path.move_to(p.0, p.1);
-                p
-            });
+            let at = match placed {
+                Some((k, p)) if k == i => p,
+                _ => px(a),
+            };
             let to = px(b);
+            placed = Some((j, to));
+            let from = pen.unwrap_or(at);
+            // Stroking only what shows keeps big cells quick to stroke.
+            if off_tile(from, to) {
+                pen = None;
+                continue;
+            }
+            if pen.is_none() {
+                self.path.move_to(from.0, from.1);
+                pen = Some(from);
+            }
             // Drop points that land on the same spot, as the fill does.
             if (from.0 - to.0).abs() >= 0.25 || (from.1 - to.1).abs() >= 0.25 {
                 self.path.line_to(to.0, to.1);
@@ -71,5 +93,37 @@ impl Coast {
             ..Stroke::default()
         };
         canvas.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn flat(p: [f64; 2]) -> (f32, f32) {
+        (p[0] as f32 * 100.0, p[1] as f32 * 100.0)
+    }
+
+    fn drawn(ring: &[[f64; 2]]) -> bool {
+        let mut c = Coast::default();
+        c.ring(ring, flat);
+        c.path.finish().is_some()
+    }
+
+    #[test]
+    fn a_ring_far_off_the_tile_is_not_stroked() {
+        assert!(drawn(&[[0.2, 0.2], [0.8, 0.3], [0.5, 0.9]]));
+        assert!(!drawn(&[[9.2, 0.2], [9.8, 0.3], [9.5, 0.9]]));
+        // Across the tile with both ends off it is still a coast.
+        assert!(drawn(&[[-3.5, 1.2], [9.5, 1.3]]));
+    }
+
+    #[test]
+    fn a_cut_just_short_of_the_date_line_is_not_a_coast() {
+        // The built-in data has cuts at -179.999951.
+        let x = -179.999_951;
+        let mut c = Coast::default();
+        c.ring(&[[x, 0.2], [x, 0.8]], |p| (10.0, flat(p).1));
+        assert!(c.path.finish().is_none());
     }
 }

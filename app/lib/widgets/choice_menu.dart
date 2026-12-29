@@ -5,13 +5,17 @@
 
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../layout/sidebar.dart';
 import '../theme.dart';
 
+/// Where the list's button and MOB are now, on the root overlay.
+typedef _Places = ({Rect button, Rect? mob});
+
 /// The value picked from [options], with an arrow; a tap opens the list.
-class ChoiceButton extends StatelessWidget {
+class ChoiceButton extends StatefulWidget {
   const ChoiceButton({
     super.key,
     required this.options,
@@ -27,52 +31,109 @@ class ChoiceButton extends StatelessWidget {
   /// Null: the control is off.
   final ValueChanged<int>? onChanged;
 
-  Future<void> _open(BuildContext context) async {
-    final navigator = Navigator.of(context, rootNavigator: true);
-    final overlay = navigator.context.findRenderObject()! as RenderBox;
+  @override
+  State<ChoiceButton> createState() => _ChoiceButtonState();
+}
+
+class _ChoiceButtonState extends State<ChoiceButton> {
+  _ChoiceRoute? _route;
+
+  _Places _places(RenderBox overlay) {
     final box = context.findRenderObject()! as RenderBox;
     Rect onOverlay(Rect global) =>
         global.shift(-overlay.localToGlobal(Offset.zero));
     final mob = coveredMobRect(context);
-    final picked = await navigator.push(
-      _ChoiceRoute(
-        options: options,
-        selected: selected,
-        button: onOverlay(box.localToGlobal(Offset.zero) & box.size),
-        mob: mob == null ? null : onOverlay(mob),
-        screen: MediaQuery.sizeOf(context),
-        themes: InheritedTheme.capture(from: context, to: navigator.context),
-      ),
+    return (
+      button: onOverlay(box.localToGlobal(Offset.zero) & box.size),
+      mob: mob == null ? null : onOverlay(mob),
     );
-    if (picked != null) onChanged?.call(picked);
+  }
+
+  Future<void> _open() async {
+    final navigator = Navigator.of(context, rootNavigator: true);
+    final overlay = navigator.context.findRenderObject()! as RenderBox;
+    final route = _ChoiceRoute(
+      options: widget.options,
+      selected: widget.selected,
+      places: ValueNotifier(_places(overlay)),
+      themes: InheritedTheme.capture(from: context, to: navigator.context),
+    );
+    _route = route;
+    // The keyboard closing, a strip coming or the phone turning moves the
+    // button and MOB under the open list: it follows them, frame by frame.
+    void follow(Duration _) {
+      if (!mounted || _route != route || !route.isActive) return;
+      route.places.value = _places(overlay);
+      WidgetsBinding.instance.addPostFrameCallback(follow);
+    }
+
+    WidgetsBinding.instance.addPostFrameCallback(follow);
+    final picked = await navigator.push(route);
+    if (_route != route) return;
+    _route = null;
+    if (picked != null && mounted) widget.onChanged?.call(picked);
+  }
+
+  /// Take the open list away: its control is gone, off or changed.
+  void _close() {
+    final route = _route;
+    if (route == null) return;
+    _route = null;
+    // Not while the tree is building.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (route.isActive) route.navigator?.removeRoute(route);
+    });
+  }
+
+  @override
+  void didUpdateWidget(ChoiceButton old) {
+    super.didUpdateWidget(old);
+    if (widget.onChanged == null || !listEquals(widget.options, old.options)) {
+      _close();
+    }
+  }
+
+  @override
+  void dispose() {
+    _close();
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final sizes = DhruvaSizes.of(context);
-    final off = onChanged == null;
+    final off = widget.onChanged == null;
     final colour = off ? theme.disabledColor : theme.colorScheme.onSurface;
-    final value = selected;
-    return InkWell(
-      onTap: off ? null : () => _open(context),
-      focusColor: theme.focusColor,
-      child: Container(
-        constraints: BoxConstraints(minHeight: sizes.smallButton),
-        decoration: BoxDecoration(
-          border: Border(bottom: BorderSide(color: theme.colorScheme.outline)),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Flexible(
-              child: Text(
-                value == null ? '' : options[value],
-                style: theme.textTheme.titleMedium?.copyWith(color: colour),
-              ),
+    final value = widget.selected;
+    return Semantics(
+      button: true,
+      enabled: !off,
+      child: InkWell(
+        onTap: off ? null : _open,
+        focusColor: theme.focusColor,
+        child: Container(
+          constraints: BoxConstraints(
+            minHeight: sizes.smallButton,
+            minWidth: sizes.smallButton,
+          ),
+          decoration: BoxDecoration(
+            border: Border(
+              bottom: BorderSide(color: theme.colorScheme.outline),
             ),
-            Icon(Icons.arrow_drop_down, color: colour),
-          ],
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Flexible(
+                child: Text(
+                  value == null ? '' : widget.options[value],
+                  style: theme.textTheme.titleMedium?.copyWith(color: colour),
+                ),
+              ),
+              Icon(Icons.arrow_drop_down, color: colour),
+            ],
+          ),
         ),
       ),
     );
@@ -83,19 +144,13 @@ class _ChoiceRoute extends PopupRoute<int> {
   _ChoiceRoute({
     required this.options,
     required this.selected,
-    required this.button,
-    required this.mob,
-    required this.screen,
+    required this.places,
     required this.themes,
   });
 
   final List<String> options;
   final int? selected;
-  final Rect button;
-  final Rect? mob;
-
-  /// The screen the places above were measured on.
-  final Size screen;
+  final ValueNotifier<_Places> places;
   final CapturedThemes themes;
 
   @override
@@ -115,30 +170,24 @@ class _ChoiceRoute extends PopupRoute<int> {
     BuildContext context,
     Animation<double> animation,
     Animation<double> secondaryAnimation,
-  ) {
-    // Turned or resized: the places measured are stale, so the list closes.
-    if (MediaQuery.sizeOf(context) != screen) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (isActive) navigator?.removeRoute(this);
-      });
-    }
-    return FadeTransition(
-      opacity: animation,
-      child: themes.wrap(
-        Builder(
-          builder: (context) => CustomSingleChildLayout(
-            delegate: _ClearOfMob(
-              button: button,
-              mob: mob,
-              padding: MediaQuery.paddingOf(context),
-              gap: DhruvaSizes.of(context).gapSmall,
-            ),
-            child: _List(options: options, selected: selected),
+  ) => FadeTransition(
+    opacity: animation,
+    child: themes.wrap(
+      ValueListenableBuilder<_Places>(
+        valueListenable: places,
+        builder: (context, at, list) => CustomSingleChildLayout(
+          delegate: _ClearOfMob(
+            button: at.button,
+            mob: at.mob,
+            padding: MediaQuery.paddingOf(context),
+            gap: DhruvaSizes.of(context).gapSmall,
           ),
+          child: list,
         ),
+        child: _List(options: options, selected: selected),
       ),
-    );
-  }
+    ),
+  );
 }
 
 /// Puts the list by its button, inside the safe area, and in the space beside
@@ -246,22 +295,25 @@ class _ListState extends State<_List> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               for (var i = 0; i < widget.options.length; i++)
-                InkWell(
-                  key: i == widget.selected ? _picked : null,
-                  autofocus: i == (widget.selected ?? 0),
-                  focusColor: theme.focusColor,
-                  onTap: () => Navigator.of(context).pop(i),
-                  child: Container(
-                    color: i == widget.selected ? theme.focusColor : null,
-                    constraints: BoxConstraints(minHeight: sizes.smallButton),
-                    padding: EdgeInsets.symmetric(
-                      horizontal: sizes.gap,
-                      vertical: sizes.gapSmall,
-                    ),
-                    alignment: Alignment.centerLeft,
-                    child: Text(
-                      widget.options[i],
-                      style: theme.textTheme.titleMedium,
+                Semantics(
+                  selected: i == widget.selected,
+                  child: InkWell(
+                    key: i == widget.selected ? _picked : null,
+                    autofocus: i == (widget.selected ?? 0),
+                    focusColor: theme.focusColor,
+                    onTap: () => Navigator.of(context).pop(i),
+                    child: Container(
+                      color: i == widget.selected ? theme.focusColor : null,
+                      constraints: BoxConstraints(minHeight: sizes.smallButton),
+                      padding: EdgeInsets.symmetric(
+                        horizontal: sizes.gap,
+                        vertical: sizes.gapSmall,
+                      ),
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        widget.options[i],
+                        style: theme.textTheme.titleMedium,
+                      ),
                     ),
                   ),
                 ),

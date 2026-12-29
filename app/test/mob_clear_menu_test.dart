@@ -152,4 +152,86 @@ void main() {
       }
     }
   }
+
+  Future<void> openList(WidgetTester tester) async {
+    await tester.tap(find.byKey(const Key('panelChoice_c')));
+    await tester.pumpAndSettle();
+  }
+
+  void expectClear(WidgetTester tester) {
+    final list = tester.getRect(find.byKey(const Key('choiceMenu')));
+    final mob = find.byKey(const Key('mobButton')).hitTestable();
+    expect(mob, findsOneWidget);
+    expect(list.overlaps(tester.getRect(mob)), isFalse, reason: '$list');
+  }
+
+  for (final ui in [UiSize.comfortable, UiSize.compact]) {
+    testWidgets('the list stays clear when the keyboard closes ${ui.name}', (
+      tester,
+    ) async {
+      tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+      addTearDown(tester.view.resetViewInsets);
+      await open(tester, const Size(411, 866), ui, selected: 0, above: 3);
+      await openList(tester);
+      // The field loses the focus to the list, so the keyboard goes and the
+      // sheet drops, with MOB.
+      tester.view.viewInsets = FakeViewPadding.zero;
+      await tester.pumpAndSettle();
+      expectClear(tester);
+    });
+
+    testWidgets('the list goes with its panel ${ui.name}', (tester) async {
+      await open(tester, const Size(411, 866), ui, selected: 0, above: 3);
+      await openList(tester);
+      api.panels[(_plugin, 'main')] = _node(
+        'root',
+        UiKindDto.column,
+        children: [_node('t', UiKindDto.text, text: 'Changed')],
+      );
+      api.emitPluginEvent(
+        const PluginEventDto(
+          kind: PluginEventKind.panelChanged,
+          plugin: _plugin,
+          panel: 'main',
+          extensions: [],
+          names: [],
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('choiceMenu')), findsNothing);
+      expect(api.uiActions, isEmpty);
+    });
+
+    testWidgets('the value is at the end of its row ${ui.name}', (
+      tester,
+    ) async {
+      await open(tester, const Size(411, 866), ui, selected: 0, above: 0);
+      api.panels[(_plugin, 'main')] = _node(
+        'root',
+        UiKindDto.column,
+        children: [
+          _node(
+            'c',
+            UiKindDto.choice,
+            label: 'Value',
+            options: const ['1', '2'],
+            selected: 0,
+          ),
+        ],
+      );
+      api.emitPluginEvent(
+        const PluginEventDto(
+          kind: PluginEventKind.panelChanged,
+          plugin: _plugin,
+          panel: 'main',
+          extensions: [],
+          names: [],
+        ),
+      );
+      await tester.pumpAndSettle();
+      final button = tester.getRect(find.byKey(const Key('panelChoice_c')));
+      final label = tester.getRect(find.text('Value'));
+      expect(button.right, greaterThan(411 - label.left - 1));
+    });
+  }
 }

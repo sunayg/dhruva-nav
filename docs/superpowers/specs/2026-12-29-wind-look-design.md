@@ -121,9 +121,9 @@ second, false coast. For the same reason the wash is not cut out over land:
 a bay that the base map lacks would look calm.
 
 Builder: base map polygons are cut into cells (1 degree in GSHHG, 10 degrees
-in the crude shapefile). Do not stroke the polygons, or the cell edges show as
-lines at sea. Take the edge of the filled land mask, with a margin round the
-tile so that the line meets at tile edges.
+in the crude shapefile). Stroking them whole would show the cell edges as
+lines at sea, so a stretch that runs along a whole degree is left out. That
+keeps the line a sharp vector stroke at both widths, with no mask to filter.
 
 **Settled with the builder.** Barbs and arrows keep their size at every zoom;
 their spacing is fixed on the map for each whole zoom, so on screen it varies
