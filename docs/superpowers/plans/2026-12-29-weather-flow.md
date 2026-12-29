@@ -1,6 +1,11 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Weather flow Implementation Plan
 
+**Later the same day, parts of this were replaced:** the panels by
+`../specs/2026-12-29-simpler-panels-design.md`, and how wind, waves and current look
+by `../specs/2026-12-29-wind-look-design.md` (barbs, and stepped Sunset wind
+colours). Where they differ from this text or its prototype, they win.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** From the chart to wind on it in three taps, with what shows and
