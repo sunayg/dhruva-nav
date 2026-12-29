@@ -983,6 +983,9 @@ class _Segments extends StatelessWidget {
     final sizes = DhruvaSizes.of(context);
     final colors = theme.colorScheme;
     final on = onChanged != null;
+    // At Night filled red is for MOB only.
+    final filled = theme.extension<DhruvaColors>()?.filledButtons ?? true;
+    final pickedInk = filled ? colors.onPrimary : colors.primary;
     final radius = BorderRadius.circular(sizes.gapSmall);
     return Material(
       type: MaterialType.transparency,
@@ -1003,9 +1006,17 @@ class _Segments extends StatelessWidget {
                   selected: i == selected,
                   inMutuallyExclusiveGroup: true,
                   child: Ink(
-                    color: i == selected
-                        ? (on ? colors.primary : theme.disabledColor)
-                        : null,
+                    decoration: BoxDecoration(
+                      color: i == selected && filled
+                          ? (on ? colors.primary : theme.disabledColor)
+                          : null,
+                      border: i == selected && !filled
+                          ? Border.all(
+                              color: on ? colors.primary : theme.disabledColor,
+                              width: sizes.outlineWidth,
+                            )
+                          : null,
+                    ),
                     child: InkWell(
                       key: Key('choiceSegment_${id}_$i'),
                       onTap: on ? () => onChanged!(i) : null,
@@ -1018,16 +1029,16 @@ class _Segments extends StatelessWidget {
                               Icon(
                                 Icons.check,
                                 size: tick(context),
-                                color: colors.onPrimary,
+                                color: on ? pickedInk : theme.disabledColor,
                               ),
-                            if (i == selected) SizedBox(width: sizes.gapSmall),
+                            if (i == selected) SizedBox(width: sizes.shortGap),
                             Flexible(
                               child: Text(
                                 o,
                                 maxLines: 1,
                                 style: style(context).copyWith(
-                                  color: i == selected
-                                      ? colors.onPrimary
+                                  color: i == selected && on
+                                      ? pickedInk
                                       : on
                                       ? colors.onSurface
                                       : theme.disabledColor,
@@ -1541,13 +1552,13 @@ typedef PanelItem = ({UiNodeDto? node, bool off, String? reason});
 /// is greyed out. Without recursion: a tree may be deep.
 Iterable<(UiNodeDto, bool)> _walk(
   UiNodeDto root,
-  bool Function(UiKindDto) opens,
+  bool Function(UiNodeDto) opens,
 ) sync* {
   final todo = <(UiNodeDto, bool)>[(root, false)];
   while (todo.isNotEmpty) {
     final (n, off) = todo.removeLast();
     yield (n, off);
-    if (!opens(n.kind)) continue;
+    if (!opens(n)) continue;
     final inside = off || n.off != null;
     for (final k in n.children.reversed) {
       todo.add((k, inside));
@@ -1560,11 +1571,16 @@ Iterable<(UiNodeDto, bool)> _walk(
 /// flat, lazily built list. A greyed-out one leaves its reason there, once.
 List<PanelItem> flattenPanel(UiNodeDto root) {
   final out = <PanelItem>[];
-  bool opens(UiKindDto k) => k == UiKindDto.column || k == UiKindDto.section;
+  // A pinned column or section stays whole, to be pinned as one.
+  bool opens(UiNodeDto n) =>
+      (n.kind == UiKindDto.column || n.kind == UiKindDto.section) &&
+      !hasHint(n, 'pin', 'bottom');
   for (final (n, off) in _walk(root, opens)) {
-    if (n.kind != UiKindDto.column) out.add((node: n, off: off, reason: null));
+    if (n.kind != UiKindDto.column || !opens(n)) {
+      out.add((node: n, off: off, reason: null));
+    }
     final why = n.off ?? '';
-    if (opens(n.kind) && !off && why.isNotEmpty) {
+    if (opens(n) && !off && why.isNotEmpty) {
       out.add((node: null, off: false, reason: why));
     }
   }

@@ -134,6 +134,21 @@ void main() {
           )) {
             expect(b.color?.a ?? 0, 0);
           }
+          // One MOB shows, the sheet's: the chart's is not drawn, so it
+          // cannot look live behind an undimmed sheet.
+          final drawn = tester
+              .widgetList<Visibility>(
+                find.ancestor(
+                  of: find.byKey(const Key('mobButton')),
+                  matching: find.byType(Visibility),
+                ),
+              )
+              .where((w) => !w.visible);
+          expect(drawn, hasLength(1));
+          expect(
+            find.byKey(const Key('mobButton')).hitTestable(),
+            findsOneWidget,
+          );
           // A tap on the chart closes it, and the marker goes too.
           await tester.tapAt(const Offset(10, 300));
           await tester.pumpAndSettle();
@@ -141,6 +156,47 @@ void main() {
           expect(marker, findsNothing);
         });
       }
+
+      testWidgets('following comes back after the sheet_$name', (tester) async {
+        asLinux();
+        api.objectsAtResult = answer([_buoy, _depth, _buoy, _depth]);
+        await pumpApp(tester, density, screen: const Size(412, 800));
+        expect(find.byTooltip('Following boat'), findsOneWidget);
+        final chart = tester.getRect(find.byType(FlutterMap));
+        await tester.tapAt(Offset(chart.center.dx - 40, chart.bottom - 200));
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.pumpAndSettle();
+        await tester.tapAt(const Offset(10, 100));
+        await tester.pumpAndSettle();
+        expect(find.byTooltip('Following boat'), findsOneWidget);
+      });
+
+      testWidgets('each stacked sheet keeps its own marker_$name', (
+        tester,
+      ) async {
+        asLinux();
+        api.objectsAtResult = answer([_buoy]);
+        await pumpApp(tester, density, screen: const Size(1366, 768));
+        final marker = find.byKey(const Key('tapMarker'));
+        final first = tester.getCenter(find.byType(FlutterMap));
+        Future<void> tapSpot(Offset at) async {
+          await tester.tapAt(at);
+          await tester.pump(const Duration(milliseconds: 500));
+          await tester.pumpAndSettle();
+        }
+
+        await tapSpot(first);
+        await tapSpot(first + const Offset(120, 0));
+        expect(tester.getCenter(marker).dx, closeTo(first.dx + 120, 1));
+        final back = find.byTooltip('Back');
+        await tester.tap(back.last);
+        await tester.pumpAndSettle();
+        expect(find.text('Chart objects'), findsOneWidget);
+        expect(tester.getCenter(marker).dx, closeTo(first.dx, 1));
+        await tester.tap(back.last);
+        await tester.pumpAndSettle();
+        expect(marker, findsNothing);
+      });
 
       testWidgets('a spot the sheet would cover moves up_$name', (
         tester,

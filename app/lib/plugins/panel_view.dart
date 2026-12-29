@@ -427,8 +427,10 @@ class _PluginPanelViewState extends State<PluginPanelView> {
       final n = item.node;
       if (n == null) return OffReason(item.reason ?? '');
       // A section's own row is its title: its children follow as rows of
-      // their own.
-      if (n.kind == UiKindDto.section) return SectionHeading(n.label ?? '');
+      // their own (unless it is pinned, and so kept whole).
+      if (n.kind == UiKindDto.section && !hasHint(n, 'pin', 'bottom')) {
+        return SectionHeading(n.label ?? '');
+      }
       final w = buildPanelNode(n, ctx, off: item.off);
       return item == pin ? _Measured(onHeight: _pinMeasured, child: w) : w;
     }

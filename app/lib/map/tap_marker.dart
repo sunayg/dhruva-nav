@@ -14,6 +14,9 @@ import '../theme.dart';
 class TapSpot {
   TapSpot(this.at);
   final LatLng at;
+
+  /// The chart stopped following the boat to uncover this spot.
+  bool wasFollowing = false;
 }
 
 /// A ring with a dot, in the ink of the wind barbs over their outline, so it

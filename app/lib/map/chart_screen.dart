@@ -1812,6 +1812,9 @@ class _ChartScreenState extends State<ChartScreen> {
   }
 
   void _onCentrePressed() {
+    for (final spot in _tapped) {
+      spot.wasFollowing = false;
+    }
     if (_following) {
       setState(() => _following = false);
       return;
@@ -1856,7 +1859,12 @@ class _ChartScreenState extends State<ChartScreen> {
     _live.changed();
     _cameraNote.value = camera;
     _updateCredit(camera);
-    if (hasGesture) _userMoved.add(null);
+    if (hasGesture) {
+      _userMoved.add(null);
+      for (final spot in _tapped) {
+        spot.wasFollowing = false;
+      }
+    }
     if (hasGesture && _following) setState(() => _following = false);
     _tides.viewChanged(TideView.fromCamera(camera));
     _saveViewSoon(camera);
@@ -2235,8 +2243,9 @@ class _ChartScreenState extends State<ChartScreen> {
     _showObjectsAt(at);
   }
 
-  /// The spot whose sheet is open.
-  TapSpot? _tapped;
+  /// The spots whose sheets are open: in the sidebar they stack, and the
+  /// top one's is marked.
+  final _tapped = <TapSpot>[];
 
   /// The map itself, to find a spot on the screen.
   final _bodyMapKey = GlobalKey();
@@ -2287,7 +2296,7 @@ class _ChartScreenState extends State<ChartScreen> {
     }
     // Marked while the sheet is open, however it closes.
     final spot = TapSpot(at);
-    setState(() => _tapped = spot);
+    setState(() => _tapped.add(spot));
     final closed = showChartObjectsSheet(
       context,
       found,
@@ -2331,13 +2340,18 @@ class _ChartScreenState extends State<ChartScreen> {
       },
     );
     await closed;
-    if (mounted && identical(_tapped, spot)) setState(() => _tapped = null);
+    if (!mounted) return;
+    setState(() {
+      _tapped.remove(spot);
+      // Followed until the chart was moved out of the sheet's way.
+      if (spot.wasFollowing) _following = true;
+    });
   }
 
   /// Moves the chart up just enough to show [spot] above [sheet], if the
   /// sheet would cover it.
   void _uncover(TapSpot spot, Rect sheet) {
-    if (!mounted || !identical(_tapped, spot)) return;
+    if (!mounted || _tapped.lastOrNull != spot) return;
     final chart = _bodyMapKey.currentContext?.findRenderObject();
     if (chart is! RenderBox) return;
     final camera = _map.camera;
@@ -2346,7 +2360,10 @@ class _ChartScreenState extends State<ChartScreen> {
     final sizes = DhruvaSizes.of(context);
     final up = on.dy + TapMarker.sizeOf(sizes) / 2 + sizes.gap - sheet.top;
     if (up <= 0) return;
-    if (_following) setState(() => _following = false);
+    if (_following) {
+      spot.wasFollowing = true;
+      setState(() => _following = false);
+    }
     _map.move(
       camera.screenOffsetToLatLng(camera.nonRotatedSize.center(Offset(0, up))),
       camera.zoom,
@@ -3798,7 +3815,7 @@ class _ChartScreenState extends State<ChartScreen> {
                                 if (_areaEdit != null)
                                   AreaEditLayer(edit: _areaEdit!),
                                 BoatLayer(fix: _fix, cogDeg: _boatCogDeg),
-                                if (_tapped case final spot?)
+                                if (_tapped.lastOrNull case final spot?)
                                   MarkerLayer(
                                     markers: [
                                       Marker(

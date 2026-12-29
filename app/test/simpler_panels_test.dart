@@ -314,6 +314,38 @@ void main() {
     await close(tester);
   });
 
+  for (final kind in [UiKindDto.column, UiKindDto.section]) {
+    eachVariant('a pinned ${kind.name} stays in view as a whole', (
+      tester,
+      v,
+    ) async {
+      await open(tester, v, [
+        for (var i = 0; i < 40; i++)
+          _node('t$i', UiKindDto.text, text: 'Line $i'),
+        _node(
+          'ask',
+          kind,
+          label: 'Ask',
+          hints: const {'pin': 'bottom'},
+          children: [
+            _node('q', UiKindDto.text, text: 'Get 10 MB?'),
+            _node('go', UiKindDto.button, label: 'Get it'),
+          ],
+        ),
+      ]);
+      await tester.pump();
+      for (final f in [
+        find.text('Get 10 MB?'),
+        find.byKey(const Key('panelButton_go')),
+      ]) {
+        expect(f, findsOneWidget);
+        expect(tester.getRect(f).bottom, lessThanOrEqualTo(phone.height));
+      }
+      expect(tester.takeException(), isNull);
+      await close(tester);
+    });
+  }
+
   eachVariant('a short choice is a row of buttons', (tester, v) async {
     await open(tester, v, [
       _node(
@@ -339,6 +371,15 @@ void main() {
       findsOneWidget,
     );
     expect(find.byIcon(Icons.check), findsOneWidget);
+    // At Night filled red is for MOB only.
+    final picked = tester.widget<Ink>(
+      find.ancestor(
+        of: find.byKey(const Key('choiceSegment_days_1')),
+        matching: find.byType(Ink),
+      ),
+    );
+    final fill = (picked.decoration as BoxDecoration?)?.color;
+    expect(fill, v.night ? isNull : isNotNull);
     await tester.tap(find.byKey(const Key('choiceSegment_days_3')));
     await tester.pump();
     final sent = api.uiActions.single.action;
