@@ -885,6 +885,14 @@ class _ChoiceNode extends StatelessWidget {
             child: DropdownButton<int>(
               key: Key('panelChoice_${node.id}'),
               value: value,
+              // Every colour the theme's: Flutter's own are grey, at Night
+              // too.
+              underline: Container(height: 1, color: theme.colorScheme.outline),
+              iconEnabledColor: theme.colorScheme.onSurface,
+              iconDisabledColor: theme.disabledColor,
+              dropdownColor: theme.extension<DhruvaColors>()!.panel,
+              focusColor: theme.focusColor,
+              style: theme.textTheme.titleMedium,
               items: [
                 for (var i = 0; i < node.options.length; i++)
                   DropdownMenuItem(value: i, child: Text(node.options[i])),

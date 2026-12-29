@@ -262,10 +262,11 @@ impl Engine {
     }
 
     /// The boxes of the fields a plugin has on the chart, date-line parts
-    /// apart.
+    /// apart: of those with data at the chart time, if any has.
     pub fn shown_areas(&self, plugin: &str) -> Vec<Bbox> {
+        let at = self.field_time_ms();
         self.plugin_manager()
-            .map_or_else(Vec::new, |m| m.fields().shown_areas(plugin))
+            .map_or_else(Vec::new, |m| m.fields().shown_areas(plugin, at))
     }
 
     /// The buttons running plugins put on the chart, by plugin, each in the

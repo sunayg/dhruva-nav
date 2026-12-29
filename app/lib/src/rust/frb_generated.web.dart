@@ -312,6 +312,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   double dco_decode_f_64(dynamic raw);
 
   @protected
+  FieldGapDto dco_decode_field_gap_dto(dynamic raw);
+
+  @protected
   FieldHereDto dco_decode_field_here_dto(dynamic raw);
 
   @protected
@@ -441,6 +444,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<DraftPointDto> dco_decode_list_draft_point_dto(dynamic raw);
 
   @protected
+  List<FieldGapDto> dco_decode_list_field_gap_dto(dynamic raw);
+
+  @protected
   List<FieldLayerDto> dco_decode_list_field_layer_dto(dynamic raw);
 
   @protected
@@ -448,6 +454,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<FieldLookDto> dco_decode_list_field_look_dto(dynamic raw);
+
+  @protected
+  List<FieldQuantityDto> dco_decode_list_field_quantity_dto(dynamic raw);
 
   @protected
   List<GeoBoxDto> dco_decode_list_geo_box_dto(dynamic raw);
@@ -1355,6 +1364,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   double sse_decode_f_64(SseDeserializer deserializer);
 
   @protected
+  FieldGapDto sse_decode_field_gap_dto(SseDeserializer deserializer);
+
+  @protected
   FieldHereDto sse_decode_field_here_dto(SseDeserializer deserializer);
 
   @protected
@@ -1514,6 +1526,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<FieldGapDto> sse_decode_list_field_gap_dto(SseDeserializer deserializer);
+
+  @protected
   List<FieldLayerDto> sse_decode_list_field_layer_dto(
     SseDeserializer deserializer,
   );
@@ -1525,6 +1540,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<FieldLookDto> sse_decode_list_field_look_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<FieldQuantityDto> sse_decode_list_field_quantity_dto(
     SseDeserializer deserializer,
   );
 
@@ -2693,6 +2713,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_f_64(double self, SseSerializer serializer);
 
   @protected
+  void sse_encode_field_gap_dto(FieldGapDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_field_here_dto(FieldHereDto self, SseSerializer serializer);
 
   @protected
@@ -2894,6 +2917,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_field_gap_dto(
+    List<FieldGapDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_field_layer_dto(
     List<FieldLayerDto> self,
     SseSerializer serializer,
@@ -2908,6 +2937,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_field_look_dto(
     List<FieldLookDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_field_quantity_dto(
+    List<FieldQuantityDto> self,
     SseSerializer serializer,
   );
 

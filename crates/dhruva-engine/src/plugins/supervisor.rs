@@ -810,6 +810,8 @@ struct Sup {
     last_disk: Option<Duration>,
     /// The disk is nearly full: plugins stay stopped.
     disk_low: bool,
+    /// The notice that said so.
+    disk_notice: Option<u64>,
 }
 
 /// A `PickFile` waiting for the person.
@@ -1164,6 +1166,7 @@ impl Sup {
             next_picked: 1,
             last_disk: None,
             disk_low: false,
+            disk_notice: None,
         };
         let (list, skipped) = sup.store.list_with_errors();
         for (id, why) in &skipped {
@@ -1500,7 +1503,7 @@ impl Sup {
             for id in ids {
                 self.halt(&id, Halt::Disk, super::DISK_LOW_REASON);
             }
-            self.set_notice(DISK_NOTICE);
+            self.disk_notice = Some(self.set_notice(DISK_NOTICE));
         } else if self.disk_low && free > DISK_RESUME_ABOVE {
             self.disk_low = false;
             self.shared.disk_low.store(false, Ordering::SeqCst);
@@ -1509,6 +1512,9 @@ impl Sup {
                 if st.notice.as_deref() == Some(DISK_NOTICE) {
                     st.notice = None;
                 }
+            }
+            if let Some(id) = self.disk_notice.take() {
+                self.emit(PluginEvent::NoticeOver { id });
             }
             let ids: Vec<String> = self
                 .plugs
@@ -1659,7 +1665,8 @@ impl Sup {
         }
     }
 
-    fn set_notice(&self, text: &str) {
+    /// A notice of Dhruva's own; returns its number.
+    fn set_notice(&self, text: &str) -> u64 {
         lock(&self.shared.status).notice = Some(text.to_string());
         let view = self.shared.notices.publish(|id| NoticeView {
             id,
@@ -1671,7 +1678,9 @@ impl Sup {
             sound: false,
             folded: 0,
         });
+        let number = view.id;
         self.emit(PluginEvent::Notice(view));
+        number
     }
 
     /// The name of an installed plugin that no longer fits this app's API.
@@ -2841,7 +2850,7 @@ impl Sup {
                 },
             );
         }
-        self.set_notice(reason);
+        let _ = self.set_notice(reason);
         for k in KINDS {
             self.kill_host(k, Cause::Quiet);
         }

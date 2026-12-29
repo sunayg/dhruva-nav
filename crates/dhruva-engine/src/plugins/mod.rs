@@ -155,6 +155,11 @@ pub enum PluginEvent {
         layer: String,
     },
     Notice(NoticeView),
+    /// What a notice of Dhruva's own said is over: the app takes it away if
+    /// it is still on show.
+    NoticeOver {
+        id: u64,
+    },
     DraftsChanged,
     /// `Engine::plugin_chart_buttons` changed.
     ChartButtonsChanged,

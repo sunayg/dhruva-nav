@@ -163,7 +163,8 @@ List<FieldBlock> fieldBlocks(List<PointValueDto> values, PanelUnits units) {
   ];
 }
 
-String _kindOf(FieldQuantityDto q) => switch (q) {
+/// Dhruva's own name for a quantity; none for one it has no name for.
+String quantityName(FieldQuantityDto q) => switch (q) {
   FieldQuantityDto.wind => 'Wind',
   FieldQuantityDto.gust => 'Gust',
   FieldQuantityDto.pressure => 'Pressure',
@@ -177,7 +178,7 @@ String _kindOf(FieldQuantityDto q) => switch (q) {
 
 /// The value of a field at one place, as a cell writes it.
 String hereText(FieldHereDto h, PanelUnits units) =>
-    _valueText(_kindOf(h.quantity), [
+    _valueText(quantityName(h.quantity), [
       PointValueDto(
         plugin: '',
         quantity: h.quantity,
@@ -200,7 +201,7 @@ FieldBlock _block(String plugin, List<PointValueDto> values, PanelUnits units) {
   final order = <(String, String)>[];
   final byKey = <(String, String), List<PointValueDto>>{};
   for (final v in values) {
-    final kind = _kindOf(v.quantity);
+    final kind = quantityName(v.quantity);
     if (kind.isEmpty) continue;
     final k = (kind, v.source);
     if (!byKey.containsKey(k)) order.add(k);

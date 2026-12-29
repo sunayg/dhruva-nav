@@ -9,6 +9,7 @@ mod fake_host;
 #[path = "support/layers_rig.rs"]
 mod rig;
 
+use dhruva_engine::plugins::field_render::FieldGap;
 use dhruva_engine::plugins::jobs::JobView;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -172,7 +173,7 @@ impl Rig {
                 level: FieldLevel::Surface,
                 part: f.part,
                 run_time_ms: f.run_ms,
-                valid_times_ms: vec![T0, T0 + 3 * HOUR],
+                valid_times_ms: vec![T0 + f.hours.0 * HOUR, T0 + f.hours.1 * HOUR],
                 source: f.source.into(),
             },
             area: f.area,
@@ -320,6 +321,8 @@ struct Sent {
     value: f32,
     replaces: Option<String>,
     source: &'static str,
+    /// The first and last step, in hours from `T0`.
+    hours: (i64, i64),
 }
 
 fn bbox(south: f64, west: f64, north: f64, east: f64) -> Bbox {
@@ -342,6 +345,7 @@ fn wind(dataset: &'static str, kn: f32) -> Sent {
         value: kn * KN,
         replaces: None,
         source: "Model",
+        hours: (0, 3),
     }
 }
 
@@ -661,4 +665,147 @@ fn shown_says_what_is_drawn() {
     assert_eq!(shown(&r, &h), [(b.clone(), true), (a.clone(), false)]);
     r.engine.set_plugin_shown(A, false).unwrap();
     assert_eq!(shown(&r, &h), [(a, false), (b, false)]);
+}
+
+// Where the data ends (#228).
+
+const HERE: (f64, f64) = (20.0, 20.0);
+
+fn waves(dataset: &'static str) -> Sent {
+    Sent {
+        quantity: FieldQuantity::WaveHeightM,
+        ..wind(dataset, 2.0)
+    }
+}
+
+impl Rig {
+    fn gaps(&self, hour: i64) -> Vec<FieldGap> {
+        self.engine.field_gaps(HERE.0, HERE.1, T0 + hour * HOUR)
+    }
+}
+
+fn gap(quantities: &[FieldQuantity], hour: i64, before: bool) -> FieldGap {
+    FieldGap {
+        plugin: A.into(),
+        plugin_name: A.into(),
+        quantities: quantities.to_vec(),
+        edge_ms: T0 + hour * HOUR,
+        before,
+    }
+}
+
+#[test]
+fn a_run_out_field_is_a_gap() {
+    let r = Rig::new();
+    let h = r.up();
+    let id = r.send_field(&h, A, wind("a", 10.0));
+    assert!(r.gaps(5).is_empty(), "nothing is shown");
+    r.show(&h, A, &[(&id, NUMBERS)]).unwrap();
+    assert!(r.gaps(3).is_empty());
+    assert_eq!(r.gaps(5), [gap(&[], 3, false)]);
+}
+
+#[test]
+fn wind_ended_but_waves_go_on() {
+    let r = Rig::new();
+    let h = r.up();
+    let w = r.send_field(&h, A, wind("a", 10.0));
+    let v = r.send_field(
+        &h,
+        A,
+        Sent {
+            hours: (0, 9),
+            ..waves("w")
+        },
+    );
+    r.show(&h, A, &[(&w, NUMBERS), (&v, NUMBERS)]).unwrap();
+    assert_eq!(r.gaps(5), [gap(&[FieldQuantity::WindMps], 3, false)]);
+    assert_eq!(r.gaps(10), [gap(&[], 9, false)]);
+}
+
+#[test]
+fn an_older_run_that_still_reaches_is_no_gap() {
+    let r = Rig::new();
+    let h = r.up();
+    let old = r.send_field(
+        &h,
+        A,
+        Sent {
+            hours: (0, 9),
+            ..wind("old", 10.0)
+        },
+    );
+    let new = r.send_field(
+        &h,
+        A,
+        Sent {
+            run_ms: T0 + HOUR,
+            ..wind("new", 12.0)
+        },
+    );
+    r.show(&h, A, &[(&old, NUMBERS), (&new, NUMBERS)]).unwrap();
+    assert!(r.gaps(5).is_empty(), "{:?}", r.gaps(5));
+}
+
+#[test]
+fn the_area_at_the_place_counts() {
+    let r = Rig::new();
+    let h = r.up();
+    let here = r.send_field(&h, A, wind("here", 10.0));
+    let there = r.send_field(
+        &h,
+        A,
+        Sent {
+            area: bbox(-40.0, -45.0, 0.0, 0.0),
+            hours: (0, 9),
+            ..wind("there", 10.0)
+        },
+    );
+    r.show(&h, A, &[(&here, NUMBERS), (&there, NUMBERS)])
+        .unwrap();
+    assert_eq!(r.gaps(5), [gap(&[], 3, false)]);
+    // At a place with no field, all of them count.
+    assert!(r.engine.field_gaps(60.0, 60.0, T0 + 5 * HOUR).is_empty());
+}
+
+#[test]
+fn before_the_first_step() {
+    let r = Rig::new();
+    let h = r.up();
+    let id = r.send_field(&h, A, wind("a", 10.0));
+    r.show(&h, A, &[(&id, NUMBERS)]).unwrap();
+    assert_eq!(r.gaps(-2), [gap(&[], 0, true)]);
+}
+
+#[test]
+fn a_switched_off_plugin_has_no_gap() {
+    let r = Rig::new();
+    let h = r.up();
+    let id = r.send_field(&h, A, wind("a", 10.0));
+    r.show(&h, A, &[(&id, NUMBERS)]).unwrap();
+    r.engine.set_plugin_shown(A, false).unwrap();
+    assert!(r.gaps(5).is_empty());
+}
+
+/// "Outside all it shows" is about what has data at the chart time.
+#[test]
+fn shown_areas_are_those_with_data_at_the_chart_time() {
+    let r = Rig::new();
+    let h = r.up();
+    let short = r.send_field(&h, A, wind("short", 10.0));
+    let far = Sent {
+        area: bbox(-40.0, -45.0, 0.0, 0.0),
+        hours: (0, 9),
+        ..wind("long", 10.0)
+    };
+    let long = r.send_field(&h, A, far);
+    r.show(&h, A, &[(&short, NUMBERS), (&long, NUMBERS)])
+        .unwrap();
+    r.engine.set_chart_time(Some(T0 + HOUR));
+    assert_eq!(r.engine.shown_areas(A).len(), 2);
+    r.engine.set_chart_time(Some(T0 + 5 * HOUR));
+    assert_eq!(r.engine.shown_areas(A), [bbox(-40.0, -45.0, 0.0, 0.0)]);
+    // With none, it goes by place alone.
+    r.engine.set_chart_time(Some(T0 + 20 * HOUR));
+    assert_eq!(r.engine.shown_areas(A).len(), 2);
 }

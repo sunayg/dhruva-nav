@@ -467,6 +467,21 @@ impl Inner {
 
 // ---------------------------------------------------------------- the store
 
+/// One field on the chart: whose, what, where and from when to when.
+pub(crate) struct Coverage {
+    pub publisher: String,
+    pub quantity: FieldQuantity,
+    pub area: Bbox,
+    pub first_ms: i64,
+    pub last_ms: i64,
+}
+
+impl Coverage {
+    pub(crate) fn has_data(&self, at_ms: i64) -> bool {
+        (self.first_ms..=self.last_ms).contains(&at_ms)
+    }
+}
+
 /// The engine's field store. Shared by every plugin and by the engine's own
 /// drawing and value-at-a-point reads.
 pub struct FieldStore {
@@ -1205,14 +1220,33 @@ impl FieldStore {
             .collect()
     }
 
-    /// The areas of the fields `plugin` has on the chart.
-    pub fn shown_areas(&self, plugin: &str) -> Vec<Bbox> {
+    /// Where and when each field on the chart has data.
+    pub(crate) fn coverage(&self) -> Vec<Coverage> {
         let g = lock(&self.inner);
         g.fields
             .values()
-            .filter(|f| f.publisher == plugin && g.look_of(f).is_some())
-            .map(|f| f.area)
+            .filter(|f| g.look_of(f).is_some())
+            .filter_map(|f| {
+                Some(Coverage {
+                    publisher: f.publisher.clone(),
+                    quantity: f.meta.quantity,
+                    area: f.area,
+                    first_ms: *f.meta.valid_times_ms.first()?,
+                    last_ms: *f.meta.valid_times_ms.last()?,
+                })
+            })
             .collect()
+    }
+
+    /// The areas of the fields `plugin` has on the chart that have data at
+    /// `at_ms`; with none, of all it has on the chart.
+    pub fn shown_areas(&self, plugin: &str, at_ms: i64) -> Vec<Bbox> {
+        let mut all = self.coverage();
+        all.retain(|c| c.publisher == plugin);
+        if all.iter().any(|c| c.has_data(at_ms)) {
+            all.retain(|c| c.has_data(at_ms));
+        }
+        all.into_iter().map(|c| c.area).collect()
     }
 
     /// Every field with its generation (a number that changes when the

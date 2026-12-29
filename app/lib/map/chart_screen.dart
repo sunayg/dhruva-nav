@@ -221,7 +221,14 @@ class _ChartScreenState extends State<ChartScreen> {
   /// layers on the chart and the plugin layers follow it.
   late final ChartTimeController _chartTime = ChartTimeController(
     api: widget.api,
+    place: () {
+      final at = _mapReady ? _map.camera.center : _startCentre;
+      return LatLonDto(lat: at.latitude, lon: at.longitude);
+    },
   );
+
+  /// The chart came to rest: where the data ends is read again.
+  Timer? _gapsSettle;
   String? _tidePanelId; // the station in the side panel
 
   /// The plugin panel beside the chart, if one is open (never together with
@@ -1071,6 +1078,7 @@ class _ChartScreenState extends State<ChartScreen> {
     }
     _cm93Outline.dispose();
     _notices.dispose();
+    _gapsSettle?.cancel();
     _filePicks.dispose();
     _draftOnChart.dispose();
     _folderOutline.dispose();
@@ -1217,6 +1225,9 @@ class _ChartScreenState extends State<ChartScreen> {
           if (e.plugin?.plugin case final plugin?) _pluginCloses(plugin);
         }
         if (k == PluginEventKind.draftsChanged) _readDrafts();
+        if (k == PluginEventKind.noticeOver) {
+          if (e.plugin?.req case final id?) _notices.over(id.toInt());
+        }
         if (k == PluginEventKind.notice) {
           if (e.plugin?.notice case final n?) _notices.raise(n);
         }
@@ -2674,6 +2685,14 @@ class _ChartScreenState extends State<ChartScreen> {
     ),
   );
 
+  /// Opens [plugin]'s Menu panel, if it has one.
+  VoidCallback? _openPanelOf(String plugin) {
+    final p = _pluginPanels
+        .where((p) => p.plugin == plugin && p.menu)
+        .firstOrNull;
+    return p == null ? null : () => _openPluginPanel(p);
+  }
+
   void _openPluginPanel(PluginPanelInfoDto p) {
     _closedByPerson.remove(p.plugin);
     // A place being picked was for the panel before this one.
@@ -3478,8 +3497,16 @@ class _ChartScreenState extends State<ChartScreen> {
                                 _tides.viewChanged(
                                   TideView.fromCamera(_map.camera),
                                 );
+                                _chartTime.readGaps();
                               },
-                              onPositionChanged: _onMapMoved,
+                              onPositionChanged: (camera, byHand) {
+                                _onMapMoved(camera, byHand);
+                                _gapsSettle?.cancel();
+                                _gapsSettle = Timer(
+                                  const Duration(milliseconds: 300),
+                                  _chartTime.readGaps,
+                                );
+                              },
                               onTap: (_, at) => _onMapTap(at),
                               onLongPress: (_, at) => _dropMark(at),
                             ),
@@ -3813,6 +3840,7 @@ class _ChartScreenState extends State<ChartScreen> {
                     builder: (context, prefs, _) => TimeBar(
                       controller: _chartTime,
                       units: PanelUnits.fromPrefs(prefs),
+                      onGap: _openPanelOf,
                     ),
                   ),
                   if (_areaEdit != null)

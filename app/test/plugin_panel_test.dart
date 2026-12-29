@@ -617,6 +617,50 @@ void main() {
     expect(find.text('18°30.00′ N 072°15.00′ W'), findsOneWidget);
   });
 
+  eachVariant('no grey in a plugin panel at Night', (tester, v) async {
+    api.panels[(ringsId, _panel)] = everyKind();
+    await pumpPage(
+      tester,
+      v,
+      Scaffold(body: view()),
+      view: const Size(420, 4000),
+    );
+    await expectNoGrey(tester, v);
+    // The drop-down, open.
+    final choice = find.byWidgetPredicate((w) => w is DropdownButton<int>);
+    await tester.tap(choice.first);
+    await tester.pumpAndSettle();
+    await expectNoGrey(tester, v);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    // And off.
+    api.panels[(ringsId, _panel)] = n(
+      'root',
+      UiKindDto.column,
+      children: [
+        n(
+          'c',
+          UiKindDto.choice,
+          label: 'Model',
+          options: const ['One', 'Two'],
+          selected: 0,
+          off: 'Not now',
+        ),
+      ],
+    );
+    api.emitPluginEvent(
+      const PluginEventDto(
+        kind: PluginEventKind.panelChanged,
+        plugin: ringsId,
+        panel: _panel,
+        extensions: [],
+        names: [],
+      ),
+    );
+    await tester.pumpAndSettle();
+    await expectNoGrey(tester, v);
+  });
+
   group('greyed-out controls', () {
     /// One of each input, all off; [why] on each.
     List<UiNodeDto> inputs(String? why) => [

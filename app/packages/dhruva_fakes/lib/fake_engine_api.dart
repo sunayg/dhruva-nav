@@ -2634,6 +2634,15 @@ class FakeEngineApi extends EngineApi {
       ? const []
       : shownAreasByPlugin[plugin] ?? const [];
 
+  /// What [fieldGaps] gives for a time.
+  List<FieldGapDto> Function(int timeMs) fieldGapsAt = (_) => const [];
+
+  @override
+  List<FieldGapDto> fieldGaps(double lat, double lon, int timeMs) => [
+    for (final g in fieldGapsAt(timeMs))
+      if (!hiddenPlugins.contains(g.plugin)) g,
+  ];
+
   void emitChartButtonsChanged() => emitPluginEvent(
     const PluginEventDto(
       kind: PluginEventKind.chartButtonsChanged,

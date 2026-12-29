@@ -460,6 +460,11 @@ other plugins with `fields_read` can read them. Read the comments on
 - `list-fields` promises no order. To follow the chart, take the fields with
   `shown` set (drawn now, and their plugin is switched on); otherwise choose
   by quantity, run time and area.
+- When nothing you show has data at the chart time, Dhruva says so itself
+  in a line at the time bar, under your plugin's name, also for one quantity
+  alone. A tap opens your Menu panel, so put there the way to get newer data.
+  An `outside-only` button counts only your fields with data at that time, if
+  any has.
 - Shown fields are never dropped for room. Other old runs are: remove them
   when you no longer need them, or the store drops them.
 - Limits: at most 64 fields a plugin, 4,000,000 points a grid, 241 time

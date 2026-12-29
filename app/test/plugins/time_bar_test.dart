@@ -583,4 +583,135 @@ void main() {
       });
     }
   });
+
+  group('where the data ends (#228)', () {
+    const buoys = 'org.example.buoys';
+    final friNoon = DateTime.utc(2027, 1, 1, 12).millisecondsSinceEpoch;
+
+    FieldGapDto gap({
+      List<FieldQuantityDto> quantities = const [],
+      bool before = false,
+      int? edge,
+    }) => FieldGapDto(
+      plugin: buoys,
+      pluginName: 'Buoys',
+      quantities: quantities,
+      edgeMs: edge ?? friNoon,
+      before: before,
+    );
+
+    final line = find.byKey(const Key('fieldGap_$buoys'));
+
+    Future<void> pumpChart(
+      WidgetTester tester,
+      Variant v, {
+      Size size = const Size(500, 900),
+    }) async {
+      addTearDown(controller.dispose);
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        DhruvaApp(
+          api: api,
+          initialMode: v.mode,
+          initialSize: v.density == UiDensity.compact
+              ? UiSize.compact
+              : UiSize.comfortable,
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+
+    eachVariant('five days on, the chart says the data has ended', (
+      tester,
+      v,
+    ) async {
+      api.fieldGapsAt = (_) => [gap()];
+      await pumpChart(tester, v);
+      expect(line, findsOneWidget);
+      expect(find.text('Buoys: no data after Fri 12:00'), findsOneWidget);
+      final text = tester.widget<Text>(
+        find.text('Buoys: no data after Fri 12:00'),
+      );
+      final theme = Theme.of(tester.element(line));
+      expect(text.style!.color, theme.extension<DhruvaColors>()!.warning);
+      expect(
+        find.descendant(of: line, matching: find.byIcon(Icons.warning_amber)),
+        findsOneWidget,
+      );
+      // At the top of the time bar, inside it.
+      final bar = tester.getRect(find.byKey(const Key('timeBar')));
+      expect(tester.getRect(line).top, closeTo(bar.top, 1));
+    });
+
+    eachVariant('it names the quantity, or says before', (tester, v) async {
+      api.fieldGapsAt = (_) => [
+        gap(quantities: [FieldQuantityDto.wind]),
+      ];
+      await pumpChart(tester, v);
+      expect(find.text('Buoys: no wind data after Fri 12:00'), findsOneWidget);
+      api.fieldGapsAt = (_) => [gap(before: true)];
+      api.emitFieldsChanged();
+      await tester.pumpAndSettle();
+      expect(find.text('Buoys: no data before Fri 12:00'), findsOneWidget);
+    });
+
+    eachVariant('the line comes by itself when the last step passes', (
+      tester,
+      v,
+    ) async {
+      var over = false;
+      api.fieldGapsAt = (_) => over ? [gap()] : const [];
+      await pumpChart(tester, v);
+      expect(line, findsNothing);
+      over = true;
+      await tester.pump(const Duration(minutes: 1));
+      await tester.pump();
+      expect(line, findsOneWidget);
+    });
+
+    eachVariant('it stays in a route edit and on a low chart', (
+      tester,
+      v,
+    ) async {
+      api.fieldGapsAt = (_) => [gap()];
+      await pumpChart(tester, v, size: const Size(500, 560));
+      expect(line, findsOneWidget);
+      final menu = find.byKey(const Key('menuButton')).hitTestable();
+      await tester.tap(menu);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.byKey(const Key('menuNewRoute')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('menuNewRoute')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('doneButton')), findsOneWidget);
+      expect(line, findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    eachVariant("the line opens the plugin's panel", (tester, v) async {
+      api.fieldGapsAt = (_) => [gap()];
+      api.pluginPanelList = [
+        const PluginPanelInfoDto(
+          menu: true,
+          plugin: buoys,
+          panel: 'main',
+          title: '',
+        ),
+      ];
+      await pumpChart(tester, v);
+      expect(tester.getSize(line).height, greaterThanOrEqualTo(v.floor));
+      await tester.tap(line);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('pluginPanelSheet')), findsOneWidget);
+    });
+
+    eachVariant('with data there is no line', (tester, v) async {
+      await pumpChart(tester, v);
+      expect(find.byKey(const Key('timeBar')), findsOneWidget);
+      expect(line, findsNothing);
+    });
+  });
 }

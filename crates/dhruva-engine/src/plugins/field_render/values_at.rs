@@ -5,8 +5,9 @@
 
 use dhruva_plugin_protocol::{FieldMeta, FieldQuantity, Permission};
 
-use super::{layer_id, ramps};
+use super::{has_point, layer_id, ramps};
 use crate::engine::Engine;
+use crate::plugins::fields::Coverage;
 use dhruva_core::LatLon;
 
 /// One value, or the two parts of a vector, in SI units.
@@ -33,6 +34,58 @@ pub struct PointValue {
     pub valid_ms: i64,
     /// Hours from the run to `valid_ms`, to one decimal place.
     pub step_offset_h: f32,
+}
+
+/// A plugin's shown data ends before the chart time, or starts after it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FieldGap {
+    pub plugin: String,
+    pub plugin_name: String,
+    /// Empty: nothing the plugin shows has data at this time.
+    pub quantities: Vec<FieldQuantity>,
+    /// The last time with data, or the first when `before`. UTC ms.
+    pub edge_ms: i64,
+    pub before: bool,
+}
+
+/// The gap in one plugin's shown fields at a place and time, if any: the
+/// quantities with no data then, when, and whether that is before the data.
+fn gap(
+    all: &[&Coverage],
+    lat: f64,
+    lon: f64,
+    at_ms: i64,
+) -> Option<(Vec<FieldQuantity>, i64, bool)> {
+    let mut here: Vec<&Coverage> = all
+        .iter()
+        .copied()
+        .filter(|c| has_point(std::slice::from_ref(&c.area), lat, lon))
+        .collect();
+    if here.is_empty() {
+        here = all.to_vec();
+    }
+    let has = |q| here.iter().any(|c| c.quantity == q && c.has_data(at_ms));
+    let ended: Vec<&&Coverage> = here.iter().filter(|c| !has(c.quantity)).collect();
+    let last = ended.iter().map(|c| c.last_ms).filter(|t| *t < at_ms).max();
+    let first = ended
+        .iter()
+        .map(|c| c.first_ms)
+        .filter(|t| *t > at_ms)
+        .min();
+    let (edge_ms, before) = match last {
+        Some(t) => (t, false),
+        None => (first?, true),
+    };
+    let mut quantities: Vec<FieldQuantity> = Vec::new();
+    if here.iter().any(|c| has(c.quantity)) {
+        for c in &ended {
+            if !quantities.contains(&c.quantity) {
+                quantities.push(c.quantity);
+            }
+        }
+        quantities.sort_by_key(|q| rank(*q));
+    }
+    Some((quantities, edge_ms, before))
 }
 
 /// The sampled values of one field as a number, unless there is no data or
@@ -86,6 +139,42 @@ fn rank(q: FieldQuantity) -> u8 {
 }
 
 impl Engine {
+    /// The shown fields that have run out (or not started) at `time_ms`, one
+    /// entry a plugin, so an empty chart is never read as calm. Fields whose
+    /// area holds the place count; with none there, all that are shown. A
+    /// quantity is a gap only when none of its fields there has data.
+    pub fn field_gaps(&self, lat_deg: f64, lon_deg: f64, time_ms: i64) -> Vec<FieldGap> {
+        let Some(m) = self.plugin_manager() else {
+            return Vec::new();
+        };
+        let all = m.fields().coverage();
+        let mut by_plugin: std::collections::BTreeMap<&str, Vec<&Coverage>> = Default::default();
+        for c in &all {
+            by_plugin.entry(&c.publisher).or_default().push(c);
+        }
+        if by_plugin.is_empty() {
+            return Vec::new();
+        }
+        let plugins = self.plugins();
+        let lon_deg = wrap_lon(lon_deg);
+        by_plugin
+            .into_iter()
+            .filter_map(|(id, fields)| {
+                let (quantities, edge_ms, before) = gap(&fields, lat_deg, lon_deg, time_ms)?;
+                Some(FieldGap {
+                    plugin: id.to_string(),
+                    plugin_name: plugins
+                        .iter()
+                        .find(|p| p.id == id)
+                        .map_or_else(|| id.to_string(), |p| p.name.clone()),
+                    quantities,
+                    edge_ms,
+                    before,
+                })
+            })
+            .collect()
+    }
+
     /// The values of the field layers that are on, at a point and the
     /// chart time, in the sailing-set order (wind, gust, pressure, wave
     /// height, direction, period, rain, current); two publishers of one

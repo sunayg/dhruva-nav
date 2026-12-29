@@ -50,7 +50,7 @@ pub mod ramps;
 pub mod shading;
 pub mod values_at;
 
-pub use values_at::{FieldHere, FieldNumber, PointValue};
+pub use values_at::{FieldGap, FieldHere, FieldNumber, PointValue};
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::mpsc::channel;

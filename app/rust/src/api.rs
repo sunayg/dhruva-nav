@@ -5169,6 +5169,18 @@ pub struct ChartButtonDto {
     pub outside_only: bool,
 }
 
+/// A plugin's shown data ends before the chart time, or starts after it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FieldGapDto {
+    pub plugin: String,
+    pub plugin_name: String,
+    /// Empty: nothing the plugin shows has data at this time.
+    pub quantities: Vec<FieldQuantityDto>,
+    /// The last time with data, or the first when `before`. UTC ms.
+    pub edge_ms: i64,
+    pub before: bool,
+}
+
 /// The value of a field at the boat or else at mid-chart, in SI units.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FieldHereDto {
@@ -5210,6 +5222,8 @@ pub enum PluginEventKind {
     LayerChanged,
     /// `notice`
     Notice,
+    /// `req`: the number of a notice that no longer holds.
+    NoticeOver,
     /// Read `drafts()`.
     DraftsChanged,
     /// `plugin`, `req`, `title`, `extensions`: show a file picker and
@@ -5320,6 +5334,10 @@ impl From<dhruva_engine::plugins::PluginEvent> for PluginEventDto {
                 d.kind = PluginEventKind::LayerChanged;
                 d.plugin = Some(id);
                 d.layer = Some(layer);
+            }
+            E::NoticeOver { id } => {
+                d.kind = PluginEventKind::NoticeOver;
+                d.req = Some(id as i64);
             }
             E::Notice(n) => {
                 d.kind = PluginEventKind::Notice;
@@ -6066,6 +6084,32 @@ impl DhruvaEngine {
 
     pub fn set_plugin_shown(&self, plugin: String, on: bool) -> Result<(), BridgeError> {
         Ok(self.engine.set_plugin_shown(&plugin, on)?)
+    }
+
+    /// The plugins whose shown fields have no data at `time_ms` for a place
+    /// (the middle of the chart).
+    #[frb(sync)]
+    pub fn field_gaps(&self, lat: f64, lon: f64, time_ms: i64) -> Vec<FieldGapDto> {
+        self.engine
+            .field_gaps(lat, lon, time_ms)
+            .into_iter()
+            .map(|g| {
+                let mut quantities: Vec<FieldQuantityDto> = Vec::new();
+                for q in g.quantities {
+                    let q = q.into();
+                    if !quantities.contains(&q) {
+                        quantities.push(q);
+                    }
+                }
+                FieldGapDto {
+                    plugin: g.plugin,
+                    plugin_name: g.plugin_name,
+                    quantities,
+                    edge_ms: g.edge_ms,
+                    before: g.before,
+                }
+            })
+            .collect()
     }
 
     /// The boxes of the fields a plugin has on the chart.

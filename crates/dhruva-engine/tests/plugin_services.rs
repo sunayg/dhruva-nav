@@ -1714,6 +1714,7 @@ fn low_disk_stops_every_plugin() {
         }));
     }
     let events = r.engine.subscribe();
+    let over = r.engine.subscribe();
     let h = r.up(&[A, B]);
     r.advance_alive(&h, 2);
     assert_eq!(r.state(A), Some(PluginState::Running));
@@ -1775,6 +1776,20 @@ fn low_disk_stops_every_plugin() {
     r.wait_state(B, |s| *s == PluginState::Running);
     assert_eq!(r.engine.plugins_off_reason(), None);
     assert_eq!(notices(&events), 0, "nothing more is announced");
+    // Its banner is told to go (#229).
+    use dhruva_engine::EngineEvent::Plugins;
+    use dhruva_engine::plugins::PluginEvent as E;
+    let mut shown = None;
+    let mut gone = None;
+    for e in over.try_iter() {
+        match e {
+            Plugins(E::Notice(n)) => shown = Some(n.id),
+            Plugins(E::NoticeOver { id }) => gone = Some(id),
+            _ => {}
+        }
+    }
+    assert!(shown.is_some());
+    assert_eq!(gone, shown);
 }
 
 // -------------------------------------------- fair navigation reads (round 1)

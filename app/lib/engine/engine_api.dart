@@ -679,6 +679,9 @@ abstract class EngineApi {
   /// The boxes of the fields a plugin has on the chart.
   List<GeoBoxDto> shownAreas(String plugin);
 
+  /// The plugins whose shown fields have no data at [timeMs] for a place.
+  List<FieldGapDto> fieldGaps(double lat, double lon, int timeMs);
+
   /// Proposals waiting for a yes, newest first. A quick read: the drafts
   /// have no points ([DraftDto.points] is empty, [DraftDto.pointCount] says
   /// how many); [draftPoints] gives the points of one.
@@ -1500,6 +1503,9 @@ class BridgeEngineApi extends EngineApi {
   @override
   List<GeoBoxDto> shownAreas(String plugin) =>
       _engine.shownAreas(plugin: plugin);
+  @override
+  List<FieldGapDto> fieldGaps(double lat, double lon, int timeMs) =>
+      _engine.fieldGaps(lat: lat, lon: lon, timeMs: timeMs);
   @override
   List<DraftDto> drafts() => _engine.drafts();
   @override
