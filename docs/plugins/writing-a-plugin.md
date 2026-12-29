@@ -280,6 +280,15 @@ sent. The app knows these:
 | `pin` = `bottom` | any node | Keeps it under the scrolling list, for the panel's main button. The first one wins; with large text or a keyboard it goes back into the list |
 | `look` = `quiet` | a normal `Button` | Draws it as plain text, for a lesser action |
 | `opens` = `more` | a `Rows` | Ends each row with an arrow, for a list that opens something; the picked row has no tick |
+| `look` = `big` | a `Rows` | Puts the rows side by side as figures: small title, large value |
+| `columns` = `1`, `2` or `3` | a `Rows` | Lines up that many first detail cells in columns, the value last; the rest go on a second line |
+| `heads` = words split by `\|` | a `Rows` with `columns` | Heads the columns |
+| `chart` = a layer's id | a `Rows` | A tap on a feature of that layer with a row's id picks the row, and opens the panel if it is closed |
+| `look` = `row` | a `Position` or `DateTime` | Draws it as a list row; the whole row picks |
+| `look` = `time` | a `DateTime` | Asks only the time; the day stays |
+| `look` = `chips` | a `Choice` | Shows chips that wrap, for any number of options |
+
+A `DateTime` may have both `look` = `row` and `look` = `time`.
 
 A panel has one title: its own, or your plugin's name if it has none. A
 `Choice` of 2 to 5 short options is a row of buttons, else a drop-down.
