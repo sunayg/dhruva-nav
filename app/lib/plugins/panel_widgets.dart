@@ -14,6 +14,7 @@ import '../engine/engine_api.dart';
 import '../settings/ui_prefs.dart';
 import '../tides/tide_layer.dart' show formatHeight;
 import '../theme.dart';
+import '../widgets/choice_menu.dart';
 import '../widgets/bearing_text.dart';
 import '../widgets/position_text.dart';
 import 'area_pick.dart';
@@ -880,32 +881,16 @@ class _ChoiceNode extends StatelessWidget {
             ),
           ),
           SizedBox(width: sizes.gap),
-          ConstrainedBox(
-            constraints: BoxConstraints(minHeight: sizes.smallButton),
-            child: DropdownButton<int>(
+          Flexible(
+            child: ChoiceButton(
               key: Key('panelChoice_${node.id}'),
-              value: value,
-              // Every colour the theme's: Flutter's own are grey, at Night
-              // too.
-              underline: Container(height: 1, color: theme.colorScheme.outline),
-              iconEnabledColor: theme.colorScheme.onSurface,
-              iconDisabledColor: theme.disabledColor,
-              dropdownColor: theme.extension<DhruvaColors>()!.panel,
-              focusColor: theme.focusColor,
-              style: theme.textTheme.titleMedium,
-              items: [
-                for (var i = 0; i < node.options.length; i++)
-                  DropdownMenuItem(value: i, child: Text(node.options[i])),
-              ],
+              options: node.options,
+              selected: value,
               onChanged: enabled
-                  ? (i) {
-                      if (i != null) {
-                        ctx.act(
-                          node.id,
-                          UiActionDto(kind: UiActionKind.setChoice, index: i),
-                        );
-                      }
-                    }
+                  ? (i) => ctx.act(
+                      node.id,
+                      UiActionDto(kind: UiActionKind.setChoice, index: i),
+                    )
                   : null,
             ),
           ),

@@ -17,6 +17,7 @@ import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:dhruva/theme.dart';
+import 'package:dhruva/widgets/choice_menu.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'package:dhruva_fakes/fake_engine_api.dart';
@@ -627,7 +628,7 @@ void main() {
     );
     await expectNoGrey(tester, v);
     // The drop-down, open.
-    final choice = find.byWidgetPredicate((w) => w is DropdownButton<int>);
+    final choice = find.byType(ChoiceButton);
     await tester.tap(choice.first);
     await tester.pumpAndSettle();
     await expectNoGrey(tester, v);
