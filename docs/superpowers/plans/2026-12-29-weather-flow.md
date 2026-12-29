@@ -570,8 +570,13 @@ version of it."
   made-up plugins ("Harbours", "Buoys"). The by-hand weather check in
   `app/integration_test/e2e` moves to dhruva-weather's docs or takes the
   plugin's id from the command line.
-  `RESERVED_NAMES` in `package.rs` holds "weather" and "routing": leave it
-  until the user has answered (asked 2026-12-29); the script allows it.
+  `RESERVED_NAMES` in `package.rs` loses "weather", "weather routing" and
+  "routing" (the user, 2026-12-29); the app's own words stay reserved. In
+  their place: a package whose name (case and spaces folded) is that of an
+  installed plugin with another id is refused: "You already have a plugin
+  called Weather." Tests: `a_name_in_use_by_another_plugin_is_refused`, an
+  update of the same id is not; `weather_is_a_free_name_with_none_installed`.
+  The reserved ids (`org.dhruva.*`) and their key do not change.
 - [ ] **Step 4: Guide.** Its first part becomes "The first rule: nothing is
   tightly coupled", with spec §0's five points and, for each, one thing to do:
   read by quantity and never by publisher; say what is missing; match on error
