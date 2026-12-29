@@ -142,7 +142,10 @@ val buildRust by tasks.registering(Exec::class) {
                 "--platform", "26",
                 "-o", rustJniLibs.absolutePath,
                 "build", "--release", "-p", "dhruva_bridge",
-            ),
+            ) +
+            // Only app/tool/weather_e2e/build.sh sets this: stand-in forecast
+            // servers for the end-to-end test. Never in a build that ships.
+            (if (project.hasProperty("e2e-net")) listOf("--features", "e2e-net") else emptyList()),
     )
 }
 

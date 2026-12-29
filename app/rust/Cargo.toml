@@ -7,6 +7,11 @@ license.workspace = true
 [lib]
 crate-type = ["cdylib", "staticlib"]
 
+[features]
+# The weather end-to-end test's own build (docs/e2e-weather.md): plugins can
+# be sent to stand-in servers. The app never turns it on.
+e2e-net = ["dhruva-engine/test-hooks"]
+
 [dependencies]
 dhruva-engine = { path = "../../crates/dhruva-engine" }
 dhruva-core = { path = "../../crates/dhruva-core" }

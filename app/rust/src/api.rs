@@ -2439,6 +2439,11 @@ impl DhruvaEngine {
         cfg.storage_limited = storage_limited;
         cfg.library_dirs = library_dirs.into_iter().map(PathBuf::from).collect();
         cfg.plugin_launcher = plugin_launcher(plugin_host);
+        // Never in the app: only the weather end-to-end test's own build.
+        #[cfg(feature = "e2e-net")]
+        {
+            cfg.plugin_hooks.net = crate::e2e_net::from_file(&data_dir);
+        }
         // Packages staged by an earlier run are of no use: their offers
         // died with that run.
         let _ = std::fs::remove_dir_all(data_dir.join(PLUGIN_STAGING));
