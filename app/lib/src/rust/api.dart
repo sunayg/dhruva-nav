@@ -2188,13 +2188,13 @@ class FieldLayerDto {
 
 /// One step of a legend: from `lo` (in the unit people read: knots, hPa,
 /// metres, mm/h) up, drawn in `argb`. A step of a wash also says where it
-/// is on the key's bar, 0 to 1, and the colour the key is drawn over (the
-/// mode's deep water).
+/// starts on the key's bar, 0 to 1 (every step is as wide there), and the
+/// colour the key is drawn over (the mode's deep water).
 class FieldLegendBandDto {
   final double lo;
   final int argb;
 
-  /// Only for a wash, which is blended from step to step.
+  /// Only for a wash, drawn as one bar.
   final double? at;
   final int ground;
 
