@@ -290,6 +290,14 @@ sent. The app knows these:
 
 A `DateTime` may have both `look` = `row` and `look` = `time`.
 
+**Picking a row from the chart.** Give the `Rows` the hint `chart` = the id of
+one of your layers, and give each feature of that layer the id of its row. A
+tap within reach of a feature is then the same `PickRow` action as a tap on the
+row. The nearest feature wins; inside an area, away from its edge, a line or a
+point across it wins. A layer that is off or not shown at the chart time takes
+no tap, nor does a greyed-out list, nor any tap during a route edit, a pick, an
+alarm or man overboard.
+
 A panel has one title: its own, or your plugin's name if it has none. A
 `Choice` of 2 to 5 short options is a row of buttons, else a drop-down.
 

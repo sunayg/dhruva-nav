@@ -2193,6 +2193,10 @@ class FakeEngineApi extends EngineApi {
   final pressedPlaces = <(String, String, LatLonDto, String?)>[];
   String? pressPlaceRefusal;
 
+  /// What [pluginPickAt] answers, and each tap asked about.
+  PanelPickDto? panelPick;
+  final panelPickTaps = <(LatLonDto, double, double)>[];
+
   /// What [fieldHere] answers for a plugin's field ids, and each call.
   FieldHereDto? Function(String plugin, List<String> ids)? fieldHereResult;
   final fieldHereCalls = <(String, List<String>, LatLonDto?, LatLonDto)>[];
@@ -2654,6 +2658,16 @@ class FakeEngineApi extends EngineApi {
   @override
   Future<void> pluginPressChartButton(String plugin, String id) async {
     pressedChartButtons.add((plugin, id));
+  }
+
+  @override
+  Future<PanelPickDto?> pluginPickAt(
+    LatLonDto at,
+    double zoom,
+    double radiusPx,
+  ) async {
+    panelPickTaps.add((at, zoom, radiusPx));
+    return panelPick;
   }
 
   @override

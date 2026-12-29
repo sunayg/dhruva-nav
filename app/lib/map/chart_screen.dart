@@ -2290,8 +2290,8 @@ class _ChartScreenState extends State<ChartScreen> {
   /// Counts taps, so only the answer to the latest one is shown.
   int _pickSeq = 0;
 
-  /// A tap on the chart: a point while editing a route, else the objects of
-  /// the vector chart under it.
+  /// A tap on the chart: a point while editing a route, else a plugin's line
+  /// there, else the objects of the vector chart under it.
   void _onMapTap(LatLng at) {
     if (_areaEdit != null || _viewArea != null) return;
     if (_placePick case final pick?) {
@@ -2302,7 +2302,59 @@ class _ChartScreenState extends State<ChartScreen> {
       _addEditPoint(at);
       return;
     }
-    _showObjectsAt(at);
+    // An alarm or MOB: no plugin hears of the tap.
+    if (_viewAreaBlocked) {
+      _showObjectsAt(at);
+      return;
+    }
+    unawaited(_pickAt(at));
+  }
+
+  /// The row of a plugin's list drawn where the person tapped is picked, and
+  /// its panel opens if it is closed. With none there, the tap is the chart's.
+  Future<void> _pickAt(LatLng at) async {
+    final seq = ++_pickSeq;
+    PanelPickDto? pick;
+    try {
+      pick = await widget.api.pluginPickAt(
+        LatLonDto(lat: at.latitude, lon: at.longitude),
+        _map.camera.zoom,
+        DhruvaSizes.of(context).pickRadius,
+      );
+    } catch (e) {
+      // Plugins are an extra: the chart is unaffected.
+      debugPrint('Could not ask the plugins about the tap: $e');
+    }
+    // Tapped again, or a mode took the chart meanwhile.
+    if (!mounted || seq != _pickSeq || _edit != null) return;
+    if (_areaEdit != null || _placePick != null) return;
+    if (pick == null || _viewAreaBlocked) {
+      await _showObjectsAt(at);
+      return;
+    }
+    _pressed(pick.plugin);
+    try {
+      await widget.api.pluginUi(
+        pick.plugin,
+        pick.panel,
+        pick.node,
+        UiActionDto(kind: UiActionKind.pickRow, text: pick.row),
+      );
+    } on BridgeError catch (e) {
+      if (mounted) _say(e.message);
+      return;
+    }
+    if (mounted && !_viewAreaBlocked) _showPickedPanel(pick);
+  }
+
+  /// Open the panel a pick was made in, unless it is on the screen already.
+  void _showPickedPanel(PanelPickDto pick) {
+    final panel = (plugin: pick.plugin, panel: pick.panel);
+    if (_short == panel || (_sideShown.value && _pluginSide == panel)) return;
+    final info = _pluginPanels
+        .where((p) => p.plugin == pick.plugin && p.panel == pick.panel)
+        .firstOrNull;
+    if (info != null) _openPluginPanel(info);
   }
 
   /// The spots whose sheets are open: in the sidebar they stack, and the

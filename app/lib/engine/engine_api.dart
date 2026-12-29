@@ -697,6 +697,14 @@ abstract class EngineApi {
     String? name,
   );
 
+  /// The row of a plugin's list that a tap at [at] means: the nearest
+  /// feature of the layer the list names, within [radiusPx] at [zoom].
+  Future<PanelPickDto?> pluginPickAt(
+    LatLonDto at,
+    double zoom,
+    double radiusPx,
+  );
+
   /// The value of the first of [fieldIds] with data at [boat], else at
   /// [mid], at the chart time.
   Future<FieldHereDto?> fieldHere(
@@ -1564,6 +1572,13 @@ class BridgeEngineApi extends EngineApi {
     at: at,
     name: name,
   );
+
+  @override
+  Future<PanelPickDto?> pluginPickAt(
+    LatLonDto at,
+    double zoom,
+    double radiusPx,
+  ) => _engine.pluginPickAt(at: at, zoom: zoom, radiusPx: radiusPx);
 
   @override
   Future<FieldHereDto?> fieldHere(

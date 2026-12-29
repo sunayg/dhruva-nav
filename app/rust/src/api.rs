@@ -5209,6 +5209,15 @@ pub struct PlaceButtonDto {
     pub title: String,
 }
 
+/// The row of a plugin's list that a tap on the chart meant.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PanelPickDto {
+    pub plugin: String,
+    pub panel: String,
+    pub node: String,
+    pub row: String,
+}
+
 /// A plugin's shown data ends before the chart time, or starts after it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FieldGapDto {
@@ -6208,6 +6217,19 @@ impl DhruvaEngine {
         Ok(self
             .engine
             .plugin_press_place(&plugin, &command, at.into(), name)?)
+    }
+
+    /// The row of a plugin's list that a tap at `at` means: the nearest
+    /// feature of the layer the list names, within `radius_px` at `zoom`.
+    pub fn plugin_pick_at(&self, at: LatLonDto, zoom: f64, radius_px: f64) -> Option<PanelPickDto> {
+        self.engine
+            .plugin_pick_at(at.into(), zoom, radius_px)
+            .map(|p| PanelPickDto {
+                plugin: p.plugin,
+                panel: p.panel,
+                node: p.node,
+                row: p.row,
+            })
     }
 
     /// The value of the first of `field_ids` that has data, at the boat or
