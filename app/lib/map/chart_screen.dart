@@ -3,6 +3,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/rendering.dart' show BoxHitTestResult, RenderBox;
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
@@ -244,6 +245,9 @@ class _ChartScreenState extends State<ChartScreen> {
   /// and the plugin whose panel is up as a sheet.
   final _sideShown = ValueNotifier<bool>(false);
   String? _sheetPlugin;
+
+  /// The panel of the modal sheet, while [_removeSheet] is set.
+  ({String plugin, String panel})? _sheetPanel;
 
   /// How to take the modal plugin sheet away.
   VoidCallback? _removeSheet;
@@ -2314,17 +2318,7 @@ class _ChartScreenState extends State<ChartScreen> {
   /// its panel opens if it is closed. With none there, the tap is the chart's.
   Future<void> _pickAt(LatLng at) async {
     final seq = ++_pickSeq;
-    PanelPickDto? pick;
-    try {
-      pick = await widget.api.pluginPickAt(
-        LatLonDto(lat: at.latitude, lon: at.longitude),
-        _map.camera.zoom,
-        DhruvaSizes.of(context).pickRadius,
-      );
-    } catch (e) {
-      // Plugins are an extra: the chart is unaffected.
-      debugPrint('Could not ask the plugins about the tap: $e');
-    }
+    final pick = await _askPlugins(at);
     // Tapped again, or a mode took the chart meanwhile.
     if (!mounted || seq != _pickSeq || _edit != null) return;
     if (_areaEdit != null || _placePick != null) return;
@@ -2332,6 +2326,25 @@ class _ChartScreenState extends State<ChartScreen> {
       await _showObjectsAt(at);
       return;
     }
+    await _sendPick(pick);
+  }
+
+  /// The row of a plugin's list drawn at [at], if any.
+  Future<PanelPickDto?> _askPlugins(LatLng at) async {
+    try {
+      return await widget.api.pluginPickAt(
+        LatLonDto(lat: at.latitude, lon: at.longitude),
+        _map.camera.zoom,
+        DhruvaSizes.of(context).pickRadius,
+      );
+    } catch (e) {
+      // Plugins are an extra: the chart is unaffected.
+      debugPrint('Could not ask the plugins about the tap: $e');
+      return null;
+    }
+  }
+
+  Future<void> _sendPick(PanelPickDto pick) async {
     _pressed(pick.plugin);
     try {
       await widget.api.pluginUi(
@@ -2347,14 +2360,46 @@ class _ChartScreenState extends State<ChartScreen> {
     if (mounted && !_viewAreaBlocked) _showPickedPanel(pick);
   }
 
+  /// A tap behind a plugin's panel sheet: true when it hit a plugin's line,
+  /// and the sheet stays. Else it closes the sheet, as any tap behind one.
+  Future<bool> _takeTapBehindSheet(Offset global) async {
+    if (!mounted || !_mapReady) return false;
+    final chart = _bodyMapKey.currentContext?.findRenderObject();
+    final page = _scaffoldKey.currentContext?.findRenderObject();
+    if (chart is! RenderBox || page is! RenderBox) return false;
+    // On the chart itself, not on a strip or a button over it.
+    final hit = BoxHitTestResult();
+    page.hitTest(hit, position: page.globalToLocal(global));
+    if (!hit.path.any((e) => e.target == chart)) return false;
+    bool busy() =>
+        _edit != null ||
+        _areaEdit != null ||
+        _placePick != null ||
+        _viewAreaBlocked;
+    if (busy()) return false;
+    final seq = ++_pickSeq;
+    final at = _map.camera.screenOffsetToLatLng(chart.globalToLocal(global));
+    final pick = await _askPlugins(at);
+    if (!mounted) return false;
+    // Tapped again: the newer tap says what happens.
+    if (seq != _pickSeq) return true;
+    if (pick == null || busy()) return false;
+    unawaited(_sendPick(pick));
+    return true;
+  }
+
   /// Open the panel a pick was made in, unless it is on the screen already.
   void _showPickedPanel(PanelPickDto pick) {
     final panel = (plugin: pick.plugin, panel: pick.panel);
     if (_short == panel || (_sideShown.value && _pluginSide == panel)) return;
+    if (_removeSheet != null && _sheetPanel == panel) return;
     final info = _pluginPanels
         .where((p) => p.plugin == pick.plugin && p.panel == pick.panel)
         .firstOrNull;
-    if (info != null) _openPluginPanel(info);
+    if (info == null) return;
+    // Another panel's sheet makes way: never one sheet on another.
+    _removeSheet?.call();
+    _openPluginPanel(info);
   }
 
   /// The spots whose sheets are open: in the sidebar they stack, and the
@@ -3017,6 +3062,7 @@ class _ChartScreenState extends State<ChartScreen> {
     setState(() {
       _sheetPlugin = p.plugin;
     });
+    _sheetPanel = (plugin: p.plugin, panel: p.panel);
     _readJobs();
     // Ours until the app takes it away itself (a swap, a pick).
     var byPerson = true;
@@ -3060,6 +3106,7 @@ class _ChartScreenState extends State<ChartScreen> {
       },
       units: PanelUnits.fromPrefs(_tidePrefs.value),
       live: _live,
+      takeTap: _takeTapBehindSheet,
     );
     unawaited(
       closed.whenComplete(() {

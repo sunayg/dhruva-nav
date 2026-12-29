@@ -575,7 +575,8 @@ class PluginSidePanel extends StatelessWidget {
 
 /// A panel as a bottom sheet, at most `sheetMaxScreenFraction` of the screen
 /// tall, so the strips at the top stay in view. Its header carries the MOB
-/// button, as every sheet's does.
+/// button, as every sheet's does. The chart behind is not dimmed, and
+/// [takeTap] may use a tap on it (see [showBesideStrips]).
 Future<void> showPluginPanelSheet(
   BuildContext context, {
   required EngineApi api,
@@ -592,6 +593,7 @@ Future<void> showPluginPanelSheet(
   VoidCallback? onActed,
   ValueChanged<VoidCallback>? onOpened,
   VoidCallback? onPicking,
+  Future<bool> Function(Offset at)? takeTap,
 }) {
   final sizes = DhruvaSizes.of(context);
   final height =
@@ -601,6 +603,7 @@ Future<void> showPluginPanelSheet(
     context: context,
     isScrollControlled: true,
     constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height),
+    takeTap: takeTap,
     builder: (sheet) {
       if (!told) {
         told = true;
