@@ -6038,12 +6038,13 @@ impl DhruvaEngine {
     /// `px_per_mm` is the density the tiles are asked with.
     #[frb(sync)]
     pub fn field_glyphs(&self, mode: ColourModeDto, scale: f32, px_per_mm: f32) -> FieldGlyphsDto {
-        let (png, sprites) = self.engine.field_glyphs(mode.into(), scale);
+        let atlas = self.engine.field_glyphs(mode.into(), scale);
         let k = scale.clamp(0.5, 4.0) * px_per_mm.clamp(0.5, 50.0);
         FieldGlyphsDto {
-            png,
-            symbols: sprites
-                .into_iter()
+            png: atlas.0.clone(),
+            symbols: atlas
+                .1
+                .iter()
                 .map(|s| S52SymbolDto {
                     id: s.id,
                     x: s.x,

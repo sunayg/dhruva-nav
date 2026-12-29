@@ -486,7 +486,16 @@ struct State {
     capped_said: std::collections::HashSet<String>,
     /// The sizes of the marks, from the app's theme.
     sizes: MarkSizes,
+    /// The sprite atlases last made, newest last.
+    atlases: Vec<(AtlasKey, Atlas)>,
 }
+
+/// The mode, sizes and scale an atlas was made for.
+type AtlasKey = (u8, [u32; 7], u32);
+/// The sprites: the atlas PNG and where each one is in it.
+pub type Atlas = Arc<(Vec<u8>, Vec<glyphs::Sprite>)>;
+/// Atlases kept: one for each colour mode, and one more.
+const ATLASES: usize = 4;
 
 /// The field tile cache and what it knows about the layers.
 pub struct FieldRender {
@@ -507,6 +516,7 @@ impl FieldRender {
                 seen: HashMap::new(),
                 capped_said: std::collections::HashSet::new(),
                 sizes: MarkSizes::COMFORTABLE,
+                atlases: Vec::new(),
             }),
         }
     }
@@ -553,6 +563,23 @@ impl FieldRender {
 
     pub fn set_sizes(&self, sizes: MarkSizes) {
         lock(&self.state).sizes = sizes.sane();
+    }
+
+    /// The sprites of `mode` at the sizes set and `scale`, made once.
+    fn atlas(&self, mode: ColourMode, scale: f32) -> Atlas {
+        let sizes = self.sizes();
+        let key = (mode as u8, sizes.bits(), scale.to_bits());
+        if let Some((_, a)) = lock(&self.state).atlases.iter().find(|(k, _)| *k == key) {
+            return a.clone();
+        }
+        // Drawn outside the lock: tiles are not held up by it.
+        let made = Arc::new(glyphs::atlas(mode, &sizes, scale));
+        let mut g = lock(&self.state);
+        if g.atlases.len() >= ATLASES {
+            g.atlases.remove(0);
+        }
+        g.atlases.push((key, made.clone()));
+        made
     }
 
     /// (entries, bytes held).
@@ -1037,7 +1064,12 @@ impl Engine {
 
     /// The colour of deep water in `mode`, RGBA: what a key is drawn over.
     pub fn deep_water_colour(&self, mode: ColourMode) -> [u8; 4] {
-        dhruva_s52::Library::builtin().colour("DEPDW", mode)
+        let [r, g, b, a] = dhruva_s52::Library::builtin().colour("DEPDW", mode);
+        // The chart's night sea is a near black with a little of each.
+        if mode == ColourMode::Night {
+            return [r, 0, 0, a];
+        }
+        [r, g, b, a]
     }
 
     /// The colours of the marks' draw lists in `mode`, RGBA.
@@ -1054,8 +1086,11 @@ impl Engine {
 
     /// The sprites of every mark in `mode` at the sizes set, `scale` pixels
     /// to a logical one.
-    pub fn field_glyphs(&self, mode: ColourMode, scale: f32) -> (Vec<u8>, Vec<glyphs::Sprite>) {
-        glyphs::atlas(mode, &self.field_mark_sizes(), scale)
+    pub fn field_glyphs(&self, mode: ColourMode, scale: f32) -> Atlas {
+        match self.plugin_manager() {
+            Some(m) => m.shared.field_render.atlas(mode, scale),
+            None => Arc::new(glyphs::atlas(mode, &MarkSizes::COMFORTABLE, scale)),
+        }
     }
 
     pub(crate) fn field_mark_sizes(&self) -> MarkSizes {

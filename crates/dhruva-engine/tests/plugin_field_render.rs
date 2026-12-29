@@ -1610,6 +1610,18 @@ fn a_barb_across_a_tile_edge_is_whole_in_the_headless_picture() {
 }
 
 #[test]
+fn the_sprites_are_made_once_for_a_mode_and_size() {
+    let r = rig();
+    let day = r.engine.field_glyphs(ColourMode::Day, 2.0);
+    let again = r.engine.field_glyphs(ColourMode::Day, 2.0);
+    assert!(std::sync::Arc::ptr_eq(&day, &again));
+    let night = r.engine.field_glyphs(ColourMode::Night, 2.0);
+    assert!(day.0 != night.0);
+    r.engine.set_field_mark_sizes(glyphs::MarkSizes::COMPACT);
+    assert!(day.0 != r.engine.field_glyphs(ColourMode::Day, 2.0).0);
+}
+
+#[test]
 fn a_key_is_drawn_over_the_modes_deep_water() {
     let r = rig();
     let day = r.engine.deep_water_colour(ColourMode::Day);
@@ -1617,6 +1629,8 @@ fn a_key_is_drawn_over_the_modes_deep_water() {
     assert!(day[3] == 255 && day != night);
     // Dark at night: no white behind the key.
     assert!(night[..3].iter().all(|c| *c < 64), "{night:?}");
+    // Red only, as everything drawn at night.
+    assert_eq!((night[1], night[2]), (0, 0), "{night:?}");
 }
 
 #[test]
@@ -1959,9 +1973,9 @@ fn the_headless_picture_draws_the_marks_and_night_has_its_own_sprites() {
     let day = marks_of(&r, &id, ColourMode::Day).unwrap();
     let night = marks_of(&r, &id, ColourMode::Night).unwrap();
     assert_eq!(day.encode(), night.encode());
-    let (a, sprites) = r.engine.field_glyphs(ColourMode::Day, 1.0);
-    let (b, _) = r.engine.field_glyphs(ColourMode::Night, 1.0);
-    assert!(!sprites.is_empty() && a != b);
+    let a = r.engine.field_glyphs(ColourMode::Day, 1.0);
+    let b = r.engine.field_glyphs(ColourMode::Night, 1.0);
+    assert!(!a.1.is_empty() && a.0 != b.0);
 }
 
 // --------------------------------------------- bounds and the work cap
