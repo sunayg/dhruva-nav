@@ -30,6 +30,7 @@ class Run:
         self.plugin, self.old = a.plugin, a.old
         self.flow, self.apk = a.flow, a.apk
         self.other, self.routing, self.draft = a.other, a.routing, a.draft_app
+        self.now_app, self.now_plugin = a.now_app, a.now_plugin
         if self.routing:
             t = tomllib.loads(zipfile.ZipFile(self.routing).read("plugin.toml").decode())
             self.routing_id, self.routing_name = t["id"], t["name"]
@@ -223,10 +224,13 @@ def main():
     p.add_argument("--other", type=Path, help="with --flow: another plugin with chart buttons (Harbours)")
     p.add_argument("--routing", type=Path, help="with --flow: the Routing plugin of the draft release")
     p.add_argument("--draft-app", type=Path, help="with --flow: a folder with the draft release's x86_64 split APKs")
+    p.add_argument("--now-app", type=Path, help="with --flow: the app people have now, built by build.sh")
+    p.add_argument("--now-plugin", type=Path, help="with --flow: the weather plugin they have now")
     p.add_argument("--list", action="store_true")
     a = p.parse_args()
-    # The old panel's own cases: corners, layer switches, its rows.
-    old = {"B1", "B2", "B3", "B4", "B5", "B7", "B8", "B10", "B11", "C2", "F4", "F5", "F7", "G1", "G3"}
+    # The old panel's own cases: corners, layer switches, its rows; and the
+    # install and update that N1 and N0 walk through.
+    old = {"A1", "A2", "B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "B10", "B11", "C2", "F4", "F5", "F7", "G1", "G3"}
     anew = {c[0] for c in FLOW}
     cases = [c for c in CASES if c[0] not in old | anew] + FLOW if a.flow else CASES
     if a.list:

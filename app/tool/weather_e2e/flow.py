@@ -12,13 +12,13 @@ import re
 import time
 
 from cases import BISCAY, CHANNEL, GFS, IFS, MODELS, OCEAN, SOLENT, WHOLE, after, fill, get, ready, retry
-from device import DATA, Missing, changed, white
+from device import DATA, Missing, Press, changed, white
 from sailor import Sailor
 from standin import axis, fields
 
-GET = re.compile(r"^Get forecast")
+GET = Press(r"^Get forecast")
 AGE = r"(just now|\d+ (min|h|days?) old)"
-WHICH = re.compile(r"^\S.*,\s*" + AGE)  # "GFS, 6 h old"
+WHICH = re.compile(r"^\S.*,\s*(· )?" + AGE)  # "GFS, 6 h old"
 WHATS = ("Wind", "Gusts", "Waves", "Rain", "Pressure", "Current")
 WHAT = re.compile(rf"^({'|'.join(WHATS)})\b")
 SHORT = dict(zip(MODELS, ("ECMWF", "GFS", "ICON", "AIFS", "ARPEGE", "GDPS", "ECMWF fine", "ICON fine", "SMOC",
@@ -40,7 +40,7 @@ class FlowSailor(Sailor):
         """Get forecast, whether or not something is saved."""
         self.at_chart()
         self.d.tap("Menu")
-        self.d.tap(self.plugin)
+        self.d.tap(self.row)
         time.sleep(1.5)
         n = self.d.find("Get another forecast")
         if n:
@@ -59,8 +59,11 @@ class FlowSailor(Sailor):
         self.open_panel()
 
     def model(self, title):
-        self.tap_in_panel(re.compile("^Model"))
-        n = self.in_panel(re.compile(rf"^{SHORT.get(title, title)}(\n|$)"), None)
+        n = self.in_panel(re.compile("^Model"))
+        # Only the value opens the list, not the word "Model" beside it.
+        self.d.tap_xy(n.box[2] - 60, n.mid[1])
+        time.sleep(1)
+        n = self.d.find(re.compile(rf"^{SHORT.get(title, title)}(\n|$)"))
         if not n:
             raise Missing(f"no model {title!r}: {self.d.words()}")
         self.d.tap_xy(*n.mid)
@@ -77,10 +80,15 @@ class FlowSailor(Sailor):
             self.menu_panel()
         return super().in_panel(what, down)
 
+    @property
+    def row(self):
+        """The plugin's row in the menu, which may add the panel's title."""
+        return re.compile("^" + re.escape(self.plugin) + "(: .*)?$")
+
     def menu_panel(self):
         self.at_chart()
         self.d.tap("Menu")
-        self.d.tap(self.plugin)
+        self.d.tap(self.row)
         time.sleep(1.5)
 
     def pick(self, button, row):
@@ -228,18 +236,95 @@ def onwards(r, area=CHANNEL):
     r.s.at_chart()
 
 
+@case("N0", "The first walk: update the installed build, then use it", start="fresh")
+def n0(r):
+    if not (r.now_app and r.now_plugin):
+        return r.note("needs --now-app and --now-plugin")
+    try:
+        r.app.install(r.now_app)
+        r.begin()
+        r.install_plugin(r.now_plugin)
+        old, new = Sailor(r.d, r.app, r.net, r.s.plugin), r.s
+        old.boat_at(50.2, -1.5)
+        old.zoom(2)
+        old.recentre()
+        r.s = old
+        r.check("today's build has a forecast", ready(get(r, CHANNEL)))
+        r.s = new
+        r.s.at_chart()
+        time.sleep(3)
+        r.shot("1-before")
+        r.app.update(r.apk)
+        r.begin()
+        r.shot("2-app-updated")
+        r.note("chart after the app's update: " + " | ".join(x.replace("\n", " ") for x in r.d.words()))
+        r.d.tap("Menu")
+        time.sleep(1)
+        r.shot("3-menu")
+        if r.check("Weather is still in the menu", bool(r.d.find(r.s.row)), r.d.words()):
+            r.d.tap(r.s.row)
+            time.sleep(1.5)
+            r.shot("4-old-plugin")
+            r.check("it says that it needs an update",
+                    any("needs an update to work with this version of Dhruva" in x for x in r.d.words()), r.d.words())
+        r.install_plugin(r.plugin)
+        r.shot("5-plugin-updated")
+        r.s.at_chart()
+        time.sleep(3)
+        r.shot("6-chart")
+        r.check("the forecast from before is on the chart", all(r.s.buttons()), r.d.words())
+        r.s.menu_panel()
+        r.shot("7-weather")
+        r.note("Weather: " + " | ".join(x.replace("\n", " ") for x in r.d.words()))
+        said = get(r, None, IFS)
+        r.check("another forecast downloads", ready(said), said)
+        r.s.at_chart()
+        time.sleep(3)
+        r.shot("8-ecmwf")
+        r.check("ECMWF shows", (r.s.buttons()[1] or "").startswith("ECMWF"), r.s.buttons())
+        r.d.tap(WHAT)
+        time.sleep(1.5)
+        r.shot("9-what")
+        r.s.tap_in_panel(re.compile("^Waves"))
+        r.s.at_chart()
+        time.sleep(3)
+        r.shot("10-waves")
+        r.d.tap(WHICH)
+        time.sleep(1.5)
+        r.shot("11-which")
+        r.s.tap_in_panel(re.compile("^GFS"))
+        r.s.at_chart()
+        r.s.switch("Wind")
+        a = r.shot("12-gfs")
+        for _ in range(4):
+            r.d.tap("Next step")
+        time.sleep(2)
+        r.check("scrubbing changes the picture", changed(a, r.shot("13-later"), SEA) > 0.0003)
+        r.net.posted_h = 5 - 6
+        update(r)
+        said = r.s.wait_job()[1]
+        r.check("the update comes", ready(said), said)
+        time.sleep(3)
+        r.shot("14-updated")
+    finally:
+        r.net.posted_h = 5
+        r.app.install(r.apk)
+
+
 @case("N1", "From the chart to wind in three taps")
 def n1(r):
     before, taps = r.d.shot(), r.d.taps
     r.d.tap("Menu")
-    r.d.tap(r.s.plugin)
+    r.check("the menu has only the plugin's name", bool(r.d.find(r.s.plugin)), r.d.words())
+    r.d.tap(r.s.row)
     r.d.see(GET)
     r.shot("get")
     n = r.d.find(GET)
-    r.check("the button has the size", n and re.search(r"\d MB", n.text), n and n.text)
     r.check("the button is in sight without scrolling", n and n.box[3] < 2300, n and n.box)
+    n = r.s.in_panel(GET)
+    r.check("the button has the size", n and re.search(r"\d MB", n.text), n and n.text)
     r.check("man overboard is in sight", bool(r.d.find(re.compile("^Man overboard"))))
-    r.d.tap(GET)
+    r.s.tap_in_panel(GET)
     said = r.s.wait_job()[1]
     r.check("three taps", r.d.taps - taps == 3, r.d.taps - taps)
     time.sleep(4)
@@ -248,6 +333,7 @@ def n1(r):
     seen = changed(before, r.d.shot(), (0, 330, 860, 1100))
     r.check("the wind is on the chart", seen > 0.002, f"{seen:.2%}")
     a, b = r.s.buttons()
+    r.check("no dot between the model and its age", b and "·" not in b, b)
     r.check("the buttons say what and which", a and a.startswith("Wind") and b and b.startswith("GFS"), (a, b))
     r.check("all that was on screen has wind", all(
         changed(before, r.d.shot(), box) > 0.0005 for box in ((0, 330, 430, 700), (430, 330, 860, 700),
@@ -264,7 +350,7 @@ def n2(r):
     r.s.open_panel()
     r.net.log.clear()
     # One shell line, so the press comes within a moment of the drag.
-    n = r.d.find(GET)
+    n = r.s.in_panel(GET)
     r.d.sh(f"touch /data/local/tmp/mark; input swipe 700 500 300 500 200; input tap {n.mid[0]} {n.mid[1]}")
     said = r.s.wait_job()[1]
     r.check("it downloads after the move", ready(said), said)
@@ -349,7 +435,11 @@ def n5(r):
 
 def update(r):
     r.d.tap(WHICH)
+    time.sleep(1.5)
     r.d.sh("touch /data/local/tmp/mark")
+    if not r.s.in_panel(re.compile("^Update")):
+        r.shot("no-update")
+        r.note("no Update: " + " | ".join(f"{x.cls} {x.scrolls} {x.box} {x.text!r}" for x in r.d.screen()))
     r.s.tap_in_panel(re.compile("^Update"))
 
 
@@ -455,7 +545,7 @@ def n9(r):
 def n10(r):
     r.s.zoom(-2)
     r.d.tap("Menu")
-    r.d.tap(r.s.plugin)
+    r.d.tap(r.s.row)
     time.sleep(2)
     r.shot("big")
     r.check("it says to zoom in", any("Too big: zoom in" in x for x in r.d.words()), r.d.words())
@@ -715,7 +805,7 @@ def n15(r):
     r.check("off: its buttons go", r.s.buttons() == (None, None), r.s.buttons())
     rest("off")
     r.open_plugins()
-    r.d.tap(r.s.plugin)
+    r.d.tap(r.s.row)
     n = r.d.scroll_to("Remove plugin")
     r.d.tap_xy(*n.mid)
     r.d.see(re.compile("^Remove .*\\?"))
@@ -727,7 +817,7 @@ def n15(r):
     r.check("removed: its buttons go", r.s.buttons() == (None, None), r.s.buttons())
     rest("removed")
     r.d.tap("Menu")
-    r.check("removed: it leaves the menu", not r.d.find(r.s.plugin))
+    r.check("removed: it leaves the menu", not r.d.find(r.s.row))
     r.install_plugin(r.plugin)
     r.s.at_chart()
     r.check("again: it starts with nothing saved", r.s.buttons() == (None, None), r.s.buttons())

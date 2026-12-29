@@ -22,6 +22,15 @@ DATA = f"/data/data/{PKG}"
 PORT = 5580
 
 
+class Press:
+    """A pattern that only something to press can match, not a heading."""
+    def __init__(self, words):
+        self.words = re.compile(words)
+
+    def __repr__(self):
+        return f"Press({self.words.pattern!r})"
+
+
 class Missing(Exception):
     """Something the case needs is not on the screen."""
 
@@ -121,6 +130,12 @@ class Device:
         return [n.text for n in self.screen() if n.text]
 
     def find(self, what, nodes=None, last=False):
+        if isinstance(what, Press):
+            nodes = [n for n in (self.screen() if nodes is None else nodes) if n.cls == "Button"]
+            what = what.words
+        return self._find(what, nodes, last)
+
+    def _find(self, what, nodes=None, last=False):
         """The node whose first line, or whole text, is `what` (or a match
         of it, when it is a compiled pattern)."""
         nodes = self.screen() if nodes is None else nodes
@@ -205,6 +220,8 @@ class Device:
         for _ in range(turns):
             nodes = self.screen()
             lists = [n for n in nodes if n.scrolls and n.box[3] - n.box[1] > 200]
+            # The time bar scrolls too, and comes last.
+            lists = [n for n in lists if n.cls == "ScrollView"] or lists
             box = area or (lists[-1].box if lists else (0, 1000, 1080, 2200))
             n = self.find(what, nodes)
             # A row cut by the list's edge ends exactly there.

@@ -106,7 +106,7 @@ def a4(r):
     lay = r.s.layers()
     r.note(f"plugin off: {len(lay)} layers listed")
     r.d.tap("Menu")
-    r.check("it leaves the menu", not r.d.see(r.s.plugin, 2))
+    r.check("it leaves the menu", not r.d.see(getattr(r.s, "row", r.s.plugin), 2))
     r.open_plugins()
     if r.d.find("Turn on"):
         r.d.tap("Turn on")
