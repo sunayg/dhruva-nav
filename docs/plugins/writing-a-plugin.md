@@ -386,9 +386,9 @@ RoutePoint {
 - `drafts::propose` with a route is unchanged and still works.
 
 **Fields.** `fields` is built: a plugin publishes gridded data such as wind
-and waves, the engine draws it as forecast layers and shows it in "Weather
-here", and other plugins with `fields_read` can read it. Read the comments
-on `interface fields` in `host.wit`.
+and waves, the engine draws on the chart those the plugin asks it to, and
+other plugins with `fields_read` can read them. Read the comments on
+`interface fields` in `host.wit`.
 
 - A field lives as long as the plugin is on. It **survives the plugin's own
   fault and restart**: the app keeps showing it, marked stopped. So after a
@@ -401,17 +401,22 @@ on `interface fields` in `host.wit`.
   `replace` what is there and `publish` the rest.
 - Run and valid times must be in 1970 to 9999, like every time a plugin
   sends.
-- The person turns each forecast layer on or off and picks its look. That
-  choice is kept for your plugin, the model (the field's `source` text),
-  the quantity and the level, not the dataset: publish a new download
-  under a new dataset id and it is shown as the last one was. Keep the
-  `source` text the same from one download to the next.
-- Of several runs of one model, quantity and level, the app shows the
-  newest (by `run_time_ms`) that has a forecast at the time shown; an
-  older run fills in where the newest has none, in time or in area: two
-  areas of one model are both shown. Older runs are not
-  removed for you: remove them when you no longer need them, or the store
-  drops them when it needs room.
+- **Nothing is drawn until you ask.** `fields.show` takes your own fields,
+  each with a look that fits its quantity (`numbers` fits all), at most 16.
+  Each call replaces the last list; an empty one takes your fields off the
+  chart. Show again after you publish a new download, and remember what the
+  person chose yourself (`storage`): the app keeps no choice of its own.
+- Shown fields with the same `source` text, quantity and level draw as one:
+  at each place the newest run (by `run_time_ms`) that has a forecast there
+  at the time shown. So show both areas, or the old run and the new one.
+- The person has one switch for your plugin ("Hide" with your plugin's
+  name, and "Show on the chart"). Off hides your fields, layers and chart
+  buttons, and stays off after a restart. It comes back on when the person
+  says so, or when a job they started calls `show`.
+- `list-fields` puts shown fields first, then the newest run, then by id. A
+  plugin that takes the first field of a quantity gets what is on the chart.
+- Shown fields are never dropped for room. Other old runs are: remove them
+  when you no longer need them, or the store drops them.
 - Limits: at most 64 fields a plugin, 4,000,000 points a grid, 241 time
   steps a field, 128 MiB (Android 64 MiB) of grid data a plugin. Longitudes
   are -180 to 180 and a grid never wraps; data across the antimeridian goes

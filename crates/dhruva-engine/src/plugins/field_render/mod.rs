@@ -13,12 +13,9 @@
 //! age of the oldest of them; only the newest (`Layer::pick`) is pinned, the others
 //! are left to the store's own room rules and are never deleted at once.
 //! An upload still arriving is no run.
-//! The user's choice for a layer (on or off, and the look) is kept in the
-//! plugin store under the same identity ([`choice_key`]), so the next
-//! download is shown as the last was. A layer that was never chosen is
-//! off, with the quantity's default look. One exception ([`first_wind`]):
-//! until a person has switched a wind layer on or off, the wind downloaded
-//! last is on, so a first forecast is seen on the chart.
+//! A layer is on the chart when its plugin asked for one of its fields
+//! (`fields.show`) and the person has not switched that plugin off; its
+//! runs are then those fields alone, drawn with the look asked for.
 //!
 //! A **look** is `barbs`, `arrows`, `isolines` (`isolines_fine` is the same
 //! with lines every 2 hPa), `shading` or `numbers`. `shading` is an RGBA
@@ -53,9 +50,9 @@ pub mod ramps;
 pub mod shading;
 pub mod weather_at;
 
-pub use weather_at::{WeatherNumber, WeatherValue};
+pub use weather_at::{FieldHere, WeatherNumber, WeatherValue};
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -63,12 +60,11 @@ use std::time::{Duration, Instant};
 use dhruva_core::{
     ColourMode, LatLon, TileId, lonlat_to_world_px, tile_bounds, world_px_to_lonlat,
 };
-use dhruva_plugin_protocol::{Bbox, FieldLevel, FieldQuantity};
+use dhruva_plugin_protocol::{Bbox, FieldInfo, FieldLevel, FieldQuantity, LookName};
 use dhruva_s52::LOGICAL_PX_PER_MM;
 use dhruva_s52::drawlist::{DrawItem, DrawList};
 
 use super::fields::FieldStore;
-use super::store::PluginStore;
 use super::{PluginState, lock};
 use crate::engine::{Engine, checked_tile};
 use crate::error::EngineError;
@@ -224,6 +220,19 @@ pub enum FieldLook {
     IsolinesFine,
     Shading,
     Numbers,
+}
+
+impl From<LookName> for FieldLook {
+    fn from(l: LookName) -> Self {
+        match l {
+            LookName::Barbs => FieldLook::Barbs,
+            LookName::Arrows => FieldLook::Arrows,
+            LookName::Isolines => FieldLook::Isolines,
+            LookName::IsolinesFine => FieldLook::IsolinesFine,
+            LookName::Shading => FieldLook::Shading,
+            LookName::Numbers => FieldLook::Numbers,
+        }
+    }
 }
 
 impl FieldLook {
@@ -546,7 +555,6 @@ struct Group {
 struct Layer {
     id: String,
     publisher: String,
-    source: String,
     quantity: FieldQuantity,
     level: FieldLevel,
     runs: Vec<Group>,
@@ -634,43 +642,27 @@ fn layer_id(publisher: &str, source: &str, q: FieldQuantity, level: FieldLevel) 
     format!("{publisher}/{source}/{q:?}/{}", level_text(level))
 }
 
-/// The names the plugin store keeps a layer's choice under, with its
-/// publisher and model: (quantity, level). The dataset is not in it.
-pub fn choice_key(q: FieldQuantity, level: FieldLevel) -> (String, String) {
-    (format!("{q:?}"), level_text(level))
-}
-
-fn choice_of(
-    prefs: &PluginStore,
-    publisher: &str,
-    source: &str,
-    q: FieldQuantity,
-    level: FieldLevel,
-) -> Option<(bool, String)> {
-    let (quantity, level) = choice_key(q, level);
-    prefs.field_choice(publisher, source, &quantity, &level)
-}
-
-/// The id of the wind layer that is on without being chosen: the one
-/// downloaded last, as two winds over each other can't be read. None once a
-/// person has switched any wind layer on or off: from then on only what they
-/// chose counts.
-fn first_wind(prefs: &PluginStore, layers: &[Layer]) -> Option<String> {
-    let newest = layers
-        .iter()
-        .filter(|l| l.quantity == FieldQuantity::WindMps)
-        .max_by_key(|l| l.runs.iter().map(|g| g.newest_gen).max())?;
-    let chosen = prefs.any_field_choice(&choice_key(newest.quantity, newest.level).0);
-    (!chosen).then(|| newest.id.clone())
-}
-
 /// The field layers of the store, runs newest first. Parts of a run are
-/// joined; a wave direction knows the period of its own run.
-fn layers_of(fields: &FieldStore) -> Vec<Layer> {
+/// joined; a wave direction knows the period of its own run. A layer with a
+/// field on the chart (`on_chart`) is made of those fields alone; any other
+/// is made of all it has.
+fn layers_of(fields: &FieldStore, on_chart: &HashMap<String, FieldLook>) -> Vec<Layer> {
+    let listed = fields.list_for_layers();
+    let layer_of = |info: &FieldInfo| {
+        let m = &info.meta;
+        layer_id(&info.publisher, &m.source, m.quantity, m.level)
+    };
+    let shown: HashSet<String> = listed
+        .iter()
+        .filter(|(info, ..)| on_chart.contains_key(&info.id))
+        .map(|(info, ..)| layer_of(info))
+        .collect();
     let mut by: BTreeMap<String, Group> = BTreeMap::new();
-    for (info, generation, readable) in fields.list_for_layers() {
+    for (info, generation, readable) in listed {
         let meta = &info.meta;
-        if !is_layer_quantity(meta.quantity) {
+        if !is_layer_quantity(meta.quantity)
+            || (shown.contains(&layer_of(&info)) && !on_chart.contains_key(&info.id))
+        {
             continue;
         }
         let id = run_id(&info.publisher, &meta.dataset, meta.quantity, meta.level);
@@ -721,7 +713,6 @@ fn layers_of(fields: &FieldStore) -> Vec<Layer> {
         let l = layers.entry(id.clone()).or_insert_with(|| Layer {
             id,
             publisher: g.publisher.clone(),
-            source: g.source.clone(),
             quantity: g.quantity,
             level: g.level,
             runs: Vec::new(),
@@ -745,33 +736,7 @@ fn layers_of(fields: &FieldStore) -> Vec<Layer> {
     layers.into_values().collect()
 }
 
-/// The shown datasets from the layer prefs, for
-/// [`FieldStore::set_pin_source`]: for each layer that is on, the run shown
-/// at the chart time (`chart_ms`). Older runs are not pinned: the store's
-/// room rules may drop them. No field is read.
-pub fn pin_source(
-    prefs: Arc<PluginStore>,
-    chart_ms: Arc<dyn Fn() -> i64 + Send + Sync>,
-) -> super::fields::PinSource {
-    Arc::new(move |fields: &FieldStore| {
-        let at = chart_ms();
-        let mut shown: Vec<(String, String)> = Vec::new();
-        let layers = layers_of(fields);
-        let first = first_wind(&prefs, &layers);
-        for l in layers {
-            let on = choice_of(&prefs, &l.publisher, &l.source, l.quantity, l.level)
-                .map_or(first.as_ref() == Some(&l.id), |(on, _)| on);
-            let g = l.pick(at);
-            let key = (g.publisher.clone(), g.dataset.clone());
-            if on && !shown.contains(&key) {
-                shown.push(key);
-            }
-        }
-        shown
-    })
-}
-
-/// A layer, with what the person chose.
+/// A layer, and whether its plugin has it on the chart.
 struct Entry {
     layer: Layer,
     on: bool,
@@ -836,54 +801,30 @@ impl Engine {
         }
     }
 
-    /// Every field layer with what the person chose. As a side effect it
-    /// pins what is shown, safe from eviction ([`FieldStore::set_pinned`]),
-    /// and drops the cached tiles of a layer that was replaced or removed:
-    /// so every caller that reads the layers keeps those right.
+    /// Every field layer, and how it is on the chart. As a side effect it
+    /// drops the cached tiles of a layer that was replaced or removed: so
+    /// every caller that reads the layers keeps those right.
     fn field_entries(&self) -> Vec<Entry> {
         let Some(m) = self.plugin_manager() else {
             return Vec::new();
         };
-        let layers = layers_of(m.fields());
-        let first = m.store().and_then(|s| first_wind(s, &layers));
-        let entries: Vec<Entry> = layers
+        let on_chart = m.fields().on_chart();
+        let entries: Vec<Entry> = layers_of(m.fields(), &on_chart)
             .into_iter()
             .map(|layer| {
-                let looks = looks_of(layer.quantity);
-                let pref = m.store().and_then(|s| {
-                    choice_of(
-                        s,
-                        &layer.publisher,
-                        &layer.source,
-                        layer.quantity,
-                        layer.level,
-                    )
-                });
-                let (on, look) = match pref {
-                    Some((on, look)) => (
-                        on,
-                        FieldLook::parse(&look)
-                            .filter(|l| looks.contains(l))
-                            .unwrap_or(looks[0]),
-                    ),
-                    None => (first.as_ref() == Some(&layer.id), looks[0]),
-                };
-                Entry { layer, on, look }
+                // The newest run on the chart says how the layer is drawn.
+                let look = layer
+                    .runs
+                    .iter()
+                    .flat_map(|g| &g.ids)
+                    .find_map(|(_, id)| on_chart.get(id).copied());
+                Entry {
+                    on: look.is_some(),
+                    look: look.unwrap_or_else(|| looks_of(layer.quantity)[0]),
+                    layer,
+                }
             })
             .collect();
-        // Only the run the row names is kept safe; the others, older or of
-        // another area, go by the store's room rules, never at once.
-        let at = self.field_time_ms();
-        m.fields().set_pinned(
-            entries
-                .iter()
-                .filter(|e| e.on)
-                .map(|e| {
-                    let g = e.layer.pick(at);
-                    (g.publisher.clone(), g.dataset.clone())
-                })
-                .collect(),
-        );
         m.shared.field_render.refresh(
             &entries
                 .iter()
@@ -937,9 +878,9 @@ impl Engine {
             .collect()
     }
 
-    /// Turn a field layer on or off and choose its look. A look the
-    /// quantity does not have is refused. Kept by the engine, over restarts
-    /// (the field itself is not).
+    /// Put a layer on the chart or take it off, as its plugin would with
+    /// `fields.show`. For the rows under Layers, until the app has its
+    /// buttons.
     pub fn set_field_layer(&self, id: &str, on: bool, look: FieldLook) -> Result<()> {
         let m = self.plugin_mgr()?;
         let entries = self.field_entries();
@@ -954,19 +895,22 @@ impl Engine {
                 look.as_str()
             )));
         }
-        let (quantity, level) = choice_key(e.layer.quantity, e.layer.level);
-        m.store()
-            .ok_or_else(|| EngineError::InvalidInput("plugins are not available".into()))?
-            .set_field_choice(
-                &e.layer.publisher,
-                &e.layer.source,
-                &quantity,
-                &level,
-                on,
-                look.as_str(),
-            )?;
-        // The shown set changed.
-        self.field_entries();
+        let publisher = e.layer.publisher.clone();
+        let mine: Vec<String> = m
+            .fields()
+            .list(&publisher, false)
+            .into_iter()
+            .filter(|f| layer_id(&publisher, &f.meta.source, f.meta.quantity, f.meta.level) == id)
+            .map(|f| f.id)
+            .collect();
+        let mut list = m.fields().shown_list(&publisher);
+        list.retain(|(f, _)| !mine.contains(f));
+        if on {
+            list.extend(mine.into_iter().map(|f| (f, look)));
+        }
+        m.fields()
+            .show(&publisher, &list)
+            .map_err(|e| EngineError::InvalidInput(format!("{e:?}")))?;
         m.shared
             .inbox
             .push_ctl(super::supervisor::Cmd::FieldLayerChanged);

@@ -730,90 +730,6 @@ fn other_quantities_are_not_layers() {
     assert!(r.engine.field_layers().is_empty(), "not in the sailing set");
 }
 
-/// Wind of a new dataset (a new download) from the same plugin.
-fn publish_wind(r: &Rig, dataset: &str) -> String {
-    publish(r, &wide(dataset, FieldQuantity::WindMps), &|comp, _, _| {
-        if comp == 0 { 10.0 } else { 0.0 }
-    })
-}
-
-fn wind_of(r: &Rig, dataset: &str) -> dhruva_engine::plugins::field_render::FieldLayerInfo {
-    r.engine
-        .field_layers()
-        .into_iter()
-        .find(|l| l.quantity == FieldQuantity::WindMps && l.dataset == dataset)
-        .expect("a wind layer")
-}
-
-fn choice_rows(r: &Rig) -> i64 {
-    let c = rusqlite::Connection::open(r.data().join("plugins.sqlite")).unwrap();
-    c.query_row("SELECT COUNT(*) FROM field_choices", [], |row| row.get(0))
-        .unwrap()
-}
-
-#[test]
-fn a_new_download_keeps_the_choice_of_on_and_look() {
-    let r = rig();
-    let first = publish_wind(&r, "run1");
-    let a = wind_of(&r, "run1");
-    assert!(a.on, "the first wind is on by itself");
-    assert_eq!(a.look, FieldLook::Barbs);
-    switch(&r, &a.id, FieldLook::Shading);
-    // The next download: a new dataset id, the old one removed.
-    publish_wind(&r, "run2");
-    r.engine.plugin_fields().unwrap().remove(A, &first).unwrap();
-    let b = wind_of(&r, "run2");
-    assert_eq!(b.id, a.id, "the layer is the model's: the same row");
-    assert!(b.on, "the new download is shown as the old one was");
-    assert_eq!(b.look, FieldLook::Shading);
-    // Many downloads later the choices are still one row.
-    for k in 3..20 {
-        publish_wind(&r, &format!("run{k}"));
-    }
-    assert_eq!(choice_rows(&r), 1);
-    // Off is kept the same way.
-    r.engine
-        .set_field_layer(&wind_of(&r, "run19").id, false, FieldLook::Barbs)
-        .unwrap();
-    publish_wind(&r, "run20");
-    let c = wind_of(&r, "run20");
-    assert!(!c.on);
-    assert_eq!(c.look, FieldLook::Barbs);
-    assert_eq!(choice_rows(&r), 1);
-}
-
-#[test]
-fn until_a_person_chooses_the_last_wind_downloaded_is_the_one_on() {
-    let r = rig();
-    let on = |r: &Rig| -> Vec<String> {
-        r.engine
-            .field_layers()
-            .into_iter()
-            .filter(|l| l.on)
-            .map(|l| l.dataset)
-            .collect()
-    };
-    publish(
-        &r,
-        &wide("press", FieldQuantity::PressureMslPa),
-        &|_, _, _| 101_000.0,
-    );
-    assert!(on(&r).is_empty(), "only wind comes on by itself");
-    publish_run(&r, "ec", "ECMWF", T0, vec![T0, T0 + 3 * HOUR], 10.0);
-    assert_eq!(on(&r), ["ec"]);
-    // Two winds over each other can't be read: the last one shows.
-    publish_run(&r, "gfs", "GFS", T0, vec![T0, T0 + 3 * HOUR], 20.0);
-    assert_eq!(on(&r), ["gfs"]);
-    // Off by a person: no other wind takes its place, then or later.
-    let gfs = wind_of(&r, "gfs").id;
-    r.engine
-        .set_field_layer(&gfs, false, FieldLook::Barbs)
-        .unwrap();
-    assert!(on(&r).is_empty());
-    publish_run(&r, "icon", "ICON", T0, vec![T0, T0 + 3 * HOUR], 30.0);
-    assert!(on(&r).is_empty());
-}
-
 // ------------------------------------------------- the newest run is shown
 
 /// Wind of `kn` knots from the west, of `source`, in `dataset`, made by
@@ -931,7 +847,11 @@ fn only_the_newest_run_of_a_model_is_shown() {
     assert_eq!(row.dataset, "b");
     assert_eq!(knots_at(&r, &id, T0 + 2 * HOUR), vec!["20"]);
     assert_eq!(weather_kn(&r), vec![20.0]);
-    assert_eq!(pinned(&r), vec!["b"], "only B is safe from eviction");
+    assert_eq!(
+        pinned(&r),
+        vec!["a", "b"],
+        "what shows is never dropped for room"
+    );
     // The steps: B's, and A's where B has no forecast (before its first).
     assert_eq!(
         r.engine.chart_time_steps(),
@@ -952,7 +872,7 @@ fn an_older_run_is_shown_where_the_newest_has_no_forecast() {
     assert!(row.in_range_at_chart_time);
     assert_eq!(knots_at(&r, &id, T0 + HOUR / 2), vec!["10"]);
     assert_eq!(weather_kn(&r), vec![10.0]);
-    assert_eq!(pinned(&r), vec!["a"]);
+    assert_eq!(pinned(&r), vec!["a", "b"]);
 }
 
 #[test]
@@ -1024,7 +944,7 @@ fn a_newest_run_that_cannot_be_read_gives_way_to_the_older() {
     let row = &winds(&r)[0];
     assert_eq!(row.run_ms, T0, "the row names run A");
     assert_eq!(weather_kn(&r), vec![10.0]);
-    assert_eq!(pinned(&r), vec!["a"]);
+    assert_eq!(pinned(&r), vec!["a", "b"]);
     // B is not deleted: only the store's own room rules drop it.
     assert!(r.engine.plugin_fields().unwrap().in_store(&b));
 }
@@ -1121,8 +1041,8 @@ fn a_newer_run_wins_only_where_it_has_the_area() {
     assert_eq!(numbers_on(&r, &id, T0 + HOUR), ["10", "20"]);
     assert_eq!(kn_at(&r, 20.0, 20.0), [20.0], "one value, the newer run's");
     assert_eq!(kn_at(&r, 5.0, 40.0), [10.0]);
-    // Only the newest is kept safe: the other goes when room is needed.
-    assert_eq!(pinned(&r), vec!["small"]);
+    // What was asked to show is never dropped for room.
+    assert_eq!(pinned(&r), vec!["small", "wide"]);
 }
 
 #[test]
@@ -1221,57 +1141,7 @@ fn a_broken_wave_period_of_one_run_does_not_blank_the_other() {
     assert!(xs.iter().any(|x| *x > 142.0), "east");
 }
 
-#[test]
-fn two_models_of_one_plugin_keep_their_own_choices() {
-    let r = rig();
-    publish_run(&r, "gfs", "GFS", T0, vec![T0, T0 + 3 * HOUR], 10.0);
-    publish_run(&r, "ecmwf", "ECMWF", T0, vec![T0, T0 + 3 * HOUR], 20.0);
-    let rows = winds(&r);
-    assert_eq!(rows.len(), 2, "a row for each model");
-    let gfs = rows.iter().find(|l| l.source == "GFS").unwrap().id.clone();
-    let ecmwf = rows
-        .iter()
-        .find(|l| l.source == "ECMWF")
-        .unwrap()
-        .id
-        .clone();
-    switch(&r, &gfs, FieldLook::Shading);
-    let rows = winds(&r);
-    let of = |id: &str| rows.iter().find(|l| l.id == id).unwrap().clone();
-    assert!(of(&gfs).on && of(&gfs).look == FieldLook::Shading);
-    assert!(!of(&ecmwf).on, "the other model is untouched");
-    assert_eq!(of(&ecmwf).look, FieldLook::Barbs);
-    // A new GFS download keeps GFS's choice; ECMWF's stays off.
-    publish_run(&r, "gfs2", "GFS", T0 + HOUR, vec![T0, T0 + 3 * HOUR], 12.0);
-    let rows = winds(&r);
-    assert_eq!(rows.len(), 2);
-    let g = rows.iter().find(|l| l.source == "GFS").unwrap();
-    assert!(g.on && g.look == FieldLook::Shading && g.dataset == "gfs2");
-    assert!(!rows.iter().find(|l| l.source == "ECMWF").unwrap().on);
-}
-
 // ------------------------------------------------------- follow-ups (B3)
-
-/// The pref is on in the plugin store and the app has not called: the
-/// engine's own store still treats the dataset as shown once published.
-#[test]
-fn a_dataset_whose_pref_is_on_is_pinned_on_publish() {
-    let r = rig();
-    dhruva_engine::PluginStore::open(&r.data())
-        .unwrap()
-        .set_field_choice(A, "Test model", "WindMps", "surface", true, "barbs")
-        .unwrap();
-    publish(&r, &wide("run", FieldQuantity::WindMps), &|comp, _, _| {
-        if comp == 0 { 10.0 } else { 0.0 }
-    });
-    let shown = r
-        .engine
-        .plugin_fields()
-        .unwrap()
-        .values_at(20.0, 20.0, T0 + HOUR)
-        .unwrap();
-    assert_eq!(shown.len(), 1, "pinned with no call from the app");
-}
 
 #[test]
 fn busy_and_over_budget_log_lines_are_rate_limited() {

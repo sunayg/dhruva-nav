@@ -10,7 +10,7 @@
 //! tree that came from the host.
 
 use crate::bounds::*;
-use crate::fields::{MAX_LISTED_FIELDS, MAX_SAMPLE_BYTES};
+use crate::fields::{FieldShow, MAX_LISTED_FIELDS, MAX_SAMPLE_BYTES};
 use crate::{
     MAX_HINT_NAME_BYTES, MAX_HINT_VALUE_BYTES, MAX_HINTS, MAX_LABEL_CHARS, MAX_OFF_CHARS,
     MAX_PANEL_DEPTH, MAX_PANEL_NODES,
@@ -369,6 +369,11 @@ pub enum Request {
     FieldRemove(#[serde(deserialize_with = "bytes_str::<_, 256>")] String),
     /// `remove-dataset`. Answer: `Reply::Done`.
     FieldRemoveDataset(#[serde(deserialize_with = "bytes_str::<_, 256>")] String),
+    /// `fields.show`: which of the plugin's fields the engine draws,
+    /// replacing the last list. More than [`MAX_SHOWN_FIELDS`] is
+    /// `TooLarge` (the decoder lets a few more through, so the engine says
+    /// so itself).
+    FieldsShow(#[serde(deserialize_with = "capped_vec::<_, _, MAX_OFFER_ITEMS>")] Vec<FieldShow>),
     /// `ui.set-chart-buttons`: the plugin's buttons on the chart, replacing
     /// the last list. More than [`MAX_CHART_BUTTONS`] is `TooLarge` (the
     /// decoder lets a few more through, so the engine says so itself).

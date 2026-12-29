@@ -97,6 +97,11 @@ impl Buttons {
         g.by_plugin.remove(plugin).is_some() && g.gate.touch(now, EVENT_EVERY)
     }
 
+    /// What the app sees changed with no new list. True: tell it now.
+    pub(super) fn touch(&self, now: Duration) -> bool {
+        lock(&self.m).gate.touch(now, EVENT_EVERY)
+    }
+
     /// Is there a change to tell now? Said once.
     pub(super) fn due(&self, now: Duration) -> bool {
         lock(&self.m).gate.due(now, EVENT_EVERY)

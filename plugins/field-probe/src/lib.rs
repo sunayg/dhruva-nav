@@ -17,6 +17,7 @@
 //! - `sample:<id>`: samples a field at 35.5 N, 20.25 W, time 0.
 //! - `read:<id>`: reads a field whole and says how many values came back.
 //! - `remove:<id>`: removes a field.
+//! - `show:<id>`: asks the app to draw a field, as numbers.
 
 use dhruva_plugin_sdk::fields::{grid_from_fn, values_per_point};
 use dhruva_plugin_sdk::prelude::*;
@@ -308,6 +309,13 @@ fn run(name: &str) {
             },
         ),
         "remove" => say(name, "remove", format!("{:?}", fields::remove(arg))),
+        "show" => {
+            let list = [fields::FieldShow {
+                field: arg.to_string(),
+                look: fields::FieldLook::Numbers,
+            }];
+            say(name, "show", format!("{:?}", fields::show(&list)))
+        }
         _ => say(name, "unknown", String::new()),
     }
 }

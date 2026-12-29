@@ -541,6 +541,14 @@ pub fn check_request(req: &mut p::Request) -> Result<(), HostError> {
                 return Err(too_large());
             }
         }
+        p::Request::FieldsShow(list) => {
+            if list.len() > p::MAX_SHOWN_FIELDS {
+                return Err(too_large());
+            }
+            for s in list.iter() {
+                p::check_short_id(&s.field, "field id").map_err(HostError::InvalidInput)?;
+            }
+        }
         p::Request::OpenPanel(panel) => {
             p::check_id(panel, "panel").map_err(HostError::InvalidInput)?;
         }

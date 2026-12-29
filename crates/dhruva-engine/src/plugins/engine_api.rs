@@ -6,7 +6,7 @@ use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 
 use dhruva_plugin_protocol::{
-    ColourModeKind, HostError, MAX_SETTINGS_BYTES, Permission, UiAction, UiNode,
+    Bbox, ColourModeKind, HostError, MAX_SETTINGS_BYTES, Permission, UiAction, UiNode,
 };
 
 use super::jobs::JobView;
@@ -205,12 +205,47 @@ impl Engine {
         out
     }
 
+    /// The person's one switch for a plugin: on until they say otherwise.
+    pub fn plugin_shown(&self, plugin: &str) -> bool {
+        self.plugin_manager()
+            .is_none_or(|m| !m.fields().is_hidden(plugin))
+    }
+
+    /// Turn a plugin's fields, layers and buttons on or off. Kept over
+    /// restarts. A job the person starts that calls `fields.show` turns it
+    /// on again.
+    pub fn set_plugin_shown(&self, plugin: &str, on: bool) -> Result<()> {
+        let m = self.plugin_mgr()?;
+        let store = m
+            .store()
+            .ok_or_else(|| EngineError::InvalidInput("plugins are not available".into()))?;
+        if store.get(plugin)?.is_none() {
+            return Err(EngineError::NotFound);
+        }
+        store.set_shown(plugin, on)?;
+        m.fields().set_hidden(plugin, !on);
+        m.shared
+            .inbox
+            .push_ctl(super::supervisor::Cmd::ShownChanged(plugin.to_string()));
+        Ok(())
+    }
+
+    /// The boxes of the fields a plugin has on the chart, date-line parts
+    /// apart.
+    pub fn shown_areas(&self, plugin: &str) -> Vec<Bbox> {
+        self.plugin_manager()
+            .map_or_else(Vec::new, |m| m.fields().shown_areas(plugin))
+    }
+
     /// The buttons running plugins put on the chart, by plugin, each in the
     /// order its plugin gave them. The app asks when it gets
     /// `PluginEvent::ChartButtonsChanged`.
     pub fn plugin_chart_buttons(&self) -> Vec<super::ChartButton> {
-        self.plugin_manager()
-            .map_or_else(Vec::new, |m| m.shared.buttons.list())
+        self.plugin_manager().map_or_else(Vec::new, |m| {
+            let mut buttons = m.shared.buttons.list();
+            buttons.retain(|b| !m.fields().is_hidden(&b.plugin));
+            buttons
+        })
     }
 
     /// A person pressed a button on the chart. One that opens a panel is the
@@ -535,7 +570,7 @@ impl Engine {
         let mut all: Vec<i64> = self
             .plugin_layers()
             .into_iter()
-            .filter(|l| l.on && l.timed)
+            .filter(|l| l.on && l.timed && self.plugin_shown(&l.plugin))
             .flat_map(|l| self.plugin_layer_times(&l.plugin, &l.layer))
             .collect();
         all.sort_unstable();
@@ -563,7 +598,7 @@ impl Engine {
             .store()
             .map(|s| s.layer_pref(plugin, layer))
             .unwrap_or_default();
-        if !pref.on {
+        if !pref.on || m.fields().is_hidden(plugin) {
             return Ok(None);
         }
         let log = |line: &str| m.log_line(line);

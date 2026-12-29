@@ -19,11 +19,11 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use dhruva_plugin_protocol::{
-    Call, CallId, CallOutput, ColourModeKind, Event, EventKind, FaultKind, FixData, FollowState,
-    FollowStatus, FrameError, FromHost, HostError, LatLon, Level, Limits, MAX_FILE_PART_BYTES,
-    MAX_FRAME_BYTES, MAX_HOST_MSG_COST, Offers, PROTOCOL_VERSION, Permission, PluginId, Reply,
-    ReqId, Request, SampleValues, StorageOp, StoredFile, TimeEvent, ToHost, Value, floats_to_le,
-    read_frame_no_fds_measured, write_frame,
+    Call, CallId, CallOutput, ColourModeKind, Event, EventKind, FaultKind, FieldShow, FixData,
+    FollowState, FollowStatus, FrameError, FromHost, HostError, LatLon, Level, Limits,
+    MAX_FILE_PART_BYTES, MAX_FRAME_BYTES, MAX_HOST_MSG_COST, Offers, PROTOCOL_VERSION, Permission,
+    PluginId, Reply, ReqId, Request, SampleValues, StorageOp, StoredFile, TimeEvent, ToHost, Value,
+    floats_to_le, read_frame_no_fds_measured, write_frame,
 };
 
 use sha2::{Digest as _, Sha256};
@@ -173,6 +173,8 @@ pub(crate) enum Cmd {
     FieldNotices,
     /// A field layer was switched or changed its look.
     FieldLayerChanged,
+    /// The person switched a plugin's things on or off.
+    ShownChanged(String),
     TurnOn(String),
     /// The user turned it off (the record already says so).
     TurnOff(String),
@@ -978,23 +980,11 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
         let s = shared.clone();
         time.set_waker(Arc::new(move || s.inbox.wake()));
     }
+    // What a person switched off stays off.
     if let Some(prefs) = &store {
-        // What is shown is safe from eviction as soon as it is published.
-        // At the chart time; weak, so the store does not keep its owner.
-        let weak = Arc::downgrade(&shared);
-        let chart_ms: Arc<dyn Fn() -> i64 + Send + Sync> = Arc::new(move || {
-            let Some(s) = weak.upgrade() else { return 0 };
-            match *lock(&s.chart_time) {
-                Some(ms) => ms,
-                None => {
-                    let now = s.drafts.now().timestamp_millis();
-                    now.saturating_sub(now.rem_euclid(60_000))
-                }
-            }
-        });
-        shared
-            .fields
-            .set_pin_source(super::field_render::pin_source(prefs.clone(), chart_ms));
+        for plugin in prefs.hidden_plugins() {
+            shared.fields.set_hidden(&plugin, true);
+        }
     }
     let manager = Arc::new(PluginManager::from_parts(shared.clone(), launcher.clone()));
     let (Some(store), Some(launcher)) = (store, launcher) else {
@@ -3032,7 +3022,11 @@ impl Sup {
                 }
             }
             Cmd::FieldNotices => self.deliver_field_notices(),
-            Cmd::FieldLayerChanged => self.fields_gate.mark(),
+            Cmd::FieldLayerChanged => {
+                self.deliver_field_notices();
+                self.fields_gate.mark();
+            }
+            Cmd::ShownChanged(id) => self.shown_changed(&id),
             Cmd::Settings(id, json) => {
                 if let Some(p) = self.plugs.get_mut(&id)
                     && p.state == PluginState::Running
@@ -3826,6 +3820,7 @@ impl Sup {
                 self.propose(id, d)
             }
             Request::StartJob { name, args } => self.start_job(id, name, args, now),
+            Request::FieldsShow(list) => self.show_fields(id, list),
             // Handled by `serve_io`.
             Request::Fetch(_) | Request::PickFile { .. } => {
                 Err(HostError::Failed("not handled here".into()))
@@ -4512,6 +4507,38 @@ impl Sup {
                 }
             }),
         )
+    }
+
+    /// A plugin's fields, layers and buttons came or went: the app reads
+    /// them all again.
+    fn shown_changed(&mut self, id: &str) {
+        self.deliver_field_notices();
+        self.fields_gate.mark();
+        self.buttons_changed(self.shared.buttons.touch(self.now()));
+        let layers = lock(&self.shared.offered_layers).get(id).cloned();
+        for layer in layers.unwrap_or_default() {
+            self.emit(PluginEvent::LayerChanged {
+                id: id.to_string(),
+                layer,
+            });
+        }
+    }
+
+    /// `fields.show`. From a job a person started it also switches the
+    /// plugin on again.
+    fn show_fields(&mut self, id: &str, list: &[FieldShow]) -> Result<Reply, HostError> {
+        let list: Vec<_> = list
+            .iter()
+            .map(|s| (s.field.clone(), s.look.into()))
+            .collect();
+        self.shared.fields.show(id, &list)?;
+        self.deliver_field_notices();
+        let in_job = self.plugs.get(id).is_some_and(|p| p.job.is_some());
+        if in_job && self.shared.fields.is_hidden(id) && self.store.set_shown(id, true).is_ok() {
+            self.shared.fields.set_hidden(id, false);
+            self.shown_changed(id);
+        }
+        Ok(Reply::Done)
     }
 
     fn buttons_changed(&self, tell: bool) {

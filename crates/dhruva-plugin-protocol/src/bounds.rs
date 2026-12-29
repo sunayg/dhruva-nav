@@ -79,6 +79,8 @@ pub const MAX_BUTTON_CHARS: usize = 40;
 /// The most rows of a `Rows` node, and cells in a row's detail.
 pub const MAX_UI_ROWS: usize = 200;
 pub const MAX_ROW_CELLS: usize = 6;
+/// The most fields `fields.show` may name.
+pub const MAX_SHOWN_FIELDS: usize = 16;
 /// The most fields of one `Cell::FieldHere`.
 pub const MAX_FIELD_HERE_IDS: usize = 8;
 /// Table columns, and cells per row (choice).

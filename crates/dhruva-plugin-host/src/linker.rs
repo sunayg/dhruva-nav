@@ -764,8 +764,22 @@ impl PluginState {
 }
 
 impl fields::Host for PluginState {
-    fn show(&mut self, _fields: Vec<fields::FieldShow>) -> Hosted<()> {
-        Ok(Err(not_yet()))
+    fn show(&mut self, list: Vec<fields::FieldShow>) -> Hosted<()> {
+        let list = list
+            .into_iter()
+            .map(|s| p::FieldShow {
+                field: s.field,
+                look: match s.look {
+                    fields::FieldLook::Barbs => p::LookName::Barbs,
+                    fields::FieldLook::Arrows => p::LookName::Arrows,
+                    fields::FieldLook::Isolines => p::LookName::Isolines,
+                    fields::FieldLook::IsolinesFine => p::LookName::IsolinesFine,
+                    fields::FieldLook::Shading => p::LookName::Shading,
+                    fields::FieldLook::Numbers => p::LookName::Numbers,
+                },
+            })
+            .collect();
+        self.ask_done(p::Request::FieldsShow(list))
     }
 
     fn list_fields(&mut self) -> Hosted<Vec<fields::FieldInfo>> {

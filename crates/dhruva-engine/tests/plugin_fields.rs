@@ -664,41 +664,6 @@ fn shown_dataset_never_evicted() {
     assert!(!s.list(A, false).iter().any(|f| f.id == a1));
 }
 
-/// A layer whose pref is on is shown with no call from the app: the store
-/// pins its dataset as soon as it is published (after a restart the app has
-/// not asked yet).
-#[test]
-fn pins_follow_the_prefs_on_publish_with_no_app_call() {
-    let d = TempDir::new().unwrap();
-    let plugins = PluginStore::open(d.path()).unwrap();
-    // The choice is kept for the plugin, quantity and level.
-    plugins
-        .set_field_choice(
-            A,
-            "test model",
-            "PressureMslPa",
-            "surface",
-            true,
-            "isolines",
-        )
-        .unwrap();
-    let plugins = Arc::new(plugins);
-    // A's half (50,000) holds one 40,000 field.
-    let s = store_with(d.path(), 100_000, 50_000);
-    s.set_pin_source(dhruva_engine::plugins::field_render::pin_source(
-        plugins,
-        Arc::new(|| 0),
-    ));
-    let a1 = small(&s, A, "shown").unwrap();
-    // Nothing else asked: a second dataset must not push it out.
-    assert_eq!(small(&s, A, "next"), Err(HostError::TooLarge));
-    let ids: Vec<String> = s.list(A, true).iter().map(|f| f.id.clone()).collect();
-    assert_eq!(ids, vec![a1.clone()]);
-    // Removing it takes the pin with it: the next one fits.
-    s.remove(A, &a1).unwrap();
-    small(&s, A, "next").expect("room again");
-}
-
 /// Two repins that finish in the opposite order: the one that began later
 /// has the newer view, and an older list never replaces it.
 #[test]

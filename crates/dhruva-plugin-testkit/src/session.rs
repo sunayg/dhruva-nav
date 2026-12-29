@@ -149,6 +149,8 @@ struct Shared {
     jobs: Mutex<JobRules>,
     /// The jobs a panel press started, run after their `on-ui` call.
     started: Mutex<Vec<StartedJob>>,
+    /// The fakes the host calls; `fields.show` comes over the wire to them.
+    services: Arc<Services>,
 }
 
 /// A job that `jobs.start` started from a panel press, and how it ended.
@@ -290,6 +292,7 @@ impl Shared {
                 done(Ok(()))
             }
             Request::ClosePanel => done(lock(&self.jobs).panel(None)),
+            Request::FieldsShow(list) => done(self.services.fields.show(list)),
             Request::Notice(n) => {
                 if let Err(e) = self.allowed(Permission::Notices) {
                     return done(Err(e));
@@ -725,6 +728,7 @@ impl KitBuilder {
             picked: Mutex::new(self.picked),
             jobs: Mutex::new(JobRules::default()),
             started: Mutex::new(Vec::new()),
+            services: services.clone(),
         });
         let (engine_end, host_end) =
             UnixStream::pair().map_err(|e| KitError::Setup(format!("socket pair: {e}")))?;
@@ -1195,6 +1199,11 @@ impl Kit {
     /// field it removed stays in the list with `removed` set.
     pub fn published_fields(&self) -> Vec<crate::PublishedField> {
         self.services.fields.published()
+    }
+
+    /// The fields the plugin asked to have drawn, and how.
+    pub fn shown_fields(&self) -> Vec<(String, dhruva_plugin_protocol::LookName)> {
+        self.services.fields.shown()
     }
 
     /// Things that are allowed but may be a slip: today, display hints the

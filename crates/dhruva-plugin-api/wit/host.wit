@@ -464,6 +464,7 @@ interface fields {
     /// Every field the plugin may see: its own, and with `fields-read`
     /// those of other plugins. No silent winner: when two plugins publish
     /// the same quantity the list shows both.
+    /// Shown fields come first, then the newest run, then by id.
     list-fields: func() -> result<list<field-info>, host-error>;
 
     /// Stores a new field and returns its id. `invalid-input` if the
@@ -499,9 +500,12 @@ interface fields {
     }
 
     /// Which of the plugin's own fields the app draws, and how. Replaces the
-    /// last list (at most 16). A field nobody asked to show is not drawn.
-    /// Shown fields with the same source, quantity and level draw as one: at
-    /// each place the newest run that has data there.
+    /// last list (at most 16; an empty list draws none). A field nobody asked
+    /// to show is not drawn. Shown fields with the same source, quantity and
+    /// level draw as one: at each place the newest run that has data there.
+    /// A field that is not the plugin's own, or a look that does not fit its
+    /// quantity, is `invalid-input`. In a job the person started, a call also
+    /// turns the plugin's switch back on.
     show: func(fields: list<field-show>) -> result<_, host-error>;
 
     /// Samples in batches at one chart time: bilinear in space, linear in

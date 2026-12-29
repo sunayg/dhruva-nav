@@ -156,6 +156,25 @@ pub struct FieldInfo {
     pub rows: u32,
 }
 
+/// How `fields.show` asks for a field to be drawn (WIT `field-look`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LookName {
+    Barbs,
+    Arrows,
+    Isolines,
+    IsolinesFine,
+    Shading,
+    Numbers,
+}
+
+/// One field to draw.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FieldShow {
+    #[serde(deserialize_with = "bytes_str::<_, 256>")]
+    pub field: String,
+    pub look: LookName,
+}
+
 /// One grid in the plugin's own memory (WIT `grid`): not a message, the
 /// values travel as bytes in parts.
 #[derive(Debug, Clone, PartialEq)]
