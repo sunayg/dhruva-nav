@@ -684,6 +684,19 @@ abstract class EngineApi {
   /// A person pressed a button on the chart.
   Future<void> pluginPressChartButton(String plugin, String id);
 
+  /// The buttons running plugins have on a tapped place, in the order to
+  /// show them.
+  List<PlaceButtonDto> pluginPlaceButtons();
+
+  /// A person pressed one of them, at [at] ([name]: the mark's, if they
+  /// tapped one).
+  Future<void> pluginPressPlace(
+    String plugin,
+    String command,
+    LatLonDto at,
+    String? name,
+  );
+
   /// The value of the first of [fieldIds] with data at [boat], else at
   /// [mid], at the chart time.
   Future<FieldHereDto?> fieldHere(
@@ -1535,6 +1548,22 @@ class BridgeEngineApi extends EngineApi {
   @override
   Future<void> pluginPressChartButton(String plugin, String id) =>
       _engine.pluginPressChartButton(plugin: plugin, id: id);
+
+  @override
+  List<PlaceButtonDto> pluginPlaceButtons() => _engine.pluginPlaceButtons();
+
+  @override
+  Future<void> pluginPressPlace(
+    String plugin,
+    String command,
+    LatLonDto at,
+    String? name,
+  ) => _engine.pluginPressPlace(
+    plugin: plugin,
+    command: command,
+    at: at,
+    name: name,
+  );
 
   @override
   Future<FieldHereDto?> fieldHere(

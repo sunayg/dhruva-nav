@@ -2187,6 +2187,12 @@ class FakeEngineApi extends EngineApi {
   List<ChartButtonDto> chartButtonList = [];
   final pressedChartButtons = <(String, String)>[];
 
+  /// What [pluginPlaceButtons] lists, the presses, and what the next press
+  /// is refused with.
+  List<PlaceButtonDto> placeButtonList = [];
+  final pressedPlaces = <(String, String, LatLonDto, String?)>[];
+  String? pressPlaceRefusal;
+
   /// What [fieldHere] answers for a plugin's field ids, and each call.
   FieldHereDto? Function(String plugin, List<String> ids)? fieldHereResult;
   final fieldHereCalls = <(String, List<String>, LatLonDto?, LatLonDto)>[];
@@ -2648,6 +2654,22 @@ class FakeEngineApi extends EngineApi {
   @override
   Future<void> pluginPressChartButton(String plugin, String id) async {
     pressedChartButtons.add((plugin, id));
+  }
+
+  @override
+  List<PlaceButtonDto> pluginPlaceButtons() => placeButtonList;
+
+  @override
+  Future<void> pluginPressPlace(
+    String plugin,
+    String command,
+    LatLonDto at,
+    String? name,
+  ) async {
+    if (pressPlaceRefusal case final why?) {
+      throw BridgeError(kind: BridgeErrorKind.invalidInput, message: why);
+    }
+    pressedPlaces.add((plugin, command, at, name));
   }
 
   @override

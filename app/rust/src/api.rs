@@ -5201,6 +5201,14 @@ pub struct ChartButtonDto {
     pub outside_only: bool,
 }
 
+/// A plugin's button on a tapped place.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlaceButtonDto {
+    pub plugin: String,
+    pub command: String,
+    pub title: String,
+}
+
 /// A plugin's shown data ends before the chart time, or starts after it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FieldGapDto {
@@ -6163,6 +6171,34 @@ impl DhruvaEngine {
     /// A person pressed a button on the chart.
     pub fn plugin_press_chart_button(&self, plugin: String, id: String) -> Result<(), BridgeError> {
         Ok(self.engine.plugin_press_chart_button(&plugin, &id)?)
+    }
+
+    /// The buttons plugins have on a tapped place, in the order to show them.
+    #[frb(sync)]
+    pub fn plugin_place_buttons(&self) -> Vec<PlaceButtonDto> {
+        self.engine
+            .plugin_place_buttons()
+            .into_iter()
+            .map(|b| PlaceButtonDto {
+                plugin: b.plugin,
+                command: b.command,
+                title: b.title,
+            })
+            .collect()
+    }
+
+    /// A person pressed such a button, at `at` (`name`: the mark's, if they
+    /// tapped one).
+    pub fn plugin_press_place(
+        &self,
+        plugin: String,
+        command: String,
+        at: LatLonDto,
+        name: Option<String>,
+    ) -> Result<(), BridgeError> {
+        Ok(self
+            .engine
+            .plugin_press_place(&plugin, &command, at.into(), name)?)
     }
 
     /// The value of the first of `field_ids` that has data, at the boat or

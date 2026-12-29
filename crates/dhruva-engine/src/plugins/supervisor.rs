@@ -950,6 +950,7 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
         install_lock: Mutex::new(()),
         offered_layers: Mutex::new(BTreeMap::new()),
         offered_panels: Mutex::new(BTreeMap::new()),
+        place_buttons: Mutex::new(BTreeMap::new()),
         buttons: Default::default(),
         schemas: Mutex::new(BTreeMap::new()),
         nav,
@@ -1615,6 +1616,7 @@ impl Sup {
         if state != PluginState::Running {
             lock(&self.shared.offered_layers).remove(id);
             lock(&self.shared.schemas).remove(id);
+            lock(&self.shared.place_buttons).remove(id);
             // What people did in its panels is not for a plugin that is
             // not running.
             lock(&self.shared.ui).remove(id);
@@ -2630,6 +2632,14 @@ impl Sup {
             .map(|p| (p.id.clone(), p.title.clone(), p.menu))
             .collect();
         lock(&self.shared.offered_panels).insert(id.to_string(), panels);
+        let buttons = super::place_buttons::of(id, &offers.commands);
+        if !buttons.is_empty() {
+            let name = self.plugin_name(id);
+            lock(&self.shared.place_buttons).insert(
+                id.to_string(),
+                super::place_buttons::Offered { name, buttons },
+            );
+        }
         let named: Vec<(String, String)> = offers
             .layers
             .iter()
@@ -3280,6 +3290,7 @@ impl Sup {
         lock(&self.shared.states).remove(id);
         lock(&self.shared.offered_layers).remove(id);
         lock(&self.shared.offered_panels).remove(id);
+        lock(&self.shared.place_buttons).remove(id);
         lock(&self.shared.stopped_panels).remove(id);
         lock(&self.shared.ui).remove(id);
         let tell = self.shared.buttons.clear_plugin(id, self.now());

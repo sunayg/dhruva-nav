@@ -81,9 +81,13 @@ pub fn geo_box(b: &GeoBox, what: &str) -> R {
 /// plugin's load (no strike); the host is not touched.
 pub fn offers_data(o: &Offers) -> R {
     dhruva_plugin_protocol::check_offer_strings(o).map_err(Invalid)?;
-    let reserved = super::chart_buttons::BUTTONS_PANEL;
-    if o.panels.iter().any(|p| p.id == reserved) {
-        return Err(Invalid(format!("a panel may not be named {reserved}")));
+    for reserved in [
+        super::chart_buttons::BUTTONS_PANEL,
+        super::place_buttons::PLACE_PANEL,
+    ] {
+        if o.panels.iter().any(|p| p.id == reserved) {
+            return Err(Invalid(format!("a panel may not be named {reserved}")));
+        }
     }
     Ok(())
 }

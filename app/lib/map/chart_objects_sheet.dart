@@ -20,18 +20,28 @@ import '../widgets/dhruva_sheet.dart';
 /// block under each plugin's name. They sit above the chart objects; with no
 /// vector chart under the tap either, and no block, there is no sheet.
 ///
-/// [offers] is what plugins offer for a tap outside all they show; it is
-/// first, with its own room across.
+/// [offers] is what plugins offer for a tap outside all they show, with its
+/// own room across.
+///
+/// [places] are the buttons plugins have on a tapped place; they are first.
+/// A press closes the sheet and then calls [onPlace].
 Future<void> showChartObjectsSheet(
   BuildContext context,
   ObjectsAtDto found, {
   void Function(Cm93AreaDto)? onAdjust,
   List<(String, FieldBlock)> fields = const [],
   Widget Function(BuildContext sheet, double width)? offers,
+  List<PlaceButtonDto> places = const [],
+  void Function(PlaceButtonDto button)? onPlace,
   void Function(Rect sheet)? onCovers,
 }) {
   final cell = found.cell;
-  if (!hasChartObjectsSheet(found, fields: fields, offers: offers != null)) {
+  if (!hasChartObjectsSheet(
+    found,
+    fields: fields,
+    offers: offers != null,
+    places: places.isNotEmpty,
+  )) {
     return Future.value();
   }
   final maxHeight =
@@ -53,6 +63,8 @@ Future<void> showChartObjectsSheet(
         onAdjust: onAdjust,
         fields: fields,
         offers: offers,
+        places: places,
+        onPlace: onPlace,
       ),
     ),
   );
@@ -63,7 +75,8 @@ bool hasChartObjectsSheet(
   ObjectsAtDto found, {
   required List<(String, FieldBlock)> fields,
   required bool offers,
-}) => found.cell != null || fields.isNotEmpty || offers;
+  bool places = false,
+}) => found.cell != null || fields.isNotEmpty || offers || places;
 
 /// Says, once laid out, what part of the screen the bottom sheet around
 /// [child] will cover when it has slid in. Says nothing outside one.
@@ -112,9 +125,13 @@ class ChartObjectsSheet extends StatelessWidget {
     this.onAdjust,
     this.fields = const [],
     this.offers,
+    this.places = const [],
+    this.onPlace,
   });
 
   final Widget Function(BuildContext sheet, double width)? offers;
+  final List<PlaceButtonDto> places;
+  final void Function(PlaceButtonDto button)? onPlace;
 
   /// The chart cell under the tap; null when only the fields have
   /// something to say.
@@ -185,7 +202,7 @@ class ChartObjectsSheet extends StatelessWidget {
       ],
     ];
     return SafeArea(
-      child: fields.isEmpty && offers == null
+      child: fields.isEmpty && offers == null && places.isEmpty
           ? Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -194,11 +211,17 @@ class ChartObjectsSheet extends StatelessWidget {
                 Flexible(child: ListView(shrinkWrap: true, children: rows)),
               ],
             )
-          // With field values the whole sheet is one list: it scrolls
-          // together, so a short sheet never squeezes the objects out.
+          // With field values or buttons the whole sheet is one list: it
+          // scrolls together, so a short sheet never squeezes the objects
+          // out.
           : ListView(
               shrinkWrap: true,
               children: [
+                if (places.isNotEmpty)
+                  PlaceButtons(
+                    buttons: places,
+                    onPress: (b) => onPlace?.call(b),
+                  ),
                 if (offers case final offers?)
                   Padding(
                     padding: EdgeInsets.fromLTRB(24, 0, 24, sizes.gap),
@@ -215,6 +238,45 @@ class ChartObjectsSheet extends StatelessWidget {
                 ...rows,
               ],
             ),
+    );
+  }
+}
+
+/// The buttons plugins have on a tapped place, one under the other, at the
+/// top of a tap's sheet. A press closes the sheet first.
+class PlaceButtons extends StatelessWidget {
+  const PlaceButtons({super.key, required this.buttons, required this.onPress});
+
+  final List<PlaceButtonDto> buttons;
+  final void Function(PlaceButtonDto button) onPress;
+
+  @override
+  Widget build(BuildContext context) {
+    final sizes = DhruvaSizes.of(context);
+    return Padding(
+      padding: EdgeInsets.fromLTRB(24, 0, 24, sizes.gap),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: sizes.gapSmall,
+        children: [
+          for (final b in buttons)
+            FilledButton(
+              key: Key('placeButton_${b.plugin}_${b.command}'),
+              style: FilledButton.styleFrom(
+                // Desktop density must not shrink the tap target.
+                visualDensity: VisualDensity.standard,
+                minimumSize: Size(sizes.buttonMinWidth, sizes.button),
+              ),
+              onPressed: () {
+                // Not twice: a second pop would take the page below.
+                if (ModalRoute.of(context)?.isCurrent != true) return;
+                Navigator.of(context).pop();
+                onPress(b);
+              },
+              child: Text(b.title, textAlign: TextAlign.center),
+            ),
+        ],
+      ),
     );
   }
 }

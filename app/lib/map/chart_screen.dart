@@ -2052,6 +2052,7 @@ class _ChartScreenState extends State<ChartScreen> {
 
   void _openMark(WaypointDto mark) {
     if (_edit != null) return;
+    final places = _placeButtons();
     showDhruvaSheet<void>(
       bodyScrolls: true,
       context: context,
@@ -2075,6 +2076,13 @@ class _ChartScreenState extends State<ChartScreen> {
                   'Var ${formatVariation(v)}',
                   key: const Key('markVar'),
                   style: Theme.of(sheet).textTheme.titleMedium,
+                ),
+              ),
+            if (places.isNotEmpty)
+              PlaceButtons(
+                buttons: places,
+                onPress: (b) => unawaited(
+                  _pressPlace(b, (at: mark.pos, name: placeName(mark.name))),
                 ),
               ),
             ListTile(
@@ -2293,12 +2301,27 @@ class _ChartScreenState extends State<ChartScreen> {
       for (final b in _chartButtons)
         if (b.outsideOnly && _outside(b.plugin, at)) b,
     ];
+    final places = _placeButtons();
     if (!hasChartObjectsSheet(
       found,
       fields: fields,
       offers: offers.isNotEmpty,
+      places: places.isNotEmpty,
     )) {
       return;
+    }
+    // What a place button sends: a mark near the tap, else the point.
+    PickedPlaceResult? place;
+    if (places.isNotEmpty) {
+      final sizes = DhruvaSizes.of(context);
+      place = await placeAtTap(
+        widget.api,
+        _map.camera,
+        at,
+        radius: sizes.pickRadius,
+        cellPx: sizes.clusterCellPx,
+      );
+      if (!mounted || seq != _pickSeq || _edit != null) return;
     }
     // Marked while the sheet is open, however it closes.
     final spot = TapSpot(at);
@@ -2308,6 +2331,10 @@ class _ChartScreenState extends State<ChartScreen> {
       found,
       onCovers: (sheet) => _uncover(spot, sheet),
       fields: fields,
+      places: places,
+      onPlace: (b) {
+        if (place case final place?) unawaited(_pressPlace(b, place));
+      },
       offers: offers.isEmpty
           ? null
           : (sheet, width) => _withBearings(
@@ -2352,6 +2379,33 @@ class _ChartScreenState extends State<ChartScreen> {
       // Followed until the chart was moved out of the sheet's way.
       if (spot.wasFollowing) _following = true;
     });
+  }
+
+  /// The buttons plugins have on a tapped place; none if they cannot be
+  /// read.
+  List<PlaceButtonDto> _placeButtons() {
+    try {
+      return widget.api.pluginPlaceButtons();
+    } catch (e) {
+      // Plugins are an extra: the tap shows what it always did.
+      debugPrint('Could not read the place buttons: $e');
+      return const [];
+    }
+  }
+
+  Future<void> _pressPlace(PlaceButtonDto b, PickedPlaceResult place) async {
+    // As any press: the plugin may open a panel the person had closed.
+    _pressed(b.plugin);
+    try {
+      await widget.api.pluginPressPlace(
+        b.plugin,
+        b.command,
+        place.at,
+        place.name,
+      );
+    } on BridgeError catch (e) {
+      if (mounted) _say(e.message);
+    }
   }
 
   /// Moves the chart up just enough to show [spot] above [sheet], if the

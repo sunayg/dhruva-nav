@@ -6,7 +6,8 @@ use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 
 use dhruva_plugin_protocol::{
-    Bbox, ColourModeKind, HostError, MAX_SETTINGS_BYTES, Permission, UiAction, UiNode,
+    Bbox, ColourModeKind, HostError, MAX_LABEL_CHARS, MAX_SETTINGS_BYTES, Permission, PickedPlace,
+    UiAction, UiNode,
 };
 
 use super::StoppedPanel;
@@ -297,6 +298,62 @@ impl Engine {
         }
         let panel = super::chart_buttons::BUTTONS_PANEL;
         self.queue_ui(plugin, panel, id, UiAction::Press)
+    }
+
+    /// The buttons running plugins have on a tapped place: by plugin name,
+    /// each plugin's in the order it offered the commands.
+    pub fn plugin_place_buttons(&self) -> Vec<super::PlaceButton> {
+        let Some(m) = self.plugin_manager() else {
+            return Vec::new();
+        };
+        let offered = super::lock(&m.shared.place_buttons);
+        let mut plugins: Vec<_> = offered.iter().collect();
+        plugins.sort_by_key(|(id, o)| (&o.name, *id));
+        plugins
+            .into_iter()
+            .flat_map(|(_, o)| o.buttons.iter().cloned())
+            .collect()
+    }
+
+    /// A person pressed a plugin's button on a tapped place (`name`: the
+    /// mark's, if they tapped one). It reaches the plugin as `on-ui` in the
+    /// panel `chart-place`, with the command as the node, and counts as any
+    /// press.
+    pub fn plugin_press_place(
+        &self,
+        plugin: &str,
+        command: &str,
+        at: dhruva_core::LatLon,
+        name: Option<String>,
+    ) -> Result<()> {
+        let invalid = |why: &str| Err(EngineError::InvalidInput(why.into()));
+        let on_globe = |v: f64, limit: f64| v.is_finite() && v.abs() <= limit;
+        if !on_globe(at.lat, 90.0) || !on_globe(at.lon, 180.0) {
+            return invalid("that position is off the globe");
+        }
+        if name
+            .as_ref()
+            .is_some_and(|n| n.chars().count() > MAX_LABEL_CHARS)
+        {
+            return invalid("that name is too long");
+        }
+        // Only a running plugin has buttons listed.
+        if !self
+            .plugin_place_buttons()
+            .iter()
+            .any(|b| b.plugin == plugin && b.command == command)
+        {
+            return Err(EngineError::NotFound);
+        }
+        let place = PickedPlace {
+            at: dhruva_plugin_protocol::LatLon {
+                lat_deg: at.lat,
+                lon_deg: at.lon,
+            },
+            name,
+        };
+        let panel = super::place_buttons::PLACE_PANEL;
+        self.queue_ui(plugin, panel, command, UiAction::SetPosition(place))
     }
 
     /// One thing a person did, for the plugin to hear in its turn.

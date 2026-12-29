@@ -350,6 +350,37 @@ the open one. Both work only in `on_ui` (`not-allowed` elsewhere).
 
 The sample `plugins/chart-buttons/` uses all of this.
 
+### A button on a tapped place
+
+A tap on the chart opens a sheet about that place. A command with
+`takes_position` that is not a job is a button at the top of it, named by its
+`title`. There is nothing else to set up:
+
+```rust
+CommandInfo {
+    name: "show".into(),
+    title: "Show this place".into(),
+    effect: EffectClass::Reads,
+    is_job: false,
+    takes_position: true,
+}
+```
+
+The press is `on_ui("chart-place", "show", UiAction::SetPosition(place))`.
+`place.at` is where the person tapped. When they tapped a mark, it is the
+mark's position and `place.name` is its name; else there is no name.
+
+- It is a press like any other: you may open one of your panels or start a
+  job. So no panel of yours may be named `chart-place`.
+- The first 2 such commands are buttons, in the order you offer them. More are
+  left out.
+- A plugin that is not running has no button.
+- With such a button the sheet also opens on empty water, where there is
+  nothing else to show. A mark's own sheet has the button too.
+
+In the test kit, `kit.press_place("show", at, Some("Old Quay"))` presses it.
+The sample `plugins/place-button/` is all of this.
+
 What the plugin calls (modules in the SDK prelude): `log`, `settings`
 (`get`), `nav` (`latest_fix`, `magnetic_variation`), `routes` (read routes,
 marks, tracks, the active route), `layers` (`set_layer`, `remove_layer`), `timed_layers`

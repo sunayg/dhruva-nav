@@ -508,6 +508,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<PermissionDto> dco_decode_list_permission_dto(dynamic raw);
 
   @protected
+  List<PlaceButtonDto> dco_decode_list_place_button_dto(dynamic raw);
+
+  @protected
   List<PluginInfoDto> dco_decode_list_plugin_info_dto(dynamic raw);
 
   @protected
@@ -813,6 +816,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PermissionDto dco_decode_permission_dto(dynamic raw);
+
+  @protected
+  PlaceButtonDto dco_decode_place_button_dto(dynamic raw);
 
   @protected
   PluginEventDto dco_decode_plugin_event_dto(dynamic raw);
@@ -1625,6 +1631,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<PlaceButtonDto> sse_decode_list_place_button_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<PluginInfoDto> sse_decode_list_plugin_info_dto(
     SseDeserializer deserializer,
   );
@@ -2040,6 +2051,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PermissionDto sse_decode_permission_dto(SseDeserializer deserializer);
+
+  @protected
+  PlaceButtonDto sse_decode_place_button_dto(SseDeserializer deserializer);
 
   @protected
   PluginEventDto sse_decode_plugin_event_dto(SseDeserializer deserializer);
@@ -3066,6 +3080,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_place_button_dto(
+    List<PlaceButtonDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_plugin_info_dto(
     List<PluginInfoDto> self,
     SseSerializer serializer,
@@ -3598,6 +3618,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_permission_dto(PermissionDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_place_button_dto(
+    PlaceButtonDto self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_plugin_event_dto(
