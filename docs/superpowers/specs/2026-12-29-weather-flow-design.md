@@ -181,7 +181,8 @@ record field-show { field: string, look: field-look }
 /// Shown fields with the same source, quantity and level draw as one: at
 /// each place the newest run that has data there, as today.
 show: func(fields: list<field-show>) -> result<_, host-error>;
-// field-info gains (asked of the user after the rest was approved):
+// field-info gains (added after the user's approval; the user is told with
+// the results, and it can change until the freeze):
     /// On the chart now: its plugin shows it and is switched on.
     shown: bool
 
