@@ -1,11 +1,17 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Weather flow: design
 
-Date: 2026-12-29. Status: **prototype and "core flow in 1.0" approved by the
-user, 2026-12-29.** Points marked (my call) were settled while writing this.
+Date: 2026-12-29. Status: **the flow (§2, §3) is approved by the user for 1.0.
+§4 and §5 were rewritten the same day and wait for the user's yes.** Points
+marked (my call) were settled while writing this.
 Prototype: `2026-12-29-weather-flow-mocks.html` (open it in a browser).
 Plan: `../plans/2026-12-29-weather-flow.md`.
 Changes §5.2, §5.4 and §5.5 of `2026-12-22-weather-plugin-design.md`.
+
+**The rule behind §4 (user, 2026-12-29):** "App should not provide weather
+buttons. It should provide buttons." The app gives general building blocks;
+the plugin decides its buttons, its words and what they do. The sailor sees
+the flow of the prototype either way.
 
 ## 1. Why
 
@@ -48,7 +54,7 @@ Also:
 - A tap on the sea outside the forecast offers the same.
 - Menu, Weather with a forecast saved: a "Show on the chart" switch, Get
   another forecast, and Saved.
-- Charts, Layers has one **Weather** switch.
+- Charts, Layers has one switch per plugin, named after it: **Weather**.
 
 ## 3. Rules
 
@@ -101,45 +107,145 @@ wide screen the panels sit beside the chart and the frame is the whole chart.
 
 ## 4. Where the work lives
 
-**Engine (Rust).** Owns what shows: one stored "weather view" (publisher,
-source, group, pressure lines, wind look, hidden). It drives the layers that
-are on. Draws at least one glyph for each area at any zoom. Gives each
-forecast's areas.
+**The app and engine** draw, place, colour and switch off. They know grids,
+units, time and places. They do not know the word "weather".
+**The weather plugin** owns the two buttons, the What and Which panels, what
+shows, one model at a time, Update, Delete, and every word in them.
+**Routing** takes the first wind forecast in the list that covers the start.
 
-**App (Dart).** The buttons, sheets, frame, edge and the Weather switch. No
-choosing logic.
+### 4.1 Everything in the app that knew about weather
 
-**Weather plugin.** The short panel, Update, the replace rule, the words.
+| Was in the app | Now |
+|---|---|
+| What and Which buttons | **General:** chart buttons any plugin can set |
+| What and Which sheets | **Plugin panels,** opened from its buttons, using a new list of rows |
+| One model at a time, groups, pressure lines, "Wind by itself" (`first_wind`) | **Plugin:** it tells the engine which of its own fields to draw, and how |
+| Age and "old after 24 h" | **General:** an age the app keeps counting. The plugin says when it is old |
+| Values at the boat or mid-chart | **General:** a cell that says "this field's value here". The plugin never learns where the boat is |
+| "No forecast here. Get it" | **General:** a chart button can be for places outside what the plugin shows. The plugin writes the words |
+| Weather switch in Charts, "Show on the chart", "Hide weather" | **General:** one on/off per plugin, held by the engine, on all three places |
+| Close when the download starts, open Get forecast from Which | **General:** a plugin can open and close its own panels after a press |
+| Hidden hints for Update and Delete | **Gone:** they are the plugin's own buttons |
+| "Weather here" on a tap | **General:** the title is the plugin's name |
+| The chart as the area, dotted edge, time bar, job chip | **General already** |
+| Barbs, arrows, colours, lines, the colour scale, and names and units of wind, waves and so on | **Stays.** They are ways to draw a grid. The app must own them so that Night has no white, numbers follow the person's units, and two plugins draw wind the same way. Any plugin can use them |
 
-**Routing plugin.** Takes the first wind forecast in the list that covers the
-start.
+### 4.2 What the plugin API gains
 
-### Plugin API: no type changes
+All of it before the freeze, because records and variants cannot change
+after it. Protocol 9: every plugin is rebuilt once.
 
-Three rules go in the plugin guide before the freeze:
+```wit
+// types.wit
+record panel-info { id: string, title: string,
+    /// Listed in the menu. A panel only reached from a button says false.
+    menu: bool }
 
-1. **Hint `area` = `view`** on an area item: the app keeps the chart live and
-   sends the framed box when the chart comes to rest. An app that does not
-   know the hint shows today's area field, so the panel still works.
-2. **Hints `forecast-update` and `forecast-delete` = the dataset id** on a
-   button (and `forecast-delete-yes`, `forecast-delete-no` on the ask). The
-   app's own forecast list presses that button for the person. So no way for
-   the app to start a plugin's job is needed: jobs still start only from a
-   press in a panel. **Hint `close` = `start`** on a button: the app closes
-   the panel when the press starts a job.
-3. **`list-fields` order:** the fields of the forecast on the chart first,
-   then newest run first. `fields-changed` is also sent when that changes.
+record age { since-ms: s64,
+    /// Shown in the caution colour once older than this.
+    old-after-ms: option<u64> }
 
-The app shows Update and Delete only if the plugin's panel has those buttons,
-so another weather plugin without them still gets everything else.
+variant cell { number(..), time(..), position(..), text(..),   // as today
+    /// "6 h old". The app keeps it right, even when the plugin is stopped.
+    age(age),
+    /// The value of the first of these fields that has data at the boat, or
+    /// at mid-chart when none has data at the boat, at the chart time. The
+    /// plugin is not told the place or the value.
+    field-here(list<string>) }
+
+/// Rows a person picks from (at most 200).
+record ui-rows { label: string, rows: list<ui-row>, selected: option<string> }
+record ui-row { id: string, title: string, detail: list<cell>,
+    value: option<cell>, level: level }
+// ui-kind gains rows(ui-rows); ui-action gains pick-row(string), the row's id
+
+record chart-button { id: string, label: list<cell>, level: level,
+    /// The panel it opens. None: `on-ui("chart-buttons", id, press)`.
+    opens: option<string>,
+    /// Only shown when mid-chart is outside every field the plugin shows.
+    outside-only: bool }
+
+// ui
+/// Replaces the plugin's buttons on the chart: at most 3.
+set-chart-buttons: func(buttons: list<chart-button>) -> result<_, host-error>;
+/// Only after a person's press (as `jobs.start`), and only its own panels.
+open-panel: func(panel: string) -> result<_, host-error>;
+close-panel: func() -> result<_, host-error>;
+
+// fields
+enum field-look { barbs, arrows, isolines, isolines-fine, shading, numbers }
+record field-show { field: string, look: field-look }
+/// Which of its own fields the engine draws. Replaces the last list (at
+/// most 16). A field nobody asked to show is not drawn.
+show: func(fields: list<field-show>) -> result<_, host-error>;
+
+// net and jobs
+/// Starts a fetch and returns at once. Only in a job.
+start-fetch: func(req: fetch-request) -> result<u64, host-error>;
+record panel-press { panel: string, node: string, action: ui-action }
+variant wake { nothing, cancelled, press(panel-press),
+    fetched(tuple<u64, result<fetch-response, host-error>>) }
+/// Waits up to `ms` (at most 1,000) for the next thing. A press it returns
+/// counts as `on-ui` until the next `wait`.
+wait: func(job: u64, ms: u32) -> result<wake, host-error>;
+```
+
+Two things are promises, not types: the hint `area` = `view` on an area item
+(the live chart picks the area; without it, today's field), and the order of
+`list-fields` (fields on the chart first, then the newest run;
+`fields-changed` is also sent when that changes).
+
+**Why `wait`.** A plugin does one thing at a time, so today a press during a
+download waits until the download ends. With What and Which in the plugin,
+Gusts would do nothing for minutes on a slow link. `wait` lets a job answer
+presses while it downloads. Routing can use it too.
+
+### 4.3 What stays under the app's control
+
+- **Place and size.** Buttons sit bottom left, inside the chart, clear of MOB
+  and the map buttons, below every strip, in the theme's sizes. Two rows at
+  most; the rest go under one "More" button. On a small chart they go first.
+- **Colours.** A plugin sends `info` or `warning`, never a colour or picture.
+- **The switch.** Off hides the plugin's buttons, fields and layers, and stays
+  off after a restart. Layers keep their own switches under it, as today. Only the person turns it on again, by the switch or by
+  a job they started that calls `show`. The app puts "Show on the chart" at
+  the top of the plugin's menu panel, and "Hide Weather" (the plugin's name)
+  at the end of a panel opened from a chart button.
+- **When.** Buttons of a stopped plugin go; its fields and their age stay. No
+  buttons while an alarm, MOB, a pick or a route edit has the screen.
+- A press can start a job or propose a draft, as today. It cannot change a
+  route, an alarm or a setting of the app.
+
+### 4.4 Tried on two other plugins
+
+On paper; neither is being built.
+
+- **Tidal streams.** Button "HW Dover 14:20" (text and a time) opens its
+  panel. Rows of ports with height now. Streams are `current-mps` fields:
+  `show` with arrows. "No tide data here" is an `outside-only` button. Values
+  follow the time bar. Nothing missing.
+- **AIS.** Button "12 ships, closest 0.3 nm" turns to the caution colour:
+  this is why buttons and rows have a `level`, which weather alone did not
+  need. Rows of ships, each with its distance and "heard 3 min ago" (an age).
+  A reordering list is why a pick sends the row's id and not its number.
+  Missing, and not needed for 1.0: tapping a ship on the chart, and moving
+  the chart to it. Both can be new calls after the freeze. A collision alarm
+  would be Rust safety work, never a plugin button.
+
+A small sample plugin that is not about weather goes in `plugins/` and is
+what the app's tests run against.
 
 ## 5. Approaches weighed
 
-- **Fix today's flow** (Wind on by itself, corners that drag): done as a
-  stopgap in PR #221. Leaves the long form and the hidden switches.
-- **The app does all weather itself:** smoothest, but the plugin system then
-  has no real user, and other weather plugins could not take part.
-- **Chosen:** the app owns looking at weather, the plugin owns getting it.
+- **The app owns looking at weather, the plugin owns getting it** (this
+  design's first version): no API change, but only weather gets good buttons,
+  and every change to them needs a new app. Turned down by the user.
+- **Plugins draw their own buttons and sheets** (pictures or web pages): no
+  limits, but Night, tap sizes and strips are then up to each plugin.
+- **Chosen:** general blocks drawn by the app, filled in by the plugin.
+
+Left out to keep it small: icons, a plugin reading the chart's view, badges,
+buttons placed by the plugin.
 
 ## 6. Later
 
