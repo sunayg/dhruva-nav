@@ -167,6 +167,10 @@ impl From<w::HostError> for p::HostError {
             w::HostError::Busy => p::HostError::Busy,
             w::HostError::Unavailable(t) => p::HostError::Unavailable(t),
             w::HostError::Failed(t) => p::HostError::Failed(t),
+            w::HostError::Offline => p::HostError::Offline,
+            w::HostError::TimedOut => p::HostError::TimedOut,
+            w::HostError::NoRoom => p::HostError::NoRoom,
+            w::HostError::NotFound => p::HostError::NotFound,
         }
     }
 }
@@ -181,6 +185,10 @@ impl From<p::HostError> for w::HostError {
             p::HostError::Busy => w::HostError::Busy,
             p::HostError::Unavailable(t) => w::HostError::Unavailable(t),
             p::HostError::Failed(t) => w::HostError::Failed(t),
+            p::HostError::Offline => w::HostError::Offline,
+            p::HostError::TimedOut => w::HostError::TimedOut,
+            p::HostError::NoRoom => w::HostError::NoRoom,
+            p::HostError::NotFound => w::HostError::NotFound,
         }
     }
 }
@@ -231,6 +239,7 @@ impl From<p::UiAction> for w::UiAction {
                 name: l.name,
             }),
             p::UiAction::SetArea(b) => w::UiAction::SetArea(b.into()),
+            p::UiAction::PickRow(id) => w::UiAction::PickRow(id),
         }
     }
 }
@@ -336,6 +345,11 @@ impl From<w::Cell> for p::Cell {
             w::Cell::Time(ms) => p::Cell::Time(ms),
             w::Cell::Position(l) => p::Cell::Position(l.into()),
             w::Cell::Text(t) => p::Cell::Text(t),
+            w::Cell::Age(a) => p::Cell::Age(p::Age {
+                since_ms: a.since_ms,
+                old_after_ms: a.old_after_ms,
+            }),
+            w::Cell::FieldHere(ids) => p::Cell::FieldHere(ids),
         }
     }
 }
@@ -581,6 +595,35 @@ impl From<w::UiKind> for p::UiKind {
                     })
                     .collect(),
             },
+            w::UiKind::Rows(k) => p::UiKind::Rows {
+                label: k.label,
+                rows: k.rows.into_iter().map(Into::into).collect(),
+                selected: k.selected,
+            },
+        }
+    }
+}
+
+impl From<w::UiRow> for p::UiRow {
+    fn from(x: w::UiRow) -> Self {
+        p::UiRow {
+            id: x.id,
+            title: x.title,
+            detail: x.detail.into_iter().map(Into::into).collect(),
+            value: x.value.map(Into::into),
+            level: x.level.into(),
+        }
+    }
+}
+
+impl From<w::ChartButton> for p::ChartButton {
+    fn from(x: w::ChartButton) -> Self {
+        p::ChartButton {
+            id: x.id,
+            label: x.label.into_iter().map(Into::into).collect(),
+            level: x.level.into(),
+            opens: x.opens,
+            outside_only: x.outside_only,
         }
     }
 }
@@ -602,6 +645,7 @@ impl From<w::Offers> for p::Offers {
                 .map(|l| p::PanelInfo {
                     id: l.id,
                     title: l.title,
+                    menu: l.menu,
                 })
                 .collect(),
             commands: x
@@ -731,6 +775,7 @@ impl From<p::FieldInfo> for wf::FieldInfo {
             area: x.area.into(),
             columns: x.columns,
             rows: x.rows,
+            shown: x.shown,
         }
     }
 }

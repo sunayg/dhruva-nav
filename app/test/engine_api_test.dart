@@ -601,7 +601,7 @@ void main() {
         id: 'org.example.rings',
         name: 'Rings',
         version: '1.0.0',
-        api: '0.1.0',
+        api: '0.2.0',
         author: 'Someone',
         licence: 'MIT',
         description: 'Range rings',
@@ -692,6 +692,8 @@ void main() {
       rows: [],
       options: [],
       cells: [],
+      hints: [],
+      pickRows: [],
     );
     expect(api.pluginPanel('org.example.rings', 'main')?.id, 'root');
     expect(api.pluginPanel('org.example.rings', 'other'), isNull);

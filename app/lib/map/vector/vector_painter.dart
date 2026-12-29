@@ -345,31 +345,58 @@ class _Text extends _Op {
   ui.Paragraph paragraph(VectorStyle style) {
     final p = _para;
     if (p != null && identical(_colours, style.colours)) return p;
-    p?.dispose();
+    dispose();
+    final outline = style.textOutline;
+    if (outline != null) {
+      _under = _build(
+        ui.TextStyle(
+          foreground: Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 2 * _outlinePx
+            ..strokeJoin = StrokeJoin.round
+            ..color = style.colour(outline),
+          fontFamily: kChartFontFamily,
+          fontSize: item.sizePx,
+          fontFeatures: const [ui.FontFeature.disable('kern')],
+        ),
+      );
+    }
+    _colours = style.colours;
+    return _para = _build(
+      ui.TextStyle(
+        color: style.colour(item.colour),
+        fontFamily: kChartFontFamily,
+        fontSize: item.sizePx,
+        fontFeatures: const [ui.FontFeature.disable('kern')],
+      ),
+    );
+  }
+
+  /// The outline under the text, once [paragraph] has made it.
+  ui.Paragraph? get under => _under;
+  ui.Paragraph? _under;
+
+  ui.Paragraph _build(ui.TextStyle text) {
     final b =
         ui.ParagraphBuilder(
             ui.ParagraphStyle(maxLines: 1, textDirection: ui.TextDirection.ltr),
           )
-          ..pushStyle(
-            ui.TextStyle(
-              color: style.colour(item.colour),
-              fontFamily: kChartFontFamily,
-              fontSize: item.sizePx,
-              fontFeatures: const [ui.FontFeature.disable('kern')],
-            ),
-          )
+          ..pushStyle(text)
           ..addText(item.text);
-    final para = b.build()
+    return b.build()
       ..layout(const ui.ParagraphConstraints(width: double.infinity));
-    _colours = style.colours;
-    return _para = para;
   }
 
   void dispose() {
     _para?.dispose();
     _para = null;
+    _under?.dispose();
+    _under = null;
   }
 }
+
+/// The outline of a field's text, on each side (the wind look design §3).
+const _outlinePx = 1.3;
 
 /// Paints the visible tiles: first every tile's areas and lines, each
 /// clipped to its tile, then every tile's symbols and text, unclipped by
@@ -828,6 +855,9 @@ class VectorPainter extends CustomPainter {
     // Ruling R33: a text over one already drawn this frame is left out.
     if (_overlapsText(left, top, left + w, top + h)) return;
     _addText(left, top, left + w, top + h);
+    if (op.under case final under?) {
+      canvas.drawParagraph(under, Offset(left, top));
+    }
     canvas.drawParagraph(para, Offset(left, top));
   }
 

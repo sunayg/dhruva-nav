@@ -63,6 +63,7 @@ fn offers() -> Offers {
         panels: vec![PanelInfo {
             id: "main".into(),
             title: "Range rings".into(),
+            menu: true,
         }],
         commands: vec![CommandInfo {
             name: "go".into(),

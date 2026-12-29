@@ -4079,16 +4079,22 @@ pub struct PluginInfoDto {
     pub notices_muted: bool,
 }
 
+fn plugin_state_dto(
+    state: dhruva_engine::plugins::PluginState,
+) -> (PluginStateDto, Option<String>) {
+    use dhruva_engine::plugins::PluginState;
+    match state {
+        PluginState::Off => (PluginStateDto::Off, None),
+        PluginState::Starting => (PluginStateDto::Starting, None),
+        PluginState::Running => (PluginStateDto::Running, None),
+        PluginState::Stopped { reason } => (PluginStateDto::Stopped, Some(reason)),
+        PluginState::TurnedOff { reason } => (PluginStateDto::TurnedOff, Some(reason)),
+    }
+}
+
 impl From<dhruva_engine::PluginInfo> for PluginInfoDto {
     fn from(i: dhruva_engine::PluginInfo) -> Self {
-        use dhruva_engine::plugins::PluginState;
-        let (state, state_reason) = match i.state {
-            PluginState::Off => (PluginStateDto::Off, None),
-            PluginState::Starting => (PluginStateDto::Starting, None),
-            PluginState::Running => (PluginStateDto::Running, None),
-            PluginState::Stopped { reason } => (PluginStateDto::Stopped, Some(reason)),
-            PluginState::TurnedOff { reason } => (PluginStateDto::TurnedOff, Some(reason)),
-        };
+        let (state, state_reason) = plugin_state_dto(i.state);
         PluginInfoDto {
             id: i.id,
             name: i.name,
@@ -4288,6 +4294,8 @@ pub enum UiKindDto {
     DataTable,
     /// `chart` (its `y` is the quantity of the y axis).
     DataChart,
+    /// `label`, `pick_rows`, `picked_row` (none: none is picked).
+    Rows,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4340,6 +4348,10 @@ pub enum UiCellKind {
     Position,
     /// `text`.
     Text,
+    /// An age: `utc_ms` is since when, `old_after_ms` when it counts as old.
+    Age,
+    /// The value here of the first of `field_ids` that has data.
+    FieldHere,
 }
 
 /// One cell of a data table: `kind` says which field is set.
@@ -4351,6 +4363,18 @@ pub struct UiCellDto {
     pub utc_ms: Option<i64>,
     pub at: Option<LatLonDto>,
     pub text: Option<String>,
+    pub old_after_ms: Option<i64>,
+    pub field_ids: Vec<String>,
+}
+
+/// One row a person can pick.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UiRowDto {
+    pub id: String,
+    pub title: String,
+    pub detail: Vec<UiCellDto>,
+    pub value: Option<UiCellDto>,
+    pub level: PluginLevelDto,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4438,6 +4462,17 @@ pub struct UiNodeDto {
     /// Set: this node and everything in it is greyed out. The text says why;
     /// it may be empty.
     pub off: Option<String>,
+    /// Display hints the plugin put on the node; the app may ignore them.
+    pub hints: Vec<UiHintDto>,
+    pub pick_rows: Vec<UiRowDto>,
+    pub picked_row: Option<String>,
+}
+
+/// One display hint of a panel node, such as `area` = `view`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UiHintDto {
+    pub name: String,
+    pub value: String,
 }
 
 fn ui_leaf(id: String, kind: UiKindDto) -> UiNodeDto {
@@ -4472,6 +4507,9 @@ fn ui_leaf(id: String, kind: UiKindDto) -> UiNodeDto {
         cells: Vec::new(),
         place_name: None,
         off: None,
+        hints: Vec::new(),
+        pick_rows: Vec::new(),
+        picked_row: None,
     }
 }
 
@@ -4521,6 +4559,8 @@ fn cell_dto(c: &proto::Cell) -> UiCellDto {
         utc_ms: None,
         at: None,
         text: None,
+        old_after_ms: None,
+        field_ids: Vec::new(),
     };
     match c {
         proto::Cell::Number(n, q) => {
@@ -4537,6 +4577,15 @@ fn cell_dto(c: &proto::Cell) -> UiCellDto {
             d.at = Some(latlon_dto(*p));
         }
         proto::Cell::Text(t) => d.text = Some(t.clone()),
+        proto::Cell::Age(a) => {
+            d.kind = UiCellKind::Age;
+            d.utc_ms = Some(a.since_ms);
+            d.old_after_ms = a.old_after_ms.map(|v| i64::try_from(v).unwrap_or(i64::MAX));
+        }
+        proto::Cell::FieldHere(ids) => {
+            d.kind = UiCellKind::FieldHere;
+            d.field_ids = ids.clone();
+        }
     }
     d
 }
@@ -4571,6 +4620,14 @@ fn ui_node_at(n: &proto::UiNode, depth: usize) -> UiNodeDto {
     use proto::UiKind as K;
     let mut d = ui_leaf(n.id.clone(), UiKindDto::Column);
     d.off = n.off.clone();
+    d.hints = n
+        .hints
+        .iter()
+        .map(|(name, value)| UiHintDto {
+            name: name.clone(),
+            value: value.clone(),
+        })
+        .collect();
     match &n.kind {
         K::Column => d.kind = UiKindDto::Column,
         K::Row => d.kind = UiKindDto::Row,
@@ -4628,6 +4685,25 @@ fn ui_node_at(n: &proto::UiNode, depth: usize) -> UiNodeDto {
             d.cells = rows
                 .iter()
                 .map(|r| r.iter().map(cell_dto).collect())
+                .collect();
+        }
+        K::Rows {
+            label,
+            rows,
+            selected,
+        } => {
+            d.kind = UiKindDto::Rows;
+            d.label = Some(label.clone());
+            d.picked_row = selected.clone();
+            d.pick_rows = rows
+                .iter()
+                .map(|r| UiRowDto {
+                    id: r.id.clone(),
+                    title: r.title.clone(),
+                    detail: r.detail.iter().map(cell_dto).collect(),
+                    value: r.value.as_ref().map(cell_dto),
+                    level: r.level.into(),
+                })
                 .collect();
         }
         K::Area { label, at } => {
@@ -4754,6 +4830,8 @@ pub enum UiActionKind {
     SetPosition,
     /// `area`
     SetArea,
+    /// `text`: the row's id
+    PickRow,
 }
 
 /// What a person did in a panel. `kind` says which field must be set.
@@ -4776,6 +4854,7 @@ impl TryFrom<UiActionDto> for proto::UiAction {
     fn try_from(a: UiActionDto) -> Result<Self, BridgeError> {
         let need = |what: &str| invalid(format!("the action needs {what}"));
         Ok(match a.kind {
+            UiActionKind::PickRow => proto::UiAction::PickRow(a.text.ok_or_else(|| need("text"))?),
             UiActionKind::Press => proto::UiAction::Press,
             UiActionKind::SetBool => proto::UiAction::SetBool(a.on.ok_or_else(|| need("on"))?),
             UiActionKind::SetChoice => {
@@ -4834,13 +4913,27 @@ impl TryFrom<UiActionDto> for proto::UiAction {
 
 // Layers, notices, events.
 
-/// A panel a running plugin offers: the Menu has a row for it.
+/// A panel a plugin offers: the Menu has a row for it. Also one of a plugin
+/// the engine stopped or turned off, with `stopped` saying why.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PluginPanelInfoDto {
     pub plugin: String,
     pub panel: String,
     /// The panel's own title, plain text.
     pub title: String,
+    /// Listed in the Menu.
+    pub menu: bool,
+    pub stopped: Option<PluginStoppedDto>,
+}
+
+/// Why a plugin's panel is not there.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PluginStoppedDto {
+    /// `Stopped`, `TurnedOff` or, while it loads again, `Starting`.
+    pub state: PluginStateDto,
+    pub reason: Option<String>,
+    /// Stopped because storage is nearly full: it comes back by itself.
+    pub low_storage: bool,
 }
 
 /// The row of one plugin layer under Layers.
@@ -4876,7 +4969,7 @@ impl From<dhruva_engine::plugins::PluginLayerInfo> for PluginLayerInfoDto {
     }
 }
 
-// Weather fields and the chart time (weather plan, Task B5). The engine
+// Fields and the chart time (design §5.3). The engine
 // keeps the fields, the chart time and the drawing; these types carry what
 // the app shows.
 
@@ -4968,6 +5061,11 @@ pub struct FieldLayerDto {
     pub look: FieldLookDto,
     /// The looks the quantity has, the default first.
     pub looks: Vec<FieldLookDto>,
+    /// The look has a wash or shading: ask `field_wash_tile`.
+    pub wash: bool,
+    /// The look has barbs, arrows, lines or numbers: ask
+    /// `field_marks_tile`.
+    pub marks: bool,
     /// The chart time falls within the field's steps.
     pub in_range_at_chart_time: bool,
     /// The plugin that publishes it was stopped by a fault: the field is
@@ -4990,6 +5088,8 @@ impl From<dhruva_engine::plugins::field_render::FieldLayerInfo> for FieldLayerDt
             on: l.on,
             look: l.look.into(),
             looks: l.looks.into_iter().map(Into::into).collect(),
+            wash: l.wash,
+            marks: l.marks,
             in_range_at_chart_time: l.in_range_at_chart_time,
             stopped: l.stopped,
             // The bits as they are: only compared.
@@ -4998,7 +5098,27 @@ impl From<dhruva_engine::plugins::field_render::FieldLayerInfo> for FieldLayerDt
     }
 }
 
-/// One field tile: a draw list (colour ids index `plugin_palette`) or a
+/// The sizes of barbs and arrows, in logical pixels: the app's theme.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FieldMarkSizesDto {
+    pub staff: f32,
+    pub barb: f32,
+    pub gap: f32,
+    pub pennant: f32,
+    pub calm: f32,
+    pub line: f32,
+    /// Between barbs or arrows on the chart, at a whole zoom.
+    pub spacing: f32,
+}
+
+/// The sprites of the marks: an atlas PNG and where each one is in it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FieldGlyphsDto {
+    pub png: Vec<u8>,
+    pub symbols: Vec<S52SymbolDto>,
+}
+
+/// One field tile: a draw list (colour ids index `field_palette`) or a
 /// PNG (RGBA, 256 px).
 #[derive(Debug, Clone, PartialEq)]
 pub struct FieldTileDto {
@@ -5006,12 +5126,17 @@ pub struct FieldTileDto {
     pub bytes: Vec<u8>,
 }
 
-/// One step of a shading legend: from `lo` (in the unit people read:
-/// knots, hPa, metres, mm/h) up, drawn in `argb`.
+/// One step of a legend: from `lo` (in the unit people read: knots, hPa,
+/// metres, mm/h) up, drawn in `argb`. A step of a wash also says where it
+/// starts on the key's bar, 0 to 1 (every step is as wide there), and the
+/// colour the key is drawn over (the mode's deep water).
 #[derive(Debug, Clone, PartialEq)]
 pub struct FieldLegendBandDto {
     pub lo: f32,
     pub argb: u32,
+    /// Only for a wash, drawn as one bar.
+    pub at: Option<f32>,
+    pub ground: u32,
 }
 
 /// The moment the chart shows.
@@ -5025,7 +5150,9 @@ pub struct ChartTimeDto {
 /// What one shown field says at a point, in SI units: wind and current in
 /// m/s, pressure in Pa, waves in m, s and degrees true, rain in kg m-2 s-1.
 #[derive(Debug, Clone, PartialEq)]
-pub struct WeatherValueDto {
+pub struct PointValueDto {
+    /// The plugin that publishes the field.
+    pub plugin: String,
     pub quantity: FieldQuantityDto,
     /// A vector (wind, current): `a` is u (east) and `b` is v (north).
     /// Otherwise `a` is the value and `b` is 0.
@@ -5040,14 +5167,15 @@ pub struct WeatherValueDto {
     pub step_offset_h: f32,
 }
 
-impl From<dhruva_engine::plugins::field_render::WeatherValue> for WeatherValueDto {
-    fn from(w: dhruva_engine::plugins::field_render::WeatherValue) -> Self {
-        use dhruva_engine::plugins::field_render::WeatherNumber as N;
+impl From<dhruva_engine::plugins::field_render::PointValue> for PointValueDto {
+    fn from(w: dhruva_engine::plugins::field_render::PointValue) -> Self {
+        use dhruva_engine::plugins::field_render::FieldNumber as N;
         let (vector, a, b) = match w.value {
             N::Scalar(x) => (false, x, 0.0),
             N::Vector { u, v } => (true, u, v),
         };
-        WeatherValueDto {
+        PointValueDto {
+            plugin: w.plugin,
             quantity: w.quantity.into(),
             vector,
             a,
@@ -5058,6 +5186,44 @@ impl From<dhruva_engine::plugins::field_render::WeatherValue> for WeatherValueDt
             step_offset_h: w.step_offset_h,
         }
     }
+}
+
+/// A button a plugin put on the chart.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChartButtonDto {
+    pub plugin: String,
+    pub id: String,
+    pub label: Vec<UiCellDto>,
+    pub level: PluginLevelDto,
+    /// The panel it opens. None: a press goes to the plugin.
+    pub opens: Option<String>,
+    /// Only shown when mid-chart is outside every field the plugin shows.
+    pub outside_only: bool,
+}
+
+/// A plugin's shown data ends before the chart time, or starts after it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FieldGapDto {
+    pub plugin: String,
+    pub plugin_name: String,
+    /// Empty: nothing the plugin shows has data at this time.
+    pub quantities: Vec<FieldQuantityDto>,
+    /// The last time with data, or the first when `before`. UTC ms.
+    pub edge_ms: i64,
+    pub before: bool,
+}
+
+/// The value of a field at the boat or else at mid-chart, in SI units.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FieldHereDto {
+    pub quantity: FieldQuantityDto,
+    /// A vector: `a` is u (east) and `b` is v (north). Otherwise `a` is the
+    /// value and `b` is 0.
+    pub vector: bool,
+    pub a: f32,
+    pub b: f32,
+    /// At the boat; if not, at mid-chart.
+    pub at_boat: bool,
 }
 
 /// A notice for the banner. `plugin` is empty for one from the plugin
@@ -5088,6 +5254,8 @@ pub enum PluginEventKind {
     LayerChanged,
     /// `notice`
     Notice,
+    /// `req`: the number of a notice that no longer holds.
+    NoticeOver,
     /// Read `drafts()`.
     DraftsChanged,
     /// `plugin`, `req`, `title`, `extensions`: show a file picker and
@@ -5098,9 +5266,15 @@ pub enum PluginEventKind {
     HostRestarted,
     /// Read `plugin_jobs()`.
     JobsChanged,
-    /// A forecast came, went or changed, or a forecast layer was switched:
+    /// Field data came, went or changed, or a field layer was switched:
     /// read `field_layers` and `chart_time_steps`.
     FieldsChanged,
+    /// Read `plugin_chart_buttons()`.
+    ChartButtonsChanged,
+    /// `plugin`, `panel`: it asks for this panel to be opened.
+    OpenPanel,
+    /// `plugin`: it asks for its open panel to be closed.
+    ClosePanel,
 }
 
 /// Where a plugin's job is.
@@ -5126,6 +5300,8 @@ pub struct PluginJobDto {
     pub fraction: Option<f32>,
     /// One line of plain text; may be empty while it runs.
     pub text: String,
+    /// It put fields on the chart.
+    pub showed: bool,
 }
 
 impl From<dhruva_engine::plugins::jobs::JobView> for PluginJobDto {
@@ -5144,6 +5320,7 @@ impl From<dhruva_engine::plugins::jobs::JobView> for PluginJobDto {
             },
             fraction: j.fraction,
             text: j.text,
+            showed: j.showed,
         }
     }
 }
@@ -5190,6 +5367,10 @@ impl From<dhruva_engine::plugins::PluginEvent> for PluginEventDto {
                 d.plugin = Some(id);
                 d.layer = Some(layer);
             }
+            E::NoticeOver { id } => {
+                d.kind = PluginEventKind::NoticeOver;
+                d.req = Some(id as i64);
+            }
             E::Notice(n) => {
                 d.kind = PluginEventKind::Notice;
                 d.notice = Some(PluginNoticeDto {
@@ -5204,6 +5385,16 @@ impl From<dhruva_engine::plugins::PluginEvent> for PluginEventDto {
                 });
             }
             E::DraftsChanged => d.kind = PluginEventKind::DraftsChanged,
+            E::ChartButtonsChanged => d.kind = PluginEventKind::ChartButtonsChanged,
+            E::OpenPanel { plugin, panel } => {
+                d.kind = PluginEventKind::OpenPanel;
+                d.plugin = Some(plugin);
+                d.panel = Some(panel);
+            }
+            E::ClosePanel { plugin } => {
+                d.kind = PluginEventKind::ClosePanel;
+                d.plugin = Some(plugin);
+            }
             E::PickFile {
                 plugin,
                 req,
@@ -5243,7 +5434,7 @@ pub struct DraftPointDto {
     pub at: LatLonDto,
     /// A track point's time, when it has one.
     pub time_ms: Option<i64>,
-    /// A route point's note (a route draft from a routing plugin), plain
+    /// A route point's note (a route draft from a plugin), plain
     /// text.
     pub note: Option<String>,
     /// When the boat is expected at a route point, UTC ms.
@@ -5444,13 +5635,18 @@ impl DhruvaEngine {
         px_per_mm: f32,
         mode: ColourMode,
         time_ms: i64,
+        wash: bool,
     ) -> Result<futures_channel::oneshot::Receiver<FieldTileAnswer>, BridgeError> {
         let (tx, rx) = futures_channel::oneshot::channel();
         let engine = self.engine.clone();
         self.tiles.submit(Box::new(move || {
             use dhruva_engine::plugins::field_render::FieldTile;
-            let answer: FieldTileAnswer = engine
-                .field_tile(&layer, z, x, y, px_per_mm, mode, time_ms)
+            let tile = if wash {
+                engine.field_wash_tile(&layer, z, x, y, px_per_mm, mode, time_ms)
+            } else {
+                engine.field_marks_tile(&layer, z, x, y, px_per_mm, mode, time_ms)
+            };
+            let answer: FieldTileAnswer = tile
                 .map(|o| {
                     o.map(|t| match t {
                         FieldTile::DrawList(b) => FieldTileDto {
@@ -5660,15 +5856,34 @@ impl DhruvaEngine {
     /// is sync.
     #[frb(sync)]
     pub fn plugin_panels(&self) -> Vec<PluginPanelInfoDto> {
-        self.engine
+        let mut out: Vec<PluginPanelInfoDto> = self
+            .engine
             .plugin_panel_list()
             .into_iter()
-            .map(|(plugin, panel, title)| PluginPanelInfoDto {
+            .map(|(plugin, panel, title, menu)| PluginPanelInfoDto {
                 plugin,
                 panel,
                 title,
+                menu,
+                stopped: None,
             })
-            .collect()
+            .collect();
+        out.extend(self.engine.plugin_stopped_panels().into_iter().map(|p| {
+            let (state, reason) = plugin_state_dto(p.state);
+            PluginPanelInfoDto {
+                plugin: p.plugin,
+                panel: p.panel,
+                title: p.title,
+                menu: true,
+                stopped: Some(PluginStoppedDto {
+                    state,
+                    reason,
+                    low_storage: p.low_storage,
+                }),
+            }
+        }));
+        out.sort_by(|a, b| (&a.plugin, &a.panel).cmp(&(&b.plugin, &b.panel)));
+        out
     }
 
     /// A person acted in a panel. It reaches the plugin as a call, one at a
@@ -5748,7 +5963,7 @@ impl DhruvaEngine {
         Ok(self.engine.set_plugin_layer(&plugin, &layer, on, opacity)?)
     }
 
-    /// The weather field layers, for the rows under Layers.
+    /// The field layers, for the rows under Layers.
     pub fn field_layers(&self) -> Vec<FieldLayerDto> {
         self.engine
             .field_layers()
@@ -5757,25 +5972,15 @@ impl DhruvaEngine {
             .collect()
     }
 
-    /// Turn a field layer on or off and choose its look. A `fieldsChanged`
-    /// event follows.
-    pub fn set_field_layer(
-        &self,
-        id: String,
-        on: bool,
-        look: FieldLookDto,
-    ) -> Result<(), BridgeError> {
-        Ok(self.engine.set_field_layer(&id, on, look.into())?)
-    }
-
-    /// One tile of a field layer at `time_ms`, UTC milliseconds (pass the
-    /// chart time the tile is shown for: it is drawn at exactly that time,
-    /// even if the chart time moved on while it was made): a draw list or
-    /// a PNG; none when the layer is off, `time_ms` is outside its steps or
-    /// the tile has nothing. Runs on the plugin tile pool; when that is busy
-    /// this fails with `invalidInput` ("plugin layers are busy"): ask again.
+    /// The wash of a field layer's tile at `time_ms`, UTC milliseconds
+    /// (pass the chart time the tile is shown for: it is drawn at exactly
+    /// that time, even if the chart time moved on while it was made): a
+    /// PNG; none when the layer is off or has no wash, `time_ms` is outside
+    /// its steps or the tile has nothing. Runs on the plugin tile pool; when
+    /// that is busy this fails with `invalidInput` ("plugin layers are
+    /// busy"): ask again.
     #[allow(clippy::too_many_arguments)]
-    pub async fn field_tile(
+    pub async fn field_wash_tile(
         &self,
         layer: String,
         z: u8,
@@ -5785,16 +5990,81 @@ impl DhruvaEngine {
         mode: ColourModeDto,
         time_ms: i64,
     ) -> Result<Option<FieldTileDto>, BridgeError> {
-        let rx = self.start_field_tile(layer, z, x, y, px_per_mm, mode.into(), time_ms)?;
+        let rx = self.start_field_tile(layer, z, x, y, px_per_mm, mode.into(), time_ms, true)?;
         rx.await
             .map_err(|_| invalid("plugin layers stopped".into()))?
+    }
+
+    /// The marks of a field layer's tile, a draw list, as `field_wash_tile`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn field_marks_tile(
+        &self,
+        layer: String,
+        z: u8,
+        x: u32,
+        y: u32,
+        px_per_mm: f32,
+        mode: ColourModeDto,
+        time_ms: i64,
+    ) -> Result<Option<FieldTileDto>, BridgeError> {
+        let rx = self.start_field_tile(layer, z, x, y, px_per_mm, mode.into(), time_ms, false)?;
+        rx.await
+            .map_err(|_| invalid("plugin layers stopped".into()))?
+    }
+
+    /// The colours of the marks' draw lists in `mode`, RGBA.
+    #[frb(sync)]
+    pub fn field_palette(&self, mode: ColourModeDto) -> Vec<u8> {
+        self.engine.field_palette(mode.into())
+    }
+
+    /// Tell the engine the sizes of the marks. Call before asking for tiles
+    /// or sprites, and at every change.
+    #[frb(sync)]
+    pub fn set_field_mark_sizes(&self, sizes: FieldMarkSizesDto) {
+        use dhruva_engine::plugins::field_render::glyphs::MarkSizes;
+        self.engine.set_field_mark_sizes(MarkSizes {
+            staff: sizes.staff,
+            barb: sizes.barb,
+            gap: sizes.gap,
+            pennant: sizes.pennant,
+            calm: sizes.calm,
+            line: sizes.line,
+            spacing: sizes.spacing,
+        });
+    }
+
+    /// The sprites of the marks in `mode`, `scale` pixels to a logical one.
+    /// `px_per_mm` is the density the tiles are asked with.
+    #[frb(sync)]
+    pub fn field_glyphs(&self, mode: ColourModeDto, scale: f32, px_per_mm: f32) -> FieldGlyphsDto {
+        let atlas = self.engine.field_glyphs(mode.into(), scale);
+        let k = scale.clamp(0.5, 4.0) * px_per_mm.clamp(0.5, 50.0);
+        FieldGlyphsDto {
+            png: atlas.0.clone(),
+            symbols: atlas
+                .1
+                .iter()
+                .map(|s| S52SymbolDto {
+                    id: s.id,
+                    x: s.x,
+                    y: s.y,
+                    w: s.w,
+                    h: s.h,
+                    pivot_x: s.pivot_x,
+                    pivot_y: s.pivot_y,
+                    width_mm: f32::from(s.w) / k,
+                    height_mm: f32::from(s.h) / k,
+                })
+                .collect(),
+        }
     }
 
     /// The colour steps of a shaded field layer in `mode`, in the unit
     /// people read (knots, hPa, metres, mm/h). Empty for a layer that has
     /// no shading.
     pub fn field_legend(&self, layer: String, mode: ColourModeDto) -> Vec<FieldLegendBandDto> {
-        use dhruva_engine::plugins::field_render::ramps;
+        use dhruva_engine::plugins::field_render::{ramps, wash};
         let Some(info) = self
             .engine
             .field_layers()
@@ -5804,6 +6074,23 @@ impl DhruvaEngine {
             return Vec::new();
         };
         let mode: ColourMode = mode.into();
+        let argb = |c: [u8; 4]| {
+            (u32::from(c[3]) << 24)
+                | (u32::from(c[0]) << 16)
+                | (u32::from(c[1]) << 8)
+                | u32::from(c[2])
+        };
+        if let Some(w) = wash::wash(info.quantity, mode) {
+            let ground = argb(self.engine.deep_water_colour(mode));
+            return (0..w.at.len())
+                .map(|i| FieldLegendBandDto {
+                    lo: w.at[i],
+                    argb: argb(w.step(i)),
+                    at: Some(i as f32 / w.at.len() as f32),
+                    ground,
+                })
+                .collect();
+        }
         let Some(ramp) = ramps::ramp(info.quantity, mode) else {
             return Vec::new();
         };
@@ -5815,10 +6102,9 @@ impl DhruvaEngine {
                 let c = palette.get(at..at + 4)?;
                 Some(FieldLegendBandDto {
                     lo: b.lo,
-                    argb: (u32::from(c[3]) << 24)
-                        | (u32::from(c[0]) << 16)
-                        | (u32::from(c[1]) << 8)
-                        | u32::from(c[2]),
+                    argb: argb([c[0], c[1], c[2], c[3]]),
+                    at: None,
+                    ground: 0,
                 })
             })
             .collect()
@@ -5841,19 +6127,122 @@ impl DhruvaEngine {
         self.engine.set_chart_time(utc_ms);
     }
 
-    /// The steps of the time bar: the forecast steps of the layers that
+    /// The steps of the time bar: the data steps of the layers that
     /// are on, sorted, no repeats.
     pub fn chart_time_steps(&self) -> Vec<i64> {
         self.engine.chart_time_steps()
     }
 
-    /// What the shown forecasts say at a point and the chart time ("Weather
-    /// here"), in SI units, in the order the sailing set is read.
-    pub fn weather_at(&self, lat_deg: f64, lon_deg: f64) -> Vec<WeatherValueDto> {
+    /// What the shown fields say at a point and the chart time, in SI units,
+    /// in the order the sailing set is read.
+    pub fn fields_at(&self, lat_deg: f64, lon_deg: f64) -> Vec<PointValueDto> {
         self.engine
-            .weather_at(lat_deg, lon_deg)
+            .fields_at(lat_deg, lon_deg)
             .into_iter()
             .map(Into::into)
+            .collect()
+    }
+
+    /// The buttons plugins put on the chart, in the order to show them.
+    #[frb(sync)]
+    pub fn plugin_chart_buttons(&self) -> Vec<ChartButtonDto> {
+        self.engine
+            .plugin_chart_buttons()
+            .into_iter()
+            .map(|b| ChartButtonDto {
+                plugin: b.plugin,
+                id: b.id,
+                label: b.label.iter().map(cell_dto).collect(),
+                level: b.level.into(),
+                opens: b.opens,
+                outside_only: b.outside_only,
+            })
+            .collect()
+    }
+
+    /// A person pressed a button on the chart.
+    pub fn plugin_press_chart_button(&self, plugin: String, id: String) -> Result<(), BridgeError> {
+        Ok(self.engine.plugin_press_chart_button(&plugin, &id)?)
+    }
+
+    /// The value of the first of `field_ids` that has data, at the boat or
+    /// else at mid-chart, at the chart time. For the cells of `plugin`.
+    pub fn field_here(
+        &self,
+        plugin: String,
+        field_ids: Vec<String>,
+        boat: Option<LatLonDto>,
+        mid: LatLonDto,
+    ) -> Option<FieldHereDto> {
+        use dhruva_engine::plugins::field_render::FieldNumber as N;
+        let at = |p: LatLonDto| LatLon {
+            lat: p.lat,
+            lon: p.lon,
+        };
+        let h = self
+            .engine
+            .field_here(&plugin, &field_ids, boat.map(at), at(mid))?;
+        let (vector, a, b) = match h.value {
+            N::Scalar(x) => (false, x, 0.0),
+            N::Vector { u, v } => (true, u, v),
+        };
+        Some(FieldHereDto {
+            quantity: h.quantity.into(),
+            vector,
+            a,
+            b,
+            at_boat: h.at_boat,
+        })
+    }
+
+    /// The person's one switch for a plugin's fields, layers and buttons.
+    #[frb(sync)]
+    pub fn plugin_shown(&self, plugin: String) -> bool {
+        self.engine.plugin_shown(&plugin)
+    }
+
+    pub fn set_plugin_shown(&self, plugin: String, on: bool) -> Result<(), BridgeError> {
+        Ok(self.engine.set_plugin_shown(&plugin, on)?)
+    }
+
+    /// The plugins whose shown fields have no data at `time_ms` for a place
+    /// (the middle of the chart).
+    #[frb(sync)]
+    pub fn field_gaps(&self, lat: f64, lon: f64, time_ms: i64) -> Vec<FieldGapDto> {
+        self.engine
+            .field_gaps(lat, lon, time_ms)
+            .into_iter()
+            .map(|g| {
+                let mut quantities: Vec<FieldQuantityDto> = Vec::new();
+                for q in g.quantities {
+                    let q = q.into();
+                    if !quantities.contains(&q) {
+                        quantities.push(q);
+                    }
+                }
+                FieldGapDto {
+                    plugin: g.plugin,
+                    plugin_name: g.plugin_name,
+                    quantities,
+                    edge_ms: g.edge_ms,
+                    before: g.before,
+                }
+            })
+            .collect()
+    }
+
+    /// The boxes of the fields a plugin has on the chart.
+    #[frb(sync)]
+    pub fn shown_areas(&self, plugin: String) -> Vec<GeoBoxDto> {
+        self.engine
+            .shown_areas(&plugin)
+            .into_iter()
+            .map(|b| GeoBoxDto {
+                south: b.south_deg,
+                west: b.west_deg,
+                north: b.north_deg,
+                east: b.east_deg,
+            })
             .collect()
     }
 
@@ -6629,12 +7018,13 @@ mod tests {
             e.plugin_settings_schema("a.b".into())
         );
         call!("plugin_palette", e.plugin_palette(ColourModeDto::Night));
+        call!("field_palette", e.field_palette(ColourModeDto::Night));
         call!("plugin_cancel_job", e.plugin_cancel_job("a.b".into(), 1));
         call!(
             "plugin_set_colour_mode",
             e.plugin_set_colour_mode(ColourModeDto::Dusk)
         );
-        // The sync weather calls.
+        // The sync field calls.
         call!("set_chart_time", e.set_chart_time(Some(1_000)));
         call!("chart_time", e.chart_time());
         call!("set_foreground", e.set_foreground(true));
@@ -7483,7 +7873,7 @@ mod tests {
             id: "a.b".into(),
             name: "Rings".into(),
             version: "1.2.3".parse().unwrap(),
-            api: "0.1.0".parse().unwrap(),
+            api: "0.2.0".parse().unwrap(),
             author: "Me".into(),
             licence: "MIT".into(),
             source: None,
@@ -8539,6 +8929,7 @@ mod tests {
             state: JobState::Stopping,
             fraction: Some(0.5),
             text: "Stopping…".into(),
+            showed: false,
         });
         assert_eq!(
             d,
@@ -8549,6 +8940,7 @@ mod tests {
                 state: PluginJobState::Stopping,
                 fraction: Some(0.5),
                 text: "Stopping…".into(),
+                showed: false,
             }
         );
     }

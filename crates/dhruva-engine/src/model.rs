@@ -16,7 +16,7 @@ pub struct Waypoint {
     pub note: Option<String>,
     pub created: Option<DateTime<Utc>>,
     /// When the boat is expected at this point of a route (a route draft
-    /// from a routing plugin). Marks never have one. Old stored data has
+    /// from a plugin). Marks never have one. Old stored data has
     /// none.
     #[serde(default)]
     pub eta: Option<DateTime<Utc>>,

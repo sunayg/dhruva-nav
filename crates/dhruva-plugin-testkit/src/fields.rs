@@ -8,6 +8,7 @@ use dhruva_plugin_host::testkit::fields::{
     Bbox, FieldInfo, FieldLevel, FieldMeta, FieldQuantity, Grid, GridSet,
 };
 use dhruva_plugin_host::testkit::{HostError, LatLon};
+use dhruva_plugin_protocol::{FieldShow, HostError as WireError, LookName, MAX_SHOWN_FIELDS};
 use std::sync::Mutex;
 
 const MAX_FIELDS_PER_PLUGIN: usize = 64;
@@ -82,6 +83,8 @@ struct Inner {
     next: u64,
     /// What the plugin published, kept after a removal too.
     log: Vec<PublishedField>,
+    /// The last `fields.show` list.
+    shown: Vec<(String, LookName)>,
 }
 
 /// The fields of one fake run. `me` is the plugin's id.
@@ -93,6 +96,22 @@ pub struct FakeFields {
 
 fn invalid(t: impl Into<String>) -> HostError {
     HostError::InvalidInput(t.into())
+}
+
+/// The looks the app can draw a quantity with. Numbers fit every one.
+fn look_fits(q: FieldQuantity, look: LookName) -> bool {
+    use FieldQuantity as Q;
+    use LookName as L;
+    look == L::Numbers
+        || match q {
+            Q::WindMps => matches!(look, L::Barbs | L::Shading | L::Arrows),
+            Q::GustMps | Q::RainRateKgM2S => look == L::Shading,
+            Q::PressureMslPa => matches!(look, L::Isolines | L::IsolinesFine | L::Shading),
+            Q::WaveHeightM => matches!(look, L::Shading | L::Isolines),
+            Q::WaveDirMeanFromDeg | Q::WaveDirPeakFromDeg => look == L::Arrows,
+            Q::CurrentMps => matches!(look, L::Arrows | L::Shading),
+            _ => false,
+        }
 }
 
 fn is_vector(q: FieldQuantity) -> bool {
@@ -271,9 +290,25 @@ impl FakeFields {
 
     pub fn list_fields(&self) -> Result<Vec<FieldInfo>, HostError> {
         let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        Ok(g.fields
+        // Fields on the chart first, then the rest of their publisher and
+        // source, then the newest run, then by id.
+        let mut listed: Vec<&Stored> = g.fields.iter().filter(|s| self.visible(s)).collect();
+        let drawn = |s: &Stored| g.shown.iter().any(|(id, _)| *id == s.id);
+        let sources: Vec<(&str, &str)> = listed
             .iter()
-            .filter(|s| self.visible(s))
+            .filter(|s| drawn(s))
+            .map(|s| (s.publisher.as_str(), s.meta.source.as_str()))
+            .collect();
+        listed.sort_by_key(|s| {
+            (
+                !drawn(s),
+                !sources.contains(&(s.publisher.as_str(), s.meta.source.as_str())),
+                std::cmp::Reverse(s.meta.run_time_ms),
+                s.id.clone(),
+            )
+        });
+        Ok(listed
+            .into_iter()
             .map(|s| FieldInfo {
                 id: s.id.clone(),
                 publisher: s.publisher.clone(),
@@ -281,6 +316,7 @@ impl FakeFields {
                 area: s.grids[0].area,
                 columns: s.grids[0].columns,
                 rows: s.grids[0].rows,
+                shown: drawn(s),
             })
             .collect())
     }
@@ -358,6 +394,39 @@ impl FakeFields {
             e.removed = true;
         }
         Ok(())
+    }
+
+    /// `fields.show`: the plugin's own fields, each with a look that fits.
+    pub fn show(&self, list: Vec<FieldShow>) -> Result<(), WireError> {
+        if list.len() > MAX_SHOWN_FIELDS {
+            return Err(WireError::TooLarge);
+        }
+        let invalid = |t: &str| WireError::InvalidInput(t.into());
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        for s in &list {
+            let found = g
+                .fields
+                .iter()
+                .find(|f| f.id == s.field && f.publisher == self.me);
+            let Some(f) = found else {
+                return Err(invalid("no such field of yours"));
+            };
+            if !look_fits(f.meta.quantity, s.look) {
+                return Err(invalid("that look does not fit the field"));
+            }
+        }
+        g.shown = list.into_iter().map(|s| (s.field, s.look)).collect();
+        Ok(())
+    }
+
+    /// The fields on the chart, as the last `fields.show` asked.
+    pub fn shown(&self) -> Vec<(String, LookName)> {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.shown
+            .iter()
+            .filter(|(id, _)| g.fields.iter().any(|f| f.id == *id))
+            .cloned()
+            .collect()
     }
 
     /// Everything the plugin published, replaced or removed.

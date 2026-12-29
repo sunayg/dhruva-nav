@@ -1252,7 +1252,7 @@ fn the_load_carries_the_quota_and_the_folders_bytes_are_counted() {
     );
     assert_eq!(
         fill(seven + left as u64, vec![0]),
-        Err(HostError::Unavailable("no room".into())),
+        Err(HostError::NoRoom),
         "one byte more is 'no room'"
     );
 }
@@ -1459,7 +1459,7 @@ fn with_files(n: usize) -> impl FnOnce(&std::path::Path) {
 }
 
 fn no_room() -> HostError {
-    HostError::Unavailable("no room".into())
+    HostError::NoRoom
 }
 
 /// `steps` plugin-clock steps of 2 s (one ping each), each waited out until
@@ -1714,6 +1714,7 @@ fn low_disk_stops_every_plugin() {
         }));
     }
     let events = r.engine.subscribe();
+    let over = r.engine.subscribe();
     let h = r.up(&[A, B]);
     r.advance_alive(&h, 2);
     assert_eq!(r.state(A), Some(PluginState::Running));
@@ -1775,6 +1776,20 @@ fn low_disk_stops_every_plugin() {
     r.wait_state(B, |s| *s == PluginState::Running);
     assert_eq!(r.engine.plugins_off_reason(), None);
     assert_eq!(notices(&events), 0, "nothing more is announced");
+    // Its banner is told to go (#229).
+    use dhruva_engine::EngineEvent::Plugins;
+    use dhruva_engine::plugins::PluginEvent as E;
+    let mut shown = None;
+    let mut gone = None;
+    for e in over.try_iter() {
+        match e {
+            Plugins(E::Notice(n)) => shown = Some(n.id),
+            Plugins(E::NoticeOver { id }) => gone = Some(id),
+            _ => {}
+        }
+    }
+    assert!(shown.is_some());
+    assert_eq!(gone, shown);
 }
 
 // -------------------------------------------- fair navigation reads (round 1)

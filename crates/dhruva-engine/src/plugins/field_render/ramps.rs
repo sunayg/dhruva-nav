@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The colour steps of shaded fields, and the units fields are shown in
-//! (weather design §5.2).
+//! (design §5.2).
 //!
 //! Nothing here is a new colour: a step is one of the plugin palette's
 //! colour ids ([`dhruva_s52::plugin_palette`]), ramp 0 to ramp 9. Day and

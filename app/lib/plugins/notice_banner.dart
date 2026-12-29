@@ -67,6 +67,13 @@ class NoticeCenter extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
+  /// What notice [id] said is over: it goes, if it is still the one on show.
+  void over(int id) {
+    if (current?.id.toInt() != id) return;
+    _stop();
+    dismiss();
+  }
+
   Future<void> _play(PluginNoticeDto n) async {
     try {
       if (alarmSounding()) return;
@@ -111,6 +118,8 @@ class NoticeBanner extends StatelessWidget {
     final sizes = DhruvaSizes.of(context);
     final warn = notice.level == PluginLevelDto.warning;
     final accent = warn ? colors.warning : scheme.primary;
+    // Dhruva's own come with no plugin, and say it all in their text.
+    final own = notice.plugin.isEmpty;
     return Material(
       key: const Key('noticeBanner'),
       color: scheme.surface,
@@ -135,7 +144,9 @@ class NoticeBanner extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Text(
-                      '${notice.pluginName}: ${notice.title}',
+                      own
+                          ? notice.text
+                          : '${notice.pluginName}: ${notice.title}',
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.titleMedium?.copyWith(
@@ -143,7 +154,7 @@ class NoticeBanner extends StatelessWidget {
                         fontWeight: FontWeight.w800,
                       ),
                     ),
-                    if (notice.text.isNotEmpty)
+                    if (!own && notice.text.isNotEmpty)
                       Text(
                         notice.text,
                         maxLines: 3,

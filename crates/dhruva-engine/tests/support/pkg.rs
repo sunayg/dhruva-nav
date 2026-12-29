@@ -75,8 +75,25 @@ pub fn package_licensed(
     sk: Option<&SigningKey>,
     licence: &str,
 ) -> Vec<u8> {
+    // Two plugins may not share a name.
+    let name = match id.rsplit('.').next() {
+        Some("rings") | None => "Range rings".to_string(),
+        Some(end) => format!("Range rings {end}"),
+    };
+    package_named(id, &name, version, wasm, extra, sk, licence)
+}
+
+pub fn package_named(
+    id: &str,
+    name: &str,
+    version: &str,
+    wasm: &[u8],
+    extra: &str,
+    sk: Option<&SigningKey>,
+    licence: &str,
+) -> Vec<u8> {
     let m = format!(
-        "id = \"{id}\"\nname = \"Range rings\"\nversion = \"{version}\"\napi = \"0.1.0\"\n\
+        "id = \"{id}\"\nname = \"{name}\"\nversion = \"{version}\"\napi = \"0.2.0\"\n\
          author = \"A. Author\"\nlicence = \"{licence}\"\n\
          source = \"https://example.org/p\"\ndescription = \"A test plugin.\"\n{extra}\n\
          [files]\n\"plugin.wasm\" = \"{}\"\n",

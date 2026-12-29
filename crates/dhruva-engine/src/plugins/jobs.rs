@@ -62,6 +62,8 @@ pub struct JobView {
     pub fraction: Option<f32>,
     /// One line of plain text, never empty for a job that waits or ended.
     pub text: String,
+    /// It put fields on the chart: its result needs no chip to be read.
+    pub showed: bool,
 }
 
 #[derive(Default)]
@@ -102,6 +104,7 @@ impl Jobs {
                 state: JobState::Waiting,
                 fraction: None,
                 text: WAITING.into(),
+                showed: false,
             },
         );
         g.gate.touch(now, EVENT_EVERY)
@@ -154,6 +157,11 @@ impl Jobs {
                 j.text = line(text);
             }
         })
+    }
+
+    /// The job's `fields.show` left something on the chart, or nothing.
+    pub fn showed(&self, plugin: &str, job: u64, showed: bool, now: Duration) -> bool {
+        self.live(plugin, job, now, |j| j.showed = showed)
     }
 
     /// The person cancelled it while it runs.

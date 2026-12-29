@@ -112,6 +112,7 @@ impl Guest for KitProbe {
             panels: vec![PanelInfo {
                 id: "main".to_string(),
                 title: "Probe".to_string(),
+                menu: true,
             }],
             commands: [
                 "check",

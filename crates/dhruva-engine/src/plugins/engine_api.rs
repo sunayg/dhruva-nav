@@ -6,9 +6,10 @@ use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 
 use dhruva_plugin_protocol::{
-    ColourModeKind, HostError, MAX_SETTINGS_BYTES, Permission, UiAction, UiNode,
+    Bbox, ColourModeKind, HostError, MAX_SETTINGS_BYTES, Permission, UiAction, UiNode,
 };
 
+use super::StoppedPanel;
 use super::jobs::JobView;
 use super::panels::ActionError;
 use super::{
@@ -187,22 +188,130 @@ impl Engine {
         self.plugin_manager()?.shared.panels.get(id, panel)
     }
 
-    /// The panels the running plugins offer, as (plugin, panel, title),
-    /// sorted. The app's Menu has one row for each.
-    pub fn plugin_panel_list(&self) -> Vec<(String, String, String)> {
+    /// The panels the running plugins offer, as (plugin, panel, title,
+    /// listed in the Menu), sorted.
+    pub fn plugin_panel_list(&self) -> Vec<(String, String, String, bool)> {
         let Some(m) = self.plugin_manager() else {
             return Vec::new();
         };
-        let mut out: Vec<(String, String, String)> = super::lock(&m.shared.offered_panels)
+        let mut out: Vec<(String, String, String, bool)> = super::lock(&m.shared.offered_panels)
             .iter()
             .flat_map(|(plugin, panels)| {
-                panels
-                    .iter()
-                    .map(move |(id, title)| (plugin.clone(), id.clone(), title.clone()))
+                panels.iter().map(move |(id, title, menu)| {
+                    (plugin.clone(), id.clone(), title.clone(), *menu)
+                })
             })
             .collect();
         out.sort();
         out
+    }
+
+    /// The Menu panels of plugins the engine stopped or turned off (not of
+    /// one the person switched off), sorted.
+    pub fn plugin_stopped_panels(&self) -> Vec<StoppedPanel> {
+        let Some(m) = self.plugin_manager() else {
+            return Vec::new();
+        };
+        let states = super::lock(&m.shared.states).clone();
+        let mut out = Vec::new();
+        for (plugin, panels) in super::lock(&m.shared.stopped_panels).iter() {
+            let Some(state) = states.get(plugin) else {
+                continue;
+            };
+            let low_storage = matches!(
+                state,
+                PluginState::Stopped { reason } if reason == super::DISK_LOW_REASON
+            );
+            for (panel, title, _menu) in panels {
+                out.push(StoppedPanel {
+                    plugin: plugin.clone(),
+                    panel: panel.clone(),
+                    title: title.clone(),
+                    state: state.clone(),
+                    low_storage,
+                });
+            }
+        }
+        out.sort_by(|a, b| (&a.plugin, &a.panel).cmp(&(&b.plugin, &b.panel)));
+        out
+    }
+
+    /// The person's one switch for a plugin: on until they say otherwise.
+    pub fn plugin_shown(&self, plugin: &str) -> bool {
+        self.plugin_manager()
+            .is_none_or(|m| !m.fields().is_hidden(plugin))
+    }
+
+    /// Turn a plugin's fields, layers and buttons on or off. Kept over
+    /// restarts. A job the person starts that calls `fields.show` turns it
+    /// on again.
+    pub fn set_plugin_shown(&self, plugin: &str, on: bool) -> Result<()> {
+        let m = self.plugin_mgr()?;
+        let store = m
+            .store()
+            .ok_or_else(|| EngineError::InvalidInput("plugins are not available".into()))?;
+        if store.get(plugin)?.is_none() {
+            return Err(EngineError::NotFound);
+        }
+        store.set_shown(plugin, on)?;
+        m.fields().set_hidden(plugin, !on);
+        m.shared
+            .inbox
+            .push_ctl(super::supervisor::Cmd::ShownChanged(plugin.to_string()));
+        Ok(())
+    }
+
+    /// The boxes of the fields a plugin has on the chart, date-line parts
+    /// apart: of those with data at the chart time, if any has.
+    pub fn shown_areas(&self, plugin: &str) -> Vec<Bbox> {
+        let at = self.field_time_ms();
+        self.plugin_manager()
+            .map_or_else(Vec::new, |m| m.fields().shown_areas(plugin, at))
+    }
+
+    /// The buttons running plugins put on the chart, by plugin, each in the
+    /// order its plugin gave them. The app asks when it gets
+    /// `PluginEvent::ChartButtonsChanged`.
+    pub fn plugin_chart_buttons(&self) -> Vec<super::ChartButton> {
+        self.plugin_manager().map_or_else(Vec::new, |m| {
+            let mut buttons = m.shared.buttons.list();
+            buttons.retain(|b| !m.fields().is_hidden(&b.plugin));
+            buttons
+        })
+    }
+
+    /// A person pressed a button on the chart. One that opens a panel is the
+    /// app's to open; any other reaches the plugin as `on-ui` in the panel
+    /// `chart-buttons`, with the button's id as the node.
+    pub fn plugin_press_chart_button(&self, plugin: &str, id: &str) -> Result<()> {
+        let m = self.plugin_mgr()?;
+        let button = m
+            .shared
+            .buttons
+            .list()
+            .into_iter()
+            .find(|b| b.plugin == plugin && b.id == id)
+            .ok_or(EngineError::NotFound)?;
+        if button.opens.is_some() {
+            return Ok(());
+        }
+        let panel = super::chart_buttons::BUTTONS_PANEL;
+        self.queue_ui(plugin, panel, id, UiAction::Press)
+    }
+
+    /// One thing a person did, for the plugin to hear in its turn.
+    fn queue_ui(&self, id: &str, panel: &str, node: &str, action: UiAction) -> Result<()> {
+        let m = self.plugin_mgr()?;
+        {
+            let mut ui = super::lock(&m.shared.ui);
+            let q = ui.entry(id.to_string()).or_default();
+            if q.len() >= UI_QUEUE_MAX {
+                return Err(EngineError::InvalidInput("plugin busy".into()));
+            }
+            q.push_back((panel.to_string(), node.to_string(), action));
+        }
+        m.shared.inbox.wake();
+        Ok(())
     }
 
     /// A person acted in a panel: it reaches the plugin as a call (`on-ui`),
@@ -222,16 +331,7 @@ impl Engine {
             Err(ActionError::NoPanel | ActionError::NoNode) => return Err(EngineError::NotFound),
             Err(ActionError::Misfit(why)) => return Err(EngineError::InvalidInput(why.into())),
         }
-        {
-            let mut ui = super::lock(&m.shared.ui);
-            let q = ui.entry(id.to_string()).or_default();
-            if q.len() >= UI_QUEUE_MAX {
-                return Err(EngineError::InvalidInput("plugin busy".into()));
-            }
-            q.push_back((panel.to_string(), node.to_string(), action));
-        }
-        m.shared.inbox.wake();
-        Ok(())
+        self.queue_ui(id, panel, node, action)
     }
 
     /// The person picked a file for a plugin that asked (`PluginEvent::
@@ -502,7 +602,7 @@ impl Engine {
         let mut all: Vec<i64> = self
             .plugin_layers()
             .into_iter()
-            .filter(|l| l.on && l.timed)
+            .filter(|l| l.on && l.timed && self.plugin_shown(&l.plugin))
             .flat_map(|l| self.plugin_layer_times(&l.plugin, &l.layer))
             .collect();
         all.sort_unstable();
@@ -530,7 +630,7 @@ impl Engine {
             .store()
             .map(|s| s.layer_pref(plugin, layer))
             .unwrap_or_default();
-        if !pref.on {
+        if !pref.on || m.fields().is_hidden(plugin) {
             return Ok(None);
         }
         let log = |line: &str| m.log_line(line);
@@ -599,13 +699,36 @@ impl Engine {
         let png = self.render_tile_with_vectors(z, x, y, mode, px_per_mm)?;
         let night = mode == dhruva_core::ColourMode::Night;
         let bad = |m: String| EngineError::Chart(format!("tile {z}/{x}/{y}: {m}"));
-        // Field layers that are on (weather) lie under the plugin layers:
+        // Field layers that are on lie under the plugin layers:
         // the same tiles the app is given, painted the way it paints them.
         let mut under: Vec<super::field_render::FieldTile> = Vec::new();
+        // Each field's marks, with the neighbour each list is from.
+        let mut marks = Vec::new();
         let field_ms = self.field_time_ms();
         for l in self.field_layers().into_iter().filter(|l| l.on) {
-            if let Some(t) = self.field_tile(&l.id, z, x, y, px_per_mm, mode, field_ms)? {
+            // The wash first, then the marks over it.
+            if l.wash
+                && let Some(t) = self.field_wash_tile(&l.id, z, x, y, px_per_mm, mode, field_ms)?
+            {
                 under.push(t);
+            }
+            if l.marks {
+                // A mark and a label are drawn whole by the tile that holds
+                // their place, so the neighbours' are painted too: what
+                // reaches over the edge is not cut.
+                let n = 1i64 << z;
+                let around = (-1i64..=1).flat_map(|dx| (-1i64..=1).map(move |dy| (dx, dy)));
+                for (dx, dy) in around {
+                    let (nx, ny) = ((i64::from(x) + dx).rem_euclid(n), i64::from(y) + dy);
+                    if !(0..n).contains(&ny) {
+                        continue;
+                    }
+                    let (nx, ny) = (nx as u32, ny as u32);
+                    let t = self.field_marks_tile(&l.id, z, nx, ny, px_per_mm, mode, field_ms)?;
+                    if let Some(super::field_render::FieldTile::DrawList(b)) = t {
+                        marks.push((b, (dx, dy)));
+                    }
+                }
             }
         }
         let mut lists = Vec::new();
@@ -617,7 +740,7 @@ impl Engine {
                 lists.push(b);
             }
         }
-        if lists.is_empty() && under.is_empty() {
+        if lists.is_empty() && under.is_empty() && marks.is_empty() {
             return Ok(png);
         }
         let mut canvas = tiny_skia::Pixmap::decode_png(&png).map_err(|e| bad(e.to_string()))?;
@@ -652,15 +775,93 @@ impl Engine {
                 }
             }
         }
-        for t in &under {
-            if let super::field_render::FieldTile::DrawList(b) = t {
-                paint(&mut canvas, b)?;
-            }
+        for (b, from) in &marks {
+            let mut list = dhruva_s52::DrawList::decode(b).map_err(bad)?;
+            move_from_neighbour(&mut list, *from);
+            self.paint_field_marks(&list, mode, px_per_mm, &mut canvas)
+                .map_err(bad)?;
         }
         for b in &lists {
             paint(&mut canvas, b)?;
         }
         canvas.encode_png().map_err(|e| bad(e.to_string()))
+    }
+
+    /// Paint a field's marks as the app does: the lines, the sprites, then
+    /// each text over its outline.
+    fn paint_field_marks(
+        &self,
+        list: &dhruva_s52::DrawList,
+        mode: dhruva_core::ColourMode,
+        px_per_mm: f32,
+        canvas: &mut tiny_skia::Pixmap,
+    ) -> std::result::Result<(), String> {
+        use super::field_render::glyphs;
+        use dhruva_s52::drawlist::DrawItem;
+
+        let palette = glyphs::palette(mode);
+        let sizes = self.field_mark_sizes();
+        let paint = |canvas: &mut tiny_skia::Pixmap, items: Vec<DrawItem>| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                dhruva_s52::paint_with_palette(
+                    &dhruva_s52::DrawList { items },
+                    &palette,
+                    dhruva_s52::Library::builtin(),
+                    mode,
+                    px_per_mm,
+                    canvas,
+                )
+            }))
+            .map_err(|_| "painting a field's marks failed".to_string())
+        };
+        let lines = list
+            .items
+            .iter()
+            .filter(|i| matches!(i, DrawItem::Line { .. }))
+            .cloned()
+            .collect();
+        paint(canvas, lines)?;
+        let scale = canvas.width() as f32 / 4096.0;
+        for item in &list.items {
+            if let DrawItem::Symbol {
+                id,
+                at,
+                rotation_deg,
+            } = item
+                && let Some(shape) = glyphs::shape(*id, &sizes)
+            {
+                let at = (at[0] * scale, at[1] * scale);
+                glyphs::paint(canvas, &shape, at, *rotation_deg, 1.0, mode);
+            }
+        }
+        let mut texts = Vec::new();
+        for item in &list.items {
+            let DrawItem::Text {
+                offset_px, colour, ..
+            } = item
+            else {
+                continue;
+            };
+            let o = glyphs::OUTLINE_PX;
+            let around = [-o, 0.0, o]
+                .into_iter()
+                .flat_map(|dx| [-o, 0.0, o].map(|dy| (dx, dy)))
+                .filter(|d| *d != (0.0, 0.0));
+            let at = (*offset_px, *colour);
+            for (dx, dy) in around {
+                let mut under = item.clone();
+                if let DrawItem::Text {
+                    offset_px, colour, ..
+                } = &mut under
+                {
+                    *offset_px = [at.0[0] + dx, at.0[1] + dy];
+                    *colour = glyphs::OUTLINE;
+                }
+                texts.push(under);
+            }
+            texts.push(item.clone());
+        }
+        paint(canvas, texts)
     }
 
     /// Test hook: what is held of a layer.
@@ -799,6 +1000,22 @@ impl Engine {
     pub fn plugin_set_colour_mode(&self, mode: ColourModeKind) {
         if let Some(p) = self.plugin_manager() {
             p.set_colour_mode(mode);
+        }
+    }
+}
+
+/// Put a neighbouring tile's marks where they are on this one: `(dx, dy)`
+/// tiles away. Its lines stop at its own edge, so they are left out.
+fn move_from_neighbour(list: &mut dhruva_s52::DrawList, (dx, dy): (i64, i64)) {
+    use dhruva_s52::drawlist::DrawItem;
+    if (dx, dy) == (0, 0) {
+        return;
+    }
+    let by = [dx as f32 * 4096.0, dy as f32 * 4096.0];
+    list.items.retain(|i| !matches!(i, DrawItem::Line { .. }));
+    for item in &mut list.items {
+        if let DrawItem::Symbol { at, .. } | DrawItem::Text { at, .. } = item {
+            *at = [at[0] + by[0], at[1] + by[1]];
         }
     }
 }

@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+# Manifest of the chart-button sample. scripts/pack-plugin.sh adds the
+# [files] table when it builds the package, so do not write one here.
+id = "org.example.chart-buttons"
+name = "Harbours"
+version = "0.1.0"
+api = "0.2.0"
+author = "Dhruva contributors"
+licence = "MIT"
+source = "https://github.com/sunayg/dhruva-nav"
+description = "A sample: buttons on the chart and a list of made-up harbours."
+
+[permissions]

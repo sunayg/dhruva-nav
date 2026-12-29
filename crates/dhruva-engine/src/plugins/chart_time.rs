@@ -78,7 +78,7 @@ impl Engine {
         all
     }
 
-    /// Every value the shown datasets have at a point ("weather here"), at
+    /// Every value the shown datasets have at a point, at
     /// `time_ms`, or at the chart time with `None`.
     pub fn plugin_field_values_at(
         &self,

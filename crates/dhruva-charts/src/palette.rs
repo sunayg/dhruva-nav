@@ -21,3 +21,12 @@ pub fn land(mode: ColourMode) -> [u8; 4] {
         ColourMode::Night => [0x1E, 0x0A, 0x00, 0xFF],
     }
 }
+
+/// Coastline colour as RGBA.
+pub fn coast(mode: ColourMode) -> [u8; 4] {
+    match mode {
+        ColourMode::Day => [0x1E, 0x28, 0x2E, 0xFF],
+        ColourMode::Dusk => [0x0A, 0x0E, 0x10, 0xFF],
+        ColourMode::Night => [0x96, 0x00, 0x00, 0xFF],
+    }
+}

@@ -412,8 +412,10 @@ fn handle(
     };
     let mut send = |part: &[u8]| -> std::io::Result<()> {
         for chunk in part.chunks(16 * 1024) {
-            out.write_all(chunk)?;
+            // Counted before it goes: the client can read a chunk, and a
+            // test read the count, before this thread runs again.
             served.fetch_add(chunk.len() as u64, Ordering::SeqCst);
+            out.write_all(chunk)?;
         }
         out.flush()
     };

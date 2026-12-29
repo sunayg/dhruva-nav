@@ -176,9 +176,11 @@ Widget pluginButton(
 
 /// What a plugin is doing, in words (spec §8.4). The engine's reason for a
 /// turn-off reads "it crashed 3 times"; the sentence here drops the "it".
-String stateText(PluginInfoDto p) {
-  final reason = p.stateReason;
-  return switch (p.state) {
+String stateText(PluginInfoDto p) => stateWords(p.state, p.stateReason);
+
+/// [stateText] of a state and its reason.
+String stateWords(PluginStateDto state, String? reason) {
+  return switch (state) {
     PluginStateDto.off => 'Off',
     PluginStateDto.starting => 'Starting',
     PluginStateDto.running => 'Running',

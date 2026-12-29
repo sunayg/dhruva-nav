@@ -46,13 +46,17 @@ import '../plugins/draft_sheet.dart';
 import '../plugins/drafts_strip.dart';
 import '../plugins/field_layer.dart';
 import '../plugins/time_bar.dart';
-import '../plugins/weather_format.dart';
+import '../plugins/chart_buttons.dart';
+import '../plugins/field_edge.dart';
+import '../plugins/field_format.dart';
+import '../plugins/panel_rows.dart';
 import '../plugins/job_chips.dart';
 import '../plugins/notice_banner.dart';
 import '../plugins/notice_sound.dart';
 import '../plugins/area_pick.dart';
 import '../plugins/panel_units.dart';
 import '../plugins/panel_view.dart';
+import '../plugins/view_area.dart';
 import '../plugins/panel_widgets.dart' show canPickPlace;
 import '../plugins/place_pick.dart';
 import '../plugins/plugin_file_pick.dart';
@@ -76,6 +80,8 @@ import 'group_button.dart';
 import 'map_buttons.dart';
 import 'main_menu.dart';
 import 'overlays.dart';
+import 'tap_marker.dart';
+import 'tile_updates.dart';
 import 'vector/draw_list.dart' show logicalPxPerMm;
 import 'vector/vector_layer.dart';
 
@@ -213,11 +219,21 @@ class _ChartScreenState extends State<ChartScreen> {
   late final TidePrefsController _tidePrefs =
       widget.tidePrefs ?? TidePrefsController();
 
-  /// The chart time and the weather layers: the time bar, the forecast
+  /// How tall the time bar is, for the chart it leaves behind.
+  final _timeBarKey = GlobalKey();
+
+  /// The chart time and the field layers: the time bar, the field
   /// layers on the chart and the plugin layers follow it.
   late final ChartTimeController _chartTime = ChartTimeController(
     api: widget.api,
+    place: () {
+      final at = _mapReady ? _map.camera.center : _startCentre;
+      return LatLonDto(lat: at.latitude, lon: at.longitude);
+    },
   );
+
+  /// The chart came to rest: where the data ends is read again.
+  Timer? _gapsSettle;
   String? _tidePanelId; // the station in the side panel
 
   /// The plugin panel beside the chart, if one is open (never together with
@@ -229,12 +245,46 @@ class _ChartScreenState extends State<ChartScreen> {
   final _sideShown = ValueNotifier<bool>(false);
   String? _sheetPlugin;
 
+  /// How to take the modal plugin sheet away.
+  VoidCallback? _removeSheet;
+  int _sheets = 0;
+
+  /// When a person last pressed something of a plugin's, and the plugins
+  /// whose panel they have closed since: a late `open-panel` is not wanted.
+  final Map<String, DateTime> _lastPress = {};
+  final Set<String> _closedByPerson = {};
+  static const _openPanelAfterClose = Duration(seconds: 2);
+
+  /// Chips of jobs that showed fields, waiting to go by themselves.
+  final Map<(String, int), Timer> _shownChips = {};
+  static const _shownChipStays = Duration(seconds: 4);
+
   /// The plugins' long jobs, for the chips on the chart.
   List<PluginJobDto> _jobs = const [];
 
   /// What the Menu lists: the panels of running plugins and the plugins'
   /// names.
   List<PluginPanelInfoDto> _pluginPanels = const [];
+
+  /// The buttons plugins put on the chart.
+  List<ChartButtonDto> _chartButtons = const [];
+
+  /// The panel a chart button opened as a short sheet over the live chart.
+  ({String plugin, String panel})? _short;
+
+  /// The panel beside the chart was opened by a chart button.
+  bool _sideFromButton = false;
+
+  /// Ages and field values, for the buttons and the panels.
+  late final _live = LiveValues(
+    api: widget.api,
+    mid: () {
+      if (!_mapReady) return null;
+      final c = _map.camera.center;
+      return LatLonDto(lat: c.latitude, lon: c.longitude);
+    },
+    boat: () => _fix?.pos,
+  );
   Map<String, String> _pluginNames = const {};
   int _pluginReadGen = 0;
   AppLifecycleListener? _lifecycle;
@@ -373,6 +423,10 @@ class _ChartScreenState extends State<ChartScreen> {
   /// answer the plugin's panel is waiting for.
   AreaEdit? _areaEdit;
 
+  /// The panel whose area the chart is picking, beside the chart or in a
+  /// sheet that leaves the chart live.
+  _ViewArea? _viewArea;
+
   /// A plugin's position field waiting for a tap on the chart.
   _PlacePick? _placePick;
   Completer<GeoBoxDto?>? _areaDone;
@@ -494,6 +548,9 @@ class _ChartScreenState extends State<ChartScreen> {
     super.initState();
     widget.watch.addListener(_alarmEndsPick);
     widget.mob.addListener(_alarmEndsPick);
+    widget.watch.addListener(_checkViewArea);
+    _chartTime.addListener(_live.changed);
+    widget.mob.addListener(_checkViewArea);
     _notices = NoticeCenter(
       api: widget.api,
       sound: widget.noticeSound ?? defaultNoticeSound(),
@@ -544,6 +601,7 @@ class _ChartScreenState extends State<ChartScreen> {
     _readS52RestoreError();
     _readDataStoreError();
     unawaited(_readPlugins());
+    _readChartButtons();
     _readDrafts();
     _readJobs();
     _fix = widget.api.lastFix();
@@ -1021,8 +1079,12 @@ class _ChartScreenState extends State<ChartScreen> {
     _openedSub?.cancel();
     _tides.dispose();
     _chartTime.dispose();
+    for (final t in _shownChips.values) {
+      t.cancel();
+    }
     _cm93Outline.dispose();
     _notices.dispose();
+    _gapsSettle?.cancel();
     _filePicks.dispose();
     _draftOnChart.dispose();
     _folderOutline.dispose();
@@ -1044,6 +1106,11 @@ class _ChartScreenState extends State<ChartScreen> {
     if (_areaDone case final c? when !c.isCompleted) c.complete(null);
     widget.watch.removeListener(_alarmEndsPick);
     widget.mob.removeListener(_alarmEndsPick);
+    widget.watch.removeListener(_checkViewArea);
+    _chartTime.removeListener(_live.changed);
+    _live.dispose();
+    widget.mob.removeListener(_checkViewArea);
+    _viewArea?.controller.dispose();
     _placePick?.end(null);
     if (widget.mapController == null) _map.dispose();
     super.dispose();
@@ -1074,6 +1141,7 @@ class _ChartScreenState extends State<ChartScreen> {
         if (f == null) return;
         setState(() {
           _fix = f;
+          _live.changed();
           _shown = e.shown;
           _var = e.var_;
           _cogMag = e.cogMagDeg;
@@ -1130,7 +1198,19 @@ class _ChartScreenState extends State<ChartScreen> {
             k == PluginEventKind.hostRestarted) {
           unawaited(_readPlugins());
         }
-        // A forecast came, went or changed, or a plugin did: read the
+        if (k == PluginEventKind.chartButtonsChanged ||
+            k == PluginEventKind.stateChanged ||
+            k == PluginEventKind.fieldsChanged ||
+            k == PluginEventKind.layerChanged ||
+            k == PluginEventKind.hostRestarted) {
+          _readChartButtons();
+        }
+        if (k == PluginEventKind.stateChanged ||
+            k == PluginEventKind.hostRestarted) {
+          _closeStoppedShort();
+        }
+        if (k == PluginEventKind.fieldsChanged) _live.changed();
+        // Field data came, went or changed, or a plugin did: read the
         // layers and the steps again now, not at the next minute.
         if (k == PluginEventKind.stateChanged ||
             k == PluginEventKind.layerChanged ||
@@ -1142,7 +1222,18 @@ class _ChartScreenState extends State<ChartScreen> {
             k == PluginEventKind.hostRestarted) {
           _readJobs();
         }
+        if (k == PluginEventKind.openPanel) {
+          if (e.plugin case PluginEventDto(:final plugin?, :final panel?)) {
+            _pluginOpens(plugin, panel);
+          }
+        }
+        if (k == PluginEventKind.closePanel) {
+          if (e.plugin?.plugin case final plugin?) _pluginCloses(plugin);
+        }
         if (k == PluginEventKind.draftsChanged) _readDrafts();
+        if (k == PluginEventKind.noticeOver) {
+          if (e.plugin?.req case final id?) _notices.over(id.toInt());
+        }
         if (k == PluginEventKind.notice) {
           if (e.plugin?.notice case final n?) _notices.raise(n);
         }
@@ -1162,13 +1253,280 @@ class _ChartScreenState extends State<ChartScreen> {
 
   /// The plugin whose panel is open, beside the chart or as a sheet.
   String? get _openPanelPlugin =>
-      _sheetPlugin ?? (_sideShown.value ? _pluginSide?.plugin : null);
+      _sheetPlugin ??
+      _short?.plugin ??
+      (_sideShown.value ? _pluginSide?.plugin : null);
+
+  void _readChartButtons() {
+    if (!mounted) return;
+    try {
+      final list = widget.api.pluginChartButtons();
+      setState(() {
+        _chartButtons = list;
+        // Switched off: its panel goes with its buttons, unless it is the
+        // one with the switch, which stays to turn it on again.
+        if (_short case final open?
+            when !widget.api.pluginShown(open.plugin) &&
+                !_pluginPanels.any(
+                  (p) =>
+                      p.plugin == open.plugin &&
+                      p.panel == open.panel &&
+                      p.menu,
+                )) {
+          _short = null;
+        }
+      });
+    } catch (e) {
+      // Plugins are an extra: the chart is unaffected.
+      debugPrint('Could not read the chart buttons: $e');
+    }
+  }
+
+  void _pressed(String plugin) {
+    _lastPress[plugin] = LiveValues.clock();
+    _closedByPerson.remove(plugin);
+  }
+
+  void _personClosed(String plugin) => _closedByPerson.add(plugin);
+
+  /// `open-panel`: it takes the place of whatever panel is open.
+  void _pluginOpens(String plugin, String panel) {
+    final at = _lastPress[plugin];
+    if (_closedByPerson.contains(plugin) &&
+        (at == null ||
+            LiveValues.clock().difference(at) > _openPanelAfterClose)) {
+      return;
+    }
+    // The chart is someone else's just now.
+    if (_viewAreaBlocked || _placePick != null || _areaEdit != null) return;
+    final info = _pluginPanels
+        .where((p) => p.plugin == plugin && p.panel == panel)
+        .firstOrNull;
+    if (info == null || info.stopped != null) return;
+    if (_removeSheet case final remove?) {
+      remove();
+      _openPluginPanel(info);
+    } else if (_pluginSide != null && !_sideFromButton) {
+      _openPluginPanel(info);
+    } else {
+      _openButtonPanel(plugin, panel);
+    }
+  }
+
+  /// `close-panel`: the plugin's own panel goes, wherever it is.
+  void _pluginCloses(String plugin) {
+    if (_viewArea?.plugin == plugin) _closeViewArea();
+    if (_sheetPlugin == plugin) _removeSheet?.call();
+    setState(() {
+      if (_short?.plugin == plugin) _short = null;
+      if (_pluginSide?.plugin == plugin) _pluginSide = null;
+    });
+  }
+
+  void _closeStoppedShort() {
+    final open = _short;
+    if (open == null || !mounted) return;
+    try {
+      if (!_offersPanel(open.plugin, open.panel)) {
+        setState(() => _short = null);
+      }
+    } catch (e) {
+      debugPrint('Could not read the panels: $e');
+    }
+  }
+
+  /// Is the middle of the chart outside all that [plugin] draws from fields?
+  bool _midOutside(String plugin) =>
+      _mapReady && _outside(plugin, _map.camera.center);
+
+  /// Is [c] outside all that [plugin] draws from fields?
+  bool _outside(String plugin, LatLng c) {
+    try {
+      return !widget.api
+          .shownAreas(plugin)
+          .any((b) => boxHolds(b, c.latitude, c.longitude));
+    } catch (e) {
+      debugPrint('Could not read the shown areas: $e');
+      return false;
+    }
+  }
+
+  /// Whether the time bar may go while an area is chosen: the fields go
+  /// then, and nothing else on the chart may follow a time that is not now.
+  bool get _timeBarAside => _chartTime.time.isNow || !_chartTime.timedPlugin;
+
+  /// Something else has the chart: its buttons make way.
+  bool get _chartButtonsHidden =>
+      _viewArea != null || _short != null || _viewAreaBlocked;
+
+  Future<void> _pressChartButton(ChartButtonDto b) async {
+    _pressed(b.plugin);
+    // The panel opens at once; the plugin fills it in its turn.
+    if (b.opens case final panel?) _openButtonPanel(b.plugin, panel);
+    try {
+      await widget.api.pluginPressChartButton(b.plugin, b.id);
+    } on BridgeError catch (e) {
+      if (mounted) _say(e.message);
+    }
+  }
+
+  CellContext _buttonCells(String plugin, BearingMode bearings) => CellContext(
+    units: PanelUnits.fromPrefs(_tidePrefs.value),
+    bearings: bearings,
+    magnetic: (deg) {
+      final fix = _fix;
+      if (fix == null) return null;
+      try {
+        return widget.api.magneticBearing(fix.pos.lat, fix.pos.lon, deg);
+      } catch (_) {
+        return null;
+      }
+    },
+    live: _live,
+    plugin: plugin,
+  );
+
+  void _openButtonPanel(String plugin, String panel) {
+    _closedByPerson.remove(plugin);
+    _finishPlace(null, reopen: false);
+    _closeViewArea();
+    final info = _pluginPanels
+        .where((p) => p.plugin == plugin && p.panel == panel)
+        .firstOrNull;
+    final pageWidth =
+        _bodyKey.currentContext?.size?.width ??
+        MediaQuery.sizeOf(context).width;
+    final beside = panelBesideChart(context, pageWidth);
+    final wants = info != null && _wantsViewArea(info);
+    setState(() {
+      if (beside) {
+        _tidePanelId = null;
+        _pluginSide = (plugin: plugin, panel: panel);
+        _sideFromButton = true;
+        _short = null;
+      } else {
+        _short = wants ? null : (plugin: plugin, panel: panel);
+      }
+    });
+    if (wants) _openViewArea(info, sheet: !beside);
+    _readJobs();
+  }
+
+  /// The panel a chart button opened, over the lower part of the chart: the
+  /// chart above it and the time bar stay in use.
+  Widget _shortSheet(({String plugin, String panel}) open) {
+    final info = _pluginPanels
+        .where((p) => p.plugin == open.plugin && p.panel == open.panel)
+        .firstOrNull;
+    return Positioned.fill(
+      child: Visibility(
+        // Out of the way while a place or a box is picked, and back after.
+        visible: _placePick == null && _areaEdit == null,
+        maintainState: true,
+        child: Align(
+          alignment: Alignment.bottomCenter,
+          child: FractionallySizedBox(
+            key: const Key('shortSheet'),
+            widthFactor: 1,
+            heightFactor: DhruvaSizes.of(context).viewAreaSheetFraction,
+            child: Material(
+              color: Theme.of(context).extension<DhruvaColors>()!.panel,
+              child: _withBearings(
+                (mode) => ValueListenableBuilder<TidePrefs>(
+                  valueListenable: _tidePrefs,
+                  builder: (context, prefs, _) => PluginPanelView(
+                    key: ValueKey(open),
+                    api: widget.api,
+                    plugin: open.plugin,
+                    pluginName: _pluginNames[open.plugin] ?? open.plugin,
+                    panel: open.panel,
+                    title: info?.title,
+                    bearings: mode,
+                    mobInHeader: true,
+                    onActed: () => _pressed(open.plugin),
+                    onClose: () {
+                      _personClosed(open.plugin);
+                      _finishPlace(null, reopen: false);
+                      setState(() => _short = null);
+                    },
+                    pickPlace: (node) =>
+                        _pickPlace(open.plugin, open.panel, node),
+                    pickArea: _pickArea,
+                    live: _live,
+                    units: PanelUnits.fromPrefs(prefs),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Bottom left of the chart: the colour scale and the plugins' buttons.
+  /// A chart too low for them has only the buttons that have to be seen (a
+  /// warning, or one for a place its plugin shows nothing of).
+  Widget _chartControls(double width, double height) {
+    final sizes = DhruvaSizes.of(context);
+    final low = height < sizes.chartButtonsFloor;
+    return ListenableBuilder(
+      listenable: Listenable.merge([
+        _cameraNote,
+        _chartTime,
+        _live,
+        widget.mob,
+        _tidePrefs,
+      ]),
+      builder: (context, _) {
+        if (_chartButtonsHidden) return const SizedBox.shrink();
+        final t = _chartTime.time.utcMs;
+        final shaded = low
+            ? null
+            : _chartTime.fields
+                  .where((l) => l.on_ && l.wash && fieldInRange(l, t))
+                  .firstOrNull;
+        final buttons = [
+          for (final b in _chartButtons)
+            if ((!b.outsideOnly || _midOutside(b.plugin)) &&
+                (!low || ChartButtons.mustBeSeen(b)))
+              b,
+        ];
+        if (low && buttons.isEmpty) return const SizedBox.shrink();
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (shaded != null) ...[
+              FieldScale(
+                api: widget.api,
+                layer: shaded,
+                mode: widget.mode,
+                units: PanelUnits.fromPrefs(_tidePrefs.value),
+              ),
+              SizedBox(height: sizes.gapSmall),
+            ],
+            _withBearings(
+              (mode) => ChartButtons(
+                buttons: buttons,
+                width: width,
+                cells: (plugin) => _buttonCells(plugin, mode),
+                onPress: (b) => unawaited(_pressChartButton(b)),
+              ),
+            ),
+            SizedBox(height: sizes.gapSmall),
+          ],
+        );
+      },
+    );
+  }
 
   void _readJobs() {
     if (!mounted) return;
     try {
       final jobs = widget.api.pluginJobs();
       setState(() => _jobs = jobs);
+      _timeShownChips(jobs);
       // The open panel shows the result itself: no chip for it later. Each
       // one taken away brings an event, and this runs again.
       // A plugin that crashed offers no panel: its open one goes, and the
@@ -1186,11 +1544,37 @@ class _ChartScreenState extends State<ChartScreen> {
     }
   }
 
-  /// Whether the engine lists a panel of [plugin] now ([panel], or any):
-  /// it does while the plugin runs.
-  bool _offersPanel(String plugin, [String? panel]) => widget.api
-      .pluginPanels()
-      .any((p) => p.plugin == plugin && (panel == null || p.panel == panel));
+  /// A job that showed fields has said so on the chart: its chip goes.
+  void _timeShownChips(List<PluginJobDto> jobs) {
+    final done = {
+      for (final j in jobs)
+        if (j.showed && j.state == PluginJobState.done)
+          (j.plugin, j.job.toInt()),
+    };
+    _shownChips.removeWhere((key, timer) {
+      if (done.contains(key)) return false;
+      timer.cancel();
+      return true;
+    });
+    for (final j in jobs) {
+      final key = (j.plugin, j.job.toInt());
+      if (!done.contains(key)) continue;
+      _shownChips[key] ??= Timer(
+        _shownChipStays,
+        () => _try(() => widget.api.pluginDismissJob(j.plugin, j.job)),
+      );
+    }
+  }
+
+  /// Whether a panel of [plugin] works now ([panel], or any): it does
+  /// while the plugin runs.
+  bool _offersPanel(String plugin, [String? panel]) =>
+      widget.api.pluginPanels().any(
+        (p) =>
+            p.plugin == plugin &&
+            (panel == null || p.panel == panel) &&
+            p.stopped == null,
+      );
 
   /// The panel the job was started from, if the plugin offers it now.
   PluginPanelInfoDto? _jobPanel(PluginJobDto j) => _pluginPanels
@@ -1244,6 +1628,14 @@ class _ChartScreenState extends State<ChartScreen> {
           _pluginSide = null;
         }
       });
+      // Its area goes with it, or the chart would stay taken.
+      final area = _viewArea;
+      if (area != null &&
+          !panels.any(
+            (p) => p.plugin == area.plugin && p.panel == area.panel,
+          )) {
+        _closeViewArea();
+      }
     } catch (e) {
       // Plugins are an extra: the chart is unaffected.
       debugPrint('Could not read the plugin panels: $e');
@@ -1294,6 +1686,7 @@ class _ChartScreenState extends State<ChartScreen> {
       tileProvider: _wholeTiles,
       maxNativeZoom: 20,
       tileDisplay: const TileDisplay.instantaneous(),
+      tileUpdateTransformer: afterFrameTileUpdates,
     ),
     VectorChartLayer(
       key: const ValueKey('vectorWhole'),
@@ -1307,6 +1700,7 @@ class _ChartScreenState extends State<ChartScreen> {
         tileProvider: _wholeOverlayTiles,
         maxNativeZoom: 20,
         tileDisplay: const TileDisplay.instantaneous(),
+        tileUpdateTransformer: afterFrameTileUpdates,
       ),
   ];
 
@@ -1345,6 +1739,7 @@ class _ChartScreenState extends State<ChartScreen> {
                 tileProvider: _bandProvider(i),
                 maxNativeZoom: 20,
                 tileDisplay: const TileDisplay.instantaneous(),
+                tileUpdateTransformer: afterFrameTileUpdates,
               ),
         ];
 
@@ -1423,6 +1818,9 @@ class _ChartScreenState extends State<ChartScreen> {
   }
 
   void _onCentrePressed() {
+    for (final spot in _tapped) {
+      spot.wasFollowing = false;
+    }
     if (_following) {
       setState(() => _following = false);
       return;
@@ -1463,9 +1861,16 @@ class _ChartScreenState extends State<ChartScreen> {
   }
 
   void _onMapMoved(MapCamera camera, bool hasGesture) {
+    _viewArea?.controller.moved();
+    _live.changed();
     _cameraNote.value = camera;
     _updateCredit(camera);
-    if (hasGesture) _userMoved.add(null);
+    if (hasGesture) {
+      _userMoved.add(null);
+      for (final spot in _tapped) {
+        spot.wasFollowing = false;
+      }
+    }
     if (hasGesture && _following) setState(() => _following = false);
     _tides.viewChanged(TideView.fromCamera(camera));
     _saveViewSoon(camera);
@@ -1511,6 +1916,7 @@ class _ChartScreenState extends State<ChartScreen> {
   // Marks.
 
   Future<void> _dropMark(LatLng at) async {
+    if (_viewArea != null) return;
     if (_edit != null || _areaEdit != null || _placePick != null) return;
     int marks;
     try {
@@ -1796,6 +2202,7 @@ class _ChartScreenState extends State<ChartScreen> {
     if (_areaEdit != null || _placePick != null) return;
     // Play must not run on unseen while a route is drawn.
     _chartTime.stopPlay();
+    _closeViewArea();
     setState(() {
       _following = false;
       _edit = RouteEdit(
@@ -1830,7 +2237,7 @@ class _ChartScreenState extends State<ChartScreen> {
   /// A tap on the chart: a point while editing a route, else the objects of
   /// the vector chart under it.
   void _onMapTap(LatLng at) {
-    if (_areaEdit != null) return;
+    if (_areaEdit != null || _viewArea != null) return;
     if (_placePick case final pick?) {
       unawaited(_takePlace(pick, at));
       return;
@@ -1841,6 +2248,13 @@ class _ChartScreenState extends State<ChartScreen> {
     }
     _showObjectsAt(at);
   }
+
+  /// The spots whose sheets are open: in the sidebar they stack, and the
+  /// top one's is marked.
+  final _tapped = <TapSpot>[];
+
+  /// The map itself, to find a spot on the screen.
+  final _bodyMapKey = GlobalKey();
 
   Future<void> _showObjectsAt(LatLng at) async {
     final seq = ++_pickSeq;
@@ -1858,22 +2272,56 @@ class _ChartScreenState extends State<ChartScreen> {
       return;
     }
     if (!mounted || seq != _pickSeq || _edit != null) return;
-    // "Weather here": the forecasts that are on, at the chart time. A
-    // failure leaves the block out; the objects are shown as ever.
-    WeatherBlock? weather;
+    // What the shown fields say there, at the chart time. A failure leaves
+    // them out; the objects are shown as ever.
+    var fields = <(String, FieldBlock)>[];
     try {
-      weather = weatherBlock(
-        await widget.api.weatherAt(at.latitude, at.longitude),
-        PanelUnits.fromPrefs(_tidePrefs.value),
-      );
+      fields = [
+        for (final b in fieldBlocks(
+          await widget.api.fieldsAt(at.latitude, at.longitude),
+          PanelUnits.fromPrefs(_tidePrefs.value),
+        ))
+          (_pluginNames[b.plugin] ?? b.plugin, b),
+      ];
     } catch (e) {
-      debugPrint('weatherAt failed: $e');
+      debugPrint('fieldsAt failed: $e');
     }
     if (!mounted || seq != _pickSeq || _edit != null) return;
-    await showChartObjectsSheet(
+    // "Nothing here yet: get it", where the tap is outside all a plugin
+    // shows.
+    final offers = [
+      for (final b in _chartButtons)
+        if (b.outsideOnly && _outside(b.plugin, at)) b,
+    ];
+    if (!hasChartObjectsSheet(
+      found,
+      fields: fields,
+      offers: offers.isNotEmpty,
+    )) {
+      return;
+    }
+    // Marked while the sheet is open, however it closes.
+    final spot = TapSpot(at);
+    setState(() => _tapped.add(spot));
+    final closed = showChartObjectsSheet(
       context,
       found,
-      weather: weather,
+      onCovers: (sheet) => _uncover(spot, sheet),
+      fields: fields,
+      offers: offers.isEmpty
+          ? null
+          : (sheet, width) => _withBearings(
+              (mode) => ChartButtons(
+                keyPrefix: 'outsideButton',
+                buttons: offers,
+                width: width,
+                cells: (plugin) => _buttonCells(plugin, mode),
+                onPress: (b) {
+                  Navigator.of(sheet).pop();
+                  unawaited(_pressChartButton(b));
+                },
+              ),
+            ),
       onAdjust: (area) {
         // Close the modal sheet first: nothing modal stays over the chart.
         _closeSheet();
@@ -1896,6 +2344,35 @@ class _ChartScreenState extends State<ChartScreen> {
           ),
         );
       },
+    );
+    await closed;
+    if (!mounted) return;
+    setState(() {
+      _tapped.remove(spot);
+      // Followed until the chart was moved out of the sheet's way.
+      if (spot.wasFollowing) _following = true;
+    });
+  }
+
+  /// Moves the chart up just enough to show [spot] above [sheet], if the
+  /// sheet would cover it.
+  void _uncover(TapSpot spot, Rect sheet) {
+    if (!mounted || _tapped.lastOrNull != spot) return;
+    final chart = _bodyMapKey.currentContext?.findRenderObject();
+    if (chart is! RenderBox) return;
+    final camera = _map.camera;
+    final on = chart.localToGlobal(camera.latLngToScreenOffset(spot.at));
+    if (on.dx < sheet.left || on.dx > sheet.right) return;
+    final sizes = DhruvaSizes.of(context);
+    final up = on.dy + TapMarker.sizeOf(sizes) / 2 + sizes.gap - sheet.top;
+    if (up <= 0) return;
+    if (_following) {
+      spot.wasFollowing = true;
+      setState(() => _following = false);
+    }
+    _map.move(
+      camera.screenOffsetToLatLng(camera.nonRotatedSize.center(Offset(0, up))),
+      camera.zoom,
     );
   }
 
@@ -1969,10 +2446,15 @@ class _ChartScreenState extends State<ChartScreen> {
   void _onBack() {
     if (_cm93Sheet case final sheet?) {
       sheet.close();
+    } else if (_viewArea != null) {
+      _closeViewArea();
     } else if (_areaEdit != null) {
       _finishArea(save: false);
     } else if (_placePick != null) {
       _finishPlace(null);
+    } else if (_short case final open?) {
+      _personClosed(open.plugin);
+      setState(() => _short = null);
     } else if (_places case final places?
         when places.usable &&
             (places.navigator?.canPop() ?? false) &&
@@ -2111,7 +2593,7 @@ class _ChartScreenState extends State<ChartScreen> {
         }),
         // One row for each panel a plugin offers, by plugin name.
         extras: [
-          for (final p in _pluginPanels)
+          for (final p in _pluginPanels.where((p) => p.menu))
             (
               id: '${p.plugin}/${p.panel}',
               label: _panelRowName(p),
@@ -2147,9 +2629,212 @@ class _ChartScreenState extends State<ChartScreen> {
     return many && p.title.isNotEmpty ? '$name: ${p.title}' : name;
   }
 
+  /// Whether something else has the chart or the screen, so it cannot pick
+  /// an area.
+  bool get _viewAreaBlocked =>
+      _edit != null ||
+      _areaEdit != null ||
+      _placePick != null ||
+      widget.mob.placingId != null ||
+      widget.mob.active ||
+      widget.watch.showAlarmScreen ||
+      widget.watch.state.isAlarm;
+
+  bool _wantsViewArea(PluginPanelInfoDto p) {
+    if (!_mapReady || _viewAreaBlocked) return false;
+    try {
+      final tree = widget.api.pluginPanel(p.plugin, p.panel);
+      return tree != null && viewAreaNode(tree) != null;
+    } catch (e) {
+      debugPrint('Could not read the panel: $e');
+      return false;
+    }
+  }
+
+  /// Pick the area of [p] from the view. [sheet]: the panel is a sheet over
+  /// the chart, which draws back so that all on screen is in the frame
+  /// above it; else the panel is beside the chart and the frame is all of it.
+  void _openViewArea(PluginPanelInfoDto p, {required bool sheet}) {
+    final camera = _map.camera;
+    // The time bar is about to give the chart its room back.
+    _chartTime.stopPlay();
+    final bar = _timeBarAside
+        ? _timeBarKey.currentContext?.size?.height ?? 0
+        : 0.0;
+    final chart = Size(
+      camera.nonRotatedSize.width,
+      camera.nonRotatedSize.height + bar,
+    );
+    Rect? frame;
+    double covered = 0;
+    ({double zoom, LatLng centre})? view;
+    if (sheet) {
+      final sizes = DhruvaSizes.of(context);
+      covered = chart.height * sizes.viewAreaSheetFraction;
+      final v = frameView(
+        chart: chart,
+        coveredBottom: covered,
+        before: camera,
+        margin: sizes.gap,
+      );
+      frame = v.frame;
+      view = (zoom: v.zoom, centre: v.centre);
+    }
+    _following = false;
+    final open = _ViewArea(
+      plugin: p.plugin,
+      panel: p.panel,
+      title: p.title,
+      frame: frame,
+      height: covered,
+      chart: chart,
+      controller: ViewAreaController(
+        map: _map,
+        frame: () =>
+            _viewArea?.frame ?? Offset.zero & _map.camera.nonRotatedSize,
+        send: (node, box) => widget.api.pluginUi(
+          p.plugin,
+          p.panel,
+          node,
+          UiActionDto(kind: UiActionKind.setArea, area: box),
+        ),
+      ),
+    );
+    setState(() {
+      _viewArea = open;
+      if (sheet) _sheetPlugin = p.plugin;
+    });
+    if (view != null) _map.move(view.centre, view.zoom);
+  }
+
+  /// The chart goes back to filling the screen with what is in the frame.
+  void _closeViewArea() {
+    final open = _viewArea;
+    if (open == null) return;
+    open.controller.dispose();
+    final frame = open.frame;
+    final camera = _map.camera;
+    setState(() {
+      _viewArea = null;
+      if (frame != null) {
+        _sheetPlugin = null;
+      } else {
+        _pluginSide = null;
+      }
+    });
+    if (frame == null) return;
+    _map.move(
+      camera.screenOffsetToLatLng(frame.center),
+      camera.zoom +
+          math.log(camera.nonRotatedSize.width / frame.width) / math.ln2,
+    );
+  }
+
+  /// An alarm, MOB or another use of the chart closes it.
+  void _checkViewArea() {
+    if (!mounted) return;
+    if (_viewArea != null && _viewAreaBlocked) _closeViewArea();
+    // A pick for the sheet's own panel is not another use of the chart.
+    if (_short != null &&
+        (_edit != null ||
+            widget.mob.placingId != null ||
+            widget.mob.active ||
+            widget.watch.showAlarmScreen ||
+            widget.watch.state.isAlarm)) {
+      _finishPlace(null, reopen: false);
+      setState(() => _short = null);
+    }
+  }
+
+  /// The chart under the area sheet changed size (the device turned, a
+  /// strip came): the sheet and the frame are worked out again. The keyboard
+  /// moves neither.
+  void _reframe(_ViewArea open, Size chart) {
+    if (!mounted || !identical(_viewArea, open) || chart == open.chart) return;
+    final sizes = DhruvaSizes.of(context);
+    final covered = chart.height * sizes.viewAreaSheetFraction;
+    final v = frameView(
+      chart: chart,
+      coveredBottom: covered,
+      before: _map.camera,
+      margin: sizes.gap,
+    );
+    setState(() {
+      open
+        ..chart = chart
+        ..height = covered
+        ..frame = v.frame;
+    });
+    open.controller.moved();
+  }
+
+  /// The panel that picks an area, as a sheet over the chart's lower part.
+  Widget _viewAreaSheet(_ViewArea open) => Positioned.fill(
+    child: LayoutBuilder(
+      builder: (context, box) {
+        final keyboard = MediaQueryData.fromView(View.of(context))
+            .viewInsets
+            .bottom;
+        if (keyboard == 0 && box.biggest != open.chart) {
+          WidgetsBinding.instance.addPostFrameCallback(
+            (_) => _reframe(open, box.biggest),
+          );
+        }
+        final height = keyboard > 0
+            ? math.min(open.height, box.maxHeight)
+            : box.maxHeight * DhruvaSizes.of(context).viewAreaSheetFraction;
+        return Align(
+          alignment: Alignment.bottomCenter,
+          child: SizedBox(
+            key: const Key('viewAreaSheet'),
+            width: box.maxWidth,
+            height: height,
+            child: _viewAreaPanel(open),
+          ),
+        );
+      },
+    ),
+  );
+
+  Widget _viewAreaPanel(_ViewArea open) => Material(
+    color: Theme.of(context).extension<DhruvaColors>()!.panel,
+    child: _withBearings(
+      (mode) => ValueListenableBuilder<TidePrefs>(
+        valueListenable: _tidePrefs,
+        builder: (context, prefs, _) => PluginPanelView(
+          api: widget.api,
+          plugin: open.plugin,
+          pluginName: _pluginNames[open.plugin] ?? open.plugin,
+          panel: open.panel,
+          title: open.title,
+          bearings: mode,
+          mobInHeader: true,
+          onClose: () {
+            _personClosed(open.plugin);
+            _closeViewArea();
+          },
+          onActed: () => _pressed(open.plugin),
+          viewArea: open.controller,
+          live: _live,
+          units: PanelUnits.fromPrefs(prefs),
+        ),
+      ),
+    ),
+  );
+
+  /// Opens [plugin]'s Menu panel, if it has one.
+  VoidCallback? _openPanelOf(String plugin) {
+    final p = _pluginPanels
+        .where((p) => p.plugin == plugin && p.menu)
+        .firstOrNull;
+    return p == null ? null : () => _openPluginPanel(p);
+  }
+
   void _openPluginPanel(PluginPanelInfoDto p) {
+    _closedByPerson.remove(p.plugin);
     // A place being picked was for the panel before this one.
     _finishPlace(null, reopen: false);
+    _closeViewArea();
     final name = _pluginNames[p.plugin] ?? p.plugin;
     // The chart page's own width: a strips column beside the chart is not
     // room for a panel.
@@ -2157,16 +2842,32 @@ class _ChartScreenState extends State<ChartScreen> {
         _bodyKey.currentContext?.size?.width ??
         MediaQuery.sizeOf(context).width;
     if (panelBesideChart(context, pageWidth)) {
+      final wants = _wantsViewArea(p);
       setState(() {
         _tidePanelId = null;
         _pluginSide = (plugin: p.plugin, panel: p.panel);
+        _sideFromButton = false;
+        _short = null;
       });
+      if (wants) _openViewArea(p, sheet: false);
       // It may take the place of another plugin's panel.
       _readJobs();
       return;
     }
-    setState(() => _sheetPlugin = p.plugin);
+    if (_short != null) setState(() => _short = null);
+    if (_wantsViewArea(p)) {
+      _openViewArea(p, sheet: true);
+      _readJobs();
+      return;
+    }
+    setState(() {
+      _sheetPlugin = p.plugin;
+    });
     _readJobs();
+    // Ours until the app takes it away itself (a swap, a pick).
+    var byPerson = true;
+    VoidCallback? remove;
+    final sheet = ++_sheets;
     final closed = showPluginPanelSheet(
       context,
       api: widget.api,
@@ -2175,6 +2876,19 @@ class _ChartScreenState extends State<ChartScreen> {
       panel: p.panel,
       title: p.title,
       bearings: widget.bearingsListenable?.value ?? BearingMode.trueOnly,
+      onActed: () => _pressed(p.plugin),
+      onOpened: (take) {
+        remove = () {
+          byPerson = false;
+          _removeSheet = null;
+          take();
+        };
+        _removeSheet = remove;
+      },
+      onPicking: () {
+        byPerson = false;
+        _removeSheet = null;
+      },
       pickPlace: (node) async {
         final reopen = Completer<bool>();
         final place = await _pickPlace(p.plugin, p.panel, node, reopen);
@@ -2191,10 +2905,17 @@ class _ChartScreenState extends State<ChartScreen> {
         return box;
       },
       units: PanelUnits.fromPrefs(_tidePrefs.value),
+      live: _live,
     );
     unawaited(
       closed.whenComplete(() {
-        if (mounted) setState(() => _sheetPlugin = null);
+        if (byPerson) _personClosed(p.plugin);
+        // A sheet that took this one's place stays.
+        if (sheet != _sheets) return;
+        _removeSheet = null;
+        if (mounted) {
+          setState(() => _sheetPlugin = null);
+        }
       }),
     );
   }
@@ -2217,11 +2938,21 @@ class _ChartScreenState extends State<ChartScreen> {
         if (mounted && identical(_areaEdit, edit)) _showAreaCorners(initial);
       });
     } else if (_mapReady) {
-      final b = _map.camera.visibleBounds;
-      final dLat = (b.north - b.south) / 4, dLon = (b.east - b.west) / 4;
+      final cam = _map.camera;
+      final size = cam.nonRotatedSize;
+      final inner = Rect.fromLTRB(
+        size.width / 4,
+        size.height / 4,
+        size.width * 3 / 4,
+        size.height * 3 / 4,
+      );
+      // Not visibleBounds, which ends at 180° (#225).
+      final lons = lonsUnder(cam, inner);
+      final south = cam.screenOffsetToLatLng(inner.bottomLeft).latitude;
+      final north = cam.screenOffsetToLatLng(inner.topLeft).latitude;
       edit = AreaEdit(
-        LatLonDto(lat: b.south + dLat, lon: b.west + dLon),
-        LatLonDto(lat: b.north - dLat, lon: b.east - dLon),
+        LatLonDto(lat: south, lon: lons.west),
+        LatLonDto(lat: north, lon: lons.east),
       );
     } else {
       final c = _startCentre;
@@ -2243,11 +2974,17 @@ class _ChartScreenState extends State<ChartScreen> {
   bool _areaInView(GeoBoxDto b) {
     if (!_mapReady) return true;
     if (b.south == b.north || b.west == b.east) return false;
-    final v = _map.camera.visibleBounds;
+    final cam = _map.camera;
+    final v = cam.visibleBounds;
+    final lons = lonsUnder(cam, Offset.zero & cam.nonRotatedSize);
     final east = b.east < b.west ? b.east + 360 : b.east;
     return b.south <= v.north &&
         b.north >= v.south &&
-        [-360, 0, 360].any((t) => b.west + t <= v.east && east + t >= v.west);
+        [
+          -360,
+          0,
+          360,
+        ].any((t) => b.west + t <= lons.east && east + t >= lons.west);
   }
 
   /// Fits the chart to [b] unless both its corners are in view and far
@@ -2257,8 +2994,12 @@ class _ChartScreenState extends State<ChartScreen> {
     final cam = _map.camera;
     final floor = DhruvaSizes.of(context).tapFloor;
     final east = b.east < b.west ? b.east + 360 : b.east;
-    final sw = cam.latLngToScreenOffset(LatLng(b.south, b.west));
-    final ne = cam.latLngToScreenOffset(LatLng(b.north, east));
+    // The turn of the world nearest the screen.
+    final turn =
+        lonNear((b.west + east) / 2, cam.center.longitude) -
+        (b.west + east) / 2;
+    final sw = cam.latLngToScreenOffset(LatLng(b.south, b.west + turn));
+    final ne = cam.latLngToScreenOffset(LatLng(b.north, east + turn));
     final view = (Offset.zero & cam.nonRotatedSize).deflate(floor / 2);
     final apart =
         (sw.dx - ne.dx).abs() >= floor || (sw.dy - ne.dy).abs() >= floor;
@@ -2644,7 +3385,8 @@ class _ChartScreenState extends State<ChartScreen> {
                 listenable: widget.mob,
                 builder: (context, _) => JobChips(
                   jobs:
-                      _edit != null ||
+                      _viewArea != null ||
+                          _edit != null ||
                           _areaEdit != null ||
                           _placePick != null ||
                           widget.mob.placingId != null
@@ -2715,8 +3457,16 @@ class _ChartScreenState extends State<ChartScreen> {
           bearings: mode,
           pickPlace: (node) => _pickPlace(side.plugin, side.panel, node),
           pickArea: _pickArea,
+          live: _live,
+          onActed: () => _pressed(side.plugin),
+          viewArea:
+              _viewArea?.plugin == side.plugin && _viewArea?.panel == side.panel
+              ? _viewArea?.controller
+              : null,
           units: PanelUnits.fromPrefs(prefs),
           onClose: () {
+            _personClosed(side.plugin);
+            if (_viewArea != null) return _closeViewArea();
             _finishPlace(null, reopen: false);
             setState(() => _pluginSide = null);
           },
@@ -2864,190 +3614,238 @@ class _ChartScreenState extends State<ChartScreen> {
                             }
                           },
                           onExit: (_) => _hover.value = null,
-                          child: FlutterMap(
-                            mapController: _map,
-                            options: MapOptions(
-                              initialCenter: initial,
-                              initialZoom: _startZoom,
-                              minZoom: 2,
-                              maxZoom: 20,
-                              backgroundColor: theme.scaffoldBackgroundColor,
-                              interactionOptions: const InteractionOptions(
-                                flags:
-                                    InteractiveFlag.all &
-                                    ~InteractiveFlag.rotate,
-                              ),
-                              onMapReady: () {
-                                _mapReady = true;
-                                _cameraNote.value = _map.camera;
-                                _updateCredit();
-                                _tides.viewChanged(
-                                  TideView.fromCamera(_map.camera),
-                                );
-                              },
-                              onPositionChanged: _onMapMoved,
-                              onTap: (_, at) => _onMapTap(at),
-                              onLongPress: (_, at) => _dropMark(at),
-                            ),
-                            children: [
-                              ..._bandLayers(),
-                              // Forecast layers, drawn for the chart time:
-                              // above the charts, under the plugin layers.
-                              FieldLayers(
-                                api: widget.api,
-                                mode: widget.mode,
-                                controller: _chartTime,
-                              ),
-                              // Plugin layers: above the charts, packs and
-                              // forecasts, below the track, tides, marks,
-                              // anchor ring and boat.
-                              PluginLayers(
-                                api: widget.api,
-                                mode: widget.mode,
-                                chartTime: _chartTime,
-                              ),
-                              ValueListenableBuilder<List<LatLng>?>(
-                                valueListenable: _cm93Outline,
-                                builder: (context, pts, _) => pts == null
-                                    ? const SizedBox.shrink()
-                                    : PolylineLayer(
-                                        polylines: [
-                                          Polyline(
-                                            points: _closed(pts),
-                                            strokeWidth: DhruvaSizes.of(context)
-                                                .outlineWidth,
-                                            color: Theme.of(context)
-                                                .colorScheme
-                                                .primary,
-                                          ),
-                                        ],
-                                      ),
-                              ),
-                              ValueListenableBuilder<LatLngBounds?>(
-                                valueListenable: _folderOutline,
-                                builder: (context, b, _) => b == null
-                                    ? const SizedBox.shrink()
-                                    : PolylineLayer(
-                                        key: const Key('folderOutline'),
-                                        polylines: [
-                                          Polyline(
-                                            points: [
-                                              b.northWest,
-                                              b.northEast,
-                                              b.southEast,
-                                              b.southWest,
-                                              b.northWest,
-                                            ],
-                                            strokeWidth: DhruvaSizes.of(context)
-                                                .outlineWidth,
-                                            color: Theme.of(context)
-                                                .colorScheme
-                                                .primary,
-                                            pattern: StrokePattern.dashed(
-                                              segments: [
-                                                DhruvaSizes.of(context)
-                                                        .outlineWidth *
-                                                    4,
-                                                DhruvaSizes.of(context)
-                                                        .outlineWidth *
-                                                    3,
-                                              ],
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                              ),
-                              if (_shownTrack != null)
-                                TrackLayer(track: _shownTrack!),
-                              // While a place is picked, a tap on a station
-                              // or a mark is a pick, not a way to open it.
-                              IgnorePointer(
-                                ignoring: _placePick != null,
-                                child: TideStationsLayer(
-                                  controller: _tides,
-                                  onTap: (id) => showTidePanel(
-                                    context,
-                                    api: widget.api,
-                                    prefs: _tidePrefs,
-                                    id: id,
-                                    openSide: (id) {
-                                      _finishPlace(null, reopen: false);
-                                      setState(() {
-                                        _pluginSide = null;
-                                        _tidePanelId = id;
-                                      });
-                                    },
-                                  ),
+                          child: KeyedSubtree(
+                            key: _bodyMapKey,
+                            child: FlutterMap(
+                              mapController: _map,
+                              options: MapOptions(
+                                initialCenter: initial,
+                                initialZoom: _startZoom,
+                                minZoom: 2,
+                                maxZoom: 20,
+                                backgroundColor: theme.scaffoldBackgroundColor,
+                                interactionOptions: const InteractionOptions(
+                                  flags:
+                                      InteractiveFlag.all &
+                                      ~InteractiveFlag.rotate,
                                 ),
-                              ),
-                              IgnorePointer(
-                                ignoring: _placePick != null,
-                                child: MarksLayer(
-                                  api: widget.api,
-                                  version: _marksVersion,
-                                  onTap: _openMark,
-                                  onError: (e) => _say(
-                                    'Could not read the marks: ${errorText(e)}',
-                                  ),
-                                ),
-                              ),
-                              // The followed route is above the marks and their
-                              // clusters: a badge never covers a route point.
-                              if (_activeRoute != null)
-                                ActiveRouteLayer(
-                                  route: _activeRoute!,
-                                  nextIndex: _follow?.nextIndex,
-                                ),
-                              ValueListenableBuilder<DraftDto?>(
-                                valueListenable: _draftOnChart,
-                                builder: (context, d, _) => d == null
-                                    ? const SizedBox.shrink()
-                                    : DraftChartLayer(draft: d),
-                              ),
-                              MobLayer(
-                                mob: widget.mob,
-                                onTapMark: _openMobMark,
-                              ),
-                              if (widget.watch.config case final cfg?)
-                                ...anchorLayers(
-                                  context,
-                                  cfg,
-                                  alarm: widget.watch.state.isAlarm,
-                                ),
-                              ValueListenableBuilder<double?>(
-                                valueListenable: _anchorPreview,
-                                builder: (context, radius, _) {
-                                  final fix = _fix;
-                                  if (radius == null || fix == null) {
-                                    return const SizedBox.shrink();
-                                  }
-                                  return anchorPreviewLayer(
-                                    context,
-                                    toLatLng(fix.pos),
-                                    radius,
+                                onMapReady: () {
+                                  _mapReady = true;
+                                  _cameraNote.value = _map.camera;
+                                  _updateCredit();
+                                  _tides.viewChanged(
+                                    TideView.fromCamera(_map.camera),
+                                  );
+                                  _chartTime.readGaps();
+                                },
+                                onPositionChanged: (camera, byHand) {
+                                  _onMapMoved(camera, byHand);
+                                  _gapsSettle?.cancel();
+                                  _gapsSettle = Timer(
+                                    const Duration(milliseconds: 300),
+                                    _chartTime.readGaps,
                                   );
                                 },
+                                onTap: (_, at) => _onMapTap(at),
+                                onLongPress: (_, at) => _dropMark(at),
                               ),
-                              ValueListenableBuilder<List<PackOutline>>(
-                                valueListenable: _packOutlines,
-                                builder: (context, outlines, _) =>
-                                    packOutlinesLayer(context, outlines),
-                              ),
-                              if (_edit != null)
-                                ListenableBuilder(
-                                  listenable: _edit!,
-                                  builder: (context, _) => RouteEditLayer(
-                                    edit: _edit!,
-                                    onTapPoint: _tapEditPoint,
+                              children: [
+                                ..._bandLayers(),
+                                // Field layers, drawn for the chart time:
+                                // above the charts, under the plugin layers.
+                                // Neither is drawn while an area is chosen
+                                // (the time bar steps aside with them).
+                                if (_viewArea == null)
+                                  FieldLayers(
+                                    api: widget.api,
+                                    mode: widget.mode,
+                                    controller: _chartTime,
+                                  )
+                                else
+                                  const SizedBox.shrink(),
+                                // Where each plugin's fields end.
+                                if (_viewArea == null)
+                                  FieldEdge(
+                                    api: widget.api,
+                                    controller: _chartTime,
+                                  )
+                                else
+                                  const SizedBox.shrink(),
+                                // Plugin layers: above the charts, packs and
+                                // fields, below the track, tides, marks,
+                                // anchor ring and boat.
+                                PluginLayers(
+                                  api: widget.api,
+                                  mode: widget.mode,
+                                  chartTime: _chartTime,
+                                ),
+                                ValueListenableBuilder<List<LatLng>?>(
+                                  valueListenable: _cm93Outline,
+                                  builder: (context, pts, _) => pts == null
+                                      ? const SizedBox.shrink()
+                                      : PolylineLayer(
+                                          polylines: [
+                                            Polyline(
+                                              points: _closed(pts),
+                                              strokeWidth: DhruvaSizes.of(
+                                                context,
+                                              ).outlineWidth,
+                                              color: Theme.of(context)
+                                                  .colorScheme
+                                                  .primary,
+                                            ),
+                                          ],
+                                        ),
+                                ),
+                                ValueListenableBuilder<LatLngBounds?>(
+                                  valueListenable: _folderOutline,
+                                  builder: (context, b, _) => b == null
+                                      ? const SizedBox.shrink()
+                                      : PolylineLayer(
+                                          key: const Key('folderOutline'),
+                                          polylines: [
+                                            Polyline(
+                                              points: [
+                                                b.northWest,
+                                                b.northEast,
+                                                b.southEast,
+                                                b.southWest,
+                                                b.northWest,
+                                              ],
+                                              strokeWidth: DhruvaSizes.of(
+                                                context,
+                                              ).outlineWidth,
+                                              color: Theme.of(context)
+                                                  .colorScheme
+                                                  .primary,
+                                              pattern: StrokePattern.dashed(
+                                                segments: [
+                                                  DhruvaSizes.of(context)
+                                                          .outlineWidth *
+                                                      4,
+                                                  DhruvaSizes.of(context)
+                                                          .outlineWidth *
+                                                      3,
+                                                ],
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                ),
+                                if (_shownTrack != null)
+                                  TrackLayer(track: _shownTrack!),
+                                // While a place is picked, a tap on a station
+                                // or a mark is a pick, not a way to open it.
+                                IgnorePointer(
+                                  ignoring:
+                                      _placePick != null || _viewArea != null,
+                                  child: TideStationsLayer(
+                                    controller: _tides,
+                                    onTap: (id) => showTidePanel(
+                                      context,
+                                      api: widget.api,
+                                      prefs: _tidePrefs,
+                                      id: id,
+                                      openSide: (id) {
+                                        _finishPlace(null, reopen: false);
+                                        setState(() {
+                                          _pluginSide = null;
+                                          _tidePanelId = id;
+                                        });
+                                      },
+                                    ),
                                   ),
                                 ),
-                              if (_areaEdit != null)
-                                AreaEditLayer(edit: _areaEdit!),
-                              BoatLayer(fix: _fix, cogDeg: _boatCogDeg),
-                            ],
+                                IgnorePointer(
+                                  ignoring:
+                                      _placePick != null || _viewArea != null,
+                                  child: MarksLayer(
+                                    api: widget.api,
+                                    version: _marksVersion,
+                                    onTap: _openMark,
+                                    onError: (e) => _say(
+                                      'Could not read the marks: ${errorText(e)}',
+                                    ),
+                                  ),
+                                ),
+                                // The followed route is above the marks and their
+                                // clusters: a badge never covers a route point.
+                                if (_activeRoute != null)
+                                  ActiveRouteLayer(
+                                    route: _activeRoute!,
+                                    nextIndex: _follow?.nextIndex,
+                                  ),
+                                ValueListenableBuilder<DraftDto?>(
+                                  valueListenable: _draftOnChart,
+                                  builder: (context, d, _) => d == null
+                                      ? const SizedBox.shrink()
+                                      : DraftChartLayer(draft: d),
+                                ),
+                                MobLayer(
+                                  mob: widget.mob,
+                                  onTapMark: _openMobMark,
+                                ),
+                                if (widget.watch.config case final cfg?)
+                                  ...anchorLayers(
+                                    context,
+                                    cfg,
+                                    alarm: widget.watch.state.isAlarm,
+                                  ),
+                                ValueListenableBuilder<double?>(
+                                  valueListenable: _anchorPreview,
+                                  builder: (context, radius, _) {
+                                    final fix = _fix;
+                                    if (radius == null || fix == null) {
+                                      return const SizedBox.shrink();
+                                    }
+                                    return anchorPreviewLayer(
+                                      context,
+                                      toLatLng(fix.pos),
+                                      radius,
+                                    );
+                                  },
+                                ),
+                                ValueListenableBuilder<List<PackOutline>>(
+                                  valueListenable: _packOutlines,
+                                  builder: (context, outlines, _) =>
+                                      packOutlinesLayer(context, outlines),
+                                ),
+                                if (_edit != null)
+                                  ListenableBuilder(
+                                    listenable: _edit!,
+                                    builder: (context, _) => RouteEditLayer(
+                                      edit: _edit!,
+                                      onTapPoint: _tapEditPoint,
+                                    ),
+                                  ),
+                                if (_areaEdit != null)
+                                  AreaEditLayer(edit: _areaEdit!),
+                                BoatLayer(fix: _fix, cogDeg: _boatCogDeg),
+                                if (_tapped.lastOrNull case final spot?)
+                                  MarkerLayer(
+                                    markers: [
+                                      Marker(
+                                        point: spot.at,
+                                        width: TapMarker.sizeOf(
+                                          DhruvaSizes.of(context),
+                                        ),
+                                        height: TapMarker.sizeOf(
+                                          DhruvaSizes.of(context),
+                                        ),
+                                        child: TapMarker(
+                                          key: const Key('tapMarker'),
+                                          api: widget.api,
+                                          mode: widget.mode,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                              ],
+                            ),
                           ),
                         ),
-                        // The credit, bottom-left. Licences (CC BY-SA,
+                        // Bottom left: the plugins' buttons, and under
+                        // them the credit. Licences (CC BY-SA,
                         // ODbL) need it seen: it ends short of the map
                         // buttons' real width, every column included. On
                         // wide it sits in the sidebar, and over the chart
@@ -3057,11 +3855,10 @@ class _ChartScreenState extends State<ChartScreen> {
                               widget.sidebarFoldedListenable ??
                               _ownSidebarFolded,
                           builder: (context, folded, _) {
-                            if (wide &&
-                                !((folded && _edit == null) ||
-                                    _sidebarTooNarrow)) {
-                              return const SizedBox.shrink();
-                            }
+                            final credit =
+                                !wide ||
+                                (folded && _edit == null) ||
+                                _sidebarTooNarrow;
                             return Positioned.fill(
                               child: LayoutBuilder(
                                 builder: (context, box) {
@@ -3096,13 +3893,43 @@ class _ChartScreenState extends State<ChartScreen> {
                                       right: false,
                                       child: Align(
                                         alignment: Alignment.bottomLeft,
-                                        child: ValueListenableBuilder<String?>(
-                                          valueListenable: _credit,
-                                          builder: (context, text, _) =>
-                                              FadingCredit(
-                                                text: text,
-                                                mapMoved: _userMoved.stream,
+                                        child: Column(
+                                          mainAxisSize: MainAxisSize.min,
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            // More of them than the chart
+                                            // is high scroll; the chart
+                                            // still drags between them.
+                                            Flexible(
+                                              child: SingleChildScrollView(
+                                                reverse: true,
+                                                hitTestBehavior: HitTestBehavior
+                                                    .deferToChild,
+                                                child: _chartControls(
+                                                  box.maxWidth -
+                                                      sizes.gapSmall -
+                                                      (wide
+                                                          ? sizes.gapSmall
+                                                          : inset +
+                                                                pad.right +
+                                                                buttons +
+                                                                sizes.gapSmall),
+                                                  box.maxHeight,
+                                                ),
                                               ),
+                                            ),
+                                            if (credit)
+                                              ValueListenableBuilder<String?>(
+                                                valueListenable: _credit,
+                                                builder: (context, text, _) =>
+                                                    FadingCredit(
+                                                      text: text,
+                                                      mapMoved:
+                                                          _userMoved.stream,
+                                                    ),
+                                              ),
+                                          ],
                                         ),
                                       ),
                                     ),
@@ -3115,7 +3942,18 @@ class _ChartScreenState extends State<ChartScreen> {
                         _topLeft(wide),
                         // On a wide window MOB, Centre and the menu are in the
                         // sidebar.
-                        if (wide)
+                        if (_viewArea case final open?
+                            when open.frame != null) ...[
+                          ViewAreaFrame(frame: open.frame!),
+                          _viewAreaSheet(open),
+                        ],
+                        // A sheet over the chart carries MOB itself.
+                        if (_short case final open?) _shortSheet(open),
+                        if (wide ||
+                            _viewArea?.frame != null ||
+                            (_short != null &&
+                                _placePick == null &&
+                                _areaEdit == null))
                           const SizedBox.shrink()
                         else if (_edit == null)
                           Positioned(
@@ -3175,12 +4013,18 @@ class _ChartScreenState extends State<ChartScreen> {
                   // (which is outside this column), so it covers no strip.
                   // It stays while a route or area is drawn: the chart time
                   // may not be now, and that must stay in view.
-                  ValueListenableBuilder<TidePrefs>(
-                    valueListenable: _tidePrefs,
-                    builder: (context, prefs, _) => TimeBar(
-                      controller: _chartTime,
-                      units: PanelUnits.fromPrefs(prefs),
-                    ),
+                  // While an area is chosen it steps aside (see
+                  // [_timeBarAside]).
+                  ListenableBuilder(
+                    listenable: Listenable.merge([_tidePrefs, _chartTime]),
+                    builder: (context, _) => _viewArea != null && _timeBarAside
+                        ? const SizedBox.shrink()
+                        : TimeBar(
+                            key: _timeBarKey,
+                            controller: _chartTime,
+                            units: PanelUnits.fromPrefs(_tidePrefs.value),
+                            onGap: _openPanelOf,
+                          ),
                   ),
                   if (_areaEdit != null)
                     AreaEditBar(
@@ -3855,6 +4699,32 @@ class _PointerReadout extends StatelessWidget {
 }
 
 /// One place being picked for the position field [node] of a plugin's panel.
+/// A panel picking its area from the view.
+class _ViewArea {
+  _ViewArea({
+    required this.plugin,
+    required this.panel,
+    required this.title,
+    required this.frame,
+    required this.height,
+    required this.chart,
+    required this.controller,
+  });
+
+  final String plugin;
+  final String panel;
+  final String title;
+
+  /// The frame over the chart, when the panel is a sheet; null when it is
+  /// beside the chart.
+  Rect? frame;
+
+  /// The sheet's height, and the chart's size it was worked out for.
+  double height;
+  Size chart;
+  final ViewAreaController controller;
+}
+
 class _PlacePick {
   _PlacePick(this.plugin, this.panel, this.node, this.reopen);
 

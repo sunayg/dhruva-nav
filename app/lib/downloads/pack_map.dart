@@ -14,6 +14,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
 import '../map/engine_tile_provider.dart';
+import '../map/tile_updates.dart';
 import '../theme.dart';
 import 'downloads_controller.dart';
 
@@ -160,6 +161,7 @@ class _PackMapState extends State<PackMap> {
                 tileProvider: _tiles,
                 maxNativeZoom: 9,
                 tileDisplay: const TileDisplay.instantaneous(),
+                tileUpdateTransformer: afterFrameTileUpdates,
               ),
               PolygonLayer(
                 key: const Key('packOutlines'),

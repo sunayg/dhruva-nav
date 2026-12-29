@@ -11,9 +11,9 @@
 //! use dhruva_plugin_sdk::storage::StorageFile;
 //! use std::io::{Read, Write};
 //!
-//! let mut f = StorageFile::create("forecast/today.bin")?;
+//! let mut f = StorageFile::create("tables/today.bin")?;
 //! f.write_all(&bytes)?;
-//! let mut f = StorageFile::open("forecast/today.bin")?;
+//! let mut f = StorageFile::open("tables/today.bin")?;
 //! let mut back = Vec::new();
 //! f.read_to_end(&mut back)?;
 //! ```
@@ -88,12 +88,14 @@ pub fn io_error(e: HostError) -> io::Error {
     use io::ErrorKind as K;
     match e {
         HostError::NotAllowed => io::Error::new(K::PermissionDenied, "storage is not allowed"),
-        HostError::InvalidInput(m) if m.contains("no such file") => io::Error::new(K::NotFound, m),
+        HostError::NotFound => io::Error::new(K::NotFound, "no such file"),
+        HostError::NoRoom => io::Error::new(K::StorageFull, "no room"),
+        HostError::Offline => io::Error::new(K::NetworkUnreachable, "no internet"),
+        HostError::TimedOut => io::Error::new(K::TimedOut, "timed out"),
         HostError::InvalidInput(m) => io::Error::new(K::InvalidInput, m),
         HostError::RateLimited => io::Error::new(K::WouldBlock, "too many calls a second"),
         HostError::TooLarge => io::Error::new(K::StorageFull, "no room"),
         HostError::Busy => io::Error::new(K::WouldBlock, "the engine is busy with files"),
-        HostError::Unavailable(m) if m.starts_with("no room") => io::Error::new(K::StorageFull, m),
         HostError::Unavailable(m) => io::Error::other(m),
         HostError::Failed(m) => io::Error::other(m),
     }
@@ -288,9 +290,7 @@ mod tests {
             self.gate()?;
             assert!(len as usize <= MAX_PART_BYTES, "a read over one part");
             let files = self.files.borrow();
-            let f = files
-                .get(name)
-                .ok_or_else(|| HostError::InvalidInput("no such file".into()))?;
+            let f = files.get(name).ok_or(HostError::NotFound)?;
             let from = (offset as usize).min(f.len());
             let mut to = (from + len as usize).min(f.len());
             if self.short_reads.get() {
@@ -318,9 +318,7 @@ mod tests {
         fn set_size(&self, name: &str, size: u64) -> Result<(), HostError> {
             self.gate()?;
             let mut files = self.files.borrow_mut();
-            let f = files
-                .get_mut(name)
-                .ok_or_else(|| HostError::InvalidInput("no such file".into()))?;
+            let f = files.get_mut(name).ok_or(HostError::NotFound)?;
             f.resize(size as usize, 0);
             Ok(())
         }
@@ -472,17 +470,14 @@ mod tests {
     fn errors_have_the_kinds_a_plugin_expects() {
         use io::ErrorKind as K;
         let k = |e| io_error(e).kind();
-        assert_eq!(k(HostError::Unavailable("no room".into())), K::StorageFull);
+        assert_eq!(k(HostError::NoRoom), K::StorageFull);
         assert_eq!(k(HostError::TooLarge), K::StorageFull);
         assert_eq!(k(HostError::NotAllowed), K::PermissionDenied);
         assert_eq!(
             k(HostError::InvalidInput("bad name".into())),
             K::InvalidInput
         );
-        assert_eq!(
-            k(HostError::InvalidInput("no such file".into())),
-            K::NotFound
-        );
+        assert_eq!(k(HostError::NotFound), K::NotFound);
         assert_eq!(k(HostError::Busy), K::WouldBlock);
     }
 }

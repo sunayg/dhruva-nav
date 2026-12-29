@@ -19,11 +19,11 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use dhruva_plugin_protocol::{
-    Call, CallId, CallOutput, ColourModeKind, Event, EventKind, FaultKind, FixData, FollowState,
-    FollowStatus, FrameError, FromHost, HostError, LatLon, Level, Limits, MAX_FILE_PART_BYTES,
-    MAX_FRAME_BYTES, MAX_HOST_MSG_COST, Offers, PROTOCOL_VERSION, Permission, PluginId, Reply,
-    ReqId, Request, SampleValues, StorageOp, StoredFile, TimeEvent, ToHost, Value, floats_to_le,
-    read_frame_no_fds_measured, write_frame,
+    Call, CallId, CallOutput, ColourModeKind, Event, EventKind, FaultKind, FieldShow, FixData,
+    FollowState, FollowStatus, FrameError, FromHost, HostError, LatLon, Level, Limits,
+    MAX_FILE_PART_BYTES, MAX_FRAME_BYTES, MAX_HOST_MSG_COST, Offers, PROTOCOL_VERSION, Permission,
+    PluginId, Reply, ReqId, Request, SampleValues, StorageOp, StoredFile, TimeEvent, ToHost, Value,
+    floats_to_le, read_frame_no_fds_measured, write_frame,
 };
 
 use sha2::{Digest as _, Sha256};
@@ -137,7 +137,7 @@ const FIX_EVERY: Duration = Duration::from_secs(1);
 const HOST_EXTRA_BYTES: u64 = 256 << 20;
 /// A plugin is told that the list of fields changed at most this often.
 const FIELDS_EVERY: Duration = Duration::from_secs(1);
-/// The app is told that forecasts changed at most this often.
+/// The app is told that fields changed at most this often.
 const FIELDS_APP_EVERY: Duration = Duration::from_millis(250);
 /// Longest the supervisor sleeps without looking at its timers.
 const MAX_WAIT: Duration = Duration::from_secs(1);
@@ -171,8 +171,11 @@ pub(crate) enum Cmd {
     /// The field store has something to tell (a field was published,
     /// replaced, removed or evicted).
     FieldNotices,
-    /// A field layer was switched or changed its look.
+    /// A test switched a field layer or changed its look.
+    #[cfg(any(test, feature = "test-hooks"))]
     FieldLayerChanged,
+    /// The person switched a plugin's things on or off.
+    ShownChanged(String),
     TurnOn(String),
     /// The user turned it off (the record already says so).
     TurnOff(String),
@@ -488,6 +491,8 @@ struct Plug {
     epoch: Arc<AtomicU64>,
     /// The job the call in flight runs, if it is one.
     job: Option<u64>,
+    /// Set when that job ends: what it started on the network stops.
+    job_over: Arc<AtomicBool>,
     /// The call in flight is an `on-ui` call (the only place `jobs.start`
     /// is allowed): its id, and the panel. The id is compared with
     /// `inflight`, so it needs no clearing.
@@ -560,6 +565,7 @@ impl Plug {
             epoch: Arc::new(AtomicU64::new(0)),
             job: None,
             ui_call: None,
+            job_over: Arc::default(),
             pending_job: None,
             cancel_job: Cell::new(None),
             refusal_logged: None,
@@ -777,7 +783,7 @@ struct Sup {
     next_call: u64,
     /// The next id for a job a plugin starts (`jobs.start`).
     next_job: u64,
-    /// "Forecasts changed" for the app.
+    /// "Fields changed" for the app.
     fields_gate: Gate,
     next_generation: u64,
     foreground: bool,
@@ -804,6 +810,8 @@ struct Sup {
     last_disk: Option<Duration>,
     /// The disk is nearly full: plugins stay stopped.
     disk_low: bool,
+    /// The notice that said so.
+    disk_notice: Option<u64>,
 }
 
 /// A `PickFile` waiting for the person.
@@ -942,10 +950,12 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
         install_lock: Mutex::new(()),
         offered_layers: Mutex::new(BTreeMap::new()),
         offered_panels: Mutex::new(BTreeMap::new()),
+        buttons: Default::default(),
         schemas: Mutex::new(BTreeMap::new()),
         nav,
         log_sink: Mutex::new(None),
         free_space: Mutex::new(None),
+        stopped_panels: Mutex::new(BTreeMap::new()),
         panels: super::panels::Panels::default(),
         jobs: super::jobs::Jobs::default(),
         layers: super::layers::Layers::new(),
@@ -977,23 +987,11 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
         let s = shared.clone();
         time.set_waker(Arc::new(move || s.inbox.wake()));
     }
+    // What a person switched off stays off.
     if let Some(prefs) = &store {
-        // What is shown is safe from eviction as soon as it is published.
-        // At the chart time; weak, so the store does not keep its owner.
-        let weak = Arc::downgrade(&shared);
-        let chart_ms: Arc<dyn Fn() -> i64 + Send + Sync> = Arc::new(move || {
-            let Some(s) = weak.upgrade() else { return 0 };
-            match *lock(&s.chart_time) {
-                Some(ms) => ms,
-                None => {
-                    let now = s.drafts.now().timestamp_millis();
-                    now.saturating_sub(now.rem_euclid(60_000))
-                }
-            }
-        });
-        shared
-            .fields
-            .set_pin_source(super::field_render::pin_source(prefs.clone(), chart_ms));
+        for plugin in prefs.hidden_plugins() {
+            shared.fields.set_hidden(&plugin, true);
+        }
     }
     let manager = Arc::new(PluginManager::from_parts(shared.clone(), launcher.clone()));
     let (Some(store), Some(launcher)) = (store, launcher) else {
@@ -1168,6 +1166,7 @@ impl Sup {
             next_picked: 1,
             last_disk: None,
             disk_low: false,
+            disk_notice: None,
         };
         let (list, skipped) = sup.store.list_with_errors();
         for (id, why) in &skipped {
@@ -1305,6 +1304,9 @@ impl Sup {
         if let Some(t) = self.shared.panels.next_due() {
             due(t);
         }
+        if let Some(t) = self.shared.buttons.next_due() {
+            due(t);
+        }
         if let Some(t) = self.fields_gate.next_due(FIELDS_APP_EVERY) {
             due(t);
         }
@@ -1352,6 +1354,7 @@ impl Sup {
             self.emit(PluginEvent::PanelChanged { id, panel });
         }
         self.jobs_changed(self.shared.jobs.due(now));
+        self.buttons_changed(self.shared.buttons.due(now));
         if self.fields_gate.due(now, FIELDS_APP_EVERY) {
             self.emit(PluginEvent::FieldsChanged);
         }
@@ -1498,9 +1501,9 @@ impl Sup {
                 .collect();
             eprintln!("dhruva: the disk is nearly full ({free} bytes free): stopping plugins");
             for id in ids {
-                self.halt(&id, Halt::Disk, "The disk is nearly full");
+                self.halt(&id, Halt::Disk, super::DISK_LOW_REASON);
             }
-            self.set_notice(DISK_NOTICE);
+            self.disk_notice = Some(self.set_notice(DISK_NOTICE));
         } else if self.disk_low && free > DISK_RESUME_ABOVE {
             self.disk_low = false;
             self.shared.disk_low.store(false, Ordering::SeqCst);
@@ -1509,6 +1512,9 @@ impl Sup {
                 if st.notice.as_deref() == Some(DISK_NOTICE) {
                     st.notice = None;
                 }
+            }
+            if let Some(id) = self.disk_notice.take() {
+                self.emit(PluginEvent::NoticeOver { id });
             }
             let ids: Vec<String> = self
                 .plugs
@@ -1585,13 +1591,35 @@ impl Sup {
             return;
         }
         p.state = state.clone();
+        let offered = if state != PluginState::Running {
+            lock(&self.shared.offered_panels).remove(id)
+        } else {
+            None
+        };
+        {
+            let mut stopped = lock(&self.shared.stopped_panels);
+            match state {
+                PluginState::Stopped { .. } | PluginState::TurnedOff { .. } => {
+                    if let Some(mut panels) = offered {
+                        panels.retain(|p| p.2);
+                        stopped.insert(id.to_string(), panels);
+                    }
+                }
+                PluginState::Off | PluginState::Running => {
+                    stopped.remove(id);
+                }
+                // Loading again: the row stays until it is back.
+                PluginState::Starting => {}
+            }
+        }
         if state != PluginState::Running {
             lock(&self.shared.offered_layers).remove(id);
-            lock(&self.shared.offered_panels).remove(id);
             lock(&self.shared.schemas).remove(id);
             // What people did in its panels is not for a plugin that is
             // not running.
             lock(&self.shared.ui).remove(id);
+            let tell = self.shared.buttons.clear_plugin(id, self.now());
+            self.buttons_changed(tell);
             // A layer it was in the middle of sending is not finished by a
             // plugin that is not running. (What the app already sees stays.)
             self.shared.layers.stop_plugin(id);
@@ -1637,7 +1665,8 @@ impl Sup {
         }
     }
 
-    fn set_notice(&self, text: &str) {
+    /// A notice of Dhruva's own; returns its number.
+    fn set_notice(&self, text: &str) -> u64 {
         lock(&self.shared.status).notice = Some(text.to_string());
         let view = self.shared.notices.publish(|id| NoticeView {
             id,
@@ -1649,19 +1678,29 @@ impl Sup {
             sound: false,
             folded: 0,
         });
+        let number = view.id;
         self.emit(PluginEvent::Notice(view));
+        number
+    }
+
+    /// The name of an installed plugin that no longer fits this app's API.
+    fn outdated(&self, id: &str) -> Option<String> {
+        let api = self.installed_manifest(id)?.api;
+        (super::package::api_fit(&api) != super::package::ApiFit::Fits)
+            .then(|| self.plugin_name(id))
+    }
+
+    fn installed_manifest(&self, id: &str) -> Option<super::package::Manifest> {
+        let dir = self.shared.files.as_ref()?.folder(id).ok()?;
+        let bytes = std::fs::read(dir.join(super::code::MANIFEST)).ok()?;
+        super::package::read_manifest(&bytes).ok()
     }
 
     /// The name of a plugin for its notices: the one in its manifest, or its
     /// id if there is none (it is plain text, 80 characters at most).
     fn plugin_name(&self, id: &str) -> String {
         let name = self
-            .shared
-            .files
-            .as_ref()
-            .and_then(|f| f.folder(id).ok())
-            .and_then(|d| std::fs::read(d.join(super::code::MANIFEST)).ok())
-            .and_then(|b| super::package::read_manifest(&b).ok())
+            .installed_manifest(id)
             .map(|m| m.name)
             .filter(|n| !n.trim().is_empty());
         super::notices::clean_title(name.as_deref().unwrap_or(id))
@@ -1980,7 +2019,7 @@ impl Sup {
             return;
         };
         if self.disk_low {
-            self.halt(id, Halt::Disk, "The disk is nearly full");
+            self.halt(id, Halt::Disk, super::DISK_LOW_REASON);
             return;
         }
         // A key the project withdrew may be stolen: what it signed does not
@@ -1995,6 +2034,20 @@ impl Sup {
                 id,
                 PluginState::Stopped {
                     reason: super::KEY_WITHDRAWN_TEXT.into(),
+                },
+            );
+            return;
+        }
+        // Built for an API this app does not have: it cannot load, so it
+        // offers no panel. Its Menu row, by its name, is where a person
+        // hears why. Not a fault, so no strike; its files stay as they are.
+        if let Some(name) = self.outdated(id) {
+            lock(&self.shared.stopped_panels)
+                .insert(id.to_string(), vec![(String::new(), String::new(), true)]);
+            self.set_state(
+                id,
+                PluginState::Stopped {
+                    reason: format!("{name} needs an update to work with this version of Dhruva."),
                 },
             );
             return;
@@ -2571,10 +2624,10 @@ impl Sup {
         }
         let layers: Vec<String> = offers.layers.iter().map(|l| l.id.clone()).collect();
         lock(&self.shared.offered_layers).insert(id.to_string(), layers);
-        let panels: Vec<(String, String)> = offers
+        let panels: Vec<(String, String, bool)> = offers
             .panels
             .iter()
-            .map(|p| (p.id.clone(), p.title.clone()))
+            .map(|p| (p.id.clone(), p.title.clone(), p.menu))
             .collect();
         lock(&self.shared.offered_panels).insert(id.to_string(), panels);
         let named: Vec<(String, String)> = offers
@@ -2660,7 +2713,13 @@ impl Sup {
             .find(|(_, p)| p.kind() == kind && p.inflight == Some(id))
             .map(|(pid, p)| {
                 p.inflight = None;
-                (pid.clone(), p.job.take())
+                let job = p.job.take();
+                if job.is_some() {
+                    // A press `jobs.wait` gave is over with the job.
+                    p.ui_call = None;
+                    p.job_over.store(true, Ordering::SeqCst);
+                }
+                (pid.clone(), job)
             });
         // A host answers only calls it was given. A call of the other host is
         // not ours to clear: that host is lying.
@@ -2791,7 +2850,7 @@ impl Sup {
                 },
             );
         }
-        self.set_notice(reason);
+        let _ = self.set_notice(reason);
         for k in KINDS {
             self.kill_host(k, Cause::Quiet);
         }
@@ -3025,7 +3084,12 @@ impl Sup {
                 }
             }
             Cmd::FieldNotices => self.deliver_field_notices(),
-            Cmd::FieldLayerChanged => self.fields_gate.mark(),
+            #[cfg(any(test, feature = "test-hooks"))]
+            Cmd::FieldLayerChanged => {
+                self.deliver_field_notices();
+                self.fields_gate.mark();
+            }
+            Cmd::ShownChanged(id) => self.shown_changed(&id),
             Cmd::Settings(id, json) => {
                 if let Some(p) = self.plugs.get_mut(&id)
                     && p.state == PluginState::Running
@@ -3110,6 +3174,7 @@ impl Sup {
             self.next_call += 1;
             p.inflight = Some(call_id);
             p.job = Some(job);
+            p.job_over = Arc::default();
         }
     }
 
@@ -3215,7 +3280,10 @@ impl Sup {
         lock(&self.shared.states).remove(id);
         lock(&self.shared.offered_layers).remove(id);
         lock(&self.shared.offered_panels).remove(id);
+        lock(&self.shared.stopped_panels).remove(id);
         lock(&self.shared.ui).remove(id);
+        let tell = self.shared.buttons.clear_plugin(id, self.now());
+        self.buttons_changed(tell);
         self.clear_layers(id);
         self.shared.panels.clear_plugin(id);
         self.shared.notices.clear_plugin(id);
@@ -3374,6 +3442,7 @@ impl Sup {
                 self.next_call += 1;
                 p.inflight = Some(call_id);
                 p.job = Some(j.job);
+                p.job_over = Arc::default();
                 let tell = self.shared.jobs.running(id, j.job, now);
                 self.jobs_changed(tell);
             } else {
@@ -3556,6 +3625,7 @@ impl Sup {
                             | Request::RemoveLayer(_)
                             | Request::SetPanel { .. }
                             | Request::UpdateNode { .. }
+                            | Request::SetChartButtons(_)
                     ) =>
             {
                 self.answer(kind, id, req, request, now)
@@ -3662,7 +3732,10 @@ impl Sup {
         now: Duration,
     ) -> Served {
         if let Some(req) = req
-            && matches!(request, Request::Fetch(_) | Request::PickFile { .. })
+            && matches!(
+                request,
+                Request::Fetch(_) | Request::StartFetch(_) | Request::PickFile { .. }
+            )
         {
             return self.serve_io(kind, id, req, request, now);
         }
@@ -3768,6 +3841,11 @@ impl Sup {
                 services::clean_log_text(&l.text)
             ));
         }
+        // Not held to the 100 calls a second: the host asks over and over
+        // while the plugin waits, and waits for each answer.
+        if let Request::NextPress { job } = request {
+            return self.next_press(id, job);
+        }
         if let Err(e) = self.rate_ok(id, now) {
             // A notice over the rate is not shown, but it is counted with
             // the ones folded into the next.
@@ -3782,6 +3860,9 @@ impl Sup {
                 | Request::UpdateNode { .. }
                 | Request::Notice(_)
                 | Request::Progress { .. }
+                | Request::SetChartButtons(_)
+                | Request::OpenPanel(_)
+                | Request::ClosePanel
         ) {
             return self.serve_ui(id, request, now);
         }
@@ -3813,12 +3894,52 @@ impl Sup {
                 self.propose(id, d)
             }
             Request::StartJob { name, args } => self.start_job(id, name, args, now),
+            Request::FieldsShow(list) => self.show_fields(id, list),
             // Handled by `serve_io`.
-            Request::Fetch(_) | Request::PickFile { .. } => {
+            Request::Fetch(_) | Request::StartFetch(_) | Request::PickFile { .. } => {
                 Err(HostError::Failed("not handled here".into()))
             }
             // Handled by `serve`.
             _ => Err(HostError::Failed("not handled here".into())),
+        }
+    }
+
+    /// `jobs.wait` asks for a press: the oldest one waiting, taken off the
+    /// queue as `pump` would take it. It counts as `on-ui` until the next
+    /// ask.
+    fn next_press(&mut self, id: &str, job: u64) -> Result<Reply, HostError> {
+        let p = self.plugs.get_mut(id).ok_or(HostError::NotAllowed)?;
+        if p.job != Some(job) {
+            return Err(HostError::NotAllowed);
+        }
+        p.ui_call = None;
+        let call = p.inflight;
+        Self::drop_off_actions(&self.shared, id);
+        let next = lock(&self.shared.ui)
+            .get_mut(id)
+            .and_then(|q| q.pop_front());
+        let press = next.map(|(panel, node, action)| {
+            if let Some(p) = self.plugs.get_mut(id) {
+                p.ui_call = call.map(|c| (c, panel.clone()));
+            }
+            dhruva_plugin_protocol::PanelPress {
+                panel,
+                node,
+                action,
+            }
+        });
+        Ok(Reply::Press(press))
+    }
+
+    /// The panel a person is using right now. Only while the plugin runs
+    /// `on-ui`, that is, right after a person pressed something: from init,
+    /// an event, a command or a job it is refused, whether or not a job is
+    /// running.
+    fn pressed(&self, id: &str) -> Result<String, HostError> {
+        let p = self.plugs.get(id).ok_or(HostError::NotAllowed)?;
+        match (&p.ui_call, p.inflight) {
+            (Some((call, panel)), Some(inflight)) if *call == inflight => Ok(panel.clone()),
+            _ => Err(HostError::NotAllowed),
         }
     }
 
@@ -3834,14 +3955,8 @@ impl Sup {
         now: Duration,
     ) -> Result<Reply, HostError> {
         let next = self.next_job;
+        let pressed = self.pressed(id)?;
         let p = self.plugs.get_mut(id).ok_or(HostError::NotAllowed)?;
-        // Only while the plugin runs `on-ui`, that is, right after a person
-        // pressed something. From init, an event, a command or a job it is
-        // refused, whether or not a job is running.
-        let pressed = match (&p.ui_call, p.inflight) {
-            (Some((call, panel)), Some(inflight)) if *call == inflight => panel.clone(),
-            _ => return Err(HostError::NotAllowed),
-        };
         let info = p
             .offers
             .as_ref()
@@ -4008,15 +4123,47 @@ impl Sup {
         match request {
             Request::SetPanel { panel, tree } => {
                 self.panel_offered(id, &panel)?;
+                self.check_rows(id, &tree)?;
                 let r = self.shared.panels.set(id, &panel, tree, now);
                 Self::drop_off_actions(&self.shared, id);
                 self.panel_done(id, panel, r, now)
             }
             Request::UpdateNode { panel, node } => {
                 self.panel_offered(id, &panel)?;
+                self.check_rows(id, &node)?;
                 let r = self.shared.panels.update_node(id, &panel, node, now);
                 Self::drop_off_actions(&self.shared, id);
                 self.panel_done(id, panel, r, now)
+            }
+            Request::SetChartButtons(mut buttons) => {
+                super::chart_buttons::check(&mut buttons)?;
+                for b in &buttons {
+                    if let Some(panel) = &b.opens {
+                        self.panel_offered(id, panel)?;
+                    }
+                    for cell in &b.label {
+                        self.check_cell(id, cell)?;
+                    }
+                }
+                let tell = self.shared.buttons.set(id, buttons, now);
+                self.buttons_changed(tell);
+                Ok(Reply::Done)
+            }
+            Request::OpenPanel(panel) => {
+                self.pressed(id)?;
+                self.panel_offered(id, &panel)?;
+                self.emit(PluginEvent::OpenPanel {
+                    plugin: id.to_string(),
+                    panel,
+                });
+                Ok(Reply::Done)
+            }
+            Request::ClosePanel => {
+                self.pressed(id)?;
+                self.emit(PluginEvent::ClosePanel {
+                    plugin: id.to_string(),
+                });
+                Ok(Reply::Done)
             }
             Request::Notice(n) => {
                 self.may(id, Permission::Notices)?;
@@ -4058,7 +4205,16 @@ impl Sup {
         let queued = match request {
             Request::Fetch(f) => self
                 .rate_ok(id, now)
-                .and_then(|()| self.queue_fetch(kind, id, req, f)),
+                .and_then(|()| self.queue_fetch(kind, id, req, f, None)),
+            Request::StartFetch(f) => self
+                .rate_ok(id, now)
+                .and_then(|()| {
+                    let p = self.plugs.get(id).ok_or(HostError::NotAllowed)?;
+                    p.job
+                        .map(|_| p.job_over.clone())
+                        .ok_or(HostError::NotAllowed)
+                })
+                .and_then(|over| self.queue_fetch(kind, id, req, f, Some(over))),
             Request::PickFile { title, extensions } => self
                 .rate_ok(id, now)
                 .and_then(|()| self.may(id, Permission::Files))
@@ -4077,16 +4233,15 @@ impl Sup {
         id: &str,
         req: ReqId,
         f: dhruva_plugin_protocol::FetchRequest,
+        job_over: Option<Arc<AtomicBool>>,
     ) -> Result<(), HostError> {
         self.may(id, Permission::Network)?;
         // The whole broker is unused when the switch is off.
         if !self.store.internet_on() {
-            return Err(HostError::Unavailable(
-                "Plugins may not use the internet".into(),
-            ));
+            return Err(HostError::NotAllowed);
         }
         if self.disk_low {
-            return Err(HostError::Unavailable("The disk is nearly full".into()));
+            return Err(HostError::NoRoom);
         }
         let p = self.plugs.get(id).ok_or(HostError::NotAllowed)?;
         net::precheck(&f, p.info.storage_bytes, p.quota.over())?;
@@ -4107,6 +4262,7 @@ impl Sup {
             quota: p.quota.clone(),
             epoch: p.epoch.clone(),
             want: p.epoch.load(Ordering::SeqCst),
+            job_over,
         };
         let pool = self.shared.fetches.clone();
         pool.submit(
@@ -4121,7 +4277,7 @@ impl Sup {
                 // Whatever the result, a plugin that was turned off, reloaded
                 // or removed since the request began is not answered: the
                 // answer would reach what runs under its name now.
-                let gone = ctx.epoch.load(Ordering::SeqCst) != ctx.want;
+                let gone = ctx.epoch.load(Ordering::SeqCst) != ctx.want || ctx.job_over();
                 match result {
                     // The plugin went away meanwhile: nobody to tell.
                     _ if gone => {}
@@ -4463,6 +4619,109 @@ impl Sup {
         )
     }
 
+    /// A plugin's fields, layers and buttons came or went: the app reads
+    /// them all again.
+    fn shown_changed(&mut self, id: &str) {
+        self.deliver_field_notices();
+        self.fields_gate.mark();
+        self.buttons_changed(self.shared.buttons.touch(self.now()));
+        let layers = lock(&self.shared.offered_layers).get(id).cloned();
+        for layer in layers.unwrap_or_default() {
+            self.emit(PluginEvent::LayerChanged {
+                id: id.to_string(),
+                layer,
+            });
+        }
+    }
+
+    /// `fields.show`. From a job a person started it also switches the
+    /// plugin on again.
+    fn show_fields(&mut self, id: &str, list: &[FieldShow]) -> Result<Reply, HostError> {
+        let list: Vec<_> = list
+            .iter()
+            .map(|s| (s.field.clone(), s.look.into()))
+            .collect();
+        self.shared.fields.show(id, &list)?;
+        self.deliver_field_notices();
+        let job = self.plugs.get(id).and_then(|p| p.job);
+        if let Some(job) = job {
+            // The app is told when the job ends, at the latest.
+            self.shared
+                .jobs
+                .showed(id, job, !list.is_empty(), self.now());
+        }
+        if job.is_some()
+            && self.shared.fields.is_hidden(id)
+            && self.store.set_shown(id, true).is_ok()
+        {
+            self.shared.fields.set_hidden(id, false);
+            self.shown_changed(id);
+        }
+        Ok(Reply::Done)
+    }
+
+    fn buttons_changed(&self, tell: bool) {
+        if tell {
+            self.emit(PluginEvent::ChartButtonsChanged);
+        }
+    }
+
+    /// A value in a cell of a row or a chart button: its numbers and times,
+    /// and that the plugin may read the fields it names. An id of no field is
+    /// allowed (it may have just gone).
+    fn check_cell(&self, id: &str, cell: &dhruva_plugin_protocol::Cell) -> Result<(), HostError> {
+        use dhruva_plugin_protocol::{cell_time, cell_values};
+        cell_values(cell, "cell")
+            .and_then(|()| cell_time(cell, "cell time"))
+            .map_err(HostError::InvalidInput)?;
+        let dhruva_plugin_protocol::Cell::FieldHere(fields) = cell else {
+            return Ok(());
+        };
+        if fields.len() > dhruva_plugin_protocol::MAX_FIELD_HERE_IDS {
+            return Err(HostError::TooLarge);
+        }
+        let foreign = fields.iter().any(|f| {
+            self.shared
+                .fields
+                .publisher_of(f)
+                .is_some_and(|publisher| publisher != id)
+        });
+        if foreign && self.may(id, Permission::FieldsRead).is_err() {
+            return Err(HostError::InvalidInput(
+                "a field this plugin may not read".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Every `rows` node of a tree: its ids, and the values in its cells.
+    fn check_rows(&self, id: &str, root: &dhruva_plugin_protocol::UiNode) -> Result<(), HostError> {
+        let mut todo = vec![root];
+        while let Some(n) = todo.pop() {
+            if let dhruva_plugin_protocol::UiKind::Rows { rows, .. } = &n.kind {
+                if rows.len() > dhruva_plugin_protocol::MAX_UI_ROWS {
+                    return Err(HostError::TooLarge);
+                }
+                let mut ids = std::collections::HashSet::new();
+                for row in rows {
+                    dhruva_plugin_protocol::check_id(&row.id, "row")
+                        .map_err(HostError::InvalidInput)?;
+                    if !ids.insert(row.id.as_str()) {
+                        return Err(HostError::InvalidInput("two rows have the same id".into()));
+                    }
+                    if row.detail.len() > dhruva_plugin_protocol::MAX_ROW_CELLS {
+                        return Err(HostError::TooLarge);
+                    }
+                    for cell in row.detail.iter().chain(&row.value) {
+                        self.check_cell(id, cell)?;
+                    }
+                }
+            }
+            todo.extend(n.children.iter());
+        }
+        Ok(())
+    }
+
     fn panel_offered(&self, id: &str, panel: &str) -> Result<(), HostError> {
         let offered = self
             .plugs
@@ -4739,7 +4998,7 @@ fn storage_names(op: &StorageOp) -> Vec<&str> {
 /// "No room": a write that would pass the quota and a full disk look the
 /// same to a plugin (it can do nothing about which).
 fn no_room() -> HostError {
-    HostError::Unavailable("no room".into())
+    HostError::NoRoom
 }
 
 /// One storage call on the plugin's folder. Writes and growth are refused
@@ -4750,7 +5009,6 @@ fn run_storage(f: &Folder, op: StorageOp, shared: &Shared) -> Result<Reply, Host
     let room = |r: Result<(), HostError>| {
         r.map_err(|e| match e {
             HostError::TooLarge => no_room(),
-            HostError::Unavailable(t) if t.starts_with("no room") => no_room(),
             e => e,
         })
     };

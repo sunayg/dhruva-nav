@@ -9,6 +9,9 @@
 //! empty list is a pass.
 
 use dhruva_plugin_protocol::{
+    ButtonStyle, Cell, ChartButton, HostError, MAX_BUTTON_CHARS, MAX_CHART_BUTTONS, UiKind,
+};
+use dhruva_plugin_protocol::{
     DraftProposal, Geometry, LayerData, MAX_PANEL_DEPTH, MAX_PANEL_NODES, Notice, ProposedData,
     UiNode,
 };
@@ -124,13 +127,48 @@ pub fn check_panel(panel: &str, root: &UiNode) -> Vec<String> {
     out
 }
 
+/// The buttons of `ui.set-chart-buttons`, within the engine's limits.
+pub fn check_chart_buttons(buttons: &[ChartButton]) -> Result<(), HostError> {
+    let chars = |b: &ChartButton| -> usize {
+        b.label
+            .iter()
+            .filter_map(|c| match c {
+                Cell::Text(t) => Some(t.chars().count()),
+                _ => None,
+            })
+            .sum()
+    };
+    if buttons.len() > MAX_CHART_BUTTONS || buttons.iter().any(|b| chars(b) > MAX_BUTTON_CHARS) {
+        return Err(HostError::TooLarge);
+    }
+    Ok(())
+}
+
 /// Hints the app does not know. Not a mistake (the app ignores them), but
-/// often a misspelt one. API 1.0 defines no hint.
+/// often a misspelt one. It knows `area` = `view` on an area, `pin` =
+/// `bottom` on any node, `look` = `quiet` on a normal button and `opens` =
+/// `more` on rows.
 pub fn unknown_hints(panel: &str, root: &UiNode) -> Vec<String> {
     let mut out = Vec::new();
     let mut todo = vec![root];
     while let Some(n) = todo.pop() {
-        for (name, _) in &n.hints {
+        for (name, value) in &n.hints {
+            let known = match (name.as_str(), value.as_str()) {
+                ("area", "view") => matches!(n.kind, UiKind::Area { .. }),
+                ("pin", "bottom") => true,
+                ("look", "quiet") => matches!(
+                    n.kind,
+                    UiKind::Button {
+                        style: ButtonStyle::Normal,
+                        ..
+                    }
+                ),
+                ("opens", "more") => matches!(n.kind, UiKind::Rows { .. }),
+                _ => false,
+            };
+            if known {
+                continue;
+            }
             out.push(format!(
                 "panel {panel:?}: hint {name:?} on node {:?} is not known",
                 n.id
@@ -227,4 +265,48 @@ pub fn check_draft(d: &DraftProposal) -> Vec<String> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_hints_the_app_knows_are_not_named() {
+        let area = |value: &str| {
+            let kind = UiKind::Area {
+                label: "Area".into(),
+                at: None,
+            };
+            let mut n = UiNode::new("a", kind, vec![]);
+            n.hints = vec![("area".into(), value.into())];
+            unknown_hints("main", &n).len()
+        };
+        assert_eq!(area("view"), 0);
+        assert_eq!(area("elsewhere"), 1);
+
+        let button = |style| UiKind::Button {
+            label: "Get".into(),
+            style,
+        };
+        let rows = UiKind::Rows {
+            label: String::new(),
+            rows: vec![],
+            selected: None,
+        };
+        let warned = |kind: &UiKind, name: &str, value: &str| {
+            let mut n = UiNode::new("n", kind.clone(), vec![]);
+            n.hints = vec![(name.into(), value.into())];
+            unknown_hints("main", &n).len()
+        };
+        let normal = button(ButtonStyle::Normal);
+        assert_eq!(warned(&normal, "pin", "bottom"), 0);
+        assert_eq!(warned(&rows, "pin", "bottom"), 0);
+        assert_eq!(warned(&normal, "pin", "top"), 1);
+        assert_eq!(warned(&normal, "look", "quiet"), 0);
+        // Only a normal button can be drawn quiet.
+        assert_eq!(warned(&button(ButtonStyle::Primary), "look", "quiet"), 1);
+        assert_eq!(warned(&rows, "opens", "more"), 0);
+        assert_eq!(warned(&normal, "opens", "more"), 1);
+    }
 }
