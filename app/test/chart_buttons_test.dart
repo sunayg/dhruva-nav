@@ -355,6 +355,45 @@ void main() {
     });
   }
 
+  // A chart too low for the column keeps only what has to be seen.
+  for (final small in const [Size(780, 360), Size(914, 411), Size(320, 480)]) {
+    eachVariant('a warning stays on a ${small.width.round()} by '
+        '${small.height.round()} window', (tester, v) async {
+      api.chartButtonList = [
+        button('what', [text('Wind')]),
+        button('get', [text('Look out')], level: PluginLevelDto.warning),
+      ];
+      await start(tester, v, size: small);
+      api.simulating.value = true;
+      await settle(tester);
+      expect(chip('get').hitTestable(), findsOneWidget);
+      expect(chip('what'), findsNothing);
+      expect(find.textContaining('SIMULATOR'), findsOneWidget);
+      final mob = find.byKey(const Key('mobButton')).hitTestable();
+      expect(mob, findsOneWidget);
+      expect(
+        tester.getRect(chip('get')).overlaps(tester.getRect(mob)),
+        isFalse,
+      );
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  eachVariant('more warnings than the chart is high for scroll, and do not '
+      'overflow', (tester, v) async {
+    api.chartButtonList = [
+      for (var i = 0; i < 9; i++)
+        button('w$i', [text('Warning $i')], level: PluginLevelDto.warning),
+    ];
+    await start(tester, v, size: const Size(360, 640));
+    expect(tester.takeException(), isNull);
+    // The bottom one is in view, the top one a drag away.
+    expect(chip('w8').hitTestable(), findsOneWidget);
+    await tester.ensureVisible(chip('w0'));
+    await tester.pumpAndSettle();
+    expect(chip('w0').hitTestable(), findsOneWidget);
+  });
+
   eachVariant('warnings stay out of More, however many, in their order', (
     tester,
     v,

@@ -44,12 +44,17 @@ class ChartButtons extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final sizes = DhruvaSizes.of(context);
-    final across = math.min(
+    var across = math.min(
       _mostAcross,
       ((width + sizes.gapSmall) / (sizes.chartButtonWidth + sizes.gapSmall))
           .floor(),
     );
+    // Where not even one fits, one that has to be seen takes what there is.
+    if (across < 1 && width >= sizes.button && buttons.any(mustBeSeen)) {
+      across = 1;
+    }
     if (buttons.isEmpty || across < 1) return const SizedBox.shrink();
+    final chipWidth = math.min(sizes.chartButtonWidth, width);
     final room = across * _rows;
     final more = buttons.length > room;
     final kept = more ? _kept(buttons, room - 1) : buttons.toSet();
@@ -58,17 +63,18 @@ class ChartButtons extends StatelessWidget {
     final rest = buttons.where((b) => !kept.contains(b)).toList();
     return ConstrainedBox(
       constraints: BoxConstraints(
-        maxWidth:
-            across * sizes.chartButtonWidth + (across - 1) * sizes.gapSmall,
+        maxWidth: across * chipWidth + (across - 1) * sizes.gapSmall,
       ),
       child: Wrap(
         spacing: sizes.gapSmall,
         runSpacing: sizes.gapSmall,
         children: [
-          for (final b in shown) _button(context, b, () => onPress(b)),
+          for (final b in shown)
+            _button(context, b, () => onPress(b), chipWidth),
           if (more)
             _Chip(
               key: const Key('chartButtonsMore'),
+              width: chipWidth,
               onPressed: () => _showRest(context, rest),
               child: const Text('More'),
             ),
@@ -76,6 +82,11 @@ class ChartButtons extends StatelessWidget {
       ),
     );
   }
+
+  /// A button that has to be seen without a tap: a warning, or one that is
+  /// only there because the chart shows nothing of its plugin's here.
+  static bool mustBeSeen(ChartButtonDto b) =>
+      b.outsideOnly || b.level == PluginLevelDto.warning;
 
   /// The buttons that are not put under "More" when [places] is all there
   /// is room for. A warning, and a button that is only there because the
@@ -85,7 +96,7 @@ class ChartButtons extends StatelessWidget {
   static Set<ChartButtonDto> _kept(List<ChartButtonDto> all, int places) {
     final urgent = [
       for (final b in all)
-        if (b.outsideOnly || b.level == PluginLevelDto.warning) b,
+        if (mustBeSeen(b)) b,
     ];
     return {
       ...urgent,
@@ -95,12 +106,18 @@ class ChartButtons extends StatelessWidget {
     };
   }
 
-  Widget _button(BuildContext context, ChartButtonDto b, VoidCallback press) {
+  Widget _button(
+    BuildContext context,
+    ChartButtonDto b,
+    VoidCallback press, [
+    double? width,
+  ]) {
     final caution = Theme.of(context).extension<DhruvaColors>()!.warning;
     final ctx = cells(b.plugin);
     final warning = b.level == PluginLevelDto.warning;
     return _Chip(
       key: Key('${keyPrefix}_${b.plugin}_${b.id}'),
+      width: width,
       onPressed: press,
       border: warning ? caution : null,
       child: Text.rich(
@@ -143,7 +160,11 @@ class _Chip extends StatelessWidget {
     required this.onPressed,
     required this.child,
     this.border,
+    this.width,
   });
+
+  /// Narrower than the usual, where that does not fit.
+  final double? width;
 
   final VoidCallback onPressed;
   final Widget child;
@@ -153,12 +174,13 @@ class _Chip extends StatelessWidget {
   Widget build(BuildContext context) {
     final sizes = DhruvaSizes.of(context);
     final colors = Theme.of(context).extension<DhruvaColors>()!;
+    final wide = width ?? sizes.chartButtonWidth;
     return SizedBox(
-      width: sizes.chartButtonWidth,
+      width: wide,
       child: OutlinedButton(
         style: OutlinedButton.styleFrom(
           backgroundColor: colors.panel,
-          minimumSize: Size(sizes.chartButtonWidth, sizes.button),
+          minimumSize: Size(wide, sizes.button),
           padding: EdgeInsets.symmetric(
             horizontal: sizes.gapSmall,
             vertical: sizes.shortGap,

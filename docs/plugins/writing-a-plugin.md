@@ -313,7 +313,8 @@ ui::set_chart_buttons(&[ChartButton {
 - The app decides where the buttons sit, and hides them while an alarm, man
   overboard, a pick or a route edit has the screen.
 - When there is no room for every button, the app puts some under "More".
-  A `warning` button and an `outside_only` button are never put there.
+  A `warning` button and an `outside_only` button are never put there. On a
+  chart too low for the column, they are the only buttons left.
 
 **Ages and values in cells.** `Cell::Age` is shown as "just now", "3 min
 old", "6 h old" or "2 days old". The app keeps it right, also when your

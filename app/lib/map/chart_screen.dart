@@ -1465,10 +1465,11 @@ class _ChartScreenState extends State<ChartScreen> {
   }
 
   /// Bottom left of the chart: the colour scale and the plugins' buttons.
-  /// A chart too low for them has neither.
+  /// A chart too low for them has only the buttons that have to be seen (a
+  /// warning, or one for a place its plugin shows nothing of).
   Widget _chartControls(double width, double height) {
     final sizes = DhruvaSizes.of(context);
-    if (height < sizes.chartButtonsFloor) return const SizedBox.shrink();
+    final low = height < sizes.chartButtonsFloor;
     return ListenableBuilder(
       listenable: Listenable.merge([
         _cameraNote,
@@ -1480,13 +1481,18 @@ class _ChartScreenState extends State<ChartScreen> {
       builder: (context, _) {
         if (_chartButtonsHidden) return const SizedBox.shrink();
         final t = _chartTime.time.utcMs;
-        final shaded = _chartTime.fields
-            .where((l) => l.on_ && l.wash && fieldInRange(l, t))
-            .firstOrNull;
+        final shaded = low
+            ? null
+            : _chartTime.fields
+                  .where((l) => l.on_ && l.wash && fieldInRange(l, t))
+                  .firstOrNull;
         final buttons = [
           for (final b in _chartButtons)
-            if (!b.outsideOnly || _midOutside(b.plugin)) b,
+            if ((!b.outsideOnly || _midOutside(b.plugin)) &&
+                (!low || ChartButtons.mustBeSeen(b)))
+              b,
         ];
+        if (low && buttons.isEmpty) return const SizedBox.shrink();
         return Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -3892,16 +3898,26 @@ class _ChartScreenState extends State<ChartScreen> {
                                           crossAxisAlignment:
                                               CrossAxisAlignment.start,
                                           children: [
-                                            _chartControls(
-                                              box.maxWidth -
-                                                  sizes.gapSmall -
-                                                  (wide
-                                                      ? sizes.gapSmall
-                                                      : inset +
-                                                            pad.right +
-                                                            buttons +
-                                                            sizes.gapSmall),
-                                              box.maxHeight,
+                                            // More of them than the chart
+                                            // is high scroll; the chart
+                                            // still drags between them.
+                                            Flexible(
+                                              child: SingleChildScrollView(
+                                                reverse: true,
+                                                hitTestBehavior: HitTestBehavior
+                                                    .deferToChild,
+                                                child: _chartControls(
+                                                  box.maxWidth -
+                                                      sizes.gapSmall -
+                                                      (wide
+                                                          ? sizes.gapSmall
+                                                          : inset +
+                                                                pad.right +
+                                                                buttons +
+                                                                sizes.gapSmall),
+                                                  box.maxHeight,
+                                                ),
+                                              ),
                                             ),
                                             if (credit)
                                               ValueListenableBuilder<String?>(
