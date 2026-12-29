@@ -208,14 +208,17 @@ class DefaultSettingsPlatform implements SettingsPlatform {
     final allowed = [for (final e in extensions) e.toLowerCase()];
     try {
       String? path;
-      if (allowed.isEmpty) {
+      // Android's picker filters by type, not by name: an extension it
+      // knows no type for (.grb2, .pol) is greyed out, with nothing left to
+      // pick (#220). It is asked for any file, checked below.
+      if (allowed.isEmpty || _android) {
         path = await _dataFilePicker(title, null);
       } else {
         try {
           path = await _dataFilePicker(title, allowed);
         } catch (_) {
-          // Android may refuse an extension it knows no type for: ask for
-          // any file and check the extension below.
+          // A picker may refuse an extension: ask for any file and check
+          // the extension below.
           path = await _dataFilePicker(title, null);
         }
       }
