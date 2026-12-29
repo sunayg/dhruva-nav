@@ -8,9 +8,13 @@ import 'dart:math' as math;
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/mob/mob_watch.dart';
+import 'package:dhruva/plugins/field_layer.dart';
 import 'package:dhruva/plugins/view_area.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_map/flutter_map.dart';
+import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
+    show Int64List;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
@@ -196,6 +200,141 @@ void main() {
       await tester.dragFrom(tester.getCenter(frame), const Offset(-80, 0));
       await tester.pump();
     }
+
+    // 120 nm of latitude by 90 nm of longitude at the equator.
+    const known = GeoBoxDto(south: -1, west: 0, north: 1, east: 1.5);
+
+    eachVariant('the area item says its size, not its corners', (
+      tester,
+      v,
+    ) async {
+      await open(
+        tester,
+        ui: v.density == UiDensity.compact
+            ? UiSize.compact
+            : UiSize.comfortable,
+        mode: v.mode,
+        tree: _tree(area: known),
+      );
+      final item = find.byKey(const Key('panelNode_area'));
+      expect(
+        find.descendant(
+          of: item,
+          matching: find.text('Move the chart to choose the area: 90 × 120 nm'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: item, matching: find.textContaining('°')),
+        findsNothing,
+      );
+    });
+
+    group('the time bar steps aside (A5)', () {
+      final bar = find.byKey(const Key('timeBar'));
+      final fields = find.byType(FieldLayers);
+
+      void showFields() {
+        api.pluginNowMs = DateTime.utc(2026, 12, 29, 14).millisecondsSinceEpoch;
+        api.fieldLayerList = [
+          FieldLayerDto(
+            id: 'f',
+            plugin: _plugin,
+            quantity: FieldQuantityDto.wind,
+            source: 'Made up',
+            runMs: api.pluginNowMs,
+            validTimes: Int64List.fromList([
+              api.pluginNowMs,
+              api.pluginNowMs + 3600000,
+            ]),
+            on_: true,
+            look: FieldLookDto.barbs,
+            looks: const [FieldLookDto.barbs],
+            wash: true,
+            marks: false,
+            inRangeAtChartTime: true,
+            stopped: false,
+            generation: 1,
+          ),
+        ];
+      }
+
+      for (final v in variants.where((v) => v.mode == ColourModeDto.day)) {
+        testWidgets('with the fields, and both come back [${v.name}]', (
+          tester,
+        ) async {
+          showFields();
+          if (v.linux) {
+            debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+          }
+          try {
+            await open(
+              tester,
+              ui: v.density == UiDensity.compact
+                  ? UiSize.compact
+                  : UiSize.comfortable,
+            );
+            expect(sheet, findsOneWidget);
+            expect(bar, findsNothing);
+            expect(fields, findsNothing);
+            // The box framed on opening was sent once: hiding the bar
+            // does not draw the chart back a second time.
+            expect(sent().where((a) => a.kind == UiActionKind.setArea), [
+              anything,
+            ]);
+            await tester.tap(
+              find.descendant(
+                of: sheet,
+                matching: find.byKey(const Key('pluginPanelClose')),
+              ),
+            );
+            await tester.pumpAndSettle();
+            expect(bar, findsOneWidget);
+            expect(fields, findsOneWidget);
+          } finally {
+            debugDefaultTargetPlatformOverride = null;
+          }
+        });
+      }
+
+      testWidgets('the chart comes back where it was', (tester) async {
+        showFields();
+        final map = await open(tester, at: const LatLng(50, -4), zoom: 8);
+        await tester.tap(
+          find.descendant(
+            of: sheet,
+            matching: find.byKey(const Key('pluginPanelClose')),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(map.camera.zoom, closeTo(8, 0.05));
+        expect(map.camera.center.latitude, closeTo(50, 0.05));
+        expect(map.camera.center.longitude, closeTo(-4, 0.05));
+      });
+
+      testWidgets('but stays while something else is not at now', (
+        tester,
+      ) async {
+        showFields();
+        api.pluginLayerList = [
+          const PluginLayerInfoDto(
+            plugin: 'org.example.other',
+            layer: 'boats',
+            name: 'Boats',
+            on_: true,
+            opacity: 1,
+            stopped: false,
+            timed: true,
+            timeState: 0,
+          ),
+        ];
+        api.chartTimeMs = api.pluginNowMs + 3600000;
+        await open(tester);
+        expect(sheet, findsOneWidget);
+        expect(bar, findsOneWidget);
+        expect(fields, findsNothing);
+      });
+    });
 
     eachVariant('the chart stays live above the panel, with MOB', (
       tester,

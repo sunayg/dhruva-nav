@@ -28,26 +28,79 @@ Future<void> showChartObjectsSheet(
   void Function(Cm93AreaDto)? onAdjust,
   List<(String, FieldBlock)> fields = const [],
   Widget Function(BuildContext sheet, double width)? offers,
+  void Function(Rect sheet)? onCovers,
 }) {
   final cell = found.cell;
-  if (cell == null && fields.isEmpty && offers == null) return Future.value();
+  if (!hasChartObjectsSheet(found, fields: fields, offers: offers != null)) {
+    return Future.value();
+  }
   final maxHeight =
       MediaQuery.sizeOf(context).height *
       DhruvaSizes.of(context).sheetMaxScreenFraction;
   return showDhruvaSheet<void>(
     bodyScrolls: true,
+    // The chart stays as it is behind: the tapped spot is marked on it.
+    barrierColor: const Color(0x00000000),
     context: context,
     isScrollControlled: true,
     constraints: BoxConstraints(maxHeight: maxHeight),
-    builder: (sheet) => ChartObjectsSheet(
-      cell: cell,
-      objects: found.objects,
-      areas: found.areas,
-      onAdjust: onAdjust,
-      fields: fields,
-      offers: offers,
+    builder: (sheet) => _Covers(
+      onCovers: onCovers,
+      child: ChartObjectsSheet(
+        cell: cell,
+        objects: found.objects,
+        areas: found.areas,
+        onAdjust: onAdjust,
+        fields: fields,
+        offers: offers,
+      ),
     ),
   );
+}
+
+/// Whether a tap that found this has anything to show.
+bool hasChartObjectsSheet(
+  ObjectsAtDto found, {
+  required List<(String, FieldBlock)> fields,
+  required bool offers,
+}) => found.cell != null || fields.isNotEmpty || offers;
+
+/// Says, once laid out, what part of the screen the bottom sheet around
+/// [child] will cover when it has slid in. Says nothing outside one.
+class _Covers extends StatefulWidget {
+  const _Covers({required this.onCovers, required this.child});
+
+  final void Function(Rect sheet)? onCovers;
+  final Widget child;
+
+  @override
+  State<_Covers> createState() => _CoversState();
+}
+
+class _CoversState extends State<_Covers> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final sheet = context.findAncestorStateOfType<State<BottomSheet>>();
+      final box = sheet?.context.findRenderObject();
+      if (box is! RenderBox || !box.hasSize) return;
+      final screen = MediaQuery.sizeOf(context).height;
+      // It slides up from below, so only its height and sides are final.
+      widget.onCovers?.call(
+        Rect.fromLTWH(
+          box.localToGlobal(Offset.zero).dx,
+          screen - box.size.height,
+          box.size.width,
+          box.size.height,
+        ),
+      );
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }
 
 class ChartObjectsSheet extends StatelessWidget {

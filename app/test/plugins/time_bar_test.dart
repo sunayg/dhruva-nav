@@ -636,6 +636,10 @@ void main() {
     );
 
     final line = find.byKey(const Key('fieldGap_$buoys'));
+    final arrow = find.descendant(
+      of: line,
+      matching: find.byIcon(Icons.chevron_right),
+    );
 
     Future<void> pumpChart(
       WidgetTester tester,
@@ -676,6 +680,8 @@ void main() {
         find.descendant(of: line, matching: find.byIcon(Icons.warning_amber)),
         findsOneWidget,
       );
+      // No panel to open: no arrow.
+      expect(arrow, findsNothing);
       // At the top of the time bar, inside it.
       final bar = tester.getRect(find.byKey(const Key('timeBar')));
       expect(tester.getRect(line).top, closeTo(bar.top, 1));
@@ -738,6 +744,7 @@ void main() {
       ];
       await pumpChart(tester, v);
       expect(tester.getSize(line).height, greaterThanOrEqualTo(v.floor));
+      expect(arrow, findsOneWidget);
       await tester.tap(line);
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('pluginPanelSheet')), findsOneWidget);

@@ -65,8 +65,18 @@ class LiveValues extends ChangeNotifier {
     return null;
   }
 
+  /// The chart time the captions were last written with.
+  int? _seenTime;
+
   /// The chart moved, the boat did, or the fields or the chart time changed.
   void changed() {
+    final time = api.chartTime();
+    final at = time.isNow ? -1 : time.utcMs;
+    if (at != _seenTime) {
+      _seenTime = at;
+      // The captions name the time, even where the values stay.
+      if (_here.isNotEmpty) notifyListeners();
+    }
     if (_here.isEmpty) return;
     if (_wait != null) {
       _again = true;
@@ -192,6 +202,35 @@ class CellContext {
     }
   }
 
+  /// As [text], but a time near now is just its day and time.
+  String rowText(UiCellDto c) {
+    final ms = c.utcMs;
+    return c.kind == UiCellKind.time && ms != null
+        ? shortTime(ms, units, nowMs)
+        : text(c);
+  }
+
+  /// [cells] as a row writes them: short times, a comma between, but only a
+  /// space between words and the time they lead to ("ends Sun 09:00").
+  TextSpan rowLine(List<UiCellDto> cells, Color caution) => TextSpan(
+    children: [
+      for (final (i, c) in cells.indexed) ...[
+        if (i > 0)
+          TextSpan(
+            text:
+                c.kind == UiCellKind.time &&
+                    cells[i - 1].kind == UiCellKind.text
+                ? ' '
+                : ', ',
+          ),
+        TextSpan(
+          text: rowText(c),
+          style: isOld(c) ? TextStyle(color: caution) : null,
+        ),
+      ],
+    ],
+  );
+
   /// [cells] in one line with " · " between, an old age in [caution].
   TextSpan line(List<UiCellDto> cells, Color caution) => TextSpan(
     children: [
@@ -206,12 +245,23 @@ class CellContext {
   );
 }
 
-/// The one caption under things that show a field's value: where it was
-/// read. Null when none of [cells] shows one.
+/// Day and time alone within six days of now, else the full date.
+String shortTime(int utcMs, PanelUnits units, int nowMs) =>
+    (utcMs - nowMs).abs() <= const Duration(days: 6).inMilliseconds
+    ? dayTime(utcMs, units)
+    : units.dateTime(utcMs);
+
+/// The one caption with things that show a field's value: where it was
+/// read and for what time. Null when none of [cells] shows one.
 String? hereCaption(CellContext ctx, Iterable<UiCellDto> cells) {
   for (final c in cells) {
     if (ctx.hereOf(c) case final h?) {
-      return h.atBoat ? 'At the boat' : 'Mid-chart';
+      final where = h.atBoat ? 'At the boat' : 'Middle of the chart';
+      final time = ctx.live!.api.chartTime();
+      final when = time.isNow
+          ? 'now'
+          : shortTime(time.utcMs, ctx.units, ctx.nowMs);
+      return '$where, $when';
     }
   }
   return null;
@@ -250,12 +300,16 @@ class PanelRows extends StatelessWidget {
             padding: EdgeInsets.symmetric(vertical: sizes.gapSmall),
             child: Text(label, style: theme.textTheme.titleSmall),
           ),
-        for (final r in node.pickRows) _row(context, r, caution),
         if (caption != null)
           Padding(
             padding: EdgeInsets.symmetric(vertical: sizes.shortGap),
-            child: Text(caption, style: theme.textTheme.bodySmall),
+            child: Text(
+              caption,
+              textAlign: TextAlign.end,
+              style: theme.textTheme.bodySmall,
+            ),
           ),
+        for (final r in node.pickRows) _row(context, r, caution),
       ],
     );
   }
@@ -266,6 +320,8 @@ class PanelRows extends StatelessWidget {
     final picked = r.id == node.pickedRow;
     final warning = r.level == PluginLevelDto.warning;
     final value = r.value;
+    // Rows that open something end in an arrow, and keep no room for a tick.
+    final opens = node.hints.any((h) => h.name == 'opens' && h.value == 'more');
     return Semantics(
       selected: picked,
       child: Material(
@@ -280,10 +336,11 @@ class PanelRows extends StatelessWidget {
               child: Row(
                 children: [
                   // The picked row is marked by shape, not colour alone.
-                  SizedBox(
-                    width: sizes.gapLarge * 2,
-                    child: picked ? const Icon(Icons.check) : null,
-                  ),
+                  if (!opens)
+                    SizedBox(
+                      width: sizes.gapLarge * 2,
+                      child: picked ? const Icon(Icons.check) : null,
+                    ),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -296,7 +353,7 @@ class PanelRows extends StatelessWidget {
                         ),
                         if (r.detail.isNotEmpty)
                           Text.rich(
-                            ctx.line(r.detail, caution),
+                            ctx.rowLine(r.detail, caution),
                             style: sizes.rowDetail(theme.textTheme),
                           ),
                       ],
@@ -306,7 +363,7 @@ class PanelRows extends StatelessWidget {
                     SizedBox(width: sizes.gapSmall),
                     Flexible(
                       child: Text(
-                        ctx.text(value),
+                        ctx.rowText(value),
                         textAlign: TextAlign.end,
                         style: theme.textTheme.titleMedium?.copyWith(
                           color: ctx.isOld(value) || warning ? caution : null,
@@ -314,6 +371,7 @@ class PanelRows extends StatelessWidget {
                       ),
                     ),
                   ],
+                  if (opens) const Icon(Icons.chevron_right),
                 ],
               ),
             ),

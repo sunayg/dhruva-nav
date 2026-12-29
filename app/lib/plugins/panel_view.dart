@@ -10,6 +10,7 @@ library;
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/rendering.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
@@ -56,8 +57,6 @@ class PluginPanelView extends StatefulWidget {
     this.viewArea,
     this.units = const PanelUnits(),
     this.live,
-    this.hideButton = false,
-    this.onHidden,
     this.onActed,
   });
 
@@ -67,22 +66,18 @@ class PluginPanelView extends StatefulWidget {
   /// Ages and field values in the panel's rows and tables.
   final LiveValues? live;
 
-  /// Ends the panel with `Hide <plugin name>`: for one opened from a chart
-  /// button. [onHidden] closes it.
-  final bool hideButton;
-  final VoidCallback? onHidden;
-
   /// A person pressed something in the panel.
   final VoidCallback? onActed;
 
   /// The chart picks the area of this panel; see [ViewAreaController].
   final ViewAreaController? viewArea;
 
-  /// The plugin's name, always shown in the header.
+  /// The plugin's name: the header's words when the panel has no title of
+  /// its own, and always read out with them.
   final String pluginName;
   final String panel;
 
-  /// The panel's own title, when it adds to the plugin's name.
+  /// The panel's own title, shown in the header.
   final String? title;
   final BearingMode bearings;
   final VoidCallback? onClose;
@@ -110,6 +105,10 @@ class _PluginPanelViewState extends State<PluginPanelView> {
   List<PanelItem> _items = const [];
   String? _error;
 
+  /// The pinned item, and how tall it was when last laid out.
+  String? _pinId;
+  double? _pinHeight;
+
   /// Why there is no panel: the engine stopped the plugin.
   PluginStoppedDto? _stopped;
 
@@ -128,7 +127,6 @@ class _PluginPanelViewState extends State<PluginPanelView> {
 
   /// Fields, layers or chart buttons: what the plugin's one switch is for.
   Future<void> _readDraws() async {
-    if (widget.hideButton) return;
     final plugin = widget.plugin;
     try {
       final draws =
@@ -255,32 +253,6 @@ class _PluginPanelViewState extends State<PluginPanelView> {
     }
   }
 
-  /// The plugin's one switch, off. Charts has it to turn on again.
-  Widget _hide(BuildContext context) {
-    final sizes = DhruvaSizes.of(context);
-    return Padding(
-      padding: EdgeInsets.symmetric(vertical: sizes.gap),
-      child: Align(
-        alignment: Alignment.centerLeft,
-        child: TextButton(
-          key: const Key('pluginPanelHide'),
-          style: TextButton.styleFrom(
-            minimumSize: Size(sizes.buttonMinWidth, sizes.button),
-          ),
-          onPressed: () async {
-            try {
-              await widget.api.setPluginShown(widget.plugin, false);
-              widget.onHidden?.call();
-            } on BridgeError catch (e) {
-              if (mounted) setState(() => _error = e.message);
-            }
-          },
-          child: Text('Hide ${widget.pluginName}'),
-        ),
-      ),
-    );
-  }
-
   /// The plugin's one switch, first in its Menu panel.
   Widget _showSwitch(BuildContext context) {
     final sizes = DhruvaSizes.of(context);
@@ -364,6 +336,8 @@ class _PluginPanelViewState extends State<PluginPanelView> {
       plugin: widget.plugin,
     );
     final title = widget.title;
+    final name = widget.pluginName;
+    final heading = title == null || title.isEmpty ? name : title;
     final items = _items;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -378,21 +352,13 @@ class _PluginPanelViewState extends State<PluginPanelView> {
           child: Row(
             children: [
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      widget.pluginName,
-                      key: const Key('pluginPanelName'),
-                      style: theme.textTheme.titleLarge?.copyWith(
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                    if (title != null &&
-                        title.isNotEmpty &&
-                        title != widget.pluginName)
-                      Text(title, style: theme.textTheme.titleSmall),
-                  ],
+                child: Text(
+                  heading,
+                  key: const Key('pluginPanelName'),
+                  semanticsLabel: heading == name ? name : '$heading, $name',
+                  style: theme.textTheme.titleLarge?.copyWith(
+                    fontWeight: FontWeight.w800,
+                  ),
                 ),
               ),
               if (widget.mobInHeader && MobScope.maybeOf(context) != null) ...[
@@ -425,8 +391,7 @@ class _PluginPanelViewState extends State<PluginPanelView> {
               ),
             ),
           ),
-        if (_menuPanel && !widget.hideButton && _stopped == null)
-          _showSwitch(context),
+        if (_menuPanel && _stopped == null) _showSwitch(context),
         Expanded(
           child: _stopped != null
               ? _stoppedBody(context, _stopped!)
@@ -438,26 +403,107 @@ class _PluginPanelViewState extends State<PluginPanelView> {
                     style: sizes.rowDetail(theme.textTheme),
                   ),
                 )
-              : ListView.builder(
-                  padding: EdgeInsets.symmetric(horizontal: sizes.gap),
-                  itemCount: items.length + (widget.hideButton ? 1 : 0),
-                  itemBuilder: (context, i) {
-                    if (i == items.length) return _hide(context);
-                    PanelStats.built++;
-                    final item = items[i];
-                    final n = item.node;
-                    if (n == null) return OffReason(item.reason ?? '');
-                    // A section's own row is its title: its children follow
-                    // as rows of their own.
-                    if (n.kind == UiKindDto.section) {
-                      return SectionHeading(n.label ?? '');
-                    }
-                    return buildPanelNode(n, ctx, off: item.off);
-                  },
-                ),
+              : _body(items, ctx),
         ),
       ],
     );
+  }
+
+  /// The panel's items in a lazy list, but for the one the plugin pins
+  /// (hint `pin` = `bottom`), which sits under it while that leaves the list
+  /// at least half the room.
+  Widget _body(List<PanelItem> items, PanelContext ctx) {
+    final sizes = DhruvaSizes.of(context);
+    final padding = EdgeInsets.symmetric(horizontal: sizes.gap);
+    final pin = items
+        .where((i) => i.node != null && hasHint(i.node!, 'pin', 'bottom'))
+        .firstOrNull;
+    if (pin?.node?.id != _pinId) {
+      _pinId = pin?.node?.id;
+      _pinHeight = null;
+    }
+    Widget item(PanelItem item) {
+      PanelStats.built++;
+      final n = item.node;
+      if (n == null) return OffReason(item.reason ?? '');
+      // A section's own row is its title: its children follow as rows of
+      // their own.
+      if (n.kind == UiKindDto.section) return SectionHeading(n.label ?? '');
+      final w = buildPanelNode(n, ctx, off: item.off);
+      return item == pin ? _Measured(onHeight: _pinMeasured, child: w) : w;
+    }
+
+    return LayoutBuilder(
+      builder: (context, box) {
+        final pinned =
+            pin != null &&
+            (_pinHeight == null || _pinHeight! <= box.maxHeight / 2);
+        final list = pinned
+            ? [
+                for (final i in items)
+                  if (i != pin) i,
+              ]
+            : items;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              child: ListView.builder(
+                padding: padding,
+                itemCount: list.length,
+                itemBuilder: (context, i) => item(list[i]),
+              ),
+            ),
+            if (pinned)
+              ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: box.maxHeight),
+                child: ClipRect(
+                  child: Padding(padding: padding, child: item(pin)),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+
+  void _pinMeasured(double height) {
+    if (height == _pinHeight) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && height != _pinHeight) setState(() => _pinHeight = height);
+    });
+  }
+}
+
+/// Says how tall its child wants to be, however little room there is.
+class _Measured extends SingleChildRenderObjectWidget {
+  const _Measured({required this.onHeight, required Widget super.child});
+
+  final ValueChanged<double> onHeight;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderMeasured(onHeight);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderMeasured render) =>
+      render.onHeight = onHeight;
+}
+
+class _RenderMeasured extends RenderProxyBox {
+  _RenderMeasured(this.onHeight);
+
+  ValueChanged<double> onHeight;
+
+  @override
+  void performLayout() {
+    final child = this.child!;
+    child.layout(
+      constraints.copyWith(minHeight: 0, maxHeight: double.infinity),
+      parentUsesSize: true,
+    );
+    size = constraints.constrain(child.size);
+    onHeight(child.size.height);
   }
 }
 
@@ -479,13 +525,11 @@ class PluginSidePanel extends StatelessWidget {
     this.viewArea,
     this.units = const PanelUnits(),
     this.live,
-    this.hideButton = false,
     this.onActed,
   });
 
   final VoidCallback? onActed;
   final LiveValues? live;
-  final bool hideButton;
   final ViewAreaController? viewArea;
   final double availableWidth;
   final EngineApi api;
@@ -520,8 +564,6 @@ class PluginSidePanel extends StatelessWidget {
           viewArea: viewArea,
           units: units,
           live: live,
-          hideButton: hideButton,
-          onHidden: onClose,
           onActed: onActed,
         ),
       ),
@@ -603,8 +645,6 @@ Future<void> showPluginPanelSheet(
                   },
             units: units,
             live: live,
-            hideButton: hideButton,
-            onHidden: () => Navigator.of(sheet).pop(),
           ),
         ),
       );

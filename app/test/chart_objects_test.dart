@@ -111,6 +111,56 @@ void main() {
         addTearDown(() => debugDefaultTargetPlatformOverride = null);
       }
 
+      for (final mode in ColourModeDto.values) {
+        testWidgets('the tapped spot is marked_${name}_${mode.name}', (
+          tester,
+        ) async {
+          asLinux();
+          api.objectsAtResult = answer([_buoy]);
+          await pumpApp(tester, density, mode: mode);
+          final marker = find.byKey(const Key('tapMarker'));
+          expect(marker, findsNothing);
+          final at =
+              tester.getCenter(find.byType(FlutterMap)) - const Offset(60, 200);
+          await tester.tapAt(at);
+          await tester.pumpAndSettle();
+          expect(marker, findsOneWidget);
+          // High enough to stay clear of the sheet: the chart stays put.
+          expect(tester.getCenter(marker).dx, closeTo(at.dx, 1));
+          expect(tester.getCenter(marker).dy, closeTo(at.dy, 1));
+          // The chart is not dimmed.
+          for (final b in tester.widgetList<ModalBarrier>(
+            find.byType(ModalBarrier),
+          )) {
+            expect(b.color?.a ?? 0, 0);
+          }
+          // A tap on the chart closes it, and the marker goes too.
+          await tester.tapAt(const Offset(10, 300));
+          await tester.pumpAndSettle();
+          expect(find.text('Chart objects'), findsNothing);
+          expect(marker, findsNothing);
+        });
+      }
+
+      testWidgets('a spot the sheet would cover moves up_$name', (
+        tester,
+      ) async {
+        asLinux();
+        api.objectsAtResult = answer([_buoy, _depth, _buoy, _depth]);
+        await pumpApp(tester, density, screen: const Size(412, 800));
+        final chart = tester.getRect(find.byType(FlutterMap));
+        final at = Offset(chart.center.dx - 40, chart.bottom - 200);
+        await tester.tapAt(at);
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.pumpAndSettle();
+        final marker = tester.getRect(find.byKey(const Key('tapMarker')));
+        final sheet = tester.getRect(find.byType(BottomSheet));
+        expect(marker.bottom, lessThanOrEqualTo(sheet.top));
+        // Just enough.
+        expect(sheet.top - marker.bottom, lessThan(sizes.gap + 2));
+        expect(marker.center.dx, closeTo(at.dx, 1));
+      });
+
       testWidgets('tap_shows_objects_sheet_$name', (tester) async {
         asLinux();
         api.objectsAtResult = answer([_buoy, _depth]);

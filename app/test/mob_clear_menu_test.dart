@@ -214,7 +214,7 @@ void main() {
             'c',
             UiKindDto.choice,
             label: 'Value',
-            options: const ['1', '2'],
+            options: const ['1', '2', '3', '4', '5', '6'],
             selected: 0,
           ),
         ],

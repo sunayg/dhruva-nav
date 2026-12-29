@@ -55,6 +55,15 @@ String boxText(GeoBoxDto b) =>
     '${formatLon(b.west)} to ${formatLon(b.east)}'
     '${boxCrosses180(b) ? ' (crosses 180°)' : ''}';
 
+/// How big a box is, "90 × 120 nm": east to west at its middle latitude,
+/// then north to south.
+String boxSize(GeoBoxDto b) {
+  final lon = (boxCrosses180(b) ? 360 : 0) + b.east - b.west;
+  final mid = (b.south + b.north) / 2 * math.pi / 180;
+  String nm(double v) => v < 10 ? v.toStringAsFixed(1) : '${v.round()}';
+  return '${nm(lon * 60 * math.cos(mid))} × ${nm((b.north - b.south) * 60)} nm';
+}
+
 /// The box being drawn: two opposite corners. Longitudes are kept unwrapped
 /// while drawing (179 and 181 are a box over the date line), and wrapped in
 /// [box].

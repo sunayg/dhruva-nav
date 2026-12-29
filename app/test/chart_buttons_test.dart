@@ -99,6 +99,7 @@ void main() {
     Variant v, {
     Size size = _size,
     bool panel = true,
+    bool menu = false,
   }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
@@ -111,12 +112,7 @@ void main() {
     );
     if (panel) {
       api.pluginPanelList = [
-        const PluginPanelInfoDto(
-          menu: false,
-          plugin: _id,
-          panel: _list,
-          title: '',
-        ),
+        PluginPanelInfoDto(menu: menu, plugin: _id, panel: _list, title: ''),
       ];
       api.panels[(_id, _list)] = node(
         'root',
@@ -413,27 +409,29 @@ void main() {
     expect(chip('list'), findsNothing);
   });
 
-  eachVariant('Hide and the switch agree', (tester, v) async {
+  eachVariant('a button\'s panel has the one switch, and no Hide', (
+    tester,
+    v,
+  ) async {
     api.chartButtonList = [
       button('list', [text('3 harbours')], opens: _list),
     ];
-    await start(tester, v);
+    await start(tester, v, menu: true);
     await tester.tap(chip('list'));
     await settle(tester);
-    await tester.scrollUntilVisible(
-      find.byKey(const Key('pluginPanelHide')),
-      100,
-      scrollable: find.descendant(
-        of: find.byKey(const Key('shortSheet')),
-        matching: find.byType(Scrollable),
-      ),
-    );
-    expect(find.text('Hide Harbours'), findsOneWidget);
-    await tester.tap(find.byKey(const Key('pluginPanelHide')));
+    expect(find.textContaining('Hide'), findsNothing);
+    final shown = find.byKey(const Key('pluginPanelShown'));
+    expect(shown, findsOneWidget);
+    await tester.tap(shown);
     await settle(tester);
     expect(api.pluginShown(_id), isFalse);
-    expect(chip('list'), findsNothing);
-    expect(find.byKey(const Key('shortSheet')), findsNothing);
+    // The panel stays: the switch turns it back on.
+    await tester.tap(shown);
+    await settle(tester);
+    expect(api.pluginShown(_id), isTrue);
+    await tester.tap(find.byKey(const Key('pluginPanelClose')));
+    await settle(tester);
+    expect(chip('list'), findsOneWidget);
   });
 
   group('with nothing shown', () {

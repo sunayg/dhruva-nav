@@ -309,6 +309,8 @@ class _TimeBarBody extends StatelessWidget {
                     ?.copyWith(color: caution, fontWeight: FontWeight.w800),
               ),
             ),
+            // A tap opens the plugin's panel.
+            if (tap != null) Icon(Icons.chevron_right, color: caution),
           ],
         ),
       ),

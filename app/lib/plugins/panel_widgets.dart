@@ -146,6 +146,10 @@ String formatQuantity(
   }
 }
 
+/// Has the plugin put this display hint on [n]?
+bool hasHint(UiNodeDto n, String name, String value) =>
+    n.hints.any((h) => h.name == name && h.value == value);
+
 /// Builds the widget of [n] and, for a layout kind, of its children. Used
 /// for what sits inside a row; the panel itself lays columns and sections
 /// out as a lazy list. [off]: something around it is greyed out, so it is
@@ -870,35 +874,175 @@ class _ChoiceNode extends StatelessWidget {
     final value = sel != null && sel >= 0 && sel < node.options.length
         ? sel
         : null;
+    void pick(int i) =>
+        ctx.act(node.id, UiActionDto(kind: UiActionKind.setChoice, index: i));
+    final label = Text(
+      node.label ?? '',
+      style: sizes.rowDetail(theme.textTheme),
+    );
     return _pad(
       context,
-      Row(
-        children: [
-          Expanded(
-            child: Text(
-              node.label ?? '',
-              style: sizes.rowDetail(theme.textTheme),
-            ),
-          ),
-          SizedBox(width: sizes.gap),
-          // The value sits at the row's end, in up to half of it.
-          Expanded(
-            child: Align(
-              alignment: AlignmentDirectional.centerEnd,
-              child: ChoiceButton(
-                key: Key('panelChoice_${node.id}'),
-                options: node.options,
-                selected: value,
-                onChanged: enabled
-                    ? (i) => ctx.act(
-                        node.id,
-                        UiActionDto(kind: UiActionKind.setChoice, index: i),
-                      )
-                    : null,
+      LayoutBuilder(
+        builder: (context, box) {
+          if (_fitsInARow(context, box.maxWidth)) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                label,
+                SizedBox(height: sizes.gapSmall),
+                _Segments(
+                  id: node.id,
+                  options: node.options,
+                  selected: value,
+                  onChanged: enabled ? pick : null,
+                ),
+              ],
+            );
+          }
+          return Row(
+            children: [
+              Expanded(child: label),
+              SizedBox(width: sizes.gap),
+              // The value sits at the row's end, in up to half of it.
+              Expanded(
+                child: Align(
+                  alignment: AlignmentDirectional.centerEnd,
+                  child: ChoiceButton(
+                    key: Key('panelChoice_${node.id}'),
+                    options: node.options,
+                    selected: value,
+                    onChanged: enabled ? pick : null,
+                  ),
+                ),
               ),
-            ),
-          ),
-        ],
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  /// 2 to 5 options whose words each fit on one line of an equal share of
+  /// [width], at the text size in use.
+  bool _fitsInARow(BuildContext context, double width) {
+    final n = node.options.length;
+    if (n < 2 || n > 5 || !width.isFinite) return false;
+    final sizes = DhruvaSizes.of(context);
+    final share = (width - 2) / n;
+    if (share < sizes.tapFloor) return false;
+    // Room for the tick, whichever is picked.
+    final room = share - 3 * sizes.shortGap - _Segments.tick(context);
+    final painter = TextPainter(
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+      maxLines: 1,
+    );
+    try {
+      for (final o in node.options) {
+        if (o.contains('\n')) return false;
+        painter
+          ..text = TextSpan(text: o, style: _Segments.style(context))
+          ..layout();
+        if (painter.width > room) return false;
+      }
+    } finally {
+      painter.dispose();
+    }
+    return true;
+  }
+}
+
+/// A short choice as one row of buttons. The picked one is filled and
+/// ticked, so colour is not the only sign.
+class _Segments extends StatelessWidget {
+  const _Segments({
+    required this.id,
+    required this.options,
+    required this.selected,
+    required this.onChanged,
+  });
+
+  final String id;
+  final List<String> options;
+  final int? selected;
+
+  /// Null: the control is off.
+  final ValueChanged<int>? onChanged;
+
+  static TextStyle style(BuildContext context) =>
+      Theme.of(context).textTheme.titleMedium!
+          .copyWith(fontWeight: FontWeight.w700);
+
+  /// As tall as the words beside it.
+  static double tick(BuildContext context) =>
+      MediaQuery.textScalerOf(context).scale(style(context).fontSize ?? 16);
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final sizes = DhruvaSizes.of(context);
+    final colors = theme.colorScheme;
+    final on = onChanged != null;
+    final radius = BorderRadius.circular(sizes.gapSmall);
+    return Material(
+      type: MaterialType.transparency,
+      shape: RoundedRectangleBorder(
+        borderRadius: radius,
+        side: BorderSide(color: colors.outline),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: IntrinsicHeight(
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (final (i, o) in options.indexed)
+              Expanded(
+                child: Semantics(
+                  button: true,
+                  enabled: on,
+                  selected: i == selected,
+                  inMutuallyExclusiveGroup: true,
+                  child: Ink(
+                    color: i == selected
+                        ? (on ? colors.primary : theme.disabledColor)
+                        : null,
+                    child: InkWell(
+                      key: Key('choiceSegment_${id}_$i'),
+                      onTap: on ? () => onChanged!(i) : null,
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(minHeight: sizes.button),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            if (i == selected)
+                              Icon(
+                                Icons.check,
+                                size: tick(context),
+                                color: colors.onPrimary,
+                              ),
+                            if (i == selected) SizedBox(width: sizes.gapSmall),
+                            Flexible(
+                              child: Text(
+                                o,
+                                maxLines: 1,
+                                style: style(context).copyWith(
+                                  color: i == selected
+                                      ? colors.onPrimary
+                                      : on
+                                      ? colors.onSurface
+                                      : theme.disabledColor,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }
@@ -1354,6 +1498,13 @@ class _ButtonNode extends StatelessWidget {
     final key = Key('panelButton_${node.id}');
     final label = Text(node.label ?? '');
     final Widget b = switch (node.buttonStyle ?? ButtonStyleDto.normal) {
+      // A lesser button: plain text, the same size to tap.
+      ButtonStyleDto.normal when hasHint(node, 'look', 'quiet') => TextButton(
+        key: key,
+        style: TextButton.styleFrom(minimumSize: sizes.dialogButton),
+        onPressed: enabled ? press : null,
+        child: label,
+      ),
       ButtonStyleDto.normal => OutlinedButton(
         key: key,
         style: OutlinedButton.styleFrom(minimumSize: sizes.dialogButton),
@@ -1447,11 +1598,11 @@ class _ViewAreaNode extends StatelessWidget {
         children: [
           Text(node.label ?? '', style: theme.textTheme.titleSmall),
           Text(
-            'Move the chart to set it',
+            box == null
+                ? 'Move the chart to choose the area'
+                : 'Move the chart to choose the area: ${boxSize(box)}',
             style: sizes.rowDetail(theme.textTheme),
           ),
-          if (box != null)
-            Text(boxText(box), style: sizes.rowDetail(theme.textTheme)),
         ],
       ),
     );
