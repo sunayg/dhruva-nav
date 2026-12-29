@@ -271,8 +271,9 @@ several-forecast, restart and Routing cases.
 - **Wrong or raw error words** for no internet, a server fault and a damaged
   file: Tasks 13 and 14.
 - **A kill during a download** lost the area and Resume: Task 14.
-- **An area across the date line** was reported not to work. The new frame
-  has its own test for it (Task 5), and Task 10 checks it to the end.
+- **#225, an area near the date line is cut at 180°** (sev 2) when drawn.
+  The new frame works its edges out past 180°; "Draw on chart" is fixed with
+  it in Task 5. Whether such a forecast downloads and draws is being tested.
 
 Held up well: all 11 models, retries, Resume, Cancel, downloads in the
 background, and a failed download never removing the old forecast.

@@ -261,6 +261,12 @@ before any press in that panel.
   it`; `Back closes it`; `a route edit under way refuses it`; `without the
   hint the area field is as today`; `beside the chart the frame is the whole
   chart`.
+- [ ] **Date line (#225):** `the view near 180° is not cut there`: boat at
+  18° S 179°54′ E, a view 36° wide, and again at 179°54′ W: the box has about
+  as much on each side of the boat. `the frame opens over the boat near 180°`;
+  `a box over 180° from the plugin moves the chart to it`. The same for
+  "Draw on chart" (`_pickArea`, `_areaInView`), which other plugins still use:
+  they read `visibleBounds`, which ends at 180°. Use one unwrapped helper.
 - [ ] **Step 2: Run.** Expected: FAIL.
 - [ ] **Step 3: Implement.** While it is open a chart tap does nothing, and
   chart buttons and job chips are hidden.
