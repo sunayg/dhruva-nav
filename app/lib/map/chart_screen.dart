@@ -80,6 +80,7 @@ import 'group_button.dart';
 import 'map_buttons.dart';
 import 'main_menu.dart';
 import 'overlays.dart';
+import 'tile_updates.dart';
 import 'vector/draw_list.dart' show logicalPxPerMm;
 import 'vector/vector_layer.dart';
 
@@ -1665,6 +1666,7 @@ class _ChartScreenState extends State<ChartScreen> {
       tileProvider: _wholeTiles,
       maxNativeZoom: 20,
       tileDisplay: const TileDisplay.instantaneous(),
+      tileUpdateTransformer: afterFrameTileUpdates,
     ),
     VectorChartLayer(
       key: const ValueKey('vectorWhole'),
@@ -1678,6 +1680,7 @@ class _ChartScreenState extends State<ChartScreen> {
         tileProvider: _wholeOverlayTiles,
         maxNativeZoom: 20,
         tileDisplay: const TileDisplay.instantaneous(),
+        tileUpdateTransformer: afterFrameTileUpdates,
       ),
   ];
 
@@ -1716,6 +1719,7 @@ class _ChartScreenState extends State<ChartScreen> {
                 tileProvider: _bandProvider(i),
                 maxNativeZoom: 20,
                 tileDisplay: const TileDisplay.instantaneous(),
+                tileUpdateTransformer: afterFrameTileUpdates,
               ),
         ];
 
