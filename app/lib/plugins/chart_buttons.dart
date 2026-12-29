@@ -235,8 +235,8 @@ class _FieldScaleState extends State<FieldScale> {
     },
   );
 
-  /// The key of a wash: one bar over the deep water's colour, blended as the
-  /// wash is, with the values of the steps at 10, 20, 30, 40 and 50 kn.
+  /// The key of a wash: one bar over the deep water's colour, a flat block
+  /// for each step, with the value each starts at under its left edge.
   Widget _washKey(
     BuildContext context,
     List<FieldLegendBandDto> bands,
@@ -246,62 +246,102 @@ class _FieldScaleState extends State<FieldScale> {
     final sizes = DhruvaSizes.of(context);
     final q = widget.layer.quantity;
     final style = theme.textTheme.bodySmall;
-    final named = [
+    Size measure(String text) {
+      final painter = TextPainter(
+        text: TextSpan(text: text, style: style),
+        textDirection: Directionality.of(context),
+        textScaler: MediaQuery.textScalerOf(context),
+      )..layout();
+      final size = painter.size;
+      painter.dispose();
+      return size;
+    }
+
+    final numbers = [
       for (final b in bands)
-        if (const [.2, .4, .6, .8, 1.0].any((at) => (b.at! - at).abs() < .001))
-          b,
+        _edgeNumber(legendValue(q, b.lo, widget.units.height)),
     ];
+    final sizesOfText = [for (final n in numbers) measure(n)];
+    final widest = sizesOfText.map((s) => s.width).reduce(math.max);
+    final tallest = sizesOfText.map((s) => s.height).reduce(math.max);
+    final unitWidth = unit.isEmpty ? 0.0 : measure(unit).width + sizes.gapSmall;
+    // A block holds its number and the space before the next one.
+    final block = widest + sizes.gapSmall;
     return Material(
       key: const Key('fieldScale'),
       color: Color(bands.first.ground),
       child: Padding(
         padding: EdgeInsets.all(sizes.shortGap),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: [
-            SizedBox(
-              width: sizes.legendBarWidth,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  SizedBox(
-                    height: sizes.gap,
-                    child: DecoratedBox(
-                      key: const Key('fieldScaleBar'),
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          colors: [for (final b in bands) Color(b.argb)],
-                          stops: [for (final b in bands) b.at!],
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            // Wider for large text, as far as there is room; past that,
+            // only every other number is written.
+            final width = math.min(
+              math.max(sizes.legendBarWidth, block * bands.length),
+              constraints.maxWidth - unitWidth,
+            );
+            final each = width / bands.length;
+            final every = math.max(1, (block / each - .001).ceil());
+            return Row(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                SizedBox(
+                  width: width,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      SizedBox(
+                        key: const Key('fieldScaleBar'),
+                        height: sizes.gap,
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            for (final (i, b) in bands.indexed)
+                              Expanded(
+                                child: ColoredBox(
+                                  key: Key('fieldScaleStep$i'),
+                                  color: Color(b.argb),
+                                ),
+                              ),
+                          ],
                         ),
                       ),
-                    ),
-                  ),
-                  Stack(
-                    children: [
-                      for (final b in named)
-                        Align(
-                          alignment: Alignment(2 * b.at! - 1, 0),
-                          child: Text(
-                            '${plainNumber(legendValue(q, b.lo, widget.units.height))}'
-                            '${b.at! >= 1 ? '+' : ''}',
-                            style: style,
-                          ),
+                      SizedBox(
+                        height: tallest,
+                        child: Stack(
+                          clipBehavior: Clip.none,
+                          children: [
+                            for (var i = 0; i < bands.length; i += every)
+                              Positioned(
+                                left: bands[i].at! * width,
+                                child: Text(numbers[i], style: style),
+                              ),
+                          ],
                         ),
+                      ),
                     ],
                   ),
-                ],
-              ),
-            ),
-            if (unit.isNotEmpty)
-              Padding(
-                padding: EdgeInsets.only(left: sizes.gapSmall),
-                child: Text(unit, style: style),
-              ),
-          ],
+                ),
+                if (unit.isNotEmpty)
+                  Padding(
+                    padding: EdgeInsets.only(left: sizes.gapSmall),
+                    child: Text(unit, style: style),
+                  ),
+              ],
+            );
+          },
         ),
       ),
     );
   }
+}
+
+/// The value a step of a wash starts at, short enough for its block: two
+/// decimals under 1 (a current's 0.25 kn), none from 10.
+String _edgeNumber(double v) {
+  if (v >= 10) return v.round().toString();
+  final hundredths = (v * 100).round();
+  return v < 1 && hundredths % 10 != 0 ? v.toStringAsFixed(2) : plainNumber(v);
 }

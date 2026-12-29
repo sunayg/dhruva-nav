@@ -1561,25 +1561,36 @@ fn shaded(
     let Some(ramp) = ramps::ramp(q, mode) else {
         return Ok(Vec::new());
     };
-    let (tx0, ty0) = (f64::from(tile.x) * 256.0, f64::from(tile.y) * 256.0);
+    // A wash is blended between the block centres, so it needs one more
+    // block beyond each side.
+    let side = if wash.is_some() {
+        shading::WASH_SIDE
+    } else {
+        BLOCKS
+    };
+    let margin = f64::from(BLOCK_PX) * ((side - BLOCKS) / 2) as f64;
+    let (tx0, ty0) = (
+        f64::from(tile.x) * 256.0 - margin,
+        f64::from(tile.y) * 256.0 - margin,
+    );
     let comps = q.components();
-    let mut blocks = vec![f32::NAN; BLOCKS * BLOCKS];
+    let mut blocks = vec![f32::NAN; side * side];
     let half = f64::from(BLOCK_PX) / 2.0;
-    for row0 in (0..BLOCKS).step_by(SAMPLE_CHUNK_ROWS) {
-        let rows = SAMPLE_CHUNK_ROWS.min(BLOCKS - row0);
-        let mut points = Vec::with_capacity(rows * BLOCKS);
+    let chunk = SAMPLE_CHUNK_ROWS * BLOCKS / side;
+    for row0 in (0..side).step_by(chunk) {
+        let rows = chunk.min(side - row0);
+        let mut points = Vec::with_capacity(rows * side);
         for r in row0..row0 + rows {
             let wy = ty0 + (r as f64) * f64::from(BLOCK_PX) + half;
-            for c in 0..BLOCKS {
+            for c in 0..side {
                 let wx = tx0 + (c as f64) * f64::from(BLOCK_PX) + half;
-                let p = world_px_to_lonlat(wx, wy, tile.z);
-                points.push((p.lat, p.lon));
+                points.push(lat_lon(wx, wy, tile.z));
             }
         }
         let values = sample_shown(store, runs, |r| Some(&r.id), false, comps, &points, at_ms)?;
         for (i, v) in values.chunks_exact(comps).enumerate() {
             let d = display_of(q, v);
-            blocks[row0 * BLOCKS + i] = if ramps::is_sane(q, d) { d } else { f32::NAN };
+            blocks[row0 * side + i] = if ramps::is_sane(q, d) { d } else { f32::NAN };
         }
         if Instant::now() >= deadline {
             return Err(Over::Time);

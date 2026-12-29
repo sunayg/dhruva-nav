@@ -1506,7 +1506,7 @@ fn wind_arrows_are_longer_the_faster_and_have_no_wash() {
 }
 
 #[test]
-fn shaded_wind_has_a_blended_wash_barbs_and_a_gale_line() {
+fn shaded_wind_has_a_stepped_wash_barbs_and_a_gale_line() {
     // 20 kn in the west half, 50 kn in the east: the gale line lies between.
     let r = rig();
     publish(&r, &wide("run", FieldQuantity::WindMps), &|comp, _, c| {
@@ -1517,13 +1517,40 @@ fn shaded_wind_has_a_blended_wash_barbs_and_a_gale_line() {
     switch(&r, &id, FieldLook::Shading);
     let wash = wash_of(&r, &id, ColourMode::Day).expect("a wash");
     let west = wash.get_pixel(2, 128).0;
-    // 20 kn: 80,110,140 at .44, as the PNG holds it.
-    assert!(west[3] == 89 && west[2].abs_diff(140) <= 2, "{west:?}");
+    // 20 kn: 235,0,135 at .40, as the PNG holds it.
+    assert!(
+        west[3] == 102 && west[0].abs_diff(235) <= 2 && west[1] == 0,
+        "{west:?}"
+    );
+
     let marks = marks_of(&r, &id, ColourMode::Day).expect("marks");
     assert!(!symbols(&marks).is_empty(), "barbs over the wash");
     let lines = lines_of(&marks);
     assert!(lines.iter().any(|(c, _)| *c == glyphs::OUTLINE));
     assert!(lines.iter().any(|(c, _)| *c == glyphs::INK));
+    // The line lies on the edge of the 34 kn colour: under it on one side,
+    // gale on the other.
+    let mut on_edge = 0;
+    for (_, points) in lines.iter().filter(|(c, _)| *c == glyphs::INK) {
+        for p in points {
+            let (x, y) = (p[0] / 16.0, p[1] / 16.0);
+            if !(4.0..252.0).contains(&x) || !(0.0..256.0).contains(&y) {
+                continue;
+            }
+            let at = |dx: f32| wash.get_pixel((x + dx) as u32, y as u32).0;
+            let (under, over) = (at(-2.0), at(2.0));
+            assert!(
+                under[0].abs_diff(160) <= 2 && under[2].abs_diff(185) <= 2,
+                "{under:?}"
+            );
+            assert!(
+                over[0].abs_diff(75) <= 2 && over[2].abs_diff(225) <= 2,
+                "{over:?}"
+            );
+            on_edge += 1;
+        }
+    }
+    assert!(on_edge > 4, "{on_edge}");
     // Barbs alone have neither wash nor line.
     switch(&r, &id, FieldLook::Barbs);
     assert_eq!(wash_of(&r, &id, ColourMode::Day), None);

@@ -15,6 +15,7 @@ import 'package:dhruva/plugins/field_layer.dart';
 import 'package:dhruva/plugins/panel_units.dart';
 import 'package:dhruva/plugins/time_bar.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
+import 'package:dhruva/tides/tide_prefs.dart';
 import 'package:dhruva_fakes/fake_engine_api.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_map/flutter_map.dart';
@@ -37,15 +38,53 @@ Future<Uint8List> _png(int w, int h) async {
   return data!.buffer.asUint8List();
 }
 
-List<FieldLegendBandDto> _washBands() => [
-  for (final (i, kn) in const [0, 5, 10, 15, 20, 25, 30, 35, 40, 50].indexed)
+/// The key of a washed field as the engine gives it: seven flat steps.
+List<FieldLegendBandDto> _washBands([
+  List<double> from = const [5, 10, 15, 20, 25, 34, 48],
+]) => [
+  for (final (i, lo) in from.indexed)
     FieldLegendBandDto(
-      lo: kn.toDouble(),
-      argb: i < 2 ? 0x001E8764 : 0x70506E8C,
-      at: kn / 50,
+      lo: lo,
+      argb: 0x66000000 + 0x202020 * (i + 1),
+      at: i / from.length,
       ground: 0xFF98C8F0,
     ),
 ];
+
+/// The key alone in the middle of a page.
+Widget _key(
+  FakeEngineApi api,
+  ColourModeDto mode, {
+  FieldQuantityDto quantity = FieldQuantityDto.wind,
+  PanelUnits units = const PanelUnits(),
+  double text = 1,
+}) => Scaffold(
+  body: Center(
+    child: Builder(
+      builder: (context) => MediaQuery(
+        data: MediaQuery.of(context)
+            .copyWith(textScaler: TextScaler.linear(text)),
+        child: FieldScale(
+          api: api,
+          layer: windLayer(look: FieldLookDto.shading, quantity: quantity),
+          mode: mode,
+          units: units,
+        ),
+      ),
+    ),
+  ),
+);
+
+/// Every number of the key starts at or after the end of the one before.
+void _noOverlap(WidgetTester tester, List<String> numbers) {
+  final found = [
+    for (final n in numbers)
+      if (find.text(n).evaluate().isNotEmpty) tester.getRect(find.text(n)),
+  ];
+  for (var i = 1; i < found.length; i++) {
+    expect(found[i].left, greaterThanOrEqualTo(found[i - 1].right));
+  }
+}
 
 void main() {
   late FakeEngineApi api;
@@ -247,45 +286,84 @@ void main() {
     });
   });
 
-  eachVariant('the key of a wash is one slim bar with 10 to 50+', (
+  eachVariant('the key of a wash is seven blocks with numbers at the edges', (
     tester,
     v,
   ) async {
     api.fieldLegendBands = _washBands();
+    await pumpPage(tester, v, _key(api, v.mode));
+    await tester.pump(const Duration(milliseconds: 100));
+    final bar = tester.getRect(find.byKey(const Key('fieldScaleBar')));
+    // 190 px; the test's square font can need a little more for "48".
+    expect(bar.width, inInclusiveRange(189, 240));
+    final numbers = ['5', '10', '15', '20', '25', '34', '48'];
+    for (final (i, n) in numbers.indexed) {
+      final block = find.byKey(Key('fieldScaleStep$i'));
+      // Flat, all as wide, in the engine's colour.
+      expect(
+        tester.widget<ColoredBox>(block).color,
+        Color(api.fieldLegendBands[i].argb),
+      );
+      expect(tester.getSize(block).width, closeTo(bar.width / 7, .01));
+      expect(
+        tester.getRect(find.text(n)).left,
+        closeTo(bar.left + i * bar.width / 7, .01),
+        reason: n,
+      );
+    }
+    expect(find.text('kn'), findsOneWidget);
+    final ground = tester.widget<Material>(find.byKey(const Key('fieldScale')));
+    expect(ground.color, const Color(0xFF98C8F0));
+    _noOverlap(tester, numbers);
+    expect(tester.takeException(), isNull);
+  });
+
+  eachVariant('the key in large text keeps its numbers apart', (
+    tester,
+    v,
+  ) async {
+    api.fieldLegendBands = _washBands();
+    await pumpPage(tester, v, _key(api, v.mode, text: 2));
+    await tester.pump(const Duration(milliseconds: 100));
+    // With no room for all, every other one is written.
+    for (final n in ['5', '48', 'kn']) {
+      expect(find.text(n), findsOneWidget, reason: n);
+    }
+    _noOverlap(tester, ['5', '10', '15', '20', '25', '34', '48']);
+    expect(tester.takeException(), isNull);
+  });
+
+  eachVariant('the key of waves and current names their own edges', (
+    tester,
+    v,
+  ) async {
+    api.fieldLegendBands = _washBands([.25, .5, 1, 1.5, 2, 3, 4]);
     await pumpPage(
       tester,
       v,
-      Scaffold(
-        body: Center(
-          child: FieldScale(
-            api: api,
-            layer: windLayer(look: FieldLookDto.shading),
-            mode: v.mode,
-            units: const PanelUnits(),
-          ),
-        ),
+      _key(api, v.mode, quantity: FieldQuantityDto.current),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('0.25'), findsOneWidget);
+    _noOverlap(tester, ['0.25', '0.5', '1', '1.5', '2', '3', '4']);
+
+    await tester.pumpWidget(const SizedBox());
+    api.fieldLegendBands = _washBands([.5, 1, 1.5, 2, 3, 4, 6]);
+    await pumpPage(
+      tester,
+      v,
+      _key(
+        api,
+        v.mode,
+        quantity: FieldQuantityDto.waveHeight,
+        units: const PanelUnits(height: HeightUnit.feet),
       ),
     );
     await tester.pump(const Duration(milliseconds: 100));
-    for (final text in ['10', '20', '30', '40', '50+', 'kn']) {
-      expect(find.text(text), findsOneWidget, reason: text);
+    for (final n in ['1.6', '3.3', '4.9', '6.6', '9.8', '13', '20', 'ft']) {
+      expect(find.text(n), findsOneWidget, reason: n);
     }
-    for (final text in ['0', '5', '15', '35']) {
-      expect(find.text(text), findsNothing, reason: text);
-    }
-    final bar = tester.widget<DecoratedBox>(
-      find.byKey(const Key('fieldScaleBar')),
-    );
-    final wash = (bar.decoration as BoxDecoration).gradient! as LinearGradient;
-    expect(wash.colors.length, 10);
-    expect(wash.stops, [0, .1, .2, .3, .4, .5, .6, .7, .8, 1]);
-    expect(wash.colors.first.a, 0);
-    final ground = tester.widget<Material>(find.byKey(const Key('fieldScale')));
-    expect(ground.color, const Color(0xFF98C8F0));
-    expect(
-      tester.getSize(find.byKey(const Key('fieldScaleBar'))).width,
-      closeTo(190, 1),
-    );
+    _noOverlap(tester, ['1.6', '3.3', '4.9', '6.6', '9.8', '13', '20']);
     expect(tester.takeException(), isNull);
   });
 }

@@ -1,67 +1,61 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The wash of wind, gusts, waves and current (wind look design §3): colour
-//! and opacity blended in a straight line between ten steps. The wash is
-//! light enough that the chart under it, coast and dangers, stays readable.
+//! The wash of wind, gusts, waves and current (wind look design §3): one
+//! flat colour for each of seven steps, with an edge and no blend. The wash
+//! is light enough that the chart under it, coast and dangers, stays
+//! readable.
 
 use dhruva_core::ColourMode;
 use dhruva_plugin_protocol::FieldQuantity;
 
-/// Where the steps are for wind, in knots. Waves and current have the same
-/// ten steps at their own values, and the key is laid out by these.
-pub const WIND_KN: [f32; 10] = [0.0, 5.0, 10.0, 15.0, 20.0, 25.0, 30.0, 35.0, 40.0, 50.0];
-const WAVES_M: [f32; 10] = [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0];
-const CURRENT_KN: [f32; 10] = [0.0, 0.25, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0];
+/// The steps of the wash: its edges and colours.
+pub const STEPS: usize = 7;
 
-/// Red, green, blue and opacity in percent, at each step. The first two are
-/// clear and have the hue of the third, so the blend has no grey edge.
-type Table = [[u8; 4]; 10];
+/// Where each step of the wind starts, in knots: what a sailor decides at.
+/// Waves and current have the same seven colours from their own values.
+pub const WIND_KN: [f32; STEPS] = [5.0, 10.0, 15.0, 20.0, 25.0, 34.0, 48.0];
+const WAVES_M: [f32; STEPS] = [0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0];
+const CURRENT_KN: [f32; STEPS] = [0.25, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0];
+
+/// Red, green, blue and opacity in percent, of each step: sunset colours.
+type Table = [[u8; 4]; STEPS];
 
 const DAY: Table = [
-    [30, 135, 100, 0],
-    [30, 135, 100, 0],
-    [30, 135, 100, 18],
-    [10, 130, 95, 29],
-    [80, 110, 140, 35],
-    [110, 85, 190, 38],
-    [130, 60, 225, 40],
-    [165, 35, 240, 40],
-    [215, 35, 235, 40],
-    [250, 50, 210, 40],
+    [255, 195, 70, 32],
+    [255, 125, 0, 38],
+    [250, 55, 60, 40],
+    [235, 0, 135, 40],
+    [160, 0, 185, 40],
+    [75, 0, 225, 40],
+    [30, 0, 140, 40],
 ];
 
 const DUSK: Table = [
-    [40, 125, 100, 0],
-    [40, 125, 100, 0],
-    [40, 125, 100, 15],
-    [40, 140, 110, 20],
-    [85, 120, 160, 25],
-    [125, 105, 215, 28],
-    [165, 95, 225, 30],
-    [205, 85, 195, 30],
-    [240, 90, 150, 30],
-    [255, 140, 150, 30],
+    [255, 210, 90, 20],
+    [255, 125, 15, 23],
+    [230, 45, 40, 25],
+    [215, 15, 130, 28],
+    [150, 15, 180, 30],
+    [100, 20, 255, 30],
+    [35, 0, 170, 30],
 ];
 
-/// Red only; the steps the design leaves open are half-way.
+/// Red only.
 const NIGHT: Table = [
-    [80, 0, 0, 0],
-    [80, 0, 0, 0],
-    [80, 0, 0, 21],
-    [98, 0, 0, 21],
-    [115, 0, 0, 21],
-    [138, 0, 0, 21],
-    [160, 0, 0, 21],
-    [183, 0, 0, 21],
-    [205, 0, 0, 21],
-    [230, 0, 0, 21],
+    [40, 0, 0, 21],
+    [75, 0, 0, 21],
+    [110, 0, 0, 21],
+    [150, 0, 0, 21],
+    [185, 0, 0, 21],
+    [220, 0, 0, 21],
+    [255, 0, 0, 21],
 ];
 
 /// The wash of one quantity in one colour mode.
 #[derive(Debug, Clone, Copy)]
 pub struct Wash {
-    /// The values of the ten steps, in display units.
-    pub at: [f32; 10],
+    /// Where each step starts, in display units.
+    pub at: [f32; STEPS],
     table: Table,
 }
 
@@ -82,37 +76,21 @@ pub fn wash(q: FieldQuantity, mode: ColourMode) -> Option<Wash> {
 }
 
 impl Wash {
+    /// The step a value in display units is in; a value on an edge is in the
+    /// step above it. `None` below the first (calm), and for no data.
+    pub fn step_of(&self, v: f32) -> Option<usize> {
+        self.at.iter().rposition(|a| v >= *a)
+    }
+
     /// Red, green, blue and alpha for a value in display units; `None` where
     /// nothing is drawn (no data, or calm).
     pub fn colour_of(&self, v: f32) -> Option<[u8; 4]> {
-        if v.is_nan() || v <= self.at[1] {
-            return None;
-        }
-        let i = self.at.iter().rposition(|a| *a <= v).unwrap_or(0);
-        let j = (i + 1).min(9);
-        let t = if i == j {
-            0.0
-        } else {
-            (v - self.at[i]) / (self.at[j] - self.at[i])
-        };
-        let mix = |c: usize| {
-            let (a, b) = (f32::from(self.table[i][c]), f32::from(self.table[j][c]));
-            a + (b - a) * t
-        };
-        let alpha = (mix(3) * 2.55).round() as u8;
-        (alpha > 0).then(|| {
-            [
-                mix(0).round() as u8,
-                mix(1).round() as u8,
-                mix(2).round() as u8,
-                alpha,
-            ]
-        })
+        self.step_of(v).map(|i| self.step(i))
     }
 
-    /// The colour of step `i`, clear steps included.
+    /// The colour of step `i`.
     pub fn step(&self, i: usize) -> [u8; 4] {
-        let [r, g, b, a] = self.table[i.min(9)];
+        let [r, g, b, a] = self.table[i.min(STEPS - 1)];
         [r, g, b, (f32::from(a) * 2.55).round() as u8]
     }
 }
@@ -123,27 +101,32 @@ mod tests {
     use FieldQuantity as Q;
 
     #[test]
-    fn values_at_each_step_and_half_way() {
+    fn one_flat_colour_a_step_with_the_edge_in_the_step_above() {
         let day = wash(Q::WindMps, ColourMode::Day).unwrap();
-        for calm in [0.0, 4.9, 5.0, f32::NAN] {
+        for calm in [0.0, 4.99, f32::NAN] {
             assert_eq!(day.colour_of(calm), None, "{calm}");
         }
-        assert_eq!(day.colour_of(10.0), Some([30, 135, 100, 46]));
-        assert_eq!(day.colour_of(15.0), Some([10, 130, 95, 74]));
-        assert_eq!(day.colour_of(7.5), Some([30, 135, 100, 23]), "no grey edge");
-        assert_eq!(day.colour_of(12.5), Some([20, 133, 98, 60]));
-        assert_eq!(day.colour_of(45.0), Some([233, 43, 223, 102]));
-        assert_eq!(day.colour_of(50.0), Some([250, 50, 210, 102]));
-        assert_eq!(day.colour_of(120.0), Some([250, 50, 210, 102]));
+        for (i, edge) in WIND_KN.into_iter().enumerate() {
+            let below = i.checked_sub(1).map(|i| day.step(i));
+            assert_eq!(day.colour_of(edge - 0.01), below, "below {edge}");
+            assert_eq!(day.colour_of(edge), Some(day.step(i)), "on {edge}");
+            assert_eq!(day.colour_of(edge + 0.01), Some(day.step(i)), "over {edge}");
+        }
+        assert_eq!(day.colour_of(5.0), Some([255, 195, 70, 82]));
+        assert_eq!(day.colour_of(9.9), Some([255, 195, 70, 82]), "no blend");
+        assert_eq!(day.colour_of(34.0), Some([75, 0, 225, 102]));
+        assert_eq!(day.colour_of(120.0), Some([30, 0, 140, 102]));
         let dusk = wash(Q::GustMps, ColourMode::Dusk).unwrap();
-        assert_eq!(dusk.colour_of(20.0), Some([85, 120, 160, 64]));
+        assert_eq!(dusk.colour_of(20.0), Some([215, 15, 130, 71]));
+        let night = wash(Q::WindMps, ColourMode::Night).unwrap();
+        assert_eq!(night.colour_of(25.0), Some([185, 0, 0, 54]));
         let waves = wash(Q::WaveHeightM, ColourMode::Day).unwrap();
-        assert_eq!(waves.colour_of(0.5), None);
-        assert_eq!(waves.colour_of(1.0), Some([30, 135, 100, 46]));
-        assert_eq!(waves.colour_of(8.0), Some([250, 50, 210, 102]));
+        assert_eq!(waves.colour_of(0.49), None);
+        assert_eq!(waves.colour_of(0.5), Some(day.step(0)));
+        assert_eq!(waves.colour_of(6.0), Some(day.step(6)));
         let current = wash(Q::CurrentMps, ColourMode::Day).unwrap();
-        assert_eq!(current.colour_of(0.25), None);
-        assert_eq!(current.colour_of(0.5), Some([30, 135, 100, 46]));
+        assert_eq!(current.colour_of(0.24), None);
+        assert_eq!(current.colour_of(4.0), Some(day.step(6)));
         assert!(wash(Q::PressureMslPa, ColourMode::Day).is_none());
         assert!(wash(Q::RainRateKgM2S, ColourMode::Day).is_none());
     }

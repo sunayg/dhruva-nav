@@ -5128,13 +5128,13 @@ pub struct FieldTileDto {
 
 /// One step of a legend: from `lo` (in the unit people read: knots, hPa,
 /// metres, mm/h) up, drawn in `argb`. A step of a wash also says where it
-/// is on the key's bar, 0 to 1, and the colour the key is drawn over (the
-/// mode's deep water).
+/// starts on the key's bar, 0 to 1 (every step is as wide there), and the
+/// colour the key is drawn over (the mode's deep water).
 #[derive(Debug, Clone, PartialEq)]
 pub struct FieldLegendBandDto {
     pub lo: f32,
     pub argb: u32,
-    /// Only for a wash, which is blended from step to step.
+    /// Only for a wash, drawn as one bar.
     pub at: Option<f32>,
     pub ground: u32,
 }
@@ -6086,7 +6086,7 @@ impl DhruvaEngine {
                 .map(|i| FieldLegendBandDto {
                     lo: w.at[i],
                     argb: argb(w.step(i)),
-                    at: Some(wash::WIND_KN[i] / wash::WIND_KN[w.at.len() - 1]),
+                    at: Some(i as f32 / w.at.len() as f32),
                     ground,
                 })
                 .collect();
