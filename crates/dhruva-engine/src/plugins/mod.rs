@@ -66,6 +66,7 @@ pub mod storage;
 mod store;
 mod supervisor;
 pub mod validate;
+pub mod weather_view;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io;

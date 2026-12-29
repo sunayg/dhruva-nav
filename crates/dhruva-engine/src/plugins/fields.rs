@@ -525,7 +525,7 @@ impl FieldStore {
     }
 
     /// Ask the pin source again. Never called with the store locked.
-    fn repin(&self) {
+    pub(super) fn repin(&self) {
         let source = lock(&self.pin_source).clone();
         if let Some(f) = source {
             let ticket = self.pin_ticket();
