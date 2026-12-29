@@ -209,6 +209,8 @@ impl Runtime {
             call: CallInfo::default(),
             wasi: wasi.build(),
             table: ResourceTable::new(),
+            fetches: Vec::new(),
+            next_fetch: 0,
         };
         let mut store = Store::new(&self.engine, state);
         store.limiter(|s| &mut s.limiter);
@@ -460,7 +462,12 @@ fn begin_call(
 
 fn end_call(store: &mut Store<PluginState>) {
     store.data().shared.end_exec();
-    store.data_mut().call = CallInfo::default();
+    let data = store.data_mut();
+    data.call = CallInfo::default();
+    // A fetch nobody was given ends with its job: its answer is ignored.
+    for f in data.fetches.drain(..) {
+        data.host.forget(f.req);
+    }
 }
 
 /// A call result that fits in a frame; a longer text is cut, a value too

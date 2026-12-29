@@ -500,6 +500,9 @@ pub(crate) struct Ctx {
     /// off, reloaded or its host died, and the request stops, unanswered.
     pub epoch: Arc<std::sync::atomic::AtomicU64>,
     pub want: u64,
+    /// For a fetch a job started without waiting: set when the job ends,
+    /// and the request stops, unanswered.
+    pub job_over: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 /// Why a request stopped without an answer.
@@ -536,6 +539,12 @@ impl Ctx {
         Ok(())
     }
 
+    pub fn job_over(&self) -> bool {
+        self.job_over
+            .as_ref()
+            .is_some_and(|f| f.load(Ordering::SeqCst))
+    }
+
     /// The checks that read only flags in memory: still the same run of the
     /// plugin, the engine not closing, the disk not nearly full. Cheap
     /// enough for every chunk; the rest (the store is locked for them) is
@@ -543,6 +552,7 @@ impl Ctx {
     fn check_quick(&self) -> Result<(), Stop> {
         if self.shared.closed.load(Ordering::SeqCst)
             || self.epoch.load(Ordering::SeqCst) != self.want
+            || self.job_over()
         {
             return Err(Stop::Gone);
         }

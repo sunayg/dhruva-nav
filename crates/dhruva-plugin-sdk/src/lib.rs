@@ -63,6 +63,7 @@ macro_rules! export_plugin {
 }
 
 pub mod fields;
+pub mod jobs;
 pub mod storage;
 
 /// Everything a plugin usually needs.
@@ -71,9 +72,10 @@ pub mod prelude {
     pub use crate::dhruva::plugin::time_events::TimeEvent;
     pub use crate::dhruva::plugin::types::*;
     pub use crate::dhruva::plugin::{
-        chart_query, drafts, fields, files, jobs, layers, log, nav, net, notices, route_drafts,
-        routes, settings, storage, timed_layers, ui,
+        chart_query, drafts, fields, files, layers, log, nav, net, notices, route_drafts, routes,
+        settings, storage, timed_layers, ui,
     };
+    pub use crate::jobs;
     pub use crate::exports::dhruva::plugin::guest::Guest;
     pub use crate::storage::StorageFile;
     pub use crate::{Node, empty_offers};

@@ -507,7 +507,7 @@ pub fn check_request(req: &mut p::Request) -> Result<(), HostError> {
             }
             p::check_pick_file(title, extensions).map_err(HostError::InvalidInput)?;
         }
-        p::Request::Fetch(f) => {
+        p::Request::Fetch(f) | p::Request::StartFetch(f) => {
             if f.headers.len() > p::MAX_REQUEST_HEADERS || f.body.len() > p::MAX_FETCH_BODY {
                 return Err(too_large());
             }

@@ -384,6 +384,26 @@ pub enum Request {
     OpenPanel(#[serde(deserialize_with = "bytes_str::<_, 256>")] String),
     /// `ui.close-panel`.
     ClosePanel,
+    /// The host asks for `jobs.wait`: the oldest press waiting for the
+    /// plugin, at once. Only while its job `job` runs. Answer:
+    /// `Reply::Press`.
+    NextPress {
+        job: u64,
+    },
+    /// `net.start-fetch`: as `Fetch`, but the plugin does not wait, so the
+    /// answer (`Reply::Fetched` or the error) comes whenever it is ready.
+    /// Only in a job; one not answered when the job ends never is.
+    StartFetch(FetchRequest),
+}
+
+/// A press in a panel or a chart button, taken by `jobs.wait`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PanelPress {
+    #[serde(deserialize_with = "bytes_str::<_, 256>")]
+    pub panel: String,
+    #[serde(deserialize_with = "bytes_str::<_, 256>")]
+    pub node: String,
+    pub action: UiAction,
 }
 
 /// One call on the plugin's data folder (WIT `storage`). Names follow the
@@ -530,6 +550,8 @@ pub enum Reply {
     JobStarted {
         job: u64,
     },
+    /// The answer to `Request::NextPress`.
+    Press(Option<PanelPress>),
 }
 
 /// The values one field gives in a sample, as `f32` little-endian bytes.

@@ -176,12 +176,32 @@ The rules, all kept by the engine:
   `takes_position` needs exactly one position argument and any other none.
 - One job per plugin, running or waiting. A second start is `busy`. (A job
   holds your one call at a time, so a press during a job waits until it
-  ends; the Cancel of its progress bar still reaches it at once.)
+  ends, unless the job asks for it: see below. The Cancel of its progress
+  bar reaches it at once.)
 - It needs no permission. The job can use only what your permissions give.
 - Progress, cancel (the flag, then 5 s) and a crash are as for any job.
 - When the job ends with your panel closed, its chip on the chart shows the
   text `run-job` returned, or its error. Return one short line for the
   person ("Arrive Tue 06:16 UTC"), never data; keep data in your own state.
+
+**A job that answers presses.** A download can take minutes, and the person
+goes on using your panel. `jobs::wait(job, ms)` waits up to `ms` (at most
+1,000) and returns the next thing: `press` (a panel or a chart button),
+`fetched`, `cancelled` or `nothing`. Handle a press as `on-ui` would; until
+your next `wait` it counts as one, so `open-panel` works, and `jobs.start`
+is `busy`. Presses you never take reach `on-ui` when the job ends.
+
+`net.start-fetch` starts a request and returns its number at once; `wait`
+gives the answer. It is only for jobs, at most 4 wait to be read, and one
+you have not read when the job ends is dropped. In the SDK, one call does
+both:
+
+```rust
+let reply = jobs::fetch(job, &request, |press| handle(press.panel, press.node, press.action))?;
+```
+
+In the test kit, `press_during_job` queues presses for the next job and
+`cancel_after_presses` cancels it once it has taken them.
 
 **Chart time and fields.** Ask for the `ChartTime` or `FieldsChanged` kind in
 `wants` and the engine tells you through `on-time-event`. The SDK exports a

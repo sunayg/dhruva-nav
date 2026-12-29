@@ -7,6 +7,8 @@
 //! - A third button shows only away from everything the plugin draws.
 //! - The list can be turned round: a pick sends the row's id, so it still
 //!   names the same harbour.
+//! - "Wait" starts a job that waits until it is cancelled and answers the
+//!   panel meanwhile. The job `fetch` reads one address the same way.
 
 use dhruva_plugin_sdk::prelude::*;
 use std::cell::RefCell;
@@ -108,6 +110,7 @@ fn show_list(state: &State) -> Result<(), HostError> {
                 vec![],
             ),
             button("reverse", "Turn the list round"),
+            button("wait", "Wait"),
         ],
     )
     .flatten();
@@ -147,6 +150,29 @@ fn report(r: Result<(), HostError>) {
     }
 }
 
+/// What a press does, from `on_ui` or from a job's wait.
+fn pressed(panel: &str, node: &str, action: UiAction) {
+    STATE.with_borrow_mut(|s| match (panel, node, action) {
+        ("chart-buttons", "again", _) => {
+            s.read_ms = now_ms();
+            report(set_buttons(s));
+            report(show_list(s));
+        }
+        (LIST, "wait", _) => report(jobs::start("wait", &[]).map(|_| ())),
+        (LIST, "reverse", _) => {
+            s.reversed = !s.reversed;
+            report(show_list(s));
+        }
+        (LIST, "rows", UiAction::PickRow(id)) => {
+            report(show_harbour(&id));
+            s.picked = Some(id);
+            report(show_list(s));
+        }
+        (DETAIL, "back", _) => report(ui::open_panel(LIST)),
+        _ => {}
+    });
+}
+
 struct ChartButtons;
 
 impl Guest for ChartButtons {
@@ -161,7 +187,15 @@ impl Guest for ChartButtons {
             title: title.into(),
             menu,
         };
+        let job = |name: &str, title: &str| CommandInfo {
+            name: name.into(),
+            title: title.into(),
+            effect: EffectClass::Computes,
+            is_job: true,
+            takes_position: false,
+        };
         Ok(Offers {
+            commands: vec![job("wait", "Wait"), job("fetch", "Read an address")],
             panels: vec![
                 panel(LIST, "Harbours", true),
                 panel(DETAIL, "Harbour", false),
@@ -173,32 +207,43 @@ impl Guest for ChartButtons {
     fn on_event(_e: Event) {}
 
     fn on_ui(panel: String, node: String, action: UiAction) {
-        STATE.with_borrow_mut(|s| match (panel.as_str(), node.as_str(), action) {
-            ("chart-buttons", "again", _) => {
-                s.read_ms = now_ms();
-                report(set_buttons(s));
-                report(show_list(s));
-            }
-            (LIST, "reverse", _) => {
-                s.reversed = !s.reversed;
-                report(show_list(s));
-            }
-            (LIST, "rows", UiAction::PickRow(id)) => {
-                report(show_harbour(&id));
-                s.picked = Some(id);
-                report(show_list(s));
-            }
-            (DETAIL, "back", _) => report(ui::open_panel(LIST)),
-            _ => {}
-        });
+        pressed(&panel, &node, action);
     }
 
     fn run_command(name: String, _args: Vec<Arg>) -> Result<Value, String> {
         Err(format!("unknown command {name}"))
     }
 
-    fn run_job(_job: u64, name: String, _args: Vec<Arg>) -> Result<Value, String> {
-        Err(format!("unknown job {name}"))
+    fn run_job(job: u64, name: String, args: Vec<Arg>) -> Result<Value, String> {
+        let on_press = |p: PanelPress| pressed(&p.panel, &p.node, p.action);
+        match name.as_str() {
+            "wait" => loop {
+                match jobs::wait(job, 1000).map_err(|e| format!("{e:?}"))? {
+                    Wake::Cancelled => return Ok(Value::Text("stopped".into())),
+                    Wake::Press(p) => on_press(p),
+                    Wake::Nothing | Wake::Fetched(_) => {}
+                }
+            },
+            "fetch" => {
+                let Some(Value::Text(url)) = args.into_iter().next().map(|a| a.1) else {
+                    return Err("fetch needs a url".into());
+                };
+                let req = FetchRequest {
+                    method: HttpMethod::Get,
+                    url,
+                    headers: vec![],
+                    body: vec![],
+                    to_file: None,
+                };
+                let r = jobs::fetch(job, &req, on_press).map_err(|e| format!("{e:?}"))?;
+                Ok(Value::Text(format!(
+                    "{} {}",
+                    r.status,
+                    String::from_utf8_lossy(&r.body)
+                )))
+            }
+            _ => Err(format!("unknown job {name}")),
+        }
     }
 }
 

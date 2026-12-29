@@ -6,6 +6,7 @@
 use crate::caps;
 use crate::store::{Answer, PERSON_WAIT_MAX, PickedFile, PluginState};
 use dhruva_plugin_protocol::{self as p, FromHost};
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 use wasmtime::StoreContextMut;
 use wasmtime::component::{HasSelf, Linker, Resource};
@@ -108,9 +109,19 @@ fn wait_ready(
 
 type Hosted<T> = wasmtime::Result<Result<T, w::HostError>>;
 
-/// For a part of the interface the app does not do yet.
-fn not_yet() -> w::HostError {
-    w::HostError::Unavailable("this version of the app cannot do this yet".into())
+/// The longest one `jobs.wait` waits.
+const MAX_WAIT_MS: u32 = 1000;
+/// How often a wait asks the engine for a press.
+const PRESS_POLL: Duration = Duration::from_millis(100);
+/// Fetches a job may have started and not yet been given.
+const MAX_STARTED_FETCHES: usize = 4;
+
+/// A fetch the job started: the number the plugin has for it, the request,
+/// and where its answer arrives.
+pub(crate) struct StartedFetch {
+    number: u64,
+    pub req: p::ReqId,
+    rx: Receiver<Answer>,
 }
 
 fn mismatch() -> w::HostError {
@@ -137,10 +148,12 @@ impl PluginState {
         e.into()
     }
 
-    /// Send a request to the engine and wait for its reply. The outer error
-    /// is a trap (deadline, cancel grace, unload or shutdown); the inner is a
-    /// refusal the plugin can see.
-    fn ask(&mut self, mut req: p::Request) -> wasmtime::Result<Result<p::Reply, p::HostError>> {
+    /// Send a request to the engine: its id and where the answer will
+    /// arrive.
+    fn send_request(
+        &mut self,
+        mut req: p::Request,
+    ) -> wasmtime::Result<Result<(p::ReqId, Receiver<Answer>), p::HostError>> {
         if let Err(e) = caps::check_request(&mut req) {
             return Ok(Err(e));
         }
@@ -164,6 +177,38 @@ impl PluginState {
             self.host.forget(id);
             return Err(wasmtime::Trap::Interrupt.into());
         }
+        Ok(Ok((id, rx)))
+    }
+
+    /// The first started fetch whose answer is here.
+    fn fetch_answered(&mut self) -> wasmtime::Result<Option<w::Wake>> {
+        for i in 0..self.fetches.len() {
+            let result = match self.fetches[i].rx.try_recv() {
+                Ok(Answer { result }) => result,
+                Err(TryRecvError::Empty) => continue,
+                Err(TryRecvError::Disconnected) => {
+                    self.check_alive()?;
+                    return Err(wasmtime::Trap::Interrupt.into());
+                }
+            };
+            let number = self.fetches.remove(i).number;
+            let result = match result {
+                Ok(reply) => fetched(reply).ok_or_else(mismatch),
+                Err(e) => Err(e.into()),
+            };
+            return Ok(Some(w::Wake::Fetched((number, result))));
+        }
+        Ok(None)
+    }
+
+    /// Send a request to the engine and wait for its reply. The outer error
+    /// is a trap (deadline, cancel grace, unload or shutdown); the inner is a
+    /// refusal the plugin can see.
+    fn ask(&mut self, req: p::Request) -> wasmtime::Result<Result<p::Reply, p::HostError>> {
+        let (id, rx) = match self.send_request(req)? {
+            Ok(sent) => sent,
+            Err(e) => return Ok(Err(e)),
+        };
         let mut last = std::time::Instant::now();
         loop {
             let was_frozen = last.elapsed() >= crate::store::FROZEN_GAP + WAIT_POLL;
@@ -472,25 +517,48 @@ impl route_drafts::Host for PluginState {
 }
 
 impl net::Host for PluginState {
-    fn start_fetch(&mut self, _req: w::FetchRequest) -> Hosted<u64> {
-        Ok(Err(not_yet()))
+    fn start_fetch(&mut self, req: w::FetchRequest) -> Hosted<u64> {
+        if self.call.job.is_none() {
+            return Ok(Err(w::HostError::NotAllowed));
+        }
+        if self.fetches.len() >= MAX_STARTED_FETCHES {
+            return Ok(Err(w::HostError::Busy));
+        }
+        Ok(
+            match self.send_request(p::Request::StartFetch(req.into()))? {
+                Err(e) => Err(e.into()),
+                Ok((req, rx)) => {
+                    self.next_fetch += 1;
+                    self.fetches.push(StartedFetch {
+                        number: self.next_fetch,
+                        req,
+                        rx,
+                    });
+                    Ok(self.next_fetch)
+                }
+            },
+        )
     }
 
     fn fetch(&mut self, req: w::FetchRequest) -> Hosted<w::FetchResponse> {
-        self.ask_with(p::Request::Fetch(req.into()), |r| match r {
-            p::Reply::Fetched {
-                status,
-                headers,
-                body,
-                file_bytes,
-            } => Some(w::FetchResponse {
-                status,
-                headers,
-                body,
-                file_bytes,
-            }),
-            _ => None,
-        })
+        self.ask_with(p::Request::Fetch(req.into()), fetched)
+    }
+}
+
+fn fetched(r: p::Reply) -> Option<w::FetchResponse> {
+    match r {
+        p::Reply::Fetched {
+            status,
+            headers,
+            body,
+            file_bytes,
+        } => Some(w::FetchResponse {
+            status,
+            headers,
+            body,
+            file_bytes,
+        }),
+        _ => None,
     }
 }
 
@@ -503,8 +571,42 @@ impl jobs::Host for PluginState {
         })
     }
 
-    fn wait(&mut self, _job: u64, _ms: u32) -> Hosted<w::Wake> {
-        Ok(Err(not_yet()))
+    fn wait(&mut self, job: u64, ms: u32) -> Hosted<w::Wake> {
+        if self.call.job != Some(job) {
+            return Ok(Err(w::HostError::NotAllowed));
+        }
+        let now = || self.host.clock.now();
+        let end = now() + Duration::from_millis(u64::from(ms.min(MAX_WAIT_MS)));
+        let mut ask_at = now();
+        loop {
+            self.check_alive()?;
+            if self.shared.is_cancelled(job) {
+                return Ok(Ok(w::Wake::Cancelled));
+            }
+            if let Some(wake) = self.fetch_answered()? {
+                return Ok(Ok(wake));
+            }
+            if self.host.clock.now() >= ask_at {
+                match self.ask(p::Request::NextPress { job })? {
+                    Err(e) => return Ok(Err(e.into())),
+                    Ok(p::Reply::Press(Some(press))) => {
+                        return Ok(Ok(w::Wake::Press(w::PanelPress {
+                            panel: press.panel,
+                            node: press.node,
+                            action: press.action.into(),
+                        })));
+                    }
+                    Ok(p::Reply::Press(None)) => {}
+                    Ok(_) => return Ok(Err(mismatch())),
+                }
+                ask_at = self.host.clock.now() + PRESS_POLL;
+            }
+            let left = end.saturating_sub(self.host.clock.now());
+            if left.is_zero() {
+                return Ok(Ok(w::Wake::Nothing));
+            }
+            std::thread::sleep(left.min(WAIT_POLL));
+        }
     }
 
     fn progress(&mut self, job: u64, fraction: Option<f32>, text: String) -> Hosted<()> {

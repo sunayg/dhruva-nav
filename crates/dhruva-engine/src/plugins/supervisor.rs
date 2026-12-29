@@ -490,6 +490,8 @@ struct Plug {
     epoch: Arc<AtomicU64>,
     /// The job the call in flight runs, if it is one.
     job: Option<u64>,
+    /// Set when that job ends: what it started on the network stops.
+    job_over: Arc<AtomicBool>,
     /// The call in flight is an `on-ui` call (the only place `jobs.start`
     /// is allowed): its id, and the panel. The id is compared with
     /// `inflight`, so it needs no clearing.
@@ -562,6 +564,7 @@ impl Plug {
             epoch: Arc::new(AtomicU64::new(0)),
             job: None,
             ui_call: None,
+            job_over: Arc::default(),
             pending_job: None,
             cancel_job: Cell::new(None),
             refusal_logged: None,
@@ -2657,7 +2660,13 @@ impl Sup {
             .find(|(_, p)| p.kind() == kind && p.inflight == Some(id))
             .map(|(pid, p)| {
                 p.inflight = None;
-                (pid.clone(), p.job.take())
+                let job = p.job.take();
+                if job.is_some() {
+                    // A press `jobs.wait` gave is over with the job.
+                    p.ui_call = None;
+                    p.job_over.store(true, Ordering::SeqCst);
+                }
+                (pid.clone(), job)
             });
         // A host answers only calls it was given. A call of the other host is
         // not ours to clear: that host is lying.
@@ -3111,6 +3120,7 @@ impl Sup {
             self.next_call += 1;
             p.inflight = Some(call_id);
             p.job = Some(job);
+            p.job_over = Arc::default();
         }
     }
 
@@ -3377,6 +3387,7 @@ impl Sup {
                 self.next_call += 1;
                 p.inflight = Some(call_id);
                 p.job = Some(j.job);
+                p.job_over = Arc::default();
                 let tell = self.shared.jobs.running(id, j.job, now);
                 self.jobs_changed(tell);
             } else {
@@ -3666,7 +3677,10 @@ impl Sup {
         now: Duration,
     ) -> Served {
         if let Some(req) = req
-            && matches!(request, Request::Fetch(_) | Request::PickFile { .. })
+            && matches!(
+                request,
+                Request::Fetch(_) | Request::StartFetch(_) | Request::PickFile { .. }
+            )
         {
             return self.serve_io(kind, id, req, request, now);
         }
@@ -3772,6 +3786,11 @@ impl Sup {
                 services::clean_log_text(&l.text)
             ));
         }
+        // Not held to the 100 calls a second: the host asks over and over
+        // while the plugin waits, and waits for each answer.
+        if let Request::NextPress { job } = request {
+            return self.next_press(id, job);
+        }
         if let Err(e) = self.rate_ok(id, now) {
             // A notice over the rate is not shown, but it is counted with
             // the ones folded into the next.
@@ -3822,12 +3841,39 @@ impl Sup {
             Request::StartJob { name, args } => self.start_job(id, name, args, now),
             Request::FieldsShow(list) => self.show_fields(id, list),
             // Handled by `serve_io`.
-            Request::Fetch(_) | Request::PickFile { .. } => {
+            Request::Fetch(_) | Request::StartFetch(_) | Request::PickFile { .. } => {
                 Err(HostError::Failed("not handled here".into()))
             }
             // Handled by `serve`.
             _ => Err(HostError::Failed("not handled here".into())),
         }
+    }
+
+    /// `jobs.wait` asks for a press: the oldest one waiting, taken off the
+    /// queue as `pump` would take it. It counts as `on-ui` until the next
+    /// ask.
+    fn next_press(&mut self, id: &str, job: u64) -> Result<Reply, HostError> {
+        let p = self.plugs.get_mut(id).ok_or(HostError::NotAllowed)?;
+        if p.job != Some(job) {
+            return Err(HostError::NotAllowed);
+        }
+        p.ui_call = None;
+        let call = p.inflight;
+        Self::drop_off_actions(&self.shared, id);
+        let next = lock(&self.shared.ui)
+            .get_mut(id)
+            .and_then(|q| q.pop_front());
+        let press = next.map(|(panel, node, action)| {
+            if let Some(p) = self.plugs.get_mut(id) {
+                p.ui_call = call.map(|c| (c, panel.clone()));
+            }
+            dhruva_plugin_protocol::PanelPress {
+                panel,
+                node,
+                action,
+            }
+        });
+        Ok(Reply::Press(press))
     }
 
     /// The panel a person is using right now. Only while the plugin runs
@@ -4104,7 +4150,16 @@ impl Sup {
         let queued = match request {
             Request::Fetch(f) => self
                 .rate_ok(id, now)
-                .and_then(|()| self.queue_fetch(kind, id, req, f)),
+                .and_then(|()| self.queue_fetch(kind, id, req, f, None)),
+            Request::StartFetch(f) => self
+                .rate_ok(id, now)
+                .and_then(|()| {
+                    let p = self.plugs.get(id).ok_or(HostError::NotAllowed)?;
+                    p.job
+                        .map(|_| p.job_over.clone())
+                        .ok_or(HostError::NotAllowed)
+                })
+                .and_then(|over| self.queue_fetch(kind, id, req, f, Some(over))),
             Request::PickFile { title, extensions } => self
                 .rate_ok(id, now)
                 .and_then(|()| self.may(id, Permission::Files))
@@ -4123,6 +4178,7 @@ impl Sup {
         id: &str,
         req: ReqId,
         f: dhruva_plugin_protocol::FetchRequest,
+        job_over: Option<Arc<AtomicBool>>,
     ) -> Result<(), HostError> {
         self.may(id, Permission::Network)?;
         // The whole broker is unused when the switch is off.
@@ -4153,6 +4209,7 @@ impl Sup {
             quota: p.quota.clone(),
             epoch: p.epoch.clone(),
             want: p.epoch.load(Ordering::SeqCst),
+            job_over,
         };
         let pool = self.shared.fetches.clone();
         pool.submit(
@@ -4167,7 +4224,7 @@ impl Sup {
                 // Whatever the result, a plugin that was turned off, reloaded
                 // or removed since the request began is not answered: the
                 // answer would reach what runs under its name now.
-                let gone = ctx.epoch.load(Ordering::SeqCst) != ctx.want;
+                let gone = ctx.epoch.load(Ordering::SeqCst) != ctx.want || ctx.job_over();
                 match result {
                     // The plugin went away meanwhile: nobody to tell.
                     _ if gone => {}

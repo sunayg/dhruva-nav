@@ -476,6 +476,9 @@ pub struct PluginState {
     pub call: CallInfo,
     pub wasi: WasiCtx,
     pub table: ResourceTable,
+    /// The fetches the running job started and has not been given.
+    pub(crate) fetches: Vec<crate::linker::StartedFetch>,
+    pub next_fetch: u64,
 }
 
 impl WasiView for PluginState {

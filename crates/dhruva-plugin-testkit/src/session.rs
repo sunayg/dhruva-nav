@@ -15,10 +15,10 @@ use dhruva_plugin_host::testkit::Unstable;
 use dhruva_plugin_host::{HostConfig, run};
 use dhruva_plugin_protocol::{
     Call, CallId, CallOutput, DraftProposal, Event, EventKind, FaultKind, FixData, FromHost,
-    HostError, LatLon, Limits, Notice, Offers, Permission, PluginId, Reply, Request, ToHost,
-    UiAction, UiNode, Value, read_frame, write_frame,
+    HostError, LatLon, Limits, Notice, Offers, PanelPress, Permission, PluginId, Reply, Request,
+    ToHost, UiAction, UiNode, Value, read_frame, write_frame,
 };
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -149,6 +149,10 @@ struct Shared {
     jobs: Mutex<JobRules>,
     /// The jobs a panel press started, run after their `on-ui` call.
     started: Mutex<Vec<StartedJob>>,
+    /// Presses waiting for `jobs.wait`.
+    during_job: Mutex<VecDeque<PanelPress>>,
+    /// Cancel this job once `jobs.wait` has no press left to take.
+    cancel_after: Mutex<Option<u64>>,
     /// The fakes the host calls; `fields.show` comes over the wire to them.
     services: Arc<Services>,
 }
@@ -370,7 +374,9 @@ impl Shared {
                     lock(&self.world).read_active(max_points, see)
                 }))
             }
-            Request::Fetch(f) => {
+            // `net.start-fetch` is answered like `fetch`, at once: the answer
+            // reaches the plugin from its next `jobs.wait`.
+            Request::Fetch(f) | Request::StartFetch(f) => {
                 if let Err(e) = self.allowed(Permission::Network) {
                     return reply(Err(e));
                 }
@@ -424,6 +430,14 @@ impl Shared {
                 done(Ok(()))
             }
             Request::StartJob { name, args } => lock(&self.jobs).start(&name, &args),
+            Request::NextPress { .. } => {
+                let press = lock(&self.during_job).pop_front();
+                lock(&self.jobs).doing = match press {
+                    Some(_) => Doing::Ui,
+                    None => Doing::Other,
+                };
+                Ok(Reply::Press(press))
+            }
             // `fields` and `chart-query` are answered by the kit's fakes
             // inside the host (it never sends these); a request that comes
             // anyway is told so.
@@ -728,6 +742,8 @@ impl KitBuilder {
             picked: Mutex::new(self.picked),
             jobs: Mutex::new(JobRules::default()),
             started: Mutex::new(Vec::new()),
+            during_job: Mutex::new(VecDeque::new()),
+            cancel_after: Mutex::new(None),
             services: services.clone(),
         });
         let (engine_end, host_end) =
@@ -794,9 +810,17 @@ fn reader_loop(
                     // file) gets no answer.
                     continue;
                 }
+                // No press left for a job that is to be cancelled then.
+                let cancel = matches!(result, Ok(Reply::Press(None)))
+                    .then(|| lock(&shared.cancel_after).take())
+                    .flatten();
                 let msg = ToHost::Reply { req, result };
                 let g = lock(&write);
                 let _ = write_frame(&mut &*g, &msg);
+                if let Some(job) = cancel {
+                    let plugin = shared.plugin.clone();
+                    let _ = write_frame(&mut &*g, &ToHost::Cancel { plugin, job });
+                }
             }
             FromHost::Loaded { offers, .. } => {
                 {
@@ -1199,6 +1223,22 @@ impl Kit {
     /// field it removed stays in the list with `removed` set.
     pub fn published_fields(&self) -> Vec<crate::PublishedField> {
         self.services.fields.published()
+    }
+
+    /// A press that happens while the next job runs: its `jobs.wait` (or
+    /// `jobs::fetch`) takes it, the oldest first.
+    pub fn press_during_job(&mut self, panel: &str, node: &str, action: UiAction) {
+        lock(&self.shared.during_job).push_back(PanelPress {
+            panel: panel.into(),
+            node: node.into(),
+            action,
+        });
+    }
+
+    /// Cancels `job` once it has taken every press from
+    /// [`Kit::press_during_job`], so a job that waits for ever ends.
+    pub fn cancel_after_presses(&mut self, job: u64) {
+        *lock(&self.shared.cancel_after) = Some(job);
     }
 
     /// The fields the plugin asked to have drawn, and how.
