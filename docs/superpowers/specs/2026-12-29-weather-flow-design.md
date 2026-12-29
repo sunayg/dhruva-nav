@@ -177,6 +177,8 @@ enum field-look { barbs, arrows, isolines, isolines-fine, shading, numbers }
 record field-show { field: string, look: field-look }
 /// Which of its own fields the engine draws. Replaces the last list (at
 /// most 16). A field nobody asked to show is not drawn.
+/// Shown fields with the same source, quantity and level draw as one: at
+/// each place the newest run that has data there, as today.
 show: func(fields: list<field-show>) -> result<_, host-error>;
 
 // net and jobs
@@ -254,6 +256,12 @@ one download; updating by itself on Wi-Fi.
 
 ## 7. End-to-end test findings
 
-The full test of today's flow was still running when this was written. Its
-one finding so far, the keyboard hiding the corner being typed, goes away
-with the typed corners. Later findings are added to the plan's Review Focus.
+From the full test of today's flow, 19 of 44 cases done on 2026-12-29. Later
+findings are added to the plan's Review Focus.
+
+- **#223, the keyboard covers the field in use** (sev 2). The weather panels
+  lose their typed fields, but every other plugin panel still has it. Fixed
+  in plan Task 6.
+- **#224, corner handles have no name for TalkBack** (sev 3). Weather no
+  longer uses the handles. It stays open for plugins that use the plain area
+  field.

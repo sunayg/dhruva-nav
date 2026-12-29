@@ -219,6 +219,7 @@ UiNodeDto _n(
   buttonStyle: buttonStyle,
   area: area,
   cells: const [],
+  hints: const [],
 );
 
 UiNodeDto column(List<UiNodeDto?> c) =>
