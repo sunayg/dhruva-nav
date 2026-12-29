@@ -236,8 +236,9 @@ impl Field {
         }
     }
 
-    fn info(&self) -> FieldInfo {
+    fn info(&self, shown: bool) -> FieldInfo {
         FieldInfo {
+            shown,
             id: self.id.clone(),
             publisher: self.publisher.clone(),
             meta: self.meta.clone(),
@@ -303,6 +304,11 @@ struct Inner {
 }
 
 impl Inner {
+    /// On the chart now.
+    fn drawn(&self, f: &Field) -> bool {
+        self.look_of(f).is_some() && !self.hidden.contains(&f.publisher)
+    }
+
     fn look_of(&self, f: &Field) -> Option<FieldLook> {
         if self.hidden.contains(&f.publisher) {
             return None;
@@ -1098,7 +1104,8 @@ impl FieldStore {
     /// listed.
     /// The field with this id, if there is one.
     pub fn info_of(&self, id: &str) -> Option<FieldInfo> {
-        lock(&self.inner).find(id).map(Field::info)
+        let g = lock(&self.inner);
+        g.find(id).map(|f| f.info(g.drawn(f)))
     }
 
     /// Who published the field, if there is one with this id.
@@ -1114,16 +1121,23 @@ impl FieldStore {
             .values()
             .filter(|f| f.publisher == reader || may_read_others)
             .collect();
+        let drawn = |f: &Field| g.drawn(f);
+        let sources: BTreeSet<(&str, &str)> = seen
+            .iter()
+            .filter(|f| drawn(f))
+            .map(|f| (f.publisher.as_str(), f.meta.source.as_str()))
+            .collect();
         seen.sort_by_cached_key(|f| {
             (
-                g.look_of(f).is_none(),
+                !drawn(f),
+                !sources.contains(&(f.publisher.as_str(), f.meta.source.as_str())),
                 std::cmp::Reverse(f.meta.run_time_ms),
                 f.id.clone(),
             )
         });
         seen.into_iter()
             .take(MAX_LISTED_FIELDS)
-            .map(Field::info)
+            .map(|f| f.info(drawn(f)))
             .collect()
     }
 
@@ -1208,7 +1222,7 @@ impl FieldStore {
         g.fields
             .values()
             .take(MAX_LISTED_FIELDS)
-            .map(|f| (f.info(), f.generation))
+            .map(|f| (f.info(g.drawn(f)), f.generation))
             .collect()
     }
 
@@ -1220,7 +1234,7 @@ impl FieldStore {
         g.fields
             .values()
             .take(MAX_LISTED_FIELDS)
-            .map(|f| (f.info(), f.generation, !f.unreadable))
+            .map(|f| (f.info(g.drawn(f)), f.generation, !f.unreadable))
             .collect()
     }
 

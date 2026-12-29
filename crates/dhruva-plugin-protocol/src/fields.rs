@@ -154,6 +154,8 @@ pub struct FieldInfo {
     pub area: Bbox,
     pub columns: u32,
     pub rows: u32,
+    /// On the chart now: its plugin shows it and is switched on.
+    pub shown: bool,
 }
 
 /// How `fields.show` asks for a field to be drawn (WIT `field-look`).

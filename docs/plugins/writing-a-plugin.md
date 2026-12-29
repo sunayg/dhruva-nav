@@ -413,8 +413,11 @@ other plugins with `fields_read` can read them. Read the comments on
   name, and "Show on the chart"). Off hides your fields, layers and chart
   buttons, and stays off after a restart. It comes back on when the person
   says so, or when a job they started calls `show`.
-- `list-fields` puts shown fields first, then the newest run, then by id. A
-  plugin that takes the first field of a quantity gets what is on the chart.
+- `list-fields` puts shown fields first, then the other fields of the same
+  publisher and source, then the newest run, then by id. So a plugin that
+  takes the first field of a quantity gets the model on the chart, also
+  while the chart shows another quantity of it. `shown` on a field says it
+  is drawn now and its plugin is switched on.
 - Shown fields are never dropped for room. Other old runs are: remove them
   when you no longer need them, or the store drops them.
 - Limits: at most 64 fields a plugin, 4,000,000 points a grid, 241 time

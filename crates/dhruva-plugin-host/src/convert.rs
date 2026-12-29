@@ -767,6 +767,7 @@ impl From<p::FieldInfo> for wf::FieldInfo {
             area: x.area.into(),
             columns: x.columns,
             rows: x.rows,
+            shown: x.shown,
         }
     }
 }

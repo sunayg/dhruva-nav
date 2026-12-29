@@ -290,11 +290,19 @@ impl FakeFields {
 
     pub fn list_fields(&self) -> Result<Vec<FieldInfo>, HostError> {
         let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        // Fields on the chart first, then the newest run, then by id.
+        // Fields on the chart first, then the rest of their publisher and
+        // source, then the newest run, then by id.
         let mut listed: Vec<&Stored> = g.fields.iter().filter(|s| self.visible(s)).collect();
+        let drawn = |s: &Stored| g.shown.iter().any(|(id, _)| *id == s.id);
+        let sources: Vec<(&str, &str)> = listed
+            .iter()
+            .filter(|s| drawn(s))
+            .map(|s| (s.publisher.as_str(), s.meta.source.as_str()))
+            .collect();
         listed.sort_by_key(|s| {
             (
-                !g.shown.iter().any(|(id, _)| *id == s.id),
+                !drawn(s),
+                !sources.contains(&(s.publisher.as_str(), s.meta.source.as_str())),
                 std::cmp::Reverse(s.meta.run_time_ms),
                 s.id.clone(),
             )
@@ -308,6 +316,7 @@ impl FakeFields {
                 area: s.grids[0].area,
                 columns: s.grids[0].columns,
                 rows: s.grids[0].rows,
+                shown: drawn(s),
             })
             .collect())
     }

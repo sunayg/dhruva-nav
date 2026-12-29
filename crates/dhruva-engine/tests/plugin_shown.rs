@@ -172,7 +172,7 @@ impl Rig {
                 part: f.part,
                 run_time_ms: f.run_ms,
                 valid_times_ms: vec![T0, T0 + 3 * HOUR],
-                source: "Model".into(),
+                source: f.source.into(),
             },
             area: f.area,
             columns: 21,
@@ -300,6 +300,7 @@ struct Sent {
     area: Bbox,
     value: f32,
     replaces: Option<String>,
+    source: &'static str,
 }
 
 fn bbox(south: f64, west: f64, north: f64, east: f64) -> Bbox {
@@ -321,6 +322,7 @@ fn wind(dataset: &'static str, kn: f32) -> Sent {
         area: bbox(0.0, 0.0, 40.0, 45.0),
         value: kn * KN,
         replaces: None,
+        source: "Model",
     }
 }
 
@@ -584,4 +586,45 @@ fn field_here_is_at_the_boat_or_mid_chart() {
     assert_eq!(here(None, at(10.0, 0.0)), None);
     r.engine.set_chart_time(Some(T0 + 48 * HOUR));
     assert_eq!(here(None, at(10.0, 170.0)), None, "past the forecast");
+}
+
+#[test]
+fn the_rest_of_a_shown_source_comes_before_a_newer_one() {
+    let r = Rig::new();
+    let h = r.up();
+    let field = |dataset, quantity, source, hours: i64| {
+        let mut f = wind(dataset, 1.0);
+        f.quantity = quantity;
+        f.source = source;
+        f.run_ms = T0 + hours * HOUR;
+        f
+    };
+    use FieldQuantity::{GustMps, WindMps};
+    let gusts = r.send_field(&h, A, field("g", GustMps, "GFS", 0));
+    let gfs = r.send_field(&h, A, field("g", WindMps, "GFS", 0));
+    let ecmwf = r.send_field(&h, A, field("e", WindMps, "ECMWF", 3));
+    // Another publisher's field of the same source is its own.
+    let theirs = r.send_field(&h, B, field("t", WindMps, "GFS", 1));
+    assert_eq!(r.show(&h, A, &[(&gusts, NUMBERS)]), Ok(Reply::Done));
+    assert_eq!(r.listed(&h, A), [&gusts, &gfs, &ecmwf].map(String::clone));
+    drop(theirs);
+}
+
+#[test]
+fn shown_says_what_is_drawn() {
+    let r = Rig::new();
+    let h = r.up();
+    let a = r.send_field(&h, A, wind("a", 1.0));
+    let b = r.send_field(&h, A, wind("b", 2.0));
+    let shown = |r: &Rig, h: &FakeHost| -> Vec<(String, bool)> {
+        match r.ask(h, A, Request::FieldsList) {
+            Ok(Reply::Fields(v)) => v.into_iter().map(|f| (f.id, f.shown)).collect(),
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(shown(&r, &h), [(a.clone(), false), (b.clone(), false)]);
+    assert_eq!(r.show(&h, A, &[(&b, NUMBERS)]), Ok(Reply::Done));
+    assert_eq!(shown(&r, &h), [(b.clone(), true), (a.clone(), false)]);
+    r.engine.set_plugin_shown(A, false).unwrap();
+    assert_eq!(shown(&r, &h), [(a, false), (b, false)]);
 }

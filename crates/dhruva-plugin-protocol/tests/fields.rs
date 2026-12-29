@@ -90,6 +90,7 @@ fn field_messages_round_trip() {
     round_trip(Request::FieldRemoveDataset("gfs.run1".into()));
     round_trip(Reply::FieldId("fld-9".into()));
     round_trip(Reply::Fields(vec![FieldInfo {
+        shown: true,
         id: "fld-1".into(),
         publisher: "org.a".into(),
         meta: meta(3),

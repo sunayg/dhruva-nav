@@ -439,6 +439,8 @@ interface fields {
         area: bbox,
         columns: u32,
         rows: u32,
+        /// On the chart now: its plugin shows it and is switched on.
+        shown: bool,
     }
 
     /// What `read-grid` returns: the grids with their times, so a `replace`
@@ -464,7 +466,8 @@ interface fields {
     /// Every field the plugin may see: its own, and with `fields-read`
     /// those of other plugins. No silent winner: when two plugins publish
     /// the same quantity the list shows both.
-    /// Shown fields come first, then the newest run, then by id.
+    /// Shown fields come first, then the other fields of the same publisher
+    /// and source, then the newest run, then by id.
     list-fields: func() -> result<list<field-info>, host-error>;
 
     /// Stores a new field and returns its id. `invalid-input` if the
