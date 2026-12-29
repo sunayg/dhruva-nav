@@ -436,8 +436,8 @@ class _TimeBarBody extends StatelessWidget {
   }
 }
 
-/// The slider: the data's span, a thumb at the chart time, a thin mark
-/// at now and a tick with its weekday at each midnight.
+/// The slider: the data's span, a thumb at the chart time if the span has it,
+/// a thin mark at now and a tick with its weekday at each midnight.
 class _TimeSlider extends StatefulWidget {
   const _TimeSlider({required this.controller, required this.units});
 
@@ -615,11 +615,15 @@ class _SliderPainter extends CustomPainter {
           ..strokeWidth = nowWidth,
       );
     }
-    canvas.drawCircle(
-      Offset(_x(at.clamp(from, to), w), trackY),
-      radius,
-      Paint()..color = thumb,
-    );
+    // At a time the slider doesn't have (now, once the data has ended) there
+    // is no thumb: on the last step it would say that the chart is there.
+    if (at >= from && at <= to) {
+      canvas.drawCircle(
+        Offset(_x(at, w), trackY),
+        radius,
+        Paint()..color = thumb,
+      );
+    }
   }
 
   @override
