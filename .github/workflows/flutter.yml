@@ -100,6 +100,7 @@ jobs:
               - 'Cargo.lock'
               - 'rust-toolchain.toml'
               - '.github/workflows/flutter.yml'
+              - 'scripts/check-plugin-independence.sh'
 
   analyze:
     needs: changes
@@ -118,6 +119,7 @@ jobs:
           cache: true
       - name: flutter pub get (retried on network errors)
         run: flutter pub get || { sleep 20; flutter pub get; } || { sleep 60; flutter pub get; }
+      - run: ../scripts/check-plugin-independence.sh
       - run: flutter analyze
       # The generated bridge code in lib/src/rust/ passes as it is.
       - run: dart format --output=none --set-exit-if-changed .

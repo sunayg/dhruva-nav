@@ -14,10 +14,14 @@ import '../engine/engine_api.dart';
 import '../settings/ui_prefs.dart';
 import '../tides/tide_layer.dart' show formatHeight;
 import '../theme.dart';
+import '../widgets/choice_menu.dart';
+import '../widgets/picker_with_mob.dart';
 import '../widgets/bearing_text.dart';
 import '../widgets/position_text.dart';
 import 'area_pick.dart';
+import 'view_area.dart';
 import 'off_frame.dart';
+import 'panel_rows.dart';
 import 'panel_units.dart';
 import 'place_pick.dart' show PickPlace;
 import 'plugin_widgets.dart' show PluginSwitchRow;
@@ -31,7 +35,10 @@ class PanelContext {
     required this.magnetic,
     this.pickPlace,
     this.pickArea,
+    this.areaFromView = false,
     this.units = const PanelUnits(),
+    this.live,
+    this.plugin = '',
   });
 
   /// A person acted on the node with this id.
@@ -51,8 +58,24 @@ class PanelContext {
   /// picks); null when the chart cannot be drawn on here.
   final Future<GeoBoxDto?> Function(GeoBoxDto? initial)? pickArea;
 
+  /// The chart is picking the area of an item that asks for it
+  /// ([isViewArea]): that item shows no buttons of its own.
+  final bool areaFromView;
+
   /// The user's height unit and time zone.
   final PanelUnits units;
+
+  /// Ages and values here; [plugin] says whose panel this is.
+  final LiveValues? live;
+  final String plugin;
+
+  CellContext get cells => CellContext(
+    units: units,
+    bearings: bearings,
+    magnetic: magnetic,
+    live: live,
+    plugin: plugin,
+  );
 }
 
 const _knPerMs = 3600 / 1852;
@@ -124,6 +147,10 @@ String formatQuantity(
   }
 }
 
+/// Has the plugin put this display hint on [n]?
+bool hasHint(UiNodeDto n, String name, String value) =>
+    n.hints.any((h) => h.name == name && h.value == value);
+
 /// Builds the widget of [n] and, for a layout kind, of its children. Used
 /// for what sits inside a row; the panel itself lays columns and sections
 /// out as a lazy list. [off]: something around it is greyed out, so it is
@@ -184,6 +211,18 @@ Widget buildPanelNode(UiNodeDto n, PanelContext c, {bool off = false}) {
       return _ProgressNode(key: key, node: n, ctx: c);
     case UiKindDto.status:
       return _StatusNode(key: key, node: n);
+    case UiKindDto.rows:
+      return PanelRows(
+        key: key,
+        node: n,
+        ctx: c.cells,
+        onPick: off || n.off != null
+            ? null
+            : (id) => c.act(
+                n.id,
+                UiActionDto(kind: UiActionKind.pickRow, text: id),
+              ),
+      );
     case UiKindDto.toggle:
     case UiKindDto.choice:
     case UiKindDto.number:
@@ -216,6 +255,9 @@ Widget _inputNode(UiNodeDto n, PanelContext c, {required bool enabled}) {
   final key = Key('panelNode_${n.id}');
   switch (n.kind) {
     case UiKindDto.area:
+      if (c.areaFromView && isViewArea(n)) {
+        return _ViewAreaNode(key: key, node: n);
+      }
       return AreaNode(
         key: key,
         id: n.id,
@@ -424,38 +466,30 @@ class _DataTableNode extends StatelessWidget {
   final UiNodeDto node;
   final PanelContext ctx;
 
-  String _cell(UiCellDto c) {
-    switch (c.kind) {
-      case UiCellKind.number:
-        return formatQuantity(
-          c.quantity,
-          c.number,
-          bearings: ctx.bearings,
-          magnetic: ctx.magnetic,
-          units: ctx.units,
-        );
-      case UiCellKind.time:
-        final ms = c.utcMs;
-        return ms == null ? '—' : ctx.units.dateTime(ms);
-      case UiCellKind.position:
-        final p = c.at;
-        return p == null ? '—' : '${formatLat(p.lat)} ${formatLon(p.lon)}';
-      case UiCellKind.text:
-        return c.text ?? '';
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     // Only what can be shown is formatted.
+    final cells = ctx.cells;
     final rows = [
       for (final r in node.cells.take(_TextTable.maxRows))
-        [for (final c in r) _cell(c)],
+        [for (final c in r) cells.text(c)],
     ];
-    return _TextTable(
+    final caption = hereCaption(
+      cells,
+      node.cells.take(_TextTable.maxRows).expand((r) => r),
+    );
+    final table = _TextTable(
       columns: node.columns,
       rows: rows,
       total: node.cells.length,
+    );
+    if (caption == null) return table;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        table,
+        Text(caption, style: Theme.of(context).textTheme.bodySmall),
+      ],
     );
   }
 }
@@ -841,39 +875,186 @@ class _ChoiceNode extends StatelessWidget {
     final value = sel != null && sel >= 0 && sel < node.options.length
         ? sel
         : null;
+    void pick(int i) =>
+        ctx.act(node.id, UiActionDto(kind: UiActionKind.setChoice, index: i));
+    final label = Text(
+      node.label ?? '',
+      style: sizes.rowDetail(theme.textTheme),
+    );
     return _pad(
       context,
-      Row(
-        children: [
-          Expanded(
-            child: Text(
-              node.label ?? '',
-              style: sizes.rowDetail(theme.textTheme),
-            ),
-          ),
-          SizedBox(width: sizes.gap),
-          ConstrainedBox(
-            constraints: BoxConstraints(minHeight: sizes.smallButton),
-            child: DropdownButton<int>(
-              key: Key('panelChoice_${node.id}'),
-              value: value,
-              items: [
-                for (var i = 0; i < node.options.length; i++)
-                  DropdownMenuItem(value: i, child: Text(node.options[i])),
+      LayoutBuilder(
+        builder: (context, box) {
+          if (_fitsInARow(context, box.maxWidth)) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                label,
+                SizedBox(height: sizes.gapSmall),
+                _Segments(
+                  id: node.id,
+                  options: node.options,
+                  selected: value,
+                  onChanged: enabled ? pick : null,
+                ),
               ],
-              onChanged: enabled
-                  ? (i) {
-                      if (i != null) {
-                        ctx.act(
-                          node.id,
-                          UiActionDto(kind: UiActionKind.setChoice, index: i),
-                        );
-                      }
-                    }
-                  : null,
-            ),
-          ),
-        ],
+            );
+          }
+          return Row(
+            children: [
+              Expanded(child: label),
+              SizedBox(width: sizes.gap),
+              // The value sits at the row's end, in up to half of it.
+              Expanded(
+                child: Align(
+                  alignment: AlignmentDirectional.centerEnd,
+                  child: ChoiceButton(
+                    key: Key('panelChoice_${node.id}'),
+                    options: node.options,
+                    selected: value,
+                    onChanged: enabled ? pick : null,
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  /// 2 to 5 options whose words each fit on one line of an equal share of
+  /// [width], at the text size in use.
+  bool _fitsInARow(BuildContext context, double width) {
+    final n = node.options.length;
+    if (n < 2 || n > 5 || !width.isFinite) return false;
+    final sizes = DhruvaSizes.of(context);
+    final share = (width - 2) / n;
+    if (share < sizes.tapFloor) return false;
+    // Room for the tick, whichever is picked.
+    final room = share - 3 * sizes.shortGap - _Segments.tick(context);
+    final painter = TextPainter(
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+      maxLines: 1,
+    );
+    try {
+      for (final o in node.options) {
+        if (o.contains('\n')) return false;
+        painter
+          ..text = TextSpan(text: o, style: _Segments.style(context))
+          ..layout();
+        if (painter.width > room) return false;
+      }
+    } finally {
+      painter.dispose();
+    }
+    return true;
+  }
+}
+
+/// A short choice as one row of buttons. The picked one is filled and
+/// ticked, so colour is not the only sign.
+class _Segments extends StatelessWidget {
+  const _Segments({
+    required this.id,
+    required this.options,
+    required this.selected,
+    required this.onChanged,
+  });
+
+  final String id;
+  final List<String> options;
+  final int? selected;
+
+  /// Null: the control is off.
+  final ValueChanged<int>? onChanged;
+
+  static TextStyle style(BuildContext context) =>
+      Theme.of(context).textTheme.titleMedium!
+          .copyWith(fontWeight: FontWeight.w700);
+
+  /// As tall as the words beside it.
+  static double tick(BuildContext context) =>
+      MediaQuery.textScalerOf(context).scale(style(context).fontSize ?? 16);
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final sizes = DhruvaSizes.of(context);
+    final colors = theme.colorScheme;
+    final on = onChanged != null;
+    // At Night filled red is for MOB only.
+    final filled = theme.extension<DhruvaColors>()?.filledButtons ?? true;
+    final pickedInk = filled ? colors.onPrimary : colors.primary;
+    final radius = BorderRadius.circular(sizes.gapSmall);
+    return Material(
+      type: MaterialType.transparency,
+      shape: RoundedRectangleBorder(
+        borderRadius: radius,
+        side: BorderSide(color: colors.outline),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: IntrinsicHeight(
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (final (i, o) in options.indexed)
+              Expanded(
+                child: Semantics(
+                  button: true,
+                  enabled: on,
+                  selected: i == selected,
+                  inMutuallyExclusiveGroup: true,
+                  child: Ink(
+                    decoration: BoxDecoration(
+                      color: i == selected && filled
+                          ? (on ? colors.primary : theme.disabledColor)
+                          : null,
+                      border: i == selected && !filled
+                          ? Border.all(
+                              color: on ? colors.primary : theme.disabledColor,
+                              width: sizes.outlineWidth,
+                            )
+                          : null,
+                    ),
+                    child: InkWell(
+                      key: Key('choiceSegment_${id}_$i'),
+                      onTap: on ? () => onChanged!(i) : null,
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(minHeight: sizes.button),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            if (i == selected)
+                              Icon(
+                                Icons.check,
+                                size: tick(context),
+                                color: on ? pickedInk : theme.disabledColor,
+                              ),
+                            if (i == selected) SizedBox(width: sizes.shortGap),
+                            Flexible(
+                              child: Text(
+                                o,
+                                maxLines: 1,
+                                style: style(context).copyWith(
+                                  color: i == selected && on
+                                      ? pickedInk
+                                      : on
+                                      ? colors.onSurface
+                                      : theme.disabledColor,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }
@@ -1136,8 +1317,12 @@ class _DateTimeNode extends StatelessWidget {
         : DateTime.fromMillisecondsSinceEpoch(node.utcMs!);
     if (start.isBefore(first)) start = first;
     if (start.isAfter(last)) start = last;
+    // These are too big to leave MOB in its place: they carry it.
+    final mob = pickerWithMob(context);
     final day = await showDatePicker(
       context: context,
+      routeSettings: mob.settings,
+      builder: mob.builder,
       initialDate: start,
       firstDate: first,
       lastDate: last,
@@ -1145,6 +1330,8 @@ class _DateTimeNode extends StatelessWidget {
     if (day == null || !context.mounted) return;
     final time = await showTimePicker(
       context: context,
+      routeSettings: mob.settings,
+      builder: mob.builder,
       initialTime: TimeOfDay.fromDateTime(start),
     );
     if (time == null) return;
@@ -1329,6 +1516,22 @@ class _ButtonNode extends StatelessWidget {
     final key = Key('panelButton_${node.id}');
     final label = Text(node.label ?? '');
     final Widget b = switch (node.buttonStyle ?? ButtonStyleDto.normal) {
+      // A lesser button: plain text, the same size to tap.
+      // It starts at the left, where the panel's words do.
+      ButtonStyleDto.normal when hasHint(node, 'look', 'quiet') => Align(
+        alignment: AlignmentDirectional.centerStart,
+        widthFactor: 1,
+        child: TextButton(
+          key: key,
+          style: TextButton.styleFrom(
+            minimumSize: sizes.dialogButton,
+            padding: EdgeInsets.zero,
+            alignment: AlignmentDirectional.centerStart,
+          ),
+          onPressed: enabled ? press : null,
+          child: label,
+        ),
+      ),
       ButtonStyleDto.normal => OutlinedButton(
         key: key,
         style: OutlinedButton.styleFrom(minimumSize: sizes.dialogButton),
@@ -1365,13 +1568,13 @@ typedef PanelItem = ({UiNodeDto? node, bool off, String? reason});
 /// is greyed out. Without recursion: a tree may be deep.
 Iterable<(UiNodeDto, bool)> _walk(
   UiNodeDto root,
-  bool Function(UiKindDto) opens,
+  bool Function(UiNodeDto) opens,
 ) sync* {
   final todo = <(UiNodeDto, bool)>[(root, false)];
   while (todo.isNotEmpty) {
     final (n, off) = todo.removeLast();
     yield (n, off);
-    if (!opens(n.kind)) continue;
+    if (!opens(n)) continue;
     final inside = off || n.off != null;
     for (final k in n.children.reversed) {
       todo.add((k, inside));
@@ -1384,11 +1587,16 @@ Iterable<(UiNodeDto, bool)> _walk(
 /// flat, lazily built list. A greyed-out one leaves its reason there, once.
 List<PanelItem> flattenPanel(UiNodeDto root) {
   final out = <PanelItem>[];
-  bool opens(UiKindDto k) => k == UiKindDto.column || k == UiKindDto.section;
+  // A pinned column or section stays whole, to be pinned as one.
+  bool opens(UiNodeDto n) =>
+      (n.kind == UiKindDto.column || n.kind == UiKindDto.section) &&
+      !hasHint(n, 'pin', 'bottom');
   for (final (n, off) in _walk(root, opens)) {
-    if (n.kind != UiKindDto.column) out.add((node: n, off: off, reason: null));
+    if (n.kind != UiKindDto.column || !opens(n)) {
+      out.add((node: n, off: off, reason: null));
+    }
     final why = n.off ?? '';
-    if (opens(n.kind) && !off && why.isNotEmpty) {
+    if (opens(n) && !off && why.isNotEmpty) {
       out.add((node: null, off: false, reason: why));
     }
   }
@@ -1403,3 +1611,32 @@ bool canPickPlace(UiNodeDto root, String id) => _walk(root, (_) => true).any(
       !e.$2 &&
       e.$1.off == null,
 );
+
+/// The area item while the chart picks it: what it is, and how.
+class _ViewAreaNode extends StatelessWidget {
+  const _ViewAreaNode({super.key, required this.node});
+
+  final UiNodeDto node;
+
+  @override
+  Widget build(BuildContext context) {
+    final sizes = DhruvaSizes.of(context);
+    final theme = Theme.of(context);
+    final box = node.area;
+    return Padding(
+      padding: EdgeInsets.symmetric(vertical: sizes.gapSmall),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(node.label ?? '', style: theme.textTheme.titleSmall),
+          Text(
+            box == null
+                ? 'Move the chart to choose the area'
+                : 'Move the chart to choose the area: ${boxSize(box)}',
+            style: sizes.rowDetail(theme.textTheme),
+          ),
+        ],
+      ),
+    );
+  }
+}

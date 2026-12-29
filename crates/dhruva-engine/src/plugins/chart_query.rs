@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The `chart-query` service (spec §7.5, routing design §6): land and depth
+//! The `chart-query` service (spec §7.5, design §6 of chart queries): land and depth
 //! checks along segments, the safety mask and the safety depth, over the
 //! charts on the device.
 //!

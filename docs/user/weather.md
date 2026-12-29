@@ -15,10 +15,11 @@ model output, not observations. Not for primary navigation.
 
 ## Use it
 
-Open **Menu → Weather**. **Download** gets a forecast
-for an area (around your active route, if there is one). **Open file…**
-uses a GRIB file you already have. **Saved** lists what is kept on the
-device. Turn the weather layers on and off under **Layers** on the chart.
+The plugin puts its buttons on the chart, and its page is also under
+**Menu**. From there you download a forecast for an area, open a GRIB file
+you already have, and see what is kept on the device. To hide everything the
+plugin shows, use its switch under **Layers**; its buttons on the chart go
+with it. Tap the chart to read the values at a place.
 
 Forecasts come from NOAA, or from grib.bosun.io, a community server run
 by a volunteer. **grib.bosun.io sees the area you ask for.** Dhruva never

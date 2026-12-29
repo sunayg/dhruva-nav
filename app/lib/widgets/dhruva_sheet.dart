@@ -23,6 +23,9 @@ Future<T?> showDhruvaSheet<T>({
 
   /// False holds the sheet open against a drag (no drag handle then).
   bool enableDrag = true,
+
+  /// Over what is behind the sheet; null dims it as usual.
+  Color? barrierColor,
 }) {
   // Wide window: the sheet's content opens in the sidebar, under a ‹.
   final inSidebar = openSheetInSidebar<T>(
@@ -38,6 +41,7 @@ Future<T?> showDhruvaSheet<T>({
     constraints: constraints,
     bodyScrolls: bodyScrolls,
     enableDrag: enableDrag,
+    barrierColor: barrierColor,
   );
 }
 
@@ -48,8 +52,10 @@ Future<T?> _showSheet<T>({
   required BoxConstraints? constraints,
   required bool bodyScrolls,
   required bool enableDrag,
+  required Color? barrierColor,
 }) => showBesideStrips<T>(
   context: context,
+  barrierColor: barrierColor,
   showDragHandle: enableDrag,
   enableDrag: enableDrag,
   isScrollControlled: isScrollControlled,
@@ -90,12 +96,14 @@ Future<T?> showBesideStrips<T>({
   BoxConstraints? constraints,
   bool showDragHandle = false,
   bool enableDrag = true,
+  Color? barrierColor,
 }) {
   final inset = SideStripsScope.maybeOf(context)?.value ?? 0;
   if (inset <= 0) {
     return showModalBottomSheet<T>(
       context: context,
       routeSettings: const RouteSettings(name: sheetWithMobRoute),
+      barrierColor: barrierColor,
       showDragHandle: showDragHandle,
       enableDrag: enableDrag,
       isScrollControlled: isScrollControlled,
@@ -116,6 +124,7 @@ Future<T?> showBesideStrips<T>({
     context: context,
     routeSettings: const RouteSettings(name: sheetWithMobRoute),
     showDragHandle: false,
+    barrierColor: barrierColor,
     enableDrag: enableDrag,
     isScrollControlled: isScrollControlled,
     backgroundColor: const Color(0x00000000),

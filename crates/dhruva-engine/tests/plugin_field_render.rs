@@ -10,8 +10,8 @@ mod rig;
 
 use dhruva_core::{ColourMode, LatLon, lonlat_to_world_px};
 use dhruva_engine::plugins::field_render::{
-    FIELD_CACHE_BYTES, FieldLook, FieldTile, NUMBERS_SPACING_MM, arrows, barbs, numbers_spacing_px,
-    ramps,
+    FIELD_CACHE_BYTES, FieldLook, FieldTile, NUMBERS_SPACING_MM, arrows, barbs, gale, glyphs,
+    numbers_spacing_px, ramps,
 };
 use dhruva_engine::plugins::layers::{FILL_ALPHA_CAP, FILL_ALPHA_CAP_NIGHT};
 use dhruva_plugin_protocol::*;
@@ -226,8 +226,9 @@ fn shading_alpha_capped() {
         let img = png(tile(&r, &id, TILE, mode));
         assert_eq!(img.dimensions(), (256, 256));
         let alphas: Vec<u8> = img.pixels().map(|p| p[3]).collect();
-        assert_eq!(*alphas.iter().max().unwrap(), cap, "{mode:?}");
-        assert!(alphas.iter().all(|a| *a == 0 || *a == cap), "{mode:?}");
+        // The wash blends up to the cap and never over it.
+        let most = *alphas.iter().max().unwrap();
+        assert!(most > 0 && most <= cap, "{mode:?}: {most}");
         if mode == ColourMode::Night {
             let night = dhruva_s52::plugin_palette(ColourMode::Night);
             let ceiling = night.iter().map(|c| c[0]).max().unwrap();
@@ -294,10 +295,13 @@ fn tile_across_180_has_no_gap() {
     );
     let y = y as u32;
     let x_of = |lon: f64| ((lon + 180.0) / 360.0 * 256.0) as u32;
+    // The same wind everywhere, so one opacity.
+    let want = img.get_pixel(1, y)[3];
+    assert!(want > 0 && want <= FILL_ALPHA_CAP);
     for x in (0..=x_of(-170.5)).chain(x_of(170.5)..256) {
         assert_eq!(
             img.get_pixel(x, y)[3],
-            FILL_ALPHA_CAP,
+            want,
             "a gap at pixel {x} (lon {:.1})",
             f64::from(x) / 256.0 * 360.0 - 180.0
         );
@@ -385,10 +389,10 @@ fn numbers_in_knots_for_wind() {
     xs.dedup();
     assert!(xs.len() >= 2);
     assert!(xs.windows(2).all(|w| (w[1] - w[0] - step).abs() < 0.01));
-    // Text uses the palette's primary role; Night has the same list.
+    // Text is in the marks' ink; Night has the same list.
     for i in &day.items {
         if let DrawItem::Text { colour, .. } = i {
-            assert_eq!(*colour, 0);
+            assert_eq!(*colour, glyphs::INK);
         }
     }
     assert_eq!(
@@ -730,90 +734,6 @@ fn other_quantities_are_not_layers() {
     assert!(r.engine.field_layers().is_empty(), "not in the sailing set");
 }
 
-/// Wind of a new dataset (a new download) from the same plugin.
-fn publish_wind(r: &Rig, dataset: &str) -> String {
-    publish(r, &wide(dataset, FieldQuantity::WindMps), &|comp, _, _| {
-        if comp == 0 { 10.0 } else { 0.0 }
-    })
-}
-
-fn wind_of(r: &Rig, dataset: &str) -> dhruva_engine::plugins::field_render::FieldLayerInfo {
-    r.engine
-        .field_layers()
-        .into_iter()
-        .find(|l| l.quantity == FieldQuantity::WindMps && l.dataset == dataset)
-        .expect("a wind layer")
-}
-
-fn choice_rows(r: &Rig) -> i64 {
-    let c = rusqlite::Connection::open(r.data().join("plugins.sqlite")).unwrap();
-    c.query_row("SELECT COUNT(*) FROM field_choices", [], |row| row.get(0))
-        .unwrap()
-}
-
-#[test]
-fn a_new_download_keeps_the_choice_of_on_and_look() {
-    let r = rig();
-    let first = publish_wind(&r, "run1");
-    let a = wind_of(&r, "run1");
-    assert!(a.on, "the first wind is on by itself");
-    assert_eq!(a.look, FieldLook::Barbs);
-    switch(&r, &a.id, FieldLook::Shading);
-    // The next download: a new dataset id, the old one removed.
-    publish_wind(&r, "run2");
-    r.engine.plugin_fields().unwrap().remove(A, &first).unwrap();
-    let b = wind_of(&r, "run2");
-    assert_eq!(b.id, a.id, "the layer is the model's: the same row");
-    assert!(b.on, "the new download is shown as the old one was");
-    assert_eq!(b.look, FieldLook::Shading);
-    // Many downloads later the choices are still one row.
-    for k in 3..20 {
-        publish_wind(&r, &format!("run{k}"));
-    }
-    assert_eq!(choice_rows(&r), 1);
-    // Off is kept the same way.
-    r.engine
-        .set_field_layer(&wind_of(&r, "run19").id, false, FieldLook::Barbs)
-        .unwrap();
-    publish_wind(&r, "run20");
-    let c = wind_of(&r, "run20");
-    assert!(!c.on);
-    assert_eq!(c.look, FieldLook::Barbs);
-    assert_eq!(choice_rows(&r), 1);
-}
-
-#[test]
-fn until_a_person_chooses_the_last_wind_downloaded_is_the_one_on() {
-    let r = rig();
-    let on = |r: &Rig| -> Vec<String> {
-        r.engine
-            .field_layers()
-            .into_iter()
-            .filter(|l| l.on)
-            .map(|l| l.dataset)
-            .collect()
-    };
-    publish(
-        &r,
-        &wide("press", FieldQuantity::PressureMslPa),
-        &|_, _, _| 101_000.0,
-    );
-    assert!(on(&r).is_empty(), "only wind comes on by itself");
-    publish_run(&r, "ec", "ECMWF", T0, vec![T0, T0 + 3 * HOUR], 10.0);
-    assert_eq!(on(&r), ["ec"]);
-    // Two winds over each other can't be read: the last one shows.
-    publish_run(&r, "gfs", "GFS", T0, vec![T0, T0 + 3 * HOUR], 20.0);
-    assert_eq!(on(&r), ["gfs"]);
-    // Off by a person: no other wind takes its place, then or later.
-    let gfs = wind_of(&r, "gfs").id;
-    r.engine
-        .set_field_layer(&gfs, false, FieldLook::Barbs)
-        .unwrap();
-    assert!(on(&r).is_empty());
-    publish_run(&r, "icon", "ICON", T0, vec![T0, T0 + 3 * HOUR], 30.0);
-    assert!(on(&r).is_empty());
-}
-
 // ------------------------------------------------- the newest run is shown
 
 /// Wind of `kn` knots from the west, of `source`, in `dataset`, made by
@@ -879,12 +799,12 @@ fn knots_at(r: &Rig, id: &str, at_ms: i64) -> Vec<String> {
 }
 
 fn weather_kn(r: &Rig) -> Vec<f32> {
-    use dhruva_engine::plugins::field_render::WeatherNumber;
+    use dhruva_engine::plugins::field_render::FieldNumber;
     r.engine
-        .weather_at(20.0, 20.0)
+        .fields_at(20.0, 20.0)
         .into_iter()
         .filter_map(|w| match w.value {
-            WeatherNumber::Vector { u, v } => Some((u.hypot(v) / KN).round()),
+            FieldNumber::Vector { u, v } => Some((u.hypot(v) / KN).round()),
             _ => None,
         })
         .collect()
@@ -931,7 +851,11 @@ fn only_the_newest_run_of_a_model_is_shown() {
     assert_eq!(row.dataset, "b");
     assert_eq!(knots_at(&r, &id, T0 + 2 * HOUR), vec!["20"]);
     assert_eq!(weather_kn(&r), vec![20.0]);
-    assert_eq!(pinned(&r), vec!["b"], "only B is safe from eviction");
+    assert_eq!(
+        pinned(&r),
+        vec!["a", "b"],
+        "what shows is never dropped for room"
+    );
     // The steps: B's, and A's where B has no forecast (before its first).
     assert_eq!(
         r.engine.chart_time_steps(),
@@ -952,7 +876,7 @@ fn an_older_run_is_shown_where_the_newest_has_no_forecast() {
     assert!(row.in_range_at_chart_time);
     assert_eq!(knots_at(&r, &id, T0 + HOUR / 2), vec!["10"]);
     assert_eq!(weather_kn(&r), vec![10.0]);
-    assert_eq!(pinned(&r), vec!["a"]);
+    assert_eq!(pinned(&r), vec!["a", "b"]);
 }
 
 #[test]
@@ -1024,7 +948,7 @@ fn a_newest_run_that_cannot_be_read_gives_way_to_the_older() {
     let row = &winds(&r)[0];
     assert_eq!(row.run_ms, T0, "the row names run A");
     assert_eq!(weather_kn(&r), vec![10.0]);
-    assert_eq!(pinned(&r), vec!["a"]);
+    assert_eq!(pinned(&r), vec!["a", "b"]);
     // B is not deleted: only the store's own room rules drop it.
     assert!(r.engine.plugin_fields().unwrap().in_store(&b));
 }
@@ -1060,14 +984,14 @@ fn publish_area(r: &Rig, dataset: &str, run_ms: i64, steps: Vec<i64>, a: Bbox, k
         .unwrap()
 }
 
-/// The knots `weather_at` gives at a point.
+/// The knots `values_at` gives at a point.
 fn kn_at(r: &Rig, lat: f64, lon: f64) -> Vec<f32> {
-    use dhruva_engine::plugins::field_render::WeatherNumber;
+    use dhruva_engine::plugins::field_render::FieldNumber;
     r.engine
-        .weather_at(lat, lon)
+        .fields_at(lat, lon)
         .into_iter()
         .filter_map(|w| match w.value {
-            WeatherNumber::Vector { u, v } => Some((u.hypot(v) / KN).round()),
+            FieldNumber::Vector { u, v } => Some((u.hypot(v) / KN).round()),
             _ => None,
         })
         .collect()
@@ -1121,8 +1045,8 @@ fn a_newer_run_wins_only_where_it_has_the_area() {
     assert_eq!(numbers_on(&r, &id, T0 + HOUR), ["10", "20"]);
     assert_eq!(kn_at(&r, 20.0, 20.0), [20.0], "one value, the newer run's");
     assert_eq!(kn_at(&r, 5.0, 40.0), [10.0]);
-    // Only the newest is kept safe: the other goes when room is needed.
-    assert_eq!(pinned(&r), vec!["small"]);
+    // What was asked to show is never dropped for room.
+    assert_eq!(pinned(&r), vec!["small", "wide"]);
 }
 
 #[test]
@@ -1213,7 +1137,7 @@ fn a_broken_wave_period_of_one_run_does_not_blank_the_other() {
     let xs: Vec<f32> = items
         .iter()
         .filter_map(|i| match i {
-            DrawItem::Line { points, .. } => Some(points[0][0] / 16.0),
+            DrawItem::Symbol { at, .. } => Some(at[0] / 16.0),
             _ => None,
         })
         .collect();
@@ -1221,57 +1145,7 @@ fn a_broken_wave_period_of_one_run_does_not_blank_the_other() {
     assert!(xs.iter().any(|x| *x > 142.0), "east");
 }
 
-#[test]
-fn two_models_of_one_plugin_keep_their_own_choices() {
-    let r = rig();
-    publish_run(&r, "gfs", "GFS", T0, vec![T0, T0 + 3 * HOUR], 10.0);
-    publish_run(&r, "ecmwf", "ECMWF", T0, vec![T0, T0 + 3 * HOUR], 20.0);
-    let rows = winds(&r);
-    assert_eq!(rows.len(), 2, "a row for each model");
-    let gfs = rows.iter().find(|l| l.source == "GFS").unwrap().id.clone();
-    let ecmwf = rows
-        .iter()
-        .find(|l| l.source == "ECMWF")
-        .unwrap()
-        .id
-        .clone();
-    switch(&r, &gfs, FieldLook::Shading);
-    let rows = winds(&r);
-    let of = |id: &str| rows.iter().find(|l| l.id == id).unwrap().clone();
-    assert!(of(&gfs).on && of(&gfs).look == FieldLook::Shading);
-    assert!(!of(&ecmwf).on, "the other model is untouched");
-    assert_eq!(of(&ecmwf).look, FieldLook::Barbs);
-    // A new GFS download keeps GFS's choice; ECMWF's stays off.
-    publish_run(&r, "gfs2", "GFS", T0 + HOUR, vec![T0, T0 + 3 * HOUR], 12.0);
-    let rows = winds(&r);
-    assert_eq!(rows.len(), 2);
-    let g = rows.iter().find(|l| l.source == "GFS").unwrap();
-    assert!(g.on && g.look == FieldLook::Shading && g.dataset == "gfs2");
-    assert!(!rows.iter().find(|l| l.source == "ECMWF").unwrap().on);
-}
-
 // ------------------------------------------------------- follow-ups (B3)
-
-/// The pref is on in the plugin store and the app has not called: the
-/// engine's own store still treats the dataset as shown once published.
-#[test]
-fn a_dataset_whose_pref_is_on_is_pinned_on_publish() {
-    let r = rig();
-    dhruva_engine::PluginStore::open(&r.data())
-        .unwrap()
-        .set_field_choice(A, "Test model", "WindMps", "surface", true, "barbs")
-        .unwrap();
-    publish(&r, &wide("run", FieldQuantity::WindMps), &|comp, _, _| {
-        if comp == 0 { 10.0 } else { 0.0 }
-    });
-    let shown = r
-        .engine
-        .plugin_fields()
-        .unwrap()
-        .values_at(20.0, 20.0, T0 + HOUR)
-        .unwrap();
-    assert_eq!(shown.len(), 1, "pinned with no call from the app");
-}
 
 #[test]
 fn busy_and_over_budget_log_lines_are_rate_limited() {
@@ -1335,13 +1209,6 @@ fn lines_of(l: &DrawList) -> Vec<(u16, Vec<[f32; 2]>)> {
         .collect()
 }
 
-fn triangles_of(l: &DrawList) -> usize {
-    l.items
-        .iter()
-        .filter(|i| matches!(i, DrawItem::Triangles { .. }))
-        .count()
-}
-
 /// Wind of `kn` knots from `from_deg`, as a field of u and v (towards).
 fn wind_from(kn: f32, from_deg: f32) -> impl Fn(usize, u32, u32) -> f32 {
     let to = (from_deg + 180.0).to_radians();
@@ -1358,25 +1225,40 @@ fn world((z, x, y): (u8, u32, u32), p: [f32; 2]) -> (f64, f64) {
     )
 }
 
+/// The symbols of a list: id, place in tile units, turn.
+fn symbols(l: &DrawList) -> Vec<(u16, [f32; 2], f32)> {
+    l.items
+        .iter()
+        .filter_map(|i| match i {
+            DrawItem::Symbol {
+                id,
+                at,
+                rotation_deg,
+            } => Some((*id, *at, *rotation_deg)),
+            _ => None,
+        })
+        .collect()
+}
+
+const SIZES: glyphs::MarkSizes = glyphs::MarkSizes::COMFORTABLE;
+
 #[test]
 fn barb_for_25_kn_has_two_full_one_half() {
     let c = barbs::barb_counts(25.0).expect("not calm");
     assert_eq!((c.pennants, c.full, c.half), (0, 2, 1));
-    // Rounded to the nearest 5 kn.
+    // The speed is rounded to the nearest 5 kn.
     assert_eq!(barbs::barb_counts(27.4), barbs::barb_counts(25.0));
     assert_eq!(barbs::barb_counts(27.6), barbs::barb_counts(30.0));
     assert_eq!(
         barbs::barb_counts(5.0).map(|c| (c.full, c.half)),
         Some((0, 1))
     );
-    // Under 2.5 kn is calm; 2.5 is the first half barb.
+    // Under 2.5 kn is calm.
     assert!(barbs::barb_counts(2.4).is_none());
     assert_eq!(
         barbs::barb_counts(2.5).map(|c| (c.full, c.half)),
         Some((0, 1))
     );
-    // On the chart: a staff, two full barbs and a half barb for each, and
-    // no pennant.
     let r = rig();
     publish(
         &r,
@@ -1386,35 +1268,33 @@ fn barb_for_25_kn_has_two_full_one_half() {
     let id = layer_of(&r, FieldQuantity::WindMps);
     switch(&r, &id, FieldLook::Barbs);
     let l = list(tile(&r, &id, TILE, ColourMode::Day));
-    assert!(texts_of(&l).is_empty(), "barbs have no numbers");
-    assert_eq!(triangles_of(&l), 0);
-    let n = lines_of(&l).len();
-    assert!(n >= 8 && n.is_multiple_of(4), "{n} lines: 4 for each barb");
+    let drawn = symbols(&l);
+    assert!(!drawn.is_empty());
+    for (sym, _, turn) in drawn {
+        assert_eq!(Some(sym), glyphs::barb_id(25.0, true));
+        assert!((turn - 270.0).abs() < 0.1, "{turn}");
+    }
+    assert!(lines_of(&l).is_empty() && texts_of(&l).is_empty());
 }
 
 #[test]
-fn barb_for_65_kn_has_pennant_one_full_one_half() {
-    let c = barbs::barb_counts(65.0).expect("not calm");
-    assert_eq!((c.pennants, c.full, c.half), (1, 1, 1));
-    let c = barbs::barb_counts(100.0).unwrap();
-    assert_eq!((c.pennants, c.full, c.half), (2, 0, 0));
+fn a_wind_from_the_north_still_turns_with_the_map() {
+    // A turn of 0 means "upright on the screen" to the painter.
     let r = rig();
     publish(
         &r,
         &wide("run", FieldQuantity::WindMps),
-        &wind_from(65.0, 180.0),
+        &wind_from(25.0, 0.0),
     );
     let id = layer_of(&r, FieldQuantity::WindMps);
     switch(&r, &id, FieldLook::Barbs);
-    let l = list(tile(&r, &id, TILE, ColourMode::Day));
-    let barbs_n = triangles_of(&l);
-    assert!(barbs_n >= 2, "a pennant for each barb");
-    // A staff, a full and a half barb for each.
-    assert_eq!(lines_of(&l).len(), 3 * barbs_n);
+    for (_, _, turn) in symbols(&list(tile(&r, &id, TILE, ColourMode::Day))) {
+        assert!(turn > 359.0 || (turn > 0.0 && turn < 1.0), "{turn}");
+    }
 }
 
 #[test]
-fn calm_is_a_small_circle() {
+fn calm_is_a_ring() {
     let r = rig();
     publish(
         &r,
@@ -1423,19 +1303,25 @@ fn calm_is_a_small_circle() {
     );
     let id = layer_of(&r, FieldQuantity::WindMps);
     switch(&r, &id, FieldLook::Barbs);
-    let l = list(tile(&r, &id, TILE, ColourMode::Day));
-    let lines = lines_of(&l);
-    assert!(!lines.is_empty());
-    // One closed ring for each; no staff.
+    let drawn = symbols(&list(tile(&r, &id, TILE, ColourMode::Day)));
+    assert!(!drawn.is_empty());
     assert!(
-        lines
+        drawn
             .iter()
-            .all(|(_, p)| p.len() > 4 && p.first() == p.last())
+            .all(|(sym, ..)| Some(*sym) == glyphs::barb_id(0.0, true))
     );
 }
 
+/// The symbols of a tile in world pixels.
+fn places(r: &Rig, id: &str, t: (u8, u32, u32)) -> Vec<(f64, f64)> {
+    symbols(&list(tile(r, id, t, ColourMode::Day)))
+        .iter()
+        .map(|(_, at, _)| world(t, *at))
+        .collect()
+}
+
 #[test]
-fn barbs_spacing_fixed_in_mm_at_two_zooms() {
+fn barbs_are_the_themes_spacing_apart_at_a_whole_zoom() {
     let r = rig();
     publish(
         &r,
@@ -1444,47 +1330,30 @@ fn barbs_spacing_fixed_in_mm_at_two_zooms() {
     );
     let id = layer_of(&r, FieldQuantity::WindMps);
     switch(&r, &id, FieldLook::Barbs);
-    for t in [(3u8, 4u32, 3u32), (4, 8, 6)] {
-        // The step divides the world, so it is the same across 180°.
-        let step = barbs::step_px(PPM, t.0);
-        let world_px = 256.0 * f64::from(1u32 << t.0);
-        assert!(((world_px / step).round() - world_px / step).abs() < 1e-9);
-        assert!((step / f64::from(PPM) - f64::from(barbs::BARBS_SPACING_MM)).abs() < 0.6);
-        let l = list(tile(&r, &id, t, ColourMode::Day));
-        // Each barb is 4 lines, the staff first; the staff starts at the
-        // lattice point.
-        let lines = lines_of(&l);
-        let mut xs: Vec<f64> = Vec::new();
-        let mut ys: Vec<f64> = Vec::new();
-        for staff in lines.iter().step_by(4) {
-            let (wx, wy) = world(t, staff.1[0]);
-            // The lattice is on the world: points are at (k + 1/2) steps.
-            assert!(
-                ((wx / step) - 0.5 - (wx / step - 0.5).round()).abs() < 1e-3,
-                "{wx}"
-            );
-            assert!(
-                ((wy / step) - 0.5 - (wy / step - 0.5).round()).abs() < 1e-3,
-                "{wy}"
-            );
-            xs.push(wx);
-            ys.push(wy);
-        }
-        for v in [&mut xs, &mut ys] {
-            v.sort_by(f64::total_cmp);
-            v.dedup_by(|a, b| (*a - *b).abs() < 1e-3);
-            assert!(v.len() >= 2);
-            assert!(
-                v.windows(2).all(|w| (w[1] - w[0] - step).abs() < 1e-2),
-                "z{}: {v:?}",
-                t.0
-            );
+    for sizes in [glyphs::MarkSizes::COMFORTABLE, glyphs::MarkSizes::COMPACT] {
+        r.engine.set_field_mark_sizes(sizes);
+        for t in [(3u8, 4u32, 3u32), (4, 8, 6)] {
+            let step = barbs::step_px(&sizes, t.0);
+            let world_px = 256.0 * f64::from(1u32 << t.0);
+            assert!(((world_px / step).round() - world_px / step).abs() < 1e-9);
+            assert!((step - f64::from(sizes.spacing)).abs() < 1.0, "{step}");
+            let at = places(&r, &id, t);
+            for (wx, wy) in &at {
+                // The lattice is on the world: (k + 1/2) steps.
+                for v in [wx, wy] {
+                    assert!((v / step - 0.5 - (v / step - 0.5).round()).abs() < 1e-3);
+                }
+                // Each tile draws only what is its own.
+                assert!((*wx / 256.0).floor() as u32 == t.1, "{wx}");
+                assert!((*wy / 256.0).floor() as u32 == t.2, "{wy}");
+            }
+            assert!(at.len() >= 9, "{}", at.len());
         }
     }
 }
 
 #[test]
-fn a_barb_across_a_tile_edge_is_whole_in_both_tiles() {
+fn neighbouring_tiles_share_no_barb_and_leave_no_gap() {
     let r = rig();
     publish(
         &r,
@@ -1493,86 +1362,45 @@ fn a_barb_across_a_tile_edge_is_whole_in_both_tiles() {
     );
     let id = layer_of(&r, FieldQuantity::WindMps);
     switch(&r, &id, FieldLook::Barbs);
-    let (a, b) = ((3u8, 4u32, 3u32), (3u8, 5u32, 3u32));
-    let edge = 5.0 * 256.0;
-    // The lines that reach within 4 px of the edge, in world pixels.
-    let near = |t: (u8, u32, u32), l: &DrawList| -> Vec<Vec<(i64, i64)>> {
-        let mut v: Vec<Vec<(i64, i64)>> = lines_of(l)
-            .iter()
-            .map(|(_, p)| {
-                p.iter()
-                    .map(|q| world(t, *q))
-                    .map(|(x, y)| ((x * 100.0).round() as i64, (y * 100.0).round() as i64))
-                    .collect::<Vec<_>>()
-            })
-            .filter(|p: &Vec<(i64, i64)>| {
-                let (lo, hi) = (
-                    p.iter().map(|q| q.0).min().unwrap(),
-                    p.iter().map(|q| q.0).max().unwrap(),
-                );
-                lo < ((edge + 4.0) * 100.0) as i64 && hi > ((edge - 4.0) * 100.0) as i64
-            })
-            .collect();
-        v.sort();
-        v
-    };
-    let la = near(a, &list(tile(&r, &id, a, ColourMode::Day)));
-    let lb = near(b, &list(tile(&r, &id, b, ColourMode::Day)));
-    assert!(la.len() >= 4, "barbs reach the edge");
-    assert_eq!(la, lb, "the two tiles draw the same barbs at the edge");
+    let mut xs: Vec<f64> = [(3u8, 4u32, 3u32), (3, 5, 3)]
+        .iter()
+        .flat_map(|t| places(&r, &id, *t))
+        .map(|p| (p.0 * 100.0).round() / 100.0)
+        .collect();
+    xs.sort_by(f64::total_cmp);
+    xs.dedup();
+    let step = barbs::step_px(&SIZES, 3);
+    assert!(
+        xs.windows(2).all(|w| (w[1] - w[0] - step).abs() < 0.02),
+        "{xs:?}"
+    );
 }
 
 #[test]
 fn barbs_sit_on_the_left_in_the_north_and_the_right_in_the_south() {
-    // Wind from the north: the staff points up. Looking from its end
-    // toward the station (down the screen), left is east.
-    let side = |north: bool| {
-        let r = rig();
-        publish(
-            &r,
-            &wide("run", FieldQuantity::WindMps),
-            &wind_from(10.0, 0.0),
+    let r = rig();
+    publish(
+        &r,
+        &wide("run", FieldQuantity::WindMps),
+        &wind_from(10.0, 0.0),
+    );
+    let id = layer_of(&r, FieldQuantity::WindMps);
+    switch(&r, &id, FieldLook::Barbs);
+    // z3: y3 is lat 0 to 41 north, y4 is 0 to 41 south.
+    for (y, north) in [(3, true), (4, false)] {
+        let drawn = symbols(&list(tile(&r, &id, (3, 4, y), ColourMode::Day)));
+        assert!(!drawn.is_empty());
+        assert!(
+            drawn
+                .iter()
+                .all(|(sym, ..)| Some(*sym) == glyphs::barb_id(10.0, north))
         );
-        let id = layer_of(&r, FieldQuantity::WindMps);
-        switch(&r, &id, FieldLook::Barbs);
-        // z3: y3 is lat 0 to 41 north, y4 is 0 to 41 south.
-        let t = (3u8, 4u32, if north { 3 } else { 4 });
-        let l = list(tile(&r, &id, t, ColourMode::Day));
-        let lines = lines_of(&l);
-        // A barb with its anchor well inside the tile (the margin has the
-        // other hemisphere's). Staff, then one full barb (10 kn): the
-        // barb's far point is to the side of the staff.
-        let inside = |wy: f64| {
-            if north {
-                wy < 1024.0 - 20.0
-            } else {
-                wy > 1024.0 + 20.0
-            }
-        };
-        let (staff, barb) = lines
-            .chunks(2)
-            .map(|c| (&c[0].1, &c[1].1))
-            .find(|(s, _)| inside(world(t, s[0]).1))
-            .expect("a barb");
-        assert!(staff[1][1] < staff[0][1], "the staff points up");
-        barb[1][0] - barb[0][0]
-    };
-    assert!(side(true) > 0.0, "east of the staff in the north");
-    assert!(side(false) < 0.0, "west of the staff in the south");
-}
-
-fn arrow_ends(l: &DrawList) -> Vec<([f32; 2], [f32; 2])> {
-    // The shaft of each arrow is its first line (2 points); the head is
-    // the line after it.
-    lines_of(l)
-        .chunks(2)
-        .map(|c| (c[0].1[0], c[0].1[c[0].1.len() - 1]))
-        .collect()
+    }
 }
 
 #[test]
 fn wave_arrow_points_away_from_from_direction() {
-    let travel = |from_deg: f32| {
+    let turns = |from_deg: f32| {
         let r = rig();
         publish(
             &r,
@@ -1584,27 +1412,16 @@ fn wave_arrow_points_away_from_from_direction() {
         switch(&r, &id, FieldLook::Arrows);
         let l = list(tile(&r, &id, TILE, ColourMode::Day));
         assert!(texts_of(&l).is_empty());
-        let ends = arrow_ends(&l);
-        assert!(ends.len() >= 4);
-        ends
+        let drawn = symbols(&l);
+        assert!(drawn.len() >= 4);
+        drawn
     };
-    // Waves from the west travel east: the tip is right of the tail.
-    for (tail, tip) in travel(270.0) {
-        assert!(
-            tip[0] > tail[0] && (tip[1] - tail[1]).abs() < 0.5,
-            "{tail:?} {tip:?}"
-        );
+    for (from, to) in [(270.0, 90.0), (0.0, 180.0)] {
+        for (_, _, turn) in turns(from) {
+            assert!((turn - to).abs() < 0.1, "{from}: {turn}");
+        }
     }
-    // Waves from the north travel south: the tip is lower on the screen.
-    for (tail, tip) in travel(0.0) {
-        assert!(
-            tip[1] > tail[1] && (tip[0] - tail[0]).abs() < 0.5,
-            "{tail:?} {tip:?}"
-        );
-    }
-    // The arrow module says the same.
-    let (dx, dy) = arrows::travel_vector(270.0);
-    assert!(dx > 0.99 && dy.abs() < 1e-6);
+    assert_eq!(arrows::travel_deg(270.0), 90.0);
 }
 
 #[test]
@@ -1623,83 +1440,261 @@ fn wave_arrow_length_grows_with_period() {
         );
         let id = layer_of(&r, FieldQuantity::WaveDirMeanFromDeg);
         switch(&r, &id, FieldLook::Arrows);
-        let l = list(tile(&r, &id, TILE, ColourMode::Day));
-        let (tail, tip) = arrow_ends(&l)[0];
-        (tip[0] - tail[0]) / 16.0
+        symbols(&list(tile(&r, &id, TILE, ColourMode::Day)))[0].0
     };
-    let (short, long) = (len(5.0), len(14.0));
-    assert!(long > short * 1.3, "{short} px for 5 s, {long} px for 14 s");
-    assert!(short > 0.0);
+    assert_eq!(len(5.0), glyphs::arrow_id(arrows::wave_length_px(5.0)));
+    assert!(len(14.0) > len(5.0));
+}
+
+/// One vector layer going east at `kn`, drawn as `look`.
+fn eastward(q: FieldQuantity, kn: f32, look: FieldLook) -> (Rig, String) {
+    let r = rig();
+    publish(&r, &wide("run", q), &move |comp, _, _| {
+        if comp == 0 { kn * KN } else { 0.0 }
+    });
+    let id = layer_of(&r, q);
+    switch(&r, &id, look);
+    (r, id)
+}
+
+fn wash_of(r: &Rig, id: &str, mode: ColourMode) -> Option<image::RgbaImage> {
+    let at = r.engine.chart_time().utc_ms;
+    let (z, x, y) = TILE;
+    r.engine
+        .field_wash_tile(id, z, x, y, PPM, mode, at)
+        .unwrap()
+        .map(|t| png(Some(t)))
+}
+
+fn marks_of(r: &Rig, id: &str, mode: ColourMode) -> Option<DrawList> {
+    let at = r.engine.chart_time().utc_ms;
+    let (z, x, y) = TILE;
+    r.engine
+        .field_marks_tile(id, z, x, y, PPM, mode, at)
+        .unwrap()
+        .map(|t| list(Some(t)))
 }
 
 #[test]
-fn current_arrows_are_coloured_by_speed() {
-    let colours = |kn: f32, mode: ColourMode| {
-        let r = rig();
-        publish(
-            &r,
-            &wide("run", FieldQuantity::CurrentMps),
-            &|comp, _, _| {
-                if comp == 0 { kn * KN } else { 0.0 }
-            },
-        );
-        let id = layer_of(&r, FieldQuantity::CurrentMps);
-        assert_eq!(r.engine.field_layers()[0].look, FieldLook::Arrows);
-        switch(&r, &id, FieldLook::Arrows);
-        let l = list(tile(&r, &id, TILE, mode));
-        let mut c: Vec<u16> = lines_of(&l).iter().map(|(c, _)| *c).collect();
-        c.sort();
-        c.dedup();
-        c
+fn a_currents_arrows_are_one_length_over_its_wash() {
+    let drawn = |kn: f32| {
+        let (r, id) = eastward(FieldQuantity::CurrentMps, kn, FieldLook::Arrows);
+        let layer = &r.engine.field_layers()[0];
+        assert!(layer.wash && layer.marks);
+        let marks = symbols(&marks_of(&r, &id, ColourMode::Day).unwrap());
+        for (sym, _, turn) in &marks {
+            assert_eq!(*sym, glyphs::arrow_id(f32::from(glyphs::CURRENT_ARROW_PX)));
+            assert!((turn - 90.0).abs() < 0.1, "{turn}");
+        }
+        wash_of(&r, &id, ColourMode::Day).map(|i| i.get_pixel(128, 128).0)
     };
-    let ramp = |kn: f32, mode| {
-        ramps::ramp(FieldQuantity::CurrentMps, mode)
-            .unwrap()
-            .colour_of(kn)
-    };
-    let slow = colours(0.6, ColourMode::Day);
-    let fast = colours(2.4, ColourMode::Day);
-    assert_eq!((slow.len(), fast.len()), (1, 1));
+    // The wash shows the speed.
+    let (slow, fast) = (drawn(0.6).unwrap(), drawn(2.4).unwrap());
     assert_ne!(slow, fast);
-    // The colour of each is the ramp's, for that speed.
-    assert_eq!(Some(slow[0]), ramp(0.6, ColourMode::Day));
-    assert_eq!(Some(fast[0]), ramp(2.4, ColourMode::Day));
-    // Night takes the Night ramp: palette ids of its own six steps.
-    let night = colours(2.4, ColourMode::Night);
-    assert_eq!(night, vec![ramp(2.4, ColourMode::Night).unwrap()]);
-    // Arrows point where the water goes: u east is to the right.
+    assert_eq!(drawn(0.2), None, "a slack current has no wash");
+}
+
+#[test]
+fn wind_arrows_are_longer_the_faster_and_have_no_wash() {
+    let drawn = |kn: f32| {
+        let (r, id) = eastward(FieldQuantity::WindMps, kn, FieldLook::Arrows);
+        assert!(!r.engine.field_layers()[0].wash);
+        assert_eq!(wash_of(&r, &id, ColourMode::Day), None);
+        symbols(&marks_of(&r, &id, ColourMode::Day).unwrap())[0].0
+    };
+    assert!(drawn(40.0) > drawn(10.0));
+}
+
+#[test]
+fn shaded_wind_has_a_stepped_wash_barbs_and_a_gale_line() {
+    // 20 kn in the west half, 50 kn in the east: the gale line lies between.
     let r = rig();
-    publish(
-        &r,
-        &wide("run", FieldQuantity::CurrentMps),
-        &|comp, _, _| {
-            if comp == 0 { 1.0 } else { 0.0 }
-        },
+    publish(&r, &wide("run", FieldQuantity::WindMps), &|comp, _, c| {
+        let kn = 20.0 + 30.0 * (c as f32 - 185.0).clamp(0.0, 10.0) / 10.0;
+        if comp == 0 { kn * KN } else { 0.0 }
+    });
+    let id = layer_of(&r, FieldQuantity::WindMps);
+    switch(&r, &id, FieldLook::Shading);
+    let wash = wash_of(&r, &id, ColourMode::Day).expect("a wash");
+    let west = wash.get_pixel(2, 128).0;
+    // 20 kn: 235,0,135 at .40, as the PNG holds it.
+    assert!(
+        west[3] == 102 && west[0].abs_diff(235) <= 2 && west[1] == 0,
+        "{west:?}"
     );
-    let id = layer_of(&r, FieldQuantity::CurrentMps);
-    switch(&r, &id, FieldLook::Arrows);
-    let l = list(tile(&r, &id, TILE, ColourMode::Day));
-    for (tail, tip) in arrow_ends(&l) {
-        assert!(tip[0] > tail[0]);
+
+    let marks = marks_of(&r, &id, ColourMode::Day).expect("marks");
+    assert!(!symbols(&marks).is_empty(), "barbs over the wash");
+    let lines = lines_of(&marks);
+    assert!(lines.iter().any(|(c, _)| *c == glyphs::OUTLINE));
+    assert!(lines.iter().any(|(c, _)| *c == glyphs::INK));
+    // The line lies on the edge of the 34 kn colour: under it on one side,
+    // gale on the other.
+    let mut on_edge = 0;
+    for (_, points) in lines.iter().filter(|(c, _)| *c == glyphs::INK) {
+        for p in points {
+            let (x, y) = (p[0] / 16.0, p[1] / 16.0);
+            if !(4.0..252.0).contains(&x) || !(0.0..256.0).contains(&y) {
+                continue;
+            }
+            let at = |dx: f32| wash.get_pixel((x + dx) as u32, y as u32).0;
+            let (under, over) = (at(-2.0), at(2.0));
+            assert!(
+                under[0].abs_diff(160) <= 2 && under[2].abs_diff(185) <= 2,
+                "{under:?}"
+            );
+            assert!(
+                over[0].abs_diff(75) <= 2 && over[2].abs_diff(225) <= 2,
+                "{over:?}"
+            );
+            on_edge += 1;
+        }
+    }
+    assert!(on_edge > 4, "{on_edge}");
+    // Barbs alone have neither wash nor line.
+    switch(&r, &id, FieldLook::Barbs);
+    assert_eq!(wash_of(&r, &id, ColourMode::Day), None);
+    assert!(lines_of(&marks_of(&r, &id, ColourMode::Day).unwrap()).is_empty());
+}
+
+#[test]
+fn the_gale_label_is_on_the_line_once_and_on_no_barb() {
+    // A gale north of 30°: the line runs east to west.
+    let r = rig();
+    publish(&r, &wide("run", FieldQuantity::WindMps), &|comp, row, _| {
+        let kn = if row < 30 { 45.0 } else { 20.0 };
+        if comp == 0 { kn * KN } else { 0.0 }
+    });
+    let id = layer_of(&r, FieldQuantity::WindMps);
+    switch(&r, &id, FieldLook::Shading);
+    let mut labels = 0;
+    let mut barbs_at = Vec::new();
+    let mut label_at = Vec::new();
+    for x in 16..24u32 {
+        for y in 12..16u32 {
+            let t = (5u8, x, y);
+            let Some(FieldTile::DrawList(b)) = r
+                .engine
+                .field_marks_tile(&id, 5, x, y, PPM, ColourMode::Day, T0 + HOUR)
+                .unwrap()
+            else {
+                continue;
+            };
+            let l = DrawList::decode(&b).unwrap();
+            barbs_at.extend(symbols(&l).iter().map(|(_, p, _)| world(t, *p)));
+            for i in &l.items {
+                if let DrawItem::Text { text, at, .. } = i {
+                    assert_eq!(text, gale::GALE_LABEL);
+                    labels += 1;
+                    label_at.push(world(t, *at));
+                }
+            }
+        }
+    }
+    assert!(labels >= 1, "the line is labelled");
+    for l in &label_at {
+        // The staff of a wind from the west runs from the station to the
+        // west of it.
+        for b in &barbs_at {
+            let on = (b.1 - l.1).abs() < 7.0 && l.0 + 13.0 > b.0 - 26.0 && l.0 - 13.0 < b.0;
+            assert!(!on, "label {l:?} on the barb at {b:?}");
+        }
     }
 }
 
 #[test]
-fn wind_arrows_are_an_option() {
-    let r = rig();
-    publish(
-        &r,
-        &wide("run", FieldQuantity::WindMps),
-        &wind_from(15.0, 270.0),
+fn a_barb_across_a_tile_edge_is_whole_in_the_headless_picture() {
+    // Wind from the west: each staff points left of its station.
+    let (r, id) = eastward(FieldQuantity::WindMps, 25.0, FieldLook::Barbs);
+    let (z, _, y) = TILE;
+    // A barb whose staff reaches back over its tile's west edge.
+    let (x, at) = (0..6u32)
+        .find_map(|x| {
+            symbols(&list(tile(&r, &id, (z, x + 1, y), ColourMode::Day)))
+                .iter()
+                .map(|(_, p, _)| (p[0] / 16.0, p[1] / 16.0))
+                .find(|p| p.0 < 20.0 && p.1 > 5.0 && p.1 < 250.0)
+                .map(|p| (x, p))
+        })
+        .expect("a barb near an edge");
+    let load = |b: Vec<u8>| image::load_from_memory(&b).unwrap().to_rgba8();
+    let drawn = load(
+        r.engine
+            .render_tile_with_plugin_layers(z, x, y, ColourMode::Day, PPM)
+            .unwrap(),
     );
+    let chart = load(
+        r.engine
+            .render_tile_with_vectors(z, x, y, ColourMode::Day, PPM)
+            .unwrap(),
+    );
+    let px = (256.0 + at.0 - 24.0).max(0.0) as u32;
+    let changed = (px..256).any(|px| {
+        (at.1 as u32 - 2..=at.1 as u32 + 2)
+            .any(|py| drawn.get_pixel(px, py) != chart.get_pixel(px, py))
+    });
+    assert!(changed, "the staff is cut at the edge: {at:?}");
+}
+
+#[test]
+fn the_sprites_are_made_once_for_a_mode_and_size() {
+    let r = rig();
+    let day = r.engine.field_glyphs(ColourMode::Day, 2.0);
+    let again = r.engine.field_glyphs(ColourMode::Day, 2.0);
+    assert!(std::sync::Arc::ptr_eq(&day, &again));
+    let night = r.engine.field_glyphs(ColourMode::Night, 2.0);
+    assert!(day.0 != night.0);
+    r.engine.set_field_mark_sizes(glyphs::MarkSizes::COMPACT);
+    assert!(day.0 != r.engine.field_glyphs(ColourMode::Day, 2.0).0);
+}
+
+#[test]
+fn a_key_is_drawn_over_the_modes_deep_water() {
+    let r = rig();
+    let day = r.engine.deep_water_colour(ColourMode::Day);
+    let night = r.engine.deep_water_colour(ColourMode::Night);
+    assert!(day[3] == 255 && day != night);
+    // Dark at night: no white behind the key.
+    assert!(night[..3].iter().all(|c| *c < 64), "{night:?}");
+    // Red only, as everything drawn at night.
+    assert_eq!((night[1], night[2]), (0, 0), "{night:?}");
+}
+
+#[test]
+fn missing_data_draws_no_mark_and_no_calm_ring() {
+    let r = rig();
+    publish(&r, &wide("run", FieldQuantity::WindMps), &|_, _, _| {
+        f32::NAN
+    });
     let id = layer_of(&r, FieldQuantity::WindMps);
-    switch(&r, &id, FieldLook::Arrows);
-    let l = list(tile(&r, &id, TILE, ColourMode::Day));
-    assert!(texts_of(&l).is_empty());
-    // From the west: the wind goes east.
-    for (tail, tip) in arrow_ends(&l) {
-        assert!(tip[0] > tail[0]);
+    for look in [FieldLook::Barbs, FieldLook::Shading] {
+        switch(&r, &id, look);
+        assert!(marks_of(&r, &id, ColourMode::Day).is_none());
+        assert_eq!(wash_of(&r, &id, ColourMode::Day), None);
     }
+}
+
+#[test]
+fn the_headless_picture_at_night_has_no_new_green_or_blue() {
+    let (r, _) = eastward(FieldQuantity::WindMps, 40.0, FieldLook::Shading);
+    let (z, x, y) = TILE;
+    let load = |b: &[u8]| image::load_from_memory(b).unwrap().to_rgba8();
+    let chart = load(
+        &r.engine
+            .render_tile_with_vectors(z, x, y, ColourMode::Night, PPM)
+            .unwrap(),
+    );
+    let drawn = load(
+        &r.engine
+            .render_tile_with_plugin_layers(z, x, y, ColourMode::Night, PPM)
+            .unwrap(),
+    );
+    assert_ne!(chart, drawn);
+    for (a, b) in chart.pixels().zip(drawn.pixels()) {
+        assert!(b.0[1] <= a.0[1] && b.0[2] <= a.0[2], "{a:?} {b:?}");
+    }
+    // The barbs are there, in the night's ink.
+    assert!(drawn.pixels().any(|p| p.0[..3] == [0xC8, 0, 0]));
 }
 
 /// Pressure: `base` hPa plus `f` of (lat, lon).
@@ -1929,64 +1924,24 @@ fn barbs_across_180_have_no_gap() {
     let id = r.engine.field_layers()[0].id.clone();
     switch(&r, &id, FieldLook::Barbs);
     // z3: the field is 10° (57 px) wide on each side of the 180° line.
-    let step = barbs::step_px(PPM, 3);
+    let step = barbs::step_px(&SIZES, 3);
     let anchors = |t: (u8, u32, u32), shift: f64| -> Vec<f64> {
-        let l = list(tile(&r, &id, t, ColourMode::Day));
-        lines_of(&l)
-            .iter()
-            .step_by(4)
-            .map(|(_, p)| world(t, p[0]).0 + shift)
-            .collect()
+        places(&r, &id, t).iter().map(|p| p.0 + shift).collect()
     };
-    // Tile 7 draws the barbs that reach across the seam, whole; tile 0 the
-    // ones that reach back (its x is shifted by the world's width).
+    // Each tile draws its own barbs up to the seam; side by side they are
+    // one lattice.
     let east = anchors((3, 7, 3), 0.0);
     let west = anchors((3, 0, 3), 2048.0);
-    assert!(
-        east.iter().any(|x| *x > 2048.0),
-        "a barb past 180° in tile 7"
-    );
-    assert!(
-        west.iter().any(|x| *x < 2048.0),
-        "a barb before 180° in tile 0"
-    );
-    // The spacing is the same across the seam: both tiles' anchors, side by
-    // side, are one lattice.
+    assert!(!east.is_empty() && east.iter().all(|x| *x < 2048.0));
+    assert!(!west.is_empty() && west.iter().all(|x| *x >= 2048.0));
     let mut all: Vec<f64> = east.iter().chain(&west).copied().collect();
     all.sort_by(f64::total_cmp);
     all.dedup_by(|a, b| (*a - *b).abs() < 1e-3);
-    assert!(all.len() >= 2 && all.iter().any(|x| *x < 2048.0), "{all:?}");
+    assert!(all.len() >= 2, "{all:?}");
     assert!(
         all.windows(2).all(|w| (w[1] - w[0] - step).abs() < 1e-2),
         "{all:?}"
     );
-    // The same barbs are whole on both sides: the lines near the seam.
-    let near = |t: (u8, u32, u32), shift: f64| -> Vec<Vec<(i64, i64)>> {
-        let l = list(tile(&r, &id, t, ColourMode::Day));
-        let mut v: Vec<Vec<(i64, i64)>> = lines_of(&l)
-            .iter()
-            .map(|(_, p)| {
-                p.iter()
-                    .map(|q| world(t, *q))
-                    .map(|(x, y)| {
-                        (
-                            ((x + shift) * 100.0).round() as i64,
-                            (y * 100.0).round() as i64,
-                        )
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .filter(|p: &Vec<(i64, i64)>| {
-                p.iter().map(|q| q.0).min().unwrap() < 204_800 + 400
-                    && p.iter().map(|q| q.0).max().unwrap() > 204_800 - 400
-            })
-            .collect();
-        v.sort();
-        v
-    };
-    let (ne, nw) = (near((3, 7, 3), 0.0), near((3, 0, 3), 2048.0));
-    assert!(ne.len() >= 4);
-    assert_eq!(ne, nw, "the barbs at the seam are the same in both tiles");
 }
 
 #[test]
@@ -2029,47 +1984,25 @@ fn a_low_on_180_gets_an_l() {
 }
 
 #[test]
-fn app_and_headless_paint_same_lists() {
-    let r = rig();
-    publish(
-        &r,
-        &wide("run", FieldQuantity::WindMps),
-        &wind_from(25.0, 270.0),
-    );
-    let id = layer_of(&r, FieldQuantity::WindMps);
-    switch(&r, &id, FieldLook::Barbs);
+fn the_headless_picture_draws_the_marks_and_night_has_its_own_sprites() {
+    let (r, id) = eastward(FieldQuantity::WindMps, 25.0, FieldLook::Barbs);
     let (z, x, y) = TILE;
-    // The app's path: the bytes of the tile call, painted with the plugin
-    // palette over the chart's tile.
-    let Some(FieldTile::DrawList(bytes)) = tile(&r, &id, TILE, ColourMode::Day) else {
-        panic!("a draw list")
-    };
     let chart = r
         .engine
         .render_tile_with_vectors(z, x, y, ColourMode::Day, PPM)
         .unwrap();
-    let mut canvas = tiny_skia::Pixmap::decode_png(&chart).unwrap();
-    dhruva_s52::paint_with_palette(
-        &DrawList::decode(&bytes).unwrap(),
-        &dhruva_s52::plugin_palette(ColourMode::Day),
-        dhruva_s52::Library::builtin(),
-        ColourMode::Day,
-        PPM,
-        &mut canvas,
-    );
-    let by_app = canvas.encode_png().unwrap();
-    // The headless path.
     let headless = r
         .engine
         .render_tile_with_plugin_layers(z, x, y, ColourMode::Day, PPM)
         .unwrap();
-    assert_ne!(headless, chart, "the field is drawn");
-    assert_eq!(headless, by_app, "the same list, painted the same");
-    // Night: the same list in Night's colours.
-    let Some(FieldTile::DrawList(nb)) = tile(&r, &id, TILE, ColourMode::Night) else {
-        panic!("a draw list")
-    };
-    assert_eq!(*nb, *bytes);
+    assert_ne!(headless, chart, "the barbs are drawn");
+    // Night: the same list, with Night's sprites.
+    let day = marks_of(&r, &id, ColourMode::Day).unwrap();
+    let night = marks_of(&r, &id, ColourMode::Night).unwrap();
+    assert_eq!(day.encode(), night.encode());
+    let a = r.engine.field_glyphs(ColourMode::Day, 1.0);
+    let b = r.engine.field_glyphs(ColourMode::Night, 1.0);
+    assert!(!a.1.is_empty() && a.0 != b.0);
 }
 
 // --------------------------------------------- bounds and the work cap
@@ -2381,4 +2314,94 @@ fn hostile_field_tile_stays_under_the_work_cap() {
         .filter(|l| l.contains("work cap"))
         .count();
     assert_eq!(again, 1, "still once");
+}
+
+// -------------------------------------------------------- a small forecast
+
+/// Where the glyphs of a tile are, in world pixels: the middle of each
+/// calm ring of a barb, or of the whole of an arrow.
+fn barb_places(l: &DrawList, (x, y): (u32, u32)) -> Vec<(i64, i64)> {
+    symbols(l)
+        .iter()
+        .map(|(_, p, _)| {
+            (
+                (f64::from(x) * 256.0 + f64::from(p[0]) / 16.0).round() as i64,
+                (f64::from(y) * 256.0 + f64::from(p[1]) / 16.0).round() as i64,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_small_area_has_one_barb_at_any_zoom() {
+    let r = rig();
+    let a = area(10.1, 20.1, 10.6, 20.6);
+    publish(
+        &r,
+        &Pub {
+            area: a,
+            cols: 3,
+            rows: 3,
+            ..wide("d1", FieldQuantity::WindMps)
+        },
+        &|_, _, _| 0.0,
+    );
+    let id = layer_of(&r, FieldQuantity::WindMps);
+    switch(&r, &id, FieldLook::Barbs);
+    let mut single = 0;
+    for z in 3..=12u8 {
+        let px = |lat: f64, lon: f64| lonlat_to_world_px(LatLon { lat, lon }, z);
+        let (nw, se) = (px(a.north_deg, a.west_deg), px(a.south_deg, a.east_deg));
+        // Every tile the area touches, and its neighbours.
+        let range = |lo: f64, hi: f64| (lo / 256.0) as u32 - 1..=(hi / 256.0) as u32 + 1;
+        let mut tiles = Vec::new();
+        for y in range(nw.1, se.1) {
+            for x in range(nw.0, se.0) {
+                if let Some(t) = tile(&r, &id, (z, x, y), ColourMode::Day) {
+                    tiles.push(((x, y), barb_places(&list(Some(t)), (x, y))));
+                }
+            }
+        }
+        let mut all: Vec<(i64, i64)> = tiles.iter().flat_map(|t| t.1.clone()).collect();
+        all.sort_unstable();
+        all.dedup_by(|a, b| (a.0 - b.0).abs() <= 1 && (a.1 - b.1).abs() <= 1);
+        assert!(!all.is_empty(), "no barb at zoom {z}");
+        if all.len() == 1 {
+            single += 1;
+            let (bx, by) = all[0];
+            let home = ((bx / 256) as u32, (by / 256) as u32);
+            assert!(
+                tiles.iter().any(|t| t.0 == home && !t.1.is_empty()),
+                "zoom {z}: the barb's own tile has it"
+            );
+        }
+    }
+    assert!(single >= 3, "the low zooms have the one barb");
+}
+
+#[test]
+fn a_small_area_has_an_arrow_at_a_low_zoom() {
+    let r = rig();
+    publish(
+        &r,
+        &Pub {
+            area: area(10.1, 20.1, 10.6, 20.6),
+            cols: 3,
+            rows: 3,
+            ..wide("d1", FieldQuantity::CurrentMps)
+        },
+        &|_, _, _| 0.5,
+    );
+    let id = layer_of(&r, FieldQuantity::CurrentMps);
+    switch(&r, &id, FieldLook::Arrows);
+    let (wx, wy) = lonlat_to_world_px(
+        LatLon {
+            lat: 10.35,
+            lon: 20.35,
+        },
+        3,
+    );
+    let home = (3, (wx / 256.0) as u32, (wy / 256.0) as u32);
+    let l = list(tile(&r, &id, home, ColourMode::Day));
+    assert!(!l.items.is_empty(), "no arrow");
 }

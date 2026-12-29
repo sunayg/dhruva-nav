@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 //! Guest SDK for writing Dhruva plugins (builds for `wasm32-wasip2`).
 //!
-//! The bindings are generated from the WIT package `dhruva:plugin@0.1.0`
+//! The bindings are generated from the WIT package `dhruva:plugin@0.2.0`
 //! (`crates/dhruva-plugin-api/wit`). A plugin implements [`Guest`] and calls
 //! [`export_plugin!`]:
 //!
@@ -63,6 +63,7 @@ macro_rules! export_plugin {
 }
 
 pub mod fields;
+pub mod jobs;
 pub mod storage;
 
 /// Everything a plugin usually needs.
@@ -71,10 +72,11 @@ pub mod prelude {
     pub use crate::dhruva::plugin::time_events::TimeEvent;
     pub use crate::dhruva::plugin::types::*;
     pub use crate::dhruva::plugin::{
-        chart_query, drafts, fields, files, jobs, layers, log, nav, net, notices, route_drafts,
-        routes, settings, storage, timed_layers, ui,
+        chart_query, drafts, fields, files, layers, log, nav, net, notices, route_drafts, routes,
+        settings, storage, timed_layers, ui,
     };
     pub use crate::exports::dhruva::plugin::guest::Guest;
+    pub use crate::jobs;
     pub use crate::storage::StorageFile;
     pub use crate::{Node, empty_offers};
 }

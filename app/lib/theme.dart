@@ -168,6 +168,9 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.mapButtonGap,
     required this.pickRadius,
     required this.sheetMaxScreenFraction,
+    required this.viewAreaSheetFraction,
+    required this.chartButtonWidth,
+    required this.chartButtonsFloor,
     required this.offsetLabelWidth,
     required this.offsetFieldWidth,
     required this.outlineWidth,
@@ -228,6 +231,14 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.editDoneWidth,
     required this.editTextMaxScreenFraction,
     required this.legendSwatchGap,
+    required this.legendBarWidth,
+    required this.markStaff,
+    required this.markBarb,
+    required this.markGap,
+    required this.markPennant,
+    required this.markCalm,
+    required this.markLine,
+    required this.markSpacing,
     required this.sliderTrackWidth,
     required this.sliderNowWidth,
     required this.sliderTickWidth,
@@ -261,6 +272,9 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     mapButtonGap: 16,
     pickRadius: 24,
     sheetMaxScreenFraction: 0.6,
+    viewAreaSheetFraction: 0.5,
+    chartButtonWidth: 176,
+    chartButtonsFloor: 420,
     offsetLabelWidth: 72,
     offsetFieldWidth: 120,
     outlineWidth: 4,
@@ -321,6 +335,14 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     editDoneWidth: 140,
     editTextMaxScreenFraction: 0.2,
     legendSwatchGap: 4,
+    legendBarWidth: 190,
+    markStaff: 26,
+    markBarb: 10.5,
+    markGap: 4.2,
+    markPennant: 5,
+    markCalm: 4,
+    markLine: 1.7,
+    markSpacing: 54,
     sliderTrackWidth: 3,
     sliderNowWidth: 2,
     sliderTickWidth: 1,
@@ -354,6 +376,9 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     mapButtonGap: 8,
     pickRadius: 20,
     sheetMaxScreenFraction: 0.6,
+    viewAreaSheetFraction: 0.5,
+    chartButtonWidth: 148,
+    chartButtonsFloor: 360,
     offsetLabelWidth: 64,
     offsetFieldWidth: 104,
     outlineWidth: 3,
@@ -414,6 +439,14 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     editDoneWidth: 140,
     editTextMaxScreenFraction: 0.2,
     legendSwatchGap: 4,
+    legendBarWidth: 190,
+    markStaff: 24,
+    markBarb: 9.5,
+    markGap: 3.8,
+    markPennant: 4.6,
+    markCalm: 3.5,
+    markLine: 1.5,
+    markSpacing: 56,
     sliderTrackWidth: 3,
     sliderNowWidth: 2,
     sliderTickWidth: 1,
@@ -494,6 +527,16 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// in view; a longer list scrolls inside it.
   final double sheetMaxScreenFraction;
 
+  /// How much of the chart the panel that picks an area from the view
+  /// covers.
+  final double viewAreaSheetFraction;
+
+  /// A button on the chart is this wide.
+  final double chartButtonWidth;
+
+  /// A chart lower than this has no buttons: they are the first to go.
+  final double chartButtonsFloor;
+
   /// The CM93 offset sheet: the East/North label and number field widths,
   /// and the line width of the area outline on the chart.
   final double offsetLabelWidth;
@@ -559,7 +602,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// The smallest height of anything tappable, whatever the type size.
   final double tapFloor;
 
-  /// The forecast time bar: its height (the line of text and the row of
+  /// The chart time bar: its height (the line of text and the row of
   /// buttons) and the side of its buttons.
   final double timeBarHeight;
   final double timeBarButton;
@@ -643,8 +686,22 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// buttons takes; more (large text) scrolls, so the chart keeps its room.
   final double editTextMaxScreenFraction;
 
-  /// A forecast legend: the gap between a colour box and its number.
+  /// A field legend: the gap between a colour box and its number.
   final double legendSwatchGap;
+
+  /// The key of a wash: how long its bar is.
+  final double legendBarWidth;
+
+  /// Wind barbs and arrows (the wind look design §3): the staff, a full
+  /// barb, the gap between barbs, a pennant, the ring of a calm, the line
+  /// and how far apart they are at a whole zoom.
+  final double markStaff;
+  final double markBarb;
+  final double markGap;
+  final double markPennant;
+  final double markCalm;
+  final double markLine;
+  final double markSpacing;
 
   /// The time bar's slider: the widths of its track, of the "now" mark and
   /// of the day ticks, and how far the day names sit above its foot.

@@ -15,10 +15,10 @@ use dhruva_plugin_host::testkit::Unstable;
 use dhruva_plugin_host::{HostConfig, run};
 use dhruva_plugin_protocol::{
     Call, CallId, CallOutput, DraftProposal, Event, EventKind, FaultKind, FixData, FromHost,
-    HostError, LatLon, Limits, Notice, Offers, Permission, PluginId, Reply, Request, ToHost,
-    UiAction, UiNode, Value, read_frame, write_frame,
+    HostError, LatLon, Limits, Notice, Offers, PanelPress, Permission, PluginId, Reply, Request,
+    ToHost, UiAction, UiNode, Value, read_frame, write_frame,
 };
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -123,6 +123,8 @@ struct Published {
         ),
     >,
     panels: BTreeMap<String, UiNode>,
+    buttons: Vec<dhruva_plugin_protocol::ChartButton>,
+    opened: Vec<String>,
     notices: Vec<Stamped<Notice>>,
     drafts: Vec<PublishedDraft>,
     logs: Vec<dhruva_plugin_protocol::LogLine>,
@@ -147,6 +149,12 @@ struct Shared {
     jobs: Mutex<JobRules>,
     /// The jobs a panel press started, run after their `on-ui` call.
     started: Mutex<Vec<StartedJob>>,
+    /// Presses waiting for `jobs.wait`.
+    during_job: Mutex<VecDeque<PanelPress>>,
+    /// Cancel this job once `jobs.wait` has no press left to take.
+    cancel_after: Mutex<Option<u64>>,
+    /// The fakes the host calls; `fields.show` comes over the wire to them.
+    services: Arc<Services>,
 }
 
 /// A job that `jobs.start` started from a panel press, and how it ended.
@@ -272,6 +280,23 @@ impl Shared {
                     )))
                 }
             }
+            Request::SetChartButtons(buttons) => {
+                let mut p = lock(&self.published);
+                if let Err(e) = checks::check_chart_buttons(&buttons) {
+                    return done(Err(e));
+                }
+                p.buttons = buttons;
+                done(Ok(()))
+            }
+            Request::OpenPanel(panel) => {
+                if let Err(e) = lock(&self.jobs).panel(Some(&panel)) {
+                    return done(Err(e));
+                }
+                lock(&self.published).opened.push(panel);
+                done(Ok(()))
+            }
+            Request::ClosePanel => done(lock(&self.jobs).panel(None)),
+            Request::FieldsShow(list) => done(self.services.fields.show(list)),
             Request::Notice(n) => {
                 if let Err(e) = self.allowed(Permission::Notices) {
                     return done(Err(e));
@@ -349,7 +374,9 @@ impl Shared {
                     lock(&self.world).read_active(max_points, see)
                 }))
             }
-            Request::Fetch(f) => {
+            // `net.start-fetch` is answered like `fetch`, at once: the answer
+            // reaches the plugin from its next `jobs.wait`.
+            Request::Fetch(f) | Request::StartFetch(f) => {
                 if let Err(e) = self.allowed(Permission::Network) {
                     return reply(Err(e));
                 }
@@ -403,6 +430,14 @@ impl Shared {
                 done(Ok(()))
             }
             Request::StartJob { name, args } => lock(&self.jobs).start(&name, &args),
+            Request::NextPress { .. } => {
+                let press = lock(&self.during_job).pop_front();
+                lock(&self.jobs).doing = match press {
+                    Some(_) => Doing::Ui,
+                    None => Doing::Other,
+                };
+                Ok(Reply::Press(press))
+            }
             // `fields` and `chart-query` are answered by the kit's fakes
             // inside the host (it never sends these); a request that comes
             // anyway is told so.
@@ -707,6 +742,9 @@ impl KitBuilder {
             picked: Mutex::new(self.picked),
             jobs: Mutex::new(JobRules::default()),
             started: Mutex::new(Vec::new()),
+            during_job: Mutex::new(VecDeque::new()),
+            cancel_after: Mutex::new(None),
+            services: services.clone(),
         });
         let (engine_end, host_end) =
             UnixStream::pair().map_err(|e| KitError::Setup(format!("socket pair: {e}")))?;
@@ -772,14 +810,23 @@ fn reader_loop(
                     // file) gets no answer.
                     continue;
                 }
+                // No press left for a job that is to be cancelled then.
+                let cancel = matches!(result, Ok(Reply::Press(None)))
+                    .then(|| lock(&shared.cancel_after).take())
+                    .flatten();
                 let msg = ToHost::Reply { req, result };
                 let g = lock(&write);
                 let _ = write_frame(&mut &*g, &msg);
+                if let Some(job) = cancel {
+                    let plugin = shared.plugin.clone();
+                    let _ = write_frame(&mut &*g, &ToHost::Cancel { plugin, job });
+                }
             }
             FromHost::Loaded { offers, .. } => {
                 {
                     let mut j = lock(&shared.jobs);
                     j.commands = offers.commands.clone();
+                    j.panels = offers.panels.iter().map(|p| p.id.clone()).collect();
                     j.doing = Doing::Idle;
                 }
                 let _ = tx.send(Ev::Loaded(offers));
@@ -1125,6 +1172,16 @@ impl Kit {
         lock(&self.shared.published).panels.get(id).cloned()
     }
 
+    /// The buttons the plugin has on the chart now.
+    pub fn chart_buttons(&self) -> Vec<dhruva_plugin_protocol::ChartButton> {
+        lock(&self.shared.published).buttons.clone()
+    }
+
+    /// Every panel the plugin asked the app to open, in order.
+    pub fn opened_panels(&self) -> Vec<String> {
+        lock(&self.shared.published).opened.clone()
+    }
+
     pub fn notices(&self) -> Vec<Stamped<Notice>> {
         lock(&self.shared.published).notices.clone()
     }
@@ -1166,6 +1223,27 @@ impl Kit {
     /// field it removed stays in the list with `removed` set.
     pub fn published_fields(&self) -> Vec<crate::PublishedField> {
         self.services.fields.published()
+    }
+
+    /// A press that happens while the next job runs: its `jobs.wait` (or
+    /// `jobs::fetch`) takes it, the oldest first.
+    pub fn press_during_job(&mut self, panel: &str, node: &str, action: UiAction) {
+        lock(&self.shared.during_job).push_back(PanelPress {
+            panel: panel.into(),
+            node: node.into(),
+            action,
+        });
+    }
+
+    /// Cancels `job` once it has taken every press from
+    /// [`Kit::press_during_job`], so a job that waits for ever ends.
+    pub fn cancel_after_presses(&mut self, job: u64) {
+        *lock(&self.shared.cancel_after) = Some(job);
+    }
+
+    /// The fields the plugin asked to have drawn, and how.
+    pub fn shown_fields(&self) -> Vec<(String, dhruva_plugin_protocol::LookName)> {
+        self.services.fields.shown()
     }
 
     /// Things that are allowed but may be a slip: today, display hints the

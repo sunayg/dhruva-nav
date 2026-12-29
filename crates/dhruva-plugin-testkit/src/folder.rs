@@ -71,7 +71,7 @@ fn bad(m: &str) -> HostError {
 }
 
 fn no_room() -> HostError {
-    HostError::Unavailable("no room".into())
+    HostError::NoRoom
 }
 
 fn io(e: std::io::Error) -> HostError {
@@ -203,7 +203,7 @@ impl KitFolder {
 
     fn read(&self, name: &str, offset: u64, len: u32) -> Result<Vec<u8>, HostError> {
         let p = self.path_of(name)?;
-        let size = plain_len(&p).ok_or_else(|| bad("no such file"))?;
+        let size = plain_len(&p).ok_or(HostError::NotFound)?;
         if offset >= size {
             return Ok(Vec::new());
         }
@@ -270,7 +270,7 @@ impl KitFolder {
 
     fn set_size(&self, name: &str, size: u64) -> Result<(), HostError> {
         let p = self.path_of(name)?;
-        let old = plain_len(&p).ok_or_else(|| bad("no such file"))?;
+        let old = plain_len(&p).ok_or(HostError::NotFound)?;
         if size > old && self.used_bytes() + (size - old) > self.limit_bytes {
             return Err(no_room());
         }
@@ -283,7 +283,7 @@ impl KitFolder {
 
     fn remove(&self, name: &str) -> Result<(), HostError> {
         let p = self.path_of(name)?;
-        plain_len(&p).ok_or_else(|| bad("no such file"))?;
+        plain_len(&p).ok_or(HostError::NotFound)?;
         std::fs::remove_file(&p).map_err(io)?;
         self.prune(&p);
         Ok(())
@@ -291,7 +291,7 @@ impl KitFolder {
 
     fn rename(&self, from: &str, to: &str) -> Result<(), HostError> {
         let (a, b) = (self.path_of(from)?, self.path_of(to)?);
-        plain_len(&a).ok_or_else(|| bad("no such file"))?;
+        plain_len(&a).ok_or(HostError::NotFound)?;
         if from == to {
             return Ok(());
         }
@@ -498,7 +498,7 @@ mod tests {
         assert!(f.write_whole("gfs.grb2", b"x").is_ok());
         assert!(f.write_whole(&"a".repeat(128), b"x").is_ok());
         for bad in [
-            "forecasts/gfs.grb2",
+            "tables/a.grb2",
             "a\\b",
             &"a".repeat(200),
             "../x",
@@ -507,7 +507,7 @@ mod tests {
         ] {
             assert!(f.write_whole(bad, b"x").is_err(), "{bad:?}");
         }
-        assert!(!f.path().join("forecasts").exists());
+        assert!(!f.path().join("tables").exists());
     }
 
     fn fill(dir: &Path, n: usize) {
@@ -521,7 +521,7 @@ mod tests {
         let f = KitFolder::temp(1 << 30).unwrap();
         fill(f.path(), MAX_ENTRIES);
         assert_eq!(f.entries(), 10_000);
-        let no_room_err = |r: Result<(), HostError>| matches!(r, Err(HostError::Unavailable(ref m)) if m == "no room");
+        let no_room_err = |r: Result<(), HostError>| matches!(r, Err(HostError::NoRoom));
         // A new file, a new file in a new folder, a move into a new folder.
         assert!(no_room_err(f.write("new", 0, b"x")));
         assert!(no_room_err(f.write("dir/new", 0, b"x")));

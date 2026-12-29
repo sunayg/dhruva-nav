@@ -73,6 +73,7 @@ impl Guest for BadPanelData {
             panels: vec![PanelInfo {
                 id: "main".to_string(),
                 title: "Main".to_string(),
+                menu: true,
             }],
             commands: COMMANDS
                 .iter()

@@ -8,6 +8,7 @@ pub mod builtin_basemap;
 pub mod catalog;
 mod chart_list;
 pub mod cm93;
+mod coast;
 pub mod enc;
 pub mod error;
 mod handles;

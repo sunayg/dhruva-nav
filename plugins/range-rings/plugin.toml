@@ -4,7 +4,7 @@
 id = "org.example.range-rings"
 name = "Range rings"
 version = "0.1.0"
-api = "0.1.0"
+api = "0.2.0"
 author = "Dhruva contributors"
 licence = "MIT"
 source = "https://github.com/sunayg/dhruva-nav"

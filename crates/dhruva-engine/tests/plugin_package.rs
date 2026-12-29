@@ -68,7 +68,7 @@ fn good(id: &str, version: &str) -> Vec<u8> {
         id,
         "Range rings",
         version,
-        "0.1.0",
+        "0.2.0",
         &[("plugin.wasm", COMPONENT)],
     );
     zip_of(&[("plugin.toml", m.as_bytes()), ("plugin.wasm", COMPONENT)])
@@ -116,7 +116,7 @@ fn signed(id: &str, version: &str, sk: &SigningKey, prehash: bool) -> Vec<u8> {
         id,
         "Range rings",
         version,
-        "0.1.0",
+        "0.2.0",
         &[("plugin.wasm", COMPONENT)],
     );
     let (sig, pubf) = minisign(sk, m.as_bytes(), prehash);
@@ -137,7 +137,7 @@ fn good_package_opens() {
     let p = open_package(&good("org.example.rings", "1.2.3")).unwrap();
     assert_eq!(p.manifest.id, "org.example.rings");
     assert_eq!(p.manifest.version.to_string(), "1.2.3");
-    assert_eq!(p.manifest.api.to_string(), "0.1.0");
+    assert_eq!(p.manifest.api.to_string(), "0.2.0");
     assert_eq!(p.manifest.licence, "MIT");
     assert_eq!(p.manifest.memory_bytes, 128 * 1024 * 1024);
     assert_eq!(p.manifest.storage_bytes, 64 * 1024 * 1024);
@@ -152,7 +152,7 @@ fn manifest_fields_parse() {
         "org.example.w",
         "Wx",
         "1.0.0",
-        "0.1.0",
+        "0.2.0",
         "MIT",
         extra,
         &[("plugin.wasm", COMPONENT)],
@@ -190,7 +190,7 @@ fn too_many_entries() {
         "org.example.a",
         "A",
         "1.0.0",
-        "0.1.0",
+        "0.2.0",
         &[("plugin.wasm", COMPONENT)],
     );
     let mut e: Vec<(String, Vec<u8>)> = vec![
@@ -217,7 +217,7 @@ fn too_big_unpacked() {
     for n in names {
         files.push((n, chunk.as_slice()));
     }
-    let m = manifest("org.example.big", "Big", "1.0.0", "0.1.0", &files);
+    let m = manifest("org.example.big", "Big", "1.0.0", "0.2.0", &files);
     let mut w = ZipWriter::new(Cursor::new(Vec::new()));
     let o = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     w.start_file("plugin.toml", o).unwrap();
@@ -238,7 +238,7 @@ fn wasm_over_12_mib_is_too_big_with_a_plain_message() {
         "org.example.big",
         "Big",
         "1.0.0",
-        "0.1.0",
+        "0.2.0",
         &[("plugin.wasm", &wasm)],
     );
     let z = zip_of(&[("plugin.toml", m.as_bytes()), ("plugin.wasm", &wasm)]);
@@ -255,7 +255,7 @@ fn wasm_over_12_mib_is_too_big_with_a_plain_message() {
         "org.example.big",
         "Big",
         "1.0.0",
-        "0.1.0",
+        "0.2.0",
         &[("plugin.wasm", &wasm)],
     );
     let z = zip_of(&[("plugin.toml", m.as_bytes()), ("plugin.wasm", &wasm)]);
@@ -271,7 +271,7 @@ fn lying_header_is_an_error_not_a_panic() {
         "org.example.a",
         "A",
         "1.0.0",
-        "0.1.0",
+        "0.2.0",
         &[("plugin.wasm", COMPONENT), ("big.bin", &data)],
     );
     let mut z = zip_of(&[
@@ -309,7 +309,7 @@ fn path_escape() {
             "org.example.a",
             "A",
             "1.0.0",
-            "0.1.0",
+            "0.2.0",
             &[("plugin.wasm", COMPONENT)],
         );
         let z = zip_of(&[
@@ -330,7 +330,7 @@ fn path_escape_in_manifest_list() {
         "org.example.a",
         "A",
         "1.0.0",
-        "0.1.0",
+        "0.2.0",
         &[("plugin.wasm", COMPONENT), ("../x", b"x")],
     );
     assert!(matches!(
@@ -345,7 +345,7 @@ fn symlink_entry() {
         "org.example.a",
         "A",
         "1.0.0",
-        "0.1.0",
+        "0.2.0",
         &[("plugin.wasm", COMPONENT)],
     );
     let mut w = ZipWriter::new(Cursor::new(Vec::new()));
@@ -368,7 +368,7 @@ fn duplicate_entry() {
         "org.example.a",
         "A",
         "1.0.0",
-        "0.1.0",
+        "0.2.0",
         &[("plugin.wasm", COMPONENT)],
     );
     let mut z = zip_of(&[
@@ -395,7 +395,7 @@ fn unlisted_file() {
         "org.example.a",
         "A",
         "1.0.0",
-        "0.1.0",
+        "0.2.0",
         &[("plugin.wasm", COMPONENT)],
     );
     let z = zip_of(&[
@@ -415,7 +415,7 @@ fn listed_file_missing() {
         "org.example.a",
         "A",
         "1.0.0",
-        "0.1.0",
+        "0.2.0",
         &[("plugin.wasm", COMPONENT), ("data.json", b"{}")],
     );
     assert_eq!(
@@ -426,7 +426,7 @@ fn listed_file_missing() {
 
 #[test]
 fn wasm_must_be_present_and_listed() {
-    let m = manifest("org.example.a", "A", "1.0.0", "0.1.0", &[]);
+    let m = manifest("org.example.a", "A", "1.0.0", "0.2.0", &[]);
     assert_eq!(
         open_package(&zip_of(&[
             ("plugin.toml", m.as_bytes()),
@@ -439,7 +439,7 @@ fn wasm_must_be_present_and_listed() {
         "org.example.a",
         "A",
         "1.0.0",
-        "0.1.0",
+        "0.2.0",
         &[("plugin.wasm", COMPONENT)],
     );
     assert_eq!(
@@ -458,7 +458,7 @@ fn wrong_sha256() {
         "org.example.a",
         "A",
         "1.0.0",
-        "0.1.0",
+        "0.2.0",
         &[("plugin.wasm", COMPONENT)],
     );
     let mut other = COMPONENT.to_vec();
@@ -472,7 +472,7 @@ fn wrong_sha256() {
 
 /// A package for a reserved id, signed by `sk` (or not signed).
 fn reserved_pkg(id: &str, name: &str, sk: Option<&SigningKey>) -> Vec<u8> {
-    let m = manifest(id, name, "1.0.0", "0.1.0", &[("plugin.wasm", COMPONENT)]);
+    let m = manifest(id, name, "1.0.0", "0.2.0", &[("plugin.wasm", COMPONENT)]);
     match sk {
         None => pkg_with_manifest(&m),
         Some(sk) => {
@@ -527,7 +527,7 @@ fn the_project_namespaces_are_all_reserved() {
 
 #[test]
 fn reserved_name() {
-    for name in ["Weather routing", "weather  ROUTING", " Weather "] {
+    for name in ["Anchor watch", "anchor  WATCH", " Tides "] {
         let z = reserved_pkg("org.example.x", name, None);
         let p = open_package(&z).unwrap();
         assert!(
@@ -542,8 +542,8 @@ fn reserved_id_signed_by_project_key_installs() {
     let project = key(40);
     let keys = ProjectKeys::none().with_key(project.verifying_key().to_bytes(), false);
     for (id, name) in [
-        ("org.dhruva.weather", "Grib weather"),
-        ("org.dhruva.routing", "Weather routing"),
+        ("org.dhruva.one", "Anchor watch"),
+        ("org.dhruva.two", "Tides"),
     ] {
         let z = reserved_pkg(id, name, Some(&project));
         let p = open_package(&z).unwrap();
@@ -563,14 +563,14 @@ fn reserved_id_other_key_refused() {
     let keys = ProjectKeys::none().with_key(project.verifying_key().to_bytes(), false);
     // Signed by someone else, and not signed at all.
     for sk in [Some(key(41)), None] {
-        let z = reserved_pkg("org.dhruva.weather", "Grib weather", sk.as_ref());
+        let z = reserved_pkg("org.dhruva.harbours", "Harbours", sk.as_ref());
         let p = open_package(&z).unwrap();
         let err = verify_with(&p, &keys).unwrap_err();
         assert_eq!(err.to_string(), KEPT);
         assert!(matches!(err, PackageError::ReservedId(_)));
     }
     // The keys the app ships (none yet) let nobody in.
-    let z = reserved_pkg("org.dhruva.weather", "Grib weather", Some(&project));
+    let z = reserved_pkg("org.dhruva.harbours", "Harbours", Some(&project));
     let p = open_package(&z).unwrap();
     assert!(matches!(verify(&p), Err(PackageError::ReservedId(_))));
 }
@@ -579,7 +579,7 @@ fn reserved_id_other_key_refused() {
 fn reserved_id_revoked_key_refused() {
     let project = key(40);
     let keys = ProjectKeys::none().with_key(project.verifying_key().to_bytes(), true);
-    let z = reserved_pkg("org.dhruva.weather", "Grib weather", Some(&project));
+    let z = reserved_pkg("org.dhruva.harbours", "Harbours", Some(&project));
     let p = open_package(&z).unwrap();
     let err = verify_with(&p, &keys).unwrap_err();
     assert_eq!(err.to_string(), KEPT, "same copy as any other signer");
@@ -654,13 +654,31 @@ fn api_too_new() {
         "org.example.a",
         "A",
         "1.0.0",
-        "0.2.0",
+        "0.3.0",
         &[("plugin.wasm", COMPONENT)],
     );
     assert!(matches!(
         open_package(&pkg_with_manifest(&m)),
         Err(PackageError::ApiTooNew(_))
     ));
+}
+
+/// Before 1.0 the API still changes, so an earlier minor does not run either.
+#[test]
+fn api_too_old() {
+    let m = manifest(
+        "org.example.a",
+        "A",
+        "1.0.0",
+        "0.1.0",
+        &[("plugin.wasm", COMPONENT)],
+    );
+    let e = open_package(&pkg_with_manifest(&m)).unwrap_err();
+    assert_eq!(e, PackageError::ApiTooOld);
+    assert_eq!(
+        e.to_string(),
+        "This plugin was made for an older Dhruva. Get a newer version of it."
+    );
 }
 
 #[test]
@@ -670,7 +688,7 @@ fn bad_manifests() {
             id,
             "A",
             ver,
-            "0.1.0",
+            "0.2.0",
             lic,
             extra,
             &[("plugin.wasm", COMPONENT)],
@@ -725,7 +743,7 @@ fn bad_manifests() {
         "org.example.a",
         "A",
         "1.0.0",
-        "0.1.0",
+        "0.2.0",
         &[("plugin.wasm", COMPONENT)],
     )
     .replace("source = \"https://example.org/p\"\n", "");
@@ -737,7 +755,7 @@ fn bad_manifests() {
         "org.example.a",
         "A",
         "1.0.0",
-        "0.1.0",
+        "0.2.0",
         "LicenseRef-Proprietary",
         "",
         &[("plugin.wasm", COMPONENT)],
@@ -752,7 +770,7 @@ fn huge_manifest_is_refused() {
         "org.example.a",
         "A",
         "1.0.0",
-        "0.1.0",
+        "0.2.0",
         &[("plugin.wasm", COMPONENT)],
     );
     m.push_str(&"# padding padding padding padding\n".repeat(40_000));
@@ -784,7 +802,7 @@ fn not_a_plugin_wasm() {
             "org.example.a",
             "A",
             "1.0.0",
-            "0.1.0",
+            "0.2.0",
             &[("plugin.wasm", bad)],
         );
         let z = zip_of(&[("plugin.toml", m.as_bytes()), ("plugin.wasm", bad)]);
@@ -819,7 +837,7 @@ fn flipped_signature_byte_is_refused() {
         "org.example.a",
         "A",
         "1.0.0",
-        "0.1.0",
+        "0.2.0",
         &[("plugin.wasm", COMPONENT)],
     );
     let b64 = base64::engine::general_purpose::STANDARD;
@@ -884,7 +902,7 @@ fn signature_over_another_manifest_is_refused() {
         "org.example.b",
         "B",
         "1.0.0",
-        "0.1.0",
+        "0.2.0",
         &[("plugin.wasm", COMPONENT)],
     );
     let (sig, pubf) = minisign(&sk, other.as_bytes(), true);
@@ -892,7 +910,7 @@ fn signature_over_another_manifest_is_refused() {
         "org.example.a",
         "A",
         "1.0.0",
-        "0.1.0",
+        "0.2.0",
         &[("plugin.wasm", COMPONENT)],
     );
     let z = zip_of(&[
@@ -1062,7 +1080,7 @@ fn wildcard_on_public_suffix_refused() {
         "org.example.a",
         "A",
         "1.0.0",
-        "0.1.0",
+        "0.2.0",
         "MIT",
         extra,
         &[("plugin.wasm", COMPONENT)],
@@ -1279,7 +1297,7 @@ fn invisible_characters_are_refused_in_text_fields() {
             "org.example.x",
             b,
             "1.0.0",
-            "0.1.0",
+            "0.2.0",
             &[("plugin.wasm", COMPONENT)],
         );
         assert!(
@@ -1293,7 +1311,7 @@ fn invisible_characters_are_refused_in_text_fields() {
             "org.example.x",
             "Fine",
             "1.0.0",
-            "0.1.0",
+            "0.2.0",
             &[("plugin.wasm", COMPONENT)],
         )
         .replace("A. Author", b);
@@ -1308,7 +1326,7 @@ fn invisible_characters_are_refused_in_text_fields() {
             "org.example.x",
             "Fine",
             "1.0.0",
-            "0.1.0",
+            "0.2.0",
             &[("plugin.wasm", COMPONENT)],
         )
         .replace("A test plugin.", b);
@@ -1324,7 +1342,7 @@ fn invisible_characters_are_refused_in_text_fields() {
             "org.example.x",
             "Fine",
             "1.0.0",
-            "0.1.0",
+            "0.2.0",
             "MIT",
             &extra,
             &[("plugin.wasm", COMPONENT)],
@@ -1342,7 +1360,7 @@ fn invisible_characters_are_refused_in_text_fields() {
         "org.example.x",
         "Marée",
         "1.0.0",
-        "0.1.0",
+        "0.2.0",
         &[("plugin.wasm", COMPONENT)],
     );
     assert!(open_package(&pkg_with_manifest(&m)).is_ok());
@@ -1452,7 +1470,7 @@ fn another_end_record_or_locator_in_the_tail_is_refused() {
             "org.example.a",
             "A",
             "1.0.0",
-            "0.1.0",
+            "0.2.0",
             &[("plugin.wasm", COMPONENT), ("d.bin", &data)],
         );
         let z = zip_of(&[
@@ -1519,7 +1537,7 @@ fn big_listed_files_are_hashed_not_kept() {
         "org.example.big",
         "Big",
         "1.0.0",
-        "0.1.0",
+        "0.2.0",
         &[("plugin.wasm", COMPONENT), ("data/big.bin", &big)],
     );
     let z = zip_of(&[
@@ -1547,7 +1565,7 @@ fn open_with_extra(extra: &str) -> Result<dhruva_engine::plugins::package::Packa
         "org.example.h",
         "Wx",
         "1.0.0",
-        "0.1.0",
+        "0.2.0",
         "MIT",
         extra,
         &[("plugin.wasm", COMPONENT)],

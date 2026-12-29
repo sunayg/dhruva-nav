@@ -46,8 +46,8 @@ fn head(steps: usize) -> FieldHead {
 }
 
 #[test]
-fn protocol_version_is_8() {
-    assert_eq!(PROTOCOL_VERSION, 8);
+fn protocol_version_is_9() {
+    assert_eq!(PROTOCOL_VERSION, 9);
 }
 
 #[test]
@@ -90,6 +90,7 @@ fn field_messages_round_trip() {
     round_trip(Request::FieldRemoveDataset("gfs.run1".into()));
     round_trip(Reply::FieldId("fld-9".into()));
     round_trip(Reply::Fields(vec![FieldInfo {
+        shown: true,
         id: "fld-1".into(),
         publisher: "org.a".into(),
         meta: meta(3),

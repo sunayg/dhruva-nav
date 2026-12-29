@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/// How the weather fields are written for a sailor: wind and current in
+/// How field values are written for a sailor: wind and current in
 /// knots, pressure in hPa, waves in the user's height unit, rain in mm/h,
 /// directions in degrees true, times in the user's zone. The engine sends SI
 /// numbers; this is only text.
@@ -69,11 +69,14 @@ String runText(int runMs) {
   return '${_two(t.hour)}Z';
 }
 
-/// "9 h ago", "30 h ago"; "just now" under an hour.
-String ageText(int runMs, int nowMs) {
-  final h = ((nowMs - runMs) / 3600000).floor();
-  if (h < 1) return 'just now';
-  return '$h h ago';
+/// "3 min old", "6 h old", "2 days old"; "just now" under a minute.
+String ageText(int sinceMs, int nowMs) {
+  final min = ((nowMs - sinceMs) / 60000).floor();
+  if (min < 1) return 'just now';
+  if (min < 60) return '$min min old';
+  final h = min ~/ 60;
+  if (h < 48) return '$h h old';
+  return '${h ~/ 24} days old';
 }
 
 /// Does [t] fall within the steps of a field? (Outside, nothing is drawn.)
@@ -83,43 +86,6 @@ bool fieldInRange(FieldLayerDto l, int t) {
   final v = l.validTimes.inner;
   return v.isNotEmpty && t >= v.first && t <= v.last;
 }
-
-/// How many hours [t] is from the nearest step of a field.
-double hoursFromNearestStep(FieldLayerDto l, int t) {
-  var best = double.infinity;
-  for (final s in l.validTimes.inner) {
-    best = math.min(best, (s - t).abs() / 3600000);
-  }
-  return best;
-}
-
-/// The most hours a run may be old before the row says so.
-const int staleRunHours = 24;
-
-/// The most hours the chart time may be from any step.
-const int farFromStepHours = 3;
-
-/// What a quantity is called in a row.
-String quantityName(FieldQuantityDto q) => switch (q) {
-  FieldQuantityDto.wind => 'Wind',
-  FieldQuantityDto.gust => 'Gust',
-  FieldQuantityDto.pressure => 'Pressure',
-  FieldQuantityDto.waveHeight => 'Wave height',
-  FieldQuantityDto.waveDirection => 'Wave direction',
-  FieldQuantityDto.wavePeriod => 'Wave period',
-  FieldQuantityDto.rain => 'Rain',
-  FieldQuantityDto.current => 'Current',
-  FieldQuantityDto.other => 'Other',
-};
-
-String lookName(FieldLookDto l) => switch (l) {
-  FieldLookDto.barbs => 'Barbs',
-  FieldLookDto.arrows => 'Arrows',
-  FieldLookDto.isolines => 'Lines',
-  FieldLookDto.isolinesFine => 'Fine lines',
-  FieldLookDto.shading => 'Shading',
-  FieldLookDto.numbers => 'Numbers',
-};
 
 /// The unit a shaded layer's legend is in.
 String legendUnit(FieldQuantityDto q, HeightUnit height) => switch (q) {
@@ -152,8 +118,7 @@ String _deg(double d) {
   return '${n.toString().padLeft(3, '0')}°';
 }
 
-double _speedKn(WeatherValueDto v) =>
-    math.sqrt(v.a * v.a + v.b * v.b) / knotMps;
+double _speedKn(PointValueDto v) => math.sqrt(v.a * v.a + v.b * v.b) / knotMps;
 
 /// The direction a vector points to, degrees true.
 double _towardDeg(double u, double v) => math.atan2(u, v) * 180 / math.pi;
@@ -161,21 +126,23 @@ double _towardDeg(double u, double v) => math.atan2(u, v) * 180 / math.pi;
 /// The direction the wind comes from, degrees true.
 double _fromDeg(double u, double v) => _towardDeg(-u, -v);
 
-/// One line of "Weather here".
-class WeatherLine {
-  const WeatherLine(this.label, this.value);
+/// One line of what a tap reads.
+class FieldLine {
+  const FieldLine(this.label, this.value);
   final String label;
   final String value;
 }
 
-/// What the lines of "Weather here" and the last line say.
-class WeatherBlock {
-  const WeatherBlock(this.lines, this.footers);
-  final List<WeatherLine> lines;
+/// What a tap reads from one plugin's fields.
+class FieldBlock {
+  const FieldBlock(this.plugin, this.lines, this.footers);
+
+  /// The id of the plugin that publishes the fields.
+  final String plugin;
+  final List<FieldLine> lines;
 
   /// "GFS 0.25°, run 06Z, +8 h · Wed 02:00", one for each model read.
   final List<String> footers;
-  bool get isEmpty => lines.isEmpty;
 }
 
 String _offsetH(double h) {
@@ -183,26 +150,58 @@ String _offsetH(double h) {
   return '${h < 0 ? '-' : '+'}$s h';
 }
 
-/// The lines for [values] (the engine's order: wind, gust, pressure, waves,
+/// One block for each plugin with something to say, in the order of
+/// [values].
+List<FieldBlock> fieldBlocks(List<PointValueDto> values, PanelUnits units) {
+  final byPlugin = <String, List<PointValueDto>>{};
+  for (final v in values) {
+    byPlugin.putIfAbsent(v.plugin, () => []).add(v);
+  }
+  return [
+    for (final MapEntry(:key, :value) in byPlugin.entries)
+      if (_block(key, value, units) case final b when b.lines.isNotEmpty) b,
+  ];
+}
+
+/// Dhruva's own name for a quantity; none for one it has no name for.
+String quantityName(FieldQuantityDto q) => switch (q) {
+  FieldQuantityDto.wind => 'Wind',
+  FieldQuantityDto.gust => 'Gust',
+  FieldQuantityDto.pressure => 'Pressure',
+  FieldQuantityDto.waveHeight ||
+  FieldQuantityDto.waveDirection ||
+  FieldQuantityDto.wavePeriod => 'Waves',
+  FieldQuantityDto.rain => 'Rain',
+  FieldQuantityDto.current => 'Current',
+  FieldQuantityDto.other => '',
+};
+
+/// The value of a field at one place, as a cell writes it.
+String hereText(FieldHereDto h, PanelUnits units) =>
+    _valueText(quantityName(h.quantity), [
+      PointValueDto(
+        plugin: '',
+        quantity: h.quantity,
+        vector: h.vector,
+        a: h.a,
+        b: h.b,
+        source: '',
+        runMs: 0,
+        validMs: 0,
+        stepOffsetH: 0,
+      ),
+    ], units) ??
+    PanelUnits.noTime;
+
+/// The lines of one plugin (the engine's order: wind, gust, pressure, waves,
 /// rain, current). Waves are one line: height, where from, period. With two
 /// models for one thing, each gets its line, with the model in brackets.
-WeatherBlock weatherBlock(List<WeatherValueDto> values, PanelUnits units) {
+FieldBlock _block(String plugin, List<PointValueDto> values, PanelUnits units) {
   // (kind, source) in first-seen order.
   final order = <(String, String)>[];
-  final byKey = <(String, String), List<WeatherValueDto>>{};
-  String kindOf(FieldQuantityDto q) => switch (q) {
-    FieldQuantityDto.wind => 'Wind',
-    FieldQuantityDto.gust => 'Gust',
-    FieldQuantityDto.pressure => 'Pressure',
-    FieldQuantityDto.waveHeight ||
-    FieldQuantityDto.waveDirection ||
-    FieldQuantityDto.wavePeriod => 'Waves',
-    FieldQuantityDto.rain => 'Rain',
-    FieldQuantityDto.current => 'Current',
-    FieldQuantityDto.other => '',
-  };
+  final byKey = <(String, String), List<PointValueDto>>{};
   for (final v in values) {
-    final kind = kindOf(v.quantity);
+    final kind = quantityName(v.quantity);
     if (kind.isEmpty) continue;
     final k = (kind, v.source);
     if (!byKey.containsKey(k)) order.add(k);
@@ -212,7 +211,7 @@ WeatherBlock weatherBlock(List<WeatherValueDto> values, PanelUnits units) {
   for (final k in order) {
     kindCount[k.$1] = (kindCount[k.$1] ?? 0) + 1;
   }
-  final lines = <WeatherLine>[];
+  final lines = <FieldLine>[];
   final footers = <String>[];
   final seenFooter = <(String, int)>{};
   for (final k in order) {
@@ -222,7 +221,7 @@ WeatherBlock weatherBlock(List<WeatherValueDto> values, PanelUnits units) {
     final label = (kindCount[k.$1] ?? 1) > 1
         ? '${k.$1} (${modelOf(k.$2)})'
         : k.$1;
-    lines.add(WeatherLine(label, text));
+    lines.add(FieldLine(label, text));
     final first = vs.first;
     if (seenFooter.add((first.source, first.runMs))) {
       footers.add(
@@ -231,11 +230,11 @@ WeatherBlock weatherBlock(List<WeatherValueDto> values, PanelUnits units) {
       );
     }
   }
-  return WeatherBlock(lines, footers);
+  return FieldBlock(plugin, lines, footers);
 }
 
-String? _valueText(String kind, List<WeatherValueDto> vs, PanelUnits units) {
-  WeatherValueDto? of(FieldQuantityDto q) {
+String? _valueText(String kind, List<PointValueDto> vs, PanelUnits units) {
+  PointValueDto? of(FieldQuantityDto q) {
     for (final v in vs) {
       if (v.quantity == q) return v;
     }

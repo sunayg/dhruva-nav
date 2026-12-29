@@ -11,10 +11,11 @@ import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:dhruva/plugins/field_layer_row.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'package:dhruva_fakes/fake_engine_api.dart';
+
+import 'plugin_ui_support.dart' show installInto, manifestOf, offerOf, ringsId;
 
 import 'helpers/set_colour_mode.dart';
 import 'fakes/test_view.dart';
@@ -258,16 +259,48 @@ void main() {
     }
 
     for (final ui in sizes) {
-      testWidgets('a new forecast gets its row at once', (tester) async {
-        await pumpPanel(tester);
-        await tester.pump();
-        expect(find.byType(FieldLayerRow), findsNothing);
-        api.fieldLayerList = [w.windLayer()];
-        api.emitFieldsChanged();
-        await tester.pump();
-        await tester.pump();
-        expect(find.byType(FieldLayerRow, skipOffstage: false), findsOneWidget);
-      });
+      for (final ui in sizes) {
+        testWidgets(
+          'Charts has one switch per plugin with something to show ${ui.name}',
+          (tester) async {
+            const weather = 'org.example.buoys';
+            await installInto(
+              api,
+              offerOf(
+                manifest: manifestOf(id: weather, name: 'Buoys'),
+              ),
+            );
+            await installInto(api, offerOf(manifest: manifestOf()));
+            await pumpPanel(tester, ui: ui);
+            await tester.pump();
+            final theSwitch = find.byKey(const Key('pluginShown_$weather'));
+            // Nothing to show yet, from either.
+            expect(theSwitch, findsNothing);
+            api.fieldLayerList = [w.windLayer()];
+            api.emitFieldsChanged();
+            await tester.pump();
+            await tester.pump();
+            await tester.scrollUntilVisible(
+              theSwitch,
+              100,
+              scrollable: find.byType(Scrollable).first,
+            );
+            expect(tester.widget<Switch>(theSwitch).value, isTrue);
+            expect(find.byKey(const Key('pluginShown_$ringsId')), findsNothing);
+
+            await tester.tap(theSwitch);
+            await tester.pump();
+            await tester.pump();
+            expect(api.pluginShown(weather), isFalse);
+            expect(tester.widget<Switch>(theSwitch).value, isFalse);
+            // Off, it keeps its row: that is how it comes back.
+            await tester.tap(theSwitch);
+            await tester.pump();
+            await tester.pump();
+            expect(api.pluginShown(weather), isTrue);
+          },
+        );
+      }
 
       testWidgets('charts_place_refreshes_after_pan_${ui.name}', (
         tester,

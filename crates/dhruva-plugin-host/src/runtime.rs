@@ -209,6 +209,8 @@ impl Runtime {
             call: CallInfo::default(),
             wasi: wasi.build(),
             table: ResourceTable::new(),
+            fetches: Vec::new(),
+            next_fetch: 0,
         };
         let mut store = Store::new(&self.engine, state);
         store.limiter(|s| &mut s.limiter);
@@ -460,7 +462,12 @@ fn begin_call(
 
 fn end_call(store: &mut Store<PluginState>) {
     store.data().shared.end_exec();
-    store.data_mut().call = CallInfo::default();
+    let data = store.data_mut();
+    data.call = CallInfo::default();
+    // A fetch nobody was given ends with its job: its answer is ignored.
+    for f in data.fetches.drain(..) {
+        data.host.forget(f.req);
+    }
 }
 
 /// A call result that fits in a frame; a longer text is cut, a value too
@@ -577,7 +584,7 @@ mod tests {
     fn other_interface_versions_and_functions_say_rebuild() {
         for t in [
             "component imports instance `dhruva:plugin/log@0.0.9`, but a matching implementation was not found in the linker",
-            "component imports instance `dhruva:plugin/nav@0.1.0`, but a matching implementation was not found in the linker: instance export `read-fix-v2` has the wrong type",
+            "component imports instance `dhruva:plugin/nav@0.2.0`, but a matching implementation was not found in the linker: instance export `read-fix-v2` has the wrong type",
             "no exported instance named `dhruva:plugin/guest@0.2.0`",
         ] {
             assert!(built_for_another_interface(t), "{t}");
@@ -587,7 +594,7 @@ mod tests {
     #[test]
     fn reserved_and_other_link_errors_keep_their_own_text() {
         for t in [
-            "component imports instance `dhruva:plugin/drafts-later@0.1.0`, but a matching implementation was not found",
+            "component imports instance `dhruva:plugin/drafts-later@0.2.0`, but a matching implementation was not found",
             "component imports instance `wasi:sockets/tcp@0.2.0`, but a matching implementation was not found",
             "something else",
         ] {

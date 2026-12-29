@@ -268,6 +268,7 @@ pub(crate) fn inspect(m: &PluginManager, path: &Path) -> Result<InstallOffer> {
         return Err(pkg_err(package::PackageError::TooBig));
     }
     let manifest = pkg.manifest;
+    name_free(m, &manifest)?;
 
     let old = installed_asks(store, code, &manifest.id)?;
     let wide = widening(old.as_ref(), &manifest);
@@ -302,6 +303,22 @@ pub(crate) fn inspect(m: &PluginManager, path: &Path) -> Result<InstallOffer> {
     }
     q.push_back(held);
     Ok(offer)
+}
+
+/// A name belongs to the plugin installed under it: another id cannot take
+/// it, or a person could not tell them apart.
+fn name_free(m: &PluginManager, manifest: &Manifest) -> Result<()> {
+    let wanted = package::folded_name(&manifest.name);
+    match list(m)
+        .into_iter()
+        .find(|p| p.id != manifest.id && package::folded_name(&p.name) == wanted)
+    {
+        Some(p) => Err(invalid(format!(
+            "You already have a plugin called {}.",
+            p.name
+        ))),
+        None => Ok(()),
+    }
 }
 
 /// Copy `from` to `to`, hashing what is written. Returns the hash and size.
@@ -354,6 +371,7 @@ pub(crate) fn install(
     }
 
     // Things may have changed since the offer: look again.
+    name_free(m, &held.offer.manifest)?;
     let trust = package::trust_with(
         store,
         &held.offer.manifest,

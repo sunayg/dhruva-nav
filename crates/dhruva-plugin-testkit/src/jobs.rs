@@ -28,6 +28,8 @@ pub(crate) struct Pending {
 pub(crate) struct JobRules {
     pub doing: Doing,
     pub commands: Vec<CommandInfo>,
+    /// The ids of the panels it offers.
+    pub panels: Vec<String>,
     pub pending: Option<Pending>,
     next: u64,
 }
@@ -37,6 +39,7 @@ impl Default for JobRules {
         JobRules {
             doing: Doing::Init,
             commands: Vec::new(),
+            panels: Vec::new(),
             pending: None,
             next: 1,
         }
@@ -44,6 +47,20 @@ impl Default for JobRules {
 }
 
 impl JobRules {
+    /// `ui.open-panel` and `close-panel`: only while `on-ui` runs, and only
+    /// a panel of its own.
+    pub fn panel(&self, panel: Option<&str>) -> Result<(), HostError> {
+        if self.doing != Doing::Ui {
+            return Err(HostError::NotAllowed);
+        }
+        match panel {
+            Some(p) if !self.panels.iter().any(|x| x == p) => {
+                Err(HostError::InvalidInput("that panel was not offered".into()))
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// The engine's answer to `jobs.start`: the context first (a job that
     /// runs is not `busy`, it is `not-allowed`), then the name and the
     /// arguments, then the one-job rule.

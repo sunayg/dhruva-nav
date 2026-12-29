@@ -121,6 +121,25 @@ Future<void> expectNoWhite(WidgetTester tester, Variant v) async {
   expect(white, 0, reason: 'white pixels in Night');
 }
 
+/// In Night nothing on screen is grey either: what Flutter would draw in its
+/// own colours.
+Future<void> expectNoGrey(WidgetTester tester, Variant v) async {
+  if (!v.night) return;
+  final boundary = tester.renderObject<RenderRepaintBoundary>(find.byKey(shot));
+  final bytes = await tester.runAsync(() async {
+    final image = await boundary.toImage();
+    final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+    image.dispose();
+    return data!.buffer.asUint8List();
+  });
+  var grey = 0;
+  for (var i = 0; i + 3 < bytes!.length; i += 4) {
+    final r = bytes[i], g = bytes[i + 1], b = bytes[i + 2];
+    if (bytes[i + 3] > 0 && r > 40 && g > r * 0.75 && b > r * 0.75) grey++;
+  }
+  expect(grey, 0, reason: 'grey pixels in Night');
+}
+
 // ---- what the fake engine is given ----
 
 const ringsId = 'org.example.rings';
@@ -143,7 +162,7 @@ PluginManifestDto manifestOf({
   id: id,
   name: name,
   version: version,
-  api: '0.1.0',
+  api: '0.2.0',
   author: author,
   licence: 'MIT',
   source: 'https://example.org/rings',
