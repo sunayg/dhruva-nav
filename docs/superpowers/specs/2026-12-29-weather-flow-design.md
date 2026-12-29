@@ -93,8 +93,9 @@ server are in the model list. Errors say what happened and what is still
 true: "No internet. Still showing the one 31 h old." Times are local, like
 the rest of the app (#219 for this plugin).
 
-**Routing** uses the wind forecast shown on the chart if it covers the start,
-else the newest that does. A person's own pick in Routing still wins, and the
+**Routing** uses the wind of the model on the chart if it covers the start,
+also while the chart shows that model's gusts or waves, else the newest that
+does. With weather hidden, that is the newest. A person's own pick in Routing still wins, and the
 panel says "Same as the chart" when it is.
 
 **Safety.** The two buttons, the scale and "No forecast here" sit inside the
@@ -180,6 +181,9 @@ record field-show { field: string, look: field-look }
 /// Shown fields with the same source, quantity and level draw as one: at
 /// each place the newest run that has data there, as today.
 show: func(fields: list<field-show>) -> result<_, host-error>;
+// field-info gains (asked of the user after the rest was approved):
+    /// On the chart now: its plugin shows it and is switched on.
+    shown: bool
 
 // net and jobs
 /// Starts a fetch and returns at once. Only in a job.
@@ -194,7 +198,8 @@ wait: func(job: u64, ms: u32) -> result<wake, host-error>;
 
 Two things are promises, not types: the hint `area` = `view` on an area item
 (the live chart picks the area; without it, today's field), and the order of
-`list-fields` (fields on the chart first, then the newest run;
+`list-fields` (first every field of a source that has one on the chart, the
+shown ones leading, then the newest run;
 `fields-changed` is also sent when that changes).
 
 **Why `wait`.** A plugin does one thing at a time, so today a press during a

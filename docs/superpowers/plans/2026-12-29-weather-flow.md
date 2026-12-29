@@ -150,8 +150,9 @@ impl Engine {
 }
 ```
 
-`list-fields`: shown fields of switched-on plugins first, then newest
-`run-time-ms`, then id.
+`list-fields`: shown fields of switched-on plugins first, then the other
+fields of the same publisher and source, then newest `run-time-ms`, then id.
+`field-info` gains `shown: bool`.
 
 - [ ] **Step 1: Failing tests:**
   - `only_fields_in_the_last_show_are_drawn`, with the look asked for.
@@ -161,6 +162,9 @@ impl Engine {
   - `a_removed_field_leaves_the_show_list`; `a_replaced_field_stays_in_it`.
   - `off_hides_fields_layers_and_buttons_and_lasts_a_restart`.
   - `show_from_a_job_a_person_started_turns_it_on_again`; `show_from_init_or_an_event_does_not`.
+  - `the_rest_of_a_shown_source_comes_before_a_newer_one` (GFS gusts shown,
+    ECMWF newer: GFS wind before ECMWF wind); `shown_says_what_is_drawn`:
+    false when hidden by the switch.
   - `shown_fields_are_listed_first`; `a_new_show_tells_readers_once`
     (`fields-changed`); `off_lists_newest_first`.
   - `field_here_is_at_the_boat_or_mid_chart`, over 180° too, at the chart time.
@@ -356,7 +360,9 @@ Test: beside the code.
 
 - [ ] **Step 1: Failing tests:** `the_first_listed_wind_that_covers_the_start_is_used`
   (older first, newer second: the older); `a_pinned_choice_still_wins`;
-  `the_panel_says_same_as_the_chart` when the used one is first in the list.
+  `the_panel_says_same_as_the_chart` when a field of the used publisher and
+  source is `shown`, and never while weather is hidden;
+  `gusts_on_the_chart_still_picks_that_models_wind`.
 - [ ] **Step 2: Run.** Expected: FAIL.
 - [ ] **Step 3: Implement.** The manifest has no lowest app
   version, so on an older beta the order is not promised. Say so in the
