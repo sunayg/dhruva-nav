@@ -881,6 +881,24 @@ class _ChoiceNode extends StatelessWidget {
       node.label ?? '',
       style: sizes.rowDetail(theme.textTheme),
     );
+    if (hasHint(node, 'look', 'chips')) {
+      return _pad(
+        context,
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            label,
+            SizedBox(height: sizes.gapSmall),
+            _Chips(
+              id: node.id,
+              options: node.options,
+              selected: value,
+              onChanged: enabled ? pick : null,
+            ),
+          ],
+        ),
+      );
+    }
     return _pad(
       context,
       LayoutBuilder(
@@ -1054,6 +1072,181 @@ class _Segments extends StatelessWidget {
                 ),
               ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// A choice as chips that wrap, for any number of options. The picked one is
+/// filled and ticked, as in [_Segments].
+class _Chips extends StatelessWidget {
+  const _Chips({
+    required this.id,
+    required this.options,
+    required this.selected,
+    required this.onChanged,
+  });
+
+  final String id;
+  final List<String> options;
+  final int? selected;
+
+  /// Null: the control is off.
+  final ValueChanged<int>? onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final sizes = DhruvaSizes.of(context);
+    final colors = theme.colorScheme;
+    final on = onChanged != null;
+    // At Night filled red is for MOB only.
+    final filled = theme.extension<DhruvaColors>()?.filledButtons ?? true;
+    final radius = BorderRadius.circular(sizes.gapSmall);
+    return Wrap(
+      spacing: sizes.gapSmall,
+      runSpacing: sizes.gapSmall,
+      children: [
+        for (final (i, o) in options.indexed)
+          MergeSemantics(
+            child: Semantics(
+              button: true,
+              enabled: on,
+              selected: i == selected,
+              inMutuallyExclusiveGroup: true,
+              child: Material(
+                type: MaterialType.transparency,
+                child: Ink(
+                  decoration: BoxDecoration(
+                    borderRadius: radius,
+                    color: i == selected && filled
+                        ? (on ? colors.primary : theme.disabledColor)
+                        : null,
+                    border: Border.all(
+                      color: i == selected && on
+                          ? colors.primary
+                          : colors.outline,
+                      width: i == selected ? sizes.outlineWidth : 1,
+                    ),
+                  ),
+                  child: InkWell(
+                    key: Key('choiceChip_${id}_$i'),
+                    borderRadius: radius,
+                    onTap: on ? () => onChanged!(i) : null,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(
+                        minWidth: sizes.tapFloor,
+                        minHeight: sizes.smallButton,
+                      ),
+                      child: Padding(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: sizes.gap,
+                          vertical: sizes.shortGap,
+                        ),
+                        child: _words(context, i, o, on, filled),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _words(
+    BuildContext context,
+    int i,
+    String text,
+    bool on,
+    bool filled,
+  ) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final ink = !on
+        ? theme.disabledColor
+        : i != selected
+        ? colors.onSurface
+        : filled
+        ? colors.onPrimary
+        : colors.primary;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        if (i == selected) ...[
+          Icon(Icons.check, size: _Segments.tick(context), color: ink),
+          SizedBox(width: DhruvaSizes.of(context).shortGap),
+        ],
+        Flexible(
+          child: Text(
+            text,
+            style: _Segments.style(context).copyWith(color: ink),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// A field drawn as a row of a list (`look` = `row`): its name, its value,
+/// and the whole row picks.
+class _FieldRow extends StatelessWidget {
+  const _FieldRow({
+    required this.tapKey,
+    required this.label,
+    required this.value,
+    required this.onTap,
+  });
+
+  final Key tapKey;
+  final String label;
+  final String value;
+
+  /// Null: nothing to pick, and no arrow.
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final sizes = DhruvaSizes.of(context);
+    return MergeSemantics(
+      child: Semantics(
+        button: true,
+        enabled: onTap != null,
+        child: Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            key: tapKey,
+            onTap: onTap,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minHeight: sizes.tile),
+              child: Padding(
+                padding: EdgeInsets.symmetric(vertical: sizes.shortGap),
+                child: Row(
+                  children: [
+                    // One width, so the values of a list line up.
+                    SizedBox(
+                      width: MediaQuery.textScalerOf(context).scale(sizes.tile),
+                      child: Text(label, style: theme.textTheme.bodyMedium),
+                    ),
+                    SizedBox(width: sizes.gap),
+                    Expanded(
+                      child: Text(
+                        value,
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                    if (onTap != null) const Icon(Icons.chevron_right),
+                  ],
+                ),
+              ),
+            ),
+          ),
         ),
       ),
     );
@@ -1294,6 +1487,11 @@ String _localText(int utcMs) {
   return '${t.year}-${two(t.month)}-${two(t.day)} ${two(t.hour)}:${two(t.minute)}';
 }
 
+/// The time of day of [_localText].
+String _localTime(int utcMs) => PanelUnits.canShow(utcMs)
+    ? _localText(utcMs).split(' ').last
+    : PanelUnits.noTime;
+
 class _DateTimeNode extends StatelessWidget {
   const _DateTimeNode({
     super.key,
@@ -1305,8 +1503,11 @@ class _DateTimeNode extends StatelessWidget {
   final PanelContext ctx;
   final bool enabled;
 
+  /// `look` = `time`: only the time is asked, on the day already there.
+  bool get _timeOnly => hasHint(node, 'look', 'time');
+
   Future<void> _pick(BuildContext context) async {
-    final now = DateTime.now();
+    final now = LiveValues.clock();
     // A time the plugin sent that a date cannot hold starts the picker at
     // now.
     // The picker covers what the host lets a plugin send: 1970 to 9999.
@@ -1319,14 +1520,16 @@ class _DateTimeNode extends StatelessWidget {
     if (start.isAfter(last)) start = last;
     // These are too big to leave MOB in its place: they carry it.
     final mob = pickerWithMob(context);
-    final day = await showDatePicker(
-      context: context,
-      routeSettings: mob.settings,
-      builder: mob.builder,
-      initialDate: start,
-      firstDate: first,
-      lastDate: last,
-    );
+    final day = _timeOnly
+        ? start
+        : await showDatePicker(
+            context: context,
+            routeSettings: mob.settings,
+            builder: mob.builder,
+            initialDate: start,
+            firstDate: first,
+            lastDate: last,
+          );
     if (day == null || !context.mounted) return;
     final time = await showTimePicker(
       context: context,
@@ -1355,6 +1558,22 @@ class _DateTimeNode extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final sizes = DhruvaSizes.of(context);
+    final ms = node.utcMs;
+    final text = ms == null
+        ? null
+        : _timeOnly
+        ? _localTime(ms)
+        : _localText(ms);
+    final open = enabled ? () => _pick(context) : null;
+    final key = Key('panelDate_${node.id}');
+    if (hasHint(node, 'look', 'row')) {
+      return _FieldRow(
+        tapKey: key,
+        label: node.label ?? '',
+        value: text ?? 'Not set',
+        onTap: open,
+      );
+    }
     return _pad(
       context,
       Row(
@@ -1367,10 +1586,10 @@ class _DateTimeNode extends StatelessWidget {
           ),
           SizedBox(width: sizes.gap),
           OutlinedButton(
-            key: Key('panelDate_${node.id}'),
+            key: key,
             style: OutlinedButton.styleFrom(minimumSize: sizes.rowButton),
-            onPressed: enabled ? () => _pick(context) : null,
-            child: Text(node.utcMs == null ? 'Set' : _localText(node.utcMs!)),
+            onPressed: open,
+            child: Text(text ?? 'Set'),
           ),
         ],
       ),
@@ -1396,6 +1615,34 @@ class _PositionNode extends StatelessWidget {
     final at = node.at;
     final name = node.placeName ?? '';
     final pick = ctx.pickPlace;
+    final where = at == null
+        ? 'Not set'
+        : name.isNotEmpty
+        ? name
+        : '${formatLat(at.lat)} ${formatLon(at.lon)}';
+    final open = !enabled || pick == null
+        ? null
+        : () async {
+            final p = await pick(node.id);
+            if (p == null) return;
+            ctx.act(
+              node.id,
+              UiActionDto(
+                kind: UiActionKind.setPosition,
+                at: p.at,
+                name: p.name,
+              ),
+            );
+          };
+    final key = Key('panelPosition_${node.id}');
+    if (hasHint(node, 'look', 'row')) {
+      return _FieldRow(
+        tapKey: key,
+        label: node.label ?? '',
+        value: where,
+        onTap: open,
+      );
+    }
     return _pad(
       context,
       Column(
@@ -1403,11 +1650,7 @@ class _PositionNode extends StatelessWidget {
         children: [
           Text(node.label ?? '', style: sizes.rowDetail(theme.textTheme)),
           Text(
-            at == null
-                ? 'Not set'
-                : name.isNotEmpty
-                ? name
-                : '${formatLat(at.lat)} ${formatLon(at.lon)}',
+            where,
             style: theme.textTheme.titleMedium?.copyWith(
               fontWeight: FontWeight.w800,
             ),
@@ -1416,22 +1659,9 @@ class _PositionNode extends StatelessWidget {
             Padding(
               padding: EdgeInsets.only(top: sizes.gapSmall),
               child: OutlinedButton(
-                key: Key('panelPosition_${node.id}'),
+                key: key,
                 style: OutlinedButton.styleFrom(minimumSize: sizes.rowButton),
-                onPressed: enabled
-                    ? () async {
-                        final p = await pick(node.id);
-                        if (p == null) return;
-                        ctx.act(
-                          node.id,
-                          UiActionDto(
-                            kind: UiActionKind.setPosition,
-                            at: p.at,
-                            name: p.name,
-                          ),
-                        );
-                      }
-                    : null,
+                onPressed: open,
                 child: const Text('Pick'),
               ),
             ),
