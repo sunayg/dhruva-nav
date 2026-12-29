@@ -345,6 +345,11 @@ fn check_extras(
     Err(HostError::InvalidInput(why))
 }
 
+/// Whether the lists inside one cell are within their limits.
+fn cell_fits(c: &p::Cell) -> bool {
+    !matches!(c, p::Cell::FieldHere(ids) if ids.len() > p::MAX_FIELD_HERE_IDS)
+}
+
 /// The collection limits of one widget.
 fn check_kind(k: &p::UiKind) -> Result<(), HostError> {
     let ok = match k {
@@ -364,6 +369,14 @@ fn check_kind(k: &p::UiKind) -> Result<(), HostError> {
             columns.len() <= p::MAX_TABLE_COLUMNS
                 && rows.len() <= p::MAX_TABLE_ROWS
                 && rows.iter().all(|r| r.len() <= p::MAX_TABLE_COLUMNS)
+                && rows.iter().flatten().all(cell_fits)
+        }
+        p::UiKind::Rows { rows, .. } => {
+            rows.len() <= p::MAX_UI_ROWS
+                && rows.iter().all(|r| {
+                    r.detail.len() <= p::MAX_ROW_CELLS
+                        && r.detail.iter().chain(&r.value).all(cell_fits)
+                })
         }
         p::UiKind::DataChart { series, .. } => {
             series.len() <= p::MAX_SERIES
@@ -516,6 +529,19 @@ pub fn check_request(req: &mut p::Request) -> Result<(), HostError> {
             p::check_id(layer, "layer").map_err(HostError::InvalidInput)?;
         }
         p::Request::SetPanel { panel, .. } | p::Request::UpdateNode { panel, .. } => {
+            p::check_id(panel, "panel").map_err(HostError::InvalidInput)?;
+        }
+        // Lists the decoder would refuse are answered here. The engine says
+        // how many buttons and characters there may be.
+        p::Request::SetChartButtons(buttons) => {
+            let fits = |b: &p::ChartButton| {
+                b.label.len() <= p::MAX_BUTTON_CELLS && b.label.iter().all(cell_fits)
+            };
+            if buttons.len() > p::MAX_OFFER_ITEMS || !buttons.iter().all(fits) {
+                return Err(too_large());
+            }
+        }
+        p::Request::OpenPanel(panel) => {
             p::check_id(panel, "panel").map_err(HostError::InvalidInput)?;
         }
         // Fields: the numbers and counts of a sample or a read. (A field
@@ -1177,6 +1203,7 @@ mod tests {
             panels: vec![p::PanelInfo {
                 id: panel.into(),
                 title: "P".into(),
+                menu: true,
             }],
             commands: vec![p::CommandInfo {
                 name: command.into(),
@@ -1718,12 +1745,14 @@ mod tests {
         o.panels = vec![p::PanelInfo {
             id: "p".into(),
             title: "t".repeat(p::MAX_LABEL_CHARS + 1),
+            menu: true,
         }];
         assert!(check_offers(&o).is_err());
         let mut o = offers();
         o.panels = vec![p::PanelInfo {
             id: "p".repeat(p::MAX_ID_BYTES),
             title: "t".repeat(p::MAX_LABEL_CHARS),
+            menu: true,
         }];
         assert!(check_offers(&o).is_ok());
     }
@@ -1864,5 +1893,45 @@ mod tests {
             check_request(&mut huge_log).unwrap_err(),
             HostError::TooLarge
         );
+    }
+    #[test]
+    fn lists_the_decoder_would_refuse_are_too_large() {
+        let ids = |n: usize| p::Cell::FieldHere(vec!["f".to_string(); n]);
+        let button = |cells: Vec<p::Cell>| p::ChartButton {
+            id: "b".into(),
+            label: cells,
+            level: p::Level::Info,
+            opens: None,
+            outside_only: false,
+        };
+        let check = |b: Vec<p::ChartButton>| check_request(&mut p::Request::SetChartButtons(b));
+        let cell = p::Cell::Text("x".into());
+        let most = button(vec![cell.clone(); p::MAX_BUTTON_CELLS]);
+        assert_eq!(check(vec![most; 3]), Ok(()));
+        let over = button(vec![cell.clone(); p::MAX_BUTTON_CELLS + 1]);
+        assert_eq!(check(vec![over]), Err(p::HostError::TooLarge));
+        let many = button(vec![ids(p::MAX_FIELD_HERE_IDS + 1)]);
+        assert_eq!(check(vec![many]), Err(p::HostError::TooLarge));
+        let buttons = vec![button(vec![]); p::MAX_OFFER_ITEMS + 1];
+        assert_eq!(check(buttons), Err(p::HostError::TooLarge));
+
+        let row = |detail: usize, value: Option<p::Cell>| p::UiRow {
+            id: "r".into(),
+            title: "r".into(),
+            detail: vec![cell.clone(); detail],
+            value,
+            level: p::Level::Info,
+        };
+        let rows = |rows: Vec<p::UiRow>| {
+            check_kind(&p::UiKind::Rows {
+                label: String::new(),
+                rows,
+                selected: None,
+            })
+        };
+        assert!(rows(vec![row(p::MAX_ROW_CELLS, None); p::MAX_UI_ROWS]).is_ok());
+        assert!(rows(vec![row(0, None); p::MAX_UI_ROWS + 1]).is_err());
+        assert!(rows(vec![row(p::MAX_ROW_CELLS + 1, None)]).is_err());
+        assert!(rows(vec![row(0, Some(ids(p::MAX_FIELD_HERE_IDS + 1)))]).is_err());
     }
 }

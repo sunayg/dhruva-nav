@@ -108,6 +108,11 @@ fn wait_ready(
 
 type Hosted<T> = wasmtime::Result<Result<T, w::HostError>>;
 
+/// For a part of the interface the app does not do yet.
+fn not_yet() -> w::HostError {
+    w::HostError::Unavailable("this version of the app cannot do this yet".into())
+}
+
 fn mismatch() -> w::HostError {
     w::HostError::Failed("the engine sent a reply that does not fit the request".into())
 }
@@ -415,6 +420,19 @@ impl ui::Host for PluginState {
             Err(e) => Ok(Err(self.refused_panel(&panel, e))),
         }
     }
+
+    fn set_chart_buttons(&mut self, buttons: Vec<w::ChartButton>) -> Hosted<()> {
+        let buttons = buttons.into_iter().map(Into::into).collect();
+        self.ask_done(p::Request::SetChartButtons(buttons))
+    }
+
+    fn open_panel(&mut self, panel: String) -> Hosted<()> {
+        self.ask_done(p::Request::OpenPanel(panel))
+    }
+
+    fn close_panel(&mut self) -> Hosted<()> {
+        self.ask_done(p::Request::ClosePanel)
+    }
 }
 
 impl notices::Host for PluginState {
@@ -454,6 +472,10 @@ impl route_drafts::Host for PluginState {
 }
 
 impl net::Host for PluginState {
+    fn start_fetch(&mut self, _req: w::FetchRequest) -> Hosted<u64> {
+        Ok(Err(not_yet()))
+    }
+
     fn fetch(&mut self, req: w::FetchRequest) -> Hosted<w::FetchResponse> {
         self.ask_with(p::Request::Fetch(req.into()), |r| match r {
             p::Reply::Fetched {
@@ -479,6 +501,10 @@ impl jobs::Host for PluginState {
             p::Reply::JobStarted { job } => Some(job),
             _ => None,
         })
+    }
+
+    fn wait(&mut self, _job: u64, _ms: u32) -> Hosted<w::Wake> {
+        Ok(Err(not_yet()))
     }
 
     fn progress(&mut self, job: u64, fraction: Option<f32>, text: String) -> Hosted<()> {
@@ -738,6 +764,10 @@ impl PluginState {
 }
 
 impl fields::Host for PluginState {
+    fn show(&mut self, _fields: Vec<fields::FieldShow>) -> Hosted<()> {
+        Ok(Err(not_yet()))
+    }
+
     fn list_fields(&mut self) -> Hosted<Vec<fields::FieldInfo>> {
         #[cfg(feature = "testkit")]
         if let Some(u) = self.kit() {

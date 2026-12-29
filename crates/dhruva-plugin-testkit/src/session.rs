@@ -123,6 +123,8 @@ struct Published {
         ),
     >,
     panels: BTreeMap<String, UiNode>,
+    buttons: Vec<dhruva_plugin_protocol::ChartButton>,
+    opened: Vec<String>,
     notices: Vec<Stamped<Notice>>,
     drafts: Vec<PublishedDraft>,
     logs: Vec<dhruva_plugin_protocol::LogLine>,
@@ -272,6 +274,22 @@ impl Shared {
                     )))
                 }
             }
+            Request::SetChartButtons(buttons) => {
+                let mut p = lock(&self.published);
+                if let Err(e) = checks::check_chart_buttons(&buttons) {
+                    return done(Err(e));
+                }
+                p.buttons = buttons;
+                done(Ok(()))
+            }
+            Request::OpenPanel(panel) => {
+                if let Err(e) = lock(&self.jobs).panel(Some(&panel)) {
+                    return done(Err(e));
+                }
+                lock(&self.published).opened.push(panel);
+                done(Ok(()))
+            }
+            Request::ClosePanel => done(lock(&self.jobs).panel(None)),
             Request::Notice(n) => {
                 if let Err(e) = self.allowed(Permission::Notices) {
                     return done(Err(e));
@@ -780,6 +798,7 @@ fn reader_loop(
                 {
                     let mut j = lock(&shared.jobs);
                     j.commands = offers.commands.clone();
+                    j.panels = offers.panels.iter().map(|p| p.id.clone()).collect();
                     j.doing = Doing::Idle;
                 }
                 let _ = tx.send(Ev::Loaded(offers));
@@ -1123,6 +1142,16 @@ impl Kit {
 
     pub fn panel(&self, id: &str) -> Option<UiNode> {
         lock(&self.shared.published).panels.get(id).cloned()
+    }
+
+    /// The buttons the plugin has on the chart now.
+    pub fn chart_buttons(&self) -> Vec<dhruva_plugin_protocol::ChartButton> {
+        lock(&self.shared.published).buttons.clone()
+    }
+
+    /// Every panel the plugin asked the app to open, in order.
+    pub fn opened_panels(&self) -> Vec<String> {
+        lock(&self.shared.published).opened.clone()
     }
 
     pub fn notices(&self) -> Vec<Stamped<Notice>> {

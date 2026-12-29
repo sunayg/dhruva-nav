@@ -11324,6 +11324,18 @@ impl SseDecode for Vec<crate::api::UiPointDto> {
     }
 }
 
+impl SseDecode for Vec<crate::api::UiRowDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::api::UiRowDto>::sse_decode(deserializer));
+        }
+        return ans_;
+    }
+}
+
 impl SseDecode for Vec<crate::api::UiSeriesDto> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -12071,6 +12083,17 @@ impl SseDecode for Option<u32> {
     }
 }
 
+impl SseDecode for Option<crate::api::UiCellDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::api::UiCellDto>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
 impl SseDecode for Option<crate::api::UiChartDto> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -12305,6 +12328,9 @@ impl SseDecode for crate::api::PluginEventKind {
             6 => crate::api::PluginEventKind::HostRestarted,
             7 => crate::api::PluginEventKind::JobsChanged,
             8 => crate::api::PluginEventKind::FieldsChanged,
+            9 => crate::api::PluginEventKind::ChartButtonsChanged,
+            10 => crate::api::PluginEventKind::OpenPanel,
+            11 => crate::api::PluginEventKind::ClosePanel,
             _ => unreachable!("Invalid variant for PluginEventKind: {}", inner),
         };
     }
@@ -13089,6 +13115,7 @@ impl SseDecode for crate::api::UiActionKind {
             5 => crate::api::UiActionKind::SetDateTime,
             6 => crate::api::UiActionKind::SetPosition,
             7 => crate::api::UiActionKind::SetArea,
+            8 => crate::api::UiActionKind::PickRow,
             _ => unreachable!("Invalid variant for UiActionKind: {}", inner),
         };
     }
@@ -13115,6 +13142,8 @@ impl SseDecode for crate::api::UiCellDto {
         let mut var_utcMs = <Option<i64>>::sse_decode(deserializer);
         let mut var_at = <Option<crate::api::LatLonDto>>::sse_decode(deserializer);
         let mut var_text = <Option<String>>::sse_decode(deserializer);
+        let mut var_oldAfterMs = <Option<i64>>::sse_decode(deserializer);
+        let mut var_fieldIds = <Vec<String>>::sse_decode(deserializer);
         return crate::api::UiCellDto {
             kind: var_kind,
             number: var_number,
@@ -13122,6 +13151,8 @@ impl SseDecode for crate::api::UiCellDto {
             utc_ms: var_utcMs,
             at: var_at,
             text: var_text,
+            old_after_ms: var_oldAfterMs,
+            field_ids: var_fieldIds,
         };
     }
 }
@@ -13135,6 +13166,8 @@ impl SseDecode for crate::api::UiCellKind {
             1 => crate::api::UiCellKind::Time,
             2 => crate::api::UiCellKind::Position,
             3 => crate::api::UiCellKind::Text,
+            4 => crate::api::UiCellKind::Age,
+            5 => crate::api::UiCellKind::FieldHere,
             _ => unreachable!("Invalid variant for UiCellKind: {}", inner),
         };
     }
@@ -13219,6 +13252,7 @@ impl SseDecode for crate::api::UiKindDto {
             19 => crate::api::UiKindDto::Area,
             20 => crate::api::UiKindDto::DataTable,
             21 => crate::api::UiKindDto::DataChart,
+            22 => crate::api::UiKindDto::Rows,
             _ => unreachable!("Invalid variant for UiKindDto: {}", inner),
         };
     }
@@ -13258,6 +13292,8 @@ impl SseDecode for crate::api::UiNodeDto {
         let mut var_placeName = <Option<String>>::sse_decode(deserializer);
         let mut var_off = <Option<String>>::sse_decode(deserializer);
         let mut var_hints = <Vec<crate::api::UiHintDto>>::sse_decode(deserializer);
+        let mut var_pickRows = <Vec<crate::api::UiRowDto>>::sse_decode(deserializer);
+        let mut var_pickedRow = <Option<String>>::sse_decode(deserializer);
         return crate::api::UiNodeDto {
             id: var_id,
             kind: var_kind,
@@ -13290,6 +13326,8 @@ impl SseDecode for crate::api::UiNodeDto {
             place_name: var_placeName,
             off: var_off,
             hints: var_hints,
+            pick_rows: var_pickRows,
+            picked_row: var_pickedRow,
         };
     }
 }
@@ -13300,6 +13338,24 @@ impl SseDecode for crate::api::UiPointDto {
         let mut var_x = <f64>::sse_decode(deserializer);
         let mut var_y = <f64>::sse_decode(deserializer);
         return crate::api::UiPointDto { x: var_x, y: var_y };
+    }
+}
+
+impl SseDecode for crate::api::UiRowDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_id = <String>::sse_decode(deserializer);
+        let mut var_title = <String>::sse_decode(deserializer);
+        let mut var_detail = <Vec<crate::api::UiCellDto>>::sse_decode(deserializer);
+        let mut var_value = <Option<crate::api::UiCellDto>>::sse_decode(deserializer);
+        let mut var_level = <crate::api::PluginLevelDto>::sse_decode(deserializer);
+        return crate::api::UiRowDto {
+            id: var_id,
+            title: var_title,
+            detail: var_detail,
+            value: var_value,
+            level: var_level,
+        };
     }
 }
 
@@ -15462,6 +15518,9 @@ impl flutter_rust_bridge::IntoDart for crate::api::PluginEventKind {
             Self::HostRestarted => 6.into_dart(),
             Self::JobsChanged => 7.into_dart(),
             Self::FieldsChanged => 8.into_dart(),
+            Self::ChartButtonsChanged => 9.into_dart(),
+            Self::OpenPanel => 10.into_dart(),
+            Self::ClosePanel => 11.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -16307,6 +16366,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::UiActionKind {
             Self::SetDateTime => 5.into_dart(),
             Self::SetPosition => 6.into_dart(),
             Self::SetArea => 7.into_dart(),
+            Self::PickRow => 8.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -16343,6 +16403,8 @@ impl flutter_rust_bridge::IntoDart for crate::api::UiCellDto {
             self.utc_ms.into_into_dart().into_dart(),
             self.at.into_into_dart().into_dart(),
             self.text.into_into_dart().into_dart(),
+            self.old_after_ms.into_into_dart().into_dart(),
+            self.field_ids.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -16361,6 +16423,8 @@ impl flutter_rust_bridge::IntoDart for crate::api::UiCellKind {
             Self::Time => 1.into_dart(),
             Self::Position => 2.into_dart(),
             Self::Text => 3.into_dart(),
+            Self::Age => 4.into_dart(),
+            Self::FieldHere => 5.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -16463,6 +16527,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::UiKindDto {
             Self::Area => 19.into_dart(),
             Self::DataTable => 20.into_dart(),
             Self::DataChart => 21.into_dart(),
+            Self::Rows => 22.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -16508,6 +16573,8 @@ impl flutter_rust_bridge::IntoDart for crate::api::UiNodeDto {
             self.place_name.into_into_dart().into_dart(),
             self.off.into_into_dart().into_dart(),
             self.hints.into_into_dart().into_dart(),
+            self.pick_rows.into_into_dart().into_dart(),
+            self.picked_row.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -16531,6 +16598,25 @@ impl flutter_rust_bridge::IntoDart for crate::api::UiPointDto {
 impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::UiPointDto {}
 impl flutter_rust_bridge::IntoIntoDart<crate::api::UiPointDto> for crate::api::UiPointDto {
     fn into_into_dart(self) -> crate::api::UiPointDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::UiRowDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.id.into_into_dart().into_dart(),
+            self.title.into_into_dart().into_dart(),
+            self.detail.into_into_dart().into_dart(),
+            self.value.into_into_dart().into_dart(),
+            self.level.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::UiRowDto {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::UiRowDto> for crate::api::UiRowDto {
+    fn into_into_dart(self) -> crate::api::UiRowDto {
         self
     }
 }
@@ -18023,6 +18109,16 @@ impl SseEncode for Vec<crate::api::UiPointDto> {
     }
 }
 
+impl SseEncode for Vec<crate::api::UiRowDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::UiRowDto>::sse_encode(item, serializer);
+        }
+    }
+}
+
 impl SseEncode for Vec<crate::api::UiSeriesDto> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -18638,6 +18734,16 @@ impl SseEncode for Option<u32> {
     }
 }
 
+impl SseEncode for Option<crate::api::UiCellDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::api::UiCellDto>::sse_encode(value, serializer);
+        }
+    }
+}
+
 impl SseEncode for Option<crate::api::UiChartDto> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -18830,6 +18936,9 @@ impl SseEncode for crate::api::PluginEventKind {
                 crate::api::PluginEventKind::HostRestarted => 6,
                 crate::api::PluginEventKind::JobsChanged => 7,
                 crate::api::PluginEventKind::FieldsChanged => 8,
+                crate::api::PluginEventKind::ChartButtonsChanged => 9,
+                crate::api::PluginEventKind::OpenPanel => 10,
+                crate::api::PluginEventKind::ClosePanel => 11,
                 _ => {
                     unimplemented!("");
                 }
@@ -19423,6 +19532,7 @@ impl SseEncode for crate::api::UiActionKind {
                 crate::api::UiActionKind::SetDateTime => 5,
                 crate::api::UiActionKind::SetPosition => 6,
                 crate::api::UiActionKind::SetArea => 7,
+                crate::api::UiActionKind::PickRow => 8,
                 _ => {
                     unimplemented!("");
                 }
@@ -19457,6 +19567,8 @@ impl SseEncode for crate::api::UiCellDto {
         <Option<i64>>::sse_encode(self.utc_ms, serializer);
         <Option<crate::api::LatLonDto>>::sse_encode(self.at, serializer);
         <Option<String>>::sse_encode(self.text, serializer);
+        <Option<i64>>::sse_encode(self.old_after_ms, serializer);
+        <Vec<String>>::sse_encode(self.field_ids, serializer);
     }
 }
 
@@ -19469,6 +19581,8 @@ impl SseEncode for crate::api::UiCellKind {
                 crate::api::UiCellKind::Time => 1,
                 crate::api::UiCellKind::Position => 2,
                 crate::api::UiCellKind::Text => 3,
+                crate::api::UiCellKind::Age => 4,
+                crate::api::UiCellKind::FieldHere => 5,
                 _ => {
                     unimplemented!("");
                 }
@@ -19547,6 +19661,7 @@ impl SseEncode for crate::api::UiKindDto {
                 crate::api::UiKindDto::Area => 19,
                 crate::api::UiKindDto::DataTable => 20,
                 crate::api::UiKindDto::DataChart => 21,
+                crate::api::UiKindDto::Rows => 22,
                 _ => {
                     unimplemented!("");
                 }
@@ -19590,6 +19705,8 @@ impl SseEncode for crate::api::UiNodeDto {
         <Option<String>>::sse_encode(self.place_name, serializer);
         <Option<String>>::sse_encode(self.off, serializer);
         <Vec<crate::api::UiHintDto>>::sse_encode(self.hints, serializer);
+        <Vec<crate::api::UiRowDto>>::sse_encode(self.pick_rows, serializer);
+        <Option<String>>::sse_encode(self.picked_row, serializer);
     }
 }
 
@@ -19598,6 +19715,17 @@ impl SseEncode for crate::api::UiPointDto {
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <f64>::sse_encode(self.x, serializer);
         <f64>::sse_encode(self.y, serializer);
+    }
+}
+
+impl SseEncode for crate::api::UiRowDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.id, serializer);
+        <String>::sse_encode(self.title, serializer);
+        <Vec<crate::api::UiCellDto>>::sse_encode(self.detail, serializer);
+        <Option<crate::api::UiCellDto>>::sse_encode(self.value, serializer);
+        <crate::api::PluginLevelDto>::sse_encode(self.level, serializer);
     }
 }
 

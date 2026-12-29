@@ -44,6 +44,7 @@
 //! Nothing here is joined at shutdown (see `PluginManager::shutdown`): the
 //! threads hold no reference to the engine, only a weak emitter.
 
+mod chart_buttons;
 pub mod chart_query;
 pub mod chart_time;
 mod code;
@@ -77,6 +78,7 @@ use std::time::{Duration, Instant};
 
 use dhruva_plugin_protocol::{ColourModeKind, FixData, FollowState, FollowStatus, Level, UiAction};
 
+pub use chart_buttons::ChartButton;
 pub use chart_time::ChartTime;
 pub use install::{InstallOffer, PluginInfo};
 #[cfg(feature = "in-process-host")]
@@ -154,6 +156,18 @@ pub enum PluginEvent {
     },
     Notice(NoticeView),
     DraftsChanged,
+    /// `Engine::plugin_chart_buttons` changed.
+    ChartButtonsChanged,
+    /// A plugin, right after a person's press, asks for one of its panels to
+    /// be opened.
+    OpenPanel {
+        plugin: String,
+        panel: String,
+    },
+    /// The same, to close the panel it has open.
+    ClosePanel {
+        plugin: String,
+    },
     /// `Engine::plugin_jobs` changed. At most four a second.
     JobsChanged,
     /// A forecast field was published, replaced, removed or dropped, or a
@@ -400,9 +414,11 @@ pub(crate) struct Shared {
     pub install_lock: Mutex<()>,
     /// Layer ids each running plugin offers. Test hook.
     pub offered_layers: Mutex<BTreeMap<String, Vec<String>>>,
-    /// The panels each running plugin offers: id and title. The app's Menu
-    /// lists them.
-    pub offered_panels: Mutex<BTreeMap<String, Vec<(String, String)>>>,
+    /// The panels each running plugin offers: id, title, and whether the
+    /// app's Menu lists it.
+    pub offered_panels: Mutex<BTreeMap<String, Vec<OfferedPanel>>>,
+    /// The buttons running plugins put on the chart.
+    pub buttons: chart_buttons::Buttons,
     /// Each running plugin's settings schema, for the settings the person
     /// saves while it runs.
     pub schemas: Mutex<BTreeMap<String, String>>,
@@ -478,6 +494,9 @@ impl Shared {
         package::ProjectKeys::shipped()
     }
 }
+
+/// An offered panel: id, title, listed in the Menu.
+pub(crate) type OfferedPanel = (String, String, bool);
 
 /// A person's action in a panel: panel, node, what they did.
 pub(crate) type UiCall = (String, String, UiAction);

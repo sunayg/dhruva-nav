@@ -369,6 +369,16 @@ pub enum Request {
     FieldRemove(#[serde(deserialize_with = "bytes_str::<_, 256>")] String),
     /// `remove-dataset`. Answer: `Reply::Done`.
     FieldRemoveDataset(#[serde(deserialize_with = "bytes_str::<_, 256>")] String),
+    /// `ui.set-chart-buttons`: the plugin's buttons on the chart, replacing
+    /// the last list. More than [`MAX_CHART_BUTTONS`] is `TooLarge` (the
+    /// decoder lets a few more through, so the engine says so itself).
+    SetChartButtons(
+        #[serde(deserialize_with = "capped_vec::<_, _, MAX_OFFER_ITEMS>")] Vec<ChartButton>,
+    ),
+    /// `ui.open-panel`.
+    OpenPanel(#[serde(deserialize_with = "bytes_str::<_, 256>")] String),
+    /// `ui.close-panel`.
+    ClosePanel,
 }
 
 /// One call on the plugin's data folder (WIT `storage`). Names follow the
@@ -554,6 +564,8 @@ pub struct LayerInfo {
 pub struct PanelInfo {
     pub id: String,
     pub title: String,
+    /// Listed in the app's menu.
+    pub menu: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1020,6 +1032,43 @@ pub enum Cell {
     Time(i64),
     Position(LatLon),
     Text(String),
+    /// An age the app keeps counting.
+    Age(Age),
+    /// The value of the first of these fields with data at the boat, else at
+    /// mid-chart, at the chart time.
+    FieldHere(#[serde(deserialize_with = "capped_vec::<_, _, MAX_FIELD_HERE_IDS>")] Vec<String>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Age {
+    /// UTC ms.
+    pub since_ms: i64,
+    /// Shown in the caution colour once older than this.
+    pub old_after_ms: Option<u64>,
+}
+
+/// One row of a [`UiKind::Rows`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UiRow {
+    pub id: String,
+    pub title: String,
+    #[serde(deserialize_with = "capped_vec::<_, _, MAX_ROW_CELLS>")]
+    pub detail: Vec<Cell>,
+    pub value: Option<Cell>,
+    pub level: Level,
+}
+
+/// A button on the chart.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChartButton {
+    pub id: String,
+    #[serde(deserialize_with = "capped_vec::<_, _, MAX_BUTTON_CELLS>")]
+    pub label: Vec<Cell>,
+    pub level: Level,
+    /// The panel it opens. None: the press reaches `on-ui`.
+    pub opens: Option<String>,
+    /// Only shown when mid-chart is outside every field the plugin shows.
+    pub outside_only: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1158,6 +1207,13 @@ pub enum UiKind {
         #[serde(deserialize_with = "capped_vec::<_, _, MAX_SERIES>")]
         series: Vec<Series>,
     },
+    /// Rows a person picks from.
+    Rows {
+        label: String,
+        #[serde(deserialize_with = "capped_vec::<_, _, MAX_UI_ROWS>")]
+        rows: Vec<UiRow>,
+        selected: Option<String>,
+    },
 }
 
 /// A place a person picked on the chart: a point, or a mark with its name.
@@ -1180,6 +1236,8 @@ pub enum UiAction {
     SetPosition(PickedPlace),
     /// The person drew or typed a box for an `Area` node.
     SetArea(GeoBox),
+    /// The person picked the row with this id of a `Rows` node.
+    PickRow(#[serde(deserialize_with = "bytes_str::<_, 256>")] String),
 }
 
 /// A node of a panel tree: `{ id, kind, children }`, whether it is off, and

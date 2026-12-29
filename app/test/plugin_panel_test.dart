@@ -88,6 +88,7 @@ UiNodeDto n(
   off: off,
   placeName: placeName,
   hints: const [],
+  pickRows: const [],
 );
 
 /// One of every kind.

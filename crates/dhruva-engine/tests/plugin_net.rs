@@ -162,6 +162,7 @@ fn offers(panels: &[&str]) -> Offers {
             .map(|p| PanelInfo {
                 id: p.to_string(),
                 title: p.to_string(),
+                menu: true,
             })
             .collect(),
         commands: vec![],

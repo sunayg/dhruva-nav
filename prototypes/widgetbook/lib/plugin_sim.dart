@@ -220,6 +220,7 @@ UiNodeDto _n(
   area: area,
   cells: const [],
   hints: const [],
+  pickRows: const [],
 );
 
 UiNodeDto column(List<UiNodeDto?> c) =>

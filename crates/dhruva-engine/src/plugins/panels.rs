@@ -147,6 +147,17 @@ fn clean_kind(k: &mut UiKind) {
             }
         }
         UiKind::Area { label, .. } => c(label),
+        UiKind::Rows { label, rows, .. } => {
+            c(label);
+            for row in rows {
+                c(&mut row.title);
+                for cell in row.detail.iter_mut().chain(&mut row.value) {
+                    if let Cell::Text(t) = cell {
+                        c(t);
+                    }
+                }
+            }
+        }
         UiKind::Progress { text, .. } | UiKind::Status { text, .. } => c(text),
         UiKind::Toggle { label, .. }
         | UiKind::Number { label, .. }
@@ -375,6 +386,14 @@ impl Panels {
         }
         if off {
             return Err(ActionError::Off);
+        }
+        // A row that went while the person was tapping it is dropped, as a
+        // greyed control is.
+        if let (UiKind::Rows { rows, .. }, UiAction::PickRow(id)) = (&n.kind, action) {
+            return match rows.iter().any(|r| r.id == *id) {
+                true => Ok(()),
+                false => Err(ActionError::Off),
+            };
         }
         action_fits(&n.kind, action).map_err(ActionError::Misfit)
     }

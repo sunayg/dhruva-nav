@@ -942,6 +942,7 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
         install_lock: Mutex::new(()),
         offered_layers: Mutex::new(BTreeMap::new()),
         offered_panels: Mutex::new(BTreeMap::new()),
+        buttons: Default::default(),
         schemas: Mutex::new(BTreeMap::new()),
         nav,
         log_sink: Mutex::new(None),
@@ -1305,6 +1306,9 @@ impl Sup {
         if let Some(t) = self.shared.panels.next_due() {
             due(t);
         }
+        if let Some(t) = self.shared.buttons.next_due() {
+            due(t);
+        }
         if let Some(t) = self.fields_gate.next_due(FIELDS_APP_EVERY) {
             due(t);
         }
@@ -1352,6 +1356,7 @@ impl Sup {
             self.emit(PluginEvent::PanelChanged { id, panel });
         }
         self.jobs_changed(self.shared.jobs.due(now));
+        self.buttons_changed(self.shared.buttons.due(now));
         if self.fields_gate.due(now, FIELDS_APP_EVERY) {
             self.emit(PluginEvent::FieldsChanged);
         }
@@ -1592,6 +1597,8 @@ impl Sup {
             // What people did in its panels is not for a plugin that is
             // not running.
             lock(&self.shared.ui).remove(id);
+            let tell = self.shared.buttons.clear_plugin(id, self.now());
+            self.buttons_changed(tell);
             // A layer it was in the middle of sending is not finished by a
             // plugin that is not running. (What the app already sees stays.)
             self.shared.layers.stop_plugin(id);
@@ -2571,10 +2578,10 @@ impl Sup {
         }
         let layers: Vec<String> = offers.layers.iter().map(|l| l.id.clone()).collect();
         lock(&self.shared.offered_layers).insert(id.to_string(), layers);
-        let panels: Vec<(String, String)> = offers
+        let panels: Vec<(String, String, bool)> = offers
             .panels
             .iter()
-            .map(|p| (p.id.clone(), p.title.clone()))
+            .map(|p| (p.id.clone(), p.title.clone(), p.menu))
             .collect();
         lock(&self.shared.offered_panels).insert(id.to_string(), panels);
         let named: Vec<(String, String)> = offers
@@ -3216,6 +3223,8 @@ impl Sup {
         lock(&self.shared.offered_layers).remove(id);
         lock(&self.shared.offered_panels).remove(id);
         lock(&self.shared.ui).remove(id);
+        let tell = self.shared.buttons.clear_plugin(id, self.now());
+        self.buttons_changed(tell);
         self.clear_layers(id);
         self.shared.panels.clear_plugin(id);
         self.shared.notices.clear_plugin(id);
@@ -3556,6 +3565,7 @@ impl Sup {
                             | Request::RemoveLayer(_)
                             | Request::SetPanel { .. }
                             | Request::UpdateNode { .. }
+                            | Request::SetChartButtons(_)
                     ) =>
             {
                 self.answer(kind, id, req, request, now)
@@ -3782,6 +3792,9 @@ impl Sup {
                 | Request::UpdateNode { .. }
                 | Request::Notice(_)
                 | Request::Progress { .. }
+                | Request::SetChartButtons(_)
+                | Request::OpenPanel(_)
+                | Request::ClosePanel
         ) {
             return self.serve_ui(id, request, now);
         }
@@ -3822,6 +3835,18 @@ impl Sup {
         }
     }
 
+    /// The panel a person is using right now. Only while the plugin runs
+    /// `on-ui`, that is, right after a person pressed something: from init,
+    /// an event, a command or a job it is refused, whether or not a job is
+    /// running.
+    fn pressed(&self, id: &str) -> Result<String, HostError> {
+        let p = self.plugs.get(id).ok_or(HostError::NotAllowed)?;
+        match (&p.ui_call, p.inflight) {
+            (Some((call, panel)), Some(inflight)) if *call == inflight => Ok(panel.clone()),
+            _ => Err(HostError::NotAllowed),
+        }
+    }
+
     /// `jobs.start` (spec §6.3): a press in the plugin's own panel starts one
     /// of its jobs. The context is checked first, then the name and the
     /// arguments, then the one-job rule. The job is sent when the `on-ui`
@@ -3834,14 +3859,8 @@ impl Sup {
         now: Duration,
     ) -> Result<Reply, HostError> {
         let next = self.next_job;
+        let pressed = self.pressed(id)?;
         let p = self.plugs.get_mut(id).ok_or(HostError::NotAllowed)?;
-        // Only while the plugin runs `on-ui`, that is, right after a person
-        // pressed something. From init, an event, a command or a job it is
-        // refused, whether or not a job is running.
-        let pressed = match (&p.ui_call, p.inflight) {
-            (Some((call, panel)), Some(inflight)) if *call == inflight => panel.clone(),
-            _ => return Err(HostError::NotAllowed),
-        };
         let info = p
             .offers
             .as_ref()
@@ -4008,15 +4027,47 @@ impl Sup {
         match request {
             Request::SetPanel { panel, tree } => {
                 self.panel_offered(id, &panel)?;
+                self.check_rows(id, &tree)?;
                 let r = self.shared.panels.set(id, &panel, tree, now);
                 Self::drop_off_actions(&self.shared, id);
                 self.panel_done(id, panel, r, now)
             }
             Request::UpdateNode { panel, node } => {
                 self.panel_offered(id, &panel)?;
+                self.check_rows(id, &node)?;
                 let r = self.shared.panels.update_node(id, &panel, node, now);
                 Self::drop_off_actions(&self.shared, id);
                 self.panel_done(id, panel, r, now)
+            }
+            Request::SetChartButtons(mut buttons) => {
+                super::chart_buttons::check(&mut buttons)?;
+                for b in &buttons {
+                    if let Some(panel) = &b.opens {
+                        self.panel_offered(id, panel)?;
+                    }
+                    for cell in &b.label {
+                        self.check_cell(id, cell)?;
+                    }
+                }
+                let tell = self.shared.buttons.set(id, buttons, now);
+                self.buttons_changed(tell);
+                Ok(Reply::Done)
+            }
+            Request::OpenPanel(panel) => {
+                self.pressed(id)?;
+                self.panel_offered(id, &panel)?;
+                self.emit(PluginEvent::OpenPanel {
+                    plugin: id.to_string(),
+                    panel,
+                });
+                Ok(Reply::Done)
+            }
+            Request::ClosePanel => {
+                self.pressed(id)?;
+                self.emit(PluginEvent::ClosePanel {
+                    plugin: id.to_string(),
+                });
+                Ok(Reply::Done)
             }
             Request::Notice(n) => {
                 self.may(id, Permission::Notices)?;
@@ -4461,6 +4512,68 @@ impl Sup {
                 }
             }),
         )
+    }
+
+    fn buttons_changed(&self, tell: bool) {
+        if tell {
+            self.emit(PluginEvent::ChartButtonsChanged);
+        }
+    }
+
+    /// A value in a cell of a row or a chart button: its numbers and times,
+    /// and that the plugin may read the fields it names. An id of no field is
+    /// allowed (it may have just gone).
+    fn check_cell(&self, id: &str, cell: &dhruva_plugin_protocol::Cell) -> Result<(), HostError> {
+        use dhruva_plugin_protocol::{cell_time, cell_values};
+        cell_values(cell, "cell")
+            .and_then(|()| cell_time(cell, "cell time"))
+            .map_err(HostError::InvalidInput)?;
+        let dhruva_plugin_protocol::Cell::FieldHere(fields) = cell else {
+            return Ok(());
+        };
+        if fields.len() > dhruva_plugin_protocol::MAX_FIELD_HERE_IDS {
+            return Err(HostError::TooLarge);
+        }
+        let foreign = fields.iter().any(|f| {
+            self.shared
+                .fields
+                .publisher_of(f)
+                .is_some_and(|publisher| publisher != id)
+        });
+        if foreign && self.may(id, Permission::FieldsRead).is_err() {
+            return Err(HostError::InvalidInput(
+                "a field this plugin may not read".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Every `rows` node of a tree: its ids, and the values in its cells.
+    fn check_rows(&self, id: &str, root: &dhruva_plugin_protocol::UiNode) -> Result<(), HostError> {
+        let mut todo = vec![root];
+        while let Some(n) = todo.pop() {
+            if let dhruva_plugin_protocol::UiKind::Rows { rows, .. } = &n.kind {
+                if rows.len() > dhruva_plugin_protocol::MAX_UI_ROWS {
+                    return Err(HostError::TooLarge);
+                }
+                let mut ids = std::collections::HashSet::new();
+                for row in rows {
+                    dhruva_plugin_protocol::check_id(&row.id, "row")
+                        .map_err(HostError::InvalidInput)?;
+                    if !ids.insert(row.id.as_str()) {
+                        return Err(HostError::InvalidInput("two rows have the same id".into()));
+                    }
+                    if row.detail.len() > dhruva_plugin_protocol::MAX_ROW_CELLS {
+                        return Err(HostError::TooLarge);
+                    }
+                    for cell in row.detail.iter().chain(&row.value) {
+                        self.check_cell(id, cell)?;
+                    }
+                }
+            }
+            todo.extend(n.children.iter());
+        }
+        Ok(())
     }
 
     fn panel_offered(&self, id: &str, panel: &str) -> Result<(), HostError> {

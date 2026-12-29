@@ -110,12 +110,19 @@ interface timed-layers {
 /// Panels (spec §9.7). No permission.
 @since(version = 0.1.0)
 interface ui {
-    use types.{ui-tree, host-error};
+    use types.{ui-tree, chart-button, host-error};
     /// A tree over the limits (nodes, depth, size) is refused by the host
     /// with `too-large` and never sent.
     set-panel: func(panel: string, tree: ui-tree) -> result<_, host-error>;
     /// Replaces one node (and its subtree) by the node's id.
     update-node: func(panel: string, node: ui-tree) -> result<_, host-error>;
+    /// Replaces the plugin's buttons on the chart: at most 3 (`too-large`).
+    set-chart-buttons: func(buttons: list<chart-button>) -> result<_, host-error>;
+    /// Only after a person's press (as `jobs.start`), and only its own
+    /// panels.
+    open-panel: func(panel: string) -> result<_, host-error>;
+    /// Closes the plugin's open panel. Only after a person's press.
+    close-panel: func() -> result<_, host-error>;
 }
 
 /// Notices (spec §9.6). Permission `notices`.
@@ -234,12 +241,15 @@ interface storage {
 interface net {
     use types.{fetch-request, fetch-response, host-error};
     fetch: func(req: fetch-request) -> result<fetch-response, host-error>;
+    /// Starts a fetch and returns at once with its number; `jobs.wait` gives
+    /// the answer. Only in a job.
+    start-fetch: func(req: fetch-request) -> result<u64, host-error>;
 }
 
 /// Long jobs (spec §6.3). No permission.
 @since(version = 0.1.0)
 interface jobs {
-    use types.{host-error, arg};
+    use types.{host-error, arg, wake};
     /// Starts one of the plugin's own jobs from a panel press (spec §6.3).
     /// Only allowed inside `on-ui` (from `init`, `on-event`, `run-command`
     /// or a job it is `not-allowed`). `name` must be a command the plugin
@@ -252,6 +262,9 @@ interface jobs {
     progress: func(job: u64, fraction: option<f32>, text: string) -> result<_, host-error>;
     /// True once the person (or the engine) cancelled the job.
     is-cancelled: func(job: u64) -> bool;
+    /// Waits up to `ms` (at most 1,000) for the next thing: a press in a
+    /// panel or a chart button, the answer of a fetch, or the job's cancel.
+    wait: func(job: u64, ms: u32) -> result<wake, host-error>;
 }
 
 /// Fields: gridded data such as wind and waves (spec §7.5, §9.3).
@@ -469,6 +482,27 @@ interface fields {
 
     /// Removes every field of a dataset the plugin published.
     remove-dataset: func(dataset: string) -> result<_, host-error>;
+
+    /// A way to draw a field's grid.
+    enum field-look {
+        barbs,
+        arrows,
+        isolines,
+        isolines-fine,
+        shading,
+        numbers,
+    }
+
+    record field-show {
+        field: string,
+        look: field-look,
+    }
+
+    /// Which of the plugin's own fields the app draws, and how. Replaces the
+    /// last list (at most 16). A field nobody asked to show is not drawn.
+    /// Shown fields with the same source, quantity and level draw as one: at
+    /// each place the newest run that has data there.
+    show: func(fields: list<field-show>) -> result<_, host-error>;
 
     /// Samples in batches at one chart time: bilinear in space, linear in
     /// time between the two nearest steps. The result has one entry per

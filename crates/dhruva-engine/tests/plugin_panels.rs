@@ -69,6 +69,7 @@ fn offers_panels(panels: &[&str]) -> Offers {
             .map(|p| PanelInfo {
                 id: (*p).to_string(),
                 title: (*p).to_string(),
+                menu: true,
             })
             .collect(),
         commands: vec![],
@@ -1126,21 +1127,21 @@ fn offered_panels_are_listed_while_running_only() {
     let r = Rig::new(vec![plug(A, &[]), plug(B, &[])]);
     let _h = r.up(&[A, B], &["main", "extra"]);
     let list = r.engine.plugin_panel_list();
-    let mut want: Vec<(String, String, String)> = [A, B]
+    let mut want: Vec<(String, String, String, bool)> = [A, B]
         .iter()
         .flat_map(|p| {
             ["extra", "main"]
                 .iter()
-                .map(move |q| ((*p).to_string(), (*q).to_string(), (*q).to_string()))
+                .map(move |q| ((*p).to_string(), (*q).to_string(), (*q).to_string(), true))
         })
         .collect();
     want.sort();
     assert_eq!(list, want);
     r.engine.plugin_set_on(A, false).unwrap();
     wait_until("A has no panels", || {
-        r.engine.plugin_panel_list().iter().all(|(p, _, _)| p != A)
+        r.engine.plugin_panel_list().iter().all(|(p, ..)| p != A)
     });
-    assert!(r.engine.plugin_panel_list().iter().any(|(p, _, _)| p == B));
+    assert!(r.engine.plugin_panel_list().iter().any(|(p, ..)| p == B));
 }
 
 // ---------------------------------------------------- greyed-out controls

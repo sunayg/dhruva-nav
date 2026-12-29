@@ -4288,6 +4288,8 @@ pub enum UiKindDto {
     DataTable,
     /// `chart` (its `y` is the quantity of the y axis).
     DataChart,
+    /// `label`, `pick_rows`, `picked_row` (none: none is picked).
+    Rows,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4340,6 +4342,10 @@ pub enum UiCellKind {
     Position,
     /// `text`.
     Text,
+    /// An age: `utc_ms` is since when, `old_after_ms` when it counts as old.
+    Age,
+    /// The value here of the first of `field_ids` that has data.
+    FieldHere,
 }
 
 /// One cell of a data table: `kind` says which field is set.
@@ -4351,6 +4357,18 @@ pub struct UiCellDto {
     pub utc_ms: Option<i64>,
     pub at: Option<LatLonDto>,
     pub text: Option<String>,
+    pub old_after_ms: Option<i64>,
+    pub field_ids: Vec<String>,
+}
+
+/// One row a person can pick.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UiRowDto {
+    pub id: String,
+    pub title: String,
+    pub detail: Vec<UiCellDto>,
+    pub value: Option<UiCellDto>,
+    pub level: PluginLevelDto,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4440,6 +4458,8 @@ pub struct UiNodeDto {
     pub off: Option<String>,
     /// Display hints the plugin put on the node; the app may ignore them.
     pub hints: Vec<UiHintDto>,
+    pub pick_rows: Vec<UiRowDto>,
+    pub picked_row: Option<String>,
 }
 
 /// One display hint of a panel node, such as `area` = `view`.
@@ -4482,6 +4502,8 @@ fn ui_leaf(id: String, kind: UiKindDto) -> UiNodeDto {
         place_name: None,
         off: None,
         hints: Vec::new(),
+        pick_rows: Vec::new(),
+        picked_row: None,
     }
 }
 
@@ -4531,6 +4553,8 @@ fn cell_dto(c: &proto::Cell) -> UiCellDto {
         utc_ms: None,
         at: None,
         text: None,
+        old_after_ms: None,
+        field_ids: Vec::new(),
     };
     match c {
         proto::Cell::Number(n, q) => {
@@ -4547,6 +4571,15 @@ fn cell_dto(c: &proto::Cell) -> UiCellDto {
             d.at = Some(latlon_dto(*p));
         }
         proto::Cell::Text(t) => d.text = Some(t.clone()),
+        proto::Cell::Age(a) => {
+            d.kind = UiCellKind::Age;
+            d.utc_ms = Some(a.since_ms);
+            d.old_after_ms = a.old_after_ms.map(|v| i64::try_from(v).unwrap_or(i64::MAX));
+        }
+        proto::Cell::FieldHere(ids) => {
+            d.kind = UiCellKind::FieldHere;
+            d.field_ids = ids.clone();
+        }
     }
     d
 }
@@ -4646,6 +4679,25 @@ fn ui_node_at(n: &proto::UiNode, depth: usize) -> UiNodeDto {
             d.cells = rows
                 .iter()
                 .map(|r| r.iter().map(cell_dto).collect())
+                .collect();
+        }
+        K::Rows {
+            label,
+            rows,
+            selected,
+        } => {
+            d.kind = UiKindDto::Rows;
+            d.label = Some(label.clone());
+            d.picked_row = selected.clone();
+            d.pick_rows = rows
+                .iter()
+                .map(|r| UiRowDto {
+                    id: r.id.clone(),
+                    title: r.title.clone(),
+                    detail: r.detail.iter().map(cell_dto).collect(),
+                    value: r.value.as_ref().map(cell_dto),
+                    level: r.level.into(),
+                })
                 .collect();
         }
         K::Area { label, at } => {
@@ -4772,6 +4824,8 @@ pub enum UiActionKind {
     SetPosition,
     /// `area`
     SetArea,
+    /// `text`: the row's id
+    PickRow,
 }
 
 /// What a person did in a panel. `kind` says which field must be set.
@@ -4794,6 +4848,7 @@ impl TryFrom<UiActionDto> for proto::UiAction {
     fn try_from(a: UiActionDto) -> Result<Self, BridgeError> {
         let need = |what: &str| invalid(format!("the action needs {what}"));
         Ok(match a.kind {
+            UiActionKind::PickRow => proto::UiAction::PickRow(a.text.ok_or_else(|| need("text"))?),
             UiActionKind::Press => proto::UiAction::Press,
             UiActionKind::SetBool => proto::UiAction::SetBool(a.on.ok_or_else(|| need("on"))?),
             UiActionKind::SetChoice => {
@@ -5119,6 +5174,12 @@ pub enum PluginEventKind {
     /// A forecast came, went or changed, or a forecast layer was switched:
     /// read `field_layers` and `chart_time_steps`.
     FieldsChanged,
+    /// Read `plugin_chart_buttons()`.
+    ChartButtonsChanged,
+    /// `plugin`, `panel`: it asks for this panel to be opened.
+    OpenPanel,
+    /// `plugin`: it asks for its open panel to be closed.
+    ClosePanel,
 }
 
 /// Where a plugin's job is.
@@ -5222,6 +5283,16 @@ impl From<dhruva_engine::plugins::PluginEvent> for PluginEventDto {
                 });
             }
             E::DraftsChanged => d.kind = PluginEventKind::DraftsChanged,
+            E::ChartButtonsChanged => d.kind = PluginEventKind::ChartButtonsChanged,
+            E::OpenPanel { plugin, panel } => {
+                d.kind = PluginEventKind::OpenPanel;
+                d.plugin = Some(plugin);
+                d.panel = Some(panel);
+            }
+            E::ClosePanel { plugin } => {
+                d.kind = PluginEventKind::ClosePanel;
+                d.plugin = Some(plugin);
+            }
             E::PickFile {
                 plugin,
                 req,
@@ -5681,7 +5752,7 @@ impl DhruvaEngine {
         self.engine
             .plugin_panel_list()
             .into_iter()
-            .map(|(plugin, panel, title)| PluginPanelInfoDto {
+            .map(|(plugin, panel, title, _menu)| PluginPanelInfoDto {
                 plugin,
                 panel,
                 title,

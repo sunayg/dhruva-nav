@@ -693,6 +693,7 @@ void main() {
       options: [],
       cells: [],
       hints: [],
+      pickRows: [],
     );
     expect(api.pluginPanel('org.example.rings', 'main')?.id, 'root');
     expect(api.pluginPanel('org.example.rings', 'other'), isNull);

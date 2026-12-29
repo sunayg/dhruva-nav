@@ -227,14 +227,65 @@ sets it from a test. `update-node` replaces the whole node, `off` included.
 **Display hints.** `Node::hint(name, value)` asks the app to show a node in
 a certain way: at most 8 on a node, a name of at most 32 bytes and a value of
 at most 64. The panel must make sense with every hint ignored, because an app
-ignores the names it does not know. API 1.0 defines none; `kit.warnings()`
-lists the ones you sent.
+ignores the names it does not know. There is one: `area` = `view` on an
+`Area` node lets the chart's view choose the box. `kit.warnings()` lists the
+others you sent.
+
+### Buttons on the chart
+
+`ui::set_chart_buttons(&buttons)` puts your buttons on the chart. It replaces
+your last list; an empty list takes them away. A stopped plugin's buttons go.
+
+```rust
+ui::set_chart_buttons(&[ChartButton {
+    id: "list".into(),
+    label: vec![
+        Cell::Text("3 harbours".into()),
+        Cell::Age(Age { since_ms: read_ms, old_after_ms: Some(3_600_000) }),
+    ],
+    level: Level::Info,          // or Warning; the app picks the colours
+    opens: Some("list".into()),  // the panel it opens
+    outside_only: false,
+}])
+```
+
+- At most 3 buttons, 4 cells and 40 characters of text a label (`too-large`).
+  Each id is different.
+- With `opens`, the app opens that panel and you hear nothing. Without it,
+  the press is `on_ui("chart-buttons", id, UiAction::Press)`, and like any
+  press it may start a job. So no panel of yours may be named
+  `chart-buttons`.
+- `outside_only` shows the button only when the middle of the chart is
+  outside every field you show.
+- The app decides where the buttons sit, and hides them while an alarm, man
+  overboard, a pick or a route edit has the screen.
+
+**Ages and values in cells.** `Cell::Age` is shown as "just now", "3 min
+old", "6 h old" or "2 days old". The app keeps it right, also when your
+plugin is stopped. `Cell::FieldHere(ids)` (at most 8) is the value of the
+first of those fields that has data at the boat, or at mid-chart, at the
+chart time; you are not told the place or the value. Name your own fields, or
+with `fields_read` any.
+
+**Rows to pick from.** A `Rows` node is a list the person picks from: each
+row has an `id`, a `title`, `detail` cells (at most 6), a `value` cell and a
+`level`. At most 200 rows, each id different. A pick arrives as
+`UiAction::PickRow(id)`, so you may change the order between the list and the
+pick; a pick of a row that has gone is dropped.
+
+**Panels out of the Menu, and opening them.** `PanelInfo { menu: false }`
+keeps a panel out of the app's Menu: it is reached from a button or a row.
+`ui::open_panel(id)` opens one of your panels and `ui::close_panel()` closes
+the open one. Both work only in `on_ui` (`not-allowed` elsewhere).
+
+The sample `plugins/chart-buttons/` uses all of this.
 
 What the plugin calls (modules in the SDK prelude): `log`, `settings`
 (`get`), `nav` (`latest_fix`, `magnetic_variation`), `routes` (read routes,
 marks, tracks, the active route), `layers` (`set_layer`, `remove_layer`), `timed_layers`
 (`set_timed_layer`),
-`ui` (`set_panel`, `update_node`), `notices` (`raise`), `drafts`
+`ui` (`set_panel`, `update_node`, `set_chart_buttons`, `open_panel`,
+`close_panel`), `notices` (`raise`), `drafts`
 (`propose`), `route_drafts` (`propose_route`), `storage` (your data folder), `files` (`pick_file`), `net` (`fetch`), `jobs`. The WIT files
 in `crates/dhruva-plugin-api/wit` are the exact reference, with a comment on
 each call. A call that breaks a permission or a limit returns a `HostError`;
@@ -774,6 +825,8 @@ The engine and the plugin host enforce these. Plan for them.
 | Picked files | 4 open at once |
 | Layer | 32 MiB, 200,000 features, 10,000 points per feature; replaced at most once a second |
 | Panel | 2,000 nodes, 256 KiB, 16 levels deep; an off reason 80 characters, a place name 200; 8 hints a node; updates reach the screen at most 10 times a second |
+| Rows | 200 rows a `Rows` node, 6 detail cells a row |
+| Chart buttons | 3 a plugin; 4 cells and 40 characters a label |
 | Settings schema | 64 KiB, 200 fields |
 | Events waiting | 64 per plugin |
 | Drafts waiting | 20 per source and about 4 MiB of them (the longest route, 10,000 points, fits); gone after 24 hours. Over either, the proposal is refused (`invalid-input`), no strike |

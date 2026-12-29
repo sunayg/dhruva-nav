@@ -359,7 +359,8 @@ fn run_cases(only: Option<String>) -> Vec<String> {
             4,
             &PanelInfo {
                 id: s(),
-                title: s()
+                title: s(),
+                menu: true,
             }
         )
     );

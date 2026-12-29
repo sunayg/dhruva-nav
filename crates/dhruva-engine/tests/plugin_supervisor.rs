@@ -89,6 +89,7 @@ fn offers() -> Offers {
         panels: vec![PanelInfo {
             id: "main".into(),
             title: "Main".into(),
+            menu: true,
         }],
         commands: vec![],
         settings_schema: None,

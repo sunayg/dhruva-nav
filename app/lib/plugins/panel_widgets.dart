@@ -190,6 +190,9 @@ Widget buildPanelNode(UiNodeDto n, PanelContext c, {bool off = false}) {
       return _ProgressNode(key: key, node: n, ctx: c);
     case UiKindDto.status:
       return _StatusNode(key: key, node: n);
+    case UiKindDto.rows:
+      // Not drawn yet.
+      return SizedBox.shrink(key: key);
     case UiKindDto.toggle:
     case UiKindDto.choice:
     case UiKindDto.number:
@@ -451,6 +454,10 @@ class _DataTableNode extends StatelessWidget {
         return p == null ? '—' : '${formatLat(p.lat)} ${formatLon(p.lon)}';
       case UiCellKind.text:
         return c.text ?? '';
+      case UiCellKind.age:
+      case UiCellKind.fieldHere:
+        // Not drawn yet.
+        return '';
     }
   }
 

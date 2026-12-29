@@ -187,22 +187,64 @@ impl Engine {
         self.plugin_manager()?.shared.panels.get(id, panel)
     }
 
-    /// The panels the running plugins offer, as (plugin, panel, title),
-    /// sorted. The app's Menu has one row for each.
-    pub fn plugin_panel_list(&self) -> Vec<(String, String, String)> {
+    /// The panels the running plugins offer, as (plugin, panel, title,
+    /// listed in the Menu), sorted.
+    pub fn plugin_panel_list(&self) -> Vec<(String, String, String, bool)> {
         let Some(m) = self.plugin_manager() else {
             return Vec::new();
         };
-        let mut out: Vec<(String, String, String)> = super::lock(&m.shared.offered_panels)
+        let mut out: Vec<(String, String, String, bool)> = super::lock(&m.shared.offered_panels)
             .iter()
             .flat_map(|(plugin, panels)| {
-                panels
-                    .iter()
-                    .map(move |(id, title)| (plugin.clone(), id.clone(), title.clone()))
+                panels.iter().map(move |(id, title, menu)| {
+                    (plugin.clone(), id.clone(), title.clone(), *menu)
+                })
             })
             .collect();
         out.sort();
         out
+    }
+
+    /// The buttons running plugins put on the chart, by plugin, each in the
+    /// order its plugin gave them. The app asks when it gets
+    /// `PluginEvent::ChartButtonsChanged`.
+    pub fn plugin_chart_buttons(&self) -> Vec<super::ChartButton> {
+        self.plugin_manager()
+            .map_or_else(Vec::new, |m| m.shared.buttons.list())
+    }
+
+    /// A person pressed a button on the chart. One that opens a panel is the
+    /// app's to open; any other reaches the plugin as `on-ui` in the panel
+    /// `chart-buttons`, with the button's id as the node.
+    pub fn plugin_press_chart_button(&self, plugin: &str, id: &str) -> Result<()> {
+        let m = self.plugin_mgr()?;
+        let button = m
+            .shared
+            .buttons
+            .list()
+            .into_iter()
+            .find(|b| b.plugin == plugin && b.id == id)
+            .ok_or(EngineError::NotFound)?;
+        if button.opens.is_some() {
+            return Ok(());
+        }
+        let panel = super::chart_buttons::BUTTONS_PANEL;
+        self.queue_ui(plugin, panel, id, UiAction::Press)
+    }
+
+    /// One thing a person did, for the plugin to hear in its turn.
+    fn queue_ui(&self, id: &str, panel: &str, node: &str, action: UiAction) -> Result<()> {
+        let m = self.plugin_mgr()?;
+        {
+            let mut ui = super::lock(&m.shared.ui);
+            let q = ui.entry(id.to_string()).or_default();
+            if q.len() >= UI_QUEUE_MAX {
+                return Err(EngineError::InvalidInput("plugin busy".into()));
+            }
+            q.push_back((panel.to_string(), node.to_string(), action));
+        }
+        m.shared.inbox.wake();
+        Ok(())
     }
 
     /// A person acted in a panel: it reaches the plugin as a call (`on-ui`),
@@ -222,16 +264,7 @@ impl Engine {
             Err(ActionError::NoPanel | ActionError::NoNode) => return Err(EngineError::NotFound),
             Err(ActionError::Misfit(why)) => return Err(EngineError::InvalidInput(why.into())),
         }
-        {
-            let mut ui = super::lock(&m.shared.ui);
-            let q = ui.entry(id.to_string()).or_default();
-            if q.len() >= UI_QUEUE_MAX {
-                return Err(EngineError::InvalidInput("plugin busy".into()));
-            }
-            q.push_back((panel.to_string(), node.to_string(), action));
-        }
-        m.shared.inbox.wake();
-        Ok(())
+        self.queue_ui(id, panel, node, action)
     }
 
     /// The person picked a file for a plugin that asked (`PluginEvent::

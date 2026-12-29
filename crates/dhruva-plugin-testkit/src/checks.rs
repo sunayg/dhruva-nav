@@ -9,6 +9,9 @@
 //! empty list is a pass.
 
 use dhruva_plugin_protocol::{
+    Cell, ChartButton, HostError, MAX_BUTTON_CHARS, MAX_CHART_BUTTONS, UiKind,
+};
+use dhruva_plugin_protocol::{
     DraftProposal, Geometry, LayerData, MAX_PANEL_DEPTH, MAX_PANEL_NODES, Notice, ProposedData,
     UiNode,
 };
@@ -124,13 +127,33 @@ pub fn check_panel(panel: &str, root: &UiNode) -> Vec<String> {
     out
 }
 
+/// The buttons of `ui.set-chart-buttons`, within the engine's limits.
+pub fn check_chart_buttons(buttons: &[ChartButton]) -> Result<(), HostError> {
+    let chars = |b: &ChartButton| -> usize {
+        b.label
+            .iter()
+            .filter_map(|c| match c {
+                Cell::Text(t) => Some(t.chars().count()),
+                _ => None,
+            })
+            .sum()
+    };
+    if buttons.len() > MAX_CHART_BUTTONS || buttons.iter().any(|b| chars(b) > MAX_BUTTON_CHARS) {
+        return Err(HostError::TooLarge);
+    }
+    Ok(())
+}
+
 /// Hints the app does not know. Not a mistake (the app ignores them), but
-/// often a misspelt one. API 1.0 defines no hint.
+/// often a misspelt one. The one it knows is `area` = `view` on an area.
 pub fn unknown_hints(panel: &str, root: &UiNode) -> Vec<String> {
     let mut out = Vec::new();
     let mut todo = vec![root];
     while let Some(n) = todo.pop() {
-        for (name, _) in &n.hints {
+        for (name, value) in &n.hints {
+            if name == "area" && value == "view" && matches!(n.kind, UiKind::Area { .. }) {
+                continue;
+            }
             out.push(format!(
                 "panel {panel:?}: hint {name:?} on node {:?} is not known",
                 n.id
@@ -227,4 +250,24 @@ pub fn check_draft(d: &DraftProposal) -> Vec<String> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_view_hint_on_an_area_is_known() {
+        let area = |value: &str| {
+            let kind = UiKind::Area {
+                label: "Area".into(),
+                at: None,
+            };
+            let mut n = UiNode::new("a", kind, vec![]);
+            n.hints = vec![("area".into(), value.into())];
+            unknown_hints("main", &n).len()
+        };
+        assert_eq!(area("view"), 0);
+        assert_eq!(area("elsewhere"), 1);
+    }
 }

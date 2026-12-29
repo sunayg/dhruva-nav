@@ -204,6 +204,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiActionDto dco_decode_box_autoadd_ui_action_dto(dynamic raw);
 
   @protected
+  UiCellDto dco_decode_box_autoadd_ui_cell_dto(dynamic raw);
+
+  @protected
   UiChartDto dco_decode_box_autoadd_ui_chart_dto(dynamic raw);
 
   @protected
@@ -546,6 +549,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<UiPointDto> dco_decode_list_ui_point_dto(dynamic raw);
 
   @protected
+  List<UiRowDto> dco_decode_list_ui_row_dto(dynamic raw);
+
+  @protected
   List<UiSeriesDto> dco_decode_list_ui_series_dto(dynamic raw);
 
   @protected
@@ -725,6 +731,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int? dco_decode_opt_box_autoadd_u_32(dynamic raw);
+
+  @protected
+  UiCellDto? dco_decode_opt_box_autoadd_ui_cell_dto(dynamic raw);
 
   @protected
   UiChartDto? dco_decode_opt_box_autoadd_ui_chart_dto(dynamic raw);
@@ -932,6 +941,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiPointDto dco_decode_ui_point_dto(dynamic raw);
+
+  @protected
+  UiRowDto dco_decode_ui_row_dto(dynamic raw);
 
   @protected
   UiSeriesDto dco_decode_ui_series_dto(dynamic raw);
@@ -1192,6 +1204,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiActionDto sse_decode_box_autoadd_ui_action_dto(
     SseDeserializer deserializer,
   );
+
+  @protected
+  UiCellDto sse_decode_box_autoadd_ui_cell_dto(SseDeserializer deserializer);
 
   @protected
   UiChartDto sse_decode_box_autoadd_ui_chart_dto(SseDeserializer deserializer);
@@ -1622,6 +1637,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<UiPointDto> sse_decode_list_ui_point_dto(SseDeserializer deserializer);
 
   @protected
+  List<UiRowDto> sse_decode_list_ui_row_dto(SseDeserializer deserializer);
+
+  @protected
   List<UiSeriesDto> sse_decode_list_ui_series_dto(SseDeserializer deserializer);
 
   @protected
@@ -1869,6 +1887,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer);
 
   @protected
+  UiCellDto? sse_decode_opt_box_autoadd_ui_cell_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   UiChartDto? sse_decode_opt_box_autoadd_ui_chart_dto(
     SseDeserializer deserializer,
   );
@@ -2100,6 +2123,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiPointDto sse_decode_ui_point_dto(SseDeserializer deserializer);
+
+  @protected
+  UiRowDto sse_decode_ui_row_dto(SseDeserializer deserializer);
 
   @protected
   UiSeriesDto sse_decode_ui_series_dto(SseDeserializer deserializer);
@@ -2431,6 +2457,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_ui_action_dto(
     UiActionDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_ui_cell_dto(
+    UiCellDto self,
     SseSerializer serializer,
   );
 
@@ -3011,6 +3043,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_ui_row_dto(
+    List<UiRowDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_ui_series_dto(
     List<UiSeriesDto> self,
     SseSerializer serializer,
@@ -3317,6 +3355,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer);
 
   @protected
+  void sse_encode_opt_box_autoadd_ui_cell_dto(
+    UiCellDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_ui_chart_dto(
     UiChartDto? self,
     SseSerializer serializer,
@@ -3612,6 +3656,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_ui_point_dto(UiPointDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_row_dto(UiRowDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_ui_series_dto(UiSeriesDto self, SseSerializer serializer);

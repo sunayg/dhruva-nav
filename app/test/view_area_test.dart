@@ -40,6 +40,7 @@ UiNodeDto _node(
   options: const [],
   cells: const [],
   hints: hints,
+  pickRows: const [],
 );
 
 UiNodeDto _tree({GeoBoxDto? area, bool hint = true}) => _node(

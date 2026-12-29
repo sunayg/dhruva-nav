@@ -47,7 +47,7 @@ pub use msg::*;
 /// gaps before 1.0: `UiNode` has `off` and `hints`, `UiKind::Position` has a
 /// `name`, `UiAction::SetPosition` carries a [`PickedPlace`], and
 /// `TimeEvent::FieldsChanged` is new.
-pub const PROTOCOL_VERSION: u16 = 8;
+pub const PROTOCOL_VERSION: u16 = 9;
 /// Largest frame body, checked before allocating.
 pub const MAX_FRAME_BYTES: u32 = 16 * 1024 * 1024;
 /// Largest body of any one message a host sends to the engine (a `Loaded`

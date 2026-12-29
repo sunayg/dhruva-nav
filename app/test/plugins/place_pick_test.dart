@@ -42,6 +42,7 @@ UiNodeDto _node(
   options: const [],
   cells: const [],
   hints: const [],
+  pickRows: const [],
 );
 
 UiNodeDto _root({String? off, bool field = true, bool area = false}) => _node(

@@ -47,6 +47,7 @@ UiNodeDto node(
   area: area,
   cells: cells,
   hints: const [],
+  pickRows: const [],
 );
 
 UiNodeDto column(List<UiNodeDto> kids) =>
@@ -55,14 +56,21 @@ UiNodeDto column(List<UiNodeDto> kids) =>
 UiNodeDto value(String id, QuantityDto q, double v) =>
     node(id, UiKindDto.value, label: 'L$id', quantity: q, number: v);
 
-UiCellDto num(double v, QuantityDto q) =>
-    UiCellDto(kind: UiCellKind.number, number: v, quantity: q);
-UiCellDto time(int ms) => UiCellDto(kind: UiCellKind.time, utcMs: ms);
+UiCellDto num(double v, QuantityDto q) => UiCellDto(
+  kind: UiCellKind.number,
+  number: v,
+  quantity: q,
+  fieldIds: const [],
+);
+UiCellDto time(int ms) =>
+    UiCellDto(kind: UiCellKind.time, utcMs: ms, fieldIds: const []);
 UiCellDto where(double lat, double lon) => UiCellDto(
   kind: UiCellKind.position,
   at: LatLonDto(lat: lat, lon: lon),
+  fieldIds: const [],
 );
-UiCellDto words(String t) => UiCellDto(kind: UiCellKind.text, text: t);
+UiCellDto words(String t) =>
+    UiCellDto(kind: UiCellKind.text, text: t, fieldIds: const []);
 
 final _noon = DateTime.utc(2026, 12, 23, 12, 0).millisecondsSinceEpoch;
 
@@ -278,6 +286,7 @@ void main() {
         options: const [],
         cells: const [],
         hints: const [],
+        pickRows: const [],
       ),
     ]);
     await pumpPage(
@@ -320,6 +329,7 @@ void main() {
           options: const [],
           cells: const [],
           hints: const [],
+          pickRows: const [],
         ),
       ]);
       await pumpPage(tester, v, Scaffold(body: view()));

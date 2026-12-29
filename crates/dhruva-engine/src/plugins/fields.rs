@@ -1105,6 +1105,11 @@ impl FieldStore {
     /// The fields `reader` may see: its own, and with `may_read_others`
     /// everyone's. Two plugins that publish the same quantity are both
     /// listed.
+    /// Who published the field, if there is one with this id.
+    pub fn publisher_of(&self, id: &str) -> Option<String> {
+        lock(&self.inner).find(id).map(|f| f.publisher.clone())
+    }
+
     pub fn list(&self, reader: &str, may_read_others: bool) -> Vec<FieldInfo> {
         let g = lock(&self.inner);
         g.fields
