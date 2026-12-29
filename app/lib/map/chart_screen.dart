@@ -242,6 +242,7 @@ class _ChartScreenState extends State<ChartScreen> {
 
   /// How to take the modal plugin sheet away.
   VoidCallback? _removeSheet;
+  int _sheets = 0;
 
   /// When a person last pressed something of a plugin's, and the plugins
   /// whose panel they have closed since: a late `open-panel` is not wanted.
@@ -1609,6 +1610,14 @@ class _ChartScreenState extends State<ChartScreen> {
           _pluginSide = null;
         }
       });
+      // Its area goes with it, or the chart would stay taken.
+      final area = _viewArea;
+      if (area != null &&
+          !panels.any(
+            (p) => p.plugin == area.plugin && p.panel == area.panel,
+          )) {
+        _closeViewArea();
+      }
     } catch (e) {
       // Plugins are an extra: the chart is unaffected.
       debugPrint('Could not read the plugin panels: $e');
@@ -2594,9 +2603,11 @@ class _ChartScreenState extends State<ChartScreen> {
       title: p.title,
       frame: frame,
       height: covered,
+      chart: camera.nonRotatedSize,
       controller: ViewAreaController(
         map: _map,
-        frame: () => frame ?? Offset.zero & _map.camera.nonRotatedSize,
+        frame: () =>
+            _viewArea?.frame ?? Offset.zero & _map.camera.nonRotatedSize,
         send: (node, box) => widget.api.pluginUi(
           p.plugin,
           p.panel,
@@ -2651,35 +2662,77 @@ class _ChartScreenState extends State<ChartScreen> {
     }
   }
 
+  /// The chart under the area sheet changed size (the device turned, a
+  /// strip came): the sheet and the frame are worked out again. The keyboard
+  /// moves neither.
+  void _reframe(_ViewArea open, Size chart) {
+    if (!mounted || !identical(_viewArea, open) || chart == open.chart) return;
+    final sizes = DhruvaSizes.of(context);
+    final covered = chart.height * sizes.viewAreaSheetFraction;
+    final v = frameView(
+      chart: chart,
+      coveredBottom: covered,
+      before: _map.camera,
+      margin: sizes.gap,
+    );
+    setState(() {
+      open
+        ..chart = chart
+        ..height = covered
+        ..frame = v.frame;
+    });
+    open.controller.moved();
+  }
+
   /// The panel that picks an area, as a sheet over the chart's lower part.
-  Widget _viewAreaSheet(_ViewArea open) => Positioned(
-    key: const Key('viewAreaSheet'),
-    left: 0,
-    right: 0,
-    bottom: 0,
-    height: open.height,
-    child: Material(
-      color: Theme.of(context).extension<DhruvaColors>()!.panel,
-      child: _withBearings(
-        (mode) => ValueListenableBuilder<TidePrefs>(
-          valueListenable: _tidePrefs,
-          builder: (context, prefs, _) => PluginPanelView(
-            api: widget.api,
-            plugin: open.plugin,
-            pluginName: _pluginNames[open.plugin] ?? open.plugin,
-            panel: open.panel,
-            title: open.title,
-            bearings: mode,
-            mobInHeader: true,
-            onClose: () {
-              _personClosed(open.plugin);
-              _closeViewArea();
-            },
-            onActed: () => _pressed(open.plugin),
-            viewArea: open.controller,
-            live: _live,
-            units: PanelUnits.fromPrefs(prefs),
+  Widget _viewAreaSheet(_ViewArea open) => Positioned.fill(
+    child: LayoutBuilder(
+      builder: (context, box) {
+        final keyboard = MediaQueryData.fromView(View.of(context))
+            .viewInsets
+            .bottom;
+        if (keyboard == 0 && box.biggest != open.chart) {
+          WidgetsBinding.instance.addPostFrameCallback(
+            (_) => _reframe(open, box.biggest),
+          );
+        }
+        final height = keyboard > 0
+            ? math.min(open.height, box.maxHeight)
+            : box.maxHeight * DhruvaSizes.of(context).viewAreaSheetFraction;
+        return Align(
+          alignment: Alignment.bottomCenter,
+          child: SizedBox(
+            key: const Key('viewAreaSheet'),
+            width: box.maxWidth,
+            height: height,
+            child: _viewAreaPanel(open),
           ),
+        );
+      },
+    ),
+  );
+
+  Widget _viewAreaPanel(_ViewArea open) => Material(
+    color: Theme.of(context).extension<DhruvaColors>()!.panel,
+    child: _withBearings(
+      (mode) => ValueListenableBuilder<TidePrefs>(
+        valueListenable: _tidePrefs,
+        builder: (context, prefs, _) => PluginPanelView(
+          api: widget.api,
+          plugin: open.plugin,
+          pluginName: _pluginNames[open.plugin] ?? open.plugin,
+          panel: open.panel,
+          title: open.title,
+          bearings: mode,
+          mobInHeader: true,
+          onClose: () {
+            _personClosed(open.plugin);
+            _closeViewArea();
+          },
+          onActed: () => _pressed(open.plugin),
+          viewArea: open.controller,
+          live: _live,
+          units: PanelUnits.fromPrefs(prefs),
         ),
       ),
     ),
@@ -2730,6 +2783,7 @@ class _ChartScreenState extends State<ChartScreen> {
     // Ours until the app takes it away itself (a swap, a pick).
     var byPerson = true;
     VoidCallback? remove;
+    final sheet = ++_sheets;
     final closed = showPluginPanelSheet(
       context,
       api: widget.api,
@@ -2773,7 +2827,7 @@ class _ChartScreenState extends State<ChartScreen> {
       closed.whenComplete(() {
         if (byPerson) _personClosed(p.plugin);
         // A sheet that took this one's place stays.
-        if (!identical(_removeSheet, remove) && _removeSheet != null) return;
+        if (sheet != _sheets) return;
         _removeSheet = null;
         if (mounted) {
           setState(() => _sheetPlugin = null);
@@ -3769,8 +3823,7 @@ class _ChartScreenState extends State<ChartScreen> {
                           _viewAreaSheet(open),
                         ],
                         // A sheet over the chart carries MOB itself.
-                        if (_short case final open? when !wide)
-                          _shortSheet(open),
+                        if (_short case final open?) _shortSheet(open),
                         if (wide ||
                             _viewArea?.frame != null ||
                             (_short != null &&
@@ -4524,6 +4577,7 @@ class _ViewArea {
     required this.title,
     required this.frame,
     required this.height,
+    required this.chart,
     required this.controller,
   });
 
@@ -4533,10 +4587,11 @@ class _ViewArea {
 
   /// The frame over the chart, when the panel is a sheet; null when it is
   /// beside the chart.
-  final Rect? frame;
+  Rect? frame;
 
-  /// The sheet's height.
-  final double height;
+  /// The sheet's height, and the chart's size it was worked out for.
+  double height;
+  Size chart;
   final ViewAreaController controller;
 }
 

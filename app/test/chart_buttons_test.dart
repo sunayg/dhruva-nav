@@ -560,6 +560,13 @@ void main() {
     expect(find.byKey(const Key('pluginSidePanel')), findsNothing);
   });
 
+  eachVariant('a button opens its panel on a window too narrow to have it '
+      'beside the chart', (tester, v) async {
+    final compact = v.density == UiDensity.compact;
+    await pressChip(tester, v, size: Size(compact ? 950 : 1000, 800));
+    expect(find.text('The list'), findsOneWidget);
+  });
+
   eachVariant('open-panel swaps the sheet', (tester, v) async {
     await pressChip(tester, v);
     await emit(tester, ask(PluginEventKind.openPanel, panel: other));
@@ -576,6 +583,9 @@ void main() {
     expect(find.text('The other one'), findsOneWidget);
     expect(find.text('The list'), findsNothing);
     expect(find.byKey(const Key('pluginPanelSheet')), findsOneWidget);
+    // The sheet that took its place can be closed too.
+    await emit(tester, ask(PluginEventKind.closePanel));
+    expect(find.byKey(const Key('pluginPanelSheet')), findsNothing);
   });
 
   eachVariant(

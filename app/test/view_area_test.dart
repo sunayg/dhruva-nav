@@ -400,6 +400,104 @@ void main() {
       expect(sent(), isEmpty);
     });
 
+    eachVariant('turned on its side the sheet keeps MOB on screen', (
+      tester,
+      v,
+    ) async {
+      final map = await open(
+        tester,
+        size: const Size(500, 900),
+        ui: v.density == UiDensity.compact
+            ? UiSize.compact
+            : UiSize.comfortable,
+        mode: v.mode,
+      );
+      final before = sent().length;
+      tester.view.physicalSize = const Size(600, 420);
+      await tester.pumpAndSettle();
+      await tester.pump(viewAreaRest * 2);
+      final mob = find.descendant(
+        of: sheet,
+        matching: find.byKey(const Key('mobButton')),
+      );
+      expect(mob.hitTestable(), findsOneWidget);
+      expect(tester.getRect(mob).top, greaterThanOrEqualTo(0));
+      expect(tester.getRect(sheet).bottom, lessThanOrEqualTo(420));
+      expect(
+        tester.getRect(frame).bottom,
+        lessThanOrEqualTo(tester.getRect(sheet).top + 0.5),
+      );
+      // What is framed now is what the plugin has.
+      expect(sent().length, greaterThan(before));
+      final box = sent().last.area!;
+      final chart = tester.getRect(find.byType(FlutterMap));
+      final now = boxUnder(
+        map.camera,
+        tester.getRect(frame).shift(-chart.topLeft),
+      );
+      expect(box.north, closeTo(now.north, 0.01));
+      expect(box.west, closeTo(now.west, 0.01));
+    });
+
+    testWidgets('the keyboard does not change the frame', (tester) async {
+      await open(tester, size: const Size(500, 900));
+      final was = tester.getRect(frame);
+      final before = sent().length;
+      tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+      addTearDown(tester.view.resetViewInsets);
+      await tester.pumpAndSettle();
+      await tester.pump(viewAreaRest * 2);
+      expect(tester.getRect(frame), was);
+      expect(sent().length, before);
+      expect(tester.getRect(sheet).top, greaterThanOrEqualTo(0));
+    });
+
+    testWidgets('opened again beside the chart, it still follows the chart', (
+      tester,
+    ) async {
+      await open(tester, size: const Size(1400, 800));
+      await tester.tap(find.byKey(const Key('menuExtra_$_plugin/main')));
+      await tester.pumpAndSettle();
+      final before = sent().length;
+      await tester.dragFrom(
+        tester.getCenter(find.byType(FlutterMap)),
+        const Offset(-200, 0),
+      );
+      await tester.pumpAndSettle();
+      await tester.pump(viewAreaRest * 2);
+      expect(sent().length, greaterThan(before));
+    });
+
+    testWidgets('a plugin gone from beside the chart leaves the chart free', (
+      tester,
+    ) async {
+      api.chartButtonList = [
+        const ChartButtonDto(
+          plugin: 'org.example.other',
+          id: 'b',
+          label: [
+            UiCellDto(kind: UiCellKind.text, text: 'Other', fieldIds: []),
+          ],
+          level: PluginLevelDto.info,
+          outsideOnly: false,
+        ),
+      ];
+      await open(tester, size: const Size(1400, 800));
+      final other = find.byKey(const Key('chartButton_org.example.other_b'));
+      expect(other, findsNothing);
+      api.pluginPanelList = const [];
+      api.emitPluginEvent(
+        const PluginEventDto(
+          kind: PluginEventKind.stateChanged,
+          plugin: _plugin,
+          extensions: [],
+          names: [],
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(other, findsOneWidget);
+    });
+
     testWidgets('beside the chart the frame is the whole chart', (
       tester,
     ) async {

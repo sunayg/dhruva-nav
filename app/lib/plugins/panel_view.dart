@@ -154,7 +154,8 @@ class _PluginPanelViewState extends State<PluginPanelView> {
     }
     if (old.plugin != widget.plugin ||
         old.panel != widget.panel ||
-        !identical(old.api, widget.api)) {
+        !identical(old.api, widget.api) ||
+        !identical(old.viewArea, widget.viewArea)) {
       _read();
       unawaited(_readDraws());
     }
