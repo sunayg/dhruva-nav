@@ -724,6 +724,10 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// The main line of a list row (a chart group, a chart).
   TextStyle? rowTitle(TextTheme t) => isCompact ? t.titleMedium : t.titleLarge;
 
+  /// A large figure in a panel (an arrival, a distance).
+  TextStyle? figure(TextTheme t) => (isCompact ? t.titleLarge : t.headlineSmall)
+      ?.copyWith(fontWeight: FontWeight.w600);
+
   /// The second line of a list row.
   TextStyle? rowDetail(TextTheme t) => isCompact ? t.bodyMedium : t.bodyLarge;
 

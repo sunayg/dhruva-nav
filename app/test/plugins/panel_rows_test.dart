@@ -1,0 +1,258 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// A plugin's rows drawn as large figures (`look` = `big`) or in aligned
+// columns with headings (`columns`, `heads`), at 360 px and large text.
+
+import 'package:dhruva/engine/engine_api.dart';
+import 'package:dhruva/plugins/panel_view.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'package:dhruva_fakes/fake_engine_api.dart';
+
+import '../plugin_ui_support.dart';
+
+const _id = 'org.example.harbours';
+
+final _variants = [
+  ...variants,
+  for (final v in variants)
+    if (!v.night) Variant(v.density, v.linux, ColourModeDto.dusk),
+];
+
+UiRowDto _row(
+  String id, {
+  String? title,
+  List<String> detail = const [],
+  String? value,
+}) => UiRowDto(
+  id: id,
+  title: title ?? id,
+  detail: [for (final d in detail) _cell(d)],
+  value: value == null ? null : _cell(value),
+  level: PluginLevelDto.info,
+);
+
+UiCellDto _cell(String text) =>
+    UiCellDto(kind: UiCellKind.text, text: text, fieldIds: const []);
+
+void main() {
+  late FakeEngineApi api;
+
+  setUp(() async {
+    api = FakeEngineApi();
+    await installInto(
+      api,
+      offerOf(
+        manifest: manifestOf(id: _id, name: 'Harbours'),
+      ),
+    );
+  });
+  tearDown(() => api.close());
+
+  void each(
+    String name,
+    Future<void> Function(WidgetTester tester, Variant v) body,
+  ) {
+    for (final v in _variants) {
+      testWidgets('$name [${v.name}]', (tester) async {
+        if (v.linux) debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+        try {
+          await body(tester, v);
+          await tester.pumpWidget(const SizedBox.shrink());
+        } finally {
+          debugDefaultTargetPlatformOverride = null;
+        }
+      });
+    }
+  }
+
+  Future<void> open(
+    WidgetTester tester,
+    Variant v,
+    List<UiRowDto> rows, {
+    Map<String, String> hints = const {},
+    String? picked,
+    double textScale = 1,
+  }) async {
+    api.panels[(_id, 'list')] = UiNodeDto(
+      id: 'rows',
+      kind: UiKindDto.rows,
+      children: const [],
+      facts: const [],
+      columns: const [],
+      rows: const [],
+      options: const [],
+      cells: const [],
+      hints: [
+        for (final e in hints.entries) UiHintDto(name: e.key, value: e.value),
+      ],
+      pickRows: rows,
+      pickedRow: picked,
+    );
+    await pumpPage(
+      tester,
+      v,
+      Builder(
+        builder: (context) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: TextScaler.linear(textScale)),
+          child: Scaffold(
+            body: PluginPanelView(
+              api: api,
+              plugin: _id,
+              pluginName: 'Harbours',
+              panel: 'list',
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+
+  Finder rowOf(String id) => find.byKey(Key('pickRow_$id'));
+
+  /// Nothing drawn reaches past the screen's sides.
+  void expectInside(WidgetTester tester) {
+    expect(tester.takeException(), isNull);
+    for (final e in find.byType(RichText).evaluate()) {
+      final r = tester.getRect(find.byElementPredicate((x) => x == e));
+      expect(r.left, greaterThanOrEqualTo(0));
+      expect(r.right, lessThanOrEqualTo(phone.width + 0.5));
+    }
+  }
+
+  final figures = [
+    _row('a', title: 'Arrive', value: '08:00'),
+    _row('b', title: 'Time', value: '8h'),
+    _row('c', title: 'Way', value: '52nm'),
+  ];
+
+  each('big rows stand side by side and wrap at 200 % text', (tester, v) async {
+    await open(tester, v, figures, hints: {'look': 'big'}, picked: 'b');
+    final tops = [for (final id in 'abc'.split('')) tester.getRect(rowOf(id))];
+    expect(tops[1].top, tops[0].top);
+    expect(tops[2].top, tops[0].top);
+    expect(tops[1].left, greaterThanOrEqualTo(tops[0].right));
+    for (final r in tops) {
+      expect(r.width, greaterThanOrEqualTo(v.floor));
+      expect(r.height, greaterThanOrEqualTo(v.floor));
+    }
+    // Title small, value large.
+    double size(String text) => tester.getSize(find.text(text)).height;
+    expect(size('08:00'), greaterThan(size('Arrive')));
+    // The picked one is marked by a shape.
+    expect(
+      find.descendant(of: rowOf('b'), matching: find.byIcon(Icons.check)),
+      findsOneWidget,
+    );
+    await tester.tap(rowOf('a'));
+    await tester.pump();
+    expect(api.uiActions.single.action.text, 'a');
+    expectInside(tester);
+    await expectNoWhite(tester, v);
+
+    await open(tester, v, figures, hints: {'look': 'big'}, textScale: 2);
+    expect(
+      tester.getRect(rowOf('c')).top,
+      greaterThan(tester.getRect(rowOf('a')).top),
+    );
+    expectInside(tester);
+  });
+
+  each('a screen reader hears a figure\'s title and value together', (
+    tester,
+    v,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    await open(tester, v, figures, hints: {'look': 'big'});
+    expect(find.bySemanticsLabel(RegExp(r'^Arrive\n08:00$')), findsOneWidget);
+    semantics.dispose();
+  });
+
+  final trips = [
+    _row('A', detail: ['6h', '7h', 'Quickest'], value: '1 kn'),
+    _row('B', detail: ['16h', '8h', 'Late'], value: '12kn'),
+  ];
+  const table = {'columns': '2', 'heads': 'Out|In|Top'};
+
+  each('columns line up and headings name them', (tester, v) async {
+    await open(tester, v, trips, hints: table, picked: 'B');
+    double left(String text) => tester.getRect(find.text(text)).left;
+    double right(String text) => tester.getRect(find.text(text)).right;
+    expect(left('16h'), left('6h'));
+    expect(left('8h'), left('7h'));
+    expect(left('7h'), greaterThan(right('6h')));
+    expect(right('12kn'), right('1 kn'));
+    // The headings stand over their columns, above the first row.
+    expect(left('Out'), left('6h'));
+    expect(left('In'), left('7h'));
+    expect(right('Top'), right('1 kn'));
+    expect(
+      tester.getRect(find.text('Out')).bottom,
+      lessThanOrEqualTo(tester.getRect(rowOf('A')).top + 0.5),
+    );
+    expect(tester.getSize(rowOf('A')).height, greaterThanOrEqualTo(v.floor));
+    expect(
+      find.descendant(of: rowOf('B'), matching: find.byIcon(Icons.check)),
+      findsOneWidget,
+    );
+    await tester.tap(rowOf('A'));
+    await tester.pump();
+    expect(api.uiActions.single.action.text, 'A');
+    expectInside(tester);
+    await expectNoWhite(tester, v);
+  });
+
+  each('cells past the columns go on the second line', (tester, v) async {
+    await open(tester, v, trips, hints: table);
+    final rest = find.text('Quickest', findRichText: true);
+    expect(
+      tester.getRect(rest).top,
+      greaterThanOrEqualTo(tester.getRect(find.text('6h')).bottom - 0.5),
+    );
+    expect(tester.getRect(rest).left, tester.getRect(find.text('6h')).left);
+  });
+
+  each('a screen reader hears heading and value together', (tester, v) async {
+    final semantics = tester.ensureSemantics();
+    await open(tester, v, trips, hints: table);
+    expect(
+      find.bySemanticsLabel(RegExp('A\nOut 6h\nIn 7h\nTop 1 kn\nQuickest')),
+      findsOneWidget,
+    );
+    // The headings are not read on their own.
+    expect(find.bySemanticsLabel('Out'), findsNothing);
+    semantics.dispose();
+  });
+
+  each('at 200 % text columns fall back to the plain row', (tester, v) async {
+    // Cells that fit at 100 % and no longer do at 200 %.
+    final long = [
+      _row('A', detail: ['Sun 06:00', 'Sun 14:05', 'Quickest'], value: '18 kn'),
+    ];
+    await open(tester, v, long, hints: table, textScale: 2);
+    expect(find.text('Out'), findsNothing);
+    expect(
+      find.text('Sun 06:00, Sun 14:05, Quickest', findRichText: true),
+      findsOneWidget,
+    );
+    expect(find.text('18 kn'), findsOneWidget);
+    expectInside(tester);
+  });
+
+  each('a bad columns value is ignored', (tester, v) async {
+    for (final bad in ['9', 'x', '0', '']) {
+      await open(tester, v, trips, hints: {'columns': bad, 'heads': 'Out|In'});
+      expect(find.text('Out'), findsNothing, reason: bad);
+      expect(
+        find.text('6h, 7h, Quickest', findRichText: true),
+        findsOneWidget,
+        reason: bad,
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
+  });
+}
