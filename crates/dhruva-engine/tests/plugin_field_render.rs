@@ -357,7 +357,9 @@ fn numbers_in_knots_for_wind() {
         if comp == 0 { 6.0 } else { 8.0 }
     });
     let id = layer_of(&r, FieldQuantity::WindMps);
-    // A new layer starts off.
+    r.engine
+        .set_field_layer(&id, false, FieldLook::Barbs)
+        .unwrap();
     let l = r.engine.field_layers().remove(0);
     assert!(!l.on);
     assert!(tile(&r, &id, TILE, ColourMode::Day).is_none());
@@ -694,6 +696,9 @@ fn what_is_shown_is_kept_and_read() {
     });
     let id = layer_of(&r, FieldQuantity::WindMps);
     let here = |r: &Rig| r.engine.plugin_field_values_at(20.0, 20.0, None).unwrap();
+    r.engine
+        .set_field_layer(&id, false, FieldLook::Barbs)
+        .unwrap();
     assert!(here(&r).is_empty(), "a layer that is off is not shown");
     switch(&r, &id, FieldLook::Numbers);
     assert_eq!(here(&r).len(), 1, "the dataset of a layer that is on is");
@@ -751,7 +756,8 @@ fn a_new_download_keeps_the_choice_of_on_and_look() {
     let r = rig();
     let first = publish_wind(&r, "run1");
     let a = wind_of(&r, "run1");
-    assert!(!a.on, "never chosen: off");
+    assert!(a.on, "the first wind is on by itself");
+    assert_eq!(a.look, FieldLook::Barbs);
     switch(&r, &a.id, FieldLook::Shading);
     // The next download: a new dataset id, the old one removed.
     publish_wind(&r, "run2");
@@ -774,6 +780,38 @@ fn a_new_download_keeps_the_choice_of_on_and_look() {
     assert!(!c.on);
     assert_eq!(c.look, FieldLook::Barbs);
     assert_eq!(choice_rows(&r), 1);
+}
+
+#[test]
+fn until_a_person_chooses_the_last_wind_downloaded_is_the_one_on() {
+    let r = rig();
+    let on = |r: &Rig| -> Vec<String> {
+        r.engine
+            .field_layers()
+            .into_iter()
+            .filter(|l| l.on)
+            .map(|l| l.dataset)
+            .collect()
+    };
+    publish(
+        &r,
+        &wide("press", FieldQuantity::PressureMslPa),
+        &|_, _, _| 101_000.0,
+    );
+    assert!(on(&r).is_empty(), "only wind comes on by itself");
+    publish_run(&r, "ec", "ECMWF", T0, vec![T0, T0 + 3 * HOUR], 10.0);
+    assert_eq!(on(&r), ["ec"]);
+    // Two winds over each other can't be read: the last one shows.
+    publish_run(&r, "gfs", "GFS", T0, vec![T0, T0 + 3 * HOUR], 20.0);
+    assert_eq!(on(&r), ["gfs"]);
+    // Off by a person: no other wind takes its place, then or later.
+    let gfs = wind_of(&r, "gfs").id;
+    r.engine
+        .set_field_layer(&gfs, false, FieldLook::Barbs)
+        .unwrap();
+    assert!(on(&r).is_empty());
+    publish_run(&r, "icon", "ICON", T0, vec![T0, T0 + 3 * HOUR], 30.0);
+    assert!(on(&r).is_empty());
 }
 
 // ------------------------------------------------- the newest run is shown

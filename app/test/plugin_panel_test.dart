@@ -4,7 +4,7 @@
 // lazy; actions go to the engine; the Menu rows; beside the chart or a sheet.
 
 import 'dart:async';
-import 'dart:ui' show Tristate;
+import 'dart:ui' show GestureSettings, Tristate;
 
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
@@ -1145,6 +1145,103 @@ void main() {
         },
       );
     }
+
+    /// The area panel on a phone, with `box` as the area already set.
+    Future<void> openAreaPanel(
+      WidgetTester tester,
+      GeoBoxDto? box, [
+      UiSize ui = UiSize.comfortable,
+    ]) async {
+      // A real phone has its own, shorter touch slop, which the chart uses.
+      tester.view.gestureSettings = const GestureSettings(physicalTouchSlop: 8);
+      await pumpChart(tester, const Size(450, 1000), ui);
+      api.panels[(ringsId, _panel)] = n(
+        'root',
+        UiKindDto.column,
+        children: [n('a', UiKindDto.area, label: 'Area', area: box)],
+      );
+      await tapInMenu(tester, panelRowKey);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('areaDraw_a')));
+      await tester.pumpAndSettle();
+    }
+
+    String areaWords(WidgetTester tester) =>
+        tester.widget<Text>(find.byKey(const Key('areaEditCorners'))).data!;
+
+    // A finger moves a little at a time; the chart under the handle must not
+    // take the drag.
+    Future<void> slowDrag(WidgetTester tester, Finder f, Offset by) async {
+      final g = await tester.startGesture(tester.getCenter(f));
+      for (var i = 0; i < 40; i++) {
+        await g.moveBy(by / 40);
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      await g.up();
+      await tester.pumpAndSettle();
+    }
+
+    for (final ui in [UiSize.compact, UiSize.comfortable]) {
+      testWidgets('each corner of a new area can be dragged, ${ui.name}', (
+        tester,
+      ) async {
+        await openAreaPanel(tester, null, ui);
+        for (var i = 0; i < 2; i++) {
+          final corner = find.byKey(Key('areaCorner$i'));
+          final other = find.byKey(Key('areaCorner${1 - i}'));
+          final before = areaWords(tester);
+          final at = tester.getCenter(corner);
+          final still = tester.getCenter(other);
+          await slowDrag(tester, corner, const Offset(-40, 60));
+          expect(areaWords(tester), isNot(before), reason: 'corner $i');
+          expect((tester.getCenter(corner) - at).dy, greaterThan(30));
+          expect(tester.getCenter(other), still, reason: 'the chart stays');
+        }
+      });
+
+      testWidgets('a small area drawn before can be dragged, ${ui.name}', (
+        tester,
+      ) async {
+        // A harbour: on the first chart view both corners are one dot.
+        const box = GeoBoxDto(
+          south: 18.90,
+          west: 72.80,
+          north: 18.98,
+          east: 72.86,
+        );
+        await openAreaPanel(tester, box, ui);
+        final a = find.byKey(const Key('areaCorner0'));
+        final b = find.byKey(const Key('areaCorner1'));
+        expect(a.hitTestable(), findsOneWidget);
+        expect(b.hitTestable(), findsOneWidget);
+        expect(tester.getRect(a).overlaps(tester.getRect(b)), isFalse);
+        for (final corner in [a, b]) {
+          final before = areaWords(tester);
+          await slowDrag(tester, corner, const Offset(-30, 40));
+          expect(areaWords(tester), isNot(before));
+        }
+      });
+    }
+
+    testWidgets('an area far from the chart starts again where the chart is', (
+      tester,
+    ) async {
+      const box = GeoBoxDto(south: -34, west: 151, north: -33, east: 152);
+      await openAreaPanel(tester, box);
+      expect(
+        find.byKey(const Key('areaCorner0')).hitTestable(),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('areaCorner1')).hitTestable(),
+        findsOneWidget,
+      );
+      expect(areaWords(tester), contains('N'));
+      // Cancel keeps the area as it was.
+      await tester.tap(find.byKey(const Key('areaCancelButton')));
+      await tester.pumpAndSettle();
+      expect(api.uiActions, isEmpty);
+    });
 
     testWidgets('drawing an area keeps the time bar and stops play', (
       tester,
