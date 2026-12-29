@@ -177,6 +177,8 @@ enum field-look { barbs, arrows, isolines, isolines-fine, shading, numbers }
 record field-show { field: string, look: field-look }
 /// Which of its own fields the engine draws. Replaces the last list (at
 /// most 16). A field nobody asked to show is not drawn.
+/// Shown fields with the same source, quantity and level draw as one: at
+/// each place the newest run that has data there, as today.
 show: func(fields: list<field-show>) -> result<_, host-error>;
 
 // net and jobs

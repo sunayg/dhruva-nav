@@ -151,6 +151,8 @@ impl Engine {
 - [ ] **Step 1: Failing tests:**
   - `only_fields_in_the_last_show_are_drawn`, with the look asked for.
   - `showing_another_plugins_field_is_invalid_input`; `a_look_that_does_not_fit_is_invalid_input` (barbs for pressure).
+  - `two_shown_runs_of_one_model_draw_the_newest_at_each_place`: barbs are
+    never doubled where they overlap, and both areas are drawn (#213).
   - `a_removed_field_leaves_the_show_list`; `a_replaced_field_stays_in_it`.
   - `off_hides_fields_layers_and_buttons_and_lasts_a_restart`.
   - `show_from_a_job_a_person_started_turns_it_on_again`; `show_from_init_or_an_event_does_not`.
@@ -406,6 +408,8 @@ Copy, exactly: "Which forecast", "Pressure lines on top", "Barbs", "Colours",
     `pressure_lines_go_over_any_group`.
   - `a_new_download_shows_itself`: GFS Gusts showing, ICON with gusts: ICON,
     Gusts. Without gusts: Wind. A current model: Current.
+  - `wind_after_current_goes_back_to_the_model_before`: GFS, Current, Wind
+    shows GFS, not a newer ECMWF.
   - `start_up_changes_nothing`, whatever order the forecasts load in.
   - `deleting_the_shown_model_shows_the_newest_left`; with none left no
     buttons and an empty `show`.
