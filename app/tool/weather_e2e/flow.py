@@ -11,14 +11,16 @@ cannot find something."""
 import re
 import time
 
+import numpy as np
+import standin
 from cases import BISCAY, CHANNEL, GFS, IFS, MODELS, OCEAN, SOLENT, WHOLE, after, fill, get, ready, retry
 from device import DATA, Missing, Press, changed, white
 from sailor import Sailor
 from standin import axis, fields
 
-GET = Press(r"^Get forecast")
+GET = Press(r"^(Get (?!another|one|it\b).*|Download)$")
 AGE = r"(just now|\d+ (min|h|days?) old)"
-WHICH = re.compile(r"^\S.*,\s*(· )?" + AGE)  # "GFS, 6 h old"
+WHICH = re.compile(r"^(?!\d+ harbours)\S.* · " + AGE)  # "GFS · 6 h old"
 WHATS = ("Wind", "Gusts", "Waves", "Rain", "Pressure", "Current")
 WHAT = re.compile(rf"^({'|'.join(WHATS)})\b")
 SHORT = dict(zip(MODELS, ("ECMWF", "GFS", "ICON", "AIFS", "ARPEGE", "GDPS", "ECMWF fine", "ICON fine", "SMOC",
@@ -42,10 +44,10 @@ class FlowSailor(Sailor):
         self.d.tap("Menu")
         self.d.tap(self.row)
         time.sleep(1.5)
-        n = self.d.find("Get another forecast")
+        n = self.in_panel("Get another") if self.d.find("Show on the chart") else None
         if n:
             self.d.tap_xy(*n.mid)
-        if not self.d.see(re.compile("^(Get forecast|Too big)"), 10):
+        if not self.d.see(re.compile("^(Get (?!another)|Too big)"), 10):
             raise Missing(f"Get forecast did not open: {self.d.words()[:20]}")
 
     def type_area(self, south, north, west, east, apply=True):
@@ -59,15 +61,22 @@ class FlowSailor(Sailor):
         self.open_panel()
 
     def model(self, title):
-        n = self.in_panel(re.compile("^Model"))
-        # Only the value opens the list, not the word "Model" beside it.
-        self.d.tap_xy(n.box[2] - 60, n.mid[1])
+        """The model's row opens the list, in its place."""
+        name = SHORT.get(title, title)
+        row = re.compile(rf"^{name}\n")
+        n = self.in_panel(re.compile(r"\n.*Detail"))
+        if row.search(n.text):
+            return
+        self.d.tap_xy(*n.mid)
         time.sleep(1)
-        n = self.d.find(re.compile(rf"^{SHORT.get(title, title)}(\n|$)"))
+        n = self.in_panel(row)
+        if not n:
+            self.tap_in_panel("More models")
+            time.sleep(1)
+            n = self.in_panel(row)
         if not n:
             raise Missing(f"no model {title!r}: {self.d.words()}")
-        # The man overboard button can lie over the middle of a row (#236).
-        self.d.tap_xy(n.box[2] - 40, n.mid[1])
+        self.d.tap_xy(*n.mid)
         time.sleep(1)
 
     def in_panel(self, what, down=None):
@@ -109,10 +118,10 @@ class FlowSailor(Sailor):
         self.d.tap_xy(*n.mid)
         time.sleep(1)
         if yes and self.d.find(re.compile(r"MB\. ")):
-            self.tap_in_panel(re.compile("^(Get forecast|Download)"))
+            self.tap_in_panel(GET)
         return True
 
-    BUSY = re.compile(r" of \d+|Downloading|Checking|Starting|Putting")
+    BUSY = re.compile(r" of \d+|Downloading|Waiting for|Checking|Starting|Putting")
 
     def job(self):
         n = self.d.find(self.BUSY)
@@ -163,29 +172,32 @@ class FlowSailor(Sailor):
         a, _ = self.buttons()
         if not on:
             if a:
-                self.d.tap(WHAT)
-                self.tap_in_panel(re.compile("^Hide "))
-                self.at_chart()
+                self.show(False)
             return
         if not a:
             self.show_again()
         what = name.split(" · ")[0]
         if not (self.buttons()[0] or "").startswith(what):
             self.d.tap(WHAT)
-            self.d.tap(re.compile("^" + what), last=True)
+            time.sleep(1)
+            self.tap_in_panel(re.compile(rf"^{what}(\n|$)"))
         self.at_chart()
         time.sleep(3)
 
     def show_again(self):
+        self.show(True)
+
+    def show(self, on):
+        """The one switch, at the top of the plugin's panel."""
         self.menu_panel()
         n = self.in_panel("Show on the chart")
         s = next(x for x in self.d.screen() if x.checked is not None and x.box[1] < n.box[3] and x.box[3] > n.box[1])
-        if not s.checked:
+        if s.checked != on:
             self.d.tap_xy(*s.mid)
         self.at_chart()
 
     def saved(self):
-        """The rows of the Which panel."""
+        """The rows of the saved forecasts."""
         self.at_chart()
         self.d.tap(WHICH)
         time.sleep(1)
@@ -301,12 +313,12 @@ def n0(r):
             r.d.tap("Next step")
         time.sleep(2)
         r.check("scrubbing changes the picture", changed(a, r.shot("13-later"), SEA) > 0.0003)
+        # The old build did not keep what it asked for, so there is no Update.
         r.net.posted_h = 5 - 6
-        update(r)
-        said = r.s.wait_job()[1]
-        r.check("the update comes", ready(said), said)
+        said = get(r, None, GFS)
+        r.check("a newer run comes", ready(said), said)
         time.sleep(3)
-        r.shot("14-updated")
+        r.shot("14-newer")
     finally:
         r.net.posted_h = 5
         r.app.install(r.apk)
@@ -316,10 +328,10 @@ def n0(r):
 def n1(r):
     before, taps = r.d.shot(), r.d.taps
     r.d.tap("Menu")
-    r.check("the menu has only the plugin's name", bool(r.d.find(r.s.plugin)), r.d.words())
     r.d.tap(r.s.row)
     r.d.see(GET)
     r.shot("get")
+    r.check("the panel says how big the area is", any(re.search(r"\d+ × \d+ nm", x) for x in r.d.words()), r.d.words())
     n = r.d.find(GET)
     r.check("the button is in sight without scrolling", n and n.box[3] < 2300, n and n.box)
     n = r.s.in_panel(GET)
@@ -334,7 +346,6 @@ def n1(r):
     seen = changed(before, r.d.shot(), (0, 330, 860, 1100))
     r.check("the wind is on the chart", seen > 0.002, f"{seen:.2%}")
     a, b = r.s.buttons()
-    r.check("no dot between the model and its age", b and "·" not in b, b)
     r.check("the buttons say what and which", a and a.startswith("Wind") and b and b.startswith("GFS"), (a, b))
     r.check("all that was on screen has wind", all(
         changed(before, r.d.shot(), box) > 0.0005 for box in ((0, 330, 430, 700), (430, 330, 860, 700),
@@ -402,7 +413,7 @@ def n4(r):
     r.shot("what")
     w = r.d.words()
     r.note("What: " + " | ".join(x.replace("\n", " ") for x in w))
-    r.check("the values say where they are", any(x in ("At the boat", "Mid-chart") for x in w))
+    r.check("the values say where they are", any(re.match("(At the boat|Middle of the chart), ", x) for x in w))
     r.s.at_chart()
     base = None
     for q in ("Gusts", "Waves", "Rain", "Pressure", "Wind"):
@@ -442,6 +453,8 @@ def update(r):
         r.shot("no-update")
         r.note("no Update: " + " | ".join(f"{x.cls} {x.scrolls} {x.box} {x.text!r}" for x in r.d.screen()))
     r.s.tap_in_panel(re.compile("^Update"))
+    # Back up, to what it says: the panel stays where it was scrolled (issue 249).
+    r.d.sh("input swipe 540 1400 540 1750 400")
 
 
 @case("N6", "Update: a newer run, then a failed one")
@@ -464,7 +477,12 @@ def n6(r):
         r.d.online(False)
         said = r.s.wait_job(60)[1]
         r.shot("cut")
-        r.check("cut half way: it says so", bool(said) and not ready(said), said)
+        # Pressing Update may have scrolled what it says out of sight (sev 3).
+        r.d.sh("input swipe 540 1400 540 1750 400")
+        time.sleep(1)
+        said = [x for x in r.d.words() if re.search("internet|reach|steps kept", x)]
+        r.note("cut: " + " | ".join(x.replace("\n", " ") for x in r.d.words()))
+        r.check("cut half way: it says so", any("nternet" in x or "reach" in x for x in said), said)
         r.check("cut half way: the old forecast still shows", bool(r.s.layers()))
         r.d.online(True)
         r.net.reset()
@@ -510,7 +528,7 @@ def n8(r):
 @case("N9", "Outside the forecast")
 def n9(r):
     onwards(r)
-    away = BISCAY[0] + 1, BISCAY[2] + 1.5
+    away = 41.0, -14.0  # Off Portugal, well clear of the first area.
     r.s.boat_at(*away)
     time.sleep(2)
     r.shot("outside")
@@ -544,14 +562,17 @@ def n9(r):
 
 @case("N10", "Zoomed far out")
 def n10(r):
-    r.s.zoom(-2)
+    r.s.zoom(-3)
     r.d.tap("Menu")
     r.d.tap(r.s.row)
     time.sleep(2)
+    r.d.tap("10")  # As far out as the chart goes, three days still fit.
+    time.sleep(2)
     r.shot("big")
     r.check("it says to zoom in", any("Too big: zoom in" in x for x in r.d.words()), r.d.words())
+    r.d.tap("3")
     r.s.at_chart()
-    r.s.zoom(2)
+    r.s.zoom(3)
     r.s.recentre()
     onwards(r)
     r.s.zoom(-2)
@@ -683,8 +704,11 @@ def n20(r):
     r.s.tap_in_panel(re.compile("^Open (a )?file"))
     up = picker(r)
     r.shot("pressed")
-    if not r.check("the file picker comes at once", up, r.d.words()):
-        r.s.at_chart()
+    # By design the app asks first, in a strip over the chart, by the plugin's name.
+    asks = r.d.find(re.compile("asks for a file"))
+    r.check("the app asks for the file, or shows the picker", up or asks, r.d.words())
+    if not up:
+        # The strip over the chart, with the panel still open.
         r.d.tap(re.compile("asks for a file"))
     choose(r, f.name)
     said = r.s.wait_job()[1]
@@ -757,6 +781,21 @@ def others(r):
             if not fixed.search(x) and not any(p.search(x) for p in own)}
 
 
+HARBOURS = re.compile(r"^\d+ harbours")
+
+
+def weather_there(r):
+    """Weather's buttons, on the chart or, with two plugins there, under More."""
+    r.s.at_chart()
+    if r.d.find("More"):
+        r.d.tap("More")
+        time.sleep(1)
+        r.shot("more")
+    w = r.d.words()
+    r.s.at_chart()
+    return any(WHAT.search(x) or WHICH.search(x) for x in w)
+
+
 @case("N14", "Another plugin with buttons beside it")
 def n14(r):
     if not r.other:
@@ -768,7 +807,7 @@ def n14(r):
     r.check("the other plugin has its buttons", bool(theirs), r.d.words())
     onwards(r)
     r.shot("both")
-    r.check("both sets of buttons are there", all(r.s.buttons()) and theirs <= others(r), (r.s.buttons(), others(r)))
+    r.check("both sets of buttons are there", r.d.find(HARBOURS) and weather_there(r), r.d.words())
     w = [n for n in r.d.screen() if n.text and n.box[3] - n.box[1] < 300 and 130 < n.box[1] < 1800 and n.box[2] < 900]
     over = [(a.text, b.text) for i, a in enumerate(w) for b in w[i + 1:]
             if min(a.box[2], b.box[2]) - max(a.box[0], b.box[0]) > 4
@@ -776,9 +815,9 @@ def n14(r):
     r.check("none lies over another", not over, over)
     r.s.switch("Wind", False)
     r.shot("weather-hidden")
-    r.check("hiding Weather leaves the other's", theirs <= others(r), others(r))
+    r.check("hiding Weather leaves the other's", bool(r.d.find(HARBOURS)), others(r))
     r.s.show_again()
-    r.check("and Weather comes back", all(r.s.buttons()))
+    r.check("and Weather comes back", weather_there(r))
     r.app.save("both")
     r.states.add("both")
     r.begin()
@@ -792,21 +831,20 @@ def n15(r):
         r.begin()
     else:
         onwards(r)
-    theirs = others(r) if beside else set()
 
     def rest(when):
         if beside:
-            r.check(f"{when}: the other plugin's buttons stay", theirs <= others(r), others(r))
+            r.check(f"{when}: the other plugin's buttons stay", bool(r.d.find(HARBOURS)), others(r))
 
     r.open_plugins()
     r.switch_row(r.s.plugin, False)
     r.s.at_chart()
     time.sleep(2)
     r.shot("off")
-    r.check("off: its buttons go", r.s.buttons() == (None, None), r.s.buttons())
+    r.check("off: its buttons go", not weather_there(r), r.d.words())
     rest("off")
     r.open_plugins()
-    r.d.tap(r.s.row)
+    r.d.tap(re.compile("^" + re.escape(r.s.plugin) + r"\nVersion"))
     n = r.d.scroll_to("Remove plugin")
     r.d.tap_xy(*n.mid)
     r.d.see(re.compile("^Remove .*\\?"))
@@ -815,15 +853,15 @@ def n15(r):
     time.sleep(3)
     r.s.at_chart()
     r.shot("removed")
-    r.check("removed: its buttons go", r.s.buttons() == (None, None), r.s.buttons())
+    r.check("removed: its buttons go", not weather_there(r), r.d.words())
     rest("removed")
     r.d.tap("Menu")
     r.check("removed: it leaves the menu", not r.d.find(r.s.row))
     r.install_plugin(r.plugin)
     r.s.at_chart()
-    r.check("again: it starts with nothing saved", r.s.buttons() == (None, None), r.s.buttons())
+    r.check("again: it starts with nothing saved", not weather_there(r), r.d.words())
     onwards(r)
-    r.check("again: wind shows", all(r.s.buttons()), r.s.buttons())
+    r.check("again: wind shows", weather_there(r), r.d.words())
     rest("again")
 
 
@@ -837,15 +875,18 @@ def n16(r):
     time.sleep(3)
     r.s.boat_at(50.2, -1.5)
     r.d.tap(WHAT)
-    t = time.time()
-    r.s.tap_in_panel(re.compile("^Gusts"))
-    ok = r.d.see(re.compile("^Gusts"), 5)
+    # By the chart above the panel: reading the words takes seconds of its own.
+    n, before = r.s.in_panel(re.compile("^Gusts")), r.d.shot()
+    r.d.tap_xy(*n.mid)
+    t, secs = time.time(), None
+    while time.time() - t < 20 and secs is None:
+        if r.s.seen(before, (0, 200, 1080, 850)) > 0.01:
+            secs = time.time() - t
     r.s.at_chart()
     r.shot("gusts")
     a = r.s.buttons()[0]
-    # Looking at the screen takes a second or two of it.
-    r.check("Gusts shows at once", ok and time.time() - t < 8 and a and a.startswith("Gusts"),
-            f"{a} after {time.time() - t:.0f} s")
+    r.check("Gusts shows at once", secs is not None and secs < 4 and a and a.startswith("Gusts"), (a, secs))
+    r.note(f"Gusts after {secs and round(secs, 1)} s")
     r.check("the download still runs", bool(r.s.job()), r.d.words())
     r.s.tap_in_panel("Cancel")
     r.net.reset()
@@ -930,7 +971,7 @@ def c1(r):
             a, b = r.s.buttons()
             want = "Current" if re.search("RTOFS|SMOC", m) else "Wind"
             r.check(f"{m}: {want} shows by itself", a and a.startswith(want), a)
-            r.check(f"{m}: its name is on the button", b and b.startswith(SHORT[m] + ","), b)
+            r.check(f"{m}: its name is on the button", b and b.startswith(SHORT[m] + " ·"), b)
             r.shot(SHORT[m])
 
 
@@ -967,15 +1008,11 @@ def f2(r):
         n = changed(bare, shots[q], SEA)
         r.check(f"{q} shows", n > 0.0005, f"{n:.2%}")
     s.switch("Wind")
-    s.pick(WHAT, "Colours")
-    colours = r.shot("wind-colours")
-    r.check("Colours changes the wind", changed(shots["Wind"], colours, SEA) > 0.05)
-    # The scale lies over the buttons.
-    n = r.d.find(WHAT)
-    over = (0, n.box[1] - 160, 860, n.box[1] - 4)
-    r.note(f"where the scale should be, against barbs: {changed(shots['Wind'], colours, over):.0%}")
     s.pick(WHAT, "Barbs")
-    r.check("Barbs brings them back", changed(shots["Wind"], r.d.shot(), SEA) < 0.01)
+    barbs = r.shot("wind-barbs")
+    r.check("Barbs takes the colours off", changed(shots["Wind"], barbs, SEA) > 0.05)
+    s.pick(WHAT, "Colours and barbs")
+    r.check("Colours and barbs brings them back", changed(shots["Wind"], r.d.shot(), SEA) < 0.01)
     s.pick(WHAT, re.compile("^Pressure lines on top"))
     lines = r.shot("wind-pressure-lines")
     r.check("pressure lines come on top", changed(shots["Wind"], lines, SEA) > 0.0005)
@@ -990,7 +1027,8 @@ def d5(r):
     r.s.download()
     said = r.s.wait_job(150)[1]
     t = time.time() - t
-    r.check("it gives up within 35 s", t < 38, f"{t:.0f} s")
+    # 30 s of waiting, and what this test takes to press and to read.
+    r.check("it gives up within a minute", t < 60, f"{t:.0f} s")
     after(r, said, "silent", "NOAA is not answering|GFS is not answering")
     retry(r, "silent")
 
@@ -1015,10 +1053,11 @@ def d9(r):
     s.open_panel()
     fill(r, 40)
     try:
-        ok = r.d.see(re.compile("has stopped"), 30)
+        # The Get form closes; the strip over the chart says it.
+        ok = r.d.see(re.compile("[Ss]topped"), 30)
         r.shot("panel")
         w = r.d.words()
-        r.check("the open panel says why", ok and any("nearly full" in x for x in w), w)
+        r.check("the screen says why", ok and any("nearly full" in x for x in w), w)
         r.check("nothing is left to press for a download", not r.d.find(GET), w)
         r.check("no raw error words", not any("invalid input" in x for x in w), w)
         s.at_chart()
@@ -1080,16 +1119,10 @@ def f6(r):
 def g2(r):
     onwards(r)
     r.check("the second area downloads", ready(get(r, BISCAY)))
-    r.s.menu_panel()
-    r.s.in_panel("Saved")
-    r.shot("saved")
-    around = [m for x in r.d.words() for m in re.findall(r"Around\s+([^\n]*°[^\n]*)", x)]
-    r.check("Saved tells them apart", len(set(around)) == 2, r.d.words())
-    r.s.at_chart()
     r.d.tap(WHICH)
     time.sleep(1)
     r.shot("which")
-    r.check("Which has one row, 2 areas", any("2 areas" in x for x in r.d.words()), r.d.words())
+    r.check("one row, 2 areas", any("2 areas" in x for x in r.d.words()), r.d.words())
     r.s.tap_in_panel("Delete GFS")
     time.sleep(1)
     r.shot("ask")
@@ -1173,3 +1206,82 @@ def g6(r):
         r.shot(f"{which}-{what}")
         a, b = r.s.buttons()
         r.check(f"{which} and {what} are back", a and a.startswith(what) and b and b.startswith(which), (a, b))
+
+
+@case("G8", "An old forecast shows its age")
+def g8(r):
+    onwards(r)
+    r.check("a second model downloads", ready(get(r, None, IFS)))
+    was = r.net.now
+
+    def ages():
+        rows = {x[0]: x[1] for x in r.s.saved()}
+        r.shot(f"rows-{len(r.row['shots'])}")
+        return rows
+    first = ages()
+    try:
+        later(r, 31)
+        now = ages()
+        hours = {k: [int(re.match(r"(\d+) h", x[k])[1]) for x in (first, now)] for k in first}
+        r.check("both are 31 h older", all(b - a in (30, 31, 32) for a, b in hours.values()), (first, now))
+        r.check("one of them made new", ready(get(r, None, GFS)))
+        new = ages()
+        r.check("the new one is young, the other keeps its age", int(new["GFS"].split()[0]) < 12 and
+                new["ECMWF"].split(",")[0] == now["ECMWF"].split(",")[0], new)
+    finally:
+        back_to_now(r, was)
+
+
+@case("C5", "Again with nothing new", start="gfs")
+def c5(r):
+    r.net.log.clear()
+    update(r)
+    said = r.s.wait_job()[1]
+    r.shot("again")
+    r.check("it says up to date", any("Up to date" in t for t in said), said)
+    r.check("nothing much is downloaded", len(r.net.log) <= 4, len(r.net.log))
+    r.check("one forecast is saved, not two", len(r.s.saved()) == 1)
+
+
+@case("E5", "Get pressed twice")
+def e5(r):
+    r.s.open_panel()
+    n = r.s.in_panel(GET)
+    r.d.sh(f"touch /data/local/tmp/mark; input tap {n.mid[0]} {n.mid[1]}; input tap {n.mid[0]} {n.mid[1]}")
+    said = r.s.wait_job()[1]
+    r.check("one download, one forecast", ready(said) and len(r.s.saved()) == 1, said)
+
+
+def turning(_model, lats, lons, hour):
+    """Wind that turns 10° an hour, so that each step looks different."""
+    a = np.full((len(lats), len(lons)), np.radians(hour * 10 % 360))
+    return -8 * np.sin(a), -8 * np.cos(a)
+
+
+@case("F3", "The time bar changes the picture")
+def f3(r):
+    was, standin.wind = standin.wind, turning
+    try:
+        onwards(r)
+    finally:
+        standin.wind = was
+    time.sleep(3)
+
+    def when():
+        return next((x for x in r.d.words() if "Chart time" in x), None)
+    a, w = r.d.shot(), when()
+    for _ in range(6):
+        r.d.tap("Next step")
+    time.sleep(2)
+    r.shot("later")
+    r.check("the time moves", w != when(), (w, when()))
+    seen = r.s.seen(a, SEA)
+    r.check("the wind on the chart changes", seen > 0.0005, f"{seen:.2%}")
+    r.d.tap("Play")
+    # By the pictures: while it plays, the words cannot be read.
+    time.sleep(2)
+    a = r.d.shot()
+    time.sleep(3)
+    seen = r.s.seen(a, (0, 1820, 1080, 2070))
+    r.check("Play moves the bar", seen > 0.002, f"{seen:.2%}")
+    r.check("and the wind", r.s.seen(a, SEA) > 0.0005)

@@ -295,7 +295,7 @@ class App:
                   f"chown $(stat -c %u:%g {DATA}) {DATA}/files {f}; chcon $(stat -c %C {DATA}) {DATA}/files {f}")
 
     def start(self):
-        self.d.sh(f"am start -W -n {PKG}/.MainActivity")
+        self.d.sh(f"am start -n {PKG}/.MainActivity")
 
     def kill(self):
         self.d.sh(f"am force-stop {PKG}")

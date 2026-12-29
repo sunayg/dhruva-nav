@@ -61,6 +61,8 @@ class Run:
 
     def begin(self):
         """The app open, with the network as the case has it."""
+        # A file list left open by a case that stopped would cover the app.
+        self.d.sh("am force-stop com.google.android.documentsui")
         self.app.start()
         if not self.d.see("Menu", 30):
             raise Missing(f"the app did not open: {self.d.words()}")
@@ -126,8 +128,11 @@ class Run:
 
     def install_plugin(self, file):
         """Settings, Plugins, Install, the system's file picker, Install."""
-        self.d.sh("rm -f /sdcard/Download/*.dhruvaplugin")
+        # Also the files other cases put there: the list shows only a few.
+        self.d.sh("rm -f /sdcard/Download/*.dhruvaplugin /sdcard/Download/passage.grb2 /sdcard/Download/test-boat.txt")
         self.d.adb("push", str(file), "/sdcard/Download/")
+        # So that the file list knows what came and what went.
+        self.d.sh("content call --uri content://media --method scan_volume --arg external_primary")
         self.open_plugins()
         self.d.tap("Install a plugin")
         time.sleep(2)

@@ -24,7 +24,7 @@ app, and checked state more than the screen. So this test:
 | `standin.py`, `grib2.py` | Stand-in NOAA and grib.bosun.io servers, with made-up weather that is known in advance, and faults on request |
 | `device.py` | The emulator: boot, touch, read the screen, screenshots, network |
 | `cases.py` | The cases below |
-| `flow.py` | The same for the new weather flow: its words, and cases N1 to N11 |
+| `flow.py` | The same for the new weather flow: its words, cases N0 to N20, and those of the old panel made anew |
 | `run.py` | Runs them and writes `report.md`, `results.json` and screenshots |
 
 `e2e-net` lets a file in the app's data folder send plugins to the stand-in
@@ -90,13 +90,34 @@ layers and the panel's choices.
 Routing is left out: this test runs with the weather plugin alone.
 
 **N. The new weather flow** (`--flow`, see the
-[design](superpowers/specs/2026-12-29-weather-flow-design.md)). N1 wind in
-three taps. N2 Get pressed right after a move. N3 the date line. N4 What. N5
-Which. N6 Update, and one that fails. N7 no internet. N8 hide and show. N9
-outside the forecast. N10 far out. N11 Night. `--flow` also runs the shared
-cases of A, C, D, E, F and G, and leaves out those of the old panel. It was
-written before that build existed: expect to correct a few words on its first
-run.
+[design](superpowers/specs/2026-12-29-weather-flow-design.md) and the
+[simpler panels](superpowers/specs/2026-12-29-simpler-panels-design.md)). N0
+the first walk: the build people have, updated, then used. N1 wind in three
+taps. N2 Get pressed right after a move. N3 the date line. N4 What. N5 Which.
+N6 Update, and one that fails. N7 no internet. N8 hide and show. N9 outside
+the forecast. N10 far out. N11 Day, Dusk and Night. N12 the app with no
+plugins. N13 update from the draft release, with the old Routing. N14 another
+plugin with buttons beside it. N15 off, removed, installed again. N16 Gusts
+while a download runs. N17 a safety strip up, then man overboard, with Get
+forecast open. N18 around the active route. N20 open a file.
+
+`--flow` also has G7, only the wind has run out, and G8, an old forecast shows
+its age. It runs the shared cases of A, C, D, E, F and G, and leaves out those
+of the old panel. All of it takes about four hours.
+
+Some cases need more files, and say so when they have none:
+
+| Option | For | Is |
+| --- | --- | --- |
+| `--other` | N14, N15 | the Harbours sample plugin |
+| `--now-app`, `--now-plugin` | N0 | the app and weather plugin people have now |
+| `--draft-app`, `--routing` | N13 | the draft release's split APKs and Routing plugin |
+
+What looks like a fault and is not: the stand-in has a new port at each start
+of `run.py`, so an app left running from before says "Can't reach NOAA". The
+plugin asks for the two newest runs only, so a run older than that is "not
+posted yet". While Play runs, the words on the screen cannot be read: judge by
+pictures.
 
 **R. Real servers** (`--real`). R1 NOAA, small coastal area, 1 day. R2 the
 same from ECMWF.

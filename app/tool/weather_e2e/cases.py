@@ -621,11 +621,12 @@ def e2(r):
     w = [x for x in r.d.words() if re.search(r" of \d+|Downloading|Weather", x)]
     r.check("the chart shows it is still downloading", bool(w), w)
     r.net.delay_s = 0.1
-    end = time.time() + 90
-    while time.time() < end and not any("ready" in x for x in r.d.words()):
-        time.sleep(1)
+    # What is seen counts at once: the words go after a few seconds.
+    end, w = time.time() + 90, []
+    while time.time() < end and not w:
+        w = [x for x in r.d.words() if "ready" in x]
+        time.sleep(0.5)
     r.shot("done")
-    w = [x for x in r.d.words() if re.search("ready|Forecast|Weather", x)]
     r.check("the chart says when it is ready", bool(w), w)
 
 
