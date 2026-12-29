@@ -555,6 +555,12 @@ no file is left. (A `storage` write over the same room returns
 `unavailable("no room")`: storage says "no room", a download says too
 large.)
 
+A request that gets no answer says one of three things, and only these:
+`unavailable("no internet")` when the name can't be looked up or the network
+is unreachable, `unavailable("the request timed out")` for any time-out, the
+connect one included, and `failed("could not connect")` for the rest. Say to
+the person which it was: they can act on the first two.
+
 ### Files: your data folder and picked files
 
 **`std::fs` finds no folder.** A plugin has no file system. `File::open`,

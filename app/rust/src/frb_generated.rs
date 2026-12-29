@@ -12006,6 +12006,17 @@ impl SseDecode for Option<crate::api::PluginNoticeDto> {
     }
 }
 
+impl SseDecode for Option<crate::api::PluginStoppedDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::api::PluginStoppedDto>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
 impl SseDecode for Option<crate::api::PositionFixDto> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -12521,10 +12532,14 @@ impl SseDecode for crate::api::PluginPanelInfoDto {
         let mut var_plugin = <String>::sse_decode(deserializer);
         let mut var_panel = <String>::sse_decode(deserializer);
         let mut var_title = <String>::sse_decode(deserializer);
+        let mut var_menu = <bool>::sse_decode(deserializer);
+        let mut var_stopped = <Option<crate::api::PluginStoppedDto>>::sse_decode(deserializer);
         return crate::api::PluginPanelInfoDto {
             plugin: var_plugin,
             panel: var_panel,
             title: var_title,
+            menu: var_menu,
+            stopped: var_stopped,
         };
     }
 }
@@ -12554,6 +12569,20 @@ impl SseDecode for crate::api::PluginStateDto {
             3 => crate::api::PluginStateDto::Stopped,
             4 => crate::api::PluginStateDto::TurnedOff,
             _ => unreachable!("Invalid variant for PluginStateDto: {}", inner),
+        };
+    }
+}
+
+impl SseDecode for crate::api::PluginStoppedDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_state = <crate::api::PluginStateDto>::sse_decode(deserializer);
+        let mut var_reason = <Option<String>>::sse_decode(deserializer);
+        let mut var_lowStorage = <bool>::sse_decode(deserializer);
+        return crate::api::PluginStoppedDto {
+            state: var_state,
+            reason: var_reason,
+            low_storage: var_lowStorage,
         };
     }
 }
@@ -15720,6 +15749,8 @@ impl flutter_rust_bridge::IntoDart for crate::api::PluginPanelInfoDto {
             self.plugin.into_into_dart().into_dart(),
             self.panel.into_into_dart().into_dart(),
             self.title.into_into_dart().into_dart(),
+            self.menu.into_into_dart().into_dart(),
+            self.stopped.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -15773,6 +15804,25 @@ impl flutter_rust_bridge::IntoDart for crate::api::PluginStateDto {
 impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::PluginStateDto {}
 impl flutter_rust_bridge::IntoIntoDart<crate::api::PluginStateDto> for crate::api::PluginStateDto {
     fn into_into_dart(self) -> crate::api::PluginStateDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::PluginStoppedDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.state.into_into_dart().into_dart(),
+            self.reason.into_into_dart().into_dart(),
+            self.low_storage.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::PluginStoppedDto {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::PluginStoppedDto>
+    for crate::api::PluginStoppedDto
+{
+    fn into_into_dart(self) -> crate::api::PluginStoppedDto {
         self
     }
 }
@@ -18664,6 +18714,16 @@ impl SseEncode for Option<crate::api::PluginNoticeDto> {
     }
 }
 
+impl SseEncode for Option<crate::api::PluginStoppedDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::api::PluginStoppedDto>::sse_encode(value, serializer);
+        }
+    }
+}
+
 impl SseEncode for Option<crate::api::PositionFixDto> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -19085,6 +19145,8 @@ impl SseEncode for crate::api::PluginPanelInfoDto {
         <String>::sse_encode(self.plugin, serializer);
         <String>::sse_encode(self.panel, serializer);
         <String>::sse_encode(self.title, serializer);
+        <bool>::sse_encode(self.menu, serializer);
+        <Option<crate::api::PluginStoppedDto>>::sse_encode(self.stopped, serializer);
     }
 }
 
@@ -19113,6 +19175,15 @@ impl SseEncode for crate::api::PluginStateDto {
             },
             serializer,
         );
+    }
+}
+
+impl SseEncode for crate::api::PluginStoppedDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <crate::api::PluginStateDto>::sse_encode(self.state, serializer);
+        <Option<String>>::sse_encode(self.reason, serializer);
+        <bool>::sse_encode(self.low_storage, serializer);
     }
 }
 

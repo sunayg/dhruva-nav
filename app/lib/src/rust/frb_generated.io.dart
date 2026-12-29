@@ -175,6 +175,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PluginNoticeDto dco_decode_box_autoadd_plugin_notice_dto(dynamic raw);
 
   @protected
+  PluginStoppedDto dco_decode_box_autoadd_plugin_stopped_dto(dynamic raw);
+
+  @protected
   PositionFixDto dco_decode_box_autoadd_position_fix_dto(dynamic raw);
 
   @protected
@@ -710,6 +713,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PluginNoticeDto? dco_decode_opt_box_autoadd_plugin_notice_dto(dynamic raw);
 
   @protected
+  PluginStoppedDto? dco_decode_opt_box_autoadd_plugin_stopped_dto(dynamic raw);
+
+  @protected
   PositionFixDto? dco_decode_opt_box_autoadd_position_fix_dto(dynamic raw);
 
   @protected
@@ -810,6 +816,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PluginStateDto dco_decode_plugin_state_dto(dynamic raw);
+
+  @protected
+  PluginStoppedDto dco_decode_plugin_stopped_dto(dynamic raw);
 
   @protected
   PositionFixDto dco_decode_position_fix_dto(dynamic raw);
@@ -1163,6 +1172,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PluginNoticeDto sse_decode_box_autoadd_plugin_notice_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PluginStoppedDto sse_decode_box_autoadd_plugin_stopped_dto(
     SseDeserializer deserializer,
   );
 
@@ -1856,6 +1870,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  PluginStoppedDto? sse_decode_opt_box_autoadd_plugin_stopped_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   PositionFixDto? sse_decode_opt_box_autoadd_position_fix_dto(
     SseDeserializer deserializer,
   );
@@ -1984,6 +2003,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PluginStateDto sse_decode_plugin_state_dto(SseDeserializer deserializer);
+
+  @protected
+  PluginStoppedDto sse_decode_plugin_stopped_dto(SseDeserializer deserializer);
 
   @protected
   PositionFixDto sse_decode_position_fix_dto(SseDeserializer deserializer);
@@ -2407,6 +2429,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_plugin_notice_dto(
     PluginNoticeDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_plugin_stopped_dto(
+    PluginStoppedDto self,
     SseSerializer serializer,
   );
 
@@ -3314,6 +3342,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_plugin_stopped_dto(
+    PluginStoppedDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_position_fix_dto(
     PositionFixDto? self,
     SseSerializer serializer,
@@ -3481,6 +3515,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_plugin_state_dto(
     PluginStateDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_plugin_stopped_dto(
+    PluginStoppedDto self,
     SseSerializer serializer,
   );
 

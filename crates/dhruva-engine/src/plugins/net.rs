@@ -20,7 +20,8 @@
 //!   bytes ends a request; one deadline covers the whole of it, redirects
 //!   included: 2 minutes for an answer kept in memory, 60 minutes for a
 //!   download to a file.
-//! - Whatever goes wrong while connecting says only "could not connect" to
+//! - What goes wrong while connecting says only "no internet", "the request
+//!   timed out" or "could not connect" to
 //!   the plugin; the detail goes to the engine's log.
 //! - Reply bodies in memory are capped at [`MEMORY_BODY_MAX`]; bigger things
 //!   go to a file in the plugin's folder, counted against its quota.
@@ -205,6 +206,7 @@ pub(crate) struct Knobs {
     pub any_port: bool,
     pub interfaces: Option<Vec<(IpAddr, u8)>>,
     pub idle_timeout: Option<Duration>,
+    pub connect_timeout: Option<Duration>,
     pub total_timeout: Option<Duration>,
     pub limit_divisor: Option<u32>,
     pub after_scan: Option<ScanHook>,
@@ -220,6 +222,7 @@ impl From<NetTest> for Knobs {
             any_port: t.any_port,
             interfaces: t.interfaces,
             idle_timeout: t.idle_timeout,
+            connect_timeout: t.connect_timeout,
             total_timeout: t.total_timeout,
             limit_divisor: t.limit_divisor,
             after_scan: t.after_scan,
@@ -247,6 +250,7 @@ pub struct NetTest {
     pub interfaces: Option<Vec<(IpAddr, u8)>>,
     /// The time with no bytes at all that ends a request (30 s in the app).
     pub idle_timeout: Option<Duration>,
+    pub connect_timeout: Option<Duration>,
     /// The overall time of a request, redirects included, whatever it
     /// does with the answer.
     pub total_timeout: Option<Duration>,
@@ -433,6 +437,7 @@ struct Pinned {
     /// each lookup.
     interfaces: Option<Vec<(IpAddr, u8)>>,
     refused: Arc<std::sync::atomic::AtomicBool>,
+    no_lookup: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl std::fmt::Debug for Pinned {
@@ -450,8 +455,12 @@ impl ureq::unversioned::resolver::Resolver for Pinned {
     ) -> Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
         let host = uri.host().ok_or(ureq::Error::HostNotFound)?;
         let port = uri.port_u16().unwrap_or(443);
-        let ips = self.inner.resolve(host, port).map_err(ureq::Error::Io)?;
+        let ips = self.inner.resolve(host, port).map_err(|e| {
+            self.no_lookup.store(true, Ordering::SeqCst);
+            ureq::Error::Io(e)
+        })?;
         if ips.is_empty() {
+            self.no_lookup.store(true, Ordering::SeqCst);
             return Err(ureq::Error::HostNotFound);
         }
         let denied = |why: &str| {
@@ -647,15 +656,34 @@ fn forbidden_header(name: &str) -> Result<(), HostError> {
     Ok(())
 }
 
-/// A request that failed before an answer came. The plugin is told the same
-/// thing whatever went wrong, so it cannot use the broker to learn what is
-/// reachable; the detail is for the engine's log.
-fn map_error(e: ureq::Error, refused: bool, out_of_time: bool) -> Stop {
+/// A request that failed before an answer came. The plugin is told only
+/// what a person can act on (no internet, a time-out, or neither), so it
+/// cannot use the broker to learn much about what is reachable; the detail
+/// is for the engine's log.
+fn map_error(e: ureq::Error, refused: bool, no_lookup: bool, out_of_time: bool) -> Stop {
     if refused {
         return Stop::Answer(HostError::NotAllowed);
     }
-    if out_of_time {
+    let silent = match &e {
+        ureq::Error::Timeout(_) => true,
+        ureq::Error::Io(e) => matches!(
+            e.kind(),
+            io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+        ),
+        _ => false,
+    };
+    if out_of_time || silent {
         return Stop::Answer(HostError::Unavailable("the request timed out".into()));
+    }
+    let unreachable = matches!(
+        &e,
+        ureq::Error::Io(e) if matches!(
+            e.kind(),
+            io::ErrorKind::NetworkUnreachable | io::ErrorKind::NetworkDown
+        )
+    );
+    if no_lookup || unreachable {
+        return Stop::Answer(HostError::Unavailable("no internet".into()));
     }
     if matches!(e, ureq::Error::BodyExceedsLimit(_)) {
         return Stop::Answer(HostError::TooLarge);
@@ -668,6 +696,7 @@ fn agent(
     test: &Knobs,
     left: Duration,
     refused: Arc<std::sync::atomic::AtomicBool>,
+    no_lookup: Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<ureq::Agent, HostError> {
     // `ring` is chosen on purpose (see Cargo.toml); rustls marks its
     // provider as lacking post-quantum key exchange, which a plugin's HTTPS
@@ -700,7 +729,9 @@ fn agent(
         .proxy(None)
         .tls_config(tls)
         .user_agent(USER_AGENT)
-        .timeout_connect(Some(CONNECT_TIMEOUT.min(left)))
+        .timeout_connect(Some(
+            test.connect_timeout.unwrap_or(CONNECT_TIMEOUT).min(left),
+        ))
         // What is left of the one deadline of the whole request.
         .timeout_global(Some(left))
         // No bytes at all for this long: the request ends.
@@ -720,6 +751,7 @@ fn agent(
             allow,
             interfaces,
             refused,
+            no_lookup,
         },
     ))
 }
@@ -733,6 +765,7 @@ pub(crate) fn run(ctx: &Ctx, f: &FetchRequest) -> Result<Reply, Stop> {
     let mut target = check_url(&f.url, &policy)?;
     let test = &ctx.shared.net_knobs;
     let refused = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let no_lookup = Arc::new(std::sync::atomic::AtomicBool::new(false));
     // One deadline for all of it, redirects included.
     let standard = if used_by_fetch {
         FILE_TIMEOUT
@@ -759,7 +792,7 @@ pub(crate) fn run(ctx: &Ctx, f: &FetchRequest) -> Result<Reply, Stop> {
         if left.is_zero() {
             return Err(HostError::Unavailable("the request timed out".into()).into());
         }
-        let agent = agent(test, left, refused.clone())?;
+        let agent = agent(test, left, refused.clone(), no_lookup.clone())?;
         let mut rb = http::Request::builder()
             .method(match method {
                 HttpMethod::Get => http::Method::GET,
@@ -781,6 +814,7 @@ pub(crate) fn run(ctx: &Ctx, f: &FetchRequest) -> Result<Reply, Stop> {
             map_error(
                 e,
                 refused.load(Ordering::SeqCst),
+                no_lookup.load(Ordering::SeqCst),
                 Instant::now() >= deadline,
             )
         })?;

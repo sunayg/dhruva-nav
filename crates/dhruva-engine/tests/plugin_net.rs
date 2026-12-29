@@ -1815,9 +1815,30 @@ fn a_connect_that_fails_always_says_the_same_thing() {
     assert_eq!(r.fetch(&h, A, &format!("https://{HOST}:{closed}/")), same);
     // A handshake that fails.
     assert_eq!(r.fetch(&h, A, &url(&s, "/")), same);
+}
+
+#[test]
+fn no_name_lookup_is_no_internet() {
+    let r = Rig::new(&[spec(A)], &[], true);
+    let h = r.up(&[A], &[]);
     // A name that is nowhere.
     r.resolver.map.lock().unwrap().insert(HOST.into(), vec![]);
-    assert_eq!(r.fetch(&h, A, &url(&s, "/")), same);
+    let none = Err(HostError::Unavailable("no internet".into()));
+    assert_eq!(r.fetch(&h, A, &format!("https://{HOST}/")), none);
+}
+
+#[test]
+fn a_silent_connect_is_a_time_out() {
+    // Connections are taken and nothing is ever said.
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let r = Rig::build(&[spec(A)], &[], true, |n| {
+        n.connect_timeout = Some(Duration::from_millis(300));
+    });
+    let h = r.up(&[A], &[]);
+    let late = Err(HostError::Unavailable("the request timed out".into()));
+    assert_eq!(r.fetch(&h, A, &format!("https://{HOST}:{port}/")), late);
+    drop(l);
 }
 
 #[test]

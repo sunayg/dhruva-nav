@@ -12,6 +12,7 @@ import 'package:dhruva/plugins/off_frame.dart';
 import 'package:dhruva/plugins/panel_view.dart';
 import 'package:dhruva/plugins/panel_widgets.dart' show flattenPanel;
 import 'package:dhruva/plugins/place_pick.dart';
+import 'package:dhruva/plugins/plugins_screen.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -976,6 +977,7 @@ void main() {
 
   group('on the chart', () {
     PluginPanelInfoDto info() => const PluginPanelInfoDto(
+      menu: true,
       plugin: ringsId,
       panel: _panel,
       title: 'Rings panel',
@@ -995,6 +997,115 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
       await tester.pump(const Duration(milliseconds: 100));
     }
+
+    PluginPanelInfoDto stoppedInfo(
+      PluginStateDto state, {
+      String? reason,
+      bool lowStorage = false,
+    }) => PluginPanelInfoDto(
+      menu: true,
+      plugin: ringsId,
+      panel: _panel,
+      title: 'Rings panel',
+      stopped: PluginStoppedDto(
+        state: state,
+        reason: reason,
+        lowStorage: lowStorage,
+      ),
+    );
+
+    /// As the engine does when it stops a plugin.
+    Future<void> stop(WidgetTester tester, {bool lowStorage = true}) async {
+      final reason = lowStorage ? 'The disk is nearly full' : 'crashed: boom';
+      api.pluginPanelList = [
+        stoppedInfo(
+          PluginStateDto.stopped,
+          reason: reason,
+          lowStorage: lowStorage,
+        ),
+      ];
+      api.setPluginState(ringsId, PluginStateDto.stopped, reason: reason);
+      await tester.pumpAndSettle();
+    }
+
+    const lowWords =
+        'Storage on this device is nearly full, so Dhruva stopped its plugins '
+        'to keep the alarms safe. Free up space and Range rings starts again '
+        'by itself.';
+
+    Future<void> openOn(WidgetTester tester, Variant v) async {
+      await pumpChart(
+        tester,
+        const Size(500, 900),
+        v.density == UiDensity.compact ? UiSize.compact : UiSize.comfortable,
+      );
+      api.panels[(ringsId, _panel)] = n(
+        'root',
+        UiKindDto.column,
+        children: [n('b', UiKindDto.button, label: 'Go on')],
+      );
+      await tapInMenu(tester, panelRowKey);
+      await tester.pumpAndSettle();
+    }
+
+    eachVariant('an open panel turns into the reason when its plugin stops', (
+      tester,
+      v,
+    ) async {
+      await openOn(tester, v);
+      await stop(tester);
+      expect(find.text('Range rings has stopped'), findsOneWidget);
+      expect(find.text(lowWords), findsOneWidget);
+      expect(find.text('Go on'), findsNothing);
+      expect(find.byKey(const Key('pluginPanelPlugins')), findsNothing);
+    });
+
+    testWidgets('a press that crossed the stop shows the reason', (
+      tester,
+    ) async {
+      await openOn(tester, variants.first);
+      // Stopped, and the event not here yet.
+      api.pluginPanelList = [
+        stoppedInfo(PluginStateDto.stopped, lowStorage: true),
+      ];
+      api.setPluginState(ringsId, PluginStateDto.stopped, quietly: true);
+      await tester.tap(find.text('Go on'));
+      await tester.pumpAndSettle();
+      expect(find.text(lowWords), findsOneWidget);
+      expect(find.byKey(const Key('pluginPanelError')), findsNothing);
+      expect(find.textContaining('not running'), findsNothing);
+    });
+
+    eachVariant('the menu row opens the reason, with the way to Plugins', (
+      tester,
+      v,
+    ) async {
+      await pumpChart(
+        tester,
+        const Size(500, 900),
+        v.density == UiDensity.compact ? UiSize.compact : UiSize.comfortable,
+      );
+      await stop(tester, lowStorage: false);
+      await tapInMenu(tester, panelRowKey);
+      await tester.pumpAndSettle();
+      expect(find.text('Range rings has stopped'), findsOneWidget);
+      expect(find.text('Stopped: crashed: boom'), findsOneWidget);
+      final button = find.byKey(const Key('pluginPanelPlugins'));
+      expect(tester.getSize(button).height, greaterThanOrEqualTo(v.floor));
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      expect(find.byType(PluginsScreen), findsOneWidget);
+    });
+
+    testWidgets('the panel comes back when the plugin does', (tester) async {
+      await openOn(tester, variants.first);
+      await stop(tester);
+      api.pluginPanelList = [info()];
+      api.setPluginState(ringsId, PluginStateDto.running);
+      await tester.pumpAndSettle();
+      expect(find.text('Go on'), findsOneWidget);
+      expect(find.text('Range rings has stopped'), findsNothing);
+    });
 
     testWidgets(
       'menu lists plugin panels below built-in rows, by plugin name',

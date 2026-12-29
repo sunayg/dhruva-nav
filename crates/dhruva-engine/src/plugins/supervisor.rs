@@ -952,6 +952,7 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
         nav,
         log_sink: Mutex::new(None),
         free_space: Mutex::new(None),
+        stopped_panels: Mutex::new(BTreeMap::new()),
         panels: super::panels::Panels::default(),
         jobs: super::jobs::Jobs::default(),
         layers: super::layers::Layers::new(),
@@ -1496,7 +1497,7 @@ impl Sup {
                 .collect();
             eprintln!("dhruva: the disk is nearly full ({free} bytes free): stopping plugins");
             for id in ids {
-                self.halt(&id, Halt::Disk, "The disk is nearly full");
+                self.halt(&id, Halt::Disk, super::DISK_LOW_REASON);
             }
             self.set_notice(DISK_NOTICE);
         } else if self.disk_low && free > DISK_RESUME_ABOVE {
@@ -1583,9 +1584,29 @@ impl Sup {
             return;
         }
         p.state = state.clone();
+        let offered = if state != PluginState::Running {
+            lock(&self.shared.offered_panels).remove(id)
+        } else {
+            None
+        };
+        {
+            let mut stopped = lock(&self.shared.stopped_panels);
+            match state {
+                PluginState::Stopped { .. } | PluginState::TurnedOff { .. } => {
+                    if let Some(mut panels) = offered {
+                        panels.retain(|p| p.2);
+                        stopped.insert(id.to_string(), panels);
+                    }
+                }
+                PluginState::Off | PluginState::Running => {
+                    stopped.remove(id);
+                }
+                // Loading again: the row stays until it is back.
+                PluginState::Starting => {}
+            }
+        }
         if state != PluginState::Running {
             lock(&self.shared.offered_layers).remove(id);
-            lock(&self.shared.offered_panels).remove(id);
             lock(&self.shared.schemas).remove(id);
             // What people did in its panels is not for a plugin that is
             // not running.
@@ -1980,7 +2001,7 @@ impl Sup {
             return;
         };
         if self.disk_low {
-            self.halt(id, Halt::Disk, "The disk is nearly full");
+            self.halt(id, Halt::Disk, super::DISK_LOW_REASON);
             return;
         }
         // A key the project withdrew may be stolen: what it signed does not
@@ -3226,6 +3247,7 @@ impl Sup {
         lock(&self.shared.states).remove(id);
         lock(&self.shared.offered_layers).remove(id);
         lock(&self.shared.offered_panels).remove(id);
+        lock(&self.shared.stopped_panels).remove(id);
         lock(&self.shared.ui).remove(id);
         let tell = self.shared.buttons.clear_plugin(id, self.now());
         self.buttons_changed(tell);

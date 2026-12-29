@@ -8236,6 +8236,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  PluginStoppedDto dco_decode_box_autoadd_plugin_stopped_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_plugin_stopped_dto(raw);
+  }
+
+  @protected
   PositionFixDto dco_decode_box_autoadd_position_fix_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_position_fix_dto(raw);
@@ -9799,6 +9805,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  PluginStoppedDto? dco_decode_opt_box_autoadd_plugin_stopped_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_plugin_stopped_dto(raw);
+  }
+
+  @protected
   PositionFixDto? dco_decode_opt_box_autoadd_position_fix_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_box_autoadd_position_fix_dto(raw);
@@ -10111,12 +10123,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   PluginPanelInfoDto dco_decode_plugin_panel_info_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 3)
-      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    if (arr.length != 5)
+      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
     return PluginPanelInfoDto(
       plugin: dco_decode_String(arr[0]),
       panel: dco_decode_String(arr[1]),
       title: dco_decode_String(arr[2]),
+      menu: dco_decode_bool(arr[3]),
+      stopped: dco_decode_opt_box_autoadd_plugin_stopped_dto(arr[4]),
     );
   }
 
@@ -10137,6 +10151,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   PluginStateDto dco_decode_plugin_state_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return PluginStateDto.values[raw as int];
+  }
+
+  @protected
+  PluginStoppedDto dco_decode_plugin_stopped_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 3)
+      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    return PluginStoppedDto(
+      state: dco_decode_plugin_state_dto(arr[0]),
+      reason: dco_decode_opt_String(arr[1]),
+      lowStorage: dco_decode_bool(arr[2]),
+    );
   }
 
   @protected
@@ -11164,6 +11191,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_plugin_notice_dto(deserializer));
+  }
+
+  @protected
+  PluginStoppedDto sse_decode_box_autoadd_plugin_stopped_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_plugin_stopped_dto(deserializer));
   }
 
   @protected
@@ -13468,6 +13503,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  PluginStoppedDto? sse_decode_opt_box_autoadd_plugin_stopped_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_plugin_stopped_dto(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
   PositionFixDto? sse_decode_opt_box_autoadd_position_fix_dto(
     SseDeserializer deserializer,
   ) {
@@ -13942,10 +13990,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_plugin = sse_decode_String(deserializer);
     var var_panel = sse_decode_String(deserializer);
     var var_title = sse_decode_String(deserializer);
+    var var_menu = sse_decode_bool(deserializer);
+    var var_stopped = sse_decode_opt_box_autoadd_plugin_stopped_dto(
+      deserializer,
+    );
     return PluginPanelInfoDto(
       plugin: var_plugin,
       panel: var_panel,
       title: var_title,
+      menu: var_menu,
+      stopped: var_stopped,
     );
   }
 
@@ -13969,6 +14023,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var inner = sse_decode_i_32(deserializer);
     return PluginStateDto.values[inner];
+  }
+
+  @protected
+  PluginStoppedDto sse_decode_plugin_stopped_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_state = sse_decode_plugin_state_dto(deserializer);
+    var var_reason = sse_decode_opt_String(deserializer);
+    var var_lowStorage = sse_decode_bool(deserializer);
+    return PluginStoppedDto(
+      state: var_state,
+      reason: var_reason,
+      lowStorage: var_lowStorage,
+    );
   }
 
   @protected
@@ -15140,6 +15207,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_plugin_notice_dto(self, serializer);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_plugin_stopped_dto(
+    PluginStoppedDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_plugin_stopped_dto(self, serializer);
   }
 
   @protected
@@ -17136,6 +17212,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_opt_box_autoadd_plugin_stopped_dto(
+    PluginStoppedDto? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_plugin_stopped_dto(self, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_opt_box_autoadd_position_fix_dto(
     PositionFixDto? self,
     SseSerializer serializer,
@@ -17535,6 +17624,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.plugin, serializer);
     sse_encode_String(self.panel, serializer);
     sse_encode_String(self.title, serializer);
+    sse_encode_bool(self.menu, serializer);
+    sse_encode_opt_box_autoadd_plugin_stopped_dto(self.stopped, serializer);
   }
 
   @protected
@@ -17555,6 +17646,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_i_32(self.index, serializer);
+  }
+
+  @protected
+  void sse_encode_plugin_stopped_dto(
+    PluginStoppedDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_plugin_state_dto(self.state, serializer);
+    sse_encode_opt_String(self.reason, serializer);
+    sse_encode_bool(self.lowStorage, serializer);
   }
 
   @protected

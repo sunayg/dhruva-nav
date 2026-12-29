@@ -221,6 +221,7 @@ void main() {
       await installInto(api, offerOf());
       api.pluginPanelList = const [
         PluginPanelInfoDto(
+          menu: true,
           plugin: ringsId,
           panel: _panel,
           title: 'Rings panel',
@@ -367,8 +368,13 @@ void main() {
       tester,
     ) async {
       api.pluginPanelList = const [
-        PluginPanelInfoDto(plugin: 'b', panel: 'p', title: 'B'),
-        PluginPanelInfoDto(plugin: ringsId, panel: _panel, title: 'Rings'),
+        PluginPanelInfoDto(menu: true, plugin: 'b', panel: 'p', title: 'B'),
+        PluginPanelInfoDto(
+          menu: true,
+          plugin: ringsId,
+          panel: _panel,
+          title: 'Rings',
+        ),
       ];
       api.panels[('b', 'p')] = _node('root', UiKindDto.column);
       await pumpChart(tester, _wide);

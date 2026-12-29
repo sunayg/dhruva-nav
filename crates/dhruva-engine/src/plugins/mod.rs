@@ -428,6 +428,9 @@ pub(crate) struct Shared {
     pub log_sink: Mutex<Option<LogSink>>,
     /// Test hook: the free space, in bytes, in place of the disk's.
     pub free_space: Mutex<Option<FreeSpace>>,
+    /// The Menu panels of plugins the engine stopped or turned off, so the
+    /// app can say why they are gone.
+    pub stopped_panels: Mutex<BTreeMap<String, Vec<OfferedPanel>>>,
     /// The panels plugins sent. Read by the app's calls; written by the
     /// supervisor, each under the store's own short lock (never `core`).
     pub panels: panels::Panels,
@@ -493,6 +496,21 @@ impl Shared {
         }
         package::ProjectKeys::shipped()
     }
+}
+
+/// Why a plugin is stopped when the disk is nearly full.
+pub(crate) const DISK_LOW_REASON: &str = "The disk is nearly full";
+
+/// A Menu panel of a plugin the engine stopped or turned off.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoppedPanel {
+    pub plugin: String,
+    pub panel: String,
+    pub title: String,
+    /// `Stopped`, `TurnedOff` or, while it loads again, `Starting`.
+    pub state: PluginState,
+    /// Stopped because storage is nearly full: it comes back by itself.
+    pub low_storage: bool,
 }
 
 /// An offered panel: id, title, listed in the Menu.

@@ -13,6 +13,7 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
+import '../layout/places.dart';
 import '../mob/mob_scope.dart';
 import '../settings/ui_prefs.dart';
 import '../theme.dart';
@@ -21,6 +22,8 @@ import 'off_frame.dart';
 import 'panel_units.dart';
 import 'panel_widgets.dart';
 import 'place_pick.dart' show PickPlace;
+import 'plugin_widgets.dart' show stateWords;
+import 'plugins_screen.dart';
 import 'view_area.dart';
 
 /// Counts the node widgets built, so a test can show a big panel is lazy.
@@ -91,6 +94,9 @@ class _PluginPanelViewState extends State<PluginPanelView> {
   List<PanelItem> _items = const [];
   String? _error;
 
+  /// Why there is no panel: the engine stopped the plugin.
+  PluginStoppedDto? _stopped;
+
   @override
   void initState() {
     super.initState();
@@ -131,6 +137,11 @@ class _PluginPanelViewState extends State<PluginPanelView> {
       debugPrint('Could not read the panel: $e');
       _tree = null;
     }
+    _stopped = _readStopped();
+    if (_stopped != null) {
+      _tree = null;
+      _error = null;
+    }
     final t = _tree;
     _items = t == null ? const [] : flattenPanel(t);
     if (widget.viewArea case final view?) {
@@ -138,6 +149,19 @@ class _PluginPanelViewState extends State<PluginPanelView> {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) view.tree(t);
       });
+    }
+  }
+
+  PluginStoppedDto? _readStopped() {
+    try {
+      return widget.api
+          .pluginPanels()
+          .where((p) => p.plugin == widget.plugin && p.panel == widget.panel)
+          .firstOrNull
+          ?.stopped;
+    } catch (e) {
+      debugPrint('Could not read the panels: $e');
+      return null;
     }
   }
 
@@ -151,7 +175,13 @@ class _PluginPanelViewState extends State<PluginPanelView> {
       await widget.api.pluginUi(widget.plugin, widget.panel, node, a);
       if (mounted && _error != null) setState(() => _error = null);
     } on BridgeError catch (e) {
-      if (mounted) setState(() => _error = e.message);
+      if (!mounted) return;
+      // The plugin may have stopped since the panel was drawn: then that is
+      // what to say.
+      setState(() {
+        _read();
+        if (_stopped == null) _error = e.message;
+      });
     }
   }
 
@@ -163,6 +193,45 @@ class _PluginPanelViewState extends State<PluginPanelView> {
     } catch (_) {
       return null;
     }
+  }
+
+  /// In place of the panel while its plugin is stopped. Nothing of the
+  /// plugin's to press.
+  Widget _stoppedBody(BuildContext context, PluginStoppedDto why) {
+    final theme = Theme.of(context);
+    final sizes = DhruvaSizes.of(context);
+    final name = widget.pluginName;
+    return ListView(
+      padding: EdgeInsets.all(sizes.gap),
+      children: [
+        Text('$name has stopped', style: sizes.rowTitle(theme.textTheme)),
+        SizedBox(height: sizes.gapSmall),
+        Text(
+          why.lowStorage
+              ? 'Storage on this device is nearly full, so Dhruva stopped '
+                    'its plugins to keep the alarms safe. Free up space and '
+                    '$name starts again by itself.'
+              : stateWords(why.state, why.reason),
+          style: sizes.rowDetail(theme.textTheme),
+        ),
+        if (!why.lowStorage) ...[
+          SizedBox(height: sizes.gap),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: OutlinedButton(
+              key: const Key('pluginPanelPlugins'),
+              style: OutlinedButton.styleFrom(
+                minimumSize: Size(sizes.buttonMinWidth, sizes.button),
+              ),
+              onPressed: () => unawaited(
+                openPlace<void>(context, (_) => PluginsScreen(api: widget.api)),
+              ),
+              child: const Text('Plugins'),
+            ),
+          ),
+        ],
+      ],
+    );
   }
 
   @override
@@ -242,7 +311,9 @@ class _PluginPanelViewState extends State<PluginPanelView> {
             ),
           ),
         Expanded(
-          child: _tree == null
+          child: _stopped != null
+              ? _stoppedBody(context, _stopped!)
+              : _tree == null
               ? Padding(
                   padding: EdgeInsets.all(sizes.gap),
                   child: Text(

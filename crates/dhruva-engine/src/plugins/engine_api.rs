@@ -9,6 +9,7 @@ use dhruva_plugin_protocol::{
     Bbox, ColourModeKind, HostError, MAX_SETTINGS_BYTES, Permission, UiAction, UiNode,
 };
 
+use super::StoppedPanel;
 use super::jobs::JobView;
 use super::panels::ActionError;
 use super::{
@@ -202,6 +203,36 @@ impl Engine {
             })
             .collect();
         out.sort();
+        out
+    }
+
+    /// The Menu panels of plugins the engine stopped or turned off (not of
+    /// one the person switched off), sorted.
+    pub fn plugin_stopped_panels(&self) -> Vec<StoppedPanel> {
+        let Some(m) = self.plugin_manager() else {
+            return Vec::new();
+        };
+        let states = super::lock(&m.shared.states).clone();
+        let mut out = Vec::new();
+        for (plugin, panels) in super::lock(&m.shared.stopped_panels).iter() {
+            let Some(state) = states.get(plugin) else {
+                continue;
+            };
+            let low_storage = matches!(
+                state,
+                PluginState::Stopped { reason } if reason == super::DISK_LOW_REASON
+            );
+            for (panel, title, _menu) in panels {
+                out.push(StoppedPanel {
+                    plugin: plugin.clone(),
+                    panel: panel.clone(),
+                    title: title.clone(),
+                    state: state.clone(),
+                    low_storage,
+                });
+            }
+        }
+        out.sort_by(|a, b| (&a.plugin, &a.panel).cmp(&(&b.plugin, &b.panel)));
         out
     }
 

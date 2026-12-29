@@ -2280,12 +2280,17 @@ class FakeEngineApi extends EngineApi {
   }
 
   /// Put a plugin in a state the engine would (a fault, strikes), with the
-  /// engine's reason text.
-  void setPluginState(String id, PluginStateDto state, {String? reason}) {
+  /// engine's reason text. [quietly]: its event has not arrived yet.
+  void setPluginState(
+    String id,
+    PluginStateDto state, {
+    String? reason,
+    bool quietly = false,
+  }) {
     _plugin(id)
       ..state = state
       ..stateReason = reason;
-    _changed(id);
+    if (!quietly) _changed(id);
   }
 
   @override

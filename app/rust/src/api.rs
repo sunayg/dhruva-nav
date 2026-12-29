@@ -4079,16 +4079,22 @@ pub struct PluginInfoDto {
     pub notices_muted: bool,
 }
 
+fn plugin_state_dto(
+    state: dhruva_engine::plugins::PluginState,
+) -> (PluginStateDto, Option<String>) {
+    use dhruva_engine::plugins::PluginState;
+    match state {
+        PluginState::Off => (PluginStateDto::Off, None),
+        PluginState::Starting => (PluginStateDto::Starting, None),
+        PluginState::Running => (PluginStateDto::Running, None),
+        PluginState::Stopped { reason } => (PluginStateDto::Stopped, Some(reason)),
+        PluginState::TurnedOff { reason } => (PluginStateDto::TurnedOff, Some(reason)),
+    }
+}
+
 impl From<dhruva_engine::PluginInfo> for PluginInfoDto {
     fn from(i: dhruva_engine::PluginInfo) -> Self {
-        use dhruva_engine::plugins::PluginState;
-        let (state, state_reason) = match i.state {
-            PluginState::Off => (PluginStateDto::Off, None),
-            PluginState::Starting => (PluginStateDto::Starting, None),
-            PluginState::Running => (PluginStateDto::Running, None),
-            PluginState::Stopped { reason } => (PluginStateDto::Stopped, Some(reason)),
-            PluginState::TurnedOff { reason } => (PluginStateDto::TurnedOff, Some(reason)),
-        };
+        let (state, state_reason) = plugin_state_dto(i.state);
         PluginInfoDto {
             id: i.id,
             name: i.name,
@@ -4907,13 +4913,27 @@ impl TryFrom<UiActionDto> for proto::UiAction {
 
 // Layers, notices, events.
 
-/// A panel a running plugin offers: the Menu has a row for it.
+/// A panel a plugin offers: the Menu has a row for it. Also one of a plugin
+/// the engine stopped or turned off, with `stopped` saying why.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PluginPanelInfoDto {
     pub plugin: String,
     pub panel: String,
     /// The panel's own title, plain text.
     pub title: String,
+    /// Listed in the Menu.
+    pub menu: bool,
+    pub stopped: Option<PluginStoppedDto>,
+}
+
+/// Why a plugin's panel is not there.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PluginStoppedDto {
+    /// `Stopped`, `TurnedOff` or, while it loads again, `Starting`.
+    pub state: PluginStateDto,
+    pub reason: Option<String>,
+    /// Stopped because storage is nearly full: it comes back by itself.
+    pub low_storage: bool,
 }
 
 /// The row of one plugin layer under Layers.
@@ -5749,15 +5769,34 @@ impl DhruvaEngine {
     /// is sync.
     #[frb(sync)]
     pub fn plugin_panels(&self) -> Vec<PluginPanelInfoDto> {
-        self.engine
+        let mut out: Vec<PluginPanelInfoDto> = self
+            .engine
             .plugin_panel_list()
             .into_iter()
-            .map(|(plugin, panel, title, _menu)| PluginPanelInfoDto {
+            .map(|(plugin, panel, title, menu)| PluginPanelInfoDto {
                 plugin,
                 panel,
                 title,
+                menu,
+                stopped: None,
             })
-            .collect()
+            .collect();
+        out.extend(self.engine.plugin_stopped_panels().into_iter().map(|p| {
+            let (state, reason) = plugin_state_dto(p.state);
+            PluginPanelInfoDto {
+                plugin: p.plugin,
+                panel: p.panel,
+                title: p.title,
+                menu: true,
+                stopped: Some(PluginStoppedDto {
+                    state,
+                    reason,
+                    low_storage: p.low_storage,
+                }),
+            }
+        }));
+        out.sort_by(|a, b| (&a.plugin, &a.panel).cmp(&(&b.plugin, &b.panel)));
+        out
     }
 
     /// A person acted in a panel. It reaches the plugin as a call, one at a

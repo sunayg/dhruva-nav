@@ -1196,11 +1196,15 @@ class _ChartScreenState extends State<ChartScreen> {
     }
   }
 
-  /// Whether the engine lists a panel of [plugin] now ([panel], or any):
-  /// it does while the plugin runs.
-  bool _offersPanel(String plugin, [String? panel]) => widget.api
-      .pluginPanels()
-      .any((p) => p.plugin == plugin && (panel == null || p.panel == panel));
+  /// Whether a panel of [plugin] works now ([panel], or any): it does
+  /// while the plugin runs.
+  bool _offersPanel(String plugin, [String? panel]) =>
+      widget.api.pluginPanels().any(
+        (p) =>
+            p.plugin == plugin &&
+            (panel == null || p.panel == panel) &&
+            p.stopped == null,
+      );
 
   /// The panel the job was started from, if the plugin offers it now.
   PluginPanelInfoDto? _jobPanel(PluginJobDto j) => _pluginPanels

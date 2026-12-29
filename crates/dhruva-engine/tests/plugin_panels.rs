@@ -1355,3 +1355,67 @@ fn a_place_off_the_globe_or_with_a_long_name_is_refused() {
     ui(place(50.0, Some(&"é".repeat(200)))).unwrap();
     assert_eq!(next_ui(&h).1, place(50.0, Some(&"é".repeat(200))));
 }
+
+// ---------------------------------------------------- a stopped plugin says why
+
+fn free_space(r: &Rig) -> Arc<std::sync::atomic::AtomicU64> {
+    let free = Arc::new(std::sync::atomic::AtomicU64::new(10_000 << 20));
+    let f = free.clone();
+    r.engine.plugin_set_free_space(Arc::new(move || {
+        f.load(std::sync::atomic::Ordering::SeqCst)
+    }));
+    free
+}
+
+#[test]
+fn a_low_disk_keeps_the_menu_row_with_its_reason_and_it_comes_back() {
+    use std::sync::atomic::Ordering;
+    let r = Rig::new(vec![plug(A, &[])]);
+    let free = free_space(&r);
+    let h = r.up(&[A], &["main"]);
+    assert_eq!(r.engine.plugin_stopped_panels(), vec![]);
+
+    free.store(100 << 20, Ordering::SeqCst);
+    wait_until("stopped for the disk", || {
+        r.advance(2);
+        matches!(r.state(A), Some(PluginState::Stopped { .. }))
+    });
+    assert!(r.engine.plugin_panel_list().is_empty());
+    let stopped = r.engine.plugin_stopped_panels();
+    assert_eq!(stopped.len(), 1);
+    assert_eq!(
+        (stopped[0].plugin.as_str(), stopped[0].panel.as_str()),
+        (A, "main")
+    );
+    assert!(stopped[0].low_storage);
+    assert!(matches!(stopped[0].state, PluginState::Stopped { .. }));
+
+    free.store(10_000 << 20, Ordering::SeqCst);
+    wait_until("loading again", || {
+        r.advance(2);
+        h.count(is_load) >= 1 && r.state(A) == Some(PluginState::Starting)
+    });
+    h.wait_for(WAIT, is_load).expect("a second load");
+    h.send(&FromHost::Loaded {
+        plugin: PluginId(A.into()),
+        offers: offers_panels(&["main"]),
+        compiled: None,
+    });
+    wait_until("running", || r.state(A) == Some(PluginState::Running));
+    assert_eq!(r.engine.plugin_panel_list().len(), 1);
+    assert_eq!(r.engine.plugin_stopped_panels(), vec![]);
+}
+
+#[test]
+fn a_plugin_the_person_switched_off_leaves_no_row() {
+    let r = Rig::new(vec![plug(A, &[])]);
+    let free = free_space(&r);
+    let _h = r.up(&[A], &["main"]);
+    free.store(100 << 20, std::sync::atomic::Ordering::SeqCst);
+    wait_until("stopped for the disk", || {
+        r.advance(2);
+        !r.engine.plugin_stopped_panels().is_empty()
+    });
+    r.engine.plugin_set_on(A, false).unwrap();
+    wait_until("no row", || r.engine.plugin_stopped_panels().is_empty());
+}

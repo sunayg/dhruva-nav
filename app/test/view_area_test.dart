@@ -150,7 +150,12 @@ void main() {
         ),
       );
       api.pluginPanelList = const [
-        PluginPanelInfoDto(plugin: _plugin, panel: 'main', title: 'Get'),
+        PluginPanelInfoDto(
+          menu: true,
+          plugin: _plugin,
+          panel: 'main',
+          title: 'Get',
+        ),
       ];
       api.panels[(_plugin, 'main')] = tree ?? _tree();
       final map = MapController();

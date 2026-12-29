@@ -50,7 +50,12 @@ class PluginApi extends FakeEngineApi {
     );
     pluginPanelList = [
       ...pluginPanelList,
-      PluginPanelInfoDto(plugin: sim.id, panel: sim.panel, title: sim.title),
+      PluginPanelInfoDto(
+        menu: true,
+        plugin: sim.id,
+        panel: sim.panel,
+        title: sim.title,
+      ),
     ];
     final o = await pluginInspect(Uint8List(1));
     await pluginInstall(o.token, turnOn: true);
