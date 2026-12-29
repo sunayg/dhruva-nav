@@ -79,6 +79,8 @@ On the chart while weather shows, bottom left, two buttons:
 
 Also:
 - A colour scale over the buttons while colours are drawn.
+- When nothing shown has data at the chart's time, a line at the time bar
+  says so: **Weather: no data after Fri 12:00**. A tap leads to Update.
 - The forecast's edge is a dotted line. When mid-chart is outside it, a
   button says **No forecast here. Get it**, and opens Get forecast there.
 - A tap on the sea outside the forecast offers the same.
@@ -336,8 +338,7 @@ one download; updating by itself on Wi-Fi.
 
 ## 7. End-to-end test findings
 
-From the full test of today's flow, still running for the chart, night,
-several-forecast, restart and Routing cases.
+From the full test of today's flow, finished on 2026-12-29.
 
 - **#223, the keyboard covers the field in use** (sev 2). The weather panels
   lose their typed fields, but every other plugin panel still has it. Fixed
@@ -353,7 +354,21 @@ several-forecast, restart and Routing cases.
 - **A kill during a download** lost the area and Resume: Task 14.
 - **#225, an area near the date line is cut at 180°** (sev 2) when drawn.
   The new frame works its edges out past 180°; "Draw on chart" is fixed with
-  it in Task 5. Whether such a forecast downloads and draws is being tested.
+  it in Task 5.
+- **#226, a NOAA forecast across the date line lost its eastern half**
+  (sev 2). Fixed on the weather branch.
+- **#228, a forecast that has run out leaves the chart empty, with no
+  reason** (sev 2, and a safety matter: no barbs can be read as no wind). The
+  app says it for any plugin, in a line where the chart meets the time bar:
+  "Weather: no data after Fri 12:00". A tap leads to Update. The app knows
+  the times of the fields it draws, so the plugin can't forget to say it:
+  Tasks 18 and 19.
+- **#230, failed downloads that do not say what happened** (sev 2). Most in
+  Task 14. A web page in place of a forecast, a Wi-Fi sign-in, "or another
+  model", and two saved areas that read the same: Task 19.
+- **#229, the full-disk notice** (sev 3). The raw error: Task 13. The notice
+  that stays, and its double heading: Task 18.
+- **#227, grey in a drop-down at Night** (sev 3): Task 18.
 
 Held up well: all 11 models, retries, Resume, Cancel, downloads in the
 background, and a failed download never removing the old forecast.

@@ -27,14 +27,14 @@ prototype `…-mocks.html`. Read both.
 - dhruva-nav PR #221 and dhruva-weather PR #4: merged 2026-12-29.
 
 If names below moved, follow the code. Task numbers of the first version are
-kept; 11 to 17 are new.
+kept; 11 to 19 are new.
 
 ## Order and pull requests
 
 **Step 1, the app and weather:**
 
-- **A** dhruva-nav: 3, 5, 1, 2, 11, 13, then 15, 4, 6.
-- **B** dhruva-weather: 7, 8, 14, 12, then 16.
+- **A** dhruva-nav: 3, 5, 1, 2, 11, 13, then 15, 4, 6, 18.
+- **B** dhruva-weather: 7, 8, 14, 12, then 16, 19.
 - Then 10 on the emulator, and the user tries it on the phone.
 
 **Step 2, routing,** only when the user is happy with step 1: 9, revised by
@@ -86,6 +86,8 @@ updates by itself.
 9. The app is killed during a download: the area is remembered and Resume is
    there (Task 14).
 10. An area across the date line, from the frame to the barbs (Tasks 5, 10).
+11. The forecast has run out, or the wind has and the waves have not: the
+    chart says so, so an empty chart is never read as calm (Task 18, #228).
 
 ---
 
@@ -307,7 +309,8 @@ Test: `plugin_panel_test.dart`, `chart_buttons_test.dart`.
 - [ ] **Step 2: Run.** Expected: FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** the full app suite once (`flutter test -j 1`), `flutter
-  analyze`, and the Rust checks in CLAUDE.md. Expected: PASS. Open PR A.
+  analyze`, and the Rust checks in CLAUDE.md. Expected: PASS. PR A opens after
+  Task 18.
 - [ ] **Step 5: Commit** "Plugins: panels open and close from the chart".
 
 ### Task 7: The short panel (dhruva-weather)
@@ -603,8 +606,101 @@ version of it."
 - [ ] **Step 3: Implement.** `api = "0.2.0"` in `plugin.toml`, the plugin's
   own version to 0.2.0. No `contains(` or `starts_with(` on a host message is
   left.
-- [ ] **Step 4: Run** `cargo test --workspace`. Expected: PASS. Open PR B.
+- [ ] **Step 4: Run** `cargo test --workspace`. Expected: PASS. PR B opens
+  after Task 19.
 - [ ] **Step 5: Commit** "Weather: no reliance on the app's words".
+
+### Task 18: The chart says when the data has ended (dhruva-nav)
+
+From the end-to-end test: #228, #229 parts 2 and 3, #227. For every plugin.
+No change to the plugin API.
+
+**Files:** Modify `crates/dhruva-engine/src/plugins/{fields,mod,supervisor}.rs`
+(or where `shown_areas` is), `app/rust/src/api.rs`, then generate;
+`app/lib/plugins/{time_bar,notice_banner,panel_widgets}.dart`,
+`app/lib/map/chart_screen.dart`, `docs/plugins/writing-a-plugin.md`.
+Test: `plugin_shown.rs`, `plugin_panels.rs`, `app/test/time_bar_test.dart`,
+`chart_buttons_test.dart`, `plugin_panel_test.dart`.
+
+**Interfaces — Produces:** in the engine, not in Dart:
+
+```rust
+pub struct FieldGap { pub plugin: String, pub plugin_name: String,
+    /// Empty: nothing the plugin shows has data at this time.
+    pub quantities: Vec<Quantity>,
+    /// The last time with data, or the first when `before`. UTC ms.
+    pub edge_ms: i64, pub before: bool }
+/// Fields that are on, whose area holds the place, and that have no data at
+/// the time. One quantity counts as a gap only when none of its fields there
+/// has data then. With no field at the place, all that are on count.
+pub fn field_gaps(&self, lat: f64, lon: f64, time_ms: i64) -> Vec<FieldGap>;
+```
+
+The words are a line across the top of the time bar, at the chart's lower
+edge, in the caution colour with the warning icon, one line per plugin. The
+time bar is there whenever a field is on and never makes way, so the line
+stays in a route edit, a pick, and on a chart too low for buttons. A tap
+opens the plugin's menu panel (a plugin with none: no tap).
+
+Copy, exactly: "Weather: no data after Fri 12:00"; "Weather: no wind data
+after Fri 12:00"; "Weather: no data before Sun 06:00". "Weather" is the
+plugin's name, "wind" the app's own name of the quantity.
+
+- [ ] **Step 1: Failing tests:**
+  - engine: `a_run_out_field_is_a_gap`; `wind_ended_but_waves_go_on`;
+    `an_older_run_that_still_reaches_is_no_gap`; `the_area_at_the_place_counts`:
+    two areas, the one here has ended and the other has not;
+    `before_the_first_step`; `a_switched_off_plugin_has_no_gap`.
+  - app, over `eachVariant`: `five days on, the chart says the data has
+    ended`, right after the start and with no touch; `the line comes by itself
+    when the last step passes`; `it stays in a route edit and on a low chart`;
+    `the line opens the plugin's panel`; `with data there is no line`.
+  - `outside-only counts only fields with data at the chart time` when some
+    have it. With none, it goes by place alone, as now.
+  - `the full-disk notice goes when there is room again` (#229):
+    `check_disk` tells the app that its notice is over, and `NoticeCenter`
+    drops it only if it is still the one on show. A plugin's own notice stays.
+  - `a notice from Dhruva is not headed twice`: "Plugins stopped: the disk is
+    nearly full", not "Plugins: Plugins stopped…" (#229).
+  - `no grey in a plugin panel at Night`: the drop-down's line, arrow, open
+    list and its off state take the theme's colours (#227). Test every kind
+    of node, not the drop-down alone.
+- [ ] **Step 2: Run.** Expected: FAIL.
+- [ ] **Step 3: Implement.** Gaps are worked out again each minute, on a
+  change of chart time or fields, and when the chart comes to rest.
+- [ ] **Step 4: Run** the files above. Expected: PASS.
+- [ ] **Step 5: Commit** "Plugins: the chart says when the data has ended".
+  Closes #227, #228 and #229.
+
+### Task 19: What is left of the failure words (dhruva-weather)
+
+From #228 and #230.
+
+**Files:** Modify `crates/plugin/src/{download,panel,chart,plugin}.rs`,
+`crates/sources/src/reply.rs`, `docs/user-guide.md`.
+
+| What happened | What it says |
+|---|---|
+| A web page came, not a forecast | "NOAA sent a web page, not a forecast. If this Wi-Fi needs a sign-in, do that first" |
+| Could not connect (not a time-out, not offline) | "Can't reach NOAA. If this Wi-Fi needs a sign-in, do that first" |
+| 500 to 599 | "NOAA has a fault. Try later, or another model" |
+
+These replace the rows of Task 14's table. Most sign-in pages can't answer
+for a secure address, so they show up as "could not connect": both rows need
+the hint. The page's own title is not shown.
+
+- [ ] **Step 1: Failing tests:**
+  - one per row; a page is a page whatever its status is (200, 403, 511).
+  - `an_ended_forecast_offers_update_first`: when the shown model has no data
+    now, the menu panel starts with "GFS ended Fri 12:00" and "Update GFS";
+    after the update both are gone. Task 18's line opens this panel.
+  - `two_areas_of_one_model_can_be_told_apart`: in Saved each says "Around"
+    and the middle of its area (a `position` cell). In Which the one row
+    says "2 areas", and the question is "Delete GFS, 2 areas?".
+- [ ] **Step 2: Run** `cargo test --workspace`. Expected: FAIL.
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run** again. Expected: PASS.
+- [ ] **Step 5: Commit** "Weather: say when a forecast has ended".
 
 ### Task 10: On the emulator
 
@@ -614,8 +710,8 @@ Step 1: the app and weather only.
 - [ ] Update from the draft release with the old Routing installed: Routing
   says it needs an update, its boats are kept, saved routes work, and Weather
   works beside it.
-- [ ] Rebuild the weather plugin and the app. Run the end-to-end rig's cases
-  against the new flow, changing its steps where the screens changed.
+- [ ] Rebuild the weather plugin and the app. Run the end-to-end rig with
+  `--flow` (N1 to N11 and the shared cases), after the additions below.
 - [ ] Install the "Harbours" sample beside it: both sets of buttons fit, and
   neither plugin's switch touches the other.
 - [ ] By touch: first forecast in three taps; pan to an edge and get more;
@@ -627,6 +723,24 @@ Step 1: the app and weather only.
   open; a silent server (an answer within 35 s); no internet; a 500 and a 429
   from each server; a damaged file; the app killed during a download; an area
   across the date line, drawn, downloaded and shown on both sides.
+- [ ] The forecast has run out: the phone's clock five days on. The chart
+  says so at once, and the line leads to Update. The same with only the wind
+  run out (#228).
+- [ ] Added to the rig (`flow.py`; checked against N1 to N11 on 2026-12-29):
+  - No case yet: the app with no plugins; the update from the draft release
+    with the old Routing; "Harbours" beside Weather; Gusts during a download;
+    delete; remove and install again; the anchor strip up, and man overboard
+    while Get forecast is open; Around route; the ended forecast; two areas
+    of one model; the shown model and quantity after a restart.
+  - Left out by `--flow`, and needed in the new screens: C1 (all 11 models,
+    a Current one too), C3 (tiny area), F2 (each quantity with its scale,
+    barbs and colours, pressure lines), Day and Dusk of F5 in both sizes.
+  - Too loose: N2 notes the box sent and must check it; N3 is NOAA only, add
+    ECMWF; N9 must get the new forecast and see both edges; D5 has no limit
+    of 35 s; D7 has no 429 from grib.bosun.io; G5 checks only the age.
+    E4 looks for Resume but not that the area is the same, and never presses it.
+  - Old words: D5 waits for "No answer", now "is not answering"; F6 waits for
+    "Weather here", now the plugin's name.
 - [ ] Put the screenshots beside the prototype, fix what differs, and give
   the user the APK and the weather plugin file.
 
