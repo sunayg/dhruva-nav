@@ -14,6 +14,7 @@ from pathlib import Path
 import standin
 from cases import CASES, CHANNEL, get, ready
 from device import App, Device, Missing
+from flow import FLOW, FlowSailor
 from sailor import Sailor
 
 HERE = Path(__file__).resolve().parent
@@ -25,7 +26,8 @@ class Run:
     def __init__(self, dev, app, net, a, out):
         self.d, self.app, self.net, self.out = dev, app, net, out
         self.plugin, self.old = a.plugin, a.old
-        self.s = Sailor(dev, app, net, a.name)
+        self.flow = a.flow
+        self.s = (FlowSailor if a.flow else Sailor)(dev, app, net, a.name)
         self.cid, self.results, self.states = "", [], set()
 
     # What a case says.
@@ -60,22 +62,27 @@ class Run:
         """A saved start, made the first time it is asked for."""
         if name in self.states:
             self.app.load(name)
-            if name != "fresh":
-                self.begin()
+            self.boat()
+            self.begin()
             return
         if name == "fresh":
             self.app.install(self.apk)
             self.begin()
         elif name == "installed":
             self.state("fresh")
-            self.begin()
-            self.d.adb("emu", "geo", "fix", "-1.5", "50.2")
+            self.boat()
             self.install_plugin(self.plugin)
+            if self.flow:
+                # The view is the area, so it cannot be the whole world.
+                self.s.boat_at(50.2, -1.5)
+                self.s.zoom(2)
+                self.s.recentre()
         elif name == "channel":
             self.state("installed")
-            self.s.boat_at(50.2, -1.5)
-            self.s.zoom(2)
-            self.s.recentre()
+            if not self.flow:
+                self.s.boat_at(50.2, -1.5)
+                self.s.zoom(2)
+                self.s.recentre()
         elif name in ("gfs", "gfs-channel"):
             self.state("installed" if name == "gfs" else "channel")
             if not ready(get(self, CHANNEL)):
@@ -88,6 +95,10 @@ class Run:
         self.app.save(name)
         self.states.add(name)
         self.begin()
+
+    def boat(self):
+        """The boat back in the Channel, wherever the last case took it."""
+        self.d.adb("emu", "geo", "fix", "-1.5", "50.2")
 
     # Longer walks.
 
@@ -201,16 +212,21 @@ def main():
     p.add_argument("--only", nargs="*", default=[], help="case ids, or a letter for a group")
     p.add_argument("--real", action="store_true", help="the cases on the real servers, and only those")
     p.add_argument("--attach", action="store_true", help="use the emulator that is already running")
+    p.add_argument("--flow", action="store_true", help="the new weather flow: its own cases, and the shared ones")
     p.add_argument("--list", action="store_true")
     a = p.parse_args()
+    # The old panel's own cases: corners, layer switches, its rows.
+    old = {"B1", "B2", "B3", "B4", "B5", "B7", "B8", "B10", "B11", "C1", "C2", "C3", "F2", "F4", "F5", "G1", "G2", "G3",
+           "G4", "G6"}
+    cases = [c for c in CASES if c[0] not in old] + FLOW if a.flow else CASES
     if a.list:
-        for cid, title, _, real, _ in CASES:
+        for cid, title, _, real, _ in cases:
             print(f"{cid:4} {title}{'  (real servers)' if real else ''}")
         return 0
     if not a.plugin or not a.plugin.is_file() or not a.apk.is_file():
         p.error("needs --plugin <file.dhruvaplugin>, and the app from build.sh")
     a.out.mkdir(parents=True, exist_ok=True)
-    todo = [c for c in CASES if c[3] == a.real and (not a.only or c[0] in a.only or c[0][0] in a.only)]
+    todo = [c for c in cases if c[3] == a.real and (not a.only or c[0] in a.only or c[0][0] in a.only)]
     dev = Device()
     net = standin.start(a.out / "certs", PORT)
     if not a.attach:

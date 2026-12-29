@@ -169,20 +169,26 @@ class Sailor:
         return out
 
     def saved(self):
-        """The rows under Saved: [title, info]."""
-        out = []
-        for _ in range(8):
+        """The rows under Saved: [title, info]. Two may read the same."""
+        out, old = [], []
+        self.in_panel("Get forecast", False)
+        for _ in range(12):
             w = self.d.screen()
             t = [x.text for x in w if x.text]
+            rows = []
             for i, x in enumerate(t):
                 if re.search(r"(ago|now) · [\d.]+ MB", x):
-                    parts = x.split("\n") if "\n" in x else [t[i - 1], x]
-                    if parts not in out:
-                        out.append(parts)
-            if any(re.match(r"[\d.]+ of \d+ MB", x) for x in t):
+                    rows.append(x.split("\n") if "\n" in x else [t[i - 1], x])
+            # The rows still in sight from the last look are not new ones.
+            same = next((k for k in range(min(len(old), len(rows)), 0, -1) if old[-k:] == rows[:k]), 0)
+            out += rows[same:]
+            old = rows
+            now = [(x.text, x.box) for x in w]
+            if now == getattr(self, "_seen", None):
                 break
-            self.d.sh("input swipe 24 2100 24 1500 400")
-            time.sleep(0.5)
+            self._seen = now
+            self.d.sh("input swipe 24 2000 24 1700 500")
+            time.sleep(0.6)
         return out
 
     # The layers.

@@ -134,3 +134,6 @@ The app opens the engine through a test-only bridge call
 `main.dart`: the chart source list then comes from the test server, and
 downloads may use `http://127.0.0.1`. The app itself never sets it; a
 normal build opens the engine as always.
+
+The weather plugin has its own end-to-end test, with stand-in forecast
+servers: see [e2e-weather.md](e2e-weather.md).

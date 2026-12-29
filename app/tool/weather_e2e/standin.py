@@ -201,6 +201,8 @@ class StandIn(ThreadingHTTPServer):
         self.delay_s = 0.15
         # Hours after its start that a run is on the server.
         self.posted_h = posted_h
+        # The servers' clock stands still, so no new run comes in mid-case.
+        self.now = dt.datetime.now(UTC)
 
     def finish_request(self, request, client_address):
         # The handshake here, in the request's own thread.
@@ -220,7 +222,7 @@ class StandIn(ThreadingHTTPServer):
         self.faults, self.log, self.delay_s = [], [], 0.15
 
     def newest(self):
-        t = dt.datetime.now(UTC) - dt.timedelta(hours=self.posted_h)
+        t = self.now - dt.timedelta(hours=self.posted_h)
         return t.replace(hour=t.hour // 6 * 6, minute=0, second=0, microsecond=0)
 
     def answer(self, host, path):

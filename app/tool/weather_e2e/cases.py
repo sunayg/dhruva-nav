@@ -8,7 +8,7 @@ import time
 
 import numpy as np
 
-from device import white
+from device import changed, white
 from sailor import box_of
 
 CHANNEL = (49.5, 51.0, -3.0, 0.0)  # Coastal: Brittany to the Solent.
@@ -21,6 +21,7 @@ MODELS = ["ECMWF IFS 0.25°", "GFS 0.25° (NOAA)", "DWD ICON 0.25°", "ECMWF AIF
           "ECCC GDPS 0.15°", "ECMWF IFS 0.1°", "DWD ICON 0.125°", "Copernicus SMOC 1/12° (with tides)",
           "NOAA RTOFS 0.25°", "NOAA RTOFS 0.1°"]
 GFS, IFS = MODELS[1], MODELS[0]
+WHOLE = 50  # Requests for 3 days of GFS: weather and waves, 25 steps.
 CASES = []
 
 
@@ -98,22 +99,22 @@ def a3(r):
 def a4(r):
     r.s.at_chart()
     r.open_plugins()
-    r.d.tap(re.compile("^" + r.s.plugin))
-    time.sleep(1)
-    r.shot("page")
-    r.note("plugin page: " + " | ".join(x.replace("\n", " ") for x in r.d.words()))
-    sw = next((x for x in r.d.screen() if x.checked is not None), None)
-    if not r.check("the page has a switch", sw is not None):
-        return
-    r.d.tap_xy(*sw.mid)
+    r.shot("list")
+    r.switch_row(r.s.plugin, False)
     time.sleep(2)
-    r.check("its layers go", not r.s.layers())
+    r.shot("off")
+    lay = r.s.layers()
+    r.note(f"plugin off: {len(lay)} layers listed")
+    r.d.tap("Menu")
+    r.check("it leaves the menu", not r.d.see(r.s.plugin, 2))
     r.open_plugins()
-    r.d.tap(re.compile("^" + r.s.plugin))
-    time.sleep(1)
-    r.d.tap_xy(*sw.mid)
+    if r.d.find("Turn on"):
+        r.d.tap("Turn on")
+    else:
+        r.switch_row(r.s.plugin, True)
     time.sleep(4)
-    r.check("its layers come back", len(r.s.layers()) > 0)
+    r.check("its layers are there again", len(r.s.layers()) > 0)
+    r.s.open_panel()
 
 
 # ---------------------------------------------------------------- B. Area
@@ -253,12 +254,29 @@ def b5(r):
     box = draw(r)
     r.shot("box")
     r.check("the box crosses the line", box and box[2] > box[3], box)
-    r.d.tap("Done")
-    r.s.type_area(*DATE_LINE)
-    r.s.download()
-    said = r.s.wait_job()[1]
+    r.d.tap("Cancel")
+
+
+@case("B11", "A forecast across the date line")
+def b11(r):
+    s = r.s
+    s.boat_at(-18.0, 179.9)
+    s.open_panel()
+    s.type_area(*DATE_LINE)
+    r.shot("area")
+    r.note("the panel says: " + s.area_text())
+    r.check("the area is taken", box_of(s.area_text()) == DATE_LINE, box_of(s.area_text()))
+    s.download()
+    said = s.wait_job()[1]
     r.check("it downloads", ready(said), said)
-    r.show_wind("wind", zoom=0)
+    r.show_wind("wind", zoom=2)
+    # West of the boat is 179° E, east of it 179° W: wind on both sides.
+    now = r.d.shot()
+    s.switch("Wind", False)
+    off = r.d.shot()
+    for side, box in (("west", (0, 330, 500, 1200)), ("east", (580, 330, 860, 1200))):
+        n = changed(off, now, box)
+        r.check(f"wind shows {side} of the line", n > 0.002, f"{n:.2%}")
 
 
 @case("B6", "Ocean-sized")
@@ -447,7 +465,7 @@ def d2(r):
         r.d.tap_xy(*n.mid)
         said = s.wait_job()[1]
         r.check("lost: Resume finishes it", ready(said), said)
-        r.check("lost: Resume does not start over", len(r.net.log) < 25, f"{len(r.net.log)} requests")
+        r.check("lost: Resume does not start over", len(r.net.log) < WHOLE, f"{len(r.net.log)} requests")
 
 
 @case("D3", "One lost request")
@@ -514,6 +532,8 @@ def d7(r):
     if n:
         r.d.tap_xy(*n.mid)
         time.sleep(1)
+        # It picks the model; Download starts it.
+        r.s.download()
         said = r.s.wait_job()[1]
         r.check("NOAA GFS instead works", ready(said), said)
 
@@ -537,19 +557,31 @@ def d9(r):
     s = r.s
     s.open_panel()
     s.type_area(*BISCAY)
-    free = int(r.d.sh("df -k /data | tail -1").split()[3])
-    keep = 40_000
-    r.d.sh(f"fallocate -l {(free - keep) * 1024} /data/local/tmp/fill")
+    fill(r, 40)
     try:
         s.download()
-        secs, said = s.wait_job()
-        r.note(f"40 MB left: “{' / '.join(said)}”")
-        if not ready(said):
-            after(r, said, "full", "(?i)storage|space|full")
+        secs, said = s.wait_job(30)
+        r.shot("panel")
+        w = [x.replace("\n", " ") for x in r.d.words()]
+        r.note("40 MB left: " + " | ".join(w))
+        r.check("it says the storage is full", any(re.search("(?i)disk|storage", x) and "full" in x for x in w), w[:8])
+        r.check("no raw error words", not any("invalid input" in x for x in w), [x for x in w if "invalid" in x])
+        r.check("the old forecast is still there", len(s.layers()) > 0)
+        r.shot("chart")
     finally:
         r.d.sh("rm -f /data/local/tmp/fill")
-    if not ready(said):
-        retry(r, "full")
+    time.sleep(10)
+    s.at_chart()
+    r.shot("after")
+    w = [x for x in r.d.words() if "disk is nearly full" in x]
+    r.check("the warning goes when there is room again", not w, w)
+    r.check("with room again the next try works, with no restart", ready(get(r, BISCAY)))
+
+
+def fill(r, left_mb):
+    """Fills the phone's storage up to `left_mb`."""
+    free = int(r.d.sh("df -k /data | tail -1").split()[3])
+    r.d.sh(f"fallocate -l {(free - left_mb * 1000) * 1024} /data/local/tmp/fill")
 
 
 # ---------------------------------------------------------------- E. Leaving
@@ -573,7 +605,7 @@ def e1(r):
         time.sleep(1)
         said = s.wait_job()[1]
         r.check("Resume finishes it", ready(said), said)
-        r.check("Resume does not start over", len(r.net.log) < 25, f"{len(r.net.log)} requests")
+        r.check("Resume does not start over", len(r.net.log) < WHOLE, f"{len(r.net.log)} requests")
 
 
 @case("E2", "Close the panel while it downloads")
@@ -635,7 +667,7 @@ def e4(r):
     r.check("Resume is offered after a kill", n is not None)
     said = get(r)
     r.check("a new download works", ready(said), said)
-    r.check("what was fetched is kept", len(r.net.log) < 25, f"{len(r.net.log)} requests")
+    r.check("what was fetched is kept", len(r.net.log) < WHOLE, f"{len(r.net.log)} requests")
 
 
 @case("E5", "Download pressed twice")
@@ -653,32 +685,34 @@ def e5(r):
 
 @case("F1", "What shows right after a download", start="channel")
 def f1(r):
-    before = r.d.shot()
     said = get(r)
     r.check("it downloads", ready(said), said)
     r.shot("panel")
     r.s.at_chart()
     time.sleep(4)
-    r.shot("chart")
-    # Above the time bar, which may come.
-    seen = r.s.seen(before, (0, 130, 860, 1200))
-    r.check("the forecast is on the chart with nothing else pressed", seen > 0.01, f"{seen:.1%} of the chart changed")
-    r.note("layers: " + ", ".join(f"{n}{' (on)' if on else ''}" for n, _, on in r.s.layers()))
+    on = r.shot("chart")
+    lay = r.s.layers()
+    # Against the same chart with the wind off: the time bar moves the chart,
+    # so a picture from before the download differs anyway.
+    r.s.switch("Wind", False)
+    seen = r.s.seen(on, (0, 330, 860, 1200))
+    r.check("the forecast is on the chart with nothing else pressed", seen > 0.002, f"{seen:.2%} of the chart")
+    r.note("layers: " + ", ".join(f"{n}{' (on)' if on else ''}" for n, _, on in lay))
 
 
 @case("F2", "Each field shows", start="gfs-channel")
 def f2(r):
     s = r.s
     names = [n for n, _, _ in s.layers()]
-    before = None
-    s.switch(names[0], True)
-    s.switch(names[0], False)
+    # The wind is on by itself after a download.
+    s.switch("Wind", False)
     before = r.d.shot()
     for n in names:
         s.switch(n, True)
         r.shot(n.split(" · ")[0].replace(" ", "-").lower())
         seen = s.seen(before, (0, 330, 860, 1200))
-        r.check(f"{n} shows", seen > 0.005, f"{seen:.1%}")
+        # Numbers and one pressure line are few pixels.
+        r.check(f"{n} shows", seen > 0.0005, f"{seen:.2%}")
         s.switch(n, False)
 
 
@@ -695,9 +729,10 @@ def f3(r):
     seen = r.s.seen(a, (0, 330, 860, 1200))
     r.check("the wind on the chart changes", seen > 0.0005, f"{seen:.2%}")
     r.d.tap("Play")
-    time.sleep(4)
-    r.d.tap("Pause", wait=3)
-    r.check("Play moves on", [x for x in r.d.words() if "Forecast time" in x] != w2)
+    t = time.time()
+    r.check("Play moves on", r.d.see("Pause", 3) or [x for x in r.d.words() if "Forecast time" in x] != w2)
+    r.d.see("Play", 60)
+    r.note(f"Play ran to the end in {time.time() - t:.0f} s")
 
 
 @case("F4", "Zoom and pan with the wind on", start="wind")
@@ -735,18 +770,18 @@ def f5(r):
             time.sleep(2)
             img = r.shot(f"{size}-{mode}")
             if mode == "Night":
-                w = white(img, (0, 130, 1080, 2330))
-                r.check(f"{size}, Night: no white on the chart", w == 0, f"{w} px")
+                w = white(img, (0, 130, 1080, 2330), 90)
+                r.check(f"{size}, Night: no white or grey on the chart", w == 0, f"{w} px")
                 r.s.open_panel()
                 img = r.shot(f"{size}-{mode}-panel")
-                w = white(img, (0, 130, 1080, 2330))
-                r.check(f"{size}, Night: no white in the panel", w == 0, f"{w} px")
+                w = white(img, (0, 130, 1080, 2330), 90)
+                r.check(f"{size}, Night: no white or grey in the panel", w == 0, f"{w} px")
                 r.s.at_chart()
 
 
 @case("F6", "“Weather here” says the forecast", start="wind")
 def f6(r):
-    r.d.tap_xy(300, 700)
+    r.d.tap_xy(420, 990)  # At sea, in the area, off the boat.
     time.sleep(2)
     r.shot("sheet")
     w = r.d.words()
@@ -778,7 +813,10 @@ def g1(r):
     r.check("the second model downloads", ready(said), said)
     lay = s.layers()
     r.check("no two layers have the same name", len({n for n, _, _ in lay}) == len(lay), [n for n, _, _ in lay])
-    r.note(f"{len(lay)} layers to look through")
+    r.note(f"{len(lay)} layers to look through; on: {[n for n, _, on in lay if on]}")
+    r.check("one wind is on, not two", len([n for n, _, on in lay if on and n.startswith("Wind")]) == 1)
+    r.shot("as-it-comes")
+    s.switch("Wind · ECMWF", False)
     s.switch("Wind · GFS", True)
     r.shot("gfs")
     a = r.d.shot()

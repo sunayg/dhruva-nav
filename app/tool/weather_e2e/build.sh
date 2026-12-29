@@ -18,7 +18,7 @@ JOBS=${JOBS:-3} dhruva-build env -C "$APP" "PATH=$PATH" \
   flutter build apk --release --target-platform android-x64 \
   --android-project-arg=e2e-net=1
 APK=$APP/build/app/outputs/flutter-apk/app-release.apk
-unzip -p "$APK" lib/x86_64/libdhruva_bridge.so | grep -aqF e2e-net.json || {
+unzip -p "$APK" lib/x86_64/libdhruva_bridge.so | grep -acF e2e-net.json >/dev/null || {
   echo "The stand-in hook is not in this build." >&2
   exit 1
 }

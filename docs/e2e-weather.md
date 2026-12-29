@@ -24,6 +24,7 @@ app, and checked state more than the screen. So this test:
 | `standin.py`, `grib2.py` | Stand-in NOAA and grib.bosun.io servers, with made-up weather that is known in advance, and faults on request |
 | `device.py` | The emulator: boot, touch, read the screen, screenshots, network |
 | `cases.py` | The cases below |
+| `flow.py` | The same for the new weather flow: its words, and cases N1 to N11 |
 | `run.py` | Runs them and writes `report.md`, `results.json` and screenshots |
 
 `e2e-net` lets a file in the app's data folder send plugins to the stand-in
@@ -57,7 +58,8 @@ plugins: the words, and the way to turn it on. A4 plugin off and on again.
 **B. Area, by touch.** B1 draw a coastal area. B2 harbour-sized (5 nm). B3
 move and resize a drawn area. B4 redraw after the chart moved elsewhere. B5
 across the date line. B6 ocean-sized: refused or asked, and why. B7 no width
-or height. B8 typed corners, wrong ones too. B9 around a followed route.
+or height. B8 typed corners, wrong ones too. B10 the keyboard
+leaves the field in sight. B11 a forecast across the date line.
 
 **C. Download, each model.** C1 each of the 11 models gives its fields. C2
 GFS with one field, each step length. C3 an area smaller than a grid square,
@@ -85,7 +87,16 @@ model, two areas: told apart. G3 a new run over an old one. G4 delete one:
 its layers go. G5 an old forecast says so. G6 after a restart: forecasts,
 layers and the panel's choices.
 
-**H. Routing.** H1 Routing names and uses the forecast shown.
+Routing is left out: this test runs with the weather plugin alone.
+
+**N. The new weather flow** (`--flow`, see the
+[design](superpowers/specs/2026-12-29-weather-flow-design.md)). N1 wind in
+three taps. N2 Get pressed right after a move. N3 the date line. N4 What. N5
+Which. N6 Update, and one that fails. N7 no internet. N8 hide and show. N9
+outside the forecast. N10 far out. N11 Night. `--flow` also runs the shared
+cases of A, C, D, E, F and G, and leaves out those of the old panel. It was
+written before that build existed: expect to correct a few words on its first
+run.
 
 **R. Real servers** (`--real`). R1 NOAA, small coastal area, 1 day. R2 the
 same from ECMWF.
