@@ -13,9 +13,12 @@
 //! age of the oldest of them; only the newest (`Layer::pick`) is pinned, the others
 //! are left to the store's own room rules and are never deleted at once.
 //! An upload still arriving is no run.
-//! Which layers are on is not chosen layer by layer: one forecast shows at
-//! a time, as the weather view says ([`super::weather_view`]). Only the look
-//! of a layer is kept, under the same identity ([`choice_key`]).
+//! The user's choice for a layer (on or off, and the look) is kept in the
+//! plugin store under the same identity ([`choice_key`]), so the next
+//! download is shown as the last was. A layer that was never chosen is
+//! off, with the quantity's default look. One exception ([`first_wind`]):
+//! until a person has switched a wind layer on or off, the wind downloaded
+//! last is on, so a first forecast is seen on the chart.
 //!
 //! A **look** is `barbs`, `arrows`, `isolines` (`isolines_fine` is the same
 //! with lines every 2 hPa), `shading` or `numbers`. `shading` is an RGBA
@@ -64,7 +67,6 @@ use dhruva_s52::drawlist::{DrawItem, DrawList};
 
 use super::fields::FieldStore;
 use super::store::PluginStore;
-use super::weather_view::{self, WeatherGroup};
 use super::{PluginState, lock};
 use crate::engine::{Engine, checked_tile};
 use crate::error::EngineError;
@@ -514,40 +516,40 @@ impl FieldRender {
 
 /// One run of a field layer (one dataset), its parts joined.
 #[derive(Clone)]
-pub(super) struct Group {
+struct Group {
     /// The run's own id (publisher, dataset, quantity, level).
-    pub(super) run_id: String,
-    pub(super) publisher: String,
-    pub(super) dataset: String,
-    pub(super) quantity: FieldQuantity,
-    pub(super) level: FieldLevel,
-    pub(super) source: String,
-    pub(super) run_ms: i64,
-    pub(super) valid_times: Vec<i64>,
+    run_id: String,
+    publisher: String,
+    dataset: String,
+    quantity: FieldQuantity,
+    level: FieldLevel,
+    source: String,
+    run_ms: i64,
+    valid_times: Vec<i64>,
     /// Field ids, part 0 first.
-    pub(super) ids: Vec<(u8, String)>,
-    pub(super) areas: Vec<Bbox>,
-    pub(super) generation: u64,
+    ids: Vec<(u8, String)>,
+    areas: Vec<Bbox>,
+    generation: u64,
     /// The latest generation of its parts: the order the runs came in.
-    pub(super) newest_gen: u64,
+    newest_gen: u64,
     /// No read of any part's file has failed.
-    pub(super) readable: bool,
+    readable: bool,
     /// The field this layer is drawn with besides its own: the wave period
     /// that gives the length of a wave direction's arrows.
-    pub(super) aux: Option<String>,
+    aux: Option<String>,
 }
 
 /// A field layer: every run of one (publisher, model, quantity, level),
 /// newest first. One run is shown at each place ([`Layer::shown`]).
-pub(super) struct Layer {
-    pub(super) id: String,
-    pub(super) publisher: String,
-    pub(super) source: String,
-    pub(super) quantity: FieldQuantity,
-    pub(super) level: FieldLevel,
-    pub(super) runs: Vec<Group>,
+struct Layer {
+    id: String,
+    publisher: String,
+    source: String,
+    quantity: FieldQuantity,
+    level: FieldLevel,
+    runs: Vec<Group>,
     /// Changes when any run's data does.
-    pub(super) generation: u64,
+    generation: u64,
 }
 
 impl Layer {
@@ -636,7 +638,7 @@ pub fn choice_key(q: FieldQuantity, level: FieldLevel) -> (String, String) {
     (format!("{q:?}"), level_text(level))
 }
 
-pub(super) fn choice_of(
+fn choice_of(
     prefs: &PluginStore,
     publisher: &str,
     source: &str,
@@ -647,9 +649,22 @@ pub(super) fn choice_of(
     prefs.field_choice(publisher, source, &quantity, &level)
 }
 
+/// The id of the wind layer that is on without being chosen: the one
+/// downloaded last, as two winds over each other can't be read. None once a
+/// person has switched any wind layer on or off: from then on only what they
+/// chose counts.
+fn first_wind(prefs: &PluginStore, layers: &[Layer]) -> Option<String> {
+    let newest = layers
+        .iter()
+        .filter(|l| l.quantity == FieldQuantity::WindMps)
+        .max_by_key(|l| l.runs.iter().map(|g| g.newest_gen).max())?;
+    let chosen = prefs.any_field_choice(&choice_key(newest.quantity, newest.level).0);
+    (!chosen).then(|| newest.id.clone())
+}
+
 /// The field layers of the store, runs newest first. Parts of a run are
 /// joined; a wave direction knows the period of its own run.
-pub(super) fn layers_of(fields: &FieldStore) -> Vec<Layer> {
+fn layers_of(fields: &FieldStore) -> Vec<Layer> {
     let mut by: BTreeMap<String, Group> = BTreeMap::new();
     for (info, generation, readable) in fields.list_for_layers() {
         let meta = &info.meta;
@@ -728,22 +743,25 @@ pub(super) fn layers_of(fields: &FieldStore) -> Vec<Layer> {
     layers.into_values().collect()
 }
 
-/// The shown datasets, for [`FieldStore::set_pin_source`]: for each layer
-/// that is on, the run shown at the chart time (`chart_ms`). Older runs are
-/// not pinned: the store's room rules may drop them. No field is read.
+/// The shown datasets from the layer prefs, for
+/// [`FieldStore::set_pin_source`]: for each layer that is on, the run shown
+/// at the chart time (`chart_ms`). Older runs are not pinned: the store's
+/// room rules may drop them. No field is read.
 pub fn pin_source(
     prefs: Arc<PluginStore>,
     chart_ms: Arc<dyn Fn() -> i64 + Send + Sync>,
 ) -> super::fields::PinSource {
     Arc::new(move |fields: &FieldStore| {
         let at = chart_ms();
-        let layers = layers_of(fields);
-        let view = weather_view::resolve(Some(&prefs), &layers);
         let mut shown: Vec<(String, String)> = Vec::new();
-        for l in &layers {
+        let layers = layers_of(fields);
+        let first = first_wind(&prefs, &layers);
+        for l in layers {
+            let on = choice_of(&prefs, &l.publisher, &l.source, l.quantity, l.level)
+                .map_or(first.as_ref() == Some(&l.id), |(on, _)| on);
             let g = l.pick(at);
             let key = (g.publisher.clone(), g.dataset.clone());
-            if view.is_on(l) && !shown.contains(&key) {
+            if on && !shown.contains(&key) {
                 shown.push(key);
             }
         }
@@ -825,12 +843,29 @@ impl Engine {
             return Vec::new();
         };
         let layers = layers_of(m.fields());
-        let view = weather_view::resolve(m.store().map(|s| &**s), &layers);
+        let first = m.store().and_then(|s| first_wind(s, &layers));
         let entries: Vec<Entry> = layers
             .into_iter()
             .map(|layer| {
-                let on = view.is_on(&layer);
-                let look = view.look_of(m.store().map(|s| &**s), &layer);
+                let looks = looks_of(layer.quantity);
+                let pref = m.store().and_then(|s| {
+                    choice_of(
+                        s,
+                        &layer.publisher,
+                        &layer.source,
+                        layer.quantity,
+                        layer.level,
+                    )
+                });
+                let (on, look) = match pref {
+                    Some((on, look)) => (
+                        on,
+                        FieldLook::parse(&look)
+                            .filter(|l| looks.contains(l))
+                            .unwrap_or(looks[0]),
+                    ),
+                    None => (first.as_ref() == Some(&layer.id), looks[0]),
+                };
                 Entry { layer, on, look }
             })
             .collect();
@@ -900,9 +935,9 @@ impl Engine {
             .collect()
     }
 
-    /// Keep a layer's look, and show its forecast (`on`) or hide the
-    /// weather (`!on`, when the layer is showing). The app's switches use
-    /// it until the weather buttons replace them.
+    /// Turn a field layer on or off and choose its look. A look the
+    /// quantity does not have is refused. Kept by the engine, over restarts
+    /// (the field itself is not).
     pub fn set_field_layer(&self, id: &str, on: bool, look: FieldLook) -> Result<()> {
         let m = self.plugin_mgr()?;
         let entries = self.field_entries();
@@ -918,47 +953,22 @@ impl Engine {
             )));
         }
         let (quantity, level) = choice_key(e.layer.quantity, e.layer.level);
-        let store = m
-            .store()
-            .ok_or_else(|| EngineError::InvalidInput("plugins are not available".into()))?;
-        // Stored as on: a look alone must not read as "switched off".
-        store.set_field_choice(
-            &e.layer.publisher,
-            &e.layer.source,
-            &quantity,
-            &level,
-            true,
-            look.as_str(),
-        )?;
-        let wind = (e.layer.quantity == FieldQuantity::WindMps).then_some(look);
-        let group = WeatherGroup::of(e.layer.quantity);
-        let (publisher, source, was_on) = (e.layer.publisher.clone(), e.layer.source.clone(), e.on);
-        if let Some(wind) = wind {
-            self.store_wind_look(wind)?;
-        }
-        if on {
-            self.show_weather_model(&publisher, &source)?;
-            if let Some(g) = group {
-                self.show_weather_group(g)?;
-            }
-        } else if was_on {
-            self.set_weather_hidden(true)?;
-        } else {
-            self.view_changed();
-        }
-        Ok(())
-    }
-
-    /// The shown set or a look changed: pin what is on again and tell the
-    /// app and the plugins.
-    pub(super) fn view_changed(&self) {
-        let Some(m) = self.plugin_manager() else {
-            return;
-        };
+        m.store()
+            .ok_or_else(|| EngineError::InvalidInput("plugins are not available".into()))?
+            .set_field_choice(
+                &e.layer.publisher,
+                &e.layer.source,
+                &quantity,
+                &level,
+                on,
+                look.as_str(),
+            )?;
+        // The shown set changed.
         self.field_entries();
         m.shared
             .inbox
             .push_ctl(super::supervisor::Cmd::FieldLayerChanged);
+        Ok(())
     }
 
     /// The steps of the field layers that are on.

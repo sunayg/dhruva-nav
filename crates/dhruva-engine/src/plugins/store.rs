@@ -19,7 +19,7 @@ use crate::error::EngineError;
 type Result<T> = std::result::Result<T, EngineError>;
 
 /// Schema version stored in `PRAGMA user_version`.
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 3;
 
 /// Strikes kept per plugin (older ones are dropped; the rule only needs
 /// the last few minutes).
@@ -101,33 +101,6 @@ CREATE TABLE field_choices (
     PRIMARY KEY (plugin, source, quantity, level)
 );
 ";
-
-/// What version 4 adds: what weather shows (weather flow design), one row.
-/// `publisher` and `source` are empty while nothing was picked or
-/// downloaded. The `on_` column of `field_choices` is no longer obeyed; it is
-/// only read while this table is empty, to carry an old choice over.
-const SCHEMA_V4: &str = "
-CREATE TABLE weather_view (
-    id             INTEGER PRIMARY KEY CHECK (id = 0),
-    publisher      TEXT NOT NULL,
-    source         TEXT NOT NULL,
-    group_         TEXT NOT NULL,
-    pressure_lines INTEGER NOT NULL,
-    wind_look      TEXT NOT NULL,
-    hidden         INTEGER NOT NULL
-);
-";
-
-/// The stored weather view. The strings are checked where they are read.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ViewRow {
-    pub publisher: String,
-    pub source: String,
-    pub group: String,
-    pub pressure_lines: bool,
-    pub wind_look: String,
-    pub hidden: bool,
-}
 
 /// Move the version 2 choices (by layer id: `publisher/dataset/quantity/
 /// level`) to version 3. Several datasets of one thing become one choice:
@@ -423,10 +396,6 @@ impl PluginStore {
                 migrate_field_choices(&tx)?;
                 tx.pragma_update(None, "user_version", 3)?;
             }
-            if version < 4 {
-                tx.execute_batch(SCHEMA_V4)?;
-                tx.pragma_update(None, "user_version", 4)?;
-            }
             tx.commit()?;
         }
         Ok(PluginStore {
@@ -657,57 +626,17 @@ impl PluginStore {
             .flatten()
     }
 
-    /// From a store made before the weather view: was any field layer
-    /// chosen at all, and was any left on. A read that fails counts as
-    /// "chosen and all off", so nothing comes on by itself.
-    pub fn old_field_switches(&self) -> (bool, bool) {
+    /// Whether a person ever chose on or off for a field layer of this
+    /// quantity, of any plugin, model and level. A read that fails counts as
+    /// chosen, so nothing comes on by itself.
+    pub fn any_field_choice(&self, quantity: &str) -> bool {
         self.lock()
             .query_row(
-                "SELECT count(*), count(*) FILTER (WHERE on_ != 0) FROM field_choices",
-                [],
-                |r| Ok((r.get::<_, i64>(0)? > 0, r.get::<_, i64>(1)? > 0)),
+                "SELECT EXISTS (SELECT 1 FROM field_choices WHERE quantity = ?1)",
+                [quantity],
+                |r| r.get(0),
             )
-            .unwrap_or((true, false))
-    }
-
-    /// What weather shows, or `None` when nothing was ever picked.
-    pub fn weather_view_row(&self) -> Option<ViewRow> {
-        self.lock()
-            .query_row(
-                "SELECT publisher, source, group_, pressure_lines, wind_look, hidden \
-                 FROM weather_view WHERE id = 0",
-                [],
-                |r| {
-                    Ok(ViewRow {
-                        publisher: r.get(0)?,
-                        source: r.get(1)?,
-                        group: r.get(2)?,
-                        pressure_lines: r.get::<_, i64>(3)? != 0,
-                        wind_look: r.get(4)?,
-                        hidden: r.get::<_, i64>(5)? != 0,
-                    })
-                },
-            )
-            .optional()
-            .ok()
-            .flatten()
-    }
-
-    pub fn set_weather_view_row(&self, v: &ViewRow) -> Result<()> {
-        self.lock().execute(
-            "INSERT OR REPLACE INTO weather_view \
-             (id, publisher, source, group_, pressure_lines, wind_look, hidden) \
-             VALUES (0, ?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
-                v.publisher,
-                v.source,
-                v.group,
-                v.pressure_lines,
-                v.wind_look,
-                v.hidden
-            ],
-        )?;
-        Ok(())
+            .unwrap_or(true)
     }
 
     pub fn set_field_choice(

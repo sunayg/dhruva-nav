@@ -2671,9 +2671,6 @@ impl Sup {
         match owner {
             Some((pid, job)) => {
                 if let Some(job) = job {
-                    super::weather_view::job_ended(&self.store, &self.shared.fields, &pid);
-                    self.shared.fields.repin();
-                    self.fields_gate.mark();
                     let ended = match &result {
                         Ok(CallOutput::Value(Value::Text(t))) => Ok(Some(t.as_str())),
                         Ok(_) => Ok(None),
@@ -4357,9 +4354,6 @@ impl Sup {
         let may_read_others = self.may(id, Permission::FieldsRead).is_ok();
         let (shared, plugin) = (self.shared.clone(), id.to_string());
         let fields = self.shared.fields.clone();
-        // Published by a job a person's press started: a download.
-        let downloading = matches!(request, Request::FieldCommit { .. }) && p.job.is_some();
-        let (view_shared, view_plugin) = (self.shared.clone(), id.to_string());
         let (inbox_shared, fields_after) = (self.shared.clone(), self.shared.fields.clone());
         let (epoch, want) = (p.epoch.clone(), p.epoch.load(Ordering::SeqCst));
         let work: FileWork = Box::new(move || {
@@ -4374,17 +4368,6 @@ impl Sup {
                 }
                 let result = catch_unwind(AssertUnwindSafe(work))
                     .unwrap_or_else(|_| Err(HostError::Failed("the field call failed".into())));
-                // Before the answer, so the view is right when the job goes
-                // on. The change is made even if the run has stopped.
-                if downloading
-                    && let Ok(Reply::FieldId(field)) = &result
-                    && let Some(store) = &view_shared.store
-                {
-                    let fields = &view_shared.fields;
-                    super::weather_view::downloaded(store, fields, &view_plugin, field);
-                    fields.repin();
-                    view_shared.inbox.push_ctl(Cmd::FieldLayerChanged);
-                }
                 if epoch.load(Ordering::SeqCst) == want
                     && outbox.push(ToHost::Reply { req, result }).is_err()
                 {
