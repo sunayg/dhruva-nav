@@ -1,6 +1,11 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Weather flow: design
 
+**Later the same day, parts of this were replaced:** the panels by
+`2026-12-29-simpler-panels-design.md`, and how wind, waves and current look
+by `2026-12-29-wind-look-design.md` (barbs, and stepped Sunset wind
+colours). Where they differ from this text or its prototype, they win.
+
 Date: 2026-12-29. Status: **approved by the user for 1.0: the flow (§2, §3),
 then the rewritten §4 and §5 the same day.** Points
 marked (my call) were settled while writing this.
