@@ -8,7 +8,9 @@ import json
 import re
 import sys
 import time
+import tomllib
 import traceback
+import zipfile
 from pathlib import Path
 
 import standin
@@ -26,7 +28,12 @@ class Run:
     def __init__(self, dev, app, net, a, out):
         self.d, self.app, self.net, self.out = dev, app, net, out
         self.plugin, self.old = a.plugin, a.old
-        self.flow = a.flow
+        self.flow, self.apk = a.flow, a.apk
+        self.other, self.routing, self.draft = a.other, a.routing, a.draft_app
+        if self.routing:
+            t = tomllib.loads(zipfile.ZipFile(self.routing).read("plugin.toml").decode())
+            self.routing_id, self.routing_name = t["id"], t["name"]
+        self.dp = int(re.search(r"(\d+)\D*$", dev.sh("wm density"))[1]) / 160
         self.s = (FlowSailor if a.flow else Sailor)(dev, app, net, a.name)
         self.cid, self.results, self.states = "", [], set()
 
@@ -213,12 +220,15 @@ def main():
     p.add_argument("--real", action="store_true", help="the cases on the real servers, and only those")
     p.add_argument("--attach", action="store_true", help="use the emulator that is already running")
     p.add_argument("--flow", action="store_true", help="the new weather flow: its own cases, and the shared ones")
+    p.add_argument("--other", type=Path, help="with --flow: another plugin with chart buttons (Harbours)")
+    p.add_argument("--routing", type=Path, help="with --flow: the Routing plugin of the draft release")
+    p.add_argument("--draft-app", type=Path, help="with --flow: a folder with the draft release's x86_64 split APKs")
     p.add_argument("--list", action="store_true")
     a = p.parse_args()
     # The old panel's own cases: corners, layer switches, its rows.
-    old = {"B1", "B2", "B3", "B4", "B5", "B7", "B8", "B10", "B11", "C1", "C2", "C3", "F2", "F4", "F5", "G1", "G2", "G3",
-           "G4", "G6"}
-    cases = [c for c in CASES if c[0] not in old] + FLOW if a.flow else CASES
+    old = {"B1", "B2", "B3", "B4", "B5", "B7", "B8", "B10", "B11", "C2", "F4", "F5", "F7", "G1", "G3"}
+    anew = {c[0] for c in FLOW}
+    cases = [c for c in CASES if c[0] not in old | anew] + FLOW if a.flow else CASES
     if a.list:
         for cid, title, _, real, _ in cases:
             print(f"{cid:4} {title}{'  (real servers)' if real else ''}")
@@ -234,7 +244,6 @@ def main():
     try:
         app = App(dev)
         run = Run(dev, app, net, a, a.out)
-        run.apk = a.apk
         app.use_standin(net.server_port, a.out / "certs/ca.der")
         start = app.start
         # Every start of the app has the stand-in, except on the real servers.

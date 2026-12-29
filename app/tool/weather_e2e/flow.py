@@ -11,20 +11,24 @@ cannot find something."""
 import re
 import time
 
-from cases import BISCAY, CHANNEL, IFS, OCEAN, get, ready
-from device import Missing, changed, white
+from cases import BISCAY, CHANNEL, GFS, IFS, MODELS, OCEAN, SOLENT, WHOLE, after, fill, get, ready, retry
+from device import DATA, Missing, changed, white
 from sailor import Sailor
+from standin import axis, fields
 
 GET = re.compile(r"^Get forecast")
 AGE = r"(just now|\d+ (min|h|days?) old)"
 WHICH = re.compile(r"^\S.*,\s*" + AGE)  # "GFS, 6 h old"
 WHATS = ("Wind", "Gusts", "Waves", "Rain", "Pressure", "Current")
 WHAT = re.compile(rf"^({'|'.join(WHATS)})\b")
-SHORT = {"ECMWF IFS 0.25°": "ECMWF", "GFS 0.25° (NOAA)": "GFS", "DWD ICON 0.25°": "ICON"}
+SHORT = dict(zip(MODELS, ("ECMWF", "GFS", "ICON", "AIFS", "ARPEGE", "GDPS", "ECMWF fine", "ICON fine", "SMOC",
+                          "RTOFS", "RTOFS fine")))
+SEA = (0, 330, 860, 1000)  # The chart, clear of the buttons on it.
 FLOW = []
 
 
 def case(cid, title, start="channel"):
+    """A case with the id of one in cases.py takes its place."""
     def add(f):
         FLOW.append((cid, title, start, False, f))
         return f
@@ -56,13 +60,43 @@ class FlowSailor(Sailor):
 
     def model(self, title):
         self.tap_in_panel(re.compile("^Model"))
-        self.d.tap(re.compile("^" + SHORT.get(title, title)), last=True)
+        n = self.in_panel(re.compile(rf"^{SHORT.get(title, title)}(\n|$)"), None)
+        if not n:
+            raise Missing(f"no model {title!r}: {self.d.words()}")
+        self.d.tap_xy(*n.mid)
         time.sleep(1)
+
+    def in_panel(self, what, down=None):
+        """As the old one, but the panel may have closed by itself: a finger
+        that scrolls on the bare chart would move it."""
+        w = self.d.screen()
+        n = self.d.find(what, w)
+        if n:
+            return super().in_panel(what, down) if self.d.find("Close", w) else n
+        if not self.d.find("Close", w):
+            self.menu_panel()
+        return super().in_panel(what, down)
+
+    def menu_panel(self):
+        self.at_chart()
+        self.d.tap("Menu")
+        self.d.tap(self.plugin)
+        time.sleep(1.5)
+
+    def pick(self, button, row):
+        """One of the chart's two buttons, and a row of its panel."""
+        self.at_chart()
+        self.d.tap(button)
+        time.sleep(1)
+        self.tap_in_panel(row)
+        self.at_chart()
+        time.sleep(3)
 
     def download(self, yes=True):
         n = self.in_panel(GET)
         if not n or not n.on:
             return False
+        self.d.sh("touch /data/local/tmp/mark")
         self.d.tap_xy(*n.mid)
         time.sleep(1)
         if yes and self.d.find(re.compile(r"MB\. ")):
@@ -75,26 +109,33 @@ class FlowSailor(Sailor):
         n = self.d.find(self.BUSY)
         return n and n.text
 
-    def wait_job(self, wait=120):
-        """The panel closes by itself; the chip on the chart has the rest."""
-        t, last = time.time(), []
-        while time.time() - t < wait:
-            w = self.d.words()
-            if any("not running" in x for x in w):
-                return time.time() - t, w
-            if not any(self.BUSY.search(x) for x in w):
-                last = self.chip(w)
-                if last or self.d.find(WHICH):
-                    return time.time() - t, last or ["Forecast ready"]
-            time.sleep(0.4)
-        return None, last
+    BAD = re.compile(r"No internet|not answering|is busy|has a fault|damaged|web page|Can't reach|Up to date|"
+                     r"nearly full|has stopped|Stopped|cancelled|kept|Internet off|connection|Resume")
 
-    def chip(self, w):
-        """The lines under the plugin's name on the chart, with a success said
-        the way the old panel did, for the shared cases."""
-        out = [x.replace("\n", " ") for x in w
-               if re.search(r"ready|No internet|answer|Storage|full|Stopped|kept|Up to date|busy|later|fail", x)]
-        return ["Forecast ready: " + x if re.search(r"\bready\b", x) else x for x in out]
+    def wait_job(self, wait=120):
+        """The panel closes by itself and the chip has the rest. A good end's
+        chip goes after 4 s and any other stays, so quiet with a new forecast
+        on the disk is a good end."""
+        t, quiet = time.time(), None
+        while time.time() - t < wait:
+            w = [x.replace("\n", " ") for x in self.d.words()]
+            if any(self.BUSY.search(x) for x in w):
+                quiet = None
+            else:
+                bad = [x for x in w if self.BAD.search(x)]
+                if bad:
+                    return time.time() - t, bad
+                quiet = quiet or time.time()
+                if self.new_file():
+                    return time.time() - t, ["Forecast ready"]
+                if time.time() - quiet > 10:
+                    return time.time() - t, ["(it says nothing)"]
+            time.sleep(0.4)
+        return None, []
+
+    def new_file(self):
+        return bool(self.d.sh(f"find {DATA}/files/plugins/*/data/datasets -name index.json "
+                              "-newer /data/local/tmp/mark", check=False).strip())
 
     def buttons(self):
         """The words on the What and Which buttons; None where there is none."""
@@ -127,9 +168,7 @@ class FlowSailor(Sailor):
         time.sleep(3)
 
     def show_again(self):
-        self.d.tap("Menu")
-        self.d.tap(self.plugin)
-        time.sleep(1)
+        self.menu_panel()
         n = self.in_panel("Show on the chart")
         s = next(x for x in self.d.screen() if x.checked is not None and x.box[1] < n.box[3] and x.box[3] > n.box[1])
         if not s.checked:
@@ -144,6 +183,43 @@ class FlowSailor(Sailor):
         rows = [x.text.split("\n") for x in self.d.screen() if re.search(AGE, x.text)]
         self.at_chart()
         return rows
+
+
+def boxes(r):
+    """The areas asked for so far: {(south, north, west, east)}."""
+    out = set()
+    for _, url, _ in r.net.log:
+        q = {k: float(v) for k, v in re.findall(r"(\w+)=(-?\d+(?:\.\d+)?)(?=&|$)", url)}
+        for keys in (("bottomlat", "toplat", "leftlon", "rightlon"), ("latmin", "latmax", "lonmin", "lonmax")):
+            if all(k in q for k in keys):
+                out.add(tuple(q[k] for k in keys))
+    return out
+
+
+def seen_wind(r, box=SEA):
+    """The share of `box` that the plugin's own drawing covers."""
+    on = r.d.shot()
+    r.s.switch("Wind", False)
+    off = r.d.shot()
+    r.s.show_again()
+    time.sleep(3)
+    return changed(off, on, box)
+
+
+def later(r, hours):
+    """The phone's clock and the servers' `hours` on, the app started anew."""
+    import datetime as dt
+    r.app.kill()
+    now = int(r.d.sh("date +%s"))
+    r.d.sh(f"settings put global auto_time 0; date @{now + int(hours * 3600)}")
+    r.net.now += dt.timedelta(hours=hours)
+    r.begin()
+
+
+def back_to_now(r, was):
+    r.app.kill()
+    r.net.now = was
+    r.d.sh(f"date @{int(time.time())}; settings put global auto_time 1")
 
 
 def onwards(r, area=CHANNEL):
@@ -182,38 +258,53 @@ def n1(r):
 def n2(r):
     r.s.open_panel()
     r.net.log.clear()
+    r.s.download()
+    r.check("it downloads", ready(r.s.wait_job()[1]))
+    first = next(iter(boxes(r)), None)
+    r.s.open_panel()
+    r.net.log.clear()
     # One shell line, so the press comes within a moment of the drag.
     n = r.d.find(GET)
-    r.d.sh(f"input swipe 700 500 300 500 200; input tap {n.mid[0]} {n.mid[1]}")
+    r.d.sh(f"touch /data/local/tmp/mark; input swipe 700 500 300 500 200; input tap {n.mid[0]} {n.mid[1]}")
     said = r.s.wait_job()[1]
-    r.check("it downloads", ready(said), said)
-    west = [float(m[1]) for u in (x[1] for x in r.net.log) if (m := re.search(r"leftlon=(-?[\d.]+)", u))]
-    r.note(f"west edge asked for: {west[:1]}")
-    time.sleep(3)
-    r.shot("after")
-
-
-@case("N3", "Near the date line")
-def n3(r):
-    r.s.boat_at(-18.0, 179.9)
-    r.s.open_panel()
-    r.shot("get")
-    r.net.log.clear()
-    r.s.download()
-    said = r.s.wait_job()[1]
-    r.check("it downloads", ready(said), said)
-    edges = [re.search(r"leftlon=(-?[\d.]+)&rightlon=(-?[\d.]+)", x[1]) for x in r.net.log]
-    got = {(float(m[1]), float(m[2])) for m in edges if m}
-    r.check("both sides of the line are asked for", any(e >= 179 for _, e in got) and any(w < 0 for w, _ in got), got)
-    r.check("nothing is unreadable", not any("Unreadable" in x for x in r.d.words()))
+    r.check("it downloads after the move", ready(said), said)
+    second = next(iter(boxes(r)), None)
+    if r.check("both areas were asked for", first and second, (first, second)):
+        wide = first[3] - first[2]
+        # 400 px of a frame at most 1080 px wide, to the east.
+        r.check("the area is the one after the move", second[2] - first[2] > 0.25 * wide, (first, second))
+        r.check("and as wide", abs(second[3] - second[2] - wide) <= 0.5, (first, second))
     r.s.at_chart()
     time.sleep(3)
-    r.shot("wind")
-    on = r.d.shot()
-    r.s.switch("Wind", False)
-    off = r.d.shot()
-    for side, box in (("west", (0, 330, 500, 1000)), ("east", (580, 330, 860, 1000))):
-        r.check(f"wind shows {side} of the boat", changed(off, on, box) > 0.001)
+    r.shot("after")
+    n = seen_wind(r, (430, 330, 860, 1000))
+    r.check("the wind is on the part moved to", n > 0.0005, f"{n:.2%}")
+
+
+@case("N3", "Across the date line, both servers")
+def n3(r):
+    for name in (GFS, IFS):
+        r.app.load("channel")
+        r.begin()
+        r.s.boat_at(-18.0, 179.9)
+        r.s.open_panel()
+        r.s.model(name)
+        r.shot(f"{SHORT[name]}-get")
+        r.net.log.clear()
+        r.s.download()
+        said = r.s.wait_job()[1]
+        r.check(f"{name}: it downloads", ready(said), said)
+        got = boxes(r)
+        # Asked for as one box over the line, or as one on each side.
+        r.check(f"{name}: both sides are asked for", any(b[2] > b[3] or b[3] > 180 for b in got) or
+                (any(b[2] > 0 for b in got) and any(b[3] < 0 for b in got)), got)
+        r.check(f"{name}: nothing is unreadable", not any("Unreadable" in x for x in r.d.words()))
+        r.s.at_chart()
+        time.sleep(3)
+        r.shot(f"{SHORT[name]}-wind")
+        for side, box in (("west", (0, 330, 500, 1000)), ("east", (580, 330, 860, 1000))):
+            n = seen_wind(r, box)
+            r.check(f"{name}: wind shows {side} of the line", n > 0.001, f"{n:.2%}")
 
 
 @case("N4", "The What button")
@@ -256,23 +347,38 @@ def n5(r):
     r.check("and the picture", changed(img, r.shot("gfs"), (0, 330, 860, 1000)) > 0.002)
 
 
+def update(r):
+    r.d.tap(WHICH)
+    r.d.sh("touch /data/local/tmp/mark")
+    r.s.tap_in_panel(re.compile("^Update"))
+
+
 @case("N6", "Update: a newer run, then a failed one")
 def n6(r):
     onwards(r)
     r.net.posted_h = 5 - 6
     try:
         r.net.fault("silent", seconds=300)
-        r.d.tap(WHICH)
-        r.s.tap_in_panel(re.compile("^Update"))
+        update(r)
         said = r.s.wait_job(200)[1]
         r.shot("failed")
         r.check("a silent server is named, and what still shows",
                 any(re.search("not answering", x) for x in r.d.words() + said), said)
         r.check("the old forecast still shows", bool(r.s.layers()))
         r.net.reset()
+        r.net.delay_s = 1
         r.s.at_chart()
-        r.d.tap(WHICH)
-        r.s.tap_in_panel(re.compile("^Update"))
+        update(r)
+        time.sleep(8)
+        r.d.online(False)
+        said = r.s.wait_job(60)[1]
+        r.shot("cut")
+        r.check("cut half way: it says so", bool(said) and not ready(said), said)
+        r.check("cut half way: the old forecast still shows", bool(r.s.layers()))
+        r.d.online(True)
+        r.net.reset()
+        r.s.at_chart()
+        update(r)
         said = r.s.wait_job()[1]
         r.check("the update comes", ready(said), said)
         r.check("one forecast is saved", len(r.s.saved()) == 1, r.s.saved())
@@ -289,8 +395,7 @@ def n7(r):
     r.d.online(True)
     onwards(r)
     r.d.online(False)
-    r.d.tap(WHICH)
-    r.s.tap_in_panel(re.compile("^Update"))
+    update(r)
     said = r.s.wait_job()[1]
     r.shot("one")
     r.check("it says what still shows", any(re.search("No internet.*Still showing", x) for x in said), said)
@@ -314,13 +419,36 @@ def n8(r):
 @case("N9", "Outside the forecast")
 def n9(r):
     onwards(r)
-    r.s.boat_at(BISCAY[0] + 1, BISCAY[2] + 1.5)
+    away = BISCAY[0] + 1, BISCAY[2] + 1.5
+    r.s.boat_at(*away)
     time.sleep(2)
     r.shot("outside")
     n = r.d.find(re.compile("^No forecast here"))
-    if r.check("it says so, and offers one", n is not None, r.d.words()):
-        r.d.tap_xy(*n.mid)
-        r.check("Get forecast opens", bool(r.d.see(GET, 8)))
+    if not r.check("it says so, and offers one", n is not None, r.d.words()):
+        return
+    r.d.tap_xy(*n.mid)
+    r.check("Get forecast opens", bool(r.d.see(GET, 8)))
+    r.net.log.clear()
+    r.s.download()
+    said = r.s.wait_job()[1]
+    r.check("it downloads", ready(said), said)
+    r.check("for this place", any(b[0] <= away[0] <= b[1] and b[2] <= away[1] <= b[3] for b in boxes(r)), boxes(r))
+    r.s.at_chart()
+    for name, place in (("the new area", away), ("the first area", (50.2, -1.5))):
+        r.s.boat_at(*place)
+        time.sleep(2)
+        r.check(f"{name}: the button is gone", not r.d.find(re.compile("^No forecast here")))
+        n = seen_wind(r)
+        r.check(f"{name}: wind shows", n > 0.0005, f"{n:.2%}")
+    # The dotted edges of both, to judge.
+    r.s.boat_at(47.5, -2.5)
+    r.s.zoom(-1)
+    r.s.recentre()
+    r.shot("both-edges")
+    r.d.tap_xy(120, 300)
+    time.sleep(2)
+    r.shot("tapped-outside")
+    r.check("a tap outside offers one too", bool(r.d.find(re.compile("^No forecast here"))), r.d.words())
 
 
 @case("N10", "Zoomed far out")
@@ -342,22 +470,615 @@ def n10(r):
     r.check("a small forecast still shows", changed(r.d.shot(), on, (0, 330, 860, 1000)) > 0.0001)
 
 
-@case("N11", "Night, in both sizes")
+@case("N11", "Day, Dusk and Night, in both sizes")
 def n11(r):
     onwards(r)
     for size in ("Comfortable", "Compact"):
         r.s.at_chart()
         for x in ("Menu", "Settings", re.compile("^Display"), size):
             r.d.tap(x)
+        for mode in ("Day", "Dusk", "Night"):
+            r.s.at_chart()
+            r.d.tap("Menu")
+            r.d.tap(mode)
+            for what, go in (("chart", lambda: None), ("What", lambda: r.d.tap(WHAT)),
+                             ("Which", lambda: r.d.tap(WHICH)), ("Get", r.s.open_panel)):
+                r.s.at_chart()
+                go()
+                time.sleep(1.5)
+                img = r.shot(f"{size}-{mode}-{what}")
+                if mode == "Night":
+                    # Red on black: green and blue stay low. Grey is a fault too.
+                    w = white(img, (0, 130, 1080, 2330), 90)
+                    r.check(f"{size}, Night, {what}: no white or grey", w == 0, f"{w} px")
+            r.s.at_chart()
+            least = 48 if size == "Comfortable" else 40
+            small = [n.text for n in (r.d.find(WHAT), r.d.find(WHICH)) if n and n.box[3] - n.box[1] < least * r.dp - 2]
+            r.check(f"{size}, {mode}: the buttons are {least} px or more", not small, small)
+
+
+@case("N12", "The app with no plugins", start="fresh")
+def n12(r):
+    said = {"chart": r.d.words()}
+    r.shot("chart")
+    r.d.tap_xy(420, 700)
+    time.sleep(1.5)
+    said["a tap"] = r.d.words()
+    r.s.at_chart()
+    for page in ("Menu", "Charts"):
+        r.d.tap(page)
+        time.sleep(1)
+        r.shot(page.lower())
+        said[page] = r.d.words()
+        r.s.at_chart()
+    for where, w in said.items():
+        bad = [x for x in w if re.search(r"(?i)weather|forecast|wind\b|routing|plugin|Next step", x)]
+        r.check(f"{where}: nothing of a plugin", not bad, bad)
+
+
+@case("N13", "Update from the draft release, with the old Routing", start="fresh")
+def n13(r):
+    if not (r.draft and r.old and r.routing):
+        return r.note("needs --draft-app, --old and --routing")
+    try:
+        r.app.install_parts(r.draft)
+        r.begin()
+        r.install_plugin(r.old)
+        r.install_plugin(r.routing)
+        r.boat()
+        r.s.boat_at(50.2, -1.5)
+        r.s.zoom(2)
+        r.s.recentre()
+        name = make_route(r)
+        add_boat(r)
+        r.app.kill()
+        kept = r.app.plugin_files(r.routing_id)
+        r.app.update(r.apk)
+        r.begin()
+        r.shot("updated")
+        r.d.tap("Menu")
+        time.sleep(1)
+        r.shot("menu")
+        if r.check("Routing is still in the menu", bool(r.d.find(r.routing_name)), r.d.words()):
+            r.d.tap(r.routing_name)
+            time.sleep(1.5)
+            r.shot("routing")
+            r.check("it says what it needs", any("needs an update to work with this version of Dhruva" in x
+                                                 for x in r.d.words()), r.d.words())
+        now = r.app.plugin_files(r.routing_id)
+        r.check("its boat is kept", kept and all(now.get(k) == v for k, v in kept.items()), (kept, now))
         r.s.at_chart()
         r.d.tap("Menu")
-        r.d.tap("Night")
-        for what, go in (("chart", lambda: None), ("What", lambda: r.d.tap(WHAT)), ("Which", lambda: r.d.tap(WHICH)),
-                         ("Get", r.s.open_panel)):
+        r.d.tap("Routes")
+        r.check("the saved route is there", bool(r.d.see(re.compile("^" + re.escape(name)), 5)), r.d.words())
+        r.d.tap(re.compile("^" + re.escape(name)))
+        r.d.tap("Follow")
+        time.sleep(2)
+        r.shot("following")
+        r.check("it can be followed", any("BTW" in x for x in r.d.words()), r.d.words())
+        r.install_plugin(r.plugin)
+        said = get(r, None)
+        r.check("the new Weather downloads beside it", ready(said), said)
+    finally:
+        # The other cases need the new app, clean.
+        r.app.install(r.apk)
+
+
+def picker(r):
+    """Whether the system's file picker is up."""
+    return bool(r.d.see("Show roots", 5) or r.d.find("Downloads"))
+
+
+def choose(r, name):
+    time.sleep(1.5)
+    if not r.d.find(name):
+        r.d.tap("Show roots")
+        time.sleep(1)
+        r.d.tap("Downloads", last=True)
+        time.sleep(1.5)
+    r.d.tap(name)
+    time.sleep(3)
+
+
+@case("N20", "Open a file")
+def n20(r):
+    run = r.net.newest()
+    lats, lons = axis(49.5, 51, 0.25), axis(-3, 0, 0.25)
+    f = r.out / "passage.grb2"
+    f.write_bytes(b"".join(fields("gfs", run, h, lats, lons, {"wind"}) for h in range(0, 73, 3)))
+    r.d.adb("push", str(f), "/sdcard/Download/")
+    r.s.open_panel()
+    r.d.sh("touch /data/local/tmp/mark")
+    r.s.tap_in_panel(re.compile("^Open (a )?file"))
+    up = picker(r)
+    r.shot("pressed")
+    if not r.check("the file picker comes at once", up, r.d.words()):
+        r.s.at_chart()
+        r.d.tap(re.compile("asks for a file"))
+    choose(r, f.name)
+    said = r.s.wait_job()[1]
+    r.check("the file opens", ready(said), said)
+    r.s.at_chart()
+    time.sleep(3)
+    r.shot("wind")
+
+
+def add_boat(r):
+    """A boat's speeds for Routing, through its own file button."""
+    r.d.sh("printf 'TWA/TWS\\t6\\t12\\t20\\n45\\t4.0\\t6.0\\t6.4\\n90\\t5.4\\t7.0\\t7.6\\n150\\t4.0\\t6.4\\t7.4\\n' "
+           "> /sdcard/Download/test-boat.txt")
+    r.s.at_chart()
+    r.d.tap("Menu")
+    r.d.tap(r.routing_name)
+    time.sleep(1.5)
+    r.s.tap_in_panel("Choose file")
+    # The draft's app asks in a strip behind the panel.
+    if not picker(r):
+        r.s.at_chart()
+        r.d.tap(re.compile("asks for a file"))
+    choose(r, "test-boat.txt")
+    r.shot("boat")
+    r.note("with a boat: " + " | ".join(x.replace("\n", " ") for x in r.d.words()))
+    r.s.at_chart()
+
+
+def make_route(r):
+    """Two points off the boat, Done; its name in the list."""
+    r.s.at_chart()
+    r.d.tap("Menu")
+    r.d.tap("New route")
+    time.sleep(1)
+    r.d.tap_xy(360, 640)
+    time.sleep(0.6)
+    r.d.tap_xy(560, 760)
+    time.sleep(0.6)
+    r.d.tap("Done")
+    time.sleep(1.5)
+    r.shot("route-made")
+    r.s.at_chart()
+    r.d.tap("Menu")
+    r.d.tap("Routes")
+    n = r.d.see(re.compile(r"\bnm · \d+ points"), 8)
+    if not n:
+        raise Missing(f"no route was saved: {r.d.words()}")
+    name = n.text.split("\n")[0]
+    r.s.at_chart()
+    return name
+
+
+def follow(r, name):
+    r.d.tap("Menu")
+    r.d.tap("Routes")
+    if not r.d.find("Follow"):
+        r.d.tap(re.compile("^" + re.escape(name)))
+    r.d.tap("Follow")
+    time.sleep(2)
+    r.s.at_chart()
+
+
+def others(r):
+    """What the other plugin has on the chart, whatever its numbers are now."""
+    r.s.at_chart()
+    own = [WHAT, WHICH, re.compile("^No forecast here")]
+    fixed = re.compile(r"^(Man overboard|Charts|Menu|Centre|Following|SOG|COG|POS|Previous|Next|Play|Pause)|"
+                       r"Forecast time|\bnow$|°|^\d+(\n\d+)*$")
+    return {re.sub(r"\d+", "#", x.replace("\n", " ")) for x in r.d.words()
+            if not fixed.search(x) and not any(p.search(x) for p in own)}
+
+
+@case("N14", "Another plugin with buttons beside it")
+def n14(r):
+    if not r.other:
+        return r.note("needs --other, the Harbours sample")
+    r.install_plugin(r.other)
+    r.s.at_chart()
+    time.sleep(2)
+    theirs = others(r)
+    r.check("the other plugin has its buttons", bool(theirs), r.d.words())
+    onwards(r)
+    r.shot("both")
+    r.check("both sets of buttons are there", all(r.s.buttons()) and theirs <= others(r), (r.s.buttons(), others(r)))
+    w = [n for n in r.d.screen() if n.text and n.box[3] - n.box[1] < 300 and 130 < n.box[1] < 1800 and n.box[2] < 900]
+    over = [(a.text, b.text) for i, a in enumerate(w) for b in w[i + 1:]
+            if min(a.box[2], b.box[2]) - max(a.box[0], b.box[0]) > 4
+            and min(a.box[3], b.box[3]) - max(a.box[1], b.box[1]) > 4]
+    r.check("none lies over another", not over, over)
+    r.s.switch("Wind", False)
+    r.shot("weather-hidden")
+    r.check("hiding Weather leaves the other's", theirs <= others(r), others(r))
+    r.s.show_again()
+    r.check("and Weather comes back", all(r.s.buttons()))
+    r.app.save("both")
+    r.states.add("both")
+    r.begin()
+
+
+@case("N15", "Off, removed, installed again")
+def n15(r):
+    beside = "both" in r.states
+    if beside:
+        r.app.load("both")
+        r.begin()
+    else:
+        onwards(r)
+    theirs = others(r) if beside else set()
+
+    def rest(when):
+        if beside:
+            r.check(f"{when}: the other plugin's buttons stay", theirs <= others(r), others(r))
+
+    r.open_plugins()
+    r.switch_row(r.s.plugin, False)
+    r.s.at_chart()
+    time.sleep(2)
+    r.shot("off")
+    r.check("off: its buttons go", r.s.buttons() == (None, None), r.s.buttons())
+    rest("off")
+    r.open_plugins()
+    r.d.tap(r.s.plugin)
+    n = r.d.scroll_to("Remove plugin")
+    r.d.tap_xy(*n.mid)
+    r.d.see(re.compile("^Remove .*\\?"))
+    r.shot("ask")
+    r.d.tap("Remove", last=True)
+    time.sleep(3)
+    r.s.at_chart()
+    r.shot("removed")
+    r.check("removed: its buttons go", r.s.buttons() == (None, None), r.s.buttons())
+    rest("removed")
+    r.d.tap("Menu")
+    r.check("removed: it leaves the menu", not r.d.find(r.s.plugin))
+    r.install_plugin(r.plugin)
+    r.s.at_chart()
+    r.check("again: it starts with nothing saved", r.s.buttons() == (None, None), r.s.buttons())
+    onwards(r)
+    r.check("again: wind shows", all(r.s.buttons()), r.s.buttons())
+    rest("again")
+
+
+@case("N16", "Gusts while a download runs")
+def n16(r):
+    onwards(r)
+    r.net.fault("silent", seconds=25)
+    r.s.boat_at(BISCAY[0] + 1, BISCAY[2] + 1.5)
+    r.s.open_panel()
+    r.s.download()
+    time.sleep(3)
+    r.s.boat_at(50.2, -1.5)
+    r.d.tap(WHAT)
+    t = time.time()
+    r.s.tap_in_panel(re.compile("^Gusts"))
+    ok = r.d.see(re.compile("^Gusts"), 5)
+    r.s.at_chart()
+    r.shot("gusts")
+    a = r.s.buttons()[0]
+    # Looking at the screen takes a second or two of it.
+    r.check("Gusts shows at once", ok and time.time() - t < 8 and a and a.startswith("Gusts"),
+            f"{a} after {time.time() - t:.0f} s")
+    r.check("the download still runs", bool(r.s.job()), r.d.words())
+    r.s.tap_in_panel("Cancel")
+    r.net.reset()
+
+
+@case("N17", "A safety strip up, then man overboard, with Get forecast open")
+def n17(r):
+    # The anchor watch is not offered on Android, so the strip is the one for
+    # no GPS: they share their place above the chart.
+    onwards(r)
+    r.d.sh("settings put secure location_mode 0")
+    try:
+        r.check("the strip comes", bool(r.d.see(re.compile("^NO DEVICE GPS"), 20)), r.d.words())
+        r.shot("strip")
+        strip = r.d.find(re.compile("^NO DEVICE GPS"))
+        for n in (r.d.find(WHAT), r.d.find(WHICH)):
+            r.check("a chart button is clear of the strip", not n or not strip or n.box[1] >= strip.box[3],
+                    (n, strip))
+        r.s.open_panel()
+        r.shot("strip-get")
+        r.check("the strip stays over Get forecast", bool(r.d.find(re.compile("^NO DEVICE GPS"))), r.d.words())
+    finally:
+        r.d.sh("settings put secure location_mode 3")
+    r.boat()
+    r.s.open_panel()
+    n = r.d.find(re.compile("^Man overboard"))
+    if not r.check("man overboard is in the panel", n is not None):
+        return
+    x, y = map(int, n.mid)
+    r.d.sh(f"input swipe {x} {y} {x} {y} 1500")
+    r.check("the man overboard screen comes", bool(r.d.see("MAN OVERBOARD", 5)), r.d.words())
+    r.shot("mob")
+    r.check("Get forecast is gone", not r.d.find(GET))
+    # The sound first; then the way back to the chart comes.
+    r.d.tap("Silence")
+    r.d.tap("Chart")
+    time.sleep(2)
+    r.shot("mob-chart")
+    r.check("and stays gone on the chart", not r.d.find(GET), r.d.words())
+
+
+@case("N18", "Around the active route")
+def n18(r):
+    name = make_route(r)
+    follow(r, name)
+    r.s.open_panel()
+    r.shot("get")
+    n, view = r.d.find("Around route"), r.d.find("This view")
+    if not r.check("both choices are there", n and view, r.d.words()):
+        return
+    r.net.log.clear()
+    r.s.download()
+    said = r.s.wait_job()[1]
+    r.check("around the route downloads", ready(said), said)
+    route = boxes(r)
+    r.s.open_panel()
+    r.s.tap_in_panel("This view")
+    r.net.log.clear()
+    r.s.download()
+    said = r.s.wait_job()[1]
+    r.check("this view downloads", ready(said), said)
+    seen = boxes(r)
+
+    def size(b):
+        return max(((x[1] - x[0]) * (x[3] - x[2]) for x in b), default=0)
+    r.check("the route's area is the smaller one", 0 < size(route) < size(seen), (route, seen))
+    r.s.at_chart()
+    r.shot("both")
+
+
+# ---------------------------------------- Cases of the old panel, made anew
+
+@case("C1", "Every model gives its fields")
+def c1(r):
+    for m in MODELS:
+        r.app.load("channel")
+        r.begin()
+        said = get(r, None, m)
+        if r.check(f"{m} downloads", ready(said), said):
             r.s.at_chart()
-            go()
+            time.sleep(2)
+            a, b = r.s.buttons()
+            want = "Current" if re.search("RTOFS|SMOC", m) else "Wind"
+            r.check(f"{m}: {want} shows by itself", a and a.startswith(want), a)
+            r.check(f"{m}: its name is on the button", b and b.startswith(SHORT[m] + ","), b)
+            r.shot(SHORT[m])
+
+
+@case("C3", "A harbour, smaller than a grid square, each server")
+def c3(r):
+    for m in (GFS, IFS, MODELS[9]):
+        r.app.load("channel")
+        r.begin()
+        r.s.boat_at(SOLENT[0] + 0.04, SOLENT[2] + 0.07)
+        for _ in range(4):
+            r.s.zoom(1)
+            r.s.recentre()
+        said = get(r, None, m)
+        r.check(f"{m}: a harbour downloads", ready(said), said)
+        r.s.at_chart()
+        time.sleep(3)
+        r.shot(SHORT[m])
+        if m != MODELS[9]:
+            n = seen_wind(r)
+            r.check(f"{m}: wind shows in the harbour", n > 0.0003, f"{n:.2%}")
+
+
+@case("F2", "Each quantity, barbs and colours, pressure lines")
+def f2(r):
+    onwards(r)
+    s = r.s
+    s.switch("Wind", False)
+    bare = r.d.shot()
+    s.show_again()
+    shots = {}
+    for q in ("Wind", "Gusts", "Waves", "Rain", "Pressure"):
+        s.switch(q)
+        shots[q] = r.shot(q.lower())
+        n = changed(bare, shots[q], SEA)
+        r.check(f"{q} shows", n > 0.0005, f"{n:.2%}")
+    s.switch("Wind")
+    s.pick(WHAT, "Colours")
+    colours = r.shot("wind-colours")
+    r.check("Colours changes the wind", changed(shots["Wind"], colours, SEA) > 0.05)
+    # The scale lies over the buttons.
+    n = r.d.find(WHAT)
+    over = (0, n.box[1] - 160, 860, n.box[1] - 4)
+    r.note(f"where the scale should be, against barbs: {changed(shots['Wind'], colours, over):.0%}")
+    s.pick(WHAT, "Barbs")
+    r.check("Barbs brings them back", changed(shots["Wind"], r.d.shot(), SEA) < 0.01)
+    s.pick(WHAT, re.compile("^Pressure lines on top"))
+    lines = r.shot("wind-pressure-lines")
+    r.check("pressure lines come on top", changed(shots["Wind"], lines, SEA) > 0.0005)
+    r.check("the button still says Wind", (s.buttons()[0] or "").startswith("Wind"))
+
+
+@case("D5", "A server that says nothing", start="gfs")
+def d5(r):
+    r.net.fault("silent", seconds=300)
+    r.s.type_area(*BISCAY)
+    t = time.time()
+    r.s.download()
+    said = r.s.wait_job(150)[1]
+    t = time.time() - t
+    r.check("it gives up within 35 s", t < 38, f"{t:.0f} s")
+    after(r, said, "silent", "NOAA is not answering|GFS is not answering")
+    retry(r, "silent")
+
+
+@case("D7", "Servers that refuse", start="gfs")
+def d7(r):
+    busy, fault = "is busy. Try again in a few minutes", "has a fault. Try later, or another model"
+    for host, model, codes in (("nomads", GFS, (403, 429, 500, 503)), ("bosun", IFS, (429, 500))):
+        for code in codes:
+            r.app.load("gfs")
+            r.begin()
+            r.net.reset()
+            r.net.fault("status", match=host, status=code)
+            said = get(r, BISCAY, model)
+            after(r, said, f"{host}-{code}", re.escape(busy if code < 500 else fault))
+    retry(r, "bosun-500")
+
+
+@case("D9", "Storage full", start="gfs")
+def d9(r):
+    s = r.s
+    s.open_panel()
+    fill(r, 40)
+    try:
+        ok = r.d.see(re.compile("has stopped"), 30)
+        r.shot("panel")
+        w = r.d.words()
+        r.check("the open panel says why", ok and any("nearly full" in x for x in w), w)
+        r.check("nothing is left to press for a download", not r.d.find(GET), w)
+        r.check("no raw error words", not any("invalid input" in x for x in w), w)
+        s.at_chart()
+        r.shot("chart")
+        n = r.d.see(re.compile("disk is nearly full"), 3)
+        r.check("the warning is not headed twice", n and "Plugins: Plugins" not in n.text, n and n.text)
+        s.menu_panel()
+        r.check("the menu leads to the reason", any("has stopped" in x for x in r.d.words()), r.d.words())
+    finally:
+        r.d.sh("rm -f /data/local/tmp/fill")
+    r.check("the panel comes back by itself", bool(r.d.see(re.compile("^Get "), 30)), r.d.words())
+    s.at_chart()
+    r.check("the warning goes", bool(r.d.see(re.compile("disk is nearly full"), 10, gone=True)))
+    r.check("the old forecast is still there", bool(s.layers()))
+    r.check("a download works, with no restart", ready(get(r, BISCAY)))
+
+
+@case("E4", "The app is killed part-way")
+def e4(r):
+    s = r.s
+    r.net.delay_s = 1
+    s.open_panel()
+    s.download()
+    time.sleep(8)
+    asked, before = len(r.net.log), boxes(r)
+    r.app.kill()
+    r.net.reset()
+    r.begin()
+    # Elsewhere, so that the view cannot be what brings the area back.
+    s.boat_at(BISCAY[0] + 1, BISCAY[2] + 1.5)
+    s.menu_panel()
+    r.shot("after")
+    n = s.in_panel("Resume")
+    if not r.check("Resume is offered after a kill", n is not None, r.d.words()):
+        return
+    r.d.sh("touch /data/local/tmp/mark")
+    r.net.log.clear()
+    r.d.tap_xy(*n.mid)
+    said = s.wait_job()[1]
+    r.check("Resume finishes it", ready(said), said)
+    r.check("for the same area", boxes(r) and boxes(r) <= before, (before, boxes(r)))
+    r.check("only what was missing", len(r.net.log) <= WHOLE - asked + 6, f"{len(r.net.log)} after {asked}")
+
+
+@case("F6", "A tap on the sea says the forecast", start="wind")
+def f6(r):
+    r.d.tap_xy(420, 990)
+    time.sleep(2)
+    r.shot("sheet")
+    text = " ".join(r.d.words())
+    r.note("tapped: " + text.replace("\n", " "))
+    r.check("it has the plugin's name", r.s.plugin in text and "Weather here" not in text)
+    m = re.search(r"(\d+(?:\.\d)?) ?kn", text.split(r.s.plugin)[-1])
+    r.check("the wind is the forecast's 12 to 16 kn", m and 11 <= float(m[1]) <= 17, m and m[0])
+    r.check("from the west", bool(re.search(r"2[678]\d°|\bW\b", text.split(r.s.plugin)[-1])))
+
+
+@case("G2", "One model, two areas")
+def g2(r):
+    onwards(r)
+    r.check("the second area downloads", ready(get(r, BISCAY)))
+    r.s.menu_panel()
+    r.s.in_panel("Saved")
+    r.shot("saved")
+    around = [m for x in r.d.words() for m in re.findall(r"Around\s+([^\n]*°[^\n]*)", x)]
+    r.check("Saved tells them apart", len(set(around)) == 2, r.d.words())
+    r.s.at_chart()
+    r.d.tap(WHICH)
+    time.sleep(1)
+    r.shot("which")
+    r.check("Which has one row, 2 areas", any("2 areas" in x for x in r.d.words()), r.d.words())
+    r.s.tap_in_panel("Delete GFS")
+    time.sleep(1)
+    r.shot("ask")
+    r.check("the question says 2 areas", any("Delete GFS, 2 areas?" in x for x in r.d.words()), r.d.words())
+
+
+@case("G4", "Delete")
+def g4(r):
+    onwards(r)
+    r.check("a second model downloads", ready(get(r, None, IFS)))
+    for name, left in (("ECMWF", "GFS"), ("GFS", None)):
+        r.s.at_chart()
+        r.d.tap(WHICH)
+        time.sleep(1)
+        r.s.tap_in_panel(f"Delete {name}")
+        time.sleep(1)
+        r.shot(f"ask-{name}")
+        r.check(f"{name}: it asks first", any(x.startswith(f"Delete {name}?") for x in r.d.words()), r.d.words())
+        r.s.tap_in_panel(re.compile("^Delete( |$)(?!.*\\?)"))
+        time.sleep(3)
+        r.s.at_chart()
+        r.shot(f"after-{name}")
+        b = r.s.buttons()[1]
+        r.check(f"{name} gone: {left or 'nothing'} shows", b.startswith(left) if left and b else b is left, b)
+    r.check("the time bar goes too", not r.d.find("Next step"))
+
+
+def ended(r, hours, line):
+    """The clock `hours` on: the line at the time bar, then Update."""
+    was = r.net.now
+    try:
+        later(r, hours)
+        n = r.d.see(line, 5)
+        r.shot("ended")
+        if r.check("the chart says so with no touch", n is not None, r.d.words()):
+            r.d.tap_xy(*n.mid)
             time.sleep(1.5)
-            img = r.shot(f"{size}-{what}")
-            # Red on black: green and blue stay low. Grey is a fault too.
-            w = white(img, (0, 130, 1080, 2330), 90)
-            r.check(f"{size}, {what}: no white or grey", w == 0, f"{w} px")
+            r.shot("panel")
+            r.check("the line leads to Update", bool(r.d.find("Update GFS")), r.d.words())
+            r.net.wind_until = None
+            r.d.sh("touch /data/local/tmp/mark")
+            r.s.tap_in_panel("Update GFS")
+            said = r.s.wait_job()[1]
+            r.check("the update comes", ready(said), said)
+            r.s.at_chart()
+            r.check("the line goes", bool(r.d.see(line, 8, gone=True)))
+            n = seen_wind(r)
+            r.check("wind shows again", n > 0.0005, f"{n:.2%}")
+    finally:
+        back_to_now(r, was)
+
+
+@case("G5", "The forecast has run out")
+def g5(r):
+    onwards(r)
+    ended(r, 5 * 24, re.compile(re.escape(r.s.plugin) + ": no data after "))
+
+
+@case("G7", "Only the wind has run out")
+def g7(r):
+    # Waves and the rest go on to 72 h. Runs are 5 to 11 h old at the start.
+    r.net.wind_until = 48
+    try:
+        onwards(r)
+        r.s.pick(WHAT, re.compile("^Pressure lines on top"))
+        ended(r, 54, re.compile(re.escape(r.s.plugin) + ": no wind data after "))
+    finally:
+        r.net.wind_until = None
+
+
+@case("G6", "What shows is kept over a restart")
+def g6(r):
+    onwards(r)
+    r.check("a second model downloads", ready(get(r, None, IFS)))
+    for which, what in (("GFS", "Gusts"), ("ECMWF", "Waves")):
+        r.s.pick(WHICH, re.compile("^" + which))
+        r.s.switch(what)
+        r.app.kill()
+        r.begin()
+        time.sleep(3)
+        r.shot(f"{which}-{what}")
+        a, b = r.s.buttons()
+        r.check(f"{which} and {what} are back", a and a.startswith(what) and b and b.startswith(which), (a, b))

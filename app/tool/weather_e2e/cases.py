@@ -509,7 +509,7 @@ def d5(r):
 def d6(r):
     r.net.fault("cut", after=3)
     said = get(r, BISCAY)
-    after(r, said, "cut", "cut off|broke")
+    after(r, said, "cut", "cut off|broke|damaged|reach|connection")
     retry(r, "cut")
 
 

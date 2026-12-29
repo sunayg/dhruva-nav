@@ -203,6 +203,8 @@ class StandIn(ThreadingHTTPServer):
         self.posted_h = posted_h
         # The servers' clock stands still, so no new run comes in mid-case.
         self.now = dt.datetime.now(UTC)
+        # The last hour of a run that has wind; None: all have.
+        self.wind_until = None
 
     def finish_request(self, request, client_address):
         # The handshake here, in the request's own thread.
@@ -256,6 +258,8 @@ class StandIn(ThreadingHTTPServer):
         else:
             want = {"wind"} | {w for w, k in (("gust", "var_GUST"), ("pressure", "var_PRMSL"),
                                               ("rain", "var_APCP")) if k in q}
+        if self.wind_until is not None and hour > self.wind_until:
+            want -= {"wind", "gust"}
         return 200, fields("gfs", run, hour, lats, lons, want), "application/octet-stream"
 
     def _bosun(self, q):

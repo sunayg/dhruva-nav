@@ -254,6 +254,16 @@ class App:
         self.d.adb("uninstall", PKG, check=False)
         self.d.adb("install", "-g", str(apk), timeout=300)
 
+    def install_parts(self, folder):
+        """An app in split files, such as an x86_64 set made from a bundle."""
+        self.d.adb("uninstall", PKG, check=False)
+        self.d.adb("install-multiple", "-g", *map(str, sorted(Path(folder).glob("*.apk"))), timeout=300)
+
+    def update(self, apk):
+        """Over the installed app, its data kept. `-d`: a test build has a
+        lower version number than a release."""
+        self.d.adb("install", "-r", "-d", "-g", str(apk), timeout=300)
+
     def use_standin(self, port, root_der):
         """The two servers' names lead to this machine's stand-in."""
         self.net = json.dumps({"ip": "10.0.2.2", "root_der_hex": Path(root_der).read_bytes().hex()})
