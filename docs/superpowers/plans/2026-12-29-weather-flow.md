@@ -27,7 +27,7 @@ prototype `…-mocks.html`. Read both.
 - dhruva-nav PR #221 and dhruva-weather PR #4: merged 2026-12-29.
 
 If names below moved, follow the code. Task numbers of the first version are
-kept; 11 to 16 are new.
+kept; 11 to 17 are new.
 
 ## Order and pull requests
 
@@ -577,11 +577,14 @@ version of it."
   called Weather." Tests: `a_name_in_use_by_another_plugin_is_refused`, an
   update of the same id is not; `weather_is_a_free_name_with_none_installed`.
   The reserved ids (`org.dhruva.*`) and their key do not change.
-- [ ] **Step 4: Guide.** Its first part becomes "The first rule: nothing is
-  tightly coupled", with spec §0's five points and, for each, one thing to do:
-  read by quantity and never by publisher; say what is missing; match on error
-  cases and never on text; do not rely on order; keep working when a
-  permission or a field goes. Say that `list-fields` promises no order.
+- [ ] **Step 4: Guide.** It opens with "The rules": all eight of spec §0, in
+  a line or two each, without the "Today" column. Under the first, one thing
+  to do for each of its points: read by quantity and never by publisher; say
+  what is missing; match on error cases and never on text; do not rely on
+  order; keep working when a permission or a field goes. Say that
+  `list-fields` promises no order. Under the seventh: not in force until 1.0.
+  Test for rules 2 and 8: `removing_a_plugin_takes_its_buttons_and_panel`
+  with its panel open; `an_alarm_closes_a_panel_opened_from_a_button`.
 - [ ] **Step 5: Run** the new tests, the script, the licence check and the
   test kit. Expected: PASS.
 - [ ] **Step 6: Commit** "Plugins: nothing is tightly coupled". Do this before
@@ -626,3 +629,12 @@ Step 1: the app and weather only.
   across the date line, drawn, downloaded and shown on both sides.
 - [ ] Put the screenshots beside the prototype, fix what differs, and give
   the user the APK and the weather plugin file.
+
+### Task 17: Prove rule 7 when the API is frozen (dhruva-nav)
+
+Not now: with the change to 1.0.0, before the release.
+
+- [ ] Keep a copy of the 1.0 WIT and a small plugin built with it in the
+  repo. CI fails if a type or function in the copy changed or went, and if
+  the old plugin no longer loads and runs its panel, button, field and job.
+- [ ] Never rebuild that plugin. Each later 1.x adds one of its own.

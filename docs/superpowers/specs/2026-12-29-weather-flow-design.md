@@ -8,7 +8,9 @@ Prototype: `2026-12-29-weather-flow-mocks.html` (open it in a browser).
 Plan: `../plans/2026-12-29-weather-flow.md`.
 Changes §5.2, §5.4 and §5.5 of `2026-12-22-weather-plugin-design.md`.
 
-## 0. The first rule: nothing is tightly coupled
+## 0. Rules for plugins
+
+### Rule 1: nothing is tightly coupled
 
 The user, 2026-12-29: "The most important rule of plugin is nothing is
 tightly coupled to each other." And: "App should not provide weather buttons.
@@ -25,6 +27,21 @@ It should provide buttons." In practice:
    leaves the others and the app as they were.
 5. **A block that suits one plugin only is a fault.** Each is tried on a
    second, unlike use before it goes in (§4.4).
+
+### Rules 2 to 8
+
+Recommended to the user on 2026-12-29 and added; they may still change them.
+"Today" is what the code does now.
+
+| Rule | Today |
+|---|---|
+| **2. Safety stays in the app.** Alarms, MOB and anchor watch never depend on a plugin, and no plugin can cover them | Holds. The safety code doesn't mention plugins, and engine tests raise the anchor alarm while plugins fail. Notices sit under every strip and never use the alarm's sound. A panel over the chart carries MOB. An alarm ends a pick; Task 5 closes the area panel too |
+| **3. Ask first.** A plugin gets only the access the person allows | Holds. Permissions are shown with a reason at install, all or nothing, and each can be switched off later. Drawing, panels and its own small folder need none. The internet is only for the hosts it names |
+| **4. The person decides.** A plugin can suggest a route, mark or track, but none is saved without a yes | Holds: drafts only. Its own files and what it draws are its own and need no yes |
+| **5. The app owns the look.** Plugins give words and actions; the app does size, colour, night and place | Holds. The API has colour roles and no colours, pictures or positions on the screen |
+| **6. Two uses or it stays out.** A new block must suit at least two different kinds of plugin | Holds on paper (§4.4): buttons, rows and ages for tides and AIS; "value here", "outside" and `show` for any gridded data; the chart as the area for any download; `wait` for routing. The "Harbours" sample proves the first three in code |
+| **7. A 1.x update never breaks a plugin.** Add only; change or remove nothing until 2.0 | **Not proven yet:** the API is not frozen. It can be kept (§4.5), with the two checks in plan Task 17 |
+| **8. Say what's wrong and leave cleanly.** A stopped plugin says why in plain words. Removing it takes its buttons and layers, and asks before deleting its data | Mostly. Removing asks, then deletes everything it had. Saying why is Task 13, and Task 15 for a plugin that no longer fits |
 
 ## 1. Why
 
