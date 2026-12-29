@@ -78,7 +78,7 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// The moment the chart shows. Without plugins it is always now.
   ChartTimeDto chartTime();
 
-  /// The steps of the time bar: the forecast steps of the layers that
+  /// The steps of the time bar: the data steps of the layers that
   /// are on, sorted, no repeats.
   Future<Int64List> chartTimeSteps();
 
@@ -177,7 +177,7 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
     required LatLonDto mid,
   });
 
-  /// The weather field layers, for the rows under Layers.
+  /// The field layers, for the rows under Layers.
   Future<List<FieldLayerDto>> fieldLayers();
 
   /// The colour steps of a shaded field layer in `mode`, in the unit
@@ -1767,7 +1767,7 @@ class DraftPointDto {
   /// A track point's time, when it has one.
   final PlatformInt64? timeMs;
 
-  /// A route point's note (a route draft from a routing plugin), plain
+  /// A route point's note (a route draft from a plugin), plain
   /// text.
   final String? note;
 
@@ -3605,7 +3605,7 @@ enum PluginEventKind {
   /// Read `plugin_jobs()`.
   jobsChanged,
 
-  /// A forecast came, went or changed, or a forecast layer was switched:
+  /// Field data came, went or changed, or a field layer was switched:
   /// read `field_layers` and `chart_time_steps`.
   fieldsChanged,
 
@@ -3724,6 +3724,9 @@ class PluginJobDto {
   /// One line of plain text; may be empty while it runs.
   final String text;
 
+  /// It put fields on the chart.
+  final bool showed;
+
   const PluginJobDto({
     required this.plugin,
     required this.job,
@@ -3731,6 +3734,7 @@ class PluginJobDto {
     required this.state,
     this.fraction,
     required this.text,
+    required this.showed,
   });
 
   @override
@@ -3740,7 +3744,8 @@ class PluginJobDto {
       panel.hashCode ^
       state.hashCode ^
       fraction.hashCode ^
-      text.hashCode;
+      text.hashCode ^
+      showed.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -3752,7 +3757,8 @@ class PluginJobDto {
           panel == other.panel &&
           state == other.state &&
           fraction == other.fraction &&
-          text == other.text;
+          text == other.text &&
+          showed == other.showed;
 }
 
 /// Where a plugin's job is.

@@ -233,6 +233,19 @@ class _ChartScreenState extends State<ChartScreen> {
   final _sideShown = ValueNotifier<bool>(false);
   String? _sheetPlugin;
 
+  /// How to take the modal plugin sheet away.
+  VoidCallback? _removeSheet;
+
+  /// When a person last pressed something of a plugin's, and the plugins
+  /// whose panel they have closed since: a late `open-panel` is not wanted.
+  final Map<String, DateTime> _lastPress = {};
+  final Set<String> _closedByPerson = {};
+  static const _openPanelAfterClose = Duration(seconds: 2);
+
+  /// Chips of jobs that showed fields, waiting to go by themselves.
+  final Map<(String, int), Timer> _shownChips = {};
+  static const _shownChipStays = Duration(seconds: 4);
+
   /// The plugins' long jobs, for the chips on the chart.
   List<PluginJobDto> _jobs = const [];
 
@@ -1053,6 +1066,9 @@ class _ChartScreenState extends State<ChartScreen> {
     _openedSub?.cancel();
     _tides.dispose();
     _chartTime.dispose();
+    for (final t in _shownChips.values) {
+      t.cancel();
+    }
     _cm93Outline.dispose();
     _notices.dispose();
     _filePicks.dispose();
@@ -1192,6 +1208,14 @@ class _ChartScreenState extends State<ChartScreen> {
             k == PluginEventKind.hostRestarted) {
           _readJobs();
         }
+        if (k == PluginEventKind.openPanel) {
+          if (e.plugin case PluginEventDto(:final plugin?, :final panel?)) {
+            _pluginOpens(plugin, panel);
+          }
+        }
+        if (k == PluginEventKind.closePanel) {
+          if (e.plugin?.plugin case final plugin?) _pluginCloses(plugin);
+        }
         if (k == PluginEventKind.draftsChanged) _readDrafts();
         if (k == PluginEventKind.notice) {
           if (e.plugin?.notice case final n?) _notices.raise(n);
@@ -1233,6 +1257,47 @@ class _ChartScreenState extends State<ChartScreen> {
     }
   }
 
+  void _pressed(String plugin) {
+    _lastPress[plugin] = LiveValues.clock();
+    _closedByPerson.remove(plugin);
+  }
+
+  void _personClosed(String plugin) => _closedByPerson.add(plugin);
+
+  /// `open-panel`: it takes the place of whatever panel is open.
+  void _pluginOpens(String plugin, String panel) {
+    final at = _lastPress[plugin];
+    if (_closedByPerson.contains(plugin) &&
+        (at == null ||
+            LiveValues.clock().difference(at) > _openPanelAfterClose)) {
+      return;
+    }
+    // The chart is someone else's just now.
+    if (_viewAreaBlocked || _placePick != null || _areaEdit != null) return;
+    final info = _pluginPanels
+        .where((p) => p.plugin == plugin && p.panel == panel)
+        .firstOrNull;
+    if (info == null || info.stopped != null) return;
+    if (_removeSheet case final remove?) {
+      remove();
+      _openPluginPanel(info);
+    } else if (_pluginSide != null && !_sideFromButton) {
+      _openPluginPanel(info);
+    } else {
+      _openButtonPanel(plugin, panel);
+    }
+  }
+
+  /// `close-panel`: the plugin's own panel goes, wherever it is.
+  void _pluginCloses(String plugin) {
+    if (_viewArea?.plugin == plugin) _closeViewArea();
+    if (_sheetPlugin == plugin) _removeSheet?.call();
+    setState(() {
+      if (_short?.plugin == plugin) _short = null;
+      if (_pluginSide?.plugin == plugin) _pluginSide = null;
+    });
+  }
+
   void _closeStoppedShort() {
     final open = _short;
     if (open == null || !mounted) return;
@@ -1246,9 +1311,11 @@ class _ChartScreenState extends State<ChartScreen> {
   }
 
   /// Is the middle of the chart outside all that [plugin] draws from fields?
-  bool _midOutside(String plugin) {
-    if (!_mapReady) return false;
-    final c = _map.camera.center;
+  bool _midOutside(String plugin) =>
+      _mapReady && _outside(plugin, _map.camera.center);
+
+  /// Is [c] outside all that [plugin] draws from fields?
+  bool _outside(String plugin, LatLng c) {
     try {
       return !widget.api
           .shownAreas(plugin)
@@ -1264,6 +1331,7 @@ class _ChartScreenState extends State<ChartScreen> {
       _viewArea != null || _short != null || _viewAreaBlocked;
 
   Future<void> _pressChartButton(ChartButtonDto b) async {
+    _pressed(b.plugin);
     // The panel opens at once; the plugin fills it in its turn.
     if (b.opens case final panel?) _openButtonPanel(b.plugin, panel);
     try {
@@ -1290,6 +1358,7 @@ class _ChartScreenState extends State<ChartScreen> {
   );
 
   void _openButtonPanel(String plugin, String panel) {
+    _closedByPerson.remove(plugin);
     _finishPlace(null, reopen: false);
     _closeViewArea();
     final info = _pluginPanels
@@ -1347,7 +1416,9 @@ class _ChartScreenState extends State<ChartScreen> {
                     mobInHeader: true,
                     hideButton: true,
                     onHidden: () => setState(() => _short = null),
+                    onActed: () => _pressed(open.plugin),
                     onClose: () {
+                      _personClosed(open.plugin);
                       _finishPlace(null, reopen: false);
                       setState(() => _short = null);
                     },
@@ -1425,6 +1496,7 @@ class _ChartScreenState extends State<ChartScreen> {
     try {
       final jobs = widget.api.pluginJobs();
       setState(() => _jobs = jobs);
+      _timeShownChips(jobs);
       // The open panel shows the result itself: no chip for it later. Each
       // one taken away brings an event, and this runs again.
       // A plugin that crashed offers no panel: its open one goes, and the
@@ -1439,6 +1511,28 @@ class _ChartScreenState extends State<ChartScreen> {
     } catch (e) {
       // Plugins are an extra: the chart is unaffected.
       debugPrint('Could not read the plugin jobs: $e');
+    }
+  }
+
+  /// A job that showed fields has said so on the chart: its chip goes.
+  void _timeShownChips(List<PluginJobDto> jobs) {
+    final done = {
+      for (final j in jobs)
+        if (j.showed && j.state == PluginJobState.done)
+          (j.plugin, j.job.toInt()),
+    };
+    _shownChips.removeWhere((key, timer) {
+      if (done.contains(key)) return false;
+      timer.cancel();
+      return true;
+    });
+    for (final j in jobs) {
+      final key = (j.plugin, j.job.toInt());
+      if (!done.contains(key)) continue;
+      _shownChips[key] ??= Timer(
+        _shownChipStays,
+        () => _try(() => widget.api.pluginDismissJob(j.plugin, j.job)),
+      );
     }
   }
 
@@ -2137,10 +2231,30 @@ class _ChartScreenState extends State<ChartScreen> {
       debugPrint('fieldsAt failed: $e');
     }
     if (!mounted || seq != _pickSeq || _edit != null) return;
+    // "Nothing here yet: get it", where the tap is outside all a plugin
+    // shows.
+    final offers = [
+      for (final b in _chartButtons)
+        if (b.outsideOnly && _outside(b.plugin, at)) b,
+    ];
     await showChartObjectsSheet(
       context,
       found,
       fields: fields,
+      offers: offers.isEmpty
+          ? null
+          : (sheet, width) => _withBearings(
+              (mode) => ChartButtons(
+                keyPrefix: 'outsideButton',
+                buttons: offers,
+                width: width,
+                cells: (plugin) => _buttonCells(plugin, mode),
+                onPress: (b) {
+                  Navigator.of(sheet).pop();
+                  unawaited(_pressChartButton(b));
+                },
+              ),
+            ),
       onAdjust: (area) {
         // Close the modal sheet first: nothing modal stays over the chart.
         _closeSheet();
@@ -2242,7 +2356,8 @@ class _ChartScreenState extends State<ChartScreen> {
       _finishArea(save: false);
     } else if (_placePick != null) {
       _finishPlace(null);
-    } else if (_short != null) {
+    } else if (_short case final open?) {
+      _personClosed(open.plugin);
       setState(() => _short = null);
     } else if (_places case final places?
         when places.usable &&
@@ -2382,7 +2497,7 @@ class _ChartScreenState extends State<ChartScreen> {
         }),
         // One row for each panel a plugin offers, by plugin name.
         extras: [
-          for (final p in _pluginPanels)
+          for (final p in _pluginPanels.where((p) => p.menu))
             (
               id: '${p.plugin}/${p.panel}',
               label: _panelRowName(p),
@@ -2545,7 +2660,11 @@ class _ChartScreenState extends State<ChartScreen> {
             title: open.title,
             bearings: mode,
             mobInHeader: true,
-            onClose: _closeViewArea,
+            onClose: () {
+              _personClosed(open.plugin);
+              _closeViewArea();
+            },
+            onActed: () => _pressed(open.plugin),
             viewArea: open.controller,
             live: _live,
             units: PanelUnits.fromPrefs(prefs),
@@ -2556,6 +2675,7 @@ class _ChartScreenState extends State<ChartScreen> {
   );
 
   void _openPluginPanel(PluginPanelInfoDto p) {
+    _closedByPerson.remove(p.plugin);
     // A place being picked was for the panel before this one.
     _finishPlace(null, reopen: false);
     _closeViewArea();
@@ -2584,8 +2704,13 @@ class _ChartScreenState extends State<ChartScreen> {
       _readJobs();
       return;
     }
-    setState(() => _sheetPlugin = p.plugin);
+    setState(() {
+      _sheetPlugin = p.plugin;
+    });
     _readJobs();
+    // Ours until the app takes it away itself (a swap, a pick).
+    var byPerson = true;
+    VoidCallback? remove;
     final closed = showPluginPanelSheet(
       context,
       api: widget.api,
@@ -2594,6 +2719,19 @@ class _ChartScreenState extends State<ChartScreen> {
       panel: p.panel,
       title: p.title,
       bearings: widget.bearingsListenable?.value ?? BearingMode.trueOnly,
+      onActed: () => _pressed(p.plugin),
+      onOpened: (take) {
+        remove = () {
+          byPerson = false;
+          _removeSheet = null;
+          take();
+        };
+        _removeSheet = remove;
+      },
+      onPicking: () {
+        byPerson = false;
+        _removeSheet = null;
+      },
       pickPlace: (node) async {
         final reopen = Completer<bool>();
         final place = await _pickPlace(p.plugin, p.panel, node, reopen);
@@ -2614,7 +2752,13 @@ class _ChartScreenState extends State<ChartScreen> {
     );
     unawaited(
       closed.whenComplete(() {
-        if (mounted) setState(() => _sheetPlugin = null);
+        if (byPerson) _personClosed(p.plugin);
+        // A sheet that took this one's place stays.
+        if (!identical(_removeSheet, remove) && _removeSheet != null) return;
+        _removeSheet = null;
+        if (mounted) {
+          setState(() => _sheetPlugin = null);
+        }
       }),
     );
   }
@@ -3158,12 +3302,14 @@ class _ChartScreenState extends State<ChartScreen> {
           pickArea: _pickArea,
           live: _live,
           hideButton: _sideFromButton,
+          onActed: () => _pressed(side.plugin),
           viewArea:
               _viewArea?.plugin == side.plugin && _viewArea?.panel == side.panel
               ? _viewArea?.controller
               : null,
           units: PanelUnits.fromPrefs(prefs),
           onClose: () {
+            _personClosed(side.plugin);
             if (_viewArea != null) return _closeViewArea();
             _finishPlace(null, reopen: false);
             setState(() => _pluginSide = null);

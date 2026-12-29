@@ -9,8 +9,9 @@ mod fake_host;
 #[path = "support/layers_rig.rs"]
 mod rig;
 
+use dhruva_engine::plugins::jobs::JobView;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dhruva_core::{ColourMode, LatLon as Place};
 use dhruva_engine::plugins::field_render::{FieldLook, FieldNumber};
@@ -238,7 +239,7 @@ impl Rig {
 
     /// A person presses `main`/`go`, and the plugin starts its job there.
     /// Returns when the job call has reached the plugin.
-    fn job(&self, h: &FakeHost, plugin: &str) {
+    fn job(&self, h: &FakeHost, plugin: &str) -> CallId {
         let tree = UiNode::new(
             "go",
             UiKind::Button {
@@ -278,17 +279,35 @@ impl Rig {
             id,
             result: Ok(CallOutput::Done),
         });
-        assert!(
-            h.wait_for(WAIT, |m| matches!(
+        let Some(ToHost::Call { id, .. }) = h.wait_for(WAIT, |m| {
+            matches!(
                 m,
                 ToHost::Call {
                     call: Call::Job { .. },
                     ..
                 }
-            ))
-            .is_some(),
-            "the job did not run"
-        );
+            )
+        }) else {
+            panic!("the job did not run")
+        };
+        id
+    }
+
+    /// Ends the job call and returns the job as the app sees it.
+    fn end_job(&self, h: &FakeHost, id: CallId) -> JobView {
+        h.send(&FromHost::CallDone {
+            id,
+            result: Ok(CallOutput::Done),
+        });
+        let end = Instant::now() + WAIT;
+        loop {
+            let j = self.engine.plugin_jobs();
+            if j.first().is_some_and(|j| !j.state.is_live()) {
+                return j[0].clone();
+            }
+            assert!(Instant::now() < end, "the job did not end: {j:?}");
+            std::thread::yield_now();
+        }
     }
 }
 
@@ -494,6 +513,21 @@ fn show_from_a_job_a_person_started_turns_it_on_again() {
     assert_eq!(r.show(&h, A, &[(&id, NUMBERS)]), Ok(Reply::Done));
     assert!(r.engine.plugin_shown(A));
     assert_eq!(r.drawn(), ["10"]);
+}
+
+/// The app takes the chip of such a job away by itself.
+#[test]
+fn a_job_says_whether_it_showed_fields() {
+    let r = Rig::new();
+    let h = r.up();
+    let id = r.send_field(&h, A, wind("a", 10.0));
+    let job = r.job(&h, A);
+    assert_eq!(r.show(&h, A, &[(&id, NUMBERS)]), Ok(Reply::Done));
+    assert!(r.end_job(&h, job).showed);
+
+    let job = r.job(&h, A);
+    assert_eq!(r.show(&h, A, &[]), Ok(Reply::Done));
+    assert!(!r.end_job(&h, job).showed, "it took everything off");
 }
 
 #[test]

@@ -12741,6 +12741,7 @@ impl SseDecode for crate::api::PluginJobDto {
         let mut var_state = <crate::api::PluginJobState>::sse_decode(deserializer);
         let mut var_fraction = <Option<f32>>::sse_decode(deserializer);
         let mut var_text = <String>::sse_decode(deserializer);
+        let mut var_showed = <bool>::sse_decode(deserializer);
         return crate::api::PluginJobDto {
             plugin: var_plugin,
             job: var_job,
@@ -12748,6 +12749,7 @@ impl SseDecode for crate::api::PluginJobDto {
             state: var_state,
             fraction: var_fraction,
             text: var_text,
+            showed: var_showed,
         };
     }
 }
@@ -16004,6 +16006,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::PluginJobDto {
             self.state.into_into_dart().into_dart(),
             self.fraction.into_into_dart().into_dart(),
             self.text.into_into_dart().into_dart(),
+            self.showed.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -19493,6 +19496,7 @@ impl SseEncode for crate::api::PluginJobDto {
         <crate::api::PluginJobState>::sse_encode(self.state, serializer);
         <Option<f32>>::sse_encode(self.fraction, serializer);
         <String>::sse_encode(self.text, serializer);
+        <bool>::sse_encode(self.showed, serializer);
     }
 }
 

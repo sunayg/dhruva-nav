@@ -19,14 +19,18 @@ import '../widgets/dhruva_sheet.dart';
 /// [fields] is what the fields plugins show say at the tapped point, one
 /// block under each plugin's name. They sit above the chart objects; with no
 /// vector chart under the tap either, and no block, there is no sheet.
+///
+/// [offers] is what plugins offer for a tap outside all they show; it is
+/// first, with its own room across.
 Future<void> showChartObjectsSheet(
   BuildContext context,
   ObjectsAtDto found, {
   void Function(Cm93AreaDto)? onAdjust,
   List<(String, FieldBlock)> fields = const [],
+  Widget Function(BuildContext sheet, double width)? offers,
 }) {
   final cell = found.cell;
-  if (cell == null && fields.isEmpty) return Future.value();
+  if (cell == null && fields.isEmpty && offers == null) return Future.value();
   final maxHeight =
       MediaQuery.sizeOf(context).height *
       DhruvaSizes.of(context).sheetMaxScreenFraction;
@@ -41,6 +45,7 @@ Future<void> showChartObjectsSheet(
       areas: found.areas,
       onAdjust: onAdjust,
       fields: fields,
+      offers: offers,
     ),
   );
 }
@@ -53,7 +58,10 @@ class ChartObjectsSheet extends StatelessWidget {
     this.areas = const [],
     this.onAdjust,
     this.fields = const [],
+    this.offers,
   });
+
+  final Widget Function(BuildContext sheet, double width)? offers;
 
   /// The chart cell under the tap; null when only the fields have
   /// something to say.
@@ -124,7 +132,7 @@ class ChartObjectsSheet extends StatelessWidget {
       ],
     ];
     return SafeArea(
-      child: fields.isEmpty
+      child: fields.isEmpty && offers == null
           ? Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -138,6 +146,16 @@ class ChartObjectsSheet extends StatelessWidget {
           : ListView(
               shrinkWrap: true,
               children: [
+                if (offers case final offers?)
+                  Padding(
+                    padding: EdgeInsets.fromLTRB(24, 0, 24, sizes.gap),
+                    child: LayoutBuilder(
+                      builder: (context, box) => Align(
+                        alignment: Alignment.centerLeft,
+                        child: offers(context, box.maxWidth),
+                      ),
+                    ),
+                  ),
                 for (final (name, block) in fields)
                   _FieldsHere(name: name, block: block),
                 ...heading,

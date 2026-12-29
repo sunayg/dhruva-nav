@@ -33,6 +33,9 @@ class LiveValues extends ChangeNotifier {
   @visibleForTesting
   static DateTime Function() now = DateTime.now;
 
+  /// [now], read.
+  static DateTime clock() => now();
+
   int get nowMs => now().millisecondsSinceEpoch;
 
   /// The engine is asked no more often than this for the same field.

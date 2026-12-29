@@ -4636,8 +4636,17 @@ impl Sup {
             .collect();
         self.shared.fields.show(id, &list)?;
         self.deliver_field_notices();
-        let in_job = self.plugs.get(id).is_some_and(|p| p.job.is_some());
-        if in_job && self.shared.fields.is_hidden(id) && self.store.set_shown(id, true).is_ok() {
+        let job = self.plugs.get(id).and_then(|p| p.job);
+        if let Some(job) = job {
+            // The app is told when the job ends, at the latest.
+            self.shared
+                .jobs
+                .showed(id, job, !list.is_empty(), self.now());
+        }
+        if job.is_some()
+            && self.shared.fields.is_hidden(id)
+            && self.store.set_shown(id, true).is_ok()
+        {
             self.shared.fields.set_hidden(id, false);
             self.shown_changed(id);
         }

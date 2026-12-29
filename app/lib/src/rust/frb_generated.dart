@@ -10314,8 +10314,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   PluginJobDto dco_decode_plugin_job_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 6)
-      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+    if (arr.length != 7)
+      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
     return PluginJobDto(
       plugin: dco_decode_String(arr[0]),
       job: dco_decode_i_64(arr[1]),
@@ -10323,6 +10323,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       state: dco_decode_plugin_job_state(arr[3]),
       fraction: dco_decode_opt_box_autoadd_f_32(arr[4]),
       text: dco_decode_String(arr[5]),
+      showed: dco_decode_bool(arr[6]),
     );
   }
 
@@ -14238,6 +14239,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_state = sse_decode_plugin_job_state(deserializer);
     var var_fraction = sse_decode_opt_box_autoadd_f_32(deserializer);
     var var_text = sse_decode_String(deserializer);
+    var var_showed = sse_decode_bool(deserializer);
     return PluginJobDto(
       plugin: var_plugin,
       job: var_job,
@@ -14245,6 +14247,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       state: var_state,
       fraction: var_fraction,
       text: var_text,
+      showed: var_showed,
     );
   }
 
@@ -17976,6 +17979,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_plugin_job_state(self.state, serializer);
     sse_encode_opt_box_autoadd_f_32(self.fraction, serializer);
     sse_encode_String(self.text, serializer);
+    sse_encode_bool(self.showed, serializer);
   }
 
   @protected
@@ -18747,7 +18751,7 @@ class DhruvaEngineImpl extends RustOpaque implements DhruvaEngine {
   ChartTimeDto chartTime() =>
       RustLib.instance.api.crateApiDhruvaEngineChartTime(that: this);
 
-  /// The steps of the time bar: the forecast steps of the layers that
+  /// The steps of the time bar: the data steps of the layers that
   /// are on, sorted, no repeats.
   Future<Int64List> chartTimeSteps() =>
       RustLib.instance.api.crateApiDhruvaEngineChartTimeSteps(that: this);
@@ -18897,7 +18901,7 @@ class DhruvaEngineImpl extends RustOpaque implements DhruvaEngine {
     mid: mid,
   );
 
-  /// The weather field layers, for the rows under Layers.
+  /// The field layers, for the rows under Layers.
   Future<List<FieldLayerDto>> fieldLayers() =>
       RustLib.instance.api.crateApiDhruvaEngineFieldLayers(that: this);
 

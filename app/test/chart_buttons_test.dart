@@ -58,12 +58,20 @@ UiNodeDto node(
   String? label,
   String? text,
   List<UiRowDto> pickRows = const [],
+  double? number,
+  double? min,
+  double? max,
+  GeoBoxDto? area,
 }) => UiNodeDto(
   id: id,
   kind: kind,
   children: children,
   label: label,
   text: text,
+  number: number,
+  min: min,
+  max: max,
+  area: area,
   facts: const [],
   columns: const [],
   rows: const [],
@@ -458,4 +466,312 @@ void main() {
       expect(api.chartTime().isNow, isTrue);
     });
   });
+
+  // Menu, the tap, the finished chip and the keyboard.
+
+  const other = 'other';
+
+  PluginPanelInfoDto info(String panel, {bool menu = true}) =>
+      PluginPanelInfoDto(menu: menu, plugin: _id, panel: panel, title: '');
+
+  void addPanel(String panel, String words) {
+    api.panels[(_id, panel)] = node(
+      'root',
+      UiKindDto.column,
+      children: [node('t_$panel', UiKindDto.text, text: words)],
+    );
+  }
+
+  PluginEventDto ask(PluginEventKind kind, {String? panel}) => PluginEventDto(
+    kind: kind,
+    plugin: _id,
+    panel: panel,
+    extensions: const [],
+    names: const [],
+  );
+
+  Future<void> emit(WidgetTester tester, PluginEventDto e) async {
+    api.emitPluginEvent(e);
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> openMenu(WidgetTester tester) async {
+    final menu = find.byKey(const Key('menuButton')).hitTestable();
+    if (menu.evaluate().isNotEmpty) {
+      await tester.tap(menu);
+      await tester.pumpAndSettle();
+    }
+  }
+
+  Future<void> openFromMenu(WidgetTester tester, String panel) async {
+    await openMenu(tester);
+    final row = find.byKey(Key('menuExtra_$_id/$panel'));
+    await tester.ensureVisible(row);
+    await tester.pumpAndSettle();
+    await tester.tap(row);
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> pressChip(WidgetTester tester, Variant v, {Size? size}) async {
+    api.chartButtonList = [
+      button('list', [text('Harbours')], opens: _list),
+    ];
+    await start(tester, v, size: size ?? _size);
+    addPanel(other, 'The other one');
+    api.pluginPanelList = [info(_list, menu: false), info(other, menu: false)];
+    await emit(tester, ask(PluginEventKind.stateChanged));
+    await tester.tap(chip('list'));
+    await tester.pumpAndSettle();
+  }
+
+  eachVariant('panels with menu false are not in the menu', (tester, v) async {
+    await start(tester, v, panel: false);
+    api.pluginPanelList = [info(_list, menu: false), info(other)];
+    addPanel(other, 'The other one');
+    await emit(tester, ask(PluginEventKind.stateChanged));
+    await openMenu(tester);
+    expect(find.byKey(const Key('menuExtra_$_id/$other')), findsOneWidget);
+    expect(find.byKey(const Key('menuExtra_$_id/$_list')), findsNothing);
+  });
+
+  eachVariant('close-panel closes the sheet, and beside the chart too', (
+    tester,
+    v,
+  ) async {
+    await pressChip(tester, v);
+    expect(find.text('The list'), findsOneWidget);
+    await emit(tester, ask(PluginEventKind.closePanel));
+    expect(find.text('The list'), findsNothing);
+
+    // From the Menu, as a modal sheet.
+    api.pluginPanelList = [info(_list), info(other)];
+    await emit(tester, ask(PluginEventKind.stateChanged));
+    await openFromMenu(tester, _list);
+    expect(find.byKey(const Key('pluginPanelSheet')), findsOneWidget);
+    await emit(tester, ask(PluginEventKind.closePanel));
+    expect(find.byKey(const Key('pluginPanelSheet')), findsNothing);
+
+    // Beside the chart.
+    tester.view.physicalSize = const Size(1400, 900);
+    await tester.pumpAndSettle();
+    await openFromMenu(tester, _list);
+    expect(find.byKey(const Key('pluginSidePanel')), findsOneWidget);
+    await emit(tester, ask(PluginEventKind.closePanel));
+    expect(find.byKey(const Key('pluginSidePanel')), findsNothing);
+  });
+
+  eachVariant('open-panel swaps the sheet', (tester, v) async {
+    await pressChip(tester, v);
+    await emit(tester, ask(PluginEventKind.openPanel, panel: other));
+    expect(find.text('The other one'), findsOneWidget);
+    expect(find.text('The list'), findsNothing);
+    expect(find.byKey(const Key('shortSheet')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('pluginPanelClose')));
+    await tester.pumpAndSettle();
+    api.pluginPanelList = [info(_list), info(other)];
+    await emit(tester, ask(PluginEventKind.stateChanged));
+    await openFromMenu(tester, _list);
+    await emit(tester, ask(PluginEventKind.openPanel, panel: other));
+    expect(find.text('The other one'), findsOneWidget);
+    expect(find.text('The list'), findsNothing);
+    expect(find.byKey(const Key('pluginPanelSheet')), findsOneWidget);
+  });
+
+  eachVariant(
+    'an open-panel that comes after the person closed the sheet is ignored',
+    (tester, v) async {
+      await pressChip(tester, v);
+      await tester.tap(find.byKey(const Key('pluginPanelClose')));
+      await tester.pumpAndSettle();
+      // Soon after the press: the plugin's answer to it.
+      _clock = _clock.add(const Duration(seconds: 1));
+      await emit(tester, ask(PluginEventKind.openPanel, panel: other));
+      expect(find.text('The other one'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('pluginPanelClose')));
+      await tester.pumpAndSettle();
+      _clock = _clock.add(const Duration(seconds: 3));
+      await emit(tester, ask(PluginEventKind.openPanel, panel: other));
+      expect(find.text('The other one'), findsNothing);
+    },
+  );
+
+  eachVariant('the menu panel of a plugin with something to show starts with '
+      'Show on the chart', (tester, v) async {
+    await start(tester, v);
+    api.pluginPanelList = [info(_list)];
+    await emit(tester, ask(PluginEventKind.stateChanged));
+    const theSwitch = Key('pluginPanelShown');
+    // Nothing of its own on the chart yet.
+    await openFromMenu(tester, _list);
+    expect(find.byKey(theSwitch), findsNothing);
+    await tester.tap(find.byKey(const Key('pluginPanelClose')));
+    await tester.pumpAndSettle();
+
+    api.chartButtonList = [
+      button('list', [text('Harbours')]),
+    ];
+    api.emitChartButtonsChanged();
+    await tester.pumpAndSettle();
+    await openFromMenu(tester, _list);
+    expect(find.text('Show on the chart'), findsOneWidget);
+    expect(
+      tester.getRect(find.byKey(theSwitch)).bottom,
+      lessThan(tester.getRect(find.text('The list')).top + 1),
+    );
+    await tester.tap(find.byKey(theSwitch));
+    await tester.pumpAndSettle();
+    expect(api.pluginShown(_id), isFalse);
+    // Off, it stays: the way back.
+    await tester.tap(find.byKey(theSwitch));
+    await tester.pumpAndSettle();
+    expect(api.pluginShown(_id), isTrue);
+  });
+
+  eachVariant('a tap outside everything shown offers the outside-only button', (
+    tester,
+    v,
+  ) async {
+    api.chartButtonList = [
+      button('get', [text('Get harbours here')], outsideOnly: true),
+    ];
+    api.shownAreasByPlugin[_id] = const [
+      GeoBoxDto(south: -90, west: -180, north: 90, east: 180),
+    ];
+    await start(tester, v);
+    final offer = find.byKey(const Key('outsideButton_${_id}_get'));
+    final centre = tester.getCenter(find.byType(FlutterMap));
+    await tester.tapAt(centre);
+    await tester.pumpAndSettle(const Duration(milliseconds: 400));
+    expect(offer, findsNothing);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+
+    api.shownAreasByPlugin[_id] = const [];
+    await tester.tapAt(centre);
+    await tester.pumpAndSettle(const Duration(milliseconds: 400));
+    expect(offer, findsOneWidget);
+    expect(tester.getSize(offer).height, greaterThanOrEqualTo(v.floor));
+    await tester.tap(offer);
+    await tester.pumpAndSettle();
+    expect(offer, findsNothing);
+    expect(api.pressedChartButtons, [(_id, 'get')]);
+  });
+
+  PluginJobDto job(int id, {bool showed = false, bool failed = false}) =>
+      PluginJobDto(
+        plugin: _id,
+        job: id,
+        panel: _list,
+        state: failed ? PluginJobState.failed : PluginJobState.done,
+        text: 'Done',
+        showed: showed,
+      );
+
+  eachVariant(
+    'the chip of a job that showed fields goes after 4 s; any other result '
+    'stays',
+    (tester, v) async {
+      await start(tester, v);
+      for (final kept in [job(1), job(2, failed: true)]) {
+        api.emitPluginJobs([kept]);
+        await tester.pump(const Duration(seconds: 10));
+        expect(api.dismissedJobs, isEmpty);
+      }
+      api.emitPluginJobs([job(3, showed: true)]);
+      await tester.pump(const Duration(milliseconds: 3900));
+      expect(api.dismissedJobs, isEmpty);
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(api.dismissedJobs, [(_id, 3)]);
+    },
+  );
+
+  for (final fromMenu in [true, false]) {
+    eachVariant(
+      'the field in use is above the keyboard, ${fromMenu ? 'in the '
+                'modal sheet' : 'in the short sheet'}',
+      (tester, v) async {
+        if (!fromMenu) {
+          await pressChip(tester, v);
+          await tester.tap(find.byKey(const Key('pluginPanelClose')));
+          await tester.pumpAndSettle();
+        } else {
+          await start(tester, v);
+          api.pluginPanelList = [info(_list)];
+        }
+        api.panels[(_id, _list)] = node(
+          'root',
+          UiKindDto.column,
+          children: [
+            for (var i = 0; i < 12; i++)
+              node('l$i', UiKindDto.text, text: 'Line $i'),
+            node('name', UiKindDto.textField, label: 'Name'),
+            node(
+              'n',
+              UiKindDto.number,
+              label: 'Days',
+              number: 1,
+              min: 0,
+              max: 9,
+            ),
+            node(
+              'a',
+              UiKindDto.area,
+              label: 'Area',
+              area: const GeoBoxDto(south: 1, west: 2, north: 3, east: 4),
+            ),
+          ],
+        );
+        await emit(tester, ask(PluginEventKind.stateChanged));
+        if (fromMenu) {
+          await openFromMenu(tester, _list);
+        } else {
+          await tester.tap(chip('list'));
+          await tester.pumpAndSettle();
+        }
+        addTearDown(tester.view.resetViewInsets);
+        final list = find
+            .descendant(
+              of: find.byKey(Key(fromMenu ? 'pluginPanelSheet' : 'shortSheet')),
+              matching: find.byType(Scrollable),
+            )
+            .first;
+
+        Future<void> use(Key key) async {
+          await tester.scrollUntilVisible(
+            find.byKey(key),
+            60,
+            scrollable: list,
+          );
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(key));
+          tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+          await tester.pumpAndSettle();
+          final rect = tester.getRect(find.byKey(key));
+          expect(
+            rect.bottom,
+            lessThanOrEqualTo(_size.height - 300),
+            reason: '$key',
+          );
+          expect(find.byKey(key).hitTestable(), findsOneWidget, reason: '$key');
+          FocusManager.instance.primaryFocus?.unfocus();
+          tester.view.resetViewInsets();
+          await tester.pumpAndSettle();
+        }
+
+        await use(const Key('panelText_name'));
+        await use(const Key('panelNumber_n'));
+        await tester.scrollUntilVisible(
+          find.byKey(const Key('areaTypeButton_a')),
+          60,
+          scrollable: list,
+        );
+        await tester.tap(find.byKey(const Key('areaTypeButton_a')));
+        await tester.pumpAndSettle();
+        await use(const Key('areaEast_a'));
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
 }

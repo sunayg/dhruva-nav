@@ -34,6 +34,7 @@ PluginJobDto _job({
   state: state,
   fraction: fraction,
   text: text,
+  showed: false,
 );
 
 UiNodeDto _node(

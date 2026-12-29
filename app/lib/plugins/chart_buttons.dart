@@ -23,7 +23,11 @@ class ChartButtons extends StatelessWidget {
     required this.width,
     required this.cells,
     required this.onPress,
+    this.keyPrefix = 'chartButton',
   });
+
+  /// Keys each button `<prefix>_<plugin>_<id>`.
+  final String keyPrefix;
 
   final List<ChartButtonDto> buttons;
 
@@ -76,7 +80,7 @@ class ChartButtons extends StatelessWidget {
     final ctx = cells(b.plugin);
     final warning = b.level == PluginLevelDto.warning;
     return _Chip(
-      key: Key('chartButton_${b.plugin}_${b.id}'),
+      key: Key('${keyPrefix}_${b.plugin}_${b.id}'),
       onPressed: press,
       border: warning ? caution : null,
       child: Text.rich(

@@ -58,6 +58,7 @@ class PluginPanelView extends StatefulWidget {
     this.live,
     this.hideButton = false,
     this.onHidden,
+    this.onActed,
   });
 
   final EngineApi api;
@@ -70,6 +71,9 @@ class PluginPanelView extends StatefulWidget {
   /// button. [onHidden] closes it.
   final bool hideButton;
   final VoidCallback? onHidden;
+
+  /// A person pressed something in the panel.
+  final VoidCallback? onActed;
 
   /// The chart picks the area of this panel; see [ViewAreaController].
   final ViewAreaController? viewArea;
@@ -109,12 +113,32 @@ class _PluginPanelViewState extends State<PluginPanelView> {
   /// Why there is no panel: the engine stopped the plugin.
   PluginStoppedDto? _stopped;
 
+  /// Listed in the Menu, and with something of its own to show or hide.
+  bool _menuPanel = false;
+  bool _draws = false;
+
   @override
   void initState() {
     super.initState();
     _sub = widget.api.events().listen(_onEvent);
     widget.live?.addListener(_liveChanged);
     _read();
+    unawaited(_readDraws());
+  }
+
+  /// Fields, layers or chart buttons: what the plugin's one switch is for.
+  Future<void> _readDraws() async {
+    if (widget.hideButton) return;
+    final plugin = widget.plugin;
+    try {
+      final draws =
+          widget.api.pluginChartButtons().any((b) => b.plugin == plugin) ||
+          (await widget.api.pluginLayers()).any((l) => l.plugin == plugin) ||
+          (await widget.api.fieldLayers()).any((f) => f.plugin == plugin);
+      if (mounted && plugin == widget.plugin) setState(() => _draws = draws);
+    } catch (e) {
+      debugPrint('Could not read what the plugin shows: $e');
+    }
   }
 
   void _liveChanged() {
@@ -132,6 +156,7 @@ class _PluginPanelViewState extends State<PluginPanelView> {
         old.panel != widget.panel ||
         !identical(old.api, widget.api)) {
       _read();
+      unawaited(_readDraws());
     }
   }
 
@@ -145,7 +170,17 @@ class _PluginPanelViewState extends State<PluginPanelView> {
   void _onEvent(EngineEventDto e) {
     if (e.kind != EngineEventKind.plugins || !mounted) return;
     final p = e.plugin;
-    if (p == null || p.plugin != widget.plugin) return;
+    if (p == null) return;
+    if (p.kind == PluginEventKind.chartButtonsChanged ||
+        p.kind == PluginEventKind.fieldsChanged) {
+      unawaited(_readDraws());
+      return;
+    }
+    if (p.plugin != widget.plugin) return;
+    if (p.kind == PluginEventKind.layerChanged ||
+        p.kind == PluginEventKind.stateChanged) {
+      unawaited(_readDraws());
+    }
     if ((p.kind == PluginEventKind.panelChanged && p.panel == widget.panel) ||
         p.kind == PluginEventKind.stateChanged) {
       setState(_read);
@@ -159,7 +194,9 @@ class _PluginPanelViewState extends State<PluginPanelView> {
       debugPrint('Could not read the panel: $e');
       _tree = null;
     }
-    _stopped = _readStopped();
+    final info = _readInfo();
+    _stopped = info?.stopped;
+    _menuPanel = info?.menu ?? false;
     if (_stopped != null) {
       _tree = null;
       _error = null;
@@ -174,13 +211,12 @@ class _PluginPanelViewState extends State<PluginPanelView> {
     }
   }
 
-  PluginStoppedDto? _readStopped() {
+  PluginPanelInfoDto? _readInfo() {
     try {
       return widget.api
           .pluginPanels()
           .where((p) => p.plugin == widget.plugin && p.panel == widget.panel)
-          .firstOrNull
-          ?.stopped;
+          .firstOrNull;
     } catch (e) {
       debugPrint('Could not read the panels: $e');
       return null;
@@ -188,6 +224,7 @@ class _PluginPanelViewState extends State<PluginPanelView> {
   }
 
   Future<void> _act(String node, UiActionDto a) async {
+    widget.onActed?.call();
     try {
       if (widget.viewArea case final view?) {
         // The box framed now goes first.
@@ -240,6 +277,33 @@ class _PluginPanelViewState extends State<PluginPanelView> {
           child: Text('Hide ${widget.pluginName}'),
         ),
       ),
+    );
+  }
+
+  /// The plugin's one switch, first in its Menu panel.
+  Widget _showSwitch(BuildContext context) {
+    final sizes = DhruvaSizes.of(context);
+    var shown = true;
+    try {
+      shown = widget.api.pluginShown(widget.plugin);
+    } catch (e) {
+      debugPrint('Could not read the switch: $e');
+    }
+    if (shown && !_draws) return const SizedBox.shrink();
+    return SwitchListTile(
+      key: const Key('pluginPanelShown'),
+      contentPadding: EdgeInsets.symmetric(horizontal: sizes.gap),
+      minTileHeight: sizes.button,
+      title: const Text('Show on the chart'),
+      value: shown,
+      onChanged: (on) async {
+        try {
+          await widget.api.setPluginShown(widget.plugin, on);
+        } on BridgeError catch (e) {
+          if (mounted) _error = e.message;
+        }
+        if (mounted) setState(() {});
+      },
     );
   }
 
@@ -360,6 +424,8 @@ class _PluginPanelViewState extends State<PluginPanelView> {
               ),
             ),
           ),
+        if (_menuPanel && !widget.hideButton && _stopped == null)
+          _showSwitch(context),
         Expanded(
           child: _stopped != null
               ? _stoppedBody(context, _stopped!)
@@ -413,8 +479,10 @@ class PluginSidePanel extends StatelessWidget {
     this.units = const PanelUnits(),
     this.live,
     this.hideButton = false,
+    this.onActed,
   });
 
+  final VoidCallback? onActed;
   final LiveValues? live;
   final bool hideButton;
   final ViewAreaController? viewArea;
@@ -453,6 +521,7 @@ class PluginSidePanel extends StatelessWidget {
           live: live,
           hideButton: hideButton,
           onHidden: onClose,
+          onActed: onActed,
         ),
       ),
     );
@@ -475,45 +544,69 @@ Future<void> showPluginPanelSheet(
   PanelUnits units = const PanelUnits(),
   LiveValues? live,
   bool hideButton = false,
+  VoidCallback? onActed,
+  ValueChanged<VoidCallback>? onOpened,
+  VoidCallback? onPicking,
 }) {
   final sizes = DhruvaSizes.of(context);
   final height =
       MediaQuery.sizeOf(context).height * sizes.sheetMaxScreenFraction;
+  var told = false;
   return showBesideStrips<void>(
     context: context,
     isScrollControlled: true,
-    constraints: BoxConstraints(maxHeight: height),
-    builder: (sheet) => SizedBox(
-      key: const Key('pluginPanelSheet'),
-      height: height,
-      child: PluginPanelView(
-        api: api,
-        plugin: plugin,
-        pluginName: pluginName,
-        panel: panel,
-        title: title,
-        bearings: bearings,
-        mobInHeader: true,
-        onClose: () => Navigator.of(sheet).pop(),
-        // The sheet covers the chart: it closes while a place is picked or
-        // the box is drawn.
-        pickPlace: pickPlace == null
-            ? null
-            : (node) {
-                Navigator.of(sheet).pop();
-                return pickPlace(node);
-              },
-        pickArea: pickArea == null
-            ? null
-            : (initial) {
-                Navigator.of(sheet).pop();
-                return pickArea(initial);
-              },
-        units: units,
-        live: live,
-        hideButton: hideButton,
-        onHidden: () => Navigator.of(sheet).pop(),
-      ),
-    ),
+    constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height),
+    builder: (sheet) {
+      if (!told) {
+        told = true;
+        final route = ModalRoute.of(sheet);
+        final navigator = Navigator.of(sheet);
+        onOpened?.call(() {
+          if (route != null && route.isActive) navigator.removeRoute(route);
+        });
+      }
+      // Above the keyboard, and still clear of the top of the screen.
+      final keyboard = MediaQuery.viewInsetsOf(sheet).bottom;
+      final media = MediaQueryData.fromView(View.of(sheet));
+      final room = media.size.height - keyboard - media.padding.top;
+      return Padding(
+        padding: EdgeInsets.only(bottom: keyboard),
+        child: SizedBox(
+          key: const Key('pluginPanelSheet'),
+          height: math.min(height, math.max(room, 0)),
+          child: PluginPanelView(
+            api: api,
+            plugin: plugin,
+            pluginName: pluginName,
+            panel: panel,
+            title: title,
+            bearings: bearings,
+            mobInHeader: true,
+            onActed: onActed,
+            onClose: () => Navigator.of(sheet).pop(),
+            // The sheet covers the chart: it closes while a place is picked
+            // or the box is drawn.
+            pickPlace: pickPlace == null
+                ? null
+                : (node) {
+                    onPicking?.call();
+                    Navigator.of(sheet).pop();
+                    return pickPlace(node);
+                  },
+            pickArea: pickArea == null
+                ? null
+                : (initial) {
+                    onPicking?.call();
+                    Navigator.of(sheet).pop();
+                    return pickArea(initial);
+                  },
+            units: units,
+            live: live,
+            hideButton: hideButton,
+            onHidden: () => Navigator.of(sheet).pop(),
+          ),
+        ),
+      );
+    },
   );
 }

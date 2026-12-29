@@ -5254,6 +5254,8 @@ pub struct PluginJobDto {
     pub fraction: Option<f32>,
     /// One line of plain text; may be empty while it runs.
     pub text: String,
+    /// It put fields on the chart.
+    pub showed: bool,
 }
 
 impl From<dhruva_engine::plugins::jobs::JobView> for PluginJobDto {
@@ -5272,6 +5274,7 @@ impl From<dhruva_engine::plugins::jobs::JobView> for PluginJobDto {
             },
             fraction: j.fraction,
             text: j.text,
+            showed: j.showed,
         }
     }
 }
@@ -8762,6 +8765,7 @@ mod tests {
             state: JobState::Stopping,
             fraction: Some(0.5),
             text: "Stopping…".into(),
+            showed: false,
         });
         assert_eq!(
             d,
@@ -8772,6 +8776,7 @@ mod tests {
                 state: PluginJobState::Stopping,
                 fraction: Some(0.5),
                 text: "Stopping…".into(),
+                showed: false,
             }
         );
     }
