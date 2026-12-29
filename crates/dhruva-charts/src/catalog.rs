@@ -802,13 +802,15 @@ fn saved_by_folder(
     by
 }
 
-/// Whether `path` is a `.000` file that is not S-57 at all: it does not
-/// start as an ISO 8211 file does. False when in doubt: it cannot be read,
-/// or is empty or all zeros, as a broken copy of a chart may be.
+/// Whether `path` is a `.000` file that is no chart at all: it does not
+/// start as an ISO 8211 file does, and its name is no ENC cell's. False
+/// when in doubt: it cannot be read, or is empty or all zeros, as a broken
+/// copy of a chart may be. An encrypted (S-63) cell or a broken download
+/// keeps its cell name.
 pub fn not_s57(path: &Path) -> bool {
     use std::io::Read;
     // Only a plain file is opened: a pipe would block.
-    if !is_cell(path) || !fs::metadata(path).is_ok_and(|m| m.is_file()) {
+    if !is_cell(path) || is_enc_cell_name(path) || !fs::metadata(path).is_ok_and(|m| m.is_file()) {
         return false;
     }
     let mut head = Vec::with_capacity(24);
@@ -823,6 +825,15 @@ pub fn not_s57(path: &Path) -> bool {
         Some(h) if head.len() == 24 => !(digits(&h[..5]) && h[6] == b'L' && digits(&h[12..])),
         _ => !digits(&head[..head.len().min(5)]),
     }
+}
+
+/// Whether the file name of `path` is an ENC cell's: two letters or digits
+/// of the producer, the purpose 1 to 6, five letters or digits.
+fn is_enc_cell_name(path: &Path) -> bool {
+    path.file_stem().and_then(|s| s.to_str()).is_some_and(|s| {
+        let b = s.as_bytes();
+        b.len() == 8 && b.iter().all(u8::is_ascii_alphanumeric) && (b'1'..=b'6').contains(&b[2])
+    })
 }
 
 /// Most unread charts kept one by one.

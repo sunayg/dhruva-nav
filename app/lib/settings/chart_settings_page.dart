@@ -599,9 +599,14 @@ class _ChartSettingsPageState extends State<ChartSettingsPage> {
               if (errors.isNotEmpty) ...[
                 const SizedBox(height: 8),
                 Text(
-                  errors.length == 1
-                      ? '1 file failed'
-                      : '${errors.length} files failed',
+                  // A folder is no file.
+                  errors.any((e) => e.folder)
+                      ? (errors.length == 1
+                            ? '1 problem'
+                            : '${errors.length} problems')
+                      : (errors.length == 1
+                            ? '1 file failed'
+                            : '${errors.length} files failed'),
                   style: theme.textTheme.titleLarge?.copyWith(
                     fontWeight: FontWeight.w800,
                   ),
@@ -627,6 +632,17 @@ class _ChartSettingsPageState extends State<ChartSettingsPage> {
   }
 
   static bool _noAccess(ChartErrorDto e) => e.noAccess;
+
+  /// What the "No access" error of [folder] says after naming it: what
+  /// route checks miss.
+  List<String> _missedWithout(String folder) {
+    final named = 'No access to $folder. ';
+    return [
+      for (final e in _errors)
+        if (e.noAccess && e.path == folder && e.message.startsWith(named))
+          e.message.substring(named.length),
+    ];
+  }
 
   /// The source id of a set a download made (`download:source/pack`).
   static String? _downloadSource(LibrarySetDto set) {
@@ -780,6 +796,7 @@ class _ChartSettingsPageState extends State<ChartSettingsPage> {
           key: Key('oldFolderRow$i'),
           menuKey: Key('oldFolderMenu$i'),
           title: 'No access to ${old[i]}',
+          lines: _missedWithout(old[i]),
           actions: [
             FolderAction(
               key: Key('importOldFolder$i'),

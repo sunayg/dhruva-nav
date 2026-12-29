@@ -336,11 +336,15 @@ fn a_folder_with_no_access_is_unknown_where_its_charts_lay() {
     assert_eq!(classes(&e), [Unknown, Clear], "restarted");
 }
 
+/// Said of a folder whose charts' places are not known, and of one where
+/// they are.
 const TOLD: &str = "Route checks can't say clear until this folder is back or removed.";
+const TOLD_THERE: &str =
+    "Route checks can't say clear where its charts lay until this folder is back or removed.";
 
 fn told(e: &Engine) -> Vec<PathBuf> {
     let all = e.chart_errors().into_iter();
-    all.filter(|(_, m)| m.ends_with(TOLD))
+    all.filter(|(_, m)| m.ends_with(TOLD) || m.ends_with(TOLD_THERE))
         .map(|(p, _)| p)
         .collect()
 }
@@ -368,10 +372,37 @@ fn missing_empty_and_never_read_folders_are_told_to_people() {
         let returned = e.set_chart_dirs(dirs.clone());
         assert_eq!(told(&e), [never.clone(), card.clone()], "rescan {scan}");
         assert_eq!(returned, e.chart_errors());
+        // Where the card's charts lay is known, the other's is not.
+        assert!(said(&e, &card).ends_with(TOLD_THERE), "{}", said(&e, &card));
+        assert!(said(&e, &never).ends_with(TOLD), "{}", said(&e, &never));
     }
     drop(e);
     let e = r.start();
     assert_eq!(told(&e), [never, card], "restarted");
+}
+
+fn said(e: &Engine, folder: &Path) -> String {
+    let all = e.chart_errors().into_iter();
+    all.filter(|(p, _)| p == folder).map(|(_, m)| m).collect()
+}
+
+/// A person can't remove the app's own Charts folder on a card.
+#[test]
+fn a_card_folder_that_is_out_is_not_to_be_removed() {
+    let r = Rig::new();
+    let card = with_card(&r);
+    let e = r.start_with(|cfg| cfg.library_dirs = vec![card.clone()]);
+    r.scan(&e);
+    std::fs::remove_dir_all(&card).unwrap();
+    e.set_library_dirs(Vec::new(), true);
+    let message = said(&e, &card);
+    let end = "put the card back in. Route checks can't say clear where its charts lay \
+               until this folder is back.";
+    assert!(message.ends_with(end), "{message}");
+    drop(e);
+    let e = r.start();
+    let message = said(&e, &card);
+    assert!(message.ends_with(end), "restarted: {message}");
 }
 
 /// A file named like a cell that was never a chart takes nothing from the
@@ -391,6 +422,24 @@ fn a_file_that_is_not_s57_is_no_unread_chart() {
     drop(e);
     let e = r.start();
     assert_eq!(classes(&e), [Clear, Clear], "restarted");
+}
+
+/// An encrypted S-63 cell and a broken download start like no S-57 file,
+/// but carry a cell's name: they are charts that could not be read.
+#[test]
+fn a_cell_name_with_no_leader_is_an_unread_chart() {
+    for name in ["GB5X01SW.000", "gb5x01sw.000"] {
+        let r = Rig::new();
+        let e = r.start();
+        r.scan(&e);
+        assert_eq!(classes(&e), [Clear, Clear]);
+        let bytes: Vec<u8> = (0..4096u32).map(|i| (i * 167 % 251) as u8 + 1).collect();
+        std::fs::write(r.charts.join(name), bytes).unwrap();
+        // Readable charts, one of them coarser, lie under both legs.
+        r.scan(&e);
+        assert!(e.chart_unread_everywhere(), "{name}");
+        assert_eq!(classes(&e), [Unknown, Unknown], "{name}");
+    }
 }
 
 /// A broken copy of a chart may be empty: it still counts.

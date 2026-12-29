@@ -10479,10 +10479,12 @@ impl SseDecode for crate::api::ChartErrorDto {
         let mut var_path = <String>::sse_decode(deserializer);
         let mut var_message = <String>::sse_decode(deserializer);
         let mut var_noAccess = <bool>::sse_decode(deserializer);
+        let mut var_folder = <bool>::sse_decode(deserializer);
         return crate::api::ChartErrorDto {
             path: var_path,
             message: var_message,
             no_access: var_noAccess,
+            folder: var_folder,
         };
     }
 }
@@ -14915,6 +14917,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::ChartErrorDto {
             self.path.into_into_dart().into_dart(),
             self.message.into_into_dart().into_dart(),
             self.no_access.into_into_dart().into_dart(),
+            self.folder.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -17828,6 +17831,7 @@ impl SseEncode for crate::api::ChartErrorDto {
         <String>::sse_encode(self.path, serializer);
         <String>::sse_encode(self.message, serializer);
         <bool>::sse_encode(self.no_access, serializer);
+        <bool>::sse_encode(self.folder, serializer);
     }
 }
 

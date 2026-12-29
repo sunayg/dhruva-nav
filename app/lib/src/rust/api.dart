@@ -1248,6 +1248,8 @@ class ChartBandDto {
 }
 
 /// A chart file or folder that could not be read.
+///
+/// `#[frb]` here lets a field carry `#[frb(default = ..)]`.
 class ChartErrorDto {
   final String path;
   final String message;
@@ -1257,14 +1259,19 @@ class ChartErrorDto {
   /// to import it instead.
   final bool noAccess;
 
+  /// A folder, not a file: a chart folder, there or not, or one in it.
+  final bool folder;
+
   const ChartErrorDto({
     required this.path,
     required this.message,
     required this.noAccess,
+    this.folder = false,
   });
 
   @override
-  int get hashCode => path.hashCode ^ message.hashCode ^ noAccess.hashCode;
+  int get hashCode =>
+      path.hashCode ^ message.hashCode ^ noAccess.hashCode ^ folder.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1273,7 +1280,8 @@ class ChartErrorDto {
           runtimeType == other.runtimeType &&
           path == other.path &&
           message == other.message &&
-          noAccess == other.noAccess;
+          noAccess == other.noAccess &&
+          folder == other.folder;
 }
 
 /// A chart folder and its name.

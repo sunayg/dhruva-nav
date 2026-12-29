@@ -761,6 +761,9 @@ impl From<ObjectsAt> for ObjectsAtDto {
 }
 
 /// A chart file or folder that could not be read.
+///
+/// `#[frb]` here lets a field carry `#[frb(default = ..)]`.
+#[frb]
 #[derive(Debug, Clone)]
 pub struct ChartErrorDto {
     pub path: String,
@@ -769,11 +772,16 @@ pub struct ChartErrorDto {
     /// folder on Android 11 or later), not a broken file. The app offers
     /// to import it instead.
     pub no_access: bool,
+    /// A folder, not a file: a chart folder, there or not, or one in it.
+    #[frb(default = false)]
+    pub folder: bool,
 }
 
-fn chart_errors(v: Vec<(PathBuf, String)>) -> Vec<ChartErrorDto> {
+/// `chart_folders`: every folder the charts are read from, there or not.
+fn chart_errors(v: Vec<(PathBuf, String)>, chart_folders: &[PathBuf]) -> Vec<ChartErrorDto> {
     v.into_iter()
         .map(|(p, message)| ChartErrorDto {
+            folder: chart_folders.contains(&p) || p.is_dir(),
             path: p.to_string_lossy().into_owned(),
             no_access: message.starts_with(NO_ACCESS_PREFIX),
             message,
@@ -2911,10 +2919,10 @@ impl DhruvaEngine {
     }
 
     pub fn set_chart_dirs(&self, dirs: Vec<String>) -> Vec<ChartErrorDto> {
-        chart_errors(
-            self.engine
-                .set_chart_dirs(dirs.into_iter().map(PathBuf::from).collect()),
-        )
+        let errors = self
+            .engine
+            .set_chart_dirs(dirs.into_iter().map(PathBuf::from).collect());
+        chart_errors(errors, &self.engine.chart_folders())
     }
 
     /// The platform's Charts folders now (an SD card put in or taken out).
@@ -2927,7 +2935,8 @@ impl DhruvaEngine {
 
     /// Open every chart again and save a new chart list.
     pub fn rebuild_chart_list(&self) -> Vec<ChartErrorDto> {
-        chart_errors(self.engine.rebuild_chart_list())
+        let errors = self.engine.rebuild_chart_list();
+        chart_errors(errors, &self.engine.chart_folders())
     }
 
     #[frb(sync)]
@@ -2971,7 +2980,7 @@ impl DhruvaEngine {
 
     #[frb(sync)]
     pub fn chart_errors(&self) -> Vec<ChartErrorDto> {
-        chart_errors(self.engine.chart_errors())
+        chart_errors(self.engine.chart_errors(), &self.engine.chart_folders())
     }
 
     // Chart groups and quilt settings.
@@ -8039,15 +8048,19 @@ mod tests {
 
     #[test]
     fn no_access_is_a_flag_not_a_text_match_in_dart() {
-        let v = chart_errors(vec![
-            (
-                PathBuf::from("/sd/Charts"),
-                format!("{NO_ACCESS_PREFIX}/sd/Charts"),
-            ),
-            (PathBuf::from("/c/a.kap"), "bad header".into()),
-        ]);
-        assert!(v[0].no_access);
-        assert!(!v[1].no_access);
+        let v = chart_errors(
+            vec![
+                (
+                    PathBuf::from("/sd/Charts"),
+                    format!("{NO_ACCESS_PREFIX}/sd/Charts"),
+                ),
+                (PathBuf::from("/c/a.kap"), "bad header".into()),
+            ],
+            // A card that is out: no such folder on the disk.
+            &[PathBuf::from("/sd/Charts")],
+        );
+        assert!(v[0].no_access && v[0].folder);
+        assert!(!v[1].no_access && !v[1].folder);
     }
 
     #[test]

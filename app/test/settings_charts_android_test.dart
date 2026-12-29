@@ -263,6 +263,67 @@ void main() {
       expect(find.text('1 file failed'), findsOneWidget);
     });
 
+    testWidgets('a_folder_among_the_failures_is_a_problem $tag', (
+      tester,
+    ) async {
+      api.chartErrorList = const [
+        ChartErrorDto(
+          path: '/card/Charts',
+          message: 'Cannot find /card/Charts.',
+          noAccess: false,
+          folder: true,
+        ),
+      ];
+      await pump(tester, d, m);
+      await see(tester, find.text('Cannot find /card/Charts.'));
+      expect(find.text('1 problem'), findsOneWidget);
+      expect(find.textContaining('failed'), findsNothing);
+    });
+
+    testWidgets('files_and_a_folder_are_counted_as_problems $tag', (
+      tester,
+    ) async {
+      api.chartErrorList = const [
+        ChartErrorDto(path: '/a.kap', message: 'Bad', noAccess: false),
+        ChartErrorDto(
+          path: '/card/Charts',
+          message: 'Cannot find /card/Charts.',
+          noAccess: false,
+          folder: true,
+        ),
+      ];
+      await pump(tester, d, m);
+      await see(tester, find.text('2 problems'));
+      expect(find.text('2 problems'), findsOneWidget);
+    });
+
+    testWidgets('a_folder_with_no_access_says_what_checks_miss $tag', (
+      tester,
+    ) async {
+      const folder = '/storage/emulated/0/Charts';
+      const sentence =
+          "Route checks can't say clear where its charts lay until this "
+          'folder is back or removed.';
+      api.dirs = [folder];
+      api.chartErrorList = const [
+        ChartErrorDto(
+          path: folder,
+          message: 'No access to $folder. $sentence',
+          noAccess: true,
+          folder: true,
+        ),
+      ];
+      await pump(tester, d, m);
+      await see(tester, find.text(sentence));
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('oldFolderRow0')),
+          matching: find.text(sentence),
+        ),
+        findsOneWidget,
+      );
+    });
+
     testWidgets('a_charts_folder_on_a_card_that_is_out_is_named $tag', (
       tester,
     ) async {

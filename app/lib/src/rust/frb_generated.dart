@@ -8927,12 +8927,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ChartErrorDto dco_decode_chart_error_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 3)
-      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
     return ChartErrorDto(
       path: dco_decode_String(arr[0]),
       message: dco_decode_String(arr[1]),
       noAccess: dco_decode_bool(arr[2]),
+      folder: dco_decode_bool(arr[3]),
     );
   }
 
@@ -11963,10 +11964,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_path = sse_decode_String(deserializer);
     var var_message = sse_decode_String(deserializer);
     var var_noAccess = sse_decode_bool(deserializer);
+    var var_folder = sse_decode_bool(deserializer);
     return ChartErrorDto(
       path: var_path,
       message: var_message,
       noAccess: var_noAccess,
+      folder: var_folder,
     );
   }
 
@@ -16063,6 +16066,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.path, serializer);
     sse_encode_String(self.message, serializer);
     sse_encode_bool(self.noAccess, serializer);
+    sse_encode_bool(self.folder, serializer);
   }
 
   @protected

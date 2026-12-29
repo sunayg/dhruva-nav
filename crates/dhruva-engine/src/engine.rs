@@ -1961,9 +1961,17 @@ fn add_library_out(scanned: &mut Scanned, out: &[PathBuf]) {
     }
 }
 
-/// What a chart error says of a folder that route checks miss.
-const NOT_CLEAR_WITHOUT: &str =
-    "Route checks can't say clear until this folder is back or removed.";
+/// How a chart error starts to say what route checks miss.
+const NOT_CLEAR: &str = "Route checks can't say clear";
+
+/// What a chart error says of a folder that route checks miss: everywhere,
+/// or only where its charts lay if that is known. A card's Charts folder
+/// that is out can't be removed.
+fn not_clear_without(there: bool, card_out: bool) -> String {
+    let there = if there { " where its charts lay" } else { "" };
+    let removed = if card_out { "" } else { " or removed" };
+    format!("{NOT_CLEAR}{there} until this folder is back{removed}.")
+}
 
 /// Tell people, in the chart errors, of each chart folder in `folders` that
 /// is missing, empty or was never read, and may hold depths. Route checks
@@ -1972,27 +1980,30 @@ fn name_lost_folders<'a>(
     errors: &mut Vec<(PathBuf, String)>,
     catalog: &Catalog,
     folders: impl IntoIterator<Item = &'a PathBuf>,
+    cards_out: &[PathBuf],
 ) {
     let lost = catalog.unread();
     for folder in folders {
-        if !lost.iter().any(|c| c.path == *folder) {
+        let Some(chart) = lost.iter().find(|c| c.path == *folder) else {
             continue;
-        }
+        };
         let n = normalise(folder);
+        let card_out = cards_out.iter().any(|o| normalise(o) == n);
+        let told = not_clear_without(chart.bounds.is_some(), card_out);
         match errors.iter_mut().find(|(p, _)| normalise(p) == n) {
-            Some((_, m)) if m.ends_with(NOT_CLEAR_WITHOUT) => {}
+            Some((_, m)) if m.contains(NOT_CLEAR) => {}
             Some((_, m)) => {
                 if !m.ends_with('.') {
                     m.push('.');
                 }
                 m.push(' ');
-                m.push_str(NOT_CLEAR_WITHOUT);
+                m.push_str(&told);
             }
             None => errors.push((
                 folder.clone(),
                 format!(
                     "No charts found in this folder. If it is on a memory card, \
-                     put the card back in. {NOT_CLEAR_WITHOUT}"
+                     put the card back in. {told}"
                 ),
             )),
         }
@@ -3763,6 +3774,13 @@ impl Engine {
     /// but are not listed here.
     pub fn chart_dirs(&self) -> Vec<PathBuf> {
         without_library(&lock(&self.inner.charts).dirs, &self.inner.library_dirs())
+    }
+
+    /// Every folder the charts are read from, the Charts folders (those
+    /// out too) included.
+    pub fn chart_folders(&self) -> Vec<PathBuf> {
+        let c = lock(&self.inner.charts);
+        c.dirs.iter().chain(&c.library_out).cloned().collect()
     }
 
     /// The platform's Charts folders now: an SD card put in or taken out
@@ -6158,7 +6176,7 @@ fn first_scan(
     }
     // After the cleanup: the saved list never names a staging folder, but
     // the charts shown early should not sit beside a folder being deleted.
-    let early = show_saved_list(&weak, &dirs, &options, &builtin_dir);
+    let early = show_saved_list(&weak, &dirs, &library_out, &options, &builtin_dir);
     // Old editions and finished job folders recovery named at open: a
     // whole edition may take a while, so it is deleted here, not in open.
     let later = weak.upgrade().map(|i| i.downloads.take_later());
@@ -6178,6 +6196,7 @@ fn first_scan(
         &mut scanned.errors,
         &scanned.catalog,
         dirs.iter().chain(&library_out),
+        &library_out,
     );
     let Some(inner) = weak.upgrade() else { return };
     // Nothing changed since the list was saved, errors included: the
@@ -6257,6 +6276,7 @@ type Shown = (Arc<Catalog>, Vec<(PathBuf, String)>);
 fn show_saved_list(
     weak: &Weak<Inner>,
     dirs: &[PathBuf],
+    library_out: &[PathBuf],
     options: &ScanOptions,
     builtin_dir: &Path,
 ) -> Option<Shown> {
@@ -6271,7 +6291,7 @@ fn show_saved_list(
         Err(e) => errors.push((builtin_dir.to_path_buf(), e.to_string())),
     }
     // As the scan will say it, so that nothing changed reads as unchanged.
-    name_lost_folders(&mut errors, &catalog, dirs);
+    name_lost_folders(&mut errors, &catalog, dirs, library_out);
     let catalog = Arc::new(catalog);
     let inner = weak.upgrade()?;
     inner.apply_cm93_offsets(&catalog);
@@ -7762,6 +7782,7 @@ impl Inner {
             &mut scanned.errors,
             &scanned.catalog,
             dirs.iter().chain(&library_out),
+            &library_out,
         );
         errors.extend(scanned.errors.iter().cloned());
         self.apply_cm93_offsets(&scanned.catalog);
