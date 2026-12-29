@@ -24,13 +24,13 @@ prototype `…-mocks.html`. Read both.
 - dhruva-nav PR #221 and dhruva-weather PR #4: merged 2026-12-29.
 
 If names below moved, follow the code. Task numbers of the first version are
-kept; 11 and 12 are new.
+kept; 11 to 14 are new.
 
 ## Order and pull requests
 
-- **A** dhruva-nav: 3, 5, then 1, 2, 11, 4, 6. Task 1 is pushed first of the
+- **A** dhruva-nav: 3, 5, then 1, 2, 11, 13, 4, 6. Task 1 is pushed first of the
   new ones, so the plugins can build against the SDK.
-- **B** dhruva-weather: 7, 8, then 12. **C** dhruva-routing: 9.
+- **B** dhruva-weather: 7, 8, 14, then 12. **C** dhruva-routing: 9.
 - Then 10 on the emulator with all three. Protocol 9 needs both plugins
   rebuilt, so A, B and C ship together.
 
@@ -70,6 +70,11 @@ kept; 11 and 12 are new.
 7. Typing in any plugin panel on a phone: the field in use stays above the
    keyboard (Task 6, #223). The weather panels have no typed fields; Routing
    and other plugins do.
+8. The phone's storage runs low and every plugin stops: the panel, the menu
+   and the chart say why and what to do (Task 13).
+9. The app is killed during a download: the area is remembered and Resume is
+   there (Task 14).
+10. An area across the date line, from the frame to the barbs (Tasks 5, 10).
 
 ---
 
@@ -424,6 +429,78 @@ Copy, exactly: "Which forecast", "Pressure lines on top", "Barbs", "Colours",
 - [ ] **Step 4: Run** again. Expected: PASS. Open PR B.
 - [ ] **Step 5: Commit** "Weather: its own buttons and panels on the chart".
 
+### Task 13: Say why, in the app (dhruva-nav)
+
+From the end-to-end test. Both parts are for every plugin.
+
+**Files:** Modify `crates/dhruva-engine/src/plugins/{net,supervisor,engine_api}.rs`,
+`app/rust/src/api.rs`, `app/lib/map/chart_screen.dart`,
+`app/lib/plugins/{panel_view,plugin_widgets}.dart`, the guide (the reasons
+`fetch` gives). Test: `plugin_net.rs`, `plugin_panels.rs`,
+`app/test/plugin_panel_test.dart`.
+
+**Interfaces — Produces:** the panel list keeps the menu panels of a plugin
+that stopped or was turned off by the engine, with its `state` and reason
+(not of one the person switched off). `fetch` fails with
+`unavailable("no internet")` when the name can't be looked up or the network
+is unreachable, `unavailable("the request timed out")` for any time-out, the
+connect one included, and `failed("could not connect")` otherwise.
+
+Copy, exactly: "Weather has stopped" (the plugin's name), then "Storage on
+this device is nearly full, so Dhruva stopped its plugins to keep the alarms
+safe. Free up space and Weather starts again by itself." For any other
+reason: the text of `stateText`, and a button "Plugins".
+
+- [ ] **Step 1: Failing tests:** `a_low_disk_keeps_the_menu_row_with_its_reason`;
+  `it_comes_back_by_itself_with_room`; `a_silent_connect_is_a_time_out`;
+  `no_name_lookup_is_no_internet`; `a_refused_connect_is_neither`; and in the
+  app, over `eachVariant`: `an open panel turns into the reason when its
+  plugin stops`, with no control left to press; `a press that crossed the
+  stop shows the reason, never "invalid input"`; `the menu row opens the
+  reason`; `the panel comes back when the plugin does`.
+- [ ] **Step 2: Run.** Expected: FAIL.
+- [ ] **Step 3: Implement.** The 512 MB and 768 MB limits do not change.
+- [ ] **Step 4: Run** the three files. Expected: PASS.
+- [ ] **Step 5: Commit** "Plugins: a stopped plugin says why".
+
+### Task 14: Plain errors, a quick no, and Resume after a kill (dhruva-weather)
+
+**Needs:** Task 13's reasons for the last run; the tests use the fake net.
+
+**Files:** Modify `crates/plugin/src/{download,datasets,panel,plugin}.rs`,
+`crates/sources/src/reply.rs`.
+
+**Interfaces — Produces:** `request.json` in a download's folder, written
+before its first fetch (`model`, `run`, `area`, `days`, `wind_only`). A folder
+with it and no index is still a download to resume. `Partial` gains
+`request: Option<Request>`.
+
+| What happened | What it says |
+|---|---|
+| `no internet` | "No internet" |
+| Time-out, or could not connect | "NOAA is not answering" |
+| 429, 403 | "NOAA is busy. Try again in a few minutes" |
+| 500 to 599 | "NOAA has a fault. Try again later" |
+| A download that can't be read | "The file from NOAA is damaged" |
+| An opened file that can't be read | "This file is damaged" |
+| An opened file with nothing we show | "No weather in this file that Dhruva can show" |
+
+Each is followed by "Still showing the one 31 h old." when one shows. The
+name is the server's or model's short name, as in Task 8.
+
+- [ ] **Step 1: Failing tests:** one row of the table each; `a_silent_server_gives_up_after_one_time_out`
+  (nothing has arrived in this download: no second try);
+  `silence_part_way_is_tried_once_more`; `a_server_fault_keeps_the_parts_for_resume`;
+  `after_a_kill_the_panel_has_the_area_and_resume`: files as a kill leaves
+  them, then a fresh start: same area, days and model in the panel, Resume
+  fetches only what is missing; `parts_from_0_1_1_without_a_request_are_dropped`;
+  `the_area_and_model_last_used_come_back_after_a_restart`.
+- [ ] **Step 2: Run** `cargo test --workspace`. Expected: FAIL.
+- [ ] **Step 3: Implement.** With `jobs.wait` (Task 11), the job's text turns
+  to "Waiting for NOAA" after 10 s of silence.
+- [ ] **Step 4: Run** again. Expected: PASS.
+- [ ] **Step 5: Commit** "Weather: plain errors, and Resume after a restart".
+
 ### Task 10: On the emulator
 
 - [ ] Rebuild both plugins and the app. Run the end-to-end rig's cases
@@ -434,5 +511,9 @@ Copy, exactly: "Which forecast", "Pressure lines on top", "Barbs", "Colours",
   switch models; update with the network cut half way; delete; Night; both
   sizes; anchor strip up; Gusts
   while a download runs; Routing after switching models.
+- [ ] The faults the first test found: storage under 512 MB with the panel
+  open; a silent server (an answer within 35 s); no internet; a 500 and a 429
+  from each server; a damaged file; the app killed during a download; an area
+  across the date line, drawn, downloaded and shown on both sides.
 - [ ] Put the screenshots beside the prototype, fix what differs, and give
   the user the APK and both plugin files.

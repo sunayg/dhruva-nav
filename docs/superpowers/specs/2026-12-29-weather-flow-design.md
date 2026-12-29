@@ -256,8 +256,8 @@ one download; updating by itself on Wi-Fi.
 
 ## 7. End-to-end test findings
 
-From the full test of today's flow, 19 of 44 cases done on 2026-12-29. Later
-findings are added to the plan's Review Focus.
+From the full test of today's flow, still running for the chart, night,
+several-forecast, restart and Routing cases.
 
 - **#223, the keyboard covers the field in use** (sev 2). The weather panels
   lose their typed fields, but every other plugin panel still has it. Fixed
@@ -265,3 +265,14 @@ findings are added to the plan's Review Focus.
 - **#224, corner handles have no name for TalkBack** (sev 3). Weather no
   longer uses the handles. It stays open for plugins that use the plain area
   field.
+- **Low storage stops every plugin,** on purpose, but the panel said "invalid
+  input" and Weather left the menu. The app now says why: Task 13.
+- **A silent server took 1 min 43 s** (three 30 s tries). Now one: Task 14.
+- **Wrong or raw error words** for no internet, a server fault and a damaged
+  file: Tasks 13 and 14.
+- **A kill during a download** lost the area and Resume: Task 14.
+- **An area across the date line** was reported not to work. The new frame
+  has its own test for it (Task 5), and Task 10 checks it to the end.
+
+Held up well: all 11 models, retries, Resume, Cancel, downloads in the
+background, and a failed download never removing the old forecast.
