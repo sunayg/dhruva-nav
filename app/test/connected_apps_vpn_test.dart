@@ -358,7 +358,7 @@ void main() {
     await showKey(tester);
     api.emitRequest(name: 'Phone app', code: '5309', device: '100.101.2.4');
     await tester.pumpAndSettle();
-    expect(find.text('Phone app'), findsOneWidget);
+    expect(find.text('AI app “Phone app” wants to connect.'), findsOneWidget);
     expect(find.text('5309'), findsOneWidget);
     expect(
       find.text("From 100.101.2.4. Check it in the phone's VPN app."),
