@@ -66,7 +66,8 @@ class FlowSailor(Sailor):
         n = self.d.find(re.compile(rf"^{SHORT.get(title, title)}(\n|$)"))
         if not n:
             raise Missing(f"no model {title!r}: {self.d.words()}")
-        self.d.tap_xy(*n.mid)
+        # The man overboard button can lie over the middle of a row (#236).
+        self.d.tap_xy(n.box[2] - 40, n.mid[1])
         time.sleep(1)
 
     def in_panel(self, what, down=None):
