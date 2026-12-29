@@ -333,46 +333,50 @@ class PanelRows extends StatelessWidget {
             constraints: BoxConstraints(minHeight: sizes.tile),
             child: Padding(
               padding: EdgeInsets.symmetric(vertical: sizes.shortGap),
-              child: Row(
-                children: [
-                  // The picked row is marked by shape, not colour alone.
-                  if (!opens)
-                    SizedBox(
-                      width: sizes.gapLarge * 2,
-                      child: picked ? const Icon(Icons.check) : null,
-                    ),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          r.title,
-                          style: sizes
-                              .rowTitle(theme.textTheme)
-                              ?.copyWith(color: warning ? caution : null),
-                        ),
-                        if (r.detail.isNotEmpty)
-                          Text.rich(
-                            ctx.rowLine(r.detail, caution),
-                            style: sizes.rowDetail(theme.textTheme),
+              child: LayoutBuilder(
+                builder: (context, box) => Row(
+                  children: [
+                    // The picked row is marked by shape, not colour alone.
+                    if (!opens)
+                      SizedBox(
+                        width: sizes.gapLarge * 2,
+                        child: picked ? const Icon(Icons.check) : null,
+                      ),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            r.title,
+                            style: sizes
+                                .rowTitle(theme.textTheme)
+                                ?.copyWith(color: warning ? caution : null),
                           ),
-                      ],
-                    ),
-                  ),
-                  if (value != null) ...[
-                    SizedBox(width: sizes.gapSmall),
-                    Flexible(
-                      child: Text(
-                        ctx.rowText(value),
-                        textAlign: TextAlign.end,
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          color: ctx.isOld(value) || warning ? caution : null,
-                        ),
+                          if (r.detail.isNotEmpty)
+                            Text.rich(
+                              ctx.rowLine(r.detail, caution),
+                              style: sizes.rowDetail(theme.textTheme),
+                            ),
+                        ],
                       ),
                     ),
+                    if (value != null) ...[
+                      SizedBox(width: sizes.gapSmall),
+                      // As wide as it needs, up to half, at the row's end.
+                      ConstrainedBox(
+                        constraints: BoxConstraints(maxWidth: box.maxWidth / 2),
+                        child: Text(
+                          ctx.rowText(value),
+                          textAlign: TextAlign.end,
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            color: ctx.isOld(value) || warning ? caution : null,
+                          ),
+                        ),
+                      ),
+                    ],
+                    if (opens) const Icon(Icons.chevron_right),
                   ],
-                  if (opens) const Icon(Icons.chevron_right),
-                ],
+                ),
               ),
             ),
           ),

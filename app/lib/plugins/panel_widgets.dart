@@ -1517,11 +1517,20 @@ class _ButtonNode extends StatelessWidget {
     final label = Text(node.label ?? '');
     final Widget b = switch (node.buttonStyle ?? ButtonStyleDto.normal) {
       // A lesser button: plain text, the same size to tap.
-      ButtonStyleDto.normal when hasHint(node, 'look', 'quiet') => TextButton(
-        key: key,
-        style: TextButton.styleFrom(minimumSize: sizes.dialogButton),
-        onPressed: enabled ? press : null,
-        child: label,
+      // It starts at the left, where the panel's words do.
+      ButtonStyleDto.normal when hasHint(node, 'look', 'quiet') => Align(
+        alignment: AlignmentDirectional.centerStart,
+        widthFactor: 1,
+        child: TextButton(
+          key: key,
+          style: TextButton.styleFrom(
+            minimumSize: sizes.dialogButton,
+            padding: EdgeInsets.zero,
+            alignment: AlignmentDirectional.centerStart,
+          ),
+          onPressed: enabled ? press : null,
+          child: label,
+        ),
       ),
       ButtonStyleDto.normal => OutlinedButton(
         key: key,

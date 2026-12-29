@@ -219,11 +219,11 @@ class _ChartScreenState extends State<ChartScreen> {
   late final TidePrefsController _tidePrefs =
       widget.tidePrefs ?? TidePrefsController();
 
-  /// The chart time and the field layers: the time bar, the field
-  /// layers on the chart and the plugin layers follow it.
   /// How tall the time bar is, for the chart it leaves behind.
   final _timeBarKey = GlobalKey();
 
+  /// The chart time and the field layers: the time bar, the field
+  /// layers on the chart and the plugin layers follow it.
   late final ChartTimeController _chartTime = ChartTimeController(
     api: widget.api,
     place: () {

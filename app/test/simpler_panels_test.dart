@@ -188,6 +188,11 @@ void main() {
         tester.getRect(find.byKey(const Key('pickRow_a'))).top + 0.5,
       ),
     );
+    // The value ends where the caption does, at the right edge.
+    expect(
+      tester.getRect(find.text('12 kn from 270°')).right,
+      closeTo(tester.getRect(caption).right, 0.5),
+    );
     // Sunday 09:00 on the chart; the value read is the same.
     atBoat = false;
     api.chartTimeMs = _ms(30, 9);
@@ -415,6 +420,7 @@ void main() {
     v,
   ) async {
     await open(tester, v, [
+      _node('t', UiKindDto.text, text: 'Some words'),
       _node(
         'more',
         UiKindDto.button,
@@ -422,6 +428,11 @@ void main() {
         hints: const {'look': 'quiet'},
       ),
     ]);
+    // It starts where the words above it do.
+    expect(
+      tester.getRect(find.text('More')).left,
+      closeTo(tester.getRect(find.text('Some words')).left, 0.5),
+    );
     final b = find.byKey(const Key('panelButton_more'));
     expect(tester.widget(b), isA<TextButton>());
     expect(tester.getSize(b).height, greaterThanOrEqualTo(v.floor));
