@@ -8,10 +8,40 @@ Prototype: `2026-12-29-weather-flow-mocks.html` (open it in a browser).
 Plan: `../plans/2026-12-29-weather-flow.md`.
 Changes §5.2, §5.4 and §5.5 of `2026-12-22-weather-plugin-design.md`.
 
-**The rule behind §4 (user, 2026-12-29):** "App should not provide weather
-buttons. It should provide buttons." The app gives general building blocks;
-the plugin decides its buttons, its words and what they do. The sailor sees
-the flow of the prototype either way.
+## 0. Rules for plugins
+
+### Rule 1: nothing is tightly coupled
+
+The user, 2026-12-29: "The most important rule of plugin is nothing is
+tightly coupled to each other." And: "App should not provide weather buttons.
+It should provide buttons." In practice:
+
+1. **The app names no plugin** and works fully with none. It has no code, word
+   or test that needs a particular one.
+2. **A plugin names no other plugin** and needs none. It uses data any plugin
+   may publish, by what the data is and never by who made it. With none
+   there, it says what is missing and the rest of it works.
+3. **A plugin knows the API and nothing behind it.** Types carry meaning.
+   Nothing depends on the words of a message or on an order.
+4. **Each updates alone.** One stopping, failing, going or being updated
+   leaves the others and the app as they were.
+5. **A block that suits one plugin only is a fault.** Each is tried on a
+   second, unlike use before it goes in (§4.4).
+
+### Rules 2 to 8
+
+Recommended to the user on 2026-12-29 and added; they may still change them.
+"Today" is what the code does now.
+
+| Rule | Today |
+|---|---|
+| **2. Safety stays in the app.** Alarms, MOB and anchor watch never depend on a plugin, and no plugin can cover them | Holds. The safety code doesn't mention plugins, and engine tests raise the anchor alarm while plugins fail. Notices sit under every strip and never use the alarm's sound. A panel over the chart carries MOB. An alarm ends a pick; Task 5 closes the area panel too |
+| **3. Ask first.** A plugin gets only the access the person allows | Holds. Permissions are shown with a reason at install, all or nothing, and each can be switched off later. Drawing, panels and its own small folder need none. The internet is only for the hosts it names |
+| **4. The person decides.** A plugin can suggest a route, mark or track, but none is saved without a yes | Holds: drafts only. Its own files and what it draws are its own and need no yes |
+| **5. The app owns the look.** Plugins give words and actions; the app does size, colour, night and place | Holds. The API has colour roles and no colours, pictures or positions on the screen |
+| **6. Two uses or it stays out.** A new block must suit at least two different kinds of plugin | Holds on paper (§4.4): buttons, rows and ages for tides and AIS; "value here", "outside" and `show` for any gridded data; the chart as the area for any download; `wait` for routing. The "Harbours" sample proves the first three in code |
+| **7. A 1.x update never breaks a plugin.** Add only; change or remove nothing until 2.0 | **Not proven yet:** the API is not frozen. It can be kept (§4.5), with the two checks in plan Task 17 |
+| **8. Say what's wrong and leave cleanly.** A stopped plugin says why in plain words. Removing it takes its buttons and layers, and asks before deleting its data | Mostly. Removing asks, then deletes everything it had. Saying why is Task 13, and Task 15 for a plugin that no longer fits |
 
 ## 1. Why
 
@@ -49,6 +79,8 @@ On the chart while weather shows, bottom left, two buttons:
 
 Also:
 - A colour scale over the buttons while colours are drawn.
+- When nothing shown has data at the chart's time, a line at the time bar
+  says so: **Weather: no data after Fri 12:00**. A tap leads to Update.
 - The forecast's edge is a dotted line. When mid-chart is outside it, a
   button says **No forecast here. Get it**, and opens Get forecast there.
 - A tap on the sea outside the forecast offers the same.
@@ -93,8 +125,9 @@ server are in the model list. Errors say what happened and what is still
 true: "No internet. Still showing the one 31 h old." Times are local, like
 the rest of the app (#219 for this plugin).
 
-**Routing** uses the wind forecast shown on the chart if it covers the start,
-else the newest that does. A person's own pick in Routing still wins, and the
+**Routing** (step 2, after weather) uses the wind of the model on the chart if it covers the start,
+also while the chart shows that model's gusts or waves, else the newest that
+does. With weather hidden, that is the newest. A person's own pick in Routing still wins, and the
 panel says "Same as the chart" when it is.
 
 **Safety.** The two buttons, the scale and "No forecast here" sit inside the
@@ -111,7 +144,7 @@ wide screen the panels sit beside the chart and the frame is the whole chart.
 units, time and places. They do not know the word "weather".
 **The weather plugin** owns the two buttons, the What and Which panels, what
 shows, one model at a time, Update, Delete, and every word in them.
-**Routing** takes the first wind forecast in the list that covers the start.
+**Routing** is step 2 and is not needed for any of this (§4.6).
 
 ### 4.1 Everything in the app that knew about weather
 
@@ -133,7 +166,8 @@ shows, one model at a time, Update, Delete, and every word in them.
 ### 4.2 What the plugin API gains
 
 All of it before the freeze, because records and variants cannot change
-after it. Protocol 9: every plugin is rebuilt once.
+after it. The API goes from 0.1.0 to **0.2.0**, and every plugin is rebuilt
+once. From 1.0 on that does not happen again (§4.5).
 
 ```wit
 // types.wit
@@ -165,6 +199,10 @@ record chart-button { id: string, label: list<cell>, level: level,
     /// Only shown when mid-chart is outside every field the plugin shows.
     outside-only: bool }
 
+// host-error gains, so that a plugin never reads the words of a message
+// (added after the user's approval, under the first rule):
+    offline, timed-out, no-room, not-found
+
 // ui
 /// Replaces the plugin's buttons on the chart: at most 3.
 set-chart-buttons: func(buttons: list<chart-button>) -> result<_, host-error>;
@@ -180,6 +218,10 @@ record field-show { field: string, look: field-look }
 /// Shown fields with the same source, quantity and level draw as one: at
 /// each place the newest run that has data there, as today.
 show: func(fields: list<field-show>) -> result<_, host-error>;
+// field-info gains (added after the user's approval; the user is told with
+// the results, and it can change until the freeze):
+    /// On the chart now: its plugin shows it and is switched on.
+    shown: bool
 
 // net and jobs
 /// Starts a fetch and returns at once. Only in a job.
@@ -192,10 +234,10 @@ variant wake { nothing, cancelled, press(panel-press),
 wait: func(job: u64, ms: u32) -> result<wake, host-error>;
 ```
 
-Two things are promises, not types: the hint `area` = `view` on an area item
-(the live chart picks the area; without it, today's field), and the order of
-`list-fields` (fields on the chart first, then the newest run;
-`fields-changed` is also sent when that changes).
+One thing is a promise and not a type: the hint `area` = `view` on an area
+item (the live chart picks the area; without it, today's field).
+`fields-changed` is also sent when `shown` changes. `list-fields` promises no
+order: a plugin looks at `shown`, `source` and `run-time-ms`.
 
 **Why `wait`.** A plugin does one thing at a time, so today a press during a
 download waits until the download ends. With What and Which in the plugin,
@@ -237,6 +279,46 @@ On paper; neither is being built.
 A small sample plugin that is not about weather goes in `plugins/` and is
 what the app's tests run against.
 
+### 4.5 Each works alone: what was checked
+
+| Question | Answer, 2026-12-29 |
+|---|---|
+| The app with no plugins | Fine: nothing of weather or routing shows. Its code still says "weather" in names and in the title "Weather here" (Task 4), and nothing stops that coming back (Task 15) |
+| Weather with no other plugin | Fine: it names and reads no other. A route is the app's own, and optional |
+| One plugin crashes, stops, goes or is updated | Only that one is touched; engine tests cover it. All plugins under open licences share one helper process: if the process itself dies, all of them restart after a second. The app and its alarms are outside it |
+| Low storage | Stops every plugin on purpose, to protect the alarms |
+| An old plugin on a newer app, from 1.0 | Works. Tried with Wasmtime 48: a 1.0 plugin links on a 1.1 host |
+| A newer plugin on an older app, from 1.0 | Refused at install with "Needs a newer Dhruva"; the installed one stays |
+| Before 1.0 | A changed API needs a rebuild. The number stayed 0.1.0 when the types changed, so an old plugin installed and then failed. 0.2.0 fixes that |
+| Weather read the words of the app's errors ("no such file", "no room", "timed out") | A fault under rule 3. Now cases of `host-error` |
+
+**The Routing plugin installed today** was built for 0.1.0. After the app
+updates it stops, and only it. Its row stays in the menu and says "Routing
+needs an update to work with this version of Dhruva." Its boats and settings
+are kept, and saved routes are the app's own. It works again once a rebuilt
+Routing is installed.
+
+**The kinds of data are a fixed list** (wind, waves, current, sea temperature
+and so on), so that plugins share data without knowing each other. A new kind
+needs a newer app. It comes as a new interface and breaks nothing.
+
+### 4.6 Step by step
+
+The user, 2026-12-29: "do it step by step. First, let's figure out the
+weather plugin."
+
+1. **The app's blocks and the weather plugin.** Emulator, then the user's
+   phone. The two are built in separate repos and only meet at the API.
+2. **Routing,** once the user is happy with weather. dhruva-routing PR #4
+   waits. Known already:
+   - Its permission text says "Read forecasts from Weather". It must say what
+     it reads, not from whom.
+   - It takes wind from any plugin, but with none it only says "No forecast
+     here". It must say what to do.
+   - It goes by the order of the list. It must use `shown`.
+   - It can do nothing without a forecast. Wind typed by hand is possible
+     (its engine takes any wind grid) and is the user's choice.
+
 ## 5. Approaches weighed
 
 - **The app owns looking at weather, the plugin owns getting it** (this
@@ -256,8 +338,7 @@ one download; updating by itself on Wi-Fi.
 
 ## 7. End-to-end test findings
 
-From the full test of today's flow, still running for the chart, night,
-several-forecast, restart and Routing cases.
+From the full test of today's flow, finished on 2026-12-29.
 
 - **#223, the keyboard covers the field in use** (sev 2). The weather panels
   lose their typed fields, but every other plugin panel still has it. Fixed
@@ -271,8 +352,23 @@ several-forecast, restart and Routing cases.
 - **Wrong or raw error words** for no internet, a server fault and a damaged
   file: Tasks 13 and 14.
 - **A kill during a download** lost the area and Resume: Task 14.
-- **An area across the date line** was reported not to work. The new frame
-  has its own test for it (Task 5), and Task 10 checks it to the end.
+- **#225, an area near the date line is cut at 180°** (sev 2) when drawn.
+  The new frame works its edges out past 180°; "Draw on chart" is fixed with
+  it in Task 5.
+- **#226, a NOAA forecast across the date line lost its eastern half**
+  (sev 2). Fixed on the weather branch.
+- **#228, a forecast that has run out leaves the chart empty, with no
+  reason** (sev 2, and a safety matter: no barbs can be read as no wind). The
+  app says it for any plugin, in a line where the chart meets the time bar:
+  "Weather: no data after Fri 12:00". A tap leads to Update. The app knows
+  the times of the fields it draws, so the plugin can't forget to say it:
+  Tasks 18 and 19.
+- **#230, failed downloads that do not say what happened** (sev 2). Most in
+  Task 14. A web page in place of a forecast, a Wi-Fi sign-in, "or another
+  model", and two saved areas that read the same: Task 19.
+- **#229, the full-disk notice** (sev 3). The raw error: Task 13. The notice
+  that stays, and its double heading: Task 18.
+- **#227, grey in a drop-down at Night** (sev 3): Task 18.
 
 Held up well: all 11 models, retries, Resume, Cancel, downloads in the
 background, and a failed download never removing the old forecast.
