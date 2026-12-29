@@ -60,7 +60,9 @@ use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use dhruva_core::{ColourMode, TileId, tile_bounds, world_px_to_lonlat};
+use dhruva_core::{
+    ColourMode, LatLon, TileId, lonlat_to_world_px, tile_bounds, world_px_to_lonlat,
+};
 use dhruva_plugin_protocol::{Bbox, FieldLevel, FieldQuantity};
 use dhruva_s52::LOGICAL_PX_PER_MM;
 use dhruva_s52::drawlist::{DrawItem, DrawList};
@@ -1358,6 +1360,45 @@ fn lattice(tile: TileId, step: f64, margin: f64) -> Vec<(f64, f64)> {
             }
         }
         ky += 1;
+    }
+    out
+}
+
+/// The points of the barbs or arrows of a tile: the [`lattice`], and for a
+/// run whose area no lattice point of this zoom falls in, the middle of
+/// its area, so a small forecast shows at any zoom. It is worked out over
+/// the whole world, so every tile the glyph reaches has the same one.
+fn glyph_points(job: &Job, step: f64, margin: f64) -> Vec<(f64, f64)> {
+    let z = job.tile.z;
+    let size = 256.0 * (1u64 << z) as f64;
+    let (tx0, ty0) = (f64::from(job.tile.x) * 256.0, f64::from(job.tile.y) * 256.0);
+    // Is there a lattice point between `lo` and `hi`?
+    let hit = |lo: f64, hi: f64| ((lo / step - 0.5).ceil() + 0.5) * step <= hi;
+    let px = |lat: f64, lon: f64| lonlat_to_world_px(LatLon { lat, lon }, z);
+    let mut out = lattice(job.tile, step, margin);
+    for run in job.runs {
+        // The parts of a run either side of 180° are one forecast.
+        let boxes = run.areas.iter().map(|a| {
+            let (w, n) = px(a.north_deg, a.west_deg);
+            let (e, s) = px(a.south_deg, a.east_deg);
+            (w, n, e.max(w), s.max(n))
+        });
+        if boxes.clone().any(|(w, n, e, s)| hit(w, e) && hit(n, s)) {
+            continue;
+        }
+        let size_of = |b: &(f64, f64, f64, f64)| (b.2 - b.0) * (b.3 - b.1);
+        let Some((w, n, e, s)) = boxes.max_by(|a, b| size_of(a).total_cmp(&size_of(b))) else {
+            continue;
+        };
+        let (cx, cy) = ((w + e) / 2.0, (n + s) / 2.0);
+        for x in [cx - size, cx, cx + size] {
+            if (tx0 - margin..tx0 + 256.0 + margin).contains(&x)
+                && (ty0 - margin..ty0 + 256.0 + margin).contains(&cy)
+                && !out.contains(&(x, cy))
+            {
+                out.push((x, cy));
+            }
+        }
     }
     out
 }

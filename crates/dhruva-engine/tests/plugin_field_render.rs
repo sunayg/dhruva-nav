@@ -2382,3 +2382,109 @@ fn hostile_field_tile_stays_under_the_work_cap() {
         .count();
     assert_eq!(again, 1, "still once");
 }
+
+// -------------------------------------------------------- a small forecast
+
+/// Where the glyphs of a tile are, in world pixels: the middle of each
+/// calm ring of a barb, or of the whole of an arrow.
+fn glyphs(l: &DrawList, (x, y): (u32, u32), look: FieldLook) -> Vec<(i64, i64)> {
+    let at = |p: [f32; 2]| {
+        (
+            f64::from(x) * 256.0 + f64::from(p[0]) / 16.0,
+            f64::from(y) * 256.0 + f64::from(p[1]) / 16.0,
+        )
+    };
+    l.items
+        .iter()
+        .filter_map(|i| {
+            let points = match i {
+                DrawItem::Line { points, .. } if look == FieldLook::Barbs => {
+                    assert_eq!(points.len(), 13, "a calm ring");
+                    &points[..12]
+                }
+                DrawItem::Triangles { vertices, .. } => &vertices[..],
+                _ => return None,
+            };
+            let n = points.len() as f64;
+            let (sx, sy) = points.iter().fold((0.0, 0.0), |s, &p| {
+                let p = at(p);
+                (s.0 + p.0, s.1 + p.1)
+            });
+            Some(((sx / n).round() as i64, (sy / n).round() as i64))
+        })
+        .collect()
+}
+
+#[test]
+fn a_small_area_has_one_barb_at_any_zoom() {
+    let r = rig();
+    let a = area(10.1, 20.1, 10.6, 20.6);
+    publish(
+        &r,
+        &Pub {
+            area: a,
+            cols: 3,
+            rows: 3,
+            ..wide("d1", FieldQuantity::WindMps)
+        },
+        &|_, _, _| 0.0,
+    );
+    let id = layer_of(&r, FieldQuantity::WindMps);
+    switch(&r, &id, FieldLook::Barbs);
+    let mut single = 0;
+    for z in 3..=12u8 {
+        let px = |lat: f64, lon: f64| lonlat_to_world_px(LatLon { lat, lon }, z);
+        let (nw, se) = (px(a.north_deg, a.west_deg), px(a.south_deg, a.east_deg));
+        // Every tile the area touches, and its neighbours.
+        let range = |lo: f64, hi: f64| (lo / 256.0) as u32 - 1..=(hi / 256.0) as u32 + 1;
+        let mut tiles = Vec::new();
+        for y in range(nw.1, se.1) {
+            for x in range(nw.0, se.0) {
+                if let Some(t) = tile(&r, &id, (z, x, y), ColourMode::Day) {
+                    tiles.push(((x, y), glyphs(&list(Some(t)), (x, y), FieldLook::Barbs)));
+                }
+            }
+        }
+        let mut all: Vec<(i64, i64)> = tiles.iter().flat_map(|t| t.1.clone()).collect();
+        all.sort_unstable();
+        all.dedup_by(|a, b| (a.0 - b.0).abs() <= 1 && (a.1 - b.1).abs() <= 1);
+        assert!(!all.is_empty(), "no barb at zoom {z}");
+        if all.len() == 1 {
+            single += 1;
+            let (bx, by) = all[0];
+            let home = ((bx / 256) as u32, (by / 256) as u32);
+            assert!(
+                tiles.iter().any(|t| t.0 == home && !t.1.is_empty()),
+                "zoom {z}: the barb's own tile has it"
+            );
+        }
+    }
+    assert!(single >= 3, "the low zooms have the one barb");
+}
+
+#[test]
+fn a_small_area_has_an_arrow_at_a_low_zoom() {
+    let r = rig();
+    publish(
+        &r,
+        &Pub {
+            area: area(10.1, 20.1, 10.6, 20.6),
+            cols: 3,
+            rows: 3,
+            ..wide("d1", FieldQuantity::CurrentMps)
+        },
+        &|_, _, _| 0.5,
+    );
+    let id = layer_of(&r, FieldQuantity::CurrentMps);
+    switch(&r, &id, FieldLook::Arrows);
+    let (wx, wy) = lonlat_to_world_px(
+        LatLon {
+            lat: 10.35,
+            lon: 20.35,
+        },
+        3,
+    );
+    let home = (3, (wx / 256.0) as u32, (wy / 256.0) as u32);
+    let l = list(tile(&r, &id, home, ColourMode::Day));
+    assert!(!l.items.is_empty(), "no arrow");
+}

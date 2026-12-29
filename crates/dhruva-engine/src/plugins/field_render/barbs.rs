@@ -16,7 +16,7 @@
 use dhruva_s52::drawlist::{DrawItem, LineKind};
 
 use super::ramps::{self, KN, MAX_KN};
-use super::{Job, Over, Sink, lat_lon, lattice, line_px, sane_ppm, tile_units, world_step};
+use super::{Job, Over, Sink, glyph_points, lat_lon, line_px, sane_ppm, tile_units, world_step};
 
 /// How far apart the barbs are, in millimetres.
 pub const BARBS_SPACING_MM: f32 = 16.0;
@@ -159,7 +159,7 @@ pub(super) fn tile(job: &Job, sink: &mut Sink) -> Result<(), Over> {
     let ppm = sane_ppm(job.ppm);
     let step = step_px(ppm, job.tile.z);
     let margin = f64::from((REACH_MM * ppm).ceil());
-    let at = lattice(job.tile, step, margin);
+    let at = glyph_points(job, step, margin);
     if at.is_empty() {
         return Ok(());
     }
