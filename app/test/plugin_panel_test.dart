@@ -87,6 +87,7 @@ UiNodeDto n(
   cells: cells,
   off: off,
   placeName: placeName,
+  hints: const [],
 );
 
 /// One of every kind.

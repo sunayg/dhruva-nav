@@ -17,6 +17,7 @@ import '../theme.dart';
 import '../widgets/bearing_text.dart';
 import '../widgets/position_text.dart';
 import 'area_pick.dart';
+import 'view_area.dart';
 import 'off_frame.dart';
 import 'panel_units.dart';
 import 'place_pick.dart' show PickPlace;
@@ -31,6 +32,7 @@ class PanelContext {
     required this.magnetic,
     this.pickPlace,
     this.pickArea,
+    this.areaFromView = false,
     this.units = const PanelUnits(),
   });
 
@@ -50,6 +52,10 @@ class PanelContext {
   /// Draws a box on the chart, starting from the given one (none: the chart
   /// picks); null when the chart cannot be drawn on here.
   final Future<GeoBoxDto?> Function(GeoBoxDto? initial)? pickArea;
+
+  /// The chart is picking the area of an item that asks for it
+  /// ([isViewArea]): that item shows no buttons of its own.
+  final bool areaFromView;
 
   /// The user's height unit and time zone.
   final PanelUnits units;
@@ -216,6 +222,9 @@ Widget _inputNode(UiNodeDto n, PanelContext c, {required bool enabled}) {
   final key = Key('panelNode_${n.id}');
   switch (n.kind) {
     case UiKindDto.area:
+      if (c.areaFromView && isViewArea(n)) {
+        return _ViewAreaNode(key: key, node: n);
+      }
       return AreaNode(
         key: key,
         id: n.id,
@@ -1403,3 +1412,32 @@ bool canPickPlace(UiNodeDto root, String id) => _walk(root, (_) => true).any(
       !e.$2 &&
       e.$1.off == null,
 );
+
+/// The area item while the chart picks it: what it is, and how.
+class _ViewAreaNode extends StatelessWidget {
+  const _ViewAreaNode({super.key, required this.node});
+
+  final UiNodeDto node;
+
+  @override
+  Widget build(BuildContext context) {
+    final sizes = DhruvaSizes.of(context);
+    final theme = Theme.of(context);
+    final box = node.area;
+    return Padding(
+      padding: EdgeInsets.symmetric(vertical: sizes.gapSmall),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(node.label ?? '', style: theme.textTheme.titleSmall),
+          Text(
+            'Move the chart to set it',
+            style: sizes.rowDetail(theme.textTheme),
+          ),
+          if (box != null)
+            Text(boxText(box), style: sizes.rowDetail(theme.textTheme)),
+        ],
+      ),
+    );
+  }
+}

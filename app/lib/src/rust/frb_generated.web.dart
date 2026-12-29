@@ -537,6 +537,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<UiFactDto> dco_decode_list_ui_fact_dto(dynamic raw);
 
   @protected
+  List<UiHintDto> dco_decode_list_ui_hint_dto(dynamic raw);
+
+  @protected
   List<UiNodeDto> dco_decode_list_ui_node_dto(dynamic raw);
 
   @protected
@@ -917,6 +920,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiFactDto dco_decode_ui_fact_dto(dynamic raw);
+
+  @protected
+  UiHintDto dco_decode_ui_hint_dto(dynamic raw);
 
   @protected
   UiKindDto dco_decode_ui_kind_dto(dynamic raw);
@@ -1607,6 +1613,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<UiFactDto> sse_decode_list_ui_fact_dto(SseDeserializer deserializer);
 
   @protected
+  List<UiHintDto> sse_decode_list_ui_hint_dto(SseDeserializer deserializer);
+
+  @protected
   List<UiNodeDto> sse_decode_list_ui_node_dto(SseDeserializer deserializer);
 
   @protected
@@ -2079,6 +2088,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiFactDto sse_decode_ui_fact_dto(SseDeserializer deserializer);
+
+  @protected
+  UiHintDto sse_decode_ui_hint_dto(SseDeserializer deserializer);
 
   @protected
   UiKindDto sse_decode_ui_kind_dto(SseDeserializer deserializer);
@@ -2981,6 +2993,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_ui_hint_dto(
+    List<UiHintDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_ui_node_dto(
     List<UiNodeDto> self,
     SseSerializer serializer,
@@ -3582,6 +3600,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_ui_fact_dto(UiFactDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_hint_dto(UiHintDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_ui_kind_dto(UiKindDto self, SseSerializer serializer);

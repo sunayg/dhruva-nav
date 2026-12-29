@@ -53,6 +53,7 @@ UiNodeDto _node(
   rows: const [],
   options: const [],
   cells: const [],
+  hints: const [],
 );
 
 void main() {

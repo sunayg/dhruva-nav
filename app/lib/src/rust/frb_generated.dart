@@ -9329,6 +9329,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<UiHintDto> dco_decode_list_ui_hint_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_ui_hint_dto).toList();
+  }
+
+  @protected
   List<UiNodeDto> dco_decode_list_ui_node_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_ui_node_dto).toList();
@@ -10583,6 +10589,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  UiHintDto dco_decode_ui_hint_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 2)
+      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    return UiHintDto(
+      name: dco_decode_String(arr[0]),
+      value: dco_decode_String(arr[1]),
+    );
+  }
+
+  @protected
   UiKindDto dco_decode_ui_kind_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return UiKindDto.values[raw as int];
@@ -10592,8 +10610,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiNodeDto dco_decode_ui_node_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 30)
-      throw Exception('unexpected arr length: expect 30 but see ${arr.length}');
+    if (arr.length != 31)
+      throw Exception('unexpected arr length: expect 31 but see ${arr.length}');
     return UiNodeDto(
       id: dco_decode_String(arr[0]),
       kind: dco_decode_ui_kind_dto(arr[1]),
@@ -10625,6 +10643,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       cells: dco_decode_list_list_ui_cell_dto(arr[27]),
       placeName: dco_decode_opt_String(arr[28]),
       off: dco_decode_opt_String(arr[29]),
+      hints: dco_decode_list_ui_hint_dto(arr[30]),
     );
   }
 
@@ -12665,6 +12684,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<UiHintDto> sse_decode_list_ui_hint_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <UiHintDto>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_ui_hint_dto(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
   List<UiNodeDto> sse_decode_list_ui_node_dto(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
@@ -14386,6 +14417,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  UiHintDto sse_decode_ui_hint_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_name = sse_decode_String(deserializer);
+    var var_value = sse_decode_String(deserializer);
+    return UiHintDto(name: var_name, value: var_value);
+  }
+
+  @protected
   UiKindDto sse_decode_ui_kind_dto(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var inner = sse_decode_i_32(deserializer);
@@ -14427,6 +14466,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_cells = sse_decode_list_list_ui_cell_dto(deserializer);
     var var_placeName = sse_decode_opt_String(deserializer);
     var var_off = sse_decode_opt_String(deserializer);
+    var var_hints = sse_decode_list_ui_hint_dto(deserializer);
     return UiNodeDto(
       id: var_id,
       kind: var_kind,
@@ -14458,6 +14498,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       cells: var_cells,
       placeName: var_placeName,
       off: var_off,
+      hints: var_hints,
     );
   }
 
@@ -16329,6 +16370,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_list_ui_hint_dto(
+    List<UiHintDto> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_ui_hint_dto(item, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_list_ui_node_dto(
     List<UiNodeDto> self,
     SseSerializer serializer,
@@ -17768,6 +17821,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_ui_hint_dto(UiHintDto self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.name, serializer);
+    sse_encode_String(self.value, serializer);
+  }
+
+  @protected
   void sse_encode_ui_kind_dto(UiKindDto self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_i_32(self.index, serializer);
@@ -17806,6 +17866,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_list_list_ui_cell_dto(self.cells, serializer);
     sse_encode_opt_String(self.placeName, serializer);
     sse_encode_opt_String(self.off, serializer);
+    sse_encode_list_ui_hint_dto(self.hints, serializer);
   }
 
   @protected

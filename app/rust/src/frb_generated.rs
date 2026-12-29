@@ -11288,6 +11288,18 @@ impl SseDecode for Vec<crate::api::UiFactDto> {
     }
 }
 
+impl SseDecode for Vec<crate::api::UiHintDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::api::UiHintDto>::sse_decode(deserializer));
+        }
+        return ans_;
+    }
+}
+
 impl SseDecode for Vec<crate::api::UiNodeDto> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -13168,6 +13180,18 @@ impl SseDecode for crate::api::UiFactDto {
     }
 }
 
+impl SseDecode for crate::api::UiHintDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_name = <String>::sse_decode(deserializer);
+        let mut var_value = <String>::sse_decode(deserializer);
+        return crate::api::UiHintDto {
+            name: var_name,
+            value: var_value,
+        };
+    }
+}
+
 impl SseDecode for crate::api::UiKindDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -13233,6 +13257,7 @@ impl SseDecode for crate::api::UiNodeDto {
         let mut var_cells = <Vec<Vec<crate::api::UiCellDto>>>::sse_decode(deserializer);
         let mut var_placeName = <Option<String>>::sse_decode(deserializer);
         let mut var_off = <Option<String>>::sse_decode(deserializer);
+        let mut var_hints = <Vec<crate::api::UiHintDto>>::sse_decode(deserializer);
         return crate::api::UiNodeDto {
             id: var_id,
             kind: var_kind,
@@ -13264,6 +13289,7 @@ impl SseDecode for crate::api::UiNodeDto {
             cells: var_cells,
             place_name: var_placeName,
             off: var_off,
+            hints: var_hints,
         };
     }
 }
@@ -16396,6 +16422,22 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::UiFactDto> for crate::api::Ui
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::UiHintDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.name.into_into_dart().into_dart(),
+            self.value.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::UiHintDto {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::UiHintDto> for crate::api::UiHintDto {
+    fn into_into_dart(self) -> crate::api::UiHintDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::api::UiKindDto {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         match self {
@@ -16465,6 +16507,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::UiNodeDto {
             self.cells.into_into_dart().into_dart(),
             self.place_name.into_into_dart().into_dart(),
             self.off.into_into_dart().into_dart(),
+            self.hints.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -17946,6 +17989,16 @@ impl SseEncode for Vec<crate::api::UiFactDto> {
         <i32>::sse_encode(self.len() as _, serializer);
         for item in self {
             <crate::api::UiFactDto>::sse_encode(item, serializer);
+        }
+    }
+}
+
+impl SseEncode for Vec<crate::api::UiHintDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::UiHintDto>::sse_encode(item, serializer);
         }
     }
 }
@@ -19459,6 +19512,14 @@ impl SseEncode for crate::api::UiFactDto {
     }
 }
 
+impl SseEncode for crate::api::UiHintDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.name, serializer);
+        <String>::sse_encode(self.value, serializer);
+    }
+}
+
 impl SseEncode for crate::api::UiKindDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -19528,6 +19589,7 @@ impl SseEncode for crate::api::UiNodeDto {
         <Vec<Vec<crate::api::UiCellDto>>>::sse_encode(self.cells, serializer);
         <Option<String>>::sse_encode(self.place_name, serializer);
         <Option<String>>::sse_encode(self.off, serializer);
+        <Vec<crate::api::UiHintDto>>::sse_encode(self.hints, serializer);
     }
 }
 

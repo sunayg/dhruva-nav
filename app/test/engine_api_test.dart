@@ -692,6 +692,7 @@ void main() {
       rows: [],
       options: [],
       cells: [],
+      hints: [],
     );
     expect(api.pluginPanel('org.example.rings', 'main')?.id, 'root');
     expect(api.pluginPanel('org.example.rings', 'other'), isNull);

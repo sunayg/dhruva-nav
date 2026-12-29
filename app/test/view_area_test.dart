@@ -1,0 +1,406 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// An area item with the hint `area` = `view`: the chart stays live above the
+// panel and the box under the dashed frame goes to the plugin.
+
+import 'dart:math' as math;
+
+import 'package:dhruva/app.dart';
+import 'package:dhruva/engine/engine_api.dart';
+import 'package:dhruva/mob/mob_watch.dart';
+import 'package:dhruva/plugins/view_area.dart';
+import 'package:dhruva/settings/ui_prefs.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:latlong2/latlong.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'package:dhruva_fakes/fake_engine_api.dart';
+
+import 'plugin_ui_support.dart';
+
+const _plugin = 'org.example.area';
+
+UiNodeDto _node(
+  String id,
+  UiKindDto kind, {
+  List<UiNodeDto> children = const [],
+  String? label,
+  GeoBoxDto? area,
+  List<UiHintDto> hints = const [],
+}) => UiNodeDto(
+  id: id,
+  kind: kind,
+  children: children,
+  label: label,
+  area: area,
+  facts: const [],
+  columns: const [],
+  rows: const [],
+  options: const [],
+  cells: const [],
+  hints: hints,
+);
+
+UiNodeDto _tree({GeoBoxDto? area, bool hint = true}) => _node(
+  'root',
+  UiKindDto.column,
+  children: [
+    _node(
+      'area',
+      UiKindDto.area,
+      label: 'Area',
+      area: area,
+      hints: hint ? const [UiHintDto(name: 'area', value: 'view')] : const [],
+    ),
+    _node('get', UiKindDto.button, label: 'Get'),
+  ],
+);
+
+MapCamera _camera(Size size, LatLng centre, double zoom) => MapCamera(
+  crs: const Epsg3857(),
+  center: centre,
+  zoom: zoom,
+  rotation: 0,
+  nonRotatedSize: size,
+);
+
+void main() {
+  group('frameView', () {
+    const chart = Size(400, 800);
+    final before = _camera(chart, const LatLng(50, -4), 9);
+
+    test('frameView keeps all that was on screen', () {
+      final v = frameView(
+        chart: chart,
+        coveredBottom: 400,
+        before: before,
+        margin: 8,
+      );
+      expect(v.frame.top, greaterThanOrEqualTo(8));
+      expect(v.frame.bottom, lessThanOrEqualTo(400 - 8 + 0.001));
+      expect(v.frame.width / v.frame.height, closeTo(0.5, 0.001));
+      final after = _camera(chart, v.centre, v.zoom);
+      for (final corner in const [Offset.zero, Offset(400, 800)]) {
+        final at = after.latLngToScreenOffset(
+          before.screenOffsetToLatLng(corner),
+        );
+        expect(v.frame.inflate(0.5).contains(at), isTrue, reason: '$at');
+      }
+    });
+
+    test('beside the chart the frame is the whole chart', () {
+      final v = frameView(
+        chart: chart,
+        coveredBottom: 0,
+        before: before,
+        margin: 0,
+      );
+      expect(v.frame, Offset.zero & chart);
+      expect(v.zoom, closeTo(9, 1e-9));
+      expect(v.centre.latitude, closeTo(50, 1e-6));
+    });
+  });
+
+  test('boxUnder over 180° has west above east', () {
+    const size = Size(400, 400);
+    final box = boxUnder(
+      _camera(size, const LatLng(-18, 180), 6),
+      Offset.zero & size,
+    );
+    expect(box.west, greaterThan(box.east));
+    expect(box.west, inInclusiveRange(170, 180));
+    expect(box.east, inInclusiveRange(-180, -170));
+    expect(box.south, lessThan(box.north));
+  });
+
+  test('boxUnder the whole world is every longitude', () {
+    const size = Size(800, 400);
+    final box = boxUnder(
+      _camera(size, const LatLng(0, 20), 1),
+      Offset.zero & size,
+    );
+    expect((box.west, box.east), (-180, 180));
+  });
+
+  group('on the chart', () {
+    late FakeEngineApi api;
+
+    setUp(() {
+      api = FakeEngineApi();
+    });
+
+    Future<MapController> open(
+      WidgetTester tester, {
+      Size size = phone,
+      UiSize ui = UiSize.comfortable,
+      ColourModeDto mode = ColourModeDto.day,
+      UiNodeDto? tree,
+    }) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await installInto(
+        api,
+        offerOf(
+          manifest: manifestOf(id: _plugin, name: 'Areas'),
+        ),
+      );
+      api.pluginPanelList = const [
+        PluginPanelInfoDto(plugin: _plugin, panel: 'main', title: 'Get'),
+      ];
+      api.panels[(_plugin, 'main')] = tree ?? _tree();
+      final map = MapController();
+      await tester.pumpWidget(
+        DhruvaApp(
+          api: api,
+          mapController: map,
+          initialSize: ui,
+          initialMode: mode,
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pump(const Duration(milliseconds: 100));
+      // On a wide window the menu is in the sidebar already.
+      final menu = find.byKey(const Key('menuButton'));
+      if (menu.evaluate().isNotEmpty) {
+        await tester.tap(menu);
+        await tester.pumpAndSettle();
+      }
+      final row = find.byKey(const Key('menuExtra_$_plugin/main'));
+      await tester.ensureVisible(row);
+      await tester.pumpAndSettle();
+      await tester.tap(row);
+      await tester.pumpAndSettle();
+      return map;
+    }
+
+    List<UiActionDto> sent() => [for (final a in api.uiActions) a.action];
+
+    final sheet = find.byKey(const Key('viewAreaSheet'));
+    final frame = find.byKey(const Key('viewAreaFrame'));
+
+    Future<void> pan(WidgetTester tester) async {
+      await tester.dragFrom(tester.getCenter(frame), const Offset(-80, 0));
+      await tester.pump();
+    }
+
+    eachVariant('the chart stays live above the panel, with MOB', (
+      tester,
+      v,
+    ) async {
+      await open(
+        tester,
+        ui: v.density == UiDensity.compact
+            ? UiSize.compact
+            : UiSize.comfortable,
+        mode: v.mode,
+      );
+      expect(sheet, findsOneWidget);
+      expect(frame, findsOneWidget);
+      expect(
+        tester.getRect(frame).bottom,
+        lessThanOrEqualTo(tester.getRect(sheet).top),
+      );
+      final mob = find.descendant(
+        of: sheet,
+        matching: find.byKey(const Key('mobButton')),
+      );
+      expect(mob.hitTestable(), findsOneWidget);
+      expect(tester.getSize(mob).shortestSide, greaterThanOrEqualTo(v.floor));
+      expect(find.byKey(const Key('mobButton')), findsOneWidget);
+      // No corners to drag, no typing.
+      expect(find.byKey(const Key('areaDraw_area')), findsNothing);
+      expect(find.byKey(const Key('areaType_area')), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('an area not yet set is sent when the panel opens', (
+      tester,
+    ) async {
+      await open(tester);
+      expect(sent().single.kind, UiActionKind.setArea);
+    });
+
+    testWidgets('moving the chart sends the box once it rests', (tester) async {
+      final map = await open(tester);
+      api.uiActions.clear();
+      final before = map.camera.center;
+      await pan(tester);
+      expect(map.camera.center, isNot(before), reason: 'the chart is live');
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(sent(), isEmpty);
+      await tester.pump(const Duration(milliseconds: 200));
+      final box = sent().single.area!;
+      expect(box.west, lessThan(box.east));
+    });
+
+    testWidgets('Get right after a move sends the new box, then the press', (
+      tester,
+    ) async {
+      await open(tester);
+      api.uiActions.clear();
+      await pan(tester);
+      await tester.tap(find.byKey(const Key('panelNode_get')));
+      await tester.pumpAndSettle();
+      expect(
+        [for (final a in sent()) a.kind],
+        [UiActionKind.setArea, UiActionKind.press],
+      );
+    });
+
+    testWidgets('a press without a move sends no box again', (tester) async {
+      await open(tester);
+      api.uiActions.clear();
+      await tester.tap(find.byKey(const Key('panelNode_get')));
+      await tester.pumpAndSettle();
+      expect(sent().single.kind, UiActionKind.press);
+    });
+
+    testWidgets('a box already set is shown in the frame and not sent', (
+      tester,
+    ) async {
+      const set = GeoBoxDto(south: 10, west: 70, north: 11, east: 71);
+      final map = await open(tester, tree: _tree(area: set));
+      expect(sent(), isEmpty);
+      final under = tester.getRect(frame);
+      for (final p in const [LatLng(10, 70), LatLng(11, 71)]) {
+        final at = map.camera.latLngToScreenOffset(p);
+        expect(under.inflate(1).contains(at), isTrue, reason: '$p at $at');
+      }
+    });
+
+    testWidgets('a box that goes away is sent again', (tester) async {
+      const set = GeoBoxDto(south: 10, west: 70, north: 11, east: 71);
+      await open(tester, tree: _tree(area: set));
+      expect(sent(), isEmpty);
+      // The plugin drops it: another choice, or a download started.
+      api.panels[(_plugin, 'main')] = _tree();
+      api.emitPluginEvent(
+        const PluginEventDto(
+          kind: PluginEventKind.panelChanged,
+          plugin: _plugin,
+          panel: 'main',
+          extensions: [],
+          names: [],
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(sent().single.kind, UiActionKind.setArea);
+    });
+
+    testWidgets('closing puts the chart back where the frame is', (
+      tester,
+    ) async {
+      final map = await open(tester);
+      final z = map.camera.zoom;
+      final rect = tester.getRect(frame);
+      final shown = map.camera.screenOffsetToLatLng(rect.center);
+      final chart = tester.getSize(find.byType(FlutterMap));
+      await tester.tap(find.byKey(const Key('pluginPanelClose')));
+      await tester.pumpAndSettle();
+      expect(sheet, findsNothing);
+      expect(map.camera.center.latitude, closeTo(shown.latitude, 0.01));
+      expect(map.camera.center.longitude, closeTo(shown.longitude, 0.01));
+      expect(
+        map.camera.zoom,
+        closeTo(z + math.log(chart.width / rect.width) / math.ln2, 0.01),
+      );
+    });
+
+    testWidgets('Back closes it', (tester) async {
+      await open(tester);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(sheet, findsNothing);
+    });
+
+    testWidgets('MOB closes it', (tester) async {
+      await open(tester);
+      api.fix = const PositionFixDto(
+        pos: LatLonDto(lat: 18.92, lon: 72.83),
+        sogKn: 1,
+        cogDeg: 1,
+        accuracyM: 5,
+        timeMs: 1766000000000,
+        source: FixSourceDto.device,
+      );
+      final g = await tester.startGesture(
+        tester.getCenter(find.byKey(const Key('mobButton'))),
+      );
+      await tester.pump(mobHoldDuration);
+      await g.up();
+      await tester.pumpAndSettle();
+      expect(sheet, findsNothing);
+    });
+
+    testWidgets('an anchor alarm closes it', (tester) async {
+      await open(tester);
+      api.emitAnchor(
+        const AnchorStateDto(
+          kind: AnchorStateKind.dragging,
+          isAlarm: true,
+          distanceM: 60,
+          bearingDeg: 0,
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(sheet, findsNothing);
+      expect(frame, findsNothing);
+    });
+
+    // While a route is edited there is no menu to open a panel from: what
+    // is left is that starting one ends the picking.
+    testWidgets('starting a route edit closes it', (tester) async {
+      await open(tester, size: const Size(1400, 800));
+      api.uiActions.clear();
+      final row = find.byKey(const Key('menuNewRoute'));
+      await tester.ensureVisible(row);
+      await tester.pumpAndSettle();
+      await tester.tap(row);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('pluginSidePanel')), findsNothing);
+      expect(find.byKey(const Key('doneButton')), findsOneWidget);
+      expect(sent(), isEmpty);
+    });
+
+    testWidgets('Dusk has the frame and the panel', (tester) async {
+      await open(tester, mode: ColourModeDto.dusk);
+      expect(sheet, findsOneWidget);
+      expect(frame, findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a chart tap does nothing while it is open', (tester) async {
+      await open(tester);
+      final asked = api.calls.where((c) => c == 'objectsAt').length;
+      await tester.tapAt(tester.getCenter(frame));
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(api.calls.where((c) => c == 'objectsAt').length, asked);
+    });
+
+    testWidgets('without the hint the area field is as today', (tester) async {
+      await open(tester, tree: _tree(hint: false));
+      expect(sheet, findsNothing);
+      expect(find.byKey(const Key('pluginPanelSheet')), findsOneWidget);
+      expect(find.byKey(const Key('areaDraw_area')), findsOneWidget);
+      expect(sent(), isEmpty);
+    });
+
+    testWidgets('beside the chart the frame is the whole chart', (
+      tester,
+    ) async {
+      final map = await open(tester, size: const Size(1400, 800));
+      expect(find.byKey(const Key('pluginSidePanel')), findsOneWidget);
+      expect(sheet, findsNothing);
+      final box = sent().single.area!;
+      final whole = boxUnder(
+        map.camera,
+        Offset.zero & map.camera.nonRotatedSize,
+      );
+      expect(box.north, closeTo(whole.north, 0.01));
+      expect(box.west, closeTo(whole.west, 0.01));
+    });
+  });
+}

@@ -21,6 +21,7 @@ import 'off_frame.dart';
 import 'panel_units.dart';
 import 'panel_widgets.dart';
 import 'place_pick.dart' show PickPlace;
+import 'view_area.dart';
 
 /// Counts the node widgets built, so a test can show a big panel is lazy.
 abstract final class PanelStats {
@@ -48,11 +49,15 @@ class PluginPanelView extends StatefulWidget {
     this.mobInHeader = false,
     this.pickPlace,
     this.pickArea,
+    this.viewArea,
     this.units = const PanelUnits(),
   });
 
   final EngineApi api;
   final String plugin;
+
+  /// The chart picks the area of this panel; see [ViewAreaController].
+  final ViewAreaController? viewArea;
 
   /// The plugin's name, always shown in the header.
   final String pluginName;
@@ -128,10 +133,21 @@ class _PluginPanelViewState extends State<PluginPanelView> {
     }
     final t = _tree;
     _items = t == null ? const [] : flattenPanel(t);
+    if (widget.viewArea case final view?) {
+      // It may move the chart: not while this frame is built.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) view.tree(t);
+      });
+    }
   }
 
   Future<void> _act(String node, UiActionDto a) async {
     try {
+      if (widget.viewArea case final view?) {
+        // The box framed now goes first.
+        await view.flush();
+        view.acted();
+      }
       await widget.api.pluginUi(widget.plugin, widget.panel, node, a);
       if (mounted && _error != null) setState(() => _error = null);
     } on BridgeError catch (e) {
@@ -160,6 +176,7 @@ class _PluginPanelViewState extends State<PluginPanelView> {
       magnetic: _magnetic,
       pickPlace: widget.pickPlace,
       pickArea: widget.pickArea,
+      areaFromView: widget.viewArea != null,
       units: widget.units,
     );
     final title = widget.title;
@@ -270,9 +287,11 @@ class PluginSidePanel extends StatelessWidget {
     required this.onClose,
     this.pickPlace,
     this.pickArea,
+    this.viewArea,
     this.units = const PanelUnits(),
   });
 
+  final ViewAreaController? viewArea;
   final double availableWidth;
   final EngineApi api;
   final String plugin;
@@ -303,6 +322,7 @@ class PluginSidePanel extends StatelessWidget {
           onClose: onClose,
           pickPlace: pickPlace,
           pickArea: pickArea,
+          viewArea: viewArea,
           units: units,
         ),
       ),

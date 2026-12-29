@@ -4438,6 +4438,15 @@ pub struct UiNodeDto {
     /// Set: this node and everything in it is greyed out. The text says why;
     /// it may be empty.
     pub off: Option<String>,
+    /// Display hints the plugin put on the node; the app may ignore them.
+    pub hints: Vec<UiHintDto>,
+}
+
+/// One display hint of a panel node, such as `area` = `view`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UiHintDto {
+    pub name: String,
+    pub value: String,
 }
 
 fn ui_leaf(id: String, kind: UiKindDto) -> UiNodeDto {
@@ -4472,6 +4481,7 @@ fn ui_leaf(id: String, kind: UiKindDto) -> UiNodeDto {
         cells: Vec::new(),
         place_name: None,
         off: None,
+        hints: Vec::new(),
     }
 }
 
@@ -4571,6 +4581,14 @@ fn ui_node_at(n: &proto::UiNode, depth: usize) -> UiNodeDto {
     use proto::UiKind as K;
     let mut d = ui_leaf(n.id.clone(), UiKindDto::Column);
     d.off = n.off.clone();
+    d.hints = n
+        .hints
+        .iter()
+        .map(|(name, value)| UiHintDto {
+            name: name.clone(),
+            value: value.clone(),
+        })
+        .collect();
     match &n.kind {
         K::Column => d.kind = UiKindDto::Column,
         K::Row => d.kind = UiKindDto::Row,

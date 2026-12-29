@@ -46,6 +46,7 @@ UiNodeDto node(
   options: const [],
   area: area,
   cells: cells,
+  hints: const [],
 );
 
 UiNodeDto column(List<UiNodeDto> kids) =>
@@ -276,6 +277,7 @@ void main() {
         rows: const [],
         options: const [],
         cells: const [],
+        hints: const [],
       ),
     ]);
     await pumpPage(
@@ -317,6 +319,7 @@ void main() {
           rows: const [],
           options: const [],
           cells: const [],
+          hints: const [],
         ),
       ]);
       await pumpPage(tester, v, Scaffold(body: view()));

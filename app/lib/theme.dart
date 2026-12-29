@@ -168,6 +168,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.mapButtonGap,
     required this.pickRadius,
     required this.sheetMaxScreenFraction,
+    required this.viewAreaSheetFraction,
     required this.offsetLabelWidth,
     required this.offsetFieldWidth,
     required this.outlineWidth,
@@ -261,6 +262,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     mapButtonGap: 16,
     pickRadius: 24,
     sheetMaxScreenFraction: 0.6,
+    viewAreaSheetFraction: 0.5,
     offsetLabelWidth: 72,
     offsetFieldWidth: 120,
     outlineWidth: 4,
@@ -354,6 +356,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     mapButtonGap: 8,
     pickRadius: 20,
     sheetMaxScreenFraction: 0.6,
+    viewAreaSheetFraction: 0.5,
     offsetLabelWidth: 64,
     offsetFieldWidth: 104,
     outlineWidth: 3,
@@ -493,6 +496,10 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// screen height, so the strips and the SIMULATOR banner above it stay
   /// in view; a longer list scrolls inside it.
   final double sheetMaxScreenFraction;
+
+  /// How much of the chart the panel that picks an area from the view
+  /// covers.
+  final double viewAreaSheetFraction;
 
   /// The CM93 offset sheet: the East/North label and number field widths,
   /// and the line width of the area outline on the chart.
