@@ -2201,15 +2201,21 @@ class _ChartScreenState extends State<ChartScreen> {
 
   /// A person draws the box for a plugin's area field: two corners to drag
   /// (the chart's own view, shrunk, to start from), then Done or Cancel.
-  /// Answers the box, or null when cancelled.
+  /// An [initial] box in view is shown again, the chart moved to it when its
+  /// corners can't both be dragged; one out of view starts afresh where the
+  /// chart is. Answers the box, or null when cancelled.
   Future<GeoBoxDto?> _pickArea(GeoBoxDto? initial) {
     // Editing a route takes the chart's taps: one mode at a time.
     if (_edit != null || _placePick != null) return Future.value(null);
     if (_areaDone case final c? when !c.isCompleted) c.complete(null);
     final done = _areaDone = Completer<GeoBoxDto?>();
     final AreaEdit edit;
-    if (initial != null) {
+    if (initial != null && _areaInView(initial)) {
       edit = AreaEdit.fromBox(initial);
+      // After the frame: the bar under the chart makes the chart smaller.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && identical(_areaEdit, edit)) _showAreaCorners(initial);
+      });
     } else if (_mapReady) {
       final b = _map.camera.visibleBounds;
       final dLat = (b.north - b.south) / 4, dLon = (b.east - b.west) / 4;
@@ -2230,6 +2236,36 @@ class _ChartScreenState extends State<ChartScreen> {
       _areaEdit = edit;
     });
     return done.future;
+  }
+
+  /// Whether any of [b] is on the chart's view. A box without height or
+  /// width has no corners to drag, so it counts as out of view.
+  bool _areaInView(GeoBoxDto b) {
+    if (!_mapReady) return true;
+    if (b.south == b.north || b.west == b.east) return false;
+    final v = _map.camera.visibleBounds;
+    final east = b.east < b.west ? b.east + 360 : b.east;
+    return b.south <= v.north &&
+        b.north >= v.south &&
+        [-360, 0, 360].any((t) => b.west + t <= v.east && east + t >= v.west);
+  }
+
+  /// Fits the chart to [b] unless both its corners are in view and far
+  /// enough apart to drag each one.
+  void _showAreaCorners(GeoBoxDto b) {
+    if (!_mapReady) return;
+    final cam = _map.camera;
+    final floor = DhruvaSizes.of(context).tapFloor;
+    final east = b.east < b.west ? b.east + 360 : b.east;
+    final sw = cam.latLngToScreenOffset(LatLng(b.south, b.west));
+    final ne = cam.latLngToScreenOffset(LatLng(b.north, east));
+    final view = (Offset.zero & cam.nonRotatedSize).deflate(floor / 2);
+    final apart =
+        (sw.dx - ne.dx).abs() >= floor || (sw.dy - ne.dy).abs() >= floor;
+    if (apart && view.contains(sw) && view.contains(ne)) return;
+    _fitBounds(
+      BoundsDto(south: b.south, west: b.west, north: b.north, east: b.east),
+    );
   }
 
   void _finishArea({required bool save}) {

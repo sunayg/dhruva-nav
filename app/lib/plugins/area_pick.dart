@@ -107,6 +107,7 @@ class AreaEditLayer extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final floor = DhruvaSizes.of(context).tapFloor;
     final camera = MapCamera.of(context);
+    final gestures = MediaQuery.maybeGestureSettingsOf(context);
     return ListenableBuilder(
       listenable: edit,
       builder: (context, _) {
@@ -143,7 +144,9 @@ class AreaEditLayer extends StatelessWidget {
                             GestureRecognizerFactoryWithHandlers<
                               PointDragRecognizer
                             >(PointDragRecognizer.new, (r) {
-                              r.onUpdate = (d) => _drag(camera, i, d.delta);
+                              r
+                                ..gestureSettings = gestures
+                                ..onUpdate = (d) => _drag(camera, i, d.delta);
                             }),
                       },
                       child: Center(

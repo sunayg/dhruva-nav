@@ -16,7 +16,9 @@
 //! The user's choice for a layer (on or off, and the look) is kept in the
 //! plugin store under the same identity ([`choice_key`]), so the next
 //! download is shown as the last was. A layer that was never chosen is
-//! off, with the quantity's default look.
+//! off, with the quantity's default look. One exception ([`first_wind`]):
+//! until a person has switched a wind layer on or off, the wind downloaded
+//! last is on, so a first forecast is seen on the chart.
 //!
 //! A **look** is `barbs`, `arrows`, `isolines` (`isolines_fine` is the same
 //! with lines every 2 hPa), `shading` or `numbers`. `shading` is an RGBA
@@ -647,6 +649,19 @@ fn choice_of(
     prefs.field_choice(publisher, source, &quantity, &level)
 }
 
+/// The id of the wind layer that is on without being chosen: the one
+/// downloaded last, as two winds over each other can't be read. None once a
+/// person has switched any wind layer on or off: from then on only what they
+/// chose counts.
+fn first_wind(prefs: &PluginStore, layers: &[Layer]) -> Option<String> {
+    let newest = layers
+        .iter()
+        .filter(|l| l.quantity == FieldQuantity::WindMps)
+        .max_by_key(|l| l.runs.iter().map(|g| g.newest_gen).max())?;
+    let chosen = prefs.any_field_choice(&choice_key(newest.quantity, newest.level).0);
+    (!chosen).then(|| newest.id.clone())
+}
+
 /// The field layers of the store, runs newest first. Parts of a run are
 /// joined; a wave direction knows the period of its own run.
 fn layers_of(fields: &FieldStore) -> Vec<Layer> {
@@ -739,9 +754,11 @@ pub fn pin_source(
     Arc::new(move |fields: &FieldStore| {
         let at = chart_ms();
         let mut shown: Vec<(String, String)> = Vec::new();
-        for l in layers_of(fields) {
+        let layers = layers_of(fields);
+        let first = first_wind(&prefs, &layers);
+        for l in layers {
             let on = choice_of(&prefs, &l.publisher, &l.source, l.quantity, l.level)
-                .is_some_and(|(on, _)| on);
+                .map_or(first.as_ref() == Some(&l.id), |(on, _)| on);
             let g = l.pick(at);
             let key = (g.publisher.clone(), g.dataset.clone());
             if on && !shown.contains(&key) {
@@ -825,7 +842,9 @@ impl Engine {
         let Some(m) = self.plugin_manager() else {
             return Vec::new();
         };
-        let entries: Vec<Entry> = layers_of(m.fields())
+        let layers = layers_of(m.fields());
+        let first = m.store().and_then(|s| first_wind(s, &layers));
+        let entries: Vec<Entry> = layers
             .into_iter()
             .map(|layer| {
                 let looks = looks_of(layer.quantity);
@@ -845,7 +864,7 @@ impl Engine {
                             .filter(|l| looks.contains(l))
                             .unwrap_or(looks[0]),
                     ),
-                    None => (false, looks[0]),
+                    None => (first.as_ref() == Some(&layer.id), looks[0]),
                 };
                 Entry { layer, on, look }
             })

@@ -1955,7 +1955,7 @@ mod weather_at {
         assert!(r.engine.weather_at(f64::NAN, 5.0).is_empty());
         // Nothing on: nothing.
         let r = rig();
-        publish(&r, A, "gfs", FieldQuantity::WindMps, |_| 1.0);
+        publish(&r, A, "gfs", FieldQuantity::PressureMslPa, |_| 101_300.0);
         assert!(r.engine.weather_at(5.0, 5.0).is_empty());
     }
 
