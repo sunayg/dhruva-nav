@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The base map's coastline (wind look §3): the edge of its land, so land
-//! and sea stay apart under the weather colours.
+//! and sea stay apart under a colour wash.
 //!
 //! The land polygons are cut into cells on whole degrees (every degree in
 //! GSHHG, every ten in the crude shapefile), so a stretch that runs along a
