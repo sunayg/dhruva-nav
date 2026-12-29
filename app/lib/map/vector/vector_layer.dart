@@ -51,6 +51,8 @@ class VectorChartLayer extends StatefulWidget {
     required this.generation,
     this.tileSource,
     this.colourSource,
+    this.atlasSource,
+    this.textOutline,
     this.inFlight = VectorChartLayerState.maxInFlight,
     this.band,
     this.keepStale = false,
@@ -69,6 +71,14 @@ class VectorChartLayer extends StatefulWidget {
   /// The 16 or more RGBA colours the draw lists index, from here instead of
   /// `api.s52Colours`.
   final Uint8List Function(ColourModeDto mode)? colourSource;
+
+  /// The symbols the draw lists name and their atlas PNG, from here instead
+  /// of the S-52 ones.
+  final (Uint8List, List<S52SymbolDto>) Function(ColourModeDto mode)?
+  atlasSource;
+
+  /// The colour id every text is outlined in; none when null.
+  final int? textOutline;
 
   /// At most this many tiles are asked at once.
   final int inFlight;
@@ -282,21 +292,34 @@ class VectorChartLayerState extends State<VectorChartLayer> {
       debugPrint('Vector colours (${mode.name}) failed: $e');
       rgba = Uint8List(0);
     }
+    final own = widget.atlasSource;
+    Uint8List? png;
+    var symbols = const <S52SymbolDto>[];
     try {
-      _symbols ??= api.s52Symbols();
+      if (own != null) {
+        (png, symbols) = own(mode);
+      } else {
+        symbols = _symbols ??= api.s52Symbols();
+      }
     } catch (e) {
-      debugPrint('Vector symbols failed: $e');
+      debugPrint('Vector symbols (${mode.name}) failed: $e');
     }
     final old = _style?.atlas;
-    _style = VectorStyle(mode: mode, rgba: rgba, symbols: _symbols ?? const []);
+    _style = VectorStyle(
+      mode: mode,
+      rgba: rgba,
+      symbols: symbols,
+      textOutline: widget.textOutline,
+    );
     old?.dispose();
-    final Uint8List png;
     try {
-      png = api.s52Atlas(mode);
+      png ??= api.s52Atlas(mode);
     } catch (e) {
       debugPrint('Vector atlas (${mode.name}) failed: $e');
       return;
     }
+    // No sprites at all.
+    if (png.isEmpty) return;
     decodeAtlas(png).then(
       (image) {
         if (!mounted || token != _styleToken) {

@@ -115,6 +115,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FieldHereDto dco_decode_box_autoadd_field_here_dto(dynamic raw);
 
   @protected
+  FieldMarkSizesDto dco_decode_box_autoadd_field_mark_sizes_dto(dynamic raw);
+
+  @protected
   FieldTileDto dco_decode_box_autoadd_field_tile_dto(dynamic raw);
 
   @protected
@@ -313,6 +316,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FieldGapDto dco_decode_field_gap_dto(dynamic raw);
 
   @protected
+  FieldGlyphsDto dco_decode_field_glyphs_dto(dynamic raw);
+
+  @protected
   FieldHereDto dco_decode_field_here_dto(dynamic raw);
 
   @protected
@@ -323,6 +329,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FieldLookDto dco_decode_field_look_dto(dynamic raw);
+
+  @protected
+  FieldMarkSizesDto dco_decode_field_mark_sizes_dto(dynamic raw);
 
   @protected
   FieldQuantityDto dco_decode_field_quantity_dto(dynamic raw);
@@ -1115,6 +1124,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  FieldMarkSizesDto sse_decode_box_autoadd_field_mark_sizes_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   FieldTileDto sse_decode_box_autoadd_field_tile_dto(
     SseDeserializer deserializer,
   );
@@ -1365,6 +1379,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FieldGapDto sse_decode_field_gap_dto(SseDeserializer deserializer);
 
   @protected
+  FieldGlyphsDto sse_decode_field_glyphs_dto(SseDeserializer deserializer);
+
+  @protected
   FieldHereDto sse_decode_field_here_dto(SseDeserializer deserializer);
 
   @protected
@@ -1377,6 +1394,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FieldLookDto sse_decode_field_look_dto(SseDeserializer deserializer);
+
+  @protected
+  FieldMarkSizesDto sse_decode_field_mark_sizes_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   FieldQuantityDto sse_decode_field_quantity_dto(SseDeserializer deserializer);
@@ -2375,6 +2397,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_field_mark_sizes_dto(
+    FieldMarkSizesDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_field_tile_dto(
     FieldTileDto self,
     SseSerializer serializer,
@@ -2714,6 +2742,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_field_gap_dto(FieldGapDto self, SseSerializer serializer);
 
   @protected
+  void sse_encode_field_glyphs_dto(
+    FieldGlyphsDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_field_here_dto(FieldHereDto self, SseSerializer serializer);
 
   @protected
@@ -2727,6 +2761,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_field_look_dto(FieldLookDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_field_mark_sizes_dto(
+    FieldMarkSizesDto self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_field_quantity_dto(

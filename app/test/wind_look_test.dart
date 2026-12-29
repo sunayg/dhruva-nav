@@ -1,0 +1,291 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// The wind look (docs/superpowers/specs/2026-12-29-wind-look-design.md): the
+// wash under the marks, barbs the same size at every zoom, and the slim key.
+
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
+import 'package:dhruva/engine/engine_api.dart';
+import 'package:dhruva/map/vector/draw_list.dart';
+import 'package:dhruva/map/vector/symbol_atlas.dart';
+import 'package:dhruva/map/vector/vector_painter.dart';
+import 'package:dhruva/plugins/chart_buttons.dart';
+import 'package:dhruva/plugins/field_layer.dart';
+import 'package:dhruva/plugins/panel_units.dart';
+import 'package:dhruva/plugins/time_bar.dart';
+import 'package:dhruva/settings/ui_prefs.dart';
+import 'package:dhruva_fakes/fake_engine_api.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:latlong2/latlong.dart';
+
+import 'plugin_ui_support.dart';
+import 'plugins/weather_support.dart';
+
+/// A PNG of one opaque pixel block.
+Future<Uint8List> _png(int w, int h) async {
+  final recorder = ui.PictureRecorder();
+  Canvas(recorder).drawRect(
+    Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble()),
+    Paint()..color = const Color(0xFF102030),
+  );
+  final image = await recorder.endRecording().toImage(w, h);
+  final data = await image.toByteData(format: ui.ImageByteFormat.png);
+  image.dispose();
+  return data!.buffer.asUint8List();
+}
+
+List<FieldLegendBandDto> _washBands() => [
+  for (final (i, kn) in const [0, 5, 10, 15, 20, 25, 30, 35, 40, 50].indexed)
+    FieldLegendBandDto(
+      lo: kn.toDouble(),
+      argb: i < 2 ? 0x001E8764 : 0x70506E8C,
+      at: kn / 50,
+      ground: 0xFF98C8F0,
+    ),
+];
+
+void main() {
+  late FakeEngineApi api;
+
+  setUp(() => api = FakeEngineApi());
+
+  Future<ChartTimeController> pump(
+    WidgetTester tester,
+    Variant v,
+    List<FieldLayerDto> layers,
+  ) async {
+    api
+      ..fieldLayerList = layers
+      ..chartTimeMs = nowMs;
+    final controller = ChartTimeController(api: api);
+    addTearDown(controller.dispose);
+    await pumpPage(
+      tester,
+      v,
+      Scaffold(
+        body: FlutterMap(
+          options: const MapOptions(
+            initialCenter: LatLng(10, 70),
+            initialZoom: 5,
+          ),
+          children: [
+            FieldLayers(api: api, mode: v.mode, controller: controller),
+          ],
+        ),
+      ),
+    );
+    await controller.refresh();
+    await tester.pump(const Duration(milliseconds: 100));
+    return controller;
+  }
+
+  eachVariant('shaded wind is a wash with its marks above, at the theme size', (
+    tester,
+    v,
+  ) async {
+    await pump(tester, v, [windLayer(look: FieldLookDto.shading)]);
+    final layers = tester
+        .widgetList<FieldLayer>(find.byType(FieldLayer))
+        .toList();
+    expect([for (final l in layers) l.wash], [true, false]);
+    final sizes = api.fieldMarkSizes!;
+    final compact = v.density == UiDensity.compact;
+    expect(sizes.staff, compact ? 24 : 26);
+    expect(sizes.barb, compact ? 9.5 : 10.5);
+    expect(sizes.gap, compact ? 3.8 : 4.2);
+    expect(sizes.pennant, compact ? 4.6 : 5);
+    expect(sizes.calm, compact ? 3.5 : 4);
+    expect(sizes.line, compact ? 1.5 : 1.7);
+    expect(sizes.spacing, compact ? 56 : 54);
+    // The sprites are of this mode, at the screen's density.
+    expect(api.fieldGlyphsCalls, isNotEmpty);
+    expect(api.fieldGlyphsCalls.every((c) => c.$1 == v.mode), isTrue);
+  });
+
+  eachVariant('barbs alone have no wash', (tester, v) async {
+    await pump(tester, v, [windLayer()]);
+    final layers = tester.widgetList<FieldLayer>(find.byType(FieldLayer));
+    expect([for (final l in layers) l.wash], [false]);
+  });
+
+  testWidgets('every wash is under every mark', (tester) async {
+    await pump(tester, variants.first, [
+      windLayer(look: FieldLookDto.shading),
+      windLayer(
+        id: 'org.example.buoys/gfs/CurrentMps/surface',
+        quantity: FieldQuantityDto.current,
+        look: FieldLookDto.arrows,
+      ),
+    ]);
+    final layers = tester.widgetList<FieldLayer>(find.byType(FieldLayer));
+    expect([for (final l in layers) l.wash], [true, true, false, false]);
+  });
+
+  testWidgets('a symbol is the same size at zoom 8.0, 8.49 and 8.51', (
+    tester,
+  ) async {
+    await tester.runAsync(() async {
+      final atlas = await decodeAtlas(await _png(40, 80));
+      addTearDown(atlas.dispose);
+      const symbol = S52SymbolDto(
+        id: 40005,
+        x: 0,
+        y: 0,
+        w: 40,
+        h: 80,
+        pivotX: 20,
+        pivotY: 40,
+        widthMm: 5,
+        heightMm: 10,
+      );
+      // 5 mm at 4 px/mm: 20 by 40 logical pixels.
+      final style = VectorStyle(
+        mode: ColourModeDto.day,
+        rgba: Uint8List(72),
+        symbols: const [symbol],
+        atlas: atlas,
+      );
+      Future<Rect> drawn(double zoom) async {
+        final z = zoom.round();
+        final camera = MapCamera(
+          crs: const Epsg3857(),
+          center: const LatLng(0, 0),
+          zoom: zoom,
+          rotation: 0,
+          nonRotatedSize: const Size(200, 200),
+        );
+        // The symbol at the middle of the world, the camera's centre.
+        final list = DrawList([SymbolItem(40005, 0, 0, 0)]);
+        final half = 1 << (z - 1);
+        final recorder = ui.PictureRecorder();
+        VectorPainter(
+          camera: camera,
+          tiles: [
+            VectorTileView(z, half, half, PreparedTile(list, pxPerMm: 4)),
+          ],
+          style: style,
+        ).paint(Canvas(recorder), const Size(200, 200));
+        final image = await recorder.endRecording().toImage(200, 200);
+        final data = (await image.toByteData())!;
+        image.dispose();
+        var (l, t, r, b) = (200, 200, 0, 0);
+        for (var y = 0; y < 200; y++) {
+          for (var x = 0; x < 200; x++) {
+            if (data.getUint8((y * 200 + x) * 4 + 3) > 128) {
+              if (x < l) l = x;
+              if (y < t) t = y;
+              if (x + 1 > r) r = x + 1;
+              if (y + 1 > b) b = y + 1;
+            }
+          }
+        }
+        return Rect.fromLTRB(
+          l.toDouble(),
+          t.toDouble(),
+          r.toDouble(),
+          b.toDouble(),
+        );
+      }
+
+      final first = await drawn(8);
+      expect(first.width, closeTo(20, 1));
+      expect(first.height, closeTo(40, 1));
+      for (final zoom in [8.49, 8.51]) {
+        final other = await drawn(zoom);
+        expect(other.width, closeTo(first.width, 1), reason: '$zoom');
+        expect(other.height, closeTo(first.height, 1), reason: '$zoom');
+      }
+    });
+  });
+
+  testWidgets('a field\'s text is drawn over its outline', (tester) async {
+    await tester.runAsync(() async {
+      Future<Set<int>> colours(int? outline) async {
+        final rgba = Uint8List(72);
+        // Id 0 is black, id 1 is pure red.
+        rgba.setAll(0, [0, 0, 0, 255, 255, 0, 0, 255]);
+        final camera = MapCamera(
+          crs: const Epsg3857(),
+          center: const LatLng(0, 0),
+          zoom: 8,
+          rotation: 0,
+          nonRotatedSize: const Size(200, 200),
+        );
+        const text = TextItem('Gale', 0, 0, 0, 0, 24, 0, 1, 2, true);
+        final recorder = ui.PictureRecorder();
+        VectorPainter(
+          camera: camera,
+          tiles: [
+            VectorTileView(
+              8,
+              128,
+              128,
+              PreparedTile(DrawList([text]), pxPerMm: 4),
+            ),
+          ],
+          style: VectorStyle(
+            mode: ColourModeDto.day,
+            rgba: rgba,
+            symbols: const [],
+            textOutline: outline,
+          ),
+        ).paint(Canvas(recorder), const Size(200, 200));
+        final image = await recorder.endRecording().toImage(200, 200);
+        final data = (await image.toByteData())!;
+        image.dispose();
+        return {
+          for (var i = 0; i < 200 * 200; i++)
+            if (data.getUint8(i * 4 + 3) == 255) data.getUint32(i * 4),
+        };
+      }
+
+      expect(await colours(null), isNot(contains(0xFF0000FF)));
+      expect(await colours(1), containsAll([0xFF0000FF, 0x000000FF]));
+    });
+  });
+
+  eachVariant('the key of a wash is one slim bar with 10 to 50+', (
+    tester,
+    v,
+  ) async {
+    api.fieldLegendBands = _washBands();
+    await pumpPage(
+      tester,
+      v,
+      Scaffold(
+        body: Center(
+          child: FieldScale(
+            api: api,
+            layer: windLayer(look: FieldLookDto.shading),
+            mode: v.mode,
+            units: const PanelUnits(),
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    for (final text in ['10', '20', '30', '40', '50+', 'kn']) {
+      expect(find.text(text), findsOneWidget, reason: text);
+    }
+    for (final text in ['0', '5', '15', '35']) {
+      expect(find.text(text), findsNothing, reason: text);
+    }
+    final bar = tester.widget<DecoratedBox>(
+      find.byKey(const Key('fieldScaleBar')),
+    );
+    final wash = (bar.decoration as BoxDecoration).gradient! as LinearGradient;
+    expect(wash.colors.length, 10);
+    expect(wash.stops, [0, .1, .2, .3, .4, .5, .6, .7, .8, 1]);
+    expect(wash.colors.first.a, 0);
+    final ground = tester.widget<Material>(find.byKey(const Key('fieldScale')));
+    expect(ground.color, const Color(0xFF98C8F0));
+    expect(
+      tester.getSize(find.byKey(const Key('fieldScaleBar'))).width,
+      closeTo(190, 1),
+    );
+    expect(tester.takeException(), isNull);
+  });
+}

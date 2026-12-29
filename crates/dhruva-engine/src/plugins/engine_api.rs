@@ -702,10 +702,33 @@ impl Engine {
         // Field layers that are on lie under the plugin layers:
         // the same tiles the app is given, painted the way it paints them.
         let mut under: Vec<super::field_render::FieldTile> = Vec::new();
+        // Each field's marks, with the neighbour each list is from.
+        let mut marks = Vec::new();
         let field_ms = self.field_time_ms();
         for l in self.field_layers().into_iter().filter(|l| l.on) {
-            if let Some(t) = self.field_tile(&l.id, z, x, y, px_per_mm, mode, field_ms)? {
+            // The wash first, then the marks over it.
+            if l.wash
+                && let Some(t) = self.field_wash_tile(&l.id, z, x, y, px_per_mm, mode, field_ms)?
+            {
                 under.push(t);
+            }
+            if l.marks {
+                // A mark and a label are drawn whole by the tile that holds
+                // their place, so the neighbours' are painted too: what
+                // reaches over the edge is not cut.
+                let n = 1i64 << z;
+                let around = (-1i64..=1).flat_map(|dx| (-1i64..=1).map(move |dy| (dx, dy)));
+                for (dx, dy) in around {
+                    let (nx, ny) = ((i64::from(x) + dx).rem_euclid(n), i64::from(y) + dy);
+                    if !(0..n).contains(&ny) {
+                        continue;
+                    }
+                    let (nx, ny) = (nx as u32, ny as u32);
+                    let t = self.field_marks_tile(&l.id, z, nx, ny, px_per_mm, mode, field_ms)?;
+                    if let Some(super::field_render::FieldTile::DrawList(b)) = t {
+                        marks.push((b, (dx, dy)));
+                    }
+                }
             }
         }
         let mut lists = Vec::new();
@@ -717,7 +740,7 @@ impl Engine {
                 lists.push(b);
             }
         }
-        if lists.is_empty() && under.is_empty() {
+        if lists.is_empty() && under.is_empty() && marks.is_empty() {
             return Ok(png);
         }
         let mut canvas = tiny_skia::Pixmap::decode_png(&png).map_err(|e| bad(e.to_string()))?;
@@ -752,15 +775,93 @@ impl Engine {
                 }
             }
         }
-        for t in &under {
-            if let super::field_render::FieldTile::DrawList(b) = t {
-                paint(&mut canvas, b)?;
-            }
+        for (b, from) in &marks {
+            let mut list = dhruva_s52::DrawList::decode(b).map_err(bad)?;
+            move_from_neighbour(&mut list, *from);
+            self.paint_field_marks(&list, mode, px_per_mm, &mut canvas)
+                .map_err(bad)?;
         }
         for b in &lists {
             paint(&mut canvas, b)?;
         }
         canvas.encode_png().map_err(|e| bad(e.to_string()))
+    }
+
+    /// Paint a field's marks as the app does: the lines, the sprites, then
+    /// each text over its outline.
+    fn paint_field_marks(
+        &self,
+        list: &dhruva_s52::DrawList,
+        mode: dhruva_core::ColourMode,
+        px_per_mm: f32,
+        canvas: &mut tiny_skia::Pixmap,
+    ) -> std::result::Result<(), String> {
+        use super::field_render::glyphs;
+        use dhruva_s52::drawlist::DrawItem;
+
+        let palette = glyphs::palette(mode);
+        let sizes = self.field_mark_sizes();
+        let paint = |canvas: &mut tiny_skia::Pixmap, items: Vec<DrawItem>| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                dhruva_s52::paint_with_palette(
+                    &dhruva_s52::DrawList { items },
+                    &palette,
+                    dhruva_s52::Library::builtin(),
+                    mode,
+                    px_per_mm,
+                    canvas,
+                )
+            }))
+            .map_err(|_| "painting a field's marks failed".to_string())
+        };
+        let lines = list
+            .items
+            .iter()
+            .filter(|i| matches!(i, DrawItem::Line { .. }))
+            .cloned()
+            .collect();
+        paint(canvas, lines)?;
+        let scale = canvas.width() as f32 / 4096.0;
+        for item in &list.items {
+            if let DrawItem::Symbol {
+                id,
+                at,
+                rotation_deg,
+            } = item
+                && let Some(shape) = glyphs::shape(*id, &sizes)
+            {
+                let at = (at[0] * scale, at[1] * scale);
+                glyphs::paint(canvas, &shape, at, *rotation_deg, 1.0, mode);
+            }
+        }
+        let mut texts = Vec::new();
+        for item in &list.items {
+            let DrawItem::Text {
+                offset_px, colour, ..
+            } = item
+            else {
+                continue;
+            };
+            let o = glyphs::OUTLINE_PX;
+            let around = [-o, 0.0, o]
+                .into_iter()
+                .flat_map(|dx| [-o, 0.0, o].map(|dy| (dx, dy)))
+                .filter(|d| *d != (0.0, 0.0));
+            let at = (*offset_px, *colour);
+            for (dx, dy) in around {
+                let mut under = item.clone();
+                if let DrawItem::Text {
+                    offset_px, colour, ..
+                } = &mut under
+                {
+                    *offset_px = [at.0[0] + dx, at.0[1] + dy];
+                    *colour = glyphs::OUTLINE;
+                }
+                texts.push(under);
+            }
+            texts.push(item.clone());
+        }
+        paint(canvas, texts)
     }
 
     /// Test hook: what is held of a layer.
@@ -899,6 +1000,22 @@ impl Engine {
     pub fn plugin_set_colour_mode(&self, mode: ColourModeKind) {
         if let Some(p) = self.plugin_manager() {
             p.set_colour_mode(mode);
+        }
+    }
+}
+
+/// Put a neighbouring tile's marks where they are on this one: `(dx, dy)`
+/// tiles away. Its lines stop at its own edge, so they are left out.
+fn move_from_neighbour(list: &mut dhruva_s52::DrawList, (dx, dy): (i64, i64)) {
+    use dhruva_s52::drawlist::DrawItem;
+    if (dx, dy) == (0, 0) {
+        return;
+    }
+    let by = [dx as f32 * 4096.0, dy as f32 * 4096.0];
+    list.items.retain(|i| !matches!(i, DrawItem::Line { .. }));
+    for item in &mut list.items {
+        if let DrawItem::Symbol { at, .. } | DrawItem::Text { at, .. } = item {
+            *at = [at[0] + by[0], at[1] + by[1]];
         }
     }
 }

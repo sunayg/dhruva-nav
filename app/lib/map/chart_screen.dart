@@ -1466,10 +1466,7 @@ class _ChartScreenState extends State<ChartScreen> {
         if (_chartButtonsHidden) return const SizedBox.shrink();
         final t = _chartTime.time.utcMs;
         final shaded = _chartTime.fields
-            .where(
-              (l) =>
-                  l.on_ && l.look == FieldLookDto.shading && fieldInRange(l, t),
-            )
+            .where((l) => l.on_ && l.wash && fieldInRange(l, t))
             .firstOrNull;
         final buttons = [
           for (final b in _chartButtons)

@@ -621,12 +621,11 @@ abstract class EngineApi {
   /// The field layers plugins publish, drawn or not.
   Future<List<FieldLayerDto>> fieldLayers();
 
-  /// One tile of a field layer at [timeMs] (the chart time the tile is
-  /// shown for; it is drawn at exactly that time, even if the chart time
-  /// moves on before it is made): a draw list (colour ids index
-  /// [pluginPalette]) or a PNG; null when it has nothing. May fail with
-  /// invalidInput "plugin layers are busy": ask again.
-  Future<FieldTileDto?> fieldTile(
+  /// The wash of a field layer's tile at [timeMs] (the chart time the tile
+  /// is shown for; it is drawn at exactly that time, even if the chart time
+  /// moves on before it is made): a PNG; null when it has none. May fail
+  /// with invalidInput "plugin layers are busy": ask again.
+  Future<FieldTileDto?> fieldWashTile(
     String layer,
     int z,
     int x,
@@ -635,6 +634,28 @@ abstract class EngineApi {
     ColourModeDto mode,
     int timeMs,
   );
+
+  /// The barbs, arrows, lines or numbers of a field layer's tile, a draw
+  /// list whose colour ids index [fieldPalette]; else as [fieldWashTile].
+  Future<FieldTileDto?> fieldMarksTile(
+    String layer,
+    int z,
+    int x,
+    int y,
+    double pxPerMm,
+    ColourModeDto mode,
+    int timeMs,
+  );
+
+  /// The colours of the marks' draw lists, RGBA.
+  Uint8List fieldPalette(ColourModeDto mode);
+
+  /// The sizes barbs and arrows are made with: the theme's.
+  void setFieldMarkSizes(FieldMarkSizesDto sizes);
+
+  /// The sprites of barbs and arrows, [scale] pixels to a logical one, for
+  /// tiles asked at [pxPerMm].
+  FieldGlyphsDto fieldGlyphs(ColourModeDto mode, double scale, double pxPerMm);
 
   /// The colour steps of a shaded layer, in the unit people read.
   Future<List<FieldLegendBandDto>> fieldLegend(
@@ -1436,7 +1457,7 @@ class BridgeEngineApi extends EngineApi {
   @override
   Future<List<FieldLayerDto>> fieldLayers() => _engine.fieldLayers();
   @override
-  Future<FieldTileDto?> fieldTile(
+  Future<FieldTileDto?> fieldWashTile(
     String layer,
     int z,
     int x,
@@ -1446,7 +1467,7 @@ class BridgeEngineApi extends EngineApi {
     int timeMs,
   ) async {
     _checkTile(z, x, y);
-    return _engine.fieldTile(
+    return _engine.fieldWashTile(
       layer: layer,
       z: z,
       x: x,
@@ -1456,6 +1477,41 @@ class BridgeEngineApi extends EngineApi {
       timeMs: timeMs,
     );
   }
+
+  @override
+  Future<FieldTileDto?> fieldMarksTile(
+    String layer,
+    int z,
+    int x,
+    int y,
+    double pxPerMm,
+    ColourModeDto mode,
+    int timeMs,
+  ) async {
+    _checkTile(z, x, y);
+    return _engine.fieldMarksTile(
+      layer: layer,
+      z: z,
+      x: x,
+      y: y,
+      pxPerMm: pxPerMm,
+      mode: mode,
+      timeMs: timeMs,
+    );
+  }
+
+  @override
+  Uint8List fieldPalette(ColourModeDto mode) =>
+      _engine.fieldPalette(mode: mode);
+  @override
+  void setFieldMarkSizes(FieldMarkSizesDto sizes) =>
+      _engine.setFieldMarkSizes(sizes: sizes);
+  @override
+  FieldGlyphsDto fieldGlyphs(
+    ColourModeDto mode,
+    double scale,
+    double pxPerMm,
+  ) => _engine.fieldGlyphs(mode: mode, scale: scale, pxPerMm: pxPerMm);
 
   @override
   Future<List<FieldLegendBandDto>> fieldLegend(

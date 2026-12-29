@@ -27,24 +27,48 @@ pub fn alpha_cap(mode: ColourMode) -> u8 {
     }
 }
 
+/// The PNG of a washed tile: each block in the blended colour of its value.
+pub fn shade_wash(blocks: &[f32], wash: &super::wash::Wash) -> Result<Option<Vec<u8>>, String> {
+    png_of(blocks, |v| {
+        let [r, g, b, a] = wash.colour_of(v)?;
+        Some(([r, g, b], a))
+    })
+}
+
 /// The PNG of a tile whose blocks (row-major, `BLOCKS` × `BLOCKS`) hold
 /// values in display units, NaN for no data. `None`: nothing is drawn.
 pub fn shade(blocks: &[f32], ramp: &Ramp, mode: ColourMode) -> Result<Option<Vec<u8>>, String> {
-    debug_assert_eq!(blocks.len(), BLOCKS * BLOCKS);
     let palette = dhruva_s52::plugin_palette(mode);
-    let alpha = u16::from(alpha_cap(mode));
+    let alpha = alpha_cap(mode);
+    let mut off = false;
+    let png = png_of(blocks, |v| {
+        let id = ramp.colour_of(v)?;
+        let rgb = palette.get(usize::from(id));
+        off |= rgb.is_none();
+        rgb.map(|c| ([c[0], c[1], c[2]], alpha))
+    })?;
+    if off {
+        return Err("a colour id off the palette".into());
+    }
+    Ok(png)
+}
+
+/// The PNG of blocks coloured by `colour_of`: RGB and alpha, or nothing.
+fn png_of(
+    blocks: &[f32],
+    mut colour_of: impl FnMut(f32) -> Option<([u8; 3], u8)>,
+) -> Result<Option<Vec<u8>>, String> {
+    debug_assert_eq!(blocks.len(), BLOCKS * BLOCKS);
     let mut pix = Pixmap::new(TILE_PX, TILE_PX).ok_or("no room for a tile")?;
     let mut any = false;
     let width = TILE_PX as usize;
     let data = pix.pixels_mut();
     for by in 0..BLOCKS {
         for bx in 0..BLOCKS {
-            let Some(id) = ramp.colour_of(blocks[by * BLOCKS + bx]) else {
+            let Some((rgb, alpha)) = colour_of(blocks[by * BLOCKS + bx]) else {
                 continue;
             };
-            let rgb = palette
-                .get(usize::from(id))
-                .ok_or("a colour id off the palette")?;
+            let alpha = u16::from(alpha);
             // Rounded down, so that undoing the premultiplication in the
             // PNG never gives a channel above the palette's.
             let p = |c: u8| ((u16::from(c) * alpha) / 255) as u8;

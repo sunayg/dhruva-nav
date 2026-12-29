@@ -39,6 +39,13 @@ FieldLayerDto windLayer({
   bool stopped = false,
   int generation = 1,
 }) => FieldLayerDto(
+  wash:
+      look == FieldLookDto.shading ||
+      (quantity == FieldQuantityDto.current && look == FieldLookDto.arrows),
+  marks:
+      look != FieldLookDto.shading ||
+      quantity == FieldQuantityDto.wind ||
+      quantity == FieldQuantityDto.current,
   id: id,
   plugin: 'org.example.buoys',
   quantity: quantity,

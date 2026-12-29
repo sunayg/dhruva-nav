@@ -215,8 +215,8 @@ void main() {
     v,
   ) async {
     api.fieldLegendBands = const [
-      FieldLegendBandDto(lo: 0, argb: 0xFF400000),
-      FieldLegendBandDto(lo: 5, argb: 0xFF800000),
+      FieldLegendBandDto(lo: 0, argb: 0xFF400000, ground: 0),
+      FieldLegendBandDto(lo: 5, argb: 0xFF800000, ground: 0),
     ];
     final button = ChartButtonDto(
       plugin: _id,
@@ -265,6 +265,8 @@ final _wind = FieldLayerDto(
   on_: true,
   look: FieldLookDto.shading,
   looks: const [FieldLookDto.shading],
+  wash: true,
+  marks: false,
   inRangeAtChartTime: true,
   stopped: false,
   generation: 1,

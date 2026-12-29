@@ -22,12 +22,13 @@
 //! PNG; every other look is a draw list whose colour ids index the plugin
 //! palette ([`dhruva_s52::plugin_palette`]).
 //!
-//! Barbs and arrows sit on a lattice that is fixed on the world pixels, a
-//! fixed number of millimetres apart, so they do not jump at tile edges.
-//! A glyph is a line, and a painter cuts lines at the tile edge: so each
-//! tile draws every glyph that reaches into it, the same glyph from the
-//! same sample, and the parts meet. Text is not cut by the painter, so a
-//! label belongs to the one tile that holds its anchor.
+//! Barbs and arrows sit on a lattice that is fixed on the world pixels, the
+//! theme's spacing apart at a whole zoom. Each is a symbol ([`glyphs`]) and,
+//! like text, is not cut by the painter: it belongs to the one tile that
+//! holds its lattice point.
+//!
+//! A wind or current has two tiles: the wash (a PNG, [`wash`]) and the marks
+//! over it (a draw list: barbs and the gale line, or arrows).
 //!
 //! A **field tile** is made at the time it is asked for (the chart time the
 //! app showed when it asked: during Play the chart time may have moved on
@@ -45,10 +46,13 @@
 
 pub mod arrows;
 pub mod barbs;
+pub mod gale;
+pub mod glyphs;
 pub mod isolines;
 pub mod ramps;
 pub mod shading;
 pub mod values_at;
+pub mod wash;
 
 pub use values_at::{FieldGap, FieldHere, FieldNumber, PointValue};
 
@@ -68,6 +72,7 @@ use super::fields::FieldStore;
 use super::{PluginState, lock};
 use crate::engine::{Engine, checked_tile};
 use crate::error::EngineError;
+use glyphs::MarkSizes;
 
 type Result<T> = std::result::Result<T, EngineError>;
 
@@ -205,8 +210,8 @@ impl Sink {
     }
 }
 
-/// The colour id of the `primary` role: the text colour.
-const TEXT_COLOUR: u16 = 0;
+/// The colour of the numbers: the marks' ink.
+const TEXT_COLOUR: u16 = glyphs::INK;
 
 /// Most points of one `sample` call (the field store's limit is 10 000).
 const SAMPLE_POINTS: usize = 8000;
@@ -323,6 +328,10 @@ pub struct FieldLayerInfo {
     pub look: FieldLook,
     /// The looks the quantity has.
     pub looks: Vec<FieldLook>,
+    /// The look has a wash or shading: [`Engine::field_wash_tile`].
+    pub wash: bool,
+    /// The look has marks over it: [`Engine::field_marks_tile`].
+    pub marks: bool,
     /// Does the chart time fall within the steps? (Outside, nothing is
     /// drawn.)
     pub in_range_at_chart_time: bool,
@@ -342,6 +351,27 @@ pub enum FieldTile {
     Png(Arc<Vec<u8>>),
 }
 
+/// The two tiles a field can be drawn with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Part {
+    /// Colour under the marks, a PNG.
+    Wash,
+    /// Barbs, arrows, lines and numbers, a draw list.
+    Marks,
+}
+
+/// Is there colour under the marks of this look? A current's arrows have it:
+/// it is what shows their speed.
+pub fn has_wash(q: FieldQuantity, look: FieldLook) -> bool {
+    look == FieldLook::Shading || (q == FieldQuantity::CurrentMps && look == FieldLook::Arrows)
+}
+
+/// Has this look marks? Shaded wind has its barbs and gale line, shaded
+/// current its arrows.
+pub fn has_marks(q: FieldQuantity, look: FieldLook) -> bool {
+    look != FieldLook::Shading || matches!(q, FieldQuantity::WindMps | FieldQuantity::CurrentMps)
+}
+
 // ------------------------------------------------------------------ cache
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -350,6 +380,8 @@ struct Key {
     /// The layer's generation: a replaced field makes new keys.
     generation: u64,
     look: FieldLook,
+    part: Part,
+    sizes: [u32; 7],
     time_ms: i64,
     tile: (u8, u32, u32),
     ppm_bits: u32,
@@ -452,6 +484,8 @@ struct State {
     seen: HashMap<String, u64>,
     /// Layers whose cap has been said (once each, until the layer changes).
     capped_said: std::collections::HashSet<String>,
+    /// The sizes of the marks, from the app's theme.
+    sizes: MarkSizes,
 }
 
 /// The field tile cache and what it knows about the layers.
@@ -472,6 +506,7 @@ impl FieldRender {
                 cache: Cache::new(FIELD_CACHE_BYTES),
                 seen: HashMap::new(),
                 capped_said: std::collections::HashSet::new(),
+                sizes: MarkSizes::COMFORTABLE,
             }),
         }
     }
@@ -510,6 +545,14 @@ impl FieldRender {
 
     fn put(&self, k: Key, bytes: Arc<Vec<u8>>) {
         lock(&self.state).cache.insert(k, bytes);
+    }
+
+    pub fn sizes(&self) -> MarkSizes {
+        lock(&self.state).sizes
+    }
+
+    pub fn set_sizes(&self, sizes: MarkSizes) {
+        lock(&self.state).sizes = sizes.sane();
     }
 
     /// (entries, bytes held).
@@ -854,6 +897,8 @@ impl Engine {
                     ),
                     in_range_at_chart_time: g.in_range(at),
                     looks: looks_of(e.layer.quantity),
+                    wash: has_wash(e.layer.quantity, e.look),
+                    marks: has_marks(e.layer.quantity, e.look),
                     dataset: g.dataset.clone(),
                     source: g.source.clone(),
                     // The oldest on the chart: the row must not call it
@@ -945,6 +990,88 @@ impl Engine {
         mode: ColourMode,
         time_ms: i64,
     ) -> Result<Option<FieldTile>> {
+        // Shading's own tile is its wash; every other look's is its marks.
+        let shading = self
+            .field_entries()
+            .iter()
+            .any(|e| e.layer.id == layer && e.look == FieldLook::Shading);
+        if shading {
+            self.field_wash_tile(layer, z, x, y, px_per_mm, mode, time_ms)
+        } else {
+            self.field_marks_tile(layer, z, x, y, px_per_mm, mode, time_ms)
+        }
+    }
+
+    /// The wash of a field layer's tile, a PNG: as [`Engine::field_tile`],
+    /// for a look that has one ([`has_wash`]).
+    #[allow(clippy::too_many_arguments)]
+    pub fn field_wash_tile(
+        &self,
+        layer: &str,
+        z: u8,
+        x: u32,
+        y: u32,
+        px_per_mm: f32,
+        mode: ColourMode,
+        time_ms: i64,
+    ) -> Result<Option<FieldTile>> {
+        self.tile_part(Part::Wash, layer, (z, x, y), px_per_mm, mode, time_ms)
+    }
+
+    /// The marks of a field layer's tile, a draw list whose colour ids index
+    /// [`Engine::field_palette`]: as [`Engine::field_tile`], for a look that
+    /// has marks ([`has_marks`]).
+    #[allow(clippy::too_many_arguments)]
+    pub fn field_marks_tile(
+        &self,
+        layer: &str,
+        z: u8,
+        x: u32,
+        y: u32,
+        px_per_mm: f32,
+        mode: ColourMode,
+        time_ms: i64,
+    ) -> Result<Option<FieldTile>> {
+        self.tile_part(Part::Marks, layer, (z, x, y), px_per_mm, mode, time_ms)
+    }
+
+    /// The colour of deep water in `mode`, RGBA: what a key is drawn over.
+    pub fn deep_water_colour(&self, mode: ColourMode) -> [u8; 4] {
+        dhruva_s52::Library::builtin().colour("DEPDW", mode)
+    }
+
+    /// The colours of the marks' draw lists in `mode`, RGBA.
+    pub fn field_palette(&self, mode: ColourMode) -> Vec<u8> {
+        glyphs::palette(mode).into_iter().flatten().collect()
+    }
+
+    /// The sizes the marks are made with, from the app's theme.
+    pub fn set_field_mark_sizes(&self, sizes: MarkSizes) {
+        if let Some(m) = self.plugin_manager() {
+            m.shared.field_render.set_sizes(sizes);
+        }
+    }
+
+    /// The sprites of every mark in `mode` at the sizes set, `scale` pixels
+    /// to a logical one.
+    pub fn field_glyphs(&self, mode: ColourMode, scale: f32) -> (Vec<u8>, Vec<glyphs::Sprite>) {
+        glyphs::atlas(mode, &self.field_mark_sizes(), scale)
+    }
+
+    pub(crate) fn field_mark_sizes(&self) -> MarkSizes {
+        self.plugin_manager()
+            .map_or(MarkSizes::COMFORTABLE, |m| m.shared.field_render.sizes())
+    }
+
+    fn tile_part(
+        &self,
+        part: Part,
+        layer: &str,
+        (z, x, y): (u8, u32, u32),
+        px_per_mm: f32,
+        mode: ColourMode,
+        time_ms: i64,
+    ) -> Result<Option<FieldTile>> {
         let tile = checked_tile(z, x, y)?;
         let Some(m) = self.plugin_manager() else {
             return Ok(None);
@@ -958,7 +1085,7 @@ impl Engine {
             return Ok(None);
         };
         // The runs shown at the time asked that reach the tile.
-        let grown = e.look != FieldLook::Shading;
+        let grown = part == Part::Marks;
         let runs: Vec<Shown> = e
             .layer
             .shown(at_ms)
@@ -966,7 +1093,11 @@ impl Engine {
             .filter(|g| g.touches(tile, grown))
             .filter_map(Shown::of)
             .collect();
-        if !e.on || runs.is_empty() {
+        let drawn = match part {
+            Part::Wash => has_wash(e.layer.quantity, e.look),
+            Part::Marks => has_marks(e.layer.quantity, e.look),
+        };
+        if !e.on || !drawn || runs.is_empty() {
             return Ok(None);
         }
         let ppm = sane_ppm(px_per_mm);
@@ -974,19 +1105,16 @@ impl Engine {
             layer: layer.to_string(),
             generation: e.layer.generation,
             look: e.look,
+            part,
+            sizes: m.shared.field_render.sizes().bits(),
             time_ms: at_ms,
             tile: (z, x, y),
             ppm_bits: ppm.to_bits(),
             mode: mode as u8,
         };
-        let drawn = if e.look == FieldLook::Shading {
-            Kind::Png
-        } else {
-            Kind::List
-        };
-        let wrap = |b: Arc<Vec<u8>>| match drawn {
-            Kind::Png => FieldTile::Png(b),
-            Kind::List => FieldTile::DrawList(b),
+        let wrap = |b: Arc<Vec<u8>>| match part {
+            Part::Wash => FieldTile::Png(b),
+            Part::Marks => FieldTile::DrawList(b),
         };
         if let Some(hit) = m.shared.field_render.get(&key) {
             return Ok((!hit.is_empty()).then(|| wrap(hit)));
@@ -997,6 +1125,7 @@ impl Engine {
         let store = m.fields().clone();
         let quantity = e.layer.quantity;
         let look = e.look;
+        let sizes = m.shared.field_render.sizes();
         let job_key = key;
         let job = Box::new(move || {
             let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1005,6 +1134,8 @@ impl Engine {
                     &runs,
                     quantity,
                     look,
+                    part,
+                    sizes,
                     tile,
                     ppm,
                     mode,
@@ -1088,12 +1219,6 @@ impl Engine {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Kind {
-    Png,
-    List,
-}
-
 /// Why a tile was not made.
 enum Over {
     Time,
@@ -1125,6 +1250,8 @@ fn render(
     runs: &[Shown],
     q: FieldQuantity,
     look: FieldLook,
+    part: Part,
+    sizes: MarkSizes,
     tile: TileId,
     ppm: f32,
     mode: ColourMode,
@@ -1137,10 +1264,11 @@ fn render(
         q,
         tile,
         ppm,
+        sizes,
         at_ms,
         deadline,
     };
-    if look == FieldLook::Shading {
+    if part == Part::Wash {
         return shaded(store, runs, q, tile, mode, at_ms, deadline).map(|b| (b, false));
     }
     // Every drawn look writes into one sink: the cap and the deadline.
@@ -1148,10 +1276,15 @@ fn render(
     match look {
         FieldLook::Numbers => numbers(&job, &mut sink)?,
         FieldLook::Barbs => barbs::tile(&job, &mut sink)?,
-        FieldLook::Arrows => arrows::tile(&job, mode, &mut sink)?,
+        FieldLook::Arrows => arrows::tile(&job, &mut sink)?,
         FieldLook::Isolines => isolines::tile(&job, isolines::Spacing::Standard, &mut sink)?,
         FieldLook::IsolinesFine => isolines::tile(&job, isolines::Spacing::Fine, &mut sink)?,
-        FieldLook::Shading => {}
+        // The marks over a wash.
+        FieldLook::Shading if q == FieldQuantity::CurrentMps => arrows::tile(&job, &mut sink)?,
+        FieldLook::Shading => {
+            gale::tile(&job, &mut sink)?;
+            barbs::tile(&job, &mut sink)?;
+        }
     }
     sink.finish()
 }
@@ -1231,6 +1364,7 @@ struct Job<'a> {
     q: FieldQuantity,
     tile: TileId,
     ppm: f32,
+    sizes: MarkSizes,
     at_ms: i64,
     deadline: Instant,
 }
@@ -1388,6 +1522,7 @@ fn shaded(
     deadline: Instant,
 ) -> std::result::Result<Vec<u8>, Over> {
     use shading::{BLOCK_PX, BLOCKS};
+    let wash = wash::wash(q, mode);
     let Some(ramp) = ramps::ramp(q, mode) else {
         return Ok(Vec::new());
     };
@@ -1415,9 +1550,12 @@ fn shaded(
             return Err(Over::Time);
         }
     }
-    shading::shade(&blocks, &ramp, mode)
-        .map(Option::unwrap_or_default)
-        .map_err(|_| Over::Failed)
+    match &wash {
+        Some(w) => shading::shade_wash(&blocks, w),
+        None => shading::shade(&blocks, &ramp, mode),
+    }
+    .map(Option::unwrap_or_default)
+    .map_err(|_| Over::Failed)
 }
 
 fn numbers(job: &Job, sink: &mut Sink) -> std::result::Result<(), Over> {

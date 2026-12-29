@@ -2151,21 +2151,21 @@ class FakeEngineApi extends EngineApi {
   int fieldLayersCalls = 0;
   Object? fieldLayersError;
 
-  /// Every [fieldTile] request: layer, z, x, y.
+  /// Every [fieldWashTile] or [fieldMarksTile] request: layer, z, x, y.
   final fieldTileRequests = <(String, int, int, int)>[];
   FieldTileDto? fieldTileResult;
 
-  /// How long [fieldTile] takes to answer (zero: at once).
+  /// How long [fieldWashTile] or [fieldMarksTile] takes to answer (zero: at once).
   Duration fieldTileDelay = Duration.zero;
 
-  /// The time each [fieldTile] was asked for (what the engine draws).
+  /// The time each [fieldWashTile] or [fieldMarksTile] was asked for (what the engine draws).
   final fieldTileTimes = <int>[];
 
-  /// When set, how long [fieldTile] takes for a tile of that time (instead
+  /// When set, how long [fieldWashTile] or [fieldMarksTile] takes for a tile of that time (instead
   /// of [fieldTileDelay]): to make answers arrive out of order.
   Duration Function(int timeMs)? fieldTileDelayFor;
 
-  /// When set, [fieldTile] throws this (after [fieldTileDelay]).
+  /// When set, [fieldWashTile] or [fieldMarksTile] throws this (after [fieldTileDelay]).
   Object? fieldTileError;
 
   /// What [fieldLegend] returns.
@@ -2525,6 +2525,8 @@ class FakeEngineApi extends EngineApi {
           on_: l.on_ && !hiddenPlugins.contains(l.plugin),
           look: l.look,
           looks: l.looks,
+          wash: l.wash,
+          marks: l.marks,
           inRangeAtChartTime:
               l.validTimes.inner.isNotEmpty &&
               t >= l.validTimes.inner.first &&
@@ -2535,8 +2537,7 @@ class FakeEngineApi extends EngineApi {
     ];
   }
 
-  @override
-  Future<FieldTileDto?> fieldTile(
+  Future<FieldTileDto?> _fieldAnswer(
     String layer,
     int z,
     int x,
@@ -2553,6 +2554,59 @@ class FakeEngineApi extends EngineApi {
     }
     if (fieldTileError case final e?) throw e;
     return fieldTileResult;
+  }
+
+  @override
+  Future<FieldTileDto?> fieldWashTile(
+    String layer,
+    int z,
+    int x,
+    int y,
+    double pxPerMm,
+    ColourModeDto mode,
+    int timeMs,
+  ) async {
+    final t = await _fieldAnswer(layer, z, x, y, pxPerMm, mode, timeMs);
+    return t == null || !t.png ? null : t;
+  }
+
+  @override
+  Future<FieldTileDto?> fieldMarksTile(
+    String layer,
+    int z,
+    int x,
+    int y,
+    double pxPerMm,
+    ColourModeDto mode,
+    int timeMs,
+  ) async {
+    final t = await _fieldAnswer(layer, z, x, y, pxPerMm, mode, timeMs);
+    return t == null || t.png ? null : t;
+  }
+
+  @override
+  Uint8List fieldPalette(ColourModeDto mode) {
+    final night = mode == ColourModeDto.night;
+    final ink = night ? [200, 0, 0, 255] : [14, 24, 38, 255];
+    final outline = night ? [0, 0, 0, 255] : [255, 255, 255, 255];
+    return Uint8List.fromList([...pluginPalette(mode), ...ink, ...outline]);
+  }
+
+  /// The sizes last set with [setFieldMarkSizes].
+  FieldMarkSizesDto? fieldMarkSizes;
+
+  @override
+  void setFieldMarkSizes(FieldMarkSizesDto sizes) => fieldMarkSizes = sizes;
+
+  /// What [fieldGlyphs] returns, and the calls made: mode and scale.
+  FieldGlyphsDto? fieldGlyphsResult;
+  final fieldGlyphsCalls = <(ColourModeDto, double)>[];
+
+  @override
+  FieldGlyphsDto fieldGlyphs(ColourModeDto mode, double scale, double pxPerMm) {
+    fieldGlyphsCalls.add((mode, scale));
+    return fieldGlyphsResult ??
+        FieldGlyphsDto(png: Uint8List(0), symbols: const []);
   }
 
   @override

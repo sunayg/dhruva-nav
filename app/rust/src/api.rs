@@ -5061,6 +5061,11 @@ pub struct FieldLayerDto {
     pub look: FieldLookDto,
     /// The looks the quantity has, the default first.
     pub looks: Vec<FieldLookDto>,
+    /// The look has a wash or shading: ask `field_wash_tile`.
+    pub wash: bool,
+    /// The look has barbs, arrows, lines or numbers: ask
+    /// `field_marks_tile`.
+    pub marks: bool,
     /// The chart time falls within the field's steps.
     pub in_range_at_chart_time: bool,
     /// The plugin that publishes it was stopped by a fault: the field is
@@ -5083,6 +5088,8 @@ impl From<dhruva_engine::plugins::field_render::FieldLayerInfo> for FieldLayerDt
             on: l.on,
             look: l.look.into(),
             looks: l.looks.into_iter().map(Into::into).collect(),
+            wash: l.wash,
+            marks: l.marks,
             in_range_at_chart_time: l.in_range_at_chart_time,
             stopped: l.stopped,
             // The bits as they are: only compared.
@@ -5091,7 +5098,27 @@ impl From<dhruva_engine::plugins::field_render::FieldLayerInfo> for FieldLayerDt
     }
 }
 
-/// One field tile: a draw list (colour ids index `plugin_palette`) or a
+/// The sizes of barbs and arrows, in logical pixels: the app's theme.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FieldMarkSizesDto {
+    pub staff: f32,
+    pub barb: f32,
+    pub gap: f32,
+    pub pennant: f32,
+    pub calm: f32,
+    pub line: f32,
+    /// Between barbs or arrows on the chart, at a whole zoom.
+    pub spacing: f32,
+}
+
+/// The sprites of the marks: an atlas PNG and where each one is in it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FieldGlyphsDto {
+    pub png: Vec<u8>,
+    pub symbols: Vec<S52SymbolDto>,
+}
+
+/// One field tile: a draw list (colour ids index `field_palette`) or a
 /// PNG (RGBA, 256 px).
 #[derive(Debug, Clone, PartialEq)]
 pub struct FieldTileDto {
@@ -5099,12 +5126,17 @@ pub struct FieldTileDto {
     pub bytes: Vec<u8>,
 }
 
-/// One step of a shading legend: from `lo` (in the unit people read:
-/// knots, hPa, metres, mm/h) up, drawn in `argb`.
+/// One step of a legend: from `lo` (in the unit people read: knots, hPa,
+/// metres, mm/h) up, drawn in `argb`. A step of a wash also says where it
+/// is on the key's bar, 0 to 1, and the colour the key is drawn over (the
+/// mode's deep water).
 #[derive(Debug, Clone, PartialEq)]
 pub struct FieldLegendBandDto {
     pub lo: f32,
     pub argb: u32,
+    /// Only for a wash, which is blended from step to step.
+    pub at: Option<f32>,
+    pub ground: u32,
 }
 
 /// The moment the chart shows.
@@ -5603,13 +5635,18 @@ impl DhruvaEngine {
         px_per_mm: f32,
         mode: ColourMode,
         time_ms: i64,
+        wash: bool,
     ) -> Result<futures_channel::oneshot::Receiver<FieldTileAnswer>, BridgeError> {
         let (tx, rx) = futures_channel::oneshot::channel();
         let engine = self.engine.clone();
         self.tiles.submit(Box::new(move || {
             use dhruva_engine::plugins::field_render::FieldTile;
-            let answer: FieldTileAnswer = engine
-                .field_tile(&layer, z, x, y, px_per_mm, mode, time_ms)
+            let tile = if wash {
+                engine.field_wash_tile(&layer, z, x, y, px_per_mm, mode, time_ms)
+            } else {
+                engine.field_marks_tile(&layer, z, x, y, px_per_mm, mode, time_ms)
+            };
+            let answer: FieldTileAnswer = tile
                 .map(|o| {
                     o.map(|t| match t {
                         FieldTile::DrawList(b) => FieldTileDto {
@@ -5935,14 +5972,15 @@ impl DhruvaEngine {
             .collect()
     }
 
-    /// One tile of a field layer at `time_ms`, UTC milliseconds (pass the
-    /// chart time the tile is shown for: it is drawn at exactly that time,
-    /// even if the chart time moved on while it was made): a draw list or
-    /// a PNG; none when the layer is off, `time_ms` is outside its steps or
-    /// the tile has nothing. Runs on the plugin tile pool; when that is busy
-    /// this fails with `invalidInput` ("plugin layers are busy"): ask again.
+    /// The wash of a field layer's tile at `time_ms`, UTC milliseconds
+    /// (pass the chart time the tile is shown for: it is drawn at exactly
+    /// that time, even if the chart time moved on while it was made): a
+    /// PNG; none when the layer is off or has no wash, `time_ms` is outside
+    /// its steps or the tile has nothing. Runs on the plugin tile pool; when
+    /// that is busy this fails with `invalidInput` ("plugin layers are
+    /// busy"): ask again.
     #[allow(clippy::too_many_arguments)]
-    pub async fn field_tile(
+    pub async fn field_wash_tile(
         &self,
         layer: String,
         z: u8,
@@ -5952,16 +5990,80 @@ impl DhruvaEngine {
         mode: ColourModeDto,
         time_ms: i64,
     ) -> Result<Option<FieldTileDto>, BridgeError> {
-        let rx = self.start_field_tile(layer, z, x, y, px_per_mm, mode.into(), time_ms)?;
+        let rx = self.start_field_tile(layer, z, x, y, px_per_mm, mode.into(), time_ms, true)?;
         rx.await
             .map_err(|_| invalid("plugin layers stopped".into()))?
+    }
+
+    /// The marks of a field layer's tile, a draw list, as `field_wash_tile`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn field_marks_tile(
+        &self,
+        layer: String,
+        z: u8,
+        x: u32,
+        y: u32,
+        px_per_mm: f32,
+        mode: ColourModeDto,
+        time_ms: i64,
+    ) -> Result<Option<FieldTileDto>, BridgeError> {
+        let rx = self.start_field_tile(layer, z, x, y, px_per_mm, mode.into(), time_ms, false)?;
+        rx.await
+            .map_err(|_| invalid("plugin layers stopped".into()))?
+    }
+
+    /// The colours of the marks' draw lists in `mode`, RGBA.
+    #[frb(sync)]
+    pub fn field_palette(&self, mode: ColourModeDto) -> Vec<u8> {
+        self.engine.field_palette(mode.into())
+    }
+
+    /// Tell the engine the sizes of the marks. Call before asking for tiles
+    /// or sprites, and at every change.
+    #[frb(sync)]
+    pub fn set_field_mark_sizes(&self, sizes: FieldMarkSizesDto) {
+        use dhruva_engine::plugins::field_render::glyphs::MarkSizes;
+        self.engine.set_field_mark_sizes(MarkSizes {
+            staff: sizes.staff,
+            barb: sizes.barb,
+            gap: sizes.gap,
+            pennant: sizes.pennant,
+            calm: sizes.calm,
+            line: sizes.line,
+            spacing: sizes.spacing,
+        });
+    }
+
+    /// The sprites of the marks in `mode`, `scale` pixels to a logical one.
+    /// `px_per_mm` is the density the tiles are asked with.
+    #[frb(sync)]
+    pub fn field_glyphs(&self, mode: ColourModeDto, scale: f32, px_per_mm: f32) -> FieldGlyphsDto {
+        let (png, sprites) = self.engine.field_glyphs(mode.into(), scale);
+        let k = scale.clamp(0.5, 4.0) * px_per_mm.clamp(0.5, 50.0);
+        FieldGlyphsDto {
+            png,
+            symbols: sprites
+                .into_iter()
+                .map(|s| S52SymbolDto {
+                    id: s.id,
+                    x: s.x,
+                    y: s.y,
+                    w: s.w,
+                    h: s.h,
+                    pivot_x: s.pivot_x,
+                    pivot_y: s.pivot_y,
+                    width_mm: f32::from(s.w) / k,
+                    height_mm: f32::from(s.h) / k,
+                })
+                .collect(),
+        }
     }
 
     /// The colour steps of a shaded field layer in `mode`, in the unit
     /// people read (knots, hPa, metres, mm/h). Empty for a layer that has
     /// no shading.
     pub fn field_legend(&self, layer: String, mode: ColourModeDto) -> Vec<FieldLegendBandDto> {
-        use dhruva_engine::plugins::field_render::ramps;
+        use dhruva_engine::plugins::field_render::{ramps, wash};
         let Some(info) = self
             .engine
             .field_layers()
@@ -5971,6 +6073,23 @@ impl DhruvaEngine {
             return Vec::new();
         };
         let mode: ColourMode = mode.into();
+        let argb = |c: [u8; 4]| {
+            (u32::from(c[3]) << 24)
+                | (u32::from(c[0]) << 16)
+                | (u32::from(c[1]) << 8)
+                | u32::from(c[2])
+        };
+        if let Some(w) = wash::wash(info.quantity, mode) {
+            let ground = argb(self.engine.deep_water_colour(mode));
+            return (0..w.at.len())
+                .map(|i| FieldLegendBandDto {
+                    lo: w.at[i],
+                    argb: argb(w.step(i)),
+                    at: Some(wash::WIND_KN[i] / wash::WIND_KN[w.at.len() - 1]),
+                    ground,
+                })
+                .collect();
+        }
         let Some(ramp) = ramps::ramp(info.quantity, mode) else {
             return Vec::new();
         };
@@ -5982,10 +6101,9 @@ impl DhruvaEngine {
                 let c = palette.get(at..at + 4)?;
                 Some(FieldLegendBandDto {
                     lo: b.lo,
-                    argb: (u32::from(c[3]) << 24)
-                        | (u32::from(c[0]) << 16)
-                        | (u32::from(c[1]) << 8)
-                        | u32::from(c[2]),
+                    argb: argb([c[0], c[1], c[2], c[3]]),
+                    at: None,
+                    ground: 0,
                 })
             })
             .collect()
@@ -6899,6 +7017,7 @@ mod tests {
             e.plugin_settings_schema("a.b".into())
         );
         call!("plugin_palette", e.plugin_palette(ColourModeDto::Night));
+        call!("field_palette", e.field_palette(ColourModeDto::Night));
         call!("plugin_cancel_job", e.plugin_cancel_job("a.b".into(), 1));
         call!(
             "plugin_set_colour_mode",

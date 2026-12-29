@@ -199,6 +199,7 @@ class _FieldScaleState extends State<FieldScale> {
       final sizes = DhruvaSizes.of(context);
       final q = widget.layer.quantity;
       final unit = legendUnit(q, widget.units.height);
+      if (bands.first.at != null) return _washKey(context, bands, unit);
       return Material(
         key: const Key('fieldScale'),
         color: theme.extension<DhruvaColors>()!.panel,
@@ -233,4 +234,74 @@ class _FieldScaleState extends State<FieldScale> {
       );
     },
   );
+
+  /// The key of a wash: one bar over the deep water's colour, blended as the
+  /// wash is, with the values of the steps at 10, 20, 30, 40 and 50 kn.
+  Widget _washKey(
+    BuildContext context,
+    List<FieldLegendBandDto> bands,
+    String unit,
+  ) {
+    final theme = Theme.of(context);
+    final sizes = DhruvaSizes.of(context);
+    final q = widget.layer.quantity;
+    final style = theme.textTheme.bodySmall;
+    final named = [
+      for (final b in bands)
+        if (const [.2, .4, .6, .8, 1.0].any((at) => (b.at! - at).abs() < .001))
+          b,
+    ];
+    return Material(
+      key: const Key('fieldScale'),
+      color: Color(bands.first.ground),
+      child: Padding(
+        padding: EdgeInsets.all(sizes.shortGap),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            SizedBox(
+              width: sizes.legendBarWidth,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SizedBox(
+                    height: sizes.gap,
+                    child: DecoratedBox(
+                      key: const Key('fieldScaleBar'),
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          colors: [for (final b in bands) Color(b.argb)],
+                          stops: [for (final b in bands) b.at!],
+                        ),
+                      ),
+                    ),
+                  ),
+                  Stack(
+                    children: [
+                      for (final b in named)
+                        Align(
+                          alignment: Alignment(2 * b.at! - 1, 0),
+                          child: Text(
+                            '${plainNumber(legendValue(q, b.lo, widget.units.height))}'
+                            '${b.at! >= 1 ? '+' : ''}',
+                            style: style,
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            if (unit.isNotEmpty)
+              Padding(
+                padding: EdgeInsets.only(left: sizes.gapSmall),
+                child: Text(unit, style: style),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
 }

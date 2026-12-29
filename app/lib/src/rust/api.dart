@@ -9,7 +9,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `adjusted_areas_of`, `bytes_i64`, `cell_dto`, `chart_dto`, `chart_errors`, `draft_points_of`, `export_check`, `forward_events`, `from_engine`, `from_ms`, `from_state`, `geo_box_dto`, `hash_of_draft`, `host_rule_text`, `invalid`, `known_accuracy`, `latlon_dto`, `new`, `new`, `new`, `parse_id`, `plugin_launcher`, `plugin_state_dto`, `quantity_dto`, `source_entries`, `sources_dto`, `start_field_tile`, `start_plugin_tile`, `submit`, `sweep_staging`, `tile_dto`, `ui_leaf`, `ui_node_at`, `ui_node_dto`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `PluginTilePool`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`, `try_from`, `try_from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`, `try_from`, `try_from`
 
 /// A fresh id (UUID v4 string) for a new chart group. Ids are made here
 /// because the Dart side has no uuid dependency.
@@ -176,6 +176,14 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
     required PlatformInt64 timeMs,
   });
 
+  /// The sprites of the marks in `mode`, `scale` pixels to a logical one.
+  /// `px_per_mm` is the density the tiles are asked with.
+  FieldGlyphsDto fieldGlyphs({
+    required ColourModeDto mode,
+    required double scale,
+    required double pxPerMm,
+  });
+
   /// The value of the first of `field_ids` that has data, at the boat or
   /// else at mid-chart, at the chart time. For the cells of `plugin`.
   Future<FieldHereDto?> fieldHere({
@@ -196,13 +204,28 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
     required ColourModeDto mode,
   });
 
-  /// One tile of a field layer at `time_ms`, UTC milliseconds (pass the
-  /// chart time the tile is shown for: it is drawn at exactly that time,
-  /// even if the chart time moved on while it was made): a draw list or
-  /// a PNG; none when the layer is off, `time_ms` is outside its steps or
-  /// the tile has nothing. Runs on the plugin tile pool; when that is busy
-  /// this fails with `invalidInput` ("plugin layers are busy"): ask again.
-  Future<FieldTileDto?> fieldTile({
+  /// The marks of a field layer's tile, a draw list, as `field_wash_tile`.
+  Future<FieldTileDto?> fieldMarksTile({
+    required String layer,
+    required int z,
+    required int x,
+    required int y,
+    required double pxPerMm,
+    required ColourModeDto mode,
+    required PlatformInt64 timeMs,
+  });
+
+  /// The colours of the marks' draw lists in `mode`, RGBA.
+  Uint8List fieldPalette({required ColourModeDto mode});
+
+  /// The wash of a field layer's tile at `time_ms`, UTC milliseconds
+  /// (pass the chart time the tile is shown for: it is drawn at exactly
+  /// that time, even if the chart time moved on while it was made): a
+  /// PNG; none when the layer is off or has no wash, `time_ms` is outside
+  /// its steps or the tile has nothing. Runs on the plugin tile pool; when
+  /// that is busy this fails with `invalidInput` ("plugin layers are
+  /// busy"): ask again.
+  Future<FieldTileDto?> fieldWashTile({
     required String layer,
     required int z,
     required int x,
@@ -774,6 +797,10 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
     required double eastM,
     required double northM,
   });
+
+  /// Tell the engine the sizes of the marks. Call before asking for tiles
+  /// or sprites, and at every change.
+  void setFieldMarkSizes({required FieldMarkSizesDto sizes});
 
   /// Switch every chart in a folder on or off, saved. `lat`/`lon` is the
   /// map centre.
@@ -2004,6 +2031,25 @@ class FieldGapDto {
           before == other.before;
 }
 
+/// The sprites of the marks: an atlas PNG and where each one is in it.
+class FieldGlyphsDto {
+  final Uint8List png;
+  final List<S52SymbolDto> symbols;
+
+  const FieldGlyphsDto({required this.png, required this.symbols});
+
+  @override
+  int get hashCode => png.hashCode ^ symbols.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FieldGlyphsDto &&
+          runtimeType == other.runtimeType &&
+          png == other.png &&
+          symbols == other.symbols;
+}
+
 /// The value of a field at the boat or else at mid-chart, in SI units.
 class FieldHereDto {
   final FieldQuantityDto quantity;
@@ -2067,6 +2113,13 @@ class FieldLayerDto {
   /// The looks the quantity has, the default first.
   final List<FieldLookDto> looks;
 
+  /// The look has a wash or shading: ask `field_wash_tile`.
+  final bool wash;
+
+  /// The look has barbs, arrows, lines or numbers: ask
+  /// `field_marks_tile`.
+  final bool marks;
+
   /// The chart time falls within the field's steps.
   final bool inRangeAtChartTime;
 
@@ -2088,6 +2141,8 @@ class FieldLayerDto {
     required this.on_,
     required this.look,
     required this.looks,
+    required this.wash,
+    required this.marks,
     required this.inRangeAtChartTime,
     required this.stopped,
     required this.generation,
@@ -2104,6 +2159,8 @@ class FieldLayerDto {
       on_.hashCode ^
       look.hashCode ^
       looks.hashCode ^
+      wash.hashCode ^
+      marks.hashCode ^
       inRangeAtChartTime.hashCode ^
       stopped.hashCode ^
       generation.hashCode;
@@ -2122,21 +2179,35 @@ class FieldLayerDto {
           on_ == other.on_ &&
           look == other.look &&
           looks == other.looks &&
+          wash == other.wash &&
+          marks == other.marks &&
           inRangeAtChartTime == other.inRangeAtChartTime &&
           stopped == other.stopped &&
           generation == other.generation;
 }
 
-/// One step of a shading legend: from `lo` (in the unit people read:
-/// knots, hPa, metres, mm/h) up, drawn in `argb`.
+/// One step of a legend: from `lo` (in the unit people read: knots, hPa,
+/// metres, mm/h) up, drawn in `argb`. A step of a wash also says where it
+/// is on the key's bar, 0 to 1, and the colour the key is drawn over (the
+/// mode's deep water).
 class FieldLegendBandDto {
   final double lo;
   final int argb;
 
-  const FieldLegendBandDto({required this.lo, required this.argb});
+  /// Only for a wash, which is blended from step to step.
+  final double? at;
+  final int ground;
+
+  const FieldLegendBandDto({
+    required this.lo,
+    required this.argb,
+    this.at,
+    required this.ground,
+  });
 
   @override
-  int get hashCode => lo.hashCode ^ argb.hashCode;
+  int get hashCode =>
+      lo.hashCode ^ argb.hashCode ^ at.hashCode ^ ground.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -2144,11 +2215,59 @@ class FieldLegendBandDto {
       other is FieldLegendBandDto &&
           runtimeType == other.runtimeType &&
           lo == other.lo &&
-          argb == other.argb;
+          argb == other.argb &&
+          at == other.at &&
+          ground == other.ground;
 }
 
 /// How a field layer is drawn.
 enum FieldLookDto { barbs, arrows, isolines, isolinesFine, shading, numbers }
+
+/// The sizes of barbs and arrows, in logical pixels: the app's theme.
+class FieldMarkSizesDto {
+  final double staff;
+  final double barb;
+  final double gap;
+  final double pennant;
+  final double calm;
+  final double line;
+
+  /// Between barbs or arrows on the chart, at a whole zoom.
+  final double spacing;
+
+  const FieldMarkSizesDto({
+    required this.staff,
+    required this.barb,
+    required this.gap,
+    required this.pennant,
+    required this.calm,
+    required this.line,
+    required this.spacing,
+  });
+
+  @override
+  int get hashCode =>
+      staff.hashCode ^
+      barb.hashCode ^
+      gap.hashCode ^
+      pennant.hashCode ^
+      calm.hashCode ^
+      line.hashCode ^
+      spacing.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FieldMarkSizesDto &&
+          runtimeType == other.runtimeType &&
+          staff == other.staff &&
+          barb == other.barb &&
+          gap == other.gap &&
+          pennant == other.pennant &&
+          calm == other.calm &&
+          line == other.line &&
+          spacing == other.spacing;
+}
 
 /// What a field holds, as far as the app tells them apart (the sailing set).
 enum FieldQuantityDto {
@@ -2165,7 +2284,7 @@ enum FieldQuantityDto {
   other,
 }
 
-/// One field tile: a draw list (colour ids index `plugin_palette`) or a
+/// One field tile: a draw list (colour ids index `field_palette`) or a
 /// PNG (RGBA, 256 px).
 class FieldTileDto {
   final bool png;

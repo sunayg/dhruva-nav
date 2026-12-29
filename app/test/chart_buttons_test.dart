@@ -452,6 +452,8 @@ void main() {
           on_: true,
           look: FieldLookDto.barbs,
           looks: const [FieldLookDto.barbs],
+          wash: true,
+          marks: false,
           inRangeAtChartTime: true,
           stopped: false,
           generation: 1,
