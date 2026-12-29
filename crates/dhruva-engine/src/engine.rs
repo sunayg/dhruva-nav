@@ -205,10 +205,14 @@ pub type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
 pub type S52Symbol = (u16, [u16; 4], [i16; 2], [f32; 2]);
 
 /// See [`Engine::s52_danger_symbols`].
-const DANGER_SYMBOLS: [&str; 19] = [
+const DANGER_SYMBOLS: [&str; 21] = [
     "DANGER01", "DANGER02", "DANGER03", "DANGER51", "DANGER52", "ISODGR01", "ISODGR51", "UWTROC03",
     "UWTROC04", "WRECKS01", "WRECKS04", "WRECKS05", "WRECKS07", "OBSTRN01", "OBSTRN02", "OBSTRN03",
     "OBSTRN11", "OBSTRN18", "FOULGND1",
+    // Dry rocks and obstructions are drawn as a land dot, and an awash one
+    // or a floating hazard as "?" (DANGER53 and FLTHAZ02 are not in the
+    // library).
+    "LNDARE01", "QUESMRK1",
 ];
 
 /// One attribute of a chart object, as a person reads it.

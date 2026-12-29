@@ -277,6 +277,18 @@ void main() {
           await still(tester);
         });
 
+        both('another page', (tester) async {
+          await start(tester, v);
+          await tester.tap(find.byKey(const Key('menuButton')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const Key('menuPlace_settings')));
+          await tester.pumpAndSettle();
+          await waits(tester);
+          await tester.pageBack();
+          await tester.pumpAndSettle();
+          await still(tester);
+        });
+
         both('a route edit', (tester) async {
           await start(tester, v);
           await tester.tap(find.byKey(const Key('menuButton')));

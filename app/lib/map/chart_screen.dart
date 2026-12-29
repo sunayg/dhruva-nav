@@ -1612,14 +1612,21 @@ class _ChartScreenState extends State<ChartScreen> {
   /// at once. Never over an alarm, man overboard, a pick, a route edit or
   /// another draft: then it waits in the strip, and does not come up later.
   void _openPressedDraft(String id) {
-    if (_viewAreaBlocked || _draftOpening || _draftOnChart.value != null) {
+    if (!_mayOpenDraft() || _draftOpening || _draftOnChart.value != null) {
       return;
     }
     final d = _drafts.where((d) => d.id == id).firstOrNull;
     if (d == null) return;
     // Asked again when the points are here: MOB may have been pressed.
-    _showDraft(d, mayOpen: () => !_viewAreaBlocked);
+    _showDraft(d, mayOpen: _mayOpenDraft);
   }
+
+  /// A draft comes by itself only over the chart or a plugin's own panel
+  /// sheet: never over a page the person went to since their press.
+  bool _mayOpenDraft() =>
+      mounted &&
+      !_viewAreaBlocked &&
+      (_removeSheet != null || (ModalRoute.of(context)?.isCurrent ?? false));
 
   void _showDraft(DraftDto d, {bool Function()? mayOpen}) {
     _draftOpening = true;

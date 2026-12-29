@@ -5135,9 +5135,12 @@ fn danger_symbols_are_rocks_wrecks_obstructions_and_dangers() {
     let lib = dhruva_s52::Library::builtin();
     let danger = e.s52_danger_symbols();
     let id = |name: &str| lib.symbol(name).unwrap().id;
+    // Every point symbol OBSTRN04, WRECKS02 and UDWHAZ can draw, the "?" that
+    // stands in for DANGER53 and FLTHAZ02 (not in the library).
     for n in [
         "ISODGR01", "ISODGR51", "UWTROC03", "UWTROC04", "WRECKS01", "WRECKS04", "WRECKS05",
-        "DANGER01", "OBSTRN11", "FOULGND1",
+        "WRECKS07", "DANGER01", "DANGER51", "DANGER52", "OBSTRN01", "OBSTRN03", "OBSTRN11",
+        "LNDARE01", "QUESMRK1", "FOULGND1",
     ] {
         assert!(danger.contains(&id(n)), "{n} is a danger");
     }
