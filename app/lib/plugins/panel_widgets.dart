@@ -15,6 +15,7 @@ import '../settings/ui_prefs.dart';
 import '../tides/tide_layer.dart' show formatHeight;
 import '../theme.dart';
 import '../widgets/choice_menu.dart';
+import '../widgets/picker_with_mob.dart';
 import '../widgets/bearing_text.dart';
 import '../widgets/position_text.dart';
 import 'area_pick.dart';
@@ -1316,8 +1317,12 @@ class _DateTimeNode extends StatelessWidget {
         : DateTime.fromMillisecondsSinceEpoch(node.utcMs!);
     if (start.isBefore(first)) start = first;
     if (start.isAfter(last)) start = last;
+    // These are too big to leave MOB in its place: they carry it.
+    final mob = pickerWithMob(context);
     final day = await showDatePicker(
       context: context,
+      routeSettings: mob.settings,
+      builder: mob.builder,
       initialDate: start,
       firstDate: first,
       lastDate: last,
@@ -1325,6 +1330,8 @@ class _DateTimeNode extends StatelessWidget {
     if (day == null || !context.mounted) return;
     final time = await showTimePicker(
       context: context,
+      routeSettings: mob.settings,
+      builder: mob.builder,
       initialTime: TimeOfDay.fromDateTime(start),
     );
     if (time == null) return;
