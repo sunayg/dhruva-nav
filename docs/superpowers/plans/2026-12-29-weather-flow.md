@@ -67,6 +67,9 @@ kept; 11 and 12 are new.
    open on nothing, and its fields' age keeps counting (Tasks 1 and 4).
 6. A small window with MOB, anchor and GPS strips up: chart buttons go,
    strips stay (Task 4).
+7. Typing in any plugin panel on a phone: the field in use stays above the
+   keyboard (Task 6, #223). The weather panels have no typed fields; Routing
+   and other plugins do.
 
 ---
 
@@ -269,7 +272,10 @@ Test: `plugin_panel_test.dart`, `chart_buttons_test.dart`.
   closed the sheet is ignored` (over 2 s after the press); `the menu panel of
   a plugin with something to show starts with Show on the chart`; `a tap
   outside everything shown offers the outside-only button`; `the chip of a
-  job that showed fields goes after 4 s; any other result stays`.
+  job that showed fields goes after 4 s; any other result stays`; `the field
+  in use is above the keyboard`: with `viewInsets.bottom` 300 px, tap the
+  last text, number and typed-corner field of a long panel in turn, in the
+  modal sheet and in the short sheet over the chart. Closes #223.
 - [ ] **Step 2: Run.** Expected: FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** the full app suite once (`flutter test -j 1`), `flutter
