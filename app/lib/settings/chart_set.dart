@@ -4,6 +4,7 @@
 /// with its name, where it came from and its charts.
 library;
 
+import '../downloads/downloads_controller.dart' show sourceLine;
 import '../engine/engine_api.dart';
 import 'chart_group_edit_screen.dart' show normPath;
 
@@ -52,13 +53,6 @@ class ChartSet {
   /// How many of [charts] are hidden in Settings.
   final int hidden;
 }
-
-/// Who a source's charts are from, in a few words.
-String sourceLine(SourceDto s) => s.planningOnly
-    ? 'Planning only'
-    : s.official
-    ? 'Official, ${s.publisher.split(' ').first}'
-    : s.publisher;
 
 /// The sets of [sets], then the listed folders, then any other folder that
 /// holds charts (files copied straight into the Charts folder), so that no

@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/// The Get charts map: the built-in base map (drawn by the engine, no
-/// network tiles) with an outline for every pack that has a box. The cross
-/// in the middle picks the packs listed below.
+/// The map of Get charts and of a Download page: the built-in base map
+/// (drawn by the engine, no network tiles) with pack outlines. In Get
+/// charts the cross in the middle picks the packs listed below; a still map
+/// only shows one pack's box.
 library;
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_map/flutter_map.dart';
@@ -26,9 +28,10 @@ class PackMap extends StatefulWidget {
     required this.regions,
     required this.selectedKey,
     required this.initialCentre,
-    required this.onCentre,
-    required this.onTapRegions,
+    this.onCentre,
+    this.onTapRegions,
     this.controller,
+    this.still,
   });
 
   final EngineApi api;
@@ -38,11 +41,14 @@ class PackMap extends StatefulWidget {
   /// The region drawn thick: the smallest one under the cross.
   final String? selectedKey;
   final LatLng initialCentre;
-  final ValueChanged<LatLng> onCentre;
+  final ValueChanged<LatLng>? onCentre;
 
   /// A tap on the map: the regions under it, smallest first.
-  final ValueChanged<List<ChartRegion>> onTapRegions;
+  final ValueChanged<List<ChartRegion>>? onTapRegions;
   final MapController? controller;
+
+  /// A box to show whole, on a map that takes no touches and has no cross.
+  final PackBoxDto? still;
 
   @override
   State<PackMap> createState() => _PackMapState();
@@ -132,9 +138,44 @@ class _PackMapState extends State<PackMap> {
     return (polygons, lines);
   }
 
+  /// The centre and zoom that show [box] whole in [size]. Worked out here
+  /// because a box across 180° cannot be given to the map as bounds.
+  static (LatLng, double) _fit(PackBoxDto box, Size size) {
+    var width = box.eastDeg - box.westDeg;
+    if (width < 0) width += 360;
+    var lon = box.westDeg + width / 2;
+    if (lon > 180) lon -= 360;
+    double y(double lat) =>
+        math.log(math.tan(math.pi / 4 + lat.clamp(-85, 85) * math.pi / 360));
+    final south = y(box.southDeg);
+    final north = y(box.northDeg);
+    final lat =
+        (2 * math.atan(math.exp((south + north) / 2)) - math.pi / 2) *
+        180 /
+        math.pi;
+    // The world is 256 px wide at zoom 0; a little is left round the box.
+    final across = size.width * 360 / (256 * math.max(width, 0.01));
+    final up =
+        size.height * 2 * math.pi / (256 * math.max(north - south, 0.001));
+    final zoom = math.log(math.min(across, up) * 0.8) / math.ln2;
+    return (LatLng(lat, lon), zoom.clamp(0, 9).toDouble());
+  }
+
   @override
   Widget build(BuildContext context) {
+    final box = widget.still;
+    if (box == null) return _build(context, widget.initialCentre, 3);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final (centre, zoom) = _fit(box, constraints.biggest);
+        return IgnorePointer(child: _build(context, centre, zoom));
+      },
+    );
+  }
+
+  Widget _build(BuildContext context, LatLng centre, double zoom) {
     final theme = Theme.of(context);
+    final still = widget.still != null;
     final outlines = _outlines(context);
     return ValueListenableBuilder<ColourModeDto>(
       valueListenable: widget.mode,
@@ -143,17 +184,20 @@ class _PackMapState extends State<PackMap> {
           FlutterMap(
             mapController: _map,
             options: MapOptions(
-              initialCenter: widget.initialCentre,
-              initialZoom: 3,
-              minZoom: 1,
+              initialCenter: centre,
+              initialZoom: zoom,
+              minZoom: still ? 0 : 1,
               maxZoom: 9,
               backgroundColor: theme.scaffoldBackgroundColor,
-              interactionOptions: const InteractionOptions(
-                flags: InteractiveFlag.all & ~InteractiveFlag.rotate,
+              interactionOptions: InteractionOptions(
+                flags: still
+                    ? InteractiveFlag.none
+                    : InteractiveFlag.all & ~InteractiveFlag.rotate,
               ),
-              onPositionChanged: (camera, _) => widget.onCentre(camera.center),
+              onPositionChanged: (camera, _) =>
+                  widget.onCentre?.call(camera.center),
               onTap: (_, at) =>
-                  widget.onTapRegions(regionsAt(widget.regions, at)),
+                  widget.onTapRegions?.call(regionsAt(widget.regions, at)),
             ),
             children: [
               TileLayer(
@@ -173,16 +217,17 @@ class _PackMapState extends State<PackMap> {
               ),
             ],
           ),
-          IgnorePointer(
-            child: Center(
-              child: Icon(
-                Icons.add,
-                key: const Key('packCross'),
-                size: DhruvaSizes.of(context).icon,
-                color: theme.colorScheme.primary,
+          if (!still)
+            IgnorePointer(
+              child: Center(
+                child: Icon(
+                  Icons.add,
+                  key: const Key('packCross'),
+                  size: DhruvaSizes.of(context).icon,
+                  color: theme.colorScheme.primary,
+                ),
               ),
             ),
-          ),
         ],
       ),
     );

@@ -3,6 +3,7 @@
 // The sets of charts on the device and the page of one folder: switches,
 // search, Show, Import again, Rename, Remove, and closing when it is gone.
 
+import 'package:dhruva/downloads/downloads_controller.dart' show sourceLine;
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/settings/chart_folder_page.dart';
 import 'package:dhruva/settings/chart_import_controller.dart';
@@ -171,7 +172,7 @@ void main() {
 
       expect(sourceLine(noaa), 'Official, NOAA');
       expect(sourceLine(s('OpenSeaMap')), 'OpenSeaMap');
-      expect(sourceLine(s('SOEST', plan: true)), 'Planning only');
+      expect(sourceLine(s('SOEST', plan: true)), 'SOEST · for planning only');
     });
   });
 
