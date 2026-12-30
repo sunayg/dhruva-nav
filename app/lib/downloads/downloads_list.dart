@@ -8,6 +8,7 @@ library;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../widgets/clear_dialog.dart';
 import '../engine/engine_api.dart';
 import '../layout/places.dart';
 import '../settings/chart_import_controller.dart'
@@ -105,9 +106,10 @@ class _JobCardState extends State<JobCard> {
       final left = j.doneBytes >= j.totalBytes
           ? j.totalBytes
           : j.totalBytes - j.doneBytes;
-      final ok = await showDialog<bool>(
+      final ok = await showClearDialog<bool>(
         context: context,
         builder: (dialog) => AlertDialog(
+          scrollable: true,
           title: const Text('You are on mobile data.'),
           content: Text('This uses ${formatBytes(left.toInt())} of data.'),
           actions: [
@@ -140,9 +142,10 @@ class _JobCardState extends State<JobCard> {
   /// nothing on disk goes at once.
   Future<void> _discard(DownloadJobDto j) async {
     if (j.doneBytes > BigInt.zero) {
-      final ok = await showDialog<bool>(
+      final ok = await showClearDialog<bool>(
         context: context,
         builder: (dialog) => AlertDialog(
+          scrollable: true,
           title: const Text('Discard the download?'),
           content: Text(
             '${formatBytes(j.doneBytes.toInt())} downloaded so far is '

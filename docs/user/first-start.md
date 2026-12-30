@@ -35,6 +35,23 @@ Once a position comes in, the centre button keeps the boat in the middle
 of the chart. Pan the chart by hand and it stops following; tap the
 centre button to follow again.
 
+## When the position is old
+
+If no position comes for 15 seconds, or the device GPS goes off, Dhruva
+stops showing the last one as if it were now:
+
+- A strip says `NO GPS POSITION — last one at 14:32` (or
+  [`NO DEVICE GPS — …`](troubleshooting.md#gps), with the reason).
+- SOG, COG and a route's DTW, BTW and XTE show dashes.
+- The position stays, quieter, labelled `LAST POS 14:32`.
+- The boat is a hollow ring with a `?`: the last known place.
+- The centre button reads `Last position`, with a no-GPS sign, and hovering
+  shows no range and bearing.
+- **Mark here** and dropping the anchor at the boat wait for a new
+  position.
+
+It all comes back with the next position.
+
 Next: [add your charts](charts.md).
 
 ## The simulator

@@ -14,6 +14,15 @@ class FakeEngineApi extends EngineApi {
   final _events = StreamController<EngineEventDto>.broadcast();
 
   PositionFixDto? fix;
+
+  /// What [positionIsOld] returns; a fix clears it.
+  bool positionOld = false;
+
+  void emitPositionOld() {
+    positionOld = true;
+    emit(const EngineEventDto(kind: EngineEventKind.positionOld));
+  }
+
   AnchorStateDto anchor = const AnchorStateDto(
     kind: AnchorStateKind.disarmed,
     isAlarm: false,
@@ -37,7 +46,10 @@ class FakeEngineApi extends EngineApi {
   ]);
 
   void emit(EngineEventDto e) {
-    if (e.kind == EngineEventKind.fix) fix = e.fix;
+    if (e.kind == EngineEventKind.fix) {
+      fix = e.fix;
+      positionOld = false;
+    }
     _events.add(e);
   }
 
@@ -1023,6 +1035,9 @@ class FakeEngineApi extends EngineApi {
     simConfig = cfg;
     simulating.value = cfg != null;
   }
+
+  @override
+  bool positionIsOld() => positionOld && fix != null;
 
   @override
   PositionFixDto? lastFix() {

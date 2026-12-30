@@ -24,7 +24,12 @@ class InstrumentStrip extends StatelessWidget {
     this.variation,
     this.model,
     this.onPositionTap,
+    this.old = false,
   });
+
+  /// There is no current position: every number from it shows dashes, and
+  /// the position, if there is one, is the last one.
+  final bool old;
 
   final PositionFixDto? fix;
 
@@ -64,6 +69,8 @@ class InstrumentStrip extends StatelessWidget {
     return (d < 0 ? d + 360 : d).toString().padLeft(3, '0');
   }
 
+  static const _noDistance = '--.-';
+
   /// The cells that must be in the first row, whole, however little room
   /// the safety strips leave: SOG and COG (the first two).
   static const firstRowCells = 2;
@@ -84,8 +91,8 @@ class InstrumentStrip extends StatelessWidget {
         onTap: () => onFoldChanged?.call(false),
       );
     }
-    final sogKn = shown != null ? shown!.sogKn : fix?.sogKn;
-    final cogDeg = shown != null ? shown!.cogDeg : fix?.cogDeg;
+    final sogKn = old ? null : (shown != null ? shown!.sogKn : fix?.sogKn);
+    final cogDeg = old ? null : (shown != null ? shown!.cogDeg : fix?.cogDeg);
     final cells = <Widget>[
       _Cell(
         label: 'SOG',
@@ -101,17 +108,27 @@ class InstrumentStrip extends StatelessWidget {
         cogDeg == null ? null : cogMagDeg,
       ),
       if (following) ...[
-        _Cell(label: 'DTW', value: distance(f.dtwNm), unit: 'nm'),
-        _bearingCell(sizes, 'BTW', 'btw', f.btwDeg, f.btwMagDeg),
+        _Cell(
+          label: 'DTW',
+          value: old ? _noDistance : distance(f.dtwNm),
+          unit: 'nm',
+        ),
+        _bearingCell(
+          sizes,
+          'BTW',
+          'btw',
+          old ? null : f.btwDeg,
+          old ? null : f.btwMagDeg,
+        ),
         _Cell(
           label: 'XTE',
-          value: distance(f.xteNm.abs()),
-          unit: f.xteNm >= 0 ? 'nm R' : 'nm L',
+          value: old ? _noDistance : distance(f.xteNm.abs()),
+          unit: old ? 'nm' : (f.xteNm >= 0 ? 'nm R' : 'nm L'),
         ),
       ],
       // Last, so SOG and COG make the first row when the screen is narrow
       // (the safety strips keep that row in view, see `firstRowCells`).
-      if (fix != null) _PositionCell(fix: fix!, onTap: onPositionTap),
+      if (fix != null) _PositionCell(fix: fix!, old: old, onTap: onPositionTap),
     ];
     final note = bearings == BearingMode.trueOnly
         ? null
@@ -335,18 +352,26 @@ class _Cell extends StatelessWidget {
   }
 }
 
-/// The boat's position as a cell; tap for the position panel.
+/// The boat's position as a cell; tap for the position panel. An [old] one
+/// says when it was, and is quieter.
 class _PositionCell extends StatelessWidget {
-  const _PositionCell({required this.fix, this.onTap});
+  const _PositionCell({required this.fix, required this.old, this.onTap});
 
   final PositionFixDto fix;
+  final bool old;
   final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final sizes = DhruvaSizes.of(context);
-    final color = theme.colorScheme.onSurface;
+    final color = old
+        ? theme.extension<DhruvaColors>()!.stale
+        : theme.colorScheme.onSurface;
+    final place = theme.textTheme.titleMedium?.copyWith(
+      color: color,
+      fontWeight: old ? FontWeight.normal : FontWeight.bold,
+    );
     return InkWell(
       key: const Key('positionCell'),
       onTap: onTap,
@@ -360,25 +385,15 @@ class _PositionCell extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              'POS',
+              old ? 'LAST POS ${formatFixTime(fix.timeMs)}' : 'POS',
               style: TextStyle(
                 color: color,
                 fontSize: sizes.instrumentLabel,
                 fontWeight: FontWeight.w600,
               ),
             ),
-            Text(
-              formatLat(fix.pos.lat),
-              style: theme.textTheme.titleMedium?.copyWith(
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-            Text(
-              formatLon(fix.pos.lon),
-              style: theme.textTheme.titleMedium?.copyWith(
-                fontWeight: FontWeight.bold,
-              ),
-            ),
+            Text(formatLat(fix.pos.lat), style: place),
+            Text(formatLon(fix.pos.lon), style: place),
           ],
         ),
       ),

@@ -13,6 +13,7 @@ import '../plugins/time_bar.dart';
 import '../theme.dart';
 import '../tides/tide_prefs.dart';
 import '../tides/tides_layer_switch.dart';
+import '../widgets/clear_dialog.dart';
 import '../widgets/dhruva_sheet.dart';
 import 'group_button.dart';
 
@@ -334,7 +335,7 @@ class _ChartsPanelState extends State<ChartsPanel> {
   }
 
   Future<void> _rename(String folder, String name) async {
-    final newName = await showDialog<String>(
+    final newName = await showClearDialog<String>(
       context: context,
       builder: (context) => _RenameDialog(name: name),
     );
@@ -751,6 +752,7 @@ class _RenameDialogState extends State<_RenameDialog> {
       minimumSize: Size(sizes.buttonMinWidth, sizes.button),
     );
     return AlertDialog(
+      scrollable: true,
       title: const Text('Rename folder'),
       content: TextField(
         key: const Key('folderNameField'),

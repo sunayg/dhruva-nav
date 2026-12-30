@@ -10,6 +10,7 @@ import '../downloads/updates_list.dart';
 import '../engine/engine_api.dart';
 import '../layout/places.dart';
 import '../theme.dart';
+import '../widgets/clear_dialog.dart';
 import '../widgets/dhruva_page.dart';
 import 'chart_folder_row.dart';
 import 'chart_groups_screen.dart';
@@ -195,7 +196,7 @@ class _ChartSettingsPageState extends State<ChartSettingsPage> {
   /// "+ Add folder": choose a folder with the picker, or type a path.
   Future<void> _addFolder() async {
     setState(() => _folderError = null);
-    final how = await showDialog<String>(
+    final how = await showClearDialog<String>(
       context: context,
       builder: (dialog) => SimpleDialog(
         children: [
@@ -237,7 +238,7 @@ class _ChartSettingsPageState extends State<ChartSettingsPage> {
   }
 
   Future<String?> _typePath({required bool pickerMissing}) =>
-      showDialog<String>(
+      showClearDialog<String>(
         context: context,
         builder: (_) => _TypePathDialog(pickerMissing: pickerMissing),
       );
@@ -698,7 +699,7 @@ class _ChartSettingsPageState extends State<ChartSettingsPage> {
 
   /// "+ Add charts": a choice of a folder or single files.
   Future<void> _addCharts() async {
-    final what = await showDialog<ChartImportRequest>(
+    final what = await showClearDialog<ChartImportRequest>(
       context: context,
       builder: (dialog) => SimpleDialog(
         children: [
@@ -928,33 +929,32 @@ class _TypePathDialogState extends State<_TypePathDialog> {
     final theme = Theme.of(context);
     final button = DhruvaSizes.of(context).dialogButton;
     return AlertDialog(
+      scrollable: true,
       title: const Text('Add a chart folder'),
-      content: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (widget.pickerMissing) ...[
-              Text(
-                "The folder picker isn't available here. Type the folder "
-                'path instead.',
-                style: theme.textTheme.bodyLarge,
-              ),
-              const SizedBox(height: 16),
-            ],
-            TextField(
-              key: const Key('folderPathField'),
-              controller: _controller,
-              autofocus: true,
-              style: theme.textTheme.titleLarge,
-              decoration: const InputDecoration(
-                labelText: 'Folder path',
-                border: OutlineInputBorder(),
-              ),
-              onSubmitted: (_) => _done(),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (widget.pickerMissing) ...[
+            Text(
+              "The folder picker isn't available here. Type the folder "
+              'path instead.',
+              style: theme.textTheme.bodyLarge,
             ),
+            const SizedBox(height: 16),
           ],
-        ),
+          TextField(
+            key: const Key('folderPathField'),
+            controller: _controller,
+            autofocus: true,
+            style: theme.textTheme.titleLarge,
+            decoration: const InputDecoration(
+              labelText: 'Folder path',
+              border: OutlineInputBorder(),
+            ),
+            onSubmitted: (_) => _done(),
+          ),
+        ],
       ),
       actions: [
         TextButton(

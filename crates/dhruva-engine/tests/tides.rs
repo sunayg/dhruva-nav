@@ -690,3 +690,26 @@ fn tide_now_with_distance() {
         "No prediction for 2200 in this data"
     );
 }
+
+#[test]
+fn an_old_position_gives_no_distance() {
+    let dir = TempDir::new().unwrap();
+    let t = Arc::new(std::sync::Mutex::new(now()));
+    let mut cfg = config(dir.path());
+    let c = t.clone();
+    cfg.clock = Some(Arc::new(move || *c.lock().unwrap()));
+    let e = Engine::open(cfg).unwrap();
+    assert!(e.wait_for_tides(WAIT), "tides did not load");
+    let id = e.tide_stations_in(sf_bay(), now(), 1)[0].info.id.0.clone();
+    let to = now() + Duration::hours(24);
+    e.push_fix(fix_at(LatLon {
+        lat: 37.8292,
+        lon: -122.4620,
+    }));
+    *t.lock().unwrap() += Duration::seconds(14);
+    assert!(e.tide_prediction(&id, now(), to).unwrap().1.is_some());
+    assert!(e.tide_now(&id, now()).unwrap().1.is_some());
+    *t.lock().unwrap() += Duration::seconds(1);
+    assert!(e.tide_prediction(&id, now(), to).unwrap().1.is_none());
+    assert!(e.tide_now(&id, now()).unwrap().1.is_none());
+}

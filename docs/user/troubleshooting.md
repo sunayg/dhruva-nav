@@ -12,6 +12,12 @@ scrolls the same way, so every button in them can be reached.
 
 ## GPS
 
+### `NO GPS POSITION — last one at …`
+
+The GPS gave no reason but has sent nothing for 15 seconds, for example
+with no view of the sky. Move the device where it can see the sky. See
+[When the position is old](first-start.md#when-the-position-is-old).
+
 ### `NO DEVICE GPS — …`
 
 This device's GPS gives Dhruva nothing. The text after the dash says why:
