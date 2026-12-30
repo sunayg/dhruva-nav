@@ -261,7 +261,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('West coast: zoom in to see your charts'), findsOneWidget);
-    expect(find.text('Zoom to Satellite'), findsOneWidget);
+    expect(find.text('Zoom'), findsOneWidget);
     expect(find.textContaining('Group:'), findsNothing);
   });
 
@@ -278,7 +278,7 @@ void main() {
       find.text('West coast: your charts here are switched off'),
       findsOneWidget,
     );
-    expect(find.text('Switch Satellite on'), findsOneWidget);
+    expect(find.text('Switch on'), findsOneWidget);
     expect(find.textContaining('Group:'), findsNothing);
   });
 

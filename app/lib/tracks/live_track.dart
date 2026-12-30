@@ -7,12 +7,12 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
-import '../map/overlays.dart' show toLatLng;
+import '../map/overlays.dart' show trackLines;
 import '../theme.dart';
 
 /// The newest points of the recording: read from the engine once for each
 /// recording, then grown by the fixes. Only a drawing; the track itself is
-/// the engine's.
+/// the engine's, and so is the rule for its gaps.
 class LiveTrack extends ChangeNotifier {
   LiveTrack(this.api);
 
@@ -21,14 +21,21 @@ class LiveTrack extends ChangeNotifier {
   static const _max = 2000;
   static const _stepM = 10.0;
 
+  /// The engine's TRACK_GAP_AFTER: longer than this with nothing recorded is
+  /// a gap.
+  static const _gapMs = 30000;
+
   /// The engine's MAX_NAV_ACCURACY_M (`usable_for_nav`).
   static const _maxAccuracyM = 100.0;
 
   String? _id;
-  List<LatLonDto> _points = [];
+  List<TrackPointDto> _points = [];
 
   /// The fixes that came while the engine was still being asked.
-  List<LatLonDto>? _early;
+  List<PositionFixDto>? _early;
+
+  /// The time of the last fix that could be recorded, drawn or not.
+  int? _lastMs;
 
   /// Counts the recordings: a reply for an older one is dropped.
   int _read = 0;
@@ -37,7 +44,7 @@ class LiveTrack extends ChangeNotifier {
   String? get recordingId => _id;
 
   /// Oldest first.
-  List<LatLonDto> get points => _points;
+  List<TrackPointDto> get points => _points;
 
   /// The engine records [recordingId] now (null: nothing).
   Future<void> sync(String? recordingId) async {
@@ -45,10 +52,11 @@ class LiveTrack extends ChangeNotifier {
     final read = ++_read;
     _id = recordingId;
     _points = [];
+    _lastMs = null;
     _early = recordingId == null ? null : [];
     notifyListeners();
     if (recordingId == null) return;
-    List<LatLonDto> before = const [];
+    List<TrackPointDto> before = const [];
     try {
       before = await api.recordingPath(_max);
     } on BridgeError {
@@ -58,6 +66,7 @@ class LiveTrack extends ChangeNotifier {
     final early = _early!;
     _early = null;
     _points = [...before];
+    _lastMs = before.lastOrNull?.timeMs?.toInt();
     early.forEach(_append);
     notifyListeners();
   }
@@ -74,18 +83,30 @@ class LiveTrack extends ChangeNotifier {
     if (_id == null || !_recorded(fix)) return;
     final early = _early;
     if (early != null) {
-      early.add(fix.pos);
-    } else if (_append(fix.pos)) {
+      early.add(fix);
+    } else if (_append(fix)) {
       notifyListeners();
     }
   }
 
-  bool _append(LatLonDto p) {
+  /// A point starts a new segment when the fix before it that could be
+  /// recorded is more than [_gapMs] older: a boat at rest adds no points,
+  /// but it is not a gap. Such a point is drawn however near it is.
+  bool _append(PositionFixDto fix) {
+    final ms = fix.timeMs.toInt();
+    final before = _lastMs;
+    _lastMs = ms;
+    final gap = before != null && (ms - before).abs() > _gapMs;
     final last = _points.lastOrNull;
-    if (last != null && api.rangeBearing(last, p).distanceNm * 1852 < _stepM) {
+    if (last != null &&
+        !gap &&
+        api.rangeBearing(last.pos, fix.pos).distanceNm * 1852 < _stepM) {
       return false;
     }
-    _points.add(p);
+    final segment = last == null ? 0 : last.segment + (gap ? 1 : 0);
+    _points.add(
+      TrackPointDto(pos: fix.pos, timeMs: fix.timeMs, segment: segment),
+    );
     if (_points.length > _max) _points.removeAt(0);
     return true;
   }
@@ -104,7 +125,7 @@ class LiveTrackLayer extends StatelessWidget {
   const LiveTrackLayer({super.key, required this.live, this.from});
 
   final LiveTrack live;
-  final LatLonDto? from;
+  final TrackPointDto? from;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -116,16 +137,18 @@ class LiveTrackLayer extends StatelessWidget {
         final i = points.lastIndexWhere((p) => identical(p, at));
         if (i >= 0) points = points.sublist(i);
       }
-      if (points.length < 2) return const SizedBox.shrink();
+      final lines = trackLines(points);
+      if (lines.isEmpty) return const SizedBox.shrink();
       return PolylineLayer(
         key: const Key('liveTrack'),
         polylines: [
-          Polyline(
-            points: [for (final p in points) toLatLng(p)],
-            strokeWidth: DhruvaSizes.of(context).outlineWidth,
-            color: Theme.of(context).extension<DhruvaColors>()!.boat,
-            pattern: const StrokePattern.dotted(),
-          ),
+          for (final line in lines)
+            Polyline(
+              points: line,
+              strokeWidth: DhruvaSizes.of(context).outlineWidth,
+              color: Theme.of(context).extension<DhruvaColors>()!.boat,
+              pattern: const StrokePattern.dotted(),
+            ),
         ],
       );
     },

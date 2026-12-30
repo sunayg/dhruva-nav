@@ -151,6 +151,7 @@ pub fn check_chart_buttons(buttons: &[ChartButton]) -> Result<(), HostError> {
 /// - on a normal button: `look` = `quiet`;
 /// - on rows: `opens` = `more`, `look` = `big`, `columns` = `1` to `3`,
 ///   `heads` (only with `columns`) and `chart` = a layer's id;
+/// - on a position: `chart` = a layer's id;
 /// - on a position or a date and time: `look` = `row`;
 /// - on a date and time: `look` = `time` or `when`; with `look` = `when`,
 ///   `now` = `yes` or `no` and `until` = UTC milliseconds; with `now`,
@@ -203,7 +204,9 @@ fn known_hint(n: &UiNode, name: &str, value: &str) -> bool {
         ("opens", "more") | ("look", "big") | ("columns", "1" | "2" | "3") => rows,
         // Headings need columns to stand over.
         ("heads", words) => rows && !words.is_empty() && with("columns"),
-        ("chart", layer) => rows && !layer.is_empty(),
+        ("chart", layer) => {
+            (rows || matches!(n.kind, UiKind::Position { .. })) && !layer.is_empty()
+        }
         ("look", "row") => matches!(n.kind, UiKind::Position { .. } | UiKind::DateTime { .. }),
         ("look", "time") => matches!(n.kind, UiKind::DateTime { .. }),
         ("look", "when") => matches!(n.kind, UiKind::DateTime { .. }),
@@ -404,8 +407,9 @@ mod tests {
             ("look", "row", &[&position, &time]),
             ("look", "chips", &[&choice]),
             ("look", "time", &[&time]),
-            ("chart", "lines", &[&rows]),
-            ("chart", "a", &[&rows]),
+            ("chart", "lines", &[&rows, &position]),
+            // A place to drag while the layer shows.
+            ("chart", "a", &[&rows, &position]),
         ];
         for (name, value, takes) in table {
             for kind in all {
@@ -431,6 +435,7 @@ mod tests {
             assert_eq!(warned(&rows, &[("columns", value)]), 1, "{value:?}");
         }
         assert_eq!(warned(&rows, &[("chart", "")]), 1);
+        assert_eq!(warned(&position, &[("chart", "")]), 1);
         assert_eq!(warned(&choice, &[("look", "wide")]), 1);
     }
 

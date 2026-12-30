@@ -1523,6 +1523,61 @@ class FakeEngineApi extends EngineApi {
   /// When set, [deleteRoute] throws it, before anything stops or goes.
   BridgeError? failDeleteRoute;
 
+  /// Every [renameRoute] and [renameTrack] call, as (id, name).
+  final routeRenames = <(String, String)>[];
+  final trackRenames = <(String, String)>[];
+
+  /// When set, [renameRoute] and [renameTrack] throw it.
+  BridgeError? failRename;
+
+  /// Like the engine: trimmed, and blank is refused.
+  String _newName(String name) {
+    if (failRename != null) throw failRename!;
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) {
+      throw const BridgeError(
+        kind: BridgeErrorKind.invalidInput,
+        message: 'Enter a name',
+      );
+    }
+    return trimmed;
+  }
+
+  @override
+  Future<void> renameRoute(String id, String name) async {
+    routeRenames.add((id, name));
+    final to = _newName(name);
+    final route = routes[id];
+    if (route == null) {
+      throw const BridgeError(kind: BridgeErrorKind.notFound, message: '');
+    }
+    RouteDto renamed(RouteDto r) =>
+        RouteDto(id: r.id, name: to, points: r.points);
+    routes[id] = renamed(route);
+    if (activeId == id && followedCopy != null) {
+      followedCopy = renamed(followedCopy!);
+    }
+    if (suspendedId == id && suspendedCopy != null) {
+      suspendedCopy = renamed(suspendedCopy!);
+    }
+  }
+
+  /// What [suggestRouteName] answers; null: the fallback.
+  String? suggestedRouteName;
+
+  /// Every [suggestRouteName] call: from, to, fallback.
+  final suggestRouteNameCalls = <(LatLonDto, LatLonDto, String)>[];
+
+  @override
+  Future<String> suggestRouteName(
+    LatLonDto from,
+    LatLonDto to,
+    String fallback,
+  ) async {
+    suggestRouteNameCalls.add((from, to, fallback));
+    return suggestedRouteName ?? fallback;
+  }
+
   /// The route the fake "engine" follows (a copy, like the real one).
   String? activeId;
   RouteDto? followedCopy;
@@ -2024,10 +2079,26 @@ class FakeEngineApi extends EngineApi {
   @override
   String? recordingTrack() => recording;
 
-  /// The recording's points, oldest first, for [recordingPath].
-  List<LatLonDto> recordingPoints = [];
+  /// What [recordingPaused] answers.
+  bool recordingPausedNow = false;
   @override
-  Future<List<LatLonDto>> recordingPath(int max) async {
+  bool recordingPaused() => recordingPausedNow;
+
+  @override
+  Future<void> renameTrack(String id, String name) async {
+    trackRenames.add((id, name));
+    final to = _newName(name);
+    final track = tracks[id];
+    if (track == null) {
+      throw const BridgeError(kind: BridgeErrorKind.notFound, message: '');
+    }
+    tracks[id] = TrackDto(id: id, name: to, points: track.points);
+  }
+
+  /// The recording's points, oldest first, for [recordingPath].
+  List<TrackPointDto> recordingPoints = [];
+  @override
+  Future<List<TrackPointDto>> recordingPath(int max) async {
     if (recording == null) return [];
     final skip = recordingPoints.length - max;
     return recordingPoints.sublist(skip > 0 ? skip : 0);
@@ -2852,6 +2923,43 @@ class FakeEngineApi extends EngineApi {
   ) async {
     panelPickTaps.add((at, zoom, radiusPx));
     return panelPick;
+  }
+
+  /// As the engine lists them, from [panels]: a position with the hint
+  /// `chart`, set and not greyed out, of a listed panel of a plugin that is
+  /// not hidden, whose layer is in [pluginLayerList] and on.
+  @override
+  Future<List<PluginPlaceDto>> pluginPlaces() async {
+    final out = <PluginPlaceDto>[];
+    for (final p in pluginPanelList) {
+      final tree = panels[(p.plugin, p.panel)];
+      if (tree == null || hiddenPlugins.contains(p.plugin)) continue;
+      void walk(UiNodeDto n) {
+        if (n.off != null) return;
+        final layer = n.hints.where((h) => h.name == 'chart').firstOrNull;
+        if (n.at case final at?
+            when n.kind == UiKindDto.position &&
+                layer != null &&
+                pluginLayerList.any(
+                  (l) =>
+                      l.plugin == p.plugin && l.layer == layer.value && l.on_,
+                )) {
+          out.add(
+            PluginPlaceDto(
+              plugin: p.plugin,
+              panel: p.panel,
+              node: n.id,
+              label: n.label ?? '',
+              at: at,
+            ),
+          );
+        }
+        n.children.forEach(walk);
+      }
+
+      walk(tree);
+    }
+    return out;
   }
 
   @override

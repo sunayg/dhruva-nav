@@ -191,6 +191,19 @@ pub fn check_track_times(t: &Track) -> std::result::Result<(), String> {
     Ok(())
 }
 
+/// Recorded points further apart in time than this start a new segment:
+/// the track has a gap there.
+const TRACK_GAP_AFTER: chrono::TimeDelta = chrono::TimeDelta::seconds(30);
+
+/// The length of a track: nothing is added from one segment to the next.
+pub(crate) fn track_length_nm(points: &[TrackPoint]) -> f64 {
+    points
+        .windows(2)
+        .filter(|w| w[0].segment == w[1].segment)
+        .map(|w| distance_nm(w[0].pos, w[1].pos))
+        .sum()
+}
+
 fn path_length_nm(points: impl IntoIterator<Item = LatLon>) -> f64 {
     let mut total = 0.0;
     let mut prev: Option<LatLon> = None;
@@ -227,6 +240,12 @@ fn lon_ranges(west: f64, east: f64) -> (Vec<(f64, f64)>, f64, f64, f64) {
     };
     (ranges, clon, w, width)
 }
+
+/// SQL: the mark has a MOB symbol.
+const MOB_MARK: &str = "(lower(COALESCE(sym, '')) IN ('mob', 'man overboard'))";
+
+/// A mark this near an end of a new route names it.
+const NAME_MARK_WITHIN_NM: f64 = 0.25;
 
 /// A cluster cell's totals.
 #[derive(Default)]
@@ -284,23 +303,35 @@ impl WaypointRow {
 /// Append one point to track `id` on `conn` (inside the caller's
 /// transaction) and keep the track's length and count up to date. `NotFound`
 /// if the track does not exist; nothing is written then.
-fn append_point_in(conn: &Connection, id: Uuid, p: &TrackPoint) -> Result<()> {
+///
+/// A `recorded` point takes its segment from the last stored point (one more
+/// after a gap in time), whatever `p.segment` says. Judging by what is
+/// stored also covers a restart and points the full queue dropped.
+fn append_point_in(conn: &Connection, id: Uuid, p: &TrackPoint, recorded: bool) -> Result<()> {
     let key = id.to_string();
     // The last point of the new table, else of the old one (a track made
     // before v4 that has had no new point yet).
-    let mut prev: Option<LatLon> = None;
+    let mut prev: Option<TrackPoint> = None;
     for table in TRACK_TABLES_NEWEST_FIRST {
         prev = conn
             .query_row(
                 &format!(
-                    "SELECT lat, lon FROM {table} WHERE track_id = ?1
-                     ORDER BY seq DESC LIMIT 1"
+                    "SELECT lat, lon, time, {} FROM {table} WHERE track_id = ?1
+                     ORDER BY seq DESC LIMIT 1",
+                    segment_column(table)
                 ),
                 [&key],
                 |r| {
-                    Ok(LatLon {
-                        lat: r.get(0)?,
-                        lon: r.get(1)?,
+                    Ok(TrackPoint {
+                        pos: LatLon {
+                            lat: r.get(0)?,
+                            lon: r.get(1)?,
+                        },
+                        // A time that cannot be read counts as no time.
+                        time: r
+                            .get::<_, Option<String>>(2)?
+                            .and_then(|t| parse_time(&t).ok()),
+                        segment: r.get(3)?,
                     })
                 },
             )
@@ -309,6 +340,17 @@ fn append_point_in(conn: &Connection, id: Uuid, p: &TrackPoint) -> Result<()> {
             break;
         }
     }
+    let segment = if recorded {
+        prev.as_ref().map_or(0, |q| {
+            let gap = q
+                .time
+                .zip(p.time)
+                .is_some_and(|(a, b)| (b - a).abs() > TRACK_GAP_AFTER);
+            q.segment.saturating_add(u32::from(gap))
+        })
+    } else {
+        p.segment
+    };
     // INSERT..SELECT adds the row only when the track exists.
     let n = conn.execute(
         "INSERT INTO track_points2 (track_id, lat, lon, time, segment)
@@ -318,13 +360,15 @@ fn append_point_in(conn: &Connection, id: Uuid, p: &TrackPoint) -> Result<()> {
             p.pos.lat,
             p.pos.lon,
             p.time.as_ref().map(format_time),
-            p.segment
+            segment
         ],
     )?;
     if n == 0 {
         return Err(EngineError::NotFound);
     }
-    let step = prev.map_or(0.0, |q| distance_nm(q, p.pos));
+    let step = prev
+        .filter(|q| q.segment == segment)
+        .map_or(0.0, |q| distance_nm(q.pos, p.pos));
     conn.execute(
         "UPDATE tracks SET points = points + 1, length_nm = length_nm + ?2 WHERE id = ?1",
         params![key, step],
@@ -356,7 +400,17 @@ struct TrackWalk {
     length_nm: f64,
     count: i64,
     last_seq: i64,
-    last: Option<LatLon>,
+    /// The last point and its segment.
+    last: Option<(LatLon, u32)>,
+}
+
+/// The segment of a row: the old table has none.
+fn segment_column(table: &str) -> &'static str {
+    if table == "track_points2" {
+        "segment"
+    } else {
+        "0"
+    }
 }
 
 /// Switch to WAL (stored in the file, so later opens find it on). The
@@ -928,7 +982,6 @@ impl Store {
         let cell_lat = cell_lon * ((south + north) / 2.0).to_radians().cos().max(0.05);
         // Marks that are never clustered: MOB symbols. (Route points are not
         // marks: the chart draws the followed route itself, above the marks.)
-        const PINNED: &str = "(lower(COALESCE(sym, '')) IN ('mob', 'man overboard'))";
         let mut items = Vec::new();
         let mut cells: std::collections::HashMap<(i64, i64), CellAcc> = Default::default();
         for (k, &(lo, hi)) in ranges.iter().enumerate() {
@@ -938,7 +991,7 @@ impl Store {
             let mut stmt = self.conn.prepare(&format!(
                 "SELECT id, name, lat, lon, sym, note, created FROM waypoints
                  WHERE import_id IS NULL AND lat BETWEEN ?1 AND ?2 AND lon BETWEEN ?3 AND ?4
-                   AND {PINNED} LIMIT 1000"
+                   AND {MOB_MARK} LIMIT 1000"
             ))?;
             let rows = stmt.query_map(params![south, north, lo, hi], waypoint_row)?;
             for row in rows {
@@ -951,7 +1004,7 @@ impl Store {
                         SUM(lat), SUM(lon + ?5), MIN(id)
                  FROM waypoints
                  WHERE import_id IS NULL AND lat BETWEEN ?1 AND ?2 AND lon BETWEEN ?3 AND ?4
-                   AND NOT {PINNED}
+                   AND NOT {MOB_MARK}
                  GROUP BY cx, cy"
             ))?;
             let mut rows = stmt.query(params![south, north, lo, hi, off, cell_lon, cell_lat])?;
@@ -1085,6 +1138,83 @@ impl Store {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// Give a route a new name; its points are not touched. `NotFound` if
+    /// there is no such route.
+    pub fn rename_route(&self, id: Uuid, name: &str) -> Result<()> {
+        let n = self.conn.execute(
+            "UPDATE routes SET name = ?2 WHERE id = ?1 AND import_id IS NULL",
+            params![id.to_string(), name],
+        )?;
+        if n == 0 {
+            return Err(EngineError::NotFound);
+        }
+        Ok(())
+    }
+
+    /// The name for a new route from `from` to `to`, after the marks at its
+    /// ends, else `fallback`; with a number if a route has that name.
+    pub fn suggest_route_name(&self, from: LatLon, to: LatLon, fallback: &str) -> Result<String> {
+        let base = match (self.mark_near(from)?, self.mark_near(to)?) {
+            (Some((a, name)), Some((b, _))) if a == b => format!("{name} round trip"),
+            (Some((_, a)), Some((_, b))) => format!("{a} to {b}"),
+            (Some((_, a)), None) => format!("From {a}"),
+            (None, Some((_, b))) => format!("To {b}"),
+            (None, None) => fallback.to_string(),
+        };
+        let mut stmt = self
+            .conn
+            .prepare("SELECT 1 FROM routes WHERE name = ?1 AND import_id IS NULL")?;
+        let mut name = base.clone();
+        let mut n = 1u32;
+        while stmt.exists([&name])? {
+            n += 1;
+            name = format!("{base} ({n})");
+        }
+        Ok(name)
+    }
+
+    /// The id and name of the mark nearest to `at`, within
+    /// [`NAME_MARK_WITHIN_NM`]. MOB marks and blank names never count.
+    fn mark_near(&self, at: LatLon) -> Result<Option<(String, String)>> {
+        if !(at.lat.is_finite() && at.lon.is_finite()) {
+            return Err(EngineError::InvalidInput(
+                "the position is not a number".into(),
+            ));
+        }
+        // A box that surely holds the circle; the distance decides.
+        let dlat = NAME_MARK_WITHIN_NM / 60.0 * 1.1;
+        let (south, north) = (at.lat - dlat, at.lat + dlat);
+        // A degree of longitude is shortest at the box's poleward side.
+        let cos = south.abs().max(north.abs()).min(90.0).to_radians().cos();
+        let dlon = (dlat / cos.max(1e-9)).min(180.0);
+        let (ranges, ..) = lon_ranges(at.lon - dlon, at.lon + dlon);
+        let mut best: Option<(f64, String, String)> = None;
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT id, name, lat, lon FROM waypoints
+             WHERE import_id IS NULL AND lat BETWEEN ?1 AND ?2 AND lon BETWEEN ?3 AND ?4
+               AND NOT {MOB_MARK}
+             ORDER BY rowid"
+        ))?;
+        for (lo, hi) in ranges {
+            let mut rows = stmt.query(params![south, north, lo, hi])?;
+            while let Some(r) = rows.next()? {
+                let pos = LatLon {
+                    lat: r.get(2)?,
+                    lon: r.get(3)?,
+                };
+                let d = distance_nm(at, pos);
+                let name: String = r.get(1)?;
+                if d <= NAME_MARK_WITHIN_NM
+                    && !name.trim().is_empty()
+                    && best.as_ref().is_none_or(|b| d < b.0)
+                {
+                    best = Some((d, r.get(0)?, name.trim().to_string()));
+                }
+            }
+        }
+        Ok(best.map(|(_, id, name)| (id, name)))
     }
 
     fn route_points(&self, id: &str) -> Result<Vec<Waypoint>> {
@@ -1243,7 +1373,7 @@ impl Store {
             return Err(EngineError::InvalidInput("that track id is in use".into()));
         }
         let started = t.points.iter().find_map(|p| p.time).unwrap_or(now);
-        let length_nm = path_length_nm(t.points.iter().map(|p| p.pos));
+        let length_nm = track_length_nm(&t.points);
         tx.execute(
             "INSERT INTO tracks (id, name, started, length_nm, points)
              VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -1282,7 +1412,7 @@ impl Store {
         // IMMEDIATE: the write lock is taken first, so the previous point
         // read here is the one the new point follows.
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
-        append_point_in(&tx, id, &p)?;
+        append_point_in(&tx, id, &p, false)?;
         tx.commit()?;
         Ok(())
     }
@@ -1318,7 +1448,7 @@ impl Store {
                         [id.to_string()],
                     )?;
                 }
-                TrackOp::Point { id, p } => match append_point_in(&tx, *id, p) {
+                TrackOp::Point { id, p } => match append_point_in(&tx, *id, p, true) {
                     Ok(()) => {}
                     Err(EngineError::NotFound) => {
                         if !gone.contains(id) {
@@ -1372,31 +1502,52 @@ impl Store {
 
     /// The newest `max` points of track `id`, oldest first; empty for a
     /// track that is not there. Reads only those rows.
-    pub(crate) fn newest_track_points(&self, id: Uuid, max: usize) -> Result<Vec<LatLon>> {
+    pub(crate) fn newest_track_points(&self, id: Uuid, max: usize) -> Result<Vec<TrackPoint>> {
         let key = id.to_string();
         let max = i64::try_from(max).unwrap_or(i64::MAX);
-        let mut points: Vec<LatLon> = Vec::new();
+        let mut points: Vec<TrackPoint> = Vec::new();
         for table in TRACK_TABLES_NEWEST_FIRST {
             let left = max - points.len() as i64;
             if left <= 0 {
                 break;
             }
             let mut stmt = self.conn.prepare(&format!(
-                "SELECT lat, lon FROM {table} WHERE track_id = ?1
-                 ORDER BY seq DESC LIMIT ?2"
+                "SELECT lat, lon, time, {} FROM {table} WHERE track_id = ?1
+                 ORDER BY seq DESC LIMIT ?2",
+                segment_column(table)
             ))?;
             let rows = stmt.query_map(params![key, left], |r| {
-                Ok(LatLon {
-                    lat: r.get(0)?,
-                    lon: r.get(1)?,
-                })
+                Ok((
+                    r.get::<_, f64>(0)?,
+                    r.get::<_, f64>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, u32>(3)?,
+                ))
             })?;
             for row in rows {
-                points.push(row?);
+                let (lat, lon, time, segment) = row?;
+                points.push(TrackPoint {
+                    pos: LatLon { lat, lon },
+                    time: time.as_deref().map(parse_time).transpose()?,
+                    segment,
+                });
             }
         }
         points.reverse();
         Ok(points)
+    }
+
+    /// Give a track a new name. `NotFound` if there is no such track (a row
+    /// of an unfinished import is not one).
+    pub fn rename_track(&self, id: Uuid, name: &str) -> Result<()> {
+        let n = self.conn.execute(
+            "UPDATE tracks SET name = ?2 WHERE id = ?1 AND import_id IS NULL",
+            params![id.to_string(), name],
+        )?;
+        if n == 0 {
+            return Err(EngineError::NotFound);
+        }
+        Ok(())
     }
 
     /// All tracks. A track whose length is not stored yet (made before
@@ -1632,11 +1783,12 @@ impl Store {
         table: &str,
         key: &str,
         after_seq: i64,
-        mut prev: Option<LatLon>,
+        mut prev: Option<(LatLon, u32)>,
     ) -> Result<TrackWalk> {
         let mut stmt = self.conn.prepare(&format!(
-            "SELECT seq, lat, lon FROM {table}
-             WHERE track_id = ?1 AND seq > ?2 ORDER BY seq"
+            "SELECT seq, lat, lon, {} FROM {table}
+             WHERE track_id = ?1 AND seq > ?2 ORDER BY seq",
+            segment_column(table)
         ))?;
         let rows = stmt.query_map(params![key, after_seq], |r| {
             Ok((
@@ -1645,6 +1797,7 @@ impl Store {
                     lat: r.get(1)?,
                     lon: r.get(2)?,
                 },
+                r.get::<_, u32>(3)?,
             ))
         })?;
         let mut w = TrackWalk {
@@ -1654,14 +1807,16 @@ impl Store {
             last: prev,
         };
         for row in rows {
-            let (seq, p) = row?;
-            if let Some(q) = prev {
+            let (seq, p, segment) = row?;
+            if let Some((q, s)) = prev
+                && s == segment
+            {
                 w.length_nm += distance_nm(q, p);
             }
-            prev = Some(p);
+            prev = Some((p, segment));
             w.count += 1;
             w.last_seq = seq;
-            w.last = Some(p);
+            w.last = prev;
         }
         Ok(w)
     }
@@ -2792,6 +2947,49 @@ mod tests {
         let t = s.get_track(id).unwrap();
         assert_eq!(t.points[0], p);
         assert!(t.points[1].time.is_some());
+    }
+
+    #[test]
+    fn a_later_start_does_not_bring_back_the_old_name() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut s = Store::open(&dir.path().join("d.sqlite")).unwrap();
+        let id = Uuid::new_v4();
+        let start = TrackOp::Start {
+            id,
+            name: "Old".into(),
+            started: Utc::now(),
+        };
+        s.apply_track_ops(std::slice::from_ref(&start)).unwrap();
+        s.rename_track(id, "New").unwrap();
+        s.apply_track_ops(&[start]).unwrap();
+        assert_eq!(s.get_track(id).unwrap().name, "New");
+    }
+
+    #[test]
+    fn a_recorded_point_with_no_time_on_either_side_is_no_gap() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut s = Store::open(&dir.path().join("d.sqlite")).unwrap();
+        let id = s.start_track("t").unwrap();
+        let at = |secs| chrono::DateTime::from_timestamp(secs, 0);
+        let point = |time| TrackOp::Point {
+            id,
+            p: TrackPoint {
+                pos: LatLon { lat: 1.0, lon: 2.0 },
+                time,
+                // The stored points decide, not this.
+                segment: 7,
+            },
+        };
+        s.apply_track_ops(&[point(at(0)), point(None), point(at(1000)), point(at(1031))])
+            .unwrap();
+        let segments: Vec<u32> = s
+            .get_track(id)
+            .unwrap()
+            .points
+            .iter()
+            .map(|p| p.segment)
+            .collect();
+        assert_eq!(segments, [0, 0, 0, 1]);
     }
 
     #[test]

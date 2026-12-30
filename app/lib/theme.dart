@@ -303,6 +303,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.instrumentFloor,
     required this.followLineWidth,
     required this.panelWidth,
+    required this.messageMaxWidth,
     required this.jobChipWidth,
     required this.draftStripMin,
     required this.noticeMin,
@@ -432,6 +433,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     instrumentFloor: 80,
     followLineWidth: 360,
     panelWidth: 420,
+    messageMaxWidth: 560,
     jobChipWidth: 340,
     draftStripMin: 56,
     noticeMin: 48,
@@ -561,6 +563,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     instrumentFloor: 72,
     followLineWidth: 300,
     panelWidth: 360,
+    messageMaxWidth: 480,
     jobChipWidth: 300,
     draftStripMin: 40,
     noticeMin: 40,
@@ -842,6 +845,9 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// Plugins: the width of a plugin panel beside the chart, the least
   /// height of the drafts strip and of a plugin notice.
   final double panelWidth;
+
+  /// A message on a wide window is as wide as its words need, up to this.
+  final double messageMaxWidth;
   final double draftStripMin;
   final double noticeMin;
 

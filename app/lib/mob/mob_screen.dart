@@ -119,7 +119,7 @@ class _Look {
   TextStyle get number => figure.copyWith(fontSize: sizes.mobNumeral);
   TextStyle get word => blockTitle;
 
-  /// Silence: filled, so it is the one thing that stands out.
+  /// Silence and Resume: filled, so it is the one thing that stands out.
   ButtonStyle get silenceButton => FilledButton.styleFrom(
     backgroundColor: colors.alarmSilenceBackground,
     foregroundColor: colors.alarmSilenceText,
@@ -131,7 +131,7 @@ class _Look {
     textStyle: text.titleLarge!.copyWith(fontWeight: FontWeight.w900),
   );
 
-  /// Chart: outlined, in the screen's own colours.
+  /// Chart and Not now: outlined, in the screen's own colours.
   ButtonStyle get chartButton => FilledButton.styleFrom(
     backgroundColor: bg,
     foregroundColor: fg,
@@ -887,13 +887,18 @@ class _ClearedPanelState extends State<_ClearedPanel> {
     final api = widget.mob.api;
     final route = widget.report.resumeRouteName;
     final skipped = widget.report.skipped;
-    Widget button(Key key, String label, VoidCallback onPressed) => Padding(
+    Widget button(
+      Key key,
+      String label,
+      VoidCallback onPressed, {
+      ButtonStyle? style,
+    }) => Padding(
       padding: EdgeInsets.only(top: look.sizes.gapLarge),
       child: SizedBox(
         height: look.sizes.alarmButton,
         child: FilledButton(
           key: key,
-          style: look.button(look.sizes.alarmButton),
+          style: style ?? look.button(look.sizes.alarmButton),
           onPressed: onPressed,
           child: Text(label),
         ),
@@ -915,7 +920,7 @@ class _ClearedPanelState extends State<_ClearedPanel> {
         if (route != null) ...[
           Padding(
             padding: EdgeInsets.only(top: look.sizes.gapLarge),
-            child: Text('Resume route $route?', style: look.title),
+            child: Text('Resume $route?', style: look.title),
           ),
           if (_error != null)
             Padding(
@@ -926,11 +931,14 @@ class _ClearedPanelState extends State<_ClearedPanel> {
             const Key('resumeRouteButton'),
             'Resume',
             () => _answer(api.resumeSuspendedRoute, 'resume the route'),
+            // Filled at night too, to stand apart from Not now.
+            style: look.silenceButton,
           ),
           button(
             const Key('notNowButton'),
             'Not now',
             () => _answer(api.discardSuspendedRoute, 'drop the route'),
+            style: look.chartButton,
           ),
         ] else
           button(const Key('mobClearedOk'), 'OK', widget.onDone),

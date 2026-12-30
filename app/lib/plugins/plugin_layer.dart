@@ -31,6 +31,7 @@ import 'package:flutter/widgets.dart';
 import '../engine/engine_api.dart';
 import '../map/vector/danger_marks.dart';
 import '../map/vector/vector_layer.dart';
+import 'field_layer.dart' show fieldOutlineColour;
 
 class PluginLayers extends StatefulWidget {
   const PluginLayers({
@@ -276,7 +277,9 @@ class PluginLayer extends StatelessWidget {
       mode: mode,
       generation: _generation,
       tileSource: _tile,
-      colourSource: (m) => api.pluginPalette(m),
+      // With the marks' outline, for places and names on any chart.
+      colourSource: (m) => api.fieldPalette(m),
+      textOutline: fieldOutlineColour,
       inFlight: 2,
       keepClear: keepClear,
       keepStale: true,

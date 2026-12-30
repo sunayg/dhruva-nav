@@ -285,6 +285,7 @@ sent. The app knows these:
 | `columns` = `1`, `2` or `3` | a `Rows` | Lines up that many first detail cells in columns, the value last; the rest go on a second line |
 | `heads` = words split by `\|` | a `Rows` with `columns` | Heads the columns |
 | `chart` = a layer's id | a `Rows` | A tap on a feature of that layer with a row's id picks the row, and opens the panel if it is closed |
+| `chart` = a layer's id | a `Position` | While that layer shows, the place can be dragged on the chart |
 | `look` = `row` | a `Position` or `DateTime` | Draws it as a list row; the whole row picks |
 | `look` = `time` | a `DateTime` | Asks only the time; the day stays |
 | `look` = `when` | a `DateTime` | Draws the whole choice of a time: a day, a time, any date |
@@ -316,6 +317,15 @@ row. The nearest feature wins; inside an area, away from its edge, a line or a
 point across it wins. A layer that is off or not shown at the chart time takes
 no tap, nor does a greyed-out list, nor any tap during a route edit, a pick, an
 alarm or man overboard.
+
+**Dragging a place on the chart.** Give a `Position` that has its `at` set the
+hint `chart` = the id of one of your layers, and draw the place in that layer
+(a `Flag` stands on its place). While the layer shows, the person can drag the
+place, also with the panel closed. On release you get
+`UiAction::SetPosition(PickedPlace { at, name })` with no `name`, as for a
+pick: draw the layer again and send the control back with the new `at`. A
+greyed-out control cannot be dragged, and no place can be dragged during a
+route or area edit, a pick, an alarm or man overboard.
 
 A panel has one title: its own, or your plugin's name if it has none. A
 `Choice` of 2 to 5 short options is a row of buttons, else a drop-down.

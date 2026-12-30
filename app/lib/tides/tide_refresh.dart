@@ -4,6 +4,10 @@
 /// moving (300 ms), every 5 minutes and when the engine says the tide data
 /// changed. The fetch is an async bridge call and never blocks the UI. A
 /// reply for an older view is dropped, and only one fetch runs at a time.
+///
+/// The markers follow the time bar. A change of time fetches at once; a
+/// reply for a slightly older chosen time is still shown (Play moves faster
+/// than a slow device reads), and the newest is read after it.
 library;
 
 import 'dart:async';
@@ -69,8 +73,10 @@ class TideStationsController extends ChangeNotifier {
     required this.api,
     required this.prefs,
     DateTime Function()? now,
+    this.at,
   }) : _now = now ?? DateTime.now {
     prefs.addListener(_onPrefs);
+    at?.addListener(_onTime);
     _wasOn = prefs.value.layerOn;
     if (_wasOn) _startTimer();
   }
@@ -78,6 +84,9 @@ class TideStationsController extends ChangeNotifier {
   final EngineApi api;
   final ValueListenable<TidePrefs> prefs;
   final DateTime Function() _now;
+
+  /// The time chosen on the time bar; null while the chart is on now.
+  final ValueListenable<int?>? at;
 
   List<TideStationStateDto> _stations = const [];
   TideView? _view;
@@ -91,8 +100,12 @@ class TideStationsController extends ChangeNotifier {
   /// When the markers were last read well.
   DateTime? _lastGood;
 
-  /// Bumped on every view change and refresh request; a reply is used only
-  /// if it still carries the current number.
+  /// The chosen time the markers shown were read for.
+  int? _shownFor;
+
+  /// Bumped on every view change, on a refresh and when the layer goes off;
+  /// a reply is used only if it still carries the current number. A change
+  /// of time does not bump it.
   int _generation = 0;
 
   /// The stations of the latest view that finished loading.
@@ -123,7 +136,26 @@ class TideStationsController extends ChangeNotifier {
   }
 
   /// Fetch again for the current view (new tide data, or the 5 minutes).
-  void refreshNow() => _request();
+  void refreshNow() {
+    _generation++;
+    _request();
+  }
+
+  bool get _canFetch {
+    final v = _view;
+    return !_disposed && v != null && enabled && v.zoom >= tideMinZoom;
+  }
+
+  void _onTime() {
+    if (_canFetch) return _request();
+    // Nothing can be read now: those of another time must not come back.
+    if (_stations.isNotEmpty && _shownFor != at?.value) _clear();
+  }
+
+  void _clear() {
+    _stations = const [];
+    notifyListeners();
+  }
 
   void _onPrefs() {
     final on = prefs.value.layerOn;
@@ -135,15 +167,12 @@ class TideStationsController extends ChangeNotifier {
     } else {
       _stopTimer();
       _generation++;
-      _stations = const [];
-      notifyListeners();
+      _clear();
     }
   }
 
   void _request() {
-    final v = _view;
-    if (_disposed || v == null || !enabled || v.zoom < tideMinZoom) return;
-    _generation++;
+    if (!_canFetch) return;
     if (_running) {
       _dirty = true;
       return;
@@ -156,31 +185,38 @@ class TideStationsController extends ChangeNotifier {
     if (v == null) return;
     _running = true;
     final generation = _generation;
+    final asked = at?.value;
     try {
       final reply = await api.tideStationsIn(
         v.south,
         v.west,
         v.north,
         v.east,
-        _now().millisecondsSinceEpoch,
+        asked ?? _now().millisecondsSinceEpoch,
         tideMaxStations,
       );
-      if (!_disposed && generation == _generation) {
+      // A reply for a chosen time is not shown at now, nor the other way.
+      if (!_disposed &&
+          generation == _generation &&
+          (asked == null) == (at?.value == null)) {
         _stations = reply;
+        _shownFor = asked;
         _lastGood = _now();
         notifyListeners();
       }
     } catch (e) {
-      // Keep the markers shown for one refresh period; the next refresh
-      // tries again. Older markers go, so no stale current arrow stays up.
+      // Markers of the time wanted are kept for one refresh period; the
+      // next refresh tries again. Older ones go, and those of another time
+      // go at once: no stale current arrow stays up.
       debugPrint('Tide stations not read: $e');
       final good = _lastGood;
       if (!_disposed &&
-          generation == _generation &&
           _stations.isNotEmpty &&
-          (good == null || _now().difference(good) > tideRefreshEvery)) {
-        _stations = const [];
-        notifyListeners();
+          (_shownFor != at?.value ||
+              generation == _generation &&
+                  (good == null ||
+                      _now().difference(good) > tideRefreshEvery))) {
+        _clear();
       }
     } finally {
       _running = false;
@@ -197,6 +233,7 @@ class TideStationsController extends ChangeNotifier {
     _debounce?.cancel();
     _periodic?.cancel();
     prefs.removeListener(_onPrefs);
+    at?.removeListener(_onTime);
     super.dispose();
   }
 }

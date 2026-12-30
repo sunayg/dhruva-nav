@@ -697,6 +697,8 @@ struct OpenTrack {
     count: usize,
     first: Option<LatLon>,
     last: Option<LatLon>,
+    /// The segment of `last`.
+    last_segment: u32,
     started: Option<DateTime<Utc>>,
     length_nm: f64,
     bounds: BoundsAcc,
@@ -713,6 +715,7 @@ impl OpenTrack {
             count: 0,
             first: None,
             last: None,
+            last_segment: 0,
             started: None,
             length_nm: 0.0,
             bounds: BoundsAcc(None),
@@ -1055,6 +1058,7 @@ impl ImportSink<'_> {
             count: 0,
             first: None,
             last: None,
+            last_segment: 0,
             started: None,
             length_nm: 0.0,
             bounds: BoundsAcc(None),
@@ -1090,9 +1094,13 @@ impl ImportSink<'_> {
                 segment,
                 self.import_id
             ])?;
-        if let Some(prev) = t.last {
+        // The gap between two segments is not sailed.
+        if let Some(prev) = t.last
+            && t.last_segment == segment
+        {
             t.length_nm += distance_nm(prev, pos);
         }
+        t.last_segment = segment;
         t.count += 1;
         t.first.get_or_insert(pos);
         t.last = Some(pos);

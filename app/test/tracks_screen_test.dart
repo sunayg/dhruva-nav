@@ -128,6 +128,12 @@ void main() {
     api.tracks['t1'] = track('t1', 'Morning');
     api.tracks['rec0'] = track('rec0', 'Now');
     api.recording = 'rec0';
+    // With a position: else it says that it is paused.
+    api.fix = const PositionFixDto(
+      pos: LatLonDto(lat: 18.9, lon: 72.83),
+      timeMs: 1766000000000,
+      source: FixSourceDto.device,
+    );
     await pumpApp(tester);
     await openTracks(tester);
     expect(_recordingNote, findsOneWidget);

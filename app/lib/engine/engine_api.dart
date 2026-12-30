@@ -435,6 +435,18 @@ abstract class EngineApi {
   /// One page of route summaries (no points) and the number of routes.
   Future<RouteListDto> listRoutesPage(int offset, int limit);
   Future<void> deleteRoute(String id);
+
+  /// Give a route a new name (trimmed; blank is refused). A followed route
+  /// keeps its place.
+  Future<void> renameRoute(String id, String name);
+
+  /// A name for a new route, after the marks at its ends, else [fallback];
+  /// with a number if it is taken.
+  Future<String> suggestRouteName(
+    LatLonDto from,
+    LatLonDto to,
+    String fallback,
+  );
   Future<void> activateRoute(String id);
   void deactivateRoute();
   FollowStatusDto? followStatus();
@@ -489,9 +501,16 @@ abstract class EngineApi {
   void stopTrack();
   String? recordingTrack();
 
+  /// A track records, but no fix it could record has come for 15 s, or none
+  /// at all.
+  bool recordingPaused();
+
+  /// Give a track a new name (trimmed; blank is refused). Recording goes on.
+  Future<void> renameTrack(String id, String name);
+
   /// The newest [max] points of the track being recorded, oldest first;
   /// empty when none records.
-  Future<List<LatLonDto>> recordingPath(int max);
+  Future<List<TrackPointDto>> recordingPath(int max);
   // These three are async: a track can have millions of points, and a
   // sync call would freeze the UI isolate (and the MOB hold with it).
   Future<TrackDto> getTrack(String id);
@@ -756,6 +775,10 @@ abstract class EngineApi {
     double zoom,
     double radiusPx,
   );
+
+  /// The places of plugin panels that can be dragged on the chart (hint
+  /// `chart`): not greyed out, of a running plugin, with their layer drawn.
+  Future<List<PluginPlaceDto>> pluginPlaces();
 
   /// The value of the first of [fieldIds] with data at [boat], else at
   /// [mid], at the chart time.
@@ -1338,6 +1361,15 @@ class BridgeEngineApi extends EngineApi {
   @override
   Future<void> deleteRoute(String id) => _engine.deleteRoute(id: id);
   @override
+  Future<void> renameRoute(String id, String name) =>
+      _engine.renameRoute(id: id, name: name);
+  @override
+  Future<String> suggestRouteName(
+    LatLonDto from,
+    LatLonDto to,
+    String fallback,
+  ) => _engine.suggestRouteName(from: from, to: to, fallback: fallback);
+  @override
   Future<void> activateRoute(String id) => _engine.activateRoute(id: id);
   @override
   void deactivateRoute() => _engine.deactivateRoute();
@@ -1390,7 +1422,12 @@ class BridgeEngineApi extends EngineApi {
   @override
   String? recordingTrack() => _engine.recordingTrack();
   @override
-  Future<List<LatLonDto>> recordingPath(int max) =>
+  bool recordingPaused() => _engine.recordingPaused();
+  @override
+  Future<void> renameTrack(String id, String name) =>
+      _engine.renameTrack(id: id, name: name);
+  @override
+  Future<List<TrackPointDto>> recordingPath(int max) =>
       _engine.recordingPath(max: max);
   @override
   Future<TrackDto> getTrack(String id) => _engine.getTrack(id: id);
@@ -1693,6 +1730,9 @@ class BridgeEngineApi extends EngineApi {
     double zoom,
     double radiusPx,
   ) => _engine.pluginPickAt(at: at, zoom: zoom, radiusPx: radiusPx);
+
+  @override
+  Future<List<PluginPlaceDto>> pluginPlaces() => _engine.pluginPlaces();
 
   @override
   Future<FieldHereDto?> fieldHere(

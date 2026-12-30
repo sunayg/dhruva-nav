@@ -19,6 +19,9 @@ Stations appear on the chart:
 
 Tap a station to open its sheet.
 
+Tides and currents follow the time bar: move it, and the markers and the
+station sheet show that time. The sheet then says **not now**.
+
 ## The station sheet
 
 From the top:
@@ -28,11 +31,13 @@ From the top:
 - what it does **now**: the height, **Rising** or **Falling**. For a
   current: the speed, **Flood** or **Ebb** with its direction, or
   **Slack**. Under it the next **High** or **Low** (**Slack** for a
-  current), its time and how long until then. This is always now, also
-  when another day is shown, and is updated every minute;
+  current), its time and how long until then. This is now, also when
+  another day is shown, and is updated every minute. With the time bar
+  moved, it is for the time chosen there;
 - the day, with arrows to go to other days. **Today** shows when you are
   on another day;
-- the day's curve with a height (or speed) scale, and a dot at **Now**;
+- the day's curve with a height (or speed) scale, and a dot at **Now** (or
+  at the chosen time);
 - the day's events: **High** and **Low** with heights, or **Max flood**,
   **Max ebb** and **Slack** with speeds. Past ones are greyed;
 - **Time and units** (**Time** for a current), folded. It says the present
