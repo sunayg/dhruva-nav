@@ -417,6 +417,14 @@ abstract class EngineApi {
   FollowStatusDto? followStatus();
   String? activeRouteId();
 
+  /// Index of the followed route's next point, with or without a fix.
+  int? activeRouteNext();
+
+  /// Make point [to] of the followed route the next one. Throws when
+  /// [routeId] or its next point [from] is no longer what is followed, and
+  /// during a MOB.
+  Future<void> goToRoutePoint(String routeId, int from, int to);
+
   /// The followed route as the engine has it: its own copy, with the
   /// points it follows (they can differ from [getRoute]'s). Async: a route
   /// can be big.
@@ -453,6 +461,10 @@ abstract class EngineApi {
   Future<String> startTrack(String name);
   void stopTrack();
   String? recordingTrack();
+
+  /// The newest [max] points of the track being recorded, oldest first;
+  /// empty when none records.
+  Future<List<LatLonDto>> recordingPath(int max);
   // These three are async: a track can have millions of points, and a
   // sync call would freeze the UI isolate (and the MOB hold with it).
   Future<TrackDto> getTrack(String id);
@@ -1238,6 +1250,11 @@ class BridgeEngineApi extends EngineApi {
   @override
   String? activeRouteId() => _engine.activeRouteId();
   @override
+  int? activeRouteNext() => _engine.activeRouteNext();
+  @override
+  Future<void> goToRoutePoint(String routeId, int from, int to) =>
+      _engine.goToRoutePoint(route: routeId, from: from, to: to);
+  @override
   Future<RouteDto?> activeRoute() => _engine.activeRoute();
 
   @override
@@ -1274,6 +1291,9 @@ class BridgeEngineApi extends EngineApi {
   void stopTrack() => _engine.stopTrack();
   @override
   String? recordingTrack() => _engine.recordingTrack();
+  @override
+  Future<List<LatLonDto>> recordingPath(int max) =>
+      _engine.recordingPath(max: max);
   @override
   Future<TrackDto> getTrack(String id) => _engine.getTrack(id: id);
   @override
