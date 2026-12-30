@@ -4,6 +4,8 @@
 /// Day | Dusk | Night) at the bottom.
 library;
 
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
@@ -68,86 +70,134 @@ class MainMenu extends StatelessWidget {
     // The theme's red (night red in Night), not the scheme's error colour.
     final red = theme.extension<DhruvaColors>()?.mob ?? theme.colorScheme.error;
 
-    Widget row(
-      Key key,
-      IconData icon,
-      String label,
-      VoidCallback onTap, {
-      String? subtitle,
-      Widget? dot,
-    }) => ListTile(
-      key: key,
-      // Close-set, so a narrow sheet still has room for the word.
-      contentPadding: EdgeInsets.symmetric(horizontal: sizes.gapSmall),
-      horizontalTitleGap: sizes.gapSmall,
-      minLeadingWidth: 0,
-      leading: Icon(icon),
-      title: Text(label),
-      subtitle: subtitle == null ? null : Text(subtitle),
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (dot != null) ...[dot, SizedBox(width: sizes.gapSmall)],
-          const Icon(Icons.chevron_right),
-        ],
-      ),
-      onTap: onTap,
-    );
-
-    Widget place(
-      MenuPlace p,
-      IconData icon,
-      String label, {
-      String? subtitle,
-      Widget? dot,
-    }) => row(
-      Key('menuPlace_${p.name}'),
-      icon,
-      label,
-      () => onPlace(p),
-      subtitle: subtitle,
-      dot: dot,
-    );
-
     return SafeArea(
       child: Padding(
         padding: EdgeInsets.all(sizes.gapSmall),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (showCharts) place(MenuPlace.charts, Icons.map, 'Charts'),
-            place(MenuPlace.routes, Icons.route, 'Routes'),
-            place(
-              MenuPlace.tracks,
-              Icons.timeline,
-              'Tracks',
-              dot: recording ? _dot(const Key('tracksDot'), red, sizes) : null,
-            ),
-            place(MenuPlace.marks, Icons.place, 'Marks'),
-            if (showAnchor)
-              place(
-                MenuPlace.anchor,
-                Icons.anchor,
-                'Anchor',
-                subtitle: anchorArmed ? 'Watch on' : null,
-              ),
-            for (final x in extras)
-              row(Key('menuExtra_${x.id}'), x.icon, x.label, x.onTap),
-            place(MenuPlace.settings, Icons.settings, 'Settings'),
-            SizedBox(height: sizes.gapSmall),
-            MenuColours(
-              mode: mode,
-              onSetMode: onSetMode,
-              auto: auto,
-              hand: hand,
-              onFollowSun: onFollowSun,
-              line: colourLine,
-            ),
-          ],
+        child: LayoutBuilder(
+          builder: (context, box) {
+            // Where a word would break, the arrows go first, then the icons.
+            final word = _longestWord(context);
+            // A picture and the gap beside it.
+            final picture = sizes.icon + sizes.gapSmall;
+            final room = box.maxWidth - 2 * sizes.gapSmall;
+            final arrow = word <= room - 2 * picture;
+            final pictures = arrow || word <= room - picture;
+
+            Widget row(
+              Key key,
+              IconData icon,
+              String label,
+              VoidCallback onTap, {
+              String? subtitle,
+              Widget? dot,
+            }) => ListTile(
+              key: key,
+              // Close-set, so a narrow sheet still has room for the word.
+              contentPadding: EdgeInsets.symmetric(horizontal: sizes.gapSmall),
+              horizontalTitleGap: sizes.gapSmall,
+              minLeadingWidth: 0,
+              leading: pictures ? Icon(icon) : null,
+              title: Text(label),
+              subtitle: subtitle == null ? null : Text(subtitle),
+              trailing: dot == null && !arrow
+                  ? null
+                  : Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        ?dot,
+                        if (dot != null && arrow)
+                          SizedBox(width: sizes.gapSmall),
+                        if (arrow) const Icon(Icons.chevron_right),
+                      ],
+                    ),
+              onTap: onTap,
+            );
+
+            Widget place(
+              MenuPlace p,
+              IconData icon, {
+              String? subtitle,
+              Widget? dot,
+            }) => row(
+              Key('menuPlace_${p.name}'),
+              icon,
+              _labels[p]!,
+              () => onPlace(p),
+              subtitle: subtitle,
+              dot: dot,
+            );
+
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (showCharts) place(MenuPlace.charts, Icons.map),
+                place(MenuPlace.routes, Icons.route),
+                place(
+                  MenuPlace.tracks,
+                  Icons.timeline,
+                  dot: recording
+                      ? _dot(const Key('tracksDot'), red, sizes)
+                      : null,
+                ),
+                place(MenuPlace.marks, Icons.place),
+                if (showAnchor)
+                  place(
+                    MenuPlace.anchor,
+                    Icons.anchor,
+                    subtitle: anchorArmed ? 'Watch on' : null,
+                  ),
+                for (final x in extras)
+                  row(Key('menuExtra_${x.id}'), x.icon, x.label, x.onTap),
+                place(MenuPlace.settings, Icons.settings),
+                SizedBox(height: sizes.gapSmall),
+                MenuColours(
+                  mode: mode,
+                  onSetMode: onSetMode,
+                  auto: auto,
+                  hand: hand,
+                  onFollowSun: onFollowSun,
+                  line: colourLine,
+                ),
+              ],
+            );
+          },
         ),
       ),
     );
+  }
+
+  static const _labels = {
+    MenuPlace.charts: 'Charts',
+    MenuPlace.routes: 'Routes',
+    MenuPlace.tracks: 'Tracks',
+    MenuPlace.marks: 'Marks',
+    MenuPlace.anchor: 'Anchor',
+    MenuPlace.settings: 'Settings',
+  };
+
+  /// The width of the longest word the rows show.
+  double _longestWord(BuildContext context) {
+    final style =
+        ListTileTheme.of(context).titleTextStyle ??
+        Theme.of(context).textTheme.bodyLarge;
+    var width = 0.0;
+    for (final label in [
+      for (final MapEntry(:key, :value) in _labels.entries)
+        if ((key != MenuPlace.charts || showCharts) &&
+            (key != MenuPlace.anchor || showAnchor))
+          value,
+      for (final x in extras) x.label,
+    ]) {
+      final painter = TextPainter(
+        text: TextSpan(text: label, style: style),
+        textDirection: Directionality.of(context),
+        textScaler: MediaQuery.textScalerOf(context),
+      )..layout();
+      width = math.max(width, painter.minIntrinsicWidth);
+      painter.dispose();
+    }
+    return width;
   }
 
   Widget _dot(Key key, Color colour, DhruvaSizes sizes) => Container(

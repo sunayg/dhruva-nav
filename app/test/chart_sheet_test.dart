@@ -9,6 +9,7 @@ import 'package:dhruva/theme.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/tides/tide_prefs.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
@@ -842,6 +843,8 @@ void main() {
         await tester.pumpAndSettle();
         expect(hint('all', 0), findsOneWidget, reason: 'round $round');
         expect(hint('g1', 1), findsOneWidget, reason: 'round $round');
+        // The sheet is low here: the third row may be a scroll away.
+        await tester.scrollUntilVisible(hint('g2', 2), 50, scrollable: list);
         expect(hint('g2', 2), findsOneWidget, reason: 'round $round');
       }
     });
@@ -1516,5 +1519,16 @@ void main() {
         expect(find.text(text), findsOneWidget);
       });
     }
+
+    // The sheet sets its own row height; the theme's row text stays.
+    testWidgets('sheet_rows_have_row_title_size_${ui.name}', (tester) async {
+      await pumpApp(tester, ui);
+      await openSheet(tester);
+      final size = ui == UiSize.compact ? 16.0 : 22.0;
+      for (final label in ['Tides', 'Showing', 'Chart settings']) {
+        final text = tester.renderObject<RenderParagraph>(find.text(label));
+        expect(text.text.style!.fontSize, size, reason: label);
+      }
+    });
   }
 }
