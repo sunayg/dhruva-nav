@@ -31,6 +31,7 @@ class MobOverlay extends StatefulWidget {
     required this.mob,
     this.bearings,
     this.onPlaceByHand,
+    this.onChart,
     this.gpsOff,
   });
 
@@ -42,6 +43,10 @@ class MobOverlay extends StatefulWidget {
 
   /// Start placing mark [id] by hand: shrink the screen and pick on the chart.
   final void Function(String id)? onPlaceByHand;
+
+  /// The Chart button: bring the chart into view; [MobWatch.showChart] when
+  /// null.
+  final VoidCallback? onChart;
 
   @override
   State<MobOverlay> createState() => _MobOverlayState();
@@ -67,6 +72,7 @@ class _MobOverlayState extends State<MobOverlay> {
                 mob: widget.mob,
                 bearings: widget.bearings,
                 onPlaceByHand: widget.onPlaceByHand,
+                onChart: widget.onChart,
                 gpsOff: widget.gpsOff,
                 onCleared: (r) => setState(() => _report = r),
               ),
@@ -326,6 +332,7 @@ class MobScreen extends StatefulWidget {
     required this.mob,
     this.bearings,
     this.onPlaceByHand,
+    this.onChart,
     this.gpsOff,
     required this.onCleared,
   });
@@ -334,6 +341,7 @@ class MobScreen extends StatefulWidget {
   final ValueListenable<BearingMode>? bearings;
   final ValueListenable<GpsOff?>? gpsOff;
   final void Function(String id)? onPlaceByHand;
+  final VoidCallback? onChart;
 
   /// Told the result of a clear that worked.
   final void Function(MobClearReportDto report) onCleared;
@@ -438,7 +446,7 @@ class _MobScreenState extends State<MobScreen> {
           const Key('mobChartButton'),
           'Chart',
           look.chartButton,
-          widget.mob.showChart,
+          widget.onChart ?? widget.mob.showChart,
         ),
       ],
     );
