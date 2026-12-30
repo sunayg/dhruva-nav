@@ -67,11 +67,14 @@ Set<String> hiddenPaths(EngineApi api) => {
 /// The sets of [sets], then the listed folders, then any other folder that
 /// holds charts (files copied straight into the Charts folder), so that no
 /// chart is left without a place to hide it. A chart counts in the deepest
-/// folder that holds it. [sources] names the downloaded sets.
+/// folder that holds it. [sources] names the downloaded sets. Without
+/// [withHidden] no set counts hidden charts: a caller that shows none is
+/// spared asking.
 List<ChartSet> chartSetsOf(
   EngineApi api, {
   required List<LibrarySetDto> sets,
   required List<SourceDto> sources,
+  bool withHidden = true,
 }) {
   final folders = <String, LibrarySetDto?>{
     for (final s in sets) normPath(s.path): s,
@@ -100,7 +103,7 @@ List<ChartSet> chartSetsOf(
       (loose[parent] ??= []).add(c);
     }
   }
-  final hidden = hiddenPaths(api);
+  final hidden = withHidden ? hiddenPaths(api) : const <String>{};
   final byId = {for (final s in sources) s.id: s};
 
   ChartSet setOf(String path, LibrarySetDto? set, List<ChartInfoDto> held) {

@@ -95,7 +95,12 @@ class _ChartFolderPageState extends State<ChartFolderPage> {
   }
 
   void _read() {
-    final all = chartSetsOf(_api, sets: _library, sources: _sources);
+    final all = chartSetsOf(
+      _api,
+      sets: _library,
+      sources: _sources,
+      withHidden: false,
+    );
     final set = all.where((s) => s.path == _path).firstOrNull;
     if (set == null) {
       _close();

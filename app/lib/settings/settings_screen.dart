@@ -177,7 +177,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _loadGroups() async {
     try {
       final sets = await widget.api.librarySets();
-      final n = chartSetsOf(widget.api, sets: sets, sources: const []).length;
+      final n = chartSetsOf(
+        widget.api,
+        sets: sets,
+        sources: const [],
+        withHidden: false,
+      ).length;
       if (mounted && n != _folders) setState(() => _folders = n);
     } catch (e) {
       debugPrint('Dhruva: no chart set count: $e');
