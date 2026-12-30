@@ -3,6 +3,7 @@
 // A tint over the chart leaves it clear around rocks, wrecks and other
 // dangers (issue #259).
 
+import 'dart:async';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -53,6 +54,8 @@ Uint8List _list({
   bool fill = false,
   bool line = false,
   bool dot = false,
+  // Opaque areas as the chart's: colour id and a rect in tile units.
+  List<(int, Rect)> areas = const [],
 }) {
   final b = BytesBuilder();
   List<int> u16(int v) =>
@@ -70,11 +73,25 @@ Uint8List _list({
     u32(
       symbols.length +
           clears.length +
+          areas.length +
           (fill ? 1 : 0) +
           (dot ? 1 : 0) +
           (line ? 1 : 0),
     ),
   );
+  for (final (colour, r) in areas) {
+    b.add([0, ...u16(colour), 255]);
+    b.add(
+      points([
+        (r.left, r.top),
+        (r.right, r.top),
+        (r.right, r.bottom),
+        (r.left, r.top),
+        (r.right, r.bottom),
+        (r.left, r.bottom),
+      ]),
+    );
+  }
   if (fill) {
     // The whole tile, colour 1.
     // As strong as a plugin's area may be.
@@ -326,4 +343,215 @@ void main() {
       ), reason: 'and so is its point symbol');
     });
   }
+
+  group('the wash over shallow water', () {
+    // Colour ids: 1 shallow, 2 deep, 3 land. All drawn pure blue but for
+    // land, so a pixel says how much of the red wash lies on it.
+    final colours = Uint8List(72)
+      ..setAll(4, [0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255]);
+    // Shallow over the left half with a piece of land in it, deep over the
+    // third quarter, no chart in the last one. A rock in the shallow water.
+    Uint8List chart() => _list(
+      areas: [
+        (1, const Rect.fromLTRB(0, 0, 2048, 4096)),
+        (2, const Rect.fromLTRB(2048, 0, 3072, 4096)),
+        (3, const Rect.fromLTRB(256, 256, 768, 768)),
+      ],
+      clears: [
+        (11, [(1024, 2048)]),
+      ],
+    );
+    const shallow = Offset(100, 200);
+    const land = Offset(32, 32);
+    const deep = Offset(160, 128);
+    const outside = Offset(230, 128);
+
+    void expectWash(Color Function(Offset) at, Offset p, double part) {
+      final c = at(p);
+      expect(c.r * 255, closeTo(255 * part, 2), reason: 'red at $p');
+      expect(c.b * 255, closeTo(255 * (1 - part), 2), reason: 'blue at $p');
+    }
+
+    late FakeEngineApi api;
+    late DangerMarks marks;
+    late Uint8List atlas, red;
+
+    setUp(() {
+      api = FakeEngineApi()..shallowColours = [1];
+      marks = DangerMarks();
+    });
+    tearDown(() {
+      marks.dispose();
+      api.close();
+    });
+
+    Future<void> images(WidgetTester tester) => tester.runAsync(() async {
+      atlas = await _png(_green, 16);
+      red = await _png(_red, 256);
+      api.fieldTileResult = FieldTileDto(png: true, bytes: red);
+    });
+
+    VectorChartLayer layer(
+      Future<Uint8List?> Function() tile, {
+      int? band,
+      int generation = 0,
+    }) => VectorChartLayer(
+      key: ValueKey(('chart', band)),
+      api: api,
+      mode: ColourModeDto.day,
+      band: band,
+      generation: generation,
+      dangerMarks: marks,
+      tileSource: (z, x, y, ppm) => tile(),
+      colourSource: (_) => colours,
+      atlasSource: (_) => (atlas, [_symbol(7)]),
+    );
+
+    Future<Color Function(Offset)> show(
+      WidgetTester tester,
+      List<Widget> charts, {
+      ColourModeDto mode = ColourModeDto.day,
+      UiDensity density = UiDensity.compact,
+      double rotation = 0,
+      int generation = 0,
+    }) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: DhruvaTheme.of(mode, density: density),
+          home: Center(
+            child: RepaintBoundary(
+              key: const Key('shot'),
+              child: SizedBox.fromSize(
+                size: view,
+                child: FlutterMap(
+                  options: MapOptions(
+                    initialCenter: _centre,
+                    initialZoom: 9,
+                    initialRotation: rotation,
+                  ),
+                  children: [
+                    ...charts,
+                    FieldPngLayer(
+                      api: api,
+                      layer: 'x',
+                      mode: mode,
+                      generation: generation,
+                      chartMs: 0,
+                      dangerMarks: marks,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      for (var i = 0; i < 6; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pump();
+      }
+      final boundary = tester.renderObject<RenderRepaintBoundary>(
+        find.byKey(const Key('shot')),
+      );
+      late ByteData data;
+      await tester.runAsync(() async {
+        final image = await boundary.toImage();
+        data = (await image.toByteData())!;
+        image.dispose();
+      });
+      return (p) {
+        final i = (p.dy.toInt() * view.width.toInt() + p.dx.toInt()) * 4;
+        return Color.fromARGB(
+          255,
+          data.getUint8(i),
+          data.getUint8(i + 1),
+          data.getUint8(i + 2),
+        );
+      };
+    }
+
+    for (final mode in ColourModeDto.values) {
+      for (final density in UiDensity.values) {
+        testWidgets('is at half strength, ${mode.name} ${density.name}', (
+          tester,
+        ) async {
+          await images(tester);
+          final charts = [layer(() async => chart())];
+          var at = await show(tester, charts, mode: mode, density: density);
+          expectWash(at, shallow, 0.5);
+          expectWash(at, deep, 1);
+          expectWash(at, land, 1);
+          expect(at(outside), _red, reason: 'no chart there');
+          expectWash(at, rock, 0);
+
+          // The chart goes: so does the fainter patch.
+          at = await show(tester, const [], mode: mode, density: density);
+          expect(at(shallow), _red);
+        });
+      }
+    }
+
+    testWidgets('a finer chart\'s deep water covers coarse shallows', (
+      tester,
+    ) async {
+      await images(tester);
+      // The coarse chart, band 1, comes last: the order is the bands', not
+      // the order the tiles arrived in.
+      final late = Completer<Uint8List?>();
+      final charts = [
+        layer(() => late.future, band: 1),
+        layer(
+          () async =>
+              _list(areas: [(2, const Rect.fromLTRB(0, 0, 2048, 4096))]),
+          band: 0,
+        ),
+      ];
+      await show(tester, charts);
+      late.complete(_list(areas: [(1, const Rect.fromLTRB(0, 0, 4096, 4096))]));
+      final at = await show(tester, charts);
+      expectWash(at, shallow, 1);
+      expectWash(at, deep, 0.5);
+    });
+
+    testWidgets('turns with the map', (tester) async {
+      await images(tester);
+      // A quarter turn clockwise: the left of the chart is at the top.
+      final at = await show(tester, [layer(() async => chart())], rotation: 90);
+      expectWash(at, const Offset(80, 100), 0.5);
+      expectWash(at, const Offset(128, 160), 1);
+    });
+
+    testWidgets('follows new settings', (tester) async {
+      await images(tester);
+      var at = await show(tester, [layer(() async => chart())]);
+      expectWash(at, shallow, 0.5);
+      // A new safety depth: the engine names other colours.
+      api.shallowColours = [2];
+      at = await show(tester, [layer(() async => chart(), generation: 1)]);
+      expectWash(at, shallow, 1);
+      expectWash(at, deep, 0.5);
+    });
+
+    testWidgets('no shallow colours: the wash is whole', (tester) async {
+      await images(tester);
+      api.shallowColours = [];
+      final at = await show(tester, [layer(() async => chart())]);
+      expectWash(at, shallow, 1);
+      expectWash(at, rock, 0);
+    });
+
+    testWidgets('shallows are not dangers', (tester) async {
+      await images(tester);
+      await show(tester, [
+        layer(
+          () async =>
+              _list(areas: [(1, const Rect.fromLTRB(0, 0, 4096, 4096))]),
+        ),
+      ]);
+      expect(marks.isEmpty, isTrue, reason: 'a plugin layer keeps its cache');
+      expect(marks.hasShallow, isTrue);
+    });
+  });
 }

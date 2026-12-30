@@ -643,6 +643,12 @@ class FakeEngineApi extends EngineApi {
   /// The symbol table [s52Symbols] returns.
   List<S52SymbolDto> s52SymbolList = const [];
 
+  /// What [s52ShallowColours] answers.
+  List<int> shallowColours = const [];
+
+  @override
+  List<int> s52ShallowColours() => shallowColours;
+
   @override
   Uint8List s52Colours(ColourModeDto mode) {
     s52ColourRequests.add(mode);
