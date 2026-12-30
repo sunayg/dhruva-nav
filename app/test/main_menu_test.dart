@@ -76,9 +76,9 @@ void main() {
   testWidgets('track_button_shows_recording', (tester) async {
     await pumpMenu(tester);
     expect(find.text('Start track'), findsOneWidget);
-    expect(find.text('Stop track · recording'), findsNothing);
+    expect(find.text('Stop track'), findsNothing);
     await pumpMenu(tester, recording: true);
-    expect(find.text('Stop track · recording'), findsOneWidget);
+    expect(find.text('Stop track'), findsOneWidget);
     expect(find.text('Start track'), findsNothing);
     expect(
       find.descendant(

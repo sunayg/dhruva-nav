@@ -31,7 +31,7 @@ This short guide covers Dhruva 0.1 on Linux and Android.
 - **Chart screen**: the main screen. The chart fills it; the buttons sit
   on the right and the instrument numbers along the bottom.
 - **Menu**: the Menu button on the chart. It opens Marks, Routes,
-  New route, Tracks, Start recording, Anchor and Settings.
+  New route, Tracks, Start track, Anchor and Settings.
 - **Strip**: a coloured band across the top of the chart (or down its
   left side on a short, wide screen) that tells you something about
   safety. Safety strips never fold away or hide.

@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import 'package:flutter/rendering.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
+import '../layout/wide.dart';
 import '../settings/ui_prefs.dart';
 import '../theme.dart';
 import 'bearing_text.dart';
 import 'position_text.dart';
 
 /// Big numbers along the bottom of the chart: SOG and COG always, and
-/// DTW / BTW / XTE while a route is followed. In Compact the user can fold
-/// it to a thin bar; Comfortable always shows it.
+/// DTW / BTW / XTE while a route is followed, with [followLine]. In Compact
+/// the user can fold the numbers to a thin bar; Comfortable always shows it.
 class InstrumentStrip extends StatelessWidget {
   const InstrumentStrip({
     super.key,
@@ -25,7 +27,13 @@ class InstrumentStrip extends StatelessWidget {
     this.model,
     this.onPositionTap,
     this.old = false,
+    this.followLine,
   });
+
+  /// The followed route's line: above the numbers on a phone, left of them
+  /// on a wide window, after them on a short screen. It stays when they are
+  /// folded.
+  final Widget? followLine;
 
   /// There is no current position: every number from it shows dashes, and
   /// the position, if there is one, is the last one.
@@ -85,10 +93,14 @@ class InstrumentStrip extends StatelessWidget {
     final f = follow;
     final following = f != null && !f.finished;
     if (sizes.isCompact && folded) {
-      return _FoldedBar(
-        panel: colors.panel,
-        following: following,
-        onTap: () => onFoldChanged?.call(false),
+      return _panel(
+        context,
+        colors,
+        _FoldedBar(
+          // The line, if there is one, says what is followed.
+          following: following && followLine == null,
+          onTap: () => onFoldChanged?.call(false),
+        ),
       );
     }
     final sogKn = old ? null : (shown != null ? shown!.sogKn : fix?.sogKn);
@@ -151,34 +163,84 @@ class InstrumentStrip extends StatelessWidget {
             ],
           )
         : _wrap(cells, sizes);
-    return Material(
-      color: colors.panel,
-      child: SafeArea(
-        top: false,
-        child: Padding(
-          padding: EdgeInsets.symmetric(
-            horizontal: sizes.gap,
-            vertical: sizes.instrumentPadV,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              body,
-              if (note != null)
-                Text(
-                  note,
-                  key: const Key('magneticNote'),
-                  style: TextStyle(
-                    color: colors.warning,
-                    fontSize: sizes.instrumentLabel,
-                    fontWeight: FontWeight.w700,
-                  ),
+    return _panel(
+      context,
+      colors,
+      Padding(
+        padding: EdgeInsets.symmetric(
+          horizontal: sizes.gap,
+          vertical: sizes.instrumentPadV,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            body,
+            if (note != null)
+              Text(
+                note,
+                key: const Key('magneticNote'),
+                style: TextStyle(
+                  color: colors.warning,
+                  fontSize: sizes.instrumentLabel,
+                  fontWeight: FontWeight.w700,
                 ),
-            ],
-          ),
+              ),
+          ],
         ),
       ),
+    );
+  }
+
+  /// [numbers] (or the folded bar) on the panel, with the follow line. The
+  /// line adds no Wrap: the height of the first row of numbers is measured
+  /// from the first one found.
+  Widget _panel(BuildContext context, DhruvaColors colors, Widget numbers) {
+    final sizes = DhruvaSizes.of(context);
+    final line = followLine;
+    var content = numbers;
+    if (line != null) {
+      final rule = BorderSide(color: Theme.of(context).dividerColor);
+      final short = MediaQuery.sizeOf(context).height < sizes.shortScreen;
+      final beside = !short && isWide(context);
+      final boxed = Container(
+        width: beside ? sizes.followLineWidth : null,
+        padding: EdgeInsets.symmetric(
+          horizontal: sizes.gap,
+          vertical: sizes.instrumentPadV,
+        ),
+        decoration: BoxDecoration(
+          border: beside
+              ? Border(right: rule)
+              : short || FollowLinePlace.lastOf(context)
+              ? Border(top: rule)
+              : Border(bottom: rule),
+        ),
+        child: line,
+      );
+      final after = short || FollowLinePlace.lastOf(context);
+      final folded = sizes.isCompact && this.folded;
+      final marked = _FollowLineBox(
+        stacked: !beside && (folded || !short),
+        counted: !beside && (folded || !after),
+        child: boxed,
+      );
+      content = beside
+          ? Row(
+              children: [
+                marked,
+                Expanded(child: numbers),
+              ],
+            )
+          : Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: after ? [numbers, marked] : [marked, numbers],
+            );
+    }
+    return Material(
+      color: colors.panel,
+      child: SafeArea(top: false, child: content),
     );
   }
 
@@ -224,6 +286,73 @@ class InstrumentStrip extends StatelessWidget {
   }
 }
 
+/// Tells the strip to put its follow line after the numbers, where there is
+/// no room for it before them.
+class FollowLinePlace extends InheritedWidget {
+  const FollowLinePlace({super.key, required this.last, required super.child});
+
+  final bool last;
+
+  static bool lastOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<FollowLinePlace>()?.last ??
+      false;
+
+  @override
+  bool updateShouldNotify(FollowLinePlace old) => last != old.last;
+}
+
+/// Marks the follow line in the layout, to be measured.
+class _FollowLineBox extends SingleChildRenderObjectWidget {
+  const _FollowLineBox({
+    required this.stacked,
+    required this.counted,
+    required super.child,
+  });
+
+  final bool stacked;
+  final bool counted;
+
+  @override
+  RenderFollowLineBox createRenderObject(BuildContext context) =>
+      RenderFollowLineBox(stacked, counted);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    RenderFollowLineBox renderObject,
+  ) {
+    renderObject
+      ..stacked = stacked
+      ..counted = counted;
+  }
+}
+
+class RenderFollowLineBox extends RenderProxyBox {
+  RenderFollowLineBox(this.stacked, this.counted);
+
+  /// The line is above or below the numbers, where its place is above them.
+  bool stacked;
+
+  /// Its height is part of the measured first row.
+  bool counted;
+}
+
+/// The follow line under [root]; null when there is none.
+RenderFollowLineBox? findFollowLineBox(RenderObject root) {
+  RenderFollowLineBox? found;
+  void find(RenderObject o) {
+    if (found != null) return;
+    if (o is RenderFollowLineBox) {
+      found = o;
+    } else {
+      o.visitChildren(find);
+    }
+  }
+
+  root.visitChildren(find);
+  return found;
+}
+
 Widget _wrap(List<Widget> cells, DhruvaSizes sizes) => Wrap(
   alignment: WrapAlignment.spaceEvenly,
   spacing: sizes.instrumentSpacing,
@@ -234,13 +363,8 @@ Widget _wrap(List<Widget> cells, DhruvaSizes sizes) => Wrap(
 /// The strip folded away: a thin bar that opens it again, saying so while
 /// a route is followed, since its numbers are then hidden.
 class _FoldedBar extends StatelessWidget {
-  const _FoldedBar({
-    required this.panel,
-    required this.following,
-    required this.onTap,
-  });
+  const _FoldedBar({required this.following, required this.onTap});
 
-  final Color panel;
   final bool following;
   final VoidCallback onTap;
 
@@ -248,33 +372,27 @@ class _FoldedBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final sizes = DhruvaSizes.of(context);
-    return Material(
-      color: panel,
-      child: SafeArea(
-        top: false,
-        child: Tooltip(
-          message: 'Show instruments',
-          child: InkWell(
-            key: const Key('instrumentsFolded'),
-            onTap: onTap,
-            child: ConstrainedBox(
-              constraints: BoxConstraints(minHeight: sizes.button),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  const Icon(Icons.expand_less),
-                  if (following) ...[
-                    SizedBox(width: sizes.gapSmall),
-                    Text(
-                      'Following route',
-                      style: theme.textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
+    return Tooltip(
+      message: 'Show instruments',
+      child: InkWell(
+        key: const Key('instrumentsFolded'),
+        onTap: onTap,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minHeight: sizes.button),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              const Icon(Icons.expand_less),
+              if (following) ...[
+                SizedBox(width: sizes.gapSmall),
+                Text(
+                  'Following route',
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
+            ],
           ),
         ),
       ),

@@ -15,14 +15,17 @@ class QuietAction {
 
   final Key key;
   final String label;
-  final VoidCallback onPressed;
+
+  /// Null: the button is off.
+  final VoidCallback? onPressed;
 }
 
 /// A list row that is quiet while closed (title, an outlined tag, a grey
 /// detail line) and shows its buttons when open. Which row is open is the
 /// page's job: it passes [open] and flips it in [onTap].
 ///
-/// Open: the [body], then [actions] (the first filled, the rest outlined),
+/// Open: the [body], then [actions] (the first filled unless [mainFirst] is
+/// off, the rest outlined),
 /// then a ⋯ menu holding [more] (only when there is something in it).
 class QuietRow extends StatelessWidget {
   const QuietRow({
@@ -31,6 +34,8 @@ class QuietRow extends StatelessWidget {
     required this.title,
     this.tag,
     required this.detail,
+    this.detailLead,
+    this.mainFirst = true,
     required this.open,
     required this.onTap,
     this.body,
@@ -44,11 +49,37 @@ class QuietRow extends StatelessWidget {
   /// A short label; drawn as outlined text, never filled.
   final Widget? tag;
   final String detail;
+
+  /// Said first on the grey line, in bold.
+  final String? detailLead;
+
+  /// The first button is the filled one; else all are outlined.
+  final bool mainFirst;
   final bool open;
   final VoidCallback onTap;
   final Widget? body;
   final List<QuietAction> actions;
   final List<QuietAction> more;
+
+  Widget _detail(TextStyle? style, ColorScheme scheme) {
+    final lead = detailLead;
+    if (lead == null) return Text(detail, style: style);
+    return Text.rich(
+      TextSpan(
+        children: [
+          TextSpan(
+            text: lead,
+            style: TextStyle(
+              color: scheme.onSurface,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          TextSpan(text: ' · $detail'),
+        ],
+      ),
+      style: style,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -90,11 +121,11 @@ class QuietRow extends StatelessWidget {
                           ],
                         ],
                       ),
-                      Text(
-                        detail,
-                        style: sizes
+                      _detail(
+                        sizes
                             .rowDetail(text)
                             ?.copyWith(color: scheme.onSurfaceVariant),
+                        scheme,
                       ),
                     ],
                   ),
@@ -105,19 +136,29 @@ class QuietRow extends StatelessWidget {
         ),
       ),
     );
+    // Three buttons and ⋯ stay in one line on a phone and in the sidebar.
+    final tight = actions.length > 2;
+    final size = tight
+        ? Size(sizes.tapFloor, sizes.smallButton)
+        : sizes.rowButton;
+    final padding = tight ? EdgeInsets.symmetric(horizontal: sizes.gap) : null;
     final buttons = <Widget>[
       for (var i = 0; i < actions.length; i++)
-        if (i == 0)
+        if (i == 0 && mainFirst)
           MainButton(
             key: actions[i].key,
-            minimumSize: sizes.rowButton,
+            minimumSize: size,
+            padding: padding,
             onPressed: actions[i].onPressed,
             label: Text(actions[i].label),
           )
         else
           OutlinedButton(
             key: actions[i].key,
-            style: OutlinedButton.styleFrom(minimumSize: sizes.rowButton),
+            style: OutlinedButton.styleFrom(
+              minimumSize: size,
+              padding: padding,
+            ),
             onPressed: actions[i].onPressed,
             child: Text(actions[i].label),
           ),
@@ -126,7 +167,7 @@ class QuietRow extends StatelessWidget {
           tooltip: 'More',
           icon: const Icon(Icons.more_horiz),
           style: IconButton.styleFrom(minimumSize: Size.square(sizes.tapFloor)),
-          onSelected: (a) => a.onPressed(),
+          onSelected: (a) => a.onPressed?.call(),
           itemBuilder: (_) => [
             for (final a in more)
               PopupMenuItem<QuietAction>(
@@ -159,7 +200,7 @@ class QuietRow extends StatelessWidget {
                   if (body != null) ...[body!, SizedBox(height: sizes.gap)],
                   if (buttons.isNotEmpty)
                     Wrap(
-                      spacing: sizes.gap,
+                      spacing: tight ? sizes.gapSmall : sizes.gap,
                       runSpacing: sizes.gapSmall,
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: buttons,
@@ -213,6 +254,7 @@ class MainButton extends StatelessWidget {
     required this.label,
     required this.minimumSize,
     this.icon,
+    this.padding,
   });
 
   final VoidCallback? onPressed;
@@ -220,13 +262,19 @@ class MainButton extends StatelessWidget {
   final Widget? icon;
   final Size minimumSize;
 
+  /// Null: the button's own.
+  final EdgeInsets? padding;
+
   @override
   Widget build(BuildContext context) {
     final filled =
         Theme.of(context).extension<DhruvaColors>()?.filledButtons ?? true;
     final icon = this.icon;
     if (filled) {
-      final style = FilledButton.styleFrom(minimumSize: minimumSize);
+      final style = FilledButton.styleFrom(
+        minimumSize: minimumSize,
+        padding: padding,
+      );
       return icon == null
           ? FilledButton(style: style, onPressed: onPressed, child: label)
           : FilledButton.icon(
@@ -236,7 +284,10 @@ class MainButton extends StatelessWidget {
               label: label,
             );
     }
-    final style = OutlinedButton.styleFrom(minimumSize: minimumSize);
+    final style = OutlinedButton.styleFrom(
+      minimumSize: minimumSize,
+      padding: padding,
+    );
     return icon == null
         ? OutlinedButton(style: style, onPressed: onPressed, child: label)
         : OutlinedButton.icon(
