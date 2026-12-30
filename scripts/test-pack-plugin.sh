@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0 OR MIT
+# SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Tests the manifest check of scripts/pack-plugin.sh: a top-level key or table
 # that Dhruva does not know is refused by name before anything is packed, and
@@ -54,7 +54,7 @@ source = "https://example.org/p"'
 packs "the fixed keys" "$base"
 packs "every known key and table, comments and blank lines" "# unknown = 1
 $base
-description = \"icon = 1\"   # icon = 2
+description = \"later = 1\"   # later = 2
 
   memory_mib = 64
 storage_mib = 8 # [appearance]
@@ -64,8 +64,8 @@ network = \"Gets data\"
 
   [network]
 hosts = [
-  \"a.example.org\", # ] icon = 1
-  # icon = 2
+  \"a.example.org\", # ] later = 1
+  # later = 2
   \"b.example.org\",
 ]"
 packs "keys inside tables are not top-level keys" "$base
@@ -78,7 +78,7 @@ permissions.network = \"x\"
 network . hosts = [\"a.example.org\"]"
 packs "a multi-line string" "$base
 description = \"\"\"
-icon = 1
+later = 1
 [appearance]
 a \\\"\"\" quote, and # no comment
   [files]
@@ -86,17 +86,17 @@ a \\\"\"\" quote, and # no comment
 memory_mib = 64"
 packs "a multi-line literal string that ends in a quote" "$base
 description = '''
-icon = 1
+later = 1
 [appearance] \\'''' # done
 memory_mib = 64"
-refuses "an unknown key" "icon" "$base
-icon = \"i.svg\""
+refuses "an unknown key" "later" "$base
+later = \"i.svg\""
 refuses "a misspelt limit" "memory_mb" "$base
 memory_mb = 64"
-refuses "an indented unknown key" "icon" "$base
-    icon = 1"
-refuses "a quoted unknown key" "my icon" "$base
-\"my icon\" = 1"
+refuses "an indented unknown key" "later" "$base
+    later = 1"
+refuses "a quoted unknown key" "my later" "$base
+\"my later\" = 1"
 refuses "a dotted unknown key" "appearance" "$base
 appearance.colour = \"red\""
 refuses "an unknown table" "appearance" "$base
@@ -108,19 +108,19 @@ position = \"x\"
 [extra.more]"
 refuses "an unknown array of tables" "screens" "$base
 [[screens]]"
-refuses "a key after a multi-line string" "icon" "$base
+refuses "a key after a multi-line string" "later" "$base
 description = \"\"\"
 text\"\"\"\"
-icon = 1"
-refuses "a key after a multi-line array" "icon" "$base
+later = 1"
+refuses "a key after a multi-line array" "later" "$base
 description = [
   [\"]\", '['],
 ]
-icon = 1"
-refuses "a key after strings holding brackets" "icon" "$base
+later = 1"
+refuses "a key after strings holding brackets" "later" "$base
 description = \"[ { \\\" # '\"
-icon = 1"
-refuses "Windows line ends" "icon" "$(printf '%s\nicon = 1\n' "$base" | sed 's/$/\r/')"
+later = 1"
+refuses "Windows line ends" "later" "$(printf '%s\nlater = 1\n' "$base" | sed 's/$/\r/')"
 refuses "a [files] table" "[files]" "$base
   [files]"
 

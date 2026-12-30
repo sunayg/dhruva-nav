@@ -696,7 +696,7 @@ fn with_api(api: &str, extra: &str) -> Vec<u8> {
 
 /// Things a later Dhruva may add to `plugin.toml`.
 const FROM_LATER: &[&str] = &[
-    "icon = \"icon.svg\"\n",
+    "later = \"x\"\n",
     "[appearance]\ncolour = \"red\"\n",
     "[permissions]\nteleport = \"x\"\n",
     "[permissions]\nposition = { why = \"x\", every_s = 5 }\n",
@@ -753,7 +753,7 @@ fn an_unknown_top_level_key_is_skipped_and_grants_nothing() {
                 [network]\nhosts = [\"a.example.org\"]\n";
     let want = open_package(&with_api("0.2.0", base)).unwrap().manifest;
     for extra in [
-        format!("icon = \"icon.svg\"\n{base}"),
+        format!("later = \"x\"\n{base}"),
         format!("memory_mb = 1000\n{base}"),
         format!("{base}[appearance]\ncolour = \"red\"\n"),
         format!("{base}[more.permissions]\nposition = \"x\"\n[[more.hosts]]\nname = \"b.org\"\n"),
@@ -791,7 +791,7 @@ fn a_signature_covers_an_unknown_key() {
         "1.0.0",
         "0.2.0",
         "MIT",
-        "icon = \"one.svg\"\n",
+        "later = \"one\"\n",
         &[("plugin.wasm", COMPONENT)],
     );
     let (sig, pubf) = minisign(&sk, m.as_bytes(), true);
@@ -809,7 +809,7 @@ fn a_signature_covers_an_unknown_key() {
             key: sk.verifying_key().to_bytes()
         })
     );
-    let changed = m.replace("one.svg", "two.svg");
+    let changed = m.replace("later = \"one\"", "later = \"two\"");
     assert_eq!(
         verify(&open_package(&pack(&changed)).unwrap()),
         Err(PackageError::BadSignature)

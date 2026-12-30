@@ -408,7 +408,7 @@ fn an_installed_plugin_with_an_unknown_key_lists_starts_and_fetches() {
     let s = ok_server();
     let r = Rig::new(
         &[Spec {
-            extra: "icon = \"icon.svg\"\n",
+            extra: "later = \"x\"\n",
             ..spec(A)
         }],
         &s.cert_der,
