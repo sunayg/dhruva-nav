@@ -78,3 +78,13 @@ class MarkSymbolIcon extends StatelessWidget {
     return Icon(_icons[s], size: size, color: colour);
   }
 }
+
+/// The point of the symbol that belongs on the mark's position, as a
+/// fraction of the icon square (x right, y down): the tip of a pin, the
+/// foot of a flag's pole, the middle of anything else. The numbers are
+/// Material's 24-unit drawings of the glyphs.
+Offset markSymbolPoint(MarkSymbol s) => switch (s) {
+  MarkSymbol.pin || MarkSymbol.mob => const Offset(0.5, 22 / 24),
+  MarkSymbol.flag => const Offset(6 / 24, 21 / 24),
+  _ => const Offset(0.5, 0.5),
+};
