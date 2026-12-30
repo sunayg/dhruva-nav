@@ -867,7 +867,7 @@ checksum = "9e9de72ce2ad1f90dc62fa25f0f430ef85eb4b0d8fa0be4f30373bc40a21d28e"
 
 [[package]]
 name = "dhruva-charts"
-version = "1.0.0-beta.2"
+version = "1.0.0-beta.3"
 dependencies = [
  "dhruva-cm93",
  "dhruva-core",
@@ -886,7 +886,7 @@ dependencies = [
 
 [[package]]
 name = "dhruva-cm93"
-version = "1.0.0-beta.2"
+version = "1.0.0-beta.3"
 dependencies = [
  "dhruva-core",
  "dhruva-s57",
@@ -898,7 +898,7 @@ dependencies = [
 
 [[package]]
 name = "dhruva-core"
-version = "1.0.0-beta.2"
+version = "1.0.0-beta.3"
 dependencies = [
  "chrono",
  "serde",
@@ -908,7 +908,7 @@ dependencies = [
 
 [[package]]
 name = "dhruva-download"
-version = "1.0.0-beta.2"
+version = "1.0.0-beta.3"
 dependencies = [
  "dhruva-core",
  "dhruva-download",
@@ -925,7 +925,7 @@ dependencies = [
 
 [[package]]
 name = "dhruva-engine"
-version = "1.0.0-beta.2"
+version = "1.0.0-beta.3"
 dependencies = [
  "base64 0.22.1",
  "blake2",
@@ -968,7 +968,7 @@ dependencies = [
 
 [[package]]
 name = "dhruva-gpx"
-version = "1.0.0-beta.2"
+version = "1.0.0-beta.3"
 dependencies = [
  "chrono",
  "dhruva-core",
@@ -1009,7 +1009,7 @@ dependencies = [
 
 [[package]]
 name = "dhruva-s52"
-version = "1.0.0-beta.2"
+version = "1.0.0-beta.3"
 dependencies = [
  "dhruva-core",
  "dhruva-s57",
@@ -1027,7 +1027,7 @@ dependencies = [
 
 [[package]]
 name = "dhruva-s57"
-version = "1.0.0-beta.2"
+version = "1.0.0-beta.3"
 dependencies = [
  "dhruva-core",
  "log",
@@ -1039,7 +1039,7 @@ dependencies = [
 
 [[package]]
 name = "dhruva-tides"
-version = "1.0.0-beta.2"
+version = "1.0.0-beta.3"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -1052,7 +1052,7 @@ dependencies = [
 
 [[package]]
 name = "dhruva_bridge"
-version = "1.0.0-beta.2"
+version = "1.0.0-beta.3"
 dependencies = [
  "chrono",
  "dhruva-charts",
