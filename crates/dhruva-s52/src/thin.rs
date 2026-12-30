@@ -36,6 +36,16 @@ pub fn is_major_light(f: &Feature) -> bool {
     f.class == "LIGHTS" && number(f, "VALNMR").is_some_and(|r| r >= MAJOR_LIGHT_NM)
 }
 
+/// Whether an object is part of a lighthouse: a major light, or the
+/// structure at its place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Lighthouse {
+    No,
+    /// The light has no structure drawn at its place.
+    Bare,
+    Towered,
+}
+
 /// Whether an object of this class, at the place of a major light, is the
 /// light itself or the structure it stands on.
 pub(crate) fn is_lighthouse_part(class: &str) -> bool {
@@ -92,17 +102,20 @@ pub(crate) fn show_from(f: &Feature) -> Option<f64> {
 fn thin_instructions(
     f: &Feature,
     scale: f64,
-    major: bool,
+    lighthouse: Lighthouse,
     instructions: &mut Vec<(Instruction, u8)>,
 ) {
     if scale > MID
-        && !major
+        && lighthouse != Lighthouse::Towered
         && instructions
             .iter()
             .any(|(i, _)| matches!(i, Instruction::Arc { .. }))
     {
         let priority = instructions.first().map_or(0, |&(_, p)| p);
-        instructions.retain(|(i, _)| matches!(i, Instruction::Text { .. }));
+        // A major light keeps its rings, with the flare to mark the middle.
+        if lighthouse == Lighthouse::No {
+            instructions.retain(|(i, _)| matches!(i, Instruction::Text { .. }));
+        }
         instructions.push((
             Instruction::Symbol {
                 name: FLARE.to_string(),
@@ -165,7 +178,7 @@ pub(crate) fn thin<'l>(
     source: CellSource,
     s: &S52Settings,
     scale: f64,
-    major: bool,
+    lighthouse: Lighthouse,
 ) -> Option<Shown<'l>> {
     if source != CellSource::Cm93 || s.category == DisplayCategory::Other {
         return Some(shown);
@@ -177,10 +190,10 @@ pub(crate) fn thin<'l>(
     else {
         return Some(shown);
     };
-    if !major && show_from(f).is_some_and(|limit| scale > limit) {
+    if lighthouse == Lighthouse::No && show_from(f).is_some_and(|limit| scale > limit) {
         return None;
     }
-    thin_instructions(f, scale, major, &mut instructions);
+    thin_instructions(f, scale, lighthouse, &mut instructions);
     (!instructions.is_empty()).then_some(Shown::Drawn {
         lookup,
         instructions,
@@ -313,10 +326,10 @@ mod tests {
     fn a_built_up_area_loses_its_name_and_symbol_above_80000() {
         let f = feature("BUAARE", Prim::Area, &[]);
         let mut v = vec![symbol("BUAARE02"), text()];
-        thin_instructions(&f, NEAR * 1.01, false, &mut v);
+        thin_instructions(&f, NEAR * 1.01, Lighthouse::No, &mut v);
         assert!(v.is_empty(), "{}", v.len());
         let mut v = vec![symbol("BUAARE02"), text()];
-        thin_instructions(&f, NEAR * 0.99, false, &mut v);
+        thin_instructions(&f, NEAR * 0.99, Lighthouse::No, &mut v);
         assert_eq!(v.len(), 2);
     }
 
@@ -325,7 +338,7 @@ mod tests {
         for class in ["WRECKS", "OBSTRN", "UWTROC"] {
             let f = feature(class, Prim::Area, &[]);
             let mut v = vec![symbol("ISODGR01")];
-            thin_instructions(&f, 5_000_000.0, false, &mut v);
+            thin_instructions(&f, 5_000_000.0, Lighthouse::No, &mut v);
             assert_eq!(v.len(), 1, "{class}");
         }
     }
@@ -335,12 +348,12 @@ mod tests {
         for class in ["TSSLPT", "ISTZNE", "PRCARE", "DWRTPT"] {
             let f = feature(class, Prim::Area, &[]);
             let mut v = vec![symbol("TSSLPT51")];
-            thin_instructions(&f, 5_000_000.0, false, &mut v);
+            thin_instructions(&f, 5_000_000.0, Lighthouse::No, &mut v);
             assert_eq!(v.len(), 1, "{class}");
         }
         let f = feature("RESARE", Prim::Area, &[]);
         let mut v = vec![symbol("RESARE51")];
-        thin_instructions(&f, NEAR * 1.01, false, &mut v);
+        thin_instructions(&f, NEAR * 1.01, Lighthouse::No, &mut v);
         assert!(v.is_empty());
     }
 
@@ -348,7 +361,7 @@ mod tests {
     fn a_point_keeps_its_symbol() {
         let f = feature("BOYLAT", Prim::Point, &[]);
         let mut v = vec![symbol("BOYLAT14")];
-        thin_instructions(&f, 5_000_000.0, false, &mut v);
+        thin_instructions(&f, 5_000_000.0, Lighthouse::No, &mut v);
         assert_eq!(v.len(), 1);
     }
 

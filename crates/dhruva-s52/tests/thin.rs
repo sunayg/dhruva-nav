@@ -697,3 +697,96 @@ fn a_major_lights_text_is_not_dropped_for_the_marks_round_it() {
         0
     );
 }
+
+#[test]
+fn a_major_light_without_a_tower_has_a_flare_in_its_ring() {
+    let s = standard();
+    let flare = lib().symbol("LIGHTS13").unwrap().id;
+    let attrs: &[(&str, &str)] = &[("VALNMR", "20"), ("COLOUR", "1"), ("LITCHR", "2")];
+    let bare = list_of(CellSource::Cm93, "LIGHTS", Point, attrs, &s, 300_000.0);
+    assert!(symbol_ids(&bare).contains(&flare), "an empty ring");
+    assert!(lines(&bare) > 0, "no ring");
+    let towered = lighthouse(CellSource::Cm93, "20", &s, 300_000.0);
+    assert!(!symbol_ids(&towered).contains(&flare));
+}
+
+#[test]
+fn a_major_lights_text_gives_way_to_other_texts() {
+    let s = with_light_text(DisplayCategory::Other);
+    let (t, ppm) = view(300_000.0);
+    let light = |dx: f64| {
+        let mut f = feature(
+            "LIGHTS",
+            Point,
+            &[
+                ("VALNMR", "20"),
+                ("COLOUR", "1"),
+                ("LITCHR", "2"),
+                ("SIGPER", "10"),
+            ],
+            t,
+        );
+        let p = at_units(t, 1500.0 + dx, 2048.0);
+        f.geometry = Geometry::Point(p);
+        f.bounds = bounds_of(&[p]);
+        f
+    };
+    let texts = |features: Vec<Feature>| {
+        let c = cell(CellSource::Cm93, t, features);
+        let req = VectorRequest {
+            tile: t,
+            settings: s.clone(),
+            px_per_mm: ppm,
+            clip_out: Vec::new(),
+        };
+        light_texts(&build_draw_list(&[&c], &req, lib()))
+    };
+    assert_eq!(texts(vec![backdrop(t), light(0.0)]), 1);
+    // Two so close that their texts would print over each other.
+    assert_eq!(texts(vec![backdrop(t), light(0.0), light(40.0)]), 1);
+}
+
+#[test]
+fn a_bridge_clearance_comes_before_a_major_lights_text() {
+    let s = with_light_text(DisplayCategory::Other);
+    let (t, ppm) = view(50_000.0);
+    let bridge = || feature("BRIDGE", Line, &[("VERCLR", "12.0"), ("CATBRG", "1")], t);
+    let clearances = |features: Vec<Feature>| {
+        let c = cell(CellSource::S57, t, features);
+        let req = VectorRequest {
+            tile: t,
+            settings: s.clone(),
+            px_per_mm: ppm,
+            clip_out: Vec::new(),
+        };
+        build_draw_list(&[&c], &req, lib())
+            .items
+            .iter()
+            .filter(|i| matches!(i, DrawItem::Text { text, .. } if text.starts_with("clr")))
+            .count()
+    };
+    let alone = clearances(vec![backdrop(t), bridge()]);
+    assert!(alone > 0, "no clearance to test with");
+    // Lights all round the bridge, so one text is sure to be in the way.
+    let mut features = vec![backdrop(t), bridge()];
+    for x in (1000..3200).step_by(100) {
+        for y in (1800..2300).step_by(100) {
+            let mut f = feature(
+                "LIGHTS",
+                Point,
+                &[
+                    ("VALNMR", "20"),
+                    ("COLOUR", "1"),
+                    ("LITCHR", "2"),
+                    ("SIGPER", "10"),
+                ],
+                t,
+            );
+            let p = at_units(t, f64::from(x), f64::from(y));
+            f.geometry = Geometry::Point(p);
+            f.bounds = bounds_of(&[p]);
+            features.push(f);
+        }
+    }
+    assert_eq!(clearances(features), alone);
+}

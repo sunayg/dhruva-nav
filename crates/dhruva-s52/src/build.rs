@@ -88,9 +88,9 @@ use crate::csp;
 use crate::drawlist::{self, DrawItem, DrawList};
 use crate::hpgl::HpglDrawing;
 use crate::instruction::{self, Instruction, LineKind, Parsed, Rotation};
-use crate::labels::{Placer, Rect};
+use crate::labels::{GivesWay, Placer, Rect};
 use crate::tessellate::{self, P, Square};
-use crate::thin::{is_lighthouse_part, is_major_light, symbol_size, thin};
+use crate::thin::{Lighthouse, is_lighthouse_part, is_major_light, symbol_size, thin};
 use crate::{
     CellContext, Library, Lookup, RASTER_MM_PER_PX, S52Settings, SymbolDef, portray,
     portray_lookup, scamin_exempt, select_lookup,
@@ -760,7 +760,7 @@ struct Label {
     section: usize,
     priority: u8,
     rank: u8,
-    force: bool,
+    gives_way: GivesWay,
     /// Text of an S-52 group under 20: placed before other text.
     important: bool,
     seq: u64,
@@ -827,6 +827,8 @@ struct Builder<'a> {
     edge_top: HashMap<u32, u8>,
     /// Positions of the major lights of the cell being built.
     major_lights: HashSet<(u64, u64)>,
+    /// Those of them with a tower or other structure to mark the place.
+    towered: HashSet<(u64, u64)>,
 }
 
 /// The classes `cm93.cpp` 2300-2316 marks as aids to navigation besides
@@ -905,6 +907,7 @@ pub fn build_draw_list_ranked(
         lc_reach: lc_reach_mm(lib) * units_per_mm,
         edge_top: HashMap::new(),
         major_lights: HashSet::new(),
+        towered: HashSet::new(),
     };
     // One entry per raster ring: its chart's scale and rank, and the ring.
     let raster: Vec<(u32, u32, Vec<P>)> = req
@@ -1111,13 +1114,26 @@ impl Builder<'_> {
             .filter(|f| is_major_light(f))
             .filter_map(place)
             .collect();
+        self.towered = cell
+            .features_in(&wide)
+            .filter(|f| f.class != "LIGHTS" && self.major(f))
+            .filter(|f| shown(f, self.lib, self.s, &ctx, self.scale).is_some())
+            .filter_map(place)
+            .collect();
         let drawn: Vec<(&Feature, Shown)> = cell
             .features_in(&wide)
             .filter_map(|f| {
                 let shown = shown(f, self.lib, self.s, &ctx, self.scale)?;
                 Some((
                     f,
-                    thin(shown, f, self.source, self.s, self.scale, self.major(f))?,
+                    thin(
+                        shown,
+                        f,
+                        self.source,
+                        self.s,
+                        self.scale,
+                        self.light_rank(f),
+                    )?,
                 ))
             })
             .collect();
@@ -1444,11 +1460,11 @@ impl Builder<'_> {
                         owner,
                         covered,
                     );
-                    // The text of a major light is never dropped for the marks
-                    // and depths round it.
+                    // The text of a major light is not dropped for the marks
+                    // and depths round it, only for another text.
                     if f.class == "LIGHTS" && self.major(f) {
                         for l in &mut self.labels[before..] {
-                            l.force = true;
+                            l.gives_way = GivesWay::ToTexts;
                         }
                     }
                 }
@@ -1690,6 +1706,14 @@ impl Builder<'_> {
         is_lighthouse_part(&f.class) && place(f).is_some_and(|p| self.major_lights.contains(&p))
     }
 
+    fn light_rank(&self, f: &Feature) -> Lighthouse {
+        match (self.major(f), place(f)) {
+            (true, Some(p)) if self.towered.contains(&p) => Lighthouse::Towered,
+            (true, _) => Lighthouse::Bare,
+            _ => Lighthouse::No,
+        }
+    }
+
     /// The longest side, in millimetres at full size, of the largest symbol
     /// of `group`.
     fn largest_symbol_mm(&self, group: &[(u16, f32)]) -> f64 {
@@ -1754,7 +1778,7 @@ impl Builder<'_> {
             priority,
             rank: RANK_SYMBOL,
             // Ruling R17: a symbol is never dropped by placement.
-            force: true,
+            gives_way: GivesWay::Never,
             important: false,
             seq,
             owned: self.fr.owns(w),
@@ -1819,7 +1843,7 @@ impl Builder<'_> {
             section,
             priority,
             rank: RANK_TEXT,
-            force: false,
+            gives_way: GivesWay::ToAll,
             important: group < IMPORTANT_TEXT_GROUP,
             seq,
             owned: self.fr.owns(w),
@@ -2369,8 +2393,9 @@ impl Builder<'_> {
         let mut labels = std::mem::take(&mut self.labels);
         labels.sort_by_key(|l| {
             (
-                !l.force,
+                l.gives_way != GivesWay::Never,
                 !l.important,
+                l.gives_way,
                 std::cmp::Reverse(l.priority),
                 l.rank,
                 l.section,
@@ -2380,7 +2405,7 @@ impl Builder<'_> {
         let mut placer = Placer::default();
         let mut out = Vec::new();
         for l in labels {
-            if placer.place(&l.boxes, l.owner, l.force) && l.owned {
+            if placer.place(&l.boxes, l.owner, l.gives_way) && l.owned {
                 for item in l.items {
                     out.push((l.priority, l.rank, l.seq, item));
                 }
@@ -2716,6 +2741,7 @@ mod tests {
             lc_reach: 0.0,
             edge_top: HashMap::new(),
             major_lights: HashSet::new(),
+            towered: HashSet::new(),
         };
         b.sections.push(Section::default());
         b

@@ -116,9 +116,12 @@ fn rank(o: &ChartObject) -> Option<u8> {
 }
 
 /// Whether `o` is the rock (or other danger) a lighthouse stands on: a tap
-/// there is for the lighthouse. A danger beside it still comes first.
-fn under_lighthouse(o: &ChartObject) -> bool {
-    o.lighthouse && matches!(o.class.as_str(), "WRECKS" | "UWTROC" | "OBSTRN")
+/// there is for the lighthouse, if its light is among the tapped `objects`.
+/// A danger beside it still comes first.
+fn under_lighthouse(o: &ChartObject, objects: &[ChartObject]) -> bool {
+    o.lighthouse
+        && objects.iter().any(|l| l.lighthouse && l.class == "LIGHTS")
+        && matches!(o.class.as_str(), "WRECKS" | "UWTROC" | "OBSTRN")
 }
 
 /// Whether the class is about the chart and not about the place.
@@ -131,7 +134,16 @@ pub(crate) fn main_and_depth(objects: &[ChartObject]) -> (Option<usize>, Option<
     let main = objects
         .iter()
         .enumerate()
-        .filter_map(|(i, o)| Some((if under_lighthouse(o) { 3 } else { rank(o)? }, i)))
+        .filter_map(|(i, o)| {
+            Some((
+                if under_lighthouse(o, objects) {
+                    3
+                } else {
+                    rank(o)?
+                },
+                i,
+            ))
+        })
         .min()
         .map(|(_, i)| i);
     let sounding = objects
@@ -346,6 +358,9 @@ mod tests {
         assert_eq!(main_and_depth(&beside).0, Some(2));
         let buoy = [at("UWTROC"), at("LIGHTS"), object("BOYLAT", Prim::Point)];
         assert_eq!(main_and_depth(&buoy).0, Some(2));
+        // The light is not shown: the rock is what was tapped.
+        let hidden = [at("TOWERS"), object("LIGHTS", Prim::Point), at("UWTROC")];
+        assert_eq!(main_and_depth(&hidden).0, Some(2));
         // The rock is still told.
         assert!(is_notice("UWTROC"));
     }
