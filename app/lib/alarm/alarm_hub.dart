@@ -18,6 +18,10 @@ import '../anchor/alarm_service.dart';
 
 enum AlarmKind { anchor, mob }
 
+/// Told by both watches when the alarm sound did not start. What went
+/// wrong is in the log only: it is no help to a person in an emergency.
+const noAlarmSoundText = 'NO ALARM SOUND. Stay on watch.';
+
 /// The longest the hub waits for the alarm player to stop. The player
 /// bounds its own stop the same way and throws; either way the failure is
 /// told.
@@ -182,9 +186,8 @@ class AlarmHub extends ChangeNotifier {
           // while still active (then it did start).
           unawaited(start.then(_afterLateStart, onError: (_) {}));
         } catch (e) {
-          err =
-              'The alarm service could not start ($e). '
-              'Keep Dhruva open with the screen on.';
+          debugPrint('Alarm hub: the service did not start: $e');
+          err = serviceCouldNotStartText;
         }
         String? warning;
         try {

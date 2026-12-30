@@ -1271,13 +1271,9 @@ class FakeEngineApi extends EngineApi {
     }
     config = AnchorConfigDto(anchor: pos, radiusM: radiusM);
     restoreError = null;
+    // As the engine: no distance until a good fix after arming.
     emitAnchor(
-      const AnchorStateDto(
-        kind: AnchorStateKind.watching,
-        isAlarm: false,
-        distanceM: 0,
-        bearingDeg: 0,
-      ),
+      const AnchorStateDto(kind: AnchorStateKind.watching, isAlarm: false),
     );
   }
 
@@ -2018,6 +2014,18 @@ class FakeEngineApi extends EngineApi {
         if (m.pos == null) m.number,
     ];
     final route = mob.suspendedRoute;
+    // Each mark with a position is kept as a mark, and the engine says so.
+    for (final m in mob.marks) {
+      if (m.pos case final pos?) {
+        waypoints.removeWhere((w) => w.id == m.id);
+        waypoints.add(
+          WaypointDto(id: m.id, name: 'MOB ${m.number}', pos: pos, sym: 'mob'),
+        );
+      }
+    }
+    if (saved > 0) {
+      emit(const EngineEventDto(kind: EngineEventKind.dataChanged));
+    }
     emitMob(
       const MobStateDto(
         active: false,

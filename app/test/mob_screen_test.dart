@@ -5,7 +5,7 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:dhruva/gps/gps_off.dart';
-import 'package:dhruva/anchor/alarm_service.dart' show alarmLimitation;
+import 'package:dhruva/anchor/alarm_service.dart' show alarmLimitationShort;
 import 'package:dhruva/alarm/alarm_hub.dart';
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
@@ -971,9 +971,10 @@ void main() {
           await tester.pump(const Duration(milliseconds: 100));
           // While it sounds, the screen says the alarm has no sound.
           expect(
-            inScreen(find.textContaining('THE MOB ALARM SOUND FAILED')),
+            inScreen(find.text('NO ALARM SOUND. Stay on watch.')),
             findsOneWidget,
           );
+          expect(find.textContaining('no audio device'), findsNothing);
           // Silence works at the engine, but the player cannot stop: the
           // screen keeps Silence and says so.
           player.failStop = StateError('player hung');
@@ -981,9 +982,10 @@ void main() {
           await tester.pump(const Duration(milliseconds: 100));
           expect(silence, findsOneWidget);
           expect(
-            inScreen(find.textContaining('could not be stopped')),
+            inScreen(find.text('Sound may still be on — tap Silence again.')),
             findsOneWidget,
           );
+          expect(find.textContaining('player hung'), findsNothing);
           // On the chart, with the strip, a failed stop shows there too.
           player.failStop = null;
           await tester.tap(silence);
@@ -996,9 +998,10 @@ void main() {
           api.emitMob(_silenced(api.mob));
           await tester.pump(const Duration(milliseconds: 100));
           expect(
-            inStrip(find.textContaining('could not be stopped')),
+            inStrip(find.text('Sound may still be on — tap Silence again.')),
             findsOneWidget,
           );
+          expect(find.textContaining('player hung'), findsNothing);
         });
 
         testWidgets('strip_shows_the_alarm_limitation_once', (tester) async {
@@ -1007,8 +1010,8 @@ void main() {
           await toChart(tester);
           await tester.pump(const Duration(milliseconds: 100));
           // The test host is not Android, so the text applies.
-          expect(alarmLimitation, isNotNull);
-          expect(inStrip(find.text(alarmLimitation!)), findsOneWidget);
+          expect(alarmLimitationShort, isNotNull);
+          expect(inStrip(find.text(alarmLimitationShort!)), findsOneWidget);
         });
 
         testWidgets('press_error_sits_with_the_strip', (tester) async {
@@ -2279,10 +2282,7 @@ void main() {
               ),
             ),
           ),
-          (
-            'sound error',
-            inStrip(find.textContaining('THE MOB ALARM SOUND FAILED')),
-          ),
+          ('sound error', inStrip(find.text('NO ALARM SOUND. Stay on watch.'))),
           (
             'not saved',
             inStrip(find.text('MOB NOT SAVED — will be lost if Dhruva closes')),
@@ -2987,7 +2987,7 @@ void main() {
                 'sound error',
                 find.descendant(
                   of: strip,
-                  matching: find.textContaining('THE MOB ALARM SOUND FAILED'),
+                  matching: find.text('NO ALARM SOUND. Stay on watch.'),
                 ),
               ),
             ]);

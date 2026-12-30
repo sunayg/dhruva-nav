@@ -160,6 +160,30 @@ fn arm_refused_until_boat_gps() {
 }
 
 #[test]
+fn a_first_good_fix_right_at_the_anchor_is_sent() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = open(config(dir.path(), &clock));
+    e.set_boat_gps(true).unwrap();
+    e.push_fix(fix_at(start(), &clock));
+    let rx = e.subscribe();
+    e.arm_anchor(None, 30.0).unwrap();
+    let watching = |rx: &std::sync::mpsc::Receiver<EngineEvent>| {
+        rx.try_iter()
+            .filter_map(|ev| match ev {
+                EngineEvent::Anchor(AnchorState::Watching { distance_m, .. }) => Some(distance_m),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(watching(&rx), [None], "armed: no fix since");
+    // A boat at rest on the anchor: 0 m, which is now known.
+    clock.advance(1);
+    e.push_fix(fix_at(start(), &clock));
+    assert_eq!(watching(&rx), [Some(0.0)]);
+}
+
+#[test]
 fn arm_without_fix_is_no_fix() {
     let dir = TempDir::new().unwrap();
     let clock = FakeClock::new();

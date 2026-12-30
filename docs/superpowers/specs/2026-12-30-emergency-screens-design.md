@@ -38,6 +38,9 @@ the user as slower); the drawing and arrow from engine state alone (chosen).
 - `AnchorState::Dragging` also carries the bearing from the anchor to the
   boat. `GpsLost` and `PoorAccuracy` carry the last good distance and bearing,
   if there was one. Display only: no alarm rule changes.
+- `AnchorState::Watching` carries no distance or bearing until a good fix
+  since arming; then it does, also at exactly 0 m. The app shows "Waiting for
+  GPS…" only while there is none.
 
 ## MOB screen
 
@@ -82,6 +85,9 @@ shows.
 While the alarm sounds, or may, the strip also has its cause and a full-size
 **Silence**; the note that only repeats the cause is left out. It never scrolls.
 On a short screen the numbers then keep their size at large text.
+To keep it low: on a computer it says only "Keep Dhruva open and the computer
+awake.", and it leaves out "SIMULATED" while the SIMULATOR banner is up right
+under it.
 
 ## Placing by hand
 
@@ -127,3 +133,21 @@ on the side away from the boat.
 - A stop that failed keeps the red screen, "SOUND MAY STILL BE ON" and Stop
   alarm. Closing anyway is **Close**, with "The sound may still be on." above.
 - The red button's line is "Man overboard: hold 1 s", next to the button.
+
+## Failures on these screens
+
+No exception text is shown; it goes to the log. A sound that did not start
+says "NO ALARM SOUND. Stay on watch.", one that did not stop "Sound may still
+be on — tap … again.", and a failed engine call adds only the engine's own
+words.
+
+## Anchor page
+
+It fits a laptop: smaller words and gaps, and the buttons **Drop anchor** and
+**Turn off** (under the line that says the watch is on; a screen reader says
+"Turn the anchor watch off").
+
+## Dialogs at Dusk and Night
+
+A dialog has the same ground as the page under it, so it has a thin border in
+the theme's colour (red at Night). Day is unchanged.

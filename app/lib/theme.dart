@@ -254,6 +254,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.gapLarge,
     required this.noteBorder,
     required this.mobButton,
+    required this.dialogRadius,
     required this.dialogMaxWidth,
     required this.dialogComfortWidth,
     required this.dialogLeastWidth,
@@ -336,6 +337,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.anchorPickBeside,
     required this.anchorText,
     required this.anchorSmallText,
+    required this.soundStripMin,
   });
 
   static const comfortable = DhruvaSizes._(
@@ -384,6 +386,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     gapLarge: 16,
     noteBorder: 3,
     mobButton: 64,
+    dialogRadius: 28,
     dialogMaxWidth: 560,
     dialogComfortWidth: 400,
     dialogLeastWidth: 240,
@@ -466,6 +469,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     anchorPickBeside: 300,
     anchorText: 20,
     anchorSmallText: 16,
+    soundStripMin: 72,
   );
 
   static const compact = DhruvaSizes._(
@@ -514,6 +518,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     gapLarge: 12,
     noteBorder: 2,
     mobButton: 48,
+    dialogRadius: 28,
     dialogMaxWidth: 560,
     dialogComfortWidth: 400,
     dialogLeastWidth: 240,
@@ -596,6 +601,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     anchorPickBeside: 300,
     anchorText: 18,
     anchorSmallText: 14,
+    soundStripMin: 72,
   );
 
   static DhruvaSizes forDensity(UiDensity d) => switch (d) {
@@ -718,6 +724,9 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
 
   /// The man-overboard button: round, and its whole area is the hold target.
   final double mobButton;
+
+  /// A dialog's corner, as Flutter's own.
+  final double dialogRadius;
 
   /// Dialogs (see `showClearDialog`): the widest one; the room beside the
   /// MOB button that is comfortable for one; and the least width and height
@@ -914,6 +923,10 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   final double anchorDrawingMin;
   final double anchorColumnsMin;
   final double anchorPickBeside;
+
+  /// The least height of the "sound may still be on" strip: its Stop is
+  /// full size in every size.
+  final double soundStripMin;
 
   /// That screen's lines and buttons, and its smaller words.
   final double anchorText;
@@ -1182,6 +1195,15 @@ abstract final class DhruvaTheme {
       dialogTheme: DialogThemeData(
         backgroundColor: background,
         surfaceTintColor: const Color(0x00000000),
+        // At Dusk and Night the barrier cannot set a dialog apart from the
+        // page it covers, whose ground it shares: a thin edge does. The
+        // corners are Flutter's own.
+        shape: brightness == Brightness.dark
+            ? RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(sizes.dialogRadius),
+                side: BorderSide(color: accent, width: sizes.noteBorder),
+              )
+            : null,
         titleTextStyle: textTheme.titleLarge,
         contentTextStyle: textTheme.bodyLarge,
         barrierColor: _black.withAlpha(0x99),
