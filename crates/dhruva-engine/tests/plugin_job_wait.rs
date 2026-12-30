@@ -480,7 +480,10 @@ fn an_unread_fetch_ends_with_the_job() {
     let fetch = r.send(&h, A, Request::StartFetch(get(&url(&s))));
     came.recv_timeout(WAIT).expect("the fetch started");
     done(&h, job);
-    r.engine.plugins_barrier();
+    // Asked on the same connection, so the engine has read `done` before it.
+    // (A barrier skips that queue, and the reply could still get out.)
+    let next = Request::NextPress { job: 7 };
+    assert_eq!(r.ask(&h, A, next), Err(HostError::NotAllowed));
     go.send(()).unwrap();
     assert!(
         h.wait_for(
