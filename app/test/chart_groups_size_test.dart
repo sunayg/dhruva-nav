@@ -370,6 +370,11 @@ void main() {
           final sheet = find.byKey(const Key('groupSheet'));
           expect(sheet, findsOneWidget);
           expect(tester.takeException(), isNull);
+          // The groups are one tap down.
+          final showing = find.byKey(const Key('showingRow'));
+          expect(tester.getSize(showing).height, greaterThanOrEqualTo(min));
+          await tester.tap(showing);
+          await tester.pumpAndSettle();
           for (final k in ['all', 'g1', 'g2']) {
             final row = find.byKey(Key('groupChoice_$k'));
             expect(
@@ -402,6 +407,8 @@ void main() {
               expect((e.widget as Material).color, isNot(white));
             }
           }
+          await tester.ensureVisible(find.byKey(const Key('groupChoice_g2')));
+          await tester.pumpAndSettle();
           await tester.tap(find.byKey(const Key('groupChoice_g2')));
           await tester.pumpAndSettle();
           expect(api.activeGroup, 'g2');
