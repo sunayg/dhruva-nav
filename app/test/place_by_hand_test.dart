@@ -8,6 +8,7 @@ import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/mob/mob_symbol.dart';
 import 'package:dhruva/mob/mob_watch.dart' show mobHoldDuration;
 import 'package:dhruva/settings/ui_prefs.dart';
+import 'package:dhruva/theme.dart';
 import 'package:dhruva/widgets/instrument_strip.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_map/flutter_map.dart';
@@ -69,8 +70,12 @@ Future<void> _settle(WidgetTester tester) async {
 
 void main() {
   late FakeEngineApi api;
+  late FakeAlarmPlayer player;
 
-  setUp(() => api = FakeEngineApi()..boat = true);
+  setUp(() {
+    api = FakeEngineApi()..boat = true;
+    player = FakeAlarmPlayer();
+  });
   tearDown(() => api.close());
 
   for (final ui in [UiSize.comfortable, UiSize.compact]) {
@@ -94,7 +99,7 @@ void main() {
               api: api,
               initialSize: ui,
               alarmService: FakeAlarmService(),
-              alarmPlayer: FakeAlarmPlayer(),
+              alarmPlayer: player,
             ),
           );
           await tester.pump(const Duration(milliseconds: 100));
@@ -154,6 +159,179 @@ void main() {
           final map = tester.widget<FlutterMap>(find.byType(FlutterMap));
           map.mapController!.move(LatLng(_spot.lat, _spot.lon), 12);
           await _settle(tester);
+        }
+
+        // #314: the lost GPS alarm leaves the crew on the chart, with
+        // Silence in the strip.
+        final strip = find.byKey(const Key('mobStrip'));
+        final silence = find.byKey(const Key('mobStripSilenceButton'));
+        Finder inStrip(String text) =>
+            find.descendant(of: strip, matching: find.text(text));
+
+        Future<void> loseGps(WidgetTester tester) async {
+          api.emitMob(_gpsLost());
+          await _settle(tester);
+        }
+
+        /// Silence is whole, on the screen and can be tapped.
+        void expectSilence(WidgetTester tester) {
+          expect(silence.hitTestable(), findsOneWidget);
+          final r = tester.getRect(silence);
+          expect(r.height, greaterThanOrEqualTo(56));
+          expect(r.top, greaterThanOrEqualTo(0));
+          expect(r.left, greaterThanOrEqualTo(0));
+          expect(r.right, lessThanOrEqualTo(size.width));
+          expect(r.bottom, lessThanOrEqualTo(size.height));
+        }
+
+        void expectChartCross(WidgetTester tester) {
+          final chart = tester.getRect(find.byType(FlutterMap));
+          expect(tester.getCenter(_cross).dx, closeTo(chart.center.dx, 0.6));
+          expect(tester.getCenter(_cross).dy, closeTo(chart.center.dy, 0.6));
+          expectAt(camera(tester).center, _spot);
+        }
+
+        testWidgets('lost_gps_keeps_placing_with_silence_$where', (
+          tester,
+        ) async {
+          await aim(tester);
+          final panel = tester.getRect(_panel);
+          final mob = tester.getRect(_mob);
+          await loseGps(tester);
+          expect(player.playing, isTrue);
+          expect(find.byKey(const Key('mobScreen')), findsNothing);
+          // The panel keeps its place. On the short, wide screen the strips'
+          // column may widen to fit the new lines, as it does for any.
+          final after = tester.getRect(_panel);
+          expect(after.top, panel.top);
+          expect(after.bottom, panel.bottom);
+          expect(after.right, panel.right);
+          if (size != const Size(640, 360)) expect(after, panel);
+          expectChartCross(tester);
+          expect(inStrip('GPS LOST'), findsOneWidget);
+          expect(inStrip('MOB 1 has no position yet.'), findsOneWidget);
+          expect(
+            inStrip('GPS LOST — numbers are from the last fix'),
+            findsNothing,
+          );
+          expectSilence(tester);
+          expect(_mob, findsOneWidget);
+          expect(tester.getRect(_mob), mob);
+          expect(_place.hitTestable(), findsOneWidget);
+          expect(_cancel.hitTestable(), findsOneWidget);
+          expect(tester.takeException(), isNull);
+
+          await tester.tap(silence);
+          await _settle(tester);
+          expect(player.playing, isFalse);
+          expect(silence, findsNothing);
+          expect(find.byKey(const Key('mobScreen')), findsNothing);
+          expectChartCross(tester);
+          // The GPS lost notice is back in the strip, as it always was.
+          expect(_mob.hitTestable(), findsOneWidget);
+          debugDefaultTargetPlatformOverride = null;
+        });
+
+        testWidgets('place_while_sounding_keeps_silence_$where', (
+          tester,
+        ) async {
+          await aim(tester);
+          await loseGps(tester);
+          await tester.tap(_place);
+          await _settle(tester);
+          expectAt(LatLng(api.movedMobTo!.lat, api.movedMobTo!.lon), _spot);
+          expect(_panel, findsNothing);
+          expect(player.playing, isTrue);
+          expect(find.byKey(const Key('mobScreen')), findsNothing);
+          expectSilence(tester);
+          expect(_undo.hitTestable(), findsOneWidget);
+          expect(_mob, findsOneWidget);
+          expect(tester.takeException(), isNull);
+          debugDefaultTargetPlatformOverride = null;
+        });
+
+        testWidgets('cancel_while_sounding_keeps_silence_$where', (
+          tester,
+        ) async {
+          await aim(tester);
+          await loseGps(tester);
+          await tester.tap(_cancel);
+          await _settle(tester);
+          expect(_panel, findsNothing);
+          expect(player.playing, isTrue);
+          expect(find.byKey(const Key('mobScreen')), findsNothing);
+          expectSilence(tester);
+          expect(_mob, findsOneWidget);
+          expect(tester.takeException(), isNull);
+          debugDefaultTargetPlatformOverride = null;
+        });
+
+        testWidgets('a_failed_stop_keeps_silence_$where', (tester) async {
+          await aim(tester);
+          await loseGps(tester);
+          player.failStop = StateError('player hung');
+          await tester.tap(silence);
+          await _settle(tester);
+          expect(player.playing, isTrue);
+          expect(inStrip('ALARM MAY STILL BE ON'), findsOneWidget);
+          expectSilence(tester);
+          expect(_panel, findsOneWidget);
+          expectChartCross(tester);
+          expect(tester.takeException(), isNull);
+
+          player.failStop = null;
+          await tester.tap(silence);
+          await _settle(tester);
+          expect(player.playing, isFalse);
+          expect(silence, findsNothing);
+          debugDefaultTargetPlatformOverride = null;
+        });
+
+        testWidgets('monitor_lost_while_placing_keeps_silence_$where', (
+          tester,
+        ) async {
+          await aim(tester);
+          await api.close();
+          await _settle(tester);
+          expect(player.playing, isTrue);
+          expect(_panel, findsOneWidget);
+          expect(inStrip('MOB NOT MONITORED'), findsOneWidget);
+          expect(inStrip('Restart Dhruva.'), findsOneWidget);
+          expectSilence(tester);
+          expectChartCross(tester);
+          expect(tester.takeException(), isNull);
+          debugDefaultTargetPlatformOverride = null;
+        });
+
+        if (size.width < 1000) {
+          testWidgets('anchor_alarm_and_mob_silence_both_in_reach_$where', (
+            tester,
+          ) async {
+            api.config = const AnchorConfigDto(anchor: _boat, radiusM: 40);
+            api.anchor = const AnchorStateDto(
+              kind: AnchorStateKind.watching,
+              isAlarm: false,
+            );
+            await aim(tester);
+            await loseGps(tester);
+            api.emitAnchor(
+              const AnchorStateDto(
+                kind: AnchorStateKind.dragging,
+                isAlarm: true,
+                distanceM: 87,
+              ),
+            );
+            await _settle(tester);
+            expect(find.byKey(const Key('alarmScreen')), findsOneWidget);
+            final stop = find.byKey(const Key('stopAlarmButton'));
+            expect(stop.hitTestable(), findsOneWidget);
+            final r = tester.getRect(stop);
+            expect(r.height, greaterThanOrEqualTo(56));
+            expect(r.bottom, lessThanOrEqualTo(size.height));
+            expectSilence(tester);
+            expect(tester.takeException(), isNull);
+            debugDefaultTargetPlatformOverride = null;
+          });
         }
 
         testWidgets('starting_moves_the_chart_$where', (tester) async {
@@ -446,7 +624,63 @@ void main() {
       }
     }
   }
+
+  for (final mode in ColourModeDto.values) {
+    testWidgets('strip_silence_colours_come_from_the_theme_${mode.name}', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(360, 640);
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        DhruvaApp(
+          api: api,
+          initialMode: mode,
+          alarmService: FakeAlarmService(),
+          alarmPlayer: player,
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      api.emitMob(_state([_mark(1)]));
+      await _settle(tester);
+      await tester.tap(find.byKey(const Key('mobChartButton')));
+      await _settle(tester);
+      await tester.tap(find.byKey(const Key('mobStripPlaceButton')));
+      await _settle(tester);
+      api.emitMob(_gpsLost());
+      await _settle(tester);
+      final silence = find.byKey(const Key('mobStripSilenceButton'));
+      final colors = Theme.of(tester.element(silence))
+          .extension<DhruvaColors>()!;
+      final style = tester.widget<FilledButton>(silence).style!;
+      final background = style.backgroundColor!.resolve({})!;
+      final text = style.foregroundColor!.resolve({})!;
+      expect(background, colors.alarmSilenceBackground);
+      expect(text, colors.alarmSilenceText);
+      if (mode == ColourModeDto.night) {
+        for (final c in [background, text]) {
+          expect(c.r > 0.9 && c.g > 0.9 && c.b > 0.9, isFalse, reason: '$c');
+        }
+      }
+    });
+  }
 }
+
+/// The GPS lost with the press already silenced: a new, sounding cause.
+MobStateDto _gpsLost() => MobStateDto(
+  active: true,
+  marks: [_mark(1, lastKnown: _lastKnown)],
+  targetId: 'mob-mark-1',
+  causes: const [
+    MobCauseDto(kind: MobCauseKind.press, acknowledged: true),
+    MobCauseDto(kind: MobCauseKind.gpsLost, acknowledged: false),
+  ],
+  sounding: true,
+  elapsedS: 710,
+  tickSeq: 2,
+  restored: false,
+  simulatorNote: false,
+);
 
 /// What is painted of the message, not the margin round it.
 Rect _surface(WidgetTester tester) => tester.getRect(

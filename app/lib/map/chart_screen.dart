@@ -74,7 +74,7 @@ import '../plugins/place_pick.dart';
 import '../plugins/plugin_file_pick.dart';
 import '../plugins/plugin_layer.dart';
 import '../mob/mob_button.dart';
-import '../mob/mob_text.dart' show mobPositionText;
+import '../mob/mob_text.dart' show mobPositionText, mobShownPosition, mobTarget;
 import '../mob/mob_watch.dart';
 import '../widgets/app_text.dart';
 import '../widgets/bearing_text.dart';
@@ -516,6 +516,9 @@ class _ChartScreenState extends State<ChartScreen> {
   /// changes.
   String? _placingSeen;
 
+  /// [MobWatch.chartAsked] as last seen.
+  int _chartAskedSeen = 0;
+
   /// The placement that can still be taken back: the mark, where it was put
   /// and the marks there were then.
   ({String id, LatLonDto at, List<String> marks})? _undo;
@@ -557,6 +560,10 @@ class _ChartScreenState extends State<ChartScreen> {
       _noteHeights();
       if (mounted) setState(() {});
     }
+    if (widget.mob.chartAsked != _chartAskedSeen) {
+      _chartAskedSeen = widget.mob.chartAsked;
+      _showMobTarget();
+    }
     final undo = _undo;
     if (undo == null) return;
     final state = widget.mob.state;
@@ -568,6 +575,25 @@ class _ChartScreenState extends State<ChartScreen> {
         !listEquals([for (final m in state.marks) m.id], undo.marks)) {
       _dropUndo();
     }
+  }
+
+  /// The MOB screen gave way to the chart: show who is searched for
+  /// (#313). Never while placing: the cross stays where the crew has it.
+  void _showMobTarget() {
+    if (!mounted || !_mapReady || _placing) return;
+    final target = mobTarget(widget.mob.state);
+    if (target == null) return;
+    final at = mobShownPosition(target) ?? _fix?.pos;
+    if (at == null) return;
+    // With no mark yet, go on following: the mark will be at the boat.
+    if (target.pos != null) {
+      _following = false;
+      for (final spot in _tapped) {
+        spot.wasFollowing = false;
+      }
+    }
+    _map.move(toLatLng(at), math.max(_map.camera.zoom, 12));
+    setState(() {});
   }
 
   /// The cross starts on the mark, else its last known place, else the
@@ -832,6 +858,7 @@ class _ChartScreenState extends State<ChartScreen> {
     widget.mob.addListener(_alarmEndsPick);
     widget.mob.addListener(_onMobChanged);
     _placingSeen = widget.mob.placingId;
+    _chartAskedSeen = widget.mob.chartAsked;
     widget.watch.addListener(_checkViewArea);
     _chartTime.addListener(_live.changed);
     widget.gpsOff?.addListener(_onGpsChanged);
@@ -5584,12 +5611,25 @@ class _ChartScreenState extends State<ChartScreen> {
                                       onTapMark: _openMobMark,
                                     ),
                                   ),
-                                  if (widget.watch.config case final cfg?)
-                                    ...anchorLayers(
-                                      context,
-                                      cfg,
-                                      alarm: widget.watch.state.isAlarm,
-                                    ),
+                                  // Redrawn by the watch: with no GPS there
+                                  // is no fix to redraw it (#312).
+                                  ListenableBuilder(
+                                    listenable: widget.watch,
+                                    builder: (context, _) {
+                                      final cfg = widget.watch.config;
+                                      if (cfg == null) {
+                                        return const SizedBox.shrink();
+                                      }
+                                      return Stack(
+                                        fit: StackFit.expand,
+                                        children: anchorLayers(
+                                          context,
+                                          cfg,
+                                          alarm: widget.watch.state.isAlarm,
+                                        ),
+                                      );
+                                    },
+                                  ),
                                   ValueListenableBuilder<double?>(
                                     valueListenable: _anchorPreview,
                                     builder: (context, radius, _) {

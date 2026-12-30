@@ -288,6 +288,57 @@ void main() {
       expect(watch.showFullScreen, isFalse);
     });
 
+    // #314: a new cause while a mark is being placed stays on the chart.
+    const gpsLostCauses = [
+      MobCauseDto(kind: MobCauseKind.press, acknowledged: true),
+      MobCauseDto(kind: MobCauseKind.gpsLost, acknowledged: false),
+    ];
+
+    Future<void> silencedAtStrip(WidgetTester tester) async {
+      watch.start();
+      watch.press();
+      await settle(tester);
+      watch.silence();
+      await settle(tester);
+      watch.showChart();
+      await settle(tester);
+    }
+
+    mobTest('new_cause_while_placing_sounds_but_stays_on_the_chart', (
+      tester,
+    ) async {
+      await silencedAtStrip(tester);
+      watch.startPlacing('mob-mark-1');
+      api.emitMob(_mob(causes: gpsLostCauses, tickSeq: 1));
+      await settle(tester);
+      expect(watch.showFullScreen, isFalse);
+      expect(watch.placingId, 'mob-mark-1');
+      expect(player.playing, isTrue);
+      expect(service.shown.last.$1, AlarmKind.mob);
+      expect(service.lockScreen.last, isTrue);
+    });
+
+    mobTest('new_cause_while_placing_with_the_anchor_alarm_up', (tester) async {
+      var anchorUp = false;
+      watch.dispose();
+      watch = MobWatch(api: api, hub: hub, anchorAlarmUp: () => anchorUp);
+      await silencedAtStrip(tester);
+      watch.startPlacing('mob-mark-1');
+      anchorUp = true;
+      api.emitMob(_mob(causes: gpsLostCauses, tickSeq: 1));
+      await settle(tester);
+      expect(watch.showFullScreen, isTrue);
+    });
+
+    mobTest('a_press_while_placing_opens_the_screen', (tester) async {
+      await silencedAtStrip(tester);
+      watch.startPlacing('mob-mark-1');
+      watch.press();
+      await settle(tester);
+      expect(watch.showFullScreen, isTrue);
+      expect(watch.placingId, isNull);
+    });
+
     mobTest('lock_screen_follows_full_screen_or_sound', (tester) async {
       watch.start();
       api.emitMob(_mob(sounding: false));

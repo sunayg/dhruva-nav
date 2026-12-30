@@ -68,6 +68,9 @@ the user as slower); the drawing and arrow from engine state alone (chosen).
   that it is not kept); buttons "Go back" and "Clear".
 - **Large windows** (at least 700 wide and 600 high): arrow left, figures
   right, both large. Short windows keep their two columns. Phones: one column.
+- **Chart** centres the chart on the target: its mark, else its last known
+  place, else the boat. It zooms in to 12 if further out, never out. While a
+  mark is being placed, the chart is not moved.
 
 ## MOB strip
 
@@ -76,6 +79,9 @@ Label above each number, in one row where it fits: "MOB 1" over the bearing,
 With no position: the time, "No position", and **Place mark** in the same
 row; the button is not shown while placing. Every note that shows today still
 shows.
+While the alarm sounds, or may, the strip also has its cause and a full-size
+**Silence**; the note that only repeats the cause is left out. It never scrolls.
+On a short screen the numbers then keep their size at large text.
 
 ## Placing by hand
 
@@ -91,6 +97,9 @@ shows.
   10 s. Undo takes the move back and goes on placing. If a move or an undo
   fails, it says why.
 - "Move mark here" from a mark's sheet uses the same panel.
+- A new alarm cause while placing does not open the MOB screen: the sound and
+  notification go off as always, and Silence is in the strip. A new press, or
+  an anchor alarm screen that already hides the chart, opens it as before.
 
 ## On the chart
 

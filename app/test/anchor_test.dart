@@ -190,6 +190,70 @@ void main() {
     expect(find.text(anchorNotHereText), findsOneWidget);
   });
 
+  // #312: the chart's circle follows the watch with no GPS fix to redraw it.
+  group('chart circle', () {
+    final circle = find.byKey(const Key('anchorCircle'));
+    final marker = find.byKey(const Key('anchorMarker'));
+
+    double border(WidgetTester tester) =>
+        tester.widget<CircleLayer>(circle).circles.single.borderStrokeWidth;
+
+    Future<void> change(WidgetTester tester, void Function() act) async {
+      act();
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+
+    /// The app started on a watch already armed: the circle is drawn from
+    /// the first build, so what follows shows whether it is redrawn.
+    Future<void> restored(WidgetTester tester) async {
+      api.config = const AnchorConfigDto(
+        anchor: LatLonDto(lat: 15, lon: 73.8),
+        radiusM: 40,
+      );
+      api.anchor = watching0;
+      await pumpApp(tester);
+      expect(circle, findsOneWidget);
+      expect(marker, findsOneWidget);
+    }
+
+    testWidgets('arming_with_no_later_fix_shows_it', (tester) async {
+      await armed(tester);
+      // The Anchor page covers the chart on this window.
+      await tester.tap(find.byKey(const Key('backButton')));
+      await tester.pumpAndSettle();
+      expect(circle, findsOneWidget);
+      expect(marker, findsOneWidget);
+    });
+
+    testWidgets('disarm_with_no_fix_removes_it', (tester) async {
+      await restored(tester);
+      await change(tester, api.disarmAnchor);
+      expect(circle, findsNothing);
+      expect(marker, findsNothing);
+    });
+
+    testWidgets('alarm_thickens_it_at_once', (tester) async {
+      await restored(tester);
+      expect(border(tester), 3);
+      await change(tester, () => api.emitAnchor(gpsLost));
+      expect(border(tester), 6);
+    });
+
+    testWidgets('gps_lost_stop_alarm_leave_off_removes_it', (tester) async {
+      await restored(tester);
+      await change(tester, () => api.emitAnchor(gpsLost));
+      await tester.tap(find.byKey(const Key('stopAlarmButton')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Leave off'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('alarmScreen')), findsNothing);
+      expect(api.config, isNull);
+      expect(circle, findsNothing);
+      expect(marker, findsNothing);
+    });
+  });
+
   testWidgets('arming_starts_foreground_service', (tester) async {
     await armed(tester);
     expect(api.arms, hasLength(1));
