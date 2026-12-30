@@ -656,6 +656,23 @@ void main() {
       expect(menu, findsNothing);
     });
 
+    testWidgets('a two-finger trackpad slide zooms and closes it', (
+      tester,
+    ) async {
+      await start(tester);
+      await rightClick(tester, middle(tester) + const Offset(-150, -200));
+      final zoom = map(tester).camera.zoom;
+      final at = middle(tester) + const Offset(-100, 300);
+      final g = await tester.createGesture(kind: PointerDeviceKind.trackpad);
+      await g.panZoomStart(at);
+      await g.panZoomUpdate(at, pan: const Offset(0, 140));
+      await g.panZoomEnd();
+      await tester.pumpAndSettle();
+      expect(map(tester).camera.zoom, closeTo(zoom + 1, 1e-6));
+      expect(menu, findsNothing);
+      expect(marker, findsNothing);
+    });
+
     testWidgets('a mode that takes the chart closes it', (tester) async {
       await start(tester);
       await rightClick(tester, middle(tester) + const Offset(-150, -200));
