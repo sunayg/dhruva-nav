@@ -180,6 +180,11 @@ void main() {
       await toChart(tester);
       expect(inStrip('—'), findsOneWidget);
       expect(inStrip('6 m'), findsOneWidget);
+      // With location off the strip's numbers are not live either.
+      gpsOff.value = _locationOff;
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(inStrip('—'), findsNothing);
+      expect(inStrip('247°T'), findsOneWidget);
     });
 
     check('never_at_the_mark_by_doubtful_numbers', (tester) async {

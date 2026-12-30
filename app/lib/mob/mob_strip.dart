@@ -29,7 +29,11 @@ class MobStrip extends StatelessWidget {
     this.onPlaceByHand,
     this.error,
     this.beside = false,
+    this.gpsOff,
   });
+
+  /// Why the device GPS is off, if it is: then nothing is "at the mark".
+  final String? gpsOff;
 
   /// In the column beside the pages on a short, wide screen (see
   /// `stripsBeside`). There the numbers and the place button come first
@@ -148,7 +152,12 @@ class MobStrip extends StatelessWidget {
     final dim = mobGpsLost(s) ? mobDimOpacity : 1.0;
     final bearing = g == null
         ? null
-        : mobAtMark(s, stale: mob.monitorLost)
+        : mobAtMark(
+            s,
+            stale:
+                mob.monitorLost ||
+                (gpsOff != null && !mob.api.simulating.value),
+          )
         ? '—'
         : switch (mode) {
             BearingMode.both => mobBearingLines(g, mode).join(' / '),

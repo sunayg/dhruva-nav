@@ -349,6 +349,7 @@ class _DhruvaAppState extends State<DhruvaApp> {
               bearings: _bearingsNotifier,
               onPlaceByHand: _placeByHand,
               beside: beside,
+              gpsOff: widget.gpsOff?.value,
             );
             final liftedStrips = lifted.isEmpty
                 ? null
