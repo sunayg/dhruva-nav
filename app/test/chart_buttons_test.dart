@@ -5,6 +5,8 @@
 
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
+import 'package:dhruva/plugins/field_format.dart';
+import 'package:dhruva/plugins/panel_units.dart';
 import 'package:dhruva/plugins/panel_rows.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
@@ -164,8 +166,13 @@ void main() {
       find.textContaining('3 min old', findRichText: true),
       findsOneWidget,
     );
+    // A time near now is short, and the words lead to it.
+    final at = DateTime.utc(2026, 12, 29, 12).millisecondsSinceEpoch;
     expect(
-      find.textContaining('2026-12-29', findRichText: true),
+      find.textContaining(
+        '3 harbours ${dayTime(at, const PanelUnits())}',
+        findRichText: true,
+      ),
       findsOneWidget,
     );
     final rect = tester.getRect(chip('list'));

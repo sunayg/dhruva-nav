@@ -360,8 +360,13 @@ with `fields_read` any. Rows say where it was read, and when, above the list.
 
 In a row, a `Cell::Time` within six days of now is written short ("Sun
 09:00"). Cells are joined with commas, and words before a time run into it,
-so `Text("ends")` then `Time` reads "ends Sun 09:00". Tables and facts keep
+so `Text("ends")` then `Time` reads "ends Sun 09:00". A chart button writes
+times the same way, with a dot between its other cells. Tables and facts keep
 full dates.
+
+**Pages.** A panel with several pages sends each as its whole tree. The app
+takes the first item's `id` as the page's name and shows a new page from its
+top, so keep that `id` the same while the page is the same.
 
 **Rows to pick from.** A `Rows` node is a list the person picks from: each
 row has an `id`, a `title`, `detail` cells (at most 6), a `value` cell and a

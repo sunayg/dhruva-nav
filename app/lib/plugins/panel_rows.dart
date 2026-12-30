@@ -232,13 +232,22 @@ class CellContext {
     ],
   );
 
-  /// [cells] in one line with " · " between, an old age in [caution].
+  /// [cells] in one line with " · " between, an old age in [caution]. A
+  /// time near now is short, and words lead straight to it ("arrives Wed
+  /// 10:00").
   TextSpan line(List<UiCellDto> cells, Color caution) => TextSpan(
     children: [
       for (final (i, c) in cells.indexed) ...[
-        if (i > 0) const TextSpan(text: ' · '),
+        if (i > 0)
+          TextSpan(
+            text:
+                c.kind == UiCellKind.time &&
+                    cells[i - 1].kind == UiCellKind.text
+                ? ' '
+                : ' · ',
+          ),
         TextSpan(
-          text: text(c),
+          text: rowText(c),
           style: isOld(c) ? TextStyle(color: caution) : null,
         ),
       ],

@@ -103,6 +103,11 @@ Future<T?> showBesideStrips<T>({
   Future<bool> Function(Offset at)? takeTap,
 }) {
   final inset = SideStripsScope.maybeOf(context)?.value ?? 0;
+  // The app draws edge to edge: every sheet keeps its last row above the
+  // phone's gesture bar.
+  final body = builder;
+  builder = (sheet) =>
+      SafeArea(top: false, left: false, right: false, child: body(sheet));
   Future<T?> show({
     required WidgetBuilder builder,
     required BoxConstraints? constraints,
