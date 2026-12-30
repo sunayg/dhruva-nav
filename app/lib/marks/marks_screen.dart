@@ -2,6 +2,7 @@
 
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
@@ -285,7 +286,10 @@ class _MarksScreenState extends State<MarksScreen> {
                     Text('No marks yet', style: text.titleLarge),
                     SizedBox(height: sizes.gapSmall),
                     Text(
-                      'Press and hold the chart to add one.',
+                      // A mouse hold does nothing on the chart.
+                      defaultTargetPlatform == TargetPlatform.linux
+                          ? 'Right click the chart to add one.'
+                          : 'Press and hold the chart to add one.',
                       textAlign: TextAlign.center,
                       style: text.bodyLarge,
                     ),

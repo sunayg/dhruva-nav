@@ -626,3 +626,14 @@ fn symbol_fills_stand_out_from_water() {
         }
     }
 }
+
+#[test]
+fn shallow_colour_ids_are_the_water_shallower_than_the_safety_depth() {
+    let lib = dhruva_s52::Library::builtin();
+    let tokens: Vec<&str> = lib
+        .shallow_colour_ids()
+        .into_iter()
+        .map(|i| lib.colour_tokens()[usize::from(i)].as_str())
+        .collect();
+    assert_eq!(tokens, ["DEPIT", "DEPVS", "DEPMS"]);
+}

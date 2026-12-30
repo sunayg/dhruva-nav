@@ -189,6 +189,9 @@ abstract class EngineApi {
   /// The colour table of [mode], 4 bytes (R, G, B, A) per colour id.
   Uint8List s52Colours(ColourModeDto mode);
 
+  /// The colour ids of water shallower than the safety depth.
+  List<int> s52ShallowColours();
+
   /// The symbol atlas of [mode], as PNG bytes.
   Uint8List s52Atlas(ColourModeDto mode);
 
@@ -1068,6 +1071,9 @@ class BridgeEngineApi extends EngineApi {
 
   @override
   Uint8List s52Colours(ColourModeDto mode) => _engine.s52Colours(mode: mode);
+
+  @override
+  List<int> s52ShallowColours() => _engine.s52ShallowColours();
   @override
   Uint8List s52Atlas(ColourModeDto mode) => _engine.s52Atlas(mode: mode);
   @override

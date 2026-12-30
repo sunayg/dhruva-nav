@@ -113,8 +113,14 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
   }
 
+  /// Tap its symbol: on a very short chart a button covers the name.
   Future<void> tapMark(WidgetTester tester) async {
-    await tester.tap(find.byKey(const Key('mark_m1')));
+    await tester.tap(
+      find.descendant(
+        of: find.byKey(const Key('mark_m1')),
+        matching: find.byType(Icon),
+      ),
+    );
     await tester.pumpAndSettle();
   }
 
@@ -357,6 +363,8 @@ void main() {
       await pumpApp(tester, size);
       await tester.longPressAt(tester.getCenter(find.byType(FlutterMap)));
       await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('placeAddMark')));
+      await tester.pumpAndSettle();
       final id = api.savedWaypoints.single.id;
       expect(find.text('Mark 1 dropped'), findsOneWidget);
       await tester.tap(find.byKey(const Key('messageAction')));
@@ -364,19 +372,31 @@ void main() {
       expect(api.deletedWaypoints, [id]);
     });
 
-    testWidgets('empty_marks_page_says_how_to_add_one_$n', (tester) async {
-      await pumpApp(tester, size);
-      await openMenu(tester);
-      await tester.tap(find.byKey(const Key('menuPlace_marks')));
-      await tester.pumpAndSettle();
-      expect(find.text('No marks yet'), findsOneWidget);
-      expect(find.text('Press and hold the chart to add one.'), findsOneWidget);
-      await tester.enterText(find.byKey(const Key('marksSearch')), 'x');
-      await tester.pumpAndSettle(const Duration(milliseconds: 400));
-      expect(find.text('No marks found'), findsOneWidget);
-      expect(find.text('Press and hold the chart to add one.'), findsNothing);
-      expect(tester.takeException(), isNull);
-    });
+    for (final (platform, how) in [
+      (TargetPlatform.android, 'Press and hold the chart to add one.'),
+      (TargetPlatform.linux, 'Right click the chart to add one.'),
+    ]) {
+      testWidgets('empty_marks_page_says_how_to_add_one_${platform.name}_$n', (
+        tester,
+      ) async {
+        debugDefaultTargetPlatformOverride = platform;
+        try {
+          await pumpApp(tester, size);
+          await openMenu(tester);
+          await tester.tap(find.byKey(const Key('menuPlace_marks')));
+          await tester.pumpAndSettle();
+          expect(find.text('No marks yet'), findsOneWidget);
+          expect(find.text(how), findsOneWidget);
+          await tester.enterText(find.byKey(const Key('marksSearch')), 'x');
+          await tester.pumpAndSettle(const Duration(milliseconds: 400));
+          expect(find.text('No marks found'), findsOneWidget);
+          expect(find.text(how), findsNothing);
+          expect(tester.takeException(), isNull);
+        } finally {
+          debugDefaultTargetPlatformOverride = null;
+        }
+      });
+    }
 
     // The chart moves so a spot under a sheet stays seen.
     testWidgets('mark_under_the_sheet_moves_up_$n', (tester) async {

@@ -11,7 +11,6 @@
 /// system. The controller therefore never assumes a change took: after each
 /// one it reads the chart time back, and it stops playing if the time did
 /// not move.
-///
 library;
 
 import 'dart:async';

@@ -5,6 +5,7 @@
 // (debounce, stale replies dropped, no overlapping fetches).
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
@@ -690,6 +691,54 @@ void main() {
           expect(size.height, greaterThanOrEqualTo(min));
           expect(size.width, sizes.tideMarker);
         });
+
+        // Zoomed out, markers get smaller and fewer; the tap box does not.
+        for (final (zoom, shrink, kept) in const [
+          (13.0, 1.0, 6),
+          (12.0, 1.0, 6),
+          (10.5, 0.775, 4),
+          (9.0, 0.55, 3),
+          (8.0, 0.55, 3),
+        ]) {
+          testWidgets('zoom_${zoom}_size_and_crowd_$name', (tester) async {
+            asLinux();
+            // Twelve stations in a row, 0.6 of a tap box apart on screen.
+            final perDegree = 256 * math.pow(2, zoom) / 360;
+            api.tideStates = [
+              for (var i = 0; i < 12; i++)
+                station(
+                  's$i',
+                  18.9,
+                  72.8 + (i - 5.5) * 0.6 * sizes.tideMarker / perDegree,
+                ),
+            ];
+            await pumpLayer(tester, density, zoom: zoom);
+            expect(
+              find.byWidgetPredicate(
+                (w) => w is CustomPaint && w.painter is TideMarkerPainter,
+              ),
+              findsNWidgets(kept),
+            );
+            final box = find.byKey(const Key('tide_s0'));
+            expect(tester.getSize(box), Size.square(sizes.tideMarker));
+            final paint = find.descendant(
+              of: box,
+              matching: find.byType(CustomPaint),
+            );
+            expect(
+              tester.getSize(paint).width,
+              closeTo(sizes.tideMarker * shrink, 0.01),
+            );
+            expect(
+              tester.getSize(paint).height,
+              closeTo(sizes.tideMarker * shrink, 0.01),
+            );
+            expect(tester.getCenter(paint), tester.getCenter(box));
+            await tester.tapAt(tester.getTopLeft(box) + const Offset(1, 1));
+            await tester.pump();
+            expect(tapped, ['s0']);
+          });
+        }
 
         testWidgets('tap_calls_on_tap_with_id_$name', (tester) async {
           asLinux();

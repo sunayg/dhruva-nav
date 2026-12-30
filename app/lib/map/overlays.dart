@@ -21,7 +21,8 @@ import '../theme.dart';
 LatLng toLatLng(LatLonDto p) => LatLng(p.lat, p.lon);
 
 /// The boat at [fix], pointing along its course over ground. The map is
-/// always north-up, so the icon turns by COG alone.
+/// always north-up, so the icon turns by COG alone. It takes no taps: a
+/// mark under it (Mark here) still opens.
 class BoatLayer extends StatelessWidget {
   const BoatLayer({
     super.key,
@@ -57,15 +58,17 @@ class BoatLayer extends StatelessWidget {
             point: toLatLng(f.pos),
             width: size,
             height: size,
-            child: Semantics(
-              key: const Key('boatOld'),
-              label: 'Last known position',
-              child: CustomPaint(
-                size: const Size.square(size),
-                painter: _OldBoatPainter(
-                  color: colors.boat,
-                  outline: colors.boatOutline,
-                  font: font,
+            child: IgnorePointer(
+              child: Semantics(
+                key: const Key('boatOld'),
+                label: 'Last known position',
+                child: CustomPaint(
+                  size: const Size.square(size),
+                  painter: _OldBoatPainter(
+                    color: colors.boat,
+                    outline: colors.boatOutline,
+                    font: font,
+                  ),
                 ),
               ),
             ),
@@ -79,15 +82,17 @@ class BoatLayer extends StatelessWidget {
           point: toLatLng(f.pos),
           width: size,
           height: size,
-          child: Transform.rotate(
-            key: const Key('boat'),
-            angle: (cog ?? 0) * math.pi / 180,
-            child: CustomPaint(
-              size: const Size.square(size),
-              painter: _BoatPainter(
-                fill: colors.boat,
-                outline: colors.boatOutline,
-                hasCourse: cog != null,
+          child: IgnorePointer(
+            child: Transform.rotate(
+              key: const Key('boat'),
+              angle: (cog ?? 0) * math.pi / 180,
+              child: CustomPaint(
+                size: const Size.square(size),
+                painter: _BoatPainter(
+                  fill: colors.boat,
+                  outline: colors.boatOutline,
+                  hasCourse: cog != null,
+                ),
               ),
             ),
           ),
@@ -326,6 +331,7 @@ class _MarksLayerState extends State<MarksLayer> {
   double? _forZoom;
   ColorScheme? _forScheme;
   bool? _forHideMobNames;
+  TextScaler? _forTextScaler;
   List<Marker> _markers = const [];
 
   @override
@@ -339,6 +345,7 @@ class _MarksLayerState extends State<MarksLayer> {
     final camera = MapCamera.of(context);
     final scheme = Theme.of(context).colorScheme;
     final size = Size(camera.size.width, camera.size.height);
+    final textScaler = MediaQuery.textScalerOf(context);
     _camera = camera;
     final view = (camera.center, camera.zoom, size);
     if (_askedVersion != widget.version || _askedFor == null) {
@@ -361,7 +368,8 @@ class _MarksLayerState extends State<MarksLayer> {
         _forSize == size &&
         _forZoom == camera.zoom &&
         _forScheme == scheme &&
-        _forHideMobNames == widget.hideMobNames;
+        _forHideMobNames == widget.hideMobNames &&
+        _forTextScaler == textScaler;
     if (!same) {
       _forItems = _items;
       _forCenter = camera.center;
@@ -369,6 +377,7 @@ class _MarksLayerState extends State<MarksLayer> {
       _forZoom = camera.zoom;
       _forScheme = scheme;
       _forHideMobNames = widget.hideMobNames;
+      _forTextScaler = textScaler;
       _build(context, camera, camera.zoom >= marksLabelZoom, scheme);
     }
     return MarkerLayer(markers: _markers);
@@ -415,6 +424,39 @@ class _MarksLayerState extends State<MarksLayer> {
 
   static double _wrap(double lon) => ((lon + 180) % 360 + 360) % 360 - 180;
 
+  /// A mark's box: the symbol at the top, centred, and its name under it.
+  static const _markWidth = 120.0;
+  static const _symbolSize = 44.0;
+
+  /// The box's height without a name, and the least with one.
+  static const _markHeight = 48.0;
+
+  /// Where in the box the mark's position is, so that the symbol's own
+  /// point is on it whatever the box's height.
+  static Alignment _markAlignment(String? sym, double height) {
+    final f = markSymbolPoint(markSymbolFor(sym));
+    final x = (_markWidth - _symbolSize) / 2 + f.dx * _symbolSize;
+    final y = f.dy * _symbolSize;
+    // flutter_map puts the position (1 - alignment) / 2 of the way across.
+    return Alignment(1 - 2 * x / _markWidth, 1 - 2 * y / height);
+  }
+
+  /// The height of one line of a name at the current text size.
+  double _nameHeight(BuildContext context, TextStyle style) {
+    final line = TextPainter(
+      text: TextSpan(
+        text: 'Ag',
+        style: DefaultTextStyle.of(context).style.merge(style),
+      ),
+      textDirection: TextDirection.ltr,
+      textScaler: MediaQuery.textScalerOf(context),
+      maxLines: 1,
+    )..layout();
+    final height = line.height;
+    line.dispose();
+    return height;
+  }
+
   void _build(
     BuildContext context,
     MapCamera camera,
@@ -427,35 +469,59 @@ class _MarksLayerState extends State<MarksLayer> {
     // Drawn on the side of the date line the view is on.
     double lonNear(double lon) =>
         centre.longitude + ((lon - centre.longitude + 540) % 360) - 180;
+    final nameStyle = TextStyle(
+      fontWeight: FontWeight.w700,
+      color: scheme.onSurface,
+      backgroundColor: scheme.surface.withAlpha(0xB0),
+    );
+    final namedHeight = math.max(
+      _markHeight,
+      _symbolSize + _nameHeight(context, nameStyle),
+    );
     final out = <Marker>[];
     for (final item in _items) {
       final m = item.mark;
       final c = item.cluster;
       if (m != null) {
+        final named =
+            labels &&
+            !(widget.hideMobNames && markSymbolFor(m.sym) == MarkSymbol.mob);
+        final height = named ? namedHeight : _markHeight;
         out.add(
           Marker(
             point: LatLng(m.pos.lat, lonNear(m.pos.lon)),
-            width: 120,
-            height: labels ? 72 : 48,
-            alignment: Alignment.topCenter,
+            width: _markWidth,
+            height: height,
+            alignment: _markAlignment(m.sym, height),
             child: GestureDetector(
               key: Key('mark_${m.id}'),
               behavior: HitTestBehavior.opaque,
               onTap: () => widget.onTap(m),
-              child: Column(
+              // A name in a script with taller letters may reach below the
+              // box: it is drawn whole and moves nothing.
+              child: Stack(
+                clipBehavior: Clip.none,
                 children: [
-                  MarkSymbolIcon(sym: m.sym, size: 44, color: scheme.primary),
-                  if (labels &&
-                      !(widget.hideMobNames &&
-                          markSymbolFor(m.sym) == MarkSymbol.mob))
-                    Text(
-                      m.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontWeight: FontWeight.w700,
-                        color: scheme.onSurface,
-                        backgroundColor: scheme.surface.withAlpha(0xB0),
+                  Positioned(
+                    top: 0,
+                    left: (_markWidth - _symbolSize) / 2,
+                    child: MarkSymbolIcon(
+                      sym: m.sym,
+                      size: _symbolSize,
+                      color: scheme.primary,
+                    ),
+                  ),
+                  if (named)
+                    Positioned(
+                      top: _symbolSize,
+                      left: 0,
+                      right: 0,
+                      child: Text(
+                        m.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: nameStyle,
                       ),
                     ),
                 ],
