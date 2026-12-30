@@ -15,6 +15,8 @@ import '../settings/settings_summary.dart';
 import '../theme.dart';
 import '../tides/tide_prefs.dart';
 import '../tides/tides_layer_switch.dart';
+import '../downloads/pack_credit.dart';
+import '../widgets/app_text.dart';
 import '../widgets/dhruva_sheet.dart';
 import 'group_button.dart';
 
@@ -141,6 +143,10 @@ class _ChartsPanelState extends State<ChartsPanel> {
   List<ChartGroupDto> _auto = const [];
   List<ChartHereDto> _here = const [];
 
+  /// The installed packs' credits. The chart only shows them for a moment,
+  /// so they are kept here to be found.
+  List<String> _credits = const [];
+
   /// The plugin layers (rows under Layers) and the names of their plugins.
   List<PluginLayerInfoDto> _pluginLayers = const [];
   Map<String, String> _pluginNames = const {};
@@ -164,6 +170,7 @@ class _ChartsPanelState extends State<ChartsPanel> {
     widget.camera.addListener(_cameraMoved);
     _read();
     unawaited(_loadPlugins());
+    unawaited(_loadCredits());
     _sub = widget.api.events().listen((e) {
       // The safety depth is in the data file: it may be lost, or open later.
       if ((e.kind == EngineEventKind.chartsChanged ||
@@ -207,6 +214,16 @@ class _ChartsPanelState extends State<ChartsPanel> {
     _settle = Timer(ChartsPanel.settle, () {
       if (mounted) setState(_read);
     });
+  }
+
+  /// The installed packs' credit lines, for the foot of the sheet.
+  Future<void> _loadCredits() async {
+    try {
+      final list = PackCredits.listOf(await widget.api.installedPacks());
+      if (mounted) setState(() => _credits = list);
+    } on BridgeError catch (e) {
+      debugPrint('Could not read the chart credits: $e');
+    }
   }
 
   /// Both lists as the engine has them now, for the chart's view now.
@@ -670,6 +687,26 @@ class _ChartsPanelState extends State<ChartsPanel> {
     final open = _folder == null ? null : folders[_folder];
     final here = folders.entries.toList();
     final order = [for (final e in here) e.key];
+    final credits = <Widget>[
+      if (_credits.isNotEmpty) ...[
+        _heading('Chart credits'),
+        for (final line in [
+          ..._credits,
+          if (_credits.any((c) => c.contains('OpenStreetMap'))) osmLicenceNote,
+          notForNavigation,
+        ])
+          Padding(
+            padding: EdgeInsets.fromLTRB(
+              sizes.gap,
+              sizes.gapSmall,
+              sizes.gap,
+              0,
+            ),
+            child: Text(line, style: theme.textTheme.bodySmall),
+          ),
+        SizedBox(height: sizes.gap),
+      ],
+    ];
     final none = _here.isEmpty && !_covered(_active);
 
     final List<Widget Function(BuildContext)> rows;
@@ -749,6 +786,7 @@ class _ChartsPanelState extends State<ChartsPanel> {
                     _folderRow(here[i].key, here[i].value, i, here.length > 1),
               ),
             if (!_choosing) SliverToBoxAdapter(child: _settingsRow(context)),
+            if (!_choosing) SliverList.list(children: credits),
           ],
         ),
       ),

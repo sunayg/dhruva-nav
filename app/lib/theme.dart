@@ -286,6 +286,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.pageHeaderPad,
     required this.textButtonPadH,
     required this.shortPad,
+    required this.creditText,
     required this.shortErrorPad,
     required this.shortNotesMax,
     required this.squeezedGap,
@@ -413,6 +414,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     pageHeaderPad: 8,
     textButtonPadH: 12,
     shortPad: 6,
+    creditText: 10,
     shortErrorPad: 4,
     shortNotesMax: 24,
     squeezedGap: 8,
@@ -540,6 +542,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     pageHeaderPad: 8,
     textButtonPadH: 12,
     shortPad: 6,
+    creditText: 10,
     shortErrorPad: 4,
     shortNotesMax: 24,
     squeezedGap: 6,
@@ -787,6 +790,9 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// The side padding of a text button in a page header.
   final double textButtonPadH;
   final double shortPad;
+
+  /// The chart credit: as small as stays readable.
+  final double creditText;
   final double shortErrorPad;
   final double shortNotesMax;
   final double squeezedGap;

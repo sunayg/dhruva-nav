@@ -375,10 +375,13 @@ list and honours the phone's trust store.
   with no terms to accept.
 - **Credit while charts show.** CC BY-SA and ODbL need credit where the
   charts are used. The pack's `attribution` line is written into its
-  `.dhruva-import` record. When a chart from such a pack is on screen,
-  the chart screen's small info line shows it (for example
-  "© OpenStreetMap contributors, © OpenSeaMap"). The chart sheet's folder
-  row shows the licence too.
+  `.dhruva-import` record. When a chart from such a pack comes on screen,
+  the chart screen shows it as one small line (for example
+  "© OpenStreetMap contributors, © OpenSeaMap") for five seconds or until
+  the chart is panned (the wide sidebar keeps it). The Layers sheet and
+  About keep the credits and the licence address
+  ([OSMF guideline](https://osmfoundation.org/wiki/Attribution)). The
+  chart sheet's folder row shows the licence too.
 - `info.txt` is kept in the pack folder and opens from the folder's
   details in the chart sheet.
 
