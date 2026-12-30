@@ -689,7 +689,7 @@ void main() {
     player.failPlay = StateError('no audio');
     player.interrupt();
     await tester.pump(const Duration(milliseconds: 100));
-    expect(find.textContaining('SOUND FAILED'), findsOneWidget);
+    expect(find.text('NO ALARM SOUND. Stay on watch.'), findsOneWidget);
     expect(find.byKey(const Key('stopAlarmButton')), findsOneWidget);
   });
 
@@ -837,12 +837,12 @@ void main() {
     player.failPlay = StateError('stuck');
     player.interrupt();
     await tester.pump(const Duration(milliseconds: 100));
-    expect(find.textContaining('SOUND FAILED'), findsOneWidget);
+    expect(find.text('NO ALARM SOUND. Stay on watch.'), findsOneWidget);
 
     player.failPlay = null;
     player.interrupt();
     await tester.pump(const Duration(milliseconds: 100));
-    expect(find.textContaining('SOUND FAILED'), findsNothing);
+    expect(find.text('NO ALARM SOUND. Stay on watch.'), findsNothing);
   });
 
   testWidgets('sound_error_clears_when_player_recovers', (tester) async {
@@ -852,10 +852,10 @@ void main() {
     player.failPlay = StateError('stuck');
     player.interrupt();
     await tester.pump(const Duration(milliseconds: 100));
-    expect(find.textContaining('SOUND FAILED'), findsOneWidget);
+    expect(find.text('NO ALARM SOUND. Stay on watch.'), findsOneWidget);
     player.recover();
     await tester.pump(const Duration(milliseconds: 100));
-    expect(find.textContaining('SOUND FAILED'), findsNothing);
+    expect(find.text('NO ALARM SOUND. Stay on watch.'), findsNothing);
   });
 
   // Fix round 3.
@@ -867,7 +867,10 @@ void main() {
     await tester.tap(find.byKey(const Key('stopAlarmButton')));
     await tester.pump(const Duration(seconds: 11));
     expect(api.disarms, 1);
-    expect(find.textContaining('could not be stopped'), findsOneWidget);
+    expect(
+      find.text('Sound may still be on — tap Stop again.'),
+      findsOneWidget,
+    );
   });
 
   // Fix round 4.
@@ -1105,7 +1108,11 @@ void main() {
       api.failDisarm = PanicException('engine panicked');
       await tester.tap(find.byKey(const Key('stopAlarmButton')));
       await tester.pumpAndSettle();
-      expect(find.textContaining('engine panicked'), findsWidgets);
+      expect(
+        find.text('Could not turn the anchor watch off. It is still on.'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('engine panicked'), findsNothing);
       expect(service.stops, 0);
       await tester.pump(const Duration(seconds: 121));
       expect(player.plays, 2, reason: 'sounds again after 2 minutes');
@@ -1117,6 +1124,20 @@ void main() {
       await pumpApp(tester);
       expect(tester.takeException(), isNull);
       expect(find.byKey(const Key('restoreErrorBanner')), findsOneWidget);
+      expect(find.textContaining('panicked'), findsNothing);
+      expect(
+        find.textContaining('Could not read the anchor watch'),
+        findsWidgets,
+      );
+    });
+
+    testWidgets('a_panic_on_drop_anchor_shows_no_raw_text', (tester) async {
+      api.failArm = PanicException('arm panicked');
+      await pumpApp(tester);
+      await openAnchor(tester);
+      await dropAnchor(tester);
+      expect(find.text('Could not set the anchor alarm.'), findsOneWidget);
+      expect(find.textContaining('arm panicked'), findsNothing);
     });
 
     testWidgets('events_that_end_at_once_sound_when_armed', (tester) async {
@@ -1417,7 +1438,14 @@ void main() {
     testWidgets('service_start_that_throws_sets_service_error', (tester) async {
       service.failStart = StateError('platform gone');
       await armed(tester);
-      expect(find.textContaining('platform gone'), findsWidgets);
+      expect(
+        find.textContaining(
+          'The alarm service could not start. '
+          'Keep Dhruva open with the screen on.',
+        ),
+        findsWidgets,
+      );
+      expect(find.textContaining('platform gone'), findsNothing);
     });
 
     testWidgets('unanswered_permission_request_does_not_block_start', (

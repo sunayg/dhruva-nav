@@ -97,6 +97,12 @@ const noSoundPlayerText =
 /// Told when the check for a sound player itself failed.
 const soundCheckFailedText = "CAN'T CHECK THE ALARM SOUND — it may be silent";
 
+/// Told on the anchor page and chart when the background service did not
+/// start. Why is in the log only.
+const serviceCouldNotStartText =
+    'The alarm service could not start. '
+    'Keep Dhruva open with the screen on.';
+
 const alarmAsset = 'assets/sounds/alarm.ogg';
 
 const notificationsOffText =
@@ -580,9 +586,11 @@ class AndroidAlarmService implements AlarmService {
     return null;
   }
 
-  String _changeFailed(Object? why) =>
-      'The alarm service could not change its settings ($why). '
-      'Keep Dhruva open with the screen on.';
+  String _changeFailed(Object? why) {
+    debugPrint('Alarm service: could not change its settings: $why');
+    return 'The alarm service could not change its settings. '
+        'Keep Dhruva open with the screen on.';
+  }
 
   @override
   Future<String?> start() async {
@@ -617,8 +625,8 @@ class AndroidAlarmService implements AlarmService {
       if (result is ServiceRequestFailure) {
         // The watchdog warning or "Tap to resume" (WatchGuard.kt) stays
         // up and sounding: nothing watches in the background yet.
-        return 'The alarm service could not start '
-            '(${result.error}). Keep Dhruva open with the screen on.';
+        debugPrint('Alarm service: did not start: ${result.error}');
+        return serviceCouldNotStartText;
       }
       // Watching again: the watchdog warning or "Tap to resume" left from
       // a dead earlier run goes.
@@ -647,8 +655,8 @@ class AndroidAlarmService implements AlarmService {
       }
       return null;
     } catch (e) {
-      return 'The alarm service could not start ($e). '
-          'Keep Dhruva open with the screen on.';
+      debugPrint('Alarm service: did not start: $e');
+      return serviceCouldNotStartText;
     }
   }
 
@@ -1200,11 +1208,11 @@ class _Held {
 ///   native player. No check runs, and events are ignored, while a [play]
 ///   is in flight.
 /// * After [maxFailures] failures in a row, [play] still rebuilds and
-///   plays but then throws, so the alarm screen says SOUND FAILED; checks
+///   plays but then throws, so the alarm screen says there is no alarm sound; checks
 ///   go on. When the position moves again, [recovered] fires.
 /// * Every platform call is bounded by [callTimeout]. A [play] is bounded
 ///   as a whole, its wait for an earlier attempt included: one that never
-///   answers ends in an error (SOUND FAILED) within [callTimeout] and a
+///   answers ends in an error (no alarm sound) within [callTimeout] and a
 ///   rebuild next time, never in silence that looks like sound.
 /// * Only one attempt is live at a time. A second [play] in the same
 ///   generation shares the first; a new one waits for the earlier attempt

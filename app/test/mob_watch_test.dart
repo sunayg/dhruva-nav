@@ -369,7 +369,15 @@ void main() {
       watch.start();
       watch.press();
       await settle(tester);
-      expect(watch.error, contains('engine gone'));
+      expect(watch.error, 'MOB could not be marked. Press again.');
+      // The engine's own words are still told.
+      api.markMobError = const BridgeError(
+        kind: BridgeErrorKind.store,
+        message: 'disk full',
+      );
+      watch.press();
+      await settle(tester);
+      expect(watch.error, 'MOB could not be marked: disk full. Press again.');
       api.markMobError = null;
       watch.press(); // the next press still works
       await settle(tester);

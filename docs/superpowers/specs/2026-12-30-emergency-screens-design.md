@@ -127,3 +127,10 @@ on the side away from the boat.
 - A stop that failed keeps the red screen, "SOUND MAY STILL BE ON" and Stop
   alarm. Closing anyway is **Close**, with "The sound may still be on." above.
 - The red button's line is "Man overboard: hold 1 s", next to the button.
+
+## Failures on these screens
+
+No exception text is shown; it goes to the log. A sound that did not start
+says "NO ALARM SOUND. Stay on watch.", one that did not stop "Sound may still
+be on — tap … again.", and a failed engine call adds only the engine's own
+words.

@@ -456,14 +456,21 @@ void main() {
           );
           expect(silence, findsOneWidget);
           expect(chart, findsNothing);
-          expect(find.textContaining('could not be stopped'), findsOneWidget);
+          expect(
+            find.text('Sound may still be on — tap Silence again.'),
+            findsOneWidget,
+          );
+          expect(find.textContaining('player hung'), findsNothing);
           // The stop works now: the silenced screen, with Chart.
           player.failStop = null;
           await tester.tap(silence);
           await tester.pump(const Duration(milliseconds: 100));
           expect(block, findsNothing);
           expect(chart, findsOneWidget);
-          expect(find.textContaining('could not be stopped'), findsNothing);
+          expect(
+            find.text('Sound may still be on — tap Silence again.'),
+            findsNothing,
+          );
         });
 
         testWidgets('a_failed_silence_shows_the_error_and_keeps_the_block', (
