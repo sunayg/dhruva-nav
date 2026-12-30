@@ -23,6 +23,7 @@ mod safety_split;
 mod safety_store;
 pub(crate) mod signal;
 pub mod store;
+mod tapped;
 pub mod tides;
 mod track_writer;
 pub mod variation;
@@ -38,9 +39,9 @@ pub use downloads::{
 };
 pub use drafts::{Draft, DraftData, DraftKind, DraftSource, DraftSummary};
 pub use engine::{
-    CellSummary, ChartBand, ChartHere, ChartHereState, ChartObject, Clock, Cm93AreaInfo, Engine,
-    EngineConfig, EngineEvent, GroupNotice, ImportState, MobClearReport, NO_ACCESS_PREFIX,
-    ObjectAttribute, ObjectsAt, S52Symbol, ViewArea, ViewCoverage,
+    CellSummary, ChartBand, ChartHere, ChartHereState, ChartObject, Clock, Cm93AreaInfo,
+    DepthRange, Engine, EngineConfig, EngineEvent, GroupNotice, ImportState, MobClearReport,
+    NO_ACCESS_PREFIX, ObjectAttribute, ObjectsAt, S52Symbol, ViewArea, ViewCoverage,
 };
 #[doc(hidden)]
 pub use engine::{InstallPause, OpenHooks, TickStage};

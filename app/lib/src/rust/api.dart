@@ -1455,6 +1455,15 @@ class ChartObjectDto {
   /// For a CM93 object: its index in [`ObjectsAtDto::areas`].
   final int? areaIndex;
 
+  /// What a person calls it: "Red buoy", or else the class name.
+  final String? kind;
+
+  /// The lights at its place, each as on a paper chart.
+  final List<String> lightLines;
+
+  /// VALSOU, metres: the depth over a wreck, rock or obstruction.
+  final double? soundingM;
+
   const ChartObjectDto({
     required this.classAcronym,
     required this.className,
@@ -1463,6 +1472,9 @@ class ChartObjectDto {
     required this.attributes,
     this.text,
     this.areaIndex,
+    this.kind,
+    this.lightLines = const [],
+    this.soundingM,
   });
 
   @override
@@ -1473,7 +1485,10 @@ class ChartObjectDto {
       prim.hashCode ^
       attributes.hashCode ^
       text.hashCode ^
-      areaIndex.hashCode;
+      areaIndex.hashCode ^
+      kind.hashCode ^
+      lightLines.hashCode ^
+      soundingM.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1486,7 +1501,10 @@ class ChartObjectDto {
           prim == other.prim &&
           attributes == other.attributes &&
           text == other.text &&
-          areaIndex == other.areaIndex;
+          areaIndex == other.areaIndex &&
+          kind == other.kind &&
+          lightLines == other.lightLines &&
+          soundingM == other.soundingM;
 }
 
 /// The moment the chart shows.
@@ -3493,10 +3511,32 @@ class ObjectsAtDto {
   /// The CM93 areas the objects refer to (by `area_index`).
   final List<Cm93AreaDto> areas;
 
-  const ObjectsAtDto({this.cell, required this.objects, this.areas = const []});
+  /// The index in `objects` of the one the tap was for; null in open
+  /// water.
+  final int? main;
+
+  /// The depth at the point, metres; null when the chart does not say.
+  /// `depth_max_m` alone is null when only the least depth is known.
+  final double? depthMinM;
+  final double? depthMaxM;
+
+  const ObjectsAtDto({
+    this.cell,
+    required this.objects,
+    this.areas = const [],
+    this.main,
+    this.depthMinM,
+    this.depthMaxM,
+  });
 
   @override
-  int get hashCode => cell.hashCode ^ objects.hashCode ^ areas.hashCode;
+  int get hashCode =>
+      cell.hashCode ^
+      objects.hashCode ^
+      areas.hashCode ^
+      main.hashCode ^
+      depthMinM.hashCode ^
+      depthMaxM.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -3505,7 +3545,10 @@ class ObjectsAtDto {
           runtimeType == other.runtimeType &&
           cell == other.cell &&
           objects == other.objects &&
-          areas == other.areas;
+          areas == other.areas &&
+          main == other.main &&
+          depthMinM == other.depthMinM &&
+          depthMaxM == other.depthMaxM;
 }
 
 /// A pack's area in degrees. `west_deg > east_deg` means it crosses 180°.

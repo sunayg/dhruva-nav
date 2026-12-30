@@ -665,6 +665,7 @@ impl From<ObjectAttribute> for ObjectAttributeDto {
 /// One chart object under a point. `class_acronym` is the object class
 /// (`BOYLAT`; `class` is a Dart keyword); `prim` is "point", "line" or
 /// "area"; `name` is OBJNAM; `text` the TXTDSC/NTXTDS file's text.
+#[frb]
 #[derive(Debug, Clone)]
 pub struct ChartObjectDto {
     pub class_acronym: String,
@@ -675,6 +676,13 @@ pub struct ChartObjectDto {
     pub text: Option<String>,
     /// For a CM93 object: its index in [`ObjectsAtDto::areas`].
     pub area_index: Option<u32>,
+    /// What a person calls it: "Red buoy", or else the class name.
+    pub kind: Option<String>,
+    /// The lights at its place, each as on a paper chart.
+    #[frb(default = "const []")]
+    pub light_lines: Vec<String>,
+    /// VALSOU, metres: the depth over a wreck, rock or obstruction.
+    pub sounding_m: Option<f64>,
 }
 
 impl From<ChartObject> for ChartObjectDto {
@@ -692,6 +700,9 @@ impl From<ChartObject> for ChartObjectDto {
             attributes: o.attributes.into_iter().map(Into::into).collect(),
             text: o.text,
             area_index: o.area.and_then(|i| u32::try_from(i).ok()),
+            kind: Some(o.kind),
+            light_lines: o.light_lines,
+            sounding_m: o.sounding_m,
         }
     }
 }
@@ -764,6 +775,13 @@ pub struct ObjectsAtDto {
     /// The CM93 areas the objects refer to (by `area_index`).
     #[frb(default = "const []")]
     pub areas: Vec<Cm93AreaDto>,
+    /// The index in `objects` of the one the tap was for; null in open
+    /// water.
+    pub main: Option<u32>,
+    /// The depth at the point, metres; null when the chart does not say.
+    /// `depth_max_m` alone is null when only the least depth is known.
+    pub depth_min_m: Option<f64>,
+    pub depth_max_m: Option<f64>,
 }
 
 impl From<ObjectsAt> for ObjectsAtDto {
@@ -772,6 +790,9 @@ impl From<ObjectsAt> for ObjectsAtDto {
             cell: o.cell.map(Into::into),
             objects: o.objects.into_iter().map(Into::into).collect(),
             areas: o.areas.into_iter().map(Into::into).collect(),
+            main: o.main.and_then(|i| u32::try_from(i).ok()),
+            depth_min_m: o.depth.map(|d| d.min_m),
+            depth_max_m: o.depth.and_then(|d| d.max_m),
         }
     }
 }
