@@ -1248,6 +1248,20 @@ fn discard_suspended_route_drops_the_offer() {
 }
 
 #[test]
+fn an_unanswered_route_offer_comes_back_at_the_next_clear() {
+    let (_d, _c, e) = setup();
+    let route = saved_route(&e);
+    e.activate_route(route).unwrap();
+    e.mark_mob();
+    e.clear_mob(0).unwrap();
+    e.mark_mob();
+    let report = e.clear_mob(0).unwrap();
+    assert_eq!(report.resume_route.map(|(id, _)| id), Some(route));
+    e.resume_suspended_route().unwrap();
+    assert_eq!(e.active_route_id(), Some(route));
+}
+
+#[test]
 fn restart_during_mob_keeps_the_route_to_resume() {
     let (dir, clock, e) = setup();
     let route = saved_route(&e);

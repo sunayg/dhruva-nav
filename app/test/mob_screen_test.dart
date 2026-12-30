@@ -194,6 +194,16 @@ List<Color> _coloursUnder(Element root) {
   return found;
 }
 
+/// The engine says "inactive" at once; the clear call answers 500 ms later.
+class _LateClearApi extends FakeEngineApi {
+  @override
+  Future<MobClearReportDto> clearMob(int utcOffsetMin) async {
+    final report = await super.clearMob(utcOffsetMin);
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    return report;
+  }
+}
+
 /// Load Flutter's own Roboto (the app's font on Android) for the tests that
 /// need real text widths.
 Future<void> loadRoboto() async {
@@ -2125,6 +2135,127 @@ void main() {
         }
       });
     });
+  }
+
+  // After Clear MOB: the next man overboard can be marked at once, and an old
+  // report never covers a new one.
+  for (final run in [_Run.comfortable, _Run.compact]) {
+    for (final view in const [Size(360, 640), Size(1280, 800)]) {
+      group('after clear (${run.name}, ${view.width.toInt()})', () {
+        setUpAll(loadRoboto);
+
+        final panel = find.byKey(const Key('mobClearedPanel'));
+        final button = find.byKey(const Key('mobButton'));
+        final inPanel = find.descendant(of: panel, matching: button);
+
+        /// Clear a MOB with everything the panel can say, up to the dialog's
+        /// answer. Returns where the MOB screen had its button.
+        Future<Rect> clear(WidgetTester tester) async {
+          api.clearMobTrack = MobClearTrackDto.saved;
+          await pumpApp(tester, run, view: view);
+          await raiseQuiet(
+            tester,
+            _state(
+              suspendedRoute: 'Harbour run',
+              marks: [_mark(1), _mark(2, pos: null)],
+              targetId: 'm1',
+            ),
+          );
+          final at = tester.getRect(inScreen(button));
+          await tester.ensureVisible(clearHold);
+          await tester.pump();
+          await holdClear(tester);
+          await tester.tap(find.text('Clear'));
+          await tester.pump(const Duration(milliseconds: 100));
+          await tester.pump(const Duration(milliseconds: 300));
+          return at;
+        }
+
+        Future<void> pressKey(WidgetTester tester) async {
+          await tester.sendKeyEvent(LogicalKeyboardKey.pause);
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+
+        /// The new MOB, silenced, on to the chart: no old report there.
+        Future<void> chartShowsNoReport(WidgetTester tester) async {
+          expect(screen, findsOneWidget);
+          await toChart(tester);
+          await tester.pump(const Duration(milliseconds: 300));
+          expect(api.mob.active, isTrue);
+          expect(strip, findsOneWidget);
+          expect(panel, findsNothing);
+          expect(find.text('MOB cleared'), findsNothing);
+        }
+
+        testWidgets('panel_has_the_mob_button_in_its_place', (tester) async {
+          final at = await clear(tester);
+          expect(panel, findsOneWidget);
+          expect(inPanel, findsOneWidget);
+          expect(tester.getRect(inPanel), at);
+          expect(inPanel.hitTestable(), findsOneWidget);
+          api.mobCalls.clear();
+          final g = await tester.startGesture(tester.getCenter(inPanel));
+          await tester.pump(mobHoldDuration);
+          await g.up();
+          await tester.pump(const Duration(milliseconds: 300));
+          expect(api.mobCalls, ['markMob']);
+          expect(panel, findsNothing);
+          await chartShowsNoReport(tester);
+        });
+
+        testWidgets('report_does_not_come_back_over_a_new_mob', (tester) async {
+          await clear(tester);
+          expect(panel, findsOneWidget);
+          await pressKey(tester);
+          expect(panel, findsNothing);
+          await chartShowsNoReport(tester);
+        });
+
+        testWidgets('report_after_the_inactive_event_still_shows', (
+          tester,
+        ) async {
+          api = _LateClearApi();
+          await clear(tester);
+          expect(screen, findsNothing);
+          expect(panel, findsNothing, reason: 'not answered yet');
+          await tester.pump(const Duration(milliseconds: 600));
+          expect(panel, findsOneWidget);
+          expect(find.text('Resume Harbour run?'), findsOneWidget);
+        });
+
+        testWidgets('report_that_arrives_during_a_new_mob_is_dropped', (
+          tester,
+        ) async {
+          api = _LateClearApi();
+          await clear(tester);
+          await pressKey(tester);
+          await tester.pump(const Duration(milliseconds: 600));
+          await chartShowsNoReport(tester);
+        });
+
+        testWidgets('panel_fits_at_200_percent_text', (tester) async {
+          tester.platformDispatcher.textScaleFactorTestValue = 2;
+          addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+          final at = await clear(tester);
+          expect(tester.takeException(), isNull);
+          expect(panel, findsOneWidget);
+          expect(tester.getRect(inPanel), at);
+          for (final f in [
+            find.text('Track saved'),
+            find.text('MOB 2 had no position and was not saved.'),
+            find.byKey(const Key('notNowButton')),
+          ]) {
+            await tester.ensureVisible(f);
+            await tester.pump();
+            expect(f.hitTestable(), findsOneWidget);
+            expect(tester.takeException(), isNull);
+          }
+          // The button did not scroll away.
+          expect(tester.getRect(inPanel), at);
+          expect(inPanel.hitTestable(), findsOneWidget);
+        });
+      });
+    }
   }
 
   // The tap floor of a size: 48 px in Comfortable, 40 px in Compact.

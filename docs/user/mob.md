@@ -117,8 +117,10 @@ press. A mark
 still pending is saved at its last known position, with a note. A mark
 with no position at all is named in a note and not saved. If a route
 was paused by the MOB, Dhruva asks `Resume …?`, with the route's name: **Resume** or
-**Not now**.
+**Not now**. The red button is on this screen too. A new man overboard takes the
+screen away; a paused route is offered again at the next Clear.
 
-Clearing also stops and saves the track that man overboard started, and Dhruva
-says `Track saved`, or `Track not saved yet` if the last of it is still being
-written. A track you were already recording, or started yourself, goes on.
+Clearing also stops and saves the track that man overboard started. If the
+track has any points, Dhruva says `Track saved`, or `Track not saved yet`
+while the last of it is still being written. A track you were already
+recording, or started yourself, goes on.

@@ -53,8 +53,34 @@ class MobOverlay extends StatefulWidget {
 }
 
 class _MobOverlayState extends State<MobOverlay> {
-  /// What the last clear said, until the crew has answered it.
+  /// What the last clear said, until the crew has answered it. A man
+  /// overboard drops it for good: the engine keeps the paused route and
+  /// offers it again at the next clear.
   MobClearReportDto? _report;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.mob.addListener(_dropReport);
+  }
+
+  @override
+  void didUpdateWidget(MobOverlay old) {
+    super.didUpdateWidget(old);
+    if (old.mob == widget.mob) return;
+    old.mob.removeListener(_dropReport);
+    widget.mob.addListener(_dropReport);
+  }
+
+  @override
+  void dispose() {
+    widget.mob.removeListener(_dropReport);
+    super.dispose();
+  }
+
+  void _dropReport() {
+    if (widget.mob.active) _report = null;
+  }
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -74,7 +100,11 @@ class _MobOverlayState extends State<MobOverlay> {
                 onPlaceByHand: widget.onPlaceByHand,
                 onChart: widget.onChart,
                 gpsOff: widget.gpsOff,
-                onCleared: (r) => setState(() => _report = r),
+                // The MOB screen may be gone by now: this State is not.
+                onCleared: (r) {
+                  // A press while the clear was pending: too late to say it.
+                  if (!widget.mob.active) setState(() => _report = r);
+                },
               ),
             ),
           ),
@@ -155,6 +185,12 @@ class _Look {
     side: BorderSide(color: colors.alarmButtonText, width: sizes.noteBorder),
     textStyle: text.titleLarge!.copyWith(fontWeight: FontWeight.w900),
   );
+}
+
+/// A short, wide screen, where [_Frame] has two columns.
+bool _isWideFrame(BuildContext context) {
+  final size = MediaQuery.sizeOf(context);
+  return size.width > size.height && isShortScreen(context);
 }
 
 /// The frame all MOB screens share: banner, border, a scrolling body.
@@ -391,8 +427,7 @@ class _MobScreenState extends State<MobScreen> {
     final cause = mobAlarmCause(mob);
     // A sound that may still be on keeps Silence on the screen.
     final sounding = cause != null || mob.soundMayBeOn;
-    final size = MediaQuery.sizeOf(context);
-    final wide = size.width > size.height && isShortScreen(context);
+    final wide = _isWideFrame(context);
     final title = Text('MAN OVERBOARD', style: look.title);
     // The hold button for a second mark: at the top, far from Silence,
     // Chart and Clear, and it never scrolls away.
@@ -865,7 +900,8 @@ class _ClearButton extends StatelessWidget {
 }
 
 /// After a clear that worked: say what became of the MOB track and what
-/// was not saved, and offer the route back. It stays until answered, so a route is never dropped by accident.
+/// was not saved, and offer the route back. It stays until answered, so a
+/// route is never dropped by accident, or until the next man overboard.
 class _ClearedPanel extends StatefulWidget {
   const _ClearedPanel({
     required this.mob,
@@ -925,8 +961,12 @@ class _ClearedPanelState extends State<_ClearedPanel> {
     return _Frame(
       key: const Key('mobClearedPanel'),
       api: api,
+      wide: _isWideFrame(context),
+      header: Text('MOB cleared', style: look.title),
+      // The next man overboard needs no answer first. Where the MOB screen
+      // has it. No tooltip: there is no Overlay above this panel.
+      corner: MobButton(onPressed: widget.mob.press, tooltip: false),
       children: [
-        Text('MOB cleared', style: look.title),
         if (track != null)
           Padding(
             padding: EdgeInsets.only(top: look.sizes.gapLarge),

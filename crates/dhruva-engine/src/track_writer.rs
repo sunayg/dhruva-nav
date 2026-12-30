@@ -56,8 +56,9 @@ pub(crate) enum TrackOp {
     /// No track is recording, if `id` is still the recording one: a stop of
     /// a track that something else has replaced meanwhile changes nothing.
     StopIf(Uuid),
-    /// Make a track that exists the recording. No row is inserted: one that
-    /// is not there changes nothing and is reported as gone.
+    /// Make a track that exists the recording, in place of any other. No row
+    /// is inserted: for one that is not there, nothing is recording, and it
+    /// is reported as gone.
     Resume(Uuid),
     Point {
         id: Uuid,

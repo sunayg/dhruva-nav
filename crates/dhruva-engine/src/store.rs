@@ -1461,8 +1461,12 @@ impl Store {
                              ON CONFLICT(key) DO UPDATE SET value = ?1",
                             [id.to_string()],
                         )?;
-                    } else if !gone.contains(id) {
-                        gone.push(*id);
+                    } else {
+                        // What recorded before is not to go on either.
+                        tx.execute("DELETE FROM settings WHERE key = 'recording_track'", [])?;
+                        if !gone.contains(id) {
+                            gone.push(*id);
+                        }
                     }
                 }
                 TrackOp::Point { id, p } => match append_point_in(&tx, *id, p, true) {
@@ -2611,7 +2615,7 @@ mod tests {
             vec![gone]
         );
         let rec = s.get_setting("recording_track").unwrap();
-        assert_eq!(rec, Some(a.to_string()), "unchanged");
+        assert_eq!(rec, None, "what recorded before does not go on");
         assert_eq!(s.list_tracks().unwrap().len(), 1, "no row made");
     }
 

@@ -7625,6 +7625,10 @@ impl Inner {
                     c.mob_next_save_retry = None;
                     // The track the placeholder started stops, and the
                     // recording it displaced (if main named one) resumes.
+                    // Main may have named an ended man overboard track.
+                    if let Some(t) = stored_track.as_ref().filter(|t| t.ended) {
+                        remember_ended_mob_track(c, t);
+                    }
                     self.end_mob_track(c);
                     set_mob_track(c, None);
                 }
@@ -8489,8 +8493,9 @@ impl Inner {
             Some(mut t) if !t.ended => {
                 if !core.track_touched {
                     let mut displaced = recording;
+                    // The Start or Resume below takes over from it in
+                    // one write: no stop first.
                     if let Some(temp) = temp.filter(|x| x.id != t.id) {
-                        self.tracks.push(TrackOp::StopIf(temp.id));
                         displaced = temp.resume;
                     }
                     if t.ours && t.resume.is_none() {
@@ -8519,19 +8524,14 @@ impl Inner {
                 }
             }
             Some(t) => {
-                core.mob_track_ended = Some((t.id, t.resume));
-                if let Some(m) = core.mob_track.as_mut()
-                    && m.resume == Some(t.id)
-                {
-                    m.resume = t.resume;
-                    core.mob_track_dirty = true;
-                }
+                remember_ended_mob_track(core, &t);
                 if recording == Some(t.id) {
-                    self.tracks.push(TrackOp::StopIf(t.id));
                     core.recording = None;
                     if let Some(id) = t.resume {
                         self.tracks.push(TrackOp::Resume(id));
                         core.recording = Some(Recording { id, last: None });
+                    } else {
+                        self.tracks.push(TrackOp::StopIf(t.id));
                     }
                 }
             }
@@ -8551,8 +8551,8 @@ impl Inner {
             .as_ref()
             .is_some_and(|t| t.ours && !t.ended && Some(t.id) == recording);
         if let Some((_, resume)) = ended_mob_track(core).filter(|(ended, _)| *ended == id) {
-            self.tracks.push(TrackOp::StopIf(id));
             let Some(resume) = resume else {
+                self.tracks.push(TrackOp::StopIf(id));
                 return;
             };
             if recording.is_none() {
@@ -8561,12 +8561,15 @@ impl Inner {
                     id: resume,
                     last: None,
                 });
-            } else if ours
-                && let Some(t) = core.mob_track.as_mut()
-                && t.resume.is_none()
-            {
-                t.resume = Some(resume);
-                core.mob_track_dirty = true;
+            } else {
+                self.tracks.push(TrackOp::StopIf(id));
+                if ours
+                    && let Some(t) = core.mob_track.as_mut()
+                    && t.resume.is_none()
+                {
+                    t.resume = Some(resume);
+                    core.mob_track_dirty = true;
+                }
             }
         } else if recording == Some(id) {
             return;
@@ -8598,10 +8601,13 @@ impl Inner {
         t.ended = true;
         let (id, resume) = (t.id, t.resume);
         core.recording = None;
-        self.tracks.push(TrackOp::StopIf(id));
+        // One op either way: a stop and then a resume could be written apart,
+        // and a kill between them would leave nothing recording.
         if let Some(id) = resume {
             core.recording = Some(Recording { id, last: None });
             self.tracks.push(TrackOp::Resume(id));
+        } else {
+            self.tracks.push(TrackOp::StopIf(id));
         }
         self.send_gps_request(core);
     }
@@ -9641,6 +9647,18 @@ fn set_mob_track(core: &mut Core, new: impl Into<Option<MobTrack>>) {
     }
     core.mob_track_dirty = new.is_some();
     core.mob_track = new;
+}
+
+/// Track `t` is ended: main may still name it, so remember it, and never
+/// record it again after our own track.
+fn remember_ended_mob_track(core: &mut Core, t: &MobTrack) {
+    core.mob_track_ended = Some((t.id, t.resume));
+    if let Some(m) = core.mob_track.as_mut()
+        && m.resume == Some(t.id)
+    {
+        m.resume = t.resume;
+        core.mob_track_dirty = true;
+    }
 }
 
 /// The latest ended track and what it had displaced.

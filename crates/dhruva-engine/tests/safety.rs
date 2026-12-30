@@ -2805,6 +2805,7 @@ fn placeholder_mob_track_is_stopped_and_the_users_recording_resumes() {
     let mine = e.start_track("mine").unwrap();
     assert!(e.flush_tracks(std::time::Duration::from_secs(10)));
     drop(e);
+    watch_recording_deletes(&dir);
     let releaser = hold_safety_lock(&dir, 6);
     let e = Engine::open(config(dir.path(), &clock)).unwrap();
     assert!(state_lost(&active(e.mob_state())));
@@ -2813,6 +2814,8 @@ fn placeholder_mob_track_is_stopped_and_the_users_recording_resumes() {
     assert!(e.wait_for_safety_open(std::time::Duration::from_secs(NEW_FILE_SECS)));
     assert!(matches!(e.mob_state(), MobState::Inactive));
     assert_eq!(e.recording_track(), Some(mine));
+    assert!(e.flush_tracks(std::time::Duration::from_secs(10)));
+    assert_eq!(recording_deletes(&dir), 0, "a kill would leave nothing");
 }
 
 #[test]
@@ -3796,6 +3799,7 @@ fn a_stored_live_mob_track_goes_on_after_a_locked_safety_file_opens() {
         assert!(mine.is_none_or(|m| m == id));
         assert!(e.flush_tracks(std::time::Duration::from_secs(10)));
         drop(e);
+        watch_recording_deletes(&dir);
         let releaser = hold_safety_lock(&dir, 6);
         let e = Engine::open(config(dir.path(), &clock)).unwrap();
         assert!(state_lost(&active(e.mob_state())));
@@ -3805,7 +3809,91 @@ fn a_stored_live_mob_track_goes_on_after_a_locked_safety_file_opens() {
         assert_eq!(e.recording_track(), Some(id), "persons: {persons}");
         assert!(e.flush_tracks(std::time::Duration::from_secs(10)));
         assert_eq!(main_setting(&dir, "recording_track"), Some(id.to_string()));
+        assert_eq!(recording_deletes(&dir), 0, "persons: {persons}");
         let kept = safety_value(&dir, "mob_track").expect("kept");
         assert!(kept.contains(&id.to_string()), "{kept}");
     }
+}
+
+/// Log every removal of `recording_track` in main. Between a removal and the
+/// next recording, a kill would leave nothing recording.
+fn watch_recording_deletes(dir: &TempDir) {
+    Connection::open(main_path(dir))
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE recording_deletes (v TEXT);
+             CREATE TRIGGER recording_deleted AFTER DELETE ON settings
+             WHEN OLD.key = 'recording_track'
+             BEGIN INSERT INTO recording_deletes VALUES (OLD.value); END;",
+        )
+        .unwrap();
+}
+
+fn recording_deletes(dir: &TempDir) -> i64 {
+    Connection::open(main_path(dir))
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM recording_deletes", [], |r| r.get(0))
+        .unwrap()
+}
+
+/// What a Clear leaves when main did not hear of it: the safety file has
+/// man overboard's track `m` ended and the person's `p` to record again,
+/// while main still names `m`. Returns (p, m).
+fn cleared_but_main_names_the_mob_track() -> (TempDir, FakeClock, uuid::Uuid, uuid::Uuid) {
+    let (dir, clock, e) = setup();
+    let p = e.start_track("mine").unwrap();
+    e.stop_track().unwrap();
+    e.mark_mob();
+    let m = e.recording_track().expect("the press starts a track");
+    assert!(e.flush_tracks(std::time::Duration::from_secs(10)));
+    e.clear_mob(0).unwrap();
+    assert!(e.flush_tracks(std::time::Duration::from_secs(10)));
+    drop(e);
+    let mut kept: serde_json::Value =
+        serde_json::from_str(&safety_value(&dir, "mob_track").expect("kept")).unwrap();
+    assert_eq!(kept["ended"], true, "{kept}");
+    kept["resume"] = serde_json::Value::String(p.to_string());
+    Connection::open(safety_path(&dir))
+        .unwrap()
+        .execute(
+            "UPDATE state SET value = ?1 WHERE key = 'mob_track'",
+            [kept.to_string()],
+        )
+        .unwrap();
+    Connection::open(main_path(&dir))
+        .unwrap()
+        .execute(
+            "INSERT INTO settings (key, value) VALUES ('recording_track', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = ?1",
+            [m.to_string()],
+        )
+        .unwrap();
+    (dir, clock, p, m)
+}
+
+#[test]
+fn an_ended_mob_track_named_by_main_gives_way_without_a_gap() {
+    let (dir, clock, p, _m) = cleared_but_main_names_the_mob_track();
+    watch_recording_deletes(&dir);
+    let e = open(config(dir.path(), &clock));
+    assert_eq!(e.recording_track(), Some(p));
+    assert!(e.flush_tracks(std::time::Duration::from_secs(10)));
+    assert_eq!(main_setting(&dir, "recording_track"), Some(p.to_string()));
+    assert_eq!(recording_deletes(&dir), 0);
+}
+
+#[test]
+fn a_locked_safety_file_with_an_ended_mob_track_records_what_it_displaced() {
+    let (dir, clock, p, _m) = cleared_but_main_names_the_mob_track();
+    let releaser = hold_safety_lock(&dir, 6);
+    let e = Engine::open(config(dir.path(), &clock)).unwrap();
+    assert!(state_lost(&active(e.mob_state())));
+    assert!(e.data_store_error().is_none(), "main has named the track");
+    releaser.join().unwrap();
+    e.set_safety_retry(std::time::Duration::from_millis(100));
+    assert!(e.wait_for_safety_open(std::time::Duration::from_secs(NEW_FILE_SECS)));
+    assert!(matches!(e.mob_state(), MobState::Inactive));
+    assert_eq!(e.recording_track(), Some(p));
+    assert!(e.flush_tracks(std::time::Duration::from_secs(10)));
+    assert_eq!(main_setting(&dir, "recording_track"), Some(p.to_string()));
 }
