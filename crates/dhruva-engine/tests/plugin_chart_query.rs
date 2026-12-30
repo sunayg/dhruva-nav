@@ -7,7 +7,7 @@
 #[path = "support/synth_charts.rs"]
 mod synth;
 
-use dhruva_engine::plugins::chart_query::{ChartQuery, Limits};
+use dhruva_engine::plugins::chart_query::{CellRef, ChartQuery, Limits};
 use dhruva_plugin_protocol::{HostError, SegmentClass, SegmentResult};
 use std::sync::Arc;
 use std::time::Duration;
@@ -218,6 +218,123 @@ fn cm93_drying_ground_is_shallow_not_unknown() {
         let r = one(&q, (50.05, 5.05), (50.05, 5.25), 5.0, 0.0);
         assert_eq!(r.class, SegmentClass::Clear, "{attrs:?}: {r:?}");
     }
+}
+
+/// A CM93 cell over `cover` whose features are drawn by the s52 builder as
+/// CM93 (the synthetic `cm93_cell` is marked S-57).
+fn drawn_cm93(cover: (f64, f64, f64, f64), features: Vec<dhruva_s57::Feature>) -> CellRef {
+    let r = ring(cover.0, cover.1, cover.2, cover.3);
+    let c = dhruva_s57::PreparedCell::new(dhruva_s57::S57Cell {
+        name: "CM93THIN".into(),
+        edition: 1,
+        update: 0,
+        issue_date: String::new(),
+        compilation_scale: 7_500,
+        bounds: dhruva_core::Bounds {
+            south: cover.0,
+            west: cover.1,
+            north: cover.2,
+            east: cover.3,
+        },
+        coverage: vec![r],
+        features,
+        covers_nothing: false,
+        update_issues: Vec::new(),
+        source: dhruva_s57::CellSource::Cm93,
+        areas: Vec::new(),
+    });
+    CellRef {
+        name: "CM93THIN".into(),
+        rank: dhruva_engine::plugins::chart_query::cm93_rank(7),
+        cell: Arc::new(c),
+    }
+}
+
+/// Drawing thins a zoomed-out CM93 chart (a buoy, a restricted area and a
+/// danger deeper than 30 m are left out of a coarse tile), but a route
+/// check reads the cells: its answers do not depend on what was drawn.
+#[test]
+fn a_route_check_does_not_depend_on_the_tile_drawn() {
+    use dhruva_s52::{LOGICAL_PX_PER_MM, Library, S52Settings, VectorRequest, build_draw_list};
+    let cover = (50.00, 5.00, 50.20, 5.30);
+    let c = drawn_cm93(
+        cover,
+        vec![
+            depare(cover.0, cover.1, cover.2, cover.3, 80.0),
+            wreck(50.10, 5.10, 45.0),
+            wreck(50.15, 5.20, 4.0),
+            area(
+                "RESARE",
+                vec![ring(50.05, 5.20, 50.08, 5.25)],
+                &[("RESTRN", "1")],
+            ),
+            feature(
+                "BOYLAT",
+                dhruva_s57::Geometry::Point(ll(50.12, 5.15)),
+                &[("CATLAM", "1"), ("COLOUR", "3")],
+            ),
+        ],
+    );
+    let cells = [c.cell.clone()];
+    let q = svc(Synth::new(vec![c]));
+    let checks = |q: &ChartQuery| {
+        [
+            // Straight over the 45 m wreck, asked for 60 m.
+            one(q, (50.05, 5.10), (50.15, 5.10), 60.0, 0.0),
+            // Over it again, asked for 40 m: deep enough.
+            one(q, (50.05, 5.10), (50.15, 5.10), 40.0, 0.0),
+            // Over the 4 m wreck, asked for 6 m.
+            one(q, (50.10, 5.20), (50.20, 5.20), 6.0, 0.0),
+            // Through the restricted area and past the buoy.
+            one(q, (50.04, 5.22), (50.10, 5.22), 10.0, 0.0),
+            one(q, (50.12, 5.10), (50.12, 5.20), 10.0, 0.0),
+        ]
+    };
+    let before = checks(&q);
+    assert_eq!(before[0].class, SegmentClass::Shallow, "{:?}", before[0]);
+    assert!(
+        near(before[0].first_fail, 50.10, 5.10, 1e-4),
+        "{:?}",
+        before[0]
+    );
+    assert_eq!(before[1].class, SegmentClass::Clear, "{:?}", before[1]);
+    assert_eq!(before[2].class, SegmentClass::Shallow, "{:?}", before[2]);
+    // Draw a coarse tile (the wreck and the buoy are left out) and a fine
+    // one (they are drawn), then check again.
+    let mut sizes = Vec::new();
+    for z in [8u8, 14] {
+        let (x, y) = dhruva_core::lonlat_to_world_px(ll(50.10, 5.10), z);
+        let req = VectorRequest {
+            tile: dhruva_core::TileId {
+                z,
+                x: (x / 256.0) as u32,
+                y: (y / 256.0) as u32,
+            },
+            // A deep safety contour, so the 45 m wreck is an isolated
+            // danger and is drawn at the standard detail.
+            settings: S52Settings {
+                shallow_m: 10.0,
+                safety_m: 60.0,
+                deep_m: 100.0,
+                ..S52Settings::default()
+            },
+            px_per_mm: LOGICAL_PX_PER_MM,
+            clip_out: Vec::new(),
+        };
+        let refs: Vec<&dhruva_s57::PreparedCell> = cells.iter().map(|c| &**c).collect();
+        let list = build_draw_list(&refs, &req, Library::builtin());
+        sizes.push(
+            list.items
+                .iter()
+                .filter(|i| matches!(i, dhruva_s52::DrawItem::Symbol { .. }))
+                .count(),
+        );
+        assert_eq!(checks(&q), before, "after drawing zoom {z}");
+    }
+    // The coarse tile holds only the 4 m wreck (never left out): the deep
+    // wreck and the buoy are not drawn.
+    assert_eq!(sizes[0], 1, "symbols in the coarse tile: {sizes:?}");
+    assert!(sizes[1] > 0, "no symbols in the fine tile: {sizes:?}");
 }
 
 #[test]

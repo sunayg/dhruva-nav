@@ -451,6 +451,8 @@ class MobWatch extends ChangeNotifier {
       error = null;
       if (_disposed) return; // the press was made; nothing is left to show it
       showFullScreen = true;
+      // Another person in the water ends placing the earlier mark.
+      placingId = null;
       _apply(s, heard: true);
     } catch (e, st) {
       debugPrint('MOB watch: markMob failed: $e\n$st');
@@ -558,6 +560,18 @@ class MobWatch extends ChangeNotifier {
       api.moveMobMark(id, to);
     } catch (e) {
       return 'Could not move the mark: ${_errorText(e)}.';
+    }
+    _readBack();
+    return null;
+  }
+
+  /// Take back the last move of mark [id]. Null on success, else the
+  /// message to show.
+  String? undoMove(String id) {
+    try {
+      api.undoMobMove(id);
+    } catch (e) {
+      return 'Could not undo: ${_errorText(e)}.';
     }
     _readBack();
     return null;

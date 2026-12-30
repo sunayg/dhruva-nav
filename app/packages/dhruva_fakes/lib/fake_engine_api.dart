@@ -1591,6 +1591,12 @@ class FakeEngineApi extends EngineApi {
   /// When set, [moveMobMark] throws it.
   Object? moveMobMarkError;
 
+  /// When set, [undoMobMove] throws it.
+  Object? undoMobMoveError;
+
+  /// Each mark as it was before its moves, newest last.
+  final _mobBeforeMove = <String, List<MobMarkDto>>{};
+
   /// When set, [silenceMob] throws it.
   Object? silenceMobError;
   String? mobRestoreErrorText;
@@ -1755,7 +1761,7 @@ class FakeEngineApi extends EngineApi {
     movedMobTo = to;
     final fail = moveMobMarkError;
     if (fail != null) throw fail;
-    _knownMark(id);
+    (_mobBeforeMove[id] ??= []).add(_knownMark(id));
     emitMob(
       MobStateDto(
         active: mob.active,
@@ -1777,6 +1783,42 @@ class FakeEngineApi extends EngineApi {
               )
             else
               m,
+        ],
+        targetId: mob.targetId,
+        guidance: mob.guidance,
+        causes: mob.causes,
+        sounding: mob.sounding,
+        elapsedS: mob.elapsedS,
+        tickSeq: mob.tickSeq,
+        saveError: mob.saveError,
+        restored: mob.restored,
+        simulatorNote: mob.simulatorNote,
+        suspendedRoute: mob.suspendedRoute,
+      ),
+    );
+  }
+
+  /// Like the engine: puts the mark back as it was before its last move.
+  @override
+  void undoMobMove(String id) {
+    mobCalls.add('undoMobMove');
+    final fail = undoMobMoveError;
+    if (fail != null) throw fail;
+    _knownMark(id);
+    final before = _mobBeforeMove[id];
+    if (before == null || before.isEmpty) {
+      throw BridgeError(
+        kind: BridgeErrorKind.invalidInput,
+        message: 'there is no move to take back',
+      );
+    }
+    final was = before.removeLast();
+    emitMob(
+      MobStateDto(
+        active: mob.active,
+        marks: [
+          for (final m in mob.marks)
+            if (m.id == id) was else m,
         ],
         targetId: mob.targetId,
         guidance: mob.guidance,
@@ -1852,6 +1894,7 @@ class FakeEngineApi extends EngineApi {
     if (gate != null) await gate.future;
     final err = clearMobError;
     if (err != null) throw err;
+    _mobBeforeMove.clear();
     final saved = mob.marks.where((m) => m.pos != null).length;
     final skipped = [
       for (final m in mob.marks)

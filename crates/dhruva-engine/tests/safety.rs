@@ -509,6 +509,7 @@ fn safety_calls_on_time_while_main_locked_body(check: Check) {
     on_time(check, "move_mob_mark", || {
         e.move_mob_mark(id, here).unwrap()
     });
+    on_time(check, "undo_mob_move", || e.undo_mob_move(id).unwrap());
     on_time(check, "set_mob_target", || e.set_mob_target(id).unwrap());
     on_time(check, "silence_mob", e_silence(&e));
     on_time(check, "deactivate_route", || e.deactivate_route());
@@ -923,6 +924,7 @@ fn import_with_recording(points: usize, check: Check) {
     on_time(check, "move_mob_mark", || {
         e.move_mob_mark(id, here).unwrap()
     });
+    on_time(check, "undo_mob_move", || e.undo_mob_move(id).unwrap());
     on_time(check, "set_mob_target", || e.set_mob_target(id).unwrap());
     on_time(check, "silence_mob", e_silence(&e));
     on_time(check, "deactivate_route", || e.deactivate_route());

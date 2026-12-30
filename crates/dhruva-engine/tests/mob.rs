@@ -727,6 +727,37 @@ fn every_change_is_saved_and_plain_fixes_are_not() {
 }
 
 #[test]
+fn undoing_a_move_is_saved_and_sent_and_survives_a_restart() {
+    let (dir, clock, e) = setup();
+    let id = active(e.mark_mob()).marks[0].id;
+    e.move_mob_mark(id, dev2()).unwrap();
+    let rx = e.subscribe();
+    clock.advance(3);
+    e.undo_mob_move(id).unwrap();
+    assert!(
+        drain(&rx).iter().any(
+            |ev| matches!(ev, EngineEvent::Mob(MobState::Active(a)) if a.marks[0].pos.is_none())
+        ),
+        "the undo is sent"
+    );
+    assert!(saved_json(&dir)["marks"][0]["pos"].is_null());
+
+    // Nothing left to take back, and a mark that is not there.
+    assert!(matches!(
+        e.undo_mob_move(id),
+        Err(EngineError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        e.undo_mob_move(Uuid::new_v4()),
+        Err(EngineError::NotFound)
+    ));
+
+    drop(e);
+    let e = open(config(dir.path(), &clock));
+    assert_eq!(active(e.mob_state()).marks[0].pos, None);
+}
+
+#[test]
 fn filling_a_pending_mark_is_saved() {
     let (dir, clock, e) = setup();
     e.mark_mob();
