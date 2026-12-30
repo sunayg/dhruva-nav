@@ -260,8 +260,7 @@ void main() {
   }
 
   // A phone with a navigation bar: the instrument strip takes its height,
-  // so the chart's buttons and the (i) sit close above the time bar, and the
-  // (i) shares the colour scale's row.
+  // so the chart's buttons sit close above the time bar.
   for (final linux in [false, true]) {
     for (final ui in [UiSize.comfortable, UiSize.compact]) {
       for (final wash in [false, true]) {
@@ -459,7 +458,7 @@ void main() {
   }
 
   // The credit on a phone: shown at first and when it changes, gone after
-  // 5 s or on the first pan, and an (i) brings it back.
+  // 5 s or on the first pan.
   group('FadingCredit', () {
     const credit = osm;
     for (final linux in [false, true]) {

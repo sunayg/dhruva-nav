@@ -215,7 +215,7 @@ class _ChartsPanelState extends State<ChartsPanel> {
     });
   }
 
-  /// Both lists as the engine has them now, for the chart's view now.
+  /// The installed packs' credit lines, for the foot of the sheet.
   Future<void> _loadCredits() async {
     try {
       final list = PackCredits.listOf(await widget.api.installedPacks());
@@ -225,6 +225,7 @@ class _ChartsPanelState extends State<ChartsPanel> {
     }
   }
 
+  /// Both lists as the engine has them now, for the chart's view now.
   void _read() {
     final api = widget.api;
     try {
