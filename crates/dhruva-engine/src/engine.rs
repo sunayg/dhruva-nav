@@ -195,7 +195,10 @@ use crate::safety_store::{
     META_LOST, SAFETY_FILE, SafetyOpenError, SafetySlot, SafetyStore,
 };
 use crate::store::Store;
-use crate::tapped::{is_notice, kind, light_lines, main_and_depth, metres, same_place};
+use crate::tapped::{
+    at_lighthouse, depth_unknown, is_notice, kind, light_lines, main_and_depth, metres, on_object,
+    same_place, water_level,
+};
 use crate::track_writer::{TrackOp, TrackQueue, spawn_writer};
 use crate::variation::{self, ModelInfo, ModelSource, Variation, VariationSource};
 use dhruva_s57::Geometry;
@@ -245,6 +248,8 @@ pub struct ChartObject {
     /// The lights at a point object's place, each as on a paper chart
     /// (`Fl R 4s 4M`); empty when unlit.
     pub light_lines: Vec<String>,
+    /// A light known to reach 10 nm or more stands at its place.
+    pub lighthouse: bool,
     /// The depth range of a depth or dredged area (DRVAL1, DRVAL2), metres.
     pub depth_min_m: Option<f64>,
     pub depth_max_m: Option<f64>,
@@ -255,6 +260,12 @@ pub struct ChartObject {
     /// caution or restricted area): told even when the tap was for
     /// something else.
     pub notice: bool,
+    /// A wreck, rock or obstruction under or at the water whose depth the
+    /// chart does not give.
+    pub depth_unknown: bool,
+    /// How a wreck, rock or obstruction sits to the water (WATLEV), in
+    /// words; `None` when the chart does not say or it adds nothing.
+    pub water_level: Option<String>,
 }
 
 /// The depth at a tapped point, metres. `max_m` equals `min_m` for one
@@ -315,6 +326,9 @@ pub struct ObjectsAt {
     /// The index in `objects` of the one the tap was for; `None` in open
     /// water, where the depth says it.
     pub main: Option<usize>,
+    /// The tap was on something drawn (a buoy, a light, a wreck, a bridge or
+    /// another point object): `main` is what it was for, not a stand-in.
+    pub on_object: bool,
     /// The depth at the point; `None` when the chart does not say.
     pub depth: Option<DepthRange>,
 }
@@ -2357,7 +2371,11 @@ fn cell_warning(issues: &[UpdateIssue]) -> Option<&'static str> {
 
 /// Feature `f` as listed to a person. `depth_m`: a sounding's depth;
 /// `folder`: the cell's folder, where TXTDSC/NTXTDS files are.
-fn chart_object(f: &Feature, depth_m: Option<f64>, folder: Option<&Path>) -> ChartObject {
+pub(crate) fn chart_object(
+    f: &Feature,
+    depth_m: Option<f64>,
+    folder: Option<&Path>,
+) -> ChartObject {
     let mut attrs: BTreeMap<&str, String> = f
         .attrs
         .iter()
@@ -2389,12 +2407,15 @@ fn chart_object(f: &Feature, depth_m: Option<f64>, folder: Option<&Path>) -> Cha
         area: None,
         kind: kind(f, object_class_name(&f.class).unwrap_or(&f.class)),
         light_lines: Vec::new(),
+        lighthouse: false,
         depth_min_m: metres(f, "DRVAL1"),
         depth_max_m: metres(f, "DRVAL2"),
         sounding_m: depth_m
             .filter(|d| d.is_finite())
             .or_else(|| metres(f, "VALSOU")),
         notice: is_notice(&f.class),
+        depth_unknown: depth_unknown(f),
+        water_level: water_level(f),
     }
 }
 
@@ -3435,6 +3456,7 @@ impl Engine {
             objects: Vec::new(),
             areas: Vec::new(),
             main: None,
+            on_object: false,
             depth: None,
         };
         if !(at.lat.is_finite() && at.lon.is_finite() && zoom.is_finite()) {
@@ -3501,6 +3523,7 @@ impl Engine {
                             && let Some(c) = cells.get(p.cell)
                         {
                             o.light_lines = light_lines(f, c.1.features_in(&same_place(at)));
+                            o.lighthouse = at_lighthouse(f, c.1.features_in(&same_place(at)));
                         }
                         if let Some(a) = f.area
                             && let Some(ca) = cell.cell.areas.get(usize::from(a))
@@ -3523,6 +3546,7 @@ impl Engine {
                     let (main, depth) = main_and_depth(&objects);
                     ObjectsAt {
                         cell: Some(cell_summary(&cell.meta)),
+                        on_object: on_object(&objects),
                         objects,
                         areas,
                         main,
@@ -5368,6 +5392,42 @@ impl Engine {
         // gone already, so a failure here is only logged.
         if let Err(e) = self.stop_following_route(id) {
             eprintln!("dhruva: could not stop following the deleted route: {e}");
+        }
+        Ok(())
+    }
+
+    /// Delete the route only if the data file holds it exactly as `saved`
+    /// and it is neither followed nor suspended by the MOB. Unlike
+    /// [`Engine::delete_route`] this never stops following.
+    pub(crate) fn delete_route_as_saved(&self, saved: &Route) -> Result<()> {
+        let in_use = || {
+            let core = lock_core(&self.inner.core);
+            [&core.follower, &core.suspended]
+                .into_iter()
+                .flatten()
+                .any(|f| f.route_id() == saved.id)
+        };
+        let followed = || EngineError::InvalidInput("This route is being followed.".into());
+        if in_use() {
+            return Err(followed());
+        }
+        {
+            // `data` is held across the look and the delete, so no save
+            // comes between them, and let go before `core` is taken.
+            let mut data = lock_data(&self.inner.data);
+            let store = data.store()?;
+            match store.get_route(saved.id) {
+                Ok(now) if now == *saved => store.delete_route(saved.id)?,
+                Ok(_) | Err(EngineError::NotFound) => {
+                    return Err(EngineError::InvalidInput("This route was changed.".into()));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        // Following began while the file was busy: the route goes back.
+        if in_use() {
+            self.save_route(saved)?;
+            return Err(followed());
         }
         Ok(())
     }

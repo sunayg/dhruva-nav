@@ -188,6 +188,11 @@ fn known_hint(n: &UiNode, name: &str, value: &str) -> bool {
     match (name, value) {
         ("area", "view") => matches!(n.kind, UiKind::Area { .. }),
         ("pin", "bottom") => true,
+        // Only a button that says Save is honoured (writing-a-plugin.md).
+        ("saves", "route") => matches!(
+            &n.kind,
+            UiKind::Button { label, .. } if label == "Save" || label.starts_with("Save ")
+        ),
         ("look", "quiet") => matches!(
             n.kind,
             UiKind::Button {
@@ -350,6 +355,13 @@ mod tests {
         assert_eq!(warned(&button(ButtonStyle::Primary), "look", "quiet"), 1);
         assert_eq!(warned(&rows, "opens", "more"), 0);
         assert_eq!(warned(&normal, "opens", "more"), 1);
+        let save = UiKind::Button {
+            label: "Save as route".into(),
+            style: ButtonStyle::Primary,
+        };
+        assert_eq!(warned(&save, "saves", "route"), 0);
+        assert_eq!(warned(&normal, "saves", "route"), 1);
+        assert_eq!(warned(&rows, "saves", "route"), 1);
     }
 
     fn warned(kind: &UiKind, hints: &[(&str, &str)]) -> usize {

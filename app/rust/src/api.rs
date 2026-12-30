@@ -585,6 +585,9 @@ pub struct S52SettingsDto {
     /// Light descriptions. Optional in Dart (default off).
     #[frb(default = false)]
     pub show_light_descriptions: bool,
+    /// Depth numbers below the detail All. Optional in Dart (default off).
+    #[frb(default = false)]
+    pub show_soundings: bool,
 }
 
 impl From<S52Settings> for S52SettingsDto {
@@ -597,6 +600,7 @@ impl From<S52Settings> for S52SettingsDto {
             text: s.text,
             show_names: s.show_names,
             show_light_descriptions: s.show_light_descriptions,
+            show_soundings: s.show_soundings,
         }
     }
 }
@@ -611,6 +615,7 @@ impl From<S52SettingsDto> for S52Settings {
             text: s.text,
             show_names: s.show_names,
             show_light_descriptions: s.show_light_descriptions,
+            show_soundings: s.show_soundings,
         }
     }
 }
@@ -690,6 +695,11 @@ pub struct ChartObjectDto {
     /// A danger or a rule about the place: told whatever the tap was for.
     #[frb(default = false)]
     pub notice: bool,
+    /// A wreck, rock or obstruction whose depth the chart does not give.
+    #[frb(default = false)]
+    pub depth_unknown: bool,
+    /// How it sits to the water ("Covers and uncovers"), if the chart says.
+    pub water_level: Option<String>,
 }
 
 impl From<ChartObject> for ChartObjectDto {
@@ -711,6 +721,8 @@ impl From<ChartObject> for ChartObjectDto {
             light_lines: o.light_lines,
             sounding_m: o.sounding_m,
             notice: o.notice,
+            depth_unknown: o.depth_unknown,
+            water_level: o.water_level,
         }
     }
 }
@@ -786,6 +798,10 @@ pub struct ObjectsAtDto {
     /// The index in `objects` of the one the tap was for; null in open
     /// water.
     pub main: Option<u32>,
+    /// The tap was on something drawn, not only land, a depth or the
+    /// chart's own metadata.
+    #[frb(default = false)]
+    pub on_object: bool,
     /// The depth at the point, metres; null when the chart does not say.
     /// `depth_max_m` alone is null when only the least depth is known.
     pub depth_min_m: Option<f64>,
@@ -799,6 +815,7 @@ impl From<ObjectsAt> for ObjectsAtDto {
             objects: o.objects.into_iter().map(Into::into).collect(),
             areas: o.areas.into_iter().map(Into::into).collect(),
             main: o.main.and_then(|i| u32::try_from(i).ok()),
+            on_object: o.on_object,
             depth_min_m: o.depth.map(|d| d.min_m),
             depth_max_m: o.depth.and_then(|d| d.max_m),
         }
@@ -2812,6 +2829,13 @@ impl DhruvaEngine {
             .into_iter()
             .flatten()
             .collect()
+    }
+
+    /// The colour ids (indexes into [`Self::s52_colours`], in fours) of
+    /// water shallower than the safety depth.
+    #[frb(sync)]
+    pub fn s52_shallow_colours(&self) -> Vec<u16> {
+        dhruva_s52::Library::builtin().shallow_colour_ids()
     }
 
     /// The S-52 symbol atlas of `mode`, as PNG bytes.
@@ -5563,6 +5587,9 @@ pub enum PluginEventKind {
     /// `draft`: a plugin made it right after a person's press, so its sheet
     /// may open at once.
     DraftFromPress,
+    /// `draft`: a route a person's press said yes to; call
+    /// `save_pressed_draft`. No `draftsChanged` comes with it.
+    DraftToSave,
     /// `plugin`, `req`, `title`, `extensions`: show a file picker and
     /// answer with `plugin_file_picked`.
     PickFile,
@@ -5694,6 +5721,10 @@ impl From<dhruva_engine::plugins::PluginEvent> for PluginEventDto {
             E::DraftsChanged => d.kind = PluginEventKind::DraftsChanged,
             E::DraftFromPress { draft } => {
                 d.kind = PluginEventKind::DraftFromPress;
+                d.draft = Some(draft.to_string());
+            }
+            E::DraftToSave { draft } => {
+                d.kind = PluginEventKind::DraftToSave;
                 d.draft = Some(draft.to_string());
             }
             E::ChartButtonsChanged => d.kind = PluginEventKind::ChartButtonsChanged,
@@ -6212,6 +6243,20 @@ impl DhruvaEngine {
         Ok(self.engine.plugin_ui(&id, &panel, &node, action)?)
     }
 
+    /// A person pressed a panel button with the hint `saves` = `route`;
+    /// `label` is what the app showed on it. Refused as `plugin_ui` is.
+    pub fn plugin_press_save(
+        &self,
+        plugin: String,
+        panel: String,
+        node: String,
+        label: String,
+    ) -> Result<(), BridgeError> {
+        Ok(self
+            .engine
+            .plugin_press_save(&plugin, &panel, &node, &label)?)
+    }
+
     /// Every plugin layer, for the rows under Layers. Reads the plugin
     /// database, so it is async.
     pub fn plugin_layers(&self) -> Result<Vec<PluginLayerInfoDto>, BridgeError> {
@@ -6598,6 +6643,22 @@ impl DhruvaEngine {
             .collect()
     }
 
+    /// Whether anything `plugin` draws touches the view, or it draws
+    /// nothing. `west` to `east` run eastwards and may pass 180. A quick
+    /// read, for every move of the chart.
+    #[frb(sync)]
+    pub fn plugin_in_view(
+        &self,
+        plugin: String,
+        west: f64,
+        south: f64,
+        east: f64,
+        north: f64,
+    ) -> bool {
+        self.engine
+            .plugin_in_view(&plugin, west, south, east, north)
+    }
+
     /// The drafts waiting for a yes, newest first, without their points
     /// (`point_count` says how many). A quick read, so it stays sync.
     #[frb(sync)]
@@ -6624,6 +6685,18 @@ impl DhruvaEngine {
     pub fn approve_draft(&self, id: String, hash: Vec<u8>) -> Result<(), BridgeError> {
         let hash = hash_of_draft(hash)?;
         Ok(self.engine.approve_draft(parse_id(&id)?, hash)?)
+    }
+
+    /// Save the route of a `draftToSave` event. If it fails the draft waits
+    /// in `drafts()` for the person's approval.
+    pub fn save_pressed_draft(&self, id: String) -> Result<(), BridgeError> {
+        Ok(self.engine.save_pressed_draft(parse_id(&id)?)?)
+    }
+
+    /// Take back the last route `save_pressed_draft` saved. Refused
+    /// (`invalidInput`) if it is followed or was changed.
+    pub fn undo_saved_draft(&self, id: String) -> Result<(), BridgeError> {
+        Ok(self.engine.undo_saved_draft(parse_id(&id)?)?)
     }
 
     #[frb(sync)]
@@ -7342,6 +7415,7 @@ mod tests {
         }
         call!("overlay_packs_on", e.overlay_packs_on());
         call!("s52_colours", e.s52_colours(ColourModeDto::Day));
+        call!("s52_shallow_colours", e.s52_shallow_colours());
         call!("s52_atlas", e.s52_atlas(ColourModeDto::Day));
         call!("s52_symbols", e.s52_symbols());
         call!("s52_settings", e.s52_settings());
@@ -7599,6 +7673,7 @@ mod tests {
                 text: false,
                 show_names: true,
                 show_light_descriptions: false,
+                show_soundings: true,
             };
             assert_eq!(S52Settings::from(S52SettingsDto::from(s.clone())), s);
             let s = S52Settings {
@@ -8223,6 +8298,9 @@ mod tests {
             .plugin
             .unwrap();
         assert_eq!(p.kind, PluginEventKind::DraftFromPress);
+        assert_eq!(p.draft, Some(id.to_string()));
+        let p = ev(PluginEvent::DraftToSave { draft: id }).plugin.unwrap();
+        assert_eq!(p.kind, PluginEventKind::DraftToSave);
         assert_eq!(p.draft, Some(id.to_string()));
         let p = ev(PluginEvent::PickFile {
             plugin: "a.b".into(),

@@ -279,6 +279,7 @@ sent. The app knows these:
 | `area` = `view` | an `Area` | The chart's view chooses the box. Your fields are not drawn and the time bar steps aside while the panel is open |
 | `pin` = `bottom` | any node | Keeps it under the scrolling list, for the panel's main button. The first one wins; with large text or a keyboard it goes back into the list |
 | `look` = `quiet` | a normal `Button` | Draws it as plain text, for a lesser action |
+| `saves` = `route` | a panel `Button` whose label's first word is "Save" | A route you propose while you hear of the press is saved at once, with Undo (see "Proposing a trip") |
 | `opens` = `more` | a `Rows` | Ends each row with an arrow, for a list that opens something; the picked row has no tick |
 | `look` = `big` | a `Rows` | Puts the rows side by side as figures: small title, large value |
 | `columns` = `1`, `2` or `3` | a `Rows` | Lines up that many first detail cells in columns, the value last; the rest go on a second line |
@@ -344,7 +345,13 @@ ui::set_chart_buttons(&[ChartButton {
   press it may start a job. So no panel of yours may be named
   `chart-buttons`.
 - `outside_only` shows the button only when the middle of the chart is
-  outside every field you show.
+  outside every field you show. It is also in the menu of a held or right
+  clicked place that is outside them.
+- If you draw on the chart (features in your layers, or fields you show), your
+  buttons are hidden while none of it touches the chart in view. A feature
+  counts by the box round it, at any chart time and also while the person has
+  its layer off. A plugin that draws nothing keeps its buttons. A `warning`
+  button always stays, and an `outside_only` button follows its own rule only.
 - The app decides where the buttons sit, and hides them while an alarm, man
   overboard, a pick or a route edit has the screen.
 - When there is no room for every button, the app puts some under "More".
@@ -383,9 +390,10 @@ The sample `plugins/chart-buttons/` uses all of this.
 
 ### A button on a tapped place
 
-A tap on the chart opens a sheet about that place. A command with
-`takes_position` that is not a job is a button at the top of it, named by its
-`title`. There is nothing else to set up:
+Holding a place on the chart, or a right click, opens a menu for it, and a tap
+on a drawn object or a saved mark opens its sheet. A command with
+`takes_position` that is not a job is a button in that menu and at the top of
+those sheets, named by its `title`. There is nothing else to set up:
 
 ```rust
 CommandInfo {
@@ -516,6 +524,28 @@ RoutePoint {
   a position that is not on the globe, makes the host return `invalid-input`
   and send nothing; it is not a strike, and your next call works.
 - `drafts::propose` with a route is unchanged and still works.
+
+**A route saved with one press.** When the person's press was on a button that
+says it saves a route, they are not asked a second time. Give the panel
+`Button` the hint `saves` = `route` (`Node::hint("saves", "route")`) and a
+label that is "Save" or starts with "Save ", such as "Save as route". A route
+you propose in that `on-ui` call is then saved at once, and the app says
+"Route saved" with Undo.
+
+- The engine checks the button as it is when the person presses it: it must be
+  a `Button` in your panel, with the hint, showing the label the person saw.
+  If not, the press is an ordinary one and your draft waits for Approve. The
+  hint does nothing on any other node, a chart button or a place button.
+- One press saves one route, proposed before `on-ui` returns. A second route,
+  marks and tracks wait for Approve, and so does anything proposed from a job,
+  an event or after `on-ui` returned. A press your job takes with `jobs.wait`
+  never saves.
+- You get `DraftResult` with `approved` true when it is saved. A later
+  `DraftResult` for the same draft with `approved` false means the person
+  undid it and the route is gone: offer Save again.
+- If saving fails, the draft waits for Approve like any other.
+- `kit.warnings()` names the hint on anything but such a button. The test kit
+  does not save anything itself.
 
 **Fields.** `fields` is built: a plugin publishes gridded data such as wind
 and waves, the engine draws on the chart those the plugin asks it to, and

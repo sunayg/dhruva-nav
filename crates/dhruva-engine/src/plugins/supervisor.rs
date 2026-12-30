@@ -43,7 +43,7 @@ use super::validate::{self, MAX_TEXT_CHARS};
 use super::{
     Emitter, HOST_NOT_FOUND_TEXT, HostKind, InstalledPlugin, JIT_OFF_TEXT, NoticeView, PluginCode,
     PluginEvent, PluginManager, PluginState, PluginStore, PluginTime, PluginsStatus, Shared,
-    Snapshot, StartArgs, lock,
+    Snapshot, StartArgs, UiCall, lock,
 };
 use crate::engine::EngineEvent;
 use crate::position::FixSource;
@@ -494,9 +494,9 @@ struct Plug {
     /// Set when that job ends: what it started on the network stops.
     job_over: Arc<AtomicBool>,
     /// The call in flight is an `on-ui` call (the only place `jobs.start`
-    /// is allowed): its id, and the panel. The id is compared with
-    /// `inflight`, so it needs no clearing.
-    ui_call: Option<(CallId, String)>,
+    /// is allowed). Its id is compared with `inflight`, so it needs no
+    /// clearing.
+    ui_call: Option<UiRun>,
     /// A job the plugin started from `on-ui` that has not been sent yet: it
     /// goes out when that call is done.
     pending_job: Option<PendingJob>,
@@ -505,6 +505,15 @@ struct Plug {
     cancel_job: Cell<Option<u64>>,
     /// When a refusal of this plugin's request data was last logged.
     refusal_logged: Option<Duration>,
+}
+
+/// The `on-ui` call now running, or the press `jobs.wait` handed out.
+struct UiRun {
+    call: CallId,
+    panel: String,
+    /// The person's press was on a button that says it saves a route, and
+    /// no route has been proposed for it yet.
+    saves: bool,
 }
 
 /// A job that `jobs.start` accepted and that waits for its plugin's `on-ui`
@@ -3468,27 +3477,31 @@ impl Sup {
         let ui_next = lock(&self.shared.ui)
             .get_mut(id)
             .and_then(|q| q.pop_front());
-        if let Some((panel, node, action)) = ui_next {
+        if let Some(ui) = ui_next {
             let call_id = CallId(self.next_call);
             let msg = ToHost::Call {
                 id: call_id,
                 plugin: PluginId(id.to_string()),
                 call: Call::Ui {
-                    panel: panel.clone(),
-                    node: node.clone(),
-                    action: action.clone(),
+                    panel: ui.panel.clone(),
+                    node: ui.node.clone(),
+                    action: ui.action.clone(),
                 },
             };
             if conn.outbox.push(msg).is_ok() {
                 self.next_call += 1;
                 p.inflight = Some(call_id);
-                p.ui_call = Some((call_id, panel));
+                p.ui_call = Some(UiRun {
+                    call: call_id,
+                    panel: ui.panel,
+                    saves: ui.saves,
+                });
             } else {
                 // Not sent: keep it for the next pass.
                 lock(&self.shared.ui)
                     .entry(id.to_string())
                     .or_default()
-                    .push_front((panel, node, action));
+                    .push_front(ui);
             }
             return;
         }
@@ -3929,16 +3942,29 @@ impl Sup {
         let next = lock(&self.shared.ui)
             .get_mut(id)
             .and_then(|q| q.pop_front());
-        let press = next.map(|(panel, node, action)| {
-            if let Some(p) = self.plugs.get_mut(id) {
-                p.ui_call = call.map(|c| (c, panel.clone()));
-            }
-            dhruva_plugin_protocol::PanelPress {
-                panel,
-                node,
-                action,
-            }
-        });
+        // Never a press that saves: the job asked for it, and what it does
+        // next is the job's work.
+        let press = next.map(
+            |UiCall {
+                 panel,
+                 node,
+                 action,
+                 ..
+             }| {
+                if let Some(p) = self.plugs.get_mut(id) {
+                    p.ui_call = call.map(|call| UiRun {
+                        call,
+                        panel: panel.clone(),
+                        saves: false,
+                    });
+                }
+                dhruva_plugin_protocol::PanelPress {
+                    panel,
+                    node,
+                    action,
+                }
+            },
+        );
         Ok(Reply::Press(press))
     }
 
@@ -3949,7 +3975,7 @@ impl Sup {
     fn pressed(&self, id: &str) -> Result<String, HostError> {
         let p = self.plugs.get(id).ok_or(HostError::NotAllowed)?;
         match (&p.ui_call, p.inflight) {
-            (Some((call, panel)), Some(inflight)) if *call == inflight => Ok(panel.clone()),
+            (Some(ui), Some(inflight)) if ui.call == inflight => Ok(ui.panel.clone()),
             _ => Err(HostError::NotAllowed),
         }
     }
@@ -4093,7 +4119,7 @@ impl Sup {
     /// Nothing here takes `core`. A bad or too many proposals is an error
     /// answer to the plugin, never a strike.
     fn propose(
-        &self,
+        &mut self,
         id: &str,
         d: &dhruva_plugin_protocol::DraftProposal,
     ) -> Result<Reply, HostError> {
@@ -4111,13 +4137,30 @@ impl Sup {
                 crate::drafts::AddError::TooMany => too_many_drafts(),
                 crate::drafts::AddError::TooMuch => too_much_in_drafts(),
             })?;
-        self.emit(PluginEvent::DraftsChanged);
-        if self.pressed(id).is_ok() {
-            self.emit(PluginEvent::DraftFromPress { draft: draft.id });
+        let route = matches!(draft.data, crate::drafts::DraftData::NewRoute(_));
+        if route && self.use_save_press(id) {
+            self.shared.drafts.mark_pressed(draft.id);
+            self.emit(PluginEvent::DraftToSave { draft: draft.id });
+        } else {
+            self.emit(PluginEvent::DraftsChanged);
+            if self.pressed(id).is_ok() {
+                self.emit(PluginEvent::DraftFromPress { draft: draft.id });
+            }
         }
         Ok(Reply::Proposed {
             draft: draft.id.to_string(),
         })
+    }
+
+    /// True once for each press that saves, while its `on-ui` call runs.
+    fn use_save_press(&mut self, id: &str) -> bool {
+        let Some(p) = self.plugs.get_mut(id) else {
+            return false;
+        };
+        match (&mut p.ui_call, p.inflight) {
+            (Some(ui), Some(inflight)) if ui.call == inflight => std::mem::take(&mut ui.saves),
+            _ => false,
+        }
     }
 
     /// What a person did in a control that was greyed out while it waited
@@ -4126,8 +4169,8 @@ impl Sup {
     fn drop_off_actions(shared: &Shared, id: &str) {
         if let Some(q) = lock(&shared.ui).get_mut(id) {
             let panels = &shared.panels;
-            q.retain(|(panel, node, action)| {
-                panels.check_action(id, panel, node, action) != Err(ActionError::Off)
+            q.retain(|ui| {
+                panels.check_action(id, &ui.panel, &ui.node, &ui.action) != Err(ActionError::Off)
             });
         }
     }

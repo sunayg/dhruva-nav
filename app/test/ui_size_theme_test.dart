@@ -30,6 +30,8 @@ class FakeUiPrefsStore implements UiPrefsStore {
   Future<void> saveSidebarFolded(bool folded) async {}
   @override
   Future<void> saveChartView(ChartView view) async => views.add(view);
+  @override
+  Future<void> saveHoldHintSeen() async {}
 }
 
 DhruvaSizes sizesAt(WidgetTester tester, Key key) =>

@@ -809,3 +809,151 @@ fn shown_areas_are_those_with_data_at_the_chart_time() {
     r.engine.set_chart_time(Some(T0 + 20 * HOUR));
     assert_eq!(r.engine.shown_areas(A).len(), 2);
 }
+
+// ------------------------------------------- what a plugin draws, in view
+
+fn line(points: &[(f64, f64)]) -> Feature {
+    Feature {
+        geometry: Geometry::Polyline {
+            points: points.iter().map(|&(a, o)| rig::pt(a, o)).collect(),
+            width_mm: 0.5,
+            style: LineStyle::Solid,
+            label: None,
+        },
+        ..rig::dot(0.0, 0.0)
+    }
+}
+
+/// Plugin A's one layer is these features.
+fn draws(r: &Rig, h: &FakeHost, features: Vec<Feature>, times: Vec<TimeRange>) {
+    let set = Request::SetLayer(LayerData {
+        layer: "ring".into(),
+        features,
+        times,
+    });
+    assert_eq!(r.ask(h, A, set), Ok(Reply::Done));
+}
+
+/// Whether anything of A touches the box (west, south, east, north).
+fn in_view(r: &Rig, v: (f64, f64, f64, f64)) -> bool {
+    r.engine.plugin_in_view(A, v.0, v.1, v.2, v.3)
+}
+
+/// England and Rhode Island: west, south, east, north.
+const ENGLAND: (f64, f64, f64, f64) = (-6.0, 49.0, 2.0, 56.0);
+const RHODE_ISLAND: (f64, f64, f64, f64) = (-72.0, 41.0, -71.0, 42.0);
+
+#[test]
+fn a_plugin_that_draws_nothing_is_always_in_view() {
+    let r = Rig::new();
+    let h = r.up();
+    assert!(in_view(&r, RHODE_ISLAND));
+    draws(&r, &h, vec![], vec![]);
+    assert!(in_view(&r, RHODE_ISLAND), "an empty layer draws nothing");
+    assert!(r.engine.plugin_in_view("org.none", 0.0, 0.0, 1.0, 1.0));
+}
+
+#[test]
+fn layers_count_by_their_features_boxes() {
+    let r = Rig::new();
+    let h = r.up();
+    draws(
+        &r,
+        &h,
+        vec![rig::dot(50.0, -1.0), line(&[(50.0, -5.0), (55.0, 1.0)])],
+        vec![],
+    );
+    assert!(in_view(&r, ENGLAND));
+    assert!(!in_view(&r, RHODE_ISLAND));
+    // A view inside the line's box counts, though the line itself passes by.
+    assert!(in_view(&r, (-4.5, 54.0, -4.0, 54.5)));
+    // Between the features and past them.
+    assert!(!in_view(&r, (3.0, 49.0, 4.0, 56.0)));
+    // Another turn of the world.
+    assert!(in_view(&r, (354.0, 49.0, 362.0, 56.0)));
+    assert!(in_view(&r, (-366.0, 49.0, -358.0, 56.0)));
+    assert!(!in_view(&r, (288.0, 41.0, 289.0, 42.0)));
+    // The whole world.
+    assert!(in_view(&r, (-500.0, -90.0, 500.0, 90.0)));
+    // Another plugin draws nothing.
+    assert!(r.engine.plugin_in_view(B, -72.0, 41.0, -71.0, 42.0));
+}
+
+#[test]
+fn the_box_round_all_of_a_layer_is_not_enough() {
+    let r = Rig::new();
+    let h = r.up();
+    draws(
+        &r,
+        &h,
+        vec![rig::dot(50.0, -1.0), rig::dot(-30.0, 100.0)],
+        vec![],
+    );
+    assert!(!in_view(&r, (30.0, 10.0, 40.0, 20.0)));
+    assert!(in_view(&r, (99.0, -31.0, 101.0, -29.0)));
+}
+
+#[test]
+fn features_and_views_cross_the_date_line() {
+    let r = Rig::new();
+    let h = r.up();
+    draws(&r, &h, vec![line(&[(10.0, 179.0), (11.0, -179.0)])], vec![]);
+    for v in [
+        (179.5, 9.0, 179.8, 12.0),
+        (-179.8, 9.0, -179.5, 12.0),
+        (170.0, 9.0, 190.0, 12.0),
+        (-190.0, 9.0, -170.0, 12.0),
+        // East under west: across the date line.
+        (175.0, 9.0, -175.0, 12.0),
+    ] {
+        assert!(in_view(&r, v), "{v:?}");
+    }
+    // The line is two degrees wide, not the rest of the world.
+    assert!(!in_view(&r, (-10.0, 9.0, 10.0, 12.0)));
+    assert!(!in_view(&r, (170.0, 9.0, 178.0, 12.0)));
+}
+
+#[test]
+fn a_time_or_a_layer_switched_off_does_not_hide_the_button() {
+    let r = Rig::new();
+    let h = r.up();
+    // Shown long before the chart time.
+    draws(
+        &r,
+        &h,
+        vec![rig::dot(50.0, -1.0)],
+        vec![TimeRange {
+            from_ms: 0,
+            to_ms: 1,
+        }],
+    );
+    r.engine.set_plugin_layer(A, "ring", false, 1.0).unwrap();
+    assert!(in_view(&r, ENGLAND));
+    assert!(!in_view(&r, RHODE_ISLAND));
+}
+
+#[test]
+fn fields_count_too() {
+    let r = Rig::new();
+    let h = r.up();
+    let id = r.send_field(&h, A, wind("a", 10.0));
+    assert_eq!(r.show(&h, A, &[(&id, NUMBERS)]), Ok(Reply::Done));
+    // The field is 0 to 45 E, 0 to 40 N.
+    assert!(in_view(&r, (10.0, 10.0, 11.0, 11.0)));
+    assert!(!in_view(&r, RHODE_ISLAND));
+    // With a layer elsewhere, either will do.
+    draws(&r, &h, vec![rig::dot(41.5, -71.5)], vec![]);
+    assert!(in_view(&r, RHODE_ISLAND));
+    assert!(in_view(&r, (10.0, 10.0, 11.0, 11.0)));
+    assert!(!in_view(&r, ENGLAND));
+}
+
+#[test]
+fn a_bad_view_hides_nothing() {
+    let r = Rig::new();
+    let h = r.up();
+    draws(&r, &h, vec![rig::dot(50.0, -1.0)], vec![]);
+    assert!(in_view(&r, (f64::NAN, 41.0, -71.0, 42.0)));
+    assert!(in_view(&r, (-72.0, 41.0, f64::INFINITY, 42.0)));
+    assert!(in_view(&r, (-72.0, 42.0, -71.0, 41.0)), "south over north");
+}

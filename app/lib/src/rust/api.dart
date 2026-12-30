@@ -546,6 +546,17 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// `req`), or cancelled (`path` none). Opens the file, so it is async.
   Future<void> pluginFilePicked({required PlatformInt64 req, String? path});
 
+  /// Whether anything `plugin` draws touches the view, or it draws
+  /// nothing. `west` to `east` run eastwards and may pass 180. A quick
+  /// read, for every move of the chart.
+  bool pluginInView({
+    required String plugin,
+    required double west,
+    required double south,
+    required double east,
+    required double north,
+  });
+
   /// Check a package (the bytes of a `.dhruvaplugin` file) and describe
   /// it for the install screen. The bytes wait in a file under the data
   /// folder until `plugin_install`, or until the offer runs out (10
@@ -626,6 +637,15 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
     required String command,
     required LatLonDto at,
     String? name,
+  });
+
+  /// A person pressed a panel button with the hint `saves` = `route`;
+  /// `label` is what the app showed on it. Refused as `plugin_ui` is.
+  Future<void> pluginPressSave({
+    required String plugin,
+    required String panel,
+    required String node,
+    required String label,
   });
 
   /// Delete a plugin, its settings, its files and its compiled code.
@@ -797,11 +817,19 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   S52SettingsDto s52Settings();
 
+  /// The colour ids (indexes into [`Self::s52_colours`], in fours) of
+  /// water shallower than the safety depth.
+  Uint16List s52ShallowColours();
+
   /// Every S-52 symbol, indexed by id.
   List<S52SymbolDto> s52Symbols();
 
   /// Insert or update by id. A blank or duplicate name is InvalidInput.
   Future<void> saveChartGroup({required ChartGroupDto g});
+
+  /// Save the route of a `draftToSave` event. If it fails the draft waits
+  /// in `drafts()` for the person's approval.
+  Future<void> savePressedDraft({required String id});
 
   Future<void> saveRoute({required RouteDto r});
 
@@ -974,6 +1002,10 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// Take back the last move of a MOB mark. A mark first placed by hand
   /// goes back to pending.
   void undoMobMove({required String id});
+
+  /// Take back the last route `save_pressed_draft` saved. Refused
+  /// (`invalidInput`) if it is followed or was changed.
+  Future<void> undoSavedDraft({required String id});
 
   VariationDto variationAt({required double lat, required double lon});
 
@@ -1544,6 +1576,12 @@ class ChartObjectDto {
   /// A danger or a rule about the place: told whatever the tap was for.
   final bool notice;
 
+  /// A wreck, rock or obstruction whose depth the chart does not give.
+  final bool depthUnknown;
+
+  /// How it sits to the water ("Covers and uncovers"), if the chart says.
+  final String? waterLevel;
+
   const ChartObjectDto({
     required this.classAcronym,
     required this.className,
@@ -1556,6 +1594,8 @@ class ChartObjectDto {
     this.lightLines = const [],
     this.soundingM,
     this.notice = false,
+    this.depthUnknown = false,
+    this.waterLevel,
   });
 
   @override
@@ -1570,7 +1610,9 @@ class ChartObjectDto {
       kind.hashCode ^
       lightLines.hashCode ^
       soundingM.hashCode ^
-      notice.hashCode;
+      notice.hashCode ^
+      depthUnknown.hashCode ^
+      waterLevel.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1587,7 +1629,9 @@ class ChartObjectDto {
           kind == other.kind &&
           lightLines == other.lightLines &&
           soundingM == other.soundingM &&
-          notice == other.notice;
+          notice == other.notice &&
+          depthUnknown == other.depthUnknown &&
+          waterLevel == other.waterLevel;
 }
 
 /// The kind of a chart error (the engine's `ChartProblem`).
@@ -3616,6 +3660,10 @@ class ObjectsAtDto {
   /// water.
   final int? main;
 
+  /// The tap was on something drawn, not only land, a depth or the
+  /// chart's own metadata.
+  final bool onObject;
+
   /// The depth at the point, metres; null when the chart does not say.
   /// `depth_max_m` alone is null when only the least depth is known.
   final double? depthMinM;
@@ -3626,6 +3674,7 @@ class ObjectsAtDto {
     required this.objects,
     this.areas = const [],
     this.main,
+    this.onObject = false,
     this.depthMinM,
     this.depthMaxM,
   });
@@ -3636,6 +3685,7 @@ class ObjectsAtDto {
       objects.hashCode ^
       areas.hashCode ^
       main.hashCode ^
+      onObject.hashCode ^
       depthMinM.hashCode ^
       depthMaxM.hashCode;
 
@@ -3648,6 +3698,7 @@ class ObjectsAtDto {
           objects == other.objects &&
           areas == other.areas &&
           main == other.main &&
+          onObject == other.onObject &&
           depthMinM == other.depthMinM &&
           depthMaxM == other.depthMaxM;
 }
@@ -4054,6 +4105,10 @@ enum PluginEventKind {
   /// `draft`: a plugin made it right after a person's press, so its sheet
   /// may open at once.
   draftFromPress,
+
+  /// `draft`: a route a person's press said yes to; call
+  /// `save_pressed_draft`. No `draftsChanged` comes with it.
+  draftToSave,
 
   /// `plugin`, `req`, `title`, `extensions`: show a file picker and
   /// answer with `plugin_file_picked`.
@@ -4789,6 +4844,9 @@ class S52SettingsDto {
   /// Light descriptions. Optional in Dart (default off).
   final bool showLightDescriptions;
 
+  /// Depth numbers below the detail All. Optional in Dart (default off).
+  final bool showSoundings;
+
   const S52SettingsDto({
     required this.shallowM,
     required this.safetyM,
@@ -4797,6 +4855,7 @@ class S52SettingsDto {
     required this.text,
     this.showNames = false,
     this.showLightDescriptions = false,
+    this.showSoundings = false,
   });
 
   @override
@@ -4807,7 +4866,8 @@ class S52SettingsDto {
       category.hashCode ^
       text.hashCode ^
       showNames.hashCode ^
-      showLightDescriptions.hashCode;
+      showLightDescriptions.hashCode ^
+      showSoundings.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -4820,7 +4880,8 @@ class S52SettingsDto {
           category == other.category &&
           text == other.text &&
           showNames == other.showNames &&
-          showLightDescriptions == other.showLightDescriptions;
+          showLightDescriptions == other.showLightDescriptions &&
+          showSoundings == other.showSoundings;
 }
 
 /// One symbol of the S-52 atlas. Its sprite is the rect `x, y, w, h` (atlas

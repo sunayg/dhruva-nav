@@ -38,6 +38,7 @@ class RefusingApi extends FakeEngineApi {
   Future<void> setChartDetail(int d) async => _refuse();
 }
 
+const _depths = Key('vectorDepthsSwitch');
 const _text = Key('vectorTextSwitch');
 const _names = Key('vectorNamesSwitch');
 const _lights = Key('vectorLightsSwitch');
@@ -152,6 +153,7 @@ void main() {
             'Standard',
             'All',
             'Everything on the chart. It can look crowded.',
+            'Depth numbers',
             'Text',
             'Names and notes on the chart',
             'Buoy names',
@@ -187,6 +189,46 @@ void main() {
             findsNothing,
           );
           expect(api.s52.safetyM, 3);
+        });
+
+        testWidgets('depth_numbers_save_and_stay_saved', (tester) async {
+          await pump(tester);
+          expect(sw(tester, _depths).value, isFalse);
+          await tapKey(tester, _depths);
+          expect(api.s52.showSoundings, isTrue);
+          expect(sw(tester, _depths).value, isTrue);
+          // No other save drops it.
+          await tapKey(tester, _names);
+          await tapKey(tester, _lights);
+          await tapKey(tester, _text);
+          await tapKey(tester, _category(DisplayCategoryDto.base));
+          expect(api.s52.showSoundings, isTrue);
+          await tapKey(tester, _depths);
+          expect(api.s52.showSoundings, isFalse);
+        });
+
+        testWidgets('depth_numbers_sit_under_the_explanation', (tester) async {
+          await pump(tester);
+          double top(Finder f) => tester.getTopLeft(f).dy;
+          final words = top(
+            find.text('Buoys, lights and the usual chart marks.'),
+          );
+          final numbers = top(find.text('Depth numbers'));
+          expect(numbers, greaterThan(words));
+          expect(numbers, lessThan(top(find.text('Text'))));
+        });
+
+        testWidgets('depth_numbers_are_always_on_at_all', (tester) async {
+          await pump(tester);
+          await tapKey(tester, _category(DisplayCategoryDto.other));
+          expect(sw(tester, _depths).value, isTrue);
+          expect(sw(tester, _depths).onChanged, isNull);
+          await tester.tap(find.text('Depth numbers'));
+          await tester.pump();
+          expect(api.s52.showSoundings, isFalse);
+          await tapKey(tester, _category(DisplayCategoryDto.standard));
+          expect(sw(tester, _depths).value, isFalse);
+          expect(sw(tester, _depths).onChanged, isNotNull);
         });
 
         testWidgets('names_and_lights_save_at_once', (tester) async {
@@ -322,7 +364,7 @@ void main() {
               );
             }
             expect(tester.getSize(find.byKey(_slider)).height, sizes.button);
-            for (final k in [_text, _names, _lights]) {
+            for (final k in [_depths, _text, _names, _lights]) {
               await tester.ensureVisible(find.byKey(k));
               await tester.pump();
               final row = find

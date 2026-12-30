@@ -322,6 +322,16 @@ impl Library {
         self.colours.tokens()
     }
 
+    /// The colour ids of water shallower than the safety depth (drying,
+    /// very shallow and medium shallow), in that order.
+    pub fn shallow_colour_ids(&self) -> Vec<u16> {
+        ["DEPIT", "DEPVS", "DEPMS"]
+            .iter()
+            .filter_map(|t| self.colour_tokens().iter().position(|c| c == t))
+            .filter_map(|i| u16::try_from(i).ok())
+            .collect()
+    }
+
     /// Lookups for an object class in one table, in file order.
     pub fn lookups(&self, class: &str, table: LookupTable) -> &[Lookup] {
         self.lookups

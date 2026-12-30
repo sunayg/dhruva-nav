@@ -4,6 +4,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/rendering.dart' show BoxHitTestResult;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
@@ -94,6 +95,7 @@ import 'map_buttons.dart';
 import 'main_menu.dart';
 import 'overlays.dart';
 import 'place_mark_panel.dart';
+import 'place_menu.dart';
 import 'tap_marker.dart';
 import 'tile_updates.dart';
 import 'trackpad_zoom.dart';
@@ -124,6 +126,8 @@ class ChartScreen extends StatefulWidget {
     required this.onSetFolded,
     this.sidebarFoldedListenable,
     this.onSetSidebarFolded,
+    this.holdHintSeen = false,
+    this.onHoldHintShown,
     this.mapController,
     this.initialView,
     this.onViewChanged,
@@ -211,6 +215,11 @@ class ChartScreen extends StatefulWidget {
   /// open it. The chart keeps its own when null (tests).
   final ValueListenable<bool>? sidebarFoldedListenable;
   final ValueChanged<bool>? onSetSidebarFolded;
+
+  /// The first tap on open water says how to get more; [onHoldHintShown]
+  /// keeps that it did.
+  final bool holdHintSeen;
+  final VoidCallback? onHoldHintShown;
   final MapController? mapController;
 
   /// The tide preferences (the app owns them); defaults if none.
@@ -1288,6 +1297,11 @@ class _ChartScreenState extends State<ChartScreen> {
   /// Keys 0-9 as in OpenCPN: 0 is all charts, 1-9 the groups in order.
   bool _onKey(KeyEvent e) {
     if (e is! KeyDownEvent || !mounted) return false;
+    if (e.logicalKey == LogicalKeyboardKey.escape && _placeMenu != null) {
+      _closePlaceMenu();
+      _escapeUsed = e;
+      return true;
+    }
     var n = _digitKeys.indexOf(e.logicalKey);
     if (n < 0) n = _numpadKeys.indexOf(e.logicalKey);
     if (n < 0) return false;
@@ -1642,6 +1656,11 @@ class _ChartScreenState extends State<ChartScreen> {
         if (k == PluginEventKind.draftFromPress) {
           if (e.plugin?.draft case final id?) _openPressedDraft(id);
         }
+        if (k == PluginEventKind.draftToSave) {
+          if (e.plugin?.draft case final id?) {
+            unawaited(_savePressedDraft(id));
+          }
+        }
         if (k == PluginEventKind.noticeOver) {
           if (e.plugin?.req case final id?) _notices.over(id.toInt());
         }
@@ -1759,6 +1778,28 @@ class _ChartScreenState extends State<ChartScreen> {
     } catch (e) {
       debugPrint('Could not read the shown areas: $e');
       return false;
+    }
+  }
+
+  /// Does anything [plugin] draws touch the chart in view? True also if
+  /// it draws nothing, and while that cannot be told.
+  bool _drawsInView(String plugin) {
+    if (!_mapReady) return true;
+    try {
+      final cam = _map.camera;
+      final v = cam.visibleBounds;
+      // Not the bounds' own longitudes, which end at 180° (#225).
+      final lons = lonsUnder(cam, Offset.zero & cam.nonRotatedSize);
+      return widget.api.pluginInView(
+        plugin,
+        lons.west,
+        v.south,
+        lons.east,
+        v.north,
+      );
+    } catch (e) {
+      debugPrint('Could not read what is in view: $e');
+      return true;
     }
   }
 
@@ -1909,10 +1950,14 @@ class _ChartScreenState extends State<ChartScreen> {
             : _chartTime.fields
                   .where((l) => l.on_ && l.wash && fieldInRange(l, t))
                   .firstOrNull;
+        // Asked once a plugin. Its button goes with what it draws, but
+        // one that has to be seen stays.
+        final inView = <String, bool>{};
         final buttons = [
           for (final b in _chartButtons)
             if ((!b.outsideOnly || _midOutside(b.plugin)) &&
-                (!low || ChartButtons.mustBeSeen(b)))
+                (ChartButtons.mustBeSeen(b) ||
+                    (!low && (inView[b.plugin] ??= _drawsInView(b.plugin)))))
               b,
         ];
         if (low && buttons.isEmpty) return alone;
@@ -2084,21 +2129,38 @@ class _ChartScreenState extends State<ChartScreen> {
       _say('Approved');
       return;
     }
+    _sayRouteSaved('Open', () {
+      // A mode that took the chart since keeps it.
+      if (!mounted || _edit != null || _areaEdit != null) return;
+      if (_placePick != null) return;
+      _openRoutes();
+    });
+  }
+
+  void _sayRouteSaved(String label, VoidCallback onPressed) {
     // A plugin's panel as a sheet would hide the message and its button.
     _removeSheet?.call();
     _say(
       'Route saved',
       duration: const Duration(seconds: 8),
-      action: (
-        label: 'Open',
-        onPressed: () {
-          // A mode that took the chart since keeps it.
-          if (!mounted || _edit != null || _areaEdit != null) return;
-          if (_placePick != null) return;
-          _openRoutes();
-        },
-      ),
+      action: (label: label, onPressed: onPressed),
     );
+  }
+
+  /// The person's press on a plugin's button already said yes to this
+  /// route: it is saved wherever they are by now, with Undo.
+  Future<void> _savePressedDraft(String id) async {
+    if (await _tryAsync(() => widget.api.savePressedDraft(id))) {
+      _sayRouteSaved(
+        'Undo',
+        () => unawaited(_tryAsync(() => widget.api.undoSavedDraft(id))),
+      );
+    } else {
+      // It waits in the strip for Approve, with no event of its own. A
+      // plugin's panel as a sheet would hide the strip and the reason.
+      _removeSheet?.call();
+      _readDrafts();
+    }
   }
 
   /// The panels the Menu lists and the names of their plugins. The newest
@@ -2325,6 +2387,15 @@ class _ChartScreenState extends State<ChartScreen> {
   }
 
   void _onCentrePressed() {
+    // With the menu of a place open, this closes it; if the chart followed
+    // before, it just goes on.
+    if (_placeMenu != null) {
+      _closePlaceMenu();
+      if (_following) {
+        if (_fix case final f?) _centreOn(f);
+        return;
+      }
+    }
     for (final spot in _tapped) {
       spot.wasFollowing = false;
     }
@@ -2385,6 +2456,8 @@ class _ChartScreenState extends State<ChartScreen> {
       }
     }
     if (hasGesture && _following) setState(() => _following = false);
+    // A pan or zoom by hand closes the menu of a place.
+    if (hasGesture) _closePlaceMenu();
     _tides.viewChanged(TideView.fromCamera(camera));
     _saveViewSoon(camera);
     _stillTimer?.cancel();
@@ -2790,15 +2863,16 @@ class _ChartScreenState extends State<ChartScreen> {
     _reloadMarks();
   }
 
-  /// A one-point route from the boat to [mark], activated at once.
-  Future<void> _goTo(WaypointDto mark) async {
+  /// A one-point route from the boat to [mark], activated at once. The
+  /// route is named after [to], where that is not the point's name.
+  Future<void> _goTo(WaypointDto mark, {String? to}) async {
     if (_fix == null) {
       _say('No position yet');
       return;
     }
     final route = RouteDto(
       id: newId(),
-      name: 'Go to ${mark.name}',
+      name: 'Go to ${to ?? mark.name}',
       points: [WaypointDto(id: newId(), name: mark.name, pos: mark.pos)],
     );
     if (!await _tryAsync(() => widget.api.saveRoute(route))) return;
@@ -2851,9 +2925,330 @@ class _ChartScreenState extends State<ChartScreen> {
   /// Counts taps, so only the answer to the latest one is shown.
   int _pickSeq = 0;
 
+  /// The open menu of a place, and the kind of the last pointer down on the
+  /// chart (only a finger or a pen opens it by holding).
+  OpenPlaceMenu? _placeMenu;
+
+  /// The Esc that closed it, so the sidebar does not fold on it too.
+  KeyEvent? _escapeUsed;
+  PointerDeviceKind _downKind = PointerDeviceKind.touch;
+
+  /// That press closed the menu at the pointer: it does nothing else.
+  bool _downClosedMenu = false;
+
+  /// A mode has the chart's taps.
+  bool get _modeHasChart =>
+      _edit != null ||
+      _areaEdit != null ||
+      _placePick != null ||
+      _viewArea != null ||
+      widget.mob.placingId != null;
+
+  void _onChartDown(PointerDownEvent e) {
+    _downKind = e.kind;
+    _downClosedMenu = _placeMenu?.sheet == false;
+  }
+
+  void _onMapHold(LatLng at) {
+    if (holdOpensMenu(_downKind)) unawaited(_placeMenuAt(at, touch: true));
+  }
+
+  /// A hold or right click at [at]: a saved mark's sheet, else the menu of
+  /// the place.
+  Future<void> _placeMenuAt(LatLng at, {required bool touch}) async {
+    if (_modeHasChart) return;
+    _closePlaceMenu();
+    final seq = ++_pickSeq;
+    final alarms = placeAlarms(widget.watch, widget.mob);
+    // Not if tapped again, or a mode or an alarm came meanwhile.
+    bool wanted() =>
+        mounted &&
+        seq == _pickSeq &&
+        !_modeHasChart &&
+        !alarmStarted(alarms, placeAlarms(widget.watch, widget.mob));
+    final sizes = DhruvaSizes.of(context);
+    final zoom = _map.camera.zoom;
+    final mark = await markAtTap(
+      widget.api,
+      _map.camera,
+      at,
+      radius: sizes.pickRadius,
+      cellPx: sizes.clusterCellPx,
+    );
+    if (!wanted()) return;
+    if (mark != null) {
+      _openMark(mark);
+      return;
+    }
+    var found = const ObjectsAtDto(objects: []);
+    try {
+      found = await widget.api.objectsAt(
+        at.latitude,
+        at.longitude,
+        zoom,
+        sizes.pickRadius,
+        logicalPxPerMm(),
+      );
+    } catch (e) {
+      // The menu still works without the chart's word.
+      debugPrint('objectsAt failed: $e');
+    }
+    if (!wanted()) return;
+    _openPlaceMenu(at, found, touch: touch);
+  }
+
+  void _openPlaceMenu(LatLng at, ObjectsAtDto found, {required bool touch}) {
+    final pos = LatLonDto(
+      lat: at.latitude.clamp(-90.0, 90.0),
+      lon: wrapLon(at.longitude),
+    );
+    // Following pauses while the menu is open, so the place stays put.
+    final spot = TapSpot(at)..wasFollowing = _following;
+    final menu = OpenPlaceMenu(
+      spot: spot,
+      title: placeTitle(found, pos),
+      at: pos,
+      found: found,
+      sheet: touch && !isWide(context),
+      alarms: placeAlarms(widget.watch, widget.mob),
+    );
+    setState(() {
+      _tapped.add(spot);
+      _following = false;
+      _placeMenu = menu;
+    });
+    if (menu.sheet) _showPlaceSheet(menu);
+  }
+
+  void _showPlaceSheet(OpenPlaceMenu menu) {
+    unawaited(HapticFeedback.mediumImpact());
+    final closed = showDhruvaSheet<void>(
+      title: menu.title,
+      // The chart stays as it is behind, with the place marked on it.
+      barrierColor: const Color(0x00000000),
+      context: context,
+      isScrollControlled: true,
+      constraints: BoxConstraints(
+        maxHeight:
+            MediaQuery.sizeOf(context).height *
+            DhruvaSizes.of(context).sheetMaxScreenFraction,
+      ),
+      builder: (sheet) {
+        final navigator = Navigator.of(sheet);
+        final route = ModalRoute.of(sheet);
+        menu.closeSheet = () {
+          if (route != null && route.isActive) navigator.removeRoute(route);
+        };
+        // Closed before it was up.
+        if (!identical(_placeMenu, menu)) {
+          WidgetsBinding.instance.addPostFrameCallback(
+            (_) => menu.closeSheet?.call(),
+          );
+        }
+        return SheetCovers(
+          onCovers: (rect) => _uncover(menu.spot, rect),
+          child: Padding(
+            key: const Key('placeMenu'),
+            padding: EdgeInsets.fromLTRB(
+              DhruvaSizes.of(sheet).gapLarge * 1.5,
+              0,
+              DhruvaSizes.of(sheet).gapLarge * 1.5,
+              DhruvaSizes.of(sheet).gap,
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: DhruvaSizes.of(sheet).gap,
+              children: [
+                _placeAway(menu),
+                if (PlaceCautions.any(menu.found))
+                  PlaceCautions(found: menu.found),
+                PlaceActionGrid(actions: _placeActions(menu)),
+                PlaceActionRows(actions: _placePluginActions(menu)),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+    unawaited(
+      closed.then((_) {
+        if (mounted && identical(_placeMenu, menu)) _closePlaceMenu();
+      }),
+    );
+  }
+
+  /// What the menu of a place offers. Each closes it first.
+  List<PlaceAction> _placeActions(OpenPlaceMenu menu) {
+    void then(VoidCallback act) {
+      _closePlaceMenu();
+      act();
+    }
+
+    final at = menu.spot.at;
+    final name = menu.objectName;
+    return [
+      PlaceAction(
+        key: const Key('placeAddMark'),
+        icon: Icons.add_location_alt,
+        label: 'Add mark',
+        onPressed: () => then(() => unawaited(_dropMark(at))),
+      ),
+      PlaceAction(
+        key: const Key('placeGoTo'),
+        icon: Icons.navigation,
+        label: 'Go to',
+        onPressed: () => then(
+          () => unawaited(
+            _goTo(
+              WaypointDto(
+                id: newId(),
+                name: name ?? 'Chart point',
+                pos: menu.at,
+              ),
+              to: name ?? 'chart point',
+            ),
+          ),
+        ),
+      ),
+      PlaceAction(
+        key: const Key('placeNewRoute'),
+        icon: Icons.route,
+        label: 'New route',
+        onPressed: () => then(() {
+          _startEdit();
+          _addEditPoint(at);
+        }),
+      ),
+      PlaceAction(
+        key: const Key('placeInfo'),
+        icon: Icons.info_outline,
+        label: 'Info',
+        // The ring and the pause in following go on to Info.
+        onPressed: () {
+          _closePlaceMenu(keepSpot: true);
+          unawaited(_showObjectsAt(at, info: menu));
+        },
+      ),
+    ];
+  }
+
+  /// What plugins offer for the place: their place buttons, and the chart
+  /// buttons for where they show nothing.
+  List<PlaceAction> _placePluginActions(OpenPlaceMenu menu) {
+    void then(VoidCallback act) {
+      _closePlaceMenu();
+      act();
+    }
+
+    final PickedPlaceResult place = (at: menu.at, name: null);
+    return [
+      for (final b in _placeButtons())
+        PlaceAction(
+          key: Key('placeButton_${b.plugin}_${b.command}'),
+          label: b.title,
+          onPressed: () => then(() => unawaited(_pressPlace(b, place))),
+        ),
+      for (final b in _chartButtons)
+        if (b.outsideOnly && _outside(b.plugin, menu.spot.at))
+          PlaceAction(
+            key: Key('outsideButton_${b.plugin}_${b.id}'),
+            onPressed: () => then(() => unawaited(_pressChartButton(b))),
+            child: _withBearings(
+              (mode) => Builder(
+                builder: (context) {
+                  final caution = Theme.of(context)
+                      .extension<DhruvaColors>()!
+                      .warning;
+                  return Text.rich(
+                    _buttonCells(b.plugin, mode).line(b.label, caution),
+                    style: b.level == PluginLevelDto.warning
+                        ? TextStyle(color: caution)
+                        : null,
+                  );
+                },
+              ),
+            ),
+          ),
+    ];
+  }
+
+  /// How far the place is, as a mark's sheet says it.
+  Widget _placeAway(OpenPlaceMenu menu) =>
+      _fromTheBoat(WaypointDto(id: '', name: '', pos: menu.at));
+
+  Widget _placePopup(OpenPlaceMenu menu) => Positioned.fill(
+    child: LayoutBuilder(
+      builder: (context, box) {
+        final plugins = _placePluginActions(menu);
+        return PlaceMenuPopup(
+          anchor: _map.camera.latLngToScreenOffset(menu.spot.at),
+          title: menu.title,
+          away: _placeAway(menu),
+          cautions: PlaceCautions.any(menu.found)
+              ? PlaceCautions(found: menu.found)
+              : null,
+          keepClear: _mapButtonsArea(context, box),
+          // A plugin's short sheet lies under the place.
+          above: _short != null,
+          onOutside: _closePlaceMenu,
+          children: [
+            PlaceActionRows(actions: _placeActions(menu)),
+            if (plugins.isNotEmpty) ...[
+              const Divider(height: 1),
+              PlaceActionRows(actions: plugins),
+            ],
+          ],
+        );
+      },
+    ),
+  );
+
+  /// Where MOB and the buttons under it are on a chart of [box]; none where
+  /// they are in the sidebar or away.
+  Rect? _mapButtonsArea(BuildContext context, BoxConstraints box) {
+    if (isWide(context)) return null;
+    final sizes = DhruvaSizes.of(context);
+    final inset = MapButtons.inset(context);
+    final pad = MediaQuery.paddingOf(context);
+    final height = box.maxHeight - inset - pad.vertical;
+    final width = box.maxWidth - inset - pad.horizontal;
+    final right = box.maxWidth - inset - pad.right;
+    return Rect.fromLTRB(
+      right - MapButtons.widthFor(sizes, height, width),
+      pad.top + MapButtons.mobTop(sizes, height, width),
+      right,
+      box.maxHeight - inset - pad.bottom,
+    );
+  }
+
+  /// Takes the menu away, with the ring unless [keepSpot]; following goes
+  /// on.
+  void _closePlaceMenu({bool keepSpot = false}) {
+    final menu = _placeMenu;
+    if (menu == null) return;
+    _placeMenu = null;
+    menu.closeSheet?.call();
+    if (keepSpot) {
+      setState(() {});
+    } else {
+      _sheetClosed(menu.spot);
+    }
+  }
+
+  /// An alarm or MOB closes the menu.
+  void _checkPlaceMenu() {
+    final menu = _placeMenu;
+    if (menu == null) return;
+    final now = placeAlarms(widget.watch, widget.mob);
+    final started = alarmStarted(menu.alarms, now);
+    menu.alarms = now;
+    if (started) _closePlaceMenu();
+  }
+
   /// A tap on the chart: a point while editing a route, else a plugin's line
   /// there, else the objects of the vector chart under it.
   void _onMapTap(LatLng at) {
+    if (_downClosedMenu) return;
     // While placing, a tap puts the cross there.
     if (_placing) {
       _map.move(at, _map.camera.zoom);
@@ -2976,22 +3371,52 @@ class _ChartScreenState extends State<ChartScreen> {
   /// The map itself, to find a spot on the screen.
   final _bodyMapKey = GlobalKey();
 
-  Future<void> _showObjectsAt(LatLng at) async {
+  late var _holdHintSeen = widget.holdHintSeen;
+
+  /// Once per device, at the first tap on open water; never over an alarm or
+  /// MOB, where it waits for another day.
+  void _sayHoldHint() {
+    if (_holdHintSeen || _viewAreaBlocked) return;
+    _holdHintSeen = true;
+    widget.onHoldHintShown?.call();
+    _say(holdOpensMenu(_downKind) ? 'Hold for more' : 'Right click for more');
+  }
+
+  /// The sheet of what is at [at]. From a tap, only for something drawn.
+  /// From the menu of a place ([info]): whatever is there, without the
+  /// plugins' buttons, which the menu has.
+  Future<void> _showObjectsAt(LatLng at, {OpenPlaceMenu? info}) async {
     final seq = ++_pickSeq;
-    final ObjectsAtDto found;
-    try {
-      found = await widget.api.objectsAt(
-        at.latitude,
-        at.longitude,
-        _map.camera.zoom,
-        DhruvaSizes.of(context).pickRadius,
-        logicalPxPerMm(),
-      );
-    } catch (e) {
-      debugPrint('objectsAt failed: $e');
-      return;
+    // Info goes on with the menu's ring; dropped, the ring goes too.
+    bool stale() {
+      final gone = !mounted || seq != _pickSeq || _edit != null;
+      if (gone && mounted && info != null) _sheetClosed(info.spot);
+      return gone;
     }
-    if (!mounted || seq != _pickSeq || _edit != null) return;
+
+    final ObjectsAtDto found;
+    if (info != null) {
+      found = info.found;
+    } else {
+      try {
+        found = await widget.api.objectsAt(
+          at.latitude,
+          at.longitude,
+          _map.camera.zoom,
+          DhruvaSizes.of(context).pickRadius,
+          logicalPxPerMm(),
+        );
+      } catch (e) {
+        debugPrint('objectsAt failed: $e');
+        return;
+      }
+      if (stale() || !mounted) return;
+      // The rest is under Info (hold, or right click).
+      if (!found.onObject) {
+        _sayHoldHint();
+        return;
+      }
+    }
     // What the shown fields say there, at the chart time. A failure leaves
     // them out; the objects are shown as ever.
     var fields = <(String, FieldBlock)>[];
@@ -3006,20 +3431,22 @@ class _ChartScreenState extends State<ChartScreen> {
     } catch (e) {
       debugPrint('fieldsAt failed: $e');
     }
-    if (!mounted || seq != _pickSeq || _edit != null) return;
+    if (stale() || !mounted) return;
     // "Nothing here yet: get it", where the tap is outside all a plugin
     // shows.
     final offers = [
-      for (final b in _chartButtons)
-        if (b.outsideOnly && _outside(b.plugin, at)) b,
+      if (info == null)
+        for (final b in _chartButtons)
+          if (b.outsideOnly && _outside(b.plugin, at)) b,
     ];
-    final places = _placeButtons();
+    final places = info == null ? _placeButtons() : const <PlaceButtonDto>[];
     if (!hasChartObjectsSheet(
       found,
       fields: fields,
       offers: offers.isNotEmpty,
       places: places.isNotEmpty,
     )) {
+      if (info != null) _showPlaceOnly(info);
       return;
     }
     // What a place button sends: a mark near the tap, else the point.
@@ -3036,8 +3463,8 @@ class _ChartScreenState extends State<ChartScreen> {
       if (!mounted || seq != _pickSeq || _edit != null) return;
     }
     // Marked while the sheet is open, however it closes.
-    final spot = TapSpot(at);
-    setState(() => _tapped.add(spot));
+    final spot = info?.spot ?? TapSpot(at);
+    if (info == null) setState(() => _tapped.add(spot));
     final closed = showChartObjectsSheet(
       context,
       found,
@@ -3088,6 +3515,30 @@ class _ChartScreenState extends State<ChartScreen> {
     await closed;
     if (!mounted) return;
     _sheetClosed(spot);
+  }
+
+  /// Info where the chart and the fields say nothing: where it is.
+  void _showPlaceOnly(OpenPlaceMenu menu) {
+    final sizes = DhruvaSizes.of(context);
+    unawaited(
+      showDhruvaSheet<void>(
+        title: menu.title,
+        barrierColor: const Color(0x00000000),
+        context: context,
+        builder: (sheet) => SheetCovers(
+          onCovers: (rect) => _uncover(menu.spot, rect),
+          child: Padding(
+            padding: EdgeInsets.all(sizes.gapLarge * 1.5),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: _placeAway(menu),
+            ),
+          ),
+        ),
+      ).then((_) {
+        if (mounted) _sheetClosed(menu.spot);
+      }),
+    );
   }
 
   /// A sheet about a spot on the chart has closed. The chart follows the
@@ -3252,7 +3703,9 @@ class _ChartScreenState extends State<ChartScreen> {
   ///   goes on;
   /// * otherwise leave the app.
   void _onBack() {
-    if (_cm93Sheet case final sheet?) {
+    if (_placeMenu != null) {
+      _closePlaceMenu();
+    } else if (_cm93Sheet case final sheet?) {
       sheet.close();
     } else if (_viewArea != null) {
       _closeViewArea();
@@ -3648,6 +4101,7 @@ class _ChartScreenState extends State<ChartScreen> {
   /// An alarm, MOB or another use of the chart closes it.
   void _checkViewArea() {
     if (!mounted) return;
+    _checkPlaceMenu();
     if (_viewArea != null && _viewAreaBlocked) _closeViewArea();
     // A pick for the sheet's own panel is not another use of the chart.
     if (_short != null &&
@@ -4559,6 +5013,12 @@ class _ChartScreenState extends State<ChartScreen> {
     final wide = isWide(context);
     final initial = _startCentre;
     _tellStrips();
+    // A mode took the chart: the menu of a place goes.
+    if (_placeMenu != null && _modeHasChart) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _modeHasChart) _closePlaceMenu();
+      });
+    }
     return PopScope(
       // Back is decided in _onBack, never by a canPop that could be stale.
       canPop: false,
@@ -4664,8 +5124,11 @@ class _ChartScreenState extends State<ChartScreen> {
                             }
                           },
                           onExit: (_) => _hover.value = null,
-                          child: KeyedSubtree(
+                          child: Listener(
                             key: _bodyMapKey,
+                            onPointerDown: _onChartDown,
+                            // The wheel moves the chart.
+                            onPointerSignal: (_) => _closePlaceMenu(),
                             child: TrackpadZoom(
                               map: _map,
                               minZoom: ChartView.minZoom,
@@ -4706,7 +5169,9 @@ class _ChartScreenState extends State<ChartScreen> {
                                     );
                                   },
                                   onTap: (_, at) => _onMapTap(at),
-                                  onLongPress: (_, at) => _dropMark(at),
+                                  onLongPress: (_, at) => _onMapHold(at),
+                                  onSecondaryTap: (_, at) =>
+                                      unawaited(_placeMenuAt(at, touch: false)),
                                 ),
                                 children: [
                                   ..._bandLayers(),
@@ -5005,6 +5470,9 @@ class _ChartScreenState extends State<ChartScreen> {
                         ],
                         // A sheet over the chart carries MOB itself.
                         if (_short case final open?) _shortSheet(open),
+                        // Under MOB and its buttons, never over them.
+                        if (_placeMenu case final menu? when !menu.sheet)
+                          _placePopup(menu),
                         if (wide ||
                             _viewArea?.frame != null ||
                             (_short != null &&
@@ -5188,6 +5656,7 @@ class _ChartScreenState extends State<ChartScreen> {
                 onMob: widget.mob.press,
                 onCentre: _onCentrePressed,
                 following: _following,
+                escapeTaken: (e) => identical(e, _escapeUsed),
                 old: _old,
                 noFix: _fix == null,
                 menu: _menu(choose: (then) => then(), showCharts: true),

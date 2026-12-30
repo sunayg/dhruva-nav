@@ -19,7 +19,8 @@ The plugin puts its buttons on the chart, and its page is also under
 **Menu**. From there you download a forecast for an area, open a GRIB file
 you already have, and see what is kept on the device. To hide everything the
 plugin shows, use its switch under **Layers**; its buttons on the chart go
-with it. Tap the chart to read the values at a place.
+with it. To read the values at a place, press and hold the chart (with a
+mouse, right click) and choose **Info**.
 
 Forecasts come from NOAA, or from grib.bosun.io, a community server run
 by a volunteer. **grib.bosun.io sees the area you ask for.** Dhruva never

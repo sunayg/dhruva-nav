@@ -98,6 +98,7 @@ typedef _Started = ({
     bool sidebarFolded,
     BearingMode bearings,
     ChartView? lastView,
+    bool holdHintSeen,
   })
   ui,
   UiPrefsStore uiStore,
@@ -261,6 +262,7 @@ class _BootAppState extends State<BootApp> {
           initialSidebarFolded: started.ui.sidebarFolded,
           initialBearings: started.ui.bearings,
           initialChartView: started.ui.lastView,
+          initialHoldHintSeen: started.ui.holdHintSeen,
           uiPrefsStore: started.uiStore,
           tidePrefs: started.tidePrefs,
           openedGpx: started.openedGpx,
