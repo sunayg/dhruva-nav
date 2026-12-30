@@ -276,7 +276,7 @@ class _ChartFolderPageState extends State<ChartFolderPage> {
                       context,
                       key: const Key('showSet'),
                       label: 'Show',
-                      onPressed: () => show(box),
+                      onPressed: () => show(box, set.path),
                     ),
                   ),
                 ),

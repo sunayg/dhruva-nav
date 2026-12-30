@@ -40,7 +40,7 @@ Future<void> openDownloadPage(
   required NetworkState network,
   required ChartRegion region,
   ValueListenable<ColourModeDto>? mode,
-  void Function(PackBoxDto area)? onShowOnChart,
+  void Function(PackBoxDto area, String? folder)? onShowOnChart,
 }) => openPlace<void>(
   context,
   (_) => DownloadScreen(
@@ -62,7 +62,7 @@ Future<void> openJobPage(
   required NetworkState network,
   required DownloadJobDto job,
   ValueListenable<ColourModeDto>? mode,
-  void Function(PackBoxDto area)? onShowOnChart,
+  void Function(PackBoxDto area, String? folder)? onShowOnChart,
 }) async {
   var sources = const <SourceDto>[];
   try {
@@ -126,7 +126,7 @@ class DownloadScreen extends StatefulWidget {
   final ValueListenable<ColourModeDto>? mode;
 
   /// Move the chart to the pack's area; no "Show" without it.
-  final void Function(PackBoxDto area)? onShowOnChart;
+  final void Function(PackBoxDto area, String? folder)? onShowOnChart;
 
   @override
   State<DownloadScreen> createState() => _DownloadScreenState();
@@ -1003,7 +1003,7 @@ class _DownloadScreenState extends State<DownloadScreen> {
           context,
           key: const Key('showOnChartButton'),
           label: 'Show',
-          onPressed: () => show(area),
+          onPressed: () => show(area, installed?.folder),
         ),
       if (installed != null)
         downloadButton(

@@ -174,6 +174,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PackBoxDto dco_decode_box_autoadd_pack_box_dto(dynamic raw);
 
   @protected
+  PackViewDto dco_decode_box_autoadd_pack_view_dto(dynamic raw);
+
+  @protected
   PanelPickDto dco_decode_box_autoadd_panel_pick_dto(dynamic raw);
 
   @protected
@@ -763,6 +766,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PackBoxDto? dco_decode_opt_box_autoadd_pack_box_dto(dynamic raw);
 
   @protected
+  PackViewDto? dco_decode_opt_box_autoadd_pack_view_dto(dynamic raw);
+
+  @protected
   PanelPickDto? dco_decode_opt_box_autoadd_panel_pick_dto(dynamic raw);
 
   @protected
@@ -839,6 +845,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PackUpdateDto dco_decode_pack_update_dto(dynamic raw);
+
+  @protected
+  PackViewDto dco_decode_pack_view_dto(dynamic raw);
 
   @protected
   PanelPickDto dco_decode_panel_pick_dto(dynamic raw);
@@ -1246,6 +1255,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PackBoxDto sse_decode_box_autoadd_pack_box_dto(SseDeserializer deserializer);
+
+  @protected
+  PackViewDto sse_decode_box_autoadd_pack_view_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   PanelPickDto sse_decode_box_autoadd_panel_pick_dto(
@@ -2011,6 +2025,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  PackViewDto? sse_decode_opt_box_autoadd_pack_view_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   PanelPickDto? sse_decode_opt_box_autoadd_panel_pick_dto(
     SseDeserializer deserializer,
   );
@@ -2121,6 +2140,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PackUpdateDto sse_decode_pack_update_dto(SseDeserializer deserializer);
+
+  @protected
+  PackViewDto sse_decode_pack_view_dto(SseDeserializer deserializer);
 
   @protected
   PanelPickDto sse_decode_panel_pick_dto(SseDeserializer deserializer);
@@ -2603,6 +2625,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_pack_box_dto(
     PackBoxDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_pack_view_dto(
+    PackViewDto self,
     SseSerializer serializer,
   );
 
@@ -3609,6 +3637,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_pack_view_dto(
+    PackViewDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_panel_pick_dto(
     PanelPickDto? self,
     SseSerializer serializer,
@@ -3745,6 +3779,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_pack_update_dto(PackUpdateDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_pack_view_dto(PackViewDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_panel_pick_dto(PanelPickDto self, SseSerializer serializer);

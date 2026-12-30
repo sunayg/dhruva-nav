@@ -324,6 +324,10 @@ abstract class EngineApi {
   /// active group.
   Future<ViewCoverageDto> viewCoverage(double lat, double lon, int z);
 
+  /// Where to look instead when none of [folder]'s charts would draw in
+  /// [area] at tile zoom [z]; null to stay.
+  Future<PackViewDto?> packView(String folder, PackBoxDto area, int z);
+
   /// The card the chart shows at this view, if any: no charts loaded, or
   /// none here (the engine says from which zoom one is expected). Null while
   /// the charts are being read.
@@ -1182,6 +1186,9 @@ class BridgeEngineApi extends EngineApi {
   @override
   Future<ViewCoverageDto> viewCoverage(double lat, double lon, int z) =>
       _engine.viewCoverage(lat: lat, lon: lon, z: z);
+  @override
+  Future<PackViewDto?> packView(String folder, PackBoxDto area, int z) =>
+      _engine.packView(folder: folder, area: area, z: z);
   @override
   Future<ChartCardKind?> chartCard(double lat, double lon, int z) =>
       _engine.chartCard(lat: lat, lon: lon, z: z);

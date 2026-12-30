@@ -84,7 +84,7 @@ class SettingsScreen extends StatefulWidget {
   final NetworkState? network;
 
   /// Move the chart to a pack's area (Get charts' "Show on chart").
-  final void Function(PackBoxDto area)? onShowOnChart;
+  final void Function(PackBoxDto area, String? folder)? onShowOnChart;
 
   /// Get charts beside the chart (see [SettingsDeps.chart]).
   final ChartLink Function()? chart;

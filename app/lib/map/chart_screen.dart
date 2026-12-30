@@ -4013,15 +4013,36 @@ class _ChartScreenState extends State<ChartScreen> {
     );
   }
 
-  /// "Show on chart" of a finished download: the pack's area.
-  void _showPackArea(PackBoxDto b) => _showBounds(
-    BoundsDto(
-      south: b.southDeg,
-      west: b.westDeg,
-      north: b.northDeg,
-      east: b.eastDeg,
-    ),
-  );
+  /// "Show" of a pack: its area, then in to its charts where needed.
+  void _showPackArea(PackBoxDto b, String? folder) {
+    _showBounds(
+      BoundsDto(
+        south: b.southDeg,
+        west: b.westDeg,
+        north: b.northDeg,
+        east: b.eastDeg,
+      ),
+    );
+    if (folder != null) unawaited(_zoomToPack(folder, b));
+  }
+
+  /// A pack of detailed charts draws nothing when its whole area is on
+  /// screen: go where the engine says they do, unless the map has moved.
+  Future<void> _zoomToPack(String folder, PackBoxDto area) async {
+    if (!_mapReady) return;
+    final fitted = _map.camera;
+    final PackViewDto? view;
+    try {
+      view = await widget.api.packView(folder, area, fitted.zoom.round());
+    } on BridgeError catch (e) {
+      debugPrint('Could not find the pack\'s charts: $e');
+      return;
+    }
+    if (!mounted || view == null) return;
+    final now = _map.camera;
+    if (now.center != fitted.center || now.zoom != fitted.zoom) return;
+    _map.move(LatLng(view.lat, view.lon), view.zoom.toDouble());
+  }
 
   /// What the Settings pages need, from what the chart screen holds.
   SettingsDeps _settingsDeps() => SettingsDeps(

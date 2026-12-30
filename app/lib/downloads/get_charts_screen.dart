@@ -87,7 +87,7 @@ Future<void> openGetCharts(
   required NetworkState network,
   ValueListenable<ColourModeDto>? mode,
   LatLng? centre,
-  void Function(PackBoxDto area)? onShowOnChart,
+  void Function(PackBoxDto area, String? folder)? onShowOnChart,
   ChartLink? chart,
 }) => openPlace<void>(
   context,
@@ -131,7 +131,7 @@ class GetChartsScreen extends StatefulWidget {
 
   /// Move the chart to a pack's area ("Show on chart" of a finished
   /// download). The chart screen closes the pages above it.
-  final void Function(PackBoxDto area)? onShowOnChart;
+  final void Function(PackBoxDto area, String? folder)? onShowOnChart;
 
   /// What the chart shows now (after it has been still): the area listed in
   /// the sidebar, and where a full page's map opens. In the sidebar also

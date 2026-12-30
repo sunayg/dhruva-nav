@@ -108,6 +108,22 @@ impl Bounds {
         })
     }
 
+    /// Whether the two boxes overlap by more than a strip: their common
+    /// part is more than `frac` of this box's height and of its width.
+    /// Boxes that only touch do not.
+    pub fn overlaps_by_more_than(&self, o: &Bounds, frac: f64) -> bool {
+        let height = self.north.min(o.north) - self.south.max(o.south);
+        let mut width = 0.0;
+        for (a0, a1) in self.lon_ranges() {
+            for (b0, b1) in o.lon_ranges() {
+                if a0 <= a1 && b0 <= b1 {
+                    width += (a1.min(b1) - a0.max(b0)).max(0.0);
+                }
+            }
+        }
+        height > frac * (self.north - self.south) && width > frac * self.lon_span_deg()
+    }
+
     pub fn contains(&self, p: LatLon) -> bool {
         p.lat >= self.south
             && p.lat <= self.north
@@ -420,6 +436,30 @@ mod wrap_tests {
             east: 5.0,
         };
         assert_eq!(p.lon_span_deg(), 0.0);
+    }
+
+    #[test]
+    fn overlaps_by_more_than_a_strip() {
+        let b = |south, west, north, east| Bounds {
+            south,
+            west,
+            north,
+            east,
+        };
+        let a = b(0.0, 0.0, 1.0, 1.0);
+        let over = |o: Bounds| a.overlaps_by_more_than(&o, 0.05);
+        assert!(!over(b(0.0, 1.0, 1.0, 2.0)));
+        assert!(!over(b(0.0, 0.96, 1.0, 2.0)));
+        assert!(over(b(0.0, 0.9, 1.0, 2.0)));
+        assert!(!over(b(0.96, 0.0, 2.0, 1.0)));
+        assert!(!over(b(2.0, 0.0, 3.0, 1.0)));
+        assert!(over(a));
+        // Across 180 degrees, either piece.
+        let w = b(0.0, 179.0, 1.0, -179.0);
+        assert!(w.overlaps_by_more_than(&b(0.0, -179.5, 1.0, -178.0), 0.05));
+        assert!(w.overlaps_by_more_than(&b(0.0, 178.0, 1.0, 179.5), 0.05));
+        assert!(w.overlaps_by_more_than(&w, 0.99));
+        assert!(!w.overlaps_by_more_than(&b(0.0, -179.0, 1.0, -178.0), 0.05));
     }
 
     #[test]
