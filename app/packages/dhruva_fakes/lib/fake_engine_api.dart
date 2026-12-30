@@ -1000,6 +1000,16 @@ class FakeEngineApi extends EngineApi {
     );
   }
 
+  /// What [chartCard] answers; every request is kept (lat, lon, z).
+  ChartCardKind? card;
+  final cardRequests = <(double, double, int)>[];
+
+  @override
+  Future<ChartCardKind?> chartCard(double lat, double lon, int z) async {
+    cardRequests.add((lat, lon, z));
+    return card;
+  }
+
   @override
   String newChartGroupId() => 'group-${++_groupIds}';
 

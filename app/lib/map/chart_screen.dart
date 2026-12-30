@@ -78,6 +78,7 @@ import '../widgets/side_strips.dart';
 import '../widgets/simulator_banner.dart';
 import 'chart_objects_sheet.dart';
 import 'chart_sheet.dart';
+import 'chart_card.dart';
 import 'cm93_offset_sheet.dart';
 import 'engine_tile_provider.dart';
 import 'group_button.dart';
@@ -446,6 +447,17 @@ class _ChartScreenState extends State<ChartScreen> {
   /// gesture), for the fading credit.
   final StreamController<void> _userMoved = StreamController<void>.broadcast();
 
+  /// The card the engine asks for at this view, and the ones the user has
+  /// closed: those stay away until the next start (not saved).
+  ChartCardKind? _card;
+  final _closedCards = <ChartCardKind>{};
+  int _cardRead = 0;
+  Timer? _cardTimer;
+
+  /// The height of the plugins' buttons and the credit at the chart's bottom
+  /// left: the card leaves it to them.
+  final _bottomLeftHeight = ValueNotifier<double>(0);
+
   /// Some charts are switched off for this session (the group button's
   /// mark). Read at start and on each chartsChanged.
   bool _chartsSwitched = false;
@@ -706,6 +718,7 @@ class _ChartScreenState extends State<ChartScreen> {
 
   void _readState() {
     unawaited(_readCredits());
+    unawaited(_readCard());
     _readBands();
     _readGroups();
     _readS52RestoreError();
@@ -935,6 +948,62 @@ class _ChartScreenState extends State<ChartScreen> {
     return true;
   }
 
+  /// The engine is asked about the card this long after the chart moves.
+  static const _cardAfter = Duration(milliseconds: 300);
+
+  /// Ask which card, if any, this view has. The newest answer wins.
+  Future<void> _readCard() async {
+    final read = ++_cardRead;
+    final at = _mapReady ? _map.camera.center : _startCentre;
+    final zoom = _mapReady ? _map.camera.zoom.round() : _startZoom.round();
+    ChartCardKind? card;
+    try {
+      card = await widget.api.chartCard(at.latitude, at.longitude, zoom);
+    } on BridgeError catch (e) {
+      // Only a hint: without an answer there is no card.
+      debugPrint('Could not read the chart card: $e');
+    }
+    if (!mounted || read != _cardRead || card == _card) return;
+    setState(() => _card = card);
+  }
+
+  /// The card to show now. It is no safety strip: it gives way while a route
+  /// is drawn, an area or a place is picked, a MOB is up or an alarm shows.
+  ChartCardKind? get _cardShown =>
+      _closedCards.contains(_card) ||
+          _edit != null ||
+          _areaEdit != null ||
+          _viewArea != null ||
+          _placePick != null ||
+          widget.mob.state.active ||
+          _placing ||
+          widget.watch.showAlarmScreen ||
+          widget.watch.state.isAlarm ||
+          _alarmSounding()
+      ? null
+      : _card;
+
+  /// The card at the top of the chart, in a chart [height] high.
+  Widget _noChartCard(double height) => ListenableBuilder(
+    listenable: Listenable.merge([widget.mob, widget.watch, _bottomLeftHeight]),
+    builder: (context, _) {
+      final card = _cardShown;
+      if (card == null) return const SizedBox.shrink();
+      final sizes = DhruvaSizes.of(context);
+      return Padding(
+        padding: EdgeInsets.only(bottom: sizes.gapSmall),
+        child: NoChartCard(
+          kind: card,
+          maxHeight: height - 2 * sizes.gap - _bottomLeftHeight.value,
+          onGet: widget.downloads == null
+              ? null
+              : () => _openGetCharts(_cameraNote.value.center),
+          onClose: () => setState(() => _closedCards.add(card)),
+        ),
+      );
+    },
+  );
+
   /// When the map shows no chart of the active group, say why: charts
   /// drawn only closer in (with their folder's outline and "Zoom to"),
   /// charts switched off (with "Switch on"), or no chart here at all
@@ -959,6 +1028,9 @@ class _ChartScreenState extends State<ChartScreen> {
         return false;
       case ViewCoverageKind.nothing:
         if (quietWhenNothing) return false;
+        // The card says it already: one notice, not two.
+        await _readCard();
+        if (!mounted || _cardShown != null) return false;
         _say('No charts in $_groupName cover this area');
         return true;
       case ViewCoverageKind.zoomIn:
@@ -1234,6 +1306,8 @@ class _ChartScreenState extends State<ChartScreen> {
       t.cancel();
     }
     _cm93Outline.dispose();
+    _cardTimer?.cancel();
+    _bottomLeftHeight.dispose();
     _notices.dispose();
     _gapsSettle?.cancel();
     _filePicks.dispose();
@@ -1345,6 +1419,7 @@ class _ChartScreenState extends State<ChartScreen> {
           unawaited(_readCredits());
           _readS52RestoreError();
         });
+        unawaited(_readCard());
         _sayGroupNotice();
       case EngineEventKind.dataChanged:
         // Marks, routes or tracks changed (an import). The charts are not
@@ -2046,6 +2121,12 @@ class _ChartScreenState extends State<ChartScreen> {
     _live.changed();
     _cameraNote.value = camera;
     _updateCredit(camera);
+    // Not restarted by each move: a boat followed with a fast GPS would
+    // never let the chart rest.
+    _cardTimer ??= Timer(_cardAfter, () {
+      _cardTimer = null;
+      unawaited(_readCard());
+    });
     if (hasGesture) {
       _userMoved.add(null);
       for (final spot in _tapped) {
@@ -3705,28 +3786,39 @@ class _ChartScreenState extends State<ChartScreen> {
             ),
             child: Align(
               alignment: Alignment.topLeft,
-              child: ListenableBuilder(
-                listenable: widget.mob,
-                builder: (context, _) => JobChips(
-                  jobs:
-                      _viewArea != null ||
-                          _edit != null ||
-                          _areaEdit != null ||
-                          _placePick != null ||
-                          widget.mob.placingId != null
-                      ? const []
-                      : _jobs,
-                  names: _pluginNames,
-                  openPanel: _openPanelPlugin,
-                  canOpen: (j) => _jobPanel(j) != null,
-                  onOpen: _openJobPanel,
-                  onCancel: (j) =>
-                      _try(() => widget.api.pluginCancelJob(j.plugin, j.job)),
-                  onDismiss: (j) =>
-                      _try(() => widget.api.pluginDismissJob(j.plugin, j.job)),
-                  // No range and bearing from where the boat was.
-                  below: _fix == null || _old ? null : _readout(),
-                ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _noChartCard(box.maxHeight),
+                  Flexible(
+                    child: ListenableBuilder(
+                      listenable: widget.mob,
+                      builder: (context, _) => JobChips(
+                        jobs:
+                            _viewArea != null ||
+                                _edit != null ||
+                                _areaEdit != null ||
+                                _placePick != null ||
+                                widget.mob.placingId != null
+                            ? const []
+                            : _jobs,
+                        names: _pluginNames,
+                        openPanel: _openPanelPlugin,
+                        canOpen: (j) => _jobPanel(j) != null,
+                        onOpen: _openJobPanel,
+                        onCancel: (j) => _try(
+                          () => widget.api.pluginCancelJob(j.plugin, j.job),
+                        ),
+                        onDismiss: (j) => _try(
+                          () => widget.api.pluginDismissJob(j.plugin, j.job),
+                        ),
+                        // No range and bearing from where the boat was.
+                        below: _fix == null || _old ? null : _readout(),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
           );
@@ -4249,43 +4341,53 @@ class _ChartScreenState extends State<ChartScreen> {
                                       right: false,
                                       child: Align(
                                         alignment: Alignment.bottomLeft,
-                                        child: Column(
-                                          mainAxisSize: MainAxisSize.min,
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.start,
-                                          children: [
-                                            // More of them than the chart
-                                            // is high scroll; the chart
-                                            // still drags between them.
-                                            Flexible(
-                                              child: SingleChildScrollView(
-                                                reverse: true,
-                                                hitTestBehavior: HitTestBehavior
-                                                    .deferToChild,
-                                                child: _chartControls(
-                                                  box.maxWidth -
-                                                      sizes.gapSmall -
-                                                      (wide
-                                                          ? sizes.gapSmall
-                                                          : inset +
-                                                                pad.right +
-                                                                buttons +
-                                                                sizes.gapSmall),
-                                                  box.maxHeight,
+                                        child: MeasureProbe(
+                                          measure: (box) => box.size.height,
+                                          onMeasured: (h) {
+                                            if (mounted) {
+                                              _bottomLeftHeight.value = h;
+                                            }
+                                          },
+                                          child: Column(
+                                            mainAxisSize: MainAxisSize.min,
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              // More of them than the chart
+                                              // is high scroll; the chart
+                                              // still drags between them.
+                                              Flexible(
+                                                child: SingleChildScrollView(
+                                                  reverse: true,
+                                                  hitTestBehavior:
+                                                      HitTestBehavior
+                                                          .deferToChild,
+                                                  child: _chartControls(
+                                                    box.maxWidth -
+                                                        sizes.gapSmall -
+                                                        (wide
+                                                            ? sizes.gapSmall
+                                                            : inset +
+                                                                  pad.right +
+                                                                  buttons +
+                                                                  sizes
+                                                                      .gapSmall),
+                                                    box.maxHeight,
+                                                  ),
                                                 ),
                                               ),
-                                            ),
-                                            if (credit)
-                                              ValueListenableBuilder<String?>(
-                                                valueListenable: _credit,
-                                                builder: (context, text, _) =>
-                                                    FadingCredit(
-                                                      text: text,
-                                                      mapMoved:
-                                                          _userMoved.stream,
-                                                    ),
-                                              ),
-                                          ],
+                                              if (credit)
+                                                ValueListenableBuilder<String?>(
+                                                  valueListenable: _credit,
+                                                  builder: (context, text, _) =>
+                                                      FadingCredit(
+                                                        text: text,
+                                                        mapMoved:
+                                                            _userMoved.stream,
+                                                      ),
+                                                ),
+                                            ],
+                                          ),
                                         ),
                                       ),
                                     ),

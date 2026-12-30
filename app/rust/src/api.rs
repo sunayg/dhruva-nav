@@ -16,13 +16,13 @@ use dhruva_engine::downloads::PackUpdate;
 use dhruva_engine::import::{ImportError, ImportPlan, SourceEntry, margin_bytes};
 use dhruva_engine::import_job::{self, JobEnd};
 use dhruva_engine::{
-    AnchorConfig, AnchorState, CellSummary, ChartHere, ChartHereState, ChartObject, Cm93AreaInfo,
-    DataStoreCause, DataStoreError, DoneCounts, DownloadJob, Engine, EngineConfig, EngineError,
-    EngineEvent, FixSource, FollowStatus, GroupNotice, ImportState, InstalledPack, JobPhase,
-    MarkItem, MarkView, MobCause, MobClearReport, MobMark, MobState, ModelInfo, ModelSource,
-    NO_ACCESS_PREFIX, ObjectAttribute, ObjectsAt, PackCheck, PauseWhy, PositionFix, Prim, Route,
-    RouteSummary, SimConfig, Track, TrackPoint, TrackSummary, Variation, VariationSource, ViewArea,
-    ViewCoverage, Waypoint,
+    AnchorConfig, AnchorState, CellSummary, ChartCard, ChartHere, ChartHereState, ChartObject,
+    Cm93AreaInfo, DataStoreCause, DataStoreError, DoneCounts, DownloadJob, Engine, EngineConfig,
+    EngineError, EngineEvent, FixSource, FollowStatus, GroupNotice, ImportState, InstalledPack,
+    JobPhase, MarkItem, MarkView, MobCause, MobClearReport, MobMark, MobState, ModelInfo,
+    ModelSource, NO_ACCESS_PREFIX, ObjectAttribute, ObjectsAt, PackCheck, PauseWhy, PositionFix,
+    Prim, Route, RouteSummary, SimConfig, Track, TrackPoint, TrackSummary, Variation,
+    VariationSource, ViewArea, ViewCoverage, Waypoint,
 };
 use dhruva_plugin_protocol as proto;
 use dhruva_s52::{DisplayCategory, S52Settings};
@@ -1779,6 +1779,15 @@ pub enum ViewCoverageKind {
     Nothing,
 }
 
+/// The card at the top of a chart with nothing to show but the base map.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChartCardKind {
+    /// No chart is loaded at all.
+    NoCharts,
+    /// Charts are loaded, but none covers the middle of the view.
+    NoChartHere,
+}
+
 /// A drawn chart tile.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TileDto {
@@ -2997,6 +3006,16 @@ impl DhruvaEngine {
     /// active group.
     pub fn view_coverage(&self, lat: f64, lon: f64, z: u8) -> ViewCoverageDto {
         self.engine.view_coverage(LatLon { lat, lon }, z).into()
+    }
+
+    /// See [`Engine::chart_card`].
+    pub fn chart_card(&self, lat: f64, lon: f64, z: u8) -> Option<ChartCardKind> {
+        self.engine
+            .chart_card(LatLon { lat, lon }, z)
+            .map(|c| match c {
+                ChartCard::NoCharts => ChartCardKind::NoCharts,
+                ChartCard::NoChartHere => ChartCardKind::NoChartHere,
+            })
     }
 
     // Position.
