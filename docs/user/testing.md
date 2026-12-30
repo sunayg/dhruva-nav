@@ -45,17 +45,16 @@ You can add charts in three ways. Details are in
 [Charts](charts.md).
 
 1. **Download in Dhruva.** Open **Menu → Settings → Charts →
-   Get charts**. Find your area (pan the small map on a phone, or the chart
-   on a laptop): OpenSeaMap or NOAA. The list shows the packs there. Tap
-   **Download** on a row and follow it in the row; when it is done, tap
-   **Details**, then **Show on chart**. This is the only time Dhruva
-   uses the internet. Big files: use Wi-Fi.
+   Get charts**. It lists the OpenSeaMap and NOAA charts for the area the
+   chart is showing. Tap an area, then **Download**. When it is done, tap
+   **Show**. Dhruva uses the internet for charts only when you tap. Big
+   files: use Wi-Fi.
 2. **Import from files.** If you already have chart files on the phone,
-   tap **+ Add charts** in **Settings → Charts**, then **Import files**
-   (or **Import a folder**). Dhruva copies them in.
-3. **Copy over USB.** Plug the phone into a computer, copy the charts to
-   the folder shown in **Settings → Charts**, then tap **Rescan
-   charts**.
+   tap **Add files** in **Settings → Charts**, then **Files** (or
+   **Folder**). Dhruva copies them in.
+3. **Copy over USB.** Plug the phone into a computer and copy the charts
+   into the folder that **Add files** names. Then open **Settings →
+   Charts**.
 
 ## Try it
 

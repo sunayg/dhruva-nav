@@ -60,9 +60,9 @@ on the device, so they survive a restart. If it can't read them back:
   Activate the route again.
 - **Vector chart depths**: "Saved depth settings could not be read. Using
   defaults: check Shallow, Safety and Deep." The defaults may be shallower
-  than your boat needs. Tap the strip to open the depth settings (**Settings → Charts → Vector
-  charts**), check Shallow, Safety and Deep; each saves when you leave its
-  box.
+  than your boat needs. Tap the strip to open **Depths** (also **Settings →
+  Charts → Depths**) and check Shallow, Safety and Deep; each saves on its
+  own.
 
 If the safety file itself was damaged, Dhruva keeps a copy of it and
 names where in the reason.
@@ -96,8 +96,10 @@ them.
 ## A chart file failed
 
 A chart file that can't be read is skipped: every other chart still
-loads. **Menu → Settings → Charts** shows `1 file failed` (or how
-many), and lists each failed file by its path with the reason.
+loads. **Menu → Settings → Charts** shows `1 problem file` (or how many).
+Tap it: **Problem files** groups them by what is wrong and says what to do,
+and **Details** has each path and message. **Try again** reads every chart
+again.
 
 A common reason is a file cut short by a broken download. Encrypted
 charts (oeSENC) are not read at all, so they are not listed here either.
@@ -109,7 +111,9 @@ Other chart messages:
   button.
 - `Group … is gone: showing all charts`: the folder behind an automatic
   group was removed.
-- A missing or unreadable chart folder is listed in **Settings → Charts** too.
+- A missing or unreadable chart folder is listed there too. On Android a
+  folder Dhruva may no longer read shows as **No access to** on the Charts
+  page.
 
 ## Alarm sound
 
