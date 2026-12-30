@@ -35,7 +35,7 @@ class _Api extends FakeEngineApi {
   bool failRead = false;
 
   @override
-  Future<List<LatLonDto>> recordingPath(int max) async {
+  Future<List<TrackPointDto>> recordingPath(int max) async {
     reads.add(max);
     final now = await super.recordingPath(max);
     if (gates.isNotEmpty) await gates.removeAt(0).future;
@@ -56,6 +56,11 @@ class _Api extends FakeEngineApi {
 
 /// About [m] metres north of 18.9, 72.83.
 LatLonDto _at(double m) => LatLonDto(lat: 18.9 + m / 111195, lon: 72.83);
+
+/// Recorded points at these places.
+List<TrackPointDto> _path(List<LatLonDto> at) => [
+  for (final p in at) TrackPointDto(pos: p),
+];
 
 PositionFixDto _fix(double m) => PositionFixDto(
   pos: _at(m),
@@ -107,7 +112,7 @@ void main() {
 
     test('reads once for a new recording, then appends fixes', () async {
       api.recording = 'a';
-      api.recordingPoints = [_at(0), _at(20)];
+      api.recordingPoints = _path([_at(0), _at(20)]);
       final t = LiveTrack(api);
       await t.sync('a');
       await t.sync('a');
@@ -121,7 +126,9 @@ void main() {
 
     test('keeps the newest 2000 points', () async {
       api.recording = 'a';
-      api.recordingPoints = [for (var i = 0; i < 2000; i++) _at(i * 20)];
+      api.recordingPoints = [
+        for (var i = 0; i < 2000; i++) TrackPointDto(pos: _at(i * 20)),
+      ];
       final t = LiveTrack(api);
       await t.sync('a');
       t.onFix(_fix(50000));
@@ -162,7 +169,7 @@ void main() {
 
     test('nothing recorded: no points, fixes ignored', () async {
       api.recording = 'a';
-      api.recordingPoints = [_at(0), _at(20)];
+      api.recordingPoints = _path([_at(0), _at(20)]);
       final t = LiveTrack(api);
       await t.sync('a');
       await t.sync(null);
@@ -172,13 +179,13 @@ void main() {
 
     test('a late read of the old track is dropped', () async {
       api.recording = 'a';
-      api.recordingPoints = [_at(0), _at(20)];
+      api.recordingPoints = _path([_at(0), _at(20)]);
       final gate = Completer<void>();
       api.gates.add(gate);
       final t = LiveTrack(api);
       final old = t.sync('a');
       api.recording = 'b';
-      api.recordingPoints = [_at(500)];
+      api.recordingPoints = _path([_at(500)]);
       await t.sync('b');
       gate.complete();
       await old;
@@ -187,7 +194,7 @@ void main() {
 
     test('fixes during the read are kept after it', () async {
       api.recording = 'a';
-      api.recordingPoints = [_at(0), _at(20)];
+      api.recordingPoints = _path([_at(0), _at(20)]);
       final gate = Completer<void>();
       api.gates.add(gate);
       final t = LiveTrack(api);
@@ -262,7 +269,7 @@ void main() {
 
   void recordingAlready() {
     api.recording = 'rec0';
-    api.recordingPoints = [_at(0), _at(20)];
+    api.recordingPoints = _path([_at(0), _at(20)]);
     api.fix = _fix(20);
   }
 

@@ -715,7 +715,11 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   /// The newest `max` points of the track being recorded, oldest first;
   /// empty when none records. Not sync: it reads the main file.
-  Future<List<LatLonDto>> recordingPath({required int max});
+  Future<List<TrackPointDto>> recordingPath({required int max});
+
+  /// A track records, but no fix it could record has come for 15 s, or
+  /// none at all.
+  bool recordingPaused();
 
   String? recordingTrack();
 
@@ -737,6 +741,14 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
     required String folder,
     required String name,
   });
+
+  /// Give a route a new name (trimmed; blank is refused). A followed
+  /// route keeps its place. Not sync: it writes to disk.
+  Future<void> renameRoute({required String id, required String name});
+
+  /// Give a track a new name (trimmed; blank is refused). Recording goes
+  /// on. Not sync: it writes to disk.
+  Future<void> renameTrack({required String id, required String name});
 
   /// PNG of one raster band for one tile, or null when it draws nothing
   /// there. Async, like `render_tile`. A band out of range is invalidInput.
@@ -922,6 +934,14 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   Future<String> startTrack({required String name});
 
   void stopTrack();
+
+  /// A name for a new route, after the marks at its ends, else
+  /// `fallback`; with a number if it is taken. Not sync.
+  Future<String> suggestRouteName({
+    required LatLonDto from,
+    required LatLonDto to,
+    required String fallback,
+  });
 
   /// A one-off notice about the data file (a missing file was replaced).
   String? takeDataNotice();
@@ -5348,16 +5368,20 @@ class TrackDto {
           points == other.points;
 }
 
+/// `#[frb]` here lets the fields carry `#[frb(default = ..)]`.
 class TrackPointDto {
   final LatLonDto pos;
 
   /// `None` for an imported point without a time.
   final PlatformInt64? timeMs;
 
-  const TrackPointDto({required this.pos, this.timeMs});
+  /// Points of one segment are joined; there is a gap between segments.
+  final int segment;
+
+  const TrackPointDto({required this.pos, this.timeMs, this.segment = 0});
 
   @override
-  int get hashCode => pos.hashCode ^ timeMs.hashCode;
+  int get hashCode => pos.hashCode ^ timeMs.hashCode ^ segment.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -5365,7 +5389,8 @@ class TrackPointDto {
       other is TrackPointDto &&
           runtimeType == other.runtimeType &&
           pos == other.pos &&
-          timeMs == other.timeMs;
+          timeMs == other.timeMs &&
+          segment == other.segment;
 }
 
 class TrackSummaryDto {

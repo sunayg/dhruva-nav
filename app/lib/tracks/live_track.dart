@@ -48,7 +48,7 @@ class LiveTrack extends ChangeNotifier {
     _early = recordingId == null ? null : [];
     notifyListeners();
     if (recordingId == null) return;
-    List<LatLonDto> before = const [];
+    List<TrackPointDto> before = const [];
     try {
       before = await api.recordingPath(_max);
     } on BridgeError {
@@ -57,7 +57,7 @@ class LiveTrack extends ChangeNotifier {
     if (read != _read) return;
     final early = _early!;
     _early = null;
-    _points = [...before];
+    _points = [for (final p in before) p.pos];
     early.forEach(_append);
     notifyListeners();
   }

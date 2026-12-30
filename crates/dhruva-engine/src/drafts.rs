@@ -269,7 +269,7 @@ pub fn summarise(data: &DraftData) -> String {
         DraftData::NewTrack(t) => format!(
             "New track \"{}\", {:.1} nm",
             summary_name(&t.name),
-            path_nm(t.points.iter().map(|p| p.pos))
+            crate::store::track_length_nm(&t.points)
         ),
     }
 }
