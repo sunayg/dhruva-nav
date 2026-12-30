@@ -305,6 +305,9 @@ abstract class EngineApi {
   /// Whether any chart is switched off (the group button's mark).
   bool anyChartSwitched();
 
+  /// The charts switched off (those hidden in Settings aside). Cheap.
+  List<String> switchedOffCharts();
+
   /// Every chart touching the view, top drawn first, the charts of a folder
   /// together.
   List<ChartHereDto> chartsHere(
@@ -1235,6 +1238,8 @@ class BridgeEngineApi extends EngineApi {
       _engine.chartFolderName(folder: folder);
   @override
   bool anyChartSwitched() => _engine.anyChartSwitched();
+  @override
+  List<String> switchedOffCharts() => _engine.switchedOffCharts();
   @override
   List<ChartHereDto> chartsHere(
     double lat,

@@ -935,6 +935,10 @@ class FakeEngineApi extends EngineApi {
   bool anyChartSwitched() => anySwitched || switchedOff.isNotEmpty;
 
   @override
+  List<String> switchedOffCharts() =>
+      switchedOff.difference(hidden).toList()..sort();
+
+  @override
   List<ChartHereDto> chartsHere(
     double lat,
     double lon,

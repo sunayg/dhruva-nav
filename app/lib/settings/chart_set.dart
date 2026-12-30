@@ -54,14 +54,10 @@ class ChartSet {
   final int hidden;
 }
 
-/// The charts that are hidden. The engine has no list of what is switched
-/// off, so it is asked for the charts of the whole world, and only when
-/// anything is switched off at all.
+/// The charts that are hidden: switched off, or hidden in Settings.
 Set<String> hiddenPaths(EngineApi api) => {
   for (final p in api.hiddenCharts()) normPath(p),
-  if (api.anyChartSwitched())
-    for (final c in api.chartsHere(0, 0, -85, -180, 85, 180, 0))
-      if (c.state == ChartHereStateDto.off) normPath(c.info.path),
+  for (final p in api.switchedOffCharts()) normPath(p),
 };
 
 /// The sets of [sets], then the listed folders, then any other folder that

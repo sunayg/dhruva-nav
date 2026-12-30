@@ -360,22 +360,16 @@ void main() {
     // Switched off in "Charts on screen".
     api
       ..hidden.clear()
-      ..anySwitched = true
-      ..chartsHereList = [
-        for (final c in api.chartList)
-          if (c.path.startsWith('/data/Charts/Rhode Island/'))
-            ChartHereDto(
-              info: c,
-              state: ChartHereStateDto.off,
-              folder: '/data/Charts/Rhode Island',
-              folderName: 'Rhode Island',
-              onTop: false,
-            ),
-      ];
+      ..switchedOff.addAll([
+        '/data/Charts/Rhode Island/a.kap',
+        '/data/Charts/Rhode Island/b.kap',
+      ]);
     await pump(tester, UiDensity.compact);
     expect(within('setRow0', '2 charts · Hidden'), findsOneWidget);
     // One of two hidden is not a hidden folder.
     expect(within('setRow1', 'Hidden'), findsNothing);
+    // Without asking for the charts of the whole world.
+    expect(api.calls.where((c) => c.startsWith('chartsHere')), isEmpty);
   });
 
   for (final density in UiDensity.values) {

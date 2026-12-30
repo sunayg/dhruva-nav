@@ -2048,6 +2048,70 @@ mod groups {
         }
     }
 
+    /// A chart set with one chart folder below it (a NOAA zip's ENC_ROOT)
+    /// has one name, the set's, also after a rename.
+    #[test]
+    fn a_sets_only_chart_folder_takes_the_sets_name() {
+        let dir = TempDir::new().unwrap();
+        let set = dir.path().join("noaa-enc");
+        let root = set.join("ENC_ROOT");
+        let p = pack(&root, RED);
+        let clock = FakeClock::new();
+        let e = open(config(dir.path(), &clock));
+        assert!(e.set_chart_dirs(vec![set.clone()]).is_empty());
+        let row = |e: &Engine| e.charts_here(view_at(here(), 0)).remove(0);
+        assert_eq!(row(&e).folder, root);
+        assert_eq!(row(&e).folder_name, "noaa-enc");
+        assert_eq!(e.chart_folder_name(&root), "noaa-enc");
+        e.rename_chart_folder(&set, "US East").unwrap();
+        assert_eq!(row(&e).folder_name, "US East");
+        e.set_chart_on(&p, false).unwrap();
+        assert_eq!(
+            e.view_coverage(view_at(here(), 0)),
+            ViewCoverage::Off {
+                folders: vec![(root, "US East".into())]
+            }
+        );
+    }
+
+    /// Several chart folders keep their names apart, and none is a bare
+    /// "ENC_ROOT".
+    #[test]
+    fn several_chart_folders_keep_their_names_and_never_say_enc_root() {
+        let dir = TempDir::new().unwrap();
+        let set = dir.path().join("cruise");
+        pack(&set.join("ENC_ROOT"), RED);
+        pack(&set.join("harbour"), GREEN);
+        let listed = dir.path().join("noaa").join("ENC_ROOT");
+        pack(&listed, BLUE);
+        let clock = FakeClock::new();
+        let e = open(config(dir.path(), &clock));
+        assert!(
+            e.set_chart_dirs(vec![set.clone(), listed.clone()])
+                .is_empty()
+        );
+        assert_eq!(e.chart_folder_name(&set.join("ENC_ROOT")), "cruise");
+        assert_eq!(e.chart_folder_name(&set.join("harbour")), "harbour");
+        // Listed itself: the folder round it.
+        assert_eq!(e.chart_folder_name(&listed), "noaa");
+        // Charts beside ENC_ROOT: two names still.
+        pack(&set, RED);
+        assert!(e.set_chart_dirs(vec![set.clone()]).is_empty());
+        assert_eq!(e.chart_folder_name(&set), "cruise");
+        assert_eq!(e.chart_folder_name(&set.join("ENC_ROOT")), "cruise (ENC)");
+    }
+
+    #[test]
+    fn switched_off_charts_lists_what_is_switched_off() {
+        let f = fixture();
+        let e = open_fx(&f);
+        assert!(e.switched_off_charts().is_empty());
+        e.set_folder_on(&f.b, false).unwrap();
+        assert_eq!(e.switched_off_charts(), vec![f.b.join("pack.mbtiles")]);
+        e.set_folder_on(&f.b, true).unwrap();
+        assert!(e.switched_off_charts().is_empty());
+    }
+
     #[test]
     fn a_folders_shown_name_is_its_own_or_the_given_one() {
         let f = fixture();
@@ -2466,7 +2530,8 @@ mod groups {
                 } => {
                     assert_eq!(zoom, 12);
                     assert_eq!(f, folder);
-                    assert_eq!(folder_name, "sat");
+                    // The only folder of the listed one: its name (one name).
+                    assert_eq!(folder_name, "charts");
                     assert!(near(b, bounds), "{b:?} {bounds:?}");
                 }
                 other => panic!("zoom {z}: {other:?}"),
@@ -2476,7 +2541,7 @@ mod groups {
         // zoom.
         e.set_chart_on(&path, false).unwrap();
         let off = ViewCoverage::Off {
-            folders: vec![(folder.clone(), "sat".to_string())],
+            folders: vec![(folder.clone(), "charts".to_string())],
         };
         assert_eq!(cover(&e, at, 11), off);
         assert_eq!(cover(&e, at, 16), off);

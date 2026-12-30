@@ -918,6 +918,94 @@ fn folder_of(folders: &[PathBuf], path: &Path) -> PathBuf {
         .unwrap_or_else(|| path.parent().map(Path::to_path_buf).unwrap_or_default())
 }
 
+/// What the names of the chart folders depend on, besides the given ones:
+/// worked out on each scan.
+#[derive(Clone, Debug, Default)]
+struct NameHints {
+    /// A chart set's only chart folder, deeper than the set's: the set's
+    /// folder, whose name it takes (one thing, one name).
+    as_set: HashMap<PathBuf, PathBuf>,
+    /// The folders that are some chart's chart folder.
+    holding: HashSet<PathBuf>,
+}
+
+/// The name shown for chart folder `folder`: its set's when it is all the
+/// set holds; else the one it was given, or its own. An "ENC_ROOT" (the
+/// folder a NOAA zip unpacks to) says nothing, so it takes the name of the
+/// folder round it.
+fn shown_name(given: &HashMap<PathBuf, String>, hints: &NameHints, folder: &Path) -> String {
+    if let Some(set) = hints.as_set.get(folder) {
+        return shown_name(given, hints, set);
+    }
+    if let Some(n) = given.get(folder) {
+        return n.clone();
+    }
+    let own = own_folder_name(folder);
+    match folder.parent() {
+        Some(p) if own.eq_ignore_ascii_case("ENC_ROOT") && p.file_name().is_some() => {
+            let parent = shown_name(given, hints, p);
+            // The parent has charts of its own: keep the two apart.
+            if hints.holding.contains(p) {
+                format!("{parent} (ENC)")
+            } else {
+                parent
+            }
+        }
+        _ => own,
+    }
+}
+
+/// The [`NameHints`] of `charts`. A chart set is a listed folder of `dirs`,
+/// or a folder directly inside a `library` folder.
+fn name_hints(
+    dirs: &[PathBuf],
+    library: &[PathBuf],
+    folders: &[PathBuf],
+    charts: &[&ChartInfo],
+) -> NameHints {
+    let library: Vec<PathBuf> = library.iter().map(|l| normalise(l)).collect();
+    let listed: Vec<PathBuf> = dirs
+        .iter()
+        .map(|d| normalise(d))
+        .filter(|d| !library.contains(d))
+        .collect();
+    let mut holding = HashSet::new();
+    // Each parent directory once.
+    let mut seen: HashSet<&Path> = HashSet::new();
+    for c in charts {
+        // A CM93 set's path is its own folder, not a file in one.
+        if c.kind != ChartKind::Basemap
+            && (c.kind == ChartKind::Cm93 || seen.insert(c.path.parent().unwrap_or(&c.path)))
+        {
+            holding.insert(folder_of(folders, &c.path));
+        }
+    }
+    let mut sets: HashMap<PathBuf, Vec<&PathBuf>> = HashMap::new();
+    for folder in &holding {
+        let in_library = library.iter().filter_map(|l| {
+            let first = folder.strip_prefix(l).ok()?.components().next()?;
+            Some(l.join(first))
+        });
+        let set = listed
+            .iter()
+            .filter(|d| folder.starts_with(d))
+            .cloned()
+            .chain(in_library)
+            .max_by_key(|d| d.components().count());
+        if let Some(set) = set {
+            sets.entry(set).or_default().push(folder);
+        }
+    }
+    let as_set = sets
+        .into_iter()
+        .filter_map(|(set, held)| match held[..] {
+            [only] if *only != set => Some((only.clone(), set)),
+            _ => None,
+        })
+        .collect();
+    NameHints { as_set, holding }
+}
+
 /// A folder's own name: its last part.
 fn own_folder_name(folder: &Path) -> String {
     folder
@@ -1009,6 +1097,7 @@ struct Charts {
     off: HashSet<PathBuf>,
     /// Names the user gave chart folders (`KEY_FOLDER_NAMES`).
     folder_names: HashMap<PathBuf, String>,
+    name_hints: NameHints,
     /// The saved folder order (`KEY_FOLDER_ORDER`), as stored: it may name
     /// folders that are not there now.
     folder_order: Vec<PathBuf>,
@@ -1159,12 +1248,10 @@ impl Charts {
 
     /// The automatic groups take the names the user gave their folders.
     fn name_auto_groups(&mut self) {
-        let names = &self.folder_names;
+        let (names, hints) = (&self.folder_names, &self.name_hints);
         let named = |g: &mut ChartGroup| {
-            if let Some(n) = g.elements.first().and_then(|e| names.get(&e.path)) {
-                g.name = n.clone();
-            } else if let Some(e) = g.elements.first() {
-                g.name = own_folder_name(&e.path);
+            if let Some(e) = g.elements.first() {
+                g.name = shown_name(names, hints, &e.path);
             }
         };
         self.auto.iter_mut().for_each(named);
@@ -1756,6 +1843,7 @@ impl Charts {
             .collect();
         let charts = self.catalog.charts();
         self.folders = dhruva_charts::auto_groups::chart_folders(&dirs, &charts);
+        self.name_hints = name_hints(&dirs, &self.library, &self.folders, &charts);
         let mut auto = if self.auto_on {
             dhruva_charts::auto_groups::auto_groups(&dirs, &charts)
         } else {
@@ -1796,8 +1884,8 @@ struct StackedHere {
     charts: Vec<Here>,
     /// The folders of those charts, each once.
     folders: Vec<PathBuf>,
-    /// The names the user gave chart folders.
-    names: HashMap<PathBuf, String>,
+    /// What [`shown_name`] takes.
+    names: (HashMap<PathBuf, String>, NameHints),
 }
 
 /// [`Engine::charts_under`] samples this many points across and down.
@@ -2912,6 +3000,7 @@ impl Engine {
                 failed_cells: HashSet::new(),
                 off: HashSet::new(),
                 folder_names: HashMap::new(),
+                name_hints: NameHints::default(),
                 folder_order: Vec::new(),
                 bands: vec![Band {
                     charts: HashSet::new(),
@@ -4646,10 +4735,7 @@ impl Engine {
     pub fn chart_folder_name(&self, folder: &Path) -> String {
         let folder = normalise(folder);
         let c = lock(&self.inner.charts);
-        c.folder_names
-            .get(&folder)
-            .cloned()
-            .unwrap_or_else(|| own_folder_name(&folder))
+        shown_name(&c.folder_names, &c.name_hints, &folder)
     }
 
     /// Give chart folder `folder` a name, saved: shown in "Charts here", in
@@ -4820,11 +4906,11 @@ impl Engine {
                 off_here,
                 off_folders,
                 on_charts,
-                c.folder_names.clone(),
+                (c.folder_names.clone(), c.name_hints.clone()),
                 c.folders.clone(),
             )
         };
-        let name = |f: &Path| names.get(f).cloned().unwrap_or_else(|| own_folder_name(f));
+        let name = |f: &Path| shown_name(&names.0, &names.1, f);
         if !off_folders.is_empty() {
             let mut folders = off_folders;
             folders.sort();
@@ -5046,6 +5132,24 @@ impl Engine {
         })
     }
 
+    /// The charts switched off (those hidden in Settings and failed ones
+    /// aside), in path order. Cheap: for a list of what is hidden.
+    pub fn switched_off_charts(&self) -> Vec<PathBuf> {
+        let c = lock(&self.inner.charts);
+        let mut off: Vec<PathBuf> = c
+            .catalog
+            .charts()
+            .into_iter()
+            .map(|i| &i.path)
+            .filter(|p| {
+                c.off.contains(*p) && !c.hidden.contains(*p) && !c.failed_cells.contains(*p)
+            })
+            .cloned()
+            .collect();
+        off.sort();
+        off
+    }
+
     /// Every chart of the active group whose box touches `view` (base maps
     /// and failed charts are not listed), top drawn first and hidden ones at
     /// the place they would have; the charts of one folder together, at the
@@ -5069,7 +5173,7 @@ impl Engine {
         here.sort_by_key(|h| order[h.folder]);
         let folder_names: Vec<String> = folders
             .iter()
-            .map(|f| names.get(f).cloned().unwrap_or_else(|| own_folder_name(f)))
+            .map(|f| shown_name(&names.0, &names.1, f))
             .collect();
         let mut places = lock(&self.inner.places);
         here.into_iter()
@@ -5136,7 +5240,7 @@ impl Engine {
                 c.hidden.clone(),
                 c.failed_cells.clone(),
                 c.off.clone(),
-                c.folder_names.clone(),
+                (c.folder_names.clone(), c.name_hints.clone()),
                 c.folders.clone(),
                 place,
             )

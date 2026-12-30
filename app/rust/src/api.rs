@@ -3288,6 +3288,16 @@ impl DhruvaEngine {
         Ok(self.engine.set_chart_detail(d)?)
     }
 
+    /// The charts switched off, those hidden in Settings aside.
+    #[frb(sync)]
+    pub fn switched_off_charts(&self) -> Vec<String> {
+        self.engine
+            .switched_off_charts()
+            .into_iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect()
+    }
+
     #[frb(sync)]
     pub fn hidden_charts(&self) -> Vec<String> {
         self.engine
@@ -7724,6 +7734,7 @@ mod tests {
         );
         call!("chart_detail", e.chart_detail());
         call!("hidden_charts", e.hidden_charts());
+        call!("switched_off_charts", e.switched_off_charts());
         call!(
             "push_fix",
             e.push_fix(PositionFixDto {

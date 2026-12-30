@@ -989,6 +989,9 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
     required String fallback,
   });
 
+  /// The charts switched off, those hidden in Settings aside.
+  List<String> switchedOffCharts();
+
   /// What clearing the old chart settings has to say, one at a time,
   /// each once.
   ChartNoticeDto? takeChartNotice();
