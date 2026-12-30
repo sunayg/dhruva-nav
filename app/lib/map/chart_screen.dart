@@ -24,8 +24,10 @@ import '../gpx/gpx_actions.dart';
 import '../layout/places.dart';
 import '../layout/sidebar.dart';
 import '../layout/wide.dart';
+import '../routes/follow_line.dart';
 import '../routes/route_edit_mode.dart';
 import '../routes/routes_screen.dart';
+import '../routes/shown_route_bar.dart';
 import '../settings/chart_import_controller.dart';
 import '../settings/chart_settings_page.dart';
 import '../settings/chart_view.dart';
@@ -41,6 +43,8 @@ import '../tides/tide_panel.dart';
 import '../tides/tide_prefs.dart';
 import '../tides/tide_refresh.dart';
 import '../widgets/dhruva_sheet.dart';
+import '../tracks/live_track.dart';
+import '../tracks/recording_chip.dart';
 import '../tracks/tracks_screen.dart';
 import '../marks/mark_here.dart';
 import '../marks/marks_screen.dart';
@@ -75,6 +79,7 @@ import '../widgets/position_text.dart';
 import '../widgets/page_strips.dart';
 import '../widgets/side_strips.dart';
 import '../widgets/simulator_banner.dart';
+import 'bounds.dart';
 import 'chart_objects_sheet.dart';
 import 'chart_sheet.dart';
 import 'cm93_offset_sheet.dart';
@@ -535,6 +540,115 @@ class _ChartScreenState extends State<ChartScreen> {
   /// A recorded track the user chose to show.
   TrackDto? _shownTrack;
 
+  /// The path of the recording, drawn behind the boat.
+  late final _liveTrack = LiveTrack(widget.api);
+
+  /// The newest point [_shownTrack] had, when it is the one recording: the
+  /// live line goes on from there.
+  LatLonDto? _shownUpTo;
+
+  /// A saved route chosen to be looked at: drawn dashed. One at a time.
+  RouteDto? _shownRoute;
+
+  /// The length of [_shownRoute], read once, for its bar.
+  double _shownNm = 0;
+
+  /// [_shownRoute] has its bar under the chart (Show, or Done, on a phone).
+  /// Else the Routes page beside the chart shows it, and [_shownBy] is that
+  /// page's mark: only that page takes it away again.
+  bool _shownBar = false;
+  Object? _shownBy;
+
+  void _clearShown() {
+    if (_shownRoute == null) return;
+    setState(() {
+      _shownRoute = null;
+      _shownBar = false;
+    });
+  }
+
+  /// The route the open row of the Routes page beside the chart shows, or
+  /// null when it shows none.
+  void _showFromList(Object page, RouteDto? route) {
+    if (!mounted) return;
+    if (route == null) {
+      if (_shownBy == page && !_shownBar) _clearShown();
+      return;
+    }
+    setState(() {
+      _shownRoute = route;
+      _shownBar = false;
+      _shownBy = page;
+    });
+    // The followed route is drawn already: the chart stays where it is.
+    if (route.id != _activeRoute?.id) _fitRoute(route);
+  }
+
+  /// Draw [route] with its bar under the chart, and fit the chart to it.
+  /// [say] is a message for then.
+  void _showWithBar(RouteDto route, {String? say}) {
+    var nm = 0.0;
+    for (var i = 1; i < route.points.length; i++) {
+      nm += widget.api
+          .rangeBearing(route.points[i - 1].pos, route.points[i].pos)
+          .distanceNm;
+    }
+    setState(() {
+      _shownNm = nm;
+      _shownRoute = route;
+      _shownBar = true;
+      _following = false;
+    });
+    // After the frame: the bar makes the chart smaller.
+    unawaited(
+      WidgetsBinding.instance.endOfFrame.then((_) {
+        if (!mounted) return;
+        if (identical(_shownRoute, route)) _fitRoute(route);
+        if (say != null) _say(say);
+      }),
+    );
+  }
+
+  void _fitRoute(RouteDto route) {
+    if (route.points.isEmpty) return;
+    _fitBounds(boundsOfPoints([for (final w in route.points) w.pos]));
+  }
+
+  /// The shown route's bar is up: it steps aside while something else has
+  /// the foot of the chart.
+  bool get _shownBarUp =>
+      _shownBar &&
+      _shownRoute != null &&
+      _edit == null &&
+      _areaEdit == null &&
+      _placePick == null &&
+      _viewArea == null &&
+      _short == null &&
+      _sheetPlugin == null &&
+      widget.mob.placingId == null;
+
+  Widget _shownRouteBar(RouteDto route) => ShownRouteBar(
+    route: route,
+    lengthNm: _shownNm,
+    onClose: _clearShown,
+    onFollow: () => unawaited(_followShown(route.id)),
+  );
+
+  Future<void> _followShown(String id) async {
+    // Read again: the engine follows the route as saved.
+    final RouteDto route;
+    try {
+      route = await widget.api.getRoute(id);
+      await widget.api.activateRoute(id);
+    } on BridgeError catch (e) {
+      if (mounted) _say(errorText(e));
+      return;
+    }
+    if (!mounted) return;
+    _setFollowed(route);
+    _menuTick.value++;
+  }
+
   /// Plugin notices and drafts (plan stage 4, Task 18). None of it is in the
   /// way of an alarm, the chart or route following: they only show here.
   late final NoticeCenter _notices;
@@ -656,6 +770,9 @@ class _ChartScreenState extends State<ChartScreen> {
     widget.gpsOff?.addListener(_onGpsChanged);
     widget.api.simulating.addListener(_onGpsChanged);
     widget.mob.addListener(_checkViewArea);
+    // Recording starts and stops from the menu, Tracks, a delete and a MOB.
+    _menuTick.addListener(_syncRecording);
+    widget.mob.addListener(_syncRecording);
     _notices = NoticeCenter(
       api: widget.api,
       sound: widget.noticeSound ?? defaultNoticeSound(),
@@ -709,6 +826,7 @@ class _ChartScreenState extends State<ChartScreen> {
     _readChartButtons();
     _readDrafts();
     _readJobs();
+    _syncRecording();
     _fix = widget.api.lastFix();
     _positionOld = widget.api.positionIsOld();
     _shown = _motionOrNull(widget.api.lastMotion());
@@ -729,6 +847,10 @@ class _ChartScreenState extends State<ChartScreen> {
       final route = await widget.api.activeRoute();
       if (!mounted || read != _routeRead) return;
       setState(() => _activeRoute = route);
+      // Followed now: its bar offers nothing.
+      if (_shownBar && route != null && route.id == _shownRoute?.id) {
+        _clearShown();
+      }
     } on BridgeError {
       return;
     }
@@ -738,6 +860,9 @@ class _ChartScreenState extends State<ChartScreen> {
   void _setFollowed(RouteDto route) {
     _routeRead++;
     setState(() => _activeRoute = route);
+    // Following takes the bar away. Beside the chart the open row keeps its
+    // route, which is drawn once: as the followed one.
+    if (_shownBar) _clearShown();
   }
 
   /// An engine motion with nothing in it (no fix yet) counts as none.
@@ -1152,6 +1277,8 @@ class _ChartScreenState extends State<ChartScreen> {
     // wide, MOB is in the sidebar, outside the chart.)
     final sizes = DhruvaSizes.of(context);
     final clearOfMob = widget.mob.active && !isWide(context);
+    // Nor the shown route's Close and Follow: it sits above their bar.
+    final lift = _shownBarUp ? _barsHeight : 0.0;
     return messenger.showSnackBar(
       SnackBar(
         margin: clearOfMob
@@ -1159,8 +1286,10 @@ class _ChartScreenState extends State<ChartScreen> {
                 sizes.gap,
                 0,
                 MapButtons.inset(context) + sizes.mobButton + sizes.gapSmall,
-                sizes.gap,
+                sizes.gap + lift,
               )
+            : lift > 0
+            ? EdgeInsets.fromLTRB(sizes.gap, 0, sizes.gap, sizes.gap + lift)
             : null,
         content: content,
         duration: duration ?? const Duration(seconds: 4),
@@ -1246,6 +1375,8 @@ class _ChartScreenState extends State<ChartScreen> {
     widget.api.simulating.removeListener(_onGpsChanged);
     _live.dispose();
     widget.mob.removeListener(_checkViewArea);
+    widget.mob.removeListener(_syncRecording);
+    _liveTrack.dispose();
     _viewArea?.controller.dispose();
     _placePick?.end(null);
     if (widget.mapController == null) _map.dispose();
@@ -1284,6 +1415,7 @@ class _ChartScreenState extends State<ChartScreen> {
           _var = e.var_;
           _cogMag = e.cogMagDeg;
         });
+        _liveTrack.onFix(f);
         if (_following) _centreOn(f);
       case EngineEventKind.positionOld:
         setState(() {
@@ -2490,6 +2622,7 @@ class _ChartScreenState extends State<ChartScreen> {
     // Play must not run on unseen while a route is drawn.
     _chartTime.stopPlay();
     _closeViewArea();
+    _clearShown();
     setState(() {
       _following = false;
       _edit = RouteEdit(
@@ -2534,8 +2667,13 @@ class _ChartScreenState extends State<ChartScreen> {
       unawaited(_takePlace(pick, at));
       return;
     }
-    if (_edit != null) {
-      _addEditPoint(at);
+    if (_edit case final edit?) {
+      // With a point selected, a tap only clears the selection.
+      if (edit.selected != null) {
+        edit.select(null);
+      } else {
+        _addEditPoint(at);
+      }
       return;
     }
     // An alarm or MOB: no plugin hears of the tap.
@@ -2808,22 +2946,6 @@ class _ChartScreenState extends State<ChartScreen> {
     );
   }
 
-  Future<void> _tapEditPoint(int i) async {
-    final edit = _edit;
-    if (edit == null) return;
-    final choice = await showDhruvaSheet<bool>(
-      context: context,
-      builder: (sheet) => SafeArea(
-        child: ListTile(
-          leading: const Icon(Icons.delete),
-          title: const Text('Delete point'),
-          onTap: () => Navigator.of(sheet).pop(true),
-        ),
-      ),
-    );
-    if (choice ?? false) edit.removeAt(i);
-  }
-
   Future<void> _finishEdit() async {
     final edit = _edit;
     if (edit == null) return;
@@ -2846,19 +2968,48 @@ class _ChartScreenState extends State<ChartScreen> {
     // Refused: the engine may still follow its copy of the old points.
     if (wasActive && !stillActive) _showFollowed();
     edit.dispose();
-    _say('${route.name} saved');
+    // The saved route is shown, unless it is the one being followed (which
+    // is drawn already).
+    if (wasActive) {
+      _say('${route.name} saved');
+    } else {
+      _showSaved(route);
+    }
   }
 
-  /// Leave edit mode, asking first if a route of 2 or more points would
-  /// be lost.
+  /// After Done: beside the chart Routes opens at [route]; on a phone it is
+  /// drawn with its bar.
+  void _showSaved(RouteDto route) {
+    final saved = '${route.name} saved';
+    // After the frame: the sidebar takes places again once the edit bar is
+    // gone from it.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      // During a MOB the chart stays where the person is looking.
+      if (_edit != null || widget.mob.active) {
+        _say(saved);
+      } else if (opensInSidebar(context)) {
+        _say(saved);
+        _places?.popToMenu();
+        _openRoutes(route.id);
+      } else {
+        _showWithBar(route, say: saved);
+      }
+    });
+  }
+
+  /// Leave edit mode, asking first if a change would be lost.
   Future<void> _cancelEdit() async {
     final edit = _edit;
     if (edit == null) return;
-    if (edit.points.length >= 2) {
+    if (edit.canUndo) {
       final ok = await confirmDelete(
         context,
-        title: 'Discard route?',
-        body: 'The route you are drawing will be lost.',
+        title: edit.isNew ? 'Discard this route?' : 'Discard your changes?',
+        body: edit.isNew
+            ? 'The route you are drawing will be lost.'
+            : 'Your changes to this route will be lost.',
+        cancelLabel: 'Keep',
         confirmLabel: 'Discard',
       );
       if (!ok || !mounted || _edit != edit) return;
@@ -2869,7 +3020,7 @@ class _ChartScreenState extends State<ChartScreen> {
 
   /// System Back on the chart. Leaving the app ends its Flutter engine on
   /// Android, and with it the alarm sound and the watch, so:
-  /// * in route edit mode, leave edit mode;
+  /// * in route edit mode, clear a selected point, else leave edit mode;
   /// * while the alarm screen is up, do nothing (only Stop silences it);
   /// * while armed, go to the background and keep watching;
   /// * while a download needs the service, go to the background so it
@@ -2896,10 +3047,16 @@ class _ChartScreenState extends State<ChartScreen> {
       // A place in the sidebar: Back leaves it first.
       // maybePop: the page's PopScope decides, as for the ‹.
       unawaited(places.navigator!.maybePop());
-    } else if (_edit != null) {
-      _cancelEdit();
+    } else if (_edit case final edit?) {
+      if (edit.selected != null) {
+        edit.select(null);
+      } else {
+        _cancelEdit();
+      }
     } else if (widget.watch.showAlarmScreen) {
       return;
+    } else if (_shownBarUp) {
+      _clearShown();
     } else if (widget.watch.armed) {
       widget.watch.moveToBackground();
     } else if (widget.downloads?.moveToBack case final toBack?) {
@@ -2913,6 +3070,76 @@ class _ChartScreenState extends State<ChartScreen> {
   void _stopFollowing() {
     _try(widget.api.deactivateRoute);
     _showFollowed();
+  }
+
+  /// The line with the instruments, while a route is followed. It needs no
+  /// position and no status.
+  Widget? _followLine() {
+    final route = _activeRoute;
+    if (route == null) return null;
+    return FollowLine(
+      name: route.name,
+      next: widget.api.activeRouteNext(),
+      count: route.points.length,
+      onOpen: _openFollowed,
+      onStop: () => unawaited(_askStop(route)),
+    );
+  }
+
+  /// A tap on the line: Routes, which opens at the followed route.
+  void _openFollowed() {
+    // The chart's taps are for something else: one thing at a time.
+    if (_edit != null || _areaEdit != null || _placePick != null) return;
+    // Beside the chart: not a second Routes page over the first.
+    if (opensInSidebar(context)) _places?.popToMenu();
+    _openRoutes();
+  }
+
+  Future<void> _askStop(RouteDto route) async {
+    bool still() => _activeRoute?.id == route.id;
+    final ok = await confirmStopFollowing(
+      context,
+      route.name,
+      changes: _menuTick,
+      still: still,
+    );
+    if (ok && mounted && still()) _stopFollowingAndSay();
+  }
+
+  void _stopFollowingAndSay() {
+    final id = _activeRoute?.id;
+    _stopFollowing();
+    // Refused: the engine's reason has been said.
+    if (id != null && _activeRoute?.id != id) _say('Stopped following');
+  }
+
+  /// Skip and its Undo are on their way to the engine.
+  bool _skipping = false;
+
+  /// Go to point [to] instead of [from], the one the screen showed; the
+  /// engine refuses if that is no longer so.
+  Future<void> _skipTo(String id, int from, int to, {bool undo = false}) async {
+    if (_skipping) return;
+    _skipping = true;
+    final ok = await _tryAsync(() => widget.api.goToRoutePoint(id, from, to));
+    _skipping = false;
+    if (!ok || !mounted || undo) return;
+    // Skipped to a point already reached: that is an arrival.
+    if (widget.api.activeRouteId() != id) {
+      _say('Route finished');
+      return;
+    }
+    // The boat may have reached point [to] already: then the next one is
+    // further on, and Undo must start from there.
+    final next = widget.api.activeRouteNext() ?? to;
+    _say(
+      'Now to point ${next + 1}',
+      duration: const Duration(seconds: 8),
+      action: (
+        label: 'Undo',
+        onPressed: () => unawaited(_skipTo(id, next, from, undo: true)),
+      ),
+    );
   }
 
   /// After a call or event that may have changed following: show the
@@ -2943,6 +3170,7 @@ class _ChartScreenState extends State<ChartScreen> {
   /// A route was deleted from the list. The engine has already stopped
   /// following it: show what it follows now.
   void _routeDeleted(String id) {
+    if (_shownRoute?.id == id) _clearShown();
     if (_activeRoute?.id != id) return;
     _showFollowed();
   }
@@ -2955,6 +3183,17 @@ class _ChartScreenState extends State<ChartScreen> {
     } on BridgeError {
       return false;
     }
+  }
+
+  /// Ask which track records; a new one has its path read once.
+  void _syncRecording() {
+    String? id;
+    try {
+      id = widget.api.recordingTrack();
+    } on BridgeError {
+      id = null;
+    }
+    unawaited(_liveTrack.sync(id));
   }
 
   Future<void> _toggleRecording() async {
@@ -3721,7 +3960,10 @@ class _ChartScreenState extends State<ChartScreen> {
     _map.move(LatLng(fit.center.latitude, centreLon), fit.zoom);
   }
 
-  void _openRoutes() {
+  /// Opens Routes, at [openId] if given.
+  void _openRoutes([String? openId]) {
+    // This page's mark on the route it shows.
+    final mark = Object();
     unawaited(
       openPlace<void>(
         context,
@@ -3731,7 +3973,17 @@ class _ChartScreenState extends State<ChartScreen> {
           api: widget.api,
           bearings: widget.bearingsListenable,
           activeId: _activeRoute?.id,
-          onPreview: _fitBounds,
+          initialOpenId: openId,
+          onShow: (route) {
+            // Only a page beside the chart sends null, maybe as it goes.
+            if (route == null || SidebarScope.maybeOf(page) != null) {
+              _showFromList(mark, route);
+              return;
+            }
+            // Narrow: Show, back to the chart.
+            Navigator.of(page).pop();
+            _showWithBar(route);
+          },
           onActivate: (route) {
             _setFollowed(route);
             _menuTick.value++;
@@ -3749,10 +4001,9 @@ class _ChartScreenState extends State<ChartScreen> {
           onRouteDeleted: _routeDeleted,
           changes: _menuTick,
           readActiveId: () => _activeRoute?.id,
-          onStopFollowing: () {
-            // The page closes itself (or stays) as its own button decides.
-            _stopFollowing();
-          },
+          // The page closes itself (or stays) as its own button decides.
+          onStopFollowing: _stopFollowingAndSay,
+          onSkip: (id, from) => unawaited(_skipTo(id, from, from + 1)),
         ),
       ),
     );
@@ -3772,7 +4023,12 @@ class _ChartScreenState extends State<ChartScreen> {
           onRecordingMaybeChanged: () => _menuTick.value++,
           onPreview: _fitBounds,
           onShow: (track) {
-            setState(() => _shownTrack = track);
+            setState(() {
+              _shownTrack = track;
+              _shownUpTo = track.id == _liveTrack.recordingId
+                  ? _liveTrack.points.lastOrNull
+                  : null;
+            });
             // Narrow: back to the chart. Wide: the list stays.
             if (SidebarScope.maybeOf(page) == null) Navigator.of(page).pop();
           },
@@ -3790,9 +4046,10 @@ class _ChartScreenState extends State<ChartScreen> {
     );
   }
 
-  /// The chart's top left corner: the plugins' job chips, then the pointer
-  /// readout. The chips keep to the left of the map buttons, and are away
-  /// while the chart's taps are for something else.
+  /// The chart's top left corner: the recording's chip, the plugins' job
+  /// chips, then the pointer readout. They keep to the left of the map
+  /// buttons. The job chips are away while the chart's taps are for
+  /// something else.
   Widget _topLeft(bool wide) => Positioned.fill(
     child: SafeArea(
       child: LayoutBuilder(
@@ -3815,34 +4072,66 @@ class _ChartScreenState extends State<ChartScreen> {
             ),
             child: Align(
               alignment: Alignment.topLeft,
-              child: ListenableBuilder(
-                listenable: widget.mob,
-                builder: (context, _) => JobChips(
-                  jobs:
-                      _viewArea != null ||
-                          _edit != null ||
-                          _areaEdit != null ||
-                          _placePick != null ||
-                          widget.mob.placingId != null
-                      ? const []
-                      : _jobs,
-                  names: _pluginNames,
-                  openPanel: _openPanelPlugin,
-                  canOpen: (j) => _jobPanel(j) != null,
-                  onOpen: _openJobPanel,
-                  onCancel: (j) =>
-                      _try(() => widget.api.pluginCancelJob(j.plugin, j.job)),
-                  onDismiss: (j) =>
-                      _try(() => widget.api.pluginDismissJob(j.plugin, j.job)),
-                  // No range and bearing from where the boat was.
-                  below: _fix == null || _old ? null : _readout(),
-                ),
+              // The recording's chip has a row of its own, above the jobs'.
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _recordingChip(box.maxHeight),
+                  Flexible(
+                    child: ListenableBuilder(
+                      listenable: widget.mob,
+                      builder: (context, _) => JobChips(
+                        jobs:
+                            _viewArea != null ||
+                                _edit != null ||
+                                _areaEdit != null ||
+                                _placePick != null ||
+                                widget.mob.placingId != null
+                            ? const []
+                            : _jobs,
+                        names: _pluginNames,
+                        openPanel: _openPanelPlugin,
+                        canOpen: (j) => _jobPanel(j) != null,
+                        onOpen: _openJobPanel,
+                        onCancel: (j) => _try(
+                          () => widget.api.pluginCancelJob(j.plugin, j.job),
+                        ),
+                        onDismiss: (j) => _try(
+                          () => widget.api.pluginDismissJob(j.plugin, j.job),
+                        ),
+                        // No range and bearing from where the boat was.
+                        below: _fix == null || _old ? null : _readout(),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
           );
         },
       ),
     ),
+  );
+
+  /// Away while a MOB point is placed, and on a chart too low for it.
+  Widget _recordingChip(double height) => ListenableBuilder(
+    listenable: Listenable.merge([_liveTrack, widget.mob]),
+    builder: (context, _) {
+      final sizes = DhruvaSizes.of(context);
+      if (_liveTrack.recordingId == null ||
+          widget.mob.placingId != null ||
+          height < sizes.button + sizes.gap) {
+        return const SizedBox.shrink();
+      }
+      return Padding(
+        padding: EdgeInsets.only(bottom: sizes.gapSmall),
+        child: RecordingChip(
+          key: const Key('recordingChip'),
+          onTap: _openTracks,
+        ),
+      );
+    },
   );
 
   Widget _readout() => IgnorePointer(
@@ -4017,6 +4306,7 @@ class _ChartScreenState extends State<ChartScreen> {
                           onPositionTap: _openPositionPanel,
                           // With no position, a route's numbers are old ones too.
                           old: _old || _fix == null,
+                          followLine: _followLine(),
                         ),
                       ),
                     ),
@@ -4191,6 +4481,13 @@ class _ChartScreenState extends State<ChartScreen> {
                                 ),
                                 if (_shownTrack != null)
                                   TrackLayer(track: _shownTrack!),
+                                LiveTrackLayer(
+                                  live: _liveTrack,
+                                  from:
+                                      _shownTrack?.id == _liveTrack.recordingId
+                                      ? _shownUpTo
+                                      : null,
+                                ),
                                 // While a place is picked, a tap on a station
                                 // or a mark is a pick, not a way to open it.
                                 IgnorePointer(
@@ -4230,6 +4527,12 @@ class _ChartScreenState extends State<ChartScreen> {
                                     ),
                                   ),
                                 ),
+                                // A route looked at, under the followed one,
+                                // which is never drawn twice.
+                                if (_shownRoute case final route?
+                                    when route.id != _activeRoute?.id &&
+                                        _edit == null)
+                                  ShownRouteLayer(route: route),
                                 // The followed route is above the marks and their
                                 // clusters: a badge never covers a route point.
                                 if (_activeRoute != null)
@@ -4279,10 +4582,8 @@ class _ChartScreenState extends State<ChartScreen> {
                                 if (_edit != null)
                                   ListenableBuilder(
                                     listenable: _edit!,
-                                    builder: (context, _) => RouteEditLayer(
-                                      edit: _edit!,
-                                      onTapPoint: _tapEditPoint,
-                                    ),
+                                    builder: (context, _) =>
+                                        RouteEditLayer(edit: _edit!),
                                   ),
                                 if (_areaEdit != null)
                                   AreaEditLayer(edit: _areaEdit!),
@@ -4502,6 +4803,8 @@ class _ChartScreenState extends State<ChartScreen> {
                                 PlacePickBar(
                                   onCancel: () => _finishPlace(null),
                                 ),
+                              // The shown route's name, Close and Follow.
+                              if (_shownBarUp) _shownRouteBar(_shownRoute!),
                               // On a wide window the bar is in the sidebar instead.
                               if (_edit != null &&
                                   !(wide && !_sidebarTooNarrow))
@@ -4528,7 +4831,6 @@ class _ChartScreenState extends State<ChartScreen> {
       api: widget.api,
       bearings: mode,
       inSidebar: sidebar,
-      onUndoPoint: sidebar ? _edit!.removeLast : null,
       onDone: _finishEdit,
       onCancel: _cancelEdit,
     ),
@@ -4640,6 +4942,9 @@ class _SafetyStripsState extends State<_SafetyStrips> {
   /// the instruments' first row, and the tallest strip.
   double? _floor;
   double? _tallest;
+
+  /// The height the follow line adds above the first row.
+  double _lineHeight = 0;
 
   bool get simulating => widget.simulating;
   List<Widget> get children => widget.children;
@@ -4783,25 +5088,44 @@ class _SafetyStripsState extends State<_SafetyStrips> {
             // themselves, its buttons never.
             child: widget.placing
                 ? widget.bottom
-                // Shown whole when there is room; otherwise it scrolls.
-                : ScrollWithCue(
-                    shrinkWrap: true,
-                    // No bar over the numbers: the first row stays whole at
-                    // the top, and the scroll bar says there is more.
-                    showCue: false,
-                    child: MeasureProbe(
-                      // The row with SOG and COG, from the real fonts and
-                      // text scale, in the current bearing mode.
-                      measure: (box) => wrapRowsHeight(
-                        box,
-                        InstrumentStrip.firstRowCells - 1,
-                        sizes.instrumentPadV +
-                            MediaQuery.paddingOf(context).bottom,
+                : LayoutBuilder(
+                    builder: (context, room) => FollowLinePlace(
+                      // No room for the line over the first row without
+                      // taking the MOB button's: it goes after the numbers.
+                      last:
+                          room.maxHeight <
+                          (_floor ?? sizes.instrumentFloor) + _lineHeight - 0.5,
+                      // Shown whole when there is room; otherwise it
+                      // scrolls.
+                      child: ScrollWithCue(
+                        shrinkWrap: true,
+                        // No bar over the numbers: the first row stays whole
+                        // at the top, and the scroll bar says there is more.
+                        showCue: false,
+                        child: MeasureProbe(
+                          // The row with SOG and COG, from the real fonts and
+                          // text scale, in the current bearing mode, and the
+                          // line apart, wherever it is.
+                          measure: (box) {
+                            _measureLine(box);
+                            return _numbersHeight(
+                              box,
+                              wrapRowsHeight(
+                                box,
+                                InstrumentStrip.firstRowCells - 1,
+                                sizes.instrumentPadV +
+                                    MediaQuery.paddingOf(context).bottom,
+                              ),
+                            );
+                          },
+                          onMeasured: (v) {
+                            if (mounted && _floor != v) {
+                              setState(() => _floor = v);
+                            }
+                          },
+                          child: widget.bottom,
+                        ),
                       ),
-                      onMeasured: (v) {
-                        if (mounted && _floor != v) setState(() => _floor = v);
-                      },
-                      child: widget.bottom,
                     ),
                   ),
           ),
@@ -4811,6 +5135,23 @@ class _SafetyStripsState extends State<_SafetyStrips> {
     // The same wrapper in both orientations, so turning the phone keeps the
     // page's state. Beside, under a short strip column it is the only colour.
     return ColoredBox(color: theme.scaffoldBackgroundColor, child: layout);
+  }
+
+  /// Keeps [_lineHeight] as the line in [strip] is now.
+  void _measureLine(RenderBox strip) {
+    final line = findFollowLineBox(strip);
+    final h = line == null || !line.stacked ? 0.0 : line.size.height;
+    if (mounted && h != _lineHeight) setState(() => _lineHeight = h);
+  }
+
+  /// [measured], the first row's bottom in [strip], less the follow line
+  /// when that is counted in it: above the row, or anywhere in a folded
+  /// strip, which is measured whole.
+  double _numbersHeight(RenderBox strip, double measured) {
+    final line = findFollowLineBox(strip);
+    return line != null && line.counted
+        ? measured - line.size.height
+        : measured;
   }
 
   /// The width the MOB button needs in the chart page, with its gaps.
@@ -4898,11 +5239,14 @@ class _SafetyLayout extends MultiChildLayoutDelegate {
         // Beside the chart the instruments leave the page room for its map
         // buttons (the MOB button above all), but never less than their
         // first row.
+        // Across the top the same holds: what is over the first row (the
+        // follow line among it) never takes the MOB button's room.
         maxHeight: math.max(
           0,
-          beside
-              ? math.min(h - t.height, math.max(floor, h - t.height - pageMin))
-              : h - t.height - keep,
+          math.min(
+            h - t.height - keep,
+            math.max(floor, h - t.height - math.max(keep, pageMin)),
+          ),
         ),
       ),
     );

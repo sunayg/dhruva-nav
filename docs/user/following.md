@@ -4,14 +4,19 @@
 
 ## Start and stop
 
-- **Menu → Routes**, tap a route, then **Activate**. Dhruva follows it
+- **Menu → Routes**, tap a route, then **Follow**. Dhruva follows it
   from its first point.
 - Or tap a mark on the chart and choose **Go to**: Dhruva follows a
   one-point route from the boat to the mark.
-- To stop, open **Menu → Routes** and tap **Stop following**.
+- To stop, tap **Stop** next to the route's name, with the instruments.
+  Dhruva asks first. The route stays in your routes.
+- To leave out a point, tap the route's name and then **Skip**: Dhruva goes
+  on to the next point, and the cross-track error is measured from the line
+  between the two. **Undo** takes it back for 8 seconds.
 
 The route being followed is drawn thick on the chart, with the next
-waypoint picked out.
+waypoint picked out. With the instruments you see its name and the next
+point, such as "To point 2 of 5", also when there is no GPS position.
 
 ## The numbers
 
@@ -25,8 +30,7 @@ bottom of the chart:
 | XTE | Cross-track error: how far the boat is off the line of the leg, in nm, with `R` (right of the leg) or `L` (left). |
 
 In Compact you can fold the instruments to a thin bar with **Hide
-instruments**; while a route is followed the bar says `Following route`
-so you know the numbers are hidden.
+instruments**. The followed route's name and **Stop** stay.
 
 ## Waypoints and the end
 
@@ -43,7 +47,7 @@ Only positions better than 100 m accuracy are used for following.
 
 Following survives a restart: Dhruva says `Following … (restored)`. If the
 saved state can't be read, it says "Saved route following could not be
-restored"; activate the route again.
+restored"; follow the route again.
 
 A MOB press pauses following. When you clear the MOB, Dhruva offers to
 resume the route. See [MOB](mob.md#clearing).

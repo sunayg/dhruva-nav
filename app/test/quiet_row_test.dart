@@ -237,4 +237,73 @@ void main() {
     expect(d.color, isNull);
     expect(d.border, isNotNull);
   });
+
+  testWidgets('an_action_can_be_off_and_the_first_outlined', (tester) async {
+    calls = [];
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: DhruvaTheme.of(ColourModeDto.day),
+        home: Scaffold(
+          body: QuietRow(
+            key: const Key('row'),
+            title: 'Rock',
+            detailLead: 'Following',
+            detail: '2 points',
+            mainFirst: false,
+            open: true,
+            onTap: () {},
+            actions: [
+              QuietAction(
+                key: const Key('a'),
+                label: 'Stop',
+                onPressed: () => calls.add('a'),
+              ),
+              const QuietAction(key: Key('b'), label: 'Skip', onPressed: null),
+            ],
+          ),
+        ),
+      ),
+    );
+    expect(find.byType(FilledButton), findsNothing);
+    expect(
+      tester.widget<OutlinedButton>(find.byKey(const Key('b'))).enabled,
+      isFalse,
+    );
+    await tester.tap(find.byKey(const Key('a')));
+    expect(calls, ['a']);
+    expect(find.text('Following · 2 points'), findsOneWidget);
+  });
+
+  // Phone and sidebar widths. The test font is wider than the real one, so
+  // the words here are short.
+  for (final density in UiDensity.values) {
+    testWidgets('three_buttons_and_more_fit_one_line_${density.name}', (
+      tester,
+    ) async {
+      tester.view.physicalSize = Size(
+        density == UiDensity.compact ? 290 : 350,
+        640,
+      );
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      QuietAction action(String label) =>
+          QuietAction(key: Key(label), label: label, onPressed: () {});
+      await tester.pumpWidget(
+        host(
+          open: true,
+          density: density,
+          actions: [action('Sto'), action('Ski'), action('Edi')],
+          more: [action('Delete')],
+        ),
+      );
+      final y = tester.getCenter(find.byKey(const Key('Sto'))).dy;
+      expect(tester.getCenter(find.byKey(const Key('Edi'))).dy, y);
+      expect(tester.getCenter(find.byTooltip('More')).dy, y);
+      final least = density == UiDensity.compact ? 40.0 : 48.0;
+      expect(
+        tester.getSize(find.byKey(const Key('Edi'))).width,
+        greaterThanOrEqualTo(least),
+      );
+    });
+  }
 }
