@@ -346,6 +346,11 @@ ui::set_chart_buttons(&[ChartButton {
   `chart-buttons`.
 - `outside_only` shows the button only when the middle of the chart is
   outside every field you show.
+- If you draw on the chart (features in your layers, or fields you show), your
+  buttons are hidden while none of it touches the chart in view. A feature
+  counts by the box round it, at any chart time and also while the person has
+  its layer off. A plugin that draws nothing keeps its buttons. A `warning`
+  button always stays, and an `outside_only` button follows its own rule only.
 - The app decides where the buttons sit, and hides them while an alarm, man
   overboard, a pick or a route edit has the screen.
 - When there is no room for every button, the app puts some under "More".

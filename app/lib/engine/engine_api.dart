@@ -765,6 +765,16 @@ abstract class EngineApi {
   /// The boxes of the fields a plugin has on the chart.
   List<GeoBoxDto> shownAreas(String plugin);
 
+  /// Whether anything [plugin] draws on the chart touches the view, or it
+  /// draws nothing. [west] to [east] run eastwards and may pass 180.
+  bool pluginInView(
+    String plugin,
+    double west,
+    double south,
+    double east,
+    double north,
+  );
+
   /// The plugins whose shown fields have no data at [timeMs] for a place.
   List<FieldGapDto> fieldGaps(double lat, double lon, int timeMs);
 
@@ -1693,6 +1703,21 @@ class BridgeEngineApi extends EngineApi {
   @override
   List<GeoBoxDto> shownAreas(String plugin) =>
       _engine.shownAreas(plugin: plugin);
+
+  @override
+  bool pluginInView(
+    String plugin,
+    double west,
+    double south,
+    double east,
+    double north,
+  ) => _engine.pluginInView(
+    plugin: plugin,
+    west: west,
+    south: south,
+    east: east,
+    north: north,
+  );
   @override
   List<FieldGapDto> fieldGaps(double lat, double lon, int timeMs) =>
       _engine.fieldGaps(lat: lat, lon: lon, timeMs: timeMs);

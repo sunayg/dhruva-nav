@@ -68,6 +68,7 @@ pub mod storage;
 mod store;
 mod supervisor;
 pub mod validate;
+mod view_box;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io;

@@ -13,6 +13,7 @@ use dhruva_plugin_protocol::{
 use super::StoppedPanel;
 use super::jobs::JobView;
 use super::panels::ActionError;
+use super::view_box::ViewBox;
 use super::{
     InstallOffer, NoticeView, PluginEvent, PluginInfo, PluginLayerInfo, PluginState, PluginStore,
     PluginsStatus, UI_QUEUE_MAX, files, install, services,
@@ -268,6 +269,41 @@ impl Engine {
         let at = self.field_time_ms();
         self.plugin_manager()
             .map_or_else(Vec::new, |m| m.fields().shown_areas(plugin, at))
+    }
+
+    /// Whether anything `plugin` draws on the chart touches the view, or it
+    /// draws nothing: what its chart buttons are shown by. It draws the
+    /// features of its layers, whatever their time and whether the person
+    /// switched a layer off (a button may be the way back), and its fields
+    /// ([`Engine::shown_areas`]). The view runs east from `west_deg` to
+    /// `east_deg`, which may pass 180 (or be under `west_deg`, across the
+    /// date line). True for a view that says nothing. Cheap: called on
+    /// every move of the chart.
+    pub fn plugin_in_view(
+        &self,
+        plugin: &str,
+        west_deg: f64,
+        south_deg: f64,
+        east_deg: f64,
+        north_deg: f64,
+    ) -> bool {
+        let Some(view) = ViewBox::new(west_deg, south_deg, east_deg, north_deg) else {
+            return true;
+        };
+        let Some(m) = self.plugin_manager() else {
+            return true;
+        };
+        let areas = self.shown_areas(plugin);
+        let field_in_view = areas.iter().any(|a| {
+            // A box of bad numbers hides nothing.
+            ViewBox::new(a.west_deg, a.south_deg, a.east_deg, a.north_deg)
+                .is_none_or(|a| a.touches(&view))
+        });
+        field_in_view
+            || match m.shared.layers.in_view(plugin, &view) {
+                Some(in_view) => in_view,
+                None => areas.is_empty(),
+            }
     }
 
     /// The buttons running plugins put on the chart, by plugin, each in the

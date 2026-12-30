@@ -2890,6 +2890,37 @@ class FakeEngineApi extends EngineApi {
       ? const []
       : shownAreasByPlugin[plugin] ?? const [];
 
+  /// Where each plugin's layers draw. A plugin with none here and no
+  /// [shownAreasByPlugin] draws nothing.
+  Map<String, List<GeoBoxDto>> drawnByPlugin = {};
+
+  /// What [pluginInView] throws, when set.
+  Object? pluginInViewError;
+
+  /// Like the engine, for boxes that do not cross the date line.
+  @override
+  bool pluginInView(
+    String plugin,
+    double west,
+    double south,
+    double east,
+    double north,
+  ) {
+    if (pluginInViewError case final e?) throw e;
+    final drawn = [...?drawnByPlugin[plugin], ...shownAreas(plugin)];
+    return drawn.isEmpty ||
+        drawn.any(
+          (b) =>
+              b.south <= north &&
+              b.north >= south &&
+              const [
+                -360,
+                0,
+                360,
+              ].any((turn) => b.west + turn <= east && b.east + turn >= west),
+        );
+  }
+
   /// What [fieldGaps] gives for a time.
   List<FieldGapDto> Function(int timeMs) fieldGapsAt = (_) => const [];
 

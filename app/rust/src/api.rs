@@ -6573,6 +6573,22 @@ impl DhruvaEngine {
             .collect()
     }
 
+    /// Whether anything `plugin` draws touches the view, or it draws
+    /// nothing. `west` to `east` run eastwards and may pass 180. A quick
+    /// read, for every move of the chart.
+    #[frb(sync)]
+    pub fn plugin_in_view(
+        &self,
+        plugin: String,
+        west: f64,
+        south: f64,
+        east: f64,
+        north: f64,
+    ) -> bool {
+        self.engine
+            .plugin_in_view(&plugin, west, south, east, north)
+    }
+
     /// The drafts waiting for a yes, newest first, without their points
     /// (`point_count` says how many). A quick read, so it stays sync.
     #[frb(sync)]

@@ -546,6 +546,17 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// `req`), or cancelled (`path` none). Opens the file, so it is async.
   Future<void> pluginFilePicked({required PlatformInt64 req, String? path});
 
+  /// Whether anything `plugin` draws touches the view, or it draws
+  /// nothing. `west` to `east` run eastwards and may pass 180. A quick
+  /// read, for every move of the chart.
+  bool pluginInView({
+    required String plugin,
+    required double west,
+    required double south,
+    required double east,
+    required double north,
+  });
+
   /// Check a package (the bytes of a `.dhruvaplugin` file) and describe
   /// it for the install screen. The bytes wait in a file under the data
   /// folder until `plugin_install`, or until the offer runs out (10

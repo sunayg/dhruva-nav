@@ -1755,6 +1755,28 @@ class _ChartScreenState extends State<ChartScreen> {
     }
   }
 
+  /// Does anything [plugin] draws touch the chart in view? True also if
+  /// it draws nothing, and while that cannot be told.
+  bool _drawsInView(String plugin) {
+    if (!_mapReady) return true;
+    try {
+      final cam = _map.camera;
+      final v = cam.visibleBounds;
+      // Not the bounds' own longitudes, which end at 180° (#225).
+      final lons = lonsUnder(cam, Offset.zero & cam.nonRotatedSize);
+      return widget.api.pluginInView(
+        plugin,
+        lons.west,
+        v.south,
+        lons.east,
+        v.north,
+      );
+    } catch (e) {
+      debugPrint('Could not read what is in view: $e');
+      return true;
+    }
+  }
+
   /// Whether the time bar may go while an area is chosen: the fields go
   /// then, and nothing else on the chart may follow a time that is not now.
   bool get _timeBarAside => _chartTime.time.isNow || !_chartTime.timedPlugin;
@@ -1902,10 +1924,14 @@ class _ChartScreenState extends State<ChartScreen> {
             : _chartTime.fields
                   .where((l) => l.on_ && l.wash && fieldInRange(l, t))
                   .firstOrNull;
+        // Asked once a plugin. Its button goes with what it draws, but
+        // one that has to be seen stays.
+        final inView = <String, bool>{};
         final buttons = [
           for (final b in _chartButtons)
             if ((!b.outsideOnly || _midOutside(b.plugin)) &&
-                (!low || ChartButtons.mustBeSeen(b)))
+                (ChartButtons.mustBeSeen(b) ||
+                    (!low && (inView[b.plugin] ??= _drawsInView(b.plugin)))))
               b,
         ];
         if (low && buttons.isEmpty) return alone;

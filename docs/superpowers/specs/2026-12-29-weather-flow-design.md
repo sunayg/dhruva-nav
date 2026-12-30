@@ -239,6 +239,10 @@ variant wake { nothing, cancelled, press(panel-press),
 wait: func(job: u64, ms: u32) -> result<wake, host-error>;
 ```
 
+Added 2026-12-30: while a plugin draws on the chart (layer features or shown
+fields) and none of it touches the view, the app hides its chart buttons,
+but not `warning` ones; `outside-only` ones keep their own rule.
+
 One thing is a promise and not a type: the hint `area` = `view` on an area
 item (the live chart picks the area; without it, today's field).
 `fields-changed` is also sent when `shown` changes. `list-fields` promises no
