@@ -246,7 +246,8 @@ class _TracksScreenState extends State<TracksScreen> {
   @override
   Widget build(BuildContext context) {
     final text = Theme.of(context).textTheme;
-    final scheme = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final red = theme.extension<DhruvaColors>()?.mob ?? theme.colorScheme.error;
     final sizes = DhruvaSizes.of(context);
     final recording = _recording != null;
     final top = Column(
@@ -254,29 +255,37 @@ class _TracksScreenState extends State<TracksScreen> {
       children: [
         Padding(
           padding: EdgeInsets.all(sizes.pagePad),
-          child: OutlinedButton(
-            key: const Key('trackToggleButton'),
-            style: OutlinedButton.styleFrom(minimumSize: Size(0, sizes.button)),
-            onPressed: _toggle,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (recording) ...[
-                  Container(
-                    key: const Key('recordingDot'),
-                    width: sizes.gap,
-                    height: sizes.gap,
-                    decoration: BoxDecoration(
-                      color: scheme.error,
-                      shape: BoxShape.circle,
-                    ),
+          // Start is the page's main button; Stop is outlined, with the dot.
+          child: recording
+              ? OutlinedButton(
+                  key: const Key('trackToggleButton'),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: Size(0, sizes.button),
                   ),
-                  SizedBox(width: sizes.gap),
-                ],
-                Text(recording ? 'Stop track · recording' : 'Start track'),
-              ],
-            ),
-          ),
+                  onPressed: _toggle,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        key: const Key('recordingDot'),
+                        width: sizes.gap,
+                        height: sizes.gap,
+                        decoration: BoxDecoration(
+                          color: red,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                      SizedBox(width: sizes.gap),
+                      const Text('Stop track'),
+                    ],
+                  ),
+                )
+              : MainButton(
+                  key: const Key('trackToggleButton'),
+                  minimumSize: Size(0, sizes.button),
+                  onPressed: _toggle,
+                  label: const Text('Start track'),
+                ),
         ),
         if (_error != null)
           Padding(
@@ -319,7 +328,7 @@ class _TracksScreenState extends State<TracksScreen> {
           return QuietRow(
             key: Key('trackRow_${t.id}'),
             title: t.name,
-            tag: t.id == _recording ? const Text('RECORDING') : null,
+            detailLead: t.id == _recording ? 'Recording' : null,
             detail: detail,
             open: _open == t.id,
             onTap: () => _tap(t),

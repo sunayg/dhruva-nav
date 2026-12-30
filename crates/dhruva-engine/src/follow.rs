@@ -114,6 +114,21 @@ impl RouteFollower {
         &self.route.name
     }
 
+    /// Index of the point being sailed to.
+    pub fn next_index(&self) -> usize {
+        self.next
+    }
+
+    /// Sail to point `next`, on the leg from the point before it (from the
+    /// boat for the first one). The caller checks that `next` is a point of
+    /// the route.
+    pub fn go_to(&mut self, next: usize) {
+        debug_assert!(next < self.route.points.len());
+        self.next = next;
+        self.leg_start = next.checked_sub(1).map(|i| self.route.points[i].pos);
+        self.finished = false;
+    }
+
     /// `r` has the same points in the same places as the followed route
     /// (to 1e-9°: a copy back from JSON may move a position by its last
     /// digit). Names and notes may differ.
@@ -307,6 +322,37 @@ mod tests {
         let mut e = empty;
         e.next = 1;
         assert!(RouteFollower::from_saved(e).is_none());
+    }
+
+    #[test]
+    fn go_to_starts_the_leg_at_the_point_before() {
+        let r = route(&[("A", north(1.0)), ("B", north(2.0)), ("C", north(3.0))]);
+        let mut f = RouteFollower::new(r, 0.05);
+        f.update(&fix(O, Some(5.0)), Some(5.0));
+        assert_eq!(f.next_index(), 0);
+        f.go_to(2);
+        assert_eq!(f.next_index(), 2);
+        // 0.1 nm right of the leg B -> C, not of the line from O.
+        let s = f.update(
+            &fix(destination(north(2.5), 90.0, 0.1), Some(5.0)),
+            Some(5.0),
+        );
+        assert_eq!((s.next_index, s.finished), (2, false));
+        assert!((s.xte_nm - 0.1).abs() < 0.001, "{}", s.xte_nm);
+        assert_eq!(f.saved().leg_start, Some(north(2.0)));
+    }
+
+    #[test]
+    fn go_to_first_point_starts_from_the_boat() {
+        let mut f = RouteFollower::new(route(&[("A", north(1.0)), ("B", north(2.0))]), 0.05);
+        f.update(&fix(O, Some(5.0)), Some(5.0));
+        f.update(&fix(north(1.0), Some(5.0)), Some(5.0));
+        f.go_to(0);
+        assert_eq!((f.next_index(), f.saved().leg_start), (0, None));
+        let boat = north(0.5);
+        let s = f.update(&fix(boat, Some(5.0)), Some(5.0));
+        assert_eq!(s.next_index, 0);
+        assert_eq!(f.saved().leg_start, Some(boat));
     }
 
     #[test]
