@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
 import '../theme.dart';
+import 'clear_dialog.dart';
 
 /// Shown on the chart while the main data file (marks, routes, tracks)
 /// cannot be used. The chart, the anchor watch and MOB keep working; only
@@ -30,9 +31,10 @@ class DataStoreStrip extends StatelessWidget {
       'Start a new data file? The old one is kept as a .bad copy.';
 
   Future<void> _ask(BuildContext context) async {
-    final ok = await showDialog<bool>(
+    final ok = await showClearDialog<bool>(
       context: dialogContext?.call() ?? context,
       builder: (dialog) => AlertDialog(
+        scrollable: true,
         content: const Text(confirmText),
         actions: [
           TextButton(

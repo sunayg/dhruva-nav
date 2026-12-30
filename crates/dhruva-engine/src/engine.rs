@@ -335,6 +335,14 @@ const KEY_FOLDER_NAMES: &str = "chart_folder_names";
 const KEY_FOLDER_ORDER: &str = "chart_folder_order";
 /// S-52 display settings, as JSON.
 const KEY_S52: &str = "s52";
+/// Set in a data file that replaced one whose chart depths are gone. Read
+/// only while `KEY_S52` is absent, so saving the depths makes it moot.
+const KEY_S52_LOST: &str = "s52_lost";
+/// `s52_restore_error` while the data file can't be used.
+const S52_UNAVAILABLE: &str =
+    "the saved chart depths could not be read: the data file can't be used";
+/// `s52_restore_error` for a file marked with `KEY_S52_LOST`.
+const S52_REPLACED: &str = "the saved chart depths are lost: a new data file was started";
 /// OpenCPN's chart zoom modifier range.
 const DETAIL_RANGE: std::ops::RangeInclusive<i8> = -5..=5;
 const KEY_RECORDING: &str = "recording_track";
@@ -360,6 +368,10 @@ const TRACK_MIN_DIST_M: f64 = 10.0;
 /// ... or this much time has passed since the last point.
 const TRACK_MIN_INTERVAL: Duration = Duration::seconds(10);
 const TICK: std::time::Duration = std::time::Duration::from_secs(1);
+/// The displayed fix is old when nothing has followed it for this long: three
+/// times the slowest rate the GPS is read at (5 s), so one or two missed
+/// fixes don't count.
+const POSITION_OLD_AFTER: Duration = Duration::seconds(15);
 
 pub struct EngineConfig {
     /// Folder for `dhruva.sqlite`; created if missing.
@@ -457,6 +469,10 @@ pub enum EngineEvent {
         shown: Motion,
     },
     Anchor(AnchorState),
+    /// The displayed position is old: no fix for [`POSITION_OLD_AFTER`], or
+    /// stopping the simulator took its fix away. Sent once per loss; the
+    /// next `Fix` ends it. The screen reads `last_fix` again.
+    PositionOld,
     Follow(Option<FollowStatus>),
     /// The man-overboard state: on every change and once a second while
     /// a MOB is active (for the elapsed time).
@@ -504,6 +520,7 @@ pub type InstallPause = Arc<dyn Fn() + Send + Sync>;
 pub enum TickStage {
     Anchor,
     Mob,
+    Position,
 }
 
 /// How many times `clear_mob` starts over when the MOB moves meanwhile.
@@ -627,6 +644,8 @@ struct Core {
     fix_meter: FixIntervalMeter,
     /// When `last_fix` was received (the engine's clock).
     last_fix_at: Option<DateTime<Utc>>,
+    /// `PositionOld` went out for this loss.
+    position_old_sent: bool,
     /// The latest fix from a device (not the simulator) and when it was
     /// received (the engine's clock, as the watches use): its `time` is the
     /// GPS date used when the clock is wrong. The receive time, never the
@@ -724,6 +743,13 @@ impl Core {
             self.follow_next_retry = self.follow_next_retry.map(|t| t - step);
         }
         self.clock_seen = now;
+    }
+
+    /// The displayed fix has had no successor for [`POSITION_OLD_AFTER`].
+    fn position_is_old(&mut self, now: DateTime<Utc>) -> bool {
+        self.rebase(now);
+        self.last_fix_at
+            .is_some_and(|t| now - t >= POSITION_OLD_AFTER)
     }
 }
 
@@ -860,8 +886,9 @@ struct Charts {
     first_scan_done: bool,
     /// The S-52 display settings, as last saved.
     s52: S52Settings,
-    /// Why the stored S-52 settings could not be restored on open.
-    /// Cleared by `set_s52_settings`.
+    /// Why the S-52 settings in use may not be the saved ones: unreadable,
+    /// the data file can't be used, or it was replaced. Cleared by a save
+    /// that confirms the depths, or when the file opens and has them.
     s52_restore_error: Option<String>,
     /// Encoded draw lists of vector tiles; an empty list means "no ENC in
     /// this tile". Bounded by bytes (`DRAW_LIST_CACHE_BYTES`).
@@ -2438,6 +2465,7 @@ impl Engine {
                 gps_sent: None,
                 fix_meter: FixIntervalMeter::new(),
                 last_fix_at: None,
+                position_old_sent: false,
                 last_device_fix: None,
                 clock_seen: opened_at,
                 variation_source,
@@ -2707,7 +2735,8 @@ impl Engine {
     /// `-wal` and `-shm` are kept as `.bad-<UTC time>`; a new one is made
     /// and paired with the safety file. Sends `DataStore(None)` and
     /// `DataChanged`. Waits for the track writer to let go of the old file
-    /// first.
+    /// first. The chart depths were in the old file: the new one is marked,
+    /// so `s52_restore_error` stays set until they are saved.
     pub fn start_new_data_file(&self) -> Result<()> {
         let inner = &self.inner;
         let slot = lock_data(&inner.data);
@@ -2783,6 +2812,7 @@ impl Engine {
                 eprintln!("dhruva: the new data file could not be paired (the next open will): {e}")
             }
         }
+        mark_s52_lost(&store);
         inner.set_slot(slot, DataSlot::Open(store));
         // The reason main was down is gone: the chart scan's note about it
         // goes, and a followed route is looked for in the new file (it is
@@ -3350,10 +3380,12 @@ impl Engine {
             .collect()
     }
 
-    /// Set when the S-52 settings saved before the last shutdown could not
-    /// be read on open: the defaults are used and the saved value is kept
-    /// until the user saves new settings, which clears this. Show it to
-    /// the user: their safety depth may be shallower than they set.
+    /// Set when the saved S-52 settings could not be had, and the defaults
+    /// are used: the stored value is unreadable (it is kept until the user
+    /// saves new settings), the data file can't be used (cleared if it
+    /// opens later and has them), or a new data file replaced it (kept
+    /// across restarts until the depths are saved). Show it to the user:
+    /// their safety depth may be shallower than they set.
     pub fn s52_restore_error(&self) -> Option<String> {
         lock(&self.inner.charts).s52_restore_error.clone()
     }
@@ -3365,8 +3397,9 @@ impl Engine {
     /// Save new S-52 display settings. The contour depths must be in order
     /// and within 0 to 1000 m (`S52Settings::validate`: deeper than any
     /// contour a chart has; NaN and infinities fail), else `InvalidInput`
-    /// and nothing changes. Cached vector tiles are dropped and
-    /// `ChartsChanged` sent.
+    /// and nothing changes. While the data file can't be used nothing
+    /// changes either (`DataUnavailable`). Cached vector tiles are dropped
+    /// and `ChartsChanged` sent.
     ///
     /// After a failed restore ([`Engine::s52_restore_error`]), a save that
     /// leaves the depths as they are (a category or text change sends the
@@ -3382,13 +3415,16 @@ impl Engine {
         s.validate().map_err(EngineError::InvalidInput)?;
         let json = serde_json::to_string(&s).map_err(|e| EngineError::Store(e.to_string()))?;
         let mut data = lock_data(&self.inner.data);
+        // Also for a save that writes nothing: no setting changes while the
+        // file is down.
+        let store = data.store()?;
         let confirmed = {
             let c = lock(&self.inner.charts);
             let depths = |x: &S52Settings| (x.shallow_m, x.safety_m, x.deep_m);
             c.s52_restore_error.is_none() || depths_confirmed || depths(&s) != depths(&c.s52)
         };
         if confirmed {
-            data.store()?.set_setting(KEY_S52, &json)?;
+            store.set_setting(KEY_S52, &json)?;
         }
         {
             let mut c = lock(&self.inner.charts);
@@ -4689,6 +4725,9 @@ impl Engine {
         {
             core.last_fix = None;
             core.last_fix_at = None;
+            core.position_old_sent = false;
+            // So the screen reads `last_fix` again and drops the boat.
+            self.inner.emit(EngineEvent::PositionOld);
         }
     }
 
@@ -4714,6 +4753,15 @@ impl Engine {
 
     pub fn last_fix(&self) -> Option<PositionFix> {
         lock_core(&self.inner.core).last_fix.clone()
+    }
+
+    /// Whether [`Engine::last_fix`] is too old to be where the boat is now
+    /// (see [`EngineEvent::PositionOld`]). False when there is no fix.
+    pub fn position_is_old(&self) -> bool {
+        let mut core = lock_core(&self.inner.core);
+        // Read under the lock, so it is never behind `clock_seen`.
+        let now = (self.inner.clock)();
+        core.position_is_old(now)
     }
 
     /// The smoothed speed and course shown with the last displayed fix.
@@ -4846,7 +4894,8 @@ impl Engine {
     // Anchor watch.
 
     /// Arm at `at`, or at the latest fix when `None`. Checks, in order:
-    /// Boat GPS (`NotBoatGps`), a fix (`NoFix`), the radius and position
+    /// Boat GPS (`NotBoatGps`), a fix that is not old (`NoFix`; an old one is
+    /// where the boat was), the radius and position
     /// (`InvalidInput`). The config is saved before the watch is armed; if
     /// saving fails, the watch is left as it was and the error returned.
     pub fn arm_anchor(&self, at: Option<LatLon>, radius_m: f64) -> Result<()> {
@@ -4857,6 +4906,7 @@ impl Engine {
         }
         let anchor = match at {
             Some(p) => p,
+            None if core.position_is_old(now) => return Err(EngineError::NoFix),
             None => core.last_fix.as_ref().ok_or(EngineError::NoFix)?.pos,
         };
         let cfg = AnchorConfig { anchor, radius_m };
@@ -6085,7 +6135,11 @@ fn data_open_loop(
                 }
                 MainOpen::Down(err) => {
                     let retry = !err.can_start_new;
-                    inner.set_slot(lock_data(&inner.data), DataSlot::Unavailable(err));
+                    let data = lock_data(&inner.data);
+                    // Set before the app hears of the failure. If the file
+                    // opens later, `install_main` replaces it.
+                    lock(&inner.charts).s52_restore_error = Some(S52_UNAVAILABLE.to_string());
+                    inner.set_slot(data, DataSlot::Unavailable(err));
                     if !retry {
                         // Main is damaged, so the split will never run. A
                         // safety file that is still new may have lost what
@@ -6359,7 +6413,12 @@ fn read_main_settings(store: &Store) -> MainSettings {
                 S52Settings::default()
             }
         },
-        None => S52Settings::default(),
+        None => {
+            if get(KEY_S52_LOST).is_some() {
+                s52_restore_error = Some(S52_REPLACED.to_string());
+            }
+            S52Settings::default()
+        }
     };
     let variation_source = match get(KEY_VARIATION) {
         Some(json) => serde_json::from_str::<VariationSource>(&json)
@@ -6384,6 +6443,15 @@ fn read_main_settings(store: &Store) -> MainSettings {
         s52,
         s52_restore_error,
         variation_source,
+    }
+}
+
+/// Mark a new data file that replaced one holding the chart depths, so the
+/// app is told after a restart too. A failure is only logged: the warning
+/// of this run does not depend on it.
+fn mark_s52_lost(store: &Store) {
+    if let Err(e) = store.set_setting(KEY_S52_LOST, "true") {
+        eprintln!("dhruva: could not record the loss of the chart depths: {e}");
     }
 }
 
@@ -6507,7 +6575,14 @@ impl Inner {
     /// had gone. `first` is the first try (the scan then starts from
     /// `first_try_done`); a later one rescans, with the settings main holds.
     fn install_main(self: &Arc<Inner>, store: Store, notice: bool, first: bool) {
-        let settings = read_main_settings(&store);
+        if notice {
+            mark_s52_lost(&store);
+        }
+        let mut settings = read_main_settings(&store);
+        // Even if the mark could not be written.
+        if notice && settings.s52_restore_error.is_none() {
+            settings.s52_restore_error = Some(S52_REPLACED.to_string());
+        }
         let library_out = remember_library(
             &store,
             &self.library_dirs(),
@@ -7499,6 +7574,8 @@ impl Inner {
         self.run_stage("simulator", || self.tick_simulator(now));
         self.run_stage("anchor", || self.tick_anchor(now));
         self.run_stage("mob", || self.tick_mob(now));
+        // Last: it can hold up no alarm.
+        self.run_stage("position", || self.tick_position(now));
     }
 
     fn run_stage(&self, name: &str, f: impl FnOnce()) {
@@ -7576,6 +7653,15 @@ impl Inner {
         self.send_gps_request(&mut core);
     }
 
+    fn tick_position(&self, now: DateTime<Utc>) {
+        let mut core = lock_core(&self.core);
+        self.maybe_inject_panic(TickStage::Position);
+        if core.position_is_old(now) && !core.position_old_sent {
+            core.position_old_sent = true;
+            self.emit(EngineEvent::PositionOld);
+        }
+    }
+
     fn handle_fix(
         &self,
         core: &mut Core,
@@ -7643,6 +7729,7 @@ impl Inner {
         };
         core.last_fix = Some(fix.clone());
         core.last_fix_at = Some(now);
+        core.position_old_sent = false;
         self.emit(EngineEvent::Fix {
             fix: fix.clone(),
             var: var.clone(),
@@ -8667,14 +8754,17 @@ impl Engine {
     }
 
     /// The curve and events of a station, and its distance (nm) and bearing
-    /// (deg true) from the last usable fix, if there is one.
+    /// (deg true) from the last usable fix, if there is one and it is not old.
     pub fn tide_prediction(
         &self,
         id: &str,
         from: DateTime<Utc>,
         to: DateTime<Utc>,
     ) -> Result<(dhruva_tides::Prediction, Option<(f64, f64)>)> {
-        let from_pos = self.last_fix().filter(usable_for_nav).map(|f| f.pos);
+        let from_pos = self
+            .last_fix()
+            .filter(|f| usable_for_nav(f) && !self.position_is_old())
+            .map(|f| f.pos);
         self.inner
             .tides
             .prediction(id, from.timestamp(), to.timestamp(), from_pos)

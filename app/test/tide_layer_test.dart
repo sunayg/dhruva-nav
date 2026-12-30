@@ -334,6 +334,7 @@ void main() {
         boat: Color(0xFFB00000),
         boatOutline: Color(0xFF000000),
         panel: Color(0xFF000000),
+        stale: Color(0xFF555555),
         bannerBackground: Color(0xFF000000),
         bannerText: Color(0xFFB00000),
         warning: Color(0xFFFF0000),

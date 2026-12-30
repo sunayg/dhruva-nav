@@ -9,6 +9,7 @@ import 'dart:ui' show PictureRecorder;
 
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
+import 'package:dhruva/mob/mob_watch.dart' show mobHoldDuration;
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
 import 'package:dhruva/tides/tide_layer.dart';
@@ -554,8 +555,10 @@ void main() {
       WidgetTester tester,
       UiSize size, {
       bool simulate = false,
+      Size view = const Size(800, 900),
+      ColourModeDto mode = ColourModeDto.day,
     }) async {
-      tester.view.physicalSize = const Size(800, 900);
+      tester.view.physicalSize = view;
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
       await tester.pumpWidget(
@@ -564,6 +567,7 @@ void main() {
           mapController: map,
           tidePrefs: prefs,
           initialSize: size,
+          initialMode: mode,
         ),
       );
       await tester.pump(const Duration(milliseconds: 100));
@@ -632,5 +636,143 @@ void main() {
       );
       expect(find.text('SIMULATOR — not real GPS'), findsOneWidget);
     });
+
+    // The phone's sheet: its header stays, so MOB never scrolls away.
+    for (final view in const [Size(360, 640), Size(640, 360)]) {
+      for (final linux in [false, true]) {
+        for (final scale in const [1.0, 2.0]) {
+          final name =
+              '${view.width.toInt()}x${view.height.toInt()}'
+              '${linux ? '_linux' : ''}_x${scale.toInt()}';
+          testWidgets('sheet_header_stays_while_scrolling_$name', (
+            tester,
+          ) async {
+            if (linux) {
+              debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+            }
+            tester.platformDispatcher.textScaleFactorTestValue = scale;
+            addTearDown(
+              tester.platformDispatcher.clearTextScaleFactorTestValue,
+            );
+            // Text this big troubles the chart under the sheet (the
+            // instrument strip) and the MOB screen; only the sheet is judged
+            // here.
+            final report = FlutterError.onError!;
+            FlutterError.onError = (e) {
+              final text = e.toString();
+              if (!text.contains('instrument_strip.dart') &&
+                  !text.contains('mob_screen.dart')) {
+                report(e);
+              }
+            };
+            try {
+              api.tidePredictionResult = TidePredictionDto(
+                info: const TideStationInfoDto(
+                  id: 'builtin:xtide#7',
+                  name:
+                      'The Outer Harbour Entrance, North Breakwater Light, '
+                      'Western Approaches Reference Station',
+                  kind: TideStationKindDto.tide,
+                  isReference: true,
+                  lat: 18.9,
+                  lon: 72.8,
+                  zone: 'Asia/Kolkata',
+                  zoneKnown: true,
+                  sourceName: 'harmonics-test.tcd',
+                  dataSource: 'XTide harmonics',
+                ),
+                pointsMs: prediction().pointsMs,
+                values: prediction().values,
+                events: prediction().events,
+                stationOffsetS: 19800,
+              );
+              await pumpApp(
+                tester,
+                UiSize.comfortable,
+                view: view,
+                mode: ColourModeDto.night,
+              );
+              tapMarker(tester);
+              await tester.pumpAndSettle();
+              final panel = find.byType(TidePanel);
+              final close = find.byKey(const Key('tidePanelClose'));
+              final mob = find.byKey(const Key('mobButton')).hitTestable();
+              void headerStays(String when) {
+                expect(mob, findsOneWidget, reason: when);
+                expect(close.hitTestable(), findsOneWidget, reason: when);
+                expect(
+                  tester.getRect(mob).top,
+                  greaterThanOrEqualTo(tester.getRect(panel).top),
+                  reason: when,
+                );
+                expect(
+                  tester.getRect(mob).bottom,
+                  lessThanOrEqualTo(view.height),
+                  reason: when,
+                );
+              }
+
+              headerStays('opened');
+              for (var i = 0; i < 12; i++) {
+                await tester.drag(panel, const Offset(0, -300));
+                await tester.pumpAndSettle();
+              }
+              expect(
+                find
+                    .text('Predictions, not for primary navigation')
+                    .hitTestable(),
+                findsOneWidget,
+                reason: 'scrolled to the end',
+              );
+              headerStays('at the end');
+              for (final m in tester.widgetList<Material>(
+                find.descendant(of: panel, matching: find.byType(Material)),
+              )) {
+                final c = m.color;
+                if (c != null && c.a > 0) {
+                  expect(nightOk(c), isTrue, reason: '$c');
+                }
+              }
+
+              // The header drags the sheet down to its least size (a hair over
+              // it: at the very least a modal sheet closes).
+              tester
+                  .state<ScrollableState>(
+                    find
+                        .descendant(
+                          of: panel,
+                          matching: find.byType(Scrollable),
+                        )
+                        .first,
+                  )
+                  .position
+                  .jumpTo(0);
+              await tester.pump();
+              final before = tester.getRect(panel);
+              final least = 0.41 * 0.6 * view.height;
+              await tester.dragFrom(
+                tester.getRect(close).centerLeft - const Offset(100, 0),
+                Offset(0, before.height - least),
+              );
+              await tester.pumpAndSettle();
+              expect(
+                tester.getRect(panel).height,
+                closeTo(least, 2),
+                reason: 'the header drags the sheet',
+              );
+              headerStays('at the least size');
+              final g = await tester.startGesture(tester.getCenter(mob));
+              await tester.pump(mobHoldDuration);
+              await g.up();
+              await tester.pump();
+              expect(api.mobCalls, ['markMob']);
+            } finally {
+              FlutterError.onError = report;
+              debugDefaultTargetPlatformOverride = null;
+            }
+          });
+        }
+      }
+    }
   });
 }

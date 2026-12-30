@@ -12,6 +12,12 @@ scrolls the same way, so every button in them can be reached.
 
 ## GPS
 
+### `NO GPS POSITION — last one at …`
+
+The GPS gave no reason but has sent nothing for 15 seconds, for example
+with no view of the sky. Move the device where it can see the sky. See
+[When the position is old](first-start.md#when-the-position-is-old).
+
 ### `NO DEVICE GPS — …`
 
 This device's GPS gives Dhruva nothing. The text after the dash says why:
@@ -82,6 +88,10 @@ and tracks no longer show.
 
 If the data file was missing, Dhruva starts a new one and says once:
 "Marks, routes and tracks file was missing; a new one was started."
+
+The chart depth settings are in the same file. When it can't be used or
+was replaced, they go back to 2, 3 and 6 m, and a strip asks you to check
+them.
 
 ## A chart file failed
 
