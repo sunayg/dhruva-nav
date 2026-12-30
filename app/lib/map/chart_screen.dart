@@ -27,12 +27,12 @@ import '../routes/route_edit_mode.dart';
 import '../routes/routes_screen.dart';
 import '../settings/chart_import_controller.dart';
 import '../settings/chart_view.dart';
+import '../settings/depths_page.dart';
+import '../settings/s52_settings_store.dart' show s52RestoreNotice;
 import '../settings/settings_deps.dart';
 import '../settings/settings_platform.dart';
 import '../settings/settings_screen.dart';
 import '../settings/ui_prefs.dart';
-import '../settings/vector_charts_page.dart';
-import '../settings/vector_settings_section.dart' show s52RestoreNotice;
 import '../theme.dart';
 import '../tides/tide_layer.dart';
 import '../tides/tide_panel.dart';
@@ -3177,12 +3177,9 @@ class _ChartScreenState extends State<ChartScreen> {
   }
 
   /// The depth settings, straight from the restore strip.
-  void _openVectorCharts() {
+  void _openDepths() {
     unawaited(
-      openPlace<void>(
-        context,
-        (page) => VectorChartsPage(deps: _settingsDeps()),
-      ),
+      openPlace<void>(context, (page) => DepthsPage(deps: _settingsDeps())),
     );
   }
 
@@ -3484,7 +3481,7 @@ class _ChartScreenState extends State<ChartScreen> {
     if (widget.gpsOff?.value case final why?) GpsOffBanner(why: why),
     if (widget.watch.restoreError != null)
       RestoreErrorBanner(watch: widget.watch, onOpen: _openAnchor),
-    if (_s52RestoreError != null) S52RestoreStrip(onOpen: _openVectorCharts),
+    if (_s52RestoreError != null) S52RestoreStrip(onOpen: _openDepths),
     if (widget.watch.monitorLost) const MonitorLostStrip(),
     if (widget.watch.armed)
       AnchorStrip(watch: widget.watch, onTap: _openAnchor),
@@ -4446,7 +4443,7 @@ class MonitorLostStrip extends StatelessWidget {
 
 /// The saved depth settings (shallow, safety, deep) could not be read, so
 /// the charts use the defaults, which may be shallower than the boat
-/// needs. Tapping it opens Settings > Charts > Vector charts; a save there
+/// needs. Tapping it opens Settings > Charts > Depths; a save there
 /// clears it.
 class S52RestoreStrip extends StatelessWidget {
   const S52RestoreStrip({super.key, required this.onOpen});
