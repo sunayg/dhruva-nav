@@ -74,6 +74,12 @@ Source files on GitHub: `gui/src/quilt.cpp`, `gui/src/mbtiles/mbtiles.cpp`, `gui
 - **Detail setting:** Settings → Display gets a "Chart detail" slider (−5 to +5), the same as OpenCPN's zoom modifier.
 - **Hide a chart:** a chart can be hidden from the quilt, for example from the chart list. This is a per-chart "do not show", kept across restarts.
 
+### Changed 2026-12-30: charts side by side (#297)
+- A chart loses the × 24 reach only to a chart that takes over from it: the same family, more than 1.25 times its scale, and over more than 5 % of its height and width. Touching charts and near-equal scales keep it. OpenCPN gives the × 24 to one chart on the screen.
+- A tile pack loses it to any KAP or ENC over more than that strip, measured on either box.
+- Hole filling looks only at those same coarser charts.
+- A tile draws every chart over it that reaches its zoom. There is no reference chart and no zoom-in limit (÷ 4) any more: the limit is only used to stretch a finer chart's reach.
+
 ## Approaches considered
 1. **Per-view reference chart, like OpenCPN.** One reference is picked for the whole screen. This matches OpenCPN exactly, but fights Dhruva's tile-based renderer (tiles are cached and drawn independently).
 2. **Per-tile selection that applies the same ranges.** Each map tile picks charts from OpenCPN's usable-scale ranges at that tile's zoom. The result on screen is the same where charts are consistent, and it keeps tile caching. **Chosen.**

@@ -1,31 +1,41 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Picks the charts a tile draws, by OpenCPN's quilt rules
-//! (`gui/src/quilt.cpp`: `GetNomScaleMin`, `GetNomScaleMax`,
-//! `AdjustRefOnZoom`; `gui/src/mbtiles/mbtiles.cpp` for the pack cut-off).
+//! Picks the charts a tile draws, after OpenCPN's quilt rules
+//! (`gui/src/quilt.cpp`: `GetNomScaleMin`, `AdjustRefOnZoom`;
+//! `gui/src/mbtiles/mbtiles.cpp` for the pack cut-off).
 //!
-//! Each chart gets a usable range of view scales. The reference chart is the
-//! most detailed one whose range holds the view; it is drawn with every less
-//! detailed chart under it. More detailed charts wait until zoomed into.
+//! Each chart gets a reach: how far out it may be drawn. A tile draws every
+//! chart over it that reaches the tile's zoom, the most detailed on top.
+//! More detailed charts wait until zoomed into.
 //!
-//! OpenCPN picks one reference for the whole screen and keeps it when a zoom
-//! lands between two ranges. Tiles here are drawn on their own and have no
-//! such memory, so a zoom that falls in a gap uses the most detailed chart
-//! not yet too zoomed out for (a coarser chart, overzoomed) instead. Ranges
-//! are worked out per chart, not per tile: see [`Quilt`].
+//! Where this differs from OpenCPN:
+//! - OpenCPN picks one reference chart for the whole screen and draws it
+//!   with the coarser charts. Tiles here are drawn on their own, so there is
+//!   no reference and no zoom-in limit: a chart is never dropped for being
+//!   zoomed far into, and reaches are worked out per chart, not per screen:
+//!   see [`Quilt`].
+//! - A chart gives up the far reach (x24) only to one that really takes
+//!   over from it: a clearly coarser chart over more than a strip of it.
+//!   Charts that only touch, or differ a little in scale, keep it, so a
+//!   set of detailed charts side by side draws as far out as one chart.
 //!
-//! ENC cells are treated as KAPs: the same ranges, and they join KAPs as
-//! candidates for the reference chart. This is Dhruva's design, not
-//! OpenCPN's: OpenCPN quilts raster and vector charts separately, and
-//! gives vector charts a zoom-out limit of native x 4 x modifier, where
-//! here they get a KAP's native x modifier (the plan asks for KAP ranges).
-//! Charts are compared by scale whatever their kind; which of a KAP and an
-//! ENC draws where is decided when drawing (see [`crate::TileRenderer`]).
+//! ENC cells are treated as KAPs: the same reach, and they quilt with KAPs.
+//! This is Dhruva's design, not OpenCPN's: OpenCPN quilts raster and vector
+//! charts separately, and gives vector charts a zoom-out limit of native x 4
+//! x modifier, where here they get a KAP's native x modifier. Charts are
+//! compared by scale whatever their kind; which of a KAP and an ENC draws
+//! where is decided when drawing (see [`crate::TileRenderer`]).
 
 use crate::source::{ChartInfo, ChartKind, ChartSource};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+/// A coarser chart takes over only if its scale is this many times larger.
+const COARSER: f64 = 1.25;
+
+/// ...and it covers more than this much of the chart's height and width.
+const STRIP: f64 = 0.05;
 
 /// Scale denominator of a zoom-0 tile (see `dhruva_core::zoom_for_scale`).
 const Z0_SCALE: f64 = 559_082_264.0;
@@ -167,43 +177,34 @@ fn overlapping(charts: &[&ChartInfo]) -> Vec<Vec<usize>> {
         .collect()
 }
 
-/// Usable view-scale range of one chart: shown while `max < view < min`.
-#[derive(Clone, Copy, Debug)]
-struct Range {
-    min: f64,
-    max: f64,
+/// Whether a chart with this reach is not too far zoomed out at view scale
+/// `v` (5 % leeway, as OpenCPN).
+fn fits_out(reach: f64, v: f64) -> bool {
+    v < reach * 1.05
 }
 
-impl Range {
-    /// Not too far zoomed out for the chart (5 % leeway, as OpenCPN).
-    fn fits_out(&self, v: f64) -> bool {
-        v < self.min * 1.05
-    }
-    fn holds(&self, v: f64) -> bool {
-        self.fits_out(v) && v > self.max
-    }
-}
-
-/// The quilt for one set of active charts and settings: every chart's usable
-/// range, worked out once so that each tile only looks them up.
+/// The quilt for one set of active charts and settings: every chart's reach,
+/// worked out once so that each tile only looks them up.
 ///
-/// OpenCPN works the ranges out per screen from the charts in view. Here
-/// each chart's neighbours are the active charts whose bounds overlap its
-/// own, so a chart has the same range in every tile and tiles join without
-/// seams:
-/// - the zoomed-out x24 goes to a chart with no coarser chart of its kind
-///   overlapping it; a tile pack also needs no KAP or ENC overlapping it
-///   (beside them only they, OpenCPN's reference kinds, get it). KAPs and
-///   ENCs count as one kind here;
-/// - unlimited overzoom goes to a chart with no more detailed chart of any
-///   kind overlapping it;
-/// - hole filling stretches a chart's range against the next coarser and
-///   next more detailed overlapping chart of its kind.
+/// OpenCPN works this out per screen from the charts in view. Here each
+/// chart's neighbours are the active charts whose bounds overlap its own by
+/// more than a strip (5 % of its height and of its width), so a chart has
+/// the same reach in every tile and tiles join without seams:
+/// - the zoomed-out x24 goes to a chart with no neighbour of its kind more
+///   than 1.25 times its scale. KAPs and ENCs count as one kind here;
+/// - a tile pack also needs no KAP or ENC over it (beside them only they,
+///   OpenCPN's reference kinds, get it). The strip is measured on either
+///   box, so a small KAP in a large pack counts;
+/// - hole filling stretches a chart's reach, at most doubled, to just past
+///   the zoom at which the next coarser of those charts is zoomed far in.
+///
+/// OpenCPN's zoom-in limit is not used: a tile draws more detailed charts
+/// over coarser ones, so it never changed what was drawn where they overlap.
 pub struct Quilt {
     settings: QuiltSettings,
-    ranges: HashMap<PathBuf, Range>,
+    reach: HashMap<PathBuf, f64>,
     /// CM93 sets that may be drawn (not hidden, in the group). They have no
-    /// range: a set fills the whole tile under every other chart.
+    /// reach: a set fills the whole tile under every other chart.
     cm93: HashSet<PathBuf>,
 }
 
@@ -237,99 +238,70 @@ impl Quilt {
             .clamp(0.2, 16.0);
         // Every other chart whose bounds overlap each chart's.
         let near = overlapping(&charts);
-        // Those of the same family.
-        let neighbours: Vec<Vec<usize>> = near
+        // Whether `j` is over more than a strip of `i`.
+        let over = |i: usize, j: usize| {
+            let b = &charts[i].bounds;
+            b.overlaps_by_more_than(&charts[j].bounds, STRIP)
+        };
+        // The charts that take over from it further out.
+        let coarser: Vec<Vec<usize>> = near
             .iter()
             .enumerate()
             .map(|(i, nb)| {
                 nb.iter()
                     .copied()
+                    .filter(|&j| over(i, j))
                     .filter(|&j| same_family(charts[j].kind, charts[i].kind))
+                    .filter(|&j| f64::from(charts[j].scale) > f64::from(charts[i].scale) * COARSER)
                     .collect()
             })
             .collect();
 
-        // OpenCPN GetNomScaleMax / GetNomScaleMin, plus the x24 and the
-        // unlimited overzoom of AdjustRefOnZoom.
-        let base: Vec<Range> = charts
+        // OpenCPN GetNomScaleMin, plus the x24 of AdjustRefOnZoom.
+        let base: Vec<f64> = charts
             .iter()
-            .zip(neighbours.iter().zip(&near))
-            .map(|(c, (nb, all))| {
+            .enumerate()
+            .zip(coarser.iter().zip(&near))
+            .map(|((i, c), (up, all))| {
                 let s = f64::from(c.scale);
-                let finer = all.iter().any(|&j| charts[j].scale < c.scale);
-                let coarser = nb.iter().any(|&j| charts[j].scale > c.scale);
                 let kap_beside = c.kind == ChartKind::MbTiles
-                    && all.iter().any(|&j| fixed_scale(charts[j].kind));
-                let mut min = match c.kind {
+                    && all
+                        .iter()
+                        .any(|&j| fixed_scale(charts[j].kind) && (over(i, j) || over(j, i)));
+                let reach = match c.kind {
                     // OpenCPN applies no modifier to MBTiles: its renderer
                     // changes level instead.
                     ChartKind::MbTiles => s * 4.0,
                     _ => s * modf,
                 };
-                if !coarser && !kap_beside {
-                    min *= 24.0;
-                }
-                Range {
-                    min,
-                    max: if finer { s / 4.0 } else { 1.0 },
+                if up.is_empty() && !kap_beside {
+                    reach * 24.0
+                } else {
+                    reach
                 }
             })
             .collect();
-
-        // Nearest coarser / more detailed overlapping charts of the kind.
-        let next = |i: usize, coarser: bool| -> Vec<usize> {
-            let s = charts[i].scale;
-            let side: Vec<usize> = neighbours[i]
-                .iter()
-                .copied()
-                .filter(|&j| (charts[j].scale > s) == coarser && charts[j].scale != s)
-                .collect();
-            let best = if coarser {
-                side.iter().map(|&j| charts[j].scale).min()
-            } else {
-                side.iter().map(|&j| charts[j].scale).max()
-            };
-            side.into_iter()
-                .filter(|&j| Some(charts[j].scale) == best)
-                .collect()
-        };
-        // Step 1: reach out to just past the next coarser chart's zoom-in
-        // limit, at most doubling the range.
-        let step1: Vec<Range> = (0..charts.len())
+        // Hole filling: reach out to just past a quarter of the next coarser
+        // chart's scale, at most doubling.
+        let reach = (0..charts.len())
             .map(|i| {
                 let mut r = base[i];
-                if let Some(m) = next(i, true).iter().map(|&j| base[j].max).reduce(f64::max) {
-                    r.min = r.min.max(m + 1.0).min(base[i].min * 2.0);
-                }
-                r
-            })
-            .collect();
-        // Step 2: for charts between a finer and a coarser one, reach in to
-        // just past the finer chart's zoomed-out limit.
-        let ranges = (0..charts.len())
-            .map(|i| {
-                let mut r = step1[i];
-                if !next(i, true).is_empty()
-                    && let Some(m) = next(i, false)
-                        .iter()
-                        .map(|&j| step1[j].min)
-                        .reduce(f64::min)
-                {
-                    r.max = r.max.min(m - 1.0);
+                if let Some(next) = coarser[i].iter().map(|&j| charts[j].scale).min() {
+                    r = r.max(f64::from(next) / 4.0 + 1.0).min(base[i] * 2.0);
                 }
                 (charts[i].path.clone(), r)
             })
             .collect();
         Quilt {
             settings,
-            ranges,
+            reach,
             cm93,
         }
     }
 
     /// Whether the quilt has any chart (base maps are not counted).
     pub fn has_charts(&self) -> bool {
-        !self.ranges.is_empty()
+        !self.reach.is_empty()
     }
 
     pub fn settings(&self) -> &QuiltSettings {
@@ -346,37 +318,14 @@ impl Quilt {
     /// tile and can draw at `z` (`min_draw_zoom`).
     pub fn select(&self, candidates: &[Arc<dyn ChartSource>], z: u8) -> Vec<Arc<dyn ChartSource>> {
         let v = view_scale(z);
-        let mut charts: Vec<(&Arc<dyn ChartSource>, Range)> = candidates
+        let mut out: Vec<Arc<dyn ChartSource>> = candidates
             .iter()
-            .filter_map(|c| self.ranges.get(&c.info().path).map(|r| (c, *r)))
+            .filter(|c| {
+                let r = self.reach.get(&c.info().path);
+                r.is_some_and(|&r| fits_out(r, v))
+            })
+            .cloned()
             .collect();
-        // Most detailed first; stable, so equal scales keep the caller's order.
-        charts.sort_by_key(|(c, _)| c.info().scale);
-        let of = |f: &dyn Fn(ChartKind) -> bool| -> Vec<(&Arc<dyn ChartSource>, Range)> {
-            charts
-                .iter()
-                .copied()
-                .filter(|(c, _)| f(c.info().kind))
-                .collect()
-        };
-        // KAPs and ENCs together.
-        let fixed = of(&fixed_scale);
-        let mbt = of(&|k| k == ChartKind::MbTiles);
-
-        let mut out: Vec<Arc<dyn ChartSource>> = Vec::new();
-        if let Some(rs) = reference(&fixed, v) {
-            out.extend(coarser_than(&fixed, rs));
-            // Beside KAPs or ENCs a pack stays while not too far zoomed out
-            // for it, however far in (OpenCPN keeps any pack whose zoom
-            // factor is above 0.2).
-            out.extend(
-                mbt.iter()
-                    .filter(|(_, r)| r.fits_out(v))
-                    .map(|(c, _)| (*c).clone()),
-            );
-        } else if let Some(rs) = reference(&mbt, v) {
-            out.extend(coarser_than(&mbt, rs));
-        }
         // Large packs are not drawn far underzoomed (mbtiles.cpp: more than
         // 500 tiles and view beyond 20x the scale of the coarsest level).
         out.retain(|c| {
@@ -417,25 +366,6 @@ impl Quilt {
         maps.extend(out);
         maps
     }
-}
-
-/// Scale of the reference chart: the most detailed whose range holds `v`.
-/// If `v` falls between ranges, the most detailed chart not too far zoomed
-/// out for (a coarser chart, overzoomed). `None` when every chart is.
-fn reference(list: &[(&Arc<dyn ChartSource>, Range)], v: f64) -> Option<u32> {
-    list.iter()
-        .find(|(_, r)| r.holds(v))
-        .or_else(|| list.iter().find(|(_, r)| r.fits_out(v)))
-        .map(|(c, _)| c.info().scale)
-}
-
-fn coarser_than(
-    list: &[(&Arc<dyn ChartSource>, Range)],
-    scale: u32,
-) -> impl Iterator<Item = Arc<dyn ChartSource>> {
-    list.iter()
-        .filter(move |(c, _)| c.info().scale >= scale)
-        .map(|(c, _)| (*c).clone())
 }
 
 #[cfg(test)]
