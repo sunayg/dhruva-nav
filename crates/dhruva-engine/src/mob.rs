@@ -353,6 +353,39 @@ impl MobWatch {
         Ok(())
     }
 
+    /// Take back the last move of mark `id`. With a history, the last old
+    /// position returns. A mark first placed by hand goes back to pending,
+    /// its fill window still counted from the press. With neither,
+    /// `InvalidInput`.
+    pub fn undo_move(&mut self, id: Uuid, now: DateTime<Utc>) -> Result<(), EngineError> {
+        let can_undo = self
+            .marks
+            .iter()
+            .find(|m| m.id == id)
+            .map(|m| !m.history.is_empty() || (m.origin == MarkOrigin::Placed && m.pos.is_some()))
+            .ok_or(EngineError::NotFound)?;
+        if !can_undo {
+            return Err(EngineError::InvalidInput(
+                "there is no move to take back".into(),
+            ));
+        }
+        self.advance(now);
+        let m = self
+            .marks
+            .iter_mut()
+            .find(|m| m.id == id)
+            .ok_or(EngineError::NotFound)?;
+        match m.history.pop() {
+            Some(old) => m.pos = Some(old),
+            None => {
+                m.pos = None;
+                m.filled_at = None;
+                m.origin = MarkOrigin::Pressed;
+            }
+        }
+        Ok(())
+    }
+
     pub fn state(&self) -> MobState {
         if !self.active {
             return MobState::Inactive;
@@ -1336,5 +1369,96 @@ mod tests {
             let back: SavedMob = serde_json::from_str(&json).unwrap();
             assert_eq!(back.marks.len(), 1);
         }
+    }
+
+    #[test]
+    fn undo_of_a_placed_pending_mark_is_pending_again() {
+        let mut w = MobWatch::new();
+        let id = w.press(at(0), no_ctx());
+        w.move_mark(id, pos(5.0), at(20)).unwrap();
+        w.undo_move(id, at(25)).unwrap();
+        let m = mark(&w, id);
+        assert_eq!(m.pos, None);
+        assert_eq!(m.filled_at, None);
+        assert_eq!(m.origin, MarkOrigin::Pressed);
+        assert_eq!(m.pressed_at, at(0));
+        assert!(m.history.is_empty());
+        assert!(active(&w).guidance.is_none());
+        // A fix may fill it again within 10 minutes of the press.
+        w.on_fix(&dev(1.0), at(600));
+        assert_eq!(mark(&w, id).pos, Some(pos(1.0)));
+    }
+
+    #[test]
+    fn an_undone_mark_is_not_filled_after_10_minutes() {
+        let mut w = MobWatch::new();
+        let id = w.press(at(0), no_ctx());
+        // Placed late: the 10 minutes still count from the press.
+        w.move_mark(id, pos(5.0), at(590)).unwrap();
+        w.undo_move(id, at(595)).unwrap();
+        w.on_fix(&dev(1.0), at(601));
+        assert_eq!(mark(&w, id).pos, None);
+    }
+
+    #[test]
+    fn undo_returns_the_old_position() {
+        let mut w = MobWatch::new();
+        let id = w.press(at(0), dev_ctx(0.0, 0));
+        let before = mark(&w, id);
+        w.move_mark(id, pos(5.0), at(10)).unwrap();
+        w.move_mark(id, pos(6.0), at(11)).unwrap();
+        w.undo_move(id, at(12)).unwrap();
+        assert_eq!(mark(&w, id).pos, Some(pos(5.0)));
+        assert_eq!(mark(&w, id).history, vec![pos(0.0)]);
+        w.undo_move(id, at(13)).unwrap();
+        assert_eq!(mark(&w, id), before);
+    }
+
+    #[test]
+    fn undo_of_a_placed_then_moved_mark_returns_to_the_placed_spot() {
+        let mut w = MobWatch::new();
+        let id = w.press(at(0), no_ctx());
+        w.move_mark(id, pos(5.0), at(10)).unwrap();
+        w.move_mark(id, pos(6.0), at(11)).unwrap();
+        w.undo_move(id, at(12)).unwrap();
+        let m = mark(&w, id);
+        assert_eq!(m.pos, Some(pos(5.0)));
+        assert_eq!(m.origin, MarkOrigin::Placed);
+    }
+
+    #[test]
+    fn undo_of_nothing_and_of_an_unknown_mark_change_nothing() {
+        let mut w = MobWatch::new();
+        assert!(matches!(
+            w.undo_move(Uuid::new_v4(), at(0)),
+            Err(EngineError::NotFound)
+        ));
+        let filled = w.press(at(0), dev_ctx(0.0, 0));
+        let pending = w.press(at(1), no_ctx());
+        let before = active(&w).marks;
+        for id in [filled, pending] {
+            assert!(matches!(
+                w.undo_move(id, at(2)),
+                Err(EngineError::InvalidInput(_))
+            ));
+        }
+        assert!(matches!(
+            w.undo_move(Uuid::new_v4(), at(3)),
+            Err(EngineError::NotFound)
+        ));
+        assert_eq!(active(&w).marks, before);
+    }
+
+    #[test]
+    fn an_undone_move_is_saved_and_restored() {
+        let mut w = MobWatch::new();
+        let id = w.press(at(0), no_ctx());
+        w.move_mark(id, pos(5.0), at(10)).unwrap();
+        w.undo_move(id, at(12)).unwrap();
+        let json = serde_json::to_string(&w.saved()).unwrap();
+        let mut w = MobWatch::restore(serde_json::from_str(&json).unwrap(), at(60));
+        assert_eq!(mark(&w, id).pos, None);
+        w.on_fix(&dev(1.0), at(61));
+        assert_eq!(mark(&w, id).pos, Some(pos(1.0)));
     }
 }

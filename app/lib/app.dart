@@ -189,6 +189,7 @@ class _DhruvaAppState extends State<DhruvaApp> {
       api: widget.api,
       hub: _hub,
       anchorAlarmUp: () => _watch.showAlarmScreen,
+      onPressed: () => unawaited(widget.deviceGps?.askForMob()),
     )..start();
     // The platform's copy of what is watched (to sound by when the app is
     // gone) may be left from an earlier run: replace it, but only once
@@ -353,6 +354,7 @@ class _DhruvaAppState extends State<DhruvaApp> {
               bearings: _bearingsNotifier,
               onPlaceByHand: _placeByHand,
               beside: beside,
+              gpsOff: widget.gpsOff?.value,
             );
             final liftedStrips = lifted.isEmpty
                 ? null
@@ -480,6 +482,7 @@ class _DhruvaAppState extends State<DhruvaApp> {
                           child: MobOverlay(
                             mob: _mob,
                             bearings: _bearingsNotifier,
+                            gpsOff: widget.gpsOff,
                             onPlaceByHand: _placeByHand,
                           ),
                         ),

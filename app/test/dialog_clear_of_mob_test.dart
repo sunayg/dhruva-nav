@@ -277,17 +277,20 @@ void main() {
           await _settle(tester);
           await tester.tap(find.byKey(const Key('pickPlaceButton')));
           await _settle(tester);
-          await check(
-            tester,
-            texts: [
-              find.text('Place MOB 1 here?'),
-              find.textContaining('The mark goes to the cross'),
-            ],
-            buttons: [_cancel, _ok],
-          );
-          await tester.tap(_ok);
-          await _settle(tester);
+          // No question is asked: the mark is placed, and MOB stays clear.
+          expect(find.byType(AlertDialog), findsNothing);
           expect(api.mobCalls, contains('moveMobMark'));
+          expect(_mob, findsOneWidget);
+          final message = find
+              .descendant(
+                of: find.byType(SnackBar),
+                matching: find.byType(Material),
+              )
+              .first;
+          expect(
+            tester.getRect(message).overlaps(tester.getRect(_mob)),
+            isFalse,
+          );
           debugDefaultTargetPlatformOverride = null;
         });
       }

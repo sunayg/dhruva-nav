@@ -85,6 +85,9 @@ class _RoutesScreenState extends State<RoutesScreen> {
   final _scroll = ScrollController();
   String? _error;
 
+  /// The data file is down: no list, only that it is not available.
+  bool _down = false;
+
   final _trueOnly = ValueNotifier(BearingMode.trueOnly);
 
   /// The route whose legs are shown, and its points.
@@ -224,8 +227,14 @@ class _RoutesScreenState extends State<RoutesScreen> {
     // An import adds routes while this page is open.
     _activeId = widget.activeId;
     _sub = widget.api.events().listen((e) {
-      if (e.kind == EngineEventKind.dataChanged && mounted) _reload();
+      if (!mounted) return;
+      if (e.kind == EngineEventKind.dataStore) {
+        setState(() => _down = e.dataStore != null);
+        _reload();
+      }
+      if (e.kind == EngineEventKind.dataChanged) _reload();
     });
+    _down = isDataFileDown(widget.api);
     widget.changes?.addListener(_followMayHaveChanged);
     _scroll.addListener(() {
       if (_scroll.position.extentAfter < 400) _loadMore();
@@ -368,7 +377,7 @@ class _RoutesScreenState extends State<RoutesScreen> {
             label: const Text('New route'),
           ),
         ),
-        if (_error != null)
+        if (_error != null && !_down)
           Padding(
             padding: EdgeInsets.symmetric(horizontal: sizes.pagePad),
             child: Text(_error!, style: text.titleMedium),
@@ -394,10 +403,13 @@ class _RoutesScreenState extends State<RoutesScreen> {
       ],
       child: TopThenList(
         top: top,
-        empty: Text('No routes yet', style: text.titleLarge),
+        empty: Text(
+          _down ? notAvailable : 'No routes yet',
+          style: text.titleLarge,
+        ),
         controller: _scroll,
         padding: EdgeInsets.symmetric(horizontal: sizes.pagePad),
-        itemCount: rows.length,
+        itemCount: _down ? 0 : rows.length,
         separatorBuilder: (_, _) => const Divider(),
         itemBuilder: (context, i) {
           final r = rows[i];

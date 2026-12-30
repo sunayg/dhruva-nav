@@ -194,7 +194,7 @@ void main() {
           expect(b.bottom, lessThanOrEqualTo(view.height + 0.5));
           await tester.tap(button);
           await tester.pumpAndSettle();
-          expect(find.text(DataStoreStrip.confirmText), findsOneWidget);
+          expect(find.text(DataStoreStrip.questionTitle), findsOneWidget);
           await tester.tap(find.byKey(const Key('dataStoreConfirm')));
           await tester.pumpAndSettle();
           expect(api.startNewDataFileCalls, 1);

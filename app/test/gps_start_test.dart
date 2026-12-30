@@ -98,6 +98,16 @@ void main() {
 
   void linux() => debugDefaultTargetPlatformOverride = TargetPlatform.linux;
 
+  Future<void> holdMob(WidgetTester tester) async {
+    final g = await tester.startGesture(
+      tester.getCenter(find.byKey(const Key('mobButton')).first),
+    );
+    for (var i = 0; i < 12; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    await g.up();
+  }
+
   Finder inStrip(String text) =>
       find.descendant(of: _strip, matching: find.text(text));
 
@@ -349,6 +359,29 @@ void main() {
     await resume(tester);
     expect(feeds, hasLength(1));
     expect(service.starts, greaterThan(starts));
+  });
+
+  testWidgets('mob_without_permission_marks_first_and_then_asks', (
+    tester,
+  ) async {
+    access.permission = GpsPermission.denied;
+    await pump(tester);
+    expect(access.calls, isEmpty);
+    await holdMob(tester);
+    expect(api.mob.active, isTrue, reason: 'marked before anything is asked');
+    await _settle(tester);
+    expect(access.calls, ['request']);
+    expect(feeds, hasLength(1));
+  });
+
+  testWidgets('mob_never_leaves_the_app_for_a_settings_page', (tester) async {
+    access.permission = GpsPermission.denied;
+    await pump(tester);
+    access.isLocationOn = false; // turned off since the start
+    await holdMob(tester);
+    await _settle(tester);
+    expect(access.calls, isEmpty);
+    expect(find.textContaining('Location is off'), findsWidgets);
   });
 
   testWidgets('strip_shows_on_a_short_screen_at_night', (tester) async {

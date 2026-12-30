@@ -38,6 +38,7 @@ class DhruvaColors extends ThemeExtension<DhruvaColors> {
     required this.tideNow,
     required this.tideMarker,
     required this.tideMarkerOutline,
+    required this.tidePast,
     required this.currentMarker,
     this.filledButtons = true,
   });
@@ -84,6 +85,9 @@ class DhruvaColors extends ThemeExtension<DhruvaColors> {
   final Color tideNow;
   final Color tideMarker;
   final Color tideMarkerOutline;
+
+  /// Events already past, in the tide sheet: greyed, still readable.
+  final Color tidePast;
   final Color currentMarker;
 
   /// Main buttons are filled. False at Night, where filled red is for
@@ -132,6 +136,7 @@ class DhruvaColors extends ThemeExtension<DhruvaColors> {
       tideFill: Color.lerp(tideFill, other.tideFill, t)!,
       tideNow: Color.lerp(tideNow, other.tideNow, t)!,
       tideMarker: Color.lerp(tideMarker, other.tideMarker, t)!,
+      tidePast: Color.lerp(tidePast, other.tidePast, t)!,
       tideMarkerOutline: Color.lerp(
         tideMarkerOutline,
         other.tideMarkerOutline,
@@ -197,11 +202,14 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.mobNumeral,
     required this.mobArrow,
     required this.mobArrowSounding,
+    required this.mobArrowLarge,
     required this.mobFigure,
     required this.mobStripMaxHeight,
     required this.tideMarker,
     required this.tideGraphHeight,
     required this.tideEventText,
+    required this.tideNowText,
+    required this.tideNowUnit,
     required this.tidePanelWidth,
     required this.pagePad,
     required this.sectionGap,
@@ -255,6 +263,12 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.sliderNowWidth,
     required this.sliderTickWidth,
     required this.sliderLabelInset,
+    required this.anchorDrawing,
+    required this.anchorDrawingMin,
+    required this.anchorColumnsMin,
+    required this.anchorPickBeside,
+    required this.anchorText,
+    required this.anchorSmallText,
   });
 
   static const comfortable = DhruvaSizes._(
@@ -306,11 +320,14 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     mobNumeral: 64,
     mobArrow: 140,
     mobArrowSounding: 112,
+    mobArrowLarge: 320,
     mobFigure: 48,
     mobStripMaxHeight: 280,
     tideMarker: 48,
     tideGraphHeight: 220,
     tideEventText: 22,
+    tideNowText: 46,
+    tideNowUnit: 20,
     tidePanelWidth: 420,
     pagePad: 16,
     sectionGap: 24,
@@ -364,6 +381,12 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     sliderNowWidth: 2,
     sliderTickWidth: 1,
     sliderLabelInset: 1,
+    anchorDrawing: 360,
+    anchorDrawingMin: 96,
+    anchorColumnsMin: 600,
+    anchorPickBeside: 300,
+    anchorText: 20,
+    anchorSmallText: 16,
   );
 
   static const compact = DhruvaSizes._(
@@ -415,11 +438,14 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     mobNumeral: 48,
     mobArrow: 140,
     mobArrowSounding: 96,
+    mobArrowLarge: 280,
     mobFigure: 40,
     mobStripMaxHeight: 200,
     tideMarker: 40,
     tideGraphHeight: 160,
     tideEventText: 16,
+    tideNowText: 40,
+    tideNowUnit: 18,
     tidePanelWidth: 360,
     pagePad: 12,
     sectionGap: 16,
@@ -473,6 +499,12 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     sliderNowWidth: 2,
     sliderTickWidth: 1,
     sliderLabelInset: 1,
+    anchorDrawing: 320,
+    anchorDrawingMin: 96,
+    anchorColumnsMin: 600,
+    anchorPickBeside: 300,
+    anchorText: 18,
+    anchorSmallText: 14,
   );
 
   static DhruvaSizes forDensity(UiDensity d) => switch (d) {
@@ -605,6 +637,9 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// alarm block fit on a phone.
   final double mobArrowSounding;
 
+  /// The MOB screen's arrow ring in a large window.
+  final double mobArrowLarge;
+
   /// The bearing and distance numbers on the MOB screen.
   final double mobFigure;
 
@@ -617,6 +652,10 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   final double tideMarker;
   final double tideGraphHeight;
   final double tideEventText;
+
+  /// The height or speed now, large, and its unit, in the tide sheet.
+  final double tideNowText;
+  final double tideNowUnit;
   final double tidePanelWidth;
 
   /// Settings-style pages (Tide data): the page's padding, the gap between
@@ -744,6 +783,18 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   final double sliderTickWidth;
   final double sliderLabelInset;
 
+  /// The anchor alarm screen: the largest and least side of its drawing,
+  /// the width at which the figures go beside it, and the least width (at
+  /// normal text) for a choice's words beside its button.
+  final double anchorDrawing;
+  final double anchorDrawingMin;
+  final double anchorColumnsMin;
+  final double anchorPickBeside;
+
+  /// That screen's lines and buttons, and its smaller words.
+  final double anchorText;
+  final double anchorSmallText;
+
   /// A dialog button's minimum size.
   Size get dialogButton => Size(buttonMinWidth, button);
 
@@ -804,6 +855,7 @@ abstract final class DhruvaTheme {
         tideNow: Color(0xFFC00060),
         tideMarker: Color(0xFF0B6E8A),
         tideMarkerOutline: Color(0xFF000000),
+        tidePast: Color(0xFF55564F),
         currentMarker: Color(0xFF8A3B00),
       ),
     ),
@@ -836,6 +888,7 @@ abstract final class DhruvaTheme {
         tideNow: Color(0xFFE07030),
         tideMarker: Color(0xFF7FB0A0),
         tideMarkerOutline: Color(0xFF000000),
+        tidePast: Color(0xFFAD9871),
         currentMarker: Color(0xFFE0A050),
       ),
     ),
@@ -868,6 +921,7 @@ abstract final class DhruvaTheme {
         tideNow: nightRed,
         tideMarker: nightRed,
         tideMarkerOutline: _black,
+        tidePast: Color(0xFF900000),
         currentMarker: nightRed,
         filledButtons: false,
       ),
@@ -1039,6 +1093,11 @@ abstract final class DhruvaTheme {
     );
   }
 }
+
+/// From this size on, the MOB screen puts its arrow at the left and its
+/// figures at the right, both large.
+const double mobLargeMinWidth = 700;
+const double mobLargeMinHeight = 600;
 
 /// Below this screen height every safety strip uses compact type and gaps,
 /// so they all fit with room left for the chart.

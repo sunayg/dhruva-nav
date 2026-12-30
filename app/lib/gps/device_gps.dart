@@ -142,6 +142,23 @@ class DeviceGps {
     }
   }
 
+  /// A man overboard needs a position at once: ask for the permission if
+  /// Android still asks. Never leaves the app for a settings page. Never
+  /// throws.
+  Future<void> askForMob() async {
+    if (off.value != GpsOff.notAllowed) return;
+    try {
+      if (!await access.locationOn()) {
+        if (off.value == GpsOff.notAllowed) off.value = GpsOff.locationOff;
+        return;
+      }
+    } catch (e) {
+      debugPrint('Device GPS: check failed: $e');
+      return;
+    }
+    await turnOn();
+  }
+
   /// The app is in front again, perhaps from a settings page: start, or
   /// subscribe at once, if the GPS now can. Never asks.
   Future<void> recheck() async {

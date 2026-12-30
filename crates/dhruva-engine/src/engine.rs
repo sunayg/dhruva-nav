@@ -5256,6 +5256,18 @@ impl Engine {
         Ok(())
     }
 
+    /// Take back the last [`Engine::move_mob_mark`] of mark `id` (see
+    /// [`MobWatch::undo_move`]).
+    pub fn undo_mob_move(&self, id: Uuid) -> Result<()> {
+        let now = (self.inner.clock)();
+        let mut core = lock_core(&self.inner.core);
+        core.rebase(now);
+        core.mob.undo_move(id, now)?;
+        core.mob_gen += 1;
+        self.inner.mob_changed(&mut core, now);
+        Ok(())
+    }
+
     /// Clear the MOB: every mark is kept as a waypoint.
     ///
     /// Each mark is upserted as a waypoint in main (named

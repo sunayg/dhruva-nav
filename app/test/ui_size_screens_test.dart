@@ -211,7 +211,7 @@ void main() {
           await tester.pump(const Duration(milliseconds: 100));
           final strip = find.byKey(const Key('s52RestoreStrip'));
           expect(strip, findsOneWidget);
-          expect(find.text(s52RestoreNotice), findsOneWidget);
+          expect(find.text(s52StripText(api.s52.safetyM)), findsOneWidget);
           final sizes = DhruvaSizes.of(tester.element(strip));
           expect(
             sizes,
