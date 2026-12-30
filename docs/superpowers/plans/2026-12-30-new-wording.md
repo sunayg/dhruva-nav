@@ -159,3 +159,13 @@ included:
 - The title "Charts" of the sheet and sidebar page, and the box by the pointer.
 - `magnetic_section.dart`: the buttons become `Segments`. "Automatic (WMM)" and
   "Load WMM file" are still ours.
+
+"Fix routing results and saving" (dhruva-nav PR 324, dhruva-routing PR 9):
+
+- One press on a route's save button saves at once, with Undo. The engine
+  allows that only when the label is "Save" or starts with "Save ", so
+  routing's save buttons keep that first word.
+- "Arrive" becomes "Arrive about" / "arrives about", with the list heading,
+  and saved route names are new. Leave these alone.
+- Start the edits only after both PRs are in `main`, then check whether
+  "In drafts" is still shown anywhere.
