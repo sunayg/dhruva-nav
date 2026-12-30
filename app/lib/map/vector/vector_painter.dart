@@ -314,8 +314,8 @@ class _Symbols extends _Op {
   ui.Image? _atlas;
   Map<int, S52SymbolDto>? _symbols;
 
-  /// Per drawn symbol: x, y (tile units), rotation (deg), scale, pivot x,
-  /// pivot y.
+  /// Per drawn symbol: x, y (tile units), rotation (deg), scale (the size
+  /// factor of the symbol included), pivot x, pivot y.
   Float32List _params = Float32List(0);
   Float32List _rects = Float32List(0);
   Float32List _transforms = Float32List(0);
@@ -334,7 +334,7 @@ class _Symbols extends _Op {
       final (x, y, w, h) = (def.x, def.y, def.w, def.h);
       if (w == 0 || h == 0) continue;
       if (x + w > atlas.width || y + h > atlas.height) continue;
-      final k = def.widthMm * ppm / w;
+      final k = def.widthMm * ppm / w * s.size;
       if (!(k > 0 && k.isFinite)) continue;
       params.addAll([
         s.x,

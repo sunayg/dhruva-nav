@@ -1234,6 +1234,7 @@ fn symbols(l: &DrawList) -> Vec<(u16, [f32; 2], f32)> {
                 id,
                 at,
                 rotation_deg,
+                ..
             } => Some((*id, *at, *rotation_deg)),
             _ => None,
         })

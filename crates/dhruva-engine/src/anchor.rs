@@ -79,12 +79,21 @@ pub enum AnchorState {
     },
     Dragging {
         distance_m: f64,
+        /// From the anchor to the boat, as in `Watching`.
+        bearing_deg: f64,
     },
+    /// The distance and bearing are of the last good fix, if there was one.
+    /// Display only.
     GpsLost {
         since: DateTime<Utc>,
+        distance_m: Option<f64>,
+        bearing_deg: Option<f64>,
     },
+    /// The distance and bearing as for `GpsLost`.
     PoorAccuracy {
         accuracy_m: f64,
+        distance_m: Option<f64>,
+        bearing_deg: Option<f64>,
     },
     /// A saved watch came back on a device that may not run the anchor
     /// watch (its own GPS is carried, not fixed on the boat). An alarm, so
@@ -252,7 +261,7 @@ impl AnchorWatch {
     fn advance(&mut self, now: DateTime<Utc>) {
         if let Some(step) = self.signal.advance(now) {
             self.run = self.run.map(|(t, n)| (t - step, n));
-            if let Some(AnchorState::GpsLost { since }) = &mut self.held {
+            if let Some(AnchorState::GpsLost { since, .. }) = &mut self.held {
                 *since -= step;
             }
         }
@@ -278,23 +287,53 @@ impl AnchorWatch {
         if self.not_here {
             return AnchorState::NotOnThisDevice;
         }
-        let (distance_m, bearing) = self.last_good_pos.unwrap_or((0.0, 0.0));
+        let (distance_m, bearing_deg) = self.last_good_pos.unwrap_or((0.0, 0.0));
         if self.latched {
-            return AnchorState::Dragging { distance_m };
+            return AnchorState::Dragging {
+                distance_m,
+                bearing_deg,
+            };
         }
+        let last_m = self.last_good_pos.map(|(d, _)| d);
+        let last_deg = self.last_good_pos.map(|(_, b)| b);
         match self.signal.evaluate() {
-            Signal::GpsLost { since } => return AnchorState::GpsLost { since },
+            Signal::GpsLost { since } => {
+                return AnchorState::GpsLost {
+                    since,
+                    distance_m: last_m,
+                    bearing_deg: last_deg,
+                };
+            }
             Signal::PoorAccuracy { accuracy_m } => {
-                return AnchorState::PoorAccuracy { accuracy_m };
+                return AnchorState::PoorAccuracy {
+                    accuracy_m,
+                    distance_m: last_m,
+                    bearing_deg: last_deg,
+                };
             }
             Signal::Ok => {}
         }
         if let Some(held) = &self.held {
-            return held.clone();
+            // The same alarm, with the newest good fix's distance.
+            let mut held = held.clone();
+            if let AnchorState::GpsLost {
+                distance_m,
+                bearing_deg,
+                ..
+            }
+            | AnchorState::PoorAccuracy {
+                distance_m,
+                bearing_deg,
+                ..
+            } = &mut held
+            {
+                (*distance_m, *bearing_deg) = (last_m, last_deg);
+            }
+            return held;
         }
         AnchorState::Watching {
             distance_m,
-            bearing_deg: bearing,
+            bearing_deg,
         }
     }
 }
@@ -379,6 +418,18 @@ mod tests {
     fn good(s: i64, dist_m: f64) -> PositionFix {
         fix(s, dist_m, Some(5.0))
     }
+    fn assert_lost(st: AnchorState, at: DateTime<Utc>) {
+        assert!(
+            matches!(st, AnchorState::GpsLost { since, .. } if since == at),
+            "{st:?}"
+        );
+    }
+    fn assert_poor(st: AnchorState, worst_m: f64) {
+        assert!(
+            matches!(st, AnchorState::PoorAccuracy { accuracy_m, .. } if accuracy_m == worst_m),
+            "{st:?}"
+        );
+    }
 
     #[test]
     fn disarmed_by_default_and_ignores_input() {
@@ -422,7 +473,7 @@ mod tests {
         w.on_fix(&good(0, 60.0), at(0));
         w.on_fix(&good(3, 70.0), at(3));
         match w.on_fix(&good(6, 80.0), at(6)) {
-            AnchorState::Dragging { distance_m } => {
+            AnchorState::Dragging { distance_m, .. } => {
                 assert!((distance_m - 80.0).abs() < 0.5)
             }
             s => panic!("{s:?}"),
@@ -542,7 +593,7 @@ mod tests {
             s += 5;
         }
         match w.on_fix(&fix(30, 10.0, Some(80.0)), at(30)) {
-            AnchorState::PoorAccuracy { accuracy_m } => assert_eq!(accuracy_m, 80.0),
+            AnchorState::PoorAccuracy { accuracy_m, .. } => assert_eq!(accuracy_m, 80.0),
             st => panic!("{st:?}"),
         }
         // Recovers on a good fix.
@@ -557,16 +608,16 @@ mod tests {
         let mut w = armed();
         w.on_fix(&good(0, 10.0), at(0));
         assert!(!w.on_tick(at(29)).is_alarm());
-        assert_eq!(w.on_tick(at(30)), AnchorState::GpsLost { since: at(0) });
+        assert_lost(w.on_tick(at(30)), at(0));
         assert!(w.state().is_alarm());
-        assert_eq!(w.on_tick(at(300)), AnchorState::GpsLost { since: at(0) });
+        assert_lost(w.on_tick(at(300)), at(0));
     }
 
     #[test]
     fn gps_lost_when_no_fix_ever_arrives() {
         let mut w = armed();
         assert!(!w.on_tick(at(29)).is_alarm());
-        assert_eq!(w.on_tick(at(30)), AnchorState::GpsLost { since: at(0) });
+        assert_lost(w.on_tick(at(30)), at(0));
     }
 
     #[test]
@@ -634,13 +685,111 @@ mod tests {
                 distance_m: 1.0,
                 bearing_deg: 2.0,
             },
-            AnchorState::Dragging { distance_m: 3.0 },
-            AnchorState::GpsLost { since: t0() },
-            AnchorState::PoorAccuracy { accuracy_m: 4.0 },
+            AnchorState::Dragging {
+                distance_m: 3.0,
+                bearing_deg: 5.0,
+            },
+            AnchorState::GpsLost {
+                since: t0(),
+                distance_m: Some(3.0),
+                bearing_deg: None,
+            },
+            AnchorState::PoorAccuracy {
+                accuracy_m: 4.0,
+                distance_m: None,
+                bearing_deg: Some(5.0),
+            },
         ] {
             let j = serde_json::to_string(&s).unwrap();
             assert_eq!(serde_json::from_str::<AnchorState>(&j).unwrap(), s);
         }
+    }
+
+    /// The distance and bearing a state carries, if any.
+    fn shown(s: &AnchorState) -> (Option<f64>, Option<f64>) {
+        match *s {
+            AnchorState::Dragging {
+                distance_m,
+                bearing_deg,
+            } => (Some(distance_m), Some(bearing_deg)),
+            AnchorState::GpsLost {
+                distance_m,
+                bearing_deg,
+                ..
+            }
+            | AnchorState::PoorAccuracy {
+                distance_m,
+                bearing_deg,
+                ..
+            } => (distance_m, bearing_deg),
+            _ => panic!("{s:?}"),
+        }
+    }
+
+    fn assert_at(s: &AnchorState, dist_m: f64, bearing: f64) {
+        let (d, b) = shown(s);
+        assert!((d.expect("distance") - dist_m).abs() < 0.5, "{s:?}");
+        assert!((b.expect("bearing") - bearing).abs() < 1.0, "{s:?}");
+    }
+
+    #[test]
+    fn dragging_carries_the_bearing_from_anchor_to_boat() {
+        let mut w = armed();
+        for s in [0, 3, 6] {
+            w.on_fix(&good(s, 80.0), at(s));
+        }
+        assert_at(&w.state(), 80.0, 90.0);
+        // It follows the boat.
+        let mut f = good(7, 0.0);
+        f.pos = destination(anchor(), 200.0, 120.0 / M_PER_NM);
+        let st = w.on_fix(&f, at(7));
+        assert!(matches!(st, AnchorState::Dragging { .. }));
+        assert_at(&st, 120.0, 200.0);
+    }
+
+    #[test]
+    fn gps_lost_and_poor_accuracy_carry_the_last_good_distance() {
+        let mut w = armed();
+        w.on_fix(&good(1, 20.0), at(1));
+        let st = w.on_tick(at(31));
+        assert!(matches!(st, AnchorState::GpsLost { .. }), "{st:?}");
+        assert_at(&st, 20.0, 90.0);
+
+        let mut w = armed();
+        w.on_fix(&good(1, 20.0), at(1));
+        for s in [10, 20, 31] {
+            w.on_fix(&fix(s, 300.0, Some(80.0)), at(s));
+        }
+        let st = w.state();
+        assert!(matches!(st, AnchorState::PoorAccuracy { .. }), "{st:?}");
+        // The poor fixes are not the distance shown.
+        assert_at(&st, 20.0, 90.0);
+    }
+
+    #[test]
+    fn no_distance_when_there_never_was_a_good_fix() {
+        let mut w = armed();
+        let st = w.on_tick(at(30));
+        assert!(matches!(st, AnchorState::GpsLost { .. }), "{st:?}");
+        assert_eq!(shown(&st), (None, None));
+
+        let mut w = armed();
+        for s in [10, 20, 30] {
+            w.on_fix(&fix(s, 20.0, Some(80.0)), at(s));
+        }
+        let st = w.on_tick(at(30));
+        assert!(matches!(st, AnchorState::PoorAccuracy { .. }), "{st:?}");
+        assert_eq!(shown(&st), (None, None));
+    }
+
+    #[test]
+    fn a_held_alarm_shows_the_newest_good_distance() {
+        let mut w = armed();
+        w.on_tick(at(30));
+        // Outside the circle: the alarm is held, with the new distance.
+        let st = w.on_fix(&good(40, 70.0), at(40));
+        assert!(matches!(st, AnchorState::GpsLost { .. }), "{st:?}");
+        assert_at(&st, 70.0, 90.0);
     }
 
     #[test]
@@ -877,7 +1026,7 @@ mod tests {
         }
         assert!(matches!(w.state(), AnchorState::PoorAccuracy { .. }));
         let st = w.on_fix(&good(31, 200.0), at(31));
-        assert_eq!(st, AnchorState::PoorAccuracy { accuracy_m: 80.0 });
+        assert_poor(st, 80.0);
         assert!(w.on_tick(at(32)).is_alarm());
         // A good fix inside the radius ends the alarm.
         assert!(matches!(
@@ -895,7 +1044,7 @@ mod tests {
         }
         w.on_fix(&good(31, 200.0), at(31));
         // Then the GPS goes silent: GpsLost replaces the held PoorAccuracy.
-        assert_eq!(w.on_tick(at(61)), AnchorState::GpsLost { since: at(31) });
+        assert_lost(w.on_tick(at(61)), at(31));
     }
 
     #[test]
@@ -909,9 +1058,6 @@ mod tests {
             let st = w.on_fix(&fix(s, 10.0, Some(80.0)), at(s) - hour);
             assert!(!st.is_alarm(), "t={s} {st:?}");
         }
-        assert_eq!(
-            w.on_fix(&fix(31, 10.0, Some(80.0)), at(31) - hour),
-            AnchorState::PoorAccuracy { accuracy_m: 80.0 }
-        );
+        assert_poor(w.on_fix(&fix(31, 10.0, Some(80.0)), at(31) - hour), 80.0);
     }
 }

@@ -657,7 +657,7 @@ impl Engine {
             .collect()
     }
 
-    /// One tile of a plugin layer as a `DDL2` draw list whose colour ids
+    /// One tile of a plugin layer as a `DDL3` draw list whose colour ids
     /// index [`Engine::plugin_palette`], for the colour mode the app last
     /// told the plugins of. `None`: nothing in the tile, the layer is off or
     /// not there, or the tile took over 500 ms (it is then logged, not
@@ -936,6 +936,7 @@ impl Engine {
                 id,
                 at,
                 rotation_deg,
+                ..
             } = item
                 && let Some(shape) = glyphs::shape(*id, &sizes)
             {

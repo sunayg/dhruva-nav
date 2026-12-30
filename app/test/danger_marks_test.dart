@@ -65,7 +65,7 @@ Uint8List _list({
     ...u32(p.length),
     for (final (x, y) in p) ...[...f32(x), ...f32(y)],
   ];
-  b.add('DDL2'.codeUnits);
+  b.add('DDL3'.codeUnits);
   b.add(
     u32(
       symbols.length +
@@ -115,7 +115,7 @@ Uint8List _list({
     ]);
   }
   for (final (id, u, v) in symbols) {
-    b.add([2, ...u16(id), ...f32(u), ...f32(v), ...f32(0)]);
+    b.add([2, ...u16(id), ...f32(u), ...f32(v), ...f32(0), ...f32(1)]);
   }
   for (final (radius, p) in clears) {
     b.add([7, ...f32(radius), ...points(p)]);

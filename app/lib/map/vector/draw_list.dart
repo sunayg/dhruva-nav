@@ -62,13 +62,15 @@ class LineItem extends DrawItem {
 }
 
 /// A symbol with its pivot at ([x], [y]). [rotationDeg] is clockwise on
-/// screen; 0 is upright.
+/// screen; 0 is upright. [size] (above 0, at most 1) is the factor it is
+/// drawn smaller by, about its pivot.
 class SymbolItem extends DrawItem {
-  const SymbolItem(this.id, this.x, this.y, this.rotationDeg);
+  const SymbolItem(this.id, this.x, this.y, this.rotationDeg, [this.size = 1]);
   final int id;
   final double x;
   final double y;
   final double rotationDeg;
+  final double size;
 }
 
 /// One line of text. hjust: 1 centre, 2 right, 3 left; vjust: 1 bottom,
@@ -136,7 +138,8 @@ class DrawList {
   final List<DrawItem> items;
 
   /// Decodes an encoded list. Throws only [FormatException]: on a bad
-  /// magic (the old "DDL1" too), an unknown kind or dash, an important
+  /// magic (the old "DDL1" and "DDL2" too), an unknown kind or dash, a
+  /// symbol size outside 0..1 (0 excluded), an important
   /// byte other than 0 or 1, text that is not UTF-8, a NaN or
   /// infinite number, a vertex count that is not a multiple of 3, a
   /// truncated list or trailing bytes. Every count is checked against the
@@ -147,7 +150,7 @@ class DrawList {
     if (magic[0] != 0x44 ||
         magic[1] != 0x44 ||
         magic[2] != 0x4C ||
-        magic[3] != 0x32) {
+        magic[3] != 0x33) {
       throw const FormatException('not a draw list (bad magic)');
     }
     // The smallest item is a ClipReset: 1 byte.
@@ -177,7 +180,13 @@ class DrawList {
           };
           items.add(LineItem(colour, width, dash, r.points()));
         case 2:
-          items.add(SymbolItem(r.u16(), r.f32(), r.f32(), r.f32()));
+          final id = r.u16();
+          final (x, y, rotation) = (r.f32(), r.f32(), r.f32());
+          final size = r.f32();
+          if (!(size > 0 && size <= 1)) {
+            throw FormatException('symbol size $size is not in 0..1');
+          }
+          items.add(SymbolItem(id, x, y, rotation, size));
         case 3:
           final n = r.len(1);
           final String text;

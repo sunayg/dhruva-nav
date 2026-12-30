@@ -181,6 +181,7 @@ fn clip_outs_add_up_and_clip_reset_clears_them() {
                 id: lib().symbol("SOUNDG10").unwrap().id,
                 at: [512.0, 1024.0],
                 rotation_deg: 0.0,
+                size: 1.0,
             },
         ],
         ColourMode::Day,
@@ -209,6 +210,7 @@ fn clip_out_cuts_symbols_and_text() {
             id: lib().symbol("BOYLAT13").unwrap().id,
             at: [2048.0, 2048.0],
             rotation_deg: 0.0,
+            size: 1.0,
         });
         v.push(DrawItem::Text {
             text: "Hello".into(),
@@ -345,6 +347,7 @@ fn symbol_drawn_at_anchor() {
             id,
             at: [1600.0, 960.0],
             rotation_deg: 0.0,
+            size: 1.0,
         }],
         ColourMode::Day,
         1.0 / RASTER_MM_PER_PX,
@@ -367,6 +370,7 @@ fn symbol_rotation_is_clockwise() {
             id,
             at,
             rotation_deg: 0.0,
+            size: 1.0,
         }],
         ColourMode::Day,
         ppm,
@@ -376,6 +380,7 @@ fn symbol_rotation_is_clockwise() {
             id,
             at,
             rotation_deg: 90.0,
+            size: 1.0,
         }],
         ColourMode::Day,
         ppm,
@@ -408,6 +413,7 @@ fn symbol_is_scaled_to_its_width_in_mm() {
             id: s.id,
             at: [2048.0, 2048.0],
             rotation_deg: 0.0,
+            size: 1.0,
         }],
         ColourMode::Day,
         PPM,
@@ -420,6 +426,63 @@ fn symbol_is_scaled_to_its_width_in_mm() {
     assert!((width - want).abs() <= 2.0, "width {width}, want {want}");
 }
 
+/// The painted box of a symbol: x0, y0, x1, y1 of the painted pixels.
+fn painted_box(c: &Pixmap) -> [u32; 4] {
+    let mut b = [u32::MAX, u32::MAX, 0, 0];
+    for y in 0..c.height() {
+        for x in 0..c.width() {
+            if painted(c, x, y) {
+                b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
+            }
+        }
+    }
+    b
+}
+
+#[test]
+fn a_smaller_symbol_is_smaller_and_stays_on_its_pivot() {
+    let s = lib().symbol("BCNGEN01").unwrap();
+    // A big pixel density, so the sizes are told apart exactly.
+    let ppm = 4.0;
+    let at = [2048.0, 2048.0];
+    let draw_at = |size: f32| {
+        draw(
+            vec![DrawItem::Symbol {
+                id: s.id,
+                at,
+                rotation_deg: 0.0,
+                size,
+            }],
+            ColourMode::Day,
+            ppm,
+        )
+    };
+    let full = painted_box(&draw_at(1.0));
+    let half = painted_box(&draw_at(0.5));
+    let w = |b: [u32; 4]| f64::from(b[2] - b[0] + 1);
+    let h = |b: [u32; 4]| f64::from(b[3] - b[1] + 1);
+    assert!((w(half) / w(full) - 0.5).abs() < 0.08, "{full:?} {half:?}");
+    assert!((h(half) / h(full) - 0.5).abs() < 0.08, "{full:?} {half:?}");
+    // The pivot stays at the anchor (pixel 128, 128): the distance from it
+    // to each edge of the painted box halves.
+    let [pvx, pvy] = s.pivot.map(f64::from);
+    let k = f64::from(s.size_mm[0]) * f64::from(ppm) / f64::from(s.atlas_rect[2]);
+    for (b, size) in [(full, 1.0), (half, 0.5)] {
+        let left = 128.0 - f64::from(b[0]);
+        assert!(
+            (left - pvx * k * size).abs() < 2.0,
+            "left {left}, want {}",
+            pvx * k * size
+        );
+        let top = 128.0 - f64::from(b[1]);
+        assert!(
+            (top - pvy * k * size).abs() < 2.0,
+            "top {top}, want {}",
+            pvy * k * size
+        );
+    }
+}
+
 #[test]
 fn symbol_without_bitmap_draws_nothing() {
     let mut items: Vec<DrawItem> = lib()
@@ -430,12 +493,14 @@ fn symbol_without_bitmap_draws_nothing() {
             id: s.id,
             at: [2048.0, 2048.0],
             rotation_deg: 0.0,
+            size: 1.0,
         })
         .collect();
     items.push(DrawItem::Symbol {
         id: u16::MAX,
         at: [2048.0, 2048.0],
         rotation_deg: 0.0,
+        size: 1.0,
     });
     let c = draw(items, ColourMode::Day, PPM);
     assert!(c.pixels().iter().all(|p| p.alpha() == 0));
@@ -552,6 +617,7 @@ fn raster_symbol_size_matches_bitmap() {
                 id: s.id,
                 at: [1024.0, 1024.0],
                 rotation_deg: 0.0,
+                size: 1.0,
             }],
             ColourMode::Day,
             ppm,
@@ -589,6 +655,7 @@ fn directional_symbol_follows_orient() {
                 id: s.id,
                 at: [2048.0, 2048.0],
                 rotation_deg: r,
+                size: 1.0,
             }],
             ColourMode::Day,
             PPM,
@@ -767,6 +834,7 @@ fn sample() -> DrawList {
                 id: 42,
                 at: [2048.0, 1024.5],
                 rotation_deg: 90.0,
+                size: 1.0,
             },
             DrawItem::Text {
                 text: "Île Ø".to_string(),
@@ -870,6 +938,7 @@ fn night_tile_has_no_white_pixel() {
                 (k / 40) as f32 * 160.0 + 50.0,
             ],
             rotation_deg: k as f32 * 7.0,
+            size: 1.0,
         });
     }
     let mut c = canvas();
@@ -934,11 +1003,13 @@ fn extreme_items_never_panic() {
                 id: sym,
                 at,
                 rotation_deg,
+                size: 1.0,
             });
             items.push(DrawItem::Symbol {
                 id: u16::MAX,
                 at,
                 rotation_deg,
+                size: 1.0,
             });
         }
         for size_px in [0.0, -5.0, 1.0e-30, 12.0, 1.0e6, BIG] {
@@ -1093,6 +1164,7 @@ fn real_cells_paint_check() {
                             id,
                             at,
                             rotation_deg,
+                            ..
                         } => println!(
                             "  symbol {} at {:.0},{:.0} px, {rotation_deg} deg",
                             symbol_name(*id),

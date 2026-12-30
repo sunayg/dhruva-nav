@@ -14,7 +14,7 @@
 //! must be finite: `decode` rejects NaN and infinity.
 //!
 //! ```text
-//! list     = "DDL2" (4 bytes) | u32 item_count | item * item_count
+//! list     = "DDL3" (4 bytes) | u32 item_count | item * item_count
 //! item     = u8 kind | fields
 //! points   = u32 count | (f32 x, f32 y) * count          (8 bytes per point)
 //! string   = u32 byte_length | UTF-8 bytes               (no terminator)
@@ -22,6 +22,7 @@
 //! kind 0 Triangles: u16 colour | u8 alpha | points vertices
 //! kind 1 Line:      u16 colour | f32 width_px | u8 dash | points points
 //! kind 2 Symbol:    u16 id | f32 at_x | f32 at_y | f32 rotation_deg
+//!                   | f32 size
 //! kind 3 Text:      string text | f32 at_x | f32 at_y | f32 offset_x
 //!                   | f32 offset_y | f32 size_px | u16 colour | u8 hjust
 //!                   | u8 vjust | u8 important
@@ -31,12 +32,14 @@
 //! kind 7 Clear:     f32 radius_px | points points
 //! ```
 //!
-//! Kinds 6 and 7 came later than the "DDL2" magic: a reader that does not know it
-//! rejects the list as an unknown kind, as it must.
+//! Kinds 6 and 7 came later than the "DDL2" magic: a reader that does not know
+//! them rejects the list as an unknown kind, as it must. "DDL3" added the
+//! `size` of a Symbol.
 //!
 //! The list ends exactly after the last item: trailing bytes are an error.
 //! `decode` also rejects a bad magic (the first format, "DDL1", had no
-//! `important` byte), an unknown item kind, an unknown `dash` byte, an
+//! `important` byte; "DDL2" had no symbol `size`), an unknown item kind, a
+//! symbol `size` that is not in 0..=1 (0 excluded), an unknown `dash` byte, an
 //! `important` byte other than 0 or 1, text that is not UTF-8, a truncated list, and a count that claims
 //! more data than the bytes left. It never allocates from an untrusted count
 //! beyond the bytes that are really there.
@@ -51,6 +54,8 @@
 //!   portrayal and is spelled Solid, Dashed, Dotted).
 //! - `Symbol.rotation_deg`: degrees, clockwise as seen on screen; 0 is
 //!   upright. `at` is the symbol's pivot.
+//! - `Symbol.size`: the factor its bitmap is drawn smaller by, about its
+//!   pivot: 1 is full size, and it is never over 1 or 0 or under.
 //! - `Text`: `at` is the anchor; `offset_px` is added to it in pixels (x
 //!   right, y down). `hjust` follows S-52: 1 centre, 2 right, 3 left (the
 //!   text sits to the left of the anchor for right). `vjust`: 1 bottom,
@@ -180,7 +185,7 @@
 //! finer cell's coverage or a more detailed raster are left out by the
 //! builder, not clipped.
 
-const MAGIC: &[u8; 4] = b"DDL2";
+const MAGIC: &[u8; 4] = b"DDL3";
 
 /// Most elements `decode` reserves room for up front.
 const MAX_RESERVE: usize = 4096;
@@ -209,11 +214,13 @@ pub enum DrawItem {
         dash: LineKind,
         points: Vec<[f32; 2]>,
     },
-    /// Screen-upright unless `rotation_deg` is set.
+    /// Screen-upright unless `rotation_deg` is set. `size` (0 excluded, at
+    /// most 1) is the factor it is drawn smaller by, about `at`.
     Symbol {
         id: u16,
         at: [f32; 2],
         rotation_deg: f32,
+        size: f32,
     },
     Text {
         text: String,
@@ -282,12 +289,14 @@ impl DrawList {
                     id,
                     at,
                     rotation_deg,
+                    size,
                 } => {
                     o.push(2);
                     o.extend_from_slice(&id.to_le_bytes());
                     put_f32(&mut o, at[0]);
                     put_f32(&mut o, at[1]);
                     put_f32(&mut o, *rotation_deg);
+                    put_f32(&mut o, *size);
                 }
                 DrawItem::Text {
                     text,
@@ -373,6 +382,13 @@ impl DrawList {
                     id: r.u16()?,
                     at: [r.f32()?, r.f32()?],
                     rotation_deg: r.f32()?,
+                    size: {
+                        let size = r.f32()?;
+                        if !(size > 0.0 && size <= 1.0) {
+                            return Err(format!("symbol size {size} is not in 0..=1"));
+                        }
+                        size
+                    },
                 },
                 3 => {
                     let n = r.len(1)?;
