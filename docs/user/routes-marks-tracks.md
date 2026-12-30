@@ -6,8 +6,9 @@
 
 A mark is a single point you save, such as a mooring or a waypoint.
 
-- **Drop a mark**: press and hold on the chart. A mark named `Mark 1`,
-  `Mark 2`, … is placed there. **Undo** on the message takes it away again.
+- **Drop a mark**: press and hold on the chart (with a mouse, right click),
+  then **Add mark**. A mark named `Mark 1`, `Mark 2`, … is placed there.
+  **Undo** on the message takes it away again.
 - **Tap a mark** on the chart to see its distance and bearing from the boat
   (`Distance needs GPS` without a current position), and:
   - **Go to**: follow a one-point route from the boat to the mark (see
@@ -18,6 +19,22 @@ A mark is a single point you save, such as a mooring or a waypoint.
 
 When many marks are close together on the chart, they are shown as one
 round badge with the count. Tap it to zoom in.
+
+## The menu of a place
+
+Press and hold a place on the chart, or right click it, for a small menu. Its
+title is what is drawn there, else the depth, else the position, with how far
+and which way it is from the boat.
+
+- **Add mark**: saves a mark there.
+- **Go to**: follow a one-point route from the boat to the place.
+- **New route**: start drawing a route with this place as point 1.
+- **Info**: what the chart and the plugins' colours and arrows say there.
+
+Plugins may add their own buttons below. Press elsewhere, **Esc** or Back
+closes the menu. On a saved mark, holding opens the mark's sheet instead.
+While you draw a route or an area, pick a place or place a MOB mark, there is
+no menu.
 
 ## Routes
 

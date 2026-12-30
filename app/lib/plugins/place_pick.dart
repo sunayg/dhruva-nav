@@ -48,6 +48,20 @@ Future<PickedPlaceResult> placeAtTap(
     ),
     name: null,
   );
+  final best = await markAtTap(api, camera, at, radius: radius, cellPx: cellPx);
+  if (best == null) return point;
+  return (at: best.pos, name: placeName(best.name));
+}
+
+/// The nearest mark within [radius] pixels of [at]; none if the marks cannot
+/// be read.
+Future<WaypointDto?> markAtTap(
+  EngineApi api,
+  MapCamera camera,
+  LatLng at, {
+  required double radius,
+  required double cellPx,
+}) async {
   final tap = camera.latLngToScreenOffset(at);
   final nw = camera.screenOffsetToLatLng(tap - Offset(radius, radius));
   final se = camera.screenOffsetToLatLng(tap + Offset(radius, radius));
@@ -63,7 +77,7 @@ Future<PickedPlaceResult> placeAtTap(
     )).items;
   } catch (e) {
     debugPrint('Could not read the marks for a pick: $e');
-    return point;
+    return null;
   }
   WaypointDto? best;
   var bestPx = radius;
@@ -80,8 +94,7 @@ Future<PickedPlaceResult> placeAtTap(
       bestPx = px;
     }
   }
-  if (best == null) return point;
-  return (at: best.pos, name: placeName(best.name));
+  return best;
 }
 
 /// The bar at the bottom while a place is picked.

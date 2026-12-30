@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /// How big the controls are, whether the instrument strip is folded, which
-/// bearings are shown and where the chart was last looking. All are kept
-/// across launches, like the colour mode.
+/// bearings are shown, where the chart was last looking and whether the hold
+/// hint has been said. All are kept across launches, like the colour mode.
 library;
 
 import 'dart:io';
@@ -43,6 +43,9 @@ abstract class UiPrefsStore {
   /// Whether the sidebar (wide windows) is folded.
   Future<void> saveSidebarFolded(bool folded);
   Future<void> saveChartView(ChartView view);
+
+  /// "Hold for more" has been said once on this device.
+  Future<void> saveHoldHintSeen();
 }
 
 /// Each value in a small file of its own in the app's data folder.
@@ -60,6 +63,9 @@ class FileUiPrefsStore implements UiPrefsStore {
 
   static File _viewFile(Directory dir) => File('${dir.path}/chart_view');
 
+  static File _holdHintFile(Directory dir) =>
+      File('${dir.path}/hold_hint_seen');
+
   /// The saved values; Auto, unfolded and no last view for any missing,
   /// unreadable or unknown value. Never throws.
   static Future<
@@ -69,6 +75,7 @@ class FileUiPrefsStore implements UiPrefsStore {
       bool sidebarFolded,
       BearingMode bearings,
       ChartView? lastView,
+      bool holdHintSeen,
     })
   >
   load(Directory dataDir) async {
@@ -77,6 +84,7 @@ class FileUiPrefsStore implements UiPrefsStore {
     final sidebar = await _read(_sidebarFile(dataDir));
     final bearings = await _read(_bearingsFile(dataDir));
     final view = await _read(_viewFile(dataDir));
+    final holdHint = await _read(_holdHintFile(dataDir));
     return (
       size:
           UiSize.values.where((s) => s.name == size).firstOrNull ?? UiSize.auto,
@@ -86,6 +94,7 @@ class FileUiPrefsStore implements UiPrefsStore {
           BearingMode.values.where((b) => b.name == bearings).firstOrNull ??
           BearingMode.trueOnly,
       lastView: ChartView.parse(view),
+      holdHintSeen: holdHint == 'true',
     );
   }
 
@@ -117,6 +126,9 @@ class FileUiPrefsStore implements UiPrefsStore {
   @override
   Future<void> saveChartView(ChartView view) =>
       _write(_viewFile(dataDir), view.encode());
+
+  @override
+  Future<void> saveHoldHintSeen() => _write(_holdHintFile(dataDir), 'true');
 
   /// Written to a temporary file first, so a crash never leaves half a
   /// value behind.
