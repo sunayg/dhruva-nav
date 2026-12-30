@@ -17,6 +17,7 @@ import 'package:material_ui/material_ui.dart';
 import '../engine/engine_api.dart';
 import '../map/engine_tile_provider.dart';
 import '../map/tile_updates.dart';
+import '../map/trackpad_zoom.dart';
 import '../theme.dart';
 import 'downloads_controller.dart';
 
@@ -259,42 +260,52 @@ class _PackMapState extends State<PackMap> {
     final outlines = _outlines(context);
     return ValueListenableBuilder<ColourModeDto>(
       valueListenable: widget.mode,
-      builder: (context, mode, _) => FlutterMap(
-        mapController: _map,
-        options: MapOptions(
-          initialCenter: centre,
-          initialZoom: zoom,
-          minZoom: still ? 0 : 1,
+      builder: (context, mode, _) {
+        final flutterMap = FlutterMap(
+          mapController: _map,
+          options: MapOptions(
+            initialCenter: centre,
+            initialZoom: zoom,
+            minZoom: still ? 0 : 1,
+            maxZoom: 9,
+            backgroundColor: theme.scaffoldBackgroundColor,
+            interactionOptions: InteractionOptions(
+              flags: still
+                  ? InteractiveFlag.none
+                  : InteractiveFlag.all & ~InteractiveFlag.rotate,
+            ),
+            onMapReady: () => _report(_map.camera),
+            // Moves and size changes (a turned phone).
+            onMapEvent: (e) => _report(e.camera),
+            onTap: (_, at) => widget.onTapRegions?.call([
+              for (final r in regionsAt(widget.regions, at))
+                if (!r.isWorld) r,
+            ]),
+          ),
+          children: [
+            TileLayer(
+              key: ValueKey((mode, _generation)),
+              tileProvider: _tiles,
+              maxNativeZoom: 9,
+              tileDisplay: const TileDisplay.instantaneous(),
+              tileUpdateTransformer: afterFrameTileUpdates,
+            ),
+            PolygonLayer(key: const Key('packOutlines'), polygons: outlines.$1),
+            PolylineLayer(
+              key: const Key('packCrossingOutlines'),
+              polylines: outlines.$2,
+            ),
+          ],
+        );
+        if (still) return flutterMap;
+        return TrackpadZoom(
+          map: _map,
+          minZoom: 1,
           maxZoom: 9,
-          backgroundColor: theme.scaffoldBackgroundColor,
-          interactionOptions: InteractionOptions(
-            flags: still
-                ? InteractiveFlag.none
-                : InteractiveFlag.all & ~InteractiveFlag.rotate,
-          ),
-          onMapReady: () => _report(_map.camera),
-          // Moves and size changes (a turned phone).
-          onMapEvent: (e) => _report(e.camera),
-          onTap: (_, at) => widget.onTapRegions?.call([
-            for (final r in regionsAt(widget.regions, at))
-              if (!r.isWorld) r,
-          ]),
-        ),
-        children: [
-          TileLayer(
-            key: ValueKey((mode, _generation)),
-            tileProvider: _tiles,
-            maxNativeZoom: 9,
-            tileDisplay: const TileDisplay.instantaneous(),
-            tileUpdateTransformer: afterFrameTileUpdates,
-          ),
-          PolygonLayer(key: const Key('packOutlines'), polygons: outlines.$1),
-          PolylineLayer(
-            key: const Key('packCrossingOutlines'),
-            polylines: outlines.$2,
-          ),
-        ],
-      ),
+          onZoom: _map.move,
+          child: flutterMap,
+        );
+      },
     );
   }
 }
