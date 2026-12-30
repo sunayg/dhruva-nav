@@ -333,7 +333,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     dashOff: 8,
     editCancelWidth: 110,
     editDoneWidth: 140,
-    editTextMaxScreenFraction: 0.2,
+    editTextMaxScreenFraction: 0.13,
     legendSwatchGap: 4,
     legendBarWidth: 190,
     markStaff: 26,
@@ -437,7 +437,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     dashOff: 6,
     editCancelWidth: 110,
     editDoneWidth: 140,
-    editTextMaxScreenFraction: 0.2,
+    editTextMaxScreenFraction: 0.13,
     legendSwatchGap: 4,
     legendBarWidth: 190,
     markStaff: 24,
@@ -683,7 +683,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   final double editDoneWidth;
 
   /// The most of the screen's height the edit bar's text above those
-  /// buttons takes; more (large text) scrolls, so the chart keeps its room.
+  /// buttons takes, but never under [bigButton] and [gap]; more (large text) scrolls,
+  /// so the chart keeps its room.
   final double editTextMaxScreenFraction;
 
   /// A field legend: the gap between a colour box and its number.

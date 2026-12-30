@@ -133,6 +133,28 @@ void main() {
               await tester.pump(const Duration(milliseconds: 500));
             }
             expectRoom(tester);
+
+            // With a point selected: Close and Delete on screen, and MOB
+            // still whole on the chart.
+            await tester.tap(find.byKey(const Key('editPoint0')));
+            await tester.pump(const Duration(milliseconds: 500));
+            expect(tester.takeException(), isNull);
+            final screen = Offset.zero & view;
+            for (final k in const ['editSelectedClose', 'editSelectedDelete']) {
+              final b = find.byKey(Key(k));
+              expect(b.hitTestable(), findsOneWidget, reason: k);
+              final r = tester.getRect(b);
+              expect(screen.intersect(r), r, reason: '$k on screen: $r');
+            }
+            expect(mob, findsOneWidget);
+            final m = tester.getRect(mob);
+            expect(
+              tester.getRect(find.byType(FlutterMap)).intersect(m),
+              m,
+              reason: 'MOB on the chart',
+            );
+            await tester.tap(find.byKey(const Key('editSelectedClose')));
+            await tester.pump(const Duration(milliseconds: 500));
             await tester.tap(find.byKey(const Key('doneButton')));
             await tester.pump(const Duration(milliseconds: 100));
             expect(api.savedRoutes.single.points, hasLength(3));

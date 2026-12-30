@@ -2242,8 +2242,13 @@ class _ChartScreenState extends State<ChartScreen> {
       unawaited(_takePlace(pick, at));
       return;
     }
-    if (_edit != null) {
-      _addEditPoint(at);
+    if (_edit case final edit?) {
+      // With a point selected, a tap only clears the selection.
+      if (edit.selected != null) {
+        edit.select(null);
+      } else {
+        _addEditPoint(at);
+      }
       return;
     }
     _showObjectsAt(at);
@@ -2376,22 +2381,6 @@ class _ChartScreenState extends State<ChartScreen> {
     );
   }
 
-  Future<void> _tapEditPoint(int i) async {
-    final edit = _edit;
-    if (edit == null) return;
-    final choice = await showDhruvaSheet<bool>(
-      context: context,
-      builder: (sheet) => SafeArea(
-        child: ListTile(
-          leading: const Icon(Icons.delete),
-          title: const Text('Delete point'),
-          onTap: () => Navigator.of(sheet).pop(true),
-        ),
-      ),
-    );
-    if (choice ?? false) edit.removeAt(i);
-  }
-
   Future<void> _finishEdit() async {
     final edit = _edit;
     if (edit == null) return;
@@ -2417,16 +2406,18 @@ class _ChartScreenState extends State<ChartScreen> {
     _say('${route.name} saved');
   }
 
-  /// Leave edit mode, asking first if a route of 2 or more points would
-  /// be lost.
+  /// Leave edit mode, asking first if a change would be lost.
   Future<void> _cancelEdit() async {
     final edit = _edit;
     if (edit == null) return;
-    if (edit.points.length >= 2) {
+    if (edit.canUndo) {
       final ok = await confirmDelete(
         context,
-        title: 'Discard route?',
-        body: 'The route you are drawing will be lost.',
+        title: edit.isNew ? 'Discard this route?' : 'Discard your changes?',
+        body: edit.isNew
+            ? 'The route you are drawing will be lost.'
+            : 'Your changes to this route will be lost.',
+        cancelLabel: 'Keep',
         confirmLabel: 'Discard',
       );
       if (!ok || !mounted || _edit != edit) return;
@@ -2437,7 +2428,7 @@ class _ChartScreenState extends State<ChartScreen> {
 
   /// System Back on the chart. Leaving the app ends its Flutter engine on
   /// Android, and with it the alarm sound and the watch, so:
-  /// * in route edit mode, leave edit mode;
+  /// * in route edit mode, clear a selected point, else leave edit mode;
   /// * while the alarm screen is up, do nothing (only Stop silences it);
   /// * while armed, go to the background and keep watching;
   /// * while a download needs the service, go to the background so it
@@ -2462,8 +2453,12 @@ class _ChartScreenState extends State<ChartScreen> {
       // A place in the sidebar: Back leaves it first.
       // maybePop: the page's PopScope decides, as for the ‹.
       unawaited(places.navigator!.maybePop());
-    } else if (_edit != null) {
-      _cancelEdit();
+    } else if (_edit case final edit?) {
+      if (edit.selected != null) {
+        edit.select(null);
+      } else {
+        _cancelEdit();
+      }
     } else if (widget.watch.showAlarmScreen) {
       return;
     } else if (widget.watch.armed) {
@@ -3813,10 +3808,8 @@ class _ChartScreenState extends State<ChartScreen> {
                                 if (_edit != null)
                                   ListenableBuilder(
                                     listenable: _edit!,
-                                    builder: (context, _) => RouteEditLayer(
-                                      edit: _edit!,
-                                      onTapPoint: _tapEditPoint,
-                                    ),
+                                    builder: (context, _) =>
+                                        RouteEditLayer(edit: _edit!),
                                   ),
                                 if (_areaEdit != null)
                                   AreaEditLayer(edit: _areaEdit!),
@@ -4056,7 +4049,6 @@ class _ChartScreenState extends State<ChartScreen> {
       api: widget.api,
       bearings: mode,
       inSidebar: sidebar,
-      onUndoPoint: sidebar ? _edit!.removeLast : null,
       onDone: _finishEdit,
       onCancel: _cancelEdit,
     ),
