@@ -324,8 +324,8 @@ void main() {
           expect(find.byType(PackMap), findsNothing);
           expect(find.byKey(const Key('packMapBox')), findsNothing);
           // What covers the chart's view.
-          expect(find.text('In this area'), findsOneWidget);
-          expect(textOf(tester, 'areaLine'), '60°00′ N, 020°00′ E');
+          expect(find.text('This area'), findsOneWidget);
+          expect(find.byKey(const Key('areaLine')), findsNothing);
           expect(find.text('Bigger areas'), findsOneWidget);
           expect(
             find.byKey(const Key('region_OpenSeaMap|baltic')),
@@ -356,7 +356,6 @@ void main() {
           view.value = around(const LatLng(-15, 175));
           await tester.pump();
           await tester.pump();
-          expect(textOf(tester, 'areaLine'), '15°00′ S, 175°00′ E');
           expect(
             find.byKey(const Key('region_OpenSeaMap|baltic')),
             findsNothing,
@@ -403,7 +402,6 @@ void main() {
             linux: linux,
           );
           expect(rowOf('fiji'), findsOneWidget);
-          expect(textOf(tester, 'areaLine'), '15°00′ S, 178°00′ W');
           view.value = LatLngBounds.worldSafe(
             north: -10,
             south: -20,
@@ -431,7 +429,9 @@ void main() {
             linux: linux,
             size: const Size(1280, 2000),
           );
-          expect(find.text('Whole world'), findsOneWidget);
+          // One section for the bigger areas and the world.
+          expect(find.text('Bigger areas'), findsOneWidget);
+          expect(find.text('Whole world'), findsNothing);
           expect(seen.last.map((o) => o.box.westDeg).toSet(), {10.0, -30.0});
           await search(tester, 'coastline');
           await tester.pump();
@@ -684,32 +684,30 @@ void main() {
             // Only what is in view.
             expect(find.text('Adria'), findsNothing);
             // All these are large areas, the smaller first; then the world.
-            expect(find.text('In this area'), findsOneWidget);
+            expect(find.text('This area'), findsOneWidget);
             double top(Finder f) => tester.getTopLeft(f).dy;
             expect(
               top(find.text('Bigger areas')),
               lessThan(top(rowOf('baltic'))),
             );
             expect(top(rowOf('baltic')), lessThan(top(rowOf('europa1'))));
+            expect(find.text('Whole world'), findsNothing);
             expect(
-              top(rowOf('europa1')),
-              lessThan(top(find.text('Whole world'))),
-            );
-            expect(
-              find.text('SOEST, University of Hawaii · for planning only'),
+              find.descendant(
+                of: find.byKey(const Key('region_gshhg|gshhg-all')),
+                matching: find.text('Planning only'),
+              ),
               findsOneWidget,
             );
+            expect(find.textContaining('SOEST'), findsNothing);
             expect(find.text('815 MB'), findsOneWidget);
             // No buttons and no format badges in the list.
             expect(find.text('Download'), findsNothing);
             expect(find.textContaining('KAP'), findsNothing);
-            // A source that needs a newer Dhruva comes after the foot.
-            expect(
-              top(find.byKey(const Key('refreshListButton'))),
-              lessThan(top(find.text('Needs a newer Dhruva'))),
-            );
-            expect(find.text('Open Waters Seamap'), findsOneWidget);
-            expect(find.text('PMTiles · CC BY 4.0 / ODbL'), findsOne);
+            // A source that needs a newer Dhruva is not shown.
+            expect(find.text('Needs a newer Dhruva'), findsNothing);
+            expect(find.text('Open Waters Seamap'), findsNothing);
+            expect(find.textContaining('PMTiles'), findsNothing);
           });
 
           testWidgets('a_small_area_is_first_$where', (tester) async {
@@ -889,8 +887,8 @@ void main() {
             expect(find.text('Area not known'), findsOneWidget);
             expect(find.text('Brand New'), findsOneWidget);
             expect(find.text('Baltic'), findsNothing);
-            expect(find.text('List from 23 Dec 2026'), findsOneWidget);
-            expect(find.text('The list is up to date now.'), findsOneWidget);
+            expect(find.text('Updated 23 Dec 2026'), findsOneWidget);
+            expect(find.text('List updated.'), findsOneWidget);
             expect(
               api.downloadCalls.where((c) => c == 'refreshChartSources'),
               hasLength(1),
@@ -913,9 +911,19 @@ void main() {
             await tester.pump();
             await tester.pump();
             expect(find.text(offlineLine), findsOneWidget);
+            expect(
+              offlineLine,
+              'No internet. Your charts and alarms still work.',
+            );
             // The saved list and its sizes stay.
             expect(find.text('Baltic'), findsOneWidget);
             expect(find.text('815 MB'), findsOneWidget);
+            // Back online, with nothing newer on the server.
+            api.downloadErrors.remove('refreshChartSources');
+            await tester.tap(find.byKey(const Key('refreshListButton')));
+            await tester.pump();
+            await tester.pump();
+            expect(find.text('Already up to date.'), findsOneWidget);
           });
 
           testWidgets('a_failed_refresh_is_said_in_plain_words_$where', (
@@ -1010,8 +1018,7 @@ void main() {
             );
             expect(
               textOf(tester, 'noPacksHere'),
-              'No charts to download for this area. Move the map, or use Add '
-              'files for charts you have.',
+              'No charts to download here. Move the map or add your own files.',
             );
             expect(find.byKey(const Key('noOfficialHere')), findsNothing);
           });
@@ -1059,12 +1066,10 @@ void main() {
               view: view,
               size: const Size(500, 2000),
             );
-            final first = textOf(tester, 'areaLine');
             final sea = find.byKey(const Key('region_osm-kap|arabian-kap'));
             expect(sea, findsOneWidget);
             await tester.pump(const Duration(seconds: 1));
             await tester.pump(const Duration(seconds: 1));
-            expect(textOf(tester, 'areaLine'), first);
             expect(sea, findsOneWidget);
           });
 
@@ -1117,11 +1122,11 @@ void main() {
               view: view,
               size: const Size(500, 2000),
             );
-            expect(find.text('In this area'), findsOneWidget);
-            expect(textOf(tester, 'areaLine'), '18°57′ N, 072°50′ E');
+            expect(find.text('This area'), findsOneWidget);
+            expect(find.byKey(const Key('areaLine')), findsNothing);
             expect(
               textOf(tester, 'noOfficialHere'),
-              'No official charts to download for this area.',
+              'No official charts to download.',
             );
             expect(find.byKey(const Key('noPacksHere')), findsNothing);
             expect(find.text('Rhode Island'), findsNothing);
@@ -1131,14 +1136,8 @@ void main() {
               topOf(tester, find.text('Bigger areas')),
               lessThan(topOf(tester, sea)),
             );
-            expect(
-              topOf(tester, sea),
-              lessThan(topOf(tester, find.text('Whole world'))),
-            );
-            expect(
-              topOf(tester, find.text('Whole world')),
-              lessThan(topOf(tester, all)),
-            );
+            expect(find.text('Whole world'), findsNothing);
+            expect(topOf(tester, sea), lessThan(topOf(tester, all)));
             // The world's box is not drawn, and a tap does not find it.
             expect(
               polygons(tester).where((p) => p.label == 'World coastline'),
@@ -1158,7 +1157,6 @@ void main() {
           ) async {
             await pump(tester, density: density, linux: linux);
             expect(rowOf('baltic'), findsOneWidget);
-            final before = textOf(tester, 'areaLine');
             for (var i = 0; i < 6; i++) {
               await tester.drag(
                 find.byKey(const Key('packMapBox')),
@@ -1168,7 +1166,6 @@ void main() {
             }
             await tester.pump();
             expect(rowOf('baltic'), findsNothing);
-            expect(textOf(tester, 'areaLine'), isNot(before));
             // The search leaves the map where it was.
             final at = camera(tester).center;
             await search(tester, 'a');
@@ -1254,21 +1251,34 @@ void main() {
             expect(find.byKey(const Key('noOfficialHere')), findsNothing);
             expect(find.byType(PackMap), findsOneWidget);
             // By source, by name within it.
-            final names = ['NOAA ENC', 'Rhode Island', 'Many', 'P0', 'P1'];
+            // OpenSeaMap's two sources are one section.
+            final names = [
+              'OpenSeaMap',
+              'Arabian Sea',
+              'P0',
+              'P1',
+              'GSHHG world coastline',
+              'World coastline',
+              'NOAA, official',
+              'Rhode Island',
+            ];
+            expect(find.text('NOAA ENC'), findsNothing);
+            expect(find.text('Many'), findsNothing);
             expect(
-              topOf(tester, find.text('OpenSeaMap').first),
-              lessThan(topOf(tester, find.text('Arabian Sea'))),
+              find.text('OpenSeaMap'),
+              findsOneWidget,
+              reason: 'one heading for both',
             );
             for (var i = 1; i < names.length; i++) {
               expect(
-                topOf(tester, find.text(names[i - 1])),
-                lessThan(topOf(tester, find.text(names[i]))),
+                topOf(tester, find.text(names[i - 1]).first),
+                lessThan(topOf(tester, find.text(names[i]).first)),
                 reason: names[i],
               );
             }
             await tester.tap(find.byKey(const Key('thisAreaButton')));
             await tester.pump();
-            expect(find.text('In this area'), findsOneWidget);
+            expect(find.text('This area'), findsOneWidget);
             expect(find.text('Rhode Island'), findsNothing);
           });
 
@@ -1696,7 +1706,7 @@ void main() {
           await type(tester, '');
           expect(find.text('Other places'), findsNothing);
           expect(find.textContaining('Newport'), findsNothing);
-          expect(find.text('In this area'), findsOneWidget);
+          expect(find.text('This area'), findsOneWidget);
           expect(find.byType(PackMap), findsOneWidget);
           expect(api.placeSearches, ['newport']);
         });

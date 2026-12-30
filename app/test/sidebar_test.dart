@@ -152,11 +152,11 @@ void main() {
         expect(
           find.descendant(of: centre, matching: find.byType(Text)),
           findsOneWidget,
-          reason: 'labelled: Centre on boat, or Following boat',
+          reason: 'labelled: Centre on boat, or Centred on boat',
         );
         expect(find.byKey(const Key('menuPlace_charts')), findsOneWidget);
         expect(find.byKey(const Key('menuPlace_settings')), findsOneWidget);
-        expect(find.text('Fold the sidebar'), findsOneWidget);
+        expect(find.text('Hide'), findsOneWidget);
         expect(find.byKey(const Key('sidebarNavigator')), findsOneWidget);
         // Nothing but the sidebar at the chart's right edge: it is at the
         // window's edge, full height of the page.
@@ -177,7 +177,7 @@ void main() {
         expect(find.byKey(const Key('menuButton')), findsOneWidget);
         expect(find.byKey(const Key('groupButton')), findsOneWidget);
         expect(_mob, findsOneWidget);
-        expect(find.text('Fold the sidebar'), findsNothing);
+        expect(find.text('Hide'), findsNothing);
       });
 
       testWidgets('one_mob_with_dialog_open_$where', (tester) async {
@@ -359,7 +359,7 @@ void main() {
         final s = sizes(tester);
         expect(tester.getSize(_sidebar).width, s.sidebarFoldedWidth);
         expect(find.byKey(const Key('menuPlace_charts')), findsNothing);
-        expect(find.text('Fold the sidebar'), findsNothing);
+        expect(find.text('Hide'), findsNothing);
         expect(_mob.hitTestable(), findsOneWidget);
         expect(tester.getSize(_mob).width, s.mobButton);
         expect(_mob.hitTestable(), findsOneWidget);
@@ -879,7 +879,7 @@ void main() {
     expect(find.text('Centre on boat'), findsOneWidget);
     await tester.tap(find.byKey(const Key('centreButton')));
     await tester.pump(const Duration(milliseconds: 500));
-    expect(find.text('Following boat'), findsOneWidget);
+    expect(find.text('Centred on boat'), findsOneWidget);
   });
 
   // Narrow: the same empty pages, and a new route can be started.

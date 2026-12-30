@@ -958,7 +958,7 @@ fn clear_with_pending_mark_uses_last_known_with_note() {
     let id = a.marks[0].id;
     assert_eq!(a.marks[0].pos, None);
     clock.advance(60);
-    let report = e.clear_mob().unwrap();
+    let report = e.clear_mob(0).unwrap();
     assert_eq!(report.saved, vec![id]);
     assert!(report.skipped.is_empty());
     assert_eq!(e.mob_state(), MobState::Inactive);
@@ -966,7 +966,7 @@ fn clear_with_pending_mark_uses_last_known_with_note() {
     assert_eq!(w.len(), 1);
     assert_eq!(w[0].id, id);
     assert_eq!(w[0].pos, dev());
-    assert_eq!(w[0].name, "MOB 1 02:06Z");
+    assert_eq!(w[0].name, "MOB 1 02:06");
     assert_eq!(w[0].sym.as_deref(), Some("mob"));
     assert_eq!(w[0].created, Some(t0 + Duration::seconds(360)));
     assert_eq!(
@@ -979,7 +979,7 @@ fn clear_with_pending_mark_uses_last_known_with_note() {
 fn clear_with_no_position_at_all_skips_and_reports() {
     let (dir, _c, e) = setup();
     e.mark_mob();
-    let report = e.clear_mob().unwrap();
+    let report = e.clear_mob(0).unwrap();
     assert!(report.saved.is_empty());
     assert_eq!(report.skipped, vec![1]);
     assert!(e.list_waypoints().unwrap().is_empty());
@@ -996,7 +996,7 @@ fn clear_transaction_fails_no_waypoints_and_still_active() {
     let rx = e.subscribe();
     let lock = lock_main(&dir);
     let locks = Engine::data_locks_on_this_thread();
-    assert!(e.clear_mob().is_err());
+    assert!(e.clear_mob(0).is_err());
     // Main waits its usual 5 s once, with `core` released
     // (tests/safety.rs): one turn on `data`, no retry. Counted, not timed.
     assert_eq!(
@@ -1016,7 +1016,7 @@ fn clear_transaction_fails_no_waypoints_and_still_active() {
             .any(|ev| matches!(ev, EngineEvent::Mob(MobState::Inactive)))
     );
     // A retry works and uses the mark id, so it never duplicates.
-    let report = e.clear_mob().unwrap();
+    let report = e.clear_mob(0).unwrap();
     assert_eq!(report.saved, vec![id]);
 }
 
@@ -1037,14 +1037,50 @@ fn cleared_waypoint_ids_equal_mark_ids() {
         eta: None,
     })
     .unwrap();
-    let report = e.clear_mob().unwrap();
+    let report = e.clear_mob(0).unwrap();
     assert_eq!(report.saved, vec![id]);
     let w = e.list_waypoints().unwrap();
     assert_eq!(w.len(), 1, "no duplicate");
     assert_eq!(w[0].id, id);
     assert_eq!(w[0].pos, dev());
-    assert_eq!(w[0].name, "MOB 1 02:00Z");
+    assert_eq!(w[0].name, "MOB 1 02:00");
     assert_eq!(read_setting(&dir, "mob"), None);
+}
+
+/// The saved mark's name after a clear with `offset_min`; the press is at
+/// 02:00 UTC.
+fn cleared_name(offset_min: i32) -> String {
+    let (_d, clock, e) = setup();
+    e.push_fix(fix_at(dev(), &clock));
+    let id = active(e.mark_mob()).marks[0].id;
+    let report = e.clear_mob(offset_min).unwrap();
+    assert_eq!(report.saved, vec![id], "offset {offset_min}");
+    assert_eq!(e.mob_state(), MobState::Inactive, "offset {offset_min}");
+    e.list_waypoints().unwrap()[0].name.clone()
+}
+
+#[test]
+fn saved_mark_is_named_in_local_time() {
+    assert_eq!(cleared_name(5 * 60 + 30), "MOB 1 07:30");
+    // West of Greenwich: the local time is on the day before.
+    assert_eq!(cleared_name(-(3 * 60 + 15)), "MOB 1 22:45");
+    assert_eq!(cleared_name(0), "MOB 1 02:00");
+    assert_eq!(cleared_name(14 * 60), "MOB 1 16:00");
+    assert_eq!(cleared_name(-12 * 60), "MOB 1 14:00");
+}
+
+#[test]
+fn an_absurd_offset_still_clears_and_names_in_utc() {
+    for offset in [
+        18 * 60 + 1,
+        -(18 * 60 + 1),
+        1440,
+        100_000,
+        i32::MAX,
+        i32::MIN,
+    ] {
+        assert_eq!(cleared_name(offset), "MOB 1 02:00Z", "offset {offset}");
+    }
 }
 
 #[test]
@@ -1056,13 +1092,13 @@ fn two_marks_both_saved_as_waypoints_with_sym_mob() {
     e.push_fix(fix_at(dev2(), &clock));
     let a2 = active(e.mark_mob());
     let (id1, id2) = (a1.marks[0].id, a2.marks[1].id);
-    let report = e.clear_mob().unwrap();
+    let report = e.clear_mob(0).unwrap();
     assert_eq!(report.saved, vec![id1, id2]);
     let mut w = e.list_waypoints().unwrap();
     w.sort_by(|a, b| a.name.cmp(&b.name));
     assert_eq!(w.len(), 2);
-    assert_eq!(w[0].name, "MOB 1 02:00Z");
-    assert_eq!(w[1].name, "MOB 2 02:01Z");
+    assert_eq!(w[0].name, "MOB 1 02:00");
+    assert_eq!(w[1].name, "MOB 2 02:01");
     assert!(w.iter().all(|x| x.sym.as_deref() == Some("mob")));
     assert!(w.iter().all(|x| x.note.is_none()));
     assert_eq!(w[0].pos, dev());
@@ -1075,7 +1111,7 @@ fn clear_sends_inactive_and_removes_the_setting() {
     e.push_fix(fix_at(dev(), &clock));
     e.mark_mob();
     let rx = e.subscribe();
-    e.clear_mob().unwrap();
+    e.clear_mob(0).unwrap();
     assert!(
         drain(&rx)
             .iter()
@@ -1109,7 +1145,7 @@ fn clear_that_saves_marks_says_the_data_changed() {
     e.push_fix(fix_at(dev2(), &clock));
     e.mark_mob();
     let rx = e.subscribe();
-    e.clear_mob().unwrap();
+    e.clear_mob(0).unwrap();
     assert_eq!(data_changes(&rx), 1, "once, however many marks");
 }
 
@@ -1118,7 +1154,7 @@ fn clear_that_saves_nothing_says_no_data_change() {
     let (_d, _c, e) = setup();
     e.mark_mob();
     let rx = e.subscribe();
-    e.clear_mob().unwrap();
+    e.clear_mob(0).unwrap();
     assert_eq!(data_changes(&rx), 0);
 }
 
@@ -1133,7 +1169,7 @@ fn a_clear_that_fails_after_saving_says_the_data_changed() {
         inner.upgrade().unwrap().mark_mob();
     })));
     let rx = e.subscribe();
-    assert!(e.clear_mob().is_err(), "a newer press is never cleared");
+    assert!(e.clear_mob(0).is_err(), "a newer press is never cleared");
     assert_eq!(e.list_waypoints().unwrap().len(), 1, "the first mark stays");
     assert_eq!(data_changes(&rx), 1);
 }
@@ -1142,7 +1178,7 @@ fn a_clear_that_fails_after_saving_says_the_data_changed() {
 fn clear_when_inactive_is_ok_and_writes_nothing() {
     let (dir, _c, e) = setup();
     write_setting(&dir, "mob", "sentinel");
-    let report = e.clear_mob().unwrap();
+    let report = e.clear_mob(0).unwrap();
     assert_eq!(report, MobClearReport::default());
     assert_eq!(read_setting(&dir, "mob").as_deref(), Some("sentinel"));
     assert!(e.list_waypoints().unwrap().is_empty());
@@ -1155,7 +1191,7 @@ fn clear_after_state_lost_removes_mob_keeps_unreadable_copy() {
     write_setting(&dir, "mob", "{ not json");
     let e = open(config(dir.path(), &clock));
     assert!(e.mob_restore_error().is_some());
-    let report = e.clear_mob().unwrap();
+    let report = e.clear_mob(0).unwrap();
     assert_eq!(report, MobClearReport::default());
     assert_eq!(e.mob_state(), MobState::Inactive);
     assert_eq!(e.mob_restore_error(), None);
@@ -1178,7 +1214,7 @@ fn clear_offers_route_back_and_resume_works() {
         e.resume_suspended_route(),
         Err(EngineError::InvalidInput(_))
     ));
-    let report = e.clear_mob().unwrap();
+    let report = e.clear_mob(0).unwrap();
     assert_eq!(
         report.resume_route,
         Some((route, "Harbour run".to_string()))
@@ -1202,7 +1238,7 @@ fn discard_suspended_route_drops_the_offer() {
     let route = saved_route(&e);
     e.activate_route(route).unwrap();
     e.mark_mob();
-    e.clear_mob().unwrap();
+    e.clear_mob(0).unwrap();
     e.discard_suspended_route();
     assert!(matches!(
         e.resume_suspended_route(),
@@ -1222,7 +1258,7 @@ fn restart_during_mob_keeps_the_route_to_resume() {
         active(e.mob_state()).suspended_route.is_some(),
         "the suspended route is saved in the safety file"
     );
-    let report = e.clear_mob().unwrap();
+    let report = e.clear_mob(0).unwrap();
     assert_eq!(report.resume_route.map(|(id, _)| id), Some(route));
     e.resume_suspended_route().unwrap();
     assert_eq!(e.active_route_id(), Some(route));
@@ -1233,7 +1269,7 @@ fn mob_track_keeps_recording_after_a_clear() {
     let (_d, _clock, e) = setup();
     e.mark_mob();
     let id = e.recording_track().expect("the press starts a track");
-    e.clear_mob().unwrap();
+    e.clear_mob(0).unwrap();
     assert_eq!(e.recording_track(), Some(id));
     // A new press while it records starts no second track.
     e.mark_mob();
@@ -1248,7 +1284,7 @@ fn clear_resets_save_error_and_retry() {
     e.mark_mob();
     assert!(active(e.mob_state()).save_error.is_some());
     unlock(lock);
-    e.clear_mob().unwrap();
+    e.clear_mob(0).unwrap();
     // After the clear and before any press, ticks past 10 s write nothing.
     write_setting(&dir, "mob", "sentinel");
     tick_for(&e, &clock, 12);
@@ -1372,12 +1408,12 @@ fn clear_after_failed_copy_keeps_unreadable_json() {
     let e = open(config(dir.path(), &clock));
     // The copy cannot be written in the clear's transaction either: the
     // clear fails and changes nothing.
-    assert!(e.clear_mob().is_err());
+    assert!(e.clear_mob(0).is_err());
     assert_eq!(read_setting(&dir, "mob").as_deref(), Some("{ junk"));
     assert!(matches!(e.mob_state(), MobState::Active(_)));
     refuse_copy(&dir, false);
     // Straight away, before any tick: the copy goes in with the clear.
-    e.clear_mob().unwrap();
+    e.clear_mob(0).unwrap();
     assert_eq!(read_setting(&dir, "mob"), None);
     assert_eq!(
         read_setting(&dir, "mob_unreadable").as_deref(),
@@ -1526,7 +1562,7 @@ fn resume_after_the_route_was_deleted_is_not_found() {
     e.activate_route(route).unwrap();
     e.mark_mob();
     e.delete_route(route).unwrap();
-    let report = e.clear_mob().unwrap();
+    let report = e.clear_mob(0).unwrap();
     assert_eq!(report.resume_route, None);
     assert!(matches!(
         e.resume_suspended_route(),
@@ -1623,12 +1659,12 @@ fn clear_after_failed_numbered_copy_never_overwrites_older_copy() {
     write_setting(&dir, "mob", "{ junk");
     refuse_key(&dir, "mob_unreadable_2", true);
     let e = open(config(dir.path(), &clock));
-    assert!(e.clear_mob().is_err());
+    assert!(e.clear_mob(0).is_err());
     assert_eq!(read_setting(&dir, "mob").as_deref(), Some("{ junk"));
     assert_eq!(read_setting(&dir, "mob_unreadable").as_deref(), Some("OLD"));
     refuse_key(&dir, "mob_unreadable_2", false);
     // Before any tick retry: the copy goes in with the clear.
-    e.clear_mob().unwrap();
+    e.clear_mob(0).unwrap();
     assert_eq!(read_setting(&dir, "mob"), None);
     assert_eq!(read_setting(&dir, "mob_unreadable").as_deref(), Some("OLD"));
     assert_eq!(
@@ -1856,7 +1892,7 @@ fn cleared_mob_does_not_come_back_database_path() {
     e.push_fix(fix_at(dev(), &clock));
     e.mark_mob();
     assert!(read_setting(&dir, "mob").is_some());
-    e.clear_mob().unwrap();
+    e.clear_mob(0).unwrap();
     let e = restart(&dir, &clock, e);
     assert!(matches!(e.mob_state(), MobState::Inactive));
     assert!(!sidecar(&dir).exists());
@@ -1894,7 +1930,7 @@ fn cleared_mob_does_not_come_back_backup_file_path() {
     let clock = FakeClock::new();
     let (e, c) = pending_backup_mob(&dir, &clock);
     c.execute_batch("DROP TRIGGER refuse_mob").unwrap();
-    e.clear_mob().unwrap();
+    e.clear_mob(0).unwrap();
     assert!(!sidecar(&dir).exists());
     let e = restart(&dir, &clock, e);
     assert!(matches!(e.mob_state(), MobState::Inactive));
@@ -1909,7 +1945,7 @@ fn clear_fails_and_mob_stays_when_the_backup_file_cannot_go() {
     // A folder in the file's place: it cannot be removed as a file.
     std::fs::remove_file(sidecar(&dir)).unwrap();
     std::fs::create_dir_all(sidecar(&dir).join("x")).unwrap();
-    assert!(e.clear_mob().is_err());
+    assert!(e.clear_mob(0).is_err());
     assert!(matches!(e.mob_state(), MobState::Active(_)));
 }
 
@@ -1919,12 +1955,12 @@ fn clear_fails_and_mob_stays_when_the_safety_file_refuses() {
     e.push_fix(fix_at(dev(), &clock));
     let id = active(e.mark_mob()).marks[0].id;
     e.fail_safety_writes(true);
-    assert!(e.clear_mob().is_err());
+    assert!(e.clear_mob(0).is_err());
     assert!(active(e.mob_state()).sounding, "still active");
     assert!(read_setting(&dir, "mob").is_some(), "still saved");
     // Back to normal: the retry clears it, and the mark is saved once.
     e.fail_safety_writes(false);
-    let report = e.clear_mob().unwrap();
+    let report = e.clear_mob(0).unwrap();
     assert_eq!(report.saved, vec![id]);
     assert_eq!(e.list_waypoints().unwrap().len(), 1, "no duplicate mark");
     assert_eq!(read_setting(&dir, "mob"), None);

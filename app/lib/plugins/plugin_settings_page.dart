@@ -156,10 +156,12 @@ class _PluginSettingsPageState extends State<PluginSettingsPage> {
                 style: detail,
               ),
               if (p.memoryBytes > 0)
-                Text('Memory in use: ${mib(p.memoryBytes)}', style: detail),
+                Text(
+                  'Memory in use: ${megabytes(p.memoryBytes)}',
+                  style: detail,
+                ),
               Text(
-                'Storage: ${mib(p.storageUsedBytes)} of '
-                '${mib(p.storageBytes)}',
+                storageLine(p.storageUsedBytes, p.storageBytes),
                 style: detail,
               ),
               const PluginHeading('Permissions'),

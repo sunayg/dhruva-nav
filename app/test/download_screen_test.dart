@@ -41,7 +41,7 @@ void main() {
     api = FakeEngineApi();
     controller = DownloadsController(api: api);
     network = FakeNetworkState();
-    baltic = regionsOf(fixtureSources()).regions
+    baltic = regionsOf(fixtureSources())
         .firstWhere((r) => r.key == 'OpenSeaMap|baltic');
     api.nextCheck = check();
   });
@@ -235,12 +235,15 @@ void main() {
             await pump(tester, density: density, linux: linux);
             await details(tester);
             expect(find.byKey(const Key('checking')), findsOneWidget);
+            expect(find.text('Checking size…'), findsOneWidget);
             expect(find.byKey(const Key('savedTo')), findsNothing);
           });
 
           testWidgets('open_pack_checks_size_once_$where', (tester) async {
             await pump(tester, density: density, linux: linux);
             expect(checks(), ['checkPack osm-kap baltic-kap']);
+            expect(find.textContaining('Size checked'), findsNothing);
+            expect(find.textContaining('unpacked after'), findsNothing);
             // Redraws and a network change do not ask again.
             network.set(false);
             await tester.pump();
@@ -270,10 +273,7 @@ void main() {
             ]);
             expect(text(tester, 'downloadSize'), '1.8 GB');
             expect(text(tester, 'unpackedSize'), '1.8 GB');
-            expect(
-              find.text('It is unpacked after the download.'),
-              findsNothing,
-            );
+            expect(find.textContaining('unpacked after'), findsNothing);
             // Back to the first form: its answer is kept, nobody is asked.
             await tester.tap(find.byKey(const Key('form0')));
             await tester.pump();
@@ -300,10 +300,9 @@ void main() {
             );
             await pump(tester, density: density, linux: linux);
             expect(
-              find.textContaining('Free up 1.6 GB on this device first.'),
+              find.text('Not enough space. Free up 1.6 GB first.'),
               findsOneWidget,
             );
-            expect(find.textContaining('plus a safety margin'), findsOneWidget);
             expect(enabled(tester, 'downloadButton'), isFalse);
             await tester.tap(
               find.byKey(const Key('downloadButton')),
@@ -329,10 +328,7 @@ void main() {
             network = FakeNetworkState(true);
             await pump(tester, density: density, linux: linux);
             expect(
-              find.text(
-                "You're on mobile data. This uses 815 MB. Wait keeps it here "
-                'for Wi-Fi.',
-              ),
+              find.text('815 MB on mobile data. Wait for Wi-Fi?'),
               findsOneWidget,
             );
             expect(find.byKey(const Key('downloadButton')), findsNothing);
@@ -368,7 +364,12 @@ void main() {
             api.nextCheck = check(fits: false, need: 99999, free: 5100);
             await pump(tester, density: density, linux: linux);
             expect(enabled(tester, 'useMobileDataButton'), isFalse);
-            expect(find.textContaining('Not enough space.'), findsOneWidget);
+            expect(
+              find.textContaining(
+                RegExp(r'^Not enough space\. Free up \d[\d.]* [MG]B first\.$'),
+              ),
+              findsOneWidget,
+            );
           });
 
           testWidgets('network_turns_metered_while_open_$where', (
@@ -491,7 +492,7 @@ void main() {
                 official: true,
                 planningOnly: false,
               ),
-            ]).regions.single;
+            ]).single;
             await pump(tester, density: density, linux: linux, region: noaa);
             expect(
               find.text('NOAA answered with an error. Try again later.'),
@@ -636,7 +637,7 @@ void main() {
           });
 
           testWidgets('one_form_has_no_choice_$where', (tester) async {
-            final noaa = regionsOf(fixtureSources()).regions
+            final noaa = regionsOf(fixtureSources())
                 .firstWhere((r) => r.title == 'California');
             api.nextCheck = check(
               download: 50,

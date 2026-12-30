@@ -36,7 +36,7 @@ AnchorButton anchorButtonFor({
   return AnchorButton.ready;
 }
 
-const needsBoatGpsText = 'Needs a boat GPS (Settings › GPS)';
+const needsBoatGpsText = 'Needs a fixed boat GPS. Set in Settings, GPS.';
 
 class MainMenu extends StatelessWidget {
   const MainMenu({
