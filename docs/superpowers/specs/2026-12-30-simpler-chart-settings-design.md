@@ -102,8 +102,8 @@ Grouped by the engine's **problem kind**, never by reading the text in Dart:
 it is under "No access: Dhruva is not allowed to read these." Each row: the
 file name and "In <folder>". **Details** opens the full path and the engine's
 message. **Try again** is pinned at the bottom and reads every chart again.
-Then: gone from the list, or still there. An empty list says "All your charts
-can be read."
+Then: gone from the list, or still there. An empty list says "No problems
+found."
 
 A partly damaged chart is found when it is drawn, so it can appear later.
 

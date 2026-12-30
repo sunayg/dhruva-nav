@@ -23,6 +23,10 @@ OVERVIEW_SCALE = 600_000
 # smaller share of the pack's charts than this, is left out of the box.
 STRAY_GAP_DEG = 30.0
 STRAY_SHARE = 0.1
+# The same north and south, for a mere handful: two charts off San Diego are
+# in the Northwest pack. American Samoa, far from Hawaii, stays in.
+STRAY_LAT_GAP_DEG = 5.0
+STRAY_LAT_SHARE = 0.01
 
 
 def charts(path):
@@ -58,7 +62,16 @@ def without_strays(found):
     # The first and the last group may be one, across 0°.
     if len(groups) > 1 and found[0]["west"] + 360 - reach <= STRAY_GAP_DEG:
         groups[0] += groups.pop()
-    return [c for g in groups if len(g) >= STRAY_SHARE * len(found) for c in g]
+    near = [c for g in groups if len(g) >= STRAY_SHARE * len(found) for c in g]
+    near.sort(key=lambda c: c["south"])
+    groups, reach = [[]], None
+    for c in near:
+        if reach is not None and c["south"] - reach > STRAY_LAT_GAP_DEG:
+            groups.append([])
+        groups[-1].append(c)
+        reach = c["north"] if reach is None else max(reach, c["north"])
+    few = STRAY_LAT_SHARE * len(near)
+    return [c for g in groups if len(g) >= few for c in g]
 
 
 def box(found):

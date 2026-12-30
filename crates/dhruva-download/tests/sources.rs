@@ -195,6 +195,10 @@ fn noaa_boxes_hold_their_ports() {
     assert!(!holds(&l, "state-nv", 42.36, -71.05));
     // The stray charts of Panama are not in the box of Hawaii.
     assert!(!holds(&l, "state-hi", 9.3, -79.9));
+    // Nor two off San Diego in the box of Oregon and Washington.
+    assert!(!holds(&l, "cgd-13", 32.7, -117.2));
+    // American Samoa is in the Pacific one.
+    assert!(holds(&l, "cgd-14", -14.28, -170.7));
 }
 
 #[test]
