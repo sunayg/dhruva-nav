@@ -146,3 +146,16 @@ Written from the app as it is then, not from this list.
 2. MOB names change to local time, not only lose the "Z".
 3. "Maker unknown." alone for an update signed by someone else.
 4. "Bad area" in dhruva-weather stays.
+
+## Done by other threads, leave alone
+
+"Fix charts list, search and settings" (2026-12-30) changes these, wording
+included:
+
+- Failure texts in `dhruva-engine/src/downloads.rs` and
+  `dhruva-download/src/http.rs`, and a failure's Details on the Download page.
+- "Nothing named …" on Get charts: "Nothing found. Try a town, a sea or a
+  country.", because search finds places too.
+- The title "Charts" of the sheet and sidebar page, and the box by the pointer.
+- `magnetic_section.dart`: the buttons become `Segments`. "Automatic (WMM)" and
+  "Load WMM file" are still ours.
