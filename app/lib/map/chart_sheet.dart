@@ -727,8 +727,9 @@ class _ChartsPanelState extends State<ChartsPanel> {
       ];
       rows.add((_) => _heading('Layers'));
       rows.add(
-        (_) => ListTileTheme(
-          data: ListTileThemeData(minTileHeight: sizes.sheetRow),
+        (context) => ListTileTheme(
+          data: ListTileTheme.of(context)
+              .copyWith(minTileHeight: sizes.sheetRow),
           child: TidesLayerSwitch(prefs: widget.tidePrefs),
         ),
       );
@@ -771,7 +772,8 @@ class _ChartsPanelState extends State<ChartsPanel> {
     }
     return SafeArea(
       child: ListTileTheme(
-        data: ListTileThemeData(minTileHeight: sizes.sheetRow),
+        // The theme's row text and colours, at the sheet's row height.
+        data: ListTileTheme.of(context).copyWith(minTileHeight: sizes.sheetRow),
         // One scroll area: the rows above, then the folder rows.
         child: CustomScrollView(
           key: const Key('groupSheet'),

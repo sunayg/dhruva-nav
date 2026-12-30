@@ -1139,6 +1139,10 @@ abstract final class DhruvaTheme {
       brightness: brightness,
     );
     final textTheme = base.textTheme.apply(bodyColor: text, displayColor: text);
+    // [textTheme] has no sizes: Flutter adds them for Theme.of(context)
+    // only. Component themes keep a style as given, so theirs come from
+    // here, or their text falls back to 14.
+    final sized = base.typography.englishLike.merge(textTheme);
     final fabShape = RoundedRectangleBorder(
       borderRadius: BorderRadius.circular(18),
       side: BorderSide(color: text, width: 2),
@@ -1204,26 +1208,32 @@ abstract final class DhruvaTheme {
                 side: BorderSide(color: accent, width: sizes.noteBorder),
               )
             : null,
-        titleTextStyle: textTheme.titleLarge,
-        contentTextStyle: textTheme.bodyLarge,
+        titleTextStyle: sized.titleLarge,
+        contentTextStyle: sized.bodyLarge,
         barrierColor: _black.withAlpha(0x99),
       ),
       snackBarTheme: SnackBarThemeData(
         backgroundColor: container,
-        contentTextStyle: textTheme.titleMedium,
+        contentTextStyle: sized.titleMedium,
         actionTextColor: text,
         behavior: SnackBarBehavior.floating,
       ),
       popupMenuTheme: PopupMenuThemeData(
         color: background,
         surfaceTintColor: const Color(0x00000000),
-        textStyle: textTheme.titleMedium,
+        textStyle: sized.titleMedium,
+        // Material 3 menus read this one, not textStyle.
+        labelTextStyle: WidgetStateProperty.resolveWith(
+          (states) => states.contains(WidgetState.disabled)
+              ? sized.titleMedium!.copyWith(color: text.withAlpha(0x60))
+              : sized.titleMedium,
+        ),
       ),
       listTileTheme: ListTileThemeData(
         iconColor: text,
         textColor: text,
         minTileHeight: sizes.tile,
-        titleTextStyle: textTheme.titleLarge,
+        titleTextStyle: sizes.rowTitle(sized),
       ),
       scrollbarTheme: ScrollbarThemeData(
         thumbColor: WidgetStatePropertyAll(text.withAlpha(0xA0)),
@@ -1240,7 +1250,7 @@ abstract final class DhruvaTheme {
           color: container,
           borderRadius: BorderRadius.circular(6),
         ),
-        textStyle: textTheme.bodyLarge,
+        textStyle: sized.bodyLarge,
       ),
     );
   }

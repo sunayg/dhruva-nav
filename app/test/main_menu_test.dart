@@ -5,6 +5,7 @@ import 'package:dhruva/map/main_menu.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -25,6 +26,7 @@ void main() {
     UiDensity density = UiDensity.comfortable,
     ColourModeDto theme = ColourModeDto.day,
     Size size = const Size(400, 1000),
+    List<MenuExtra> extras = const [],
   }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
@@ -46,6 +48,7 @@ void main() {
               onAnchor: onAnchor ?? () {},
               showCharts: showCharts,
               onPlace: onPlace ?? (_) {},
+              extras: extras,
             ),
           ),
         ),
@@ -336,4 +339,132 @@ void main() {
       if (d is BoxDecoration) expect(d.color, isNot(white));
     }
   });
+
+  final extras = <MenuExtra>[
+    (id: 'a/one', label: 'Weather routing', onTap: () {}),
+    (id: 'b/two', label: 'Anchorage notes and reviews: Nearby', onTap: () {}),
+  ];
+  const rowLabels = [
+    'Charts',
+    'Marks',
+    'Routes',
+    'Tracks',
+    'Settings',
+    'Weather routing',
+  ];
+
+  for (final density in UiDensity.values) {
+    for (final linux in [false, true]) {
+      for (final mode in ColourModeDto.values) {
+        testWidgets(
+          'menu_row_text_size_${density.name}_${linux}_${mode.name}',
+          (tester) async {
+            if (linux) {
+              debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+            }
+            addTearDown(() => debugDefaultTargetPlatformOverride = null);
+            await pumpMenu(
+              tester,
+              density: density,
+              mode: mode,
+              theme: mode,
+              showCharts: true,
+              extras: extras,
+            );
+            final size = density == UiDensity.comfortable ? 22.0 : 16.0;
+            for (final label in rowLabels) {
+              final p = tester.renderObject<RenderParagraph>(find.text(label));
+              expect(p.text.style!.fontSize, size, reason: label);
+            }
+            debugDefaultTargetPlatformOverride = null;
+          },
+        );
+      }
+
+      // A narrow phone, one held sideways, and large system text on both.
+      for (final (size, scale) in const [
+        (Size(360, 740), 1.0),
+        (Size(360, 740), 2.0),
+        (Size(800, 360), 1.0),
+        (Size(800, 360), 2.0),
+      ]) {
+        testWidgets('menu_fits_${size.width.toInt()}x${size.height.toInt()}_'
+            'x${scale.toInt()}_${density.name}_$linux', (tester) async {
+          if (linux) {
+            debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+          }
+          addTearDown(() => debugDefaultTargetPlatformOverride = null);
+          tester.platformDispatcher.textScaleFactorTestValue = scale;
+          addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+          await pumpMenu(
+            tester,
+            density: density,
+            size: size,
+            recording: true,
+            onMarkHere: () {},
+            showCharts: true,
+            extras: extras,
+          );
+          expect(tester.takeException(), isNull);
+          final floor = DhruvaSizes.forDensity(density).tapFloor;
+          for (final k in [
+            for (final p in MenuPlace.values) 'menuPlace_${p.name}',
+            for (final x in extras) 'menuExtra_${x.id}',
+            'menuMarkHere',
+            'menuTrack',
+            'menuNewRoute',
+            'menuAnchor',
+            'colourChoice_night',
+          ]) {
+            final row = find.byKey(Key(k));
+            await tester.ensureVisible(row);
+            await tester.pump();
+            expect(row.hitTestable(), findsOneWidget, reason: k);
+            final r = tester.getRect(row);
+            expect(r.height, greaterThanOrEqualTo(floor), reason: k);
+            expect(r.left, greaterThanOrEqualTo(0), reason: k);
+            expect(r.right, lessThanOrEqualTo(size.width), reason: k);
+          }
+          expect(tester.takeException(), isNull);
+          debugDefaultTargetPlatformOverride = null;
+        });
+      }
+    }
+  }
+
+  // Beside the safety strips on a short phone the menu is very narrow. The
+  // pictures give way before a label breaks mid-word.
+  for (final density in UiDensity.values) {
+    testWidgets('narrow_menu_drops_pictures_not_words_${density.name}', (
+      tester,
+    ) async {
+      void whole() {
+        for (final label in ['Marks', 'Routes', 'Tracks', 'Settings']) {
+          final p = tester.renderObject<RenderParagraph>(find.text(label));
+          expect(
+            p.size.width,
+            greaterThanOrEqualTo(p.getMinIntrinsicWidth(double.infinity)),
+            reason: label,
+          );
+        }
+      }
+
+      final chevrons = find.byIcon(Icons.chevron_right);
+      await pumpMenu(tester, density: density);
+      whole();
+      expect(chevrons, findsNWidgets(4));
+
+      await pumpMenu(
+        tester,
+        density: density,
+        recording: true,
+        // Room for the longest word only without the arrows.
+        size: Size(density == UiDensity.compact ? 192 : 208, 1000),
+      );
+      whole();
+      expect(chevrons, findsNothing);
+      expect(find.byKey(const Key('tracksDot')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
 }
