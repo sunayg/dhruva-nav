@@ -844,7 +844,7 @@ void main() {
   testWidgets('stop_recording_calls_engine', (tester) async {
     api.recording = 'rec0';
     await pumpApp(tester);
-    await openMenuItem(tester, 'Stop track · recording');
+    await openMenuItem(tester, 'Stop track');
 
     expect(api.stops, 1);
   });
@@ -1001,7 +1001,7 @@ void main() {
       message: 'disk full',
     );
     await pumpApp(tester);
-    await openMenuItem(tester, 'Stop track · recording');
+    await openMenuItem(tester, 'Stop track');
     await tester.pump();
 
     expect(find.text('disk full'), findsOneWidget);

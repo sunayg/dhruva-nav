@@ -41,6 +41,8 @@ import '../tides/tide_panel.dart';
 import '../tides/tide_prefs.dart';
 import '../tides/tide_refresh.dart';
 import '../widgets/dhruva_sheet.dart';
+import '../tracks/live_track.dart';
+import '../tracks/recording_chip.dart';
 import '../tracks/tracks_screen.dart';
 import '../marks/mark_here.dart';
 import '../marks/marks_screen.dart';
@@ -459,6 +461,13 @@ class _ChartScreenState extends State<ChartScreen> {
   /// A recorded track the user chose to show.
   TrackDto? _shownTrack;
 
+  /// The path of the recording, drawn behind the boat.
+  late final _liveTrack = LiveTrack(widget.api);
+
+  /// The newest point [_shownTrack] had, when it is the one recording: the
+  /// live line goes on from there.
+  LatLonDto? _shownUpTo;
+
   /// A saved route chosen to be looked at: drawn dashed. One at a time.
   RouteDto? _shownRoute;
 
@@ -672,6 +681,9 @@ class _ChartScreenState extends State<ChartScreen> {
     widget.gpsOff?.addListener(_onGpsChanged);
     widget.api.simulating.addListener(_onGpsChanged);
     widget.mob.addListener(_checkViewArea);
+    // Recording starts and stops from the menu, Tracks, a delete and a MOB.
+    _menuTick.addListener(_syncRecording);
+    widget.mob.addListener(_syncRecording);
     _notices = NoticeCenter(
       api: widget.api,
       sound: widget.noticeSound ?? defaultNoticeSound(),
@@ -725,6 +737,7 @@ class _ChartScreenState extends State<ChartScreen> {
     _readChartButtons();
     _readDrafts();
     _readJobs();
+    _syncRecording();
     _fix = widget.api.lastFix();
     _positionOld = widget.api.positionIsOld();
     _shown = _motionOrNull(widget.api.lastMotion());
@@ -1241,6 +1254,8 @@ class _ChartScreenState extends State<ChartScreen> {
     widget.api.simulating.removeListener(_onGpsChanged);
     _live.dispose();
     widget.mob.removeListener(_checkViewArea);
+    widget.mob.removeListener(_syncRecording);
+    _liveTrack.dispose();
     _viewArea?.controller.dispose();
     _placePick?.end(null);
     if (widget.mapController == null) _map.dispose();
@@ -1279,6 +1294,7 @@ class _ChartScreenState extends State<ChartScreen> {
           _var = e.var_;
           _cogMag = e.cogMagDeg;
         });
+        _liveTrack.onFix(f);
         if (_following) _centreOn(f);
       case EngineEventKind.positionOld:
         setState(() {
@@ -2758,6 +2774,17 @@ class _ChartScreenState extends State<ChartScreen> {
     }
   }
 
+  /// Ask which track records; a new one has its path read once.
+  void _syncRecording() {
+    String? id;
+    try {
+      id = widget.api.recordingTrack();
+    } on BridgeError {
+      id = null;
+    }
+    unawaited(_liveTrack.sync(id));
+  }
+
   Future<void> _toggleRecording() async {
     if (_isRecording()) {
       if (_try(widget.api.stopTrack)) _say('Recording stopped');
@@ -3586,7 +3613,12 @@ class _ChartScreenState extends State<ChartScreen> {
           onRecordingMaybeChanged: () => _menuTick.value++,
           onPreview: _fitBounds,
           onShow: (track) {
-            setState(() => _shownTrack = track);
+            setState(() {
+              _shownTrack = track;
+              _shownUpTo = track.id == _liveTrack.recordingId
+                  ? _liveTrack.points.lastOrNull
+                  : null;
+            });
             // Narrow: back to the chart. Wide: the list stays.
             if (SidebarScope.maybeOf(page) == null) Navigator.of(page).pop();
           },
@@ -3604,9 +3636,10 @@ class _ChartScreenState extends State<ChartScreen> {
     );
   }
 
-  /// The chart's top left corner: the plugins' job chips, then the pointer
-  /// readout. The chips keep to the left of the map buttons, and are away
-  /// while the chart's taps are for something else.
+  /// The chart's top left corner: the recording's chip, the plugins' job
+  /// chips, then the pointer readout. They keep to the left of the map
+  /// buttons. The job chips are away while the chart's taps are for
+  /// something else.
   Widget _topLeft(bool wide) => Positioned.fill(
     child: SafeArea(
       child: LayoutBuilder(
@@ -3629,34 +3662,66 @@ class _ChartScreenState extends State<ChartScreen> {
             ),
             child: Align(
               alignment: Alignment.topLeft,
-              child: ListenableBuilder(
-                listenable: widget.mob,
-                builder: (context, _) => JobChips(
-                  jobs:
-                      _viewArea != null ||
-                          _edit != null ||
-                          _areaEdit != null ||
-                          _placePick != null ||
-                          widget.mob.placingId != null
-                      ? const []
-                      : _jobs,
-                  names: _pluginNames,
-                  openPanel: _openPanelPlugin,
-                  canOpen: (j) => _jobPanel(j) != null,
-                  onOpen: _openJobPanel,
-                  onCancel: (j) =>
-                      _try(() => widget.api.pluginCancelJob(j.plugin, j.job)),
-                  onDismiss: (j) =>
-                      _try(() => widget.api.pluginDismissJob(j.plugin, j.job)),
-                  // No range and bearing from where the boat was.
-                  below: _fix == null || _old ? null : _readout(),
-                ),
+              // The recording's chip has a row of its own, above the jobs'.
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _recordingChip(box.maxHeight),
+                  Flexible(
+                    child: ListenableBuilder(
+                      listenable: widget.mob,
+                      builder: (context, _) => JobChips(
+                        jobs:
+                            _viewArea != null ||
+                                _edit != null ||
+                                _areaEdit != null ||
+                                _placePick != null ||
+                                widget.mob.placingId != null
+                            ? const []
+                            : _jobs,
+                        names: _pluginNames,
+                        openPanel: _openPanelPlugin,
+                        canOpen: (j) => _jobPanel(j) != null,
+                        onOpen: _openJobPanel,
+                        onCancel: (j) => _try(
+                          () => widget.api.pluginCancelJob(j.plugin, j.job),
+                        ),
+                        onDismiss: (j) => _try(
+                          () => widget.api.pluginDismissJob(j.plugin, j.job),
+                        ),
+                        // No range and bearing from where the boat was.
+                        below: _fix == null || _old ? null : _readout(),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
           );
         },
       ),
     ),
+  );
+
+  /// Away while a MOB point is placed, and on a chart too low for it.
+  Widget _recordingChip(double height) => ListenableBuilder(
+    listenable: Listenable.merge([_liveTrack, widget.mob]),
+    builder: (context, _) {
+      final sizes = DhruvaSizes.of(context);
+      if (_liveTrack.recordingId == null ||
+          widget.mob.placingId != null ||
+          height < sizes.button + sizes.gap) {
+        return const SizedBox.shrink();
+      }
+      return Padding(
+        padding: EdgeInsets.only(bottom: sizes.gapSmall),
+        child: RecordingChip(
+          key: const Key('recordingChip'),
+          onTap: _openTracks,
+        ),
+      );
+    },
   );
 
   Widget _readout() => IgnorePointer(
@@ -3990,6 +4055,13 @@ class _ChartScreenState extends State<ChartScreen> {
                                 ),
                                 if (_shownTrack != null)
                                   TrackLayer(track: _shownTrack!),
+                                LiveTrackLayer(
+                                  live: _liveTrack,
+                                  from:
+                                      _shownTrack?.id == _liveTrack.recordingId
+                                      ? _shownUpTo
+                                      : null,
+                                ),
                                 // While a place is picked, a tap on a station
                                 // or a mark is a pick, not a way to open it.
                                 IgnorePointer(
