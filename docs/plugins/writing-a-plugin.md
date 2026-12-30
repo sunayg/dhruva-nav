@@ -524,7 +524,7 @@ RoutePoint {
 
 - It is a draft like any other: it waits in the engine's queue (20 for each
   plugin, 24 hours), the engine writes the summary the person reads, and
-  nothing is saved until a person taps Approve. Then the route is saved with
+  nothing is saved until a person taps Save. Then the route is saved with
   new ids; the names, notes and times are kept.
 - At least 2 points, at most 10,000. A trip over several days needs far
   fewer: one point for each course change of more than 10 degrees, or every
@@ -550,16 +550,16 @@ you propose in that `on-ui` call is then saved at once, and the app says
 
 - The engine checks the button as it is when the person presses it: it must be
   a `Button` in your panel, with the hint, showing the label the person saw.
-  If not, the press is an ordinary one and your draft waits for Approve. The
+  If not, the press is an ordinary one and your draft waits for Save. The
   hint does nothing on any other node, a chart button or a place button.
 - One press saves one route, proposed before `on-ui` returns. A second route,
-  marks and tracks wait for Approve, and so does anything proposed from a job,
+  marks and tracks wait for Save, and so does anything proposed from a job,
   an event or after `on-ui` returned. A press your job takes with `jobs.wait`
   never saves.
 - You get `DraftResult` with `approved` true when it is saved. A later
   `DraftResult` for the same draft with `approved` false means the person
   undid it and the route is gone: offer Save again.
-- If saving fails, the draft waits for Approve like any other.
+- If saving fails, the draft waits for Save like any other.
 - `kit.warnings()` names the hint on anything but such a button. The test kit
   does not save anything itself.
 
@@ -806,7 +806,7 @@ when you need it. An update never gets more than the user agreed to without
 asking: a **new permission, a new network host, a
 higher `memory_mib` or a higher `storage_mib`** makes the user press Install
 again, and the install screen lists only what is new, each item in plain
-words ("Memory: 64 MiB → 256 MiB"). Asking for the same or less is no
+words ("Memory: 67 MB → 268 MB"). Asking for the same or less is no
 change: such an update installs as before. Nothing else in the manifest
 widens what a plugin may do (name, description, author, licence, `source`
 and the API version grant nothing). If a different key signs the update, the

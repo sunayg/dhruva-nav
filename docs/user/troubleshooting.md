@@ -55,7 +55,7 @@ on the device, so they survive a restart. If it can't read them back:
   Arm again if needed."). Tap **Re-arm** to open the Anchor page, or
   **Dismiss**.
 - **MOB**: `MOB STATE LOST ON RESTART — mark again if still needed`, and
-  the MOB alarm sounds (`MAN OVERBOARD — SAVED POSITION LOST`). Press MOB
+  the MOB alarm sounds (`MAN OVERBOARD — SAVED MOB LOST`). Press MOB
   again if someone is still in the water.
 - **Route following**: "Saved route following could not be restored".
   Follow the route again.
@@ -136,7 +136,7 @@ Other chart messages:
   on screen but makes no sound.
 - `CAN'T CHECK THE ALARM SOUND — it may be silent` (Linux): the check
   itself failed. Test the alarm before you rely on it.
-- `THE ALARM SOUND FAILED (…). Stay on watch.`: Dhruva could not play the
+- `NO ALARM SOUND. Stay on watch.`: Dhruva could not play the
   alarm. On Linux, install PipeWire (`pw-play`), PulseAudio (`paplay`) or
   GStreamer (`gst-launch-1.0`).
 - `SOUND MAY STILL BE ON`: stopping the sound may have failed. Tap

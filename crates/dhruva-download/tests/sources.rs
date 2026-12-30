@@ -16,7 +16,14 @@ fn list(version: u32, extra_url: &str) -> String {
 fn bundled_parses() {
     let l = bundled();
     assert_eq!(l.schema, SCHEMA);
-    assert_eq!(l.list_version, 2);
+    assert_eq!(l.list_version, 3);
+    let world = l
+        .sources
+        .iter()
+        .flat_map(|s| &s.packs)
+        .find(|p| p.id.starts_with("gshhg"))
+        .unwrap();
+    assert_eq!(world.name, "World coastline");
     let mut regions: HashMap<String, Vec<(&str, Format)>> = HashMap::new();
     for s in &l.sources {
         for p in &s.packs {
@@ -118,8 +125,8 @@ fn bbox_crossing_180_allowed() {
 #[test]
 fn newer_list_wins() {
     let d = tempfile::tempdir().unwrap();
-    assert!(accept_newer(d.path(), &list(3, "https://example.org/a")).unwrap());
-    assert_eq!(load(d.path()).list_version, 3);
+    assert!(accept_newer(d.path(), &list(4, "https://example.org/a")).unwrap());
+    assert_eq!(load(d.path()).list_version, 4);
     assert!(d.path().join(SAVED_NAME).exists());
 }
 

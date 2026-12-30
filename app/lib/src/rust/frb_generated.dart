@@ -197,6 +197,7 @@ abstract class RustLibApi extends BaseApi {
 
   Future<MobClearReportDto> crateApiDhruvaEngineClearMob({
     required DhruvaEngine that,
+    required int utcOffsetMin,
   });
 
   Future<List<LatLonDto>?> crateApiDhruvaEngineCm93AreaOutline({
@@ -2197,6 +2198,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   @override
   Future<MobClearReportDto> crateApiDhruvaEngineClearMob({
     required DhruvaEngine that,
+    required int utcOffsetMin,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -2206,6 +2208,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             that,
             serializer,
           );
+          sse_encode_i_32(utcOffsetMin, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -2218,7 +2221,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_bridge_error,
         ),
         constMeta: kCrateApiDhruvaEngineClearMobConstMeta,
-        argValues: [that],
+        argValues: [that, utcOffsetMin],
         apiImpl: this,
       ),
     );
@@ -2227,7 +2230,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiDhruvaEngineClearMobConstMeta =>
       const TaskConstMeta(
         debugName: "DhruvaEngine_clear_mob",
-        argNames: ["that"],
+        argNames: ["that", "utcOffsetMin"],
       );
 
   @override
@@ -21018,8 +21021,13 @@ class DhruvaEngineImpl extends RustOpaque implements DhruvaEngine {
   Future<List<PackUpdateDto>> checkUpdates() =>
       RustLib.instance.api.crateApiDhruvaEngineCheckUpdates(that: this);
 
-  Future<MobClearReportDto> clearMob() =>
-      RustLib.instance.api.crateApiDhruvaEngineClearMob(that: this);
+  /// Clear the MOB, keeping its marks. `utc_offset_min` is the device's
+  /// offset from UTC (east positive), for the saved marks' local-time
+  /// names.
+  Future<MobClearReportDto> clearMob({required int utcOffsetMin}) => RustLib
+      .instance
+      .api
+      .crateApiDhruvaEngineClearMob(that: this, utcOffsetMin: utcOffsetMin);
 
   /// The outline of the CM93 area `key` with the offset (`east_m`,
   /// `north_m`) applied; null when the area is not known. Async: it may

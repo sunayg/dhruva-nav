@@ -303,7 +303,7 @@ class E2e {
     double zoom, {
     Duration settle = const Duration(seconds: 3),
   }) async {
-    if (find.byTooltip('Following boat').evaluate().isNotEmpty) {
+    if (find.byTooltip('Centred on boat').evaluate().isNotEmpty) {
       await dragMap(const Offset(40, 40));
     }
     final map = tester.widget<FlutterMap>(chartMap.first).mapController!;

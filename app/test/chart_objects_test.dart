@@ -217,14 +217,14 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        expect(find.byTooltip('Following boat'), findsOneWidget);
+        expect(find.byTooltip('Centred on boat'), findsOneWidget);
         final chart = tester.getRect(find.byType(FlutterMap));
         await tester.tapAt(Offset(chart.center.dx - 40, chart.bottom - 200));
         await tester.pump(const Duration(milliseconds: 500));
         await tester.pumpAndSettle();
         await tester.tapAt(const Offset(10, 100));
         await tester.pumpAndSettle();
-        expect(find.byTooltip('Following boat'), findsOneWidget);
+        expect(find.byTooltip('Centred on boat'), findsOneWidget);
       });
 
       testWidgets('each stacked sheet keeps its own marker_$name', (

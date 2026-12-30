@@ -118,7 +118,10 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// is downloaded.
   Future<List<PackUpdateDto>> checkUpdates();
 
-  Future<MobClearReportDto> clearMob();
+  /// Clear the MOB, keeping its marks. `utc_offset_min` is the device's
+  /// offset from UTC (east positive), for the saved marks' local-time
+  /// names.
+  Future<MobClearReportDto> clearMob({required int utcOffsetMin});
 
   /// The outline of the CM93 area `key` with the offset (`east_m`,
   /// `north_m`) applied; null when the area is not known. Async: it may

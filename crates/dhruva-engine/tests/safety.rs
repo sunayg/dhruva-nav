@@ -423,7 +423,7 @@ fn failed_clear_of_a_restored_mob_keeps_the_backup_file() {
     let e = open(config(dir.path(), &clock));
     assert_eq!(active(e.mob_state()).marks.len(), 2);
     // The clear cannot save it first: it fails and leaves the file alone.
-    assert!(e.clear_mob().is_err());
+    assert!(e.clear_mob(0).is_err());
     assert!(sidecar(&dir).exists(), "the only copy stays");
     assert!(matches!(e.mob_state(), MobState::Active(_)));
     // A kill now must bring back the newer MOB.
@@ -1000,7 +1000,7 @@ fn clear_with_main_locked_fails_and_mob_stays() {
     let main_lock = lock(&main_path(&dir));
     let (there, go) = park_in_main(&e);
     std::thread::scope(|s| {
-        let clear = s.spawn(|| e.clear_mob());
+        let clear = s.spawn(|| e.clear_mob(0));
         // The clear is where it waits for main: `core` is not held.
         there.recv().unwrap();
         assert!(e.data_lock_held(), "the clear is in main's section");
@@ -1020,7 +1020,7 @@ fn clear_with_main_locked_fails_and_mob_stays() {
     );
     // Unlocked: the clear works and the mark is in main.
     main_lock.execute_batch("ROLLBACK").unwrap();
-    let report = e.clear_mob().unwrap();
+    let report = e.clear_mob(0).unwrap();
     assert_eq!(report.saved.len(), 1);
     assert_eq!(e.mob_state(), MobState::Inactive);
     assert_eq!(safety_value(&dir, "mob"), None);
@@ -1055,7 +1055,7 @@ fn crash_between_waypoints_and_mob_delete_no_duplicates() {
         std::panic::resume_unwind(Box::new("crash"));
     })));
     std::thread::scope(|s| {
-        let clear = s.spawn(|| e.clear_mob());
+        let clear = s.spawn(|| e.clear_mob(0));
         paused_rx
             .recv_timeout(std::time::Duration::from_secs(10))
             .expect("the clear reached the pause");
@@ -1069,7 +1069,7 @@ fn crash_between_waypoints_and_mob_delete_no_duplicates() {
     drop(e);
     let e = open(config(dir.path(), &clock));
     assert_eq!(active(e.mob_state()).marks.len(), 2, "the MOB is back");
-    let report = e.clear_mob().unwrap();
+    let report = e.clear_mob(0).unwrap();
     assert_eq!(report.saved.len(), 2);
     let mut got = waypoint_ids(&e);
     got.sort();
@@ -1086,7 +1086,7 @@ fn press_during_clear_stops_it() {
     let (go_tx, go_rx) = std::sync::mpsc::channel();
     pause_once(&e, paused_tx, go_rx);
     let result = std::thread::scope(|s| {
-        let clear = s.spawn(|| e.clear_mob());
+        let clear = s.spawn(|| e.clear_mob(0));
         paused_rx
             .recv_timeout(std::time::Duration::from_secs(10))
             .expect("the clear reached the pause");
@@ -1115,7 +1115,7 @@ fn press_during_clear_stops_it() {
     }
     assert_eq!(waypoint_ids(&e), first, "the first mark was already saved");
     // A later clear saves both, once each.
-    let report = e.clear_mob().unwrap();
+    let report = e.clear_mob(0).unwrap();
     assert_eq!(report.saved.len(), 2);
     let mut got = waypoint_ids(&e);
     got.sort();
@@ -1133,7 +1133,7 @@ fn silence_during_clear_restarts_it() {
     let (go_tx, go_rx) = std::sync::mpsc::channel();
     pause_once(&e, paused_tx, go_rx);
     let report = std::thread::scope(|s| {
-        let clear = s.spawn(|| e.clear_mob());
+        let clear = s.spawn(|| e.clear_mob(0));
         paused_rx
             .recv_timeout(std::time::Duration::from_secs(10))
             .expect("the clear reached the pause");
@@ -1155,7 +1155,7 @@ fn clear_does_not_rewind_fix_times_after_waiting() {
     let (go_tx, go_rx) = std::sync::mpsc::channel();
     pause_once(&e, paused_tx, go_rx);
     std::thread::scope(|s| {
-        let clear = s.spawn(|| e.clear_mob());
+        let clear = s.spawn(|| e.clear_mob(0));
         paused_rx
             .recv_timeout(std::time::Duration::from_secs(10))
             .expect("the clear reached the pause");
@@ -1179,7 +1179,7 @@ fn clear_with_nothing_to_save_does_not_need_main() {
     clock.advance(5);
     e.mark_mob();
     let main_lock = lock(&main_path(&dir));
-    let report = on_time(Check::Count, "clear_mob", || e.clear_mob().unwrap());
+    let report = on_time(Check::Count, "clear_mob", || e.clear_mob(0).unwrap());
     assert!(report.saved.is_empty());
     assert_eq!(report.skipped, vec![1]);
     assert_eq!(e.mob_state(), MobState::Inactive);
@@ -1200,7 +1200,7 @@ fn clear_gives_up_after_three_restarts() {
         go_rx.lock().unwrap().recv().unwrap();
     })));
     let result = std::thread::scope(|s| {
-        let clear = s.spawn(|| e.clear_mob());
+        let clear = s.spawn(|| e.clear_mob(0));
         for _ in 0..3 {
             paused_rx
                 .recv_timeout(std::time::Duration::from_secs(10))
@@ -1222,7 +1222,7 @@ fn clear_gives_up_after_three_restarts() {
     assert!(safety_value(&dir, "mob").is_some());
     // Without a press the next Clear works.
     e.pause_clear_after_waypoints(None);
-    assert_eq!(e.clear_mob().unwrap().saved.len(), 1);
+    assert_eq!(e.clear_mob(0).unwrap().saved.len(), 1);
 }
 
 fn route_of(name: &str) -> dhruva_engine::Route {
@@ -1375,7 +1375,7 @@ fn suspended_route_survives_restart_and_resumes_after_clear() {
         active(e.mob_state()).suspended_route.as_deref(),
         Some("Harbour run")
     );
-    let report = e.clear_mob().unwrap();
+    let report = e.clear_mob(0).unwrap();
     assert_eq!(report.resume_route.map(|(id, _)| id), Some(r.id));
     e.resume_suspended_route().unwrap();
     assert_eq!(e.active_route_id(), Some(r.id));
@@ -1390,7 +1390,7 @@ fn suspended_route_survives_restart_and_resumes_after_clear() {
 fn discarding_the_suspended_route_forgets_it_for_good() {
     let (dir, clock, e, _r) = following_leg_one();
     e.mark_mob();
-    e.clear_mob().unwrap();
+    e.clear_mob(0).unwrap();
     e.discard_suspended_route();
     assert_eq!(safety_value(&dir, "follow_suspended"), None);
     drop(e);
@@ -1543,7 +1543,7 @@ fn skip_during_mob_is_refused() {
     );
     // The suspended route is untouched, in the file and in memory.
     assert_eq!(safety_value(&dir, "follow"), None);
-    e.clear_mob().unwrap();
+    e.clear_mob(0).unwrap();
     e.resume_suspended_route().unwrap();
     assert_eq!(e.active_route_next(), Some(1));
     e.push_fix(fix_at(at(15.55), &clock));
@@ -1882,7 +1882,7 @@ fn discard_also_removes_a_follow_the_press_could_not_move() {
     let (dir, clock, e, _r) = following_leg_one();
     refuse_key(&dir, "follow_suspended");
     e.mark_mob();
-    e.clear_mob().unwrap();
+    e.clear_mob(0).unwrap();
     e.discard_suspended_route();
     assert_eq!(safety_value(&dir, "follow"), None);
     drop(e);
@@ -1937,7 +1937,7 @@ fn clearing_the_suspended_route_removes_follow_suspended_when_activating_anew() 
     // the next reconcile.
     let (dir, clock, e, _r) = following_leg_one();
     e.mark_mob();
-    e.clear_mob().unwrap();
+    e.clear_mob(0).unwrap();
     e.fail_safety_writes(true);
     e.discard_suspended_route();
     e.fail_safety_writes(false);
@@ -2827,7 +2827,7 @@ fn safety_missing_and_main_damaged_sounds_and_the_new_file_does_not_alarm_twice(
     );
     e.start_new_data_file().unwrap();
     assert!(state_lost(&active(e.mob_state())), "still sounding");
-    e.clear_mob().unwrap();
+    e.clear_mob(0).unwrap();
     drop(e);
     let e = open(config(dir.path(), &clock));
     assert!(e.wait_for_data_open(std::time::Duration::from_secs(20)));
@@ -2901,7 +2901,7 @@ fn lost_marker_stays_until_the_state_lost_mob_is_cleared() {
     assert!(state_lost(&a) && a.sounding);
     assert!(safety_meta(&dir, "lost").is_some());
     // Cleared: gone for good.
-    e.clear_mob().unwrap();
+    e.clear_mob(0).unwrap();
     assert_eq!(safety_meta(&dir, "lost"), None);
     drop(e);
     let e = open(config(dir.path(), &clock));
@@ -3329,7 +3329,7 @@ fn clear_on_the_waiting_placeholder_keeps_an_unread_backup_file() {
     std::fs::write(sidecar(&dir), &newer).unwrap();
     let held = lock(&safety_path(&dir));
     let e = Engine::open(config(dir.path(), &clock)).unwrap();
-    assert!(e.clear_mob().is_err(), "the write is refused while locked");
+    assert!(e.clear_mob(0).is_err(), "the write is refused while locked");
     assert!(sidecar(&dir).exists(), "the unread backup file is kept");
     held.execute_batch("ROLLBACK").unwrap();
 }
@@ -3532,7 +3532,7 @@ fn finished_route_is_no_longer_followed_and_stays_so_after_restart() {
     e.push_fix(fix_at(at(15.8), &clock));
     assert_eq!(e.follow_status(), None);
     assert_eq!(active(e.mark_mob()).suspended_route, None);
-    e.clear_mob().unwrap();
+    e.clear_mob(0).unwrap();
     drop(e);
     let e = open(config(dir.path(), &clock));
     assert_eq!(e.active_route_id(), None);
@@ -3590,7 +3590,7 @@ fn finished_suspended_route_is_not_offered_after_restart() {
         .unwrap();
     let e = open(config(dir.path(), &clock));
     assert_eq!(active(e.mob_state()).suspended_route, None);
-    assert_eq!(e.clear_mob().unwrap().resume_route, None);
+    assert_eq!(e.clear_mob(0).unwrap().resume_route, None);
     assert_eq!(safety_value(&dir, "follow_suspended"), None);
 }
 
@@ -3603,7 +3603,7 @@ fn route_edited_during_mob_resumes_with_its_new_points() {
     edited.points[1].pos = at(16.5);
     edited.points[1].name = "Z".into();
     e.save_route(&edited).unwrap();
-    e.clear_mob().unwrap();
+    e.clear_mob(0).unwrap();
     e.resume_suspended_route().unwrap();
     assert_eq!(e.active_route_id(), Some(r.id));
     let saved = safety_value(&dir, "follow").unwrap();
@@ -3636,7 +3636,7 @@ fn route_edited_during_mob_resumes_with_its_new_points_after_restart() {
     edited.points[1].pos = at(16.5);
     edited.points[1].name = "Z".into();
     e.save_route(&edited).unwrap();
-    e.clear_mob().unwrap();
+    e.clear_mob(0).unwrap();
     e.resume_suspended_route().unwrap();
     expect_new_points(&e, &clock);
 }
@@ -3647,7 +3647,7 @@ fn unedited_route_resumes_where_it_was() {
     e.mark_mob();
     // Saved again, unchanged (e.g. edit mode opened and closed).
     e.save_route(&r).unwrap();
-    e.clear_mob().unwrap();
+    e.clear_mob(0).unwrap();
     e.resume_suspended_route().unwrap();
     clock.advance(1);
     e.push_fix(fix_at(at(15.55), &clock));
@@ -3666,7 +3666,7 @@ fn route_gone_from_main_resumes_from_the_saved_copy() {
     c.execute("DELETE FROM routes", []).unwrap();
     drop(c);
     let e = open(config(dir.path(), &clock));
-    e.clear_mob().unwrap();
+    e.clear_mob(0).unwrap();
     e.resume_suspended_route().unwrap();
     assert_eq!(e.active_route_id(), Some(r.id));
     clock.advance(1);
@@ -3690,7 +3690,7 @@ fn route_edited_during_mob_while_the_safety_file_fails_resumes_new_after_a_kill(
     drop(e);
     let e = open(config(dir.path(), &clock));
     assert!(e.wait_for_data_open(std::time::Duration::from_secs(10)));
-    e.clear_mob().unwrap();
+    e.clear_mob(0).unwrap();
     e.resume_suspended_route().unwrap();
     expect_new_points(&e, &clock);
 }
@@ -3714,7 +3714,7 @@ fn active_route_is_the_copy_that_is_followed() {
     // Suspended by a MOB: nothing is followed.
     e.mark_mob();
     assert_eq!(e.active_route(), None);
-    e.clear_mob().unwrap();
+    e.clear_mob(0).unwrap();
     e.resume_suspended_route().unwrap();
     assert_eq!(e.active_route(), Some(r));
     e.deactivate_route();
@@ -3759,7 +3759,7 @@ fn unedited_route_keeps_its_progress_across_a_restart_during_mob() {
     assert!(e.wait_for_data_open(std::time::Duration::from_secs(10)));
     // Saved again, unchanged, after the restart.
     e.save_route(&e.get_route(r.id).unwrap()).unwrap();
-    e.clear_mob().unwrap();
+    e.clear_mob(0).unwrap();
     e.resume_suspended_route().unwrap();
     clock.advance(1);
     e.push_fix(fix_at(at(lats[0] + 0.005), &clock));
@@ -3778,7 +3778,7 @@ fn renamed_route_during_mob_keeps_its_progress() {
         active(e.mob_state()).suspended_route.as_deref(),
         Some("Evening run")
     );
-    e.clear_mob().unwrap();
+    e.clear_mob(0).unwrap();
     e.resume_suspended_route().unwrap();
     assert_eq!(e.active_route(), Some(renamed));
     clock.advance(1);

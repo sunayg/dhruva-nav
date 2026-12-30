@@ -164,7 +164,7 @@ class _RoutesScreenState extends State<RoutesScreen> {
       if (show) _show(route);
     } catch (e) {
       if (mounted && seq == _openSeq) {
-        setState(() => _error = 'Could not read the route: ${errorText(e)}');
+        setState(() => _error = failedText('Could not read the route', e));
       }
     }
   }
@@ -380,7 +380,7 @@ class _RoutesScreenState extends State<RoutesScreen> {
       });
     } catch (e) {
       if (!mounted || generation != _generation) return;
-      setState(() => _error = 'Could not read the routes: ${errorText(e)}');
+      setState(() => _error = failedText('Could not read the routes', e));
     } finally {
       if (generation == _generation) _loading = false;
     }

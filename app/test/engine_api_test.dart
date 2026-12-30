@@ -341,7 +341,7 @@ void main() {
     api.moveMobMark(id, const LatLonDto(lat: 1, lon: 2));
     expect(api.mobState().marks.single.pos, const LatLonDto(lat: 1, lon: 2));
     expect(() => api.setMobTarget('nope'), throwsA(isA<BridgeError>()));
-    final r = await api.clearMob();
+    final r = await api.clearMob(0);
     expect(r.saved, 1);
     expect(api.mobState().active, isFalse);
     expect(api.mobCalls, contains('silenceMob'));
@@ -354,7 +354,7 @@ void main() {
       kind: BridgeErrorKind.store,
       message: 'disk full',
     );
-    await expectLater(api.clearMob(), throwsA(isA<BridgeError>()));
+    await expectLater(api.clearMob(0), throwsA(isA<BridgeError>()));
     expect(api.mobState().active, isTrue);
   });
 

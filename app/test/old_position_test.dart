@@ -178,7 +178,7 @@ void main() {
           expect(_lastPos, findsNothing);
           expect(_strip, findsNothing);
           expect(find.byIcon(Icons.gps_off), findsNothing);
-          expect(centre('Following boat'), findsOneWidget);
+          expect(centre('Centred on boat'), findsOneWidget);
         }
 
         void expectOld(WidgetTester tester) {
@@ -190,7 +190,7 @@ void main() {
           expect(_oldBoat, findsOneWidget);
           expect(_boat, findsNothing);
           expect(centre('Last position'), findsOneWidget);
-          expect(centre('Following boat'), findsNothing);
+          expect(centre('Centred on boat'), findsNothing);
           expect(_readout, findsNothing);
           expect(_strip, findsOneWidget);
         }
@@ -295,7 +295,7 @@ void main() {
           expect(_boat, findsOneWidget);
           expect(_oldBoat, findsNothing);
           expect(_lastPos, findsNothing);
-          expect(centre('Following boat'), findsOneWidget);
+          expect(centre('Centred on boat'), findsOneWidget);
           expect(_noPosition, findsNothing);
 
           // Stopping it takes the pretend position away.

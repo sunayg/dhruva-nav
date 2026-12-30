@@ -22,7 +22,10 @@ const mobPendingText = 'Position pending';
 const mobWaitingForGpsText = 'Waiting for GPS';
 const mobPlacedByHandText = 'Placed by hand';
 const mobMovedByHandText = 'Moved by hand';
-const mobGpsLostText = 'GPS LOST — numbers are from the last fix';
+const mobGpsLostText = 'GPS LOST. Old position.';
+
+/// Said instead of [mobGpsLostText] when there is no old position to speak of.
+const mobNoGpsNoPositionText = 'NO GPS. No position yet.';
 const mobPoorAccuracyText = 'POOR GPS ACCURACY — numbers may be wrong';
 const mobNoPositionText = 'No position — place the mark by hand';
 
@@ -80,8 +83,8 @@ const mobSoundMayBeOnBlock = (
 );
 
 /// The notice that only repeats what the alarm block says for [c].
-String? mobCauseNotice(MobAlarmCause? c) => switch (c) {
-  MobAlarmCause.gpsLost => mobGpsLostText,
+String? mobCauseNotice(MobAlarmCause? c, MobStateDto s) => switch (c) {
+  MobAlarmCause.gpsLost => mobGpsLostNotice(s),
   MobAlarmCause.poorAccuracy => mobPoorAccuracyText,
   MobAlarmCause.stateLost => mobStateLostText,
   MobAlarmCause.monitorLost => mobMonitorLostText,
@@ -241,6 +244,17 @@ bool mobGpsLost(MobStateDto s) =>
 bool mobNeedsPlacing(MobStateDto s) =>
     mobTarget(s)?.pos == null && mobTarget(s) != null;
 
+/// GPS is lost and the target has neither a position nor a last known one.
+/// One notice then says both things.
+bool mobGpsLostWithNoPosition(MobStateDto s) {
+  final target = mobTarget(s);
+  return mobGpsLost(s) && target != null && mobShownPosition(target) == null;
+}
+
+/// What the GPS lost notice says.
+String mobGpsLostNotice(MobStateDto s) =>
+    mobGpsLostWithNoPosition(s) ? mobNoGpsNoPositionText : mobGpsLostText;
+
 /// The notes that must come first, before the label and the numbers, so a
 /// capped strip never scrolls them away: why a place-by-hand did nothing,
 /// state lost, monitor lost, the sound error, MOB NOT SAVED, GPS lost or poor
@@ -255,7 +269,7 @@ List<String> mobUrgentNotices(MobWatch mob) {
     if (mob.monitorLost) mobMonitorLostText,
     if (mob.soundError != null) mob.soundError!,
     if (s.saveError != null) mobSavedErrorText,
-    if (mobGpsLost(s)) mobGpsLostText,
+    if (mobGpsLost(s)) mobGpsLostNotice(s),
     if (s.causes.any((c) => c.kind == MobCauseKind.poorAccuracy))
       mobPoorAccuracyText,
   ];
