@@ -10,6 +10,7 @@ import 'package:dhruva/plugins/panel_units.dart';
 import 'package:dhruva/plugins/panel_rows.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
@@ -850,14 +851,20 @@ void main() {
     await start(tester, v);
     final offer = find.byKey(const Key('outsideButton_${_id}_get'));
     final centre = tester.getCenter(find.byType(FlutterMap));
-    await tester.tapAt(centre);
+    // In the menu of the place: a tap on open water opens nothing.
+    Future<void> menuAt() => tester.tapAt(
+      centre,
+      buttons: kSecondaryButton,
+      kind: PointerDeviceKind.mouse,
+    );
+    await menuAt();
     await tester.pumpAndSettle(const Duration(milliseconds: 400));
     expect(offer, findsNothing);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
 
     api.shownAreasByPlugin[_id] = const [];
-    await tester.tapAt(centre);
+    await menuAt();
     await tester.pumpAndSettle(const Duration(milliseconds: 400));
     expect(offer, findsOneWidget);
     expect(tester.getSize(offer).height, greaterThanOrEqualTo(v.floor));

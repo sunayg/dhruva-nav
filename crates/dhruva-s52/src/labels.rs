@@ -3,7 +3,8 @@
 //! Label placement: point symbols and texts are placed one by one. A
 //! forced label is always placed; the builder forces every symbol (ruling
 //! R17), so only a text whose box overlaps a box already placed is
-//! dropped. Placed symbols still reserve their boxes.
+//! dropped (a major light's text only for a danger or another text). Placed symbols
+//! still reserve their boxes.
 //!
 //! Boxes are in tile units. A label's own boxes never collide with each
 //! other, nor with other labels of the same feature (a buoy's name may
@@ -32,6 +33,18 @@ impl Rect {
     }
 }
 
+/// What a label is dropped for when it would overlap it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum GivesWay {
+    /// A symbol: always placed.
+    Never,
+    /// The text of a major light: placed over marks and depth figures, not
+    /// over a danger or a text.
+    ToDangers,
+    /// Any other text.
+    ToAll,
+}
+
 /// Side of a grid bucket, in tile units.
 const BUCKET: f64 = 512.0;
 /// Buckets a box may span on each axis before it is put in one big list
@@ -41,7 +54,8 @@ const MAX_SPAN: i64 = 32;
 /// The boxes placed so far, in a coarse grid for quick search.
 #[derive(Default)]
 pub(crate) struct Placer {
-    placed: Vec<(Rect, u64)>,
+    /// The box, its owner, and whether a major light's text gives way to it.
+    placed: Vec<(Rect, u64, bool)>,
     grid: HashMap<(i64, i64), Vec<usize>>,
     big: Vec<usize>,
 }
@@ -53,10 +67,10 @@ impl Placer {
         (s.2 - s.0 <= MAX_SPAN && s.3 - s.1 <= MAX_SPAN).then_some(s)
     }
 
-    fn collides(&self, r: &Rect, owner: u64) -> bool {
+    fn collides(&self, r: &Rect, owner: u64, solid_only: bool) -> bool {
         let hit = |i: &usize| {
-            let (p, o) = &self.placed[*i];
-            *o != owner && p.overlaps(r)
+            let (p, o, solid) = &self.placed[*i];
+            *o != owner && (*solid || !solid_only) && p.overlaps(r)
         };
         if self.big.iter().any(hit) {
             return true;
@@ -69,9 +83,9 @@ impl Placer {
         }
     }
 
-    fn add(&mut self, r: Rect, owner: u64) {
+    fn add(&mut self, r: Rect, owner: u64, solid: bool) {
         let i = self.placed.len();
-        self.placed.push((r, owner));
+        self.placed.push((r, owner, solid));
         match Self::span(&r) {
             Some((x0, y0, x1, y1)) => {
                 for x in x0..=x1 {
@@ -85,18 +99,23 @@ impl Placer {
     }
 
     /// Places a label made of `boxes` for feature `owner`. Returns false
-    /// (and places nothing) when a box overlaps one of another feature,
-    /// unless `force`: a forced label is always placed. A box that is not
-    /// finite is never placed.
-    pub fn place(&mut self, boxes: &[Rect], owner: u64, force: bool) -> bool {
+    /// (and places nothing) when a box overlaps one of another feature that
+    /// `gives_way` counts. `danger`: it is a wreck's, rock's or
+    /// obstruction's symbol. A box that is not finite is never placed.
+    pub fn place(&mut self, boxes: &[Rect], owner: u64, gives_way: GivesWay, danger: bool) -> bool {
         if boxes.iter().any(|r| !r.finite()) {
             return false;
         }
-        if !force && boxes.iter().any(|r| self.collides(r, owner)) {
+        let blocked = match gives_way {
+            GivesWay::Never => false,
+            GivesWay::ToDangers => boxes.iter().any(|r| self.collides(r, owner, true)),
+            GivesWay::ToAll => boxes.iter().any(|r| self.collides(r, owner, false)),
+        };
+        if blocked {
             return false;
         }
         for r in boxes {
-            self.add(*r, owner);
+            self.add(*r, owner, gives_way != GivesWay::Never || danger);
         }
         true
     }
@@ -118,17 +137,17 @@ mod tests {
     #[test]
     fn second_overlapping_box_is_dropped() {
         let mut p = Placer::default();
-        assert!(p.place(&[r(0.0, 0.0)], 1, false));
-        assert!(!p.place(&[r(5.0, 5.0)], 2, false));
+        assert!(p.place(&[r(0.0, 0.0)], 1, GivesWay::ToAll, false));
+        assert!(!p.place(&[r(5.0, 5.0)], 2, GivesWay::ToAll, false));
         // Touching is not overlapping.
-        assert!(p.place(&[r(10.0, 0.0)], 3, false));
+        assert!(p.place(&[r(10.0, 0.0)], 3, GivesWay::ToAll, false));
         // Same feature: allowed.
-        assert!(p.place(&[r(-2.0, 2.0)], 1, false));
+        assert!(p.place(&[r(-2.0, 2.0)], 1, GivesWay::ToAll, false));
         // Forced: always.
-        assert!(p.place(&[r(1.0, 1.0)], 4, true));
+        assert!(p.place(&[r(1.0, 1.0)], 4, GivesWay::Never, false));
         // Across buckets.
-        assert!(p.place(&[r(1000.0, 1000.0)], 5, false));
-        assert!(!p.place(&[r(1005.0, 995.0)], 6, false));
+        assert!(p.place(&[r(1000.0, 1000.0)], 5, GivesWay::ToAll, false));
+        assert!(!p.place(&[r(1005.0, 995.0)], 6, GivesWay::ToAll, false));
         // A huge box.
         let huge = Rect {
             x0: -1e9,
@@ -136,7 +155,20 @@ mod tests {
             x1: 1e9,
             y1: 1e9,
         };
-        assert!(!p.place(&[huge], 7, false));
-        assert!(!p.place(&[r(f64::NAN, 0.0)], 8, true));
+        assert!(!p.place(&[huge], 7, GivesWay::ToAll, false));
+        assert!(!p.place(&[r(f64::NAN, 0.0)], 8, GivesWay::Never, false));
+    }
+
+    #[test]
+    fn a_major_lights_text_gives_way_to_dangers_and_texts() {
+        let mut p = Placer::default();
+        assert!(p.place(&[r(0.0, 0.0)], 1, GivesWay::Never, false));
+        assert!(p.place(&[r(5.0, 5.0)], 2, GivesWay::ToDangers, false));
+        // Not over a rock.
+        assert!(p.place(&[r(100.0, 0.0)], 5, GivesWay::Never, true));
+        assert!(!p.place(&[r(105.0, 5.0)], 6, GivesWay::ToDangers, false));
+        // Not over another text, a major light's or not.
+        assert!(!p.place(&[r(12.0, 12.0)], 3, GivesWay::ToDangers, false));
+        assert!(!p.place(&[r(12.0, 12.0)], 4, GivesWay::ToAll, false));
     }
 }

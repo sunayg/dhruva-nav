@@ -54,4 +54,13 @@ void main() {
     await File('${dir.path}/bearings').writeAsString('sideways');
     expect((await FileUiPrefsStore.load(dir)).bearings, BearingMode.trueOnly);
   });
+
+  test('hold_hint_file_round_trip', () async {
+    final dir = await Directory.systemTemp.createTemp('dhruva-ui');
+    addTearDown(() => dir.delete(recursive: true));
+
+    expect((await FileUiPrefsStore.load(dir)).holdHintSeen, isFalse);
+    await FileUiPrefsStore(dir).saveHoldHintSeen();
+    expect((await FileUiPrefsStore.load(dir)).holdHintSeen, isTrue);
+  });
 }

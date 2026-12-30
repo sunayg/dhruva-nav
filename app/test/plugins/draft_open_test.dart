@@ -500,15 +500,18 @@ void main() {
         both('a failed save says why and leaves it in the strip', (
           tester,
         ) async {
+          button(saves: true);
           await start(tester, v);
+          await openPanel(tester);
           api.savePressedError = const BridgeError(
             kind: BridgeErrorKind.invalidInput,
             message: 'The disk is full',
           );
           await toSave(tester);
-          expect(find.text('The disk is full'), findsOneWidget);
+          // Not under the panel's sheet.
+          expect(find.text('The disk is full').hitTestable(), findsOneWidget);
           expect(find.text('Route saved'), findsNothing);
-          expect(find.byKey(_strip), findsOneWidget);
+          expect(find.byKey(_strip).hitTestable(), findsOneWidget);
           expect(find.byKey(_sheet), findsNothing);
         });
       });

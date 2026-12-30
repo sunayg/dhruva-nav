@@ -14,6 +14,7 @@ import 'package:dhruva/map/chart_objects_sheet.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -67,6 +68,8 @@ ObjectsAtDto answer(
   ),
   objects: objects,
   main: _mainOf(objects),
+  // As the engine says it: a depth area is not something drawn.
+  onObject: _mainOf(objects) != null,
   depthMinM: objects.any((o) => o.classAcronym == 'DEPARE') ? 5 : null,
   depthMaxM: objects.any((o) => o.classAcronym == 'DEPARE') ? 10 : null,
 );
@@ -122,6 +125,26 @@ void main() {
 
   Future<void> tapChart(WidgetTester tester, [Offset by = Offset.zero]) async {
     await tester.tapAt(tester.getCenter(find.byType(FlutterMap)) + by);
+    await tester.pump(const Duration(milliseconds: 500));
+  }
+
+  /// The sheet of a place with nothing drawn: right click, then Info.
+  Future<void> info(WidgetTester tester) async {
+    await tester.ensureVisible(find.byKey(const Key('placeInfo')));
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('placeInfo')));
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> rightClick(
+    WidgetTester tester, [
+    Offset by = Offset.zero,
+  ]) async {
+    await tester.tapAt(
+      tester.getCenter(find.byType(FlutterMap)) + by,
+      buttons: kSecondaryButton,
+      kind: PointerDeviceKind.mouse,
+    );
     await tester.pump(const Duration(milliseconds: 500));
   }
 
@@ -295,7 +318,8 @@ void main() {
         asLinux();
         api.objectsAtResult = answer([_depth], scale: null);
         await pumpApp(tester, density);
-        await tapChart(tester);
+        await rightClick(tester);
+        await info(tester);
         await unfold(tester);
 
         expect(
@@ -331,8 +355,9 @@ void main() {
             screen: screen,
             gpsOff: ValueNotifier(GpsOff.locationOff),
           );
-          await tapChart(tester);
+          await rightClick(tester);
           await tester.pumpAndSettle();
+          await info(tester);
 
           await unfold(tester);
           final sheet = find.byType(BottomSheet);
@@ -420,12 +445,14 @@ void main() {
         api.onObjectsAt = (_, _) => pending.removeAt(0).future;
         await pumpApp(tester, density);
         await tapChart(tester, const Offset(-100, 0));
-        await tapChart(tester, const Offset(100, 0));
+        // Open water: only the menu's Info shows it.
+        await rightClick(tester, const Offset(100, 0));
         expect(api.objectsAtRequests, hasLength(2));
 
         // The second answer arrives first, the first one last.
         second.complete(answer([_depth]));
         await tester.pumpAndSettle();
+        await info(tester);
         expect(find.text('5 to 10 m'), findsOneWidget);
         first.complete(answer([_buoy]));
         await tester.pumpAndSettle();
@@ -441,7 +468,8 @@ void main() {
         api.onObjectsAt = (_, _) => pending.removeAt(0).future;
         await pumpApp(tester, density);
         await tapChart(tester, const Offset(-100, 0));
-        await tapChart(tester, const Offset(100, 0));
+        // Open water: only the menu's Info shows it.
+        await rightClick(tester, const Offset(100, 0));
 
         // The first answer arrives while the second is still out.
         first.complete(answer([_buoy]));
@@ -449,6 +477,7 @@ void main() {
         expect(find.byType(ChartObjectsSheet), findsNothing);
         second.complete(answer([_depth]));
         await tester.pumpAndSettle();
+        await info(tester);
         expect(find.text('5 to 10 m'), findsOneWidget);
         expect(find.text('Gong 4'), findsNothing);
       });
@@ -480,7 +509,8 @@ void main() {
           _depth,
         ], warning: 'US5NY1BE.002 failed: may be out of date');
         await pumpApp(tester, density);
-        await tapChart(tester);
+        await rightClick(tester);
+        await info(tester);
 
         final warning = find.text('US5NY1BE.002 failed: may be out of date');
         expect(warning, findsOneWidget);

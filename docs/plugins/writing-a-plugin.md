@@ -345,7 +345,8 @@ ui::set_chart_buttons(&[ChartButton {
   press it may start a job. So no panel of yours may be named
   `chart-buttons`.
 - `outside_only` shows the button only when the middle of the chart is
-  outside every field you show.
+  outside every field you show. It is also in the menu of a held or right
+  clicked place that is outside them.
 - If you draw on the chart (features in your layers, or fields you show), your
   buttons are hidden while none of it touches the chart in view. A feature
   counts by the box round it, at any chart time and also while the person has
@@ -389,9 +390,10 @@ The sample `plugins/chart-buttons/` uses all of this.
 
 ### A button on a tapped place
 
-A tap on the chart opens a sheet about that place. A command with
-`takes_position` that is not a job is a button at the top of it, named by its
-`title`. There is nothing else to set up:
+Holding a place on the chart, or a right click, opens a menu for it, and a tap
+on a drawn object or a saved mark opens its sheet. A command with
+`takes_position` that is not a job is a button in that menu and at the top of
+those sheets, named by its `title`. There is nothing else to set up:
 
 ```rust
 CommandInfo {

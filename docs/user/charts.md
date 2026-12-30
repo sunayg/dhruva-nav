@@ -256,12 +256,17 @@ and what is still in force.
 
 ## What's on the chart
 
-Tap a vector chart to see what is under your finger. A buoy or beacon
-shows its name, its light as on a paper chart (`Fl R 4s 4M`) and the depth
-there. A sector light has one line for each sector, with the bearings it is
-seen on, taken from the sea. A wreck or rock shows the depth over it, if the
-chart gives one. In open water the depth is the title. What the chart does
-not say is left out.
+Tap something drawn on a vector chart, such as a buoy, a light or a wreck,
+to see what it is. A buoy or beacon shows its name, its light as on a paper
+chart (`Fl R 4s 4M`) and the depth there. A sector light has one line for
+each sector, with the bearings it is seen on, taken from the sea. A wreck or
+rock shows the depth over it, if the chart gives one. What the chart does not
+say is left out.
+
+A tap on open water or land does nothing. To see what is there, press and
+hold (with a mouse, right click) and choose **Info**: in open water the depth
+is the title. The chart's notes and areas such as a restricted area are under
+**Info** too.
 If the sheet would cover the spot you tapped, the chart moves so you can
 still see it. The same goes for a mark's sheet and a tide station's.
 
@@ -276,7 +281,8 @@ A vector chart may carry a note, shown at the top:
 
 ### Adjusting a CM93 area
 
-CM93 charts can be offset from GPS positions. Tap the chart, open
+CM93 charts can be offset from GPS positions. Tap an object on the chart (or
+hold and choose **Info**), open
 **Details**, then **Adjust position**. Set **East** and **North** in metres
 until the chart lines up, then **Save**. **Reset to 0** removes the
 offset. The sheet of a tapped object then says `Position adjusted by you`

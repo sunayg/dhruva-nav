@@ -191,6 +191,8 @@ void main() {
       });
 
       both('a miss leaves the tap to the chart', (tester) async {
+        // Something drawn there: the chart's tap opens its sheet.
+        api.objectsAtResult = const ObjectsAtDto(objects: [], onObject: true);
         api.placeButtonList = const [
           PlaceButtonDto(plugin: ringsId, command: 'go', title: 'Go there'),
         ];

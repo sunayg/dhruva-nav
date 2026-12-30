@@ -5,8 +5,8 @@
 
 use dhruva_core::{Bounds, LatLon, TileId, lonlat_to_world_px, world_px_to_lonlat};
 use dhruva_s52::{
-    DisplayCategory, DrawItem, DrawList, Library, PickRequest, S52Settings, VectorRequest,
-    build_draw_list, pick, view_scale,
+    DisplayCategory, DrawItem, DrawList, LOGICAL_PX_PER_MM, Library, PickRequest, S52Settings,
+    VectorRequest, build_draw_list, pick, view_scale,
 };
 use dhruva_s57::{CellSource, Feature, Geometry, PreparedCell, Prim, S57Cell};
 use std::collections::BTreeMap;
@@ -386,9 +386,9 @@ fn symbol_ids(list: &DrawList) -> Vec<u16> {
 }
 
 #[test]
-fn a_sectored_light_is_a_flare_above_160000() {
+fn a_minor_sectored_light_is_a_flare_above_160000() {
     let attrs: &[(&str, &str)] = &[
-        ("VALNMR", "15"),
+        ("VALNMR", "9"),
         ("COLOUR", "1"),
         ("LITCHR", "2"),
         ("SECTR1", "30"),
@@ -595,4 +595,230 @@ fn a_tap_gives_the_same_hits_whatever_the_symbol_size() {
     let (small, full) = (hits(150_000.0), hits(170_000.0));
     assert!(!small.is_empty());
     assert_eq!(small, full);
+}
+
+/// A light of `range` nm with a sector, on a tower that is not said to be
+/// conspicuous, with a row of buoys where its text goes.
+fn lighthouse(source: CellSource, range: &str, s: &S52Settings, scale: f64) -> DrawList {
+    lighthouse_in(view(scale), source, range, s)
+}
+
+fn lighthouse_in(
+    (t, ppm): (TileId, f32),
+    source: CellSource,
+    range: &str,
+    s: &S52Settings,
+) -> DrawList {
+    let mut features = vec![
+        backdrop(t),
+        feature("TOWERS", Point, &[("CATTOW", "1")], t),
+        feature(
+            "LIGHTS",
+            Point,
+            &[
+                ("VALNMR", range),
+                ("COLOUR", "1"),
+                ("LITCHR", "2"),
+                ("SIGPER", "10"),
+                ("SECTR1", "30"),
+                ("SECTR2", "120"),
+            ],
+            t,
+        ),
+    ];
+    for i in 0..40 {
+        let mut b = feature("BOYLAT", Point, BUOY.2, t);
+        let p = at_units(t, 2100.0 + 30.0 * f64::from(i), 2048.0);
+        b.geometry = Geometry::Point(p);
+        b.bounds = bounds_of(&[p]);
+        features.push(b);
+    }
+    let c = cell(source, t, features);
+    let req = VectorRequest {
+        tile: t,
+        settings: s.clone(),
+        px_per_mm: ppm,
+        clip_out: Vec::new(),
+    };
+    build_draw_list(&[&c], &req, lib())
+}
+
+fn with_light_text(category: DisplayCategory) -> S52Settings {
+    S52Settings {
+        category,
+        text: true,
+        show_light_descriptions: true,
+        ..standard()
+    }
+}
+
+fn light_texts(list: &DrawList) -> usize {
+    list.items
+        .iter()
+        .filter(|i| matches!(i, DrawItem::Text { text, .. } if text.starts_with("Fl")))
+        .count()
+}
+
+#[test]
+fn a_major_light_keeps_its_tower_and_sectors_at_every_scale() {
+    let s = standard();
+    let tower = {
+        let one = list_of(
+            CellSource::Cm93,
+            "TOWERS",
+            Point,
+            &[("CATTOW", "1")],
+            &s,
+            50_000.0,
+        );
+        symbol_ids(&one)[0]
+    };
+    for scale in [100_000.0, 161_000.0, 651_000.0, 3_000_000.0] {
+        let major = lighthouse(CellSource::Cm93, "10", &s, scale);
+        assert!(symbol_ids(&major).contains(&tower), "no tower, 1:{scale}");
+        assert!(lines(&major) > 0, "no sectors, 1:{scale}");
+    }
+    // Under 10 nm, or a range that is not known: as before.
+    for range in ["9.9", "", "x"] {
+        let minor = lighthouse(CellSource::Cm93, range, &s, 300_000.0);
+        assert!(!symbol_ids(&minor).contains(&tower), "tower, {range:?}");
+        assert_eq!(lines(&minor), 0, "sectors, {range:?}");
+    }
+}
+
+#[test]
+fn a_major_lights_text_is_not_dropped_for_the_marks_round_it() {
+    let s = with_light_text(DisplayCategory::Other);
+    for scale in [50_000.0, 300_000.0] {
+        let major = lighthouse(CellSource::Cm93, "23", &s, scale);
+        assert_eq!(light_texts(&major), 1, "1:{scale}");
+        let minor = lighthouse(CellSource::Cm93, "5", &s, scale);
+        assert_eq!(light_texts(&minor), 0, "1:{scale}");
+    }
+    // Light descriptions switched off stay off.
+    let off = S52Settings {
+        show_light_descriptions: false,
+        ..s
+    };
+    assert_eq!(
+        light_texts(&lighthouse(CellSource::Cm93, "23", &off, 50_000.0)),
+        0
+    );
+}
+
+#[test]
+fn a_major_light_without_a_tower_has_a_flare_in_its_ring() {
+    let s = standard();
+    let flare = lib().symbol("LIGHTS13").unwrap().id;
+    let attrs: &[(&str, &str)] = &[("VALNMR", "20"), ("COLOUR", "1"), ("LITCHR", "2")];
+    let bare = list_of(CellSource::Cm93, "LIGHTS", Point, attrs, &s, 300_000.0);
+    assert!(symbol_ids(&bare).contains(&flare), "an empty ring");
+    assert!(lines(&bare) > 0, "no ring");
+    let towered = lighthouse(CellSource::Cm93, "20", &s, 300_000.0);
+    assert!(!symbol_ids(&towered).contains(&flare));
+}
+
+#[test]
+fn a_major_lights_text_gives_way_to_other_texts() {
+    let s = with_light_text(DisplayCategory::Other);
+    let (t, ppm) = view(300_000.0);
+    let light = |dx: f64| {
+        let mut f = feature(
+            "LIGHTS",
+            Point,
+            &[
+                ("VALNMR", "20"),
+                ("COLOUR", "1"),
+                ("LITCHR", "2"),
+                ("SIGPER", "10"),
+            ],
+            t,
+        );
+        let p = at_units(t, 1500.0 + dx, 2048.0);
+        f.geometry = Geometry::Point(p);
+        f.bounds = bounds_of(&[p]);
+        f
+    };
+    let texts = |features: Vec<Feature>| {
+        let c = cell(CellSource::Cm93, t, features);
+        let req = VectorRequest {
+            tile: t,
+            settings: s.clone(),
+            px_per_mm: ppm,
+            clip_out: Vec::new(),
+        };
+        light_texts(&build_draw_list(&[&c], &req, lib()))
+    };
+    assert_eq!(texts(vec![backdrop(t), light(0.0)]), 1);
+    // Two so close that their texts would print over each other.
+    assert_eq!(texts(vec![backdrop(t), light(0.0), light(40.0)]), 1);
+}
+
+#[test]
+fn a_bridge_clearance_comes_before_a_major_lights_text() {
+    let s = with_light_text(DisplayCategory::Other);
+    let (t, ppm) = view(50_000.0);
+    let bridge = || feature("BRIDGE", Line, &[("VERCLR", "12.0"), ("CATBRG", "1")], t);
+    let clearances = |features: Vec<Feature>| {
+        let c = cell(CellSource::S57, t, features);
+        let req = VectorRequest {
+            tile: t,
+            settings: s.clone(),
+            px_per_mm: ppm,
+            clip_out: Vec::new(),
+        };
+        build_draw_list(&[&c], &req, lib())
+            .items
+            .iter()
+            .filter(|i| matches!(i, DrawItem::Text { text, .. } if text.starts_with("clr")))
+            .count()
+    };
+    let alone = clearances(vec![backdrop(t), bridge()]);
+    assert!(alone > 0, "no clearance to test with");
+    // Lights all round the bridge, so one text is sure to be in the way.
+    let mut features = vec![backdrop(t), bridge()];
+    for x in (1000..3200).step_by(100) {
+        for y in (1800..2300).step_by(100) {
+            let mut f = feature(
+                "LIGHTS",
+                Point,
+                &[
+                    ("VALNMR", "20"),
+                    ("COLOUR", "1"),
+                    ("LITCHR", "2"),
+                    ("SIGPER", "10"),
+                ],
+                t,
+            );
+            let p = at_units(t, f64::from(x), f64::from(y));
+            f.geometry = Geometry::Point(p);
+            f.bounds = bounds_of(&[p]);
+            features.push(f);
+        }
+    }
+    assert_eq!(clearances(features), alone);
+}
+
+#[test]
+fn a_major_lights_sector_keeps_its_dark_edge() {
+    for range in ["10", "14", "20"] {
+        // Zoom 10 at an ordinary pixel size, about 1:440 000.
+        let v = (tile_at(HOME, 10), LOGICAL_PX_PER_MM);
+        let list = lighthouse_in(v, CellSource::Cm93, range, &standard());
+        let mut widths: Vec<f32> = list
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                DrawItem::Line {
+                    width_px,
+                    dash: dhruva_s52::drawlist::LineKind::Solid,
+                    ..
+                } => Some(*width_px),
+                _ => None,
+            })
+            .collect();
+        widths.sort_by(f32::total_cmp);
+        let (thin, wide) = (widths[0], widths[widths.len() - 1]);
+        assert!(wide > thin * 1.5, "{range} nm: {widths:?}");
+    }
 }
