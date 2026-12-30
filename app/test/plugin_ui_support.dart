@@ -150,6 +150,7 @@ PluginManifestDto manifestOf({
   String name = 'Range rings',
   String version = '1.2.0',
   String author = 'Ana Author',
+  String? icon,
   List<PermissionDto> permissions = const [
     PermissionDto.position,
     PermissionDto.network,
@@ -164,6 +165,7 @@ PluginManifestDto manifestOf({
   version: version,
   api: '0.2.0',
   author: author,
+  icon: icon,
   licence: 'MIT',
   source: 'https://example.org/rings',
   description: 'Draws rings round the boat.',

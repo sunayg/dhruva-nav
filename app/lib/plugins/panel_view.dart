@@ -19,11 +19,13 @@ import '../mob/mob_scope.dart';
 import '../settings/ui_prefs.dart';
 import '../theme.dart';
 import '../widgets/dhruva_sheet.dart';
+import '../widgets/icon_title.dart';
 import 'off_frame.dart';
 import 'panel_rows.dart';
 import 'panel_units.dart';
 import 'panel_widgets.dart';
 import 'place_pick.dart' show PickPlace;
+import 'plugin_icon.dart';
 import 'plugin_widgets.dart' show stateWords;
 import 'plugins_screen.dart';
 import 'view_area.dart';
@@ -47,6 +49,7 @@ class PluginPanelView extends StatefulWidget {
     required this.api,
     required this.plugin,
     required this.pluginName,
+    this.icon,
     required this.panel,
     this.title,
     this.bearings = BearingMode.trueOnly,
@@ -75,6 +78,9 @@ class PluginPanelView extends StatefulWidget {
   /// The plugin's name: the header's words when the panel has no title of
   /// its own, and always read out with them.
   final String pluginName;
+
+  /// The icon name the plugin asks for; see [pluginIcon].
+  final String? icon;
   final String panel;
 
   /// The panel's own title, shown in the header.
@@ -382,9 +388,10 @@ class _PluginPanelViewState extends State<PluginPanelView> {
           child: Row(
             children: [
               Expanded(
-                child: Text(
-                  heading,
-                  key: const Key('pluginPanelName'),
+                child: IconTitle(
+                  icon: pluginIcon(widget.icon),
+                  title: heading,
+                  titleKey: const Key('pluginPanelName'),
                   semanticsLabel: heading == name ? name : '$heading, $name',
                   style: theme.textTheme.titleLarge?.copyWith(
                     fontWeight: FontWeight.w800,
@@ -549,6 +556,7 @@ class PluginSidePanel extends StatelessWidget {
     required this.api,
     required this.plugin,
     required this.pluginName,
+    this.icon,
     required this.panel,
     this.title,
     required this.bearings,
@@ -568,6 +576,7 @@ class PluginSidePanel extends StatelessWidget {
   final EngineApi api;
   final String plugin;
   final String pluginName;
+  final String? icon;
   final String panel;
   final String? title;
   final BearingMode bearings;
@@ -588,6 +597,7 @@ class PluginSidePanel extends StatelessWidget {
           api: api,
           plugin: plugin,
           pluginName: pluginName,
+          icon: icon,
           panel: panel,
           title: title,
           bearings: bearings,
@@ -613,6 +623,7 @@ Future<void> showPluginPanelSheet(
   required EngineApi api,
   required String plugin,
   required String pluginName,
+  String? icon,
   required String panel,
   String? title,
   required BearingMode bearings,
@@ -660,6 +671,7 @@ Future<void> showPluginPanelSheet(
               api: api,
               plugin: plugin,
               pluginName: pluginName,
+              icon: icon,
               panel: panel,
               title: title,
               bearings: bearings,

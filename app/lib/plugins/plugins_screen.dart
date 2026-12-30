@@ -13,6 +13,7 @@ import '../settings/settings_platform.dart';
 import '../theme.dart';
 import '../widgets/dhruva_page.dart';
 import 'install_screen.dart';
+import 'plugin_icon.dart';
 import 'plugin_settings_page.dart';
 import 'plugin_widgets.dart';
 
@@ -255,6 +256,8 @@ class _PluginsScreenState extends State<PluginsScreen> {
             constraints: BoxConstraints(minHeight: sizes.tile),
             child: Row(
               children: [
+                Icon(pluginIcon(p.icon), size: sizes.icon),
+                SizedBox(width: sizes.gap),
                 Expanded(
                   child: Padding(
                     padding: EdgeInsets.symmetric(vertical: sizes.gapSmall),
