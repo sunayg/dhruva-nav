@@ -41,6 +41,9 @@ const watching0 = AnchorStateDto(
   bearingDeg: 0,
 );
 
+/// Armed with no good fix since: the engine sends no distance.
+const waiting = AnchorStateDto(kind: AnchorStateKind.watching, isAlarm: false);
+
 AnchorStateDto watchingAt(double m, double deg) => AnchorStateDto(
   kind: AnchorStateKind.watching,
   isAlarm: false,
@@ -339,7 +342,7 @@ void main() {
   testWidgets('restored_watch_waits_for_gps', (tester) async {
     api.boat = true;
     api.fix = fixAt(15, 73.8); // from before the restart
-    api.anchor = watching0;
+    api.anchor = waiting;
     api.config = const AnchorConfigDto(
       anchor: LatLonDto(lat: 15, lon: 73.8),
       radiusM: 40,
@@ -347,6 +350,46 @@ void main() {
     await pumpApp(tester);
     await openAnchor(tester);
     expect(find.text('Waiting for GPS…'), findsWidgets);
+  });
+
+  // The engine says whether there is a fix: a distance, also 0 m.
+  testWidgets('simulator_at_rest_on_the_anchor_is_watching', (tester) async {
+    await armed(tester);
+    api.emitFix(
+      const PositionFixDto(
+        pos: LatLonDto(lat: 15, lon: 73.8),
+        sogKn: 0,
+        accuracyM: 5,
+        timeMs: 1766000000000,
+        source: FixSourceDto.simulator,
+      ),
+    );
+    api.emitAnchor(watching0);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(
+      find.textContaining('Watching — boat 0 m from anchor'),
+      findsWidgets,
+    );
+    expect(find.text('Waiting for GPS…'), findsNothing);
+  });
+
+  testWidgets('a_fix_the_engine_did_not_take_is_not_a_position', (
+    tester,
+  ) async {
+    await armed(tester);
+    api.emitFix(fixAt(15, 73.8));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('Waiting for GPS…'), findsWidgets);
+    expect(find.textContaining('from anchor'), findsNothing);
+  });
+
+  testWidgets('gps_lost_before_any_fix_still_alarms', (tester) async {
+    await armed(tester);
+    api.emitAnchor(gpsLost);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(player.plays, 1);
+    expect(find.byKey(const Key('alarmScreen')), findsOneWidget);
+    expect(find.text('Waiting for GPS…'), findsNothing);
   });
 
   // Amendment 3: a restore failure is unmissable and stays.

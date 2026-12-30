@@ -38,6 +38,9 @@ the user as slower); the drawing and arrow from engine state alone (chosen).
 - `AnchorState::Dragging` also carries the bearing from the anchor to the
   boat. `GpsLost` and `PoorAccuracy` carry the last good distance and bearing,
   if there was one. Display only: no alarm rule changes.
+- `AnchorState::Watching` carries no distance or bearing until a good fix
+  since arming; then it does, also at exactly 0 m. The app shows "Waiting for
+  GPS…" only while there is none.
 
 ## MOB screen
 

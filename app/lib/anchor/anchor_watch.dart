@@ -186,10 +186,6 @@ class AnchorWatch extends ChangeNotifier {
   /// and a change replaces [restoreError] (even one the crew dismissed).
   String? _engineRestoreError;
 
-  /// A fix has reached the watch since it was armed. Until then the
-  /// engine's distance is a placeholder 0 m.
-  bool hasFix = false;
-
   /// After an arm, fixes are ignored until the arm's own Anchor event: any
   /// fix before it in the (ordered) event stream predates the arm.
   bool _awaitArmEvent = false;
@@ -329,12 +325,13 @@ class AnchorWatch extends ChangeNotifier {
       alarmReason(s, outsideM: s == state ? outsideM : null);
 
   /// One line for the sheet and the chart: never "OK" in an alarm state and
-  /// never a placeholder distance before a fix.
+  /// no distance until the engine has had a good fix since arming (it then
+  /// sends one, also 0 m).
   String get statusText {
     if (state.isAlarm) return _reason(state);
     return switch (state.kind) {
       AnchorStateKind.disarmed => 'Anchor watch off',
-      _ when !hasFix => 'Waiting for GPS…',
+      _ when state.distanceM == null => 'Waiting for GPS…',
       _ =>
         'Watching — boat ${_metres(state.distanceM)} from anchor'
             '${_bearing(state.bearingDeg)}',
@@ -472,25 +469,22 @@ class AnchorWatch extends ChangeNotifier {
         if (showAlarmScreen) notifyListeners();
         if (f == null || !armed || _awaitArmEvent) return;
         // Simulator fixes stop reaching the watch once a device fix has
-        // (engine latch); they count only through a Watching distance.
+        // (engine latch): one cannot say where the boat is.
         if (f.source == FixSourceDto.simulator) return;
         // Display only; mirrors the engine's "good fix" rule.
         final r = config?.radiusM;
         final acc = f.accuracyM;
         if (acc != null && r != null && !(acc <= r / 2)) return;
-        var changed = !hasFix;
-        hasFix = true;
         if (_heldOutside(f) case final m when m != outsideM) {
           final nowOutside = outsideM == null && m != null;
           outsideM = m;
-          changed = true;
           // The notification says the same as the screen; updated once,
           // not on every fix (each update would alert again).
           if (nowOutside && sounding && alarm == state) {
             hub.updateAlarm(AlarmKind.anchor, alarmText);
           }
+          notifyListeners();
         }
-        if (changed) notifyListeners();
       case EngineEventKind.follow:
       case EngineEventKind.chartsChanged:
       case EngineEventKind.dataChanged:
@@ -536,7 +530,6 @@ class AnchorWatch extends ChangeNotifier {
     }
     state = s;
     if (s.kind == AnchorStateKind.disarmed) {
-      hasFix = false;
       _awaitArmEvent = false;
       config = null;
     } else {
@@ -547,11 +540,6 @@ class AnchorWatch extends ChangeNotifier {
         } catch (_) {
           config = null;
         }
-      }
-      // A distance or bearing other than the placeholder means a good fix.
-      if (s.kind == AnchorStateKind.watching &&
-          ((s.distanceM ?? 0) != 0 || (s.bearingDeg ?? 0) != 0)) {
-        hasFix = true;
       }
     }
     hub.setActive(AlarmKind.anchor, armed);
@@ -602,7 +590,6 @@ class AnchorWatch extends ChangeNotifier {
       return 'Could not set the anchor alarm${_why(e)}.';
     }
     restoreError = null;
-    hasFix = false;
     _awaitArmEvent = true;
     _clearAck();
     offerRearm = false;

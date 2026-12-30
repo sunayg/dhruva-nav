@@ -1253,13 +1253,9 @@ class FakeEngineApi extends EngineApi {
     }
     config = AnchorConfigDto(anchor: pos, radiusM: radiusM);
     restoreError = null;
+    // As the engine: no distance until a good fix after arming.
     emitAnchor(
-      const AnchorStateDto(
-        kind: AnchorStateKind.watching,
-        isAlarm: false,
-        distanceM: 0,
-        bearingDeg: 0,
-      ),
+      const AnchorStateDto(kind: AnchorStateKind.watching, isAlarm: false),
     );
   }
 

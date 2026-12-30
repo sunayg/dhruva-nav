@@ -317,8 +317,8 @@ impl From<AnchorState> for AnchorStateDto {
                 bearing_deg,
             } => {
                 d.kind = AnchorStateKind::Watching;
-                d.distance_m = Some(distance_m);
-                d.bearing_deg = Some(bearing_deg);
+                d.distance_m = distance_m;
+                d.bearing_deg = bearing_deg;
             }
             AnchorState::Dragging {
                 distance_m,
