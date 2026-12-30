@@ -581,6 +581,9 @@ pub struct S52SettingsDto {
     /// Light descriptions. Optional in Dart (default off).
     #[frb(default = false)]
     pub show_light_descriptions: bool,
+    /// Depth numbers below the detail All. Optional in Dart (default off).
+    #[frb(default = false)]
+    pub show_soundings: bool,
 }
 
 impl From<S52Settings> for S52SettingsDto {
@@ -593,6 +596,7 @@ impl From<S52Settings> for S52SettingsDto {
             text: s.text,
             show_names: s.show_names,
             show_light_descriptions: s.show_light_descriptions,
+            show_soundings: s.show_soundings,
         }
     }
 }
@@ -607,6 +611,7 @@ impl From<S52SettingsDto> for S52Settings {
             text: s.text,
             show_names: s.show_names,
             show_light_descriptions: s.show_light_descriptions,
+            show_soundings: s.show_soundings,
         }
     }
 }
@@ -686,6 +691,11 @@ pub struct ChartObjectDto {
     /// A danger or a rule about the place: told whatever the tap was for.
     #[frb(default = false)]
     pub notice: bool,
+    /// A wreck, rock or obstruction whose depth the chart does not give.
+    #[frb(default = false)]
+    pub depth_unknown: bool,
+    /// How it sits to the water ("Covers and uncovers"), if the chart says.
+    pub water_level: Option<String>,
 }
 
 impl From<ChartObject> for ChartObjectDto {
@@ -707,6 +717,8 @@ impl From<ChartObject> for ChartObjectDto {
             light_lines: o.light_lines,
             sounding_m: o.sounding_m,
             notice: o.notice,
+            depth_unknown: o.depth_unknown,
+            water_level: o.water_level,
         }
     }
 }
@@ -2781,6 +2793,13 @@ impl DhruvaEngine {
             .into_iter()
             .flatten()
             .collect()
+    }
+
+    /// The colour ids (indexes into [`Self::s52_colours`], in fours) of
+    /// water shallower than the safety depth.
+    #[frb(sync)]
+    pub fn s52_shallow_colours(&self) -> Vec<u16> {
+        dhruva_s52::Library::builtin().shallow_colour_ids()
     }
 
     /// The S-52 symbol atlas of `mode`, as PNG bytes.
@@ -7350,6 +7369,7 @@ mod tests {
         }
         call!("overlay_packs_on", e.overlay_packs_on());
         call!("s52_colours", e.s52_colours(ColourModeDto::Day));
+        call!("s52_shallow_colours", e.s52_shallow_colours());
         call!("s52_atlas", e.s52_atlas(ColourModeDto::Day));
         call!("s52_symbols", e.s52_symbols());
         call!("s52_settings", e.s52_settings());
@@ -7607,6 +7627,7 @@ mod tests {
                 text: false,
                 show_names: true,
                 show_light_descriptions: false,
+                show_soundings: true,
             };
             assert_eq!(S52Settings::from(S52SettingsDto::from(s.clone())), s);
             let s = S52Settings {
