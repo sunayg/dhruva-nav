@@ -621,6 +621,23 @@ void main() {
       expect(m.simulated, isTrue);
     });
 
+    test('undo_mob_move_takes_back_the_last_move_only_once', () {
+      api.markMob();
+      final id = api.mob.marks.single.id;
+      final before = api.mob.marks.single;
+      // Placed by hand from pending, then moved.
+      api.moveMobMark(id, const LatLonDto(lat: 3, lon: 3));
+      final placed = api.mob.marks.single;
+      expect(before.pos, isNull);
+      api.moveMobMark(id, const LatLonDto(lat: 4, lon: 4));
+      api.undoMobMove(id);
+      expect(api.mob.marks.single, placed);
+      api.undoMobMove(id);
+      expect(api.mob.marks.single, before);
+      expect(() => api.undoMobMove(id), throwsA(isA<BridgeError>()));
+      expect(() => api.undoMobMove('nope'), throwsA(isA<BridgeError>()));
+    });
+
     test('mark_mob_while_active_unacknowledges_press_and_sounds', () {
       api.mob = _mob(
         sounding: false,

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Picking a spot for a MOB mark: the bar keeps clear of the chart's MOB
-// button and of the cross, on every screen, with the MOB strip up.
+// Placing a MOB mark by hand: the panel is under the chart, clear of the
+// red button and of the cross, on every screen, with the MOB strip up.
 
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
@@ -59,8 +59,7 @@ final _mob = find.byKey(const Key('mobButton')).hitTestable();
 final _bar = find.byKey(const Key('pickBar'));
 final _place = find.byKey(const Key('pickPlaceButton'));
 final _cancel = find.byKey(const Key('pickCancelButton'));
-const _long = 'Move the chart so the cross is on the spot for MOB 1.';
-const _short = 'Put the cross on the spot';
+const _words = 'Drag the chart until the cross is where they went in.';
 
 Future<void> _settle(WidgetTester tester) async {
   await tester.pump();
@@ -117,30 +116,24 @@ void main() {
     expect(_bar, findsOneWidget);
   }
 
-  /// The bar is whole on the chart, clear of MOB and of the cross, and its
-  /// buttons can be pressed.
+  /// The panel is whole on the screen, under the chart (so off the cross),
+  /// clear of MOB, and its buttons can be pressed.
   void check(WidgetTester tester, UiSize ui, Rect mob) {
     final sizes = ui == UiSize.compact
         ? DhruvaSizes.compact
         : DhruvaSizes.comfortable;
     final chart = tester.getRect(find.byType(FlutterMap));
     final bar = tester.getRect(_bar);
+    final screen = Offset.zero & tester.view.physicalSize;
     expect(_mob, findsOneWidget);
     expect(tester.getRect(_mob), mob, reason: 'MOB moved');
     expect(bar.overlaps(mob), isFalse, reason: 'bar $bar, MOB $mob');
     expect(
-      chart.contains(bar.topLeft) &&
-          bar.right <= chart.right &&
-          bar.bottom <= chart.bottom,
+      bar.top >= chart.bottom - 0.1 &&
+          bar.right <= screen.right &&
+          bar.bottom <= screen.bottom,
       isTrue,
-      reason: 'bar $bar on chart $chart',
-    );
-    // The test font is far wider than the app's, so only the middle of the
-    // cross, with some room round it, is asked for here.
-    expect(
-      bar.bottom,
-      lessThanOrEqualTo(chart.center.dy - sizes.gap),
-      reason: 'bar $bar, cross at ${chart.center}',
+      reason: 'bar $bar under chart $chart',
     );
     for (final button in [_place, _cancel]) {
       expect(button.hitTestable(), findsOneWidget, reason: '$button');
@@ -150,6 +143,15 @@ void main() {
       expect(r.top >= bar.top && r.bottom <= bar.bottom, isTrue);
     }
     expect(tester.takeException(), isNull);
+  }
+
+  /// The message with Undo leaves the red button alone.
+  void messageClearOfMob(WidgetTester tester, Rect mob) {
+    final message = find
+        .descendant(of: find.byType(SnackBar), matching: find.byType(Material))
+        .first;
+    expect(tester.getRect(message).overlaps(mob), isFalse);
+    expect(_mob, findsOneWidget);
   }
 
   Future<void> holdMob(WidgetTester tester) async {
@@ -184,15 +186,19 @@ void main() {
           await pick(tester);
           check(tester, ui, mob);
 
-          // The real buttons: place, say no to the question, cancel.
+          // The real buttons: place (no question), undo, cancel.
           await tester.tap(_place);
           await _settle(tester);
-          expect(find.byType(AlertDialog), findsOneWidget);
-          await tester.tap(find.byKey(const Key('cancelButton')));
+          expect(find.byType(AlertDialog), findsNothing);
+          expect(api.mobCalls, contains('moveMobMark'));
+          messageClearOfMob(tester, tester.getRect(_mob));
+          await tester.tap(find.widgetWithText(TextButton, 'Undo'));
           await _settle(tester);
+          check(tester, ui, mob);
           await holdMob(tester);
-          // The new mark is up; the pick goes on.
-          expect(_bar, findsOneWidget);
+          // A second person is marked, and placing has ended.
+          expect(_bar, findsNothing);
+          await pick(tester);
           await tester.tap(_cancel);
           await _settle(tester);
           expect(_bar, findsNothing);
@@ -200,9 +206,8 @@ void main() {
         });
       }
 
-      // At 200 % the MOB strip and the instruments leave a small phone
-      // little or no chart (not the bar's to mend): there nothing of the bar
-      // may overflow. With some chart left, both buttons can be pressed.
+      // At 200 % the strips take most of a small phone. Place, Cancel and
+      // the red button can still all be pressed.
       for (final size in const [
         Size(360, 640),
         Size(640, 360),
@@ -215,58 +220,50 @@ void main() {
 
         testWidgets('pick_bar_at_200_percent_text_$where', (tester) async {
           // Other parts of the chart page have their own trouble with text
-          // this big; only the bar is judged here.
+          // this big; only the panel is judged here.
           final errors = <String>[];
           final report = FlutterError.onError;
           FlutterError.onError = (e) => errors.add(e.toString());
           await pump(tester, size: size, ui: ui, linux: linux, textScale: 2);
           await pick(tester);
           FlutterError.onError = report;
-          expect(errors.where((e) => e.contains('chart_screen.dart')), isEmpty);
-          final chart = tester.getRect(find.byType(FlutterMap));
-          if (chart.height >= 100) {
-            expect(
-              tester.getRect(_bar).overlaps(tester.getRect(_mob)),
-              isFalse,
-            );
-            expect(_place.hitTestable(), findsOneWidget);
-            expect(_cancel.hitTestable(), findsOneWidget);
-            FlutterError.onError = (e) => errors.add(e.toString());
-            await tester.tap(_cancel);
-            await _settle(tester);
-            FlutterError.onError = report;
-            expect(_bar, findsNothing);
-          }
+          expect(
+            errors.where(
+              (e) =>
+                  e.contains('place_mark_panel.dart') ||
+                  e.contains('map_buttons.dart'),
+            ),
+            isEmpty,
+          );
+          expect(tester.getRect(_bar).overlaps(tester.getRect(_mob)), isFalse);
+          expect(_mob, findsOneWidget);
+          final side = ui == UiSize.compact
+              ? DhruvaSizes.compact.mobButton
+              : DhruvaSizes.comfortable.mobButton;
+          expect(tester.getSize(_mob), Size.square(side), reason: 'full size');
+          expect(_place.hitTestable(), findsOneWidget);
+          expect(_cancel.hitTestable(), findsOneWidget);
+          FlutterError.onError = (e) => errors.add(e.toString());
+          await tester.tap(_cancel);
+          await _settle(tester);
+          FlutterError.onError = report;
+          expect(_bar, findsNothing);
           debugDefaultTargetPlatformOverride = null;
         });
       }
     }
 
-    testWidgets('pick_bar_keeps_the_long_look_where_it_fits_${ui.name}', (
-      tester,
-    ) async {
-      // The test font is wider than the app's: a taller phone than the app
-      // needs for the long form.
-      await pump(tester, size: const Size(412, 1200), ui: ui, linux: false);
+    testWidgets('pick_bar_spans_the_width_${ui.name}', (tester) async {
+      await pump(tester, size: const Size(412, 915), ui: ui, linux: false);
       await pick(tester);
       final sizes = ui == UiSize.compact
           ? DhruvaSizes.compact
           : DhruvaSizes.comfortable;
-      final chart = tester.getRect(find.byType(FlutterMap));
       final bar = tester.getRect(_bar);
-      expect(find.text(_long), findsOneWidget);
-      expect(bar.left, chart.left + sizes.gap);
-      expect(bar.right, chart.right - sizes.gap);
+      expect(find.text(_words), findsOneWidget);
+      expect(bar.left, 0);
+      expect(bar.right, 412);
       expect(tester.getSize(_place).height, sizes.bigButton);
-    });
-
-    testWidgets('pick_bar_is_short_on_a_short_chart_${ui.name}', (
-      tester,
-    ) async {
-      await pump(tester, size: const Size(640, 360), ui: ui, linux: false);
-      await pick(tester);
-      expect(find.text(_short), findsOneWidget);
-      expect(find.text(_long), findsNothing);
     });
 
     // The MOB strip can start a pick while a route is drawn.
@@ -290,9 +287,8 @@ void main() {
           expect(bar.overlaps(mob), isFalse, reason: 'bar $bar, MOB $mob');
           expect(_place.hitTestable(), findsOneWidget);
           await holdMob(tester);
-          await tester.tap(_cancel);
-          await _settle(tester);
           expect(_bar, findsNothing);
+          expect(find.byType(RouteEditBar), findsOneWidget);
           expect(tester.takeException(), isNull);
         },
       );
