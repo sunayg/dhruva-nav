@@ -26,6 +26,8 @@ import 'panel_units.dart';
 import 'panel_widgets.dart';
 import 'place_pick.dart' show PickPlace;
 import 'plugin_icon.dart';
+import 'plugin_layers_list.dart';
+import 'plugin_settings_page.dart';
 import 'plugin_widgets.dart' show stateWords;
 import 'plugins_screen.dart';
 import 'view_area.dart';
@@ -124,9 +126,11 @@ class _PluginPanelViewState extends State<PluginPanelView> {
   /// Why there is no panel: the engine stopped the plugin.
   PluginStoppedDto? _stopped;
 
-  /// Listed in the Menu, and with something of its own to show or hide.
+  /// Listed in the Menu: the plugin's own screen.
   bool _menuPanel = false;
-  bool _draws = false;
+
+  /// The plugin declares a settings form.
+  bool _hasForm = false;
 
   @override
   void initState() {
@@ -134,21 +138,6 @@ class _PluginPanelViewState extends State<PluginPanelView> {
     _sub = widget.api.events().listen(_onEvent);
     widget.live?.addListener(_liveChanged);
     _read();
-    unawaited(_readDraws());
-  }
-
-  /// Fields, layers or chart buttons: what the plugin's one switch is for.
-  Future<void> _readDraws() async {
-    final plugin = widget.plugin;
-    try {
-      final draws =
-          widget.api.pluginChartButtons().any((b) => b.plugin == plugin) ||
-          (await widget.api.pluginLayers()).any((l) => l.plugin == plugin) ||
-          (await widget.api.fieldLayers()).any((f) => f.plugin == plugin);
-      if (mounted && plugin == widget.plugin) setState(() => _draws = draws);
-    } catch (e) {
-      debugPrint('Could not read what the plugin shows: $e');
-    }
   }
 
   void _liveChanged() {
@@ -167,7 +156,6 @@ class _PluginPanelViewState extends State<PluginPanelView> {
         !identical(old.api, widget.api) ||
         !identical(old.viewArea, widget.viewArea)) {
       _read();
-      unawaited(_readDraws());
     }
   }
 
@@ -183,16 +171,7 @@ class _PluginPanelViewState extends State<PluginPanelView> {
     if (e.kind != EngineEventKind.plugins || !mounted) return;
     final p = e.plugin;
     if (p == null) return;
-    if (p.kind == PluginEventKind.chartButtonsChanged ||
-        p.kind == PluginEventKind.fieldsChanged) {
-      unawaited(_readDraws());
-      return;
-    }
     if (p.plugin != widget.plugin) return;
-    if (p.kind == PluginEventKind.layerChanged ||
-        p.kind == PluginEventKind.stateChanged) {
-      unawaited(_readDraws());
-    }
     if ((p.kind == PluginEventKind.panelChanged && p.panel == widget.panel) ||
         p.kind == PluginEventKind.stateChanged) {
       setState(_read);
@@ -209,6 +188,12 @@ class _PluginPanelViewState extends State<PluginPanelView> {
     final info = _readInfo();
     _stopped = info?.stopped;
     _menuPanel = info?.menu ?? false;
+    _hasForm = false;
+    try {
+      _hasForm = widget.api.pluginSettingsSchema(widget.plugin) != null;
+    } catch (e) {
+      debugPrint('Could not read the settings: $e');
+    }
     if (_stopped != null) {
       _tree = null;
       _error = null;
@@ -289,32 +274,14 @@ class _PluginPanelViewState extends State<PluginPanelView> {
     }
   }
 
-  /// The plugin's one switch, first in its Menu panel.
-  Widget _showSwitch(BuildContext context) {
-    final sizes = DhruvaSizes.of(context);
-    var shown = true;
-    try {
-      shown = widget.api.pluginShown(widget.plugin);
-    } catch (e) {
-      debugPrint('Could not read the switch: $e');
-    }
-    if (shown && !_draws) return const SizedBox.shrink();
-    return SwitchListTile(
-      key: const Key('pluginPanelShown'),
-      contentPadding: EdgeInsets.symmetric(horizontal: sizes.gap),
-      minTileHeight: sizes.button,
-      title: const Text('Show on the chart'),
-      value: shown,
-      onChanged: (on) async {
-        try {
-          await widget.api.setPluginShown(widget.plugin, on);
-        } on BridgeError catch (e) {
-          if (mounted) _error = e.message;
-        }
-        if (mounted) setState(() {});
-      },
-    );
-  }
+  /// What stands first in the plugin's own screen, and scrolls with it.
+  /// Always one item, so the rows below keep their places.
+  Widget get _lead => _KeptAlive(
+    key: const Key('pluginPanelLead'),
+    child: _menuPanel
+        ? PluginChartControls(api: widget.api, plugin: widget.plugin)
+        : const SizedBox.shrink(),
+  );
 
   /// In place of the panel while its plugin is stopped. Nothing of the
   /// plugin's to press.
@@ -325,6 +292,7 @@ class _PluginPanelViewState extends State<PluginPanelView> {
     return ListView(
       padding: EdgeInsets.all(sizes.gap),
       children: [
+        _lead,
         Text('$name has stopped', style: sizes.rowTitle(theme.textTheme)),
         SizedBox(height: sizes.gapSmall),
         Text(
@@ -375,6 +343,22 @@ class _PluginPanelViewState extends State<PluginPanelView> {
     final name = widget.pluginName;
     final heading = title == null || title.isEmpty ? name : title;
     final items = _items;
+    final settings = _menuPanel && _hasForm
+        ? OutlinedButton(
+            key: const Key('pluginPanelSettings'),
+            style: OutlinedButton.styleFrom(
+              minimumSize: Size(sizes.buttonMinWidth, sizes.button),
+              tapTargetSize: MaterialTapTargetSize.padded,
+            ),
+            onPressed: () => unawaited(
+              openPlace<void>(
+                context,
+                (_) => PluginFormPage(api: widget.api, id: widget.plugin),
+              ),
+            ),
+            child: const Text('Settings'),
+          )
+        : null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -385,35 +369,55 @@ class _PluginPanelViewState extends State<PluginPanelView> {
             sizes.gapSmall,
             0,
           ),
-          child: Row(
-            children: [
-              Expanded(
-                child: IconTitle(
-                  icon: pluginIcon(widget.icon),
-                  title: heading,
-                  titleKey: const Key('pluginPanelName'),
-                  semanticsLabel: heading == name ? name : '$heading, $name',
-                  style: theme.textTheme.titleLarge?.copyWith(
-                    fontWeight: FontWeight.w800,
+          // Beside the title when there is room for both, else under it.
+          child: LayoutBuilder(
+            builder: (context, box) {
+              final beside =
+                  box.maxWidth >=
+                  MediaQuery.textScalerOf(context).scale(sizes.panelWidth - 40);
+              final row = Row(
+                children: [
+                  Expanded(
+                    child: IconTitle(
+                      icon: pluginIcon(widget.icon),
+                      title: heading,
+                      titleKey: const Key('pluginPanelName'),
+                      semanticsLabel: heading == name
+                          ? name
+                          : '$heading, $name',
+                      style: theme.textTheme.titleLarge?.copyWith(
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
                   ),
-                ),
-              ),
-              if (widget.mobInHeader && MobScope.maybeOf(context) != null) ...[
-                const MobHeaderButton(),
-                SizedBox(width: sizes.gapSmall),
-              ],
-              if (widget.onClose != null)
-                IconButton(
-                  key: const Key('pluginPanelClose'),
-                  tooltip: 'Close',
-                  constraints: BoxConstraints(
-                    minWidth: sizes.tapFloor,
-                    minHeight: sizes.tapFloor,
-                  ),
-                  icon: const Icon(Icons.close),
-                  onPressed: widget.onClose,
-                ),
-            ],
+                  if (settings != null && beside) ...[
+                    settings,
+                    SizedBox(width: sizes.gapSmall),
+                  ],
+                  if (widget.mobInHeader &&
+                      MobScope.maybeOf(context) != null) ...[
+                    const MobHeaderButton(),
+                    SizedBox(width: sizes.gapSmall),
+                  ],
+                  if (widget.onClose != null)
+                    IconButton(
+                      key: const Key('pluginPanelClose'),
+                      tooltip: 'Close',
+                      constraints: BoxConstraints(
+                        minWidth: sizes.tapFloor,
+                        minHeight: sizes.tapFloor,
+                      ),
+                      icon: const Icon(Icons.close),
+                      onPressed: widget.onClose,
+                    ),
+                ],
+              );
+              if (settings == null || beside) return row;
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [row, settings],
+              );
+            },
           ),
         ),
         if (_error != null)
@@ -428,17 +432,19 @@ class _PluginPanelViewState extends State<PluginPanelView> {
               ),
             ),
           ),
-        if (_menuPanel && _stopped == null) _showSwitch(context),
         Expanded(
           child: _stopped != null
               ? _stoppedBody(context, _stopped!)
               : _tree == null
-              ? Padding(
+              ? ListView(
                   padding: EdgeInsets.all(sizes.gap),
-                  child: Text(
-                    'Nothing to show. The plugin may be off.',
-                    style: sizes.rowDetail(theme.textTheme),
-                  ),
+                  children: [
+                    _lead,
+                    Text(
+                      'Nothing to show. The plugin may be off.',
+                      style: sizes.rowDetail(theme.textTheme),
+                    ),
+                  ],
                 )
               : _body(items, ctx),
         ),
@@ -490,8 +496,8 @@ class _PluginPanelViewState extends State<PluginPanelView> {
               child: ListView.builder(
                 controller: _scroll,
                 padding: padding,
-                itemCount: list.length,
-                itemBuilder: (context, i) => item(list[i]),
+                itemCount: list.length + 1,
+                itemBuilder: (context, i) => i == 0 ? _lead : item(list[i - 1]),
               ),
             ),
             if (pinned)
@@ -512,6 +518,28 @@ class _PluginPanelViewState extends State<PluginPanelView> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && height != _pinHeight) setState(() => _pinHeight = height);
     });
+  }
+}
+
+/// Keeps what is folded open while it is scrolled out of view.
+class _KeptAlive extends StatefulWidget {
+  const _KeptAlive({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  State<_KeptAlive> createState() => _KeptAliveState();
+}
+
+class _KeptAliveState extends State<_KeptAlive>
+    with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    return widget.child;
   }
 }
 
