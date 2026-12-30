@@ -8,7 +8,8 @@
 # DIR holds plugin.toml and plugin.wasm (and any other files the plugin
 # needs). The script adds a [files] table with the sha256 of every file
 # but plugin.toml, so DIR/plugin.toml must not have one. OUT defaults to
-# <id>-<version>.dhruvaplugin in the current folder.
+# <id>-<version>.dhruvaplugin in the current folder. A top-level key or
+# table that Dhruva does not know is refused: Dhruva would skip it.
 #
 # With -k, plugin.toml is signed with minisign (https://jedisct1.github.io/minisign/)
 # and the package gets plugin.toml.minisig and plugin.toml.pub. PUBLIC_KEY
@@ -16,7 +17,7 @@
 # `minisign -G` writes).
 set -euo pipefail
 
-usage() { sed -n '4,16p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '4,17p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
 dir="" out="" seckey="" pubkey=""
 while [ $# -gt 0 ]; do
@@ -32,7 +33,75 @@ done
 [ -n "$dir" ] || usage
 [ -f "$dir/plugin.toml" ] || { echo "no plugin.toml in $dir" >&2; exit 1; }
 [ -f "$dir/plugin.wasm" ] || { echo "no plugin.wasm in $dir" >&2; exit 1; }
-grep -q '^\[files\]' "$dir/plugin.toml" && { echo "plugin.toml must not have a [files] table; the script adds it" >&2; exit 1; }
+
+# The top-level keys and tables of plugin.toml that Dhruva reads ([files] is
+# added below). Keep in step with RawManifest in the engine's package.rs.
+known="id name version api author licence source description memory_mib storage_mib permissions network"
+
+# The first top-level key or table that is not in $known. It follows strings,
+# comments and brackets, so that text inside them is not read as a key. It
+# does not check that the file is good TOML; Dhruva does.
+unknown="$(awk -v known="$known" -v sq="'" '
+  # The first part of the key or table name that starts s.
+  function first_name(s,   q, end) {
+    q = substr(s, 1, 1)
+    if (q == "\"" || q == sq) {
+      s = substr(s, 2)
+      end = index(s, q)
+      return end ? substr(s, 1, end - 1) : s
+    }
+    sub(/[ \t]*[].=#].*$/, "", s)
+    return s
+  }
+  function check(name) {
+    if (!(name in ok)) { print name; exit }
+  }
+  BEGIN { split(known, list, " "); for (i in list) ok[list[i]] = 1 }
+  {
+    sub(/\r$/, "")
+    if (NR == 1) sub(/^\357\273\277/, "")
+    # A line starts a key or a table only outside strings and brackets.
+    if (mode == "" && depth == 0) {
+      s = $0
+      sub(/^[ \t]+/, "", s)
+      if (substr(s, 1, 1) == "[") {
+        sub(/^\[\[?[ \t]*/, "", s)
+        check(first_name(s))
+        in_table = 1
+        next
+      }
+      if (s != "" && substr(s, 1, 1) != "#" && !in_table) check(first_name(s))
+    }
+    len = length($0)
+    for (i = 1; i <= len; i++) {
+      c = substr($0, i, 1)
+      three = substr($0, i, 3)
+      if (mode == "") {
+        if (c == "#") break
+        if (three == "\"\"\"" || three == sq sq sq) { mode = three; i += 2 }
+        else if (c == "\"" || c == sq) mode = c
+        else if (c == "[" || c == "{") depth++
+        else if (c == "]" || c == "}") depth--
+      } else if (c == "\\" && substr(mode, 1, 1) == "\"") {
+        i++
+      } else if (length(mode) == 1) {
+        if (c == mode) mode = ""
+      } else if (three == mode) {
+        # Up to two more quotes may end the text of the string.
+        i += 2
+        while (substr($0, i + 1, 1) == substr(mode, 1, 1)) i++
+        mode = ""
+      }
+    }
+    if (length(mode) == 1) mode = ""
+  }
+' "$dir/plugin.toml")"
+case "$unknown" in
+  "") ;;
+  files) echo "plugin.toml must not have a [files] table; the script adds it" >&2; exit 1 ;;
+  *) echo "plugin.toml has a key or table Dhruva does not know: $unknown" >&2; exit 1 ;;
+esac
+
 for tool in zip sha256sum; do
   command -v "$tool" >/dev/null || { echo "needs $tool" >&2; exit 1; }
 done
