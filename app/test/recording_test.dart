@@ -121,7 +121,7 @@ void main() {
   tearDown(() => api.close());
 
   group('LiveTrack', () {
-    List<double> lats(LiveTrack t) => [for (final p in t.points) p.lat];
+    List<double> lats(LiveTrack t) => [for (final p in t.points) p.pos.lat];
 
     test('reads once for a new recording, then appends fixes', () async {
       api.recording = 'a';
@@ -146,8 +146,8 @@ void main() {
       await t.sync('a');
       t.onFix(_fix(50000));
       expect(t.points, hasLength(2000));
-      expect(t.points.first.lat, _at(20).lat);
-      expect(t.points.last.lat, _at(50000).lat);
+      expect(t.points.first.pos.lat, _at(20).lat);
+      expect(t.points.last.pos.lat, _at(50000).lat);
     });
 
     test('a fix the engine does not record is not drawn', () async {
@@ -226,6 +226,80 @@ void main() {
       t.onFix(_fix(0));
       t.onFix(_fix(20));
       expect(t.points, hasLength(2));
+    });
+  });
+
+  group('gaps', () {
+    List<int> segments(LiveTrack t) => [for (final p in t.points) p.segment];
+
+    Future<LiveTrack> recording(List<TrackPointDto> before) async {
+      api.recording = 'a';
+      api.recordingPoints = before;
+      final t = LiveTrack(api);
+      await t.sync('a');
+      return t;
+    }
+
+    test('more than 30 s starts a segment; 30 s does not', () async {
+      final t = await recording(const []);
+      t.onFix(_fixAt(0, 0));
+      t.onFix(_fixAt(20, 30));
+      t.onFix(_fixAt(40, 60.001));
+      t.onFix(_fixAt(60, 61));
+      expect(segments(t), [0, 0, 1, 1]);
+    });
+
+    test('a boat at rest is not a gap', () async {
+      final t = await recording(const []);
+      t.onFix(_fixAt(0, 0));
+      for (var s = 10; s <= 120; s += 10) {
+        t.onFix(_fixAt(1, s));
+      }
+      t.onFix(_fixAt(20, 130));
+      expect(segments(t), [0, 0]);
+    });
+
+    test('a point after a gap is kept even where the boat was', () async {
+      final t = await recording(const []);
+      t.onFix(_fixAt(0, 0));
+      t.onFix(_fixAt(1, 100));
+      expect(segments(t), [0, 1]);
+    });
+
+    test('poor fixes do not fill a gap', () async {
+      final t = await recording(const []);
+      t.onFix(_fixAt(0, 0));
+      for (var s = 10; s <= 60; s += 10) {
+        t.onFix(_fixAt(10, s, accuracyM: 500));
+      }
+      t.onFix(_fixAt(20, 61));
+      expect(segments(t), [0, 1]);
+    });
+
+    test('measured from the last point read', () async {
+      final t = await recording([
+        TrackPointDto(pos: _at(0), timeMs: _t0, segment: 4),
+      ]);
+      t.onFix(_fixAt(20, 40));
+      t.onFix(_fixAt(40, 41));
+      expect(segments(t), [4, 5, 5]);
+    });
+
+    test('a point read with no time starts no segment', () async {
+      final t = await recording([TrackPointDto(pos: _at(0))]);
+      t.onFix(_fixAt(20, 400));
+      expect(segments(t), [0, 0]);
+    });
+
+    test('the 2000 cap keeps the segments', () async {
+      final t = await recording([
+        for (var i = 0; i < 2000; i++)
+          TrackPointDto(pos: _at(i * 20), timeMs: _t0, segment: i < 2 ? 0 : 1),
+      ]);
+      t.onFix(_fixAt(50000, 100));
+      expect(t.points, hasLength(2000));
+      expect(segments(t).take(3), [0, 1, 1]);
+      expect(t.points.last.segment, 2);
     });
   });
 
@@ -404,6 +478,65 @@ void main() {
     api.emitFix(_fix(50));
     await settle(tester);
     expect(drawn(tester), [_at(20).lat, _at(50).lat]);
+  });
+
+  testWidgets('a gap is drawn as a gap, live and shown', (tester) async {
+    api.recording = 'rec0';
+    api.recordingPoints = [
+      TrackPointDto(pos: _at(0), timeMs: _t0),
+      TrackPointDto(pos: _at(20), timeMs: _t0 + 1000),
+      TrackPointDto(pos: _at(200), timeMs: _t0 + 100000, segment: 1),
+      TrackPointDto(pos: _at(220), timeMs: _t0 + 101000, segment: 1),
+      // Alone in its segment: nothing to draw.
+      TrackPointDto(pos: _at(400), timeMs: _t0 + 200000, segment: 2),
+    ];
+    api.fix = _fixAt(400, 200);
+    api.tracks['rec0'] = TrackDto(
+      id: 'rec0',
+      name: 'Now',
+      points: api.recordingPoints,
+    );
+    await pumpApp(tester);
+    List<List<double>> lines(Finder of) => [
+      for (final l in tester.widget<PolylineLayer>(of).polylines)
+        [for (final p in l.points) p.latitude],
+    ];
+    expect(lines(find.byKey(_line)), [
+      [_at(0).lat, _at(20).lat],
+      [_at(200).lat, _at(220).lat],
+    ]);
+    await tester.tap(find.byKey(_chip));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(
+        of: find.byKey(const Key('trackRow_rec0')),
+        matching: find.byType(InkWell),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('show_rec0')));
+    await tester.pumpAndSettle();
+    final shown = find.descendant(
+      of: find.byType(TrackLayer),
+      matching: find.byType(PolylineLayer),
+    );
+    expect(lines(shown), [
+      [_at(0).lat, _at(20).lat],
+      [_at(200).lat, _at(220).lat],
+    ]);
+    // Nothing new: the shown track is the whole of it.
+    expect(find.byKey(_line), findsNothing);
+    api.emitFix(_fixAt(420, 201));
+    await settle(tester);
+    expect(lines(find.byKey(_line)), [
+      [_at(400).lat, _at(420).lat],
+    ]);
+    // A fix after a gap: one point, so nothing more to draw.
+    api.emitFix(_fixAt(600, 300));
+    await settle(tester);
+    expect(lines(find.byKey(_line)), [
+      [_at(400).lat, _at(420).lat],
+    ]);
   });
 
   group('paused', () {

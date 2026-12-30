@@ -591,7 +591,7 @@ class _ChartScreenState extends State<ChartScreen> {
 
   /// The newest point [_shownTrack] had, when it is the one recording: the
   /// live line goes on from there.
-  LatLonDto? _shownUpTo;
+  TrackPointDto? _shownUpTo;
 
   /// A saved route chosen to be looked at: drawn dashed. One at a time.
   RouteDto? _shownRoute;
