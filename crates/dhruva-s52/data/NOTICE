@@ -15,6 +15,9 @@ tables, symbols, line styles and patterns) derives from IHO S-52,
 "Specifications for Chart Content and Display Aspects of ECDIS", published by
 the International Hydrographic Organization.
 
+The files are unchanged. The program brightens the Dusk and Night colours
+(marks, lines and text, not areas) when it loads them.
+
 font/DejaVuSans.ttf is DejaVu Sans, copied unchanged from the Debian package
 fonts-dejavu-core (https://dejavu-fonts.github.io/). It is the engine
 painter's label font. Its licence (Bitstream Vera licence, DejaVu changes in

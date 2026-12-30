@@ -420,3 +420,209 @@ fn bitmap_pattern_cell_is_bitmap_size() {
         assert!((p.cell_mm[1] - f32::from(r[3]) * px).abs() < 1e-4, "{name}");
     }
 }
+
+// ---------------------------------------------------------------------------
+// Brightened marks at Dusk and Night (docs: vector chart drawing design,
+// "Night colours").
+
+fn lum([r, g, b]: [u8; 3]) -> f64 {
+    let f = |c: u8| {
+        let c = f64::from(c) / 255.0;
+        if c <= 0.03928 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b)
+}
+
+fn contrast(a: [u8; 3], b: [u8; 3]) -> f64 {
+    let (x, y) = (lum(a), lum(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+fn rgb(c: [u8; 4]) -> [u8; 3] {
+    [c[0], c[1], c[2]]
+}
+
+const WATERS: [&str; 4] = ["DEPDW", "DEPMD", "DEPMS", "DEPVS"];
+const DARK_MODES: [ColourMode; 2] = [ColourMode::Dusk, ColourMode::Night];
+const LIFTED: [&str; 22] = [
+    "CHRED", "CHGRN", "CHYLW", "LITRD", "LITGN", "LITYW", "ISDNG", "DNGHL", "CHBLK", "CHGRD",
+    "CHGRF", "CSTLN", "SNDG1", "SNDG2", "DEPSC", "DEPCN", "CHMGD", "CHMGF", "TRFCD", "TRFCF",
+    "CHCOR", "NINFO",
+];
+
+#[test]
+fn marks_stand_out_from_water() {
+    let lib = Library::builtin();
+    for mode in DARK_MODES {
+        for token in [
+            "CHRED", "CHGRN", "CHYLW", "LITRD", "LITGN", "LITYW", "ISDNG", "DNGHL", "CHBLK",
+            "SNDG2",
+        ] {
+            for water in WATERS {
+                let c = contrast(rgb(lib.colour(token, mode)), rgb(lib.colour(water, mode)));
+                println!("CONTRAST {mode:?} {token} vs {water}: {c:.2}");
+                assert!(c >= 3.0, "{mode:?} {token} on {water}: {c:.2}");
+            }
+        }
+    }
+}
+
+#[test]
+fn area_tokens_and_day_are_unchanged() {
+    let lib = Library::builtin();
+    let xml = std::str::from_utf8(include_bytes!("../data/chartsymbols.xml")).unwrap();
+    for (table, mode) in [
+        ("DAY_BRIGHT", ColourMode::Day),
+        ("DUSK", ColourMode::Dusk),
+        ("NIGHT", ColourMode::Night),
+    ] {
+        let start = xml.find(&format!("<color-table name=\"{table}\"")).unwrap();
+        let end = xml[start..].find("</color-table>").unwrap() + start;
+        for line in xml[start..end].lines().filter(|l| l.contains("<color ")) {
+            let attr = |k: &str| {
+                let i = line.find(&format!("{k}=\"")).unwrap() + k.len() + 2;
+                line[i..].split('"').next().unwrap().to_string()
+            };
+            let name = attr("name");
+            let src: [u8; 3] = [
+                attr("r").parse().unwrap(),
+                attr("g").parse().unwrap(),
+                attr("b").parse().unwrap(),
+            ];
+            let got = rgb(lib.colour(&name, mode));
+            if mode == ColourMode::Day || !LIFTED.contains(&name.as_str()) {
+                let want = if mode == ColourMode::Night && src.iter().all(|&c| c >= 180) {
+                    let m = f32::from(*src.iter().max().unwrap());
+                    src.map(|c| (f32::from(c) * 120.0 / m).round() as u8)
+                } else {
+                    src
+                };
+                assert_eq!(got, want, "{name} {mode:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn day_atlas_is_embedded_file() {
+    let lib = Library::builtin();
+    assert_eq!(
+        lib.atlas_png(ColourMode::Day),
+        &include_bytes!("../data/rastersymbols-day.png")[..]
+    );
+}
+
+#[test]
+fn lifted_atlas_keeps_size_and_alpha() {
+    let lib = Library::builtin();
+    for (mode, src) in [
+        (
+            ColourMode::Dusk,
+            &include_bytes!("../data/rastersymbols-dusk.png")[..],
+        ),
+        (
+            ColourMode::Night,
+            &include_bytes!("../data/rastersymbols-dark.png")[..],
+        ),
+    ] {
+        let a = image::load_from_memory(src).unwrap().to_rgba8();
+        let b = image::load_from_memory(lib.atlas_png(mode))
+            .unwrap()
+            .to_rgba8();
+        assert_eq!(a.dimensions(), b.dimensions());
+        for (p, q) in a.pixels().zip(b.pixels()) {
+            assert_eq!(p[3], q[3], "{mode:?}");
+        }
+        // Same slice every call.
+        assert_eq!(lib.atlas_png(mode).as_ptr(), lib.atlas_png(mode).as_ptr());
+    }
+}
+
+#[test]
+fn night_has_no_white_anywhere() {
+    let lib = Library::builtin();
+    for token in lib.colour_tokens() {
+        let [r, g, b] = rgb(lib.colour(token, ColourMode::Night));
+        assert!(r < 180 || g < 180 || b < 180, "{token}: {r},{g},{b}");
+        if r.max(g).max(b) - r.min(g).min(b) < 20 {
+            assert!(r.max(g).max(b) <= 120, "grey {token}: {r},{g},{b}");
+        }
+    }
+    let img = image::load_from_memory(lib.atlas_png(ColourMode::Night))
+        .unwrap()
+        .to_rgba8();
+    for p in img.pixels().filter(|p| p[3] > 0) {
+        assert!(p[0] < 180 || p[1] < 180 || p[2] < 180, "white pixel {p:?}");
+        // Greys: slack for premultiplied rounding at low alpha.
+        let limit = 120 + (128 / u32::from(p[3])) as u8 + 1;
+        if p[0].max(p[1]).max(p[2]) - p[0].min(p[1]).min(p[2]) < 20 {
+            assert!(p[0].max(p[1]).max(p[2]) <= limit, "bright grey {p:?}");
+        }
+    }
+}
+
+#[test]
+fn boundaries_quieter_than_dangers_and_contour_brighter() {
+    let lib = Library::builtin();
+    let n = ColourMode::Night;
+    let d = rgb(lib.colour("DEPDW", n));
+    let isdng = contrast(rgb(lib.colour("ISDNG", n)), d);
+    for t in ["CHMGF", "TRFCF"] {
+        let c = contrast(rgb(lib.colour(t, n)), d);
+        assert!(c < isdng, "{t} {c:.2} vs ISDNG {isdng:.2}");
+    }
+    let l = |t| lum(rgb(lib.colour(t, n)));
+    assert!(l("DEPSC") > l("DEPCN"));
+}
+
+/// The most common opaque colour of a symbol that is not near black (the
+/// outline), found in the source atlas, read at the same pixels of the
+/// lifted atlas.
+fn fill_colour(lib: &Library, mode: ColourMode, name: &str) -> [u8; 3] {
+    let src = match mode {
+        ColourMode::Dusk => &include_bytes!("../data/rastersymbols-dusk.png")[..],
+        _ => &include_bytes!("../data/rastersymbols-dark.png")[..],
+    };
+    let a = image::load_from_memory(src).unwrap().to_rgba8();
+    let b = image::load_from_memory(lib.atlas_png(mode))
+        .unwrap()
+        .to_rgba8();
+    let [x, y, w, h] = lib.symbol(name).unwrap().atlas_rect.map(u32::from);
+    let mut counts: std::collections::HashMap<[u8; 3], usize> = Default::default();
+    for dy in 0..h {
+        for dx in 0..w {
+            let p = a.get_pixel(x + dx, y + dy);
+            if p[3] == 255 && p[0].max(p[1]).max(p[2]) > 12 {
+                let q = b.get_pixel(x + dx, y + dy);
+                *counts.entry([q[0], q[1], q[2]]).or_default() += 1;
+            }
+        }
+    }
+    counts
+        .into_iter()
+        .max_by_key(|&(c, n)| (n, c))
+        .unwrap_or_else(|| panic!("{name} has no fill"))
+        .0
+}
+
+#[test]
+fn symbol_fills_stand_out_from_water() {
+    let lib = Library::builtin();
+    for mode in DARK_MODES {
+        for name in [
+            "BOYLAT13", "BOYLAT14", "BOYSPP11", "WRECKS05", "ISODGR01", "LIGHTS11", "LIGHTS12",
+            "LIGHTS13",
+        ] {
+            let fill = fill_colour(lib, mode, name);
+            for water in WATERS {
+                let c = contrast(fill, rgb(lib.colour(water, mode)));
+                println!("CONTRAST {mode:?} symbol {name} {fill:?} vs {water}: {c:.2}");
+                assert!(c >= 3.0, "{mode:?} {name} {fill:?} on {water}: {c:.2}");
+            }
+        }
+    }
+}
