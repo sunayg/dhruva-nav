@@ -4,6 +4,8 @@
 // through every phase, whoever started it, then shows what is on the
 // device. Compact and Comfortable, Day, Dusk and Night, and as Linux.
 
+import 'dart:async';
+
 import 'package:dhruva/downloads/download_screen.dart';
 import 'package:dhruva/downloads/downloads_controller.dart';
 import 'package:dhruva/downloads/downloads_list.dart';
@@ -299,8 +301,10 @@ void main() {
           await settle(tester);
           expect(find.byKey(const Key('onDevice')), findsNothing);
           expect(find.byKey(const Key('downloadButton')), findsOneWidget);
-          // A fresh size check for the new offer.
-          expect(checks(), hasLength(2));
+          // Nothing is asked of the server: the saved list's sizes.
+          expect(checks(), hasLength(1));
+          expect(find.byKey(const Key('freeSpace')), findsNothing);
+          expect(find.byKey(const Key('checkedLine')), findsNothing);
         });
 
         testWidgets('installed_pack_asks_the_server_nothing_$where', (
@@ -349,7 +353,15 @@ void main() {
           await settle(tester);
           await settle(tester);
           expect(find.byKey(const Key('downloadButton')), findsOneWidget);
+          expect(checks(), isEmpty);
+          // The tap asks, then starts.
+          await tester.tap(find.byKey(const Key('downloadButton')));
+          await settle(tester);
+          await settle(tester);
           expect(checks(), ['checkPack osm-mbtiles baltic-mbtiles']);
+          expect(api.downloadCalls.where((c) => c.startsWith('downloadPack')), [
+            'downloadPack osm-mbtiles baltic-mbtiles metered=false',
+          ]);
         });
 
         testWidgets('cancel_asks_first_$where', (tester) async {
@@ -641,6 +653,67 @@ void main() {
     expect(find.text('The folder is in use.'), findsOneWidget);
     expect(find.byKey(const Key('onDevice')), findsOneWidget);
   });
+
+  for (final density in densities) {
+    for (final linux in [false, true]) {
+      final where = '${density.name}_${linux ? 'linux' : 'default'}';
+
+      Future<void> discarded(WidgetTester tester) async {
+        api.jobs = [job('q', JobPhaseDto.queued, done: 0)];
+        await pump(tester, density: density, linux: linux);
+        await tester.tap(find.byKey(const Key('cancelq')));
+        await settle(tester);
+        await settle(tester);
+        expect(checks(), isEmpty);
+      }
+
+      Iterable<String> started() =>
+          api.downloadCalls.where((c) => c.startsWith('downloadPack'));
+
+      testWidgets('after_cancel_no_room_is_found_on_the_tap_$where', (
+        tester,
+      ) async {
+        api.nextCheck = check(fits: false, need: 99999, free: 5100);
+        await discarded(tester);
+        await tester.tap(find.byKey(const Key('downloadButton')));
+        await settle(tester);
+        await settle(tester);
+        expect(checks(), hasLength(1));
+        expect(started(), isEmpty);
+        expect(find.byKey(const Key('noRoom')), findsOneWidget);
+      });
+
+      testWidgets('after_cancel_mobile_data_is_still_said_$where', (
+        tester,
+      ) async {
+        network = FakeNetworkState(true);
+        await discarded(tester);
+        expect(find.byKey(const Key('meteredWarning')), findsOneWidget);
+        expect(find.byKey(const Key('downloadButton')), findsNothing);
+        await tester.tap(find.byKey(const Key('useMobileDataButton')));
+        await settle(tester);
+        await settle(tester);
+        expect(started(), ['downloadPack osm-kap baltic-kap metered=true']);
+      });
+
+      testWidgets('mobile_data_during_the_tap_check_holds_$where', (
+        tester,
+      ) async {
+        await discarded(tester);
+        final hold = Completer<void>();
+        api.checkPackHold = hold.future;
+        await tester.tap(find.byKey(const Key('downloadButton')));
+        await settle(tester);
+        network.set(true);
+        await settle(tester);
+        hold.complete();
+        await settle(tester);
+        await settle(tester);
+        expect(started(), isEmpty);
+        expect(find.byKey(const Key('useMobileDataButton')), findsOneWidget);
+      });
+    }
+  }
 
   testWidgets('queued_job_with_nothing_on_disk_goes_unasked', (tester) async {
     api.jobs = [job('q', JobPhaseDto.queued, done: 0)];

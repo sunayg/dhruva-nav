@@ -314,6 +314,15 @@ void main() {
               api.downloadCalls.where((c) => c.startsWith('downloadPack')),
               isEmpty,
             );
+            // Space freed in another app: Try again sees it.
+            api.nextCheck = check();
+            await tester.tap(find.byKey(const Key('tryAgainButton')));
+            await tester.pump();
+            await tester.pump();
+            expect(checks(), hasLength(2));
+            expect(find.byKey(const Key('noRoom')), findsNothing);
+            expect(find.byKey(const Key('tryAgainButton')), findsNothing);
+            expect(enabled(tester, 'downloadButton'), isTrue);
           });
 
           testWidgets('metered_warning_and_choice_$where', (tester) async {

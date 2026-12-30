@@ -252,13 +252,13 @@ class _DepthsPageState extends State<DepthsPage> {
               Depth.shallow,
               'Shallow',
               shore.veryShallow,
-              'Darkest blue, right by the shore.',
+              'The water right by the shore.',
             ),
             _row(
               Depth.deep,
               'Deep',
               shore.deep,
-              'Palest water, from this depth on.',
+              'Open water, from this depth on.',
             ),
             SizedBox(height: sizes.gapSmall),
             Text(

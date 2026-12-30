@@ -197,6 +197,44 @@ void main() {
     ]);
   });
 
+  for (final (density, linux) in variants) {
+    testWidgets('a_removed_pack_is_no_longer_offered ${density.name}', (
+      tester,
+    ) async {
+      api.updates = [update(baltic), update(north, bytes: 7)];
+      await pump(tester, density: density, linux: linux);
+      await tapKey(tester, 'checkUpdatesButton');
+      expect(find.text('2 updates'), findsOneWidget);
+      // Removed on its folder page: the engine says the charts changed.
+      api
+        ..installed = [north]
+        ..dirs = ['/c/North Sea']
+        ..emit(const EngineEventDto(kind: EngineEventKind.chartsChanged));
+      await settle(tester);
+      expect(find.text('1 update'), findsOneWidget);
+      expect(find.text('7 MB to download'), findsOneWidget);
+      expect(downloads.newerOnServer, {'osm-kap/north-sea-kap'});
+      await tapKey(tester, 'updateAllButton');
+      expect(asked(), ['downloadPack osm-kap north-sea-kap metered=false']);
+    });
+  }
+
+  testWidgets('a_pack_removed_during_the_check_is_not_offered', (tester) async {
+    api
+      ..updates = [update(baltic)]
+      ..holdCheckUpdates();
+    await pump(tester);
+    await tapKey(tester, 'checkUpdatesButton');
+    api
+      ..installed = [north]
+      ..emit(const EngineEventDto(kind: EngineEventKind.chartsChanged));
+    await settle(tester);
+    api.releaseCheckUpdates();
+    await settle(tester);
+    expect(k('updateAllButton'), findsNothing);
+    expect(downloads.newerOnServer, isEmpty);
+  });
+
   testWidgets('progress_is_the_card_and_a_finished_one_goes', (tester) async {
     api.updates = [update(baltic)];
     await pump(tester);

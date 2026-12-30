@@ -162,7 +162,7 @@ void main() {
 
   testWidgets('no problems says so', (tester) async {
     await open(tester);
-    expect(find.text('All your charts can be read.'), findsOneWidget);
+    expect(find.text('No problems found.'), findsOneWidget);
     expect(key('tryAgainButton'), findsNothing);
     expect(key('problemDetails'), findsNothing);
   });
@@ -182,7 +182,7 @@ void main() {
     api.hold!.complete();
     await tester.pumpAndSettle();
     expect(api.rebuildChartListCalls, 1);
-    expect(find.text('All your charts can be read.'), findsOneWidget);
+    expect(find.text('No problems found.'), findsOneWidget);
     expect(find.text('Reading charts…'), findsNothing);
   });
 

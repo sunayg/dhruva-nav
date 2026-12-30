@@ -159,10 +159,7 @@ class _ProblemFilesPageState extends State<ProblemFilesPage> {
                   SliverPadding(
                     padding: side.add(EdgeInsets.only(top: sizes.gap)),
                     sliver: SliverToBoxAdapter(
-                      child: Text(
-                        'All your charts can be read.',
-                        style: text.bodyLarge,
-                      ),
+                      child: Text('No problems found.', style: text.bodyLarge),
                     ),
                   ),
                 for (final MapEntry(:key, value: (title, what))

@@ -94,10 +94,24 @@ class _UpdatesSectionState extends State<UpdatesSection> {
     super.dispose();
   }
 
+  /// Also drops a pack removed since the check: Update would bring it back.
   Future<void> _loadPacks() async {
     try {
-      final packs = (await _api.installedPacks()).isNotEmpty;
-      if (mounted) setState(() => _packs = packs);
+      final packs = await _api.installedPacks();
+      if (!mounted) return;
+      final here = {for (final p in packs) '${p.sourceId}/${p.packId}'};
+      final found = _found;
+      final kept = found == null
+          ? null
+          : [
+              for (final u in found)
+                if (here.contains(_key(u))) u,
+            ];
+      setState(() {
+        _packs = packs.isNotEmpty;
+        _found = kept;
+      });
+      if (kept != null) widget.downloads!.noteUpdates(kept);
     } on BridgeError catch (e) {
       if (mounted) setState(() => _error = errorText(e));
     }
@@ -157,6 +171,8 @@ class _UpdatesSectionState extends State<UpdatesSection> {
             if (j.phase == JobPhaseDto.done) j.id,
         ]);
       setState(() => _found = found);
+      // A pack may have been removed while the server was asked.
+      await _loadPacks();
     } on BridgeError catch (e) {
       if (mounted) setState(() => _error = errorText(e));
     } finally {

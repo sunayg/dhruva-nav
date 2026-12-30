@@ -3,12 +3,15 @@
 /// The Download page of one region, open from before the download to after:
 /// the sizes and the Download button, then the job with its buttons, then
 /// what is on the device. It finds its job in the controller, whoever
-/// started it. Where nothing of the pack is here yet, it makes one size
-/// check per format (a network call, because the person opened the page);
-/// nothing downloads until Download is tapped.
+/// started it. Where nothing of the pack is here yet, it checks the size with
+/// the server (a network call) when the person opens the page or taps: a
+/// format, Try again or Download. After Cancel, Discard or Remove it shows
+/// the saved list's sizes and asks nothing until then. Nothing downloads
+/// until Download is tapped.
 library;
 
 import 'dart:async';
+import 'dart:math' show min;
 
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
@@ -230,6 +233,8 @@ class _DownloadScreenState extends State<DownloadScreen> {
   Future<void> _open() async {
     await widget.controller.load();
     await _read();
+    // Opening the page asks the server; later changes on it do not.
+    _checkIfOffered();
   }
 
   /// The installed pack and what it holds: local reads only.
@@ -267,7 +272,6 @@ class _DownloadScreenState extends State<DownloadScreen> {
       _known = true;
       _matchForm();
     });
-    _checkIfOffered();
   }
 
   /// Show the format that runs or is installed.
@@ -301,8 +305,6 @@ class _DownloadScreenState extends State<DownloadScreen> {
     if (finished) {
       _removed = false;
       unawaited(_read());
-    } else {
-      _checkIfOffered();
     }
   }
 
@@ -342,8 +344,26 @@ class _DownloadScreenState extends State<DownloadScreen> {
   }
 
   Future<void> _start({required bool metered, bool wait = false}) async {
-    final c = _checks[_form]?.dto;
-    if (c == null || !c.fits || _starting) return;
+    if (_starting) return;
+    final form = _form;
+    var c = _checks[form]?.dto;
+    if (c == null) {
+      // Not asked since a Cancel or a Remove: ask now, on this tap.
+      if (_checks[form] != null) return;
+      final wasMetered = _metered;
+      setState(() {
+        _starting = true;
+        _error = null;
+      });
+      await _check(form);
+      if (!mounted) return;
+      setState(() => _starting = false);
+      // Mobile data came up meanwhile: show its warning, and ask again.
+      if (_form != form || !_offers || (_metered && !wasMetered)) return;
+      c = _checks[form]?.dto;
+    }
+    // The free space is checked before anything starts.
+    if (c == null || !c.fits) return;
     // The size check may be old: the engine asks again (replaceNeeded)
     // when the folder appeared since, and nothing is replaced unasked.
     var replace = false;
@@ -585,11 +605,22 @@ class _DownloadScreenState extends State<DownloadScreen> {
                   sizes.pagePad,
                   sizes.gapSmall,
                 ),
-                child: Row(
+                // Two to a row; a third (Try again) goes under them.
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    for (var i = 0; i < buttons.length; i++) ...[
-                      if (i > 0) SizedBox(width: sizes.gapSmall),
-                      Expanded(child: buttons[i]),
+                    Row(
+                      children: [
+                        for (var i = 0; i < min(buttons.length, 2); i++) ...[
+                          if (i > 0) SizedBox(width: sizes.gapSmall),
+                          Expanded(child: buttons[i]),
+                        ],
+                      ],
+                    ),
+                    for (final b in buttons.skip(2)) ...[
+                      SizedBox(height: sizes.gapSmall),
+                      b,
                     ],
                   ],
                 ),
@@ -658,8 +689,13 @@ class _DownloadScreenState extends State<DownloadScreen> {
     final noRoom = dto != null && !dto.fits;
     final missing = noRoom ? dto.needBytes - dto.freeBytes : BigInt.zero;
     final idle = _netCalls == 0;
+    // With no check yet, the tap makes it.
     final canStart =
-        dto != null && dto.fits && !_starting && idle && _awaiting == null;
+        (check == null || (dto != null && dto.fits)) &&
+        !_starting &&
+        idle &&
+        _awaiting == null;
+    final mobile = _metered && (dto != null || check == null);
     final small = theme.textTheme.bodyMedium;
     Widget number(String key, BigInt bytes, String label) => Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -721,7 +757,7 @@ class _DownloadScreenState extends State<DownloadScreen> {
           key: const Key('replaces'),
           style: small,
         ),
-      if (_metered && dto != null)
+      if (mobile)
         Notice(
           key: const Key('meteredWarning'),
           child: Text(
@@ -739,7 +775,7 @@ class _DownloadScreenState extends State<DownloadScreen> {
         ),
     ];
     final buttons = [
-      if (_metered && dto != null) ...[
+      if (mobile) ...[
         downloadButton(
           context,
           key: const Key('useMobileDataButton'),
@@ -760,7 +796,8 @@ class _DownloadScreenState extends State<DownloadScreen> {
           label: 'Download',
           onPressed: canStart ? () => _start(metered: false) : null,
         ),
-      if (check != null && !check.loading && check.dto == null)
+      // Failed, or no room: space may be freed in another app.
+      if (check != null && !check.loading && !(check.dto?.fits ?? false))
         downloadButton(
           context,
           key: const Key('tryAgainButton'),

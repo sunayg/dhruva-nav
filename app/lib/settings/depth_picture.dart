@@ -75,9 +75,30 @@ class _ShorePainter extends CustomPainter {
   static const _water = 26.0;
   static const _shoreX = 70.0;
 
-  /// Square root, so the first metres get the most room.
-  static double _x(double depthM) =>
-      _shoreX + math.min(270, math.sqrt(depthM) * 78);
+  /// The furthest a line goes: pale water still shows beyond it.
+  static const _lastX = 320.0;
+
+  /// The least space between the lines of two different depths.
+  static const _minGap = 12.0;
+
+  /// Where the lines go. Square root, so the first metres get the most room;
+  /// a deep value past about 10 m narrows the scale so that it still fits.
+  List<double> _lines() {
+    final deepest = depthsM.reduce(math.max);
+    final scale = deepest > 0
+        ? math.min(78.0, (_lastX - _shoreX) / math.sqrt(deepest))
+        : 78.0;
+    final x = [for (final d in depthsM) _shoreX + math.sqrt(d) * scale];
+    double gap(int i) => depthsM[i] == depthsM[i - 1] ? 0 : _minGap;
+    for (var i = 1; i < x.length; i++) {
+      x[i] = math.max(x[i], x[i - 1] + gap(i));
+    }
+    x.last = math.min(x.last, _lastX);
+    for (var i = x.length - 1; i > 0; i--) {
+      x[i - 1] = math.min(x[i - 1], x[i] - gap(i));
+    }
+    return x;
+  }
 
   static double _seabed(double x) => _water + (x - _shoreX) / 78 * 28;
 
@@ -85,7 +106,8 @@ class _ShorePainter extends CustomPainter {
   void paint(Canvas canvas, Size space) {
     canvas.scale(space.width / size.width);
     canvas.drawRect(Offset.zero & size, Paint()..color = background);
-    final xs = [_shoreX, for (final d in depthsM) _x(d), size.width];
+    final lines = _lines();
+    final xs = [_shoreX, ...lines, size.width];
     final colours = [
       shore.veryShallow,
       shore.mediumShallow,
@@ -141,12 +163,12 @@ class _ShorePainter extends CustomPainter {
         ], true),
       Paint()..color = foreground,
     );
-    _labels(canvas);
+    _labels(canvas, lines);
   }
 
   /// The depths over their lines, kept apart and inside the picture.
-  void _labels(Canvas canvas) {
-    final at = [for (final d in depthsM) _x(d)];
+  void _labels(Canvas canvas, List<double> lines) {
+    final at = [...lines];
     for (var i = 1; i < at.length; i++) {
       at[i] = math.max(at[i], at[i - 1] + 34);
     }

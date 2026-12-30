@@ -105,6 +105,69 @@ void main() {
     expect(depthsLine(_depths(1, 2.75, 6)), 'Safety depth 2.75 m');
   });
 
+  group('depth_picture_lines', () {
+    /// Where the three depth lines are drawn, shallow first.
+    Future<List<double>> lines(
+      WidgetTester tester,
+      double shallow,
+      double safety,
+      double deep,
+    ) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: DhruvaTheme.of(ColourModeDto.day),
+          home: DepthPicture(shallowM: shallow, safetyM: safety, deepM: deep),
+        ),
+      );
+      final paint = tester.widget<CustomPaint>(
+        find.descendant(
+          of: find.byType(DepthPicture),
+          matching: find.byType(CustomPaint),
+        ),
+      );
+      final canvas = TestRecordingCanvas();
+      paint.painter!.paint(canvas, const Size(360, 150));
+      return [
+        for (final c in canvas.invocations)
+          if (c.invocation.memberName == #drawLine)
+            (c.invocation.positionalArguments[0] as Offset).dx,
+      ];
+    }
+
+    testWidgets('the_defaults_keep_their_places', (tester) async {
+      final x = await lines(tester, 2, 3, 6);
+      expect(x[0], closeTo(180.3, 0.1));
+      expect(x[1], closeTo(205.1, 0.1));
+      expect(x[2], closeTo(261.1, 0.1));
+    });
+
+    testWidgets('different_depths_stay_apart_and_in_order', (tester) async {
+      for (final (a, b, c) in const [
+        (10.0, 15.0, 30.0),
+        (2.0, 3.0, 1000.0),
+        (0.0, 0.5, 1.0),
+        (998.0, 999.0, 1000.0),
+        (2.0, 29.9, 30.0),
+        (20.0, 30.0, 50.0),
+      ]) {
+        final x = await lines(tester, a, b, c);
+        final why = '$a $b $c: $x';
+        expect(x, hasLength(3), reason: why);
+        expect(x[0], greaterThanOrEqualTo(70), reason: why);
+        expect(x[1] - x[0], greaterThanOrEqualTo(10), reason: why);
+        expect(x[2] - x[1], greaterThanOrEqualTo(10), reason: why);
+        expect(x[2], lessThanOrEqualTo(330), reason: why);
+      }
+    });
+
+    testWidgets('equal_depths_share_a_line', (tester) async {
+      final x = await lines(tester, 5, 5, 1000);
+      expect(x[0], x[1]);
+      final all = await lines(tester, 0, 0, 0);
+      expect(all, [70, 70, 70]);
+    });
+  });
+
   for (final linux in [false, true]) {
     for (final density in UiDensity.values) {
       final name = '${density.name}_${linux ? 'linux' : 'android'}';
@@ -216,8 +279,8 @@ void main() {
             "The bold line. Set it to your boat's draught plus a margin. The "
                 'line follows the next depth line on your chart, so it can sit '
                 'a little deeper.',
-            'Darkest blue, right by the shore.',
-            'Palest water, from this depth on.',
+            'The water right by the shore.',
+            'Open water, from this depth on.',
             'For charts that hold depth data. Picture charts keep their own '
                 'colours.',
           ]) {
